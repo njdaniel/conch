@@ -3,7 +3,9 @@
 // when the test ends, for a credential in the address bar or in
 // performance.getEntries(): the one thing that must hold throughout.
 import { expect, test as base, type BrowserContext, type BrowserContextOptions, type Locator, type Page } from '@playwright/test';
-import { allTokens, loadWorld, type World } from './world';
+import { resolve } from 'node:path';
+import type { ProfilesView } from '../src/platform/desktop/bridge';
+import { allTokens, loadWorld, repoRoot, type World } from './world';
 
 // leaks lists where in a page a credential shows, none when it does not.
 async function leaks(page: Page, tokens: readonly string[]): Promise<string[]> {
@@ -144,15 +146,18 @@ export async function signInWithPassword(page: Page, name: string, password = ac
 // (Shell.tsx, ProfileBar.tsx) at the top of #root, beside the lobby or the
 // sign-in card: the strip with the server's host, the account and its two
 // buttons (issue #1980). The browser build the e2e lane runs has no desktop
-// shell of its own. A reload takes it away.
-export async function drawDesktopStrip(page: Page): Promise<void> {
-  await page.evaluate(() => {
+// shell of its own. A reload takes it away. Layout specs can use placeholder
+// text; captures use the active server and, once signed in, its account.
+export async function drawDesktopStrip(page: Page, identity?: { readonly origin: string; readonly account?: string }): Promise<void> {
+  const host = identity === undefined ? 'conch.example.org' : new URL(identity.origin).host;
+  const account = identity === undefined ? 'someone' : identity.account ?? 'not signed in yet';
+  await page.evaluate(({ host, account }) => {
     const root = document.getElementById('root');
     if (root === null) throw new Error('no #root');
     const bar = document.createElement('header');
     bar.className = 'desktop-bar';
     bar.setAttribute('aria-label', 'Server');
-    for (const [cls, text] of [['desktop-bar-host', 'conch.example.org'], ['desktop-bar-account', 'someone']] as const) {
+    for (const [cls, text] of [['desktop-bar-host', host], ['desktop-bar-account', account]] as const) {
       const span = document.createElement('span');
       span.className = cls;
       span.textContent = text;
@@ -166,6 +171,75 @@ export async function drawDesktopStrip(page: Page): Promise<void> {
       bar.append(button);
     }
     root.prepend(bar);
+  }, { host, account });
+}
+
+// Build the desktop presentation with the browser adapter's transport and
+// media support, so the capture can use a real server and LiveKit in Chromium.
+async function buildDesktopLayout() {
+  const { build } = await import('vite');
+  const id = 'virtual:conch-e2e-desktop-layout';
+  const bundle = await build({
+    root: resolve(repoRoot, 'web'),
+    mode: 'desktop',
+    logLevel: 'silent',
+    resolve: { alias: { '#platform-selected': id } },
+    plugins: [{
+      name: 'conch-e2e-desktop-layout',
+      resolveId: (source) => source === id ? '\0' + id : null,
+      load: (source) => source === '\0' + id ? `
+        import { createElement } from 'react';
+        import { platform as browser } from '/src/platform/browser/index.ts';
+        import { DesktopOS } from '/src/platform/os.ts';
+        import { KeepSignIn } from '/src/platform/desktop/ui/KeepSignIn.tsx';
+        export const platform = {
+          ...browser,
+          name: 'desktop',
+          services: { ...browser.services, push: undefined, openDesktopApp: undefined },
+          Shell: ({ children }) => createElement(DesktopOS.Provider, { value: 'linux' }, children),
+          SignInKeep: KeepSignIn,
+        };
+      ` : null,
+    }],
+    build: { write: false },
+  });
+  if (Array.isArray(bundle) || !('output' in bundle)) throw new Error('Expected one desktop layout bundle');
+  return new Map(bundle.output.map((file) => [file.fileName, file.type === 'chunk' ? file.code : file.source]));
+}
+
+let desktopLayout: ReturnType<typeof buildDesktopLayout> | undefined;
+
+// Serve the capture-only build on this page's app origin, preserving conchd's
+// CSP on the document. Public assets and API requests still go to the server.
+export async function useDesktopLayout(page: Page, appUrl: string): Promise<void> {
+  const app = new URL(appUrl);
+  const files = await (desktopLayout ??= buildDesktopLayout());
+  // Give the real sign-in controls a Linux profile with a working keyring.
+  await page.addInitScript((initial: ProfilesView) => {
+    let keep = initial.keep;
+    const profiles = () => Promise.resolve({ ...initial, keep });
+    Object.defineProperty(window, 'conchDesktop', { value: {
+      profiles,
+      profileKeep: (value: boolean) => { keep = value; return profiles(); },
+    } });
+  }, {
+    profiles: [], active: null, storage: { kind: 'protected' }, keep: true,
+    keepHelp: 'https://github.com/njdaniel/conch/blob/main/docs/desktop/linux.md#staying-signed-in',
+    recovery: false, notice: null, platform: 'linux',
+    compat: { state: 'none', server: null, desktop: '0.0.0', override: false, invalid: null },
+  } satisfies ProfilesView);
+  await page.route((url) => url.origin === app.origin && url.pathname.startsWith(app.pathname), async (route) => {
+    const path = new URL(route.request().url()).pathname.slice(app.pathname.length);
+    const file = files.get(path || 'index.html');
+    if (file === undefined) return route.fallback();
+    const body = typeof file === 'string' ? file : new TextDecoder().decode(file);
+    if (path === '' || path === 'index.html') {
+      const response = await route.fetch({ headers: { 'accept-encoding': 'identity' } });
+      const headers = response.headers();
+      delete headers['content-length'];
+      return route.fulfill({ response, headers, body });
+    }
+    return route.fulfill({ contentType: path.endsWith('.css') ? 'text/css' : 'text/javascript', body });
   });
 }
 
@@ -291,12 +365,9 @@ export function consoleErrors(page: Page): string[] {
   return found;
 }
 
-// expectStateReadable checks the top bar's connection state on a phone (issue
-// #1030): the word is drawn whole (not cut by an ellipsis or the clip of its
-// box), no button's box meets its box, and what is on top at its middle and
-// both ends is the word itself, not a button over it.
-export async function expectStateReadable(page: Page, word: string): Promise<void> {
-  const state = statusLine(page).locator('.conn');
+// expectStateReadable checks a phone status label (the connection by default).
+// The label fits its box, and hit testing across it detects overlapping controls.
+export async function expectStateReadable(page: Page, word: string, state = statusLine(page).locator('.conn')): Promise<void> {
   await expect(state).toHaveText(word);
   await expect(state).toBeVisible();
   const found = await state.evaluate((el) => {

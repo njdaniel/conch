@@ -7,25 +7,29 @@
 // People and sizes:
 // - alice: a desktop browser, 1440×900;
 // - bob: a phone, 390×844;
-// - carol: 1215×900 with the desktop app's strip drawn (drawDesktopStrip). The
-//   packaged app's own voice needs the Rust helper, so this is its layout in
-//   the browser, not the packaged app.
+// - carol: 1215×900 with the desktop presentation and strip (drawDesktopStrip).
+//   The packaged app's own voice needs the Rust helper, so the capture runs
+//   the desktop layout in Chromium with browser voice.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium, devices, type BrowserContextOptions, type Locator, type Page } from '@playwright/test';
-import { downloadPagePath } from '../../src/download';
+import { chromium, type Browser, type BrowserContextOptions, type Locator, type Page } from '@playwright/test';
 import {
-  createCredentialResponseV1, createPrincipalResponse, createSignInLinkResponseV1, listApprovalsResponseV1,
-  createChannelResponse, listChannelsResponse, loginResponseV1, readStateV1, passwordUpdatedResponseV1, whoAmIResponseV1, type CastDecisionRequestV1, type Option,
+  createCredentialResponseV1, createPrincipalResponse, listApprovalsResponseV1,
+  createChannelResponse, listChannelsResponse, loginResponseV1, readStateV1, whoAmIResponseV1, type CastDecisionRequestV1, type Option,
 } from '../../src/schema/generated';
 import { history, post, reply } from '../api';
 import { toneFile } from '../tone';
-import { accountPassword, credentialField, drawDesktopStrip, expect, messages, openChannel, say, showView, signInWithPassword, test } from '../fixtures';
-import { enter, inbound, joinVoice, leaveVoice, type Someone } from '../people';
-import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from '../voice-world';
+import {
+  accountPassword, closeAll, credentialField, drawDesktopStrip, expect, messages, openChannel, rememberPushToTalk,
+  say, showView, signInWithPassword, test,
+} from '../fixtures';
+import { enter, inbound, joinVoice, keepConnections, leave, leaveVoice, type Someone } from '../people';
+import { dockerAvailable, startVoiceWorld, watchPage, type Member, type VoiceWorld } from '../voice-world';
 import { call, ok, type World } from '../world';
 import { callAgent, makeAgent } from './agent';
+import { busyHistoryBody, busyHistoryCount, enrollPassword, frameDesktopDm, openDesktopSignIn, seedBusyHistory, signInDesktop } from './client';
+import { downloadCapturePlan } from './download';
 
 const out = process.env['CONCH_UI_OUT'] ?? fileURLToPath(new URL('../../test-results-ui/shots', import.meta.url));
 const clientFlows = ['signin', 'chat', 'dm', 'settings', 'agent', 'talk', 'stream'] as const;
@@ -62,18 +66,29 @@ const clients = [
 
 // The voice fixture issues operator-made credentials, for which whoami omits
 // capabilities.dm. DM routes require a credential the member made, so enroll
-// the same account and sign in anew for the DM flow at all three sizes.
+// the same account and sign in anew (carol's desktop sign-in already is one).
 async function passwordMember(world: World, vw: VoiceWorld, member: Member): Promise<Member> {
-  const { code } = await ok(world, vw.operator, 'POST', `/v1/principals/${String(member.id)}/sign-in-links`,
-    createSignInLinkResponseV1, { purpose: 'enrollment' });
-  vw.addSecret(code);
-  const enrollment = await ok(world, member.token, 'POST', '/v1/password/mine',
-    passwordUpdatedResponseV1, { password: accountPassword, proof: code });
-  if (enrollment.token !== undefined) vw.addSecret(enrollment.token);
+  await enrollPassword(world, member, vw.addSecret);
   const login = await ok(world, '', 'POST', '/v1/login', loginResponseV1, { name: member.name, password: accountPassword });
   if (login.next !== 'signed_in') throw new Error(`${member.name} did not get a member sign-in`);
   vw.addSecret(login.token);
   return { ...member, token: login.token };
+}
+
+async function enterDesktop(browser: Browser, vw: VoiceWorld, member: Member, options: BrowserContextOptions): Promise<Someone> {
+  const context = await browser.newContext(options);
+  try {
+    await rememberPushToTalk(context);
+    const page = await context.newPage();
+    const watch = await watchPage(page, vw);
+    await page.addInitScript(keepConnections);
+    const signedIn = await signInDesktop(page, vw, member, vw.addSecret);
+    await openChannel(page, vw.channel);
+    return { page, context, watch, member: signedIn, channel: vw.channel, close: () => leave({ context }) };
+  } catch (err) {
+    await closeAll(context);
+    throw err;
+  }
 }
 
 async function openDm(page: Page, peer: string): Promise<void> {
@@ -166,14 +181,15 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
 
   // Wait for the state separately in each view. One client may miss a state
   // the others reached, and its screenshot would then tell the wrong story.
-  const capture = async (state: string, note: string, act: (p: Someone) => Promise<void>, only?: readonly string[]): Promise<void> => {
+  const capture = async (state: string, note: string, act: (p: Someone) => Promise<void> | Promise<string | undefined>, only?: readonly string[]): Promise<void> => {
     n += 1;
     for (const { name, size, p } of people) {
       if (only !== undefined && !only.includes(name)) continue;
+      let shotNote = note;
       if (await step(`${state} (${name})`, async () => {
         await p.page.bringToFront();
-        await act(p);
-      })) await save(state, note, p.page, name, size);
+        shotNote = await act(p) ?? note;
+      })) await save(state, shotNote, p.page, name, size);
     }
   };
 
@@ -188,14 +204,15 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
       for (const [name, layout, options] of clients) {
         await step(`${name} opens sign-in`, async () => {
           const { page } = await meet(options);
-          await page.goto(vw.appUrl);
+          if (name === 'carol') await openDesktopSignIn(page, vw);
+          else await page.goto(vw.appUrl);
           await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
           let size: string = layout;
-          if (name === 'carol' && !await step('sign-in desktop strip', async () => { await drawDesktopStrip(page); })) {
-            size = '1215×900 browser (desktop strip failed)';
+          if (name === 'carol' && !await step('sign-in desktop strip', async () => { await drawDesktopStrip(page, { origin: vw.origin }); })) {
+            size = '1215×900 desktop layout (strip failed)';
           }
           signedOut.push({ name, size, page });
-          await save('signin-empty', 'Signed-out browser at the password form.', page, name, size);
+          await save('signin-empty', 'Signed out at the password form.', page, name, size);
         });
       }
       n += 1;
@@ -213,18 +230,26 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
       }
     }
 
+    // Keep the rotated credential even if the desktop page misses its state.
+    let carolForHistory: Member | undefined;
     for (const [name, size, context] of clients) {
       await step(`${name} signs in and opens #${vw.channel}`, async () => {
-        const member = flows.has('dm') || (name !== 'carol' && flows.has('settings'))
-          ? await passwordMember(local, vw, vw[name])
-          : vw[name];
-        const p = await enter(browser, vw, member, { context });
+        let p: Someone;
+        if (name === 'carol') {
+          carolForHistory = await enrollPassword(local, vw.carol, vw.addSecret);
+          p = await enterDesktop(browser, vw, carolForHistory, context);
+        } else {
+          const member = flows.has('dm') || flows.has('settings') ? await passwordMember(local, vw, vw[name]) : vw[name];
+          p = await enter(browser, vw, member, { context });
+        }
         // Registered before anything else can fail, so cleanup always closes her.
         const person: (typeof people)[number] = { name, size, p };
         people.push(person);
-        // Without the strip, carol is a plain browser at 1215, and is labelled so.
-        if (name === 'carol' && !await step('carol draws the desktop strip', async () => { await drawDesktopStrip(p.page); })) {
-          person.size = '1215×900 browser (desktop strip failed)';
+        // Record a strip failure on the desktop layout and in the manifest.
+        if (name === 'carol' && !await step('carol draws the desktop strip', async () => {
+          await drawDesktopStrip(p.page, { origin: vw.origin, account: p.member.name });
+        })) {
+          person.size = '1215×900 desktop layout (strip failed)';
         }
       });
     }
@@ -351,18 +376,12 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
           }
         }
 
-        const historyBody = (index: number) =>
-          `Checklist update ${String(index)}: The browser, desktop and phone views are ready for another review.`;
-        const historyCount = 30;
         if (await step('seed a busy channel history', async () => {
-          for (let index = 1; index <= historyCount; index += 1) {
-            const author = index % 2 === 0 ? alice.member : carol?.member ?? vw.carol;
-            await post(local, author.token, vw.channel, historyBody(index));
-          }
+          await seedBusyHistory(local, vw.channel, alice.member, carolForHistory ?? bob?.member);
         })) {
           await capture('chat-scrolled-up', 'A busy channel feed scrolled back from its newest messages.', async ({ page }) => {
             const log = messages(page);
-            const newest = log.getByText(historyBody(historyCount), { exact: true });
+            const newest = log.getByText(busyHistoryBody(busyHistoryCount), { exact: true });
             await expect(newest).toBeVisible();
             await log.evaluate((element) => {
               element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
@@ -375,7 +394,7 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
           });
           for (const { name, p: { page } } of people) {
             await step(`${name} returns to the latest channel messages`, async () => {
-              await showInViewport(messages(page).getByText(historyBody(historyCount), { exact: true }));
+              await showInViewport(messages(page).getByText(busyHistoryBody(busyHistoryCount), { exact: true }));
             });
           }
         }
@@ -389,6 +408,8 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
         await showInViewport(preference);
         await showInViewport(messageButton(page, 'alice'));
       }, ['carol']);
+      await capture('dm-inbox', 'Carol’s Direct messages section after password sign-in.',
+        ({ page, member }) => frameDesktopDm(page, local, member.token), ['carol']);
       const body = 'Can you take one last look at the release notes?';
       const reply = 'I will review them this afternoon.';
       if (alice !== undefined && await step('alice opens an empty DM from Community members', async () => {
@@ -475,11 +496,11 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
       for (const [state, region, note] of [
         ['appearance', 'Appearance', 'Theme, accent color and chat density.'],
         ['sign-out', 'Sign out', 'The two sign-out options and what each one does.'],
-        ['help', 'Help', 'The desktop download, problem report and server version.'],
+        ['help', 'Help', 'The problem report and server version.'],
       ] as const) {
         await capture(`settings-${state}`, note, async ({ page }) => {
           await frameSettings(settings(page).getByRole('region', { name: region, exact: true }));
-        }, state === 'appearance' ? opened : members);
+        }, opened);
       }
       for (const { name, p: { page } } of people) {
         await step(`${name} closes Settings`, async () => {
@@ -1026,22 +1047,11 @@ test('capture the public download flow', async ({ meet, world }, info) => {
   const shots: Shot[] = [];
   const failures: Failure[] = [];
   const step = bestEffort(failures);
-  // The desktop app opens the download link in the OS browser.
-  const screens: readonly (readonly [string, BrowserContextOptions])[] = [
-    ['desktop', { viewport: { width: 1440, height: 900 }, userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }],
-    ['desktop-link', { viewport: { width: 1215, height: 900 }, userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', colorScheme: 'dark' }],
-    ['phone', { ...devices['iPhone 13'], viewport: { width: 390, height: 844 } }],
-  ];
-
-  for (const [person, options] of screens) {
+  for (const { person, options, shots: planned } of downloadCapturePlan(world)) {
     await step(`open the download browser (${person})`, async () => {
       const { page } = await meet(options);
       const size = `${String(options.viewport?.width)}×${String(options.viewport?.height)}`;
-      for (const [state, url, heading, note] of [
-        ['signin', world.appUrl, 'Conch', 'Signed-out browser with Get the app.'],
-        ['get-conch', world.origin + downloadPagePath, 'Get Conch', 'Public downloads ordered for this device.'],
-      ] as const) {
-        const file = `${state}-${person}.png`;
+      for (const { state, file, url, heading, note } of planned) {
         await step(`${state} (${person})`, async () => {
           await page.goto(url);
           await page.getByRole('heading', { level: 1, name: heading }).waitFor();

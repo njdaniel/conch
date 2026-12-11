@@ -10,7 +10,7 @@ import { windowOf } from './fakewindow';
 import { Lobby } from './Lobby';
 import { platform } from './platform';
 import { DesktopOS } from './platform/os';
-import { VoiceLive, VoiceSheet } from './phone';
+import { VoicePhase, VoiceSheet } from './phone';
 import { LeaveDrawer, usePageModal } from './pageModal';
 import { initialChannels } from './state/channels';
 
@@ -100,10 +100,10 @@ describe('the desktop app banner', () => {
 
   it('hides the banner while in voice and shows it again after leaving', () => {
     function Voice({ live }: { readonly live: boolean }) {
-      const reportLive = useContext(VoiceLive);
+      const reportPhase = useContext(VoicePhase);
       useEffect(() => {
-        reportLive(live);
-      }, [live, reportLive]);
+        reportPhase(live ? 'connected' : 'idle');
+      }, [live, reportPhase]);
       return null;
     }
 
