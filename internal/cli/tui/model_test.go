@@ -2289,7 +2289,7 @@ func TestApprovalFieldsAreSanitizedInView(t *testing.T) {
 		Body:        "body line 1\x1b[2J\nbody line 2\u202e",
 		Payload:     &schema.Payload{Schema: "schema\x1b[32m\u202e.v1"},
 		Options: []schema.Option{
-			{ID: "opt1", Label: "opt\x1b[33m\nlabel\u202e"},
+			{ID: "opt1", Label: "opt\x1b[33m\nlabel\u202e", Kind: schema.OptionKindApprove},
 		},
 		Deadline:  schema.NewTimestamp(time.Now().Add(time.Hour)),
 		CreatedAt: schema.NewTimestamp(time.Now()),
@@ -2322,7 +2322,7 @@ func TestApprovalFieldsAreSanitizedInView(t *testing.T) {
 	}
 	// Positive pins: the sanitized text is what is drawn. These fail if a
 	// newline in Title or Body survives, which the line count alone cannot see.
-	for _, want := range []string{"hostile[31m ↵ title", "body line 1[2J", "body line 2", "schema[32m.v1", "  - opt[33m ↵ label"} {
+	for _, want := range []string{"hostile[31m ↵ title", "body line 1[2J", "body line 2", "schema[32m.v1", "  - Approve: opt[33m ↵ label"} {
 		if !strings.Contains(inboxView, want) {
 			t.Errorf("inbox view missing sanitized %q:\n%s", want, inboxView)
 		}
@@ -2482,7 +2482,7 @@ func testApproval(body string, n int) schema.ApprovalV1 {
 	app := schema.ApprovalV1{ID: 1, RequesterID: 3, Title: "Restart the ingest worker",
 		Deadline: schema.NewTimestamp(time.Date(2026, 10, 12, 9, 30, 0, 0, time.UTC)), Body: body}
 	for i := range n {
-		app.Options = append(app.Options, schema.Option{ID: fmt.Sprintf("o%d", i+1), Label: fmt.Sprintf("Option %02d", i+1)})
+		app.Options = append(app.Options, schema.Option{ID: fmt.Sprintf("o%d", i+1), Label: fmt.Sprintf("Option %02d", i+1), Kind: schema.OptionKindCustom})
 	}
 	return app
 }
@@ -2562,7 +2562,7 @@ func TestApprovalViewFitsTheTerminal(t *testing.T) {
 								t.Errorf("no option shown:\n%s", view)
 							}
 							if md == modeDecision {
-								sel := fmt.Sprintf("› Option %02d", m.selOption+1)
+								sel := fmt.Sprintf("› Other: Option %02d", m.selOption+1)
 								if !strings.Contains(view, sel) {
 									t.Errorf("the selected option %q is not on screen:\n%s", sel, view)
 								}
@@ -3395,5 +3395,32 @@ func TestArchivedComposerEditingPreservesDraft(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestOptionTextShowsKind pins #2729: the TUI shows an option's kind in its
+// own words before the requester's label, so an approve option labelled
+// "Deny" cannot pass for a refusal.
+func TestOptionTextShowsKind(t *testing.T) {
+	tests := []struct {
+		name string
+		opt  schema.Option
+		want string
+	}{
+		{"approve labelled Deny", schema.Option{ID: "reject", Label: "Deny", Kind: schema.OptionKindApprove}, "Approve: Deny"},
+		{"reject labelled Approve", schema.Option{ID: "approve", Label: "Approve", Kind: schema.OptionKindReject}, "Reject: Approve"},
+		{"custom", schema.Option{ID: "s", Label: "Size S", Kind: schema.OptionKindCustom}, "Other: Size S"},
+		{"unknown kind is Other", schema.Option{ID: "q", Label: "Maybe", Kind: "approve "}, "Other: Maybe"},
+		{"blank label", schema.Option{ID: "b", Label: "   ", Kind: schema.OptionKindReject}, "Reject"},
+		{"zero-width label", schema.Option{ID: "z", Label: "\u200b\u2060\u200d", Kind: schema.OptionKindApprove}, "Approve"},
+		{"bidi-only label", schema.Option{ID: "z", Label: "\u202e\u2066", Kind: schema.OptionKindApprove}, "Approve"},
+		{"combining marks only", schema.Option{ID: "m", Label: "́́", Kind: schema.OptionKindReject}, "Reject"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := optionText(tt.opt); got != tt.want {
+				t.Errorf("optionText = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

@@ -1920,7 +1920,7 @@ func (m Model) approvalDetails(app schema.ApprovalV1, cols, rows int) (details, 
 		d.lines = append(d.lines, moreMark("↑", start, " options", cols))
 	}
 	for i := start; i < end; i++ {
-		label := sanitize(app.Options[i].Label)
+		label := optionText(app.Options[i])
 		if decision {
 			if d.optionRows == nil {
 				d.optionRows = make(map[int]int)
@@ -2407,6 +2407,31 @@ func (m Model) netsLoaded(msg netsLoaded) (tea.Model, tea.Cmd) {
 	}
 	m.setStatus(modeChannels, fmt.Sprintf("no net %q in channel %s", msg.want, sanitize(msg.channel)))
 	return m, nil
+}
+
+// optionText is a decision option as the TUI shows it: its kind in the
+// client's own words, then the requester's label (#2729). The server records
+// the outcome from the kind, and nothing ties a label to it, so a label alone
+// could say "Deny" on an option that approves. A label that is blank once
+// invisible characters are dropped is left out, so the kind always shows.
+func optionText(o schema.Option) string {
+	kind := "Other"
+	switch o.Kind {
+	case schema.OptionKindApprove:
+		kind = "Approve"
+	case schema.OptionKindReject:
+		kind = "Reject"
+	}
+	label := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, sanitize(o.Label)))
+	if strings.IndexFunc(label, func(r rune) bool { return !unicode.Is(unicode.Mn, r) && !unicode.IsSpace(r) }) < 0 {
+		return kind
+	}
+	return kind + ": " + label
 }
 
 // sanitize makes server- or author-supplied text safe to put on one terminal
