@@ -117,11 +117,12 @@ it('hides both composers on a live announcement change and keeps the thread and 
   fireEvent.click(within(root).getByRole('button', { name: /^More actions for / }));
   fireEvent.click(within(root).getByRole('menuitem', { name: 'Reply' }));
   const thread = await screen.findByRole('region', { name: /Thread around/ });
+  const channelLabel = 'Message #general (outside the thread)';
   expect(within(thread).getByRole('button', { name: 'Send reply' })).toBeDefined();
-  expect(screen.getByLabelText('Message #general')).toBeDefined();
+  expect(screen.getByLabelText(channelLabel)).toBeDefined();
 
   rendered.rerender(view(messages, members, 'general', true));
-  expect(screen.queryByLabelText('Message #general')).toBeNull();
+  expect(screen.queryByLabelText(channelLabel)).toBeNull();
   expect(within(thread).queryByRole('button', { name: 'Send reply' })).toBeNull();
   expect(screen.getAllByText(announcementLine)).toHaveLength(2);
   expect(within(thread).getAllByText('from 2').length).toBeGreaterThan(0);
@@ -134,6 +135,6 @@ it('hides both composers on a live announcement change and keeps the thread and 
   expect(screen.queryByText(announcementLine)).toBeNull();
   expect(screen.getAllByText(archivedLine)).toHaveLength(2);
   rendered.rerender(view(messages));
-  expect(screen.getByLabelText('Message #general')).toBeDefined();
+  expect(screen.getByLabelText(channelLabel)).toBeDefined();
   expect(within(thread).getByRole('button', { name: 'Send reply' })).toBeDefined();
 });

@@ -809,8 +809,9 @@ describe('Up from the composer', () => {
     expect(within(thread).getByRole('textbox', { name: editName })).toBe(editor);
     expect(editor).toHaveProperty('value', 'unsaved');
     expect(document.activeElement).toBe(editor);
-    composer().focus();
-    fireEvent.keyDown(composer(), { key: 'ArrowUp' });
+    const channelBox = screen.getByRole('textbox', { name: 'Message #general (outside the thread)' });
+    channelBox.focus();
+    fireEvent.keyDown(channelBox, { key: 'ArrowUp' });
     expect(within(thread).getByRole('textbox', { name: editName })).toBe(editor);
     expect(editor).toHaveProperty('value', 'unsaved');
     fireEvent.keyDown(editor, { key: 'Escape' });
