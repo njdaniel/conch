@@ -1515,8 +1515,10 @@ class LiveKitAdapter implements Room {
   // the capture's size before any cap, and kept while the capture is, so a later
   // change of the encodings does not read the capped size and flip it.
   private autoResolved: SettledResolution | null = null;
-  // The choice the held capture was last capped to (constrainShare), or null
-  // for a capture not capped here (just picked, or adopted).
+  // The choice the held capture was last constrained for (constrainShare), or
+  // null for a capture not constrained here (just picked, or adopted). A live
+  // capture lowered by a choice keeps its higher cap and the sender narrows it,
+  // so this names the choice, not necessarily the cap the capture holds.
   private cappedAs: string | null = null;
   private stoppingScreen = false;
   private unwatchScreen: (() => void) | null = null;
@@ -2221,13 +2223,13 @@ class LiveKitAdapter implements Room {
   // picked (fresh) is read as it came. One already capped by an earlier choice
   // has the cap lifted to Auto's ask first, so the size read is the screen's
   // and not a smaller one.
-  private async settleShare(track: LocalVideoTrack, quality: ShareQuality, fresh = false): Promise<SettledQuality> {
+  private async settleShare(track: LocalVideoTrack, quality: ShareQuality, fresh = false, live = false): Promise<SettledQuality> {
     if (quality.resolution !== 'auto') {
       this.autoResolved = null;
       return this.settled(quality);
     }
     if (this.autoResolved === null) {
-      if (!fresh) await this.constrainShare(track, quality);
+      if (!fresh) await this.constrainShare(track, quality, live);
       this.autoResolved = resolveAuto(track.mediaStreamTrack.getSettings());
     }
     return this.settled(quality);
@@ -2246,9 +2248,11 @@ class LiveKitAdapter implements Room {
     const track = this.screen.find((t): t is LocalVideoTrack => t.source === Track.Source.ScreenShare);
     if (track === undefined) return;
     const epoch = this.leaveEpoch;
-    const settled = await this.settleShare(track, this.shareQuality);
+    // The capture is published: a change only raises its caps (constrainShare).
+    const live = track.sender !== undefined;
+    const settled = await this.settleShare(track, this.shareQuality, false, live);
     if (epoch !== this.leaveEpoch || !this.screen.includes(track)) return;
-    await this.constrainShare(track, settled);
+    await this.constrainShare(track, settled, live);
     this.ensureOpen();
     if (epoch !== this.leaveEpoch || !this.screen.includes(track)) return;
     await this.shapeSender(track, settled);
@@ -2257,13 +2261,29 @@ class LiveKitAdapter implements Room {
   // constrainShare applies the chosen caps unless the current constraints
   // already have those exact maxima. Settings can reflect a static or smaller
   // source and do not tell us whether the capture is capped.
-  private async constrainShare(track: LocalVideoTrack, quality: ShareQuality): Promise<void> {
+  //
+  // A live capture, one being sent, is only ever raised: each cap becomes the
+  // larger of the one it holds and the ask, and nothing is applied when no cap
+  // rises. Chromium meets applyConstraints on a portal (PipeWire) capture by
+  // closing it and opening a new portal session and stream, and frames stop
+  // meanwhile: going to 30 fps and back to 60 restarted the capture twice and
+  // a watcher decoded nothing for 2.1 s (#2752). A lower choice is the
+  // sender's alone (shapeSender: maxFramerate and scaleResolutionDownBy from
+  // the size captured), so it costs the watchers nothing; the capture keeps
+  // its higher cap until the share is picked again.
+  private async constrainShare(track: LocalVideoTrack, quality: ShareQuality, live = false): Promise<void> {
     const capture = track.mediaStreamTrack;
-    const ask = shareAsk(quality);
+    const asked = shareAsk(quality);
     capture.contentHint = quality.frameRate === 15 ? 'detail' : 'motion';
     const previous = capture.getConstraints();
-    const matches = (constraint: ConstrainULong | ConstrainDouble | undefined, target: number): boolean =>
-      typeof constraint === 'object' && constraint.max === target;
+    const held = (constraint: ConstrainULong | ConstrainDouble | undefined): number | undefined =>
+      typeof constraint === 'object' && typeof constraint.max === 'number' ? constraint.max : undefined;
+    const raised = (constraint: ConstrainULong | ConstrainDouble | undefined, target: number): number => {
+      const cap = held(constraint);
+      return live && cap !== undefined ? Math.max(cap, target) : target;
+    };
+    const ask = { width: raised(previous.width, asked.width), height: raised(previous.height, asked.height), frameRate: raised(previous.frameRate, asked.frameRate) };
+    const matches = (constraint: ConstrainULong | ConstrainDouble | undefined, target: number): boolean => held(constraint) === target;
     if (!matches(previous.width, ask.width) || !matches(previous.height, ask.height) || !matches(previous.frameRate, ask.frameRate)) {
       await capture.applyConstraints({ width: { max: ask.width }, height: { max: ask.height }, frameRate: { max: ask.frameRate } });
     }
