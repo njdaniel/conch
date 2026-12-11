@@ -3205,8 +3205,8 @@ label {
 }
 
 /* The roster on top, then the state on the left and the controls on the right
-   (issue #587). The talk-key warning has its own line above the controls. The
-   dock is on the window's bottom edge, so what grows (more people, a longer
+   (issue #587). The talk-key warning is beside the state line (above the
+   controls in the phone's strip). The dock is on the window's bottom edge, so what grows (more people, a longer
    status line) grows upwards, and the controls stay under the pointer. */
 .voice-bar {
   display: grid;
@@ -3225,6 +3225,21 @@ label {
    the controls. */
 .voice-state {
   flex: 1 1 12rem;
+  min-width: 0;
+}
+
+/* The state line, and the talk-key warning beside it while there is room,
+   under it otherwise (issue #2691), so that where it fits beside the state
+   it costs the dock no line of its own. */
+.voice-phase-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--s3);
+  min-width: 0;
+}
+
+.voice-phase-line > .voice-phase {
   min-width: 0;
 }
 
@@ -3731,7 +3746,7 @@ label {
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: var(--s2);
+  gap: var(--s1);
 }
 
 .talk-focus-warning span {
@@ -3743,9 +3758,14 @@ label {
 .voice .talk-focus-warning button {
   flex: none;
   min-height: 0;
-  padding: 0.15rem 0.4rem;
+  padding: 0.1rem;
   font-size: inherit;
   color: var(--text);
+}
+
+.talk-focus-warning button .icon {
+  width: 1rem;
+  height: 1rem;
 }
 
 .open-mic {

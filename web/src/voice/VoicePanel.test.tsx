@@ -620,8 +620,9 @@ describe('the capped roster keeps the viewer', () => {
   });
 });
 
-// Issue #587 (F12): the roster sits above the state and controls, with a
-// browser talk-key warning between them until dismissed (#2691). A longer
+// Issue #587 (F12): the roster sits above the state and controls. The
+// browser's talk-key warning, until dismissed, is beside the state line, so
+// it adds no line to the dock (#2691). A longer
 // status line keeps the layout elements, their order and their classes. The
 // mute and deafen badges sit out of flow on the avatar.
 describe('the strip in voice', () => {
@@ -641,7 +642,7 @@ describe('the strip in voice', () => {
   it('holds the height of the roster, unseen, before the first chip arrives', () => {
     const { voice } = panel(joined(false), 'c', { kind: 'presence', presence });
     const bar = voice.querySelector('.voice-bar');
-    expect(Array.from(bar?.children ?? []).map((el) => el.className)).toEqual(['voice-who reserved', 'hint talk-focus-warning', 'voice-row']);
+    expect(Array.from(bar?.children ?? []).map((el) => el.className)).toEqual(['voice-who reserved', 'voice-row']);
     expect(bar?.querySelector('.voice-who')?.getAttribute('aria-hidden')).toBe('true');
     expect(within(voice).queryByRole('heading', { name: /in voice$/ })).toBeNull();
   });
@@ -687,12 +688,14 @@ describe('the strip in voice', () => {
     });
   });
 
-  it('keeps the roster and focus warning above the controls, with Leave voice last', () => {
+  it('keeps the roster above the state and controls, the focus warning beside the state line, with Leave voice last', () => {
     const { voice } = panel(joined(false), 'c', { kind: 'presence', presence: someone });
     const bar = voice.querySelector('.voice-bar');
-    expect(Array.from(bar?.children ?? []).map((el) => el.className)).toEqual(['voice-who', 'hint talk-focus-warning', 'voice-row']);
+    expect(Array.from(bar?.children ?? []).map((el) => el.className)).toEqual(['voice-who', 'voice-row']);
     const row = voice.querySelector('.voice-row');
     expect(Array.from(row?.children ?? []).map((el) => el.className)).toEqual(['voice-state', 'voice-controls']);
+    const line = voice.querySelector('.voice-state > .voice-phase-line');
+    expect(Array.from(line?.children ?? []).map((el) => el.className)).toEqual(['voice-phase', 'hint talk-focus-warning']);
     const leave = within(voice).getByRole('button', { name: 'Leave voice' });
     expect(leave.parentElement?.lastElementChild).toBe(leave);
     expect(leave.parentElement?.className).toBe('voice-controls');
@@ -2910,6 +2913,8 @@ describe('the phone strip under Chat and Channels (issue #1028)', () => {
       const talk = within(voice).getByRole('button', { name: 'Hold to talk' });
       expect(talk.querySelector('kbd')).toBeNull();
       expect(talk.querySelector('.talk-label > span:not([hidden])')?.textContent).toBe('Hold to talk');
+      // The strip has no state line: its focus warning is a line above the controls.
+      expect(Array.from(voice.querySelector('.voice-bar')?.children ?? [], (el) => el.className).slice(0, 2)).toEqual(['hint talk-focus-warning', 'voice-row']);
       redraw({ ...idle, talking: true, transmitting: true });
       expect(talk.querySelector('kbd')).toBeNull();
       expect(talk.querySelector('.talk-label > span:not([hidden])')?.textContent).toBe('Talking');

@@ -693,11 +693,30 @@ export function VoicePanel({
     voice.leave();
   };
 
+  // The browser's talk-key warning (issue #2691), until dismissed: above the
+  // controls in the phone's strip, beside the state line elsewhere.
+  const focusWarning = browser && inVoice && talkLine && !talkFocusWarningDismissed ? (
+    <p className="hint talk-focus-warning">
+      <span>Focus this tab to use the talk key.</span>
+      {/* A close glyph, not the word: beside the state line in a 1440 px
+          window the warning has about 260 px, and with the word it took two
+          lines. */}
+      <button type="button" className="quiet" aria-label="Dismiss talk key warning" title="Dismiss" onClick={(event) => {
+        if (document.activeElement === event.currentTarget) talkButton.current?.focus();
+        setTalkFocusWarningDismissed(true);
+        platform.credentials.writePreference(talkFocusWarningKey, 'dismissed');
+      }}>
+        <Glyph name="close" />
+      </button>
+    </p>
+  ) : null;
+
   return (
     <section aria-label="Voice" className={`voice phase-${state.phase}${state.transmitting && !silenced ? ' sending' : ''}${strip ? ' strip' : ''}`}>
       {/* Who is in voice on top, and below it where you are and the controls
-          (issue #587). The browser's talk-key warning sits above the controls
-          until dismissed. The dock sits on the window's bottom edge, so a
+          (issue #587). The browser's talk-key warning, until dismissed, sits
+          beside the state line, or above the controls in the phone's strip
+          (issue #2691). The dock sits on the window's bottom edge, so a
           roster that grows, or a longer status, moves the strip's top and
           leaves the controls where they were. The phone's strip keeps its
           controls in one row (issue #1028). */}
@@ -707,25 +726,23 @@ export function VoicePanel({
           <Roster channel={rosterChannel ?? undefined} mayModerate={mayModerateRoster} reserve={inVoice} roster={roster} people={people} viewer={viewer} viewerName={viewerName} elsewhere={elsewhere} ownSilence={ownSilence} speaking={speaking} liveStreams={liveStreams} volumes={inVoice ? state.volumes : noVolumes} />
         )}
         {awayLine}
-        {browser && inVoice && talkLine && !talkFocusWarningDismissed ? (
-          <p className="hint talk-focus-warning">
-            <span>Focus this tab to use the talk key.</span>
-            <button type="button" className="quiet" aria-label="Dismiss talk key warning" onClick={(event) => {
-              if (document.activeElement === event.currentTarget) talkButton.current?.focus();
-              setTalkFocusWarningDismissed(true);
-              platform.credentials.writePreference(talkFocusWarningKey, 'dismissed');
-            }}>Dismiss</button>
-          </p>
-        ) : null}
+        {strip ? focusWarning : null}
         <div className="voice-row">
           {stripOpens !== null ? (
             <StripState phase={state.phase} channel={state.channel} camera={state.cameraTrack !== 'none'} sending={talkSending(state, silenced)} onOpen={stripOpens} />
           ) : (
             <div className="voice-state">
-              <p className="voice-phase">
-                {phaseLabel[state.phase]}
-                {where}
-              </p>
+              {/* The talk-key warning is on the state's own line, beside it
+                  where there is room, so that it costs the dock no line of its
+                  own (issue #2691: a 900 px window watching a share under the
+                  desktop app's strip had no room for one). */}
+              <div className="voice-phase-line">
+                <p className="voice-phase">
+                  {phaseLabel[state.phase]}
+                  {where}
+                </p>
+                {focusWarning}
+              </div>
               {/* Outside voice, "microphone off" appears only in the Watch only hint. */}
               {inVoice ? <VoiceStatus state={listenOnly === state.listenOnly ? state : { ...state, listenOnly }} /> : null}
             </div>
