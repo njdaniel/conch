@@ -5,7 +5,7 @@
 // the Channels view, one row a channel (issue #929).
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChannelList, voiceName, voiceOrder } from './ChannelList';
+import { ChannelList, useSidebarSpeakers, voiceName, voiceOrder } from './ChannelList';
 import { longPressMs } from './MessageMenu';
 import type { ChannelV0 } from './schema/channel';
 
@@ -275,6 +275,51 @@ describe('who is in voice', () => {
   it('folds after five with how many more', () => {
     render(listed({ 3: [10, 11, 12, 13, 14, 15, 16] }));
     expect(rows('game-night')).toEqual(['alice', 'bob', 'carol', 'dave', 'erin', '+2 more']);
+  });
+
+  it('counts speakers folded into the last row without moving the named rows', () => {
+    function Room({ speakers }: { readonly speakers: ReadonlySet<number> }) {
+      useSidebarSpeakers(3, 7, speakers);
+      return listed({ 3: [10, 11, 12, 13, 14, 15, 16] });
+    }
+    const view = render(<Room speakers={new Set([15])} />);
+    const fold = within(inVoice('game-night')).getByRole('button', { name: '+2 more, 1 speaking' });
+    // Said in the row's name: the row's text, and so its size, is as it was.
+    expect(rows('game-night')).toEqual(['alice', 'bob', 'carol', 'dave', 'erin', '+2 more']);
+    view.rerender(<Room speakers={new Set()} />);
+    expect(within(inVoice('game-night')).getByRole('button', { name: '+2 more' })).toBe(fold);
+  });
+
+  // Issue #2692: a speaker's row in the joined room says so in its name and
+  // rings its dot (the li's class); its content, a sharer's LIVE pill
+  // included, is as it was, so nothing in the narrow column moves or is
+  // covered. A room this page has not joined has no speaker activity.
+  it('marks a sharer who speaks without changing the row\'s content', () => {
+    function Rooms({ speakers }: { readonly speakers: ReadonlySet<number> }) {
+      useSidebarSpeakers(3, 7, speakers);
+      return (
+        <ChannelList
+          channels={channels}
+          selected="general"
+          unread={new Map()}
+          occupancy={new Map([[3, { count: 2, people: [10, 11], sharing: [11] }], [2, { count: 1, people: [12] }]])}
+          voiceNames={names}
+          viewer={7}
+          onOpen={() => undefined}
+        />
+      );
+    }
+    const view = render(<Rooms speakers={new Set()} />);
+    const sharer = within(inVoice('game-night')).getByRole('button', { name: 'bob, sharing their screen' });
+    const quiet = sharer.innerHTML;
+    expect(sharer.closest('li')?.classList.contains('speaking')).toBe(false);
+    view.rerender(<Rooms speakers={new Set([11, 12])} />);
+    expect(within(inVoice('game-night')).getByRole('button', { name: 'bob, sharing their screen, speaking' })).toBe(sharer);
+    expect(sharer.closest('li')?.classList.contains('speaking')).toBe(true);
+    expect(sharer.innerHTML).toBe(quiet);
+    expect(within(inVoice('game-night')).getByRole('button', { name: 'alice' }).closest('li')?.classList.contains('speaking')).toBe(false);
+    const elsewhere = within(screen.getByRole('list', { name: 'In voice in #book-club' })).getByRole('button', { name: 'carol' });
+    expect(elsewhere.closest('li')?.classList.contains('speaking')).toBe(false);
   });
 
   it('shows all five when there are no more than five', () => {
