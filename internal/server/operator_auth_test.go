@@ -665,6 +665,7 @@ var reauthDecisions = map[string]reauthDecision{
 	"DELETE /v1/notifications/channels/{channel_id}":                                       {reauthNone, "a person returns a channel's notification settings to the defaults for their own sign-in (issue #1831): no grant"},
 	"PUT /v1/blocks/{principal_id}":                                                        {reauthNone, "a person blocks someone on their own list (issue #1832): a preference, no grant, and nothing another person can see"},
 	"DELETE /v1/blocks/{principal_id}":                                                     {reauthNone, "a person unblocks someone on their own list (issue #1832): no grant"},
+	"PUT /v1/voice/preferences":                                                            {reauthNone, "a person sets how loud others play for them, zero being a mute (issue #2630): a preference, no grant, and nothing another person can see"},
 	"POST /v1/push/registrations":                                                          {reauthNone, "a person registers their own sign-in for push (issue #1714): no grant, and the target is write-only"},
 	"PUT /v1/push/registrations/{id}":                                                      {reauthNone, "a person replaces the target of their own sign-in's registration (issue #1714): no grant"},
 	"DELETE /v1/push/registrations/{id}":                                                   {reauthNone, "a person ends their own sign-in's registration (issue #1714): no grant"},
