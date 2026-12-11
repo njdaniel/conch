@@ -28,6 +28,14 @@ export function useMayModerateIn(channel: string | null, viewed: string | null, 
   return standing.human && (standing.operator || channels.find((c) => c.name === channel)?.manages === true);
 }
 export type ModerationOperation = 'kickVoice' | 'banMember' | 'unbanMember' | 'removeMessage' | 'removeOwnMessage';
+const moderationActionLabels: Readonly<Record<ModerationOperation, string>> = {
+  kickVoice: 'Remove from voice',
+  banMember: 'Ban from channel',
+  unbanMember: 'Unban',
+  removeMessage: 'Remove message',
+  removeOwnMessage: 'Remove message',
+};
+
 export function moderationQuestion(op: ModerationOperation, name: string, channel: string): string {
   switch (op) {
     case 'kickVoice': return `Remove ${name} from voice in #${channel} now. They can rejoin; chat access is unchanged.`;
@@ -62,7 +70,7 @@ export function ModerationConfirm({ op, id, name, channel, onClose, onDone, onUn
     <p>{moderationQuestion(op, name, channel)}</p>
     {line === null ? null : <p role="status">{line}</p>}
     <div className="actions">
-      {!done ? <button type="button" disabled={busy} onClick={() => void save()}>{line === null ? 'Confirm' : 'Retry'}</button> : null}
+      {!done ? <button type="button" className="danger" disabled={busy} onClick={() => void save()}>{line === null ? moderationActionLabels[op] : 'Retry'}</button> : null}
       <button ref={cancel} type="button" disabled={busy} onClick={onClose}>{done ? 'Close' : 'Cancel'}</button>
     </div>
   </div>;
