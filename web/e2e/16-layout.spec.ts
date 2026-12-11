@@ -11,11 +11,15 @@ import { build } from 'vite';
 import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
 import { listChannelsResponse, type PutChannelMemberRequestV1 } from '../src/schema/channel';
 import { voiceOccupancyV1, voicePresenceV2, type VoiceOccupancyV1, type VoicePresenceV2 } from '../src/schema/voice';
-import { accountPassword, channelButton, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phoneSizes, showView, signIn, signInWithPassword, statusLine, test } from './fixtures';
+import { createCredentialResponseV1, createPrincipalResponse, openDMResponseV1, redeemInviteResponseV1 } from '../src/schema/generated';
+import {
+  accountPassword, channelButton, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phoneSizes,
+  showView, signIn, signInWithPassword, statusLine, test,
+} from './fixtures';
 import { runV1 } from '../src/schema/run';
-import { openDMResponseV1, redeemInviteResponseV1 } from '../src/schema/generated';
-import { attach, makeMemberLink, openSession, post, reply } from './api';
-import { call, ok, type World } from './world';
+import { attach, history, makeChannel, makeMemberLink, memberOf, openSession, post, reply } from './api';
+import { busyHistoryCount, enrollPassword, frameDesktopDm, openDesktopSignIn, seedBusyHistory, signInDesktop } from './ui-pass/client';
+import { call, ok, principalId, type World } from './world';
 
 const sizes: readonly (readonly [string, BrowserContextOptions])[] = [
   ...phoneSizes,
@@ -23,6 +27,93 @@ const sizes: readonly (readonly [string, BrowserContextOptions])[] = [
   ['1440×900', { viewport: { width: 1440, height: 900 } }],
   ['1440×900 at 200%', { viewport: { width: 720, height: 450 }, deviceScaleFactor: 2 }],
 ];
+
+test('P2716 the desktop capture shows the server and password account with desktop copy', async ({ meet, secrets, world }) => {
+  const name = `capture-carol-${Date.now().toString(36)}`;
+  const { principal } = await ok(world, world.tokens.operator, 'POST', '/v0/principals', createPrincipalResponse, {
+    kind: 'human', name,
+  });
+  const { token } = await ok(world, world.tokens.operator, 'POST', `/v1/principals/${String(principal.id)}/credentials`,
+    createCredentialResponseV1, { label: 'desktop capture' });
+  const initial = { id: principal.id, name, token };
+  const addSecret = (secret: string) => { secrets.push(secret); };
+  addSecret(token);
+  const other = { id: await principalId(world, world.tokens.nick), name: 'nick-test', token: world.tokens.nick };
+  await makeChannel(world, name);
+  await memberOf(world, name, initial.id, true);
+  await memberOf(world, name, other.id, true);
+
+  const options = { viewport: { width: 1215, height: 900 } };
+  const { page: signedOut } = await meet(options);
+  await openDesktopSignIn(signedOut, world);
+  const card = signedOut.getByRole('main');
+  await expect(card.getByText(world.origin, { exact: true })).toBeVisible();
+  await expect(card.locator('.version')).toBeVisible();
+  await drawDesktopStrip(signedOut, { origin: world.origin });
+  const outStrip = signedOut.locator('.desktop-bar');
+  const host = new URL(world.origin).host;
+  await expect(outStrip.locator('.desktop-bar-host')).toHaveText(host);
+  await expect(outStrip.locator('.desktop-bar-account')).toHaveText('not signed in yet');
+  await expect(card.getByRole('link', { name: 'Get the app' })).toHaveCount(0);
+  await expect(card.getByRole('checkbox', { name: 'Keep me signed in on this computer' })).toBeChecked();
+  await expect(card.getByRole('status', { name: 'Staying signed in' })).toContainText('system keyring');
+  await expect(card.getByRole('link', { name: 'How staying signed in works' })).toBeVisible();
+
+  await signIn(signedOut, world, initial.token, initial.name);
+  await openChannel(signedOut, name);
+  const refusal = await frameDesktopDm(signedOut, world, initial.token);
+  expect(refusal).toContain('HTTP 403. own_sign_in_required');
+  // Since #2687 the DM inbox explains why it is unavailable instead of
+  // vanishing: a credential without its own sign-in sees the reason.
+  await expect(signedOut.getByRole('navigation', { name: 'Direct messages' }).getByRole('status'))
+    .toContainText('Direct messages are unavailable here.');
+  await signedOut.close();
+
+  const enrolled = await enrollPassword(world, initial, addSecret);
+  expect((await call(world, initial.token, 'GET', '/v1/whoami')).status).toBe(401);
+  // Carol's browser is still absent. The capture can seed from the rotation.
+  await seedBusyHistory(world, name, other, enrolled);
+  const seeded = await history(world, other.token, name);
+  expect(seeded.map((message) => message.author_id)).toEqual(
+    Array.from({ length: busyHistoryCount }, (_, index) => index % 2 === 0 ? enrolled.id : other.id),
+  );
+
+  const { page } = await meet(options);
+  const logins: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/v1/login') logins.push(request.method());
+  });
+  const carol = await signInDesktop(page, world, enrolled, addSecret);
+  expect(logins).toEqual(['POST']);
+  await openChannel(page, name);
+  await drawDesktopStrip(page, { origin: world.origin, account: name });
+  const strip = page.locator('.desktop-bar');
+  await expect(statusLine(page).locator('.status-server')).toHaveText(world.origin);
+  await expect(statusLine(page).locator('.status-who')).toHaveText(name);
+  await expect(strip.locator('.desktop-bar-host')).toHaveText(host);
+  await expect(strip.locator('.desktop-bar-account')).toHaveText(name);
+  await expect(strip).toBeInViewport({ ratio: 1 });
+  await expectFits(page, 'desktop capture');
+
+  await expect(page.locator('.desktop-app-banner')).toHaveCount(0);
+  const inbox = page.getByRole('navigation', { name: 'Direct messages' });
+  await expect(inbox.getByLabel('Who can message me')).toHaveValue('everyone');
+  // Make the inbox initially clipped by Channels, as it is in a long list.
+  await inbox.evaluate((nav) => {
+    const panel = nav.closest<HTMLElement>('.channels');
+    if (panel === null) throw new Error('No Channels scroller');
+    panel.style.maxHeight = `${String(Math.ceil(nav.getBoundingClientRect().height) + 20)}px`;
+    nav.style.marginTop = '20rem';
+  });
+  await expect(inbox).not.toBeInViewport();
+  expect(await frameDesktopDm(page, world, carol.token)).toBeUndefined();
+  await expect(inbox).toBeInViewport({ ratio: 1 });
+  await page.getByRole('button', { name: /^Settings(?:, signed in as .+)?$/ }).click();
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  await expect(settings.getByRole('region', { name: 'Sign out' })).toContainText('Sign out ends this sign-in in this app.');
+  await expect(settings.getByText(/every tab of this browser/)).toHaveCount(0);
+  await expect(settings.getByRole('link', { name: 'Get the desktop app' })).toHaveCount(0);
+});
 
 // Issue #1931: a layout probe using the shipped stylesheet, without LiveKit.
 // The conversation's intrinsic height exceeds the column: only a compact
