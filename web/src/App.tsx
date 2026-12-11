@@ -172,6 +172,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const [attempt, setAttempt] = useState(0);
   // Why the last sign out everywhere did not happen, shown in the lobby.
   const [everywhereFailed, setEverywhereFailed] = useState<string | null>(null);
+  // A sign-out is on its way: a password change waits for it (issue #2706).
+  const [signingOutNow, setSigningOutNow] = useState(false);
   // The invite a person chose to sign in instead of using (issue #713): its
   // channels and who sent it, so the lobby can say if the account they
   // signed in to is not in them. Signing in uses nothing of an invite.
@@ -1213,15 +1215,27 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     await leaveVoice();
     await releaseAgents();
   }, [releaseAgents]);
-  const signOut = useCallback(() => {
+  // expected is the credential a question from Your sign-ins named (issue
+  // #2706). It is checked before anything is released: held still, and no
+  // password change out (the page does not offer one meanwhile). If not, the
+  // person is asked again, and nothing is ended or released. A labelled
+  // question with no mark is never answered with a revoke.
+  const signOut = useCallback((expected?: api.CredentialMark | null) => {
     if (signingOut.current) return;
+    if (expected !== undefined && (expected === null || !api.credentialIsStill(expected))) {
+      setEverywhereFailed(signInReplaced);
+      return;
+    }
     signingOut.current = true;
+    setSigningOutNow(true);
+    setEverywhereFailed(null);
     // The session is ended first, and waited for: the request needs the
     // credential that signing out revokes, and the revoke ends the session.
     void releaseSession()
       .then(() => api.signOut(principalId ?? undefined))
       .then((told) => {
         signingOut.current = false;
+        setSigningOutNow(false);
         forgetChannel();
         dispatchAuth({ type: 'signOut', notice: told ? null : 'untold' });
       });
@@ -1234,9 +1248,11 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const signOutEverywhere = useCallback(() => {
     if (signingOut.current || principalId === null) return;
     signingOut.current = true;
+    setSigningOutNow(true);
     setEverywhereFailed(null);
     void leaveVoice().then(() => api.signOutEverywhere(principalId)).then((result) => {
       signingOut.current = false;
+      setSigningOutNow(false);
       if (result.ok) {
         forgetChannel();
         dispatchAuth({ type: 'signOut', notice: 'everywhere' });
@@ -1847,7 +1863,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
             if (api.continueAsOperator()) dispatchAuth({ type: 'continue' });
             else dispatchAuth({ type: 'failed', failure: 'invalid' });
           }}
-          onSignOut={signOut}
+          onSignOut={() => {
+            signOut();
+          }}
         />
       );
     case 'signedIn':
@@ -2058,7 +2076,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                   <AccountNotices state={accountNotices} />
                   {/* A server that predates passwords says nothing of them. */}
                   {auth.principal.auth === undefined ? null : (
-                    <PasswordSettings who={auth.principal} insecure={needsHttps(origin)} onChanged={refreshWho} onUnauthorized={onUnauthorized} />
+                    <PasswordSettings who={auth.principal} insecure={needsHttps(origin)} held={signingOutNow ? 'Signing out. The password cannot change meanwhile.' : null} onChanged={refreshWho} onUnauthorized={onUnauthorized} />
                   )}
                 </>
               ) : null}
@@ -2066,8 +2084,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           }
           {...(visit === null
             ? {
-                signIns: (endThis: () => void) => (
+                signIns: (endThis: (label: string, mark: api.CredentialMark | null) => void) => (
                   <YourSignIns
+                    accountName={auth.principal.name}
                     onEndThis={endThis}
                     onUnauthorized={onUnauthorized}
                     // Add a device is a member's alone (design §6.2): an
@@ -2395,6 +2414,11 @@ function administrationLine(who: WhoAmIResponseV1, channels: readonly { readonly
   if (managed.length > 0) return `You manage ${channelWords(managed)}.`;
   return 'You are a member.';
 }
+
+// signInReplaced says why ending this browser's sign-in from Your sign-ins
+// did nothing: the credential the question named changed after it was asked
+// (issue #2706).
+const signInReplaced = 'This sign-in changed after you were asked, as a password change does. Nothing was ended: ask again from Your sign-ins.';
 
 // passwordRefusal is the line shown for a refused password sign-in. Every
 // wrong name or password is the server's one answer, and the page's too.
