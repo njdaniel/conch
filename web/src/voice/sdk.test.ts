@@ -137,6 +137,9 @@ interface Stub {
   // browser leaves the capture as it was when constrained (it may).
   rids: string[];
   ignoreConstraints: boolean;
+  // The browser LiveKit's getBrowser names (#2752: Firefox's sender does not
+  // hold a lower choice); none by default.
+  browser: string | undefined;
   // When set, the next picker waits for the test to answer it (issue #1659).
   pickGate: Deferred<undefined> | null;
   // Issue #658: the captures made, what each restart was asked for, when set
@@ -281,6 +284,7 @@ const state = vi.hoisted((): Stub => {
     captured: { width: 1920, height: 1080, frameRate: 30 },
     rids: ['q', 'h'],
     ignoreConstraints: false,
+    browser: undefined,
     pickGate: null,
     medias: [],
     restarts: [],
@@ -747,6 +751,7 @@ vi.mock('livekit-client', () => {
       return pending.promise.then(captured);
     },
     getLogger: () => state.logger,
+    getBrowser: () => (state.browser === undefined ? undefined : { name: state.browser }),
     supportsAudioOutputSelection: () => state.outputSelection,
     // The SDK's own setLogLevel persists the level; the adapter must not call it.
     setLogLevel: () => {
@@ -850,6 +855,7 @@ beforeEach(() => {
   state.pending.clear();
   state.owners.clear();
   state.captured = { width: 1920, height: 1080, frameRate: 30 };
+  state.browser = undefined;
   state.medias.length = 0;
   state.restarts.length = 0;
   state.restart = null;
@@ -2630,6 +2636,95 @@ describe('sharing a screen', () => {
       expect(top()).toBe(quality.frameRate);
     }
     expect(apply).not.toHaveBeenCalled();
+    await room.close();
+  });
+
+  it('keeps a live capture\'s uncapped dimensions uncapped, also when another cap rises', async () => {
+    const room = await connected();
+    await room.pickScreen({ resolution: '1080p', frameRate: 30 });
+    await room.publishScreen();
+    const track = state.screenTracks[0];
+    if (track === undefined) throw new Error('no screen track');
+    // A capture held with a size ideal and no size cap, as getDisplayMedia
+    // leaves one.
+    const uncapped = { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { max: 30 } };
+    track.mediaStreamTrack.constraints.push(uncapped);
+    const apply = vi.spyOn(track.mediaStreamTrack, 'applyConstraints');
+    await room.setShareQuality({ resolution: '720p', frameRate: 60 });
+    expect(apply).toHaveBeenCalledExactlyOnceWith({ width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { max: 60 } });
+    apply.mockClear();
+    await room.setShareQuality({ resolution: 'source', frameRate: 15 });
+    expect(apply).not.toHaveBeenCalled();
+    // Nothing capped at all: nothing to raise.
+    track.mediaStreamTrack.constraints.push({});
+    await room.setShareQuality({ resolution: 'source', frameRate: 60 });
+    expect(apply).not.toHaveBeenCalled();
+    await room.close();
+  });
+
+  // The capture is published while Auto's size probe constrains it: the
+  // probe's constraint is exact, and the cap after it is the published
+  // capture's, which only rises (#2752).
+  it('reads whether the capture is sent at each constraint, not once before Auto\'s probe', async () => {
+    state.captured = { width: 2560, height: 1440, frameRate: 60 };
+    const room = await connected();
+    await room.pickScreen({ resolution: '720p', frameRate: 30 });
+    const track = state.screenTracks[0];
+    if (track === undefined) throw new Error('no screen track');
+    const sender = track.sender;
+    track.sender = undefined;
+    const original = track.mediaStreamTrack.applyConstraints;
+    track.mediaStreamTrack.applyConstraints = (constraints) => {
+      track.sender = sender;
+      return original(constraints);
+    };
+    await room.setShareQuality({ resolution: 'auto', frameRate: 30 });
+    expect(track.mediaStreamTrack.constraints).toEqual([
+      { width: { max: 1280 }, height: { max: 720 }, frameRate: { max: 30 } },
+      { width: { max: 3840 }, height: { max: 2160 }, frameRate: { max: 30 } },
+    ]);
+    expect(room.settled({ resolution: 'auto', frameRate: 30 })).toEqual({ resolution: '1080p', frameRate: 30 });
+    await room.close();
+  });
+
+  // A window shared at 720p while it was smaller than 720p is sent unscaled;
+  // when it grows, the sender is fitted again rather than sending it whole
+  // above the choice (#2752).
+  it('fits the sender again when a live capture grows past a lower choice', async () => {
+    vi.useFakeTimers();
+    try {
+      state.ignoreConstraints = true;
+      const room = await connected();
+      await room.pickScreen({ resolution: '1080p', frameRate: 30 });
+      await room.publishScreen();
+      const track = state.screenTracks[0];
+      if (track === undefined) throw new Error('no screen track');
+      track.settings = { width: 640, height: 360, frameRate: 30 };
+      await room.setShareQuality({ resolution: '720p', frameRate: 30 });
+      expect(track.sender?.parameters.encodings.at(-1)?.scaleResolutionDownBy).toBe(1);
+      track.settings = { width: 1920, height: 1080, frameRate: 30 };
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(track.sender?.parameters.encodings.at(-1)).toMatchObject({ maxFramerate: 30, scaleResolutionDownBy: 1.5 });
+      await room.close();
+    } finally {
+      vi.useRealTimers();
+      // Not reset between tests.
+      state.ignoreConstraints = false;
+    }
+  });
+
+  // On Firefox, LiveKit's dynacast restores a layer's publish-time scale when
+  // a viewer takes it again, so the capture itself carries a lower choice.
+  it('caps a live capture to a lower choice on Firefox', async () => {
+    state.browser = 'Firefox';
+    const room = await connected();
+    await room.pickScreen({ resolution: '1080p', frameRate: 30 });
+    await room.publishScreen();
+    const track = state.screenTracks[0];
+    if (track === undefined) throw new Error('no screen track');
+    const apply = vi.spyOn(track.mediaStreamTrack, 'applyConstraints');
+    await room.setShareQuality({ resolution: '720p', frameRate: 15 });
+    expect(apply).toHaveBeenCalledExactlyOnceWith({ width: { max: 1280 }, height: { max: 720 }, frameRate: { max: 15 } });
     await room.close();
   });
 

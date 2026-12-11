@@ -33,9 +33,11 @@ interface ToneWindow {
   readonly speakers: Tones;
   readonly share: Tones;
   // When the window was read, in ms of the watcher's performance clock, and
-  // the watcher's inbound audio then: the share's sound and the sharer's
-  // microphone. Diagnostics, asserted on nowhere.
+  // the watcher's inbound audio as last sampled at or before then (inboundAt,
+  // same clock): the share's sound and the sharer's microphone. Sampled apart
+  // from the windows (readShareTones). Diagnostics, asserted on nowhere.
   readonly at?: number;
+  readonly inboundAt?: number;
   readonly inbound?: { readonly share?: InboundAudio; readonly mic?: InboundAudio };
 }
 
@@ -224,18 +226,39 @@ export async function readShareTones(page: Page, duration: number): Promise<Tone
         }
         return found;
       };
+      // The counters are sampled on their own loop, so that a slow stats read
+      // never delays a window's PCM read or its pairing with the speakers, nor
+      // widens the gaps between windows. Each window is given the last sample
+      // at or before it once the windows are done. A failed read is skipped.
+      const samples: { readonly at: number; readonly inbound: NonNullable<ToneWindow['inbound']> }[] = [];
+      const control = { sampling: true };
+      const sampler = (async () => {
+        while (control.sampling) {
+          const at = Math.round(performance.now());
+          const counters = await inbound().catch(() => undefined);
+          if (counters !== undefined) samples.push({ at, inbound: counters });
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      })();
       // Let the analyser fill one window before comparing it to the speakers.
       await new Promise((resolve) => setTimeout(resolve, 400));
       const end = performance.now() + duration;
-      for (;;) {
-        analyser.getFloatTimeDomainData(pcm);
-        const at = Math.round(performance.now());
-        // A stats read that fails leaves the window without them.
-        const counters = await inbound().catch(() => undefined);
-        windows.push({ ...await voiceTestMeasureWindow(btoa(String.fromCharCode(...bytes))), at, ...(counters === undefined ? {} : { inbound: counters }) });
-        if (performance.now() >= end) return windows;
-        await new Promise((resolve) => setTimeout(resolve, 150));
+      try {
+        for (;;) {
+          analyser.getFloatTimeDomainData(pcm);
+          const at = Math.round(performance.now());
+          windows.push({ ...await voiceTestMeasureWindow(btoa(String.fromCharCode(...bytes))), at });
+          if (performance.now() >= end) break;
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        }
+      } finally {
+        control.sampling = false;
+        await sampler;
       }
+      return windows.map((w) => {
+        const sample = samples.findLast((s) => s.at <= (w.at ?? 0));
+        return sample === undefined ? w : { ...w, inboundAt: sample.at, inbound: sample.inbound };
+      });
     } finally {
       await context.close();
     }
