@@ -5763,6 +5763,7 @@ button.link {
 
     .call-single-share .watched-share .share-detail-separator {
       display: inline;
+      white-space: pre;
     }
 
     .call-single-share .watched-share .share-stop {
@@ -6311,13 +6312,15 @@ button.link {
   }
 
   /* Stop watching (#2694) makes the header a 44 px row, taller than the
-     one-line title beside it. The header's padding and the picture give that
-     height back, so the controls still start inside the short stage. */
+     one-line title beside it. In the focused tile with company the header's
+     padding and the picture give that height back, so the controls still
+     start inside the short stage (P2618). A lone tile, a strip tile and the
+     compact thumbnail keep their pictures. */
   .watched-share .share-head {
     padding-bottom: 0;
   }
 
-  .centre:has(> .stage:not(:empty)) .watched-share .share-frame video {
+  .centre:has(> .stage:not(:empty)) .call-grid > .main > .watched-share .share-frame video {
     max-height: calc(18vh - 1rem);
   }
 }
