@@ -261,6 +261,11 @@ export type ShareSurface = 'monitor' | 'window' | 'browser';
 export interface Room extends ShareRoom, CameraRoom {
   // The local participant's ID on this connection, assigned by LiveKit.
   participantSid?: () => string | undefined;
+  // When LiveKit says this connection joined, in whole seconds since the
+  // epoch, as it gives the local participant; undefined until it is joined.
+  joinedAt?: () => number | undefined;
+  // Whether another connection with that LiveKit identity is in the room.
+  hasRemoteParticipant?: (identity: string) => boolean;
   // The dock reads these track-scoped sources only while diagnostics is open.
   diagnosticsSources?: () => readonly DiagnosticsSource[];
   // Resolves once the room is joined and, when publish is set, the
@@ -365,6 +370,25 @@ export interface Room extends ShareRoom, CameraRoom {
   close: () => Promise<void>;
 }
 
+// Departure is the connection this page last left voice from, by Leave voice
+// (issue #2681): the channel's id and that connection's joined_at exactly as
+// presence showed it while this page was in voice. Presence lists the leaver
+// until the poller's next pass; the page drops exactly that listing, and
+// nothing else. There is one only when this page was the person's only
+// connection that presence could show (no other p<id> or p<id>.view in the
+// room), so the listing it drops is never another device's.
+export interface Departure {
+  readonly channel: number;
+  readonly joinedAt: string;
+}
+
+// joinedIn says whether a joined_at from presence falls in the given whole
+// second since the epoch, which is all LiveKit gives the browser's SDK.
+function joinedIn(joinedAt: string, second: number): boolean {
+  const at = Date.parse(joinedAt);
+  return !Number.isNaN(at) && Math.floor(at / 1000) === second;
+}
+
 export type Phase = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'unavailable' | 'stopped';
 
 export interface VoiceState {
@@ -386,6 +410,13 @@ export interface VoiceState {
   // The desktop's screen companion (issue #1581): connected as p<id>.screen,
   // which publishes a screen and nothing else and subscribes to no voice.
   readonly companion: boolean;
+  // The connection this page last left voice from; null in voice, after any
+  // other end, or when it cannot be told from another device (issue #2681).
+  readonly departed: Departure | null;
+  // Whether, as this page left voice, the room held another connection of
+  // the person's that presence shows as them: whoever presence lists for
+  // the person then is in voice on another device (issue #2681).
+  readonly besideOnLeave: boolean;
   // Why the grant for it was refused, or null (the words are in why).
   readonly companionRefusal: CompanionGrantError | null;
   // Why this desktop cannot share a screen, as the grant said (issue #1580):
@@ -717,6 +748,8 @@ export const initialVoice: VoiceState = {
   phase: 'idle',
   channel: null,
   participantSid: undefined,
+  departed: null,
+  besideOnLeave: false,
   why: null,
   mode: 'open',
   muted: false,
@@ -832,6 +865,26 @@ export class VoiceClient {
   // room, and presence alone cannot tell a stopped share from a renewal
   // (issue #1930).
   private listedSinceJoin = false;
+  // This person's listing in the joined channel's presence while it is this
+  // room's connection (issue #2681): what a Leave voice names as departed.
+  private ownListing: Departure | null = null;
+  // The last presence document given on this connection after LiveKit had
+  // answered its join, and that connection's number (issue #2681). Presence
+  // says nothing more until something changes, so the listing is read from
+  // it again when the join becomes connected. A document read before the
+  // answer (the page's own replay of the roster at a join, or a frame from
+  // before a quick rejoin) or on another connection (before a renewal, or
+  // across a reconnect) is never this connection's.
+  private lastPresence: { readonly doc: VoicePresence; readonly connection: number } | null = null;
+  // Counts connections: a new room, a reconnect, a drop, a leave and a join
+  // each begin another.
+  private connection = 0;
+  // The person's joined_at as the last document given showed it, whoever's
+  // connection it was; and, to the millisecond, those of connections this
+  // page has ended. A listing presence still shows from one of those is not
+  // the next connection's, even in the same second.
+  private seenListing: string | null = null;
+  private retired: readonly string[] = [];
   // ending holds one timer per watched publisher whose stream presence showed
   // gone before it had listed this person (follow): the watch ends when the
   // timer fires, unless this person's room goes first, a renewal, when the
@@ -1011,11 +1064,14 @@ export class VoiceClient {
     this.camera.reset();
     // A new join is listed afresh (follow).
     this.listedSinceJoin = false;
+    this.newConnection();
     // Joining is the person's own choice: a microphone missing before is
     // asked for again, as chosen.
     this.set({
       phase: 'connecting',
       channel,
+      departed: null,
+      besideOnLeave: false,
       why: null,
       reportNote: null,
       watchOnly: options.watchOnly === true || companion,
@@ -1745,6 +1801,42 @@ export class VoiceClient {
     this.cameraClaims = holders;
     this.room?.setCameras(holders);
     this.follow(new Set(streams.map((s) => s.principal)), this.me !== null && roster.some((o) => o.principal === this.me));
+    const listed = this.me === null || this.state.companion ? undefined : roster.find((o) => o.principal === this.me);
+    if (listed !== undefined) this.seenListing = listed.joinedAt;
+    const answered = this.room?.joinedAt?.() !== undefined && this.state.phase !== 'reconnecting';
+    this.lastPresence = answered ? { doc: p, connection: this.connection } : null;
+    this.recordListing();
+  }
+
+  // newConnection begins another connection (issue #2681): nothing read on
+  // the last one is this one's listing, and the listing presence last showed
+  // for the person, if it was theirs here, belongs to a connection that has
+  // ended, or to another device, and is never named as this page's.
+  private newConnection(): void {
+    this.connection++;
+    this.ownListing = null;
+    this.lastPresence = null;
+    if (this.seenListing !== null && !this.retired.includes(this.seenListing)) this.retired = [...this.retired, this.seenListing].slice(-8);
+    this.seenListing = null;
+  }
+
+  // recordListing reads this person's listing from the last presence
+  // document. Presence shows one connection per person. It is this room's
+  // when its join falls in the second LiveKit gives this room; checked again
+  // at the leave, with the room's other connections (issue #2681). Only while
+  // connected: during a reconnect the room's list of other connections is
+  // empty, and its join second may be the previous connection's. The document
+  // that first lists the person often comes while the page is still
+  // connecting (the room is joined, the microphone not yet published), and
+  // nothing follows it until something changes: so it is read again when the
+  // join becomes connected. Not after a reconnect: what was read before it
+  // may be the previous connection's, and the next frame records it afresh.
+  private recordListing(): void {
+    const kept = this.lastPresence;
+    const p = kept !== null && kept.connection === this.connection ? kept.doc : null;
+    const own = p === null || this.state.companion || this.me === null || this.state.phase !== 'connected' ? undefined : occupants(p).find((o) => o.principal === this.me);
+    const second = this.room?.joinedAt?.();
+    this.ownListing = p !== null && own !== undefined && !this.retired.includes(own.joinedAt) && second !== undefined && joinedIn(own.joinedAt, second) ? { channel: p.channel_id, joinedAt: own.joinedAt } : null;
   }
 
   // follow keeps each watch on its publisher's stream, as the old single
@@ -1835,6 +1927,20 @@ export class VoiceClient {
   // read. A person leaving voice clears it.
   private async leaveVoice(keepNote: boolean, why: CompanionPageEnd = { kind: 'left' }): Promise<void> {
     const mine = ++this.attempt;
+    // What the leave names as departed is read as it is asked for, while the
+    // room is as the person saw it (issue #2681): the drain below takes the
+    // connection's events no more, and a reconnect during it, which empties
+    // the room's list of other connections, would go unseen. A companion is
+    // never the person presence lists, so its leave names no departure.
+    const leaving = this.room;
+    const me = this.me;
+    const besideOnLeave = !this.state.companion && me !== null && leaving !== null &&
+      [`p${String(me)}`, `p${String(me)}.view`].some((identity) => leaving.hasRemoteParticipant?.(identity) === true);
+    const listing = this.ownListing;
+    const joinedAt = leaving?.joinedAt?.();
+    // The listing is this connection's only if it still has the second
+    // LiveKit gives this room: a reconnect since then is another connection.
+    const departed: Departure | null = this.state.companion || besideOnLeave || this.state.phase !== 'connected' || listing === null || joinedAt === undefined || !joinedIn(listing.joinedAt, joinedAt) ? null : listing;
     // Stop reporting presence before the controls or the room are torn down.
     if (this.state.participantSid !== undefined) this.set({ participantSid: undefined });
     const companion = this.state.companion;
@@ -1866,6 +1972,7 @@ export class VoiceClient {
     const room = this.room;
     const left = this.channel;
     const viewer = this.state.viewer;
+    this.newConnection();
     this.room = null;
     this.channel = null;
     // The room's close starts here, before the page says it is out of voice,
@@ -1888,6 +1995,8 @@ export class VoiceClient {
     this.set({
       phase: 'idle',
       channel: null,
+      departed,
+      besideOnLeave,
       why: null,
       talking: false,
       transmitting: false,
@@ -2183,6 +2292,7 @@ export class VoiceClient {
     const companion = this.state.companion;
     const next: Next = companion && wanted.kind !== 'stop' ? { kind: 'stop', why: roomDeleted ? companionEnds.renewal : companionLost } : wanted;
     const mine = ++this.attempt;
+    this.newConnection();
     if (this.state.participantSid !== undefined) this.set({ participantSid: undefined });
     // The camera first, before anything else is done (S5): stopped and
     // released, or taken off this connection for the next.
@@ -2310,6 +2420,7 @@ export class VoiceClient {
     this.me = this.state.companion ? personOf(session.value.identity) : principalOf(session.value.identity.replace(/\.view$/, ''));
     const room = this.env.newRoom();
     this.room = room;
+    this.newConnection();
     // A room that failed after reporting speakers must not lend them to this one.
     this.forgetSpeakers();
     // Nor which shares had no preview layer (issue #2556): the new room judges
@@ -2325,6 +2436,14 @@ export class VoiceClient {
         if (mine !== this.attempt) return;
         // Nobody is heard while reconnecting; the resumed room reports afresh.
         this.forgetSpeakers();
+        // The listing recorded before is not trusted across a reconnect: the
+        // next frame while connected records it afresh (issue #2681). A
+        // signal resume keeps the connection's joined_at, so it is not
+        // retired; a document read before or during the reconnect is not
+        // used.
+        this.connection++;
+        this.ownListing = null;
+        this.lastPresence = null;
         this.set({ phase: 'reconnecting', participantSid: undefined, speaking: new Set() });
         this.applyBlock();
         // A signal-only resume that escalates to a full restart reports
@@ -2539,6 +2658,7 @@ export class VoiceClient {
     }
     this.connectedAt = this.now();
     this.set({ phase: 'connected', participantSid: room.participantSid?.(), why: null, listenOnly: !grant.can_publish, ...inUseOn(room) });
+    this.recordListing();
     this.applyBlock();
     // The microphone chosen, or its voice processing, changed while
     // connecting: the capture may have been made as it was, so it is made
