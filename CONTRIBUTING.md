@@ -58,7 +58,7 @@ scripts/dev-stack.sh down     # stop it; down --wipe also deletes its state
 
 ## Checks
 
-Run `make check` before you open a pull request. It runs gofmt, the invisible-character check, `go vet`, `golangci-lint`, `go test`, the schema compatibility check, the generated TypeScript check, the Go dependency gate, the deployment-script test, the Rust leg (`make rust-check`) and the web leg (`make web-check`). CI runs the same checks, with `go test -race`, and more:
+Run `make check` before you open a pull request. It runs gofmt, the invisible-character check, `go vet`, `golangci-lint`, `go test`, the schema compatibility check, the generated TypeScript check, the Go dependency gate, the deployment-script test, the Rust leg (`make rust-check`), the web leg (`make web-check`) and the desktop leg (`make desktop-check`). CI runs the same checks, with `go test -race`, and more:
 
 | If you change | Also run | CI job |
 | --- | --- | --- |
@@ -99,7 +99,7 @@ They are welcome, on the same terms as any other:
 
 ## Reporting bugs
 
-Use the [bug report form](https://github.com/njdaniel/conch/issues/new/choose). Leave out passwords, invite links and credentials (anything starting with `conch_`). If you are testing a running server, "Report a problem" in the web page and `conch report` collect the details for you ([Diagnostics](README.md#diagnostics)).
+Use the [bug report form](https://github.com/njdaniel/conch/issues/new/choose). Leave out passwords, invite links and credentials (anything starting with `conch_`). If you are testing a running server, "Report a problem" in the web page and `conch report` collect the details for you ([Diagnostics](docs/manual.md#diagnostics)).
 
 ## Reporting a security vulnerability
 

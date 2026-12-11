@@ -236,7 +236,7 @@ interface RowArrange {
 function ChannelRow({
   channel,
   index,
-  selected,
+  current,
   stop,
   unread,
   deciding,
@@ -261,7 +261,7 @@ function ChannelRow({
 }: {
   readonly channel: ChannelV0;
   readonly index: number;
-  readonly selected: string | null;
+  readonly current: boolean;
   readonly stop: string | null;
   readonly unread: number;
   readonly deciding: number;
@@ -559,7 +559,7 @@ function ChannelRow({
         }}
         tabIndex={channel.name === stop ? 0 : -1}
         aria-describedby={described.length === 0 ? undefined : described.join(' ')}
-        aria-current={channel.name === selected ? 'true' : undefined}
+        aria-current={current ? 'true' : undefined}
         onClick={() => {
           onOpen(channel.name);
         }}
@@ -700,6 +700,7 @@ function ChannelRow({
 export function ChannelList({
   channels,
   selected,
+  showCurrent = true,
   unread,
   decisions = noDecisions,
   feedShown = false,
@@ -723,6 +724,8 @@ export function ChannelList({
 }: {
   readonly channels: readonly ChannelV0[];
   readonly selected: string | null;
+  // A DM can cover the selected channel while its row stays in the same place.
+  readonly showCurrent?: boolean;
   // Each channel's unread count by name; a channel at 0 has no entry.
   readonly unread: ReadonlyMap<string, number>;
   // How many approvals wait for the viewer's decision in each channel, by
@@ -910,7 +913,7 @@ export function ChannelList({
       key={channel.id}
       channel={channel}
       index={indexOf.get(channel.name) ?? 0}
-      selected={selected}
+      current={showCurrent && channel.name === selected}
       stop={stop}
       unread={feedShown && channel.name === selected ? 0 : unread.get(channel.name) ?? 0}
       deciding={decisions.get(channel.id) ?? 0}

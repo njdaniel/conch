@@ -1,22 +1,24 @@
 # Conch for Android
 
-Each Conch release has an Android app for testers: `conch-android-<tag>.apk`,
-on the release page beside the desktop installers. It is a preview: the
-Android spike app (the M14 client, #1119, will replace it), signed with
-Conch's release key. It installs from the file (sideloading); it is not in
-Google Play.
+**Status: technical preview.** Releases that include Android provide
+`conch-android-<tag>.apk` beside the desktop installers. It is the signed
+preview for testing channel voice and camera. Install it from the file
+(sideloading). Google Play does not list the app. For chat, open your
+server’s `/app/` [in the browser](../pwa.md).
 
-You need Android 12 or newer and a Conch server reached over `https://`: the
-app refuses plain `http://`.
+You need Android 12 or newer and a compatible Conch server over
+`https://`. Start with the APK from the same published release your server
+runs.
 
 ## Download and verify
 
-From <https://github.com/njdaniel/conch/releases>, download
-`conch-android-<tag>.apk` and `checksums.txt` from the same release into one
-folder (for example `conch-android-v0.1.0-alpha.27.apk`). The checks below run
-on a computer. If you download on the phone, skip to [Install](#install): Android
-itself refuses an update signed with another key, but only a computer can
-check the first install.
+Find the latest tag on the [Releases page](https://github.com/njdaniel/conch/releases).
+Download `conch-android-<tag>.apk` and `checksums.txt` from the same release
+into one folder. For the checks below, replace `<tag>` with the release tag
+in the downloaded APK’s name and run the commands on a computer. Android
+checks that an update uses the installed app’s signing key. To verify the
+publisher on first install, check the APK on a computer before copying it to
+your phone.
 
 1. The checksum. `sha256sum` must print `OK` for the APK:
 
@@ -27,7 +29,7 @@ check the first install.
 2. The build provenance, with the GitHub CLI signed in. It must succeed:
 
    ```sh
-   tag=v0.1.0-alpha.27   # the tag of the APK you downloaded
+   tag='<tag>'
    gh attestation verify "conch-android-$tag.apk" --repo njdaniel/conch \
      --signer-workflow njdaniel/conch/.github/workflows/release.yml \
      --source-ref "refs/tags/$tag"
@@ -63,12 +65,11 @@ same from a computer.
 
 ## Update
 
-Install the next release's APK the same way, over the installed app. Every
-release has the same application ID, `com.gankbears.conch`, the same signing
-key and a larger version code, so Android updates it in place with no
-uninstall. The app keeps your sign-in in memory only, so sign in again after
-an update. **Settings → Apps → Conch Spike** shows the installed version (the
-release tag). Android refuses an older version over a newer one.
+Install the newer signed APK over the installed app. The release APKs
+share the application ID `com.gankbears.conch` and signing key. The newer
+version code lets Android update the app in place. Sign in again after the
+update because the preview keeps sign-ins in memory. **Settings → Apps →
+Conch Spike** shows the installed release tag. Android refuses downgrades.
 
 ## Uninstall
 
@@ -95,14 +96,16 @@ the release app, never over it. They are for development only: see
 
 ## For maintainers: the release key
 
+The release workflow checks each APK against the existing [certificate pin](../../mobile/android-release-cert.sha256).
+The following steps describe initial provisioning of that signing setup.
+
 The key is generated once and never replaced: an APK signed with another key
 cannot update an installed one, so **losing it means every tester must
 uninstall**. It lives on Nick's workstation, backed up offline (password
 manager plus an offline copy), and in the GitHub `release` environment.
-Until all of the below is done, every release fails, on purpose: the
-`android-release-guard` job lists each missing piece (the environment, its
-tag rule, its reviewer, the pinned fingerprint), and the `android-sign`
-job's signing step names any missing secret. Before the next tag:
+The `android-release-guard` job checks the environment, tag rule, reviewer
+and pinned fingerprint. The `android-sign` job checks for missing signing
+secrets. For initial provisioning:
 
 1. Create the `release` environment first (**Settings → Environments → New
    environment**, name `release`): a job naming an environment that does not
@@ -138,7 +141,7 @@ job's signing step names any missing secret. Before the next tag:
    gh secret set CONCH_ANDROID_KEY_PASSWORD --env release        # prompts
    ```
 
-4. Replace the placeholder line in `mobile/android-release-cert.sha256` with
+4. For initial provisioning, populate `mobile/android-release-cert.sha256` with
    the certificate's SHA-256 (`keytool -list -v -keystore "$ks" | grep SHA256:`)
    and merge that.
 

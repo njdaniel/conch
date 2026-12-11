@@ -1,8 +1,8 @@
 # Conch iOS spike (#1393 M5-A, #1394 M5-B, #1395 M5-C)
 
-A bare React Native 0.88.1 app (no Expo) for the iOS real-device experiment, under [ADR-016](../../../docs/adr/ADR-016-mobile-app.md) and [the design's section 7.2](../../../docs/design/mobile-app.md). M5-A is the scaffold, M5-B the logic (`src/logic/`, unit tested), and M5-C the app: sign-in, the channel list, Join, hold to talk, mute, deafen, open microphone, listen-only, diagnostics, and the native bridge for `AVAudioSession`. M5-D (this slice) adds the camera (`src/app/camera/`). It lives outside `make check` and `web/`.
+A bare React Native 0.88.1 app (no Expo) for the iOS real-device experiment, under [ADR-016](../../../docs/adr/ADR-016-mobile-app.md) and [the design's section 7.2](../../../docs/design/mobile-app.md). M5-A is the scaffold, M5-B the logic (`src/logic/`, unit tested), and M5-C the app: sign-in, the channel list, Join, hold to talk, mute, deafen, open microphone, listen-only, diagnostics, and the native bridge for `AVAudioSession`. M5-D (this slice) adds the camera (`src/app/camera/`). The spike has its own CI job outside the local `make check` target.
 
-**Status: first native verification is pending.** M5-C was written on Linux, where only the TypeScript checks and unit tests were run (`npm test`, `./check.sh`). The Xcode project, `Podfile` and `Info.plist` are the React Native 0.88.1 template (`@react-native-community/template@0.88.1`), renamed. The Mac steps below produce the lockfiles and Pod licence inventory for review (decisions of 2026-11-05 on #1110).
+**Status: CI Simulator spike.** CI builds and launches an unsigned Simulator app when the iOS job runs. Physical iPhone verification is pending. Conch releases do not include a native iOS app. The Xcode project, `Podfile` and `Info.plist` are the React Native 0.88.1 template (`@react-native-community/template@0.88.1`), renamed. The Mac steps below produce the lockfiles and Pod licence inventory for review (decisions of 2026-11-05 on #1110).
 
 ## Pins
 
