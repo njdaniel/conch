@@ -10,7 +10,7 @@ release that Nick publishes.
 
 ## [0.1.0-alpha.31] - 2026-12-11
 
-This pre-release is about the clients. It fixes the first wave of findings from the UI audit: approvals get cards in the channel and a waiting count, the talk control and voice chips say what is happening in words rather than colour alone, threads and direct messages keep your place, and phones keep their controls in reach. Channels and direct messages get their own notification settings, and you can mute a person in voice for yourself from the CLI, saved on the server. Reload open browser tabs after upgrading to get the new web client.
+This pre-release is about the clients. It fixes the first wave of findings from the UI audit: approvals get cards in the channel and a waiting count, the talk control and voice chips say what is happening in words rather than colour alone, threads and direct messages keep your place, and phones keep their controls in reach. Channels and direct messages get their own notification settings, and the server can now save your personal voice mutes and volumes, set from the CLI for now. Reload open browser tabs after upgrading to get the new web client.
 
 **Back up each server before upgrading from alpha.30.** Migrations 69–71 apply automatically at startup: they record the server's member-permission setup choice and keep existing servers' permission values (#2674, #2675), and add per-channel notification settings (#1831) and saved personal voice mutes and volumes (#2630). An older binary refuses the migrated database, so rolling back to alpha.30 needs the pre-upgrade backup. See [Upgrade and rollback](docs/deploy.md#11-upgrading-and-rolling-back).
 
@@ -20,7 +20,7 @@ This pre-release is about the clients. It fixes the first wave of findings from 
 - **Notification settings for each channel** (#1831). Open **Notifications…** in the channel menu to use your default or get alerts for all messages, mentions only or none. You can also mute the channel for a set time or until you turn it back on.
 - **Direct-message notifications in the browser and desktop app** (#2025). **Mentions and direct messages** includes DMs, and you can mute individual conversations in notification settings. Select a DM alert in Conch to open its conversation.
 - **Manage profile pictures from the CLI** (#2599). Use `conch avatar set` to upload a picture, `conch avatar show --out` to save a copy, or `conch avatar remove` to take it down. Operators with `manage_members` can use `conch admin principal avatar-remove` to remove another person's picture.
-- **Save personal voice mutes from the CLI** (#2630). Use `conch voice mute`, `unmute` and `mutes` to manage your saved preferences without joining voice. `/v1/voice/preferences` stores a volume for each participant for use by clients that support personal playback volumes.
+- **Save personal voice mutes from the CLI** (#2630). Use `conch voice mute`, `unmute` and `mutes` to manage your saved preferences without joining voice. `/v1/voice/preferences` also stores a volume for each participant. The browser, desktop and phone clients don't apply saved mutes or volumes to playback yet.
 - **Choose open or restricted member permissions on a new server** (#2675). Use `--members` at server bootstrap or choose later with `conch admin permissions setup`. The restricted choice keeps members from creating channels or member links and hides the server-wide directory from them.
 - **Open approvals have cards above the channel chat** (#2688). The cards show the request, choices and deadline, and let people with permission submit a decision and reason. When the approval closes, the card shows the server's recorded outcome.
 - **See how many approvals are waiting for your decision** (#2689). The Notifications button shows the total and channel rows show their own counts. Choose a request under **Needs your decision** to open its card.
@@ -42,11 +42,11 @@ This pre-release is about the clients. It fixes the first wave of findings from 
 - **Direct messages have a clearly marked text box** (#2686). **Write a message…** appears in the box, with a labelled **Attach** button where uploads are available.
 - **The Direct messages panel explains why the inbox is unavailable** (#2687). For example, it says when the server lacks DM support or when you need to use your own password or a device link you made.
 - **Notification settings hide the enable button after permission is denied** (#2690). The page points you to your browser settings to allow notifications again.
-- **The talk control says what it is doing, in words** (#2691). On a phone the strip shows **Talking** on Hold to talk and **Sending** on the voice button while you transmit, and the channel that hears you stays visible. With the camera on, "Camera on" stays and "Sending" shows beneath it. Screen readers hear "Waiting for the server" and then "Sending". On narrow screens with large text the strip's controls wrap rather than push Leave voice off screen, and the browser's talk-key warning sits beside the voice state.
+- **The talk control says what it is doing, in words** (#2691). On a phone the voice button says **Sending** while you transmit, and Hold to talk says **Talking** where there is room, and the channel that hears you stays visible. With the camera on, "Camera on" stays and "Sending" shows beneath it. Screen readers hear "Waiting for the server" and then "Sending". On narrow screens with large text the strip's controls wrap rather than push Leave voice off screen, and the browser's talk-key warning sits beside the voice state.
 - **Speaking, muted and deafened show as words on voice chips** (#2692). Each other person's chip has a small line under their name that reads **speaking**, **muted** or **deafened**; muted or deafened wins. Chips keep their size when someone starts or stops talking. In the channel list, a speaker's dot gets a ring and screen readers hear "speaking".
 - **Leave voice stays reachable while watching a stream on a phone** (#2696). The Voice view can scroll the controls clear of the bottom navigation.
 - **One composer while a thread is open** (#2698). The thread has its own labelled composer and the channel's composer is hidden beneath it. On a phone, closing a full-page thread returns the channel feed to where you were.
-- **Opening a direct message keeps your channel in view** (#2699). The channel stays highlighted in the list, and its Members panel steps aside while the conversation is shown and comes back when you return to the channel.
+- **Opening a direct message keeps your channel in view** (#2699). The channel stays highlighted in the list, and its Members panel steps aside while the conversation is shown. A wide Members column comes back when you return to the channel; a narrow window's drawer stays closed.
 - **Removing a message asks with a clearly destructive button** (#2701). **Remove** is styled apart from **Cancel**, and focus starts on Cancel, so Enter alone removes nothing.
 - **The Members panel keeps its rows in place as direct messages load** (#2702). Both member lists use the same compact **Message** button, and its arrival also leaves an open profile card in place.
 - **The phone header shows the server and your voice state** (#2704). The server's address appears beside the connection and voice status; on screens narrower than 360 pixels it may be shortened, and Settings shows it in full.
@@ -56,7 +56,16 @@ This pre-release is about the clients. It fixes the first wave of findings from 
 
 ### Security
 - **Switching servers in the desktop app ends a window-only operator sign-in** (#2724). Conch asks before switching and tries to revoke that sign-in at the server. Kept sign-ins stay saved, and Conch retries restoring them when their server is unreachable.
-- **Switching accounts in the desktop app no longer leaves a sign-in active** (#2736). If a switch interrupts the check of the previous sign-in, the app now revokes that sign-in's token on the server instead of leaving it valid.
+- **The desktop app tries to revoke a sign-in that a profile switch interrupts** (#2736). If you switch profiles while a newly issued or rotated sign-in is still being checked, the app now asks the server to revoke that token instead of dropping it unrevoked. If the server can't be reached, the revocation may not complete.
+
+### Linux desktop app
+
+- **Experimental.** The x86_64 `.deb` is a technical preview pending real-device acceptance ([#1603](https://github.com/njdaniel/conch/issues/1603)). It targets Pop!_OS 24.04 with COSMIC on Wayland and Ubuntu 24.04 with GNOME.
+- **Verified on.** Nick verified global push-to-talk through XWayland on his Pop!_OS 24.04 COSMIC Wayland machine on 2026-12-08 ([#2632](https://github.com/njdaniel/conch/issues/2632)). The packaged app still awaits the full real-device acceptance run. See the [Linux desktop capability report](docs/reviews/linux-desktop-capabilities.md).
+- **Not supported.** X11 screen sharing. ARM64 packages, AppImage, Flatpak and RPM are not offered.
+- **Not tried.** The packaged app's install and upgrade, keyboard and Mouse 4 push-to-talk, Wayland screen sharing and share sound, tray, notifications, lock and suspend, and saved sign-ins await recorded acceptance runs.
+- **Known issues.** Share sound can feed call audio back to listeners through an audio relay or a Conch call in a browser tab ([#1999](https://github.com/njdaniel/conch/issues/1999)). In CI, one push-to-talk test (saving a mute key on a second keyboard) fails about one run in three; the cause is open ([#2780](https://github.com/njdaniel/conch/issues/2780)).
+- **Verify the download.** Run `sha256sum -c --ignore-missing checksums.txt` and look for `conch-desktop_0.1.0.alpha.31_amd64.deb: OK`. Then verify the attestation for `v0.1.0-alpha.31` using the [Linux desktop tester guide](docs/desktop/linux.md#verify-the-download).
 
 ## [0.1.0-alpha.30] - 2026-12-09
 
