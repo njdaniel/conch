@@ -18,6 +18,20 @@ const who: WhoAmIResponseV1 = { id: 1, kind: 'human', name: 'manager', role: 'me
 const member = { principal_id: 1, kind: 'human' as const, name: 'manager', created_at: at, role: 'member' as const, manages: true, can_decide: false };
 const props: MemberControlsProps = { viewer: { ...who, guest: false }, channel: { id: 1, name: 'ops', created_at: at, manages: true }, channels: [], members: [member], refreshMembers: vi.fn(), onUnauthorized: vi.fn() };
 
+it.each([
+  ['removeOwnMessage', 'Remove message'],
+  ['removeMessage', 'Remove message'],
+  ['kickVoice', 'Remove from voice'],
+  ['banMember', 'Ban from channel'],
+  ['unbanMember', 'Unban'],
+] as const)('names the %s action, styles it as danger, and focuses Cancel', (op, label) => {
+  render(<ModerationConfirm op={op} channel="ops" id={2} name="Ada" onClose={vi.fn()} />);
+  const cancel = screen.getByRole('button', { name: 'Cancel' });
+  expect(document.activeElement).toBe(cancel);
+  expect(cancel.classList.contains('danger')).toBe(false);
+  expect(screen.getByRole('button', { name: label }).classList.contains('danger')).toBe(true);
+});
+
 it('voice confirms intent, cancels by default, and a 503 offers explicit retry without success', async () => {
   vi.mocked(api.moderate).mockResolvedValueOnce({ ok: false, failure: 'invalid', code: 'voice_unavailable', message: 'retry' }).mockResolvedValueOnce({ ok: true, value: null });
   const close = vi.fn();
@@ -25,7 +39,7 @@ it('voice confirms intent, cancels by default, and a 503 offers explicit retry w
   expect(api.moderate).not.toHaveBeenCalled();
   expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }));
   expect(screen.getByText(/They can rejoin; chat access is unchanged/)).toBeDefined();
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Remove from voice' }));
   await screen.findByText(/Voice removal was incomplete/);
   expect(screen.queryByText('Removed or already absent/removed.')).toBeNull();
   expect(api.moderate).toHaveBeenCalledTimes(1);
@@ -39,7 +53,7 @@ it('voice confirms intent, cancels by default, and a 503 offers explicit retry w
 it('shows the actual server refusal and does not repeat a write automatically', async () => {
   vi.mocked(api.moderate).mockResolvedValue({ ok: false, failure: 'invalid', code: 'forbidden', message: 'a manager may lift only their own ban' });
   render(<ModerationConfirm op="unbanMember" channel="ops" id={2} name="Ada" onClose={vi.fn()} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Unban' }));
   await screen.findByText('a manager may lift only their own ban');
   expect(api.moderate).toHaveBeenCalledOnce();
   expect(screen.getByText(/Unban does not re-add/)).toBeDefined();
@@ -53,7 +67,7 @@ it('ban list is an explicit read, offers only own-manager unbans and keeps idemp
   fireEvent.click(screen.getByRole('button', { name: 'Channel bans' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Unban Ada' }));
   expect(screen.queryByRole('button', { name: 'Unban Other' })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Unban' }));
   await screen.findByText('Ban lifted or already absent. Unban does not re-add them.');
 });
 
@@ -130,7 +144,7 @@ it('voice retry survives a participant disappearing before the 503 response', as
   const roster = (present: boolean) => <ModerationScope who={who} members={[member]} guest={false}><Roster channel="ops" roster={present ? [person] : []} people={new Map([[2, { kind: 'human', name: 'Ada' }]])} viewer={1} elsewhere={false} speaking={new Set()} volumes={new Map()} /></ModerationScope>;
   const view = render(roster(true));
   fireEvent.click(screen.getByRole('button', { name: 'Remove Ada from voice' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Remove from voice' }));
   view.rerender(roster(false));
   await act(async () => { resolve({ ok: false, failure: 'invalid', code: 'voice_unavailable' }); await Promise.resolve(); });
   expect(screen.getByRole('button', { name: 'Retry' })).toBeDefined();
@@ -165,7 +179,7 @@ it.each([false, true])('an author can remove their own message, including as a g
   fireEvent.click(screen.getByRole('menuitem', { name: /^Remove$/ }));
   expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }));
   expect(screen.getByText(/Text stays in the database and backups; copies already received cannot be recalled/)).toBeDefined();
-  fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Remove message' }));
   await screen.findByText('Removed or already absent/removed.');
   expect(api.moderate).toHaveBeenCalledWith('ops', 'removeOwnMessage', original.id);
 });
