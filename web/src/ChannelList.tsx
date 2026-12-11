@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react';
 import * as api from './api';
 import { isArchived } from './archived';
 import { Glyph } from './Icons';
@@ -116,6 +116,30 @@ export function voiceOrder(people: readonly number[], sharing: readonly number[]
   return [...people.filter((id) => sharing.includes(id)), ...people.filter((id) => !sharing.includes(id))];
 }
 
+// The voice panel supplies speaker activity for the room this page has joined.
+// Occupancy supplies the sidebar's people and has no speaker activity (#2692).
+const speakerListeners = new Set<() => void>();
+let speakingRoom: { readonly channel: number; readonly viewer: number; readonly speakers: ReadonlySet<number> } | null = null;
+
+function subscribeSpeakers(listener: () => void): () => void {
+  speakerListeners.add(listener);
+  return () => { speakerListeners.delete(listener); };
+}
+
+export function useSidebarSpeakers(channel: number | null, viewer: number, speakers: ReadonlySet<number>): void {
+  useLayoutEffect(() => {
+    if (channel === null) return;
+    const room = { channel, viewer, speakers };
+    speakingRoom = room;
+    for (const listener of speakerListeners) listener();
+    return () => {
+      if (speakingRoom !== room) return;
+      speakingRoom = null;
+      for (const listener of speakerListeners) listener();
+    };
+  }, [channel, viewer, speakers]);
+}
+
 // Who is in a channel's voice (issue #1103), nested under its row: a list
 // named for the channel, one row a person, up to shownInVoice of them and
 // then "+M more". Someone sharing a screen (issue #2555) is listed first and
@@ -123,8 +147,12 @@ export function voiceOrder(people: readonly number[], sharing: readonly number[]
 // their screen", so the pill's colour is never the only sign. Each row opens
 // the channel, as the channel's own button does on a single click. The rows
 // are outside the tab order, since the channel's button, which is in it, does
-// what they do; they are read as text under the channel. No speaking,
-// muted or deafened state: that is the voice bar's, for the room joined.
+// what they do; they are read as text under the channel. For the joined room
+// the sidebar mirrors the voice bar's speaking label, and counts speakers
+// among the folded rows (#2692): a ring on the speaker's dot, drawn outside
+// the row's flow so nothing moves, and "speaking" in the row's name. The
+// sidebar's column is too narrow for the word beside a name and LIVE; the
+// voice bar's roster shows it. Mute and deafen are the voice bar's.
 function VoicePeople({
   channel,
   people,
@@ -140,9 +168,14 @@ function VoicePeople({
   readonly viewer: number;
   readonly onOpen: (name: string) => void;
 }) {
+  const speakers = useSyncExternalStore(subscribeSpeakers, () => (
+    speakingRoom?.channel === channel.id && speakingRoom.viewer === viewer ? speakingRoom.speakers : null
+  ));
   if (people.length === 0) return null;
-  const shown = voiceOrder(people, sharing).slice(0, shownInVoice);
+  const ordered = voiceOrder(people, sharing);
+  const shown = ordered.slice(0, shownInVoice);
   const more = people.length - shown.length;
+  const hiddenSpeakers = speakers === null ? 0 : ordered.slice(shownInVoice).filter((id) => speakers.has(id)).length;
   const open = () => {
     onOpen(channel.name);
   };
@@ -151,9 +184,11 @@ function VoicePeople({
       {shown.map((id) => {
         const name = voiceName(id, viewer, names);
         const live = sharing.includes(id);
+        const speaking = speakers?.has(id) === true;
+        const label = [name, ...(live ? [sharingLabel] : []), ...(speaking ? ['speaking'] : [])].join(', ');
         return (
-          <li key={id} className={live ? 'live' : undefined}>
-            <button type="button" tabIndex={-1} onClick={open} aria-label={live ? `${name}, ${sharingLabel}` : undefined}>
+          <li key={id} className={[live ? 'live' : '', speaking ? 'speaking' : ''].filter((c) => c !== '').join(' ') || undefined}>
+            <button type="button" tabIndex={-1} onClick={open} aria-label={live || speaking ? label : undefined}>
               {live ? (
                 <span className="live-name">
                   <span>{name}</span>
@@ -168,7 +203,7 @@ function VoicePeople({
       })}
       {more > 0 ? (
         <li className="more">
-          <button type="button" tabIndex={-1} onClick={open}>
+          <button type="button" tabIndex={-1} onClick={open} aria-label={hiddenSpeakers > 0 ? `+${String(more)} more, ${String(hiddenSpeakers)} speaking` : undefined}>
             +{more} more
           </button>
         </li>

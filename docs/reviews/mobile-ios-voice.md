@@ -1,6 +1,6 @@
 # iOS voice receipt (#1110, M5-C skeleton)
 
-Skeleton written by #1395. **Every cell is "not run"**: nothing iOS-native has been compiled, signed or run (it was written on Linux, and no worker has a Mac). Only Nick's by-hand runs on his Mac and a physical iPhone fill the Device column. The Simulator column is a dry run on the Mac and is never device evidence. The rows are those of `docs/reviews/mobile-capabilities.md`; the camera rows M-C1 to M-C10 belong to M5-D and stay "not run" here.
+Skeleton written by #1395. **The physical-device rows are "not run".** The original review was written on Linux. CI now builds and launches the unsigned Simulator spike and retains a first-screen screenshot. Only Nick’s runs on a physical iPhone fill the Device column. The Simulator column is a dry run on the Mac and is never device evidence. The rows are those of `docs/reviews/mobile-capabilities.md`; the camera rows M-C1 to M-C10 belong to M5-D and stay "not run" here.
 
 ## Environment
 
@@ -92,7 +92,7 @@ Not run. The steps are in `spikes/mobile/ios/README.md`, "Simulator dry run". Th
 
 ## Info.plist (to quote)
 
-See `spikes/mobile/ios/ios/ConchSpike/Info.plist`: `UIBackgroundModes` = `audio` only (no `voip`, no `remote-notification`, no `fetch`); `NSMicrophoneUsageDescription`; `NSLocalNetworkUsageDescription`; `NSAppTransportSecurity` with `NSAllowsArbitraryLoads` false and `NSAllowsLocalNetworking` true (the dev stack over http and ws on the LAN). No camera key (M5-D).
+See `spikes/mobile/ios/ios/ConchSpike/Info.plist`: `UIBackgroundModes` = `audio` only (no `voip`, no `remote-notification`, no `fetch`); `NSMicrophoneUsageDescription`; `NSLocalNetworkUsageDescription`; `NSAppTransportSecurity` with `NSAllowsArbitraryLoads` false and `NSAllowsLocalNetworking` true (the dev stack over http and ws on the LAN). `NSCameraUsageDescription` covers the spike’s M5-D camera experiment.
 
 ## Answers, recommendation
 

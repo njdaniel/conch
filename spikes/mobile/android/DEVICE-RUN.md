@@ -36,9 +36,8 @@ to ask the operator.
 
 ### What to have ready
 
-1. **The app.** Install the APK built by CI
-   ([#2007](https://github.com/njdaniel/conch/issues/2007); the spike's README
-   gets a "Download from CI" section when it lands), or one built with the
+1. **The app.** Install the [standalone APK built by CI](README.md#download-from-ci-2007)
+   or one built with the
    [standalone APK recipe](README.md#standalone-apk-for-the-device-run-1920).
    Use this standalone APK so the phone can be unplugged. For the bug check at
    the end of Run 1, know whether the APK includes
