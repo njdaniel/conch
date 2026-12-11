@@ -27,13 +27,13 @@ The Get Conch page at **[conchvoice.com](https://conchvoice.com)** has downloads
 
 ## What you can use
 
-### Available in alpha.30
+### Available in alpha.31
 
-See the [alpha.30 release notes](CHANGELOG.md#010-alpha30---2026-12-09).
+See the [alpha.31 release notes](CHANGELOG.md#010-alpha31---2026-12-11).
 
 - **Chat.** Use channels with threads, attachments, reactions and search, or send text and files in direct messages on the same server. In a channel, you can also address a named group or selected members. [Direct messages](docs/manual.md#local-direct-messages) · [Nets and whispers](docs/manual.md#7-nets-and-whispers-the-squad-layout)
 - **Calls and screen sharing.** With LiveKit, join channel voice or make one-to-one voice calls in the browser and desktop app. Share your screen or use a camera where your client and server allow it.
-- **Screen-share quality.** Choose 720p, 1080p or Source (up to 4K) at 15, 30 or 60 fps. The 480p and 1440p options require a server with v3 share quality support, available in alpha.30. Auto is browser-only. The default is Source at 60 fps, and actual quality depends on your device and connection. [Screen sharing and quality](docs/manual.md#screen-share)
+- **Screen-share quality.** Choose 720p, 1080p or Source (up to 4K) at 15, 30 or 60 fps. The 480p and 1440p options require a server with v3 share quality support (alpha.22 or later). <!-- docs-check: historical --> Auto is browser-only. The default is Source at 60 fps, and actual quality depends on your device and connection. [Screen sharing and quality](docs/manual.md#screen-share)
 - **Stream previews.** **LIVE** shows who is sharing. Up to four eligible streams show silent previews when the sender provides a preview layer. Phones show refreshed stills, data saver disables previews, and the desktop app needs an active screen-share connection to show them.
 - **Accounts and servers.** Set a profile picture in your browser or desktop app. Use a recovery code or ask a server operator to reset your password. The desktop app lets you save and switch between servers. [Account recovery](docs/manual.md#recovering-an-account) · [Switching servers](docs/alpha-tester-guide.md#12-switching-servers)
 - **AI agents.** Agents use the Model Context Protocol (MCP) to post messages, report progress and request approval within the permissions you grant. Designated approvers can decide requests, and authorized members can review the audit log. [Agents and approvals](docs/manual.md#5-agent-side-mcp)
