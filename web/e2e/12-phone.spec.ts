@@ -21,6 +21,27 @@ const longLine = (size: string) => `p467 ${size} ${'a line that goes on for a wh
 
 const unique = (label: string) => `p467-${label}-${String(Date.now())}`;
 
+for (const [size, options] of phoneSizes) {
+  test(`P2705 at ${size} the Aa button is a 44 px touch target matching the other composer buttons`, async ({ meet, world }) => {
+    const { page } = await meet(options);
+    await signIn(page, world, world.tokens.browser, 'browser-test');
+    const chat = conversation(page);
+    const formatting = chat.getByRole('button', { name: 'Formatting', exact: true });
+    await expect(formatting).toBeVisible();
+    const { width = 0, height = 0 } = (await formatting.boundingBox()) ?? {};
+    expect(width, 'Aa width').toBeGreaterThanOrEqual(44);
+    expect(height, 'Aa height').toBeGreaterThanOrEqual(44);
+
+    for (const name of ['Attach', 'Add emoji', 'Send']) {
+      const button = chat.getByRole('button', { name, exact: true });
+      const rect = await button.boundingBox();
+      expect(rect?.width, `${name} width matches Aa`).toBe(width);
+      expect(rect?.height, `${name} height matches Aa`).toBe(height);
+    }
+    await expectFits(page, 'the lobby with the phone composer');
+  });
+}
+
 // Issue #2171: parked Chat keeps its height and scroll position even if the
 // viewport shrinks on Voice. On return Chat uses its usual height there.
 for (const [width, height, voiceStartHeight = height] of [[640, 360], [690, 540], [390, 560], [390, 640, 844]] as const) {
