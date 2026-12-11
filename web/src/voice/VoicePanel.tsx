@@ -52,6 +52,7 @@ import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, us
 import { createPortal } from 'react-dom';
 import { readHideNonVideo, writeHideNonVideo } from '../api';
 import { archivedLine } from '../archived';
+import { useSidebarSpeakers } from '../ChannelList';
 import { Avatar, Glyph } from '../Icons';
 import { IdentityMarks } from '../Identity';
 import type { ChannelV0 } from '../schema/channel';
@@ -138,15 +139,37 @@ function Tag({ text }: { readonly text: string }) {
 // be a pill after the name, and a pill wider than the room left wrapped the
 // chip onto a second line and moved every control below it, Hold to talk under
 // a held finger among them (issue #2211). The dot is for the eye; Said is the
-// word read out, after the name as before. The same mark drives the phone's
-// roster highlight, including while presence reports sending before LiveKit
-// reports speech (issue #2660).
+// word read out, after the name as before. Flag is the word shown. The same
+// mark drives the phone's roster highlight, including while presence reports
+// sending before LiveKit reports speech (issue #2660).
 function Dot({ text }: { readonly text: 'sending' | 'speaking' }) {
   return <span className={`state ${text}`} aria-hidden="true" />;
 }
 
 function Said({ text }: { readonly text: 'sending' | 'speaking' | undefined }) {
   return text === undefined ? null : <span className="vh said"> ({text})</span>;
+}
+
+// Flag is another person's speaking, mute or deafen as a word on their chip
+// (#2692, UI-talk-4 and UI-talk-6): text, not the ring's colour alone. It is
+// in the chip's flow, on a line under the name that every remote chip holds,
+// the name and the line together no taller than the avatar, and the name's
+// column at least the longest word wide, so the chip is the same size with
+// any word or none and nothing else in it is covered or moved. One
+// per chip: mute or deafen before speaking, as on the badge it replaces;
+// speech the poller still reports beside a mute shows in the ring. A mute or
+// deafen flag is the image, named as the badge was; the speaking flag is for
+// the eye, since Said reads out the word. Where a capped roster has no room
+// for words the slot is hidden, the word is still read out, and the badge on
+// the avatar shows mute and deafen as before.
+function Flag({ text }: { readonly text: Silence | 'speaking' | undefined }) {
+  let flag = null;
+  if (text === 'speaking') flag = <span className="tag flag speaking" aria-hidden="true">speaking</span>;
+  else if (text !== undefined) {
+    const label = text === 'deafened' ? 'Deafened' : 'Muted';
+    flag = <span className={`tag flag ${text}`} role="img" aria-label={label} title={label}>{text}</span>;
+  }
+  return <span className="flag-slot">{flag}</span>;
 }
 
 export function VoicePanel({
@@ -412,6 +435,18 @@ export function VoicePanel({
   // its moderation action, question, request and standing all follow it.
   const rosterChannel = (inVoice ? state.channel : null) ?? viewed;
   const mayModerateRoster = useMayModerateIn(rosterChannel, viewed, channels);
+  // The sidebar reflects the media room even when the viewer browses another
+  // channel or hides the roster by switching to Chat or Channels on a phone.
+  // The room is registered for as long as this page is in it; nobody is said
+  // to speak while the room's presence is not live, as through a reconnect.
+  // Someone muted or deafened is not said to speak, as their chip shows the
+  // mute or deafen word (#2692).
+  const speechChannel = inVoice ? channels.find((channel) => channel.name === state.channel)?.id ?? null : null;
+  const speechLive = state.phase === 'connected' && presence?.available === true && presence.channel_id === speechChannel;
+  const sidebarSpeakers = useMemo(() => new Set(speechLive ? reportedRoster
+    .filter((person) => person.principal !== viewer && state.speaking.has(person.principal) && voiceSilence(person) === undefined)
+    .map((person) => person.principal) : []), [speechLive, reportedRoster, state.speaking, viewer]);
+  useSidebarSpeakers(speechChannel, viewer, sidebarSpeakers);
 
   // Where else people are talking, while this page is not in voice: in voice,
   // the strip describes the viewer's own connection.
@@ -1081,6 +1116,8 @@ function shownOnPhone(roster: readonly Occupant[], viewer: number): ReadonlySet<
 // Roster is who is in voice, with how many as its heading, which also names
 // the list. A publisher in the room's live streams has a pill beside their
 // name. The avatar, name and pill stay together as the rest of the chip wraps.
+// Another person's speaking, mute or deafen is a word under the name, on a
+// line of its own (#2692).
 // At 700 px and wider every chip shows, wrapping onto more lines;
 // on a phone three show, the viewer's own among them, and "+N more" shows
 // the rest. While this page is in voice (reserve) and presence does not yet
@@ -1159,6 +1196,8 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
           const name = nameOf(people, o.principal, viewer, elsewhere, viewerName);
           const sharing = liveStreams?.has(o.principal) === true;
           const labels = [silence, sharing ? sharingLabel : undefined].filter(Boolean);
+          // The viewer's own chip keeps the badge: their own controls say it too.
+          const flag = o.principal === viewer ? undefined : silence ?? (mark === 'speaking' ? mark : undefined);
           const face = (
             <span className="face">
               <Avatar id={o.principal} name={people.get(o.principal)?.name ?? nameOf(people, o.principal, viewer, false, viewerName)} />
@@ -1166,10 +1205,11 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
                   microphone the poller still sees sending gets its activity
                   badge beside the reported mute or deafen icon. */}
               {mark === undefined ? null : <Dot text={mark} />}
-              {silence === undefined ? null : <VoiceSilence silence={silence} />}
+              {silence === undefined ? null : <VoiceSilence silence={silence} decorative={o.principal !== viewer} />}
             </span>
           );
           const who = <span className="who">{name}</span>;
+          const named = o.principal === viewer ? who : <span className="named">{who}<Flag text={flag} /></span>;
           return [
           unlisted && i === heldAt ? placeholder : null,
           (
@@ -1177,9 +1217,9 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
             {sharing ? (
               <span className="live-occupant">
                 {face}
-                <span className="live-name">{who}<LiveBadge named /></span>
+                <span className="live-name">{named}<LiveBadge named /></span>
               </span>
-            ) : <>{face}{who}</>}
+            ) : <>{face}{named}</>}
             <IdentityMarks kind={people.get(o.principal)?.kind} only={['agent']} />
             {!mayModerate || channel === undefined ? null : <button type="button" aria-label={`Remove ${nameOf(people, o.principal, viewer, false, viewerName)} from voice`} onClick={(event) => { kickOpener.current = event.currentTarget; setKick({ id: o.principal, name: nameOf(people, o.principal, viewer, false, viewerName) }); }}>Remove from voice</button>}
             <Said text={mark} />

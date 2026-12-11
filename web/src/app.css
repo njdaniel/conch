@@ -627,6 +627,8 @@ label {
 /* Pills: unread counts, states, badges. */
 .chip,
 .tag,
+.voice-roster .flag-slot::before,
+.voice-roster .flag-slot::after,
 .live-badge,
 .watching-badge,
 .audience,
@@ -1149,6 +1151,13 @@ label {
   height: 0.4rem;
   background: var(--accent);
   border-radius: 50%;
+}
+
+/* Someone in the joined room speaking (#2692): their dot gains a ring, drawn
+   outside its box so the row does not move. The row's name says "speaking";
+   the voice bar's roster has the word on screen. */
+.channel-list .in-voice-people li.speaking button::before {
+  box-shadow: 0 0 0 0.125rem var(--surface), 0 0 0 0.25rem var(--accent);
 }
 
 .channel-list .in-voice-people .more button {
@@ -3521,6 +3530,78 @@ label {
   bottom: auto;
 }
 
+/* Another person's speaking, mute or deafen as a word (#2692): a line under
+   the name in every remote chip, the two no taller than the avatar, so the
+   chip is no taller; the column is at least the longer word wide (the unseen
+   words hold it), so a word coming or going changes no chip, and it is in
+   the chip's flow, so it covers nothing. A name that does not fit ends in an
+   ellipsis beside LIVE, or wraps, as before; the word stays whole. */
+.voice-roster .named {
+  display: inline-grid;
+  align-content: center;
+}
+
+.voice-roster .named > .who {
+  min-width: 0;
+  overflow: hidden;
+  line-height: 0.95rem;
+}
+
+.voice-roster .live-name > .named {
+  overflow: visible;
+  /* Let a long sharer's name shrink to its ellipsis so LIVE stays in the
+     chip: a grid item's automatic minimum is its nowrap name's width. */
+  min-width: 0;
+  grid-template-columns: minmax(0, auto);
+}
+
+.voice-roster .live-name .named > .who {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* LIVE stays on the name's line, above the word's: centred on the name's
+   0.95rem line, as a 1.2rem pill. */
+.voice-roster .named + .live-badge {
+  align-self: flex-start;
+  margin-top: calc((0.95rem - 1.2rem) / 2);
+}
+
+.voice-roster .flag-slot {
+  display: grid;
+  justify-items: start;
+}
+
+.voice-roster .flag-slot::before,
+.voice-roster .flag-slot::after,
+.voice-roster .flag-slot .flag {
+  grid-area: 1 / 1;
+  padding: 0 0.3rem;
+  font-size: 0.625rem;
+  line-height: 0.625rem;
+}
+
+.voice-roster .flag-slot::before {
+  content: 'deafened' / '';
+  visibility: hidden;
+}
+
+.voice-roster .flag-slot::after {
+  content: 'speaking' / '';
+  visibility: hidden;
+}
+
+.voice-roster .flag:is(.muted, .deafened) {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+/* The word says another person's mute or deafen; the badge on the avatar is
+   for a capped roster, where there is no room for the word. */
+.voice-roster li:not(.me) .face .voice-silence {
+  display: none;
+}
+
 .voice-controls {
   display: flex;
   flex: none;
@@ -5550,6 +5631,7 @@ button.link {
      The names, and the tags, stay for a screen reader, and "+N more" shows
      all of them. */
   .voice-roster.capped li:not(.me) .who,
+  .voice-roster.capped .flag-slot,
   .voice-roster.capped .tag {
     position: absolute;
     width: 1px;
@@ -5557,6 +5639,10 @@ button.link {
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
+  }
+
+  .voice-roster.capped li:not(.me) .face .voice-silence {
+    display: inline-grid;
   }
 
   .voice-roster.capped li:not(.me) {
@@ -6177,6 +6263,7 @@ button.link {
   }
 
   .lobby.phone.view-voice .voice-roster.capped li:not(.me) .who,
+  .lobby.phone.view-voice .voice-roster.capped .flag-slot,
   .lobby.phone.view-voice .voice-roster.capped .tag,
   .lobby.phone.view-voice .voice-controls button:not(.sharing) .label,
   .lobby.phone.view-voice .voice-controls .dest {
@@ -6190,9 +6277,14 @@ button.link {
 
   /* Restore single-line truncation inside the publisher group when this view
      makes the capped roster's names visible. */
-  .lobby.phone.view-voice .voice-roster.capped li .live-name > .who {
+  .lobby.phone.view-voice .voice-roster.capped li .live-name > .who,
+  .lobby.phone.view-voice .voice-roster.capped li .live-name .named > .who {
     overflow: hidden;
     white-space: nowrap;
+  }
+
+  .lobby.phone.view-voice .voice-roster.capped li:not(.me) .face .voice-silence {
+    display: none;
   }
 
   .lobby.phone.view-voice .voice-roster.capped li:not(.me) {
@@ -7780,10 +7872,12 @@ button.link {
 }
 
 /* The wrapper contributes no grid row. Thread controls and the reaction bar
-   each get a row only when they have content. */
+   each get a row only when they have visible content. */
 .reaction-controls { display: contents; }
 .message-reaction-actions { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; column-gap: .75rem; min-width: 0; }
 .message-reaction-actions > button { min-width: 2.75rem; }
+.message-action[hidden],
+.message-reaction-actions:has(> .message-action[hidden]:only-child) { display: none; }
 /* Reactions stay visible for touch and keyboard; all layout obeys the CSP. */
 .reactions { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin-block: var(--message-reaction-space); min-width: 0; }
 .reaction-pair { display: inline-flex; gap: .15rem; }
