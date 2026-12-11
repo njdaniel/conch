@@ -17,20 +17,43 @@ export function canMessage(person: IdentityInput | undefined, id: number, viewer
 
 // MessageAction opens or resumes a conversation while the inbox is ready,
 // DMs are on, and the viewer hasn't blocked the peer.
-export function MessageAction({ id, name, person, viewer, compact = false, onOpened }: {
+//
+// reserve keeps the button's place, unseen and out of reach, while the inbox
+// loads, and while it retries after a failure: in a member list the button's
+// arrival then moves nothing, neither the row's presence and badges nor the
+// rows under it nor a profile card open beside it (issue #2702). An inbox
+// that finds DMs off, or that stops for good (refused, revoked), gives the
+// place up.
+//
+// compact is the member lists' form (issue #2702): an icon the width of a
+// row's ⋯ button, named and with a tooltip "Message <name>", so a row is as
+// tall with it as without it. A profile card has room for the word.
+export function MessageAction({ id, name, person, viewer, onOpened, reserve = false, compact = false }: {
   readonly id: number;
   readonly name: string;
   readonly person: IdentityInput | undefined;
   readonly viewer?: number | undefined;
-  readonly compact?: boolean;
   readonly onOpened?: () => HTMLElement | null;
+  readonly reserve?: boolean;
+  readonly compact?: boolean;
 }) {
   const dm = useDm();
   const { blocked } = useBlocksContext();
   const showConversation = useContext(DmOpened);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
-  if (dm === null || dm.inbox.state.status !== 'ready' || !dm.inbox.state.enabled || blocked.has(id) || !canMessage(person, id, viewer ?? dm.me)) return null;
+  if (dm === null || blocked.has(id) || !canMessage(person, id, viewer ?? dm.me)) return null;
+  const { state } = dm.inbox;
+  if (state.status !== 'ready' || !state.enabled) {
+    if (!reserve || (state.status !== 'loading' && state.status !== 'failed')) return null;
+    return (
+      <span className="dm-message-action dm-message-held" aria-hidden="true" inert>
+        <button type="button" className={compact ? 'icon-button' : undefined} tabIndex={-1}>
+          {compact ? <Glyph name="chat" /> : 'Message'}
+        </button>
+      </span>
+    );
+  }
   const { open } = dm.inbox;
   async function start(button: HTMLButtonElement) {
     const focusAtStart = document.activeElement;
@@ -59,7 +82,7 @@ export function MessageAction({ id, name, person, viewer, compact = false, onOpe
   }
   return (
     <span className="dm-message-action">
-      <button type="button" className={compact ? 'icon-button' : undefined} aria-label={`Message ${name}`} aria-disabled={busy} onClick={(event) => {
+      <button type="button" className={compact ? 'icon-button' : undefined} aria-label={`Message ${name}`} title={compact ? `Message ${name}` : undefined} aria-disabled={busy} onClick={(event) => {
         if (!busy) void start(event.currentTarget);
       }}>
         {compact ? <Glyph name="chat" /> : 'Message'}
