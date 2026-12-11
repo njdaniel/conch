@@ -148,10 +148,12 @@ Later, `conch-server` keeps `/opt/conch/bin` matched to the tag the droplet runs
 
 Release assets are named `conchd_<tag>_<os>_<arch>` and have the web client built in. Before a first install, use `gh` and `jq` on the deployment workstation to verify the Linux executable for the droplet’s architecture. Authenticate to `github.com` with an account that can read the repository’s release assets and attestations. The repository, signer workflow and source tag match the pins used by the release workflow’s publish job. Check that the verified attestation contains a subject with both the expected asset filename and its SHA-256.
 
+Find the latest tag on the [Releases page](https://github.com/njdaniel/conch/releases). Replace `<tag>` in both commands below with the same published tag.
+
 ```sh
 (
   set -euo pipefail
-  tag=v0.1.0
+  tag='<tag>'
   arch=amd64            # arm64 on an ARM droplet
   asset=conchd_${tag}_linux_$arch
   work=$(mktemp -d)
@@ -171,16 +173,16 @@ Release assets are named `conchd_<tag>_<os>_<arch>` and have the web client buil
 )
 ```
 
-On the droplet, enter the 64-character SHA-256 printed on the workstation. Both the verified digest and the entry in `checksums.txt` must match the droplet’s download before installation.
+On the droplet, replace `<sha256>` with the 64-character SHA-256 printed on the workstation. Both the verified digest and the entry in `checksums.txt` must match the droplet’s download before installation.
 
 ```sh
 (
   set -euo pipefail
-  tag=v0.1.0            # the release you are installing
+  tag='<tag>'
   arch=amd64            # arm64 on an ARM droplet
   asset=conchd_${tag}_linux_$arch
   base=https://github.com/njdaniel/conch/releases/download/$tag
-  read -r -p 'Attestation-verified SHA-256: ' verified_sha
+  verified_sha='<sha256>'
   work=$(mktemp -d)
   trap 'rm -rf -- "$work"' EXIT
   cd "$work"
@@ -1397,7 +1399,7 @@ Run [`ops/conch-staging`](../ops/conch-staging) on the deployment workstation. K
 ### Staging prerequisites and bootstrap
 
 - On the workstation, use `conch`, [doctl 2.0.0 or later](https://github.com/digitalocean/doctl/releases/tag/v2.0.0) for `spaces keys create --show`, AWS CLI v2, OpenSSH, Git, GitHub CLI, curl, jq, OpenSSL, rclone and GNU coreutils.
-- On the desktop, use an amd64 Ubuntu 24.04-class Linux system with jq, AppArmor 4 and a working Wayland ScreenCast portal. See [Desktop requirements](desktop/linux.md#before-you-start).
+- On the desktop, use an amd64 Ubuntu 24.04-class Linux system with jq, AppArmor 4 and a working Wayland ScreenCast portal. See [Desktop requirements](desktop/linux.md#install).
 - Load the run-specific scoped API tokens from the workstation credential store before starting. The ordinary doctl config holds `conch-staging` for Compute and `conch-production` for read-only production inventory. Use a separate mode-0600 `doctl-staging-spaces.yaml` in the [workstation settings directory](#workstation-settings-and-credential-custody). It holds its own `conch-staging` context for a Spaces team distinct from both Compute teams. Each context needs `account:read` and the scopes for its calls. Keep the contexts in place through teardown. If the Compute contexts use the same team, record Nick's acceptance of shared DNS authority before confirming it at the prompt.
 
 Run one command at a time, with shell tracing off. The script saves `staging-provision.json` and a private work directory in the workstation settings directory. It takes resource IDs and credentials from create receipts, pinned settings and named contexts. Keep these files through teardown. If provisioning or verification fails, proceed to [teardown](#tear-down-staging).
@@ -1416,8 +1418,11 @@ ops/conch-staging provision
 
 1. Run verification with the exact published alpha tag. The script prints the install inputs after GitHub confirms the tag is published and the four attestations, both install file checksums and release evidence pass. Keep the receipt and downloaded files through installation. The workstation rechecks them before each install step. A failed verification clears the active receipt. The pins match [§3](#3-install-conchd), [§11](#promotion-evidence) and the [release workflow](../.github/workflows/release.yml).
 
+   Find the latest tag on the [Releases page](https://github.com/njdaniel/conch/releases). Replace `<tag>` with the published alpha tag you want to test.
+
    ```bash
-   ops/conch-staging verify v0.1.0-alpha.24
+   candidate_tag='<tag>'
+   ops/conch-staging verify "$candidate_tag"
    ops/conch-staging verify --shell
    ```
 
@@ -1462,7 +1467,7 @@ ops/conch-staging provision
      ops/conch-staging smoke-record --restart
      ```
 
-   - For [§11 promotion](#promotion-evidence), [verify the previous published desktop](desktop/linux.md#download-and-verify) against its own tag and try it against staging from a separate test machine or VM. Record the exact-tag refusal.
+   - For [§11 promotion](#promotion-evidence), [verify the previous published desktop](desktop/linux.md#verify-the-download) against its own tag and try it against staging from a separate test machine or VM. Record the exact-tag refusal.
    - Once the checks pass, run the synthetic off-site backup and record the smoke stage. The script verifies the backup key and checks the journal for `copied off-site`.
 
      ```bash

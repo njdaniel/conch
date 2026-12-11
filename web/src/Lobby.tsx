@@ -241,7 +241,7 @@ export function Lobby({
     () => browser && platform.credentials.readPreference(desktopAppDismissalKey) === 'dismissed',
   );
   const joinVoice = useRef<ChannelJoinHandler | null>(null);
-  const [panelOpen, setPanelOpen] = useState(isWide);
+  const [channelPanelOpen, setPanelOpen] = useState(isWide);
   const wideNow = useWide();
   // A column left open would cover the page once the window narrows: it
   // closes, and Members opens it again.
@@ -272,6 +272,15 @@ export function Lobby({
   const chatOpen = (channels.loaded && channels.selected !== null) || directOpen !== null;
   const wanted: PhoneView = chosen ?? 'chat';
   const view: PhoneView = wanted === 'chat' && !chatOpen ? 'channels' : wanted;
+  const directVisible = directOpen !== null && (!phone || view === 'chat');
+  // A drawer (below 1100 px) that a visible DM collapses is closed, not kept:
+  // opened from the phone's Channels or Voice with a DM selected, then
+  // widened past 699 px, it would otherwise come back over the view when the
+  // window narrows again (issue #2699). The wide column is a setting, and is
+  // kept for when the channel is back.
+  if (directVisible && !wideNow && channelPanelOpen) setPanelOpen(false);
+  // Collapse Members while the DM is visible and keep the channel view's preference.
+  const panelOpen = !directVisible && channelPanelOpen;
   // The selected channel's feed is on screen beside its list row.
   const feedShown = feedReady && directOpen === null && !(phone && view !== 'chat');
   const [live, setLive] = useState(false);
@@ -477,8 +486,8 @@ export function Lobby({
   const [dmFocus, setDmFocus] = useState<'enter' | 'return' | null>(null);
   const openDirect = useCallback((opener: HTMLElement) => {
     let button = opener;
-    if (membersOver && membersBody.current?.contains(opener) === true) {
-      setPanelOpen(false);
+    if (membersBody.current?.contains(opener) === true) {
+      if (membersOver) setPanelOpen(false);
       button = membersButton.current ?? opener;
     } else if (settingsOpen && opener.closest('#settings-panel') !== null) {
       setSettingsOpen(false);
@@ -510,6 +519,20 @@ export function Lobby({
     }
     setDmFocus(null);
   }, [dmFocus, directOpen, modalNow, overlays, phone, view]);
+  // A DM already selected also comes into view without being opened: the
+  // phone's Channels or Voice view widens past 699 px. Members collapses then,
+  // as for any visible DM, and its button is disabled: focus in the drawer or
+  // on the button would be left nowhere, so it goes to the DM's Back (issue
+  // #2699). Focus anywhere else usable stays where it is.
+  const directWasVisible = useRef(directVisible);
+  useLayoutEffect(() => {
+    const was = directWasVisible.current;
+    directWasVisible.current = directVisible;
+    if (was || !directVisible || dmFocus !== null) return;
+    const at = document.activeElement;
+    const stranded = at === null || at === document.body || at === membersButton.current || membersBody.current?.contains(at) === true;
+    if (stranded) centre.current?.querySelector<HTMLElement>('[data-dm-entry]')?.focus();
+  }, [directVisible, dmFocus]);
   // What the focus recovery below reads, as of the last render.
   const over = useRef({ over: false, blocked: false });
   over.current = { over: membersOver, blocked: settingsOpen || asking || overlays > 0 };
@@ -731,6 +754,7 @@ export function Lobby({
               className="icon-button"
               aria-expanded={panelOpen}
               aria-controls="members-body"
+              disabled={directVisible}
               onClick={() => {
                 setPanelOpen(!panelOpen);
               }}
@@ -799,6 +823,7 @@ export function Lobby({
                   {...(visit === undefined ? { arrangement: arranged } : {})}
                   channels={channels.channels}
                   selected={channels.selected}
+                  showCurrent={directOpen === null}
                   unread={unread}
                   {...(decisions === undefined ? {} : { decisions })}
                   feedShown={feedShown}

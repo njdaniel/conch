@@ -2,6 +2,10 @@
 
 **Date** 2026-11-23 · **Issue** #2147 · **Audited main** `c3a639fc15b0e0471c479d929a92c423ff8870c5`
 
+This historical report describes the repository and release process as audited on that date.
+
+<!-- docs-check: historical -->
+
 Conch already versions its wire contracts independently. The desktop's
 pre-sign-in gate still compares the server's **build tag** with a packaged
 allowlist. A compatible server patch can therefore require desktop repackaging
@@ -123,3 +127,5 @@ the corresponding implementation PRs.
 
 This report records the repository audit. The proposed negotiated behavior
 and cross-release matrix are follow-up implementation and test work.
+
+<!-- docs-check: end-historical -->

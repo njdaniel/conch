@@ -29,4 +29,4 @@ A pull request labelled `bug` or `enhancement` that changes `cmd/`, `internal/`,
 
 ## At release time
 
-The release skill (`.claude/skills/release/SKILL.md`, procedure step 2) runs `scripts/release-prep.sh <tag>`. With no section for the tag in `CHANGELOG.md`, it adds `## [<version>] - <date>` above the previous release, holding the `[Unreleased]` notes and the fragments. With one, it merges the fragments into it. `scripts/release-prep.sh --dry-run <tag>` prints the section and changes nothing.
+The release skill (`.claude/skills/release/SKILL.md`, procedure step 2) runs `scripts/release-prep.sh <tag>`. With no section for the tag in `CHANGELOG.md`, it adds `## [<version>] - <date>` above the previous release, holding the `[Unreleased]` notes and the fragments. With one, it merges the fragments into it. `scripts/release-prep.sh --dry-run <tag>` prints the section without saving it. A prepared section describes the candidate. Confirm publication on the [releases page](https://github.com/njdaniel/conch/releases) before using it as a download reference.
