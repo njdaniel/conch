@@ -1455,6 +1455,19 @@ class LiveKitAdapter implements Room {
   participantSid(): string | undefined {
     return this.room.localParticipant.sid || undefined;
   }
+
+  // LiveKit's joined_at for this connection, in whole seconds: the SDK gives
+  // no finer one. Before the join is answered there is no participant info,
+  // and the SDK's getter would make up the current time, so the sid gates it.
+  joinedAt(): number | undefined {
+    const local = this.room.localParticipant;
+    const at = local.sid ? local.joinedAt : undefined;
+    return at === undefined ? undefined : Math.floor(at.getTime() / 1000);
+  }
+
+  hasRemoteParticipant(identity: string): boolean {
+    return this.room.remoteParticipants.has(identity);
+  }
   // Set by close(); every step after an await checks it.
   private closed = false;
   private events: RoomEvents | null = null;
