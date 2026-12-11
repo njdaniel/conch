@@ -987,20 +987,38 @@ var decisionKinds = map[string][]schema.OptionKind{
 // So the choice is by kind. With no --option, the command's one option of
 // its own kind is chosen (approve or reject, never custom); none, or more
 // than one, is an error that lists them. A named --option must exist and
-// have a kind the command may cast.
+// have a kind the command may cast. An approval with two options of one id
+// is refused outright: the server's own validation forbids it, and which of
+// the two a cast would count is not this client's to guess.
 func chooseDecisionOption(options []schema.Option, command, optionID string) (schema.Option, error) {
+	seen := make(map[string]bool, len(options))
+	for _, o := range options {
+		if seen[o.ID] {
+			return schema.Option{}, fmt.Errorf("two options share the id %q, so conch cannot tell which one a decision would count; decide it in the web client or ask an operator", o.ID)
+		}
+		seen[o.ID] = true
+	}
 	allowed := decisionKinds[command]
 	if optionID != "" {
 		for _, o := range options {
 			if o.ID != optionID {
 				continue
 			}
-			if !slices.Contains(allowed, o.Kind) {
-				return schema.Option{}, fmt.Errorf("option %q is %s, not something conch %s can choose; use conch %s", safeLine(o.ID), optionText(o), command, commandForKind(o.Kind))
+			if slices.Contains(allowed, o.Kind) {
+				return o, nil
 			}
-			return o, nil
+			switch o.Kind {
+			case schema.OptionKindApprove:
+				return schema.Option{}, fmt.Errorf("option %q is %s, which approves; use conch approve", o.ID, optionText(o))
+			case schema.OptionKindReject:
+				return schema.Option{}, fmt.Errorf("option %q is %s, which refuses; use conch reject", o.ID, optionText(o))
+			case schema.OptionKindCustom:
+				return schema.Option{}, fmt.Errorf("option %q is %s, a custom option: only conch approve --option %q casts it, and it is recorded as custom, not as approved or rejected", o.ID, optionText(o), o.ID)
+			default:
+				return schema.Option{}, fmt.Errorf("option %q has a kind conch does not know, so it cannot be cast here", o.ID)
+			}
 		}
-		return schema.Option{}, fmt.Errorf("no option %q; the options are: %s", safeLine(optionID), listOptions(options))
+		return schema.Option{}, fmt.Errorf("no option %q; the options are: %s", optionID, listOptions(options))
 	}
 	var matches []schema.Option
 	for _, o := range options {
@@ -1016,14 +1034,6 @@ func chooseDecisionOption(options []schema.Option, command, optionID string) (sc
 	default:
 		return schema.Option{}, fmt.Errorf("more than one %s option; choose one with --option: %s", allowed[0], listOptions(matches))
 	}
-}
-
-// commandForKind names the command that casts an option of kind k.
-func commandForKind(k schema.OptionKind) string {
-	if k == schema.OptionKindReject {
-		return "reject"
-	}
-	return "approve"
 }
 
 // optionText is an option as the CLI shows it: its kind in the client's own
@@ -1049,11 +1059,12 @@ func optionText(o schema.Option) string {
 	return kind + ": " + safeLine(label)
 }
 
-// listOptions lists options as "id (Kind: label)" for an error message.
+// listOptions lists options as "id" (Kind: label) for an error message. The
+// id is quoted, so one cannot pose as several entries.
 func listOptions(options []schema.Option) string {
 	parts := make([]string, 0, len(options))
 	for _, o := range options {
-		parts = append(parts, fmt.Sprintf("%s (%s)", safeLine(o.ID), optionText(o)))
+		parts = append(parts, fmt.Sprintf("%q (%s)", o.ID, optionText(o)))
 	}
 	return strings.Join(parts, ", ")
 }

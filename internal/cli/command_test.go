@@ -1705,15 +1705,28 @@ func TestDecisionChoosesByKind(t *testing.T) {
 	}{
 		{name: "approve picks the approve kind, not the id approve", options: spoofed, args: []string{"approve"}, wantCast: "x", wantOut: "you chose Approve: Deny"},
 		{name: "reject picks the reject kind, not the label", options: spoofed, args: []string{"reject"}, wantCast: "approve", wantOut: "you chose Reject: Approve"},
-		{name: "approve --option naming a reject option is refused", options: spoofed, args: []string{"approve", "--option", "approve"}, wantErr: `option "approve" is Reject: Approve, not something conch approve can choose; use conch reject`},
+		{name: "approve --option naming a reject option is refused", options: spoofed, args: []string{"approve", "--option", "approve"}, wantErr: `option "approve" is Reject: Approve, which refuses; use conch reject`},
 		{name: "reject --option naming an approve option is refused", options: spoofed, args: []string{"reject", "--option", "x"}, wantErr: "use conch approve"},
-		{name: "an unknown --option is refused", options: spoofed, args: []string{"approve", "--option", "nope"}, wantErr: `no option "nope"; the options are: x (Approve: Deny), approve (Reject: Approve)`},
-		{name: "two approve options need --option", options: two, args: []string{"approve"}, wantErr: "more than one approve option; choose one with --option: a1 (Approve: Ship it), a2 (Approve: Ship it tomorrow)"},
+		{name: "an unknown --option is refused", options: spoofed, args: []string{"approve", "--option", "nope"}, wantErr: `no option "nope"; the options are: "x" (Approve: Deny), "approve" (Reject: Approve)`},
+		{name: "two approve options need --option", options: two, args: []string{"approve"}, wantErr: `more than one approve option; choose one with --option: "a1" (Approve: Ship it), "a2" (Approve: Ship it tomorrow)`},
 		{name: "--option chooses between them", options: two, args: []string{"approve", "--option", "a2"}, wantCast: "a2"},
 		{name: "reject is still unambiguous", options: two, args: []string{"reject"}, wantCast: "r"},
 		{name: "approve never picks a custom option by itself", options: custom, args: []string{"approve"}, wantCast: "ok"},
 		{name: "approve casts a named custom option", options: custom, args: []string{"approve", "--option", "small"}, wantCast: "small", wantOut: "you chose Other: Approve with size S"},
-		{name: "reject cannot cast a custom option", options: custom, args: []string{"reject", "--option", "small"}, wantErr: "use conch approve"},
+		{name: "reject cannot cast a custom option", options: custom, args: []string{"reject", "--option", "small"}, wantErr: `a custom option: only conch approve --option "small" casts it, and it is recorded as custom`},
+		{name: "two options with one id are refused", options: []schema.Option{
+			{ID: "a", Label: "No", Kind: schema.OptionKindReject},
+			{ID: "a", Label: "Yes", Kind: schema.OptionKindApprove},
+		}, args: []string{"reject"}, wantErr: `two options share the id "a"`},
+		{name: "an unknown kind cannot be cast", options: []schema.Option{
+			{ID: "y", Label: "Yes", Kind: schema.OptionKindApprove},
+			{ID: "n", Label: "No", Kind: schema.OptionKindReject},
+			{ID: "q", Label: "Hmm", Kind: "Approve"},
+		}, args: []string{"approve", "--option", "q"}, wantErr: `option "q" has a kind conch does not know`},
+		{name: "an id cannot pose as more entries", options: []schema.Option{
+			{ID: "no (Reject: Deny), yes", Label: "Yes", Kind: schema.OptionKindApprove},
+			{ID: "n", Label: "No", Kind: schema.OptionKindReject},
+		}, args: []string{"approve", "--option", "zzz"}, wantErr: `"no (Reject: Deny), yes" (Approve: Yes), "n" (Reject: No)`},
 		{name: "a blank or invisible label shows the kind alone", options: []schema.Option{
 			{ID: "y", Label: "\u200b \u2060", Kind: schema.OptionKindApprove},
 			{ID: "n", Label: "No", Kind: schema.OptionKindReject},
