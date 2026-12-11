@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 import { createChannelResponse, listChannelsResponse, redeemInviteResponseV1, whoAmIResponseV1, type CreateChannelRequest, type ListChannelsResponse, type RedeemInviteRequestV2 } from '../src/schema/generated';
 import { makeMemberLink } from './api';
-import { accountPassword, channelButton, drawDesktopStrip, expect, expectFits, openChannel, phones, showView, signIn, signInWithPassword, statusLine, test } from './fixtures';
+import { accountPassword, channelButton, drawDesktopStrip, expect, expectFits, mainNav, openChannel, phones, showView, signIn, signInWithPassword, statusLine, test } from './fixtures';
 import { call, ok, repoRoot, safePath } from './world';
 
 const dmInbox = (page: Page) => page.getByRole('navigation', { name: 'Direct messages' });
@@ -386,8 +386,32 @@ test('#2035 local DMs recover unread and history after going offline, reload and
 
     // Alice finds Bob in the community directory. Bob's inbox gets a row
     // when Alice sends. His Message action opens the same conversation.
-    await messageFromMembers(alice.page, bobName);
-    await expect(transcript(alice.page, bobName).getByText(`No messages yet. Say hello to ${bobName}.`)).toBeVisible();
+    await test.step('#2699 the empty DM takes the channel highlight and the members column space', async () => {
+      const page = alice.page;
+      const channelRow = channelButton(page, channel);
+      await channelRow.press('Enter');
+      await expect(channelRow).toHaveAttribute('aria-current', 'true');
+      await expect(page.getByRole('region', { name: 'Members list' })).toBeVisible();
+      const highlight = await channelRow.evaluate((row) => {
+        const style = getComputedStyle(row);
+        return { background: style.backgroundColor, accent: style.borderLeftColor };
+      });
+      const main = page.getByRole('main');
+      const channelWidth = await main.evaluate((element) => element.getBoundingClientRect().width);
+
+      await messageFromMembers(page, bobName);
+      await expect(transcript(page, bobName).getByText(`No messages yet. Say hello to ${bobName}.`)).toBeVisible();
+      const direct = dmRow(page, bobName);
+      await expect(direct).toHaveAttribute('aria-current', 'true');
+      await expect(direct).toHaveCSS('background-color', highlight.background);
+      await expect(direct).toHaveCSS('border-left-color', highlight.accent);
+      await expect(page.getByRole('navigation', { name: 'Channels' }).locator('[aria-current]')).toHaveCount(0);
+      await expect(page.getByRole('complementary', { name: 'Members panel' })).toBeHidden();
+      await expect.poll(() => main.evaluate((element) => element.getBoundingClientRect().width)).toBeGreaterThan(channelWidth);
+      const rightGap = await main.evaluate((element) => window.innerWidth - element.getBoundingClientRect().right);
+      expect(Math.abs(rightGap)).toBeLessThanOrEqual(1);
+      await expectFits(page, 'desktop with a DM open');
+    });
     await test.step('P2686 the empty desktop DM has a visible composer', async () => {
       await expectComposerLayout(alice.page, bobName);
     });
@@ -457,6 +481,73 @@ test('#2035 local DMs recover unread and history after going offline, reload and
       await bob.page.setViewportSize({ width: 390, height: 844 });
       await showView(bob.page, 'Chat');
       await expectComposerLayout(bob.page, aliceName, true);
+    });
+
+    await test.step('#2699 a phone highlights the selected DM and can open Members outside Chat', async () => {
+      const page = bob.page;
+      await page.setViewportSize({ width: 390, height: 844 });
+      await showView(page, 'Channels');
+      const channelRow = channelButton(page, channel);
+      await channelRow.click();
+      await showView(page, 'Channels');
+      await expect(channelRow).toHaveAttribute('aria-current', 'true');
+      const highlight = await channelRow.locator('..').evaluate((row) => {
+        const style = getComputedStyle(row);
+        return { background: style.backgroundColor, accent: style.borderLeftColor };
+      });
+
+      const direct = dmRow(page, aliceName);
+      const members = page.getByRole('button', { name: 'Members', exact: true });
+      const drawer = page.getByRole('region', { name: 'Members list' });
+      await direct.click();
+      await expect(transcript(page, aliceName)).toBeVisible();
+      await expect(members).toBeDisabled();
+      await expect(drawer).toBeHidden();
+
+      await showView(page, 'Channels');
+      await expect(direct).toHaveAttribute('aria-current', 'true');
+      await expect(direct.locator('..')).toHaveCSS('background-color', highlight.background);
+      await expect(direct.locator('..')).toHaveCSS('border-left-color', highlight.accent);
+      await expect(channelRow).not.toHaveAttribute('aria-current');
+
+      // Members opened outside Chat, then the window widens past 699 px: the
+      // selected DM takes the middle, Members collapses as it does for any
+      // visible DM, and focus goes to the DM's Back rather than nowhere. Back
+      // to a phone, the view chosen is as it was and the drawer is closed.
+      const back = page.getByRole('main').getByRole('button', { name: 'Back', exact: true });
+      // 800 px is past the phone but below the wide layout, whose own reset
+      // on narrowing would hide a drawer left open; 1215 px is wide.
+      for (const [tab, width] of [['Channels', 800], ['Voice', 800], ['Channels', 1215]] as const) {
+        await showView(page, tab);
+        await expect(transcript(page, aliceName)).toBeHidden();
+        await members.click();
+        await expect(drawer).toBeVisible();
+        await expect(members).toHaveAttribute('aria-expanded', 'true');
+
+        await page.setViewportSize({ width, height: 900 });
+        await expect(transcript(page, aliceName)).toBeVisible();
+        await expect(drawer).toBeHidden();
+        await expect(members).toBeDisabled();
+        await expect(members).toHaveAttribute('aria-expanded', 'false');
+        await expect(back, `${tab} at ${String(width)} px: focus goes to the DM's Back when Members collapses`).toBeFocused();
+        await expect(direct).toHaveAttribute('aria-current', 'true');
+        await expect(channelRow).not.toHaveAttribute('aria-current');
+        await expectFits(page, `${String(width)} px after widening from the phone ${tab} view with Members open`);
+
+        await page.setViewportSize({ width: 390, height: 844 });
+        // Enabled once the phone layout is drawn again; then the drawer must
+        // not have come back over the view.
+        await expect(members).toBeEnabled();
+        await expect(members, `${tab} after ${String(width)} px: the drawer stays closed`).toHaveAttribute('aria-expanded', 'false');
+        await expect(drawer).toBeHidden();
+        await expect(transcript(page, aliceName)).toBeHidden();
+        await expect(mainNav(page).getByRole('button', { name: tab, exact: true })).toHaveAttribute('aria-current', 'page');
+      }
+
+      await showView(page, 'Chat');
+      await expect(transcript(page, aliceName)).toBeVisible();
+      await expect(members).toBeDisabled();
+      await expectFits(page, 'phone with a DM open');
     });
   } finally {
     child?.kill('SIGKILL');

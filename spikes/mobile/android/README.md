@@ -1,6 +1,6 @@
 # Conch Android spike (#1109, M4-A)
 
-A bare React Native 0.88.1 app (no Expo) for the Android real-device experiment, under [ADR-016](../../../docs/adr/ADR-016-mobile-app.md) and [the design's section 7.2](../../../docs/design/mobile-app.md). M4-A is the scaffold, M4-B the logic (`src/logic`), M4-C the voice wiring (`src/app`, the Kotlin in `android/app/src/main/java/com/conchspike`): sign-in, channel list, Join/Leave, hold to talk, the foreground service, the lifecycle bridge and the diagnostics screen. The camera is M4-D. It lives outside `make check` and `web/`.
+A bare React Native 0.88.1 app (no Expo) for the Android real-device experiment, under [ADR-016](../../../docs/adr/ADR-016-mobile-app.md) and [the design's section 7.2](../../../docs/design/mobile-app.md). M4-A is the scaffold, M4-B the logic (`src/logic`), M4-C the voice wiring (`src/app`, the Kotlin in `android/app/src/main/java/com/conchspike`): sign-in, channel list, Join/Leave, hold to talk, the foreground service, the lifecycle bridge and the diagnostics screen. The camera is M4-D. It lives outside `make check` and `web/`. This code also builds the [signed Android preview APK](../../../docs/mobile/android-install.md).
 
 ## Pins
 
@@ -28,11 +28,11 @@ Set `CONCH_ACCEPT_ANDROID_LICENCES=1` once you accept the [Android SDK License A
 
 The application ID is `com.gankbears.conch`, chosen permanently: the M14 client (#1119) installs over this app, so it keeps the ID and the release key. The Kotlin package stays `com.conchspike`. Three build types:
 
-- `release`: what each release publishes as `conch-android-<tag>.apk` ([install guide](../../../docs/mobile/android-install.md)). It needs `CONCH_RELEASE_VERSION` set to the tag. release.yml builds it unsigned (`-PconchReleaseUnsigned=true`, refused if a `CONCH_ANDROID_*` signing variable is set) and signs it afterwards with apksigner, outside Gradle; only that step has the key. A local signed build reads the key from the environment only: `CONCH_ANDROID_KEYSTORE` (the keystore's path), `CONCH_ANDROID_KEYSTORE_PASSWORD`, `CONCH_ANDROID_KEY_ALIAS` and `CONCH_ANDROID_KEY_PASSWORD`. Without any of them the build fails (`checkReleaseInputs`), and a keystore holding the debug certificate is refused; it never falls back to the debug key.
+- `release`: the signed preview APK in releases that publish `conch-android-<tag>.apk` ([install guide](../../../docs/mobile/android-install.md)). It needs `CONCH_RELEASE_VERSION` set to the tag. release.yml builds it unsigned (`-PconchReleaseUnsigned=true`, refused if a `CONCH_ANDROID_*` signing variable is set) and signs it afterwards with apksigner, outside Gradle; only that step has the key. A local signed build reads the key from the environment only: `CONCH_ANDROID_KEYSTORE` (the keystore's path), `CONCH_ANDROID_KEYSTORE_PASSWORD`, `CONCH_ANDROID_KEY_ALIAS` and `CONCH_ANDROID_KEY_PASSWORD`. Without any of them the build fails (`checkReleaseInputs`), and a keystore holding the debug certificate is refused; it never falls back to the debug key.
 - `spike`: the release build signed with the committed debug keystore (`android/app/debug.keystore`), as `com.gankbears.conch.spike`. For CI's artifact and local device runs; never published.
 - `debug`: Metro, debug-signed, as `com.gankbears.conch.debug`.
 
-`versionName` is the tag. `versionCode` is `MAJOR * 10000000 + MINOR * 100000 + PATCH * 1000 + STAGE`, where STAGE is N for `-alpha.N`, 300 + N for `-beta.N`, 600 + N for `-rc.N` and 999 for a stable tag (N from 1 to 299): `v0.1.0-alpha.25` is 100025, `v0.1.0` is 100999. Each later tag has a larger code, so each release installs over the last. A build without `CONCH_RELEASE_VERSION` is version 1, `0.0.0-dev`. The formula is in `android/app/build.gradle`.
+`versionName` is the tag. `versionCode` is `MAJOR * 10000000 + MINOR * 100000 + PATCH * 1000 + STAGE`, where STAGE is N for `-alpha.N`, 300 + N for `-beta.N`, 600 + N for `-rc.N` and 999 for a stable tag (N from 1 to 299): for the calculation, `v0.1.0-alpha.25` gives 100025 and `v0.1.0` gives 100999. Each later tag has a larger code, so each release installs over the last. A build without `CONCH_RELEASE_VERSION` is version 1, `0.0.0-dev`. The formula is in `android/app/build.gradle`.
 
 ## Standalone APK for the device run (#1920)
 

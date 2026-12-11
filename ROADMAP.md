@@ -58,7 +58,7 @@ via LiveKit, never bespoke WebRTC.
 *Single-server, dependency-free core:* `conchd` requires no external service for
 messaging, agents, approvals, or audit — no mandatory Postgres, Redis, broker, object
 store, or media server; SQLite is embedded. Clients (`conch` TUI/CLI) and optional
-runtime adapters run as separate processes. ntfy, Litestream, and later LiveKit are
+runtime adapters run as separate processes. ntfy, Litestream, and LiveKit are
 optional integrations that degrade gracefully (ADR-002).
 
 The load-bearing enabler is **API parity** (ADR): anything a client can do exists in the
@@ -201,6 +201,8 @@ LiveKit remains optional for the parallel voice track.*
 
 ## The long arc
 
+The milestones below record the original plans and their exit criteria. For features and platform builds available in the alpha, see [What you can use](README.md#what-you-can-use) and the [changelog](CHANGELOG.md).
+
 > **Client/P3 amendment (2026-10-13, #259):**
 > [ADR-007](docs/adr/ADR-007-client-interfaces.md) selects the client stack and adds a
 > small read/write browser prototype alongside the TUI at P3. The
@@ -208,7 +210,7 @@ LiveKit remains optional for the parallel voice track.*
 > [#260](https://github.com/njdaniel/conch/issues/260) define the work; none of it is
 > built yet. No V4–V6 exit gate is removed, and full P7/P9 scope is not pulled into P3.
 
-### Private communications alpha 🎯 *next* (ADR-008)
+### Private communications alpha (ADR-008)
 
 Conch used by people:
 - **who:** invited testers in several completely separate groups, about 30 online at once;
