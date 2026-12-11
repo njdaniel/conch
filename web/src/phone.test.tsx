@@ -9,10 +9,12 @@ import { headingId } from './Conversation';
 import { InvitePanel } from './InvitePanel';
 import { Lobby } from './Lobby';
 import { LeaveDrawer } from './pageModal';
-import { MicTestShown, ShowChat, useAppHeight, VoiceLive, VoiceStrip } from './phone';
+import { MicTestShown, nativePhoneVoiceLabel, ShowChat, useAppHeight, VoicePhase, VoiceStrip } from './phone';
+import type { NativeVoiceHelper } from './platform/desktop/bridge';
 import type { ChannelV0 } from './schema/channel';
 import type { ChannelsState } from './state/channels';
 import { Options, useOptionsDisclosure } from './voice/VoicePanel';
+import type { Phase } from './voice/connection';
 
 const events: string[] = [];
 
@@ -43,13 +45,13 @@ function Conversation() {
 
 // Voice stands for the voice section: it reports whether it is in voice, and
 // has a button that would join, to see that no view change presses it.
-function Voice({ live, joined }: { readonly live: boolean; readonly joined: () => void }) {
-  const report = useContext(VoiceLive);
+function Voice({ phase, joined }: { readonly phase: Phase; readonly joined: () => void }) {
+  const report = useContext(VoicePhase);
   const micTest = useContext(MicTestShown);
   const strip = useContext(VoiceStrip);
   useEffect(() => {
-    report(live);
-  }, [live, report]);
+    report(phase);
+  }, [phase, report]);
   return (
     <section aria-label="Voice">
       <Probe name="voice" />
@@ -103,6 +105,7 @@ function windowOf(phone: boolean): { readonly turn: (toPhone: boolean) => void }
 }
 
 function lobby({
+  origin = 'http://127.0.0.1:8080',
   channels = loaded,
   live = false,
   onOpen = () => undefined,
@@ -110,11 +113,11 @@ function lobby({
   firstRun,
   newChannel,
   panel = <p>Nobody</p>,
-  voice = <Voice live={live} joined={joined} />,
-}: { panel?: ReactNode; channels?: ChannelsState; live?: boolean; onOpen?: (name: string) => void; joined?: () => void; firstRun?: ReactNode; newChannel?: ReactNode; voice?: ReactNode } = {}) {
+  voice = <Voice phase={live ? 'connected' : 'idle'} joined={joined} />,
+}: { origin?: string; panel?: ReactNode; channels?: ChannelsState; live?: boolean; onOpen?: (name: string) => void; joined?: () => void; firstRun?: ReactNode; newChannel?: ReactNode; voice?: ReactNode } = {}) {
   const page = (voice: ReactNode, shown: ChannelsState = channels) => (
     <Lobby
-      origin="http://127.0.0.1:8080"
+      origin={origin}
       name="ada"
       me={2}
       channels={shown}
@@ -134,13 +137,15 @@ function lobby({
     />
   );
   const view = render(page(voice));
+  const setPhase = (phase: Phase) => {
+    view.rerender(page(<Voice phase={phase} joined={joined} />));
+  };
   return {
     ...view,
-    setLive: (next: boolean) => {
-      view.rerender(page(<Voice live={next} joined={joined} />));
-    },
+    setLive: (next: boolean) => { setPhase(next ? 'connected' : 'idle'); },
+    setPhase,
     setChannels: (next: ChannelsState) => {
-      view.rerender(page(<Voice live={live} joined={joined} />, next));
+      view.rerender(page(voice, next));
     },
   };
 }
@@ -594,22 +599,58 @@ describe('the height follows the visual viewport', () => {
   });
 });
 
-// Issue #1030: the phone's top bar has no room for the server address, and the
-// person's name is one tap away, in the Settings button's name.
+// Issues #1030 and #2704: the phone keeps the connection state readable and
+// shows the server host and voice state. The Settings button also names the person.
 describe('the top bar', () => {
-  it('on a phone has no server address, and Settings names the person', () => {
+  it('shows the host and current voice state on a phone (issue #2704)', () => {
     windowOf(true);
-    lobby();
-    const bar = screen.getByRole('status', { name: 'Status' });
-    expect(bar.textContent).not.toContain('127.0.0.1');
-    expect(bar.textContent).toContain('Connected');
+    const { setPhase } = lobby();
+    const status = within(screen.getByRole('status', { name: 'Status' }));
+    expect(status.getByText('127.0.0.1:8080')).toBeTruthy();
+    expect(status.getByText('Connected')).toBeTruthy();
+    expect(status.getByText('Not in voice')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Settings, signed in as ada' })).toBeTruthy();
+
+    for (const [phase, label] of [
+      ['connecting', 'Voice connecting'],
+      ['connected', 'In voice'],
+      ['reconnecting', 'Voice reconnecting'],
+      ['unavailable', 'Voice unavailable'],
+      ['connected', 'In voice'],
+      ['stopped', 'Voice stopped'],
+      ['idle', 'Not in voice'],
+    ] as const) {
+      setPhase(phase);
+      expect(status.getByText(label, { exact: true })).toBeTruthy();
+      if (phase !== 'connected') expect(status.queryByText('In voice', { exact: true })).toBeNull();
+    }
+  });
+
+  it('reveals the full address for a long host in phone Settings', () => {
+    windowOf(true);
+    const host = `${'a'.repeat(63)}.${'b'.repeat(63)}.example:8080`;
+    const origin = `https://${host}`;
+    lobby({ origin });
+    expect(within(screen.getByRole('status', { name: 'Status' })).getByText(host)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Settings, signed in as ada' }));
+    expect(within(screen.getByRole('dialog', { name: 'Settings' })).getByText(origin)).toBeTruthy();
+  });
+
+  it('uses the native helper’s confirmed phase for the narrow desktop layout', () => {
+    const view = { status: 'running', generation: 1, channel: 'general', retryable: false } as const;
+    const helper: NativeVoiceHelper = {
+      version: 2, phase: 'connected', capture: 'on', transmitting: false, muted: false, deafened: false, blocked: [], ptt: 'ready',
+    };
+    expect(nativePhoneVoiceLabel(view)).toBe('Voice connecting');
+    expect(nativePhoneVoiceLabel({ ...view, helper })).toBe('In voice');
+    expect(nativePhoneVoiceLabel({ ...view, helper: { ...helper, phase: 'reconnecting' } })).toBe('Voice reconnecting');
+    expect(nativePhoneVoiceLabel({ ...view, status: 'stopping' })).toBe('Leaving voice');
   });
 
   it('off a phone keeps the address and the plain Settings name', () => {
     windowOf(false);
     lobby();
-    expect(screen.getByRole('status', { name: 'Status' }).textContent).toContain('127.0.0.1');
+    expect(within(screen.getByRole('status', { name: 'Status' })).getByText('http://127.0.0.1:8080')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Settings' }).getAttribute('aria-label')).toBeNull();
   });
 });
@@ -631,7 +672,7 @@ describe('member links on a phone (issue #990)', () => {
         connection="connected"
         conversation={<Conversation />}
         panel={<p>Nobody</p>}
-        voice={<Voice live={false} joined={() => undefined} />}
+        voice={<Voice phase="idle" joined={() => undefined} />}
         invites={<InvitePanel origin="http://127.0.0.1:8080" me={who} onUnauthorized={() => undefined} />}
         onOpen={() => undefined}
         onRetry={() => undefined}
