@@ -1045,7 +1045,8 @@ label {
   background: var(--raised);
 }
 
-.channel-list > li > button[aria-current='true'] {
+.channel-list > li > button[aria-current='true'],
+.dm-row.selected > .dm-open {
   color: var(--text);
   font-weight: 600;
   background: var(--accent-bg);
@@ -5897,7 +5898,8 @@ button.link {
     border-radius: var(--radius);
   }
 
-  .lobby.phone .channel-list > li:has(> button[aria-current='true']) {
+  .lobby.phone .channel-list > li:has(> button[aria-current='true']),
+  .lobby.phone .dm-row.selected {
     background: var(--accent-bg);
     border-color: var(--accent);
   }
@@ -5911,7 +5913,8 @@ button.link {
     border-left: 0;
   }
 
-  .lobby.phone .channel-list > li > button[aria-current='true'] {
+  .lobby.phone .channel-list > li > button[aria-current='true'],
+  .lobby.phone .dm-row.selected > .dm-open {
     background: transparent;
   }
 
@@ -8239,9 +8242,18 @@ button.link {
 .dm-inbox h2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2); }
 .dm-inbox ul { list-style: none; margin: 0; padding: 0; }
 .dm-row { display: flex; align-items: center; gap: 0.5rem; }
-.dm-row .dm-open { flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; min-width: 0; text-align: start; }
+.dm-row .dm-open {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  text-align: start;
+  border: 0;
+  border-left: 3px solid transparent;
+}
 .dm-name, .dm-header h2 { overflow-wrap: anywhere; min-width: 0; }
-.dm-row.selected .dm-open { font-weight: 700; }
 .dm-route, .dm-view, .dm-transcript { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
 .dm-back { align-self: start; margin: var(--s2) var(--s3); }
 .dm-call-controls { padding: 0 var(--s3) var(--s2); }
@@ -8282,6 +8294,8 @@ button.link {
 .ag-person > .dm-message-action > [role='alert'] { flex-basis: 100%; }
 
 @media (max-width: 699px) {
+  .dm-row { border: 1px solid transparent; border-radius: var(--radius); }
+  .dm-row .dm-open { border-left: 0; }
   .dm-row button, .dm-back { min-height: 2.75rem; }
   .dm-composer .composer-box > :is(textarea, button) { min-height: 44px; }
   .dm-composer .composer-box > button { min-width: 44px; }
