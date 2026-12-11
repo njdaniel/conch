@@ -291,12 +291,9 @@ export function consoleErrors(page: Page): string[] {
   return found;
 }
 
-// expectStateReadable checks the top bar's connection state on a phone (issue
-// #1030): the word is drawn whole (not cut by an ellipsis or the clip of its
-// box), no button's box meets its box, and what is on top at its middle and
-// both ends is the word itself, not a button over it.
-export async function expectStateReadable(page: Page, word: string): Promise<void> {
-  const state = statusLine(page).locator('.conn');
+// expectStateReadable checks a phone status label (the connection by default).
+// The label fits its box, and hit testing across it detects overlapping controls.
+export async function expectStateReadable(page: Page, word: string, state = statusLine(page).locator('.conn')): Promise<void> {
   await expect(state).toHaveText(word);
   await expect(state).toBeVisible();
   const found = await state.evaluate((el) => {

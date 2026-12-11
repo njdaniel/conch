@@ -21,13 +21,14 @@ import { ServerVersion, TemporaryBanner } from './ServerVersion';
 import { AddPerson, JoiningSettings, SettingsOpen, type JoiningRequest } from './joiningSettings';
 import { DrawerOver, LeaveDrawer, OverlayReport, setPageModal } from './pageModal';
 import { ShowConversation } from './NotificationCenter';
-import { MicTestShown, phoneViews, ShowChat, useAppHeight, usePhone, VoiceLive, VoiceSheet, VoiceStrip, type PhoneView } from './phone';
+import { MicTestShown, phoneViews, phoneVoiceLabel, ShowChat, useAppHeight, usePhone, VoicePhase, VoiceSheet, VoiceStrip, type PhoneView } from './phone';
 import { platform } from './platform';
 import { DesktopOS } from './platform/os';
 import type { ChannelV0 } from './schema/channel';
 import { StageHost } from './stage';
 import type { ChannelsState } from './state/channels';
 import { connectionLabel, type ConnectionState } from './state/connection';
+import type { Phase } from './voice/connection';
 
 // At this width and wider the members panel is a column beside the
 // conversation; below it, a panel drawn over the page (issue #536). The same
@@ -100,6 +101,7 @@ export function Lobby({
   firstRun,
   panel,
   voice,
+  nativeVoiceLabel,
   invites,
   newChannel,
   canRename,
@@ -164,6 +166,8 @@ export function Lobby({
   // The voice section: kept by the caller, which owns the voice client. It is
   // rendered in one place only, the strip, whatever the window's width.
   readonly voice: ReactNode;
+  // The desktop helper's state for the status line in a narrow window.
+  readonly nativeVoiceLabel?: string;
   // "Invite someone" (issue #440), or null for a person who may not invite.
   readonly invites: ReactNode;
   // "New channel" (issue #695), under the channel list, or null for a person
@@ -272,6 +276,9 @@ export function Lobby({
   const chatOpen = (channels.loaded && channels.selected !== null) || directOpen !== null;
   const wanted: PhoneView = chosen ?? 'chat';
   const view: PhoneView = wanted === 'chat' && !chatOpen ? 'channels' : wanted;
+  const [voicePhase, setVoicePhase] = useState<Phase>('idle');
+  const live = voicePhase !== 'idle' && voicePhase !== 'stopped';
+  const voiceLabel = nativeVoiceLabel ?? phoneVoiceLabel(voicePhase);
   const directVisible = directOpen !== null && (!phone || view === 'chat');
   // A drawer (below 1100 px) that a visible DM collapses is closed, not kept:
   // opened from the phone's Channels or Voice with a DM selected, then
@@ -283,7 +290,6 @@ export function Lobby({
   const panelOpen = !directVisible && channelPanelOpen;
   // The selected channel's feed is on screen beside its list row.
   const feedShown = feedReady && directOpen === null && !(phone && view !== 'chat');
-  const [live, setLive] = useState(false);
   // Leaving voice under Chat or Channels takes the strip off the screen
   // (Join voice was focused in it): focus goes to the Voice button, where Join
   // voice now is, rather than to the page's top. Only focus that was in the
@@ -741,9 +747,10 @@ export function Lobby({
           <div role="status" aria-label="Status" className="status">
             <Avatar id={me} name={name} avatar={avatar} />
             <span className="status-who">{name}</span>
-            {/* A phone has no room for it (issue #1030). */}
-            {phone ? null : <span className="status-server">{origin}</span>}
+            {/* The full address wraps in Settings for hosts that are cut short here. */}
+            <span className="status-server">{phone ? origin.replace(/^https?:\/\//, '') : origin}</span>
             <span className={`conn conn-${connection}`}>{connectionLabel(connection)}</span>
+            {phone ? <span className="status-voice">{voiceLabel}</span> : null}
           </div>
           <div className="topbar-actions">
             <ShowConversation.Provider value={showChat}>{notificationCenter}</ShowConversation.Provider>
@@ -928,7 +935,7 @@ export function Lobby({
           {membersOver ? <div className="backdrop" onClick={closeMembers} /> : null}
         </div>
         <div ref={dock} className="dock" inert={settingsOpen || asking || membersOver}>
-          <VoiceLive.Provider value={setLive}>
+          <VoicePhase.Provider value={setVoicePhase}>
             <MicTestShown.Provider value={!phone || view === 'voice'}>
               <VoiceStrip.Provider value={phone && view !== 'voice' ? openVoice : null}>
                 <StageHost.Provider value={stage}>
@@ -938,7 +945,7 @@ export function Lobby({
                 </StageHost.Provider>
               </VoiceStrip.Provider>
             </MicTestShown.Provider>
-          </VoiceLive.Provider>
+          </VoicePhase.Provider>
         </div>
         {phone ? (
           <nav aria-label="Main navigation" className="phone-nav" inert={settingsOpen || asking || membersOver}>
@@ -962,7 +969,7 @@ export function Lobby({
             {/* Outside the button, so the button's name stays Voice. */}
             {live ? (
               <span id="nav-voice-live" className="vh">
-                You are in voice
+                {voicePhase === 'connected' ? 'You are in voice' : voiceLabel}
               </span>
             ) : null}
           </nav>
