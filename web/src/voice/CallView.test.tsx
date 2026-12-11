@@ -1198,10 +1198,17 @@ describe('the phone strip with the camera (C7)', () => {
       opened++;
     });
     const button = within(voice).getByRole('button', { name: /Camera on/ });
-    expect(button.textContent).toBe('Camera on in #general');
+    // What a screen reader reads: its "Sending", drawn only while Hold to
+    // talk sends, is hidden from it (#2691).
+    const read = (b: Element) => {
+      const copy = b.cloneNode(true) as Element;
+      copy.querySelectorAll('[aria-hidden="true"]').forEach((hidden) => { hidden.remove(); });
+      return b.getAttribute('aria-label') ?? copy.textContent;
+    };
+    expect(read(button)).toBe('Camera on in #general');
     expect(button.querySelector('.camera-on svg')).not.toBeNull();
     // Still four controls and the state button, no fifth.
-    expect(within(voice).getAllByRole('button').map((b) => b.textContent)).toEqual(['Camera on in #general', 'Hold to talk', 'Open mic', 'Mute', 'Leave voice']);
+    expect(Array.from(voice.querySelectorAll('.voice-row button'), read)).toEqual(['Camera on in #general', 'Hold to talk', 'Open mic', 'Mute', 'Leave voice']);
     fireEvent.click(button);
     expect(opened).toBe(1);
     // A capture not yet sent is in use too (the device is on either way).

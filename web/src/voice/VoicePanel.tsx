@@ -56,6 +56,7 @@ import { Avatar, Glyph } from '../Icons';
 import { IdentityMarks } from '../Identity';
 import type { ChannelV0 } from '../schema/channel';
 import { MicTestShown, onPhoneCamera, useCoarsePointer, usePhone, VoiceLive, VoiceSheet, VoiceStrip } from '../phone';
+import { platform } from '../platform';
 import { StageHost } from '../stage';
 import { MicTest } from './MicTest';
 import { cameraNote, cameraOffForYou, cameraOn, listenOnlyCamera, watchOnlyCamera } from './camera';
@@ -63,7 +64,7 @@ import { CallView, callTiles, type Tile } from './CallView';
 import { CameraTest } from './CameraTest';
 import { LiveBadge, sharingLabel } from './LiveBadge';
 import type { Person } from '../useLiveChannel';
-import { openAudio, type Departure, type Phase, type Processing } from './connection';
+import { openAudio, type Departure, type Phase, type Processing, type VoiceState } from './connection';
 import { clampTail, maxTail, releasePage, releaseStep } from './gate';
 import { keyLabel, talkKeyForMouseButton } from './keys';
 import { departureBound, useDepartedOccupancy, useVisibleOccupancy } from './departure';
@@ -77,12 +78,14 @@ import { nobody, type InVoice } from './useOccupancy';
 import { VoiceDiagnostics } from './VoiceDiagnostics';
 import type { VoiceControl } from './useVoice';
 import { VoiceSilence, voiceSilence, type Silence } from './VoiceSilence';
-import { microphoneCaptured, VoiceStatus } from './VoiceStatus';
+import { microphoneCaptured, transmitLabel, VoiceStatus } from './VoiceStatus';
 
 // The keys that hold Hold to talk down while it has focus.
 function holdKey(e: KeyEvent): boolean {
   return e.key === ' ' || e.key === 'Enter';
 }
+
+const talkFocusWarningKey = 'conch.web.voice.talk-focus-warning.v1';
 
 const phaseLabel: Record<Phase, string> = {
   idle: 'Not in voice',
@@ -205,6 +208,11 @@ export function VoicePanel({
   const [toAbout, setToAbout] = useState(false);
   // Whether the talk key and sharing notes are open (About talking and sharing).
   const [help, setHelp] = useState(false);
+  const browser = platform.name === 'browser';
+  const [talkFocusWarningDismissed, setTalkFocusWarningDismissed] = useState(
+    () => browser && platform.credentials.readPreference(talkFocusWarningKey) === 'dismissed',
+  );
+  const talkButton = useRef<HTMLButtonElement>(null);
   // A touch screen has no talk key to explain (F18).
   const coarse = useCoarsePointer();
   const inVoice = state.phase !== 'idle' && state.phase !== 'stopped';
@@ -687,20 +695,31 @@ export function VoicePanel({
 
   return (
     <section aria-label="Voice" className={`voice phase-${state.phase}${state.transmitting && !silenced ? ' sending' : ''}${strip ? ' strip' : ''}`}>
-      {/* Two rows (issue #587): who is in voice on top, and below it where
-          you are and the controls. The dock sits on the window's bottom edge,
-          so a roster that grows, or a longer status, moves the strip's top and
-          leaves the controls where they were. The phone's strip is the one
-          row, of four controls (issue #1028). */}
+      {/* Who is in voice on top, and below it where you are and the controls
+          (issue #587). The browser's talk-key warning sits above the controls
+          until dismissed. The dock sits on the window's bottom edge, so a
+          roster that grows, or a longer status, moves the strip's top and
+          leaves the controls where they were. The phone's strip keeps its
+          controls in one row (issue #1028). */}
       <div className="voice-bar" inert={covered}>
         {inVoice ? <BlockedVoiceMute voice={voice} others={others} /> : null}
         {strip ? null : (
           <Roster channel={rosterChannel ?? undefined} mayModerate={mayModerateRoster} reserve={inVoice} roster={roster} people={people} viewer={viewer} viewerName={viewerName} elsewhere={elsewhere} ownSilence={ownSilence} speaking={speaking} liveStreams={liveStreams} volumes={inVoice ? state.volumes : noVolumes} />
         )}
         {awayLine}
+        {browser && inVoice && talkLine && !talkFocusWarningDismissed ? (
+          <p className="hint talk-focus-warning">
+            <span>Focus this tab to use the talk key.</span>
+            <button type="button" className="quiet" aria-label="Dismiss talk key warning" onClick={(event) => {
+              if (document.activeElement === event.currentTarget) talkButton.current?.focus();
+              setTalkFocusWarningDismissed(true);
+              platform.credentials.writePreference(talkFocusWarningKey, 'dismissed');
+            }}>Dismiss</button>
+          </p>
+        ) : null}
         <div className="voice-row">
           {stripOpens !== null ? (
-            <StripState phase={state.phase} channel={state.channel} camera={state.cameraTrack !== 'none'} onOpen={stripOpens} />
+            <StripState phase={state.phase} channel={state.channel} camera={state.cameraTrack !== 'none'} sending={talkSending(state, silenced)} onOpen={stripOpens} />
           ) : (
             <div className="voice-state">
               <p className="voice-phase">
@@ -715,14 +734,14 @@ export function VoicePanel({
           <div className="voice-controls">
             {strip ? (
               <>
-                <TalkControl voice={voice} silenced={silenced} />
+                <TalkControl voice={voice} silenced={silenced} buttonRef={talkButton} showKey={false} />
                 <ModeToggle voice={voice} />
                 <MuteButton voice={voice} />
                 <LeaveButton onLeave={leave} />
               </>
             ) : inVoice ? (
               <>
-                <TalkControl voice={voice} silenced={silenced} />
+                <TalkControl voice={voice} silenced={silenced} buttonRef={talkButton} showKey />
                 <ModeToggle voice={voice} />
                 {state.watchOnly && !state.listenOnly && !state.viewer ? (
                   <button type="button" onClick={() => { void client.useMicrophone(openAudio()); }} disabled={state.phase !== 'connected'}>
@@ -747,9 +766,9 @@ export function VoicePanel({
                     <span className="label">Show video ({cameraCount})</span>
                   </button>
                 ) : null}
-                {/* The talk key and sharing notes are behind this disclosure,
-                    not always shown (issue #2198, UI-talk-6). Nothing is
-                    remembered: it starts closed. */}
+                {/* The detailed talk key and sharing notes are behind this
+                    disclosure (issue #2198, UI-talk-6). It starts closed on
+                    every join. */}
                 {hasHelp ? (
                   <button type="button" className="quiet voice-help-button" aria-expanded={help} aria-controls="voice-notes" aria-label="About talking and sharing" onClick={() => { setHelp(!help); }}>
                     <span aria-hidden="true">i</span>
@@ -781,6 +800,11 @@ export function VoicePanel({
             )}
           </div>
         </div>
+        {/* The compact strip announces the send state in a live region that
+            stays mounted as a held press goes from waiting to sending. */}
+        {strip && state.mode === 'ptt' && !listenOnly && !state.watchOnly ? (
+          <span role="status" className="vh">{transmitLabel(state)}</span>
+        ) : null}
         {strip && noMeter ? (
           <p role="status" className="hint strip-note">
             {meterStripNote}
@@ -886,37 +910,64 @@ function StripState({
   phase,
   channel,
   camera,
+  sending,
   onOpen,
 }: {
   readonly phase: Phase;
   readonly channel: string | null;
   readonly camera: boolean;
+  readonly sending: boolean;
   readonly onOpen: () => void;
 }) {
   const going = phase === 'connecting' || phase === 'reconnecting';
   return (
-    <button type="button" className={camera ? 'voice-open has-camera' : 'voice-open'} onClick={onOpen}>
-      {camera ? (
-        <span className="voice-open-phase camera-on">
-          <Glyph name="camera" />
-          Camera on
-          {/* Where the connection is not up, the state is still read out. */}
-          {phase === 'connected' ? null : <span className="vh">, {phaseLabel[phase]}</span>}
-        </span>
-      ) : (
-        <span className="voice-open-phase">{phase === 'connected' ? 'In voice' : phaseLabel[phase]}</span>
-      )}
+    <button type="button" className={`voice-open${camera ? ' has-camera' : ''}${sending ? ' talk-sending' : ''}`} onClick={onOpen}>
+      {/* While Hold to talk sends, the button says "Sending" (issue #2691): at
+          320 px Hold to talk can be only its glyph, and this is then the one
+          visible word for it, while the channel still says who hears you. In
+          voice it is drawn in place of "In voice", in one cell with it, so the
+          button is as wide either way. With the camera on, "Camera on" stays
+          and "Sending" is a line of its own under it, narrower than it, in
+          the height the button already has. It is hidden from a screen
+          reader, which hears the strip's live region instead; the button's
+          name stays the same. */}
+      <span className="voice-open-top">
+        {camera ? (
+          <span className="voice-open-phase camera-on">
+            <Glyph name="camera" />
+            Camera on
+            {/* Where the connection is not up, the state is still read out. */}
+            {phase === 'connected' ? null : <span className="vh">, {phaseLabel[phase]}</span>}
+          </span>
+        ) : (
+          <span className="voice-open-phase">{phase === 'connected' ? 'In voice' : phaseLabel[phase]}</span>
+        )}
+        {camera ? null : <span className="voice-open-sending" aria-hidden="true">Sending</span>}
+      </span>
+      {camera ? <span className="voice-open-sending with-camera" aria-hidden="true">Sending</span> : null}
       {channel === null ? null : (
         <>
           {/* The spaces are outside the spans, where a flex column draws
               none and the name still has them. */}
           {' '}
           <span className="vh">{going ? 'to' : 'in'}</span>{' '}
-          <span className="voice-open-where">#{channel}</span>
+          {/* The unseen copy gives the button the channel's width when there
+              is room, and none of it when there is not (app.css). */}
+          <span className="voice-open-line">
+            <span className="voice-open-size" aria-hidden="true">#{channel}</span>
+            <span className="voice-open-where">#{channel}</span>
+          </span>
         </>
       )}
     </button>
   );
+}
+
+// talkSending is whether Hold to talk is sending: audio leaves the page from a
+// held press, with a microphone that is not muted. Only then does the button
+// say "Talking" and fill, and the strip's state button say "Sending".
+function talkSending(state: VoiceState, silenced: boolean): boolean {
+  return state.mode === 'ptt' && state.transmitting && !silenced && !state.listenOnly && !state.viewer && !state.watchOnly;
 }
 
 // talkKeyNote is the talk key and when it works: the notes' line, and the
@@ -931,17 +982,28 @@ const viewerTalkNote = 'Hold to talk is off: you are watching beside your voice 
 const watchOnlyTalkNote = 'Hold to talk is off: you are in Watch only. Use microphone to talk.';
 
 // TalkControl is Hold to talk, or, with the open microphone, its level: the
-// one way to talk, in the strip and in the Voice view alike.
-function TalkControl({ voice, silenced }: { readonly voice: VoiceControl; readonly silenced: boolean }) {
+// one way to talk, in the strip and in the Voice view alike. showKey draws the
+// talk key on the button for a mouse; the phone's strip leaves it out, to give
+// its words ("Hold to talk", "Talking") the room. There they are drawn whole
+// or not at all (app.css), and the state button says "Sending" (StripState).
+function TalkControl({ voice, silenced, buttonRef, showKey }: {
+  readonly voice: VoiceControl;
+  readonly silenced: boolean;
+  readonly buttonRef: RefObject<HTMLButtonElement | null>;
+  readonly showKey: boolean;
+}) {
   const { state, client } = voice;
   // Without a microphone nothing can be sent: the key is not advertised, and
   // the description says why. The reason muted is only referenced while it is
   // drawn (the notes' #voice-talk-why), so no description points at nothing.
   const coarse = useCoarsePointer();
+  const [fine] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia('(pointer: fine)').matches);
   const cannot = state.listenOnly ? listenOnlyTalkNote : state.viewer ? viewerTalkNote : state.watchOnly ? watchOnlyTalkNote : null;
   const why = silenced && cannot === null;
   // On a touch screen no keyboard key is named (F18); only a reason is said.
   const description = cannot ?? (coarse ? null : talkKeyNote(voice.talkKey));
+  const transmitting = talkSending(state, silenced);
+  const key = voice.talkKey === 'Backquote' ? '`' : keyLabel(voice.talkKey);
   if (state.mode !== 'ptt') {
     return (
       <span className="open-mic">
@@ -956,8 +1018,10 @@ function TalkControl({ voice, silenced }: { readonly voice: VoiceControl; readon
   return (
     <>
       <button
+        ref={buttonRef}
         type="button"
-        className="talk"
+        className={transmitting ? 'talk transmitting' : 'talk'}
+        aria-label="Hold to talk"
         aria-pressed={state.talking}
         disabled={state.listenOnly || state.watchOnly}
         // Muted or deafened it stays pressable (a press reaches the gate, which
@@ -984,11 +1048,14 @@ function TalkControl({ voice, silenced }: { readonly voice: VoiceControl; readon
         onContextMenu={(e) => { e.preventDefault(); }}
       >
         <Glyph name="mic" />
-        Hold to talk
+        <span className="talk-label" aria-hidden="true">
+          <span hidden={transmitting}>Hold to talk{showKey && fine && cannot === null ? <> <kbd>{key}</kbd></> : null}</span>
+          <span hidden={!transmitting}>Talking</span>
+        </span>
       </button>
-    {/* The talk key is in the button's description as well as its title,
-        whether or not the notes behind About talking and sharing are open. */}
-    {description === null ? null : <span id="voice-talk-key" hidden>{description}</span>}
+      {/* The talk key is in the button's description as well as its title,
+          whether or not the notes behind About talking and sharing are open. */}
+      {description === null ? null : <span id="voice-talk-key" hidden>{description}</span>}
     </>
   );
 }

@@ -331,6 +331,67 @@ describe('controls that cannot act', () => {
   });
 });
 
+describe('the push-to-talk control (#2691)', () => {
+  const warning = 'Focus this tab to use the talk key.';
+
+  it('keeps the button name and changes the visible label and fill only while sending', () => {
+    const idle = inVoice('connected', 'c');
+    const { voice, redraw } = panel(idle, 'c');
+    const talk = within(voice).getByRole('button', { name: 'Hold to talk' });
+
+    redraw({ ...idle, talking: true });
+    expect(talk.getAttribute('aria-pressed')).toBe('true');
+    expect(talk.classList.contains('transmitting')).toBe(false);
+    expect(voice.querySelector('.voice-tx')?.textContent).toBe('Waiting for the server');
+
+    redraw({ ...idle, talking: true, transmitting: true });
+    expect(within(voice).getByRole('button', { name: 'Hold to talk' })).toBe(talk);
+    expect(within(talk).getByText('Talking').hasAttribute('hidden')).toBe(false);
+    expect(within(talk).getByText('Hold to talk').hasAttribute('hidden')).toBe(true);
+    expect(talk.classList.contains('transmitting')).toBe(true);
+    expect(voice.querySelector('.voice-tx')?.textContent).toBe('Sending');
+
+    redraw(idle);
+    expect(talk.getAttribute('aria-pressed')).toBe('false');
+    expect(within(talk).getByText('Hold to talk').hasAttribute('hidden')).toBe(false);
+    expect(within(talk).getByText('Talking').hasAttribute('hidden')).toBe(true);
+    expect(talk.classList.contains('transmitting')).toBe(false);
+  });
+
+  it.each([['fine', '`'], ['coarse', undefined]] as const)('shows the expected binding for a %s pointer', (pointer, binding) => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === `(pointer: ${pointer})`, addEventListener: () => undefined, removeEventListener: () => undefined }));
+    try {
+      const { voice } = panel(inVoice('connected', 'c'), 'c');
+      const talk = within(voice).getByRole('button', { name: 'Hold to talk' });
+      expect(talk.querySelector('kbd')?.textContent).toBe(binding);
+      expect(voice.querySelector('.voice-phase')?.textContent).toBe('Connected in #c');
+      expect(within(voice).queryByText(warning) !== null).toBe(pointer === 'fine');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('shows the browser focus warning until dismissed and remembers dismissal across mounts', () => {
+    const state = inVoice('connected', 'c');
+    try {
+      const first = panel(state, 'c');
+      expect(within(first.voice).getByText(warning)).toBeTruthy();
+      const dismiss = within(first.voice).getByRole('button', { name: 'Dismiss talk key warning' });
+      dismiss.focus();
+      fireEvent.click(dismiss);
+      expect(within(first.voice).queryByText(warning)).toBeNull();
+      expect(document.activeElement).toBe(within(first.voice).getByRole('button', { name: 'Hold to talk' }));
+      first.unmount();
+
+      const next = panel(state, 'c');
+      expect(within(next.voice).queryByText(warning)).toBeNull();
+      expect(within(next.voice).getByRole('button', { name: 'Hold to talk', description: /only while this tab has focus/ })).toBeTruthy();
+    } finally {
+      window.localStorage.removeItem('conch.web.voice.talk-focus-warning.v1');
+    }
+  });
+});
+
 describe('the channel voice is in', () => {
   for (const [phase, label] of [
     ['connected', 'Connected'],
@@ -559,9 +620,10 @@ describe('the capped roster keeps the viewer', () => {
   });
 });
 
-// Issue #587 (F12): the strip is two rows, the roster above the state and the
-// controls. A longer status line keeps the layout elements, their order and
-// their classes. The mute and deafen badges sit out of flow on the avatar.
+// Issue #587 (F12): the roster sits above the state and controls, with a
+// browser talk-key warning between them until dismissed (#2691). A longer
+// status line keeps the layout elements, their order and their classes. The
+// mute and deafen badges sit out of flow on the avatar.
 describe('the strip in voice', () => {
   const joined = (deafened: boolean): VoiceState => ({ ...inVoice('connected', 'c'), muted: deafened, deafened });
   const someone: VoicePresenceV2 = {
@@ -579,7 +641,7 @@ describe('the strip in voice', () => {
   it('holds the height of the roster, unseen, before the first chip arrives', () => {
     const { voice } = panel(joined(false), 'c', { kind: 'presence', presence });
     const bar = voice.querySelector('.voice-bar');
-    expect(Array.from(bar?.children ?? []).map((el) => el.className)).toEqual(['voice-who reserved', 'voice-row']);
+    expect(Array.from(bar?.children ?? []).map((el) => el.className)).toEqual(['voice-who reserved', 'hint talk-focus-warning', 'voice-row']);
     expect(bar?.querySelector('.voice-who')?.getAttribute('aria-hidden')).toBe('true');
     expect(within(voice).queryByRole('heading', { name: /in voice$/ })).toBeNull();
   });
@@ -625,10 +687,10 @@ describe('the strip in voice', () => {
     });
   });
 
-  it('is the roster, then a row of the state and the controls, with Leave voice last', () => {
+  it('keeps the roster and focus warning above the controls, with Leave voice last', () => {
     const { voice } = panel(joined(false), 'c', { kind: 'presence', presence: someone });
     const bar = voice.querySelector('.voice-bar');
-    expect(Array.from(bar?.children ?? []).map((el) => el.className)).toEqual(['voice-who', 'voice-row']);
+    expect(Array.from(bar?.children ?? []).map((el) => el.className)).toEqual(['voice-who', 'hint talk-focus-warning', 'voice-row']);
     const row = voice.querySelector('.voice-row');
     expect(Array.from(row?.children ?? []).map((el) => el.className)).toEqual(['voice-state', 'voice-controls']);
     const leave = within(voice).getByRole('button', { name: 'Leave voice' });
@@ -2770,8 +2832,9 @@ describe('what the strip reports to the phone layout (issue #929)', () => {
 
 // Issue #1028: on a phone under Chat and Channels, in voice, the section is
 // one row of four controls: where voice is (a button to the Voice view), Hold
-// to talk (or the open microphone's level), Mute and Leave voice. The rest is
-// in the Voice view, where the lobby gives no VoiceStrip.
+// to talk (or the open microphone's level), Mute and Leave voice. The browser
+// can show its focus warning above them. The rest is in the Voice view,
+// where the lobby gives no VoiceStrip.
 describe('the phone strip under Chat and Channels (issue #1028)', () => {
   // Three in the room, the viewer (7) among them, and member-1 (3) sharing.
   const crowd: Snapshot = {
@@ -2798,31 +2861,109 @@ describe('the phone strip under Chat and Channels (issue #1028)', () => {
   const mount = (state: VoiceState, opens: (() => void) | null) => {
     const calls: string[] = [];
     const voice = control(state, calls, crowd);
-    render(
+    const draw = (next: VoiceState) => (
       <VoiceStrip.Provider value={opens}>
-        <VoicePanel voice={voice} viewer={7} people={people} viewed="channel-a" onOpen={() => undefined} />
-      </VoiceStrip.Provider>,
+        <VoicePanel voice={{ ...voice, state: next }} viewer={7} people={people} viewed="channel-a" onOpen={() => undefined} />
+      </VoiceStrip.Provider>
     );
-    return { calls, voice: screen.getByRole('region', { name: 'Voice' }) };
+    const { rerender } = render(draw(state));
+    const redraw = (next: VoiceState) => {
+      rerender(draw(next));
+    };
+    return { calls, redraw, voice: screen.getByRole('region', { name: 'Voice' }) };
   };
-  const buttons = (voice: HTMLElement) => within(voice).queryAllByRole('button').map((b) => b.textContent);
+  // What each button is read out as: its aria-label, or its words without
+  // the ones hidden from a screen reader (the state button's "Sending", #2691).
+  const buttons = (voice: HTMLElement) => Array.from(voice.querySelectorAll('.voice-row button'), (b) => {
+    const read = b.cloneNode(true) as HTMLElement;
+    read.querySelectorAll('[aria-hidden="true"]').forEach((hidden) => { hidden.remove(); });
+    return b.getAttribute('aria-label') ?? read.textContent;
+  });
   const stateName: Record<'connecting' | 'connected' | 'reconnecting', string> = {
     connecting: 'Connecting to #channel-a',
     connected: 'In voice in #channel-a',
     reconnecting: 'Reconnecting to #channel-a',
   };
 
-  it.each(['connecting', 'connected', 'reconnecting'] as const)('is the five controls, and nothing else, while %s', (phase) => {
+  it.each(['connecting', 'connected', 'reconnecting'] as const)('keeps five controls in one row while %s', (phase) => {
     const { voice } = mount(inVoice(phase, 'channel-a'), () => undefined);
     expect(within(voice).getByRole('button', { name: stateName[phase] })).toBeTruthy();
     expect(buttons(voice)).toEqual([stateName[phase], 'Hold to talk', 'Open mic', 'Mute', 'Leave voice']);
-    // No roster, status line, hint or share note is drawn; the notes and
+    // No roster, full voice status or share note is drawn; the notes and
     // Voice options are kept, hidden, for the Voice view.
     expect(within(voice).queryByRole('list')).toBeNull();
     expect(within(voice).queryByText('Microphone in use')).toBeNull();
     expect(voice.querySelector('.voice-phase')).toBeNull();
     expect(voice.querySelector('.voice-notes')?.hasAttribute('hidden')).toBe(true);
     expect(voice.querySelector('.voice-options')?.hasAttribute('hidden')).toBe(true);
+  });
+
+  // The strip leaves the key off the button even for a mouse (#2691): at
+  // 320 px the words are the one visible sign of sending, and need its room.
+  it('leaves the talk key off the strip\'s button for a mouse, idle and while sending', () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: fine)', addEventListener: () => undefined, removeEventListener: () => undefined }));
+    try {
+      const idle = inVoice('connected', 'channel-a');
+      const { voice, redraw } = mount(idle, () => undefined);
+      const talk = within(voice).getByRole('button', { name: 'Hold to talk' });
+      expect(talk.querySelector('kbd')).toBeNull();
+      expect(talk.querySelector('.talk-label > span:not([hidden])')?.textContent).toBe('Hold to talk');
+      redraw({ ...idle, talking: true, transmitting: true });
+      expect(talk.querySelector('kbd')).toBeNull();
+      expect(talk.querySelector('.talk-label > span:not([hidden])')?.textContent).toBe('Talking');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('announces waiting and sending in the same live region while the talk button stays pressed', () => {
+    const idle = inVoice('connected', 'channel-a');
+    const { voice, redraw } = mount(idle, () => undefined);
+    const talk = within(voice).getByRole('button', { name: 'Hold to talk' });
+    const status = within(voice).getByRole('status');
+    expect(status.textContent).toBe('Push to talk: not sending');
+
+    redraw({ ...idle, talking: true });
+    expect(within(voice).getByRole('status')).toBe(status);
+    expect(status.textContent).toBe('Waiting for the server');
+    expect(talk.getAttribute('aria-pressed')).toBe('true');
+
+    redraw({ ...idle, talking: true, transmitting: true });
+    expect(within(voice).getByRole('status')).toBe(status);
+    expect(status.textContent).toBe('Sending');
+    expect(within(voice).getByRole('button', { name: 'Hold to talk', pressed: true })).toBe(talk);
+
+    redraw(idle);
+    expect(status.textContent).toBe('Push to talk: not sending');
+  });
+
+  // #2691: at 320 px Hold to talk can be only its glyph, so the state button
+  // draws "Sending" in the channel's place while it sends, and only then; its
+  // name, and so the button a screen reader finds, stays the same.
+  it('says Sending on the state button only while Hold to talk sends, under the same name', () => {
+    const idle = inVoice('connected', 'channel-a');
+    const { voice, redraw } = mount(idle, () => undefined);
+    const state = within(voice).getByRole('button', { name: stateName.connected });
+    const word = state.querySelector('.voice-open-sending');
+    expect(word?.textContent).toBe('Sending');
+    expect(word?.getAttribute('aria-hidden')).toBe('true');
+    expect(state.classList.contains('talk-sending')).toBe(false);
+
+    redraw({ ...idle, talking: true });
+    expect(state.classList.contains('talk-sending')).toBe(false);
+
+    redraw({ ...idle, talking: true, transmitting: true });
+    expect(state.classList.contains('talk-sending')).toBe(true);
+    expect(within(voice).getByRole('button', { name: stateName.connected })).toBe(state);
+
+    // Muted, a held press sends nothing, and the open microphone has no Hold to talk.
+    redraw({ ...idle, talking: true, transmitting: true, muted: true });
+    expect(state.classList.contains('talk-sending')).toBe(false);
+    redraw({ ...idle, mode: 'open', transmitting: true });
+    expect(state.classList.contains('talk-sending')).toBe(false);
+
+    redraw(idle);
+    expect(state.classList.contains('talk-sending')).toBe(false);
   });
 
   it('is the five controls with the open microphone, its level in place of Hold to talk', () => {
