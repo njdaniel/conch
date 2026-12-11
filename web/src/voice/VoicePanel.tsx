@@ -56,7 +56,7 @@ import { useSidebarSpeakers } from '../ChannelList';
 import { Avatar, Glyph } from '../Icons';
 import { IdentityMarks } from '../Identity';
 import type { ChannelV0 } from '../schema/channel';
-import { MicTestShown, onPhoneCamera, useCoarsePointer, usePhone, VoiceLive, VoiceSheet, VoiceStrip } from '../phone';
+import { MicTestShown, onPhoneCamera, useCoarsePointer, usePhone, VoicePhase, voicePhaseLabel, VoiceSheet, VoiceStrip, voiceStripLabel } from '../phone';
 import { StageHost } from '../stage';
 import { MicTest } from './MicTest';
 import { cameraNote, cameraOffForYou, cameraOn, listenOnlyCamera, watchOnlyCamera } from './camera';
@@ -84,15 +84,6 @@ import { microphoneCaptured, VoiceStatus } from './VoiceStatus';
 function holdKey(e: KeyEvent): boolean {
   return e.key === ' ' || e.key === 'Enter';
 }
-
-const phaseLabel: Record<Phase, string> = {
-  idle: 'Not in voice',
-  connecting: 'Connecting',
-  connected: 'Connected',
-  reconnecting: 'Reconnecting',
-  unavailable: 'Voice unavailable',
-  stopped: 'Voice stopped',
-};
 
 // nameOf names someone in voice. The viewer is their own name (viewerName,
 // from the signed-in identity), or "You" while that is not known; while this
@@ -242,7 +233,7 @@ export function VoicePanel({
   // button, in the notes and in the phone's strip, which hides them.
   const noPlayback = (state.phase === 'connected' || state.phase === 'reconnecting') && !state.playback && !state.companion;
   // The phone layout's Voice button and strip follow it (issue #929).
-  const reportLive = useContext(VoiceLive);
+  const reportPhase = useContext(VoicePhase);
   const micTestShown = useContext(MicTestShown);
   // On a phone under Chat and Channels, in voice, the section is the strip of
   // four controls (issue #1028); the rest is in the Voice view, which the
@@ -257,11 +248,13 @@ export function VoicePanel({
     client.showVideo(!strip);
   }, [client, strip]);
   useEffect(() => {
-    reportLive(inVoice);
+    reportPhase(state.phase);
+  }, [state.phase, reportPhase]);
+  useEffect(() => {
     return () => {
-      reportLive(false);
+      reportPhase('idle');
     };
-  }, [inVoice, reportLive]);
+  }, [reportPhase]);
   const presence = snapshot.kind === 'presence' ? snapshot.presence : null;
   // Leave voice takes itself away once the client has drained (up to a
   // second): if it had focus then, focus goes to Join voice rather than to
@@ -490,7 +483,7 @@ export function VoicePanel({
     return (
       <section aria-label="Voice" className="voice">
         <div className="voice-state">
-          <p className="voice-phase">{phaseLabel[state.phase]}</p>
+          <p className="voice-phase">{voicePhaseLabel[state.phase]}</p>
           {awayLine}
           {state.why === null ? null : <p role="status" className="hint">{state.why}</p>}
         </div>
@@ -739,7 +732,7 @@ export function VoicePanel({
           ) : (
             <div className="voice-state">
               <p className="voice-phase">
-                {phaseLabel[state.phase]}
+                {voicePhaseLabel[state.phase]}
                 {where}
               </p>
               {/* Outside voice, "microphone off" appears only in the Watch only hint. */}
@@ -936,10 +929,10 @@ function StripState({
           <Glyph name="camera" />
           Camera on
           {/* Where the connection is not up, the state is still read out. */}
-          {phase === 'connected' ? null : <span className="vh">, {phaseLabel[phase]}</span>}
+          {phase === 'connected' ? null : <span className="vh">, {voicePhaseLabel[phase]}</span>}
         </span>
       ) : (
-        <span className="voice-open-phase">{phase === 'connected' ? 'In voice' : phaseLabel[phase]}</span>
+        <span className="voice-open-phase">{voiceStripLabel(phase)}</span>
       )}
       {channel === null ? null : (
         <>

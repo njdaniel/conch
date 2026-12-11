@@ -246,7 +246,7 @@ for (const [size, options] of phones) {
     await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
     await expect(messages(page).getByText(longWord(size))).toBeVisible();
     await expect(messages(page).getByText(longAddress(size))).toBeVisible();
-    await expect(statusLine(page)).not.toContainText(world.origin);
+    await expect(statusLine(page).getByText(new URL(world.origin).host, { exact: true })).toBeVisible();
     await expectFits(page, 'the lobby with general open');
     // On the shared server the voice section says voice is not set up. It is
     // the Voice view's; not in voice, the strip is not under Chat.
@@ -568,13 +568,14 @@ async function keepToken(page: Page, secrets: string[]): Promise<void> {
   secrets.push(token);
 }
 
-// Issue #1030: on a phone the top bar keeps the connection state whole, with no
-// server address, for a member and for someone with four buttons (the
-// notifications bell, Invite someone, Members and Settings); who they are is in
-// the Settings button's name.
-for (const [size, options] of phoneSizes.filter(([name]) => name === '320×640' || name === '390×844')) {
+// Issues #1030 and #2704: on a phone the top bar fits the whole connection
+// state, voice state and server host (from 360 px; under it the host may be
+// capped, and Settings shows it) for a member and for someone with four
+// buttons (the notifications bell, Invite someone, Members and Settings).
+// Who they are is also in the Settings button's name.
+for (const [size, options] of phoneSizes) {
   for (const inviter of [false, true]) {
-    test(`P1030 at ${size} the top bar of ${inviter ? 'someone who invites' : 'a member'} shows the state whole and no address`, async ({ meet, secrets, world }) => {
+    test(`P1030 P2704 at ${size} the top bar of ${inviter ? 'someone who invites' : 'a member'} fits the lobby status`, async ({ meet, secrets, world }) => {
       const tag = `p1030-${size.slice(0, 3)}-${inviter ? 'op' : 'mem'}-${String(Date.now())}`;
       const op = world.tokens.operator;
       let token = world.tokens.browser;
@@ -594,12 +595,61 @@ for (const [size, options] of phoneSizes.filter(([name]) => name === '320×640' 
       const { page } = await meet(options);
       await signIn(page, world, token, name);
       await expect(page.getByLabel('To:')).toBeVisible();
-      await expect(statusLine(page)).not.toContainText(world.origin);
       await expect(page.getByRole('button', { name: `Settings, signed in as ${name}` })).toBeVisible();
       await expectStateReadable(page, 'Connected');
+      const host = new URL(world.origin).host;
+      // Under 360 px a wide font (DejaVu Sans) leaves the host less room than
+      // even 127.0.0.1 and a port: it is capped with an ellipsis by design and
+      // its full address is in Settings, checked below (#2704). From 360 px
+      // it is whole.
+      const narrow = options.viewport.width < 360;
+      for (const label of [host, 'Not in voice']) {
+        const status = statusLine(page).getByText(label, { exact: true });
+        await expect(status).toBeInViewport({ ratio: 1 });
+        if (label === host && narrow) {
+          const cap = await status.evaluate((el) => ({ overflow: getComputedStyle(el).textOverflow, client: el.clientWidth, scroll: el.scrollWidth }));
+          if (cap.scroll > cap.client) expect(cap.overflow, `${host} is cut with an ellipsis`).toBe('ellipsis');
+          expect(cap.client, `${host} keeps a readable start`).toBeGreaterThanOrEqual(40);
+        } else {
+          await expectStateReadable(page, label, status);
+        }
+      }
+      const overflow = await page.locator('header.topbar').evaluate((el) => ({
+        horizontal: el.scrollWidth - el.clientWidth,
+        vertical: el.scrollHeight - el.clientHeight,
+      }));
+      expect(overflow.horizontal, 'the top bar has no horizontal overflow').toBeLessThanOrEqual(1);
+      expect(overflow.vertical, 'the top bar has no vertical overflow').toBeLessThanOrEqual(1);
+      await expectFits(page, 'the lobby with the server host and voice state');
+      if (narrow) {
+        await page.getByRole('button', { name: `Settings, signed in as ${name}` }).click();
+        await expect(page.getByRole('dialog', { name: 'Settings' }).getByText(new URL(world.origin).origin, { exact: true })).toBeVisible();
+      }
     });
   }
 }
+
+test('P2704 at 360×740 a long server address leaves the signed-in name readable and can be revealed in Settings', async ({ meet, world }) => {
+  const { page } = await meet(phones[1][1]);
+  const url = new URL(world.appUrl);
+  const name = 'browser-test';
+  // Chromium resolves .localhost subdomains to loopback, so this is the same server.
+  url.hostname = `${'a'.repeat(63)}.${'b'.repeat(63)}.localhost`;
+  await signIn(page, { appUrl: url.href }, world.tokens.browser, name);
+  const identity = statusLine(page).getByText(name, { exact: true });
+  await expect(identity).toBeInViewport({ ratio: 1 });
+  expect(await identity.evaluate((el) => el.clientWidth), 'the name has room for a visible prefix').toBeGreaterThanOrEqual(32);
+  const host = statusLine(page).getByText(url.host, { exact: true });
+  await expect(host).toBeInViewport({ ratio: 1 });
+  expect(await host.evaluate((el) => el.scrollWidth - el.clientWidth), 'the address is truncated in the top bar').toBeGreaterThan(0);
+  await expectFits(page, 'the lobby with a long server address');
+
+  await page.getByRole('button', { name: `Settings, signed in as ${name}` }).tap();
+  const address = page.getByRole('dialog', { name: 'Settings' }).getByText(url.origin, { exact: true });
+  await expect(address).toBeInViewport({ ratio: 1 });
+  expect(await address.evaluate((el) => el.getClientRects().length), 'the full address wraps in Settings').toBeGreaterThan(1);
+  await expectFits(page, 'Settings with the full server address');
+});
 
 // Issue #2707: each sound checkbox and its text fit on a separate, tappable row.
 for (const [size, options] of phoneSizes) {
@@ -767,12 +817,19 @@ for (const [size, options] of phoneSizes) {
     await signIn(page, world, world.tokens.browser, 'browser-test');
     await expect(page.getByLabel('To:')).toBeVisible();
     const bar = await page.locator('.topbar').evaluate((el) => {
-      const top = (sel: string) => el.querySelector(sel)?.getBoundingClientRect() ?? null;
+      const box = (sel: string) => el.querySelector(sel)?.getBoundingClientRect();
+      const midline = (sel: string) => {
+        const rect = box(sel);
+        return rect === undefined ? null : rect.top + rect.height / 2;
+      };
       return {
         height: el.getBoundingClientRect().height,
-        brandTop: top('.brand')?.top ?? -1,
-        actionsTop: top('.topbar-actions')?.top ?? -1,
-        statusTop: top('.status')?.top ?? -1,
+        brandTop: box('.brand')?.top ?? -1,
+        actionsTop: box('.topbar-actions')?.top ?? -1,
+        statusTop: box('.status')?.top ?? -1,
+        connectionMidline: midline('.conn'),
+        hostMidline: midline('.status-server'),
+        voiceMidline: midline('.status-voice'),
         buttons: el.querySelectorAll('.topbar-actions button').length,
       };
     });
@@ -781,6 +838,8 @@ for (const [size, options] of phoneSizes) {
     // state is below both.
     expect(Math.abs(bar.actionsTop - bar.brandTop), 'the buttons are on the brand’s row').toBeLessThan(24);
     expect(bar.statusTop).toBeGreaterThan(bar.actionsTop + 40);
+    expect(bar.hostMidline, 'the host shares the connection row').toBe(bar.connectionMidline);
+    expect(bar.voiceMidline, 'voice shares the connection row').toBe(bar.connectionMidline);
     expect(bar.height, 'the top bar is two rows high').toBeLessThanOrEqual(72);
   });
 }
