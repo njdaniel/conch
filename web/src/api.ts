@@ -903,6 +903,40 @@ export function whoAmI(): Promise<ApiResult<WhoAmIResponseV1>> {
   return authed(call('whoami'), whoAmIResponseV1);
 }
 
+// A CredentialMark stands for the credential this page holds at one moment,
+// without its secret: a question that names that credential keeps the mark,
+// and the answer acts only while the page still holds the same one (issue
+// #2706). A rotation pins a new credential, which has a mark of its own.
+export type CredentialMark = { readonly credential: 'mark' };
+const marks = new WeakMap<Held, CredentialMark>();
+
+// credentialMark is the mark of the credential held now, or null for none.
+export function credentialMark(): CredentialMark | null {
+  const held = current();
+  if (held === null) return null;
+  let mark = marks.get(held);
+  if (mark === undefined) {
+    mark = Object.freeze({ credential: 'mark' as const });
+    marks.set(held, mark);
+  }
+  return mark;
+}
+
+// credentialReplacing says whether a write that may replace this page's
+// credential (a password change) is out and not yet answered. It changes
+// only as onCredentialReplacing tells.
+export function credentialReplacing(): boolean {
+  return requestHolds.size > 0;
+}
+
+// credentialIsStill says whether the credential held now is the one marked,
+// with no write out that may replace it. It answers at once: nothing waits
+// on a replacement (issue #2706).
+export function credentialIsStill(expected: CredentialMark): boolean {
+  const held = current();
+  return held !== null && marks.get(held) === expected && !credentialReplacing();
+}
+
 // signOut revokes the credential this tab uses (DELETE /v1/credentials/current)
 // and then forgets it here, whatever the answer. It resolves to whether the
 // server was told: true when it revoked the credential, when the credential

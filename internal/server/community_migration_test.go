@@ -85,6 +85,7 @@ func TestCommunityMigrationApprovalChain(t *testing.T) {
 	for _, stmt := range []string{
 		// Undo migration 41's DDL (archived_at), then migration 40's: the
 		// database is as a server at 39 held it.
+		"DROP TABLE voice_volumes",                        // migration 71 (issue #2630)
 		"DROP TABLE channel_notification_settings",        // migration 70 (issue #1831)
 		"DROP TABLE setup_choice",                         // migration 69 (issue #2674)
 		"DROP INDEX messages_by_author",                   // migration 68 (issue #2596)
