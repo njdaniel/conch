@@ -341,7 +341,7 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
           })) {
             await shoot('chat-delete-confirm', 'Alice’s confirmation before removing her message.', ['alice']);
             if (await step('alice removes her message', async () => {
-              await confirm.getByRole('button', { name: 'Confirm', exact: true }).click();
+              await confirm.getByRole('button', { name: 'Remove message', exact: true }).click();
             })) {
               await capture('chat-deleted', 'The removed message’s placeholder in the feed.', async ({ page }) => {
                 await showInViewport(item(page).getByText('This message was removed by its author.', { exact: true }));
