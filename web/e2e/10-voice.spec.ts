@@ -9,7 +9,7 @@
 import type { Browser, BrowserContextOptions, Locator, Page } from '@playwright/test';
 import type { PostMessageRequestV2 } from '../src/schema/generated';
 import { liveKitJoinFallbackLog, withoutJoinTokenInSocketRefusals } from './console-lines';
-import { rosterChip, notSendingText, sendingText, closeAll, channelButton, chooseMicrophone, conversation, credentialField, drawDesktopStrip, expect, expectFits, mainNav, messages, phones, rememberPushToTalk, showView, signIn, statusLine, test } from './fixtures';
+import { rosterChip, notSendingText, sendingText, closeAll, channelButton, chooseMicrophone, conversation, credentialField, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phones, rememberPushToTalk, showView, signIn, statusLine, test } from './fixtures';
 import { enter, expectClean as expectCleanPage, inbound, joinVoice, keepConnections, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, watchLiveKitJoin, watchPage, type Member, type VoiceWorld } from './voice-world';
 
@@ -106,6 +106,260 @@ test.describe('with LiveKit', () => {
   // The tokens LiveKit gave a page, without the signed parts that come with a
   // token only the scan found (signal-tokens.ts), which end in a dot.
   const livekitTokens = (p: { readonly watch: { readonly livekitTokens: readonly string[] } }): string[] => p.watch.livekitTokens.filter((t) => !t.endsWith('.'));
+
+  for (const { width, desktopStrip } of [{ width: 1440, desktopStrip: false }, { width: 1215, desktopStrip: true }]) {
+    test(`P2691 the talk control stays in place while sending at ${String(width)}×900`, async ({ browser }) => {
+      // A member of its own: a transmission by alice would be counted by the
+      // audit test below.
+      const a = await person(browser, await vw.addMember(`p2691-desktop-${String(width)}`), { viewport: { width, height: 900 } });
+      try {
+        const { page } = a;
+        if (desktopStrip) await drawDesktopStrip(page);
+        await joinVoice(a, 'Join voice');
+        const voice = voiceRegion(page);
+        const talk = voice.getByRole('button', { name: 'Hold to talk', exact: true });
+        const key = talk.locator('kbd');
+        const warning = voice.getByText('Focus this tab to use the talk key.', { exact: true });
+        const dismiss = voice.getByRole('button', { name: 'Dismiss talk key warning' });
+        await expect(talk).toBeInViewport({ ratio: 1 });
+        await expect(key).toHaveText('`');
+        await expect(key).toBeVisible();
+        await expect(voice.locator('.voice-phase')).toHaveText(`Connected in #${vw.channel}`);
+        await expect(warning).toBeInViewport({ ratio: 1 });
+        await expect(dismiss).toBeInViewport({ ratio: 1 });
+        const warningRow = await voice.locator('.talk-focus-warning').boundingBox();
+        const dismissBox = await dismiss.boundingBox();
+        if (warningRow === null || dismissBox === null) throw new Error('The warning and its dismiss button need boxes');
+        expect(warningRow.height, 'the warning and dismiss button fit on one line').toBeLessThanOrEqual(dismissBox.height + 1);
+
+        await talk.focus();
+        const accent = await talk.evaluate((button) => getComputedStyle(button).borderTopColor);
+        const idle = await talk.boundingBox();
+        if (idle === null) throw new Error('The talk button has no box');
+        await page.keyboard.down('Backquote');
+        try {
+          await expect(voice.locator('.voice-tx')).toHaveText('Sending', { timeout: 10_000 });
+          await expect(talk.getByText('Talking', { exact: true })).toBeVisible();
+          await expect(talk).toHaveCSS('background-color', accent);
+          await expect(key).toBeHidden();
+          await expect(talk).toBeInViewport({ ratio: 1 });
+          await expectFits(page, 'while sending');
+          const sending = await talk.boundingBox();
+          if (sending === null) throw new Error('The talk button has no box while sending');
+          for (const edge of ['x', 'y', 'width', 'height'] as const) {
+            expect(Math.abs(sending[edge] - idle[edge]), `talk button ${edge} while sending`).toBeLessThanOrEqual(0.5);
+          }
+        } finally {
+          await page.keyboard.up('Backquote');
+        }
+        await expect(talk.getByText('Talking', { exact: true })).toBeHidden();
+        await expect(key).toBeVisible();
+        await dismiss.click();
+        await expect(warning).toHaveCount(0);
+        await expect(talk).toBeFocused();
+      } finally {
+        await a.close();
+      }
+    });
+  }
+
+  // At the default text size the warning is one line beside Dismiss; with a
+  // larger text size (20 px, a browser setting) it wraps beside it, whole,
+  // and is never cut off.
+  for (const rootFont of [undefined, '20px'] as const) {
+  test(`P2691 the talk key warning is whole in every narrow mouse view${rootFont === undefined ? ', on one line' : ` at ${rootFont} text`}`, async ({ browser }) => {
+    const before = rootFont === undefined ? undefined : async (page: Page) => {
+      await page.addInitScript((size) => {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(`html:root { font-size: ${size}; }`);
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+      }, rootFont);
+    };
+    const who = rootFont === undefined ? 'alice' : await vw.addMember('p2691-warning-large-text');
+    const a = await person(browser, who, { viewport: { width: 320, height: 844 }, hasTouch: false }, before);
+    try {
+      const { page } = a;
+      await joinVoice(a, 'Join voice');
+      expect(await page.evaluate(() => matchMedia('(pointer: fine)').matches)).toBe(true);
+      const voice = voiceRegion(page);
+      const talk = voice.getByRole('button', { name: 'Hold to talk', exact: true });
+      const row = voice.locator('.talk-focus-warning');
+      const warning = row.locator('span');
+      const dismiss = row.getByRole('button', { name: 'Dismiss talk key warning' });
+      const composer = page.getByLabel(`Message #${vw.channel}`);
+
+      for (const view of ['Voice', 'Channels', 'Chat'] as const) {
+        await showView(page, view);
+        await expect(talk, view).toBeInViewport({ ratio: 1 });
+        await expect(warning, view).toBeInViewport({ ratio: 1 });
+        await expect(dismiss, view).toBeInViewport({ ratio: 1 });
+        const rowBox = await row.boundingBox();
+        const dismissBox = await dismiss.boundingBox();
+        if (rowBox === null || dismissBox === null) throw new Error(`${view}: the warning and Dismiss need boxes`);
+        if (rootFont === undefined) expect(rowBox.height, `${view}: the warning fits beside Dismiss`).toBeLessThanOrEqual(dismissBox.height + 1);
+        const text = await warning.evaluate((el) => {
+          const box = el.getBoundingClientRect();
+          const row = el.parentElement?.getBoundingClientRect();
+          if (row === undefined) throw new Error('the warning needs its row');
+          return { wide: el.scrollWidth - el.clientWidth, tall: el.scrollHeight - el.clientHeight, right: box.right, inRow: box.top >= row.top - 0.5 && box.bottom <= row.bottom + 0.5 && box.left >= row.left - 0.5 };
+        });
+        expect(text.wide, `${view}: the whole warning fits across`).toBeLessThanOrEqual(1);
+        expect(text.tall, `${view}: every line of the warning shows`).toBeLessThanOrEqual(1);
+        expect(text.inRow, `${view}: the warning is inside its row`).toBe(true);
+        expect(text.right, `${view}: the warning ends before Dismiss`).toBeLessThanOrEqual(dismissBox.x + 0.5);
+        await expectFits(page, view);
+      }
+
+      await expect(composer).toBeInViewport({ ratio: 1 });
+      const before = await composer.boundingBox();
+      const warningHeight = await row.evaluate((el) => {
+        if (el.parentElement === null) throw new Error('the warning needs a parent');
+        return el.getBoundingClientRect().height + parseFloat(getComputedStyle(el.parentElement).rowGap);
+      });
+      await dismiss.click();
+      await expect(row).toHaveCount(0);
+      await expect(talk).toBeFocused();
+      await expect(composer).toBeInViewport({ ratio: 1 });
+      const after = await composer.boundingBox();
+      if (before === null || after === null) throw new Error('the composer needs boxes before and after dismissal');
+      expect(after.y - before.y, 'the composer recovers one warning row').toBeCloseTo(warningHeight, 0);
+
+      for (const view of ['Channels', 'Voice', 'Chat'] as const) {
+        await showView(page, view);
+        await expect(row, view).toHaveCount(0);
+      }
+    } finally {
+      await a.close();
+    }
+  });
+  }
+
+  // At 320 px a long channel name in the strip's state button once left Hold
+  // to talk room for its glyph only: "Talking" was cut off and "Sending" was
+  // read out only, so the fill's colour was the one sign of sending. Now the
+  // talk button's words are whole or not drawn, never cut, and while it sends
+  // the state button says "Sending" above the channel, which stays in view
+  // (who hears you). Every control of the strip stays inside the dock, at the
+  // default text size and at a larger one (20 px, where they wrap onto a row
+  // of their own). The words are measured, not the boxes, idle and while
+  // sending, with a touch screen, a mouse, and the camera on (whose "Camera
+  // on" takes more of the row). Each is a member of its own: a transmission
+  // by alice would be counted by the audit test below.
+  const phone320 = { viewport: { width: 320, height: 640 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true } as const;
+  for (const { variant, options, camera, rootFont } of [
+    { variant: 'touch', options: phone320, camera: false, rootFont: undefined },
+    { variant: 'mouse', options: { viewport: { width: 320, height: 640 }, hasTouch: false }, camera: false, rootFont: undefined },
+    { variant: 'camera', options: phone320, camera: true, rootFont: undefined },
+    { variant: 'touch, 20 px text', options: phone320, camera: false, rootFont: '20px' },
+    { variant: 'camera, 20 px text', options: phone320, camera: true, rootFont: '20px' },
+  ] as const) {
+    test(`P2691 the strip says Talking or Sending in words beside a long channel name at 320 px (${variant})`, async ({ browser }) => {
+      const slug = variant.replace(/[^a-z0-9]+/g, '-');
+      const channel = `a-channel-whose-name-is-far-too-long-for-a-phone-${slug}`;
+      const made = await vw.api(vw.operator, 'POST', '/v0/channels', { name: channel });
+      expect(made.status).toBe(201);
+      const me = await vw.addMember(`p2691-strip-${slug}`);
+      const added = await vw.api(vw.operator, 'PUT', `/v1/channels/${channel}/members/${String(me.id)}`);
+      expect(added.status).toBe(204);
+      // A larger default text size, as a browser's setting gives it: the
+      // root's font size, which every rem of the page follows.
+      const before = rootFont === undefined ? undefined : async (page: Page) => {
+        await page.addInitScript((size) => {
+          const sheet = new CSSStyleSheet();
+          sheet.replaceSync(`html:root { font-size: ${size}; }`);
+          document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+        }, rootFont);
+      };
+      const a = await person(browser, me, options, before);
+      try {
+        const { page } = a;
+        if (rootFont !== undefined) expect(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe(rootFont);
+        await openChannel(page, channel);
+        await joinVoice({ ...a, channel }, 'Join voice');
+        const voice = voiceRegion(page);
+        if (camera) {
+          await voice.getByRole('button', { name: 'Camera', exact: true }).click();
+          await expect(voice).toContainText('Sending video', { timeout: 30_000 });
+        }
+        await showView(page, 'Chat');
+        const talk = voice.getByRole('button', { name: 'Hold to talk', exact: true });
+        // The state button's name stays the same while sending.
+        const state = voice.getByRole('button', { name: `${camera ? 'Camera on' : 'In voice'} in #${channel}`, exact: true });
+        const controls = [state, talk, voice.getByRole('button', { name: 'Open mic', exact: true }), voice.getByRole('button', { name: 'Mute', exact: true }), voice.getByRole('button', { name: 'Leave voice', exact: true })];
+        const said = voice.getByRole('status').filter({ hasText: /^(Push to talk: not sending|Waiting for the server|Sending)$/ });
+
+        // Where an element is drawn against a box: whole and inside it, or
+        // wholly outside it (not drawn there), and whether its text is cut.
+        const placed = (el: Locator, within: string) => el.evaluate((node, sel) => {
+          const own = node.getBoundingClientRect();
+          const outer = node.closest(sel);
+          if (outer === null) throw new Error(`no ${sel} around the element`);
+          const box = outer.getBoundingClientRect();
+          const inside = own.width > 0 && own.left >= box.left - 0.5 && own.right <= box.right + 0.5 && own.top >= box.top - 0.5 && own.bottom <= box.bottom + 0.5;
+          const outside = own.width === 0 || own.right <= box.left + 0.5 || own.left >= box.right - 0.5 || own.bottom <= box.top + 0.5 || own.top >= box.bottom - 0.5;
+          return { inside, outside, cut: node.scrollWidth - node.clientWidth, shown: getComputedStyle(node).visibility === 'visible' && getComputedStyle(node).opacity !== '0' };
+        }, within);
+
+        const expectRow = async (sending: boolean, when: string) => {
+          // Every control, Leave voice too, whole in the window and the dock.
+          for (const control of controls) {
+            await expect(control, when).toBeInViewport({ ratio: 1 });
+            const at = await placed(control, '.dock');
+            expect(at.inside, `${when}: ${await control.getAttribute('aria-label') ?? await control.innerText()} is inside the dock`).toBe(true);
+          }
+          // Hold to talk's words: whole inside the button, or not drawn in it.
+          const label = talk.locator('.talk-label > span:not([hidden])');
+          await expect(label, when).toHaveText(sending ? 'Talking' : 'Hold to talk');
+          const words = await placed(label, 'button');
+          expect(words.inside || words.outside, `${when}: Hold to talk's words are whole or not drawn, never cut`).toBe(true);
+          if (words.inside) expect(words.cut, `${when}: Hold to talk's words end in no ellipsis`).toBeLessThanOrEqual(0);
+          // The state button: "Sending" only while sending, whole. In voice it
+          // takes the place of "In voice"; with the camera on, "Camera on"
+          // stays beside it, whole, so both are words at once.
+          const sendingWord = await placed(state.locator('.voice-open-sending'), 'button');
+          expect(sendingWord.shown, `${when}: "Sending" on the state button`).toBe(sending);
+          const phaseLine = await placed(state.locator('.voice-open-phase'), 'button');
+          expect(phaseLine.shown, `${when}: the state line ("${camera ? 'Camera on' : 'In voice'}") on the state button`).toBe(camera || !sending);
+          if (camera) await expect(state.locator('.voice-open-phase'), when).toHaveText('Camera on');
+          for (const [line, what] of [[sendingWord, '"Sending"'], [phaseLine, 'the state line']] as const) {
+            if (!line.shown) continue;
+            expect(line.inside, `${when}: ${what} is inside the state button`).toBe(true);
+            expect(line.cut, `${when}: ${what} is not cut`).toBeLessThanOrEqual(0);
+          }
+          // The channel stays in view, idle and while sending.
+          const where = await placed(state.locator('.voice-open-where'), 'button');
+          expect(where.shown && where.inside, `${when}: the channel on the state button`).toBe(true);
+          await expect(state.locator('.voice-open-where'), when).toBeVisible();
+          await expectFits(page, when);
+        };
+
+        await expect(said).toHaveText('Push to talk: not sending');
+        await expectRow(false, 'idle');
+        const idle = await talk.boundingBox();
+        const idleState = await state.boundingBox();
+        await talk.focus();
+        await page.keyboard.down('Space');
+        try {
+          await expect(said).toHaveText('Sending', { timeout: 10_000 });
+          await expect(talk).toHaveClass(/\btransmitting\b/);
+          await expectRow(true, 'while sending');
+          const held = await talk.boundingBox();
+          const heldState = await state.boundingBox();
+          if (idle === null || held === null || idleState === null || heldState === null) throw new Error('Hold to talk and the state button need boxes idle and held');
+          for (const edge of ['x', 'y', 'width', 'height'] as const) {
+            expect(Math.abs(held[edge] - idle[edge]), `Hold to talk's ${edge} while sending`).toBeLessThanOrEqual(0.5);
+            expect(Math.abs(heldState[edge] - idleState[edge]), `the state button's ${edge} while sending`).toBeLessThanOrEqual(0.5);
+          }
+        } finally {
+          await page.keyboard.up('Space');
+        }
+        await expect(said).toHaveText('Push to talk: not sending');
+        await expectRow(false, 'after sending');
+      } finally {
+        await a.close();
+      }
+    });
+  }
 
   test('a channel double-click joins once and leaves an active room in place', async ({ browser }) => {
     const other = 'double-click-room';
