@@ -55,13 +55,16 @@ got=$(printf '\n\n' | "$script"); [ "$got" = false ] || fail "blank lines only =
 # every shell test that reads one outside a comment, must be one we know,
 # and each known reader's docs must be listed in READ_BY_TESTS. A new
 # reader fails here until its docs are added to the script.
+# scripts/docs-check-test.sh writes its docs/ paths into a temporary repo
+# from its fixtures and reads none of ours, so it adds nothing to READ_BY_TESTS.
 known_readers="e2e/p3-local/main_test.go
 e2e/reviewpost/post_linux_test.go
 e2e/reviewpost/run_linux_test.go
 internal/server/download.go
 pkg/schema/voice_control_test.go
 pkg/schema/voice_devices_test.go
-scripts/deploy-scripts-test.sh"
+scripts/deploy-scripts-test.sh
+scripts/docs-check-test.sh"
 # shellcheck disable=SC2016 # the backticks are a regex, not an expansion
 readers=$( { git grep -lE '["`](\.\./)*docs("|`|/)' -- '*.go' ':!*node_modules*' || true
              git grep -lE '^[^#]*[^A-Za-z0-9_/.-]docs/[A-Za-z0-9_.-]' -- 'scripts/*-test.sh' ':!scripts/ci-docs-only-test.sh' || true; } | sort -u)

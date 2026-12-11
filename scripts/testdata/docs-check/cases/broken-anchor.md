@@ -1,0 +1,5 @@
+[Missing cross-file heading](guide.md#missing-heading)
+[Missing same-file heading](#missing-here)
+[Heading inside a code block](guide.md#a-fake-heading)
+[Malformed line range](guide.md#L3-6)
+[Source line in a missing file](missing.md#L3)

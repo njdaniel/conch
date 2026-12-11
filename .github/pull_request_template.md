@@ -4,6 +4,11 @@ Closes #<!-- issue number — every PR references exactly one issue (CLAUDE.md r
 
 ## What changed
 
+## Documentation
+
+- [ ] Updated the affected README, manual, support matrix and install docs in this PR, or recorded `Docs: no impact — <why>` below.
+- [ ] Public claims of availability match what has shipped.
+
 ## Invariant checklist
 
 - [ ] No required external process introduced (single-binary invariant, ADR-002)

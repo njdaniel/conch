@@ -1237,6 +1237,9 @@ jobs:
       - name: release versions
         run: ./scripts/release-version-check.sh
 
+      - name: documentation freshness
+        run: make docs-check
+
       - name: check for desktop Vitest quarantine entries
         id: quarantine-list
         run: |

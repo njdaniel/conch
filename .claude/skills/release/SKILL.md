@@ -8,7 +8,9 @@ description: The gated release procedure — preconditions, version choice, CHAN
 Releases are Tier-H: Nick signs off, always (ADR-000). The tag push is the
 sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, and a tag with a pre-release suffix (`v0.1.0-alpha.1`) into a published pre-release for testers.
 
-## Preconditions — all six, verified fresh, before any tag
+<a name="preconditions--all-six-verified-fresh-before-any-tag"></a>
+
+## Preconditions — all seven, verified fresh, before any tag
 
 1. CI green on `main` (`gh run list --branch main`), including the
    dogfood-check and p2-hardening-check jobs.
@@ -39,6 +41,14 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
    Record pass or fail and a note for each item. **No record, no tag.** A
    failed item blocks the tag unless Nick waives it in writing on the release
    issue. `v0.1.0-alpha.28` was signed off before this gate took effect.
+7. **Documentation freshness is recorded on the release issue.** Run
+   `make docs-check` at the exact candidate commit. Update the root README's
+   "Available in" heading for each release. Review the root and component
+   READMEs, manual, install guides, compatibility and platform matrices,
+   download links, changelog and known limitations against that candidate's
+   artifacts and test evidence. Record the tag and commit,
+   what was checked, by whom, and the results. See
+   [Maintaining docs](../../../docs/maintaining-docs.md).
 
 ## Procedure
 
@@ -137,6 +147,11 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
    package was built from this tag by this workflow; it does not say the app
    works, and it is not approval or real-device acceptance.** Only the
    acceptance record (#1603) is that.
+7. Once the GitHub release is public, verify that `conchvoice.com` shows
+   the tag and that the README and install guide download links resolve to
+   published artifacts. Run `scripts/docs-check.sh --external` as an
+   advisory link check and verify reported failures in a browser. Record
+   the result on the release issue and correct stale public references.
 
 ## Hotfix releases (a fix on top of a deployed tag)
 
@@ -185,6 +200,8 @@ must not ship yet, release the fix from a branch cut from the deployed tag
    the server.
 
 After the release, the CHANGELOG entry on `main` gets the hotfix section too.
+The documentation precondition and post-publication verification also apply
+to hotfix candidates.
 
 ## Desktop release notes section
 
