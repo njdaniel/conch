@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -256,6 +257,13 @@ Scope:
   never a query language. No match prints nothing and exits 0. --limit caps
   the count (1 to 100); when more remain, standard error names the --before
   value that continues.
+  approve and reject decide an approval with --reason. An option's id and
+  label are the requesting agent's words, so they choose by the option's
+  kind: approve casts the one approve option and reject the one reject
+  option, and both print what you chose as "Approve: <label>" or
+  "Reject: <label>". When there is more than one of that kind, or for a
+  custom option ("Other"), name it with --option <id>; an --option of the
+  wrong kind is refused and names the command that casts it.
   react adds and unreact removes your own reaction to a message id. The emoji
   may be ordinary Unicode or a pinned shortcode such as :thumbsup: or :+1:;
   unknown shortcodes are refused before any request. reactions lists counts and
@@ -891,7 +899,7 @@ func runApprovalsDecision(ctx context.Context, args []string, stdout, stderr io.
 	server := fs.String("server", serverEnvOr(), "conchd HTTP URL")
 	author := fs.String("author", os.Getenv("CONCH_AUTHOR"), "human principal ID")
 	reason := fs.String("reason", "", "reason for decision")
-	optionID := fs.String("option", defaultOption, "option ID to select")
+	optionID := fs.String("option", "", "option ID to select; its kind must match the command")
 
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("cli: %s: %w", defaultOption, err)
@@ -918,9 +926,26 @@ func runApprovalsDecision(ctx context.Context, args []string, stdout, stderr io.
 		return err
 	}
 
+	// The command, not the requester's words, decides which way the vote
+	// goes (#2729): read the approval's options and choose by kind.
+	got, err := client.GetApproval(ctx, approvalID)
+	if err != nil {
+		if strings.Contains(err.Error(), "approval_not_found") || strings.Contains(err.Error(), "not found") {
+			return fmt.Errorf("approval %d not found", approvalID)
+		}
+		return err
+	}
+	if got.Approval.State.IsTerminal() {
+		return fmt.Errorf("approval %d is no longer open", approvalID)
+	}
+	option, err := chooseDecisionOption(got.Approval.Options, defaultOption, *optionID)
+	if err != nil {
+		return fmt.Errorf("approval %d: %w", approvalID, err)
+	}
+
 	resp, err := client.CastDecision(ctx, approvalID, schema.CastDecisionRequestV1{
 		PrincipalID: principalID,
-		OptionID:    *optionID,
+		OptionID:    option.ID,
 		Reason:      *reason,
 	})
 	if err != nil {
@@ -936,13 +961,112 @@ func runApprovalsDecision(ctx context.Context, args []string, stdout, stderr io.
 		return err
 	}
 
+	chosen := optionText(option)
 	if resp.Resolution != nil {
-		_, _ = fmt.Fprintf(stdout, "conch: approval %d resolved (%s)\n", approvalID, safeLine(string(resp.State)))
+		_, _ = fmt.Fprintf(stdout, "conch: approval %d resolved (%s); you chose %s\n", approvalID, safeLine(string(resp.State)), chosen)
 	} else {
-		_, _ = fmt.Fprintf(stdout, "conch: approval %d decision recorded (state: %s)\n", approvalID, safeLine(string(resp.State)))
+		_, _ = fmt.Fprintf(stdout, "conch: approval %d decision recorded (state: %s); you chose %s\n", approvalID, safeLine(string(resp.State)), chosen)
 	}
 
 	return nil
+}
+
+// decisionKinds are the option kinds each decision command may cast. A
+// custom option is a variant of approving ("approve with size X",
+// approval-object.md §1), so only conch approve casts one, and only when
+// named with --option.
+var decisionKinds = map[string][]schema.OptionKind{
+	"approve": {schema.OptionKindApprove, schema.OptionKindCustom},
+	"reject":  {schema.OptionKindReject},
+}
+
+// chooseDecisionOption picks the option conch approve or conch reject casts
+// (#2729). An option's id and label are the requester's words, and nothing
+// ties them to its kind, which is what the server records as the outcome: an
+// agent could label a reject option "Approve" or give it the id "approve".
+// So the choice is by kind. With no --option, the command's one option of
+// its own kind is chosen (approve or reject, never custom); none, or more
+// than one, is an error that lists them. A named --option must exist and
+// have a kind the command may cast. An approval with two options of one id
+// is refused outright: the server's own validation forbids it, and which of
+// the two a cast would count is not this client's to guess.
+func chooseDecisionOption(options []schema.Option, command, optionID string) (schema.Option, error) {
+	seen := make(map[string]bool, len(options))
+	for _, o := range options {
+		if seen[o.ID] {
+			return schema.Option{}, fmt.Errorf("two options share the id %q, so conch cannot tell which one a decision would count; decide it in the web client or ask an operator", o.ID)
+		}
+		seen[o.ID] = true
+	}
+	allowed := decisionKinds[command]
+	if optionID != "" {
+		for _, o := range options {
+			if o.ID != optionID {
+				continue
+			}
+			if slices.Contains(allowed, o.Kind) {
+				return o, nil
+			}
+			switch o.Kind {
+			case schema.OptionKindApprove:
+				return schema.Option{}, fmt.Errorf("option %q is %s, which approves; use conch approve", o.ID, optionText(o))
+			case schema.OptionKindReject:
+				return schema.Option{}, fmt.Errorf("option %q is %s, which refuses; use conch reject", o.ID, optionText(o))
+			case schema.OptionKindCustom:
+				return schema.Option{}, fmt.Errorf("option %q is %s, a custom option: only conch approve --option %q casts it, and it is recorded as custom, not as approved or rejected", o.ID, optionText(o), o.ID)
+			default:
+				return schema.Option{}, fmt.Errorf("option %q has a kind conch does not know, so it cannot be cast here", o.ID)
+			}
+		}
+		return schema.Option{}, fmt.Errorf("no option %q; the options are: %s", optionID, listOptions(options))
+	}
+	var matches []schema.Option
+	for _, o := range options {
+		if o.Kind == allowed[0] {
+			matches = append(matches, o)
+		}
+	}
+	switch len(matches) {
+	case 1:
+		return matches[0], nil
+	case 0:
+		return schema.Option{}, fmt.Errorf("no %s option; the options are: %s", allowed[0], listOptions(options))
+	default:
+		return schema.Option{}, fmt.Errorf("more than one %s option; choose one with --option: %s", allowed[0], listOptions(matches))
+	}
+}
+
+// optionText is an option as the CLI shows it: its kind in the client's own
+// words, then the requester's label (#2729). A label that is blank once
+// invisible characters are dropped is left out, so the kind always shows.
+func optionText(o schema.Option) string {
+	kind := "Other"
+	switch o.Kind {
+	case schema.OptionKindApprove:
+		kind = "Approve"
+	case schema.OptionKindReject:
+		kind = "Reject"
+	}
+	label := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) || unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, o.Label))
+	if strings.IndexFunc(label, func(r rune) bool { return !unicode.Is(unicode.Mn, r) && !unicode.IsSpace(r) }) < 0 {
+		return kind
+	}
+	return kind + ": " + safeLine(label)
+}
+
+// listOptions lists options as "id" (Kind: label) for an error message. The
+// id is quoted, so one cannot pose as several entries.
+func listOptions(options []schema.Option) string {
+	parts := make([]string, 0, len(options))
+	for _, o := range options {
+		parts = append(parts, fmt.Sprintf("%q (%s)", o.ID, optionText(o)))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // NewAuthClient builds a client for server that carries the stored or

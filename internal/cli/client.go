@@ -300,6 +300,29 @@ func (c *Client) ListApprovals(ctx context.Context) (schema.ListApprovalsRespons
 	return result, nil
 }
 
+// GetApproval returns one approval, with its resolution once terminal
+// (GET /v1/approvals/{id}).
+func (c *Client) GetApproval(ctx context.Context, approvalID int64) (schema.GetApprovalResponseV1, error) {
+	endpoint := c.resolve("v1", "approvals", strconv.FormatInt(approvalID, 10))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	if err != nil {
+		return schema.GetApprovalResponseV1{}, fmt.Errorf("cli: create get approval request: %w", err)
+	}
+	resp, err := c.do(req)
+	if err != nil {
+		return schema.GetApprovalResponseV1{}, fmt.Errorf("cli: get approval: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return schema.GetApprovalResponseV1{}, c.decodeError(resp)
+	}
+	var result schema.GetApprovalResponseV1
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return schema.GetApprovalResponseV1{}, fmt.Errorf("cli: decode get approval response: %w", err)
+	}
+	return result, nil
+}
+
 // CastDecision posts a decision for an approval.
 func (c *Client) CastDecision(ctx context.Context, approvalID int64, decision schema.CastDecisionRequestV1) (schema.CastDecisionResponseV1, error) {
 	requestBody, err := json.Marshal(decision)

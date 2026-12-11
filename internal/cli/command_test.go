@@ -93,6 +93,10 @@ func TestApprovalsList(t *testing.T) {
 
 func TestApprovalsDecision(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/approvals/1" {
+			_ = json.NewEncoder(w).Encode(openApproval())
+			return
+		}
 		if r.Method != http.MethodPost || !strings.HasPrefix(r.URL.Path, "/v1/approvals/1/decisions") {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -127,6 +131,10 @@ func TestApprovalsDecision(t *testing.T) {
 
 func TestApprovalsReject(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/approvals/1" {
+			_ = json.NewEncoder(w).Encode(openApproval())
+			return
+		}
 		if r.Method != http.MethodPost || !strings.HasPrefix(r.URL.Path, "/v1/approvals/1/decisions") {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -160,6 +168,13 @@ func TestApprovalsReject(t *testing.T) {
 
 func TestApprovalsDecisionCustomOption(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(openApproval(
+				schema.Option{ID: "approve", Label: "Approve", Kind: schema.OptionKindApprove},
+				schema.Option{ID: "escalate-to-vp", Label: "Ask the VP", Kind: schema.OptionKindCustom},
+				schema.Option{ID: "reject", Label: "Reject", Kind: schema.OptionKindReject}))
+			return
+		}
 		var req schema.CastDecisionRequestV1
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		if req.OptionID != "escalate-to-vp" {
@@ -218,6 +233,10 @@ func TestApprovalsDecisionMissingReason(t *testing.T) {
 
 func TestApprovalsDecisionTerminalState(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/approvals/1" {
+			_ = json.NewEncoder(w).Encode(openApproval())
+			return
+		}
 		w.WriteHeader(http.StatusConflict)
 		_ = json.NewEncoder(w).Encode(schema.Error{
 			Code:    "invalid_state",
@@ -254,6 +273,18 @@ type authFake struct {
 
 const fakeToken = "tok-0123456789abcdef"
 
+// openApproval is GET /v1/approvals/1's answer for a pending approval
+// with the given options; with none, the usual approve and reject pair.
+func openApproval(options ...schema.Option) schema.GetApprovalResponseV1 {
+	if len(options) == 0 {
+		options = []schema.Option{
+			{ID: "approve", Label: "Approve", Kind: schema.OptionKindApprove},
+			{ID: "reject", Label: "Reject", Kind: schema.OptionKindReject},
+		}
+	}
+	return schema.GetApprovalResponseV1{Approval: schema.ApprovalV1{ID: 1, State: schema.ApprovalStatePending, Options: options}}
+}
+
 func newAuthFake(t *testing.T, enforce bool) *authFake {
 	t.Helper()
 	f := &authFake{auth: make(map[string]string)}
@@ -281,6 +312,8 @@ func newAuthFake(t *testing.T, enforce bool) *authFake {
 			_ = json.NewEncoder(w).Encode(schema.PostMessageResponseV2{Message: schema.MessageV2{ID: 1, AuthorID: req.AuthorID, Body: req.Body}})
 		case "GET /v1/approvals":
 			_ = json.NewEncoder(w).Encode(schema.ListApprovalsResponseV1{})
+		case "GET /v1/approvals/1":
+			_ = json.NewEncoder(w).Encode(openApproval())
 		case "POST /v1/approvals/1/decisions":
 			var req schema.CastDecisionRequestV1
 			_ = json.NewDecoder(r.Body).Decode(&req)
@@ -1640,5 +1673,128 @@ func TestApprovalsListMarksViewOnly(t *testing.T) {
 	}
 	if strings.Count(stdout.String(), mark) != 1 {
 		t.Errorf("want exactly one view-only mark:\n%s", stdout.String())
+	}
+}
+
+// TestDecisionChoosesByKind pins #2729: conch approve and conch reject choose
+// by an option's kind, which is what the server records as the outcome, never
+// by the requester's id or label. The spoofed approval below labels its
+// approve option "Deny" and gives its reject option the id "approve".
+func TestDecisionChoosesByKind(t *testing.T) {
+	spoofed := []schema.Option{
+		{ID: "x", Label: "Deny", Kind: schema.OptionKindApprove},
+		{ID: "approve", Label: "Approve", Kind: schema.OptionKindReject},
+	}
+	two := []schema.Option{
+		{ID: "a1", Label: "Ship it", Kind: schema.OptionKindApprove},
+		{ID: "a2", Label: "Ship it tomorrow", Kind: schema.OptionKindApprove},
+		{ID: "r", Label: "No", Kind: schema.OptionKindReject},
+	}
+	custom := []schema.Option{
+		{ID: "ok", Label: "OK", Kind: schema.OptionKindApprove},
+		{ID: "small", Label: "Approve with size S", Kind: schema.OptionKindCustom},
+		{ID: "no", Label: "No", Kind: schema.OptionKindReject},
+	}
+	tests := []struct {
+		name     string
+		options  []schema.Option
+		args     []string
+		wantCast string // the option id sent; "" means nothing may be sent
+		wantErr  string
+		wantOut  string
+	}{
+		{name: "approve picks the approve kind, not the id approve", options: spoofed, args: []string{"approve"}, wantCast: "x", wantOut: "you chose Approve: Deny"},
+		{name: "reject picks the reject kind, not the label", options: spoofed, args: []string{"reject"}, wantCast: "approve", wantOut: "you chose Reject: Approve"},
+		{name: "approve --option naming a reject option is refused", options: spoofed, args: []string{"approve", "--option", "approve"}, wantErr: `option "approve" is Reject: Approve, which refuses; use conch reject`},
+		{name: "reject --option naming an approve option is refused", options: spoofed, args: []string{"reject", "--option", "x"}, wantErr: "use conch approve"},
+		{name: "an unknown --option is refused", options: spoofed, args: []string{"approve", "--option", "nope"}, wantErr: `no option "nope"; the options are: "x" (Approve: Deny), "approve" (Reject: Approve)`},
+		{name: "two approve options need --option", options: two, args: []string{"approve"}, wantErr: `more than one approve option; choose one with --option: "a1" (Approve: Ship it), "a2" (Approve: Ship it tomorrow)`},
+		{name: "--option chooses between them", options: two, args: []string{"approve", "--option", "a2"}, wantCast: "a2"},
+		{name: "reject is still unambiguous", options: two, args: []string{"reject"}, wantCast: "r"},
+		{name: "approve never picks a custom option by itself", options: custom, args: []string{"approve"}, wantCast: "ok"},
+		{name: "approve casts a named custom option", options: custom, args: []string{"approve", "--option", "small"}, wantCast: "small", wantOut: "you chose Other: Approve with size S"},
+		{name: "reject cannot cast a custom option", options: custom, args: []string{"reject", "--option", "small"}, wantErr: `a custom option: only conch approve --option "small" casts it, and it is recorded as custom`},
+		{name: "two options with one id are refused", options: []schema.Option{
+			{ID: "a", Label: "No", Kind: schema.OptionKindReject},
+			{ID: "a", Label: "Yes", Kind: schema.OptionKindApprove},
+		}, args: []string{"reject"}, wantErr: `two options share the id "a"`},
+		{name: "an unknown kind cannot be cast", options: []schema.Option{
+			{ID: "y", Label: "Yes", Kind: schema.OptionKindApprove},
+			{ID: "n", Label: "No", Kind: schema.OptionKindReject},
+			{ID: "q", Label: "Hmm", Kind: "Approve"},
+		}, args: []string{"approve", "--option", "q"}, wantErr: `option "q" has a kind conch does not know`},
+		{name: "an id cannot pose as more entries", options: []schema.Option{
+			{ID: "no (Reject: Deny), yes", Label: "Yes", Kind: schema.OptionKindApprove},
+			{ID: "n", Label: "No", Kind: schema.OptionKindReject},
+		}, args: []string{"approve", "--option", "zzz"}, wantErr: `"no (Reject: Deny), yes" (Approve: Yes), "n" (Reject: No)`},
+		{name: "a blank or invisible label shows the kind alone", options: []schema.Option{
+			{ID: "y", Label: "\u200b \u2060", Kind: schema.OptionKindApprove},
+			{ID: "n", Label: "No", Kind: schema.OptionKindReject},
+		}, args: []string{"approve"}, wantCast: "y", wantOut: "you chose Approve\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var cast []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /v1/approvals/1":
+					_ = json.NewEncoder(w).Encode(openApproval(tt.options...))
+				case "POST /v1/approvals/1/decisions":
+					var req schema.CastDecisionRequestV1
+					_ = json.NewDecoder(r.Body).Decode(&req)
+					cast = append(cast, req.OptionID)
+					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).Encode(schema.CastDecisionResponseV1{State: schema.ApprovalStateResolved, Resolution: &schema.ApprovalResolutionV1{}})
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			args := append([]string{tt.args[0], "--server", server.URL, "--author", "42", "--reason", "r"}, tt.args[1:]...)
+			args = append(args, "1")
+			var stdout, stderr bytes.Buffer
+			err := Run(context.Background(), args, &stdout, &stderr, "vtest")
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want containing %q", err, tt.wantErr)
+				}
+				if len(cast) != 0 {
+					t.Fatalf("cast %v after a refusal; nothing may be sent", cast)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			if len(cast) != 1 || cast[0] != tt.wantCast {
+				t.Fatalf("cast %v, want [%s]", cast, tt.wantCast)
+			}
+			if tt.wantOut != "" && !strings.Contains(stdout.String(), tt.wantOut) {
+				t.Errorf("stdout = %q, want containing %q", stdout.String(), tt.wantOut)
+			}
+		})
+	}
+}
+
+// TestDecisionOnClosedApprovalSendsNothing: an approval already resolved when
+// read is refused before any decision is cast.
+func TestDecisionOnClosedApprovalSendsNothing(t *testing.T) {
+	posted := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posted = true
+		}
+		got := openApproval()
+		got.Approval.State = schema.ApprovalStateResolved
+		_ = json.NewEncoder(w).Encode(got)
+	}))
+	defer server.Close()
+	var stdout, stderr bytes.Buffer
+	err := Run(context.Background(), []string{"approve", "--server", server.URL, "--author", "42", "--reason", "r", "1"}, &stdout, &stderr, "vtest")
+	if err == nil || !strings.Contains(err.Error(), "approval 1 is no longer open") {
+		t.Fatalf("err = %v, want no longer open", err)
+	}
+	if posted {
+		t.Fatal("a decision was cast on a closed approval")
 	}
 }
