@@ -1,0 +1,33 @@
+# The Linux voice regression job every night on main (issue #2638): the same
+# steps as ci.yml's linux-voice-e2e job (.github/actions/linux-voice-e2e), so
+# that a push-to-talk or share regression that no pull request touched (a
+# runner image, a LiveKit or PipeWire change) still shows within a day. On
+# demand too: workflow_dispatch runs this file on the branch picked.
+#
+# Its own workflow, not a schedule in ci.yml: a scheduled ci.yml run would sit
+# in main's concurrency group beside the pushes the merge queue watches.
+name: linux-voice-nightly
+
+on:
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+
+# Read-only: nothing here writes to the repository, an issue or a pull request.
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-voice-nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  linux-voice-e2e:
+    # Forks inherit the schedule; only the main repository runs it.
+    if: github.repository == 'njdaniel/conch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: ./.github/actions/linux-voice-e2e

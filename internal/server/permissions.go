@@ -236,44 +236,69 @@ func (s *Server) handlePutPermissions(w http.ResponseWriter, r *http.Request) {
 		s.writePermissionsRefusal(w, r, caller, err)
 		return
 	}
-	resp, err := s.permissionsResponse(ctx, out.Document)
+	s.answerPermissionsWrite(ctx, w, out.Document, out.Changes)
+}
+
+// answerPermissionsWrite answers a committed write of the permissions
+// document (PUT /v1/permissions and PUT /v1/permissions/setup). The write is
+// kept whatever happens next, so its effects (permissionsWritten) and the
+// answer run detached from the request's cancellation: a client that drops
+// the connection after the commit cannot leave the notices unsent or voice,
+// shares and cameras unwithdrawn. When building the answer fails, the
+// effects still run and the answer is a 500.
+func (s *Server) answerPermissionsWrite(ctx context.Context, w http.ResponseWriter, doc store.PermissionsDocument, changes []store.PermissionCellChange) {
+	ctx = context.WithoutCancel(ctx)
+	if s.afterPermissionsCommit != nil {
+		s.afterPermissionsCommit()
+	}
+	resp, err := s.permissionsResponse(ctx, doc)
 	if err != nil {
 		slog.ErrorContext(ctx, "permissions: build the answer failed", "error", err)
+		var unsent schema.PermissionsResponseV1
+		s.permissionsWritten(ctx, changes, &unsent)
 		writeInternalError(w)
 		return
 	}
-	if len(out.Changes) > 0 {
-		// The document is server-wide, so telling everyone it changed
-		// tells no one anything about anyone (design §8.6).
-		s.events.notifyPermissionsChangedAll()
-		// The member directory switched: every member's list may now be
-		// everyone or only the people they may know (design §13.6).
-		s.directorySettingChanged(out.Changes)
-		// Before the answer, in this order: everyone who lost use_voice
-		// leaves voice (their shares and cameras end with them), then
-		// whoever lost only share_screen loses the share (design §7.5), and
-		// whoever lost only use_camera their camera (ADR-015 decision 6).
-		if lostVoice(out.Changes) {
-			s.voiceWithheld(ctx)
-		}
-		if lostShare(out.Changes) {
-			s.endWithheldShares(ctx)
-		}
-		if lostCamera(out.Changes) {
-			s.endWithheldCameras(ctx)
-		}
-		if turnedOff(out.Changes, schema.PermissionRoleOperator, schema.PermActAsMembers) {
-			issued, err := s.store.IssuedToOthers(ctx, s.now())
-			if err != nil {
-				// The change is made; the list is a help to the owner, so
-				// the answer goes without it and says so in the log.
-				slog.ErrorContext(ctx, "permissions: list what operators issued to others failed", "error", err)
-			} else if len(issued) > 0 {
-				resp.IssuedToOthers = issued
-			}
+	s.permissionsWritten(ctx, changes, &resp)
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// permissionsWritten runs what a committed write of the permissions document
+// that changed cells does before it is answered: PUT /v1/permissions and PUT
+// /v1/permissions/setup alike. Nothing, for a write that changed none.
+func (s *Server) permissionsWritten(ctx context.Context, changes []store.PermissionCellChange, resp *schema.PermissionsResponseV1) {
+	if len(changes) == 0 {
+		return
+	}
+	// The document is server-wide, so telling everyone it changed
+	// tells no one anything about anyone (design §8.6).
+	s.events.notifyPermissionsChangedAll()
+	// The member directory switched: every member's list may now be
+	// everyone or only the people they may know (design §13.6).
+	s.directorySettingChanged(changes)
+	// Before the answer, in this order: everyone who lost use_voice
+	// leaves voice (their shares and cameras end with them), then
+	// whoever lost only share_screen loses the share (design §7.5), and
+	// whoever lost only use_camera their camera (ADR-015 decision 6).
+	if lostVoice(changes) {
+		s.voiceWithheld(ctx)
+	}
+	if lostShare(changes) {
+		s.endWithheldShares(ctx)
+	}
+	if lostCamera(changes) {
+		s.endWithheldCameras(ctx)
+	}
+	if turnedOff(changes, schema.PermissionRoleOperator, schema.PermActAsMembers) {
+		issued, err := s.store.IssuedToOthers(ctx, s.now())
+		if err != nil {
+			// The change is made; the list is a help to the owner, so
+			// the answer goes without it and says so in the log.
+			slog.ErrorContext(ctx, "permissions: list what operators issued to others failed", "error", err)
+		} else if len(issued) > 0 {
+			resp.IssuedToOthers = issued
 		}
 	}
-	writeJSON(w, http.StatusOK, resp)
 }
 
 // unenforcedChange reports the first cell req would change whose permission

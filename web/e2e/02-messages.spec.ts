@@ -216,6 +216,14 @@ test('@cross F15 arrow keys move between messages, and a keyboard alone edits an
   await page.keyboard.press('Enter');
   const thread = page.getByRole('region', { name: /^Thread around owner-.+'s message, \d\d:\d\d$/ });
   const reply = thread.getByRole('textbox', { name: /^Reply to owner-/ });
+  await expect(thread.getByRole('heading', { name: 'Thread' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(thread.getByRole('button', { name: 'Close thread' })).toBeFocused();
+  // The root's controls come before the composer in the tab order.
+  const controls = await thread.locator('button, a[href], textarea').count();
+  for (let i = 0; i < controls && !(await reply.evaluate((box) => box === document.activeElement)); i++) {
+    await page.keyboard.press('Tab');
+  }
   await expect(reply).toBeFocused();
   await page.keyboard.type('f15 a reply by keyboard');
   await page.keyboard.press('Enter');

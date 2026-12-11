@@ -52,6 +52,7 @@ import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, us
 import { createPortal } from 'react-dom';
 import { readHideNonVideo, writeHideNonVideo } from '../api';
 import { archivedLine } from '../archived';
+import { useSidebarSpeakers } from '../ChannelList';
 import { Avatar, Glyph } from '../Icons';
 import { IdentityMarks } from '../Identity';
 import type { ChannelV0 } from '../schema/channel';
@@ -63,9 +64,10 @@ import { CallView, callTiles, type Tile } from './CallView';
 import { CameraTest } from './CameraTest';
 import { LiveBadge, sharingLabel } from './LiveBadge';
 import type { Person } from '../useLiveChannel';
-import { openAudio, type Phase, type Processing } from './connection';
+import { openAudio, type Departure, type Phase, type Processing } from './connection';
 import { clampTail, maxTail, releasePage, releaseStep } from './gate';
 import { keyLabel, talkKeyForMouseButton } from './keys';
+import { departureBound, useDepartedOccupancy, useVisibleOccupancy } from './departure';
 import { occupants, qualityLabel, sharers, type Occupant } from './presence';
 import { endedNote, ownPageNote, resumedNote, resumingNote, sharedNote, shortShareNote, soundNote, type ShareFrameRate, type ShareResolution } from './share';
 import { ShareQualityMenu, autoNote, cautionFor, estimateWords, resolutionWords, shareFrameRates, shareResolutionChoices } from './ShareQualityMenu';
@@ -146,15 +148,37 @@ function Tag({ text }: { readonly text: string }) {
 // be a pill after the name, and a pill wider than the room left wrapped the
 // chip onto a second line and moved every control below it, Hold to talk under
 // a held finger among them (issue #2211). The dot is for the eye; Said is the
-// word read out, after the name as before. The same mark drives the phone's
-// roster highlight, including while presence reports sending before LiveKit
-// reports speech (issue #2660).
+// word read out, after the name as before. Flag is the word shown. The same
+// mark drives the phone's roster highlight, including while presence reports
+// sending before LiveKit reports speech (issue #2660).
 function Dot({ text }: { readonly text: 'sending' | 'speaking' }) {
   return <span className={`state ${text}`} aria-hidden="true" />;
 }
 
 function Said({ text }: { readonly text: 'sending' | 'speaking' | undefined }) {
   return text === undefined ? null : <span className="vh said"> ({text})</span>;
+}
+
+// Flag is another person's speaking, mute or deafen as a word on their chip
+// (#2692, UI-talk-4 and UI-talk-6): text, not the ring's colour alone. It is
+// in the chip's flow, on a line under the name that every remote chip holds,
+// the name and the line together no taller than the avatar, and the name's
+// column at least the longest word wide, so the chip is the same size with
+// any word or none and nothing else in it is covered or moved. One
+// per chip: mute or deafen before speaking, as on the badge it replaces;
+// speech the poller still reports beside a mute shows in the ring. A mute or
+// deafen flag is the image, named as the badge was; the speaking flag is for
+// the eye, since Said reads out the word. Where a capped roster has no room
+// for words the slot is hidden, the word is still read out, and the badge on
+// the avatar shows mute and deafen as before.
+function Flag({ text }: { readonly text: Silence | 'speaking' | undefined }) {
+  let flag = null;
+  if (text === 'speaking') flag = <span className="tag flag speaking" aria-hidden="true">speaking</span>;
+  else if (text !== undefined) {
+    const label = text === 'deafened' ? 'Deafened' : 'Muted';
+    flag = <span className={`tag flag ${text}`} role="img" aria-label={label} title={label}>{text}</span>;
+  }
+  return <span className="flag-slot">{flag}</span>;
 }
 
 export function VoicePanel({
@@ -245,11 +269,13 @@ export function VoicePanel({
   const left = useRef(false);
   const joinButton = useRef<HTMLButtonElement>(null);
   // Whether presence lists the viewer: in voice on some page, this one or
-  // another. Presence lags a Leave voice by a few seconds, and until it
-  // catches up the viewer listed is this page's old place, not another
+  // another. Presence lags a Leave voice by up to a poller pass, and until it
+  // catches up the viewer listed may be this page's old place, not another
   // device's (issue #591). Only a Leave lingers so: a page stopped because
   // another device took over is not in that room any more.
-  const listed = occupants(presence).some((o) => o.principal === viewer);
+  const reportedRoster = useMemo(() => occupants(presence), [presence]);
+  const own = reportedRoster.find((o) => o.principal === viewer);
+  const listed = own !== undefined;
   const [wasIn, setWasIn] = useState(inVoice);
   const [lingers, setLingers] = useState(false);
   if (wasIn !== inVoice) {
@@ -258,7 +284,32 @@ export function VoicePanel({
   } else if (lingers && !listed) {
     setLingers(false);
   }
-  const elsewhere = !inVoice && listed && !lingers;
+  // The connection this page left, by Leave voice (issue #2681): while the
+  // channel's presence on screen still shows exactly that listing, it is
+  // this page's old place, left out of the roster and out of the channel
+  // list's count until the server catches up. The client names one only when
+  // this page was the person's one connection, so nothing live is dropped.
+  // Whatever presence says, the correction ends departureBound after the
+  // leave; the channel list's, at the first occupancy document after it.
+  // Once it is known, or when the room held another connection of theirs as
+  // this page left, whoever presence lists for the viewer is another device.
+  const departure = inVoice ? null : state.departed;
+  const [departing, setDeparting] = useState<{ readonly departure: Departure; readonly occupancy: InVoice; readonly expired: boolean } | null>(null);
+  if (departure !== (departing?.departure ?? null)) setDeparting(departure === null ? null : { departure, occupancy, expired: false });
+  useEffect(() => {
+    if (departing === null || departing.expired) return;
+    const timer = window.setTimeout(() => {
+      setDeparting((current) => current === departing ? { ...departing, expired: true } : current);
+    }, departureBound);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [departing]);
+  const live = departing !== null && !departing.expired && departing.departure === departure;
+  const ownLeft = live && presence !== null && presence.available && presence.channel_id === departing.departure.channel && own?.joinedAt === departing.departure.joinedAt;
+  useDepartedOccupancy(ownLeft ? departing.departure.channel : null, viewer, departing?.occupancy ?? occupancy);
+  const elsewhere = !inVoice && listed && !ownLeft && (departure !== null || state.besideOnLeave || !lingers);
+  const shownRoster = ownLeft ? reportedRoster.filter((o) => o.principal !== viewer) : reportedRoster;
   // Every live share gets a tile; anyone else's may be watched on demand
   // (voice-multi-share.md §7.1, issue #1509).
   const streams = sharers(presence);
@@ -276,7 +327,7 @@ export function VoicePanel({
   // previous watch set, and the note that a stream stopped, said for stoppedFor.
   const watchedNames = useRef(new Map<number, string>());
   const wasWatching = useRef<ReadonlySet<number>>(new Set());
-  const [stopped, setStopped] = useState<{ readonly name: string } | null>(null);
+  const [stopped, setStopped] = useState<{ readonly principal: number; readonly name: string } | null>(null);
 
   useEffect(() => {
     if (!voice.capturing) return;
@@ -332,9 +383,11 @@ export function VoicePanel({
   // A watch ends without a note when its stream is still live (Stop watching),
   // when this page leaves voice, or while a renewed room is still being waited
   // for. A watched stream that disappears while this page remains in voice has
-  // ended: say whose it was. Other streams' state does not affect that decision
-  // (issue #591, F15; voice-multi-share.md §7.1, #1509).
+  // ended: say whose it was while its sharer is still in voice. The notice
+  // clears when they leave. Other streams' state does not affect that decision
+  // (issue #591, F15; voice-multi-share.md §7.1, #1509; issue #2681).
   const liveStreams = new Set(streams.map((s) => s.principal));
+  const sharerStillInVoice = stopped !== null && reportedRoster.some((o) => o.principal === stopped.principal);
   // Watches the client still holds while their streams are gone from
   // presence: the room is being renewed (heldTiles below).
   const held = [...state.watched].filter((principal) => principal !== viewer && !liveStreams.has(principal));
@@ -345,11 +398,11 @@ export function VoicePanel({
     for (const principal of wasWatching.current) {
       if (state.watched.has(principal) || liveStreams.has(principal) || !inVoice) continue;
       const name = watchedNames.current.get(principal);
-      if (name !== undefined) setStopped({ name });
+      if (name !== undefined && reportedRoster.some((o) => o.principal === principal)) setStopped({ principal, name });
       watchedNames.current.delete(principal);
     }
     wasWatching.current = new Set(state.watched);
-  }, [state.watched, liveStreams, inVoice, people, viewer]);
+  }, [state.watched, liveStreams, inVoice, people, viewer, reportedRoster]);
 
   // A phone plays one stream at a time, focused (voice-multi-share.md §7.1).
   // A page that becomes narrow while it watches several (a window made
@@ -373,25 +426,42 @@ export function VoicePanel({
 
   useEffect(() => {
     if (stopped === null) return;
+    if (!inVoice || !sharerStillInVoice) {
+      setStopped((current) => current === stopped ? null : current);
+      return;
+    }
     const timer = window.setTimeout(() => {
       setStopped(null);
     }, stoppedFor);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [stopped]);
+  }, [stopped, inVoice, sharerStillInVoice]);
 
   // The roster is the joined channel's when in voice, else the one on screen:
   // its moderation action, question, request and standing all follow it.
   const rosterChannel = (inVoice ? state.channel : null) ?? viewed;
   const mayModerateRoster = useMayModerateIn(rosterChannel, viewed, channels);
+  // The sidebar reflects the media room even when the viewer browses another
+  // channel or hides the roster by switching to Chat or Channels on a phone.
+  // The room is registered for as long as this page is in it; nobody is said
+  // to speak while the room's presence is not live, as through a reconnect.
+  // Someone muted or deafened is not said to speak, as their chip shows the
+  // mute or deafen word (#2692).
+  const speechChannel = inVoice ? channels.find((channel) => channel.name === state.channel)?.id ?? null : null;
+  const speechLive = state.phase === 'connected' && presence?.available === true && presence.channel_id === speechChannel;
+  const sidebarSpeakers = useMemo(() => new Set(speechLive ? reportedRoster
+    .filter((person) => person.principal !== viewer && state.speaking.has(person.principal) && voiceSilence(person) === undefined)
+    .map((person) => person.principal) : []), [speechLive, reportedRoster, state.speaking, viewer]);
+  useSidebarSpeakers(speechChannel, viewer, sidebarSpeakers);
 
   // Where else people are talking, while this page is not in voice: in voice,
   // the strip describes the viewer's own connection.
-  const away = inVoice ? null : busiest(channels, occupancy, viewed);
+  const visibleOccupancy = useVisibleOccupancy(occupancy, viewer);
+  const away = inVoice ? null : busiest(channels, visibleOccupancy, viewed);
   const awayLine = away === null ? null : <Elsewhere where={away} onOpen={onOpen} />;
 
-  const videoRoster = inVoice && presence !== null && !presence.available ? [] : occupants(presence);
+  const videoRoster = inVoice && presence !== null && !presence.available ? [] : shownRoster;
   const visibleCameraCount = videoRoster.filter((o) => o.principal !== viewer && o.camera).length + (state.cameraTrack === 'published' ? 1 : 0);
   const emptyCall =
     inVoice &&
@@ -466,7 +536,7 @@ export function VoicePanel({
   // media runs on, issue #644): presence has nothing true to list, so the
   // roster goes and the strip says so.
   const cutOff = inVoice && presence !== null && !presence.available;
-  const roster = cutOff ? [] : occupants(presence).sort((a, b) => a.principal - b.principal);
+  const roster = cutOff ? [] : [...shownRoster].sort((a, b) => a.principal - b.principal);
   const speaking = state.speaking;
   // Only on a live snapshot that says voice is up: not while loading, while
   // the server cannot be reached, or after the socket was closed for good.
@@ -589,8 +659,11 @@ export function VoicePanel({
     />
   );
   // "<name> stopped sharing." is shown where the stage was, for stoppedFor
-  // (issue #2198, UI-stream-5), not as small text after the help line.
-  const stoppedNotice = stopped === null || !inVoice ? null : <p role="status" className="stage-notice">{stopped.name} stopped sharing.</p>;
+  // (issue #2198, UI-stream-5), not as small text after the help line. It is
+  // transient: no space is kept for it, and the controls below move back up
+  // when it goes, whether its time ran out or its sharer left voice first
+  // (issue #2681). Both end in the same layout.
+  const stoppedNotice = stopped === null || !inVoice || !sharerStillInVoice ? null : <p role="status" className="stage-notice">{stopped.name} stopped sharing.</p>;
   // One fragment either way, so the call view keeps its place (and its
   // state) when the notice comes and goes.
   // Where there is no stage content (a phone under Chat once its last share
@@ -1050,6 +1123,8 @@ function shownOnPhone(roster: readonly Occupant[], viewer: number): ReadonlySet<
 // Roster is who is in voice, with how many as its heading, which also names
 // the list. A publisher in the room's live streams has a pill beside their
 // name. The avatar, name and pill stay together as the rest of the chip wraps.
+// Another person's speaking, mute or deafen is a word under the name, on a
+// line of its own (#2692).
 // At 700 px and wider every chip shows, wrapping onto more lines;
 // on a phone three show, the viewer's own among them, and "+N more" shows
 // the rest. While this page is in voice (reserve) and presence does not yet
@@ -1128,6 +1203,8 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
           const name = nameOf(people, o.principal, viewer, elsewhere, viewerName);
           const sharing = liveStreams?.has(o.principal) === true;
           const labels = [silence, sharing ? sharingLabel : undefined].filter(Boolean);
+          // The viewer's own chip keeps the badge: their own controls say it too.
+          const flag = o.principal === viewer ? undefined : silence ?? (mark === 'speaking' ? mark : undefined);
           const face = (
             <span className="face">
               <Avatar id={o.principal} name={people.get(o.principal)?.name ?? nameOf(people, o.principal, viewer, false, viewerName)} />
@@ -1135,10 +1212,11 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
                   microphone the poller still sees sending gets its activity
                   badge beside the reported mute or deafen icon. */}
               {mark === undefined ? null : <Dot text={mark} />}
-              {silence === undefined ? null : <VoiceSilence silence={silence} />}
+              {silence === undefined ? null : <VoiceSilence silence={silence} decorative={o.principal !== viewer} />}
             </span>
           );
           const who = <span className="who">{name}</span>;
+          const named = o.principal === viewer ? who : <span className="named">{who}<Flag text={flag} /></span>;
           return [
           unlisted && i === heldAt ? placeholder : null,
           (
@@ -1146,9 +1224,9 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
             {sharing ? (
               <span className="live-occupant">
                 {face}
-                <span className="live-name">{who}<LiveBadge named /></span>
+                <span className="live-name">{named}<LiveBadge named /></span>
               </span>
-            ) : <>{face}{who}</>}
+            ) : <>{face}{named}</>}
             <IdentityMarks kind={people.get(o.principal)?.kind} only={['agent']} />
             {!mayModerate || channel === undefined ? null : <button type="button" aria-label={`Remove ${nameOf(people, o.principal, viewer, false, viewerName)} from voice`} onClick={(event) => { kickOpener.current = event.currentTarget; setKick({ id: o.principal, name: nameOf(people, o.principal, viewer, false, viewerName) }); }}>Remove from voice</button>}
             <Said text={mark} />

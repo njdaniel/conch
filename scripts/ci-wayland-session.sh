@@ -61,7 +61,7 @@ else
         # Keep the loopback LiveKit secret out of the unit's argv and Environment=.
         (
             umask 077
-            for name in PATH TMPDIR CI RUNNER_TRACKING_ID PLAYWRIGHT_BROWSERS_PATH CI_WAYLAND_LOG_DIR \
+            for name in PATH TMPDIR CI GITHUB_ACTIONS RUNNER_TRACKING_ID PLAYWRIGHT_BROWSERS_PATH CI_WAYLAND_LOG_DIR \
                 LINUX_VOICE_E2E_LIVEKIT LINUX_VOICE_E2E_LIVEKIT_KEY LINUX_VOICE_E2E_LIVEKIT_SECRET \
                 LINUX_VOICE_E2E_TLS_CERT LINUX_VOICE_E2E_TLS_KEY LINUX_VOICE_E2E_TLS_CA; do
                 [[ -v $name ]] || continue

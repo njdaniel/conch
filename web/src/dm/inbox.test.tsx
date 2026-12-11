@@ -556,14 +556,14 @@ describe('in the lobby', () => {
     useEffect(() => { report(true); }, [report]);
     return <Probe name="voice" />;
   }
-  function lobby(api: DmApi, panel: React.ReactNode = <p>Nobody</p>, voice: React.ReactNode = <ActiveVoice />) {
+  function lobby(api: DmApi, panel: React.ReactNode = <p>Nobody</p>, voice: React.ReactNode = <ActiveVoice />, channels = initialChannels) {
     return render(
       <DmProvider api={api} scope="https://a.example|3" me={me}>
         <Lobby
           origin="http://127.0.0.1:8080"
           name="ada"
           me={me}
-          channels={initialChannels}
+          channels={channels}
           unread={new Map()}
           connection="connected"
           conversation={<Probe name="conversation" />}
@@ -599,6 +599,33 @@ describe('in the lobby', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
     expect(screen.queryByRole('log', { name: 'Messages' })).toBeNull();
     expect(events).toEqual(['mount conversation', 'mount voice']);
+  });
+
+  it('marks only the DM current and hides the mounted channel members until Back', async () => {
+    windowOf(true);
+    lobby(fake().api, <p>Channel member Ada</p>, undefined, {
+      loaded: true,
+      selected: 'general',
+      channels: [{ id: 1, name: 'general', created_at: '2026-10-18T00:00:00.000Z' }],
+    });
+    const channels = within(screen.getByRole('navigation', { name: 'Channels' }));
+    const channel = channels.getByRole('button', { name: 'general' });
+    const direct = await screen.findByRole('button', { name: /^Grace/ });
+    expect(channel.getAttribute('aria-current')).toBe('true');
+    const members = screen.getByRole('region', { name: 'Members list' });
+    const ada = within(members).getByText('Channel member Ada');
+
+    fireEvent.click(direct);
+    expect(direct.getAttribute('aria-current')).toBe('true');
+    expect.soft(channels.queryByRole('button', { current: true })).toBeNull();
+    expect.soft(screen.queryByRole('region', { name: 'Members list' })).toBeNull();
+    expect.soft(members.hasAttribute('hidden')).toBe(true);
+    expect.soft(members.contains(ada)).toBe(true);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Back' }));
+    expect(direct.hasAttribute('aria-current')).toBe(false);
+    expect(channel.getAttribute('aria-current')).toBe('true');
+    expect(within(screen.getByRole('region', { name: 'Members list' })).getByText('Channel member Ada')).toBe(ada);
   });
 
   it('works on a narrow window too, with the inbox and its rows reachable', async () => {
@@ -700,6 +727,28 @@ describe('in the lobby', () => {
     expect(f.api.markRead).not.toHaveBeenCalledWith(12, 4311);
     fireEvent.click(screen.getByRole('button', { name: 'Chat' }));
     await waitFor(() => { expect(f.api.markRead).toHaveBeenCalledWith(12, 4311); });
+  });
+
+  it.each(['Channels', 'Voice'])('lets a phone open Members from %s while a DM is offscreen', async (view) => {
+    phoneWindow();
+    lobby(fake().api);
+    const nav = within(screen.getByRole('navigation', { name: 'Main navigation' }));
+    const members = screen.getByRole<HTMLButtonElement>('button', { name: 'Members' });
+    fireEvent.click(await screen.findByRole('button', { name: /^Grace/ }));
+    const back = await screen.findByRole('button', { name: 'Back' });
+    expect(members.disabled).toBe(true);
+
+    fireEvent.click(nav.getByRole('button', { name: view }));
+    expect(back.closest('[inert]')).not.toBeNull();
+    expect(members.disabled).toBe(false);
+    fireEvent.click(members);
+    const drawer = screen.getByRole('region', { name: 'Members list' });
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Close' }));
+
+    fireEvent.click(nav.getByRole('button', { name: 'Chat' }));
+    expect(screen.getByRole('button', { name: 'Back' })).toBe(back);
+    expect(back.closest('[inert]')).toBeNull();
+    expect(members.disabled).toBe(true);
   });
 
   it('closes the modal Members drawer on Message and restores focus to Members from Back', async () => {

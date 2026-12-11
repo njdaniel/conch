@@ -2,7 +2,9 @@ import { cloneElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
+import { BlocksProvider } from './blocks';
 import { clock, Conversation } from './Conversation';
+import { ModerationScope } from './Moderation';
 import { forgetFileNames, rememberFileName } from './spoilerFiles';
 import type { Audience, MessageV2 } from './schema/message';
 import type { ChannelChat, PendingSend } from './state/messages';
@@ -18,7 +20,7 @@ const threadName = `Thread around ${who}`;
 const menuName = `More actions for ${who}`;
 
 function messageRow(id: number) {
-  const row = screen.getByRole('log', { name: 'Messages' }).querySelector<HTMLElement>(`.messages > [data-message-id="${String(id)}"]`);
+  const row = screen.getByRole('log', { name: 'Messages' }).querySelector<HTMLElement>(`:scope > .messages > [data-message-id="${String(id)}"]`);
   if (row === null) throw new Error(`Missing message ${String(id)}`);
   return within(row);
 }
@@ -65,6 +67,17 @@ function view(messages: readonly MessageV2[], pending: readonly PendingSend[] = 
   return render(conversation(messages, pending, onReplySend, live, channelId));
 }
 
+function phoneViewport(initial = true) {
+  const query = Object.assign(new EventTarget(), { matches: initial });
+  vi.stubGlobal('matchMedia', () => query);
+  return (matches: boolean) => {
+    act(() => {
+      query.matches = matches;
+      query.dispatchEvent(new Event('change'));
+    });
+  };
+}
+
 beforeEach(() => {
   HTMLElement.prototype.scrollIntoView = vi.fn();
 });
@@ -72,6 +85,7 @@ beforeEach(() => {
 afterEach(() => {
   window.sessionStorage.clear();
   cleanup();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -89,14 +103,16 @@ describe('one-level replies', () => {
     expect(within(thread).queryByRole('menuitem', { name: 'Reply' })).toBeNull();
     expect(within(thread).queryByText('To:')).toBeNull();
     const composer = within(thread).getByRole('textbox', { name: 'Reply to bea' });
-    expect(document.activeElement).toBe(composer);
+    const heading = within(thread).getByRole('heading', { name: 'Thread' });
+    expect(document.activeElement).toBe(heading);
     fireEvent.click(opener);
     fireEvent.click(messageRow(1).getByRole('menuitem', { name: /^Reply$/ }));
-    expect(document.activeElement).toBe(composer);
+    expect(document.activeElement).toBe(heading);
+    composer.focus();
     fireEvent.change(composer, { target: { value: 'answer' } });
     fireEvent.keyDown(composer, { key: 'Enter' });
     expect(onReplySend).toHaveBeenCalledWith('answer', 1, audience);
-    expect(screen.getByRole('textbox', { name: 'Message #general' })).toHaveProperty('value', 'channel draft');
+    expect(screen.getByRole('textbox', { name: 'Message #general (outside the thread)' })).toHaveProperty('value', 'channel draft');
     fireEvent.click(within(thread).getByRole('button', { name: 'Close thread' }));
     expect(document.activeElement).toBe(opener);
   });
@@ -179,14 +195,32 @@ describe('one-level replies', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: openName }));
   });
 
-  it('returns focus to Open thread when it opened the thread', async () => {
+  it('closes on Escape and returns focus to Open thread', async () => {
     vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)] } });
     view([root(), reply(2)]);
     const opener = screen.getByRole('button', { name: openName });
     fireEvent.click(opener);
     const thread = await screen.findByRole('region', { name: threadName });
-    fireEvent.click(within(thread).getByRole('button', { name: 'Close thread' }));
+    fireEvent.keyDown(within(thread).getByRole('heading', { name: 'Thread' }), { key: 'Escape' });
+    expect(screen.queryByRole('region', { name: threadName })).toBeNull();
     expect(document.activeElement).toBe(opener);
+  });
+
+  it('offers Open thread only for replies to other threads while one is open', async () => {
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2), reply(3)] } });
+    view([root(), reply(2), reply(3), { ...root(), id: 4 }, { ...reply(5), thread_root_id: 4 }]);
+    const opener = messageRow(2).getByRole('button', { name: openName });
+    fireEvent.click(opener);
+    const thread = await screen.findByRole('region', { name: threadName });
+
+    expect(messageRow(2).queryByRole('button', { name: openName })).toBeNull();
+    expect(messageRow(3).queryByRole('button', { name: openName })).toBeNull();
+    expect(messageRow(5).getByRole('button', { name: openName })).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Message #general (outside the thread)' })).toBeTruthy();
+
+    fireEvent.click(within(thread).getByRole('button', { name: 'Close thread' }));
+    expect(messageRow(2).getByRole('button', { name: openName })).toBe(document.activeElement);
+    expect(screen.getByRole('textbox', { name: 'Message #general' })).toBeTruthy();
   });
 
   it('keeps loaded pages and does not refetch when an unrelated message arrives', async () => {
@@ -202,6 +236,187 @@ describe('one-level replies', () => {
     rerender(conversation([root(), reply(2), other]));
     expect(within(thread).getByText('reply 3')).toBeTruthy();
     expect(within(thread).getByText('reply 2')).toBeTruthy();
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the phone feed out of read tracking during live arrivals and reconnect catch-up', async () => {
+    phoneViewport();
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)] } });
+    const onBottom = vi.fn();
+    const initial = [root(), reply(2)];
+    const { rerender } = render(cloneElement(conversation(initial), { onBottom }));
+    const log = screen.getByRole('log', { name: 'Messages' });
+    let height = 1000;
+    Object.defineProperties(log, {
+      clientHeight: { value: 400 },
+      scrollHeight: { get: () => height },
+    });
+    log.scrollTop = 600;
+    fireEvent.scroll(log);
+    expect(onBottom).toHaveBeenLastCalledWith(true);
+    fireEvent.click(screen.getByRole('button', { name: openName }));
+    const close = await screen.findByRole('button', { name: 'Close thread' });
+    expect(onBottom).toHaveBeenLastCalledWith(false);
+    onBottom.mockClear();
+
+    const arrived = [...initial, { ...root(), id: 3, body: 'live arrival' }];
+    height = 1200;
+    rerender(cloneElement(conversation(arrived), { onBottom }));
+    rerender(cloneElement(conversation(arrived, [], vi.fn(), 'reconnecting'), { onBottom }));
+    height = 1400;
+    rerender(cloneElement(conversation([...arrived, { ...root(), id: 4, body: 'caught up' }]), { onBottom }));
+    fireEvent.scroll(log);
+    expect(log.scrollTop).toBe(600);
+    expect(onBottom).not.toHaveBeenCalled();
+
+    // jsdom has no row layout: the two arrivals sit below the 400 px view.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.parentElement?.parentElement === log && Number(this.dataset.messageId) >= 3 ? new DOMRect(0, 1000, 200, 100) : new DOMRect();
+    });
+    fireEvent.click(close);
+    expect(log.scrollTop).toBe(600);
+    expect(onBottom).toHaveBeenLastCalledWith(false);
+    const latest = screen.getByRole('button', { name: /^Jump to latest/ });
+    expect(latest.textContent).toBe('Jump to latest (2 newer messages)');
+    fireEvent.click(latest);
+    expect(onBottom).toHaveBeenLastCalledWith(true);
+  });
+
+  it('reveals and focuses a linked top-level message when a phone thread is open', async () => {
+    phoneViewport();
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)] } });
+    const messages = [root(), reply(2), { ...root(), id: 3, body: 'link destination' }];
+    const { rerender } = view(messages);
+    fireEvent.click(screen.getByRole('button', { name: openName }));
+    const composer = await screen.findByRole('textbox', { name: 'Reply to bea' });
+    fireEvent.change(composer, { target: { value: 'keep this draft' } });
+
+    rerender(cloneElement(conversation(messages), { highlightedId: 3 }));
+    expect(screen.queryByRole('region', { name: threadName })).toBeNull();
+    const destination = messageRow(3).getByText('link destination').closest('li');
+    expect(document.activeElement).toBe(destination);
+    expect(destination?.closest('[inert]')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: openName }));
+    expect(screen.getByRole('textbox', { name: 'Reply to bea' })).toHaveProperty('value', 'keep this draft');
+  });
+
+  it('goes to the same feed message again when asked again with a phone thread open', async () => {
+    phoneViewport();
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)] } });
+    const messages = [root(), reply(2), { ...root(), id: 3, body: 'link destination' }];
+    const { rerender } = view(messages);
+    rerender(cloneElement(conversation(messages), { highlightedId: 3, highlightRequest: 1 }));
+    fireEvent.click(screen.getByRole('button', { name: openName }));
+    await screen.findByRole('region', { name: threadName });
+
+    // The same message, still highlighted, asked for a second time.
+    rerender(cloneElement(conversation(messages), { highlightedId: 3, highlightRequest: 2 }));
+    expect(screen.queryByRole('region', { name: threadName })).toBeNull();
+    const destination = messageRow(3).getByText('link destination').closest('li');
+    expect(document.activeElement).toBe(destination);
+    expect(destination?.closest('[inert]')).toBeNull();
+  });
+
+  it('answers a Remove question in the feed before a phone thread covers it', async () => {
+    phoneViewport();
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)] } });
+    const mine: MessageV2 = { ...root(), id: 5, author_id: 2, body: 'mine' };
+    render(<ModerationScope who={{ id: 2, kind: 'human', name: 'ada', role: 'member', permissions: [] }} members={[]} guest={false}>{conversation([root(), reply(2), mine])}</ModerationScope>);
+    const row = messageRow(5);
+    fireEvent.click(row.getByRole('button', { name: `More actions for ada's message, ${clock(at)}` }));
+    fireEvent.click(row.getByRole('menuitem', { name: 'Remove' }));
+    const cancel = row.getByRole('button', { name: 'Cancel' });
+    const open = screen.getByRole('button', { name: openName });
+    open.focus();
+
+    fireEvent.click(open);
+    expect(screen.queryByRole('region', { name: threadName })).toBeNull();
+    expect(document.activeElement).toBe(cancel);
+    expect(cancel.closest('[inert]')).toBeNull();
+
+    fireEvent.click(cancel);
+    fireEvent.click(screen.getByRole('button', { name: openName }));
+    expect(await screen.findByRole('region', { name: threadName })).toBeTruthy();
+  });
+
+  it('gives way to a pending Jump to first unread when a phone thread opens', async () => {
+    phoneViewport();
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)] } });
+    const messages = [root(), reply(2), { ...root(), id: 3, body: 'later' }];
+    const { rerender } = render(cloneElement(conversation(messages), { chat: { ...chat(messages), older: 'loading' }, openingMark: 1 }));
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to first unread' }));
+    expect(screen.getByRole('button', { name: 'Loading first unread…' })).toBeTruthy();
+    const open = screen.getByRole('button', { name: openName });
+    fireEvent.click(open);
+    await screen.findByRole('region', { name: threadName });
+
+    // The older page arrives while the thread covers the feed.
+    rerender(cloneElement(conversation(messages), { openingMark: 1 }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close thread' }));
+    expect(screen.queryByRole('region', { name: threadName })).toBeNull();
+    expect(document.activeElement).toBe(open);
+    expect(screen.getByRole('button', { name: 'Jump to first unread' })).toBeTruthy();
+  });
+
+  it('keeps a thread under a blocked root shown when the window widens', async () => {
+    const setPhone = phoneViewport();
+    const mine = { ...reply(2, 'my answer'), author_id: 2 };
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), mine] } });
+    const blocks = { blocked: new Set([3]), list: [], loaded: true, block: vi.fn(() => Promise.resolve(true)), unblock: vi.fn(() => Promise.resolve(true)), signal: vi.fn() };
+    render(<BlocksProvider value={blocks}>{conversation([root(), mine])}</BlocksProvider>);
+    expect(messageRow(1).getByText('Blocked message')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: `Open thread for ada's message, ${clock(at)}` }));
+    const thread = await screen.findByRole('region', { name: threadName });
+    expect(thread.closest('.log')).toBeNull();
+
+    setPhone(false);
+    expect(screen.getByRole('region', { name: threadName })).toBe(thread);
+    expect(thread.isConnected).toBe(true);
+    expect(thread.closest('.log > .messages > li.blocked')).not.toBeNull();
+  });
+
+  it('keeps the thread and its loaded pages across the breakpoint while a feed message is highlighted', async () => {
+    const setPhone = phoneViewport(false);
+    const load = vi.spyOn(api, 'loadThread')
+      .mockResolvedValueOnce({ ok: true, value: { messages: [root(), reply(2)], next_after: 2 } })
+      .mockResolvedValue({ ok: true, value: { messages: [reply(3)] } });
+    render(cloneElement(conversation([root(), reply(2), { ...root(), id: 4, body: 'link destination' }]), { highlightedId: 4 }));
+    expect(document.activeElement).toBe(messageRow(4).getByText('link destination').closest('li'));
+    fireEvent.click(screen.getByRole('button', { name: openName }));
+    const thread = await screen.findByRole('region', { name: threadName });
+    fireEvent.click(await within(thread).findByRole('button', { name: 'Load more replies' }));
+    await within(thread).findByText('reply 3');
+    const heading = within(thread).getByRole('heading', { name: 'Thread' });
+    heading.focus();
+    const log = document.querySelector<HTMLElement>('.log');
+    if (log === null) throw new Error('Missing feed');
+
+    setPhone(true);
+    expect(screen.getByRole('region', { name: threadName })).toBe(thread);
+    expect(document.activeElement).toBe(heading);
+    // Reply 3 sits 300 px down the phone's thread view, or 700 px down the
+    // feed; every other part of the thread is above both views.
+    const shown = within(thread).getByText('reply 3').closest('li');
+    if (shown === null) throw new Error('Missing reply');
+    vi.spyOn(shown, 'getBoundingClientRect').mockImplementation(() => (
+      thread.closest('.log') === null ? new DOMRect(0, 300 - thread.scrollTop, 100, 40) : new DOMRect(0, 700 - log.scrollTop, 100, 40)
+    ));
+    thread.scrollTop = 140;
+
+    setPhone(false);
+    expect(screen.getByRole('region', { name: threadName })).toBe(thread);
+    expect(log.contains(thread)).toBe(true);
+    // The reply the reader was at stays 160 px below the top of the view.
+    expect(log.scrollTop).toBe(540);
+    expect(document.activeElement).toBe(heading);
+
+    setPhone(true);
+    expect(screen.getByRole('region', { name: threadName })).toBe(thread);
+    expect(thread.closest('.log')).toBeNull();
+    expect(within(thread).getByText('reply 3')).toBeTruthy();
+    expect(thread.scrollTop).toBe(140);
+    expect(document.activeElement).toBe(heading);
     expect(load).toHaveBeenCalledTimes(2);
   });
 
@@ -362,6 +577,21 @@ describe('a half-typed reply kept across a reload (issue #1080)', () => {
       expect(stored.edits).toEqual({ '7': { message: 3, text: 'my edited words' } });
       expect(stored.replies).toEqual({ '7': { '1': 'half typed' } });
     });
+  });
+
+  it('on a phone, a kept edit in the feed keeps the feed, and the kept reply waits for its thread', async () => {
+    phoneViewport();
+    const mine: MessageV2 = { schema: 'conch.message.v2', id: 3, channel_id: 7, author_id: 2, created_at: new Date().toISOString(), body: 'my words' };
+    window.sessionStorage.setItem('conch.web.drafts', JSON.stringify({ principal: 2, drafts: {}, targets: {}, edits: { '7': { message: 3, text: 'my edited words' } }, replies: { '7': { '1': 'half typed' } } }));
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root()] } });
+    render(cloneElement(conversation([root(), mine], [], vi.fn(), 'open', 7), { onEdited: vi.fn() }));
+    const editor = await screen.findByDisplayValue('my edited words');
+    expect(editor.closest('[inert]')).toBeNull();
+    expect(screen.queryByRole('region', { name: threadName })).toBeNull();
+
+    fireEvent.click(within(editor.closest('li') ?? document.body).getByRole('button', { name: 'Cancel' }));
+    openReply();
+    expect(await screen.findByRole('textbox', { name: 'Reply to bea' })).toHaveProperty('value', 'half typed');
   });
 
   it('closing a thread with text still in it forgets that draft across a remount, keeping the other', async () => {

@@ -4,10 +4,13 @@
 // screen. Driven by a fake VoiceControl: no SDK, no network, no device.
 import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ChannelList } from '../ChannelList';
 import type { ChannelV0 } from '../schema/channel';
 import type { VoicePresenceV2 } from '../schema/voice';
 import type { Person } from '../useLiveChannel';
+import { departureBound } from './departure';
 import type { Occupant } from './presence';
+import type { InVoice } from './useOccupancy';
 import { initialVoice, VoiceClient, type Phase, type Processing, type VoiceState } from './connection';
 import { FakeClock } from './fakes';
 import { ownPageNote, soundNote, type ShareFeatures, type ShareQuality } from './share';
@@ -817,6 +820,32 @@ describe('what is sent, as the strip says it', () => {
     expect(chip.querySelector('.state, .said')).toBeNull();
   });
 
+  // Issue #2692 (UI-talk-6): others saw a mute only as a red mic-slash badge
+  // over the initial. The word is on the chip, for the eye, under the name,
+  // and is the image by name; the badge stays, unnamed, for a capped roster
+  // (the stylesheet shows it only there). The viewer's own chip keeps its
+  // named badge, as their own controls say it too.
+  it.each([
+    ['muted', { muted: true }],
+    ['deafened', { muted: true, deafened: true }],
+  ] as const)('shows another person %s as a word, not as an icon over the initial', (word, controls) => {
+    const people: ReadonlyMap<number, Person> = new Map([[3, { name: 'bob', kind: null }], [7, { name: 'Ana', kind: null }]]);
+    const participants = [3, 7].map((principal_id) => ({ principal_id, can_publish: true, transmitting: false, joined_at: '2026-10-18T00:00:00Z', ...controls }));
+    const snapshot: Snapshot = { kind: 'presence', presence: { ...presence, rooms: [{ participants }] } };
+    const { voice } = panel({ ...inVoice('connected', 'c'), muted: true, deafened: word === 'deafened' }, 'c', snapshot, people, 'Ana');
+    const chip = within(voice).getByRole('listitem', { name: `bob, ${word}` });
+    const flag = within(chip).getByText(word, { exact: true });
+    expect(flag.closest('.vh, [hidden]')).toBeNull();
+    expect(flag.classList.contains('flag')).toBe(true);
+    expect(within(chip).getByRole('img', { name: word === 'muted' ? 'Muted' : 'Deafened' })).toBe(flag);
+    expect(flag.parentElement?.classList.contains('flag-slot')).toBe(true);
+    expect(flag.parentElement?.previousElementSibling?.classList.contains('who')).toBe(true);
+    expect(chip.querySelector('.face .voice-silence')?.getAttribute('aria-hidden')).toBe('true');
+    const own = within(voice).getByRole('listitem', { name: `Ana, ${word}` });
+    expect(own.querySelector('.flag-slot')).toBeNull();
+    expect(within(own).getByRole('img', { name: word === 'muted' ? 'Muted' : 'Deafened' }).closest('.face')).not.toBeNull();
+  });
+
   it.each([
     ['Muted', { muted: true }],
     ['Deafened', { muted: true, deafened: true }],
@@ -894,7 +923,7 @@ describe('what is sent, as the strip says it', () => {
       expect(quiet.querySelector('.state')).toBeNull();
     });
 
-    it('is one mark in the chip, with the word read out and no pill', () => {
+    it('is one dot in the chip, with the word read out, and no pill while sending', () => {
       const sending = chipOf(true, new Set(), true);
       expect(sending.querySelectorAll('.state')).toHaveLength(1);
       expect(sending.querySelector('.state.sending')).not.toBeNull();
@@ -905,6 +934,30 @@ describe('what is sent, as the strip says it', () => {
       expect(speaking.querySelectorAll('.state')).toHaveLength(1);
       expect(speaking.querySelector('.state.speaking')).not.toBeNull();
       expect(speaking.querySelector('.said')?.textContent).toBe(' (speaking)');
+    });
+
+    // Issue #2692 (UI-talk-4): a listener saw speech only as a green ring. The
+    // word is on the chip, for the eye, on the line under the name that every
+    // remote chip holds, empty while they are quiet; Said still reads it out.
+    it('shows another person speaking as a word on the line under the name', () => {
+      const speaking = chipOf(true, new Set([7]), true);
+      const flags = speaking.querySelectorAll('.flag');
+      expect(flags).toHaveLength(1);
+      expect(flags[0]?.textContent).toBe('speaking');
+      expect(flags[0]?.closest('.vh, [hidden]')).toBeNull();
+      expect(flags[0]?.parentElement?.classList.contains('flag-slot')).toBe(true);
+      expect(flags[0]?.parentElement?.previousElementSibling?.classList.contains('who')).toBe(true);
+      expect(speaking.querySelector('.said')?.textContent).toBe(' (speaking)');
+      cleanup();
+      const quiet = chipOf(true, new Set(), true);
+      expect(quiet.querySelector('.flag')).toBeNull();
+      expect(quiet.querySelector(':scope > .named > .who + .flag-slot')).not.toBeNull();
+    });
+
+    it('keeps the viewer\'s own chip as it was while they speak', () => {
+      render(<Roster channel="c" roster={[occupant(3, true)]} people={people} viewer={3} viewerName="Ana" elsewhere={false} speaking={new Set([3])} volumes={new Map()} />);
+      expect(document.querySelector('.flag, .flag-slot')).toBeNull();
+      expect(document.querySelector('.state.speaking')).not.toBeNull();
     });
 
     it('reads out "(sending)" after the name and the button, as the pill did', () => {
@@ -1672,13 +1725,15 @@ describe('what the strip says is true', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Compact' }));
       const call = within(screen.getByRole('region', { name: 'Video call' }));
       expect(call.getByRole('button', { name: 'Expand', pressed: true })).toBeTruthy();
-      const checkBadge = (stream: HTMLElement) => {
+      const checkBadge = (stream: HTMLElement, parent: HTMLElement | null = stream) => {
         const badge = within(stream).getByRole('img', { name: 'sharing their screen' });
         expect(badge.textContent).toBe('LIVE');
-        // Compact lays out the badge directly in the tile's thumbnail row.
-        expect(badge.parentElement).toBe(stream);
+        // Compact keeps the badge in the thumbnail row. A watched tile
+        // groups it with Stop watching in the header.
+        expect(badge.parentElement).toBe(parent);
       };
-      checkBadge(call.getByRole('region', { name: 'Shared screen' }));
+      const watched = call.getByRole('region', { name: 'Shared screen' });
+      checkBadge(watched, watched.querySelector('header'));
       checkBadge(call.getByRole('region', { name: "Ada's stream" }));
       const own = call.getByRole('region', { name: 'Your stream' });
       checkBadge(own);
@@ -1845,6 +1900,45 @@ describe('what the strip says is true', () => {
       expect(shown(voice)).not.toBeNull();
     });
 
+    it('clears the notice when the sharer leaves voice and keeps it cleared if they rejoin', () => {
+      const { voice, redraw } = panel(joined({ watched: new Set([3]) }), 'c', bobShares, bob);
+      redraw(joined(), nobodyShares);
+      expect(shown(voice)).not.toBeNull();
+      redraw(joined(), room(one(7)));
+      expect(within(voice).getByRole('list', { name: '1 in voice' }).textContent).not.toContain('bob');
+      expect(shown(voice)).toBeNull();
+      redraw(joined(), nobodyShares);
+      expect(shown(voice)).toBeNull();
+    });
+
+    it('ends in the same layout whether the notice times out or its sharer leaves voice (#2681)', () => {
+      vi.useFakeTimers();
+      try {
+        const timedOut = panel(joined({ watched: new Set([3]) }), 'c', bobShares, bob);
+        timedOut.redraw(joined(), nobodyShares);
+        expect(shown(timedOut.voice)).not.toBeNull();
+        act(() => { vi.advanceTimersByTime(stoppedFor); });
+        expect(shown(timedOut.voice)).toBeNull();
+        const afterTimeout = timedOut.voice.querySelector('.stage-notice');
+        cleanup();
+        const sharerLeft = panel(joined({ watched: new Set([3]) }), 'c', bobShares, bob);
+        sharerLeft.redraw(joined(), nobodyShares);
+        sharerLeft.redraw(joined(), room(one(7)));
+        expect(shown(sharerLeft.voice)).toBeNull();
+        // No placeholder either way: nothing holds the notice's space.
+        expect(afterTimeout).toBeNull();
+        expect(sharerLeft.voice.querySelector('.stage-notice')).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('says nothing when the sharer leaves and the watch ends in the same frame', () => {
+      const { voice, redraw } = panel(joined({ watched: new Set([3]) }), 'c', bobShares, bob);
+      redraw(joined(), room(one(7)));
+      expect(shown(voice)).toBeNull();
+    });
+
     it('says nothing when the viewer stops watching, nor when that share ends later', () => {
       vi.useFakeTimers();
       const { voice, redraw } = panel(joined({ watched: new Set([3]) }), 'c', bobShares, bob);
@@ -1868,10 +1962,10 @@ describe('what the strip says is true', () => {
       expect(voice.textContent).not.toContain('stopped sharing');
     });
 
-    it('says the holder stopped when the wait for a renewed share runs out', () => {
+    it('says the holder stopped when the wait for a renewed share runs out and the holder is still in voice', () => {
       const { voice, redraw } = panel(joined({ watched: new Set([3]) }), 'c', bobShares, bob);
       redraw(joined({ watched: new Set([3]) }), room(one(7)));
-      redraw(joined({ watched: new Set() }), room(one(7)));
+      redraw(joined({ watched: new Set() }), nobodyShares);
       expect(shown(voice)).not.toBeNull();
     });
 
@@ -1885,6 +1979,202 @@ describe('what the strip says is true', () => {
   describe('the viewer in voice on another device (F24)', () => {
     const elsewhere = 'You are in voice on another device. Joining here moves your voice to this device.';
     const names = (voice: HTMLElement) => Array.from(voice.querySelectorAll('.voice-roster .who')).map((el) => el.textContent);
+
+    const channels = ['c', 'other'].map((name, index) => ({ id: index + 1, name, created_at: '2026-10-18T00:00:00Z' }));
+    const remaining = [3, 4];
+    const all = [...remaining, 7];
+    const stale = room(one(3), one(4), one(7));
+    const fresh = room(one(3), one(4));
+
+    function withSidebar(state: VoiceState) {
+      const people = new Map([...bob, [4, { name: 'carol', kind: null }]]);
+      const voiceNames = new Map([[3, 'bob'], [4, 'carol'], [7, 'alice']]);
+      const voice = control(state, [], stale);
+      // As useOccupancy keeps them: a frame that changes nothing is the same
+      // document, and any change is a new one.
+      const documents = new Map<string, InVoice>();
+      const draw = (state: VoiceState, snapshot: Snapshot, ids: readonly number[], viewed: string) => {
+        const key = ids.join(',');
+        const occupancy = documents.get(key) ?? new Map([[1, { count: ids.length, people: ids }]]);
+        documents.set(key, occupancy);
+        return <>
+          <ChannelList channels={channels} selected={viewed} unread={new Map()} occupancy={occupancy} voiceNames={voiceNames} viewer={7} onOpen={() => undefined} />
+          <VoicePanel voice={{ ...voice, state, snapshot }} viewer={7} viewerName="alice" people={people} viewed={viewed} channels={channels} occupancy={occupancy} onOpen={() => undefined} />
+        </>;
+      };
+      const view = render(draw(state, stale, all, 'c'));
+      const strip = within(screen.getByRole('region', { name: 'Voice' }));
+      const sidebar = within(screen.getByRole('list', { name: 'In voice in #c' }));
+      const redraw = (next: VoiceState, snapshot: Snapshot, ids: readonly number[] = all, viewed = 'c') => {
+        view.rerender(draw(next, snapshot, ids, viewed));
+      };
+      return { strip, sidebar, redraw };
+    }
+
+    // The connection this page left, as the client names it: one(7)'s
+    // listing, exactly as presence showed it while this page was in voice.
+    const left: VoiceState = { ...initialVoice, departed: { channel: 1, joinedAt: '2026-10-18T00:00:00Z' } };
+
+    // Issue #2692 (UI-talk-4): the sidebar's list of who is in the joined
+    // room says who is speaking too, as the roster chip does.
+    it('shows the joined room’s speaking text on the roster chip and sidebar row while browsing another channel', () => {
+      const state = joined();
+      const { strip, sidebar, redraw } = withSidebar(state);
+      const chip = within(strip.getByRole('list', { name: '3 in voice' })).getAllByRole('listitem').find((item) => item.textContent.includes('bob'));
+      if (chip === undefined) throw new Error('no roster chip for bob');
+      const row = sidebar.getByRole('button', { name: 'bob' });
+      expect(row.closest('li')?.classList.contains('speaking')).toBe(false);
+      redraw({ ...state, speaking: new Set([3]) }, stale, all, 'other');
+      expect(within(chip).getByText('speaking', { exact: true }).closest('.vh, [hidden]')).toBeNull();
+      expect(sidebar.getByRole('button', { name: 'bob, speaking' })).toBe(row);
+      expect(row.closest('li')?.classList.contains('speaking')).toBe(true);
+      expect(sidebar.getByRole('button', { name: 'carol' })).toBeTruthy();
+      redraw(state, stale, all, 'other');
+      expect(within(chip).queryByText('speaking', { exact: true })).toBeNull();
+      expect(sidebar.getByRole('button', { name: 'bob' })).toBe(row);
+    });
+
+    // Issue #2692: while the room's presence is not live, as through a
+    // reconnect, the sidebar says nobody speaks; someone the room reports
+    // muted is not said to speak, as their chip says muted.
+    it('says nobody speaks through a reconnect, nor someone muted', () => {
+      const speaking = joined({ speaking: new Set([3]) });
+      const { sidebar, redraw } = withSidebar(speaking);
+      const row = sidebar.getByRole('button', { name: 'bob, speaking' });
+      redraw({ ...speaking, phase: 'reconnecting' }, stale);
+      expect(sidebar.getByRole('button', { name: 'bob' })).toBe(row);
+      redraw(speaking, stale);
+      expect(sidebar.getByRole('button', { name: 'bob, speaking' })).toBe(row);
+      const muted: Snapshot = { kind: 'presence', presence: { ...presence, rooms: [{ participants: [{ ...one(3), muted: true, transmitting: true }, one(4), one(7)] }] } };
+      redraw(speaking, muted);
+      expect(sidebar.getByRole('button', { name: 'bob' })).toBe(row);
+      expect(row.closest('li')?.classList.contains('speaking')).toBe(false);
+    });
+
+    it.each(['presence', 'occupancy'] as const)('drops the local leaver before either feed catches up, with %s updating first', (first) => {
+      const { strip, sidebar, redraw } = withSidebar(joined());
+      expect(strip.getByRole('list', { name: '3 in voice' }).textContent).toContain('alice');
+      expect(sidebar.getByRole('button', { name: 'alice' })).toBeTruthy();
+      fireEvent.click(strip.getByRole('button', { name: 'Leave voice' }));
+      redraw(left, stale);
+      expect(strip.getByText('Not in voice')).toBeTruthy();
+      expect(strip.getByRole('list', { name: '2 in voice' }).textContent).toBe('bobcarol');
+      expect(strip.queryByText(elsewhere)).toBeNull();
+      expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
+      expect(sidebar.getAllByRole('button').map((button) => button.textContent)).toEqual(['bob', 'carol']);
+
+      // Either feed can update first. Once presence has moved on, the
+      // correction is over: occupancy is the server's, stale for a moment.
+      redraw(left, first === 'presence' ? fresh : stale, first === 'occupancy' ? remaining : all);
+      expect(strip.getByRole('list', { name: '2 in voice' }).textContent).toBe('bobcarol');
+      expect(screen.getByRole('img', { name: first === 'presence' ? '3 in voice' : '2 in voice' })).toBeTruthy();
+      redraw(left, fresh, remaining);
+      expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
+      // A join on another device that occupancy reports before presence is
+      // counted at once.
+      redraw(left, fresh, all);
+      expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy();
+      expect(sidebar.getByRole('button', { name: 'alice' })).toBeTruthy();
+      const later = room(one(3), one(4), { ...one(7), joined_at: '2026-10-18T00:00:05Z' });
+      redraw(left, later, all);
+      expect(strip.getByText('alice (on another device)')).toBeTruthy();
+    });
+
+    it('lists a rejoin elsewhere in the same second at once: the listing is matched to the millisecond', () => {
+      const { strip, sidebar, redraw } = withSidebar(joined());
+      redraw(left, stale);
+      expect(sidebar.queryByRole('button', { name: 'alice' })).toBeNull();
+      redraw(left, room(one(3), one(4), { ...one(7), joined_at: '2026-10-18T00:00:00.900Z' }));
+      expect(strip.getByText('alice (on another device)')).toBeTruthy();
+      expect(strip.getByText(elsewhere)).toBeTruthy();
+      expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy();
+      expect(sidebar.getByRole('button', { name: 'alice' })).toBeTruthy();
+    });
+
+    it('hides nothing when the room held another connection of the person as this page left', () => {
+      // The client names no departure then: presence's one listing for alice
+      // may be this page's old connection or the one that stays.
+      const beside: VoiceState = { ...initialVoice, besideOnLeave: true };
+      for (const state of [joined(), joined({ watchOnly: true, viewer: true })]) {
+        const { strip, sidebar, redraw } = withSidebar(state);
+        redraw(beside, stale);
+        expect(strip.getByText('alice (on another device)')).toBeTruthy();
+        expect(strip.getByText(elsewhere)).toBeTruthy();
+        expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy();
+        expect(sidebar.getByRole('button', { name: 'alice' })).toBeTruthy();
+        cleanup();
+      }
+    });
+
+    it('drops a Watch only viewer that was the person’s only connection', () => {
+      const { strip, sidebar, redraw } = withSidebar(joined({ watchOnly: true, viewer: true }));
+      redraw(left, stale);
+      expect(strip.getByText('Not in voice')).toBeTruthy();
+      expect(strip.getByRole('list', { name: '2 in voice' }).textContent).toBe('bobcarol');
+      expect(strip.queryByText(elsewhere)).toBeNull();
+      expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
+      expect(sidebar.queryByRole('button', { name: 'alice' })).toBeNull();
+    });
+
+    it(`brings everything back ${String(departureBound)} ms after the leave, whatever the feeds still say`, () => {
+      vi.useFakeTimers();
+      try {
+        const { strip, sidebar, redraw } = withSidebar(joined());
+        redraw(left, stale);
+        expect(strip.getByRole('list', { name: '2 in voice' })).toBeTruthy();
+        expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
+        act(() => { vi.advanceTimersByTime(departureBound - 1); });
+        expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
+        // Neither feed has moved: a live connection misread as this page's
+        // would be hidden no longer than this.
+        act(() => { vi.advanceTimersByTime(1); });
+        expect(strip.getByText('alice (on another device)')).toBeTruthy();
+        expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy();
+        expect(sidebar.getByRole('button', { name: 'alice' })).toBeTruthy();
+        redraw(left, stale);
+        expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('trusts the first occupancy document after the leave: a rejoin and another leave in one pass', () => {
+      // The review's case: alice rejoins elsewhere and bob leaves in the same
+      // pass. Occupancy says carol and alice before presence drops alice's
+      // old listing, and is right as it stands.
+      const { strip, sidebar, redraw } = withSidebar(joined());
+      redraw(left, stale);
+      expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
+      redraw(left, stale, [4, 7]);
+      expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
+      expect(sidebar.getAllByRole('button').map((button) => button.textContent)).toEqual(['carol', 'alice']);
+      // Presence still shows the old listing: the strip leaves it out until
+      // it moves on, or for departureBound at most.
+      expect(strip.getByText('Not in voice')).toBeTruthy();
+    });
+
+    it('shows the server’s count where the departed channel’s presence is not on screen', () => {
+      const { strip, sidebar, redraw } = withSidebar(joined());
+      redraw(joined(), stale, all, 'other');
+      fireEvent.click(strip.getByRole('button', { name: 'Leave voice' }));
+      redraw(left, { kind: 'presence', presence: { ...presence, channel_id: 2 } }, all, 'other');
+      expect(strip.getByText('Not in voice')).toBeTruthy();
+      // Nothing on screen can tell this page's old connection from another
+      // device's: #c's count is the server's, stale until its next pass.
+      expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy();
+      expect(sidebar.getByRole('button', { name: 'alice' })).toBeTruthy();
+      redraw(left, { kind: 'presence', presence: { ...presence, channel_id: 2 } }, remaining, 'other');
+      expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
+    });
+
+    it('ends the correction when the page joins again', () => {
+      const { sidebar, redraw } = withSidebar(joined());
+      redraw(left, stale);
+      expect(sidebar.queryByRole('button', { name: 'alice' })).toBeNull();
+      redraw(joined(), stale);
+      expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy();
+      expect(sidebar.getByRole('button', { name: 'alice' })).toBeTruthy();
+    });
 
     it('names the viewer "You (on another device)", and says a join here moves voice, while this page is not in voice', () => {
       const { voice } = panel(initialVoice, 'c', room(one(3), one(7)), bob);
@@ -2813,16 +3103,16 @@ describe('the compact call workspace (issue #1498)', () => {
   it('keeps lifecycle and actionable notes while another stream holds the compact stage open', () => {
     const carol = { principal_id: 4, can_publish: true, transmitting: false, joined_at: '2026-10-18T00:00:00Z', sharing: true, share_started_at: '2026-10-18T00:01:00Z' };
     const both: Snapshot = { kind: 'presence', presence: { ...presence, rooms: [{ participants: [participant(true), carol] }] } };
-    const carolOnly: Snapshot = { kind: 'presence', presence: { ...presence, rooms: [{ participants: [carol] }] } };
+    const carolOnlyShares: Snapshot = { kind: 'presence', presence: { ...presence, rooms: [{ participants: [participant(false), carol] }] } };
     const people: ReadonlyMap<number, Person> = new Map([...bob, [4, { name: 'carol', kind: null }]]);
     const t = panel(watching(), 'elsewhere', both, people);
     fireEvent.click(screen.getByRole('button', { name: 'Compact' }));
-    t.redraw(watching({ watched: new Set([4]), focusedShare: 4 }), carolOnly);
+    t.redraw(watching({ watched: new Set([4]), focusedShare: 4 }), carolOnlyShares);
     expect(screen.getByRole('region', { name: 'Video call' }).classList.contains('compact')).toBe(true);
     const stopped = within(t.voice).getByText('bob stopped sharing.');
     expect(stopped.getAttribute('role')).toBe('status');
     expect(stopped.classList.contains('voice-supplemental')).toBe(false);
-    t.redraw(watching({ watched: new Set([4]), focusedShare: 4, missing: true, camera: { kind: 'off', ended: 'operator' } }), carolOnly);
+    t.redraw(watching({ watched: new Set([4]), focusedShare: 4, missing: true, camera: { kind: 'off', ended: 'operator' } }), carolOnlyShares);
     expect(within(t.voice).getByText('An operator turned off your camera.').getAttribute('role')).toBe('status');
     expect(within(t.voice).getByText(missingNote).getAttribute('role')).toBe('status');
   });

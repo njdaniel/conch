@@ -131,8 +131,10 @@ const formattingControls: readonly { readonly kind: FormatKind; readonly label: 
 
 // The composer: who the message goes to, the box to write in, and Send. The
 // audience is the server's to allow; this offers what the viewer can see.
+// When an inline thread is open, the label distinguishes the two boxes.
 export function Composer({
   channel,
+  threadOpen = false,
   target,
   nets,
   monitored,
@@ -148,6 +150,7 @@ export function Composer({
   atBottom,
 }: {
   readonly channel: string;
+  readonly threadOpen?: boolean;
   readonly target: Target;
   readonly nets: ReadonlyMap<number, string>;
   readonly monitored: ReadonlySet<number>;
@@ -454,7 +457,7 @@ export function Composer({
           <option value={whisperValue}>Whisper to…</option>
         </select>
         <label htmlFor="composer-text" className="composer-label">
-          {label}
+          {threadOpen ? `${label} (outside the thread)` : label}
         </label>
       </div>
       {whispering ? (

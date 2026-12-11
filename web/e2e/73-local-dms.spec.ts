@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 import { createChannelResponse, listChannelsResponse, redeemInviteResponseV1, whoAmIResponseV1, type CreateChannelRequest, type ListChannelsResponse, type RedeemInviteRequestV2 } from '../src/schema/generated';
 import { makeMemberLink } from './api';
-import { accountPassword, channelButton, drawDesktopStrip, expect, expectFits, showView, signIn, signInWithPassword, statusLine, test } from './fixtures';
+import { accountPassword, channelButton, drawDesktopStrip, expect, expectFits, mainNav, openChannel, phones, showView, signIn, signInWithPassword, statusLine, test } from './fixtures';
 import { call, ok, repoRoot, safePath } from './world';
 
 const dmInbox = (page: Page) => page.getByRole('navigation', { name: 'Direct messages' });
@@ -57,6 +57,198 @@ async function expectHistory(page: Page, peer: string, bodies: readonly string[]
   for (const [index, body] of bodies.entries()) {
     await expect(log.getByRole('listitem').nth(index).getByText(body, { exact: true })).toBeVisible();
   }
+}
+
+test('#2702 the Message button fits in both member lists at the audit sizes, as tall as rows on main', async ({ meet, secrets, world }) => {
+  const room = `member-dm-${Date.now().toString(36)}`;
+  const name = `${room}-viewer`;
+  const peer = `${room}-${'w'.repeat(60)}`;
+  // A short name, as the audit's bob: on a desktop its row is one line,
+  // Message or not, as on main, whose rows keep the same space for it.
+  const short = `s${Date.now().toString(36).slice(-3)}`;
+  await ok(world, world.tokens.operator, 'POST', '/v0/channels', createChannelResponse, { name: room });
+  const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: 3, landing_channels: [room] });
+  secrets.push(code);
+  const redeem = (person: string) =>
+    ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1,
+      { code, name: person, password: accountPassword } satisfies RedeemInviteRequestV2);
+  const viewer = await redeem(name);
+  const target = await redeem(peer);
+  const brief = await redeem(short);
+  secrets.push(viewer.token, target.token, brief.token);
+  const managed = await call(world, world.tokens.operator, 'PUT', `/v1/channels/${room}/members/${String(target.principal.id)}`, { manages: true });
+  expect(managed.status, `making ${peer} a channel manager`).toBe(204);
+
+  for (const [size, options, desktop] of [
+    ['1440×900 browser', { viewport: { width: 1440, height: 900 } }, false],
+    ['1215×900 desktop layout', { viewport: { width: 1215, height: 900 } }, true],
+    [...phones[0], false],
+  ] as const) {
+    const { page } = await meet({ ...options, serviceWorkers: 'block' });
+    // Hold inbox readiness until the presence and badge positions are measured,
+    // then fail the inbox's reads until recovered: it tries again after a
+    // while. The live stream also supplies a snapshot, so keep this on the
+    // HTTP path: the stream is held open and silent. Closing it would have it
+    // reconnect, each time with a ticket from the address bucket every page
+    // of this test shares.
+    await page.routeWebSocket('**/v1/events/person/ws**', () => undefined);
+    let releaseSnapshot = (): void => undefined;
+    const heldSnapshot = new Promise<void>((resolve) => { releaseSnapshot = resolve; });
+    let failing = true;
+    await page.route('**/v1/dms/snapshot', async (route) => {
+      await heldSnapshot;
+      if (failing) await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ code: 'unavailable', message: 'failed for the test' }) });
+      else await route.continue();
+    });
+    await signIn(page, world, viewer.token, name);
+    if (desktop) await drawDesktopStrip(page);
+    await openChannel(page, room);
+    const members = page.getByRole('button', { name: 'Members', exact: true });
+    if ((await members.getAttribute('aria-expanded')) === 'false') await members.click();
+    const panel = page.getByRole('region', { name: 'Members list' });
+    const channelPeople = panel.getByRole('list', { name: /^(Online|Offline) — / });
+    const communityPeople = panel.getByRole('region', { name: 'Community members', exact: true });
+    const profileButton = page.getByRole('button', { name: peer, exact: true });
+    const row = channelPeople.getByRole('listitem').filter({ has: profileButton });
+    const message = row.getByRole('button', { name: `Message ${peer}`, exact: true });
+    await expect(row.locator('.ag-status')).toHaveText('offline');
+    await expect(row.locator('[data-identity="manager"]')).toBeVisible();
+    await expect(message).toHaveCount(0);
+    const detailPositions = () => row.evaluate((element) => {
+      const rowLeft = element.getBoundingClientRect().left;
+      let rightEdge = rowLeft;
+      let line = 0;
+      const items = element.querySelectorAll(':scope > :is(.avatar, .profile-card-disclosure), :scope > .member-details > *');
+      return [...items].flatMap((item) => {
+        const { left, right } = item.getBoundingClientRect();
+        // A wrapped flex item starts to the left of the preceding item's end.
+        if (left < rightEdge) line += 1;
+        rightEdge = right;
+        return item.matches('.ag-status, .identity-mark') ? [{ line, left: Math.round(left - rowLeft) }] : [];
+      });
+    });
+    // Where things sit up and down (issue #2702): each member row's top and
+    // height in both lists, the row's presence and badges, and the person's
+    // profile card, open beside the row. The arrival of Message moves none.
+    const card = page.getByRole('dialog', { name: peer });
+    const vertical = () => panel.evaluate((element) => {
+      const panelTop = element.getBoundingClientRect().top;
+      const box = (item: Element) => {
+        const { top, left, height } = item.getBoundingClientRect();
+        return { top: Math.round(top - panelTop), left: Math.round(left), height: Math.round(height) };
+      };
+      const cardShown = element.querySelector('.profile-card');
+      return {
+        rows: [...element.querySelectorAll('li.ag-person, li.community-member')].map(box),
+        marks: [...element.querySelectorAll('li.ag-person > .member-details > :is(.ag-status, .identity-mark)')].map(box),
+        card: cardShown === null ? null : box(cardShown),
+      };
+    });
+    await row.getByRole('button', { name: peer, exact: true }).click();
+    await expect(card).toBeVisible();
+    // The short-named row's presence and badges share its name's line.
+    const shortRow = channelPeople.getByRole('listitem').filter({ has: page.getByRole('button', { name: short, exact: true }) });
+    const oneLine = () => shortRow.evaluate((element) => {
+      const name = element.querySelector(':scope > .profile-card-disclosure');
+      const details = [...element.querySelectorAll(':scope > .member-details > *')];
+      if (name === null || details.length === 0) throw new Error('the short-named row has no name or details');
+      const { top, bottom } = name.getBoundingClientRect();
+      return details.every((item) => {
+        const box = item.getBoundingClientRect();
+        return box.top < bottom && box.bottom > top;
+      });
+    });
+    const before = await detailPositions();
+    const verticalBefore = await vertical();
+    expect(verticalBefore.card, `${size}: the profile card is open`).not.toBeNull();
+    if (!('isMobile' in options)) expect(await oneLine(), `${size}: a short-named row is one line while the inbox loads`).toBe(true);
+    const failed = page.waitForResponse((response) => response.url().includes('/v1/dms/snapshot') && response.status() === 503);
+    releaseSnapshot();
+    await failed;
+    await expect(message).toHaveCount(0);
+    expect(await vertical(), `${size}: rows, presence, badges and the open card keep their place when the inbox read fails`).toEqual(verticalBefore);
+    failing = false;
+    // The inbox tries again after five seconds.
+    await expect(row.getByRole('button', { name: `Message ${peer}`, exact: true }).first()).toBeVisible({ timeout: 15_000 });
+    await expect(communityPeople.getByRole('button', { name: `Message ${peer}`, exact: true })).toBeVisible();
+    expect(await vertical(), `${size}: rows, presence, badges and the open card keep their place when the inbox is ready`).toEqual(verticalBefore);
+    await card.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(card).toHaveCount(0);
+    for (const list of [channelPeople, communityPeople]) {
+      const button = list.getByRole('button', { name: `Message ${peer}`, exact: true });
+      await expect(button).toHaveAttribute('title', `Message ${peer}`);
+      await button.scrollIntoViewIfNeeded();
+      // Within a pixel's fraction: a scrolled panel can leave one.
+      await expect(button).toBeInViewport({ ratio: 0.99 });
+      await button.click({ trial: true });
+    }
+    expect(await detailPositions(), `${size}: presence and badges keep their position within the row`).toEqual(before);
+    if (!('isMobile' in options)) expect(await oneLine(), `${size}: a short-named row is still one line with Message`).toBe(true);
+    // Message's fixed width holds its icon in either font.
+    for (const button of await channelPeople.getByRole('button', { name: /^Message / }).all()) {
+      const clipped = await button.evaluate((element) => element.scrollWidth - element.clientWidth);
+      expect(clipped, `${size}: the Message icon fits its button`).toBeLessThanOrEqual(0);
+    }
+    if ('isMobile' in options) {
+      const profile = row.getByRole('button', { name: peer, exact: true });
+      const menu = row.getByRole('button', { name: `Actions for ${peer}`, exact: true });
+      await expect(menu).toBeVisible();
+      const [rowBox, profileBox, messageBox, menuBox] = await Promise.all([
+        row.boundingBox(), profile.boundingBox(), message.boundingBox(), menu.boundingBox(),
+      ]);
+      if (rowBox === null || profileBox === null || messageBox === null || menuBox === null) {
+        throw new Error(`${size}: the channel member row or one of its buttons has no layout box`);
+      }
+      expect(menuBox.width, 'menu touch target').toBeGreaterThanOrEqual(44);
+      expect(menuBox.x + menuBox.width, 'menu is flush with the right edge of the row').toBeCloseTo(rowBox.x + rowBox.width, 1);
+      for (const [first, second, label] of [
+        [profileBox, menuBox, 'profile and menu'],
+        [profileBox, messageBox, 'profile and Message'],
+        [messageBox, menuBox, 'Message and menu'],
+      ] as const) {
+        const overlap = first.x < second.x + second.width && second.x < first.x + first.width
+          && first.y < second.y + second.height && second.y < first.y + first.height;
+        expect(overlap, `${size}: ${label} overlap`).toBe(false);
+      }
+    }
+    const panelOverflow = await page.getByRole('complementary', { name: 'Members panel' })
+      .evaluate((element) => element.scrollWidth - element.clientWidth);
+    expect(panelOverflow, `${size}: the members panel fits without horizontal scrolling`).toBeLessThanOrEqual(0);
+    await expectFits(page, `${size} with the members panel open`);
+    // Each page stays open for the fixture's leak scan at teardown.
+  }
+});
+
+async function expectComposerLayout(page: Page, peer: string, phone = false): Promise<void> {
+  const text = transcript(page, peer).getByRole('textbox', { name: `Message to ${peer}` });
+  const box = text.locator('..');
+  // The textarea is transparent. Its immediate wrapper supplies the border and focus ring.
+  await expect(box).toHaveCSS('border-top-style', 'solid');
+  await expect(text).toHaveAttribute('placeholder', /\S/);
+  await expect(text).toBeInViewport({ ratio: 1 });
+  await expect(box.locator('input[type="file"]')).toHaveCSS('display', 'none');
+
+  const attach = box.getByRole('button', { name: 'Attach', exact: true });
+  const send = box.getByRole('button', { name: 'Send', exact: true });
+  await expect(attach).toHaveCSS('border-top-style', 'solid');
+  await expect(attach).toBeInViewport({ ratio: 1 });
+  await expect(send).toBeInViewport({ ratio: 1 });
+  const [textRect, attachRect, sendRect] = await Promise.all([text.boundingBox(), attach.boundingBox(), send.boundingBox()]);
+  if (textRect === null || attachRect === null || sendRect === null) throw new Error('DM composer controls have no visible bounds');
+  expect(textRect.x + textRect.width).toBeLessThanOrEqual(attachRect.x);
+  expect(attachRect.x + attachRect.width).toBeLessThanOrEqual(sendRect.x);
+  expect(Math.abs(attachRect.y - sendRect.y)).toBeLessThan(1);
+  if (phone) {
+    expect(textRect.height).toBeGreaterThanOrEqual(44);
+    for (const rect of [attachRect, sendRect]) {
+      expect(rect.height).toBeGreaterThanOrEqual(44);
+      expect(rect.width).toBeGreaterThanOrEqual(44);
+    }
+  }
+
+  await text.focus();
+  await expect(box).toHaveCSS('outline-style', 'solid');
+  await expect(box).toHaveCSS('outline-width', '2px');
 }
 
 test('#2687 the desktop layout keeps the reason visible when the DM inbox cannot load', async ({ meet, secrets, world }) => {
@@ -194,8 +386,35 @@ test('#2035 local DMs recover unread and history after going offline, reload and
 
     // Alice finds Bob in the community directory. Bob's inbox gets a row
     // when Alice sends. His Message action opens the same conversation.
-    await messageFromMembers(alice.page, bobName);
-    await expect(transcript(alice.page, bobName).getByText(`No messages yet. Say hello to ${bobName}.`)).toBeVisible();
+    await test.step('#2699 the empty DM takes the channel highlight and the members column space', async () => {
+      const page = alice.page;
+      const channelRow = channelButton(page, channel);
+      await channelRow.press('Enter');
+      await expect(channelRow).toHaveAttribute('aria-current', 'true');
+      await expect(page.getByRole('region', { name: 'Members list' })).toBeVisible();
+      const highlight = await channelRow.evaluate((row) => {
+        const style = getComputedStyle(row);
+        return { background: style.backgroundColor, accent: style.borderLeftColor };
+      });
+      const main = page.getByRole('main');
+      const channelWidth = await main.evaluate((element) => element.getBoundingClientRect().width);
+
+      await messageFromMembers(page, bobName);
+      await expect(transcript(page, bobName).getByText(`No messages yet. Say hello to ${bobName}.`)).toBeVisible();
+      const direct = dmRow(page, bobName);
+      await expect(direct).toHaveAttribute('aria-current', 'true');
+      await expect(direct).toHaveCSS('background-color', highlight.background);
+      await expect(direct).toHaveCSS('border-left-color', highlight.accent);
+      await expect(page.getByRole('navigation', { name: 'Channels' }).locator('[aria-current]')).toHaveCount(0);
+      await expect(page.getByRole('complementary', { name: 'Members panel' })).toBeHidden();
+      await expect.poll(() => main.evaluate((element) => element.getBoundingClientRect().width)).toBeGreaterThan(channelWidth);
+      const rightGap = await main.evaluate((element) => window.innerWidth - element.getBoundingClientRect().right);
+      expect(Math.abs(rightGap)).toBeLessThanOrEqual(1);
+      await expectFits(page, 'desktop with a DM open');
+    });
+    await test.step('P2686 the empty desktop DM has a visible composer', async () => {
+      await expectComposerLayout(alice.page, bobName);
+    });
     await expect(dmRow(bob.page, aliceName)).toHaveCount(0);
     const first = 'Hello from Alice';
     const reply = 'Hello from Bob';
@@ -209,6 +428,9 @@ test('#2035 local DMs recover unread and history after going offline, reload and
     await sendDM(bob.page, aliceName, reply);
     await alice.page.bringToFront();
     await expectHistory(alice.page, bobName, [first, reply], dmLiveTimeout);
+    await test.step('P2686 the populated desktop DM keeps its composer visible', async () => {
+      await expectComposerLayout(alice.page, bobName);
+    });
     // Bob's open transcript takes Alice's next message as it arrives too.
     await bob.page.bringToFront();
     const live = 'Alice while Bob has the conversation open';
@@ -255,6 +477,78 @@ test('#2035 local DMs recover unread and history after going offline, reload and
     await dmRow(bob.page, aliceName).click();
     await expectHistory(bob.page, aliceName, [...beforeRestart, last]);
     await expectUnread(bob.page, aliceName, 0);
+    await test.step('P2686 the populated DM has visible 44 px targets at phone width', async () => {
+      await bob.page.setViewportSize({ width: 390, height: 844 });
+      await showView(bob.page, 'Chat');
+      await expectComposerLayout(bob.page, aliceName, true);
+    });
+
+    await test.step('#2699 a phone highlights the selected DM and can open Members outside Chat', async () => {
+      const page = bob.page;
+      await page.setViewportSize({ width: 390, height: 844 });
+      await showView(page, 'Channels');
+      const channelRow = channelButton(page, channel);
+      await channelRow.click();
+      await showView(page, 'Channels');
+      await expect(channelRow).toHaveAttribute('aria-current', 'true');
+      const highlight = await channelRow.locator('..').evaluate((row) => {
+        const style = getComputedStyle(row);
+        return { background: style.backgroundColor, accent: style.borderLeftColor };
+      });
+
+      const direct = dmRow(page, aliceName);
+      const members = page.getByRole('button', { name: 'Members', exact: true });
+      const drawer = page.getByRole('region', { name: 'Members list' });
+      await direct.click();
+      await expect(transcript(page, aliceName)).toBeVisible();
+      await expect(members).toBeDisabled();
+      await expect(drawer).toBeHidden();
+
+      await showView(page, 'Channels');
+      await expect(direct).toHaveAttribute('aria-current', 'true');
+      await expect(direct.locator('..')).toHaveCSS('background-color', highlight.background);
+      await expect(direct.locator('..')).toHaveCSS('border-left-color', highlight.accent);
+      await expect(channelRow).not.toHaveAttribute('aria-current');
+
+      // Members opened outside Chat, then the window widens past 699 px: the
+      // selected DM takes the middle, Members collapses as it does for any
+      // visible DM, and focus goes to the DM's Back rather than nowhere. Back
+      // to a phone, the view chosen is as it was and the drawer is closed.
+      const back = page.getByRole('main').getByRole('button', { name: 'Back', exact: true });
+      // 800 px is past the phone but below the wide layout, whose own reset
+      // on narrowing would hide a drawer left open; 1215 px is wide.
+      for (const [tab, width] of [['Channels', 800], ['Voice', 800], ['Channels', 1215]] as const) {
+        await showView(page, tab);
+        await expect(transcript(page, aliceName)).toBeHidden();
+        await members.click();
+        await expect(drawer).toBeVisible();
+        await expect(members).toHaveAttribute('aria-expanded', 'true');
+
+        await page.setViewportSize({ width, height: 900 });
+        await expect(transcript(page, aliceName)).toBeVisible();
+        await expect(drawer).toBeHidden();
+        await expect(members).toBeDisabled();
+        await expect(members).toHaveAttribute('aria-expanded', 'false');
+        await expect(back, `${tab} at ${String(width)} px: focus goes to the DM's Back when Members collapses`).toBeFocused();
+        await expect(direct).toHaveAttribute('aria-current', 'true');
+        await expect(channelRow).not.toHaveAttribute('aria-current');
+        await expectFits(page, `${String(width)} px after widening from the phone ${tab} view with Members open`);
+
+        await page.setViewportSize({ width: 390, height: 844 });
+        // Enabled once the phone layout is drawn again; then the drawer must
+        // not have come back over the view.
+        await expect(members).toBeEnabled();
+        await expect(members, `${tab} after ${String(width)} px: the drawer stays closed`).toHaveAttribute('aria-expanded', 'false');
+        await expect(drawer).toBeHidden();
+        await expect(transcript(page, aliceName)).toBeHidden();
+        await expect(mainNav(page).getByRole('button', { name: tab, exact: true })).toHaveAttribute('aria-current', 'page');
+      }
+
+      await showView(page, 'Chat');
+      await expect(transcript(page, aliceName)).toBeVisible();
+      await expect(members).toBeDisabled();
+      await expectFits(page, 'phone with a DM open');
+    });
   } finally {
     child?.kill('SIGKILL');
   }

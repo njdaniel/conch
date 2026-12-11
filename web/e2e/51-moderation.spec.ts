@@ -88,14 +88,14 @@ test('manager confirms membership removal, ban and own unban; a plain member has
   await expect(row.locator('.ag-status')).toHaveText('online');
   await choose(row, target.name, 'Ban from channel');
   await expect(row.getByRole('group', { name: 'Confirm moderation' })).toContainText('A new account or guest visit is not identified by this ban.');
-  await row.getByRole('button', { name: 'Confirm' }).click();
+  await row.getByRole('button', { name: 'Ban from channel', exact: true }).click();
   await expect(row).toHaveCount(0);
   expect((await call(world, world.tokens.operator, 'PUT', `/v1/channels/${channel}/members/${String(target.id)}`)).status).toBe(404);
   await panel(mgr).getByRole('button', { name: 'Channel bans', exact: true }).click();
   const bans = panel(mgr).getByRole('region', { name: 'Channel bans' });
   await bans.getByRole('button', { name: `Unban ${target.name}` }).click();
   await expect(bans).toContainText('Unban does not re-add');
-  await bans.getByRole('button', { name: 'Confirm' }).click();
+  await bans.getByRole('button', { name: 'Unban', exact: true }).click();
   await expect(bans.getByText('Ban lifted or already absent. Unban does not re-add them.', { exact: true })).toBeVisible();
   expect((await ok(world, manager.token, 'GET', `/v1/channels/${channel}/bans`, listChannelBansResponseV1)).bans).toEqual([]);
   expect((await ok(world, manager.token, 'GET', `/v1/channels/${channel}/members`, listChannelMembersResponseV1)).members.some((m) => m.principal_id === target.id)).toBe(false);
@@ -122,7 +122,7 @@ test('message removal replaces live copies by id, survives reconnect and never n
   await a.getByRole('menuitem', { name: 'Remove message', exact: true }).click();
   await expect(a.getByRole('button', { name: 'Cancel' })).toBeFocused();
   await expect(a).toContainText('copies already received cannot be recalled');
-  await a.getByRole('button', { name: 'Confirm' }).click();
+  await a.getByRole('button', { name: 'Remove message', exact: true }).click();
   for (const page of [mgr.page, reader.page, other.page]) {
     await expect(messageRow(page, message.id)).toContainText('This message was removed by a moderator.');
     await expect(messageRow(page, message.id)).toHaveCount(1);
@@ -195,7 +195,7 @@ test('LiveKit: a manager confirms a voice-only removal with retry, a member cann
     await kick.click();
     await expect(voice(mgr).getByRole('button', { name: 'Cancel' })).toBeFocused();
     await expect(voice(mgr)).toContainText('They can rejoin; chat access is unchanged.');
-    await voice(mgr).getByRole('button', { name: 'Confirm' }).click();
+    await voice(mgr).getByRole('button', { name: 'Remove from voice', exact: true }).click();
     await expect(voice(mgr)).toContainText('Voice removal was incomplete.');
     await expect(voice(targetPage)).toContainText(`Connected in #${vw.channel}`);
     await voice(mgr).getByRole('button', { name: 'Retry' }).click();
@@ -236,7 +236,11 @@ test('an author removes a message and a second client sees the author tombstone 
   await own.getByRole('button', { name: /^More actions/ }).click();
   await own.getByRole('menuitem', { name: 'Remove', exact: true }).click();
   await expect(own).toContainText('copies already received cannot be recalled');
-  await own.getByRole('button', { name: 'Confirm' }).click();
+  const confirmation = own.getByRole('group', { name: 'Confirm moderation' });
+  await expect(confirmation.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+  const remove = confirmation.getByRole('button', { name: 'Remove message', exact: true });
+  await expect(remove).toHaveClass(/\bdanger\b/);
+  await remove.click();
   for (const page of [writer.page, reader.page]) {
     await expect(messageRow(page, message.id)).toContainText('This message was removed by its author.');
     await expect(messageRow(page, message.id)).toHaveCount(1);

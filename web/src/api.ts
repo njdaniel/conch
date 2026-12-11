@@ -1,4 +1,4 @@
-import { disablePrincipalResponseV1, listChannelBansResponseV1, listBlocksResponseV1, blockV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
+import { disablePrincipalResponseV1, listChannelBansResponseV1, listBlocksResponseV1, blockV1, channelNotificationsV1, listChannelNotificationsResponseV1, type PatchChannelNotificationsRequestV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
 import { listOwnPushRegistrationsResponseV1, notificationPreferencesV1, pushConfigV1, pushRegistrationV1, type CreatePushRegistrationRequestV1, type NotificationPreferencesV1, type PushConfigV1, type PushRegistrationV1, type PutNotificationPreferencesRequestV1 } from './schema/generated';
 import {
   listRecoveryRequestsResponseV1,
@@ -901,6 +901,40 @@ export async function restore(): Promise<ApiResult<Restored>> {
 // for it, and is asked again with the new one (issue #1000).
 export function whoAmI(): Promise<ApiResult<WhoAmIResponseV1>> {
   return authed(call('whoami'), whoAmIResponseV1);
+}
+
+// A CredentialMark stands for the credential this page holds at one moment,
+// without its secret: a question that names that credential keeps the mark,
+// and the answer acts only while the page still holds the same one (issue
+// #2706). A rotation pins a new credential, which has a mark of its own.
+export type CredentialMark = { readonly credential: 'mark' };
+const marks = new WeakMap<Held, CredentialMark>();
+
+// credentialMark is the mark of the credential held now, or null for none.
+export function credentialMark(): CredentialMark | null {
+  const held = current();
+  if (held === null) return null;
+  let mark = marks.get(held);
+  if (mark === undefined) {
+    mark = Object.freeze({ credential: 'mark' as const });
+    marks.set(held, mark);
+  }
+  return mark;
+}
+
+// credentialReplacing says whether a write that may replace this page's
+// credential (a password change) is out and not yet answered. It changes
+// only as onCredentialReplacing tells.
+export function credentialReplacing(): boolean {
+  return requestHolds.size > 0;
+}
+
+// credentialIsStill says whether the credential held now is the one marked,
+// with no write out that may replace it. It answers at once: nothing waits
+// on a replacement (issue #2706).
+export function credentialIsStill(expected: CredentialMark): boolean {
+  const held = current();
+  return held !== null && marks.get(held) === expected && !credentialReplacing();
 }
 
 // signOut revokes the credential this tab uses (DELETE /v1/credentials/current)
@@ -3745,6 +3779,19 @@ export async function listChannelBans(channel: string) {
 // every device and quiets push; it is never shown to the person blocked.
 export async function listBlocks() {
   return readSent(await authedSend(call('listBlocks')), listBlocksResponseV1);
+}
+// Channel notification settings (issue #1831): a level per channel and a
+// mute that ends on its own, held by the server for this sign-in, apart from
+// the preferences (whose PUT replaces the whole object). The server decides a
+// mute's end by its clock.
+export async function listChannelNotifications() {
+  return readSent(await authedSend(call('listChannelNotifications')), listChannelNotificationsResponseV1);
+}
+export async function patchChannelNotifications(channel: number, request: PatchChannelNotificationsRequestV1) {
+  return readSent(await authedSend(call('patchChannelNotifications', { channel }), request), channelNotificationsV1);
+}
+export async function clearChannelNotifications(channel: number): Promise<InviteResult<null>> {
+  return readDone(await authedSend(call('clearChannelNotifications', { channel })));
 }
 export async function blockPrincipal(id: number) {
   return readSent(await authedSend(call('putBlock', { principal: id })), blockV1);

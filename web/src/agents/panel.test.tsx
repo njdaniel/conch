@@ -551,7 +551,7 @@ describe('the member list the socket sends', () => {
     expect(screen.queryByRole('form', { name: 'Rename channel' })).toBeNull();
     expect(document.activeElement).toBe(nav().getByRole('button', { name: 'general' }));
     fireEvent.click(nav().getByRole('button', { name: 'Actions for general' }));
-    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Leave channel', 'Favorite']);
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Leave channel', 'Notifications…', 'Favorite']);
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
     expect(panel().getByText('Only operators and this channel\'s managers add people.')).toBeDefined();
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
@@ -1400,7 +1400,7 @@ describe('the Runs view', () => {
     expect(detail.getByTestId('run-state').textContent).toBe('failed');
   });
 
-  it.each([true, false])('shows a selected run over an open DM (wide: %s)', async (wide) => {
+  it.each([true, false])('preserves expanded agents and can open a channel run after a DM (wide: %s)', async (wide) => {
     // A narrow desktop uses the modal Members drawer.
     vi.stubGlobal('matchMedia', vi.fn((query: string) => ({
       matches: wide && query.includes('min-width'),
@@ -1409,12 +1409,24 @@ describe('the Runs view', () => {
     })));
     server.dms = true;
     server.channelRuns = [run()];
+    const directory = vi.spyOn(api, 'directoryMembers');
     const socket = await openApp();
-    const membersButton = screen.getByRole('button', { name: 'Members' });
-    socket.send(roster([session(100, 2)]));
-    fireEvent.click(await screen.findByRole('button', { name: /^Grace/ }));
-    expect(screen.getByRole('button', { name: 'Back' })).toBeDefined();
+    const membersButton = screen.getByRole<HTMLButtonElement>('button', { name: 'Members' });
     if (!wide) fireEvent.click(membersButton);
+    await showRoster(socket, [session(100, 2), agentSession()]);
+    fireEvent.click(panel().getByRole('button', { name: 'Show sessions for bot' }));
+    const sessions = await panel().findByRole('list', { name: 'Sessions of bot' });
+    const directoryReads = directory.mock.calls.length;
+    expect(directoryReads).toBeGreaterThan(0);
+    if (!wide) fireEvent.keyDown(screen.getByRole('region', { name: 'Members list' }), { key: 'Escape' });
+
+    fireEvent.click(await screen.findByRole('button', { name: /^Grace/ }));
+    expect(screen.queryByRole('region', { name: 'Members list' })).toBeNull();
+    expect(membersButton.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    if (!wide) fireEvent.click(membersButton);
+    expect.soft(panel().queryByRole('list', { name: 'Sessions of bot' })).toBe(sessions);
+    expect.soft(directory).toHaveBeenCalledTimes(directoryReads);
     fireEvent.click(await panel().findByRole('button', { name: '#41 · running' }));
     const heading = screen.getByRole('heading', { name: 'Run #41' });
     expect(heading.closest('[hidden], [inert]')).toBeNull();

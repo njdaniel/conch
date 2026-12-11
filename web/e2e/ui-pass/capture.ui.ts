@@ -342,7 +342,7 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
           })) {
             await shoot('chat-delete-confirm', 'Alice’s confirmation before removing her message.', ['alice']);
             if (await step('alice removes her message', async () => {
-              await confirm.getByRole('button', { name: 'Confirm', exact: true }).click();
+              await confirm.getByRole('button', { name: 'Remove message', exact: true }).click();
             })) {
               await capture('chat-deleted', 'The removed message’s placeholder in the feed.', async ({ page }) => {
                 await showInViewport(item(page).getByText('This message was removed by its author.', { exact: true }));
@@ -646,7 +646,22 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
     // leaveVoice waits for Join voice to come back, so the shot is after the leave.
     if (alice !== undefined && joined.includes('alice') && await step('alice leaves voice', async () => { await leaveVoice(alice); })) {
       const remain = joined.filter((x) => x !== 'alice');
-      await shoot('after-leave', `alice left voice; ${remain.length === 0 ? 'nobody remains' : `${remain.join(' and ')} remain`}.`, ['alice', ...remain]);
+      await capture('after-leave', `alice left voice; ${remain.length === 0 ? 'nobody remains' : `${remain.join(' and ')} remain`}.`, async (who) => {
+        const strip = voice(who.page);
+        if (who.member.name === 'alice') await expect(strip.getByText('Not in voice', { exact: true })).toBeVisible();
+        // Other pages learn that Alice left when the poller observes the
+        // departure and pushes the new snapshot to each socket.
+        const roster = strip.locator('.voice-roster .who');
+        await expect(roster).toHaveCount(remain.length, { timeout: 11_000 });
+        expect((await roster.allTextContents()).sort()).toEqual([...remain].sort());
+        expect(await who.page.getByText('alice stopped sharing.', { exact: true }).isVisible()).toBe(false);
+        if (who.member.name === 'alice' && remain.length > 0) {
+          const sidebar = who.page.getByRole('navigation', { name: 'Channels' });
+          await expect(sidebar.getByRole('img', { name: `${String(remain.length)} in voice` })).toBeVisible();
+          const peopleInVoice = sidebar.getByRole('list', { name: `In voice in #${vw.channel}` });
+          await expect(peopleInVoice.getByRole('button', { name: 'alice', exact: true })).toHaveCount(0);
+        }
+      }, ['alice', ...remain]);
     }
   } finally {
     // Teardown runs whatever happened above, the manifest write included, so

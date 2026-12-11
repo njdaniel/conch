@@ -112,6 +112,7 @@ afterEach(() => {
   cleanup();
   window.sessionStorage.clear();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -734,6 +735,63 @@ describe('Up from the composer', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
+  it('asks before following a phone feed link from a dirty thread edit', async () => {
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
+    const root = msg(1, { author_id: 3 });
+    const reply = msg(2, { thread_root_id: 1 });
+    const messages = [root, msg(3)];
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root, reply] } });
+    const { rerender } = render(conversation(messages));
+    openReply(root.id);
+    const thread = screen.getByRole('region', { name: /^Thread around/ });
+    await within(thread).findByText('text 2');
+    fireEvent.keyDown(within(thread).getByRole('textbox', { name: 'Reply to bea' }), { key: 'ArrowUp' });
+    const editor = within(thread).getByRole('textbox', { name: editName });
+    fireEvent.change(editor, { target: { value: 'unsaved' } });
+
+    rerender(conversation(messages, { highlightedId: 3 }));
+    fireEvent.click(within(thread).getByRole('button', { name: 'Keep editing' }));
+    expect(editor).toHaveProperty('value', 'unsaved');
+    expect(document.activeElement).toBe(editor);
+
+    rerender(conversation(messages));
+    rerender(conversation(messages, { highlightedId: 3 }));
+    expect(within(thread).getByRole('alertdialog', { name: 'Discard your edit?' })).toBeTruthy();
+    rerender(conversation(messages)); // The highlight can expire while the prompt is open.
+    fireEvent.click(within(thread).getByRole('button', { name: 'Discard' }));
+    expect(screen.queryByRole('region', { name: /^Thread around/ })).toBeNull();
+    expect(document.activeElement).toBe(item(3));
+    expect(openEditor(3).value).toBe('text 3');
+  });
+
+  it('asks in the feed before a phone thread covers a dirty feed edit', async () => {
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
+    const root = msg(1, { author_id: 3 });
+    const reply = msg(2, { thread_root_id: 1 });
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root, reply] } });
+    render(conversation([root, msg(3)]));
+    const editor = openEditor(3);
+    fireEvent.change(editor, { target: { value: 'unsaved' } });
+
+    openReply(root.id);
+    const prompt = within1(3).getByRole('alertdialog', { name: 'Discard your edit?' });
+    expect(prompt.closest('[inert]')).toBeNull();
+    expect(screen.queryByRole('region', { name: /^Thread around/ })).toBeNull();
+    fireEvent.click(within1(3).getByRole('button', { name: 'Keep editing' }));
+    expect(editor).toHaveProperty('value', 'unsaved');
+    expect(screen.queryByRole('region', { name: /^Thread around/ })).toBeNull();
+
+    openReply(root.id);
+    fireEvent.click(within1(3).getByRole('button', { name: 'Discard' }));
+    const thread = screen.getByRole('region', { name: /^Thread around/ });
+    expect(noBox(3)).toBeNull();
+    await within(thread).findByText('text 2');
+    // Up in the reply box edits the reply, with nothing left in the feed to ask.
+    fireEvent.keyDown(within(thread).getByRole('textbox', { name: 'Reply to bea' }), { key: 'ArrowUp' });
+    expect(within(thread).getByRole('textbox', { name: editName })).toHaveProperty('value', 'text 2');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
   it('keeps a thread edit and its origin when the same message is requested from the channel', async () => {
     const root = msg(1, { author_id: 3 });
     const reply = msg(2, { thread_root_id: 1 });
@@ -751,8 +809,9 @@ describe('Up from the composer', () => {
     expect(within(thread).getByRole('textbox', { name: editName })).toBe(editor);
     expect(editor).toHaveProperty('value', 'unsaved');
     expect(document.activeElement).toBe(editor);
-    composer().focus();
-    fireEvent.keyDown(composer(), { key: 'ArrowUp' });
+    const channelBox = screen.getByRole('textbox', { name: 'Message #general (outside the thread)' });
+    channelBox.focus();
+    fireEvent.keyDown(channelBox, { key: 'ArrowUp' });
     expect(within(thread).getByRole('textbox', { name: editName })).toBe(editor);
     expect(editor).toHaveProperty('value', 'unsaved');
     fireEvent.keyDown(editor, { key: 'Escape' });

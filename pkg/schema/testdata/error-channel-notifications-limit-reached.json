@@ -1,0 +1,4 @@
+{
+  "code": "channel_notifications_limit_reached",
+  "message": "this sign-in already holds notification settings for 1000 channels"
+}
