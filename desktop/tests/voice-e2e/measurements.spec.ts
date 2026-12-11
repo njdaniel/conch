@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 import { maxReturnedToneFraction, microphoneHz, patternHz, returnedToneFraction, toneAmplitudes } from './echo.ts';
+import { analysePress, maxSampleGapMs, pressBudgetMs, pressProblem, type ToneSample } from './listener.ts';
 import { screenProgress, type ScreenSample } from './watcher.ts';
 
 const stripeA = 'ccccmmmm....'.repeat(120);
@@ -55,4 +56,51 @@ test('playback calibration detects a full leak of a weak returned tone', () => {
   expect(returnedToneFraction({ speakers, share: fullLeak })).toBeGreaterThan(maxReturnedToneFraction);
   expect(returnedToneFraction({ speakers, share: toneAmplitudes(mix(0.10, 0, 1.5)) }))
     .toBeLessThan(maxReturnedToneFraction);
+});
+
+// Push-to-talk timing (#2638): the samples around one press, every 10 ms.
+function tone(down: number, up: number, onset: number, release: number, leakBefore = 0): ToneSample[] {
+  const samples: ToneSample[] = [];
+  for (let at = down - 1_000; at < up + 1_200; at += 10) {
+    const on = at >= down + onset && at < up + release;
+    samples.push({ at, amplitude: on ? 0.6 : at < down ? leakBefore : 0.001 });
+  }
+  return samples;
+}
+
+test('a press within budget passes, and each way of missing it is named', () => {
+  const down = 10_000;
+  const up = 11_500;
+  const good = analysePress(tone(down, up, 150, 120), down, up);
+  expect(good.onsetMs).toBe(150);
+  expect(good.releaseMs).toBeLessThan(pressBudgetMs);
+  expect(pressProblem(good)).toBeNull();
+  expect(pressProblem(analysePress(tone(down, up, 400, 120), down, up))).toMatch(/400 ms after key-down/);
+  expect(pressProblem(analysePress(tone(down, up, 150, 500), down, up))).toMatch(/after key-up/);
+  expect(pressProblem(analysePress(tone(down, up, 150, 120, 0.3), down, up))).toMatch(/before the key was pressed/);
+  expect(pressProblem(analysePress(tone(down, up, 5_000, 0), down, up))).toMatch(/never reached/);
+});
+
+test('a press is not passed on samples that are missing or on a burst of tone', () => {
+  const down = 10_000;
+  const up = 11_500;
+  const samples = tone(down, up, 150, 120);
+  // One loud sample and nothing else: no coverage before, during or after.
+  const burst = analysePress([{ at: down + 100, amplitude: 0.6 }], down, up);
+  expect(pressProblem(burst)).toMatch(/no sample for/);
+  // A timer stall across the release hides when the tone stopped.
+  const stalled = samples.filter((s) => s.at < up || s.at > up + 400);
+  expect(analysePress(stalled, down, up).longestGapMs).toBeGreaterThan(maxSampleGapMs);
+  expect(pressProblem(analysePress(stalled, down, up))).toMatch(/no sample for/);
+  // Nothing before key-down is a gap too.
+  expect(pressProblem(analysePress(samples.filter((s) => s.at >= down - 100), down, up))).toMatch(/no sample for/);
+  // A gap within the limit passes, and the release is taken at the first quiet sample after it.
+  const jitter = samples.filter((s) => !(s.at > up + 100 && s.at < up + 140));
+  const jittered = analysePress(jitter, down, up);
+  expect(jittered.longestGapMs).toBeLessThanOrEqual(maxSampleGapMs);
+  expect(jittered.releaseMs).toBe(140);
+  expect(pressProblem(jittered)).toBeNull();
+  // A short burst of tone, then quiet, while the key is still held.
+  const short = samples.map((s) => (s.at >= down + 300 && s.at < up ? { ...s, amplitude: 0.001 } : s));
+  expect(pressProblem(analysePress(short, down, up))).toMatch(/tone stopped for/);
 });

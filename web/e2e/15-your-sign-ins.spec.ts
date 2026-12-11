@@ -3,10 +3,34 @@
 // The person is made by the operator with two credentials (two devices), so
 // the spec spends nothing of the per-address bucket that invites and
 // sign-in links share, and joins no channel another spec reads.
+import type { Locator } from '@playwright/test';
 import { createCredentialResponseV1, createPrincipalResponse, type CreateCredentialRequestV1, type CreatePrincipalRequest } from '../src/schema/credential';
 import { makeMemberLink } from './api';
 import { accountPassword, consoleErrors, credentialField, expect, expectFits, fillAccount, phones, signIn, statusLine, test } from './fixtures';
 import { call, inviteUrl, ok, type World } from './world';
+
+// Check the text fragments too: the drawer can clip them even when the page fits.
+async function expectFitsDrawer(content: Locator): Promise<void> {
+  const { overflow, uncovered } = await content.evaluate((element) => {
+    const drawer = element.closest('#settings-panel');
+    const header = drawer?.querySelector('.drawer-head');
+    if (drawer === null || header === null || header === undefined) throw new Error('Missing Settings drawer or header');
+    element.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const panel = drawer.getBoundingClientRect();
+    const headerBottom = header.getBoundingClientRect().bottom;
+    const text = document.createRange();
+    text.selectNodeContents(element);
+    const fragments = Array.from(text.getClientRects());
+    return {
+      overflow: drawer.scrollWidth - drawer.clientWidth,
+      uncovered: fragments.length > 0 && fragments.every((part) =>
+        part.left >= panel.left - 1 && part.right <= panel.right + 1 &&
+        part.top >= headerBottom - 1 && part.bottom <= panel.bottom + 1),
+    };
+  });
+  expect(overflow, 'Settings scrolls horizontally').toBeLessThanOrEqual(1);
+  expect(uncovered, 'Settings text is clipped or covered by its header').toBe(true);
+}
 
 for (const [size, options] of phones) {
   test(`S496 at ${size} a person lists their sign-ins and ends another, then this one`, async ({ meet, secrets, world }) => {
@@ -18,8 +42,9 @@ for (const [size, options] of phones) {
       secrets.push(made.token);
       return made.token;
     };
-    const phoneToken = await issue('phone');
-    const laptopToken = await issue('laptop');
+    const phoneLabel = `phone-${'w'.repeat(90)}`;
+    const phoneToken = await issue(phoneLabel);
+    const otherToken = await issue(person.name);
 
     const { page } = await meet(options);
     await signIn(page, world, phoneToken, person.name);
@@ -29,27 +54,36 @@ for (const [size, options] of phones) {
     const region = page.getByRole('region', { name: 'Your sign-ins' });
     const items = region.getByRole('list', { name: 'Sign-ins' }).getByRole('listitem');
     await expect(items).toHaveCount(2);
-    const here = items.filter({ hasText: 'phone' });
-    const laptop = items.filter({ hasText: 'laptop' });
+    const here = items.filter({ hasText: phoneLabel });
+    // An account-name-only credential gives the browser no client or device name.
+    const other = items.filter({ hasText: 'Other sign-in' });
     await expect(here).toContainText('This browser');
-    await expect(laptop).not.toContainText('This browser');
+    await expect(other).toBeVisible();
     await expectFits(page, 'the lobby with your sign-ins open');
+    await expectFitsDrawer(here.locator('span[id]'));
+    await expectFitsDrawer(page.getByRole('button', { name: 'Sign out everywhere', exact: true }));
 
     // Another sign-in ends after a yes, and its holder is refused at once.
-    await laptop.getByRole('button', { name: 'End this sign-in' }).tap();
-    await expect(laptop.getByRole('group')).toContainText('End the sign-in “laptop”?');
+    const started = await other.locator('time').innerText();
+    await other.getByRole('button', { name: 'End this sign-in' }).tap();
+    const question = other.getByRole('group');
+    await expect(question).toContainText('End the sign-in “Other sign-in”?');
+    await expect(question.locator('time')).toHaveText(started);
     await expectFits(page, 'the question before ending a sign-in');
-    expect((await call(world, laptopToken, 'GET', '/v1/whoami')).status).toBe(200);
-    await laptop.getByRole('button', { name: 'Yes, end it' }).tap();
-    await expect(region).toContainText('Ended the sign-in “laptop”.');
+    await expectFitsDrawer(question.locator('p'));
+    expect((await call(world, otherToken, 'GET', '/v1/whoami')).status).toBe(200);
+    await other.getByRole('button', { name: 'Yes, end it' }).tap();
+    await expect(region).toContainText('Ended the sign-in “Other sign-in”.');
     await expect(items).toHaveCount(1);
-    expect((await call(world, laptopToken, 'GET', '/v1/whoami')).status).toBe(401);
+    expect((await call(world, otherToken, 'GET', '/v1/whoami')).status).toBe(401);
     expect((await call(world, phoneToken, 'GET', '/v1/whoami')).status).toBe(200);
 
     // This browser's own: the sign-out's question, then signed out.
     await here.getByRole('button', { name: 'End this sign-in' }).tap();
-    const asked = page.getByRole('group', { name: /^Sign out of this browser\?/ });
+    const asked = page.getByRole('group', { name: /^End the sign-in / });
+    await expect(asked).toContainText(`End the sign-in “${phoneLabel} (This browser)”?`);
     await expect(asked).toContainText('you will need a new link from an operator');
+    await expectFitsDrawer(asked.locator('p'));
     await asked.getByRole('button', { name: 'Yes, sign out', exact: true }).tap();
     await expect((await credentialField(page))).toBeVisible();
     expect((await call(world, phoneToken, 'GET', '/v1/whoami')).status).toBe(401);
