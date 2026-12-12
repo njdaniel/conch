@@ -211,7 +211,10 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for %s", what)
+	// A delayed poll can wake after the deadline with the condition met.
+	if !cond() {
+		t.Fatalf("timed out waiting for %s", what)
+	}
 }
 
 // harness is a real Sender, over the real address-pinned client, against the
