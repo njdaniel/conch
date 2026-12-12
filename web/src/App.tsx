@@ -2043,45 +2043,66 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                   void notifications.enableNative();
                 }}
               />
-              {auth.principal.kind === 'human' && visit === null ? <BlockedPeople /> : null}
-              {/* A person renames themselves; an agent's name is an operator's to
-                  set, and a guest's is its handle (issue #713). */}
               {auth.principal.kind === 'human' && visit === null ? (
                 <>
-                  <ChangeName
-                    id={auth.principal.id}
-                    name={auth.principal.name}
-                    onRenamed={(p) => {
-                      dispatchAuth({ type: 'renamed', name: p.name });
-                    }}
-                    onUnauthorized={onUnauthorized}
-                  />
-                  <AvatarSettings
-                    key={scopeKey(origin, auth.principal.id)}
-                    id={auth.principal.id}
-                    avatar={auth.principal.avatar_sha256}
-                    onChanged={(sha256) => {
-                      // A whoami already in flight predates this write.
-                      whoReads.current++;
-                      dispatchAuth({ type: 'refreshed', principal: { ...auth.principal, avatar_sha256: sha256 ?? undefined } });
-                    }}
-                    onUnauthorized={onUnauthorized}
-                  />
+                  <BlockedPeople />
                   {auth.principal.role === 'operator' && !operatorSession(auth.principal) ? (
                     <p className="hint">
                       This browser uses a script’s credential, not your sign-in: no password or code was checked, and it does
                       not end after an hour without use. Sign out, and sign in with your name, password and a code.
                     </p>
                   ) : null}
-                  <AccountNotices state={accountNotices} />
-                  {/* A server that predates passwords says nothing of them. */}
-                  {auth.principal.auth === undefined ? null : (
-                    <PasswordSettings who={auth.principal} insecure={needsHttps(origin)} held={signingOutNow ? 'Signing out. The password cannot change meanwhile.' : null} onChanged={refreshWho} onUnauthorized={onUnauthorized} />
-                  )}
+                  <AccountNotices state={{
+                    ...accountNotices,
+                    notices: auth.principal.auth === undefined
+                      ? accountNotices.notices
+                      : accountNotices.notices.filter((notice) => notice.kind !== 'password_set_by_link'),
+                  }} />
                 </>
               ) : null}
             </>
           }
+          accountSecurity={auth.principal.kind === 'human' && visit === null ? (
+            <>
+              {/* A person renames themselves; an agent's name is an operator's to
+                  set, and a guest's is its handle (issue #713). */}
+              <ChangeName
+                id={auth.principal.id}
+                name={auth.principal.name}
+                onRenamed={(p) => {
+                  dispatchAuth({ type: 'renamed', name: p.name });
+                }}
+                onUnauthorized={onUnauthorized}
+              />
+              <AvatarSettings
+                key={scopeKey(origin, auth.principal.id)}
+                id={auth.principal.id}
+                avatar={auth.principal.avatar_sha256}
+                onChanged={(sha256) => {
+                  // A whoami already in flight predates this write.
+                  whoReads.current++;
+                  dispatchAuth({ type: 'refreshed', principal: { ...auth.principal, avatar_sha256: sha256 ?? undefined } });
+                }}
+                onUnauthorized={onUnauthorized}
+              />
+              {/* A server that predates passwords says nothing of them. */}
+              {auth.principal.auth === undefined ? null : (
+                <PasswordSettings
+                  who={auth.principal}
+                  insecure={needsHttps(origin)}
+                  held={signingOutNow ? 'Signing out. The password cannot change meanwhile.' : null}
+                  notice={
+                    <AccountNotices state={{
+                      ...accountNotices,
+                      notices: accountNotices.notices.filter((notice) => notice.kind === 'password_set_by_link'),
+                    }} />
+                  }
+                  onChanged={refreshWho}
+                  onUnauthorized={onUnauthorized}
+                />
+              )}
+            </>
+          ) : null}
           {...(visit === null
             ? {
                 signIns: (endThis: (label: string, mark: api.CredentialMark | null) => void) => (

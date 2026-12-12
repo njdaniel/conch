@@ -116,6 +116,7 @@ export function Lobby({
   onUnauthorized,
   onAddPerson,
   account,
+  accountSecurity,
   appearance,
   signIns,
   report,
@@ -194,8 +195,9 @@ export function Lobby({
   // The console's Members section asks for the member-link panel (issue
   // #1020, "Add a person"): Settings closes, then the page opens it.
   readonly onAddPerson?: () => void;
-  // The caller's standing and own account settings, in Settings.
+  // The caller's standing and preferences, in Settings.
   readonly account?: ReactNode;
+  readonly accountSecurity?: ReactNode;
   readonly appearance?: ReactNode;
   // "Your sign-ins" (issue #496), in Settings. Ending this browser's own
   // sign-in is signing out, so the section is handed endThis, which asks the
@@ -1000,9 +1002,15 @@ export function Lobby({
               </span>
             </p>
             {account}
-            {signIns?.((label, mark) => {
-              setConfirming({ kind: 'here', label, mark });
-            })}
+            {accountSecurity == null && signIns === undefined ? null : (
+              <section aria-labelledby="account-security-heading" className="account-security">
+                <h3 id="account-security-heading">Account and security</h3>
+                {accountSecurity}
+                {signIns?.((label, mark) => {
+                  setConfirming({ kind: 'here', label, mark });
+                })}
+              </section>
+            )}
           </section>
           {appearance}
           {admin === undefined || admin === null ? null : (
