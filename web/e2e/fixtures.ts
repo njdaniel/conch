@@ -4,7 +4,7 @@
 // performance.getEntries(): the one thing that must hold throughout.
 import { expect, test as base, type BrowserContext, type BrowserContextOptions, type Locator, type Page } from '@playwright/test';
 import { resolve } from 'node:path';
-import type { ProfilesView } from '../src/platform/desktop/bridge';
+import type { ProfileView, ProfilesView } from '../src/platform/desktop/bridge';
 import { allTokens, loadWorld, repoRoot, type World } from './world';
 
 // leaks lists where in a page a credential shows, none when it does not.
@@ -144,9 +144,10 @@ export async function signInWithPassword(page: Page, name: string, password = ac
 
 // drawDesktopStrip puts what the desktop shell draws over the client
 // (Shell.tsx, ProfileBar.tsx) at the top of #root, beside the lobby or the
-// sign-in card: the strip with the server's host, the account and its two
-// buttons (issue #1980). The browser build the e2e lane runs has no desktop
-// shell of its own. A reload takes it away. Layout specs can use placeholder
+// sign-in card: the strip with the server's host, the account and its
+// Desktop app button (issue #1980; the server list moved to the server rail,
+// issue #2725, which drawDesktopRail draws). The browser build the e2e lane
+// runs has no desktop shell of its own. A reload takes it away. Layout specs can use placeholder
 // text; captures use the active server and, once signed in, its account.
 export async function drawDesktopStrip(page: Page, identity?: { readonly origin: string; readonly account?: string }): Promise<void> {
   const host = identity === undefined ? 'conch.example.org' : new URL(identity.origin).host;
@@ -163,15 +164,41 @@ export async function drawDesktopStrip(page: Page, identity?: { readonly origin:
       span.textContent = text;
       bar.append(span);
     }
-    for (const [cls, text] of [['desktop-bar-settings', 'Desktop app'], ['', 'Servers']] as const) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      if (cls !== '') button.className = cls;
-      button.textContent = text;
-      bar.append(button);
-    }
+    const settings = document.createElement('button');
+    settings.type = 'button';
+    settings.className = 'desktop-bar-settings';
+    settings.textContent = 'Desktop app';
+    bar.append(settings);
     root.prepend(bar);
   }, { host, account });
+}
+
+// drawDesktopRail draws the real server rail (ServerRail.tsx, issue #2725) of
+// the desktop layout build (useDesktopLayout) with these saved servers, as the
+// shell draws it beside the client; null takes it away. The rail switches
+// nothing here: the layout build's bridge has no profileSwitch.
+export type RailServer = Pick<ProfileView, 'label' | 'account' | 'active' | 'signIn'>;
+
+export async function drawDesktopRail(page: Page, servers: readonly RailServer[] | null): Promise<void> {
+  const profiles = servers?.map((server, index): ProfileView => ({
+    ...server,
+    id: index.toString(16).padStart(32, '0'),
+    host: server.label,
+    origin: `https://${server.label}`,
+  }));
+  const view: ProfilesView | null = profiles === undefined ? null : {
+    profiles,
+    active: profiles.find((p) => p.active)?.id ?? null,
+    storage: { kind: 'protected' },
+    keep: true,
+    keepHelp: null,
+    recovery: false,
+    notice: null,
+    platform: 'linux',
+    compat: { state: 'supported', server: null, desktop: '0.0.0', override: false, invalid: null },
+  };
+  await page.evaluate((detail) => window.dispatchEvent(new CustomEvent('conch-e2e-rail', { detail })), view);
+  if (view !== null) await expect(page.locator('#root > nav.desktop-rail')).toHaveCount(1);
 }
 
 // Build the desktop presentation with the browser adapter's transport and
@@ -188,15 +215,27 @@ async function buildDesktopLayout() {
       name: 'conch-e2e-desktop-layout',
       resolveId: (source) => source === id ? '\0' + id : null,
       load: (source) => source === '\0' + id ? `
-        import { createElement } from 'react';
+        import { createElement, useEffect, useState } from 'react';
         import { platform as browser } from '/src/platform/browser/index.ts';
         import { DesktopOS } from '/src/platform/os.ts';
         import { KeepSignIn } from '/src/platform/desktop/ui/KeepSignIn.tsx';
+        import { ServerRail } from '/src/platform/desktop/ui/ServerRail.tsx';
+        const none = () => undefined;
+        // The rail drawDesktopRail asks for: none until then.
+        function Rail() {
+          const [view, setView] = useState(null);
+          useEffect(() => {
+            const on = (event) => setView(event.detail);
+            window.addEventListener('conch-e2e-rail', on);
+            return () => window.removeEventListener('conch-e2e-rail', on);
+          }, []);
+          return view === null ? null : createElement(ServerRail, { view, manageOpen: false, onAdd: none, onManage: none, onRefused: none });
+        }
         export const platform = {
           ...browser,
           name: 'desktop',
           services: { ...browser.services, push: undefined, openDesktopApp: undefined },
-          Shell: ({ children }) => createElement(DesktopOS.Provider, { value: 'linux' }, children),
+          Shell: ({ children }) => createElement(DesktopOS.Provider, { value: 'linux' }, createElement(Rail), children),
           SignInKeep: KeepSignIn,
         };
       ` : null,

@@ -12,7 +12,7 @@ const ID_A = 'a'.repeat(32);
 const ID_B = 'b'.repeat(32);
 
 function profile(id: string, host: string, account: string | null, active: boolean): ProfileView {
-  return { id, label: host, host, origin: `https://${host}`, account, active };
+  return { id, label: host, host, origin: `https://${host}`, account, active, signIn: account === null ? 'signed-out' : 'kept' };
 }
 
 function compat(over: Partial<CompatView> = {}): CompatView {
@@ -200,13 +200,40 @@ describe('with a server active', () => {
     expect(screen.getByText(/couldn’t save this sign-in to protected storage/)).toBeTruthy();
   });
 
+  // Issue #2725: the server rail beside the client, in place of the strip's
+  // Servers button; its Manage servers and Add a server open today's panel.
+  it('draws the server rail beside the client; Manage servers and Add a server open the panel, which says switching is private', async () => {
+    const two = view({ profiles: [profile(ID_A, 'chat.example.org', 'ada', true), profile(ID_B, 'b.example', null, false)], active: ID_A });
+    install({ profiles: () => Promise.resolve(two) });
+    const { container } = render(<DesktopShell>{child}</DesktopShell>);
+    const rail = await screen.findByRole('navigation', { name: 'Servers' });
+    expect(container.firstElementChild).toBe(rail);
+    expect(within(rail).getAllByRole('listitem').map((item) => within(item).getByRole('button').getAttribute('aria-label'))).toEqual([
+      'chat.example.org — ada',
+      'b.example — not signed in',
+    ]);
+    expect(within(screen.getByRole('banner', { name: 'Server' })).queryByRole('button', { name: 'Servers' })).toBeNull();
+    const manage = within(rail).getByRole('button', { name: 'Manage servers' });
+    expect(manage.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(manage);
+    expect(manage.getAttribute('aria-expanded')).toBe('true');
+    const panel = screen.getByRole('region', { name: 'Servers' });
+    expect(panel.textContent).toContain('Switching is private: neither server is told about the other.');
+    fireEvent.click(manage);
+    expect(screen.queryByRole('region', { name: 'Servers' })).toBeNull();
+    fireEvent.click(within(rail).getByRole('button', { name: 'Add a server' }));
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Server address' }));
+    });
+  });
+
   it('shows the operator sign-in explanation once, including when Servers is open', async () => {
     install({ profiles: () => Promise.resolve({ ...active, notice: 'operator-window-only', storage: { kind: 'session-only', reason: 'unavailable' } }) });
     render(<DesktopShell>{child}</DesktopShell>);
     const note = await screen.findByText(/This operator sign-in lasts only in this window/);
     expect(note.textContent).toContain('12 hours or an hour idle');
     expect(screen.queryByText('sign-in kept until the app closes')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Servers' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Manage servers' }));
     expect(screen.getAllByText(/This operator sign-in lasts only in this window/)).toHaveLength(1);
   });
 
@@ -257,7 +284,7 @@ describe('with a server active', () => {
     const profileRemove = vi.fn(() => Promise.resolve(true));
     install({ profiles: () => Promise.resolve(two), profileRemove });
     render(<DesktopShell>{child}</DesktopShell>);
-    fireEvent.click(await screen.findByRole('button', { name: 'Servers' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Manage servers' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Remove b.example…' }));
     const dialog = screen.getByRole('alertdialog', { name: 'Remove b.example' });
     expect(dialog.textContent).toMatch(/deletes its saved sign-in/);
@@ -275,7 +302,7 @@ describe('with a server active', () => {
     const profileRename = vi.fn(() => Promise.resolve(true));
     install({ profiles: () => Promise.resolve(active), profileRename });
     render(<DesktopShell>{child}</DesktopShell>);
-    fireEvent.click(await screen.findByRole('button', { name: 'Servers' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Manage servers' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Rename chat.example.org' }));
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Work' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save name' }));
@@ -296,14 +323,19 @@ describe('with a server active', () => {
     const line =
       'A saved sign-in for chat.example.org may still be active. Sign in to that server with the same account and open Settings → Your sign-ins. If you recognize the sign-in by its label and the date next to “since”, choose End this sign-in. You can also choose Sign out everywhere in Settings or ask an operator to revoke the sign-in.';
     expect((await screen.findByRole('banner', { name: 'Server' })).textContent).toContain(line);
-    fireEvent.click(await screen.findByRole('button', { name: 'Servers' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Manage servers' }));
     expect((await screen.findByRole('region', { name: 'Servers' })).textContent).toContain(line);
   });
 });
 
+// The integration list; the server rail's list (issue #2725) is not it.
+async function integrationList(): Promise<HTMLElement> {
+  return within(await screen.findByRole('region', { name: 'What works on this desktop' })).findByRole('list');
+}
+
 describe('the desktop app settings (issue #1587)', () => {
   const active = view({ profiles: [profile(ID_A, 'chat.example.org', 'ada', true)], active: ID_A });
-  const settings = (over: Partial<DesktopSettingsView> = {}): DesktopSettingsView => ({ closeToTray: false, launchAtLogin: false, trayWorking: false, trayDetected: false, trayConfirmed: false, launchAvailable: true, ...over });
+  const settings = (over: Partial<DesktopSettingsView> = {}): DesktopSettingsView => ({ closeToTray: false, launchAtLogin: false, trayWorking: false, trayDetected: false, trayConfirmed: false, launchAvailable: true, serverRailExpanded: false, ...over });
 
   function installSettings(first: DesktopSettingsView, settingsSet: DesktopSettingsBridge['settingsSet'], platform = 'linux'): void {
     install({ profiles: () => Promise.resolve({ ...active, platform }) });
@@ -407,7 +439,7 @@ describe('the desktop app settings (issue #1587)', () => {
     expect(launchAtLogin).toHaveProperty('disabled', true);
     expect(launchAtLogin).toHaveProperty('checked', false);
     expect(screen.getByText('Open at login is not available on Windows yet.')).toBeDefined();
-    const list = await screen.findByRole('list');
+    const list = await integrationList();
     expect(list.textContent).toContain('Open at login is not available on Windows yet.');
     expect(list.textContent).toContain('Screen sharing is not available in this desktop app yet.');
     expect(list.textContent).toContain('sealed by Windows (DPAPI)');
@@ -485,7 +517,7 @@ describe('the desktop app settings (issue #1587)', () => {
     it('lists each row with its state and a sentence, the lock one in plain words', async () => {
       installIntegrations(states);
       await open();
-      const list = await screen.findByRole('list');
+      const list = await integrationList();
       const items = within(list).getAllByRole('listitem');
       expect(items).toHaveLength(5);
       expect(items[0]?.textContent).toMatch(/^Tray icon: Not available here\./);
@@ -529,10 +561,10 @@ describe('the desktop app settings (issue #1587)', () => {
       installSettings(settings(), settingsSet);
       Object.defineProperty(window, 'conchDesktop', { value: { ...window.conchDesktop, integrations }, configurable: true, writable: true });
       await open();
-      expect((await screen.findAllByRole('listitem'))[0]?.textContent).toMatch(/^Tray icon: Not available here\./);
+      expect(within(await integrationList()).getAllByRole('listitem')[0]?.textContent).toMatch(/^Tray icon: Not available here\./);
       fireEvent.click(screen.getByRole('checkbox', { name: 'Open Conch when I log in' }));
       await waitFor(() => {
-        expect(screen.getAllByRole('listitem')[0]?.textContent).toMatch(/^Tray icon: Working\./);
+        expect(within(screen.getByRole('region', { name: 'What works on this desktop' })).getAllByRole('listitem')[0]?.textContent).toMatch(/^Tray icon: Working\./);
       });
       expect(integrations).toHaveBeenCalledTimes(2);
     });
@@ -576,7 +608,7 @@ describe('the desktop app settings (issue #1587)', () => {
         { id: 'capture', state: 'working' },
       ]);
       await open();
-      const items = within(await screen.findByRole('list')).getAllByRole('listitem');
+      const items = within(await integrationList()).getAllByRole('listitem');
       expect(items[0]?.textContent).toBe('Screen lock: Unknown. Conch is still checking whether it can tell when your screen locks.');
       expect(items[1]?.textContent).toMatch(/^Voice helper: Not available here\. The voice helper stopped because of a problem/);
       expect(items[2]?.textContent).toMatch(/^Talk key: Unknown\. No talk key is set up yet, so set one in voice settings/);
@@ -586,7 +618,7 @@ describe('the desktop app settings (issue #1587)', () => {
     it('shows no list when the bridge cannot say (an older preload)', async () => {
       installSettings(settings(), () => Promise.reject(new Error('unexpected')));
       await open();
-      expect(screen.queryByRole('list')).toBeNull();
+      expect(screen.queryAllByRole('list').filter((list) => list.closest('nav') === null)).toEqual([]);
       expect(screen.queryByRole('button', { name: 'Copy this list' })).toBeNull();
     });
   });
@@ -911,7 +943,7 @@ describe('opening an invite link (issue #1591)', () => {
     });
     render(<DesktopShell>{child}</DesktopShell>);
     await screen.findByText('the client');
-    fireEvent.click(screen.getByRole('button', { name: 'Servers' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Manage servers' }));
     fireEvent.change(await screen.findByLabelText('Invite link'), { target: { value: LINK } });
     fireEvent.click(screen.getByRole('button', { name: 'Check link' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Open with Work (signed in as ada)' }));
@@ -1175,7 +1207,7 @@ describe('behind a modal of the lobby', () => {
     const active = view({ profiles: [profile(ID_A, 'a.example.org', 'ada', true)], active: ID_A });
     install({ profiles: () => Promise.resolve(active) });
     render(<DesktopShell>{child}</DesktopShell>);
-    const servers = await screen.findByRole('button', { name: 'Servers' });
+    const servers = await screen.findByRole('button', { name: 'Manage servers' });
     const app = screen.getByRole('button', { name: 'Desktop app' });
     expect(servers.closest('[inert]')).toBeNull();
     fireEvent.click(app);
@@ -1210,7 +1242,7 @@ describe('switching away from an operator’s window-only sign-in (issue #2724)'
     const profileSwitch = vi.fn((_id: string | null, options?: { readonly endOperatorSignIn: true }) => Promise.resolve(options === undefined ? ('operator-window-only' as const) : true));
     install({ profiles: () => Promise.resolve(operator), profileSwitch });
     render(<DesktopShell>{child}</DesktopShell>);
-    fireEvent.click(await screen.findByRole('button', { name: 'Servers' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Manage servers' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Switch to b.example' }));
     const dialog = await screen.findByRole('alertdialog', { name: 'Leave your operator sign-in' });
     expect(profileSwitch).toHaveBeenCalledTimes(1);
@@ -1229,11 +1261,28 @@ describe('switching away from an operator’s window-only sign-in (issue #2724)'
     });
   });
 
+  // Issue #2725: a switch from the server rail is the same call, and the same
+  // confirmation follows a refusal.
+  it('asks the same when the switch comes from the server rail', async () => {
+    const profileSwitch = vi.fn((_id: string | null, options?: { readonly endOperatorSignIn: true }) => Promise.resolve(options === undefined ? ('operator-window-only' as const) : true));
+    install({ profiles: () => Promise.resolve(operator), profileSwitch });
+    render(<DesktopShell>{child}</DesktopShell>);
+    const rail = await screen.findByRole('navigation', { name: 'Servers' });
+    fireEvent.click(within(rail).getByRole('button', { name: 'b.example — ada' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Leave your operator sign-in' });
+    expect(profileSwitch).toHaveBeenLastCalledWith(ID_B);
+    expect(dialog.textContent).toContain(LINE);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Switch and sign out' }));
+    await waitFor(() => {
+      expect(profileSwitch).toHaveBeenLastCalledWith(ID_B, { endOperatorSignIn: true });
+    });
+  });
+
   it('asks nothing when main switches (a kept operator or a member)', async () => {
     const profileSwitch = vi.fn(() => Promise.resolve(true));
     install({ profiles: () => Promise.resolve({ ...operator, notice: null }), profileSwitch });
     render(<DesktopShell>{child}</DesktopShell>);
-    fireEvent.click(await screen.findByRole('button', { name: 'Servers' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Manage servers' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Switch to b.example' }));
     await waitFor(() => {
       expect(profileSwitch).toHaveBeenCalledWith(ID_B);
@@ -1248,7 +1297,7 @@ describe('switching away from an operator’s window-only sign-in (issue #2724)'
       Promise.resolve(options === undefined ? ({ ok: false, refusal: 'operator-window-only' } as const) : ({ ok: true, switched: true } as const)));
     install({ profiles: () => Promise.resolve(operator), inviteCheck: () => Promise.resolve(check), inviteAccept, inviteArrived: () => Promise.resolve(null), onInviteArrived: () => () => undefined });
     render(<DesktopShell>{child}</DesktopShell>);
-    fireEvent.click(await screen.findByRole('button', { name: 'Servers' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Manage servers' }));
     fireEvent.change(await screen.findByLabelText('Invite link'), { target: { value: 'https://b.example/app/#/invite/x' } });
     fireEvent.click(screen.getByRole('button', { name: 'Check link' }));
     const group = await screen.findByRole('group', { name: 'Open this invite' });
