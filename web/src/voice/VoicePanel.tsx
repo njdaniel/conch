@@ -781,8 +781,8 @@ export function VoicePanel({
               <>
                 <TalkControl voice={voice} silenced={silenced} buttonRef={talkButton} showKey={false} />
                 <ModeToggle voice={voice} />
-                <MuteButton voice={voice} />
-                <LeaveButton onLeave={leave} />
+                <MuteButton voice={voice} compact />
+                <LeaveButton onLeave={leave} compact />
               </>
             ) : inVoice ? (
               <>
@@ -1130,30 +1130,41 @@ function ModeToggle({ voice }: { readonly voice: VoiceControl }) {
 
 // MuteButton is Mute. Deafened is muted too (UX-11), so Mute shows pressed and
 // cannot be let go of. The choice made before is kept, and is back on
-// Undeafen (issue #591, F13).
-function MuteButton({ voice }: { readonly voice: VoiceControl }) {
+// Undeafen (issue #591, F13). The phone strip shortens the visible deafened
+// label and keeps the reason in the accessible name.
+function MuteButton({ voice, compact = false }: { readonly voice: VoiceControl; readonly compact?: boolean }) {
   const { state, client } = voice;
+  const label = state.deafened ? 'Muted by deafen' : state.muted ? 'Unmute' : 'Mute';
   return (
-    <button type="button" aria-pressed={state.muted || state.deafened} disabled={state.deafened} onClick={() => { client.setMuted(!state.muted); }}>
+    <button
+      type="button"
+      className={compact ? 'strip-mute' : undefined}
+      aria-label={compact && state.deafened ? label : undefined}
+      aria-pressed={state.muted || state.deafened}
+      disabled={state.deafened}
+      onClick={() => { client.setMuted(!state.muted); }}
+    >
       <Glyph name="micOff" />
-      <span className="label">{state.deafened ? 'Muted by deafen' : state.muted ? 'Unmute' : 'Mute'}</span>
+      <span className="label">{compact && state.deafened ? 'Muted' : label}</span>
     </button>
   );
 }
 
 // LeaveButton is Leave voice. It says whether it had focus when pressed, for
-// where focus goes once the client has drained (issue #590).
-function LeaveButton({ onLeave }: { readonly onLeave: (focused: boolean) => void }) {
+// where focus goes once the client has drained (issue #590). In the phone
+// strip the visible label is shorter and the accessible name stays the same.
+function LeaveButton({ onLeave, compact = false }: { readonly onLeave: (focused: boolean) => void; readonly compact?: boolean }) {
   return (
     <button
       type="button"
-      className="danger"
+      className={compact ? 'danger strip-leave' : 'danger'}
+      aria-label={compact ? 'Leave voice' : undefined}
       onClick={(e) => {
         onLeave(document.activeElement === e.currentTarget);
       }}
     >
       <Glyph name="leave" />
-      <span className="label">Leave voice</span>
+      <span className="label">{compact ? 'Leave' : 'Leave voice'}</span>
     </button>
   );
 }
