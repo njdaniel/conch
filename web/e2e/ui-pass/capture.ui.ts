@@ -456,15 +456,19 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
       const members = opened.filter((name) => name !== 'carol');
       const account = (page: Page) => settings(page).getByRole('region', { name: 'Account', exact: true });
       for (const [state, heading, note] of [
-        ['standing', 'Who can administer', 'Who can administer the server and channels.'],
-        ['notifications', 'Notifications', 'Message notification preferences and browser controls.'],
+        ['standing', /^(Your role|Who can administer)$/, 'The member’s role and permissions.'],
+        ['notifications', 'Notifications', 'Message notification preferences and controls.'],
         ['background-notifications', 'When Conch is closed', 'Background notification availability for this server and browser.'],
         ['blocked-people', 'Blocked people', 'The member’s blocked people list.'],
         ['profile-picture', 'Profile picture', 'The controls for a profile picture.'],
       ] as const) {
         await capture(`settings-${state}`, note, async ({ page }) => {
           await frameSettings(account(page).getByRole('heading', { name: heading, exact: true }));
-        }, members);
+          if (state === 'notifications') {
+            await expect(account(page).getByRole('combobox', { name: 'Message notifications', exact: true }))
+              .toBeInViewport({ ratio: 1 });
+          }
+        }, state === 'notifications' ? opened : members);
       }
       await capture('settings-channel-mutes', 'The expanded list of channels the member can mute.', async ({ page }) => {
         const toggle = account(page).getByText('Channel mutes', { exact: true });
@@ -510,6 +514,11 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
           await frameSettings(settings(page).getByRole('region', { name: region, exact: true }));
         }, opened);
       }
+      await capture('settings-sign-out-confirm', 'The confirmation before signing out on every device.', async ({ page }) => {
+        const signOut = settings(page).getByRole('region', { name: 'Sign out', exact: true });
+        await signOut.getByRole('button', { name: 'Sign out everywhere', exact: true }).click();
+        await frameSettings(signOut.getByRole('group', { name: /^Sign out on every device/ }));
+      }, opened);
       for (const { name, p: { page } } of people) {
         await step(`${name} closes Settings`, async () => {
           const drawer = settings(page);

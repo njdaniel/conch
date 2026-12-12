@@ -1394,9 +1394,14 @@ describe('lobby', () => {
     render(<App origin={origin} />);
     signIn();
     fireEvent.click(await screen.findByRole('button', { name: 'Settings' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Sign out everywhere' }));
+    const signOut = within(screen.getByRole('region', { name: 'Sign out' }));
+    const everywhere = signOut.getByRole('button', { name: 'Sign out everywhere' });
+    expect(everywhere.classList.contains('danger')).toBe(true);
+    expect(signOut.getByRole('button', { name: 'Sign out' }).classList.contains('danger')).toBe(false);
+    fireEvent.click(everywhere);
     // Sign out everywhere asks first (issue #493).
-    fireEvent.click(await screen.findByRole('button', { name: 'Yes, sign out everywhere' }));
+    const confirmation = signOut.getByRole('group', { name: /^Sign out on every device/ });
+    fireEvent.click(within(confirmation).getByRole('button', { name: 'Yes, sign out everywhere' }));
     await screen.findByText('Signed out everywhere: every sign-in of yours has ended');
     const call = fetchMock.mock.calls.find(([input]) => input === '/v1/principals/2/credentials/revoke-all');
     expect(call?.[1]?.method).toBe('POST');
@@ -1515,7 +1520,7 @@ describe('lobby', () => {
       [],
       'You are a guest; a visit cannot hold any right.',
     ],
-  ])('states the caller\'s standing as %s in Who can administer', async (_standing: string, who: Record<string, unknown>, managed: readonly string[], line: string) => {
+  ])('states the caller\'s standing as %s in Your role', async (_standing: string, who: Record<string, unknown>, managed: readonly string[], line: string) => {
     window.sessionStorage.setItem('conch.web.token', secret);
     serve({
       '/v1/whoami': () => json(who),
@@ -1524,7 +1529,7 @@ describe('lobby', () => {
     render(<App origin={origin} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Settings' }));
     const account = screen.getByRole('region', { name: 'Account' });
-    expect(within(account).getByRole('heading', { name: 'Who can administer' })).toBeDefined();
+    expect(within(account).getByRole('heading', { name: 'Your role' })).toBeDefined();
     expect(within(account).getByText(line)).toBeDefined();
   });
 });

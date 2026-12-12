@@ -1042,6 +1042,7 @@ export function Lobby({
                   </button>
                   <button
                     type="button"
+                    className="danger"
                     onClick={() => {
                       setConfirming({ kind: 'everywhere' });
                     }}
