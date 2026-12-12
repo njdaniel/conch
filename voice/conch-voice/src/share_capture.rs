@@ -353,6 +353,16 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// A test engine that never sends a capture-closed report.
+    #[cfg(test)]
+    pub(crate) fn unresponsive() -> Self {
+        Self {
+            commands: std_mpsc::channel().0,
+            stop: Arc::default(),
+            generation: 0,
+        }
+    }
+
     /// Starts capturing: the rule is evaluated at once, and then on every change.
     ///
     /// # Errors

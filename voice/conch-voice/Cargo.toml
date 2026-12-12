@@ -64,8 +64,8 @@ wasapi = "=0.26.0"
 winit = { version = "=0.30.13", default-features = false }
 
 [dev-dependencies]
-# The stub conchd the tests talk to is written by hand on tokio's listener.
-tokio = { version = "1.53", default-features = false, features = ["io-util", "net"] }
+# The stub conchd is written by hand on tokio's listener. The Leave deadline test pauses time.
+tokio = { version = "1.53", default-features = false, features = ["io-util", "net", "test-util"] }
 # Without its default feature, as the rest of the tree has it.
 tempfile = { version = "3.27", default-features = false }
 
