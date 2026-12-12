@@ -137,6 +137,9 @@ interface Stub {
   // browser leaves the capture as it was when constrained (it may).
   rids: string[];
   ignoreConstraints: boolean;
+  // The browser LiveKit's getBrowser names (#2752: Firefox's sender does not
+  // hold a lower choice); none by default.
+  browser: string | undefined;
   // When set, the next picker waits for the test to answer it (issue #1659).
   pickGate: Deferred<undefined> | null;
   // Issue #658: the captures made, what each restart was asked for, when set
@@ -281,6 +284,7 @@ const state = vi.hoisted((): Stub => {
     captured: { width: 1920, height: 1080, frameRate: 30 },
     rids: ['q', 'h'],
     ignoreConstraints: false,
+    browser: undefined,
     pickGate: null,
     medias: [],
     restarts: [],
@@ -747,6 +751,7 @@ vi.mock('livekit-client', () => {
       return pending.promise.then(captured);
     },
     getLogger: () => state.logger,
+    getBrowser: () => (state.browser === undefined ? undefined : { name: state.browser }),
     supportsAudioOutputSelection: () => state.outputSelection,
     // The SDK's own setLogLevel persists the level; the adapter must not call it.
     setLogLevel: () => {
@@ -850,6 +855,7 @@ beforeEach(() => {
   state.pending.clear();
   state.owners.clear();
   state.captured = { width: 1920, height: 1080, frameRate: 30 };
+  state.browser = undefined;
   state.medias.length = 0;
   state.restarts.length = 0;
   state.restart = null;
@@ -2584,7 +2590,7 @@ describe('sharing a screen', () => {
   it.each([
     { name: 'frame rate on a static screen', settings: { width: 1920, height: 1080, frameRate: 1 }, quality: { resolution: '1080p', frameRate: 15 }, width: 1920, height: 1080, frameRate: 15 },
     { name: 'resolution on a temporarily smaller window', settings: { width: 640, height: 360, frameRate: 30 }, quality: { resolution: '720p', frameRate: 30 }, width: 1280, height: 720, frameRate: 30 },
-  ] as const)('applies new max constraints when lowering $name', async ({ settings, quality, width, height, frameRate }) => {
+  ] as const)('keeps a live capture\'s cap when lowering $name: the sender alone narrows it', async ({ settings, quality, frameRate }) => {
     const room = await connected();
     await room.pickScreen({ resolution: '1080p', frameRate: 30 });
     await room.publishScreen();
@@ -2592,12 +2598,133 @@ describe('sharing a screen', () => {
     if (track === undefined) throw new Error('no screen track');
     track.settings = settings;
     const apply = vi.spyOn(track.mediaStreamTrack, 'applyConstraints');
+    // A live applyConstraints restarts a portal capture (#2752).
     await room.setShareQuality(quality);
-    expect(apply).toHaveBeenCalledExactlyOnceWith({ width: { max: width }, height: { max: height }, frameRate: { max: frameRate } });
-    apply.mockClear();
+    expect(apply).not.toHaveBeenCalled();
+    expect(track.mediaStreamTrack.getConstraints()).toEqual({ width: { max: 1920 }, height: { max: 1080 }, frameRate: { max: 30 } });
+    expect(track.sender?.parameters.encodings.at(-1)?.maxFramerate).toBe(frameRate);
     track.settings = settings;
     await room.setShareQuality(quality);
     expect(apply).not.toHaveBeenCalled();
+    await room.close();
+  });
+
+  // #2752: each live applyConstraints on a portal capture is a new portal
+  // session and stream, and frames stop meanwhile. A choice above the cap the
+  // capture holds raises it once, keeping any cap already higher; a choice at
+  // or below it never touches the capture again.
+  it('raises a live capture\'s cap only where a choice asks for more, and never lowers it', async () => {
+    const room = await connected();
+    await room.pickScreen({ resolution: '1080p', frameRate: 60 });
+    await room.publishScreen();
+    const track = state.screenTracks[0];
+    if (track === undefined) throw new Error('no screen track');
+    const top = () => track.sender?.parameters.encodings.at(-1)?.maxFramerate;
+    const apply = vi.spyOn(track.mediaStreamTrack, 'applyConstraints');
+    await room.setShareQuality({ resolution: '1080p', frameRate: 30 });
+    expect(top()).toBe(30);
+    await room.setShareQuality({ resolution: '1080p', frameRate: 60 });
+    expect(top()).toBe(60);
+    expect(apply).not.toHaveBeenCalled();
+    // Source at 30 fps raises the size and keeps the 60 fps cap it held.
+    await room.setShareQuality({ resolution: 'source', frameRate: 30 });
+    expect(apply).toHaveBeenCalledExactlyOnceWith({ width: { max: 3840 }, height: { max: 2160 }, frameRate: { max: 60 } });
+    expect(top()).toBe(30);
+    apply.mockClear();
+    for (const quality of [{ resolution: '720p', frameRate: 15 }, { resolution: 'source', frameRate: 60 }, { resolution: '1080p', frameRate: 30 }] as const) {
+      await room.setShareQuality(quality);
+      expect(top()).toBe(quality.frameRate);
+    }
+    expect(apply).not.toHaveBeenCalled();
+    await room.close();
+  });
+
+  it('keeps a live capture\'s uncapped dimensions uncapped, also when another cap rises', async () => {
+    const room = await connected();
+    await room.pickScreen({ resolution: '1080p', frameRate: 30 });
+    await room.publishScreen();
+    const track = state.screenTracks[0];
+    if (track === undefined) throw new Error('no screen track');
+    // A capture held with a size ideal and no size cap, as getDisplayMedia
+    // leaves one.
+    const uncapped = { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { max: 30 } };
+    track.mediaStreamTrack.constraints.push(uncapped);
+    const apply = vi.spyOn(track.mediaStreamTrack, 'applyConstraints');
+    await room.setShareQuality({ resolution: '720p', frameRate: 60 });
+    expect(apply).toHaveBeenCalledExactlyOnceWith({ width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { max: 60 } });
+    apply.mockClear();
+    await room.setShareQuality({ resolution: 'source', frameRate: 15 });
+    expect(apply).not.toHaveBeenCalled();
+    // Nothing capped at all: nothing to raise.
+    track.mediaStreamTrack.constraints.push({});
+    await room.setShareQuality({ resolution: 'source', frameRate: 60 });
+    expect(apply).not.toHaveBeenCalled();
+    await room.close();
+  });
+
+  // The capture is published while Auto's size probe constrains it: the
+  // probe's constraint is exact, and the cap after it is the published
+  // capture's, which only rises (#2752).
+  it('reads whether the capture is sent at each constraint, not once before Auto\'s probe', async () => {
+    state.captured = { width: 2560, height: 1440, frameRate: 60 };
+    const room = await connected();
+    await room.pickScreen({ resolution: '720p', frameRate: 30 });
+    const track = state.screenTracks[0];
+    if (track === undefined) throw new Error('no screen track');
+    const sender = track.sender;
+    track.sender = undefined;
+    const original = track.mediaStreamTrack.applyConstraints;
+    track.mediaStreamTrack.applyConstraints = (constraints) => {
+      track.sender = sender;
+      return original(constraints);
+    };
+    await room.setShareQuality({ resolution: 'auto', frameRate: 30 });
+    expect(track.mediaStreamTrack.constraints).toEqual([
+      { width: { max: 1280 }, height: { max: 720 }, frameRate: { max: 30 } },
+      { width: { max: 3840 }, height: { max: 2160 }, frameRate: { max: 30 } },
+    ]);
+    expect(room.settled({ resolution: 'auto', frameRate: 30 })).toEqual({ resolution: '1080p', frameRate: 30 });
+    await room.close();
+  });
+
+  // A window shared at 720p while it was smaller than 720p is sent unscaled;
+  // when it grows, the sender is fitted again rather than sending it whole
+  // above the choice (#2752).
+  it('fits the sender again when a live capture grows past a lower choice', async () => {
+    vi.useFakeTimers();
+    try {
+      state.ignoreConstraints = true;
+      const room = await connected();
+      await room.pickScreen({ resolution: '1080p', frameRate: 30 });
+      await room.publishScreen();
+      const track = state.screenTracks[0];
+      if (track === undefined) throw new Error('no screen track');
+      track.settings = { width: 640, height: 360, frameRate: 30 };
+      await room.setShareQuality({ resolution: '720p', frameRate: 30 });
+      expect(track.sender?.parameters.encodings.at(-1)?.scaleResolutionDownBy).toBe(1);
+      track.settings = { width: 1920, height: 1080, frameRate: 30 };
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(track.sender?.parameters.encodings.at(-1)).toMatchObject({ maxFramerate: 30, scaleResolutionDownBy: 1.5 });
+      await room.close();
+    } finally {
+      vi.useRealTimers();
+      // Not reset between tests.
+      state.ignoreConstraints = false;
+    }
+  });
+
+  // On Firefox, LiveKit's dynacast restores a layer's publish-time scale when
+  // a viewer takes it again, so the capture itself carries a lower choice.
+  it('caps a live capture to a lower choice on Firefox', async () => {
+    state.browser = 'Firefox';
+    const room = await connected();
+    await room.pickScreen({ resolution: '1080p', frameRate: 30 });
+    await room.publishScreen();
+    const track = state.screenTracks[0];
+    if (track === undefined) throw new Error('no screen track');
+    const apply = vi.spyOn(track.mediaStreamTrack, 'applyConstraints');
+    await room.setShareQuality({ resolution: '720p', frameRate: 15 });
+    expect(apply).toHaveBeenCalledExactlyOnceWith({ width: { max: 1280 }, height: { max: 720 }, frameRate: { max: 15 } });
     await room.close();
   });
 
@@ -2611,15 +2738,16 @@ describe('sharing a screen', () => {
     state.calls.length = 0;
     await room.setShareQuality({ resolution: '720p', frameRate: 15 });
     expect(track.mediaStreamTrack.contentHint).toBe('detail');
+    // The lower choice leaves the capture as capped at pick (#2752); the
+    // sender scales the 3840×2160 capture down to 720p and caps it at 15 fps.
     expect(track.mediaStreamTrack.constraints).toEqual([
       { width: { max: 3840 }, height: { max: 2160 }, frameRate: { max: 60 } },
-      { width: { max: 1280 }, height: { max: 720 }, frameRate: { max: 15 } },
     ]);
     expect(track.sender?.parameters.encodings).toEqual([
-      { rid: 'q', maxBitrate: 100_000, maxFramerate: 5, scaleResolutionDownBy: 4 },
-      { rid: 'h', maxBitrate: 6_000_000, maxFramerate: 15, scaleResolutionDownBy: 1 },
+      { rid: 'q', maxBitrate: 100_000, maxFramerate: 5, scaleResolutionDownBy: 12 },
+      { rid: 'h', maxBitrate: 6_000_000, maxFramerate: 15, scaleResolutionDownBy: 3 },
     ]);
-    expect(state.calls).toEqual(['constrain', 'parameters']);
+    expect(state.calls).toEqual(['parameters']);
     expect(state.published).toEqual(published);
   });
 
@@ -2633,8 +2761,8 @@ describe('sharing a screen', () => {
     { name: '3 encodings, 720p to Source', rids: ['q', 'h', 'f'], from: { resolution: '720p', frameRate: 30 }, to: { resolution: 'source', frameRate: 60 }, want: [q(100_000, 5, 12, 'q'), q(2_000_000, 30, 3, 'h'), q(18_000_000, 60, 1, 'f')] },
     // The middle encoding keeps the 720p layer's rate, not a copy of the top
     // (senderLayers, issue #2556).
-    { name: '3 encodings, Source to 720p', rids: ['q', 'h', 'f'], from: { resolution: 'source', frameRate: 60 }, to: { resolution: '720p', frameRate: 30 }, want: [q(100_000, 5, 4, 'q'), q(2_000_000, 30, 1, 'h'), q(6_000_000, 30, 1, 'f')] },
-    { name: '2 encodings, 1080p to 720p', rids: ['q', 'h'], from: { resolution: '1080p', frameRate: 30 }, to: { resolution: '720p', frameRate: 30 }, want: [q(100_000, 5, 4, 'q'), q(6_000_000, 30, 1, 'h')] },
+    { name: '3 encodings, Source to 720p', rids: ['q', 'h', 'f'], from: { resolution: 'source', frameRate: 60 }, to: { resolution: '720p', frameRate: 30 }, want: [q(100_000, 5, 12, 'q'), q(2_000_000, 30, 3, 'h'), q(6_000_000, 30, 3, 'f')] },
+    { name: '2 encodings, 1080p to 720p', rids: ['q', 'h'], from: { resolution: '1080p', frameRate: 30 }, to: { resolution: '720p', frameRate: 30 }, want: [q(100_000, 5, 6, 'q'), q(6_000_000, 30, 1.5, 'h')] },
   ] as const)('puts the chosen top on the highest encoding: $name', async ({ rids, from, to, want }) => {
     state.captured = { width: 3840, height: 2160, frameRate: 60 };
     state.rids = [...rids];
@@ -2643,7 +2771,8 @@ describe('sharing a screen', () => {
     await room.publishScreen();
     await room.setShareQuality(to);
     const encodings = state.screenTracks[0]?.sender?.parameters.encodings;
-    // The capture is 4K until constrained; its size follows the constraint.
+    // The capture is 4K until constrained; its size follows a constraint that
+    // raises it, and a lower choice is scaled down at the sender (#2752).
     expect(encodings).toEqual(want);
   });
 

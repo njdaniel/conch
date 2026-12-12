@@ -502,9 +502,9 @@ test.describe('Voice options', () => {
     }
   });
 
-  // The sheet turning into the panel above the strip (the window grows) hides
-  // its Close: focus held there moves to a visible control in the panel.
-  test('P2189 focus on the sheet\'s Close moves into the panel when the sheet becomes the anchored panel', async ({ browser }) => {
+  // When the window grows, the sheet turns into the panel above the strip.
+  // Both placements show Close, so it keeps focus through the change.
+  test('P2189 focus stays on Close when the sheet becomes the anchored panel', async ({ browser }) => {
     let p: Someone | undefined;
     try {
       p = await enter(browser, vw, vw.alice, { context: { viewport: { width: 390, height: 520 }, hasTouch: true, isMobile: true } });
@@ -515,25 +515,20 @@ test.describe('Voice options', () => {
       await button.focus();
       await page.keyboard.press('Enter');
       await expect(panel).toHaveClass(/sheet/);
-      await expect(panel.getByRole('button', { name: 'Close' })).toBeFocused();
+      const close = panel.getByRole('button', { name: 'Close' });
+      await expect(close).toBeFocused();
       await page.setViewportSize({ width: 1440, height: 900 });
       await expect(panel).not.toHaveClass(/sheet/);
       await expect(panel).toBeVisible();
-      await expect(async () => {
-        const at = await page.evaluate(() => {
-          const el = document.activeElement;
-          return { inPanel: el?.closest('#voice-options') != null, visible: el instanceof HTMLElement && el.offsetParent !== null, close: el?.classList.contains('voice-options-close') === true };
-        });
-        expect(at, 'focus is on a visible control in the panel').toEqual({ inPanel: true, visible: true, close: false });
-      }).toPass({ timeout: 5000 });
+      await expect(close).toBeInViewport({ ratio: 1 });
+      await expect(close).toBeFocused();
     } finally {
       await p?.close();
     }
   });
 
-  // Watch only has no microphone or camera choices: when the sheet becomes the
-  // anchored panel, focus still lands on an enabled, drawn control (or the
-  // panel itself), never on body or a disabled radio.
+  // Watch only has no microphone or camera choices. Close remains available
+  // and focused when the sheet becomes the anchored panel.
   test('P2189 in Watch only, focus is kept in the panel when the sheet becomes the anchored panel', async ({ browser }) => {
     let p: Someone | undefined;
     try {
@@ -559,21 +554,12 @@ test.describe('Voice options', () => {
       await button.focus();
       await page.keyboard.press('Enter');
       await expect(panel).toHaveClass(/sheet/);
-      await expect(panel.getByRole('button', { name: 'Close' })).toBeFocused();
+      const close = panel.getByRole('button', { name: 'Close' });
+      await expect(close).toBeFocused();
       await page.setViewportSize({ width: 1440, height: 900 });
       await expect(panel).not.toHaveClass(/sheet/);
-      await expect(async () => {
-        const at = await page.evaluate(() => {
-          const el = document.activeElement;
-          return {
-            inPanel: el?.closest('#voice-options') != null,
-            enabled: el instanceof HTMLElement && !el.matches(':disabled'),
-            drawn: el instanceof HTMLElement && (el.offsetParent !== null || el.id === 'voice-options'),
-            close: el?.classList.contains('voice-options-close') === true,
-          };
-        });
-        expect(at, 'focus is on an enabled, drawn control in the panel').toEqual({ inPanel: true, enabled: true, drawn: true, close: false });
-      }).toPass({ timeout: 5000 });
+      await expect(close).toBeInViewport({ ratio: 1 });
+      await expect(close).toBeFocused();
     } finally {
       await p?.close();
     }
