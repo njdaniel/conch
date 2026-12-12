@@ -1379,6 +1379,16 @@ label {
   border-bottom: 0;
 }
 
+:is(.appearance-settings, .notification-settings) > label {
+  display: grid;
+  justify-items: start;
+  gap: var(--s2);
+}
+
+.signout > .actions {
+  gap: var(--s4);
+}
+
 .account-security {
   display: grid;
   gap: var(--s3);
