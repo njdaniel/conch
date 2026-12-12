@@ -362,7 +362,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
   const send = useCallback((body: string, fileIds: readonly number[]): boolean => {
     if (!canWrite || body.trim() === '') return false;
     const nonce = newClientNonce();
-    const pending: Pending = { nonce, body, fileIds, status: 'sending' };
+    const pending: Pending = { nonce, at: new Date().toISOString(), body, fileIds, status: 'sending' };
     sends.update((held) => [...held, pending]);
     void transmit(pending);
     return true;

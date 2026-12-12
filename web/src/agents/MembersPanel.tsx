@@ -1,16 +1,20 @@
 // The right panel: who is here (People, online then offline) and what is
 // running (Agents and Runs, folded to one line when there are none), from
-// the members list joined with the latest roster frame. Every name, task,
-// runtime and model is another person's or agent's text and is rendered as a
-// text node.
-import { useContext, useEffect, useRef, useState } from 'react';
+// the members list joined with the latest roster frame. The open approvals
+// and loaded chat history also show activity for an agent without a session.
+// Every name, task, runtime and model is another person's or agent's text
+// and is rendered as a text node.
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { LeaveDrawer } from '../pageModal';
 import { MemberRow, Members, type MemberControlsProps } from '../Members';
 import { Avatar } from '../Icons';
 import { IdentityMarks } from '../Identity';
 import { ProfileCard } from '../ProfileCard';
+import type { ApprovalV1 } from '../schema/approval';
+import type { MessageV2 } from '../schema/message';
 import type { RunV1 } from '../schema/run';
 import type { SessionV1 } from '../schema/session';
+import { timeOf } from '../time';
 import { ago } from './format';
 import { joinMembers, type Entry } from './join';
 import { RunsList } from './RunsList';
@@ -65,8 +69,10 @@ function SessionRow({ session, runs, now, onOpen }: {
   );
 }
 
-function AgentRow({ entry, expanded, onToggle, sessionRuns, now, onOpen, controls, onProfileDisappear }: {
+function AgentRow({ entry, approval, lastPost, expanded, onToggle, sessionRuns, now, onOpen, controls, onProfileDisappear }: {
   readonly entry: Entry;
+  readonly approval: number | undefined;
+  readonly lastPost: string | undefined;
   readonly expanded: boolean;
   readonly onToggle: () => void;
   readonly sessionRuns: Agents['state']['sessionRuns'];
@@ -77,6 +83,7 @@ function AgentRow({ entry, expanded, onToggle, sessionRuns, now, onOpen, control
 }) {
   const lead = entry.sessions.find((s) => s.status === entry.status);
   const member = controls.members.find((m) => m.principal_id === entry.id);
+  const status = entry.sessions.length === 0 ? 'No session reported' : entry.status === 'offline' ? 'No live session' : entry.status;
   return (
     <MemberRow key={`${String(controls.channel.id)}:${String(entry.id)}`} {...controls} principalId={entry.id} className={`ag-agent state-${entry.state}`} showIdentity={false}
       after={
@@ -99,7 +106,9 @@ function AgentRow({ entry, expanded, onToggle, sessionRuns, now, onOpen, control
       </button>
       <ProfileCard key={controls.channel.id} id={entry.id} person={{ ...entry, role: member?.role, manages: member?.manages, can_decide: member?.can_decide, guest: member?.guest }} avatar={member?.avatar_sha256} viewer={controls.viewer.id} className="ag-name" onDisappear={onProfileDisappear} />{' '}
       <IdentityMarks kind={entry.kind} {...controls.members.find((member) => member.principal_id === entry.id)} />
-      <span className="ag-status">{entry.status}</span>
+      <span className="ag-status">{status}</span>
+      {approval === undefined ? null : <span className="ag-status agent-waiting">waiting for approval #{approval}</span>}
+      {entry.live === 0 && lastPost !== undefined ? <span>last posted {timeOf(lastPost)}</span> : null}
       {entry.sessions.length > 1 ? <span> ({entry.sessions.length} sessions)</span> : null}
       {lead?.outcome_unknown === true ? <span> · outcome unknown</span> : null}
       {lead?.task === undefined ? null : <span> · task: {lead.task}</span>}
@@ -114,7 +123,13 @@ const unavailable: Record<'ended' | 'unavailable', string> = {
 
 type PanelControls = Omit<MemberControlsProps, 'members' | 'refreshMembers'>;
 
-export function MembersPanel({ agents, now, controls }: { readonly agents: Agents; readonly now: number; readonly controls: PanelControls | null }) {
+export function MembersPanel({ agents, now, approvals, lastPosts, controls }: {
+  readonly agents: Agents;
+  readonly now: number;
+  readonly approvals: readonly ApprovalV1[] | undefined;
+  readonly lastPosts: ReadonlyMap<number, Pick<MessageV2, 'created_at'>> | undefined;
+  readonly controls: PanelControls | null;
+}) {
   // A run opens in the centre: a modal drawer closes first.
   const leaveDrawer = useContext(LeaveDrawer);
   const { state, session, members } = agents;
@@ -126,6 +141,17 @@ export function MembersPanel({ agents, now, controls }: { readonly agents: Agent
   const joined = joinMembers(members, state.roster);
   const live = state.link === 'live';
   const memberControls: MemberControlsProps | null = controls === null ? null : { ...controls, members, refreshMembers: agents.refreshMembers };
+  const shownChannel = controls?.channel.id;
+  const pendingByAgent = useMemo(() => {
+    const pending = new Map<number, number>();
+    for (const approval of approvals ?? []) {
+      if (approval.channel_id !== shownChannel) continue;
+      const previous = pending.get(approval.requester_id);
+      if (previous === undefined || approval.id < previous) pending.set(approval.requester_id, approval.id);
+    }
+    return pending;
+  }, [approvals, shownChannel]);
+  const hasActivityWithoutSession = joined.agents.some((a) => a.sessions.length === 0 && (pendingByAgent.has(a.id) || lastPosts?.has(a.id) === true));
 
   // The runs of every unfolded agent's sessions are read when the socket
   // comes back and when a session appears: nothing is replayed.
@@ -186,6 +212,8 @@ export function MembersPanel({ agents, now, controls }: { readonly agents: Agent
                 <AgentRow
                   key={a.id}
                   entry={a}
+                  approval={pendingByAgent.get(a.id)}
+                  lastPost={lastPosts?.get(a.id)?.created_at}
                   expanded={expanded.has(a.id)}
                   onToggle={() => {
                     setExpanded((held) => {
@@ -206,7 +234,7 @@ export function MembersPanel({ agents, now, controls }: { readonly agents: Agent
               ))}
             </ul>
           )}
-          <RunsList agents={agents} />
+          <RunsList agents={agents} hasActivityWithoutSession={hasActivityWithoutSession} />
         </>
       )}
       {state.notice === null ? null : <p role="status">{state.notice}</p>}

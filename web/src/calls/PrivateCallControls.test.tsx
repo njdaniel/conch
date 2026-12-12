@@ -219,14 +219,14 @@ describe('private call controls', () => {
       onRetry={() => undefined} onSignOut={() => undefined} onSignOutEverywhere={() => undefined}
       privateCalls={{ api }} />
     </DmProvider>);
-    expect(screen.queryByRole('button', { name: 'Call' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Call Grace' })).toBeNull();
     emit({ scope: callee, frame: ringing });
     expect(button('Answer')).toBeDefined();
     fireEvent.click(await screen.findByRole('button', { name: /^Grace/ }));
     expect(screen.getAllByRole('button', { name: 'Answer' })).toHaveLength(1);
     expect(api.subscribe).toHaveBeenCalledTimes(1);
     emit({ scope: callee, frame: stopped });
-    expect(button('Call')).toBeDefined();
+    expect(button('Call Grace')).toBeDefined();
     await act(async () => {});
   });
 

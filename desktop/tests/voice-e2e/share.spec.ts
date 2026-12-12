@@ -141,7 +141,10 @@ async function startWatching({ desktop, watcher }: Shared, sound = false): Promi
 // (640×360 to 1280×720) half a second after the repeated 60 fps choice; the
 // sharer's own encodings say whether the sender changed layers or the server
 // did. Wall-clock times line up with the watcher's samples through its
-// performance.timeOrigin, which the file also carries.
+// performance.timeOrigin, which the file also carries. Run 48733199885 settled
+// it: there the watcher kept 640×360, and after the 30 fps and 60 fps choices
+// every layer the sharer sent stopped encoding while the portal log showed a
+// new portal session for each applyConstraints (the sender, not the server).
 interface PublisherRecord {
   readonly wall: number;
   readonly mark?: string;
@@ -232,13 +235,16 @@ async function recordVoiceStates(desktop: Page): Promise<(info: TestInfo) => Pro
   };
 }
 
-async function expectPublisherQuality(desktop: Page, width: number, height: number, fps: number) {
+// The sender is capped at fps. The capture is capped at captureCap, which is
+// fps unless a lower rate was chosen on the live share: that is the sender's
+// alone, and the capture keeps the higher cap it held (#2752).
+async function expectPublisherQuality(desktop: Page, width: number, height: number, fps: number, captureCap = fps) {
   const observed: { publisher: Awaited<ReturnType<typeof screenPublisher>> } = { publisher: null };
   await expect.poll(async () => {
     observed.publisher = await screenPublisher(desktop);
     return observed.publisher;
-  }, { timeout: 10_000, message: `the screen capture and RTP sender apply ${String(width)}×${String(height)} at a ${String(fps)} fps cap` })
-    .toMatchObject({ width, height, captureCap: fps, senderCap: fps });
+  }, { timeout: 10_000, message: `the screen capture (${String(width)}×${String(height)} at a ${String(captureCap)} fps cap) and RTP sender (${String(fps)} fps cap) apply the choice` })
+    .toMatchObject({ width, height, captureCap, senderCap: fps });
   if (observed.publisher === null) throw new Error('the desktop has no screen sender');
   await expect(voice(desktop).getByText('The share quality could not be changed on this capture.')).toHaveCount(0);
   return observed.publisher;
@@ -288,14 +294,22 @@ for (const preset of [
             }, { timeout: 10_000, message: 'reselecting 60 fps reached the live sender' }).toBeGreaterThan(before.senderUpdates);
             expect(repeated.trackId).toBe(before.trackId);
             expect(repeated.constraintCalls, 'reselecting the same caps does not constrain the portal capture again').toBe(before.constraintCalls);
+            // Going down to 30 fps and back is the sender's alone: Chromium
+            // meets a live applyConstraints on a portal capture with a new
+            // portal session and stream, and two in a row stalled the
+            // watcher for 2.1 s (#2752).
             publisher.mark('select 30 fps');
             await rate.selectOption('30');
             await expect(voice(desktop).getByText(/Asked source size · 30 fps/)).toBeVisible();
-            expect((await expectPublisherQuality(desktop, width, height, 30)).trackId).toBe(before.trackId);
+            const lower = await expectPublisherQuality(desktop, width, height, 30, fps);
+            expect(lower.trackId).toBe(before.trackId);
+            expect(lower.constraintCalls, 'a lower frame rate does not constrain the portal capture').toBe(before.constraintCalls);
             publisher.mark('select 60 fps');
             await rate.selectOption('60');
             await expect(voice(desktop).getByText(/Asked source size · 60 fps/)).toBeVisible();
-            expect((await expectPublisherQuality(desktop, width, height, 60)).trackId).toBe(before.trackId);
+            const back = await expectPublisherQuality(desktop, width, height, 60);
+            expect(back.trackId).toBe(before.trackId);
+            expect(back.constraintCalls, 'returning to the held 60 fps cap does not constrain the portal capture').toBe(before.constraintCalls);
             await new Promise((resolve) => setTimeout(resolve, 5_000));
           })()]);
         } finally {
@@ -407,6 +421,9 @@ test.describe('share audio', () => {
         patternTone.check();
         return Math.max(...(await readShareTones(watcher, 600)).map(({ share }) => share.pattern));
       }, { timeout: 20_000, message: 'the share audio contains the playback tone' }).toBeGreaterThan(0.01);
+      // Each window carries its time and the watcher's inbound audio counters
+      // (#2752): run 48704181674 lost the share's sound and the returned
+      // microphone together for about a second, and they say which side.
       const windows = await readShareTones(watcher, 6_000);
       const peakLeakage = Math.max(...windows.map(returnedToneFraction));
       await writeFile(info.outputPath('tone-measurement.json'), JSON.stringify({ windows, peakLeakage }, null, 2));

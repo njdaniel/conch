@@ -1379,6 +1379,47 @@ label {
   border-bottom: 0;
 }
 
+.account-security {
+  display: grid;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.account-security > h3 {
+  margin: 0;
+}
+
+/* The account entries in Settings share a disclosure cue tied to the
+   state announced by each button. */
+.drawer .recovery-settings {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.drawer :is(.change-name, .password-settings, .recovery-settings, .signins) > button[aria-expanded] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  width: 100%;
+  text-align: start;
+}
+
+.drawer :is(.change-name, .password-settings, .recovery-settings, .signins) > button[aria-expanded]::after {
+  content: '';
+  flex: none;
+  width: 0.5em;
+  height: 0.5em;
+  margin-inline-end: var(--s1);
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+}
+
+.drawer :is(.change-name, .password-settings, .recovery-settings, .signins) > button[aria-expanded='true']::after {
+  transform: rotate(225deg);
+}
+
 .sound-settings > label {
   display: flex;
   align-items: center;
@@ -2300,6 +2341,11 @@ label {
   box-shadow: var(--shadow);
 }
 
+.actions-menu.opens-up {
+  top: auto;
+  bottom: 100%;
+}
+
 .actions-menu [role='menuitem'] {
   justify-content: flex-start;
   background: transparent;
@@ -3052,6 +3098,14 @@ label {
 
 .state-stale > .member-details > .ag-status::before,
 .state-stale > .ag-status::before {
+  background: var(--warn);
+}
+
+.ag-agent > .ag-status.agent-waiting {
+  color: var(--warn);
+}
+
+.ag-agent > .ag-status.agent-waiting::before {
   background: var(--warn);
 }
 
@@ -3939,10 +3993,10 @@ label {
 
 /* Voice options is a panel over the page, above the voice section (issue
    #2189), so opening it moves nothing under it. Fixed, so the dock's own
-   scroll does not clip it; VoicePanel sets --vo-left, --vo-width and
-   --vo-bottom from the section's box. Taller than the room above the section,
-   it scrolls inside itself. The desktop uses the same panel and places it
-   against its toggle's controls row (issue #2195). */
+   scroll does not clip it; VoicePanel measures the room between the dock
+   and the top bar (issue #2693). Taller than the available room, it scrolls
+   inside itself. The desktop uses the same panel and also keeps its toggle's
+   controls row clear (issue #2195). */
 .voice-options.popover:not([hidden]) {
   position: fixed;
   left: var(--vo-left, 0);
@@ -3950,8 +4004,7 @@ label {
   z-index: 20;
   box-sizing: border-box;
   width: var(--vo-width, 100%);
-  max-height: calc(100vh - var(--vo-bottom, 0px) - var(--s2));
-  max-height: calc(100dvh - var(--vo-bottom, 0px) - var(--s2));
+  max-height: calc(var(--vo-room) - var(--s2));
   overflow-y: auto;
   /* At either end of its scroll, a wheel or touch does not move the page,
      which would move the open panel. */
@@ -3963,14 +4016,17 @@ label {
   box-shadow: 0 -4px 16px rgb(0 0 0 / 0.25);
 }
 
-.voice-options-close {
-  display: none;
+.voice-options-head {
+  display: flex;
+  flex: 0 0 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
 }
 
-.voice-options:is(.sheet, .native) .voice-options-close {
-  display: block;
-  flex-basis: auto;
-  margin-left: auto;
+.voice-options-head h2 {
+  margin: 0;
+  font-size: 1rem;
 }
 
 .voice-options.sheet:not([hidden]) {
@@ -3993,7 +4049,7 @@ label {
   left: var(--vo-left, 0);
   bottom: calc(var(--vo-bottom, 0px) + var(--s1));
   width: min(var(--vo-width, 100%), 100% - var(--vo-left, 0px));
-  max-height: calc(var(--vo-room, 0px) - var(--s2));
+  max-height: calc(var(--vo-room) - var(--s2));
   overflow-wrap: anywhere;
 }
 
@@ -6120,9 +6176,25 @@ button.link {
     display: none;
   }
 
+  /* A mouse can be the primary pointer on a phone layout with touch. */
+  .lobby.phone .talk-focus-warning button {
+    min-width: max(44px, 2.75rem);
+    min-height: max(44px, 2.75rem);
+  }
+
+  @media (min-height: 561px) {
+    /* A wrapped channel heading and audience line can leave less than 6rem
+       for the log above the compact strip's talk-key warning. Let the log
+       give up that space so the composer still fits (issue #2774). */
+    .lobby.phone.in-voice .centre:has(> .stage:empty) .conversation-feed > .log-wrap {
+      min-height: 4rem;
+    }
+  }
+
   /* In voice it keeps 44 px controls in one row (issue #1028): where voice is
-     (a button to the Voice view), Hold to talk, Mute and Leave voice. This
-     fits in a 64 px strip. The talk-key warning adds one line for mouse users
+     (a button to the Voice view), Hold to talk or the microphone level, the
+     mode switch, Mute and Leave voice. This fits in a 64 px strip. The
+     talk-key warning adds one line for mouse users
      until dismissed. The log gives up space to keep the composer in view.
      The notes and Voice options are kept, hidden, for the Voice view.
      The row is as wide as the window, never its content: Hold to talk gives
@@ -6139,23 +6211,27 @@ button.link {
   }
 
   .voice.strip .voice-row {
+    --strip-gap: 0.2rem;
+    --strip-talk-width: 2.75rem;
+    --strip-controls-basis: calc(var(--strip-talk-width) + 3 * (2.75rem + var(--strip-gap)));
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.2rem;
+    gap: var(--strip-gap);
+  }
+
+  .voice.strip .voice-row:has(> .voice-controls > .open-mic) {
+    --strip-talk-width: 3rem;
   }
 
   /* The basis is the controls at their least: Hold to talk's 2.75rem and
      three 2.75rem buttons, or the level's 3rem, with the gaps between. So the
      row wraps exactly when they would otherwise leave it. */
   .voice.strip .voice-controls {
-    flex: 1 1 11.6rem;
+    flex: 1 1 var(--strip-controls-basis);
     flex-wrap: nowrap;
+    gap: var(--strip-gap);
     width: auto;
     min-width: 0;
-  }
-
-  .voice.strip .voice-controls:has(> .open-mic) {
-    flex-basis: 11.85rem;
   }
 
   /* Its words wrap onto a second line, below the button's clipped edge,
@@ -6166,7 +6242,7 @@ button.link {
     flex-wrap: wrap;
     align-content: flex-start;
     row-gap: 0;
-    min-width: 2.75rem;
+    min-width: var(--strip-talk-width);
     height: 2.75rem;
     overflow: hidden;
     padding-block: 0;
@@ -6191,10 +6267,12 @@ button.link {
 
   /* With the open microphone the slot is the icon and the level: its words
      are only read out (as .vh), and the meter keeps at least 2.25rem, so it is
-     never pushed out of the slot and clipped. */
+     never pushed out of the slot and clipped. Its padding is part of the
+     3rem slot reserved in the controls' basis. */
   .voice.strip .open-mic {
+    box-sizing: border-box;
     flex: 1 1 auto;
-    min-width: 3rem;
+    min-width: var(--strip-talk-width);
     min-height: 2.75rem;
     padding-inline: 0.25rem;
   }
@@ -6218,10 +6296,11 @@ button.link {
 
   /* With the camera on the state line is the glyph and "Camera on", which a
      wide font (DejaVu Sans, on CI) sets about 100 px across: a little more of
-     the row, and less padding, so that it fits at 320 px. At 37% a long
-     channel name and the controls at their least still share one row there. */
+     the row, and less padding, so that it fits at 320 px. Cap the share at
+     37% and leave room for the controls and gap even with the wider open-mic
+     slot (issue #2774). */
   .voice.strip .voice-open.has-camera {
-    max-width: 37%;
+    max-width: min(37%, calc(100% - var(--strip-controls-basis) - var(--strip-gap)));
     padding-inline: 0.35rem;
     /* Close enough that "Camera on", "Sending" and the channel fit the
        button's 2.75rem, so it does not grow while sending (issue #2691). */
@@ -6613,8 +6692,8 @@ button.link {
   }
 }
 
-/* A short landscape phone has a one-row call head, so the portrait two-row
-   offset would leave the focused tile too low. */
+/* Most short landscape phones have a one-row call head, so the portrait
+   two-row offset would leave the focused tile too low. */
 @media (max-width: 699px) and (max-height: 560px) and (orientation: landscape) {
   .call-grid > li {
     scroll-margin-top: 3.5rem;
@@ -6712,6 +6791,24 @@ button.link {
 
   .centre:has(> .stage:not(:empty)) .call-grid > .main > .watched-share .share-frame video {
     max-height: calc(18vh - 1rem);
+  }
+
+  /* On the smallest landscape phones the call buttons can wrap below the
+     heading (#2769). Scroll the head with the tiles to give the focused
+     player the space between the top bar and the sticky navigation. */
+  @media (max-width: 600px) and (max-height: 360px) {
+    .lobby.phone.view-voice .stage:has(> .call-view:not(.compact, .call-single-share) > .call-grid.focus > .main > .watched-share) {
+      box-sizing: border-box;
+      max-height: calc(var(--app-height, 100dvh) - var(--notice-h, 0px) - var(--voice-stage-insets, 55dvh));
+
+      & > .call-view > .call-head {
+        position: static;
+      }
+
+      & > .call-view > .call-grid > .main {
+        scroll-margin-top: 0;
+      }
+    }
   }
 }
 
@@ -8633,17 +8730,24 @@ button.link {
   border: 0;
   border-left: 3px solid transparent;
 }
-.dm-name, .dm-header h2 { overflow-wrap: anywhere; min-width: 0; }
+.dm-name { overflow-wrap: anywhere; min-width: 0; }
 .dm-route, .dm-view, .dm-transcript { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
-.dm-back { align-self: start; margin: var(--s2) var(--s3); }
-.dm-call-controls { padding: 0 var(--s3) var(--s2); }
-.dm-call-controls > p:empty { margin: 0; }
+.dm-call-details { position: relative; padding-inline: var(--s3); }
 .dm-call-controls ul { max-height: 7rem; overflow-y: auto; }
 .private-call-actions[hidden] { display: none; }
-.dm-header { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding-inline: var(--s3); }
-.dm-log { flex: 1; overflow-y: auto; padding-inline: var(--s3); }
+.dm-header { display: flex; align-items: center; gap: var(--s2); padding: var(--s1) var(--s3); }
+.dm-header h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-header .avatar, .dm-back, .dm-search-button, .dm-call .icon { flex-shrink: 0; }
+.dm-header .dm-call { max-width: 45%; margin-inline-start: auto; }
+.dm-call span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-archived { margin: 0 var(--s3) var(--s1); }
+/* Keep the shared message line's absolutely positioned .vh text in this scroller. */
+.dm-log { position: relative; flex: 1; overflow-y: auto; padding-inline: var(--s3); }
 .dm-log ol { list-style: none; margin: 0; padding: 0; }
 .dm-body { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0.15rem 0; }
+.dm-message .msg-head { flex-wrap: nowrap; }
+.dm-message .msg-head .author { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-message .msg-head time { flex-shrink: 0; white-space: nowrap; }
 .dm-message.pending { opacity: 0.8; }
 .dm-search, .dm-file { overflow-wrap: anywhere; }
 .dm-search { padding-inline: var(--s3); }
@@ -8676,7 +8780,8 @@ button.link {
 @media (max-width: 699px) {
   .dm-row { border: 1px solid transparent; border-radius: var(--radius); }
   .dm-row .dm-open { border-left: 0; }
-  .dm-row button, .dm-back { min-height: 2.75rem; }
+  .dm-row button, .dm-header button { min-height: 2.75rem; min-width: 2.75rem; }
+  .dm-header .avatar { display: none; }
   .dm-composer .composer-box > :is(textarea, button) { min-height: 44px; }
   .dm-composer .composer-box > button { min-width: 44px; }
   .ag-person:has(> .dm-message-action) { column-gap: var(--s1); }

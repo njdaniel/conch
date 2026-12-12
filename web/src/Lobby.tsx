@@ -116,6 +116,7 @@ export function Lobby({
   onUnauthorized,
   onAddPerson,
   account,
+  accountSecurity,
   appearance,
   signIns,
   report,
@@ -194,8 +195,9 @@ export function Lobby({
   // The console's Members section asks for the member-link panel (issue
   // #1020, "Add a person"): Settings closes, then the page opens it.
   readonly onAddPerson?: () => void;
-  // The caller's standing and own account settings, in Settings.
+  // The caller's standing and preferences, in Settings.
   readonly account?: ReactNode;
+  readonly accountSecurity?: ReactNode;
   readonly appearance?: ReactNode;
   // "Your sign-ins" (issue #496), in Settings. Ending this browser's own
   // sign-in is signing out, so the section is handed endThis, which asks the
@@ -550,11 +552,18 @@ export function Lobby({
     if (!over.current.over || over.current.blocked) return;
     const at = document.activeElement;
     if (at !== null && at !== document.body && at.closest('[inert]') === null) return;
-    membersBody.current?.focus();
+    membersBody.current?.focus({ preventScroll: true });
   }, []);
   // The channel the drawer was opened on, by id: a rename keeps it. A channel
   // shown that the list does not hold (yet) is no change; none shown is null.
   const shownChannel = channels.selected === null ? null : (channels.channels.find((c) => c.name === channels.selected)?.id ?? undefined);
+  const membersPanel = useRef<HTMLElement>(null);
+  // The column stays mounted across channels and while the drawer is closed.
+  // Start at the first row when a channel or the panel opens (issue #2703).
+  useLayoutEffect(() => {
+    const scroller = membersPanel.current;
+    if (panelOpen && scroller !== null) scroller.scrollTop = 0;
+  }, [panelOpen, shownChannel]);
   const openedOn = useRef<number | null>(null);
   const wasOver = useRef(false);
   useEffect(() => {
@@ -562,7 +571,7 @@ export function Lobby({
     wasOver.current = membersOver;
     if (entered) {
       openedOn.current = shownChannel ?? null;
-      membersBody.current?.focus();
+      membersBody.current?.focus({ preventScroll: true });
     } else if (membersOver) recoverFocus();
     else if (membersClosed.current) {
       membersClosed.current = false;
@@ -910,7 +919,7 @@ export function Lobby({
               </div>
             </section>
           </main>
-          <aside aria-label="Members panel" className="panel">
+          <aside ref={membersPanel} aria-label="Members panel" className="panel">
             <div
               ref={membersBody}
               id="members-body"
@@ -1000,9 +1009,15 @@ export function Lobby({
               </span>
             </p>
             {account}
-            {signIns?.((label, mark) => {
-              setConfirming({ kind: 'here', label, mark });
-            })}
+            {accountSecurity == null && signIns === undefined ? null : (
+              <section aria-labelledby="account-security-heading" className="account-security">
+                <h3 id="account-security-heading">Account and security</h3>
+                {accountSecurity}
+                {signIns?.((label, mark) => {
+                  setConfirming({ kind: 'here', label, mark });
+                })}
+              </section>
+            )}
           </section>
           {appearance}
           {admin === undefined || admin === null ? null : (
