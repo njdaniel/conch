@@ -608,6 +608,10 @@ func hostileServer(t *testing.T, ok, whoamiOK bool) *httptest.Server {
 			write(w, http.StatusOK, schema.ListApprovalsResponseV1{Approvals: []schema.ApprovalV1{
 				{ID: 1, State: schema.ApprovalState(hostile), Title: hostile, Body: hostile, RequesterID: 42, Deadline: ts},
 			}})
+		case "GET /v1/approvals/1":
+			write(w, http.StatusOK, schema.GetApprovalResponseV1{Approval: schema.ApprovalV1{ID: 1, State: schema.ApprovalStatePending, Options: []schema.Option{
+				{ID: "approve", Label: hostile, Kind: schema.OptionKindApprove}, {ID: "reject", Label: hostile, Kind: schema.OptionKindReject},
+			}}})
 		case "POST /v1/approvals/1/decisions":
 			write(w, http.StatusCreated, schema.CastDecisionResponseV1{State: schema.ApprovalState(hostile), Decision: schema.Decision{PrincipalID: 42, OptionID: "approve", Reason: hostile}})
 		case "POST /v2/channels/general/files":

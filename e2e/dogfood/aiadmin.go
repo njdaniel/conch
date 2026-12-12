@@ -387,7 +387,13 @@ func announcementApprovalPath(ctx context.Context, proc *conchdProc, client *mcp
 		if err := waitNtfyTitle(ntfy, strconv.FormatInt(id, 10)); err != nil {
 			return fmt.Errorf("notify set_channel_posting approval %d: %w", id, err)
 		}
-		if _, err := human.run("", "approve", "--option", step.option, "--reason", "dogfood", strconv.FormatInt(id, 10)); err != nil {
+		// conch approve casts only an approve-kind option and conch reject
+		// only a reject-kind one (#2729), so "refuse" goes through reject.
+		verb := "approve"
+		if step.option == "refuse" {
+			verb = "reject"
+		}
+		if _, err := human.run("", verb, "--option", step.option, "--reason", "dogfood", strconv.FormatInt(id, 10)); err != nil {
 			return err
 		}
 		if step.option == "refuse" {
