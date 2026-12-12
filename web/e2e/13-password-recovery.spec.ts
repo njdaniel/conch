@@ -184,5 +184,9 @@ test('a member generates recovery codes, resets a forgotten password and signs i
   await recovery.getByRole('button', { name: 'Back to sign in' }).click();
   await signInWithPassword(recovery, name, newPassword);
   await expect(statusLine(recovery)).toContainText('Connected');
-  await expect(recovery.getByLabel('Conversation').getByText(/Your password was reset with a recovery code/)).toBeVisible();
+  const summary = recovery.getByText('Password reset', { exact: true });
+  const notice = recovery.getByLabel('Conversation').locator('.account-notice').filter({ has: summary });
+  await expect(notice.getByText('Password reset', { exact: true })).toBeVisible();
+  await notice.getByRole('button', { name: 'Details' }).tap();
+  await expect(notice.getByText(/Your password was reset with a recovery code/)).toBeVisible();
 });

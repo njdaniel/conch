@@ -13,7 +13,7 @@
 // made the link and nothing about anyone else. The text is the page's own,
 // the name is shown as text (never as markup).
 // Recovery requests also leave an account notice for eligible operators.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useState } from 'react';
 import * as api from './api';
 import { dateTimeOf } from './time';
 import type { AccountNoticeV1 } from './schema/signin';
@@ -82,6 +82,32 @@ export function useAccountNotices(enabled: boolean, onUnauthorized: () => void):
   return { notices, line, dismiss };
 }
 
+// A password notice in the phone conversation starts with a one-line summary.
+// The same full text and Dismiss button are available in Details and in Settings.
+function AccountNotice({ notice, dismiss }: { readonly notice: AccountNoticeV1; readonly dismiss: (id: number) => void }) {
+  const detailsId = useId();
+  const [expanded, setExpanded] = useState(false);
+  const summary = notice.kind === 'password_set_by_link' ? 'Password set by link'
+    : notice.kind === 'password_reset_with_recovery_code' ? 'Password reset'
+    : null;
+  return (
+    <div role="status" className="banner destination account-notice">
+      {summary === null ? null : (
+        <div className="account-notice-summary">
+          <p>{summary}</p>
+          <button type="button" aria-expanded={expanded} aria-controls={detailsId} onClick={() => { setExpanded((open) => !open); }}>
+            Details
+          </button>
+        </div>
+      )}
+      <div id={detailsId} className="account-notice-body">
+        <p>{noticeText(notice)}</p>
+        <button type="button" onClick={() => { dismiss(notice.id); }}>Dismiss</button>
+      </div>
+    </div>
+  );
+}
+
 // AccountNotices lists the notices, each with a Dismiss button, and renders
 // nothing when there are none.
 export function AccountNotices({ state }: { readonly state: AccountNoticesState }) {
@@ -89,17 +115,7 @@ export function AccountNotices({ state }: { readonly state: AccountNoticesState 
   return (
     <>
       {state.notices.map((notice) => (
-        <div key={notice.id} role="status" className="banner destination account-notice">
-          <p>{noticeText(notice)}</p>
-          <button
-            type="button"
-            onClick={() => {
-              state.dismiss(notice.id);
-            }}
-          >
-            Dismiss
-          </button>
-        </div>
+        <AccountNotice key={notice.id} notice={notice} dismiss={state.dismiss} />
       ))}
       {state.line === null ? null : (
         <p className="hint" role="status">

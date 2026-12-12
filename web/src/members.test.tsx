@@ -125,6 +125,7 @@ it('shows the same Message button, with its tooltip, for a person in both member
 
   const channelPeople = screen.getByRole('list', { name: /^Offline/ });
   const communityPeople = screen.getByRole('region', { name: 'Community members' });
+  fireEvent.click(within(communityPeople).getByRole('button', { name: 'Community members' }));
   for (const list of [channelPeople, communityPeople]) {
     const button = await within(list).findByRole('button', { name: 'Message avery' });
     expect(button.getAttribute('title')).toBe('Message avery');
@@ -154,7 +155,9 @@ function renderBothLists(snapshot: DmApi['snapshot']) {
       <CommunityMembers viewer={2} channelIds="1" onUnauthorized={onUnauthorized} />
     </DmProvider>,
   );
-  return [screen.getByRole('list', { name: /^Offline/ }), screen.getByRole('region', { name: 'Community members' })] as const;
+  const communityPeople = screen.getByRole('region', { name: 'Community members' });
+  fireEvent.click(within(communityPeople).getByRole('button', { name: 'Community members' }));
+  return [screen.getByRole('list', { name: /^Offline/ }), communityPeople] as const;
 }
 
 function expectHeld(list: HTMLElement) {
@@ -787,7 +790,9 @@ describe('a person profile card', () => {
     const changed = people.map((person) => person.id === 2 ? { ...person, state: 'online' as const, live: 2 } : person);
     view.rerender(<Members {...demoted} people={changed} />);
     expect(within(screen.getByRole('dialog', { name: 'ada' })).getByText('online (2 sessions)')).toBeDefined();
-    expect(within(screen.getByRole('list', { name: 'Online — 1' })).getByRole('button', { name: 'ada' })).toBeDefined();
+    const onlineList = within(screen.getByRole('list', { name: 'Online — 1' }));
+    expect(onlineList.getByTitle('(2 sessions)').textContent).toBe('(2 sessions)');
+    expect(onlineList.getByRole('button', { name: 'ada' })).toBeDefined();
   });
 
   it.each(['removed', 'hidden'])('closes and focuses People when the person is %s', () => {
