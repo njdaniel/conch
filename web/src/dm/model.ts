@@ -46,6 +46,7 @@ export const revisionOf = (messages: readonly DMMessageV1[], floor: number): num
 // and the author's own copy of the stored message carries it back to settle the entry.
 export interface Pending {
   readonly nonce: string;
+  readonly at: string;
   readonly body: string;
   readonly fileIds: readonly number[];
   readonly status: 'sending' | 'failed' | 'unconfirmed';

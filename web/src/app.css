@@ -2341,6 +2341,11 @@ label {
   box-shadow: var(--shadow);
 }
 
+.actions-menu.opens-up {
+  top: auto;
+  bottom: 100%;
+}
+
 .actions-menu [role='menuitem'] {
   justify-content: flex-start;
   background: transparent;
@@ -8603,17 +8608,24 @@ button.link {
   border: 0;
   border-left: 3px solid transparent;
 }
-.dm-name, .dm-header h2 { overflow-wrap: anywhere; min-width: 0; }
+.dm-name { overflow-wrap: anywhere; min-width: 0; }
 .dm-route, .dm-view, .dm-transcript { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
-.dm-back { align-self: start; margin: var(--s2) var(--s3); }
-.dm-call-controls { padding: 0 var(--s3) var(--s2); }
-.dm-call-controls > p:empty { margin: 0; }
+.dm-call-details { position: relative; padding-inline: var(--s3); }
 .dm-call-controls ul { max-height: 7rem; overflow-y: auto; }
 .private-call-actions[hidden] { display: none; }
-.dm-header { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding-inline: var(--s3); }
-.dm-log { flex: 1; overflow-y: auto; padding-inline: var(--s3); }
+.dm-header { display: flex; align-items: center; gap: var(--s2); padding: var(--s1) var(--s3); }
+.dm-header h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-header .avatar, .dm-back, .dm-search-button, .dm-call .icon { flex-shrink: 0; }
+.dm-header .dm-call { max-width: 45%; margin-inline-start: auto; }
+.dm-call span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-archived { margin: 0 var(--s3) var(--s1); }
+/* Keep the shared message line's absolutely positioned .vh text in this scroller. */
+.dm-log { position: relative; flex: 1; overflow-y: auto; padding-inline: var(--s3); }
 .dm-log ol { list-style: none; margin: 0; padding: 0; }
 .dm-body { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0.15rem 0; }
+.dm-message .msg-head { flex-wrap: nowrap; }
+.dm-message .msg-head .author { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-message .msg-head time { flex-shrink: 0; white-space: nowrap; }
 .dm-message.pending { opacity: 0.8; }
 .dm-search, .dm-file { overflow-wrap: anywhere; }
 .dm-search { padding-inline: var(--s3); }
@@ -8646,7 +8658,8 @@ button.link {
 @media (max-width: 699px) {
   .dm-row { border: 1px solid transparent; border-radius: var(--radius); }
   .dm-row .dm-open { border-left: 0; }
-  .dm-row button, .dm-back { min-height: 2.75rem; }
+  .dm-row button, .dm-header button { min-height: 2.75rem; min-width: 2.75rem; }
+  .dm-header .avatar { display: none; }
   .dm-composer .composer-box > :is(textarea, button) { min-height: 44px; }
   .dm-composer .composer-box > button { min-width: 44px; }
   .ag-person:has(> .dm-message-action) { column-gap: var(--s1); }
