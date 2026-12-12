@@ -154,7 +154,7 @@ for (const [size, options, phone] of removeSizes) {
     await channelButton(page, channel).click();
     if (phone) {
       await showView(page, 'Chat');
-      const members = page.getByRole('button', { name: 'Members' });
+      const members = page.getByRole('button', { name: 'Members', exact: true });
       if ((await members.getAttribute('aria-expanded')) !== 'true') await members.tap();
     }
     const press = async (locator: Locator) => (phone ? locator.tap() : locator.click());

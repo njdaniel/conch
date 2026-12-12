@@ -939,7 +939,7 @@ label {
 
 .areas {
   display: grid;
-  grid-template-columns: 15rem minmax(0, 1fr) 17rem;
+  grid-template-columns: 15rem minmax(0, 1fr) 18rem;
   min-height: 0;
 }
 
@@ -1299,7 +1299,7 @@ label {
 }
 
 .panel {
-  padding: var(--s4);
+  padding: var(--s4) var(--s2);
   border-left: 1px solid var(--border);
 }
 
@@ -2910,6 +2910,11 @@ label {
   padding: 0;
 }
 
+/* Let the first People row use the panel's full width below Close. */
+.ag-panel > ul {
+  clear: right;
+}
+
 .ag-panel li {
   padding: 0.2rem 0;
   overflow-wrap: anywhere;
@@ -2923,7 +2928,6 @@ label {
   font-weight: 600;
 }
 
-.ag-person,
 .ag-agent {
   display: flex;
   flex-wrap: wrap;
@@ -2931,8 +2935,112 @@ label {
   gap: 0 var(--s2);
 }
 
-.member-details {
-  display: contents;
+.ag-panel .ag-person.member-row {
+  --member-action-space: 0px;
+  --member-name-line: 2.25rem;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: minmax(var(--member-name-line), auto) auto;
+  align-items: center;
+  column-gap: var(--s2);
+  padding-right: 0;
+}
+
+.ag-person > .member-name {
+  min-width: 0;
+  margin-inline-end: var(--member-action-space);
+}
+
+.ag-person .ag-name,
+.ag-person .ag-name > .profile-card-name {
+  max-width: 100%;
+}
+
+.ag-person .ag-name > .profile-card-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-person > :is(.member-details, .member-confirm, .member-line) {
+  grid-column: 1 / -1;
+}
+
+.ag-person > .member-details {
+  grid-row: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.0625rem;
+  min-width: 0;
+  font-size: 0.6875rem;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+/* Fit presence and full badge labels on a single line at 320px. The optional
+   session count uses the space left on the detail line. */
+.member-details > :is(.ag-status, .identity-mark) {
+  flex: none;
+}
+
+.member-details > .identity-mark {
+  padding-inline: 0.0625rem;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.member-details > .member-sessions {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: max-content;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A channel member row keeps Message at its top right, out of the flow, in
+   space the row reserves beside its menu: the row is as tall as without it,
+   and its arrival moves nothing (issue #2702). Both controls stay at the
+   edge while the name truncates and the details use the full line below. */
+.ag-panel .ag-person.has-actions,
+.ag-panel .ag-person:has(> .dm-message-action) {
+  --member-action-space: 2.75rem;
+}
+
+.ag-panel .ag-person.has-actions:has(> .dm-message-action) {
+  --member-action-space: 5.5rem;
+}
+
+.ag-person > .message-menu { right: 0; }
+.ag-person > .dm-message-action { display: contents; }
+.ag-person > .dm-message-action > button {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 2.25rem;
+  padding: 0 var(--s2);
+}
+.ag-person.has-actions > .dm-message-action > button { right: 2.75rem; }
+.ag-person > .dm-message-action > [role='alert'] { grid-column: 1 / -1; }
+
+@media (max-width: 699px) {
+  .ag-panel .ag-person.member-row {
+    --member-name-line: 2.75rem;
+    padding-block: 0;
+  }
+
+  /* Keep the name, presence and badges on two lines beside touch targets. */
+  .ag-person > .dm-message-action > button { width: 2.75rem; }
+}
+
+.community-members-toggle {
+  padding-inline: var(--s1);
+  border-color: transparent;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
 }
 
 .ag-agent > .avatar {
@@ -3079,6 +3187,12 @@ label {
   margin-right: 0.3rem;
   border-radius: 50%;
   background: var(--muted);
+}
+
+.member-details > .ag-status::before {
+  width: 0.375rem;
+  height: 0.375rem;
+  margin-right: 0.1875rem;
 }
 
 .state-online > .member-details > .ag-status,
@@ -5599,6 +5713,10 @@ button.link {
    top bar's buttons show their icons, their names hidden but still read out;
    the voice strip wraps. */
 @media (max-width: 699px) {
+  .panel {
+    width: min(22rem, 90vw);
+  }
+
   .areas,
   .areas.side-closed {
     grid-template-columns: minmax(0, 1fr);
@@ -8678,24 +8796,6 @@ button.link {
    (issue #2702): the button's own size, unseen. */
 .dm-message-held { visibility: hidden; }
 
-/* A channel member row keeps Message at its top right, out of the flow, in
-   space the row reserves beside its menu: the row is as tall as without it,
-   and its arrival moves nothing (issue #2702). Both controls stay at the
-   edge when the name, presence or badges wrap. */
-.ag-person:has(> .dm-message-action) { padding-right: 2.75rem; }
-.ag-person.has-actions:has(> .dm-message-action) { padding-right: 5.5rem; }
-.ag-person:has(> .dm-message-action) > .message-menu { right: 0; }
-.ag-person > .dm-message-action { display: contents; }
-.ag-person > .dm-message-action > button {
-  position: absolute;
-  top: 0;
-  right: 0;
-  width: 2.25rem;
-  padding: 0 var(--s2);
-}
-.ag-person.has-actions > .dm-message-action > button { right: 2.75rem; }
-.ag-person > .dm-message-action > [role='alert'] { flex-basis: 100%; }
-
 @media (max-width: 699px) {
   .dm-row { border: 1px solid transparent; border-radius: var(--radius); }
   .dm-row .dm-open { border-left: 0; }
@@ -8703,19 +8803,6 @@ button.link {
   .dm-header .avatar { display: none; }
   .dm-composer .composer-box > :is(textarea, button) { min-height: 44px; }
   .dm-composer .composer-box > button { min-width: 44px; }
-  .ag-person:has(> .dm-message-action) { column-gap: var(--s1); }
-  /* Let presence and badges wrap beside the profile button and its touch
-     target when Message takes a second column of actions. */
-  .ag-person:has(> .dm-message-action) > .member-details {
-    display: flex;
-    flex: 1;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0 var(--s1);
-  }
-  .ag-person:has(> .dm-message-action) > .member-details > * { white-space: nowrap; }
-  .ag-person:has(> .dm-message-action) .ag-status::before { content: none; }
-  .ag-person > .dm-message-action > button { width: 2.75rem; }
 }
 
 /* Personal blocks (issue #1832): a blocked person's message is one quiet row

@@ -337,7 +337,7 @@ test.describe('Voice options', () => {
       const panel = page.locator('#voice-options');
       await options.click();
       await expect(panel).toBeVisible();
-      const members = page.getByRole('button', { name: 'Members' });
+      const members = page.getByRole('button', { name: 'Members', exact: true });
       await expect(options).toHaveAttribute('aria-expanded', 'true');
       await expect(panel).toBeVisible();
       // Focus moving to Members leaves the panel, a popover: it closes where
@@ -397,7 +397,7 @@ test.describe('Voice options', () => {
         await page.keyboard.press('Enter');
         await expect(panel).toBeHidden();
         if (withMembers) {
-          const members = page.getByRole('button', { name: 'Members' });
+          const members = page.getByRole('button', { name: 'Members', exact: true });
           // By keyboard throughout: a pointer press outside would close the
           // hidden panel on its own, which is not the path under test.
           if ((await members.getAttribute('aria-expanded')) !== 'true') {

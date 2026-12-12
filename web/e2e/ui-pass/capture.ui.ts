@@ -21,7 +21,7 @@ import {
 import { history, post, reply } from '../api';
 import { toneFile } from '../tone';
 import {
-  accountPassword, closeAll, credentialField, drawDesktopStrip, expect, messages, openChannel, rememberPushToTalk,
+  accountPassword, closeAll, credentialField, drawDesktopStrip, expect, messages, openChannel, openCommunityMembers, rememberPushToTalk,
   say, showView, signInWithPassword, test,
 } from '../fixtures';
 import { enter, inbound, joinVoice, keepConnections, leave, leaveVoice, type Someone } from '../people';
@@ -95,6 +95,7 @@ async function openDm(page: Page, peer: string): Promise<void> {
   await expect(inbox(page).getByLabel('Who can message me')).toHaveValue('everyone');
   const members = page.getByRole('button', { name: 'Members', exact: true });
   if ((await members.getAttribute('aria-expanded')) === 'false') await members.click();
+  await openCommunityMembers(page);
   await messageButton(page, peer).click();
   await expect(dm(page, peer)).toBeVisible();
 }
@@ -406,6 +407,7 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
         const preference = inbox(page).getByLabel('Who can message me');
         await expect(preference).toHaveValue('everyone');
         await showInViewport(preference);
+        await openCommunityMembers(page);
         await showInViewport(messageButton(page, 'alice'));
       }, ['carol']);
       await capture('dm-inbox', 'Carol’s Direct messages section after password sign-in.',

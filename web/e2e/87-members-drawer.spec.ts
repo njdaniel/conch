@@ -8,10 +8,10 @@ import { createChannelResponse } from '../src/schema/channel';
 import { createCredentialResponseV1, createPrincipalResponse } from '../src/schema/credential';
 import { runV1 } from '../src/schema/run';
 import { openSession, post } from './api';
-import { credentialField, expect, messages, openChannel, showView, signIn, statusLine, test } from './fixtures';
+import { credentialField, expect, messages, openChannel, openCommunityMembers, showView, signIn, statusLine, test } from './fixtures';
 import { call, ok } from './world';
 
-const members = (page: Page) => page.getByRole('button', { name: 'Members' });
+const members = (page: Page) => page.getByRole('button', { name: 'Members', exact: true });
 const list = (page: Page) => page.getByRole('region', { name: 'Members list' });
 
 // inDrawer says whether focus is inside the members panel now.
@@ -174,6 +174,7 @@ test('P2196 tablet 1050×800: Tab and Shift+Tab out of a row menu stay in the dr
     // when this channel folds to "No agents or runs", so a stop read before
     // that can vanish under the test (issue #2196 review).
     await expect(list(page).getByText('No agents or runs in this channel.')).toBeVisible();
+    await openCommunityMembers(list(page));
     await expect(list(page).locator('.community-member').first()).toBeVisible();
     return page;
   };

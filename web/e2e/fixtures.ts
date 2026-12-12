@@ -244,6 +244,14 @@ export async function useDesktopLayout(page: Page, appUrl: string): Promise<void
 }
 
 export const statusLine = (page: Page) => page.getByRole('status', { name: 'Status' });
+
+export async function openCommunityMembers(within: Page | Locator): Promise<Locator> {
+  const directory = within.getByRole('region', { name: 'Community members', exact: true });
+  const toggle = directory.getByRole('button', { name: 'Community members', exact: true });
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  return directory;
+}
+
 export const channelButton = (page: Page, name: string) => page.getByRole('navigation', { name: 'Channels' }).getByRole('button', { name, exact: true });
 // The phone layout's bottom navigation (issue #929), present only below 700 px.
 export const mainNav = (page: Page) => page.getByRole('navigation', { name: 'Main navigation' });

@@ -4,7 +4,7 @@ import { permissionsResponseV1, type PutPermissionsRequestV1 } from '../src/sche
 import { whoAmIResponseV1 } from '../src/schema/principal';
 import { history, memberOf, post } from './api';
 import { launchWorker } from './agents';
-import { consoleErrors, credentialField, expect, expectFits, messages, openChannel, signIn, statusLine, test } from './fixtures';
+import { consoleErrors, credentialField, expect, expectFits, messages, openChannel, openCommunityMembers, signIn, statusLine, test } from './fixtures';
 import { call, ok, principalId, type World } from './world';
 import { watchTraffic } from './watch';
 
@@ -48,7 +48,7 @@ async function ownerIn(page: Page, world: World): Promise<void> {
 }
 
 async function openMembers(page: Page): Promise<Locator> {
-  const toggle = page.getByRole('button', { name: 'Members' });
+  const toggle = page.getByRole('button', { name: 'Members', exact: true });
   if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
   const panel = page.getByRole('region', { name: 'Members list' });
   await expect(panel).toBeVisible();
@@ -135,6 +135,7 @@ test('1: a plain member sees Agent but not Owner; the owner sees Owner in the co
     await expect(mark(channelRow(memberContext.page, 'worker-test'), 'agent')).toBeVisible();
     await expect(mark(agentRow(memberContext.page, 'worker-test'), 'agent')).toBeVisible();
     await expect(agentRow(memberContext.page, 'worker-test').locator('.avatar')).toBeVisible();
+    await openCommunityMembers(memberContext.page);
     await expect(mark(communityRow(memberContext.page, 'worker-test'), 'agent')).toBeVisible();
     for (const row of [messageRow(memberContext.page, ownerMessage.id), channelRow(memberContext.page, owner.name), communityRow(memberContext.page, owner.name)]) {
       await expect(mark(row, 'owner')).toHaveCount(0);
@@ -148,6 +149,7 @@ test('1: a plain member sees Agent but not Owner; the owner sees Owner in the co
     await ownerIn(ownerContext.page, world);
     await openChannel(ownerContext.page, 'general');
     await openMembers(ownerContext.page);
+    await openCommunityMembers(ownerContext.page);
     await expect(mark(communityRow(ownerContext.page, owner.name), 'owner')).toBeVisible();
   } finally {
     await worker.stop();
@@ -222,7 +224,8 @@ test('3: hidden and out-of-channel identities have no row or mark, and no row of
     await signIn(page, world, member.token, member.name);
     await openChannel(page, visible);
     const panel = await openMembers(page);
-    await expect(panel.getByRole('list', { name: 'People' })).toBeVisible();
+    const directory = await openCommunityMembers(panel);
+    await expect(directory.getByRole('list', { name: 'People', exact: true })).toBeVisible();
     for (const name of [hidden.name, 'worker-test']) {
       await expect(panel.getByText(name, { exact: true })).toHaveCount(0);
       await expect(page.locator('body')).not.toContainText(name);
@@ -313,6 +316,7 @@ test('6: promotion and demotion move Operator, and disabling an agent drops its 
     await role('operator');
     await expect(mark(channelRow(page, member.name), 'operator')).toBeVisible();
     await expect(mark(messageRow(page, said.id), 'operator')).toBeVisible();
+    await openCommunityMembers(page);
     await expect(mark(communityRow(page, member.name), 'operator')).toBeVisible();
     expect(await page.evaluate(() => document.body.dataset['kept']), 'the page reloaded').toBe('yes');
 
@@ -354,6 +358,7 @@ test('7: at 360 px wide marked member lists keep every row control in its row an
     await expect(mark(channelRow(page, member.name), 'operator')).toBeVisible();
     await expect(mark(channelRow(page, member.name), 'manager')).toBeVisible();
     await expect(mark(agentRow(page, 'worker-test'), 'agent')).toBeVisible();
+    await openCommunityMembers(panel);
     await expect(mark(communityRow(page, member.name), 'operator')).toBeVisible();
 
     const lists = [
