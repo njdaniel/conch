@@ -1,6 +1,19 @@
+import type { Locator } from '@playwright/test';
 import { makeMemberLink } from './api';
 import { accountPassword, credentialField, expect, expectFits, fillAccount, signInWithPassword, statusLine, test } from './fixtures';
 import { call, inviteUrl } from './world';
+
+async function chevronRotation(toggle: Locator): Promise<string> {
+  const cue = await toggle.evaluate((element) => {
+    const { content, borderRightWidth, borderBottomWidth, transform } = getComputedStyle(element, '::after');
+    return { content, borderRightWidth, borderBottomWidth, transform };
+  });
+  expect(cue.content).toBe('""');
+  expect(parseFloat(cue.borderRightWidth)).toBeGreaterThan(0);
+  expect(parseFloat(cue.borderBottomWidth)).toBeGreaterThan(0);
+  expect(cue.transform).not.toBe('none');
+  return cue.transform;
+}
 
 test('a recovery request reaches the operator, who issues a link that replaces the member’s password', async ({ meet, secrets, world }) => {
   const name = `recovery-${Date.now().toString(36)}`;
@@ -79,14 +92,69 @@ test('a member generates recovery codes, resets a forgotten password and signs i
   secrets.push(oldToken);
 
   await member.getByRole('button', { name: /^Settings(?:,|$)/ }).click();
-  await member.getByRole('button', { name: 'Password', exact: true }).click();
-  const password = member.getByRole('region', { name: 'Password', exact: true });
-  await expect(password.getByText('0 recovery codes remaining.')).toBeVisible();
-  await password.getByRole('button', { name: 'Generate recovery codes' }).click();
+  const drawer = member.getByRole('dialog', { name: 'Settings' });
+  const header = drawer.locator('.drawer-head');
+  const account = drawer.getByRole('region', { name: 'Account and security', exact: true });
+  const heading = account.getByRole('heading', { name: 'Account and security', exact: true });
+  const changeName = account.getByRole('button', { name: 'Change your name' });
+  const password = account.getByRole('button', { name: 'Password', exact: true });
+  const recoveryToggle = account.getByRole('button', { name: 'Recovery codes', exact: true });
+  const signIns = account.getByRole('button', { name: 'Your sign-ins', exact: true });
+
+  // P2709: the phone drawer shows the account entries in order, and the
+  // recovery entry fits and opens while Password stays closed.
+  await heading.evaluate((element) => {
+    const panel = element.closest('.drawer');
+    const stickyHeader = panel?.querySelector('.drawer-head');
+    if (panel == null || stickyHeader == null) throw new Error('Settings drawer header is missing');
+    panel.scrollTop += element.getBoundingClientRect().top - stickyHeader.getBoundingClientRect().bottom - 8;
+  });
+  const rows = [
+    heading,
+    changeName,
+    account.getByRole('heading', { name: 'Profile picture' }),
+    password,
+    recoveryToggle,
+    signIns,
+  ];
+  const bounds = await drawer.boundingBox();
+  const headerBox = await header.boundingBox();
+  if (bounds === null || headerBox === null) throw new Error('Settings drawer or its header is hidden');
+  let previousBottom = headerBox.y + headerBox.height;
+  for (const row of rows) {
+    const box = await row.boundingBox();
+    if (box === null) throw new Error('Account entry is hidden');
+    expect(box.y).toBeGreaterThanOrEqual(previousBottom - 1);
+    expect(box.y + box.height).toBeLessThanOrEqual(bounds.y + bounds.height + 1);
+    expect(box.x).toBeGreaterThanOrEqual(bounds.x - 1);
+    expect(box.x + box.width).toBeLessThanOrEqual(bounds.x + bounds.width + 1);
+    previousBottom = box.y + box.height;
+  }
+  expect(await drawer.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+  for (const toggle of [changeName, password, signIns, recoveryToggle]) {
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    const closed = await chevronRotation(toggle);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(await chevronRotation(toggle)).not.toBe(closed);
+    if (toggle !== recoveryToggle) {
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    }
+  }
+  await expect(recoveryToggle).toBeInViewport({ ratio: 1 });
+  const openRecoveryBox = await recoveryToggle.boundingBox();
+  const openHeaderBox = await header.boundingBox();
+  if (openRecoveryBox === null || openHeaderBox === null) throw new Error('Recovery codes entry or drawer header is hidden');
+  expect(openRecoveryBox.y).toBeGreaterThanOrEqual(openHeaderBox.y + openHeaderBox.height - 1);
+  await expect(password).toHaveAttribute('aria-expanded', 'false');
+  const recoveryCodes = account.getByRole('region', { name: 'Recovery codes', exact: true });
+  await expect(recoveryCodes.getByText('0 recovery codes remaining.')).toBeVisible();
+  await recoveryCodes.getByRole('button', { name: 'Generate recovery codes' }).click();
   const confirm = member.getByRole('dialog', { name: 'Confirm it is you' });
   await confirm.getByLabel('Your password').fill(accountPassword);
   await confirm.getByRole('button', { name: 'Confirm' }).click();
-  const generated = password.getByRole('group', { name: 'New recovery codes' });
+  const generated = recoveryCodes.getByRole('group', { name: 'New recovery codes' });
   const items = generated.getByRole('listitem');
   await expect(items).toHaveCount(10);
   const codes = await items.allTextContents();
@@ -94,9 +162,10 @@ test('a member generates recovery codes, resets a forgotten password and signs i
   const code = codes[0];
   if (code === undefined || code === '') throw new Error('the set did not contain a recovery code');
   await expectFits(member, 'phone recovery codes');
+  expect(await drawer.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
   await generated.getByRole('button', { name: 'Done' }).click();
   await expect(generated).toHaveCount(0);
-  await expect(password.getByText('10 recovery codes remaining.')).toBeVisible();
+  await expect(recoveryCodes.getByText('10 recovery codes remaining.')).toBeVisible();
 
   const { page: recovery } = await meet({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   await recovery.goto(world.appUrl);

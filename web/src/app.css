@@ -1379,6 +1379,47 @@ label {
   border-bottom: 0;
 }
 
+.account-security {
+  display: grid;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.account-security > h3 {
+  margin: 0;
+}
+
+/* The account entries in Settings share a disclosure cue tied to the
+   state announced by each button. */
+.drawer .recovery-settings {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.drawer :is(.change-name, .password-settings, .recovery-settings, .signins) > button[aria-expanded] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  width: 100%;
+  text-align: start;
+}
+
+.drawer :is(.change-name, .password-settings, .recovery-settings, .signins) > button[aria-expanded]::after {
+  content: '';
+  flex: none;
+  width: 0.5em;
+  height: 0.5em;
+  margin-inline-end: var(--s1);
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+}
+
+.drawer :is(.change-name, .password-settings, .recovery-settings, .signins) > button[aria-expanded='true']::after {
+  transform: rotate(225deg);
+}
+
 .sound-settings > label {
   display: flex;
   align-items: center;
@@ -3947,10 +3988,10 @@ label {
 
 /* Voice options is a panel over the page, above the voice section (issue
    #2189), so opening it moves nothing under it. Fixed, so the dock's own
-   scroll does not clip it; VoicePanel sets --vo-left, --vo-width and
-   --vo-bottom from the section's box. Taller than the room above the section,
-   it scrolls inside itself. The desktop uses the same panel and places it
-   against its toggle's controls row (issue #2195). */
+   scroll does not clip it; VoicePanel measures the room between the dock
+   and the top bar (issue #2693). Taller than the available room, it scrolls
+   inside itself. The desktop uses the same panel and also keeps its toggle's
+   controls row clear (issue #2195). */
 .voice-options.popover:not([hidden]) {
   position: fixed;
   left: var(--vo-left, 0);
@@ -3958,8 +3999,7 @@ label {
   z-index: 20;
   box-sizing: border-box;
   width: var(--vo-width, 100%);
-  max-height: calc(100vh - var(--vo-bottom, 0px) - var(--s2));
-  max-height: calc(100dvh - var(--vo-bottom, 0px) - var(--s2));
+  max-height: calc(var(--vo-room) - var(--s2));
   overflow-y: auto;
   /* At either end of its scroll, a wheel or touch does not move the page,
      which would move the open panel. */
@@ -3971,14 +4011,17 @@ label {
   box-shadow: 0 -4px 16px rgb(0 0 0 / 0.25);
 }
 
-.voice-options-close {
-  display: none;
+.voice-options-head {
+  display: flex;
+  flex: 0 0 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
 }
 
-.voice-options:is(.sheet, .native) .voice-options-close {
-  display: block;
-  flex-basis: auto;
-  margin-left: auto;
+.voice-options-head h2 {
+  margin: 0;
+  font-size: 1rem;
 }
 
 .voice-options.sheet:not([hidden]) {
@@ -4001,7 +4044,7 @@ label {
   left: var(--vo-left, 0);
   bottom: calc(var(--vo-bottom, 0px) + var(--s1));
   width: min(var(--vo-width, 100%), 100% - var(--vo-left, 0px));
-  max-height: calc(var(--vo-room, 0px) - var(--s2));
+  max-height: calc(var(--vo-room) - var(--s2));
   overflow-wrap: anywhere;
 }
 
