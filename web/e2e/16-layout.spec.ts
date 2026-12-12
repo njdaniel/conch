@@ -14,7 +14,7 @@ import { voiceOccupancyV1, voicePresenceV2, type VoiceOccupancyV1, type VoicePre
 import { createCredentialResponseV1, createPrincipalResponse, openDMResponseV1, redeemInviteResponseV1 } from '../src/schema/generated';
 import {
   accountPassword, channelButton, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phoneSizes,
-  showView, signIn, signInWithPassword, statusLine, test,
+  showView, signIn, signInWithPassword, statusLine, test, useDesktopLayout,
 } from './fixtures';
 import { runV1 } from '../src/schema/run';
 import { attach, history, makeChannel, makeMemberLink, memberOf, openSession, post, reply } from './api';
@@ -647,6 +647,69 @@ test('P536 at every size the lobby fits, its composer and voice strip are uncove
     await expect(settings).toBeFocused();
   }
 });
+
+for (const [size, options, desktop] of [
+  phoneSizes[2],
+  ['1215×900 desktop layout', { viewport: { width: 1215, height: 900 } }, true],
+  ['1440×900', { viewport: { width: 1440, height: 900 } }],
+] as const) {
+  test(`P2717 settings controls have room at ${size}`, async ({ meet, world }) => {
+    const { page } = await meet({ ...options, reducedMotion: 'reduce' });
+    if (desktop) await useDesktopLayout(page, world.appUrl);
+    await signIn(page, world, world.tokens.browser, 'browser-test');
+    if (desktop) {
+      await drawDesktopStrip(page, { origin: world.origin, account: 'browser-test' });
+      await expect(page.locator('.desktop-bar')).toBeInViewport({ ratio: 1 });
+    }
+    await page.getByRole('button', { name: /^Settings(?:, signed in as .+)?$/ }).click();
+    const drawer = page.getByRole('dialog', { name: 'Settings' });
+    const header = drawer.locator('.drawer-head');
+
+    // Scroll each set of controls together so the spacing is measured while
+    // both sides of the gap are visible, including below the sticky header.
+    const center = (target: Locator) => target.evaluate((el) => {
+      el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    });
+    const expectClear = async (target: Locator, name: string) => {
+      await expect.soft(target, `${name} is fully in view`).toBeInViewport({ ratio: 1 });
+      const box = await boxOf(target, name);
+      const head = await boxOf(header, 'Settings header');
+      expect.soft(box.y, `${name} clears the sticky Settings header`).toBeGreaterThanOrEqual(head.y + head.height);
+      const reached = await target.evaluate((el) => {
+        const { left, top, width, height } = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+      });
+      expect.soft(reached, `${name} is uncovered`).toBe(true);
+      return box;
+    };
+
+    for (const name of ['Message notifications', 'Theme preset', 'Accent color', 'Chat density']) {
+      const label = drawer.locator('label').filter({ has: page.getByRole('combobox', { name, exact: true }) });
+      const select = label.getByRole('combobox');
+      await center(label);
+      await expectClear(label, `${name} label`);
+      await expectClear(select, `${name} select`);
+      const gap = await select.evaluate((control) => {
+        const text = control.closest('label')?.firstChild;
+        if (!(text instanceof Text)) throw new Error('The select label is missing its text');
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        return control.getBoundingClientRect().top - range.getBoundingClientRect().bottom;
+      });
+      expect.soft(gap, `${name} has a gap above its select`).toBeGreaterThanOrEqual(6);
+    }
+
+    const signOut = drawer.getByRole('region', { name: 'Sign out', exact: true });
+    if (desktop) await expect(signOut).toContainText('Sign out ends this sign-in in this app.');
+    await center(signOut);
+    const here = await expectClear(signOut.getByRole('button', { name: 'Sign out', exact: true }), 'Sign out');
+    const everywhere = await expectClear(signOut.getByRole('button', { name: 'Sign out everywhere', exact: true }), 'Sign out everywhere');
+    const gap = Math.max(everywhere.x - (here.x + here.width), everywhere.y - (here.y + here.height));
+    expect.soft(gap, 'Sign out everywhere has extra separation').toBeGreaterThanOrEqual(12);
+    expect(await drawer.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await expectFits(page, `${size}: settings controls`);
+  });
+}
 
 // ---------------------------------------------------------------- issue #587
 

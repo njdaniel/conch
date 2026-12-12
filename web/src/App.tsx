@@ -2040,7 +2040,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           account={
             <>
               <div className="standing">
-                <h3>Who can administer</h3>
+                <h3>Your role</h3>
                 <p>{administrationLine(auth.principal, channels.channels, visit !== null)}</p>
                 {/* A member's rights, read from whoami (design §10.1). */}
                 {auth.principal.role === 'member' && visit === null && memberLine(auth.principal) !== null ? (

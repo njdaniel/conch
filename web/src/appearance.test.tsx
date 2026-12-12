@@ -92,6 +92,22 @@ describe('Appearance settings controls', () => {
     );
   }
 
+  it('shows the device theme hint only while System is selected', () => {
+    render(<Controls />);
+    const theme = screen.getByRole('combobox', { name: 'Theme preset' });
+    const hint = 'System follows this device’s light or dark preference.';
+    expect(screen.queryByText(hint)).toBeNull();
+
+    fireEvent.change(theme, { target: { value: 'system' } });
+    expect(screen.getByText(hint).id).toBe(theme.getAttribute('aria-describedby'));
+
+    for (const value of ['light', 'dark', 'high-contrast']) {
+      fireEvent.change(theme, { target: { value } });
+      expect(screen.queryByText(hint)).toBeNull();
+      expect(theme.hasAttribute('aria-describedby')).toBe(false);
+    }
+  });
+
   it('offers only the named choices and applies each control', () => {
     render(<Controls />);
     const region = screen.getByRole('region', { name: 'Appearance' });

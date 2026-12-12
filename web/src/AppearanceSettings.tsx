@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import {
   appearanceAccents,
   appearanceDensities,
@@ -28,6 +29,8 @@ export function AppearanceSettings({ value, onChange }: {
   readonly value: AppearancePreferences;
   readonly onChange: (value: AppearancePreferences) => void;
 }) {
+  const themeHint = useId();
+  const followsSystem = value.theme === 'system';
   return (
     <section aria-label="Appearance" className="drawer-section appearance-settings">
       <h3>Appearance</h3>
@@ -35,6 +38,7 @@ export function AppearanceSettings({ value, onChange }: {
         Theme preset
         <select
           value={value.theme}
+          aria-describedby={followsSystem ? themeHint : undefined}
           onChange={(event) => {
             onChange({ ...value, theme: event.target.value as AppearanceTheme });
           }}
@@ -42,7 +46,7 @@ export function AppearanceSettings({ value, onChange }: {
           {appearanceThemes.map((theme) => <option key={theme} value={theme}>{themeNames[theme]}</option>)}
         </select>
       </label>
-      <p className="hint">System follows this device’s light or dark preference.</p>
+      {followsSystem ? <p id={themeHint} className="hint">System follows this device’s light or dark preference.</p> : null}
       <label>
         Accent color
         <select

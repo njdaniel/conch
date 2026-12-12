@@ -49,7 +49,7 @@ function list(items: readonly string[]): string {
   return `${items.slice(0, -1).join(', ')} and ${items[items.length - 1] ?? ''}`;
 }
 
-// memberLine is the read-only line a member sees under "Who can administer",
+// memberLine is the read-only line a member sees under "Your role",
 // drawn from whoami.permissions: "You can create channels and make member
 // links. Voice is on." Null where whoami carries no permissions (an older
 // server), so the page says nothing it was not told.
