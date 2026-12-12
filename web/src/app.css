@@ -6159,9 +6159,25 @@ button.link {
     display: none;
   }
 
+  /* A mouse can be the primary pointer on a phone layout with touch. */
+  .lobby.phone .talk-focus-warning button {
+    min-width: max(44px, 2.75rem);
+    min-height: max(44px, 2.75rem);
+  }
+
+  @media (min-height: 561px) {
+    /* A wrapped channel heading and audience line can leave less than 6rem
+       for the log above the compact strip's talk-key warning. Let the log
+       give up that space so the composer still fits (issue #2774). */
+    .lobby.phone.in-voice .centre:has(> .stage:empty) .conversation-feed > .log-wrap {
+      min-height: 4rem;
+    }
+  }
+
   /* In voice it keeps 44 px controls in one row (issue #1028): where voice is
-     (a button to the Voice view), Hold to talk, Mute and Leave voice. This
-     fits in a 64 px strip. The talk-key warning adds one line for mouse users
+     (a button to the Voice view), Hold to talk or the microphone level, the
+     mode switch, Mute and Leave voice. This fits in a 64 px strip. The
+     talk-key warning adds one line for mouse users
      until dismissed. The log gives up space to keep the composer in view.
      The notes and Voice options are kept, hidden, for the Voice view.
      The row is as wide as the window, never its content: Hold to talk gives
@@ -6178,23 +6194,27 @@ button.link {
   }
 
   .voice.strip .voice-row {
+    --strip-gap: 0.2rem;
+    --strip-talk-width: 2.75rem;
+    --strip-controls-basis: calc(var(--strip-talk-width) + 3 * (2.75rem + var(--strip-gap)));
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.2rem;
+    gap: var(--strip-gap);
+  }
+
+  .voice.strip .voice-row:has(> .voice-controls > .open-mic) {
+    --strip-talk-width: 3rem;
   }
 
   /* The basis is the controls at their least: Hold to talk's 2.75rem and
      three 2.75rem buttons, or the level's 3rem, with the gaps between. So the
      row wraps exactly when they would otherwise leave it. */
   .voice.strip .voice-controls {
-    flex: 1 1 11.6rem;
+    flex: 1 1 var(--strip-controls-basis);
     flex-wrap: nowrap;
+    gap: var(--strip-gap);
     width: auto;
     min-width: 0;
-  }
-
-  .voice.strip .voice-controls:has(> .open-mic) {
-    flex-basis: 11.85rem;
   }
 
   /* Its words wrap onto a second line, below the button's clipped edge,
@@ -6205,7 +6225,7 @@ button.link {
     flex-wrap: wrap;
     align-content: flex-start;
     row-gap: 0;
-    min-width: 2.75rem;
+    min-width: var(--strip-talk-width);
     height: 2.75rem;
     overflow: hidden;
     padding-block: 0;
@@ -6230,10 +6250,12 @@ button.link {
 
   /* With the open microphone the slot is the icon and the level: its words
      are only read out (as .vh), and the meter keeps at least 2.25rem, so it is
-     never pushed out of the slot and clipped. */
+     never pushed out of the slot and clipped. Its padding is part of the
+     3rem slot reserved in the controls' basis. */
   .voice.strip .open-mic {
+    box-sizing: border-box;
     flex: 1 1 auto;
-    min-width: 3rem;
+    min-width: var(--strip-talk-width);
     min-height: 2.75rem;
     padding-inline: 0.25rem;
   }
@@ -6257,10 +6279,11 @@ button.link {
 
   /* With the camera on the state line is the glyph and "Camera on", which a
      wide font (DejaVu Sans, on CI) sets about 100 px across: a little more of
-     the row, and less padding, so that it fits at 320 px. At 37% a long
-     channel name and the controls at their least still share one row there. */
+     the row, and less padding, so that it fits at 320 px. Cap the share at
+     37% and leave room for the controls and gap even with the wider open-mic
+     slot (issue #2774). */
   .voice.strip .voice-open.has-camera {
-    max-width: 37%;
+    max-width: min(37%, calc(100% - var(--strip-controls-basis) - var(--strip-gap)));
     padding-inline: 0.35rem;
     /* Close enough that "Camera on", "Sending" and the channel fit the
        button's 2.75rem, so it does not grow while sending (issue #2691). */
