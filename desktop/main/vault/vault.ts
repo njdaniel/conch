@@ -117,6 +117,15 @@ export interface Vault {
   classify(): Promise<Classification>;
   put(profileId: string, secret: string): Promise<PutResult>;
   get(profileId: string): Promise<GetResult>;
+  // Whether the profile has an entry a get could open (issue #2725): a
+  // regular, private file of this user's, reached by the same lstat, no-follow
+  // open and fstat checks as a read, and on Linux sealed with the keyring's key.
+  // An entry sealed with Chromium's built-in key (v10), an exposed or corrupt
+  // one, an unsafe directory and any error are false. It never decrypts, never
+  // asks the keyring, never deletes or rewrites anything, logs nothing, and
+  // does not take the profile's turn: the answer is display metadata (the
+  // server rail's "kept"), never a reason to read, use or erase.
+  has(profileId: string): Promise<boolean>;
   remove(profileId: string): Promise<RemoveResult>;
   // Linux profile ids with a built-in-key seal, group or other file mode
   // bits, or an unsafe profile directory. If profiles/ itself is unsafe,
@@ -405,6 +414,20 @@ export function createVault(deps: VaultDeps): Vault {
       requireId(profileId);
       const read = await serial(profileId, () => doGet(profileId));
       return 'done' in read ? read.done : finishGet(profileId, read.data, read.epoch);
+    },
+    async has(profileId) {
+      requireId(profileId);
+      let read;
+      try {
+        read = await readCredential(deps.root, profileId, { checkAncestors: deps.platform === 'linux' });
+      } catch {
+        return false;
+      }
+      if (read.kind !== 'bytes') return false;
+      // Only the three-byte seal mark is looked at; the ciphertext is dropped.
+      const kept = deps.platform !== 'linux' || linuxSeal(read.data) === 'keyring';
+      read.data.fill(0);
+      return kept;
     },
     async remove(profileId) {
       requireId(profileId);

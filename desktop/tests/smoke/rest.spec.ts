@@ -286,7 +286,7 @@ test.describe('the packaged app against a real conchd', () => {
     // This server's saved entry is bound to the member who signed in above, and
     // another account never takes its place: the operator signs in on a second
     // entry for the same server (issue #945).
-    await page.getByRole('button', { name: 'Servers' }).click();
+    await page.getByRole('button', { name: 'Manage servers' }).click();
     await page.getByLabel('Server address').fill(server.origin);
     await page.getByRole('button', { name: 'Continue' }).click();
     page = await livePage(browser, page);
@@ -328,7 +328,7 @@ test.describe('the packaged app against a real conchd', () => {
   // account. The second member signs in on a third entry for this server.
   test('changes a password through the same UI as the browser, and stays signed in, with no password or token in the renderer or the log', async () => {
     const changed = 'smoke-changed-password-canary-9904';
-    await page.getByRole('button', { name: 'Servers' }).click();
+    await page.getByRole('button', { name: 'Manage servers' }).click();
     await page.getByLabel('Server address').fill(server.origin);
     await page.getByRole('button', { name: 'Continue' }).click();
     page = await livePage(browser, page);

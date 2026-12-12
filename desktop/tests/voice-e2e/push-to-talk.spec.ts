@@ -300,7 +300,7 @@ test('the key set on server A works on server B', async ({ browser }, info) => {
   const b = worldB.server;
   await voiceStep('Add server B and switch to it', async () => {
     const before = desktop;
-    await activateDesktopControl(before.getByRole('button', { name: 'Servers' }));
+    await activateDesktopControl(before.getByRole('button', { name: 'Manage servers' }));
     await before.getByLabel('Server address').fill(b.origin);
     try {
       await activateDesktopControl(before.getByRole('button', { name: 'Continue' }));
