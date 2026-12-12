@@ -9,9 +9,9 @@
 // No form here is shown on a page that is not served over HTTPS (beyond this
 // machine): what it would send could be read on the way.
 //
-// Recovery codes are managed alongside the password. An operator can still send
-// a reset link after verifying a member's identity. Host recovery can reset an
-// operator's password and authenticator together.
+// Recovery codes have their own entry alongside Password. An operator can
+// still send a reset link after verifying a member's identity. Host recovery
+// can reset an operator's password and authenticator together.
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
 import * as api from './api';
 import { RecoveryCodes } from './RecoveryCodes';
@@ -84,12 +84,14 @@ export function PasswordSettings({
   onChanged,
   onUnauthorized,
   held = null,
+  notice = null,
 }: {
   readonly who: WhoAmIResponseV1;
   readonly insecure: boolean;
   // Why the password cannot change now, if it cannot: a sign-out is on its
   // way, and a new credential would come to a page signing out (issue #2706).
   readonly held?: string | null;
+  readonly notice?: ReactNode;
   // The password is set or changed: whoami says something new.
   readonly onChanged: () => void;
   readonly onUnauthorized: () => void;
@@ -266,26 +268,45 @@ export function PasswordSettings({
   }
 
   return (
-    <div className="password-settings">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={`${id}-panel`}
-        onClick={() => {
-          setOpen(!open);
-          setLine(null);
-        }}
-      >
-        Password
-      </button>
-      <div id={`${id}-panel`} role="region" aria-label="Password" hidden={!open} className="password-panel">
-        {body}
-        <p className="hint">{operator ? operatorRecoveryLine : memberRecoveryLine}</p>
-        {open && hasPassword && !insecure ? <RecoveryCodes onUnauthorized={onUnauthorized} /> : null}
-        <p role="status" className={line?.refused === true ? 'notice' : 'hint'}>
-          {line?.text ?? ''}
-        </p>
+    <>
+      <div className="password-settings">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={`${id}-panel`}
+          onClick={() => {
+            setOpen(!open);
+            setLine(null);
+          }}
+        >
+          Password
+        </button>
+        <div id={`${id}-panel`} role="region" aria-label="Password" hidden={!open} className="password-panel">
+          {notice}
+          {body}
+          <p className="hint">{operator ? operatorRecoveryLine : memberRecoveryLine}</p>
+          <p role="status" className={line?.refused === true ? 'notice' : 'hint'}>
+            {line?.text ?? ''}
+          </p>
+        </div>
       </div>
+      {hasPassword && !insecure ? <RecoveryCodeSettings onUnauthorized={onUnauthorized} /> : null}
+    </>
+  );
+}
+
+function RecoveryCodeSettings({ onUnauthorized }: { readonly onUnauthorized: () => void }) {
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="recovery-settings">
+      <button type="button" aria-expanded={open} aria-controls={id} onClick={() => { setOpen(!open); }}>
+        Recovery codes
+      </button>
+      <section id={id} aria-labelledby={`${id}-heading`} hidden={!open}>
+        <h3 id={`${id}-heading`}>Recovery codes</h3>
+        {open ? <RecoveryCodes onUnauthorized={onUnauthorized} /> : null}
+      </section>
     </div>
   );
 }

@@ -107,6 +107,7 @@ import {
   VideoQuality,
   createLocalAudioTrack,
   createLocalVideoTrack,
+  getBrowser,
   getLogger,
   supportsAudioOutputSelection,
   type AudioCaptureOptions,
@@ -692,6 +693,21 @@ export function watchScreenCapture(capture: MediaStreamTrack, changed: (stalled:
     capture.removeEventListener('ended', clear);
     clear();
   };
+}
+
+// How often a held capture's size is read for watchShareSize.
+const shareSizeEvery = 1000;
+
+// senderHoldsShape says whether the encodings set on a share's sender stay
+// as set, so that a lower choice can be left to the sender alone
+// (constrainShare). Not on Firefox: there LiveKit's dynacast cannot turn a
+// layer off, so it shrinks it, and when a viewer takes the layer again it
+// restores the scaleResolutionDownBy and maxBitrate the layer was published
+// with (livekit-client LocalVideoTrack setPublishingLayersForSender, its
+// isFireFox branch), which would send above a lower choice. The same browser
+// test as LiveKit's.
+function senderHoldsShape(): boolean {
+  return getBrowser()?.name !== 'Firefox';
 }
 
 // What the picker asks for: the chosen picture caps, unprocessed sound, the
@@ -1515,9 +1531,18 @@ class LiveKitAdapter implements Room {
   // the capture's size before any cap, and kept while the capture is, so a later
   // change of the encodings does not read the capped size and flip it.
   private autoResolved: SettledResolution | null = null;
-  // The choice the held capture was last capped to (constrainShare), or null
-  // for a capture not capped here (just picked, or adopted).
+  // The choice the held capture was last constrained for (constrainShare), or
+  // null for a capture not constrained here (just picked, or adopted). A live
+  // capture lowered by a choice keeps its higher cap and the sender narrows it,
+  // so this names the choice, not necessarily the cap the capture holds.
   private cappedAs: string | null = null;
+  // The capture size the sender's encodings were last fitted to (shapeSender),
+  // as "WxH", or null before any. A live capture is not narrowed to a lower
+  // choice (constrainShare), so one that grows later is fitted again
+  // (watchShareSize) rather than sent above the choice.
+  private shapedSize: string | null = null;
+  // Stops watchShareSize, while it runs.
+  private unwatchShareSize: (() => void) | null = null;
   private stoppingScreen = false;
   private unwatchScreen: (() => void) | null = null;
   // Called at the next change of this connection's own permission, and when
@@ -2221,13 +2246,13 @@ class LiveKitAdapter implements Room {
   // picked (fresh) is read as it came. One already capped by an earlier choice
   // has the cap lifted to Auto's ask first, so the size read is the screen's
   // and not a smaller one.
-  private async settleShare(track: LocalVideoTrack, quality: ShareQuality, fresh = false): Promise<SettledQuality> {
+  private async settleShare(track: LocalVideoTrack, quality: ShareQuality, fresh = false, live = false): Promise<SettledQuality> {
     if (quality.resolution !== 'auto') {
       this.autoResolved = null;
       return this.settled(quality);
     }
     if (this.autoResolved === null) {
-      if (!fresh) await this.constrainShare(track, quality);
+      if (!fresh) await this.constrainShare(track, quality, live);
       this.autoResolved = resolveAuto(track.mediaStreamTrack.getSettings());
     }
     return this.settled(quality);
@@ -2246,26 +2271,67 @@ class LiveKitAdapter implements Room {
     const track = this.screen.find((t): t is LocalVideoTrack => t.source === Track.Source.ScreenShare);
     if (track === undefined) return;
     const epoch = this.leaveEpoch;
-    const settled = await this.settleShare(track, this.shareQuality);
+    // A published capture's caps only rise (constrainShare). Whether it is
+    // published is read at each constraint, as it may be published meanwhile.
+    const settled = await this.settleShare(track, this.shareQuality, false, true);
     if (epoch !== this.leaveEpoch || !this.screen.includes(track)) return;
-    await this.constrainShare(track, settled);
+    await this.constrainShare(track, settled, true);
     this.ensureOpen();
     if (epoch !== this.leaveEpoch || !this.screen.includes(track)) return;
     await this.shapeSender(track, settled);
+    // Followed only while the capture may be larger than the choice: its
+    // size cap is above the ask, or it has none.
+    const { width, height } = track.mediaStreamTrack.getConstraints();
+    const ask = shareAsk(settled);
+    const above = (constraint: ConstrainULong | undefined, target: number): boolean =>
+      typeof constraint !== 'object' || typeof constraint.max !== 'number' || constraint.max > target;
+    this.unwatchShareSize?.();
+    this.unwatchShareSize = above(width, ask.width) || above(height, ask.height) ? this.watchShareSize(track) : null;
   }
 
   // constrainShare applies the chosen caps unless the current constraints
   // already have those exact maxima. Settings can reflect a static or smaller
   // source and do not tell us whether the capture is capped.
-  private async constrainShare(track: LocalVideoTrack, quality: ShareQuality): Promise<void> {
+  //
+  // With whenSent, a capture that is being sent at the moment of the call
+  // (it has a sender) is only ever raised: each cap it holds becomes the larger
+  // of that cap and the ask, a dimension it holds no cap on stays uncapped as
+  // it is, and nothing is applied when no cap rises. Chromium meets
+  // applyConstraints on a portal (PipeWire) capture by closing it and opening
+  // a new portal session and stream, and frames stop meanwhile: going to 30
+  // fps and back to 60 restarted the capture twice and a watcher decoded
+  // nothing for 2.1 s (#2752). A lower choice is the sender's alone
+  // (shapeSender: maxFramerate and scaleResolutionDownBy from the size
+  // captured, fitted again if the capture grows: watchShareSize), so it costs
+  // the watchers nothing; the capture keeps its higher cap until the share is
+  // picked again. Not on Firefox (senderHoldsShape): there the capture is
+  // capped to the choice as before.
+  private async constrainShare(track: LocalVideoTrack, quality: ShareQuality, whenSent = false): Promise<void> {
     const capture = track.mediaStreamTrack;
     const ask = shareAsk(quality);
     capture.contentHint = quality.frameRate === 15 ? 'detail' : 'motion';
     const previous = capture.getConstraints();
-    const matches = (constraint: ConstrainULong | ConstrainDouble | undefined, target: number): boolean =>
-      typeof constraint === 'object' && constraint.max === target;
-    if (!matches(previous.width, ask.width) || !matches(previous.height, ask.height) || !matches(previous.frameRate, ask.frameRate)) {
-      await capture.applyConstraints({ width: { max: ask.width }, height: { max: ask.height }, frameRate: { max: ask.frameRate } });
+    const held = (constraint: ConstrainULong | ConstrainDouble | undefined): number | undefined =>
+      typeof constraint === 'object' && typeof constraint.max === 'number' ? constraint.max : undefined;
+    if (whenSent && track.sender !== undefined && senderHoldsShape()) {
+      const raise = (constraint: ConstrainULong | ConstrainDouble | undefined, target: number): ConstrainULong | ConstrainDouble | undefined => {
+        const cap = held(constraint);
+        return cap === undefined || cap >= target ? constraint : { max: target };
+      };
+      const next = { width: raise(previous.width, ask.width), height: raise(previous.height, ask.height), frameRate: raise(previous.frameRate, ask.frameRate) };
+      if (next.width !== previous.width || next.height !== previous.height || next.frameRate !== previous.frameRate) {
+        // The constraints held are kept whole; only the raised caps change.
+        const constraints: MediaTrackConstraints = { ...previous };
+        if (next.width !== undefined) constraints.width = next.width;
+        if (next.height !== undefined) constraints.height = next.height;
+        if (next.frameRate !== undefined) constraints.frameRate = next.frameRate;
+        await capture.applyConstraints(constraints);
+      }
+    } else {
+      const matches = (constraint: ConstrainULong | ConstrainDouble | undefined, target: number): boolean => held(constraint) === target;
+      if (!matches(previous.width, ask.width) || !matches(previous.height, ask.height) || !matches(previous.frameRate, ask.frameRate)) {
+        await capture.applyConstraints({ width: { max: ask.width }, height: { max: ask.height }, frameRate: { max: ask.frameRate } });
+      }
     }
     this.cappedAs = `${quality.resolution}/${String(quality.frameRate)}`;
   }
@@ -2294,6 +2360,31 @@ class LiveKitAdapter implements Room {
       return { ...encoding, maxBitrate: layer.maxBitrate, maxFramerate: layer.maxFramerate, scaleResolutionDownBy: scale };
     });
     await sender.setParameters(parameters);
+    this.shapedSize = `${String(settings.width)}x${String(settings.height)}`;
+  }
+
+  // watchShareSize fits the sender again when the held capture's size changes
+  // after it was shaped: a window shared live at a lower choice than its cap
+  // that grows must not be sent above the choice (#2752). Settings carry no
+  // change event, so they are read every shareSizeEvery, only while a live
+  // choice is below the capture's cap (applyShareQuality) and the capture is
+  // held. Returns the stop.
+  private watchShareSize(track: LocalVideoTrack): () => void {
+    const timer = setInterval(() => {
+      if (!this.screen.includes(track) || track.mediaStreamTrack.readyState === 'ended') {
+        clearInterval(timer);
+        return;
+      }
+      if (track.sender === undefined || this.shapedSize === null) return;
+      const { width, height } = track.mediaStreamTrack.getSettings();
+      if (`${String(width)}x${String(height)}` === this.shapedSize) return;
+      // Queued behind any quality change, so setParameters follows the latest.
+      this.shareQualityChange = this.shareQualityChange.then(async () => {
+        if (this.closed || !this.screen.includes(track)) return;
+        await this.shapeSender(track, this.settled(this.shareQuality));
+      }).catch(() => undefined);
+    }, shareSizeEvery);
+    return () => { clearInterval(timer); };
   }
 
   // Track-scoped reports keep each participant's mic and each screen separate.
@@ -2370,9 +2461,15 @@ class LiveKitAdapter implements Room {
     const video = tracks.find((t) => t.source === Track.Source.ScreenShare);
     if (video === undefined) return;
     this.showShareSelf(video);
-    this.unwatchScreen = watchScreenCapture(video.mediaStreamTrack, (stalled) => {
+    this.shapedSize = null;
+    const unwatchCapture = watchScreenCapture(video.mediaStreamTrack, (stalled) => {
       this.events?.onScreenStalled?.(stalled);
     });
+    this.unwatchScreen = () => {
+      unwatchCapture();
+      this.unwatchShareSize?.();
+      this.unwatchShareSize = null;
+    };
     video.mediaStreamTrack.addEventListener('ended', () => {
       // Kept for another connection since: not this one's to report.
       if (!this.screen.includes(video)) return;
