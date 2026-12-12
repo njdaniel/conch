@@ -143,9 +143,17 @@ test.describe('the phone voice strip with LiveKit', () => {
     readonly close: () => Promise<void>;
   }
 
-  async function person(browser: Browser, member: Member, size: string, options: BrowserContextOptions): Promise<Someone> {
+  async function person(browser: Browser, member: Member, size: string, options: BrowserContextOptions, defaultTextSize?: number): Promise<Someone> {
     const context = await browser.newContext(options);
     const page = await context.newPage();
+    if (defaultTextSize !== undefined) {
+      // Serve the font and root size with the app stylesheet to keep CSP in force.
+      await page.route(new URL('assets/*.css', vw.appUrl).href, async (route) => {
+        const response = await route.fetch();
+        const css = await response.text();
+        await route.fulfill({ response, body: `${css}\n:root { font-size: ${String(defaultTextSize)}px; --font: 'DejaVu Sans', sans-serif; }` });
+      });
+    }
     await signIn(page, vw, member.token, member.name);
     await openChannel(page, vw.channel);
     const close = () => closeAll(context);
@@ -353,6 +361,106 @@ test.describe('the phone voice strip with LiveKit', () => {
     await showView(page, 'Channels');
     await expectStrip(p, `${where}, Channels`);
     await showView(page, 'Chat');
+  }
+
+  async function expectButtonLabel(label: Locator, text: string, where: string, singleLine = false): Promise<void> {
+    await expect.soft(label, `${where}: ${text} label`).toHaveText(text);
+    await expect.soft(label, `${where}: ${text} is visible`).toBeVisible();
+    const { fits, lines } = await label.evaluate((el) => {
+      const button = el.closest('button');
+      if (button === null) throw new Error('the label has no button');
+      const target = button.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const words = range.getBoundingClientRect();
+      return {
+        fits: getComputedStyle(el).clipPath === 'none' && words.width > 0 && words.height > 0
+          && words.left >= target.left && words.right <= target.right
+          && words.top >= target.top && words.bottom <= target.bottom,
+        lines: range.getClientRects().length,
+      };
+    });
+    expect.soft(fits, `${where}: ${text} is drawn whole inside its button`).toBe(true);
+    if (singleLine) expect.soft(lines, `${where}: ${text} fits on one line`).toBe(1);
+  }
+
+  for (const defaultTextSize of [16, 26]) {
+    test(`P2697 labels the phone strip controls at 360×640 with ${String(defaultTextSize)} px default text`, async ({ browser }) => {
+      const [, [, options]] = phoneSizes;
+      const size = `360×640, ${String(defaultTextSize)} px, DejaVu Sans`;
+      const p = await person(browser, vw.bob, size, { ...options, viewport: { width: 360, height: 640 } }, defaultTextSize);
+      try {
+        const { page } = p;
+        await join(p, 'open');
+        const voice = voiceRegion(page);
+        const status = voice.getByRole('button', { name: stateButton });
+        const mode = voice.getByRole('button', { name: 'Open mic', exact: true });
+        const mute = voice.getByRole('button', { name: 'Mute', exact: true });
+        const unmute = voice.getByRole('button', { name: 'Unmute', exact: true });
+        const leave = voice.getByRole('button', { name: 'Leave voice', exact: true });
+        const dock = page.locator('.dock');
+
+        for (const view of ['Chat', 'Channels'] as const) {
+          await showView(page, view);
+          const where = `${size}, ${view}`;
+          await expect(mode).toHaveAttribute('aria-pressed', 'true');
+          if (defaultTextSize === 16) await expectStrip(p, where, fourControls);
+          const row = await boxOf(voice.locator('.voice-row'), `${where}: the dock's content`);
+          for (const control of [status, mode, mute, leave]) {
+            await expect.soft(control, `${where}: the control is in the viewport`).toBeInViewport({ ratio: 1 });
+            const box = await boxOf(control, `${where}: a strip control`);
+            expect.soft(box.width, `${where}: touch target width`).toBeGreaterThanOrEqual(44);
+            expect.soft(box.height, `${where}: touch target height`).toBeGreaterThanOrEqual(44);
+            expect.soft(box.x, `${where}: the control starts inside the dock`).toBeGreaterThanOrEqual(row.x);
+            expect.soft(box.x + box.width, `${where}: the control ends inside the dock`).toBeLessThanOrEqual(row.x + row.width);
+          }
+          expect.soft(await dock.evaluate((el) => el.scrollWidth - el.clientWidth), `${where}: the dock has no horizontal overflow`).toBeLessThanOrEqual(0);
+          await expectFits(page, where);
+
+          for (const [control, text] of [[mode, 'Open mic'], [mute, 'Mute'], [leave, 'Leave']] as const) {
+            await expectButtonLabel(control.locator('.label'), text, where);
+          }
+          const openBox = await boxOf(mode, `${where}: Open mic`);
+          const muteBox = await boxOf(mute, `${where}: Mute`);
+          const leaveBox = await boxOf(leave, `${where}: Leave`);
+          const muteGap = muteBox.x - (openBox.x + openBox.width);
+          const leaveGap = leaveBox.x - (muteBox.x + muteBox.width);
+          expect.soft(muteGap, `${where}: Open mic and Mute do not overlap`).toBeGreaterThanOrEqual(0);
+          expect.soft(leaveGap, `${where}: Leave has more space before it than Mute`).toBeGreaterThan(muteGap);
+
+          await tapUntil(mute, () => unmute.isVisible());
+          await expectButtonLabel(unmute.locator('.label'), 'Unmute', where, true);
+          expect.soft(await boxOf(leave, `${where}: Leave while muted`), `${where}: muting keeps Leave in place`).toEqual(leaveBox);
+          await tapUntil(unmute, () => mute.isVisible());
+        }
+
+        await showView(page, 'Chat');
+        const composer = page.locator('form.composer');
+        const connectedComposer = await boxOf(composer, `${size}: the Chat composer while connected`);
+        const connectedDock = await boxOf(dock, `${size}: the dock while connected`);
+        await leave.tap();
+        await expect(leave).toBeHidden();
+
+        if (defaultTextSize === 16) {
+          // Refuse voice sessions for this page so the real retry state is shown.
+          await page.route(new URL(`/v1/channels/${vw.channel}/voice/session`, vw.appUrl).href, (route) => route.fulfill({ status: 503 }));
+          await showView(page, 'Voice');
+          await voice.getByRole('button', { name: 'Join voice' }).tap();
+          await showView(page, 'Chat');
+          const retryName = /^Voice unavailable in #voice-room/;
+          const retry = voice.getByRole('button', { name: retryName });
+          const where = `${size}, Chat, retrying voice`;
+          await expect(retry).toBeVisible();
+          await expect(mode).toHaveAttribute('aria-pressed', 'true');
+          const retryDock = await expectStrip(p, where, [retryName, ...fourControls.slice(1)]);
+          await expectButtonLabel(retry.locator('.voice-open-phase'), 'Voice unavailable', where, true);
+          expect.soft(retryDock.height, `${where}: retrying keeps the same dock height`).toBe(connectedDock.height);
+          expect.soft(await boxOf(composer, where), `${where}: retrying keeps the Chat composer in place`).toEqual(connectedComposer);
+        }
+      } finally {
+        await p.close();
+      }
+    });
   }
 
   test('on a phone in voice the strip under Chat and Channels is one row of four, and never covers the composer', async ({ browser }) => {
