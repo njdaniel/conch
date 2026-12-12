@@ -9,7 +9,7 @@
 // permission-aware context menu of issue #972 can adopt it: the caller says
 // which items there are (only those the person may use), and an item list
 // that is empty draws nothing at all.
-import { Fragment, useEffect, useId, useRef, type KeyboardEvent, type RefObject, type TouchEvent } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, type KeyboardEvent, type RefObject, type TouchEvent } from 'react';
 
 export interface MenuItem {
   // Unique within the menu.
@@ -36,6 +36,7 @@ export function ActionsMenu({
   open,
   onOpenChange,
   button,
+  scrollBoundary,
 }: {
   // The button's and the menu's accessible name ("More actions for ada's message, 21:38").
   readonly label: string;
@@ -43,6 +44,7 @@ export function ActionsMenu({
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly button: RefObject<HTMLButtonElement | null>;
+  readonly scrollBoundary?: RefObject<HTMLElement | null>;
 }) {
   const menu = useRef<HTMLDivElement>(null);
   const id = useId();
@@ -50,9 +52,19 @@ export function ActionsMenu({
   change.current = onOpenChange;
 
   // On opening, the first item has focus (the menu button pattern).
-  useEffect(() => {
-    if (open) menu.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-  }, [open]);
+  useLayoutEffect(() => {
+    const popup = menu.current;
+    if (!open || popup === null) return;
+    const scroller = scrollBoundary?.current;
+    const anchor = popup.parentElement?.getBoundingClientRect();
+    if (scroller != null && anchor !== undefined) {
+      const boundary = scroller.getBoundingClientRect();
+      const above = anchor.top - Math.max(boundary.top, 0);
+      const below = Math.min(boundary.bottom, document.documentElement.clientHeight) - anchor.bottom;
+      popup.classList.toggle('opens-up', below < popup.offsetHeight && above > below);
+    }
+    popup.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+  }, [open, scrollBoundary]);
 
   // A press anywhere but the menu and its button closes it. Focus stays where
   // the press put it.

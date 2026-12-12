@@ -10,13 +10,14 @@
 import type { ReactNode } from 'react';
 import { DMCallControls } from '../calls/PrivateCallControls';
 import { useDm } from './DmContext';
-import { DmTranscript, type DmConversationViewProps } from './DmTranscript';
+import { DmTranscript, DmPeerHeading, type DmConversationViewProps } from './DmTranscript';
+import { peerName } from './model';
 
 export type DmConversationView = (props: DmConversationViewProps) => ReactNode;
 
 export const transcriptView: DmConversationView = (props) => <DmTranscript {...props} />;
 
-export function DmRoute({ conversationId, view = transcriptView, onClose, viewing = true }: {
+export function DmRoute({ conversationId, view, onClose, viewing = true }: {
   readonly conversationId: number;
   readonly view?: DmConversationView;
   readonly onClose?: () => void;
@@ -25,30 +26,42 @@ export function DmRoute({ conversationId, view = transcriptView, onClose, viewin
   const dm = useDm();
   if (dm === null) return null;
   const { api, scope, me, inbox, drafts, sendsFor } = dm;
+  const inboxRow = inbox.state.conversations.find((row) => row.id === conversationId);
+  const header: NonNullable<DmConversationViewProps['renderHeader']> = (conversation = inboxRow, search) => (
+    <DMCallControls
+      conversationId={conversationId}
+      peer={conversation === undefined ? undefined : peerName(conversation)}
+      renderHeader={(invite) => (
+        <header className="dm-header">
+          {onClose === undefined ? null : <button type="button" className="dm-back" data-dm-entry onClick={onClose}>Back</button>}
+          {conversation === undefined ? null : <DmPeerHeading conversation={conversation} />}
+          {search}
+          {invite}
+        </header>
+      )}
+    />
+  );
+  const props: DmConversationViewProps = {
+    conversationId,
+    api,
+    scope,
+    viewer: me,
+    draft: drafts.get(conversationId),
+    onDraft: (conversation, text) => { drafts.set(conversation, text); },
+    pendingSends: sendsFor(conversationId),
+    onRead: inbox.read,
+    enabled: inbox.state.enabled,
+    snapshotVersion: inbox.state.snapshotVersion,
+    viewing,
+  };
   return (
     <div className="dm-route" data-conversation={`dm:${String(conversationId)}`} onKeyDown={(event) => {
       if (onClose === undefined || event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
       event.preventDefault();
       onClose();
     }}>
-      {onClose === undefined ? null : (
-        <button type="button" className="dm-back" data-dm-entry onClick={onClose}>Back</button>
-      )}
       <div key={`${scope}/${String(conversationId)}`} className="dm-view">
-        <DMCallControls conversationId={conversationId} />
-        {view({
-          conversationId,
-          api,
-          scope,
-          viewer: me,
-          draft: drafts.get(conversationId),
-          onDraft: (conversation, text) => { drafts.set(conversation, text); },
-          pendingSends: sendsFor(conversationId),
-          onRead: inbox.read,
-          enabled: inbox.state.enabled,
-          snapshotVersion: inbox.state.snapshotVersion,
-          viewing,
-        })}
+        {view === undefined || view === transcriptView ? transcriptView({ ...props, renderHeader: header }) : <>{header()}{view(props)}</>}
       </div>
     </div>
   );
