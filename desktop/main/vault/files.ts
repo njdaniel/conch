@@ -222,6 +222,9 @@ export async function readCredential(root: string, id: string, options: ReadOpti
     }
     throw err;
   }
+  // The scratch buffer the file is read into; the caller gets a copy, and the
+  // scratch is zeroed on the way out, whatever the outcome.
+  let buf: Buffer | undefined;
   try {
     const held = await fh.stat();
     if (!held.isFile() || held.size === 0 || held.size > MAX_FILE_BYTES) return { kind: 'corrupt' };
@@ -231,7 +234,7 @@ export async function readCredential(root: string, id: string, options: ReadOpti
       if (((st.mode | held.mode) & 0o077) !== 0) return { kind: 'loose-mode' };
     }
     // One byte more than the limit, to see a file that grew after the fstat.
-    const buf = Buffer.alloc(MAX_FILE_BYTES + 1);
+    buf = Buffer.alloc(MAX_FILE_BYTES + 1);
     let length = 0;
     for (;;) {
       const { bytesRead } = await fh.read(buf, length, buf.length - length, length);
@@ -242,6 +245,7 @@ export async function readCredential(root: string, id: string, options: ReadOpti
     if (length === 0) return { kind: 'corrupt' };
     return { kind: 'bytes', data: Buffer.from(buf.subarray(0, length)) };
   } finally {
+    buf?.fill(0);
     await fh.close();
   }
 }

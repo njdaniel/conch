@@ -115,7 +115,7 @@ describe('adding profiles', () => {
     expect(await s.service.signedIn(ADA)).toBe(true);
     const view = s.service.view();
     expect(view.active).toBe(id);
-    expect(view.profiles).toEqual([{ id, label: 'a.example', host: 'a.example', origin: ORIGIN_A, account: 'ada', active: true }]);
+    expect(view.profiles).toEqual([{ id, label: 'a.example', host: 'a.example', origin: ORIGIN_A, account: 'ada', active: true, signIn: 'signed-out' }]);
     expect(JSON.stringify(view)).not.toMatch(/token|secret/i);
   });
 });
@@ -137,6 +137,109 @@ describe('finding profiles by origin (issue #1591)', () => {
     expect(s.service.findByOrigin('https://A.example')).toEqual([]);
     // The same entries as the view's.
     expect(s.service.findByOrigin(ORIGIN_A)).toEqual(s.service.view().profiles.filter((p) => p.origin === ORIGIN_A));
+  });
+});
+
+// Issue #2725: the server rail's word for each profile's sign-in, from what
+// main holds and vault.has, which never decrypts.
+describe('the sign-in state in the view (issue #2725)', () => {
+  type Setup = Awaited<ReturnType<typeof setup>>;
+  const unsupported = (): Promise<HealthResult> => Promise.resolve({ kind: 'answered', version: 'v2.0.0' });
+  const noAnswer = (): Promise<HealthResult> => Promise.resolve({ kind: 'unreachable' });
+  // Each row: how the profile got where it is, and what the view says of it.
+  const rows: readonly (readonly [string, (s: Setup) => Promise<string>, Parameters<typeof setup>[0], string])[] = [
+    ['kept: a member signed in with protected storage', async (s) => {
+      const id = await addAndSwitch(s, ORIGIN_A);
+      s.active().held = 'tok-ada';
+      await s.service.signedIn(ADA);
+      return id;
+    }, {}, 'kept'],
+    ['kept: an inactive profile whose entry is in the vault', async (s) => {
+      const id = await addAndSwitch(s, ORIGIN_A);
+      s.active().held = 'tok-ada';
+      await s.service.signedIn(ADA);
+      await addAndSwitch(s, ORIGIN_B);
+      return id;
+    }, {}, 'kept'],
+    ['this-run: session-only storage holds it in memory', async (s) => {
+      const id = await addAndSwitch(s, ORIGIN_A);
+      await s.service.setKeep(true);
+      s.active().held = 'tok-ada';
+      await s.service.signedIn(ADA);
+      await addAndSwitch(s, ORIGIN_B);
+      return id;
+    }, { vault: fakeVault({ kind: 'sessionOnly', reason: 'insecure-backend' }) }, 'this-run'],
+    ['window-only: an operator’s sign-in for this window', async (s) => {
+      const id = await addAndSwitch(s, ORIGIN_A);
+      s.active().held = 'tok-op';
+      await s.service.signedIn({ id: 1, name: 'op', lasting: false, guest: false });
+      return id;
+    }, {}, 'window-only'],
+    ['window-only: a guest’s sign-in, kept nowhere', async (s) => {
+      const id = await addAndSwitch(s, ORIGIN_A);
+      s.active().held = 'tok-guest';
+      await s.service.signedIn({ id: 99, name: 'guest', lasting: false, guest: true });
+      return id;
+    }, {}, 'window-only'],
+    ['signed-out: never signed in', (s) => addAndSwitch(s, ORIGIN_A), {}, 'signed-out'],
+    ['signed-out: after a sign-out', async (s) => {
+      const id = await addAndSwitch(s, ORIGIN_A);
+      s.active().held = 'tok-ada';
+      await s.service.signedIn(ADA);
+      await s.service.signOut();
+      return id;
+    }, {}, 'signed-out'],
+    ['signed-out: an entry an older build sealed with the built-in key (v10) is never kept', async (s) => {
+      const added = await s.service.add(ORIGIN_A);
+      if (!added.ok) throw new Error('add failed');
+      s.vault.secrets.set(added.id, 'tok-old');
+      s.vault.legacy.set(added.id, 'tok-old');
+      return added.id;
+    }, {}, 'signed-out'],
+    ['unreachable: the active server did not answer', async (s) => addAndSwitch(s, ORIGIN_A), { health: noAnswer }, 'unreachable'],
+    ['paused: the active server’s release is not on the list', async (s) => addAndSwitch(s, ORIGIN_A), { health: unsupported }, 'paused'],
+  ];
+
+  it.each(rows)('%s', async (_name, arrange, options, want) => {
+    const s = await setup(options);
+    const id = await arrange(s);
+    const calls = s.vault.calls.length;
+    const view = await s.service.checkedView();
+    expect(view.profiles.find((p) => p.id === id)?.signIn).toBe(want);
+    // Asking reads nothing through get, and writes or removes nothing.
+    expect(s.vault.calls.slice(calls)).toEqual([]);
+    expect(JSON.stringify(view)).not.toMatch(/tok-/);
+  });
+
+  it('a kept entry from an earlier run is seen on the first check, for a profile not yet opened', async () => {
+    const first = await setup();
+    const id = await addAndSwitch(first, ORIGIN_A);
+    first.active().held = 'tok-ada';
+    await first.service.signedIn(ADA);
+    await first.service.switchTo(null);
+    const before = first.vault.calls.length;
+    const s = await setup({ vault: first.vault, files: first.files.text ?? undefined });
+    expect(s.service.view().profiles[0]?.signIn).toBe('signed-out');
+    expect((await s.service.checkedView()).profiles[0]?.signIn).toBe('kept');
+    expect(s.vault.calls.slice(before).filter((c) => c === `get ${id}`)).toHaveLength(0);
+  });
+
+  it('a vault that does not answer leaves the last answer, and polls do not pile up', async () => {
+    const s = await setup({ vaultBoundMs: 20 });
+    const id = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-ada';
+    await s.service.signedIn(ADA);
+    await addAndSwitch(s, ORIGIN_B);
+    let asked = 0;
+    s.vault.has = () => {
+      asked++;
+      return new Promise<boolean>(() => undefined);
+    };
+    const [one, two] = await Promise.all([s.service.checkedView(), s.service.checkedView()]);
+    expect(one.profiles.find((p) => p.id === id)?.signIn).toBe('kept');
+    expect(two.profiles.find((p) => p.id === id)?.signIn).toBe('kept');
+    // One check for the two polls: one question per profile.
+    expect(asked).toBe(2);
   });
 });
 

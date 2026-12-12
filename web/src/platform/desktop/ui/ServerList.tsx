@@ -3,8 +3,9 @@
 // entry is for. A paused sign-in is explained on its own row (issue #2580).
 // Main does every change; this only asks and shows. A switch away from an
 // operator's window-only sign-in is refused by main until the person confirms
-// it here (issue #2724).
-import { useId, useRef, useState, type SyntheticEvent } from 'react';
+// it here (issue #2724). Over the client it is the server rail's Manage
+// servers panel (issue #2725); Add a server opens it at the address field.
+import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
 
 import { bridge } from '../access';
 import type { InviteCheck, ProfileView, ProfilesView } from '../bridge';
@@ -12,7 +13,7 @@ import { InviteLink } from './InviteLink';
 import { OperatorLeave } from './OperatorLeave';
 import { StorageStatus } from './StorageStatus';
 import {
-  addRefusalLines, example, isTestBuild, noticeLine, pausedSavedSignIn, pausedVersion, releasesPage, testBuildNextStep, unreachableSavedSignIn, unreadable,
+  addRefusalLines, example, isTestBuild, noticeLine, pausedSavedSignIn, pausedVersion, releasesPage, switchingPrivacy, testBuildNextStep, unreachableSavedSignIn, unreadable,
 } from './text';
 import './servers.css';
 
@@ -27,9 +28,12 @@ interface Props {
   // Undefined: the section asks for it itself.
   readonly arrival?: InviteCheck | null;
   readonly onArrivalTaken?: () => void;
+  // The server rail's Add a server (issue #2725): each new value focuses the
+  // address field. Zero or undefined asks nothing.
+  readonly focusAdd?: number;
 }
 
-export function ServerList({ view, onView, heading = false, paused, arrival, onArrivalTaken }: Props) {
+export function ServerList({ view, onView, heading = false, paused, arrival, onArrivalTaken, focusAdd }: Props) {
   const [line, setLine] = useState('');
   const [busy, setBusy] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -45,6 +49,12 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
   const held = paused === undefined ? undefined : current;
   const profiles = held === undefined ? view.profiles : [held, ...view.profiles.filter((profile) => profile.id !== held.id)];
   const { compat } = view;
+
+  useEffect(() => {
+    if (focusAdd === undefined || focusAdd === 0) return;
+    if (addOptions.current !== null) addOptions.current.open = true;
+    field.current?.focus();
+  }, [focusAdd]);
 
   async function refresh(): Promise<void> {
     const b = bridge();
@@ -290,6 +300,7 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
           </li>
         ))}
       </ul>
+      <p className="hint">{switchingPrivacy}</p>
       {leaving === null ? null : (
         <OperatorLeave
           server={current?.host ?? 'this server'}

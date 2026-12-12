@@ -102,7 +102,7 @@ class FakeTray implements TrayLike {
 function rig(closeToTray = true): Rig {
   const r: Rig = {
     trays: [],
-    settings: { closeToTray, launchAtLogin: false },
+    settings: { closeToTray, launchAtLogin: false, serverRailExpanded: false },
     state: { bus: true, confirmed: true, hidden: false, view: IDLE, sharing: false, profile: 'Home' },
     shown: 0,
     quit: 0,

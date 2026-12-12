@@ -55,11 +55,11 @@ describe('the close rule', () => {
 
 describe('parseSettings', () => {
   it('reads the two booleans and drops unknown keys', () => {
-    expect(parseSettings('{"closeToTray":true,"launchAtLogin":true,"theme":"x"}')).toEqual({ closeToTray: true, launchAtLogin: true });
+    expect(parseSettings('{"closeToTray":true,"launchAtLogin":true,"theme":"x"}')).toEqual({ closeToTray: true, launchAtLogin: true, serverRailExpanded: false });
   });
   it('takes the default for a key that is absent or not a boolean', () => {
     expect(parseSettings('{"closeToTray":"yes"}')).toEqual(DEFAULT_SETTINGS);
-    expect(parseSettings('{"launchAtLogin":true}')).toEqual({ closeToTray: false, launchAtLogin: true });
+    expect(parseSettings('{"launchAtLogin":true}')).toEqual({ closeToTray: false, launchAtLogin: true, serverRailExpanded: false });
   });
   it.each(['', 'not json', '[]', 'null', '5', '"x"'])('is null (malformed) for %j', (text) => {
     expect(parseSettings(text)).toBeNull();
@@ -78,7 +78,22 @@ describe('settings.json', () => {
     expect(readdirSync(root)).toEqual(['settings.json']);
     const again = new SettingsService({ files: createSettingsFiles(root), autostart: fakeAutostart(), trayWorking: () => false, log: () => undefined });
     await again.load();
-    expect(again.current).toEqual({ closeToTray: true, launchAtLogin: true });
+    expect(again.current).toEqual({ closeToTray: true, launchAtLogin: true, serverRailExpanded: false });
+  });
+
+  // Issue #2725: the server rail's expanded state is kept across switches and
+  // restarts, here and nowhere else, and changes nothing else.
+  it('keeps the server rail’s expanded state, and only that', async () => {
+    const root = tmp();
+    const autostart = fakeAutostart();
+    const service = new SettingsService({ files: createSettingsFiles(root), autostart, trayWorking: () => false, log: () => undefined });
+    await service.load();
+    const result = await service.set({ serverRailExpanded: true });
+    expect(result.ok && result.view.serverRailExpanded).toBe(true);
+    const again = new SettingsService({ files: createSettingsFiles(root), autostart: fakeAutostart(), trayWorking: () => false, log: () => undefined });
+    await again.load();
+    expect(again.current).toEqual({ ...DEFAULT_SETTINGS, serverRailExpanded: true });
+    expect(parseSettings('{"serverRailExpanded":"yes"}')).toEqual(DEFAULT_SETTINGS);
   });
 
   it('replaces atomically: an existing file with a loose mode is rewritten 0600', async () => {
@@ -256,7 +271,7 @@ describe('start-up re-judges an existing launch-at-login entry', () => {
       launchAvailable: false,
       launchUnavailable: 'launch-unsupported',
     });
-    expect(parseSettings(readFileSync(file, 'utf8'))).toEqual({ closeToTray: true, launchAtLogin: false });
+    expect(parseSettings(readFileSync(file, 'utf8'))).toEqual({ closeToTray: true, launchAtLogin: false, serverRailExpanded: false });
   });
 
   it('removes its own entry from a loosened install even when the setting reads off', async () => {

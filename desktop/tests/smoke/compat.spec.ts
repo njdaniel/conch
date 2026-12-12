@@ -72,7 +72,7 @@ test.describe('server compatibility', () => {
   });
 
   test('a server whose release is not listed gets the unsupported state and no sign-in, flag or not', async () => {
-    await page.getByRole('button', { name: 'Servers' }).click();
+    await page.getByRole('button', { name: 'Manage servers' }).click();
     await page.getByLabel('Server address').fill(unlisted.origin);
     page = await swap(browser, page, () => page.getByRole('button', { name: 'Continue' }).click());
     // At the minimum desktop window size, the row and next step are visible

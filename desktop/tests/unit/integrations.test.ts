@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { DesktopSettingsView, IntegrationId, IntegrationRow, NativeVoiceView, StorageStatus } from '../../../web/src/platform/desktop/bridge.ts';
 import { integrationsView, type IntegrationsDeps } from '../../main/integrations.ts';
 
-const settings = (over: Partial<DesktopSettingsView> = {}): DesktopSettingsView => ({ closeToTray: false, launchAtLogin: false, trayWorking: false, trayDetected: true, trayConfirmed: false, launchAvailable: true, ...over });
+const settings = (over: Partial<DesktopSettingsView> = {}): DesktopSettingsView => ({ closeToTray: false, launchAtLogin: false, trayWorking: false, trayDetected: true, trayConfirmed: false, launchAvailable: true, serverRailExpanded: false, ...over });
 const voice = (over: Partial<NativeVoiceView> = {}): NativeVoiceView => ({ status: 'idle', generation: 0, channel: null, retryable: false, ...over });
 const helper = (ptt: 'unknown' | 'ready' | 'not_configured' | 'unavailable' | 'lost'): NativeVoiceView =>
   voice({
