@@ -1883,7 +1883,9 @@ export function useOptionsDisclosure({ hidden, capturing = false, toAbout = fals
   // of the page through VoiceSheet. The phone's navigation stays available
   // as a way out. A sheet opens with focus on Close, unless More about
   // sharing takes it to the notes. In the anchored disclosure the dock
-  // stays in the tab order. Re-authentication closes either placement.
+  // stays in the tab order. Close stays available and keeps its focus when
+  // a resize or scroll turns the sheet into the anchored disclosure.
+  // Re-authentication closes either placement.
   const covered = options && !hidden && sheet && !blocked;
   useEffect(() => {
     if (!covered) return;
@@ -1909,22 +1911,15 @@ export function useOptionsDisclosure({ hidden, capturing = false, toAbout = fals
     // Behind: Settings was opened over the sheet and has closed again, and the
     // focus the sheet lost to the dock's inert is given back to it.
   }, [covered, toAbout, behind]);
-  // The sheet turning into the panel above the strip (a resize, a scroll)
-  // hides the browser panel's Close: focus held there moves to the first control.
+  // If the sheet becoming a popover leaves focus on the body, give it back
+  // to Close, which is also available in Watch only.
   const wasCovered = useRef(false);
   useEffect(() => {
-    if (!native && wasCovered.current && !covered && options && !inForeignModal()) {
-      const at = document.activeElement;
-      if (at === null || at === document.body || at.classList.contains('voice-options-close')) {
-        // The first control that is enabled and drawn, else the panel itself
-        // (Watch only has few of them).
-        const controls = optionsPanel.current?.querySelectorAll<HTMLElement>('select:not(:disabled), input:not(:disabled), button:not(:disabled):not(.voice-options-close)') ?? [];
-        const first = Array.from(controls).find((c) => c.offsetParent !== null);
-        (first ?? optionsPanel.current)?.focus();
-      }
+    if (wasCovered.current && !sheet && options && !hidden && !blocked && !behind && document.activeElement === document.body) {
+      optionsPanel.current?.querySelector<HTMLElement>('.voice-options-close')?.focus();
     }
     wasCovered.current = covered;
-  }, [covered, options, native]);
+  }, [covered, sheet, options, hidden, blocked, behind]);
 
   // Opened with the keyboard, the anchored panel takes focus at its first
   // control. The bar containing its toggle can be inert while a sheet is
@@ -2003,8 +1998,8 @@ export function useOptionsDisclosure({ hidden, capturing = false, toAbout = fals
 // Voice options: the less used choices, out of the strip. A panel over the
 // page above the voice section, not a row in it (issue #2189): opening it moves
 // nothing under it. It is fixed, so the dock's own scroll does not clip it;
-// its place is the section's, set on it from the section's box, or a bottom
-// sheet over the window where there is too little room above the section.
+// it fits between the top bar and dock on wide layouts, or opens as a bottom
+// sheet where there is too little room above the section.
 export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor, children }: {
   readonly panel: RefObject<HTMLDivElement | null>;
   // Closes the panel and returns focus to its button.
@@ -2021,14 +2016,17 @@ export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor
   readonly anchor?: RefObject<HTMLButtonElement | null>;
   readonly children: ReactNode;
 }) {
-  // The panel's left, width and bottom (and so its tallest) follow the voice
-  // section's box while open: CSSOM custom properties, which the page's CSP
-  // allows where a style attribute would not.
+  // The panel's bounds follow the voice section, dock and top bar while open:
+  // CSSOM custom properties, which the page's CSP allows where a style
+  // attribute would not.
   useLayoutEffect(() => {
     const el = panel.current;
     const section = el?.parentElement;
     if (!open || !el || !section) return;
     const controls = anchor?.current?.parentElement ?? undefined;
+    const dock = section.closest('.dock');
+    const lobby = section.closest('.lobby');
+    const topbar = lobby?.querySelector(':scope > .top-group > .topbar');
     // Whether the panel was anchored when last placed: null until it is first.
     let anchored: boolean | null = null;
     let phone = false;
@@ -2037,23 +2035,28 @@ export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor
       const view = document.documentElement.clientHeight;
       const nav = document.querySelector('.phone-nav')?.getBoundingClientRect();
       const navTop = nav === undefined ? view : Math.min(view, nav.top);
+      // Same breakpoint as the phone layout in phone.ts. On wide layouts
+      // the bottom of the top bar includes any shell strip or banner above it.
+      const narrow = window.innerWidth < 700;
+      const headerBottom = narrow ? 0 : Math.max(0, topbar?.getBoundingClientRect().bottom ?? 0);
+      const dockTop = narrow ? navTop : dock?.getBoundingClientRect().top ?? navTop;
       // The desktop panel follows the toggle's whole controls row. On a
       // short Voice view, it can open below the row if there is more room
       // there. Both placements keep the controls clear even when the
       // helper's device list grows. Reserve the nav's space in either case.
       const row = controls?.getBoundingClientRect();
-      const top = row === undefined ? r.top : Math.min(row.top, navTop);
-      const below = row === undefined ? 0 : navTop - Math.max(0, row.bottom);
-      const opensBelow = row !== undefined && top < view * 0.4 && below > top;
-      const room = opensBelow ? below : top;
-      // Same breakpoint as the phone layout in phone.ts.
-      const narrow = window.innerWidth < 700;
+      const bottom = Math.min(row?.top ?? r.top, dockTop, navTop);
+      const belowTop = Math.max(headerBottom, row?.bottom ?? 0);
+      const below = row === undefined ? 0 : navTop - belowTop;
+      const above = bottom - headerBottom;
+      const opensBelow = row !== undefined && bottom < view * 0.4 && below > above;
+      const room = opensBelow ? below : above;
       // Where the section's top leaves less than 40% of the window above it
       // (or is itself above the window, as a scrolled dock can leave it), the
       // browser panel is a bottom sheet. On desktop, the sheet shares the
       // anchored bounds and is modal only on a narrow Voice view with little
       // room on either side of the controls.
-      const sheet = room < view * 0.4 && (row === undefined || narrow);
+      const sheet = (opensBelow ? below : bottom) < view * 0.4 && (row === undefined || narrow);
       const rowOutOfView = row !== undefined && view > 0 && (row.bottom <= 0 || row.top >= navTop);
       // Close on entering the narrow layout, losing the anchor, or when
       // the open disclosure would turn into a modal.
@@ -2069,11 +2072,11 @@ export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor
       el.style.setProperty('--vo-sheet-bottom', `${String(Math.max(0, view - navTop))}px`);
       el.style.setProperty('--vo-left', `${String(Math.max(0, r.left))}px`);
       el.style.setProperty('--vo-width', `${String(r.width)}px`);
-      el.style.setProperty('--vo-bottom', `${String(Math.max(0, view - top))}px`);
+      el.style.setProperty('--vo-bottom', `${String(Math.max(0, view - bottom))}px`);
+      el.style.setProperty('--vo-room', `${String(Math.max(0, room))}px`);
       if (row !== undefined) {
         el.classList.toggle('below', opensBelow);
-        el.style.setProperty('--vo-top', `${String(Math.max(0, row.bottom))}px`);
-        el.style.setProperty('--vo-room', `${String(Math.max(0, room))}px`);
+        el.style.setProperty('--vo-top', `${String(belowTop)}px`);
       }
     };
     place();
@@ -2081,11 +2084,20 @@ export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor
     window.addEventListener('scroll', place, true);
     const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
     watch?.observe(section);
+    if (dock !== null) watch?.observe(dock);
+    if (lobby !== null) watch?.observe(lobby);
+    if (topbar != null) watch?.observe(topbar);
     if (controls !== undefined) watch?.observe(controls);
+    // A banner inserted above the lobby can move every anchor while their
+    // sizes stay the same in an already overflowing window.
+    const shell = lobby?.parentElement;
+    const shellChanges = new MutationObserver(place);
+    if (shell != null) shellChanges.observe(shell, { childList: true });
     return () => {
       window.removeEventListener('resize', place);
       window.removeEventListener('scroll', place, true);
       watch?.disconnect();
+      shellChanges.disconnect();
     };
   }, [open, panel, onSheet, onShrink, anchor]);
   // Make a closing native launcher inert before key setup checks focus.
@@ -2099,11 +2111,13 @@ export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor
       tabIndex={-1}
       role={sheet ? 'dialog' : undefined}
       aria-modal={sheet ? true : undefined}
-      aria-label={sheet ? 'Voice options' : undefined}
+      aria-labelledby={sheet ? 'voice-options-title' : undefined}
     >
-      {/* The browser shows Close on its sheet, and the desktop in either
-          placement. */}
-      <button type="button" className="voice-options-close" onClick={onClose}>Close</button>
+      {/* The heading and Close are shared by the sheet and the popover. */}
+      <div className="voice-options-head">
+        <h2 id="voice-options-title">Voice options</h2>
+        <button type="button" className="voice-options-close" onClick={onClose}>Close</button>
+      </div>
       {children}
     </div>
   );

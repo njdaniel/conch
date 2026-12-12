@@ -473,8 +473,8 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
         await frameSettings(toggle);
       }, members);
       for (const [state, label, note] of [
-        ['name', 'Change your name', 'The open form for changing the account name.'],
-        ['password', 'Password', 'Password and recovery controls.'],
+        ['name', 'Change your name', 'The Account and security heading and the open form for changing the account name.'],
+        ['password', 'Password', 'The password form.'],
         ['sign-ins', 'Your sign-ins', 'The current and other sign-ins for this account.'],
       ] as const) {
         await capture(`settings-${state}`, note, async ({ page }) => {
@@ -482,7 +482,8 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
           await button.click();
           await expect(button).toHaveAttribute('aria-expanded', 'true');
           if (state === 'sign-ins') await expect(account(page).getByRole('list', { name: 'Sign-ins', exact: true })).toBeVisible();
-          await frameSettings(button);
+          const anchor = state === 'name' ? account(page).getByRole('heading', { name: 'Account and security', exact: true }) : button;
+          await frameSettings(anchor);
         }, members);
       }
       for (const [state, region, note] of [
@@ -490,7 +491,14 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
         ['add-device', 'Add a device', 'The form for adding another device.'],
       ] as const) {
         await capture(`settings-${state}`, note, async ({ page }) => {
-          await frameSettings(account(page).getByRole('region', { name: region, exact: true }));
+          if (state === 'recovery-codes') {
+            const password = account(page).getByRole('button', { name: 'Password', exact: true, expanded: true });
+            if (await password.isVisible()) await password.click();
+            await account(page).getByRole('button', { name: 'Recovery codes', exact: true }).click();
+          }
+          const panel = account(page).getByRole('region', { name: region, exact: true });
+          if (state === 'recovery-codes') await expect(panel.getByText(/\d+ recovery codes remaining\./)).toBeVisible();
+          await frameSettings(panel);
         }, members);
       }
       for (const [state, region, note] of [
@@ -530,6 +538,8 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
         const title = 'Publish the release notes';
         let approvalId: number | undefined;
         await step('agent requests approval over MCP', async () => {
+          const allowed = await call(local, vw.operator, 'PUT', `/v1/channels/${vw.channel}/members/${String(approver.id)}`, { can_decide: true });
+          if (allowed.status !== 204) throw new Error(`Granting Alice approval rights returned HTTP ${String(allowed.status)}`);
           const options: Option[] = [
             { id: 'approve', kind: 'approve', label: 'Approve' },
             { id: 'reject', kind: 'reject', label: 'Reject' },
@@ -550,13 +560,17 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
           const pending = `Waiting for approval #${String(id)} to publish the release notes.`;
           if (await step('agent posts the pending approval status', async () => {
             await callAgent(local, worker.token, 'post_message', { channel: vw.channel, body: pending });
-          })) await capture('agent-pending', 'The agent reports its pending approval in the channel.', async ({ page }) => {
+          })) await capture('agent-pending', 'The Members panel is open while the agent is waiting for Alice’s approval.', async ({ page }) => {
+            await showView(page, 'Chat');
             await expect(messages(page).getByText(pending, { exact: true })).toBeVisible();
             await expect(approvalCard(page)).toBeVisible({ timeout: 15_000 });
+            const members = page.getByRole('region', { name: 'Members list', exact: true });
+            if (!await members.isVisible()) await page.getByRole('button', { name: 'Members', exact: true }).click();
+            await expect(members).toBeVisible();
+            const aliceRow = members.locator('.ag-person').filter({ has: page.getByRole('button', { name: approver.name, exact: true }) });
+            await showInViewport(aliceRow.getByText('Approver', { exact: true }));
           });
           if (await step('alice approves and the agent observes the resolution', async () => {
-            const allowed = await call(local, vw.operator, 'PUT', `/v1/channels/${vw.channel}/members/${String(approver.id)}`, { can_decide: true });
-            if (allowed.status !== 204) throw new Error(`Granting Alice approval rights returned HTTP ${String(allowed.status)}`);
             const request: CastDecisionRequestV1 = { principal_id: approver.id, option_id: 'approve', reason: 'Release notes reviewed.' };
             const decision = await call(local, approver.token, 'POST', `/v1/approvals/${String(id)}/decisions`, request);
             if (decision.status !== 200 && decision.status !== 204) throw new Error(`Decision returned HTTP ${String(decision.status)}`);
@@ -572,6 +586,7 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
             if (await step('agent posts the approval outcome', async () => {
               await callAgent(local, worker.token, 'post_message', { channel: vw.channel, body: status });
             })) await capture('agent-resolved', 'The agent reports the real approval outcome in the channel.', async ({ page }) => {
+              await showView(page, 'Chat');
               await expect(messages(page).getByText(status, { exact: true })).toBeVisible();
               await expect(approvalCard(page).getByRole('list', { name: 'Decision' })).toBeVisible({ timeout: 15_000 });
             });
