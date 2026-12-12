@@ -8,7 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '../api';
 import { App } from '../App';
 import { conversation, later, snapshot } from '../dm/testkit';
+import type { ApprovalV1 } from '../schema/approval';
 import type { SessionStatus } from '../schema/session';
+import { timeOf } from '../time';
 import { useAgents } from './useAgents';
 
 const origin = 'http://127.0.0.1:8080';
@@ -147,6 +149,7 @@ interface Server {
   channelRunUrls: string[];
   // The channel's messages, newest first, as the history read returns them.
   messages: Json[];
+  approvals: ApprovalV1[];
   // While holdBefore matches the `before` of a channel runs read ('' for the
   // first page), its answer waits in `held` until a test calls it.
   holdBefore: string | null;
@@ -185,6 +188,7 @@ function install() {
     channelRuns: [],
     channelRunUrls: [],
     messages: [],
+    approvals: [],
     holdBefore: null,
     held: [],
     runs: { 41: run() },
@@ -213,6 +217,7 @@ function install() {
       }
       if (path === '/v1/dms/12' && server.dms) return Promise.resolve(json(conversation()));
       if (path === '/v1/channels') return Promise.resolve(json({ channels: server.channels }));
+      if (path === '/v1/approvals') return Promise.resolve(json({ approvals: server.approvals }));
       if (path === '/v1/ws-tickets') return Promise.resolve(json({ ticket: ticketValue, expires_at: at }, 201));
       if (path === '/v1/sessions' && method === 'POST') {
         server.sessionCreates.push(JSON.parse(init?.body as string) as Json);
@@ -386,6 +391,142 @@ describe('with no channel open (issue #1032)', () => {
 });
 
 describe('the panel', () => {
+  it('shows the open approval on its requesting agent in this channel', async () => {
+    const approval: ApprovalV1 = {
+      id: 58, channel_id: 7, requester_id: 3, title: 'Publish the notes', body: 'Release notes are ready.',
+      options: [{ id: 'approve', label: 'Approve', kind: 'approve' }, { id: 'reject', label: 'Reject', kind: 'reject' }],
+      deadline: '2099-10-23T12:00:00.000Z', quorum: 1, state: 'pending', created_at: at,
+    };
+    server.approvals = [{ ...approval, id: 57, channel_id: 8 }, approval];
+    const socket = await openApp();
+    await showRoster(socket, [session(100, 2)]);
+    const agents = await panel().findByRole('list', { name: 'Agents' });
+    const bot = within(agents).getByRole('button', { name: 'bot' }).closest('li') as HTMLElement;
+    await within(bot).findByText('waiting for approval #58');
+    expect(within(bot).queryByText('offline')).toBeNull();
+    await panel().findByText('No runs reported. Agents can post and request approvals without a registered run.');
+
+    await showRoster(socket, [session(100, 2), agentSession()]);
+    expect(within(bot).getByText('waiting for approval #58')).toBeDefined();
+    expect(within(bot).getByText('running')).toBeDefined();
+    expect(within(bot).getByText('· task: Answer <i>the</i> question')).toBeDefined();
+  });
+
+  it('shows the latest post time for an agent without a live session and uses session status once live', async () => {
+    const latest = '2026-10-14T10:37:00.000Z';
+    const post = { schema: 'conch.message.v2', channel_id: 7, author_id: 3, body: 'Release update' };
+    server.messages = [
+      { ...post, id: 12, author_id: 2, created_at: '2026-10-14T10:45:00.000Z' },
+      { ...post, id: 11, created_at: latest },
+      { ...post, id: 10, created_at: at },
+    ];
+    const socket = await openApp();
+    await showRoster(socket, [session(100, 2)]);
+    const agents = await panel().findByRole('list', { name: 'Agents' });
+    const bot = within(agents).getByRole('button', { name: 'bot' }).closest('li') as HTMLElement;
+    await within(bot).findByText(`last posted ${timeOf(latest)}`);
+    expect(within(bot).queryByText('offline')).toBeNull();
+    await showRoster(socket, [session(100, 2), agentSession()]);
+    expect(within(bot).getByText('running')).toBeDefined();
+    expect(within(bot).queryByText(/last posted/)).toBeNull();
+  });
+
+  it.each(['reopen', 'reconnect'] as const)('keeps a known agent post after a history window changes on %s', async (change) => {
+    const post = { schema: 'conch.message.v2', id: 11, channel_id: 7, author_id: 3, created_at: at, body: 'Release update' };
+    const newer = { ...post, id: 12, author_id: 2, body: 'New history head' };
+    server.messages = [post];
+    const socket = await openApp();
+    await showRoster(socket, [session(100, 2)]);
+    const lastPosted = `last posted ${timeOf(post.created_at)}`;
+    await panel().findByText(lastPosted);
+
+    if (change === 'reopen') {
+      server.messages = [];
+      fireEvent.click(screen.getByRole('button', { name: 'ops' }));
+      await waitFor(() => { expect(lastEvents().query.get('channel')).toBe('ops'); });
+      lastEvents().open();
+      lastEvents().send(roster([session(100, 2)], 8));
+      await panel().findByRole('button', { name: 'bot' });
+      expect(panel().queryByText(lastPosted)).toBeNull();
+
+      server.messages = [newer];
+      fireEvent.click(screen.getByRole('button', { name: 'general' }));
+      await waitFor(() => { expect(lastEvents().query.get('channel')).toBe('general'); });
+      lastEvents().open();
+      await showRoster(lastEvents(), [session(100, 2)]);
+    } else {
+      const feeds = () => FakeSocket.all.filter((s) => new URL(s.url).pathname === '/v2/ws');
+      await waitFor(() => { expect(feeds()).toHaveLength(1); });
+      feeds()[0]?.open();
+      server.messages = [newer];
+      feeds()[0]?.drop(1006);
+      await waitFor(() => { expect(feeds()).toHaveLength(2); }, { timeout: 3000 });
+      feeds()[1]?.open();
+    }
+
+    await screen.findByText(newer.body);
+    expect(screen.queryByText(post.body)).toBeNull();
+    expect(panel().getByText(lastPosted)).toBeDefined();
+  });
+
+  it('forgets the agent post time when the viewer loses access to the channel', async () => {
+    server.messages = [{ schema: 'conch.message.v2', id: 11, channel_id: 7, author_id: 3, created_at: at, body: 'Release update' }];
+    const originalChannels = server.channels;
+    const socket = await openApp();
+    await showRoster(socket, [session(100, 2)]);
+    const lastPosted = `last posted ${timeOf(at)}`;
+    await panel().findByText(lastPosted);
+
+    server.channels = originalChannels.filter(({ id }) => id !== 7);
+    server.messages = [];
+    const changed = { schema: 'conch.channels_changed.v1' };
+    socket.send(changed);
+    await waitFor(() => { expect(lastEvents().query.get('channel')).toBe('ops'); });
+    lastEvents().open();
+    lastEvents().send(roster([session(100, 2)], 8));
+
+    server.channels = originalChannels;
+    lastEvents().send(changed);
+    fireEvent.click(await screen.findByRole('button', { name: 'general' }));
+    await waitFor(() => { expect(lastEvents().query.get('channel')).toBe('general'); });
+    lastEvents().open();
+    await showRoster(lastEvents(), [session(100, 2)]);
+    await panel().findByRole('button', { name: 'bot' });
+    expect(panel().queryByText(lastPosted)).toBeNull();
+  });
+
+  it('resets Members scroll on a channel change and keeps it on a roster update', async () => {
+    const socket = await openApp();
+    await showRoster(socket, [session(100, 2)]);
+    const aside = screen.getByRole('complementary', { name: 'Members panel' });
+    aside.scrollTop = 120;
+    await showRoster(socket, [session(100, 2), agentSession()]);
+    expect(aside.scrollTop).toBe(120);
+
+    fireEvent.click(screen.getByRole('button', { name: 'ops' }));
+    await waitFor(() => { expect(lastEvents().query.get('channel')).toBe('ops'); });
+    expect(aside.scrollTop).toBe(0);
+  });
+
+  it('keeps the viewer’s Approver badge first even when an earlier member is online and the viewer is offline', async () => {
+    server.members = { members: [
+      { principal_id: 1, created_at: at, name: 'liz', kind: 'human' },
+      { principal_id: 2, created_at: at, name: 'ada', kind: 'human', can_decide: true },
+    ] };
+    const socket = await openApp();
+    const earlier = session(101, 1, { name: 'liz' });
+    await showRoster(socket, [session(100, 2), earlier]);
+    await panel().findByText('Approver');
+    const first = panel().getAllByRole('listitem')[0] as HTMLElement;
+    expect(within(first).getByRole('button', { name: 'ada' })).toBeDefined();
+    expect(within(first).getByText('Approver')).toBeDefined();
+
+    await showRoster(socket, [session(100, 2, { state: 'offline', status: 'offline' }), earlier]);
+    expect(panel().getAllByRole('listitem')[0]).toBe(first);
+    expect(within(first).getByText('offline')).toBeDefined();
+    expect(within(panel().getByRole('list', { name: 'Online — 1' })).getByRole('button', { name: 'liz' })).toBeDefined();
+  });
+
   it('says Connecting until the first roster, then lists People and Agents joined with the members', async () => {
     const socket = await openApp();
     await panel().findByText('Connecting…');
@@ -410,8 +551,8 @@ describe('the panel', () => {
     expect(bot?.textContent).toContain('running');
     expect(bot?.textContent).toContain('task: Answer <i>the</i> question');
     expect(agents.querySelector('i')).toBeNull();
-    // An agent with no session is offline.
-    expect(within(agents).getByText('ghost').closest('li')?.textContent).toContain('offline');
+    // An agent with no session or known activity has no reported session.
+    expect(within(agents).getByText('ghost').closest('li')?.textContent).toContain('No session reported');
   });
 
   it('opens an agent card from its name, separately from session expansion', async () => {
@@ -446,7 +587,7 @@ describe('the panel', () => {
     const socket = await openApp();
     await showRoster(socket, [agentSession({ status, state, current_run: undefined, task: undefined })]);
     const row = within(panel().getByRole('list', { name: 'Agents' })).getByText('bot').closest('li');
-    expect(within(row as HTMLElement).getAllByText(status).length).toBeGreaterThan(0);
+    expect(within(row as HTMLElement).getByText(status === 'offline' ? 'No live session' : status)).toBeDefined();
   });
 
   it('says outcome unknown when the roster says so', async () => {
