@@ -132,7 +132,7 @@ describe('safe tombstones', () => {
     await act(() => Promise.resolve());
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(screen.queryByRole('button')).toBeNull();
-    expect(within(screen.getByRole('listitem')).getByText(tombstone.body)).toBeDefined();
+    expect(within(screen.getByRole('listitem')).getByText(tombstone.body).closest('.message.removed > .body')).not.toBeNull();
   });
 });
 
