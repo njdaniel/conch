@@ -45,7 +45,7 @@ describe('merge', () => {
 describe('settle', () => {
   it('ends a pending send when the author’s copy comes back with its nonce', () => {
     const mine = ownMessage();
-    const pending = [{ nonce: mine.client_nonce ?? '', body: mine.body, fileIds: [], status: 'unconfirmed' as const }];
+    const pending = [{ nonce: mine.client_nonce ?? '', at: mine.created_at, body: mine.body, fileIds: [], status: 'unconfirmed' as const }];
     expect(settle(pending, [mine])).toEqual([]);
     expect(settle(pending, [peerMessage()])).toBe(pending);
   });

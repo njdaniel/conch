@@ -95,15 +95,15 @@ const sameRun = 5 * 60 * 1000;
 
 const authorMarks: readonly IdentityKey[] = ['agent', 'manager', 'operator'];
 
-function Line({
+export function MessageLine({
   at,
   author,
   authorId,
   person,
   avatar = person?.avatar,
   viewer,
-  badge,
-  tag,
+  badge = null,
+  tag = null,
   tone,
   interactive = true,
   onCardDisappear,
@@ -112,11 +112,11 @@ function Line({
   readonly at: string;
   readonly author: string;
   readonly authorId: number;
-  readonly person: Person | undefined;
+  readonly person?: Person;
   readonly avatar?: string | null;
   readonly viewer: number;
-  readonly badge: string | null;
-  readonly tag: string | null;
+  readonly badge?: string | null;
+  readonly tag?: string | null;
   readonly tone?: 'failed' | 'unconfirmed';
   readonly interactive?: boolean;
   readonly onCardDisappear?: () => void;
@@ -336,7 +336,7 @@ function ShownMessage({
           {context === null ? 'Reply in a thread' : `Replying to ${context.author}: ${context.excerpt}`}
         </p>
       )}
-      <Line
+      <MessageLine
         at={message.created_at}
         author={authorOf(message, people)}
         authorId={message.author_id}
@@ -361,7 +361,7 @@ function ShownMessage({
             ))}
           </span>
         )}
-      </Line>
+      </MessageLine>
       {message.removed === true || copyNotice === '' ? null : <p role="status">{copyNotice}</p>}
       {message.removed === true || manualCopy === null ? null : <label>Copy manually<textarea ref={copyField} readOnly value={manualCopy} onFocus={(event) => { event.currentTarget.select(); }} /></label>}
       {notice === undefined || notice === null ? null : <p role="status" className="edit-notice">{notice}</p>}
@@ -434,7 +434,7 @@ function Pending({
     <>
       {sameLocalDay(after, send.at) ? null : <DayDivider at={send.at} />}
       <li className="message pending">
-        <Line
+        <MessageLine
           at={new Date(send.at).toISOString()}
           author={me.name}
           authorId={viewer}
@@ -445,7 +445,7 @@ function Pending({
           {...(send.status === 'sending' ? {} : { tone: send.status })}
         >
           <Linkified text={send.body} />
-        </Line>
+        </MessageLine>
         {send.status === 'sending' ? null : (
           <div className="msg-actions">
             {' '}

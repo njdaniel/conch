@@ -444,12 +444,12 @@ describe('DM credential capability', () => {
     const frame = (doc: unknown) => { act(() => { person?.onmessage?.({ data: JSON.stringify(doc) }); }); };
     fireEvent.click(row);
     act(() => { person?.onopen?.(); });
-    const callControl = await screen.findByRole<HTMLButtonElement>('button', { name: 'Call' });
+    const callControl = await screen.findByRole<HTMLButtonElement>('button', { name: 'Call Grace' });
     expect(callControl.disabled).toBe(true);
     fireEvent.click(callControl);
     expect(requests.mock.calls.some(([input, init]) => requestPath(input) === '/v1/dms/12/calls' && init?.method === 'POST')).toBe(false);
     frame(idle);
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Call' }).disabled).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Call Grace' }).disabled).toBe(false);
     frame(ring);
     const answerControl = await screen.findByRole<HTMLButtonElement>('button', { name: 'Answer' });
     fireEvent.click(answerControl);
@@ -483,7 +483,7 @@ describe('DM credential capability', () => {
     expect(requests.mock.calls.some(([input]) => requestPath(input) === '/v1/calls/current')).toBe(false);
     act(() => { reconnected?.onclose?.({ code: 1008 }); });
     expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Call' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Call Grace' })).toBeNull();
   });
 
   it('keeps an outgoing ring and sends Cancel over HTTP while the person socket is down', async () => {
@@ -563,7 +563,7 @@ describe('DM credential capability', () => {
       return Promise.resolve();
     });
     const controls = within(screen.getByRole('region', { name: 'Private call controls' }));
-    const call = controls.getByRole<HTMLButtonElement>('button', { name: 'Call' });
+    const call = controls.getByRole<HTMLButtonElement>('button', { name: 'Call Grace' });
     const idle = fixture<PrivateCallSnapshotV1>('private-call-snapshot-v1-idle');
     expect(call.disabled).toBe(true);
     act(() => { onmessage({ data: JSON.stringify(idle) }); });

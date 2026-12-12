@@ -352,7 +352,7 @@ test('#2035 local DMs recover unread and history after going offline, reload and
     await ok(local, token, 'POST', '/v0/channels', createChannelResponse, lobby);
     const { code } = await makeMemberLink(local, token, { kind: 'member', max_uses: 2, landing_channels: [channel] });
     secrets.push(code);
-    const [aliceName, bobName] = ['dm-alice', 'dm-bob'];
+    const [aliceName, bobName] = [`dm-alice-${'w'.repeat(60)}`, 'dm-bob'];
     for (const name of [aliceName, bobName]) {
       const request: RedeemInviteRequestV2 = { code, name, password: accountPassword };
       const joined = await ok(local, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, request);
@@ -483,6 +483,29 @@ test('#2035 local DMs recover unread and history after going offline, reload and
       await expectComposerLayout(bob.page, aliceName, true);
     });
 
+    await test.step('P2700 the whole phone header fits on one row with a long peer name', async () => {
+      const page = bob.page;
+      const header = transcript(page, aliceName).locator('header.dm-header');
+      const back = header.getByRole('button', { name: 'Back', exact: true });
+      const peer = header.getByRole('heading', { name: aliceName, exact: true });
+      const callButton = header.getByRole('button', { name: `Call ${aliceName}`, exact: true });
+      for (const element of [header, back, peer, callButton]) await expect(element).toBeInViewport({ ratio: 1 });
+      const [headerBox, backBox, peerBox, callBox] = await Promise.all([header.boundingBox(), back.boundingBox(), peer.boundingBox(), callButton.boundingBox()]);
+      if (headerBox === null || backBox === null || peerBox === null || callBox === null) throw new Error('Missing the DM header or one of its controls');
+      expect(headerBox.height, 'the full DM header fits within one row').toBeLessThan(56);
+      expect(backBox.x + backBox.width).toBeLessThanOrEqual(peerBox.x);
+      expect(peerBox.x + peerBox.width).toBeLessThanOrEqual(callBox.x);
+      for (const box of [backBox, callBox]) expect(box.height).toBeGreaterThanOrEqual(44);
+      await expect(callButton).toHaveText(`Call ${aliceName}`);
+      await expect(callButton).toBeEnabled();
+      const backFill = await back.evaluate((element) => getComputedStyle(element).backgroundColor);
+      await expect(callButton).not.toHaveCSS('background-color', backFill);
+      await expect(peer).toHaveCSS('text-overflow', 'ellipsis');
+      expect(await peer.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+      expect(await header.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+      await expectFits(page, 'phone DM transcript');
+    });
+
     await test.step('#2699 a phone highlights the selected DM and can open Members outside Chat', async () => {
       const page = bob.page;
       await page.setViewportSize({ width: 390, height: 844 });
@@ -548,6 +571,44 @@ test('#2035 local DMs recover unread and history after going offline, reload and
       await expect(transcript(page, aliceName)).toBeVisible();
       await expect(members).toBeDisabled();
       await expectFits(page, 'phone with a DM open');
+    });
+
+    await test.step('P2700 both actions fit above a short final phone message', async () => {
+      const page = bob.page;
+      await sendDM(page, aliceName, 'Earlier in the transcript\n'.repeat(40).trim());
+      await sendDM(page, aliceName, 'OK');
+      const dm = transcript(page, aliceName);
+      const log = dm.getByRole('log', { name: 'Messages' });
+      const peerRow = log.getByRole('listitem').filter({ hasText: last });
+      const hiddenPunctuation = peerRow.locator('.msg-head .vh');
+      expect(await hiddenPunctuation.evaluate((element) => element instanceof HTMLElement && element.offsetParent === element.closest('.dm-log'))).toBe(true);
+      const row = log.getByRole('listitem').last();
+      await expect(row.getByText('OK', { exact: true })).toBeVisible();
+      await expect(row.locator('.avatar')).toBeVisible();
+      await expect(row.locator('.msg-head .author')).toHaveText('You');
+      await expect(row.locator('.msg-head time')).toBeVisible();
+      const more = row.getByRole('button', { name: /^More actions for your message/ });
+      await expect(more).toBeInViewport({ ratio: 1 });
+      await expect(row.getByText('Edit', { exact: true })).toHaveCount(0);
+      await expect(row.getByText('Remove', { exact: true })).toHaveCount(0);
+      await expect.poll(() => log.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop)).toBeLessThanOrEqual(1);
+      await more.press('Enter');
+      const edit = row.getByRole('menuitem', { name: 'Edit', exact: true });
+      const remove = row.getByRole('menuitem', { name: 'Remove', exact: true });
+      await expect(edit).toBeFocused();
+      for (const action of [edit, remove]) {
+        await expect(action).toBeInViewport({ ratio: 1 });
+        const [logBox, actionBox, moreBox] = await Promise.all([log.boundingBox(), action.boundingBox(), more.boundingBox()]);
+        if (logBox === null || actionBox === null || moreBox === null) throw new Error('Missing DM menu geometry');
+        expect(actionBox.y).toBeGreaterThanOrEqual(logBox.y);
+        expect(actionBox.y + actionBox.height).toBeLessThanOrEqual(moreBox.y);
+      }
+      await edit.press('ArrowDown');
+      await expect(remove).toBeFocused();
+      await remove.press('Escape');
+      await expect(more).toBeFocused();
+      await expectComposerLayout(page, aliceName, true);
+      await expectFits(page, 'phone DM after closing the last message menu');
     });
   } finally {
     child?.kill('SIGKILL');

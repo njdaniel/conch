@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { Glyph } from '../Icons';
 import type { PrivateCallV1 } from '../schema/generated';
 import { dateTimeOf } from '../time';
 import { alertIncomingCall, type CallAlert } from './alerts';
@@ -77,11 +78,17 @@ function describeOutcome(call: CallNotice): string {
 
 // The DM route supplies its durable conversation id. Incoming invitations
 // stay in the app banner so there is only one Answer prompt per window.
-export function DMCallControls({ conversationId }: { readonly conversationId: number }) {
+export function DMCallControls({ conversationId, peer, renderHeader }: {
+  readonly conversationId: number;
+  readonly peer?: string;
+  readonly renderHeader?: (invite: ReactNode) => ReactNode;
+}) {
   const context = useContext(Calls);
   const calls = context?.calls;
   useEffect(() => calls?.watchHistory(conversationId), [calls, conversationId]);
-  if (context === null || !context.view.available) return null;
+  if (context === null || !context.view.available) return renderHeader === undefined ? null : (
+    <section className="dm-call-controls">{renderHeader(null)}</section>
+  );
   const { view } = context;
   const current = view.current?.conversation_id === conversationId ? view.current : null;
   const finished = view.finished.filter((call) => call.conversation_id === conversationId)
@@ -92,26 +99,39 @@ export function DMCallControls({ conversationId }: { readonly conversationId: nu
     ? notice : lastFinished;
   const problem = view.problems.get(conversationId) ?? (latest === undefined ? undefined : view.problems.get(latest.id));
   const missed = finished.filter((call) => call.role === 'callee' && call.state === 'missed');
+  const status = view.unavailableFor.has(conversationId) ? outcome.unavailable
+    : latest === undefined || (latest.state === 'missed' && latest.role === 'callee') ? '' : describeOutcome(latest);
+  const label = peer === undefined ? 'Call' : `Call ${peer}`;
+  const invite = current !== null || (renderHeader !== undefined && peer === undefined) ? null : (
+    <button type="button" className="primary dm-call" title={label}
+      disabled={view.pending.has(conversationId) || view.stream !== 'live' || view.current !== null}
+      onClick={() => { void context.calls.invite(conversationId); }}>
+      <Glyph name="call" />
+      <span>{label}</span>
+    </button>
+  );
   return (
     <section className="dm-call-controls" aria-label="Private call controls">
-      {current === null ? (
-        <>
-          <button type="button" disabled={view.pending.has(conversationId) || view.stream !== 'live' || view.current !== null} onClick={() => { void context.calls.invite(conversationId); }}>Call</button>
-          <p role="status">{view.unavailableFor.has(conversationId) ? outcome.unavailable
-            : latest === undefined || (latest.state === 'missed' && latest.role === 'callee') ? '' : describeOutcome(latest)}</p>
-          {problem === undefined ? null : <p role="alert">{problem}</p>}
-        </>
-      ) : incoming(current) ? null : (
-        <AttemptControls key={current.id} context={context} call={current} />
-      )}
-      {missed.length === 0 ? null : (
-        <ul aria-label="Missed calls">
-          {missed.map((call) => {
-            const at = call.ended_at ?? call.created_at;
-            return <li key={call.id}>Missed call <time dateTime={at}>{dateTimeOf(at)}</time></li>;
-          })}
-        </ul>
-      )}
+      {renderHeader?.(invite)}
+      <div className="dm-call-details">
+        {renderHeader === undefined ? invite : null}
+        {current === null ? (
+          <>
+            <p role="status" className={status === '' ? 'vh' : undefined}>{status}</p>
+            {problem === undefined ? null : <p role="alert">{problem}</p>}
+          </>
+        ) : incoming(current) ? null : (
+          <AttemptControls key={current.id} context={context} call={current} />
+        )}
+        {missed.length === 0 ? null : (
+          <ul aria-label="Missed calls">
+            {missed.map((call) => {
+              const at = call.ended_at ?? call.created_at;
+              return <li key={call.id}>Missed call <time dateTime={at}>{dateTimeOf(at)}</time></li>;
+            })}
+          </ul>
+        )}
+      </div>
     </section>
   );
 }

@@ -9,9 +9,11 @@
 // server's copy, so it is the same after a reconnect), read marks, and the
 // access the viewer has now. No reactions, threads, mentions or typed
 // payloads: a DM has none.
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type SyntheticEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
 import { useBlocksContext } from '../blocks';
-import { Avatar } from '../Icons';
+import { MessageLine } from '../Conversation';
+import { Avatar, Glyph } from '../Icons';
+import { ActionsMenu, useOpeners, type MenuItem } from '../MessageMenu';
 import { formatSize } from '../fileSize';
 import type { DMConversationV1, DMFileV1, DMMessageV1, DMReadStateV1 } from '../schema/generated';
 import { dateTimeOf, timeOf } from '../time';
@@ -34,6 +36,12 @@ export interface DmConversationViewProps {
   readonly enabled?: boolean;
   readonly snapshotVersion?: number;
   readonly viewing?: boolean;
+  readonly renderHeader?: (conversation?: DMConversationV1, search?: ReactNode) => ReactNode;
+}
+
+export function DmPeerHeading({ conversation }: { readonly conversation: DMConversationV1 }) {
+  const peer = peerName(conversation);
+  return <><Avatar id={conversation.peer_id} name={peer} /><h2 title={peer}>{peer}</h2></>;
 }
 
 const failureLine = (failure: DmFailure): string => (failure === 'unavailable' ? cannotMessage : failure === 'rate_limited' ? 'You are sending too fast. Wait a moment.' : 'The server refused that. Try again.');
@@ -86,13 +94,14 @@ function FileChip({ api, conversation, id }: { readonly api: DmApi; readonly con
   );
 }
 
-function MessageRow({ message, mine, author, api, conversation, canWrite, onEdit, onRemove }: {
+function MessageRow({ message, viewer, author, api, conversation, canWrite, log, onEdit, onRemove }: {
   readonly message: DMMessageV1;
-  readonly mine: boolean;
+  readonly viewer: number;
   readonly author: string;
   readonly api: DmApi;
   readonly conversation: number;
   readonly canWrite: boolean;
+  readonly log: RefObject<HTMLDivElement | null>;
   readonly onEdit: (id: number, body: string) => Promise<DmFailure | null>;
   readonly onRemove: (id: number) => Promise<DmFailure | null>;
 }) {
@@ -100,32 +109,60 @@ function MessageRow({ message, mine, author, api, conversation, canWrite, onEdit
   const [text, setText] = useState(message.body);
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
+  const [menuAccess, setMenuAccess] = useState<boolean | null>(null);
+  const mine = message.author_id === viewer;
   const removed = message.removed === true;
   const canDownload = isDmOperationServed('dmFileMeta') && isDmOperationServed('dmFileBytes');
   const when = timeOf(message.created_at);
   const row = useRef<HTMLLIElement>(null);
-  const editButton = useRef<HTMLButtonElement>(null);
-  const removeButton = useRef<HTMLButtonElement>(null);
+  const more = useRef<HTMLButtonElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
   const keepButton = useRef<HTMLButtonElement>(null);
-  const restore = useRef<'edit' | 'remove' | null>(null);
+  const restore = useRef(false);
+  const lastFocus = useRef<HTMLElement | null>(null);
   const shownMode = removed || (mode === 'edit' && !canWrite) ? 'view' : mode;
+  const hasActions = mine && !removed && shownMode === 'view';
+  const menuOpen = hasActions && menuAccess === canWrite;
+  const setMenuOpen = (open: boolean) => { setMenuAccess(open ? canWrite : null); };
+  // An access change dismisses the old action list. A fresh menu can still
+  // offer Remove when editing is unavailable.
+  if (menuAccess !== null && (removed || menuAccess !== canWrite)) setMenuAccess(null);
+  if (mode === 'edit' && !canWrite) {
+    setMode('view');
+    setProblem('');
+  }
+  const items: MenuItem[] = [];
+  if (hasActions) {
+    if (canWrite) items.push({
+      key: 'edit', label: 'Edit', onSelect: () => { setText(message.body); setMode('edit'); },
+    });
+    items.push({ key: 'remove', label: 'Remove', onSelect: () => { setMode('remove'); } });
+  }
+  const openers = useOpeners(hasActions, () => { setMenuOpen(true); }, { skip: 'button' });
+
+  useLayoutEffect(() => {
+    if (row.current?.closest('[inert]') !== null) return;
+    // A focused action or editor may have been removed in this commit.
+    if (lastFocus.current?.isConnected === false && document.activeElement === document.body) {
+      (more.current ?? row.current).focus({ preventScroll: true });
+    }
+  }, [canWrite, removed]);
 
   useLayoutEffect(() => {
     if (row.current?.closest('[inert]') !== null) return;
     if (shownMode === 'edit') editor.current?.focus();
     else if (shownMode === 'remove') keepButton.current?.focus();
-    else if (restore.current !== null) {
-      const target = restore.current === 'edit' ? editButton : removeButton;
-      (target.current ?? row.current).focus();
-      restore.current = null;
+    else if (restore.current) {
+      (more.current ?? row.current).focus();
+      restore.current = false;
     }
-  }, [shownMode]);
+    if (lastFocus.current?.isConnected === false) lastFocus.current = null;
+  }, [menuOpen, shownMode]);
 
   function end() {
     const active = document.activeElement;
     if (active === document.body || row.current?.contains(active) === true) {
-      if (mode !== 'view') restore.current = mode;
+      if (mode !== 'view') restore.current = true;
     }
     setMode('view');
     setProblem('');
@@ -155,34 +192,36 @@ function MessageRow({ message, mine, author, api, conversation, canWrite, onEdit
   }
 
   return (
-    <li ref={row} tabIndex={-1} className={`message dm-message${removed ? ' removed' : ''}${mine ? ' mine' : ''}`} data-message={`dm:${String(conversation)}:${String(message.id)}`}>
-      <span className="dm-author">{author}</span> <time dateTime={message.created_at} title={dateTimeOf(message.created_at)}>{when}</time>
-      {message.edited_at === undefined || removed ? null : <span className="hint"> (edited)</span>}
-      {shownMode === 'edit' ? (
-        <form onSubmit={(event) => void save(event)} onKeyDown={cancelOnEscape}>
-          <label>
-            Edit message
-            <textarea
-              ref={editor}
-              rows={2}
-              readOnly={busy}
-              value={text}
-              onChange={(event) => { setText(event.target.value); }}
-            />
-          </label>
-          <button type="submit" disabled={busy || text.trim() === '' || text === message.body}>Save</button>
-          <button type="button" onClick={end}>Cancel</button>
-        </form>
-      ) : (
-        <p className="dm-body">{removed ? <em>{message.body}</em> : message.body}</p>
-      )}
-      {!removed && canDownload ? (message.file_ids ?? []).map((id) => <FileChip key={id} api={api} conversation={conversation} id={id} />) : null}
-      {mine && !removed && shownMode === 'view' ? (
-        <span className="dm-actions">
-          {canWrite ? <button ref={editButton} type="button" aria-label={`Edit your message from ${when}`} onClick={() => { setText(message.body); setMode('edit'); }}>Edit</button> : null}
-          <button ref={removeButton} type="button" aria-label={`Remove your message from ${when}`} onClick={() => { setMode('remove'); }}>Remove</button>
-        </span>
-      ) : null}
+    <li ref={row} tabIndex={-1} className={`message dm-message${removed ? ' removed' : ''}${mine ? ' mine' : ''}${hasActions ? ' has-actions' : ''}`} data-message={`dm:${String(conversation)}:${String(message.id)}`} {...openers}
+      onFocus={(event) => { lastFocus.current = event.target; }}
+      onBlur={(event) => {
+        if (event.relatedTarget !== null && !event.currentTarget.contains(event.relatedTarget)) lastFocus.current = null;
+      }}>
+      <MessageLine at={message.created_at} author={author} authorId={message.author_id} viewer={viewer} interactive={false}>
+        {message.edited_at === undefined || removed ? null : <span className="hint"> (edited)</span>}
+        {shownMode === 'edit' ? (
+          <form className="message-editor" onSubmit={(event) => void save(event)} onKeyDown={cancelOnEscape}>
+            <label>
+              Edit message
+              <textarea
+                ref={editor}
+                rows={2}
+                readOnly={busy}
+                value={text}
+                onChange={(event) => { setText(event.target.value); }}
+              />
+            </label>
+            <div className="editor-actions">
+              <button type="submit" disabled={busy || text.trim() === '' || text === message.body}>Save</button>
+              <button type="button" onClick={end}>Cancel</button>
+            </div>
+          </form>
+        ) : (
+          <p className="dm-body">{removed ? <em>{message.body}</em> : message.body}</p>
+        )}
+        {!removed && canDownload ? (message.file_ids ?? []).map((id) => <FileChip key={id} api={api} conversation={conversation} id={id} />) : null}
+      </MessageLine>
+      <ActionsMenu label={`More actions for your message from ${when}`} items={items} open={menuOpen} onOpenChange={setMenuOpen} button={more} scrollBoundary={log} />
       {shownMode === 'remove' ? (
         <span role="group" aria-label="Remove this message?" onKeyDown={cancelOnEscape}>
           Remove this message?{' '}
@@ -195,7 +234,7 @@ function MessageRow({ message, mine, author, api, conversation, canWrite, onEdit
   );
 }
 
-function PendingRow({ pending, canWrite, onRetry, onDiscard }: { readonly pending: Pending; readonly canWrite: boolean; readonly onRetry: () => void; readonly onDiscard: () => void }) {
+function PendingRow({ pending, viewer, canWrite, onRetry, onDiscard }: { readonly pending: Pending; readonly viewer: number; readonly canWrite: boolean; readonly onRetry: () => void; readonly onDiscard: () => void }) {
   const line =
     pending.status === 'sending' ? 'Sending…'
       : pending.status === 'unconfirmed' ? 'Not confirmed. It may not have been sent.'
@@ -204,13 +243,15 @@ function PendingRow({ pending, canWrite, onRetry, onDiscard }: { readonly pendin
             : 'Not sent.';
   return (
     <li className="message dm-message pending" data-pending={pending.nonce}>
-      <p className="dm-body">{pending.body}</p>
+      <MessageLine at={pending.at} author="You" authorId={viewer} viewer={viewer} interactive={false}>
+        <p className="dm-body">{pending.body}</p>
+      </MessageLine>
       <span role={pending.status === 'sending' ? 'status' : 'alert'} className="hint">{line}</span>
       {pending.status === 'sending' ? null : (
-        <>
+        <div className="msg-actions">
           {canWrite && canRetrySend(pending) ? <button type="button" onClick={onRetry}>Retry</button> : null}
           <button type="button" onClick={onDiscard}>Discard</button>
-        </>
+        </div>
       )}
     </li>
   );
@@ -293,7 +334,7 @@ export function DmTranscript(props: DmConversationViewProps) {
   return <TranscriptView key={`${props.scope}/${String(props.viewer)}/${String(props.conversationId)}`} {...props} />;
 }
 
-function TranscriptView({ conversationId, api, scope, viewer, draft, onDraft, onRead, pendingSends, enabled = true, snapshotVersion = 0, viewing = true }: DmConversationViewProps) {
+function TranscriptView({ conversationId, api, scope, viewer, draft, onDraft, onRead, pendingSends, enabled = true, snapshotVersion = 0, viewing = true, renderHeader }: DmConversationViewProps) {
   const { blocked } = useBlocksContext();
   const t = useDmTranscript(api, scope, conversationId, viewing, enabled, blocked, onRead, pendingSends, snapshotVersion);
   const { state, canWrite } = t;
@@ -327,6 +368,7 @@ function TranscriptView({ conversationId, api, scope, viewer, draft, onDraft, on
   if (state.status === 'gone' || state.status === 'own_sign_in_required') {
     return (
       <section aria-label="Conversation" className="dm-transcript">
+        {renderHeader?.()}
         <p role="alert" className="banner">{state.status === 'gone' ? noAccess : 'Direct messages need your own sign-in.'}</p>
       </section>
     );
@@ -334,6 +376,7 @@ function TranscriptView({ conversationId, api, scope, viewer, draft, onDraft, on
   if (state.status === 'loading') {
     return (
       <section aria-label="Conversation" className="dm-transcript" aria-busy="true">
+        {renderHeader?.()}
         <p className="empty">Loading conversation…</p>
       </section>
     );
@@ -341,6 +384,7 @@ function TranscriptView({ conversationId, api, scope, viewer, draft, onDraft, on
   if (state.status === 'failed' || conversation === null) {
     return (
       <section aria-label="Conversation" className="dm-transcript">
+        {renderHeader?.()}
         <div className="problem">
           <p className="empty" role="alert">Cannot load this conversation</p>
           <button type="button" onClick={t.reload}>Try again</button>
@@ -351,14 +395,15 @@ function TranscriptView({ conversationId, api, scope, viewer, draft, onDraft, on
 
   const historyAvailable = state.status === 'ready';
   const canSearch = historyAvailable && isDmOperationServed('searchDmMessages');
+  const search = canSearch ? (
+    <button ref={searchButton} type="button" className="dm-search-button" aria-label="Search" title="Search" aria-expanded={searching} onClick={() => { setSearching((on) => !on); }}>
+      <Glyph name="search" />
+    </button>
+  ) : null;
   return (
     <section aria-label={`Conversation with ${peer}`} className="dm-transcript">
-      <header className="dm-header">
-        <Avatar id={conversation.peer_id} name={peer} />
-        <h2>{peer}</h2>
-        {canSearch ? <button ref={searchButton} type="button" aria-expanded={searching} onClick={() => { setSearching((on) => !on); }}>Search</button> : null}
-        {conversation.state === 'archived' ? <span className="hint">Archived</span> : null}
-      </header>
+      {renderHeader === undefined ? <header className="dm-header"><DmPeerHeading conversation={conversation} />{search}</header> : renderHeader(conversation, search)}
+      {conversation.state === 'archived' ? <p className="dm-archived hint">Archived</p> : null}
       {state.access === 'unavailable' || blocked.has(conversation.peer_id) ? <p role="status" className="banner">{cannotMessage}</p> : null}
       {(!enabled || state.access === 'off') ? <p role="status" className="banner">Direct messages are off.</p> : null}
       {searching && canSearch ? <Search api={api} conversation={conversationId} viewer={viewer} name={peer} onClose={() => {
@@ -383,17 +428,18 @@ function TranscriptView({ conversationId, api, scope, viewer, draft, onDraft, on
             <MessageRow
               key={m.id}
               message={m}
-              mine={m.author_id === viewer}
+              viewer={viewer}
               author={m.author_id === viewer ? 'You' : peer}
               api={api}
               conversation={conversationId}
               canWrite={canWrite}
+              log={log}
               onEdit={t.edit}
               onRemove={t.remove}
             />
           ))}
           {t.pending.map((p) => (
-            <PendingRow key={p.nonce} pending={p} canWrite={canWrite} onRetry={() => void t.retry(p.nonce)} onDiscard={() => { t.discard(p.nonce); }} />
+            <PendingRow key={p.nonce} pending={p} viewer={viewer} canWrite={canWrite} onRetry={() => void t.retry(p.nonce)} onDiscard={() => { t.discard(p.nonce); }} />
           ))}
         </ol>
       </div>
