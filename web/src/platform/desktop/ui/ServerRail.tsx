@@ -6,7 +6,7 @@
 // Each entry is the label's initial in a square, named "<label> — <account>"
 // (UX-01); the active one is marked by a bar and aria-current="page". The rail
 // can show names and accounts as text (a preference of this computer, kept by
-// main's settings); collapsed, a card beside the entry shows them on hover or
+// main's settings) in a window at least 1200px wide; collapsed, a card beside the entry shows them on hover or
 // focus. Each entry says its sign-in state in words (ProfileView.signIn, UX-22)
 // and the active one the lobby's connection (UX-05).
 //
@@ -64,9 +64,40 @@ export function railState(profile: ProfileView, connection: ConnectionState | nu
   return `${connectionLabel(connection)} · ${words}`;
 }
 
+// Names are shown only in a window at least this wide; narrower, the rail is
+// drawn collapsed whatever the preference says, and its toggle is hidden, so
+// the client keeps the width its own layout is tested at (the composer's
+// controls, the voice dock). The preference is kept and applies again once
+// the window is wide enough. The client's own breakpoint is 1199px (app.css).
+const roomyWidth = '(min-width: 1200px)';
+
+function isRoomy(): boolean {
+  return typeof window.matchMedia !== 'function' || window.matchMedia(roomyWidth).matches;
+}
+
+// useRoomy follows the window across roomyWidth, as Lobby's useWide does.
+function useRoomy(): boolean {
+  const [roomy, setRoomy] = useState(isRoomy);
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const query = window.matchMedia(roomyWidth);
+    const change = () => {
+      setRoomy(query.matches);
+    };
+    query.addEventListener('change', change);
+    return () => {
+      query.removeEventListener('change', change);
+    };
+  }, []);
+  return roomy;
+}
+
 export function ServerRail({ view, manageOpen, onAdd, onManage, onRefused }: Props) {
   const { profiles } = view;
-  const [expanded, setExpanded] = useState(false);
+  // The preference; what is drawn is `expanded`, below.
+  const [keptExpanded, setExpanded] = useState(false);
+  const roomy = useRoomy();
+  const expanded = keptExpanded && roomy;
   const [switching, setSwitching] = useState<string | null>(null);
   const [focusAt, setFocusAt] = useState(() => Math.max(0, profiles.findIndex((p) => p.active)));
   const [peek, setPeek] = useState<string | null>(null);
@@ -96,7 +127,7 @@ export function ServerRail({ view, manageOpen, onAdd, onManage, onRefused }: Pro
   }, []);
 
   function toggle(): void {
-    const next = !expanded;
+    const next = !keptExpanded;
     setExpanded(next);
     setPeek(null);
     const set = settingsBridge()?.settingsSet;
@@ -280,18 +311,20 @@ export function ServerRail({ view, manageOpen, onAdd, onManage, onRefused }: Pro
           </span>
           {expanded ? <span aria-hidden="true">{rail.manage}</span> : null}
         </button>
-        <button
-          type="button"
-          className="desktop-rail-action desktop-rail-toggle"
-          aria-label={expanded ? rail.collapse : rail.expand}
-          title={expanded ? rail.collapse : rail.expand}
-          onClick={toggle}
-        >
-          <span className="desktop-rail-glyph" aria-hidden="true">
-            {expanded ? '‹' : '›'}
-          </span>
-          {expanded ? <span aria-hidden="true">{rail.collapse}</span> : null}
-        </button>
+        {roomy ? (
+          <button
+            type="button"
+            className="desktop-rail-action desktop-rail-toggle"
+            aria-label={expanded ? rail.collapse : rail.expand}
+            title={expanded ? rail.collapse : rail.expand}
+            onClick={toggle}
+          >
+            <span className="desktop-rail-glyph" aria-hidden="true">
+              {expanded ? '‹' : '›'}
+            </span>
+            {expanded ? <span aria-hidden="true">{rail.collapse}</span> : null}
+          </button>
+        ) : null}
       </div>
     </nav>
   );

@@ -2685,6 +2685,52 @@ label {
   }
 }
 
+/* The same, by the width the composer itself gets rather than the window's
+   (issue #2725): a wide window can still give the centre column little room
+   (the side columns, the desktop app's server rail), and the row then
+   squeezed the textarea to a sliver and pushed Add emoji and Send out of the
+   box. So the row gives way in two steps, measured on the composer: first
+   Attach, Add emoji and Send keep their icons and their names are read out
+   only (as at the phone size), then the toolbar becomes its toggle. Each
+   step leaves the text at least about 150px. */
+.composer {
+  container: composer / inline-size;
+}
+
+@container composer (max-width: 49rem) {
+  .composer-box .send .label,
+  .composer-box .attach-image .label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+@container composer (max-width: 38rem) {
+  .format-toggle {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .composer-formatting {
+    display: none;
+  }
+
+  .composer-formatting.open {
+    display: flex;
+    position: absolute;
+    bottom: calc(100% + var(--s1));
+    left: 0;
+    padding: var(--s1);
+    background: var(--raised);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+  }
+}
+
 .composer-formatting code {
   font-size: var(--small);
 }

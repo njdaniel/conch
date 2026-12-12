@@ -1660,6 +1660,8 @@ async function tallImage(page: Page): Promise<Uint8Array<ArrayBuffer>> {
 // Issue #2725: the desktop app's server rail sits at the window's left edge,
 // beside everything else: the strip, the lobby and its voice dock lay out in
 // what it leaves, collapsed or with names shown, and nothing covers anything.
+// The composer's controls (Attach, the text, formatting, Add emoji, Send) are
+// each fully in the box and the window at 1215×900 and 1024×768.
 test('P2725 at the desktop-app size the server rail sits beside the client, clear of the strip and the voice dock', async ({ meet, secrets, world }) => {
   const tag = `p2725-${String(Date.now())}`;
   const channel = `${tag}-c`;
@@ -1690,33 +1692,75 @@ test('P2725 at the desktop-app size the server rail sits beside the client, clea
   await expect(active).toHaveAttribute('aria-current', 'page');
   await expect(rail.getByRole('button', { name: 'home.example.org — not signed in' })).toBeVisible();
 
-  for (const state of ['collapsed', 'expanded'] as const) {
-    if (state === 'expanded') await rail.getByRole('button', { name: 'Show server names' }).click();
-    await expect(rail).toHaveClass(state === 'expanded' ? /\bexpanded\b/ : /^desktop-rail$/);
-    const where = `the ${state} rail at 1215×900`;
+  // The composer's own controls: each fully in view, inside the box and
+  // uncovered, with room left for the text (the rail must not squeeze it).
+  const box = page.locator('.composer-box');
+  const controls = [
+    ['Attach', box.getByRole('button', { name: 'Attach', exact: true })],
+    ['the message field', page.getByLabel(`Message #${channel}`)],
+    ['Add emoji', box.getByRole('button', { name: 'Add emoji' })],
+    ['Send', box.getByRole('button', { name: 'Send', exact: true })],
+  ] as const;
+  const formatting = [box.getByRole('button', { name: 'Formatting', exact: true }), box.getByRole('toolbar', { name: 'Formatting' })] as const;
+
+  // Each preference at each size. Below 1200px the rail keeps the choice but
+  // is drawn collapsed, with no toggle (ServerRail's roomyWidth), so the
+  // client keeps the width its own layout fits: the 1024×768 cases follow a
+  // 1215×900 one that set the preference.
+  const cases = [
+    [1215, 900, 'collapsed'],
+    [1215, 900, 'expanded'],
+    [1024, 768, 'expanded'],
+    [1215, 900, 'collapsed'],
+    [1024, 768, 'collapsed'],
+  ] as const;
+  for (const [width, height, state] of cases) {
+    await page.setViewportSize({ width, height });
+    const roomy = width >= 1200;
+    if (roomy) {
+      const expanded = await rail.evaluate((el) => el.classList.contains('expanded'));
+      if (expanded !== (state === 'expanded')) await rail.getByRole('button', { name: state === 'expanded' ? 'Show server names' : 'Hide server names' }).click();
+    }
+    await expect(rail).toHaveClass(state === 'expanded' && roomy ? /\bexpanded\b/ : /^desktop-rail$/);
+    await expect(rail.locator('.desktop-rail-toggle'), `the toggle at ${String(width)}px`).toHaveCount(roomy ? 1 : 0);
+    const where = `the rail with the ${state} preference at ${String(width)}×${String(height)}`;
     await expect(async () => {
       const r = await boxOf(rail, `${where}: the rail`);
       expect(r.x, `${where}: the rail's left edge`).toBe(0);
-      expect(r.height, `${where}: the rail is the window's height`).toBeGreaterThanOrEqual(899);
+      expect(r.height, `${where}: the rail is the window's height`).toBeGreaterThanOrEqual(height - 1);
       for (const [name, element] of [['the strip', page.locator('#root > .desktop-bar')], ['the lobby', page.locator('#root > .lobby')], ['the voice dock', dock], ['the composer', page.locator('.composer')]] as const) {
         const b = await boxOf(element, `${where}: ${name}`);
         expect(b.x, `${where}: ${name} starts at ${String(b.x)}, the rail ends at ${String(r.x + r.width)}`).toBeGreaterThanOrEqual(r.x + r.width - 0.5);
-        expect(b.x + b.width, `${where}: ${name} ends inside the window`).toBeLessThanOrEqual(1215.5);
+        expect(b.x + b.width, `${where}: ${name} ends inside the window`).toBeLessThanOrEqual(width + 0.5);
       }
       // The dock is still on the window's bottom edge.
       const d = await boxOf(dock, `${where}: the dock`);
-      expect(Math.abs(d.y + d.height - 900), `${where}: the dock's bottom is at ${String(d.y + d.height)}`).toBeLessThanOrEqual(1);
+      expect(Math.abs(d.y + d.height - height), `${where}: the dock's bottom is at ${String(d.y + d.height)}`).toBeLessThanOrEqual(1);
     }).toPass({ timeout: 5000 });
     await expectFits(page, where);
     await expectUncovered(page, join, `${where}: Join voice`);
-    await expectUncovered(page, page.locator('.composer-box'), `${where}: the composer`);
     await expectUncovered(page, page.getByRole('region', { name: 'Voice' }), `${where}: the voice strip`);
     await expectUncovered(page, active, `${where}: the active entry`);
     await expectUncovered(page, rail.getByRole('button', { name: 'Manage servers' }), `${where}: Manage servers`);
+
+    // Exactly one way to the formatting controls is on screen: the toolbar
+    // beside the text, or its toggle.
+    const shownFormatting = [];
+    for (const f of formatting) if (await f.isVisible()) shownFormatting.push(f);
+    expect(shownFormatting, `${where}: the formatting toolbar or its toggle is shown`).toHaveLength(1);
+    const b = await boxOf(box, `${where}: the composer box`);
+    for (const [name, control] of [...controls, ['the formatting controls', shownFormatting[0] ?? formatting[0]]] as const) {
+      await expect(control, `${where}: ${name} is fully in view`).toBeInViewport({ ratio: 1 });
+      const c = await boxOf(control, `${where}: ${name}`);
+      expect(c.x, `${where}: ${name} starts inside the composer box`).toBeGreaterThanOrEqual(b.x - 0.5);
+      expect(c.x + c.width, `${where}: ${name} ends at ${String(c.x + c.width)}, the box at ${String(b.x + b.width)}`).toBeLessThanOrEqual(b.x + b.width + 0.5);
+      await expectUncovered(page, control, `${where}: ${name}`);
+    }
+    const field = await boxOf(page.getByLabel(`Message #${channel}`), `${where}: the message field`);
+    expect(field.width, `${where}: the message field is ${String(field.width)} px wide`).toBeGreaterThanOrEqual(120);
   }
 
-  // Collapsed again, a hovered entry shows its account beside it (UX-01).
-  await rail.getByRole('button', { name: 'Hide server names' }).click();
+  // Collapsed, a hovered entry shows its account beside it (UX-01).
   await rail.getByRole('button', { name: 'home.example.org — not signed in' }).hover();
   const card = rail.locator('.desktop-rail-card');
   await expect(card).toContainText('not signed in');

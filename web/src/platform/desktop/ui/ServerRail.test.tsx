@@ -183,6 +183,45 @@ describe('collapsed and expanded', () => {
     await settle();
     expect(nav().classList.contains('expanded')).toBe(true);
   });
+
+  it('below 1200px it is drawn collapsed with no toggle, and the kept choice returns when the window widens', async () => {
+    let matches = false;
+    const listeners = new Set<() => void>();
+    const query = {
+      get matches() {
+        return matches;
+      },
+      addEventListener: (_: string, listener: () => void) => { listeners.add(listener); },
+      removeEventListener: (_: string, listener: () => void) => { listeners.delete(listener); },
+    };
+    const matchMedia = vi.fn((media: string) => {
+      expect(media).toBe('(min-width: 1200px)');
+      return query;
+    });
+    Object.defineProperty(window, 'matchMedia', { value: matchMedia, configurable: true, writable: true });
+    try {
+      const fake = install({ expanded: true });
+      draw();
+      await settle();
+      expect(nav().classList.contains('expanded')).toBe(false);
+      expect(within(nav()).queryByRole('button', { name: 'Hide server names' })).toBeNull();
+      expect(within(nav()).queryByRole('button', { name: 'Show server names' })).toBeNull();
+      // The hover card still names the entry.
+      fireEvent.mouseEnter(entry('work — grace'));
+      expect(nav().querySelector('.desktop-rail-card')?.textContent).toContain('grace');
+      fireEvent.mouseLeave(entry('work — grace'));
+
+      act(() => {
+        matches = true;
+        for (const listener of listeners) listener();
+      });
+      expect(nav().classList.contains('expanded')).toBe(true);
+      expect(within(nav()).queryByRole('button', { name: 'Hide server names' })).not.toBeNull();
+      expect(fake.settingsSet).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'matchMedia');
+    }
+  });
 });
 
 describe('switching', () => {
