@@ -278,7 +278,12 @@ test.describe('the phone voice strip with LiveKit', () => {
     const where = `${p.size}, ${state}`;
     const { page } = p;
     await showView(page, 'Chat');
-    if (state === 'watching') await framesArrive(page);
+    const stats = shareView(page).getByRole('status', { name: 'Share quality' });
+    if (state === 'watching') {
+      await framesArrive(page);
+      // The received row adds height once LiveKit reports its first sample.
+      await expect(stats, `${where}: the received measurements arrive`).toHaveText(/^Received: /, { timeout: 15_000 });
+    }
     await settled(page);
     const dock = await expectStrip(p, `${where}, Chat`);
     const log = messages(page);
@@ -330,6 +335,7 @@ test.describe('the phone voice strip with LiveKit', () => {
     if (state === 'watching') {
       await expect.poll(async () => (await boxOf(log, `${where}: the log with Jump to latest`)).height,
         { message: `${where}: the cue leaves room for the log` }).toBeGreaterThanOrEqual(logBound(p.size, state));
+      await expect(stats, `${where}: the cue leaves the measurements in view`).toBeInViewport({ ratio: 1 });
     }
     const jumpBox = await boxOf(jump, `${where}: Jump to latest`);
     expect.soft(overlap(dock, jumpBox), `${where}: the strip covers Jump to latest`).toBe(false);

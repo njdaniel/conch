@@ -5995,6 +5995,12 @@ button.link {
   /* A lone portrait player puts the identity and requested quality beside
      Stop watching (#2608), then gives the measurements the full width. */
   @media (orientation: portrait) {
+    /* In Chat the measurements have their own line. Give the row gap back
+       to the log so it has room with Jump to latest visible (#2695). */
+    .lobby.phone.view-chat .call-stage:not(.compact) .watched-share .share-head {
+      row-gap: 0;
+    }
+
     .call-single-share .watched-share .share-head:has(> .share-received) {
       display: grid;
       grid-template-areas: "title stop" "received received";
