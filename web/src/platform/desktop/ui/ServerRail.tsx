@@ -203,8 +203,10 @@ export function ServerRail({ view, manageOpen, onAdd, onManage, onRefused }: Pro
   function onEntryKey(event: KeyboardEvent<HTMLButtonElement>, index: number): void {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (event.key === 'Enter') {
-      // The switch itself, not the button's own click after it.
+      // The switch itself, not the button's own click after it. A held
+      // Enter's repeats switch nothing (nor click): one press, one switch.
       event.preventDefault();
+      if (event.repeat) return;
       const target = profiles[index];
       if (target !== undefined) switchTo(target);
       return;

@@ -391,4 +391,19 @@ describe('keys', () => {
     fireEvent.keyDown(work as HTMLElement, { key: 'Enter' });
     expect(fake.profileSwitch).toHaveBeenCalledWith(ID_B);
   });
+
+  it('a held Enter on an entry switches once, not on its repeats', async () => {
+    const fake = install({ switchTo: () => Promise.resolve(false) });
+    draw();
+    await settle();
+    const work = entry('work — grace');
+    act(() => {
+      work.focus();
+    });
+    expect(fireEvent.keyDown(work, { key: 'Enter', repeat: true })).toBe(false);
+    expect(fake.profileSwitch).not.toHaveBeenCalled();
+    fireEvent.keyDown(work, { key: 'Enter' });
+    expect(fake.profileSwitch).toHaveBeenCalledTimes(1);
+    expect(fake.profileSwitch).toHaveBeenCalledWith(ID_B);
+  });
 });
