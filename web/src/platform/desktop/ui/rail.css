@@ -1,0 +1,174 @@
+/* The desktop app's server rail (issue #2725, ServerRail.tsx). It is fixed to
+   the window's left edge, and #root, whose direct child it is, keeps that
+   much room on its left: the strip, the notices, the panels and the lobby
+   (with its voice dock) all lay out beside it as they did across the whole
+   window, so nothing the rail draws covers them. Only the card a collapsed
+   rail shows beside an entry is drawn over the page, and only while the entry
+   is hovered or focused. The modal backdrops (z-index 20 and up) cover it. */
+#root:has(> .desktop-rail) {
+  --desktop-rail-w: 4rem;
+  padding-left: var(--desktop-rail-w);
+}
+
+#root:has(> .desktop-rail.expanded) {
+  --desktop-rail-w: 15rem;
+}
+
+.desktop-rail {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 5;
+  box-sizing: border-box;
+  width: var(--desktop-rail-w);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s2) 0;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.desktop-rail-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.desktop-rail-entry,
+.desktop-rail-action {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 2.75rem;
+  justify-content: flex-start;
+  gap: var(--s2);
+  padding: var(--s1) var(--s3);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  text-align: left;
+}
+
+/* The active entry's mark is a bar at the rail's edge: a shape, not a
+   colour, beside aria-current. */
+.desktop-rail-entry[aria-current='page']::before {
+  content: '';
+  position: absolute;
+  top: 18%;
+  bottom: 18%;
+  left: 0;
+  width: 4px;
+  background: var(--text);
+  border-radius: 0 2px 2px 0;
+}
+
+.desktop-rail-entry[aria-busy='true'] {
+  cursor: progress;
+}
+
+/* The square with the initial. A badge (the epic's next slice) sits at its
+   top-right corner, so it is positioned. */
+.desktop-rail-mark {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  background: var(--raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  font-weight: 600;
+}
+
+.desktop-rail-entry[aria-current='page'] .desktop-rail-mark {
+  border-color: var(--text);
+}
+
+.desktop-rail-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.desktop-rail-label,
+.desktop-rail-account,
+.desktop-rail-state {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desktop-rail-label {
+  font-weight: 600;
+}
+
+.desktop-rail-account,
+.desktop-rail-state {
+  color: var(--muted);
+  font-size: var(--small);
+}
+
+/* Expanded, the state is a third line under the name and account. */
+.desktop-rail.expanded .desktop-rail-entry {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  column-gap: var(--s2);
+  align-items: center;
+}
+
+.desktop-rail.expanded .desktop-rail-mark {
+  grid-row: 1 / span 2;
+}
+
+/* The state wraps rather than being cut: it is the words that say it. */
+.desktop-rail.expanded .desktop-rail-state {
+  grid-column: 2;
+  white-space: normal;
+}
+
+.desktop-rail-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  margin-top: auto;
+  padding-top: var(--s2);
+  border-top: 1px solid var(--border);
+}
+
+.desktop-rail-glyph {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  font-size: 1.1rem;
+}
+
+/* Collapsed: the name, account and state beside the entry, on hover or
+   focus (UX-01). Placed by --desktop-rail-card-top, which ServerRail sets
+   from the entry's box. */
+.desktop-rail-card {
+  position: fixed;
+  top: var(--desktop-rail-card-top, 0);
+  left: calc(var(--desktop-rail-w) + var(--s1));
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  max-width: 20rem;
+  padding: var(--s2) var(--s3);
+  background: var(--raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+  pointer-events: none;
+}

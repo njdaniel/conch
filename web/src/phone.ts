@@ -117,10 +117,9 @@ function isPhone(): boolean {
 }
 
 // usePhone follows the window across the breakpoint. Classes follow it, and
-// the browser phone's watched header leaves its measured readout unmounted
-// (Voice diagnostics reads those measurements on demand). The player, call and
-// share stay mounted, so they carry on through a rotation or a resize. Where
-// there is no matchMedia (jsdom) it is false, and the lobby is the wide one.
+// the watched header reflows with the layout. The player, call and share stay
+// mounted, so they carry on through a rotation or a resize. Where there is no
+// matchMedia (jsdom) it is false, and the lobby is the wide one.
 export function usePhone(): boolean {
   const [now, setNow] = useState(isPhone);
   useEffect(() => {

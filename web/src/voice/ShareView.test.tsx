@@ -459,8 +459,8 @@ describe('watching', () => {
     expect(player.classList.contains('watched-share')).toBe(true);
     expect(player.querySelector('.share-identity .live-name')?.textContent).toBe('Christopher Walker · LIVE');
     expect(player.querySelector('.watching-badge')?.textContent).toBe('Watching');
-    expect(player.querySelector('.share-declared-quality')?.textContent).toBe('Source · 60 fps');
-    expect(player.querySelector('.share-detail-separator')?.textContent).toBe(' · ');
+    expect(player.querySelector('.share-declared-quality')?.textContent).toBe('Requested: Source · 60 fps');
+    expect(player.querySelector('.share-detail-separator')?.textContent).toBe('\u00a0· ');
     expect(player.querySelector('.share-detail-separator')?.getAttribute('aria-hidden')).toBe('true');
     expect(player.querySelector('.share-sound')?.textContent).toBe('with sound');
     expect(player.querySelector('.share-readout')).toBeNull();
@@ -752,16 +752,57 @@ describe('watching', () => {
     expect(within(reopened).getByLabelText<HTMLInputElement>('Share volume').value).toBe('0.35');
   });
 
-  it('shows the received resolution and fps once stats arrive', async () => {
+  it.each([false, true])('labels requested and received quality separately (phone: %s)', async (phone) => {
+    windowOf(phone);
     const t = setup();
     t.client.join('general', { watchOnly: true });
     await act(settle);
     const room = t.rooms[0];
     if (room === undefined) throw new Error('no room');
-    room.sample = { width: 1920, height: 1080, fps: 30, bytes: 1000, timestamp: 1000 };
-    t.seen(presence(8, true));
+    const sharing = presence(8, true);
+    const publisher = sharing.rooms[0]?.participants.find((person) => person.principal_id === 8);
+    if (publisher === undefined) throw new Error('no publisher');
+    Object.assign(publisher, { share_quality: { resolution: 'source', frame_rate: 60 } });
+    t.seen(sharing);
+    room.sample = { width: 1280, height: 720, fps: 19, lost: 0 };
     fireEvent.click(await within(voice()).findByRole('button', { name: 'Watch stream' }));
-    expect(await screen.findByText('1920×1080 · 30 fps')).toBeTruthy();
+    const player = within(streamView('bea'));
+    expect(player.getByText('Requested: Source · 60 fps')).toBeTruthy();
+    const received = await player.findByRole('status', { name: 'Share quality' });
+    expect(received.textContent).toBe('Received: 1280×720 · 19 fps · 0.0% lost');
+  });
+
+  it('drops received quality during reconnect and ignores an unfinished poll from before it', async () => {
+    vi.useFakeTimers();
+    try {
+      const t = setup();
+      let finishOldPoll: (sample: ShareSample) => void = () => { throw new Error('no pending poll'); };
+      const oldPoll = new Promise<ShareSample>((resolve) => { finishOldPoll = resolve; });
+      const read = vi.spyOn(t.client, 'readShareStats')
+        .mockResolvedValueOnce({ width: 1280, height: 720, fps: 19 })
+        .mockReturnValueOnce(oldPoll)
+        .mockResolvedValue(null);
+      const draw = (reconnecting: boolean) => <ShareView client={t.client} state={t.client.snapshot()} principal={8} name="bea" audio={false} reconnecting={reconnecting} />;
+      const view = render(draw(false));
+      const readout = () => view.queryByRole('status', { name: 'Share quality' });
+      await act(settle);
+      expect(readout()?.textContent).toBe('Received: 1280×720 · 19 fps');
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(read).toHaveBeenCalledTimes(2);
+
+      view.rerender(draw(true));
+      expect(view.getByText('· Reconnecting')).toBeTruthy();
+      expect(readout()).toBeNull();
+      view.rerender(draw(false));
+      await act(async () => { finishOldPoll({ width: 1920, height: 1080, fps: 30 }); await settle(); });
+      expect(readout()).toBeNull();
+
+      read.mockResolvedValueOnce({ width: 640, height: 360, fps: 15 });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(readout()?.textContent).toBe('Received: 640×360 · 15 fps');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("the share's sound has its own volume and mute, apart from voice; deafen silences it too", async () => {

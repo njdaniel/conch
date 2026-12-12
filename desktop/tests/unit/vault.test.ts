@@ -483,6 +483,106 @@ describe('one profile at a time', () => {
   });
 });
 
+// Issue #2725: whether an entry is kept, for the server rail, without
+// decrypting, asking the keyring, deleting or logging anything.
+describe('has', () => {
+  const sealed = (mark: string): string => `${mark}${BODY}1:${Buffer.from(SECRET).toString('base64')}`;
+  async function plant(id: string, text: string, mode = 0o600): Promise<void> {
+    await mkdir(join(root, 'profiles', id), { recursive: true, mode: 0o700 });
+    await writeFile(credFile(id), text, { mode });
+    await chmod(credFile(id), mode);
+  }
+
+  it('is true for an entry a put wrote', async () => {
+    expect(await vault.put('alpha', SECRET)).toEqual({ kind: 'stored' });
+    storage.calls = [];
+    expect(await vault.has('alpha')).toBe(true);
+    expect(storage.calls).toEqual([]);
+  });
+
+  it('is false for an absent entry, with or without a vault directory', async () => {
+    expect(await vault.has('alpha')).toBe(false);
+    await vault.put('beta', SECRET);
+    expect(await vault.has('alpha')).toBe(false);
+  });
+
+  it('a v10 (built-in key) entry is never kept on Linux, and is left as it is', async () => {
+    await plant('alpha', sealed('v10'));
+    expect(await vault.has('alpha')).toBe(false);
+    expect(await readFile(credFile('alpha'), 'utf8')).toBe(sealed('v10'));
+    // A seal mark this build does not know is not kept either.
+    await plant('beta', sealed('x99'));
+    expect(await vault.has('beta')).toBe(false);
+  });
+
+  it('win32 and darwin are not held to the Linux marks', async () => {
+    for (const platform of ['win32', 'darwin'] as const) {
+      make({}, platform);
+      await plant('alpha', sealed('v10'));
+      expect(await vault.has('alpha')).toBe(true);
+    }
+  });
+
+  it('follows no symlink, to a file or to a directory', async () => {
+    const outside = await mkdtemp(join(tmpdir(), 'conch-vault-outside-'));
+    try {
+      await writeFile(join(outside, 'target.bin'), sealed('v11'), { mode: 0o600 });
+      await mkdir(join(root, 'profiles', 'alpha'), { recursive: true, mode: 0o700 });
+      await symlink(join(outside, 'target.bin'), credFile('alpha'));
+      await mkdir(join(outside, 'dir'), { mode: 0o700 });
+      await writeFile(join(outside, 'dir', 'credential.bin'), sealed('v11'), { mode: 0o600 });
+      await symlink(join(outside, 'dir'), join(root, 'profiles', 'beta'));
+      expect(await vault.has('alpha')).toBe(false);
+      expect(await vault.has('beta')).toBe(false);
+      expect((await lstat(credFile('alpha'))).isSymbolicLink()).toBe(true);
+      expect(await readFile(join(outside, 'target.bin'), 'utf8')).toBe(sealed('v11'));
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('a group- or other-readable entry is not kept, and is not deleted by asking', async () => {
+    await plant('alpha', sealed('v11'), 0o640);
+    await plant('beta', sealed('v11'), 0o604);
+    expect(await vault.has('alpha')).toBe(false);
+    expect(await vault.has('beta')).toBe(false);
+    expect(await readFile(credFile('alpha'), 'utf8')).toBe(sealed('v11'));
+    expect(await readFile(credFile('beta'), 'utf8')).toBe(sealed('v11'));
+  });
+
+  it('a group-writable profile directory or an unsafe root is not kept', async () => {
+    await vault.put('alpha', SECRET);
+    await chmod(join(root, 'profiles', 'alpha'), 0o770);
+    expect(await vault.has('alpha')).toBe(false);
+    await chmod(join(root, 'profiles', 'alpha'), 0o700);
+    expect(await vault.has('alpha')).toBe(true);
+    await chmod(root, 0o755);
+    try {
+      expect(await vault.has('alpha')).toBe(false);
+    } finally {
+      await chmod(root, 0o700);
+    }
+  });
+
+  it('never decrypts, never asks the keyring and logs nothing, whatever the storage says', async () => {
+    await vault.put('alpha', SECRET);
+    await plant('beta', sealed('v10'));
+    for (const opts of [{ available: false }, { backend: 'basic_text' }, { probeError: new Error('locked') }, { decryptError: new Error('bad') }]) {
+      make(opts);
+      logs = [];
+      expect(await vault.has('alpha')).toBe(true);
+      expect(await vault.has('beta')).toBe(false);
+      expect(storage.calls).toEqual([]);
+      expect(storage.probes).toBe(0);
+      expect(logs).toEqual([]);
+    }
+  });
+
+  it('refuses an id that is not a profile id', async () => {
+    await expect(vault.has('../x')).rejects.toThrow('invalid profile id');
+  });
+});
+
 describe('profile ids', () => {
   it.each(['', '..', '../x', 'a/b', 'a\\b', '.hidden', 'a b', 'x'.repeat(65), 'a\0b', '/etc'])(
     'rejects %j on every operation and touches nothing',

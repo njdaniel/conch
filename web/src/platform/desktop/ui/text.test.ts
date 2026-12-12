@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { releasesPage } from './text';
+import { railInitial, railName, releasesPage } from './text';
 
 const releases = 'https://github.com/njdaniel/conch/releases';
 
@@ -20,5 +20,22 @@ describe('releasesPage', () => {
     'v1.2.3/../../releases',
   ])('links to the releases list for %s', (version) => {
     expect(releasesPage(version)).toBe(releases);
+  });
+});
+
+// Issue #2725: the server rail's names and squares.
+describe('the server rail', () => {
+  it('names an entry by its label and account, or says it is not signed in', () => {
+    expect(railName({ label: 'home', account: 'ada' })).toBe('home — ada');
+    expect(railName({ label: 'home', account: null })).toBe('home — not signed in');
+  });
+
+  it.each([
+    ['chat.example.org', 'C'],
+    ['  élan', 'É'],
+    ['🐚 shells', '🐚'],
+    ['', '?'],
+  ])('draws %j as %j', (label, initial) => {
+    expect(railInitial(label)).toBe(initial);
   });
 });

@@ -1,7 +1,9 @@
 // The strip over the client in the desktop app: the active server's host and
-// the account signed in, always (issue #945), and the way to the server list.
-// It asks main for the view periodically and when the window comes back from
-// the tray, so a sign-in notice appears even if the window was hidden.
+// the account signed in, always (issue #945), and the server rail at the
+// window's left edge (./ServerRail, issue #2725), whose Manage servers opens
+// the server list. It asks main for the view periodically and when the window
+// comes back from the tray, so a sign-in notice appears even if the window was
+// hidden, and the rail's sign-in states follow.
 import { useEffect, useState } from 'react';
 
 import { usePageModal } from '../../../pageModal';
@@ -9,7 +11,9 @@ import { bridge, inviteBridge } from '../access';
 import type { InviteCheck, ProfilesView } from '../bridge';
 import { DevelopmentNote, Incompatible } from './Compat';
 import { DesktopSettings } from './DesktopSettings';
+import { OperatorLeave } from './OperatorLeave';
 import { ServerList } from './ServerList';
+import { ServerRail } from './ServerRail';
 import { noticeLine, operatorKeepCompletion } from './text';
 
 const POLL_MS = 2_000;
@@ -22,6 +26,13 @@ export function ProfileBar({ initial }: { readonly initial: ProfilesView }) {
   // It opens the server panel, where the invite choice or refusal is shown.
   // Nothing is contacted or switched until the person's click there.
   const [arrival, setArrival] = useState<InviteCheck | null>(null);
+  // Add a server asks the list to focus its address field: a count, so that
+  // each click asks again.
+  const [addAsked, setAddAsked] = useState(0);
+  // The server a rail switch was refused for: the operator confirmation is
+  // shown (issue #2724).
+  const [leaving, setLeaving] = useState<string | null>(null);
+  const [leavingBusy, setLeavingBusy] = useState(false);
 
   // Asked for once at mount (a cold start's link waited for this page) and
   // whenever main says one arrived.
@@ -90,6 +101,18 @@ export function ProfileBar({ initial }: { readonly initial: ProfilesView }) {
   const modal = usePageModal();
   return (
     <>
+      <ServerRail
+        view={view}
+        manageOpen={open}
+        onAdd={() => {
+          setOpen(true);
+          setAddAsked((n) => n + 1);
+        }}
+        onManage={() => {
+          setOpen(!open);
+        }}
+        onRefused={setLeaving}
+      />
       <header className="desktop-bar" aria-label="Server" inert={modal}>
         <span className="desktop-bar-host">{current?.host ?? 'No server'}</span>
         <span className="desktop-bar-account">{current?.account ?? 'not signed in yet'}</span>
@@ -106,24 +129,39 @@ export function ProfileBar({ initial }: { readonly initial: ProfilesView }) {
         >
           Desktop app
         </button>
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => {
-            setOpen(!open);
-          }}
-        >
-          Servers
-        </button>
       </header>
       <div className="page-scope" inert={modal}>
       {view.compat.override ? <DevelopmentNote compat={view.compat} /> : null}
       <Incompatible compat={view.compat} />
       {settingsOpen ? <DesktopSettings /> : null}
+      {leaving === null ? null : (
+        <OperatorLeave
+          server={current?.host ?? 'this server'}
+          help={view.keepHelp}
+          busy={leavingBusy}
+          onConfirm={() => {
+            const b = bridge();
+            if (b === undefined || leavingBusy) return;
+            setLeavingBusy(true);
+            // The confirmation goes with this click (main checks the act).
+            void b
+              .profileSwitch(leaving, { endOperatorSignIn: true })
+              .catch(() => undefined)
+              .finally(() => {
+                setLeavingBusy(false);
+                setLeaving(null);
+              });
+          }}
+          onStay={() => {
+            setLeaving(null);
+          }}
+        />
+      )}
       {open ? (
         <ServerList
           view={view}
           onView={setView}
+          focusAdd={addAsked}
           arrival={arrival}
           onArrivalTaken={() => {
             setArrival(null);

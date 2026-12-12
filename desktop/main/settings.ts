@@ -1,6 +1,6 @@
 // The app's own settings, kept by main (issue #1587, linux-desktop.md §9).
 // Input: <userData>/settings.json, and the person's changes arriving over IPC
-// after a gesture. Output: the two app-wide settings, the rule for what
+// after a gesture. Output: the app-wide settings, the rule for what
 // closing the window does, and the launch-at-login entry kept in step.
 //
 // The file holds non-secret booleans only: mode 0600, replaced atomically as
@@ -28,9 +28,12 @@ export interface AppSettings {
   readonly closeToTray: boolean;
   // Open the app when the person logs in (an XDG autostart entry).
   readonly launchAtLogin: boolean;
+  // The server rail shows names and accounts as text (issue #2725). Display
+  // only: nothing else follows it.
+  readonly serverRailExpanded: boolean;
 }
 
-export const DEFAULT_SETTINGS: AppSettings = { closeToTray: false, launchAtLogin: false };
+export const DEFAULT_SETTINGS: AppSettings = { closeToTray: false, launchAtLogin: false, serverRailExpanded: false };
 
 // parseSettings reads the file's text: a JSON object whose known keys are
 // booleans. A key that is absent or not a boolean takes its default; unknown
@@ -45,11 +48,11 @@ export function parseSettings(text: string): AppSettings | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   const pick = (key: keyof AppSettings): boolean => (typeof record[key] === 'boolean' ? record[key] : DEFAULT_SETTINGS[key]);
-  return { closeToTray: pick('closeToTray'), launchAtLogin: pick('launchAtLogin') };
+  return { closeToTray: pick('closeToTray'), launchAtLogin: pick('launchAtLogin'), serverRailExpanded: pick('serverRailExpanded') };
 }
 
 export function serializeSettings(settings: AppSettings): string {
-  return `${JSON.stringify({ closeToTray: settings.closeToTray, launchAtLogin: settings.launchAtLogin }, null, 2)}\n`;
+  return `${JSON.stringify({ closeToTray: settings.closeToTray, launchAtLogin: settings.launchAtLogin, serverRailExpanded: settings.serverRailExpanded }, null, 2)}\n`;
 }
 
 // What closing the last window does. The app keeps running only when the

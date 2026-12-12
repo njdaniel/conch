@@ -251,10 +251,10 @@ describe('the call view', () => {
     render(<VoicePanel voice={control(inVoice({ viewing: true }), { kind: 'presence', presence: doc }, client)} viewer={7} people={people} viewed="general" onOpen={() => undefined} />);
     const call = screen.getByRole('region', { name: 'Video call' });
     const labels = () => within(call).getAllByRole('listitem').map((li) => li.querySelector('.call-person-name')?.textContent ?? li.querySelector('.share-title')?.textContent);
-    expect(labels()).toEqual(['member-1', 'member-2', 'You', 'member-2 · LIVE', 'member-1 · LIVE · 720p · 15 fps']);
+    expect(labels()).toEqual(['member-1', 'member-2', 'You', 'member-2 · LIVE', 'member-1 · LIVE · Requested: 720p · 15 fps']);
     expect(within(call).getAllByRole('button', { name: 'Watch stream' })).toHaveLength(2);
     fireEvent.click(within(call).getByRole('button', { name: 'Hide non-video participants' }));
-    expect(labels()).toEqual(['member-1', 'member-2 · LIVE', 'member-1 · LIVE · 720p · 15 fps']);
+    expect(labels()).toEqual(['member-1', 'member-2 · LIVE', 'member-1 · LIVE · Requested: 720p · 15 fps']);
   });
 
   it('the page\'s own stream is You · LIVE with Stop sharing and no Watch', () => {

@@ -25,7 +25,7 @@ const HELP = 'https://github.com/njdaniel/conch/blob/main/docs/desktop/linux.md#
 
 function view(over: Partial<ProfilesView> = {}): ProfilesView {
   return {
-    profiles: [{ id: 'a'.repeat(32), label: 'a.example', host: 'a.example', origin: 'https://a.example', account: null, active: true }],
+    profiles: [{ id: 'a'.repeat(32), label: 'a.example', host: 'a.example', origin: 'https://a.example', account: null, active: true, signIn: 'signed-out' }],
     active: 'a'.repeat(32),
     storage: { kind: 'protected' },
     keep: true,
