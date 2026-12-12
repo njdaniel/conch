@@ -146,6 +146,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const [connection, dispatchConnection] = useReducer(connectionReducer, 'signedOut');
   const [channels, dispatchChannelsRaw] = useReducer(channelsReducer, initialChannels);
   const [chat, dispatchRaw] = useReducer(chatReducer, initialChat);
+  const [lastPosts, setLastPosts] = useState<ReadonlyMap<number, ReadonlyMap<number, Pick<MessageV2, 'id' | 'created_at'>>>>(new Map());
   const [drafts, dispatchDrafts] = useReducer(draftsReducer, initialDrafts);
   const [targets, dispatchTargets] = useReducer(targetsReducer, initialTargets);
   const [attachmentDrafts, dispatchAttachmentsRaw] = useReducer(attachmentDraftsReducer, initialAttachmentDrafts);
@@ -349,6 +350,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       dispatchConnection({ type: 'closed' });
       dispatchChannels({ type: 'reset' });
       dispatchChat({ type: 'reset' });
+      setLastPosts(new Map());
       dispatchDrafts({ type: 'reset' });
       dispatchTargets({ type: 'reset' });
       dispatchAttachments({ type: 'reset' });
@@ -490,6 +492,12 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       dispatchAttachments({ type: 'clear', channel: name, audience: audienceForScope(scope) });
     }
     dispatchChat({ type: 'forget', channel: name });
+    setLastPosts((known) => {
+      if (!known.has(id)) return known;
+      const next = new Map(known);
+      next.delete(id);
+      return next;
+    });
     dispatchDrafts({ type: 'forget', channel: name });
     dispatchTargets({ type: 'forget', channel: name });
     // The draft and any open edit kept for a reload go with it (issue #1039).
@@ -804,6 +812,32 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     setBottom({ channel: channelId, atBottom: true });
   }
   const held = selected === null ? null : chatFor(chat, selected);
+  const historyMessages = held?.byId;
+  const removedMessages = held?.removed;
+  // History is paginated and its window is replaced on reopen or reconnect.
+  // Keep the latest post seen per author for this sign-in, using only the
+  // messages the server delivered to this viewer. An older post the viewer
+  // has never loaded cannot supply a timestamp (issue #2703).
+  useEffect(() => {
+    if (channelId === null || historyMessages === undefined) return;
+    setLastPosts((known) => {
+      const latest = new Map(known.get(channelId));
+      let changed = false;
+      for (const [author, post] of latest) {
+        if (removedMessages?.has(post.id) !== true) continue;
+        latest.delete(author);
+        changed = true;
+      }
+      for (const message of historyMessages.values()) {
+        if (message.channel_id !== channelId || message.removed === true) continue;
+        const previous = latest.get(message.author_id);
+        if (previous !== undefined && previous.id >= message.id) continue;
+        latest.set(message.author_id, { id: message.id, created_at: message.created_at });
+        changed = true;
+      }
+      return changed ? new Map(known).set(channelId, latest) : known;
+    });
+  }, [channelId, historyMessages, removedMessages]);
   const headId = held === null ? 0 : lastId(held);
   const head = held?.byId.get(headId);
   const { counts: unread, openingMark } = useReadState({
@@ -849,9 +883,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     },
   });
   // The approvals that wait for the viewer's decision (issue #2689): the
-  // page's one poll of the open approvals, which the open channel's cards
-  // share. Only the channels the viewer has: the server's list is already
-  // theirs, and nothing here widens it.
+  // page's one poll of the open approvals, shared by the open channel's
+  // cards and its Agents panel. Only the channels the viewer has: the
+  // server's list is already theirs, and nothing here widens it.
   const openApprovals = useOpenApprovals(signedIn && !previewing && principal !== null ? principal.id : null, onUnauthorized);
   const { decisions, decisionCounts } = useMemo(() => {
     const names = new Map(channels.channels.map((c) => [c.id, c.name]));
@@ -1981,6 +2015,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               <MembersPanel
                 agents={agents}
                 now={now}
+                approvals={openApprovals?.approvals}
+                lastPosts={channelId === null ? undefined : lastPosts.get(channelId)}
                 controls={
                   currentChannel === null
                     ? null

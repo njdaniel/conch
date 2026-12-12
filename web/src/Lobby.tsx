@@ -552,11 +552,18 @@ export function Lobby({
     if (!over.current.over || over.current.blocked) return;
     const at = document.activeElement;
     if (at !== null && at !== document.body && at.closest('[inert]') === null) return;
-    membersBody.current?.focus();
+    membersBody.current?.focus({ preventScroll: true });
   }, []);
   // The channel the drawer was opened on, by id: a rename keeps it. A channel
   // shown that the list does not hold (yet) is no change; none shown is null.
   const shownChannel = channels.selected === null ? null : (channels.channels.find((c) => c.name === channels.selected)?.id ?? undefined);
+  const membersPanel = useRef<HTMLElement>(null);
+  // The column stays mounted across channels and while the drawer is closed.
+  // Start at the first row when a channel or the panel opens (issue #2703).
+  useLayoutEffect(() => {
+    const scroller = membersPanel.current;
+    if (panelOpen && scroller !== null) scroller.scrollTop = 0;
+  }, [panelOpen, shownChannel]);
   const openedOn = useRef<number | null>(null);
   const wasOver = useRef(false);
   useEffect(() => {
@@ -564,7 +571,7 @@ export function Lobby({
     wasOver.current = membersOver;
     if (entered) {
       openedOn.current = shownChannel ?? null;
-      membersBody.current?.focus();
+      membersBody.current?.focus({ preventScroll: true });
     } else if (membersOver) recoverFocus();
     else if (membersClosed.current) {
       membersClosed.current = false;
@@ -912,7 +919,7 @@ export function Lobby({
               </div>
             </section>
           </main>
-          <aside aria-label="Members panel" className="panel">
+          <aside ref={membersPanel} aria-label="Members panel" className="panel">
             <div
               ref={membersBody}
               id="members-body"

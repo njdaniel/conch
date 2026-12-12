@@ -2067,6 +2067,88 @@ test('P2168 a private channel at the end of a long list adds no stray scroll', a
   }
 });
 
+test('P2703 Members opens at the top with the viewer’s Approver badge in view', async ({ meet, secrets, world }) => {
+  const tag = `p2703-${Date.now().toString(36)}`;
+  const first = `${tag}-first`;
+  const second = `${tag}-second`;
+  await makeChannel(world, first);
+  await makeChannel(world, second);
+  const earlier = await member(world, first, `${tag}-earlier`);
+  const me = await member(world, first, `${tag}-approver`, { can_decide: true });
+  secrets.push(earlier.token, me.token);
+  await memberOf(world, second, earlier.id, true);
+  await must(world, world.tokens.operator, 'PUT', `/v1/channels/${second}/members/${String(me.id)}`, { can_decide: true });
+  // The community directory keeps the scroller tall while the channel roster
+  // is loading, so shrinking content cannot clear the old scroll position.
+  for (let i = 0; i < 36; i++) {
+    const { principal } = await ok(world, world.tokens.operator, 'POST', '/v0/principals', createPrincipalResponse, {
+      kind: 'human', name: `${tag}-person-${String(i)}`,
+    });
+    await memberOf(world, first, principal.id, true);
+    await memberOf(world, second, principal.id, true);
+  }
+  await post(world, me.token, second, 'The release notes are ready.');
+  const { page: earlierPage } = await meet();
+  await signIn(earlierPage, world, earlier.token, earlier.name);
+  await openChannel(earlierPage, first);
+
+  for (const [size, options, desktopStrip] of [
+    ['1440×900', { viewport: { width: 1440, height: 900 } }, false],
+    ['1215×900', { viewport: { width: 1215, height: 900 } }, true],
+    ['768×1024', { viewport: { width: 768, height: 1024 }, hasTouch: true }, false],
+    [...phoneSizes[2], false],
+  ] as const) {
+    const { page } = await meet(options);
+    await signIn(page, world, me.token, me.name);
+    if (desktopStrip) await drawDesktopStrip(page, { origin: world.origin, account: me.name });
+    const toggle = page.getByRole('button', { name: 'Members', exact: true });
+    const scroller = page.getByRole('complementary', { name: 'Members panel' });
+    const list = scroller.getByRole('region', { name: 'Members list' });
+    const firstRow = list.locator('.ag-person').first();
+    const community = list.getByRole('region', { name: 'Community members' });
+    const openMembers = async () => {
+      if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+      await expect(list.locator('.ag-person.state-online').getByRole('button', { name: earlier.name, exact: true })).toBeVisible();
+    };
+    const expectAtTop = async () => {
+      await expect(firstRow.getByRole('button', { name: me.name, exact: true })).toBeVisible();
+      await expect.poll(() => scroller.evaluate((element) => element.scrollTop), `${size}: Members scrollTop`).toBe(0);
+      await expect(firstRow, `${size}: the first person is in view`).toBeInViewport({ ratio: 1 });
+      await expect(firstRow.getByText('Approver', { exact: true }), `${size}: the viewer’s badge is in view`).toBeInViewport({ ratio: 1 });
+    };
+    const scrollDown = async () => {
+      await expect(community.getByRole('listitem').last()).toBeVisible();
+      expect(await scroller.evaluate((element) => {
+        element.scrollTop = 200;
+        return element.scrollTop;
+      }), `${size}: Members can scroll`).toBeGreaterThan(0);
+    };
+    const closeMembers = async () => {
+      if (options.viewport.width < 1100) await page.keyboard.press('Escape');
+      else await toggle.click();
+      await expect(list).toBeHidden();
+    };
+
+    await openChannel(page, first);
+    await openMembers();
+    await scrollDown();
+    // The wide column stays open during the switch. A drawer is dismissed
+    // before the channel list can be used and reopened after the switch.
+    if (options.viewport.width < 1100) await closeMembers();
+    await openChannel(page, second);
+    await expect(messages(page).getByText('The release notes are ready.')).toBeVisible();
+    await openMembers();
+    await expectAtTop();
+
+    await scrollDown();
+    await closeMembers();
+    await openMembers();
+    await expectAtTop();
+    await page.close();
+  }
+  await earlierPage.close();
+});
+
 // Issue #2685: a long thread opens at its header, where the root and first
 // reply can be read. Focusing the composer at the end would hide them.
 // In the page's own font and in DejaVu Sans, which CI has and which sets
