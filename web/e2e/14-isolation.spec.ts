@@ -15,7 +15,7 @@
 // test runs against a conchd with LiveKit of its own (voice-world.ts):
 // without Docker it fails when CI is set and is skipped otherwise.
 import type { BrowserContextOptions, Page } from '@playwright/test';
-import { channelButton, consoleErrors, conversation, expect, expectFits, messages, openChannel, phones, showView, signIn, statusLine, test } from './fixtures';
+import { channelButton, consoleErrors, conversation, expect, expectFits, messages, openChannel, openCommunityMembers, phones, showView, signIn, statusLine, test } from './fixtures';
 import { dockerAvailable, startVoiceWorld, type VoiceWorld } from './voice-world';
 import { findLeak } from './traffic';
 import { watchTraffic, type Traffic } from './watch';
@@ -169,7 +169,7 @@ function expectOnlyOwn(occupancy: Occupancy, own: readonly number[], other: read
 // openMembers opens the members panel when it is closed (it starts closed on
 // a narrow screen) and returns the list.
 async function openMembers(page: Page) {
-  const toggle = page.getByRole('button', { name: 'Members' });
+  const toggle = page.getByRole('button', { name: 'Members', exact: true });
   if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
   const list = page.getByRole('region', { name: 'Members list' });
   await expect(list).toBeVisible();
@@ -209,7 +209,8 @@ sizes.forEach(([size, options], n) => {
     await expect(members).toContainText(bea.name);
     // The private register: A's people are in the community, so they are
     // listed, by name alone; the channel they share is not.
-    const community = members.getByRole('list', { name: 'People' });
+    const directory = await openCommunityMembers(members);
+    const community = directory.getByRole('list', { name: 'People' });
     await expect(community).toContainText(ann.name);
     await expect(community).toContainText(abe.name);
     await expectFits(page, `${size}: B's lobby with the members panel open`);

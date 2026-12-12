@@ -13,7 +13,7 @@ import { listChannelsResponse, type PutChannelMemberRequestV1 } from '../src/sch
 import { voiceOccupancyV1, voicePresenceV2, type VoiceOccupancyV1, type VoicePresenceV2 } from '../src/schema/voice';
 import { createCredentialResponseV1, createPrincipalResponse, openDMResponseV1, redeemInviteResponseV1 } from '../src/schema/generated';
 import {
-  accountPassword, channelButton, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phoneSizes,
+  accountPassword, channelButton, credentialField, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, openCommunityMembers, phoneSizes,
   showView, signIn, signInWithPassword, statusLine, test,
 } from './fixtures';
 import { runV1 } from '../src/schema/run';
@@ -172,6 +172,16 @@ async function buildPlayerFixture(): Promise<string> {
   return bundle.output[0].code;
 }
 
+async function useLayoutFont(page: Page, appUrl: string, font: string): Promise<void> {
+  // The app's style-src 'self' forbids addStyleTag. A same-origin response
+  // override keeps CSP intact and chooses the font before the first render.
+  await page.route(new URL('assets/*.css', appUrl).href, async (route) => {
+    const response = await route.fetch();
+    const css = await response.text();
+    await route.fulfill({ response, body: `${css}\n:root { --font: '${font}', sans-serif; }` });
+  });
+}
+
 // Issue #2608: the real call and player, with fixed incoming stats and track
 // state, use the shipped stylesheet without LiveKit or a system PiP window.
 // Linux resolves system-ui differently across hosts, so exercise both the
@@ -186,13 +196,7 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
 
   const load = async (page: Page, world: World, layout: 'chat' | 'voice' | 'voice-shell', publisher: string, company = false, people = 0, cameras = false) => {
     await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: playerScript }));
-    // The app's style-src 'self' forbids addStyleTag. A same-origin response
-    // override keeps CSP intact and chooses the font before the first render.
-    await page.route(new URL('assets/*.css', world.appUrl).href, async (route) => {
-      const response = await route.fetch();
-      const css = await response.text();
-      await route.fulfill({ response, body: `${css}\n:root { --font: '${font}', sans-serif; }` });
-    });
+    await useLayoutFont(page, world.appUrl, font);
     const url = new URL(world.appUrl);
     url.search = new URLSearchParams({ layout, publisher, ...(company ? { company: '1' } : {}), ...(people > 0 ? { people: String(people) } : {}), ...(cameras ? { cameras: '1' } : {}) }).toString();
     await page.goto(url.toString());
@@ -622,7 +626,7 @@ test('P536 at every size the lobby fits, its composer and voice strip are uncove
     }
 
     // Members: a column on a wide window, a panel over the page otherwise.
-    const members = page.getByRole('button', { name: 'Members' });
+    const members = page.getByRole('button', { name: 'Members', exact: true });
     const list = page.getByRole('region', { name: 'Members list' });
     if ((await members.getAttribute('aria-expanded')) === 'true') {
       await expect(list).toContainText(`${tag}-roster-11`);
@@ -2130,7 +2134,6 @@ test('P2703 Members opens at the top with the viewer’s Approver badge in view'
     const scroller = page.getByRole('complementary', { name: 'Members panel' });
     const list = scroller.getByRole('region', { name: 'Members list' });
     const firstRow = list.locator('.ag-person').first();
-    const community = list.getByRole('region', { name: 'Community members' });
     const openMembers = async () => {
       if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
       await expect(list.locator('.ag-person.state-online').getByRole('button', { name: earlier.name, exact: true })).toBeVisible();
@@ -2142,6 +2145,7 @@ test('P2703 Members opens at the top with the viewer’s Approver badge in view'
       await expect(firstRow.getByText('Approver', { exact: true }), `${size}: the viewer’s badge is in view`).toBeInViewport({ ratio: 1 });
     };
     const scrollDown = async () => {
+      const community = await openCommunityMembers(list);
       await expect(community.getByRole('listitem').last()).toBeVisible();
       expect(await scroller.evaluate((element) => {
         element.scrollTop = 200;
@@ -2172,6 +2176,104 @@ test('P2703 Members opens at the top with the viewer’s Approver badge in view'
     await page.close();
   }
   await earlierPage.close();
+});
+
+test('P2715 People rows fit a long name, presence and badges on two lines', async ({ meet, secrets, world }) => {
+  const tag = `p2715-${Date.now().toString(36)}`;
+  await makeChannel(world, tag);
+  const viewer = await member(world, tag, `${tag}-viewer`, { manages: true, can_decide: true });
+  const peer = await member(world, tag, `${tag}-${'wide-name-'.repeat(7)}peer`, { manages: true, can_decide: true });
+  secrets.push(viewer.token, peer.token);
+  // A manager can see the peer's Approver badge. Promote the viewer as well
+  // so their own row exercises all four badges. Blocking leaves only the menu.
+  await must(world, world.tokens.operator, 'PUT', `/v1/principals/${String(viewer.id)}/role`, { role: 'operator' });
+  await must(world, viewer.token, 'PUT', `/v1/blocks/${String(peer.id)}`);
+
+  const measureRow = (row: Locator) => row.evaluate((element) => {
+    const name = element.querySelector<HTMLElement>('.ag-name > button');
+    const details = [...element.querySelectorAll<HTMLElement>('.member-details > *')];
+    const presence = element.querySelector<HTMLElement>('.member-details > .ag-status');
+    const menu = element.querySelector('.message-menu > .more-actions');
+    if (name === null || presence === null) throw new Error('The person needs a name and presence.');
+    const rowBox = element.getBoundingClientRect();
+    const nameBox = name.getBoundingClientRect();
+    const presenceBox = presence.getBoundingClientRect();
+    const menuBox = menu?.getBoundingClientRect();
+    const text = document.createRange();
+    text.selectNodeContents(name);
+    return {
+      nameLine: text.getBoundingClientRect().height <= Number.parseFloat(getComputedStyle(name).lineHeight) + 1,
+      truncated: name.scrollWidth > name.clientWidth && getComputedStyle(name).textOverflow === 'ellipsis',
+      belowName: presenceBox.top >= nameBox.bottom - 1,
+      sameLine: details.every((item) => {
+        const box = item.getBoundingClientRect();
+        return box.top < presenceBox.bottom && box.bottom > presenceBox.top;
+      }),
+      fitsRow: [name, ...details].every((item) => {
+        const box = item.getBoundingClientRect();
+        return box.left >= rowBox.left - 1 && box.right <= rowBox.right + 1 && box.bottom <= rowBox.bottom + 1;
+      }) && details.every((item) => item.scrollWidth <= item.clientWidth + 1),
+      hasDot: getComputedStyle(presence, '::before').content === '""',
+      clearsMenu: menuBox === undefined || nameBox.right <= menuBox.left + 1,
+      menuWidth: menuBox?.width ?? 0,
+      rowHeight: rowBox.height,
+    };
+  });
+  const twoLines = { nameLine: true, belowName: true, sameLine: true, fitsRow: true, hasDot: true, clearsMenu: true };
+
+  for (const [size, options, desktop] of [
+    ['1440×900', { viewport: { width: 1440, height: 900 } }, false],
+    ['1215×900 desktop layout', { viewport: { width: 1215, height: 900 } }, true],
+    [...phoneSizes[2], false],
+    [...phoneSizes[0], false],
+  ] as const) {
+    const { page } = await meet(options);
+    await useLayoutFont(page, world.appUrl, 'DejaVu Sans');
+    await page.goto(world.appUrl);
+    await (await credentialField(page)).fill(viewer.token);
+    await page.getByRole('button', { name: 'Use credential' }).click();
+    await page.getByRole('button', { name: 'Continue anyway' }).click();
+    await expect(statusLine(page)).toContainText('Connected');
+    if (desktop) await drawDesktopStrip(page, { origin: world.origin, account: viewer.name });
+    await openChannel(page, tag);
+    const members = page.getByRole('button', { name: 'Members', exact: true });
+    if (await members.getAttribute('aria-expanded') === 'false') await members.click();
+    const panel = page.getByRole('region', { name: 'Members list' });
+    const profileButton = { name: peer.name, exact: true };
+    const people = panel.locator('li.ag-person');
+    const row = people.filter({ has: page.getByRole('button', profileButton) });
+    await expect(row.locator('.ag-status')).toHaveText('offline');
+    await expect(row.locator('.member-details .identity-label')).toHaveText(['Manager', 'Approver']);
+    await expect(row.getByRole('button', { name: `Actions for ${peer.name}`, exact: true })).toBeVisible();
+    await expect(row.getByRole('button', { name: `Message ${peer.name}`, exact: true })).toHaveCount(0);
+    const peerGeometry = await measureRow(row);
+    expect(peerGeometry.truncated, `${size}: the long name ends in an ellipsis`).toBe(true);
+    expect.soft(peerGeometry, `${size}: the blocked peer's two lines fit beside its menu`).toMatchObject(twoLines);
+    if ('isMobile' in options) expect.soft(peerGeometry.menuWidth, `${size}: the menu has a full touch target`).toBeGreaterThanOrEqual(44);
+    await expect(row.getByTitle(peer.name, { exact: true })).toBeVisible();
+
+    const ownRow = people.filter({ has: page.getByRole('button', { name: viewer.name, exact: true }) });
+    await expect(ownRow.locator('.ag-status')).toHaveText('online');
+    await expect(ownRow.locator('.member-details .identity-label')).toHaveText(['You', 'Operator', 'Manager', 'Approver']);
+    await expect(ownRow.locator('.member-sessions')).toHaveCount(0);
+    const ownGeometry = await measureRow(ownRow);
+    expect.soft(ownGeometry, `${size}: all four badges and presence fit on one details line`).toMatchObject(twoLines);
+    if ('isMobile' in options) expect.soft(ownGeometry.rowHeight, `${size}: four badges fit within the phone row budget`).toBeLessThan(64);
+
+    const panelOverflow = await page.getByRole('complementary', { name: 'Members panel' })
+      .evaluate((element) => element.scrollWidth - element.clientWidth);
+    expect(panelOverflow, `${size}: the Members panel has no horizontal overflow`).toBeLessThanOrEqual(1);
+    await expectFits(page, `${size}: People panel`);
+
+    const directory = panel.getByRole('region', { name: 'Community members', exact: true });
+    const toggle = directory.getByRole('button', { name: 'Community members', exact: true });
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(directory.getByRole('list', { name: 'People', exact: true })).toBeHidden();
+    await expect(panel.getByRole('button', profileButton)).toHaveCount(1);
+    await toggle.press('Enter');
+    await expect(directory.getByRole('button', profileButton)).toBeVisible();
+    await page.close();
+  }
 });
 
 // Issue #2685: a long thread opens at its header, where the root and first

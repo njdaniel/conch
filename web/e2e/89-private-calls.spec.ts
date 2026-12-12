@@ -12,7 +12,7 @@
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { call, loadWorld, ok, type World } from './world';
 import { makeMemberLink } from './api';
-import { accountPassword, closeAll, expect, signInWithPassword, statusLine, test } from './fixtures';
+import { accountPassword, closeAll, expect, openCommunityMembers, signInWithPassword, statusLine, test } from './fixtures';
 import { answered, mustAnswer } from './livekit-admin';
 import { expectClean } from './people';
 import { dockerAvailable, startVoiceWorld, watchPage, type Member, type VoiceWorld, type Watch } from './voice-world';
@@ -204,8 +204,8 @@ test.describe('private calls over real LiveKit', () => {
   async function openMessage(page: Page, peer: string): Promise<void> {
     const members = page.getByRole('button', { name: 'Members', exact: true });
     if ((await members.getAttribute('aria-expanded')) === 'false') await members.click();
-    await page.getByRole('region', { name: 'Community members', exact: true })
-      .getByRole('button', { name: `Message ${peer}`, exact: true }).click();
+    const directory = await openCommunityMembers(page);
+    await directory.getByRole('button', { name: `Message ${peer}`, exact: true }).click();
     await expect(transcript(page, peer)).toBeVisible();
   }
 

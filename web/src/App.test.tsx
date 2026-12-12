@@ -222,6 +222,7 @@ describe('profile pictures', () => {
     signIn();
     const membersButton = await screen.findByRole('button', { name: 'Members' });
     if (membersButton.getAttribute('aria-expanded') === 'false') fireEvent.click(membersButton);
+    fireEvent.click(await screen.findByRole('button', { name: 'Community members' }));
     const messageRow = (await screen.findByText(message.body)).closest('li');
     const messageAvatar = messageRow?.querySelector('.avatar');
     const communityAvatar = () => container.querySelector('.community-member .avatar');

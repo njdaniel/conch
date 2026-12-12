@@ -412,26 +412,29 @@ function PeopleGroup({ title, people, controls }: { readonly title?: string; rea
       <ul aria-label={label}>
         {people.map((person) => {
           const member = controls.members.find((m) => m.principal_id === person.id);
+          const sessions = person.live > 1 ? `(${String(person.live)} sessions)` : null;
           return (
             <MemberRow key={`${String(controls.channel.id)}:${String(person.id)}`} {...controls} principalId={person.id} className={`ag-person state-${person.state}`} showIdentity={false}>
               <Avatar id={person.id} name={person.name} avatar={member?.avatar_sha256} />
-              <ProfileCard
-                id={person.id}
-                person={{ ...person, role: member?.role, manages: member?.manages, can_decide: member?.can_decide, guest: member?.guest }}
-                avatar={member?.avatar_sha256}
-                viewer={controls.viewer.id}
-                className="ag-name"
-                open={controls.rowUi?.(person.id).profileOpen}
-                onOpenChange={(open) => { controls.setRowUi?.(person.id, { profileOpen: open }); }}
-                onDisappear={controls.onProfileDisappear}
-              />
+              <div className="member-name" title={person.name}>
+                <ProfileCard
+                  id={person.id}
+                  person={{ ...person, role: member?.role, manages: member?.manages, can_decide: member?.can_decide, guest: member?.guest }}
+                  avatar={member?.avatar_sha256}
+                  viewer={controls.viewer.id}
+                  className="ag-name"
+                  open={controls.rowUi?.(person.id).profileOpen}
+                  onOpenChange={(open) => { controls.setRowUi?.(person.id, { profileOpen: open }); }}
+                  onDisappear={controls.onProfileDisappear}
+                />
+              </div>
               {/* Message sits at the row's top right, out of the flow, in
                   space the row keeps for it while the inbox loads (issue #2702). */}
               <MessageAction reserve compact id={person.id} name={person.name} person={{ ...person, guest: member?.guest }} viewer={controls.viewer.id} />
               <div className="member-details">
-                {person.live > 1 ? <span> ({person.live} sessions)</span> : null}
                 <span className="ag-status">{person.state}</span>
                 {member === undefined ? null : <IdentityMarks {...member} id={member.principal_id} viewer={controls.viewer.id} />}
+                {sessions === null ? null : <span className="member-sessions" title={sessions}>{sessions}</span>}
               </div>
             </MemberRow>
           );
@@ -591,8 +594,9 @@ function CommunityRow({
 }
 
 // The community member panel (issues #983 and #991): everyone the server lists
-// from GET /v1/directory/members, beside the open channel's own people. It is
-// read when it is drawn and again when the person's own channels or
+// from GET /v1/directory/members, beside the open channel's own people. The
+// lobby folds it by default, while Settings shows the directory directly. It
+// is read when it is drawn and again when the person's own channels or
 // permissions change and when the server says the directory changed; whatever the server leaves out (a viewer who may only know the
 // people they share a channel with is told so) is not guessed at. There are no
 // guests in it: the directory lists none.
@@ -636,6 +640,9 @@ export function CommunityMembers({
   readonly onUnauthorized: () => void;
 }) {
   const headingId = useId();
+  const directoryId = useId();
+  const [expanded, setExpanded] = useState(false);
+  const collapsible = level === 3 && showTitle;
   const manifestReads = useContext(ManifestReads);
   const [answer, setAnswer] = useState<ServerMembersResponseV1 | 'failed' | null>(null);
   // The permissions document's rows, for the voice line beside the voice
@@ -729,9 +736,8 @@ export function CommunityMembers({
   if (standing) for (const entry of issued) names.set(entry.id, entry.name);
   for (const [id, m] of byId) names.set(id, m.name);
   const sameIssuer = (id: number) => (entry: { readonly id: number }) => entry.id !== id;
-  return (
-    <section {...(showTitle ? { 'aria-labelledby': headingId } : { 'aria-label': title })} className="community-members">
-      {!showTitle ? null : level === 4 ? <h4 id={headingId}>{title}</h4> : <h3 id={headingId}>{title}</h3>}
+  const directory = (
+    <>
       {header}
       <p ref={noteLine} role="status" className="hint" tabIndex={-1}>
         {note}
@@ -808,6 +814,26 @@ export function CommunityMembers({
         >
           Refresh
         </button>
+      )}
+    </>
+  );
+  return (
+    <section {...(showTitle ? { 'aria-labelledby': headingId } : { 'aria-label': title })} className="community-members">
+      {collapsible ? (
+        <>
+          <h3 id={headingId}>
+            <button type="button" className="community-members-toggle" aria-expanded={expanded} aria-controls={directoryId} onClick={() => { setExpanded((open) => !open); }}>
+              <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+              {title}
+            </button>
+          </h3>
+          <div id={directoryId} hidden={!expanded}>{directory}</div>
+        </>
+      ) : (
+        <>
+          {showTitle ? <h4 id={headingId}>{title}</h4> : null}
+          {directory}
+        </>
       )}
     </section>
   );
