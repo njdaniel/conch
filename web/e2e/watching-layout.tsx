@@ -21,6 +21,8 @@ const voiceShell = params.get('layout') === 'voice-shell';
 const company = params.get('company') === '1';
 const cameras = params.get('cameras') === '1';
 const name = params.get('publisher') ?? 'alice';
+const voiceChannel = params.get('voiceChannel') ?? 'voice-room';
+const viewed = params.has('voiceChannel') ? 'general' : null;
 const principal = 8;
 const quality = 'Source · 60 fps';
 // With sound=1 the stream has sound, so a page that refuses autoplay shows
@@ -65,7 +67,7 @@ const playerClient: ShareViewClient = {
 
 function WatchingCall({ open }: { readonly open: boolean }) {
   const live = useSyncExternalStore(client.subscribe, client.snapshot);
-  const state: VoiceState = { ...live, phase: 'connected', channel: 'voice-room', streamTracks };
+  const state: VoiceState = { ...live, phase: 'connected', channel: voiceChannel, streamTracks };
   const watched = state.watched.has(principal);
   const tiles: Tile[] = [{
     principal,
@@ -93,7 +95,7 @@ function WatchingCall({ open }: { readonly open: boolean }) {
   if (open && state.viewing) tiles.push({ principal: 7, name: 'You', me: true, camera: false });
   const people = Number(params.get('people') ?? '0');
   for (let i = 0; i < people; i += 1) tiles.push({ principal: 20 + i, name: `Person ${String(i + 1)}`, me: false, camera: false });
-  return <CallView client={client} state={state} tiles={tiles} hidden={0} open={open} />;
+  return <CallView client={client} state={state} tiles={tiles} hidden={0} open={open} viewed={viewed} onOpen={viewed === null ? undefined : noop} />;
 }
 
 function WatchingDock() {
@@ -103,7 +105,7 @@ function WatchingDock() {
   useEffect(() => { reportPhase('connected'); }, [reportPhase]);
   return (
     <section className="voice" aria-label="Voice">
-      <p>In voice in #voice-room</p>
+      <p>In voice in #{voiceChannel}</p>
       <button type="button">Leave voice</button>
       {stage === null || strip !== null ? null : createPortal(<WatchingCall open />, stage)}
     </section>
@@ -113,10 +115,15 @@ function WatchingDock() {
 const noop = () => undefined;
 
 function WatchingLayout() {
-  // The shortest landscape cases need the real bars and the stage's portal,
-  // plus a dock below the stage to exercise the sticky navigation.
+  const channels = viewed === null ? initialChannels : {
+    channels: [viewed, voiceChannel].map((name, index) => ({ id: index + 1, name, created_at: '2026-01-01T00:00:00Z' })),
+    loaded: true,
+    selected: viewed,
+  };
+  // The short phone cases need the real bars and the stage's portal, plus a
+  // dock below the stage to exercise the sticky navigation.
   if (voiceShell) return (
-    <Lobby origin={location.origin} name="Alice" channels={initialChannels} unread={new Map()} connection="connected"
+    <Lobby origin={location.origin} name="Alice" channels={channels} unread={new Map()} connection="connected"
       conversation={null} panel={null} invites={null} voice={<WatchingDock />}
       onOpen={noop} onRetry={noop} onSignOut={noop} onSignOutEverywhere={noop} signOutProblem={null} />
   );

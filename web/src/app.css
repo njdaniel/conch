@@ -4678,10 +4678,11 @@ label {
 }
 
 /* The call's channel, sharers and speakers are words in both layouts, not
-   colour alone (issue #1498). They share the title's line rather than adding
-   a row, and give way with an ellipsis: the context's title attribute holds
-   all its words, and a screen reader reads them all. A row more would push
-   the strip's tiles down (below), and take a phone's log room (#1028). */
+   colour alone (issue #1498). The context usually shares the title's line
+   to keep room for the tiles and phone log (#1028). In a short portrait
+   call with one watched share, plain context can sit below Video while a
+   channel button stays alongside it. The context gives way with an ellipsis.
+   Its title attribute and accessible text keep all the words. */
 .call-heading {
   display: flex;
   align-items: center;
@@ -6098,14 +6099,78 @@ button.link {
       display: inline;
     }
 
-    /* The labelled requested quality needs the width for one line beside
-       the button (#2695): the button's two words take two lines in its
-       44 px, as narrow as its longer word, and the title the width. */
+    /* Give the labelled requested quality as much width as possible
+       (#2695). Stop watching takes two lines in its 44 px and its longer
+       word sets its width. */
     .call-single-share .watched-share .share-stop {
       width: min-content;
       padding-inline: var(--s1);
       line-height: 1.1;
       white-space: normal;
+    }
+
+    /* Short portrait stages have little room above the picture. Keep the
+       call's two actions beside the heading, with room for wrapped share
+       details and the received line while Tap to play sound is on the picture. */
+    @media (min-height: 561px) and (max-height: 700px) {
+      .call-view.call-single-share {
+        row-gap: var(--s1);
+      }
+
+      .call-view.call-single-share > .call-head:has(> .call-controls > :nth-child(2):last-child) {
+        flex-wrap: nowrap;
+        column-gap: var(--s1);
+        padding-top: var(--s1);
+
+        & > .call-heading {
+          flex: 1 1 auto;
+          flex-direction: column;
+          align-items: flex-start;
+        }
+
+        & > .call-heading .call-context {
+          max-width: 100%;
+        }
+
+        /* A channel button is 44 px tall. Keep it beside Video and use
+           the icon's space for its name. Clip the label inside the button
+           and draw keyboard focus inside its border. */
+        & > .call-heading:has(.call-channel > button) {
+          flex-direction: row;
+          align-items: center;
+          column-gap: var(--s1);
+
+          & .call-title > svg {
+            display: none;
+          }
+
+          & .call-context {
+            min-width: 2.75rem;
+          }
+
+          & .call-channel > button {
+            max-width: 100%;
+          }
+
+          & .call-channel > button > span {
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+
+          & .call-channel > button:focus-visible {
+            outline-offset: -2px;
+          }
+        }
+
+        & > .call-controls {
+          flex: none;
+          gap: var(--s1);
+        }
+
+        & > .call-controls > button {
+          padding-inline: var(--s2);
+        }
+      }
     }
   }
 

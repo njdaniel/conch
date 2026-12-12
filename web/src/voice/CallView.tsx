@@ -504,7 +504,9 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
             </p>
             <p className="call-context" title={context}>
               <span className="call-channel">
-                {state.channel !== null && state.channel !== viewed && onOpen !== undefined ? <button type="button" onClick={() => { onOpen(state.channel as string); }}>#{state.channel}</button> : <>#{state.channel ?? 'voice'}</>}
+                {state.channel !== null && state.channel !== viewed && onOpen !== undefined ? (
+                  <button type="button" onClick={() => { onOpen(state.channel as string); }}><span>#{state.channel}</span></button>
+                ) : <>#{state.channel ?? 'voice'}</>}
               </span>
               {sharingNames.length === 0 ? null : <>{' '}<span>Sharing: {sharingNames.join(', ')}</span></>}
               {speakerNames.length === 0 ? null : <>{' '}<span>Speaking: {speakerNames.join(', ')}</span></>}

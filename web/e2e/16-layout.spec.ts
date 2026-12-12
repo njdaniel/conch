@@ -185,7 +185,7 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
     playerScript = await buildPlayerFixture();
   });
 
-  const load = async (page: Page, world: World, layout: 'chat' | 'voice' | 'voice-shell' | 'desktop-voice', publisher: string, company = false, people = 0, cameras = false, sound = false) => {
+  const load = async (page: Page, world: World, layout: 'chat' | 'voice' | 'voice-shell' | 'desktop-voice', publisher: string, company = false, people = 0, cameras = false, sound = false, voiceChannel?: string) => {
     await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: playerScript }));
     // The app's style-src 'self' forbids addStyleTag. A same-origin response
     // override keeps CSP intact and chooses the font before the first render.
@@ -198,7 +198,9 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
       await route.fulfill({ response, body: `${css}\n:root { --font: '${font}', sans-serif; }\n${stage}` });
     });
     const url = new URL(world.appUrl);
-    url.search = new URLSearchParams({ layout, publisher, ...(company ? { company: '1' } : {}), ...(people > 0 ? { people: String(people) } : {}), ...(cameras ? { cameras: '1' } : {}), ...(sound ? { sound: '1' } : {}) }).toString();
+    const params = new URLSearchParams({ layout, publisher, ...(company ? { company: '1' } : {}), ...(people > 0 ? { people: String(people) } : {}), ...(cameras ? { cameras: '1' } : {}), ...(sound ? { sound: '1' } : {}) });
+    if (voiceChannel !== undefined) params.set('voiceChannel', voiceChannel);
+    url.search = params.toString();
     await page.goto(url.toString());
     expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--font').trim())).toBe(`'${font}', sans-serif`);
   };
@@ -343,6 +345,20 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
     expect(geometry.textFits, 'the full measurement fits in the readout').toBe(true);
     if (mustWrap) expect(geometry.lines, 'the measurement wraps in the available width').toBeGreaterThan(1);
     await expectStatsPlaced(readout);
+  };
+
+  const expectPictureFillsCall = async (view: Locator) => {
+    await expect(view.locator('.share-frame video')).toBeInViewport({ ratio: 1 });
+    const geometry = await view.evaluate((el) => {
+      const call = el.closest('.call-view');
+      const frame = el.querySelector('.share-frame');
+      if (call === null || frame === null) throw new Error('Missing open call or share frame');
+      const style = getComputedStyle(call);
+      const bottom = call.getBoundingClientRect().bottom - parseFloat(style.borderBottomWidth) - parseFloat(style.paddingBottom);
+      return { scroll: call.scrollHeight - call.clientHeight, slack: bottom - frame.getBoundingClientRect().bottom };
+    });
+    expect(geometry.scroll, 'the call view needs no scrolling').toBeLessThanOrEqual(1);
+    expect(geometry.slack, 'the picture fills the room under the header').toBeLessThanOrEqual(3);
   };
 
   const tapPopOut = async (view: Locator) => {
@@ -574,9 +590,57 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
     await expectFits(page, '568×320 lone landscape grid');
   });
 
+  test('P2695 keeps the picture in the open call at 320×640', async ({ meet, world }) => {
+    const { page } = await meet({ viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+    await load(page, world, 'voice-shell', 'alice');
+    await showView(page, 'Voice');
+    await page.getByRole('region', { name: "alice's stream" }).getByRole('button', { name: 'Watch stream' }).tap();
+    const view = page.getByRole('region', { name: 'Shared screen' });
+    await expectPhoneHeader(view, 'whole');
+    await expectPictureFillsCall(view);
+  });
+
+  for (const width of [320, 360]) {
+    test(`P2695 keeps the voice channel button and the picture in view at ${String(width)}×640`, async ({ meet, world }) => {
+      const { page } = await meet({ viewport: { width, height: 640 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+      const voiceChannel = 'weekly-screen-sharing-and-design-review-voice-room';
+      await load(page, world, 'voice-shell', 'alice', false, 0, false, false, voiceChannel);
+      await showView(page, 'Voice');
+      await page.getByRole('region', { name: "alice's stream" }).getByRole('button', { name: 'Watch stream' }).tap();
+      const call = page.getByRole('region', { name: 'Video call' });
+      const channel = call.getByRole('button', { name: `#${voiceChannel}`, exact: true });
+      await expectPictureFillsCall(call.getByRole('region', { name: 'Shared screen' }));
+      await expect(channel).toBeInViewport({ ratio: 1 });
+      await expectWhole(channel, 'the channel label stays inside its button');
+      const covered = await channel.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return [box.left + 3, box.left + box.width / 2, box.right - 3].some((x) =>
+          !el.contains(document.elementFromPoint(x, box.top + box.height / 2)));
+      });
+      expect(covered, 'the channel button is unobstructed across its width').toBe(false);
+
+      await call.getByRole('button', { name: 'Back to grid' }).focus();
+      await page.keyboard.press('Shift+Tab');
+      await expect(channel).toBeFocused();
+      const ring = await channel.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const context = el.closest('.call-context')?.getBoundingClientRect();
+        if (context === undefined) throw new Error('Missing call context');
+        const { outlineWidth, outlineOffset, outlineStyle } = getComputedStyle(el);
+        const outset = Math.max(0, parseFloat(outlineWidth) + parseFloat(outlineOffset));
+        return {
+          visible: outlineStyle !== 'none' && parseFloat(outlineWidth) > 0,
+          fits: box.left - outset >= context.left && box.right + outset <= context.right
+            && box.top - outset >= context.top && box.bottom + outset <= context.bottom,
+        };
+      });
+      expect(ring, 'the keyboard focus ring fits inside the call context').toEqual({ visible: true, fits: true });
+    });
+  }
+
   // A refused autoplay centres Tap to play sound on the picture: the stats
   // leave it for the header until the tap, then return to the picture.
-  for (const [width, height, grid] of [[568, 320, true], [667, 375, false]] as const) {
+  for (const [width, height, grid] of [[568, 320, true], [667, 375, false], [360, 640, false]] as const) {
     test(`P2695 keeps the received stats clear of Tap to play sound at ${String(width)}×${String(height)}`, async ({ meet, world }) => {
       const { page } = await meet({ viewport: { width, height }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
       await page.addInitScript(() => {
@@ -594,7 +658,9 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
         });
       });
       const publisher = 'Alexandria Montgomery';
-      await load(page, world, 'voice', publisher, false, 0, false, true);
+      const portrait = height > width;
+      await load(page, world, portrait ? 'voice-shell' : 'voice', publisher, false, 0, false, true);
+      if (portrait) await showView(page, 'Voice');
       await page.getByRole('region', { name: `${publisher}'s stream` }).getByRole('button', { name: 'Watch stream' }).tap();
       if (grid) {
         await page.getByRole('button', { name: 'Back to grid' }).tap();
@@ -607,9 +673,11 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
       await expect(readout).toHaveText(receivedStats);
       expect(await expectStatsPlaced(readout), 'waiting for the tap, the stats are in the header').toBe(false);
       await expectWhole(readout, 'received quality beside the tap');
+      if (portrait) await expectPictureFillsCall(view);
       await tap.tap();
       await expect(tap).toHaveCount(0);
       expect(await expectStatsPlaced(readout), 'after the tap, the stats are on the picture').toBe(true);
+      if (portrait) await expectPictureFillsCall(view);
     });
   }
 
