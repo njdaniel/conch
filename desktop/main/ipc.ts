@@ -118,7 +118,7 @@ export interface IpcDeps {
 
 export type ProfilesApi = Pick<
   ProfilesService,
-  'view' | 'add' | 'rename' | 'remove' | 'switchTo' | 'retry' | 'setKeep' | 'recover' | 'signOut' | 'signedIn' | 'keptCredential' | 'signInPermitted' | 'operatorKeepAvailable' | 'active'
+  'view' | 'checkedView' | 'add' | 'rename' | 'remove' | 'switchTo' | 'retry' | 'setKeep' | 'recover' | 'signOut' | 'signedIn' | 'keptCredential' | 'signInPermitted' | 'operatorKeepAvailable' | 'active'
 >;
 
 export type InstalledApi = Pick<Installed, 'view' | 'restart'>;
@@ -421,10 +421,15 @@ function parseSettingsChange(args: readonly unknown[]): readonly unknown[] | nul
   const [change] = args;
   if (args.length !== 1 || !isRecord(change)) return null;
   const keys = Object.keys(change);
-  if (keys.length === 0 || !keys.every((key) => key === 'closeToTray' || key === 'launchAtLogin' || key === 'trayConfirmed')) return null;
-  const { closeToTray, launchAtLogin, trayConfirmed } = change;
-  if ([closeToTray, launchAtLogin, trayConfirmed].some((value) => value !== undefined && typeof value !== 'boolean')) return null;
-  return [{ ...(closeToTray === undefined ? {} : { closeToTray }), ...(launchAtLogin === undefined ? {} : { launchAtLogin }), ...(trayConfirmed === undefined ? {} : { trayConfirmed }) }];
+  if (keys.length === 0 || !keys.every((key) => key === 'closeToTray' || key === 'launchAtLogin' || key === 'trayConfirmed' || key === 'serverRailExpanded')) return null;
+  const { closeToTray, launchAtLogin, trayConfirmed, serverRailExpanded } = change;
+  if ([closeToTray, launchAtLogin, trayConfirmed, serverRailExpanded].some((value) => value !== undefined && typeof value !== 'boolean')) return null;
+  return [{
+    ...(closeToTray === undefined ? {} : { closeToTray }),
+    ...(launchAtLogin === undefined ? {} : { launchAtLogin }),
+    ...(trayConfirmed === undefined ? {} : { trayConfirmed }),
+    ...(serverRailExpanded === undefined ? {} : { serverRailExpanded }),
+  }];
 }
 
 const REPLACE_STEPS: readonly ReplaceStep[] = ['changePassword', 'setPassword', 'convertGuest', 'reauth'];
@@ -729,7 +734,9 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
   createHook: display('createHook'),
   // The saved server profiles (issue #945). Ids are 32 hex characters; a
   // label is plain text of at most 64 characters (main trims and checks it).
-  profiles: { limit: 120, maxBytes: 0, parse: none, run: ({ profiles }) => profiles.view() },
+  // The view says each profile's sign-in state (issue #2725), found without
+  // decrypting anything (vault.has).
+  profiles: { limit: 120, maxBytes: 0, parse: none, run: ({ profiles }) => profiles.checkedView() },
   profileAdd: {
     limit: 30,
     maxBytes: 4 * 1024,

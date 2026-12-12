@@ -90,6 +90,8 @@ function refusingVault(): Vault {
     classify: () => Promise.resolve(unsafe),
     put: () => Promise.resolve(unsafe),
     get: () => Promise.resolve(unsafe),
+    // Nothing is kept under a root that is not private.
+    has: () => Promise.resolve(false),
     remove: () => Promise.resolve({ kind: 'removed' }),
     // Nothing is read from a root that is not private, so there is nothing
     // to sweep (#2217).

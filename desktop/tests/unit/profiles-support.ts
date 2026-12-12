@@ -150,6 +150,11 @@ export function fakeVault(classification: Classification = { kind: 'protected' }
         return { kind: 'found', secret: read.secret };
       });
     },
+    // As the real vault: no decrypt and no turn; a legacy (built-in key) or
+    // unusable entry is not one a get could open.
+    has(id): Promise<boolean> {
+      return Promise.resolve(secrets.has(id) && !legacy.has(id) && !vault.unusable.has(id));
+    },
     remove(id): Promise<RemoveResult> {
       calls.push(`remove ${id}`);
       return serial(id, (): Promise<RemoveResult> => {

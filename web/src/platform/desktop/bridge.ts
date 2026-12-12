@@ -63,6 +63,22 @@ export interface ServerAddress {
 // http to loopback, for development) is; the rest are refused by name.
 export type ServerAddressRefusal = 'malformed' | 'scheme' | 'userinfo' | 'path' | 'unreachable' | 'unsupported';
 
+// What main knows of a saved server's sign-in, for the server rail (issue
+// #2725). Main works it out from what it holds and whether the vault has an
+// entry a read could open (vault.has), without decrypting anything; it is a
+// word for the person, never a credential or a promise that one will work.
+//  kept: a sign-in is saved in the keyring for this server;
+//  this-run: main holds one in memory until the app closes;
+//  window-only: the active window holds one kept nowhere else (an
+//    operator's, ADR-012, or a guest's);
+//  signed-out: none is known;
+//  unreachable: the active server did not answer, so a kept sign-in waits;
+//  paused: the active server's release is not one this app was tested with
+//    (issue #946), so sign-in is paused.
+// unreachable and paused are said of the active server only: main knows them
+// only for the window in force.
+export type ProfileSignIn = 'kept' | 'this-run' | 'window-only' | 'signed-out' | 'unreachable' | 'paused';
+
 // A saved server, as the page may see it: display metadata only. account is
 // the name of the principal the profile is bound to (null before the first
 // sign-in).
@@ -73,6 +89,7 @@ export interface ProfileView {
   readonly origin: string;
   readonly account: string | null;
   readonly active: boolean;
+  readonly signIn: ProfileSignIn;
 }
 
 // Whether credentials are kept across restarts. session-only: they are not,
@@ -752,6 +769,10 @@ export interface DesktopSettingsView {
   readonly launchAvailable: boolean;
   // Why this install or platform cannot set launch at login.
   readonly launchUnavailable?: LaunchUnavailable;
+  // The server rail shows each server's name and account as text (issue
+  // #2725). A preference of this computer, kept by main because a profile's
+  // window is in a fresh in-memory partition; never synced to a server.
+  readonly serverRailExpanded: boolean;
 }
 
 export type LaunchUnavailable = 'unpackaged' | 'unsafe-location' | 'launch-unsupported';
@@ -761,6 +782,7 @@ export interface SettingsChange {
   readonly launchAtLogin?: boolean;
   // The answer to "Can you see the Conch icon in your panel?" (Q-D5-2).
   readonly trayConfirmed?: boolean;
+  readonly serverRailExpanded?: boolean;
 }
 
 export type SettingsResult =

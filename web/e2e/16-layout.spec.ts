@@ -13,7 +13,7 @@ import { listChannelsResponse, type PutChannelMemberRequestV1 } from '../src/sch
 import { voiceOccupancyV1, voicePresenceV2, type VoiceOccupancyV1, type VoicePresenceV2 } from '../src/schema/voice';
 import { createCredentialResponseV1, createPrincipalResponse, openDMResponseV1, redeemInviteResponseV1 } from '../src/schema/generated';
 import {
-  accountPassword, channelButton, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phoneSizes,
+  accountPassword, channelButton, drawDesktopRail, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phoneSizes,
   showView, signIn, signInWithPassword, statusLine, test,
 } from './fixtures';
 import { runV1 } from '../src/schema/run';
@@ -1656,6 +1656,75 @@ async function tallImage(page: Page): Promise<Uint8Array<ArrayBuffer>> {
   });
   return new Uint8Array(image);
 }
+
+// Issue #2725: the desktop app's server rail sits at the window's left edge,
+// beside everything else: the strip, the lobby and its voice dock lay out in
+// what it leaves, collapsed or with names shown, and nothing covers anything.
+test('P2725 at the desktop-app size the server rail sits beside the client, clear of the strip and the voice dock', async ({ meet, secrets, world }) => {
+  const tag = `p2725-${String(Date.now())}`;
+  const channel = `${tag}-c`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const addSecret = (secret: string) => { secrets.push(secret); };
+  const created = await member(world, channel, `${tag}-me`);
+  addSecret(created.token);
+  // A password account, as the app's (and the capture's) sign-in is.
+  const enrolled = await enrollPassword(world, created, addSecret);
+  const { page } = await meet({ viewport: { width: 1215, height: 900 } });
+  await servePresence(page, world, enrolled.token, channel, []);
+  const me = await signInDesktop(page, world, enrolled, addSecret);
+  await openChannel(page, channel);
+  // The channel's live socket may not connect in this capture-only build (the
+  // route-served document trips Chromium's local network checks), so the
+  // composer can be paused: the geometry is checked either way.
+  const dock = page.locator('.dock');
+  const join = dock.getByRole('button', { name: 'Join voice' });
+  await expect(join).toBeVisible();
+  await drawDesktopStrip(page, { origin: world.origin, account: me.name });
+  const host = new URL(world.origin).host;
+  await drawDesktopRail(page, [
+    { label: host, account: me.name, active: true, signIn: 'kept' },
+    { label: 'home.example.org', account: null, active: false, signIn: 'signed-out' },
+  ]);
+  const rail = page.getByRole('navigation', { name: 'Servers' });
+  const active = rail.getByRole('button', { name: `${host} — ${me.name}` });
+  await expect(active).toHaveAttribute('aria-current', 'page');
+  await expect(rail.getByRole('button', { name: 'home.example.org — not signed in' })).toBeVisible();
+
+  for (const state of ['collapsed', 'expanded'] as const) {
+    if (state === 'expanded') await rail.getByRole('button', { name: 'Show server names' }).click();
+    await expect(rail).toHaveClass(state === 'expanded' ? /\bexpanded\b/ : /^desktop-rail$/);
+    const where = `the ${state} rail at 1215×900`;
+    await expect(async () => {
+      const r = await boxOf(rail, `${where}: the rail`);
+      expect(r.x, `${where}: the rail's left edge`).toBe(0);
+      expect(r.height, `${where}: the rail is the window's height`).toBeGreaterThanOrEqual(899);
+      for (const [name, element] of [['the strip', page.locator('#root > .desktop-bar')], ['the lobby', page.locator('#root > .lobby')], ['the voice dock', dock], ['the composer', page.locator('.composer')]] as const) {
+        const b = await boxOf(element, `${where}: ${name}`);
+        expect(b.x, `${where}: ${name} starts at ${String(b.x)}, the rail ends at ${String(r.x + r.width)}`).toBeGreaterThanOrEqual(r.x + r.width - 0.5);
+        expect(b.x + b.width, `${where}: ${name} ends inside the window`).toBeLessThanOrEqual(1215.5);
+      }
+      // The dock is still on the window's bottom edge.
+      const d = await boxOf(dock, `${where}: the dock`);
+      expect(Math.abs(d.y + d.height - 900), `${where}: the dock's bottom is at ${String(d.y + d.height)}`).toBeLessThanOrEqual(1);
+    }).toPass({ timeout: 5000 });
+    await expectFits(page, where);
+    await expectUncovered(page, join, `${where}: Join voice`);
+    await expectUncovered(page, page.locator('.composer-box'), `${where}: the composer`);
+    await expectUncovered(page, page.getByRole('region', { name: 'Voice' }), `${where}: the voice strip`);
+    await expectUncovered(page, active, `${where}: the active entry`);
+    await expectUncovered(page, rail.getByRole('button', { name: 'Manage servers' }), `${where}: Manage servers`);
+  }
+
+  // Collapsed again, a hovered entry shows its account beside it (UX-01).
+  await rail.getByRole('button', { name: 'Hide server names' }).click();
+  await rail.getByRole('button', { name: 'home.example.org — not signed in' }).hover();
+  const card = rail.locator('.desktop-rail-card');
+  await expect(card).toContainText('not signed in');
+  const c = await boxOf(card, 'the card');
+  const r = await boxOf(rail, 'the rail');
+  expect(c.x, 'the card is beside the rail').toBeGreaterThanOrEqual(r.x + r.width);
+  await expect(card).toBeInViewport({ ratio: 1 });
+});
 
 test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', async ({ meet, secrets, world }) => {
   const channel = `composer-${Date.now().toString(36)}`;

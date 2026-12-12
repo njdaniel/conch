@@ -7058,13 +7058,10 @@ button.link {
   color: var(--warn);
 }
 
+/* The strip's one button (Desktop app) takes the free space; the server list
+   is the server rail's Manage servers (issue #2725). */
 .desktop-bar button {
   margin-left: auto;
-}
-
-/* Two buttons in the strip: only the first takes the free space. */
-.desktop-bar .desktop-bar-settings + button {
-  margin-left: 0;
 }
 
 .desktop-settings {

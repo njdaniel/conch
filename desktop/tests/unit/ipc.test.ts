@@ -1631,6 +1631,9 @@ describe('the settings family (issue #1587)', () => {
     expect(f.calls[1]).toEqual(['settings.set', [{ closeToTray: false, launchAtLogin: true }]]);
     expect(await f.ipc.invoke(f.event(), 'settingsSet', [{ trayConfirmed: true }])).toEqual({ ok: true, value: { ran: 'settings.set' } });
     expect(f.calls[2]).toEqual(['settings.set', [{ trayConfirmed: true }]]);
+    // The server rail's expanded state (issue #2725), the same way.
+    expect(await f.ipc.invoke(f.event(), 'settingsSet', [{ serverRailExpanded: true }])).toEqual({ ok: true, value: { ran: 'settings.set' } });
+    expect(f.calls[3]).toEqual(['settings.set', [{ serverRailExpanded: true }]]);
   });
 
   it.each([
@@ -1639,6 +1642,7 @@ describe('the settings family (issue #1587)', () => {
     ['an unknown key', [{ launchAtLogin: true, theme: 'dark' }]],
     ['a non-boolean', [{ launchAtLogin: 'yes' }]],
     ['a non-boolean confirmation', [{ trayConfirmed: 1 }]],
+    ['a non-boolean rail state', [{ serverRailExpanded: 'yes' }]],
     ['a null', [{ closeToTray: null }]],
     ['an array', [[true]]],
     ['two arguments', [{ launchAtLogin: true }, {}]],

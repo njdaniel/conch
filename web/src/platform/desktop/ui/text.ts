@@ -1,6 +1,6 @@
 // What the server list says, in words (issue #945). Pure functions of the
 // bridge's view; no component state.
-import type { IntegrationId, IntegrationRow, IntegrationState, IntegrationsView, IntegrationWhy, InviteAccept, InviteRefusal, ProfileAddResult, ProfileNotice, SettingsResult, StorageStatus } from '../bridge';
+import type { IntegrationId, IntegrationRow, IntegrationState, IntegrationsView, IntegrationWhy, InviteAccept, InviteRefusal, ProfileAddResult, ProfileNotice, ProfileSignIn, ProfileView, SettingsResult, StorageStatus } from '../bridge';
 
 // Written in two parts: the page's source holds no absolute URL.
 export const example = ['https:', 'chat.example.org'].join('//');
@@ -391,4 +391,39 @@ export function updateDialogMessage(version: string | null): string {
 export function updateDialogDetail(callActive: boolean): string {
   const detail = 'Restart Conch to finish the update. Your saved servers are kept. Nothing is restarted until you choose.';
   return callActive ? `${detail} ${restartEndsCall}` : detail;
+}
+
+// The server rail (issue #2725). Each sign-in state in words, so that none is
+// said by colour alone (UX-22).
+export const signInWords: Readonly<Record<ProfileSignIn, string>> = {
+  kept: 'Signed in, kept on this computer',
+  'this-run': 'Signed in until the app closes',
+  'window-only': 'Signed in for this window only',
+  'signed-out': 'Not signed in',
+  unreachable: 'Server unreachable; sign-in waits for it',
+  paused: 'Sign-in paused for this server version',
+};
+
+export const rail = {
+  label: 'Servers',
+  add: 'Add a server',
+  manage: 'Manage servers',
+  expand: 'Show server names',
+  collapse: 'Hide server names',
+  switching: 'Switching…',
+} as const;
+
+// The privacy line of the Manage servers panel.
+export const switchingPrivacy = 'Switching is private: neither server is told about the other.';
+
+// An entry's accessible name and the first line of its tooltip: the server's
+// name and the account it is for (UX-01).
+export function railName(profile: Pick<ProfileView, 'label' | 'account'>): string {
+  return `${profile.label} — ${profile.account ?? 'not signed in'}`;
+}
+
+// The letter in an entry's square: the label's first character, as a capital.
+export function railInitial(label: string): string {
+  const first = Array.from(label.trim())[0];
+  return first === undefined ? '?' : first.toLocaleUpperCase();
 }
