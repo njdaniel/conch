@@ -4260,10 +4260,14 @@ label {
    phone's Chat), whose picture gives way to 3rem and scrolls. In the open
    call view's lone player (.call-view.call-single-share) the header and the
    picture are sized by the view, with no line to spare on a phone or in a
-   short window, and the picture keeps a 6rem floor: there they hang from the
-   header over the picture's top left corner, as Pop out sits on its top
-   right. They take no height, so samples never move the picture or its
-   controls, and they wrap, never cut. */
+   short window: there they hang from the header over the picture's top left
+   corner, as Pop out sits on its top right. They take no height, so samples
+   never move the picture or its controls, and they wrap, never cut. The
+   picture's floor holds two lines of them clear of the controls: 6rem, or
+   18vh (57.6 px at 320 px tall) in a short landscape window, where the
+   controls are a row under the picture. While the share waits for the tap
+   that starts its sound, the tap needs the picture's middle, so they go
+   back into the header until it is pressed. */
 .share-head:has(> .share-received) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -4302,10 +4306,41 @@ label {
   box-sizing: border-box;
   max-width: calc(100% - 2.75rem - 3 * var(--s1));
   padding: 0.125rem var(--s1);
+  font-size: 0.75rem;
+  line-height: 1.2;
   color: #ffffff;
   background: color-mix(in srgb, #000000 60%, transparent);
   border-radius: var(--radius-sm);
   pointer-events: none;
+}
+
+.call-view.call-single-share .share-head > .share-received > .share-readout {
+  font-size: inherit;
+}
+
+/* Forced colours keep a translucent background's alpha, and the system's
+   text colour over a light picture can then be unreadable: an opaque
+   backplate in the system's own colours instead. */
+@media (forced-colors: active) {
+  .call-view.call-single-share .share-head > .share-received {
+    color: CanvasText;
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+}
+
+/* Waiting for Tap to play sound: the measurements are a header line, so the
+   centred tap and they never share the picture. */
+.call-view.call-single-share .share-view:has(> .share-frame > .share-tap) .share-head > .share-received {
+  position: static;
+  grid-area: received;
+  max-width: none;
+  padding: 0;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  pointer-events: auto;
 }
 
 .share-head .share-words,
@@ -6035,6 +6070,10 @@ button.link {
 
     .call-view.call-single-share .watched-share .share-head:has(> .share-received) {
       grid-template-areas: "title stop";
+    }
+
+    .call-view.call-single-share .watched-share:has(> .share-frame > .share-tap) .share-head:has(> .share-received) {
+      grid-template-areas: "title stop" "received received";
     }
 
     .call-single-share .watched-share .share-title > svg {

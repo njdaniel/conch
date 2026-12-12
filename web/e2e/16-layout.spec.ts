@@ -185,7 +185,7 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
     playerScript = await buildPlayerFixture();
   });
 
-  const load = async (page: Page, world: World, layout: 'chat' | 'voice' | 'voice-shell' | 'desktop-voice', publisher: string, company = false, people = 0, cameras = false) => {
+  const load = async (page: Page, world: World, layout: 'chat' | 'voice' | 'voice-shell' | 'desktop-voice', publisher: string, company = false, people = 0, cameras = false, sound = false) => {
     await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: playerScript }));
     // The app's style-src 'self' forbids addStyleTag. A same-origin response
     // override keeps CSP intact and chooses the font before the first render.
@@ -198,7 +198,7 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
       await route.fulfill({ response, body: `${css}\n:root { --font: '${font}', sans-serif; }\n${stage}` });
     });
     const url = new URL(world.appUrl);
-    url.search = new URLSearchParams({ layout, publisher, ...(company ? { company: '1' } : {}), ...(people > 0 ? { people: String(people) } : {}), ...(cameras ? { cameras: '1' } : {}) }).toString();
+    url.search = new URLSearchParams({ layout, publisher, ...(company ? { company: '1' } : {}), ...(people > 0 ? { people: String(people) } : {}), ...(cameras ? { cameras: '1' } : {}), ...(sound ? { sound: '1' } : {}) }).toString();
     await page.goto(url.toString());
     expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--font').trim())).toBe(`'${font}', sans-serif`);
   };
@@ -290,24 +290,42 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
 
   // The received stats are in the header of a tile, and on the picture of the
   // open call view's lone player (#2695), whose tile may be shorter than its
-  // scrolled content: there they start inside the picture's frame.
+  // scrolled content: there the whole caption is inside the picture's frame.
+  // Waiting for Tap to play sound, the lone player has them in its header.
+  // Wherever they are, they clear Pop out, the playback controls, Stop
+  // watching and the tap.
   const expectStatsPlaced = async (readout: Locator) => {
-    const onPicture = await readout.evaluate((el) => el.closest('.call-view.call-single-share') !== null);
-    if (!onPicture) {
-      await expectInsideTile(readout);
-      return;
-    }
-    const fit = await readout.evaluate((el) => {
-      const frame = el.closest('.share-view')?.querySelector('.share-frame');
-      if (frame === null || frame === undefined) throw new Error('Missing picture frame');
-      const outer = frame.getBoundingClientRect();
-      const inner = el.getBoundingClientRect();
-      return { left: inner.left - outer.left, right: outer.right - inner.right, top: inner.top - outer.top, below: outer.bottom - inner.top };
+    const placed = await readout.evaluate((el) => {
+      const caption = el.closest('.share-received');
+      const view = el.closest('.share-view');
+      if (caption === null || view === null) throw new Error('Missing stats container or player');
+      const box = (rect: DOMRect) => ({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
+      const inner = caption.getBoundingClientRect();
+      const lone = el.closest('.call-view.call-single-share') !== null;
+      const onPicture = lone && getComputedStyle(caption).position === 'absolute';
+      const within = onPicture ? view.querySelector('.share-frame') : lone ? view.querySelector('.share-head') : null;
+      const outer = within?.getBoundingClientRect();
+      const fit = outer === undefined ? null : Math.min(inner.left - outer.left, outer.right - inner.right, inner.top - outer.top, outer.bottom - inner.bottom);
+      const overlaps: string[] = [];
+      for (const sel of ['.share-pip', '.share-controls', '.share-stop', '.share-tap']) {
+        for (const other of view.querySelectorAll(sel)) {
+          const r = other.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) continue;
+          if (r.left < inner.right && inner.left < r.right && r.top < inner.bottom && inner.top < r.bottom) overlaps.push(`${sel} ${JSON.stringify(box(r))}`);
+        }
+      }
+      return { lone, onPicture, fit, overlaps, caption: box(inner), within: outer === undefined ? null : box(outer) };
     });
-    expect(Math.min(fit.left, fit.right, fit.top, fit.below), `the stats are on the picture: ${JSON.stringify(fit)}`).toBeGreaterThanOrEqual(0);
+    if (!placed.lone) await expectInsideTile(readout);
+    else expect(placed.fit ?? -1, `the stats are inside the ${placed.onPicture ? 'picture' : 'header'}: ${JSON.stringify(placed)}`).toBeGreaterThanOrEqual(-0.5);
+    expect(placed.overlaps, `the stats clear the player's controls: ${JSON.stringify(placed)}`).toEqual([]);
+    return placed.onPicture;
   };
 
-  const expectWrappedStats = async (readout: Locator) => {
+  // In a narrow tile the stats must wrap. The lone player's caption is in a
+  // smaller size and may fit one line in a wider font: there it is enough
+  // that it is whole and in place.
+  const expectWrappedStats = async (readout: Locator, mustWrap = true) => {
     await expect(readout).toHaveText(receivedStats);
     await expect(readout).toBeVisible();
     const geometry = await readout.evaluate((element) => {
@@ -323,7 +341,7 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
     });
     expect(geometry.horizontalOverflow, 'the stats have no horizontal overflow').toBeLessThanOrEqual(1);
     expect(geometry.textFits, 'the full measurement fits in the readout').toBe(true);
-    expect(geometry.lines, 'the measurement wraps in the available width').toBeGreaterThan(1);
+    if (mustWrap) expect(geometry.lines, 'the measurement wraps in the available width').toBeGreaterThan(1);
     await expectStatsPlaced(readout);
   };
 
@@ -556,6 +574,45 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
     await expectFits(page, '568×320 lone landscape grid');
   });
 
+  // A refused autoplay centres Tap to play sound on the picture: the stats
+  // leave it for the header until the tap, then return to the picture.
+  for (const [width, height, grid] of [[568, 320, true], [667, 375, false]] as const) {
+    test(`P2695 keeps the received stats clear of Tap to play sound at ${String(width)}×${String(height)}`, async ({ meet, world }) => {
+      const { page } = await meet({ viewport: { width, height }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+      await page.addInitScript(() => {
+        // The fixture has no media to play: the first sound is refused, as a
+        // browser does without a tap, and every other play succeeds.
+        let refused = false;
+        Object.defineProperty(HTMLMediaElement.prototype, 'play', {
+          value(this: HTMLMediaElement) {
+            if (this instanceof HTMLAudioElement && !refused) {
+              refused = true;
+              return Promise.reject(new DOMException('autoplay refused', 'NotAllowedError'));
+            }
+            return Promise.resolve();
+          },
+        });
+      });
+      const publisher = 'Alexandria Montgomery';
+      await load(page, world, 'voice', publisher, false, 0, false, true);
+      await page.getByRole('region', { name: `${publisher}'s stream` }).getByRole('button', { name: 'Watch stream' }).tap();
+      if (grid) {
+        await page.getByRole('button', { name: 'Back to grid' }).tap();
+        await expect(page.locator('.call-grid')).toHaveClass(/cols-1 rows-1/);
+      }
+      const view = page.getByRole('region', { name: 'Shared screen' });
+      const readout = view.getByRole('status', { name: 'Share quality' });
+      const tap = view.getByRole('button', { name: 'Tap to play sound' });
+      await expect(tap).toBeVisible();
+      await expect(readout).toHaveText(receivedStats);
+      expect(await expectStatsPlaced(readout), 'waiting for the tap, the stats are in the header').toBe(false);
+      await expectWhole(readout, 'received quality beside the tap');
+      await tap.tap();
+      await expect(tap).toHaveCount(0);
+      expect(await expectStatsPlaced(readout), 'after the tap, the stats are on the picture').toBe(true);
+    });
+  }
+
   test('P2695 wraps received stream stats without horizontal overflow in a phone grid', async ({ meet, world }) => {
     const { page } = await meet({ viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
     await load(page, world, 'voice', 'alice', true, 4);
@@ -586,7 +643,7 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
     const before = await boxOf(picture, 'the picture before stats');
 
     await page.evaluate(() => { window.dispatchEvent(new Event('layout-stats-ready')); });
-    await expectWrappedStats(readout);
+    await expectWrappedStats(readout, false);
     await expect(picture).toBeInViewport({ ratio: 1 });
     await expect(controls).toBeInViewport({ ratio: 1 });
     await expect(view.getByRole('button', { name: 'Stop watching' })).toBeInViewport({ ratio: 1 });

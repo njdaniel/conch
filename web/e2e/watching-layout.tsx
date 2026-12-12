@@ -23,7 +23,9 @@ const cameras = params.get('cameras') === '1';
 const name = params.get('publisher') ?? 'alice';
 const principal = 8;
 const quality = 'Source · 60 fps';
-const streamTracks: VoiceState['streamTracks'] = new Map([[principal, { video: true, audio: false }]]);
+// With sound=1 the stream has sound, so a page that refuses autoplay shows
+// Tap to play sound (P2695).
+const streamTracks: VoiceState['streamTracks'] = new Map([[principal, { video: true, audio: params.get('sound') === '1' }]]);
 const noRoom = (): never => { throw new Error('The layout fixture has no LiveKit room'); };
 const client = new VoiceClient({
   clock: new FakeClock(),
