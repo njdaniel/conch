@@ -28,10 +28,12 @@
 // write access to /dev/uinput and `sudo -n` (for the udev rules and the
 // by-hand grant): the runner has both. Elsewhere it is skipped and says why;
 // on the runner it fails.
+import { execFile } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import { chromium, expect, test, type Browser, type BrowserContext, type Locator, type Page, type TestInfo } from '@playwright/test';
 
 import type { Disposable } from '../smoke/conchd.ts';
@@ -56,6 +58,10 @@ test.describe.configure({ mode: 'serial' });
 
 type World = Awaited<ReturnType<typeof startServer>>;
 interface Listener { readonly context: BrowserContext; readonly page: Page; readonly label: string }
+interface CaptureStatus {
+  readonly running_capture_streams: number;
+  readonly active_audio_source_links: number;
+}
 
 let worldA: World | undefined;
 let worldB: World | undefined;
@@ -72,6 +78,7 @@ const kbA = (): VirtualKeyboard => keyboards[0] ?? (() => { throw new Error('key
 const kbB = (): VirtualKeyboard => keyboards[1] ?? (() => { throw new Error('keyboard B is not running'); })();
 const setup = (): Locator => desktop.locator('section.talk-setup');
 const line = (): Locator => voice(desktop).locator('.talk-key-status');
+const run = promisify(execFile);
 
 // The fed tone goes through the helper's audio processing unless it is off;
 // as in share.spec.ts, keep it from treating a steady tone as noise. Written
@@ -162,6 +169,34 @@ async function closeListener(info: TestInfo): Promise<void> {
   }
 }
 
+async function helperCapture(): Promise<{ pid: string | null; capture: CaptureStatus | null }> {
+  const appPid = app?.child.pid;
+  if (appPid === undefined) return { pid: null, capture: null };
+  const helper = await run('pgrep', ['-P', String(appPid), '-x', 'conch-voice'], { timeout: 1_000 }).catch(() => null);
+  const pid = helper?.stdout.trim();
+  if (pid === undefined || !/^\d+$/u.test(pid)) return { pid: null, capture: null };
+
+  const status = join(import.meta.dirname, '../../../scripts/linux-mic-capture-status.py');
+  try {
+    const { stdout } = await run('python3', [status, pid], { timeout: 4_000, maxBuffer: 4_096 });
+    return { pid, capture: JSON.parse(stdout) as CaptureStatus };
+  } catch {
+    return { pid, capture: null };
+  }
+}
+
+async function attachMissedPress(keyboard: VirtualKeyboard, where: string): Promise<void> {
+  const helperLog = (app?.output() ?? '').split('\n')
+    .filter((line) => /\bvoice: helper \d+ /u.test(line))
+    .slice(-12)
+    .map((line) => line.slice(0, 400));
+  const state = await helperCapture();
+  await test.info().attach('missed-talk-press', {
+    body: JSON.stringify({ where, keyboard: keyboard.spec.byId, ...state, helperLog }, null, 2),
+    contentType: 'application/json',
+  });
+}
+
 // One press of the talk key on a keyboard: held for a second and a half,
 // then the listener's samples from a second before key-down to a second
 // after key-up.
@@ -171,8 +206,12 @@ async function press(keyboard: VirtualKeyboard, where: string, measured: boolean
   const down = await keyboard.down(RIGHT_CTRL);
   let up: number;
   try {
-    await expect(voice(desktop).getByText('TALKING', { exact: true }), 'the packaged app transmits while the key is held').toBeVisible({ timeout: 5_000 });
+    await expect(voice(desktop).getByText('TALKING', { exact: true }), `${where}: the packaged app transmits while the key is held`).toBeVisible({ timeout: 5_000 });
     await delay(Math.max(0, down + 1_500 - Date.now()));
+  } catch (error) {
+    // Sample while the key is still down and keep the original assertion if diagnostics fail.
+    await attachMissedPress(keyboard, where).catch(() => undefined);
+    throw error;
   } finally {
     up = await keyboard.up(RIGHT_CTRL);
   }
@@ -191,6 +230,15 @@ async function press(keyboard: VirtualKeyboard, where: string, measured: boolean
 // The first press after a join may wait for the subscription; it is not
 // timed, but the tone must arrive while it is held.
 async function warmUp(keyboard: VirtualKeyboard, where: string): Promise<void> {
+  // The helper can report "mic on" as soon as it opens a capture stream.
+  // PipeWire connects it asynchronously. Check the current helper's live audio route,
+  // then its reported readiness, before sending the first key-down.
+  await expect.poll(async () => {
+    const { capture } = await helperCapture();
+    return capture !== null && capture.running_capture_streams > 0 && capture.active_audio_source_links > 0;
+  }, { message: `${where}: the current helper is capturing from a PipeWire source`, timeout: 15_000 }).toBe(true);
+  await expect(voice(desktop).getByText(ready).first(), `${where}: the helper is ready for the talk key`).toBeVisible({ timeout: 20_000 });
+
   const result = await press(keyboard, where, false);
   expect(result.onsetMs, `${where}: the first press reaches the listener at all`).not.toBeNull();
 }
