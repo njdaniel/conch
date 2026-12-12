@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { listChannels, restore } from '../api';
 import { BlocksProvider, type Blocks } from '../blocks';
+import { PrivateCallProvider } from '../calls/PrivateCallControls';
+import type { PrivateCallAPI } from '../calls/api';
 import { DmInbox } from './DmInbox';
 import type { DMMessageV1, DMReadStateV1, ListDMMessagesResponseV1 } from '../schema/generated';
 import { dmApi, type DmApi } from './api';
@@ -34,6 +36,36 @@ afterEach(() => {
 });
 
 describe('the transcript', () => {
+  it('puts Back, the peer heading and the named Call button in one header', async () => {
+    const name = 'bob';
+    const f = fake({ get: vi.fn<DmApi['get']>().mockResolvedValue({ ok: true, value: { ...conversation(), peer_name: name } }) });
+    const invite = vi.fn<PrivateCallAPI['invite']>();
+    const calls: PrivateCallAPI = {
+      subscribe: vi.fn(),
+      history: vi.fn().mockResolvedValue({ calls: [] }),
+      invite,
+      action: vi.fn(),
+    };
+    const close = vi.fn();
+    render(
+      <PrivateCallProvider scope={{ origin: 'https://a.example', account: me }} options={{ api: calls }} channelVoice={{ isBusy: () => false, leave: () => Promise.resolve() }}>
+        <DmProvider api={f.api} scope={scope} me={me}>
+          <DmRoute conversationId={12} onClose={close} />
+        </DmProvider>
+      </PrivateCallProvider>,
+    );
+    const conversationRegion = within(await screen.findByRole('region', { name: 'Conversation with bob' }));
+    const call = conversationRegion.getByRole('button', { name: 'Call bob' });
+    const header = call.closest('header');
+    if (header === null) throw new Error('Missing the DM header');
+    const back = within(header).getByRole('button', { name: 'Back' });
+    expect(within(header).getByRole('heading', { name })).toBeDefined();
+    expect(call.textContent).toBe('Call bob');
+    fireEvent.click(back);
+    expect(close).toHaveBeenCalledOnce();
+    expect(invite).not.toHaveBeenCalled();
+  });
+
   it('shows the peer and the history oldest first, each message under its author', async () => {
     const f = fake();
     mount(f);
@@ -42,8 +74,50 @@ describe('the transcript', () => {
     expect(heading.parentElement?.querySelector('.avatar')?.getAttribute('data-initial')).toBe('G');
     expect(bodies()).toEqual(['Sure. Here is the draft.', 'Thanks, reading it now.']);
     const rows = screen.getAllByRole('listitem');
-    expect(rows[0]?.textContent).toContain('You');
-    expect(rows[1]?.textContent).toContain('Grace');
+    const history = fixture<ListDMMessagesResponseV1>('list-dm-messages-response-v1');
+    for (const [index, name] of ['You', 'Grace'].entries()) {
+      const row = rows[index];
+      expect(row?.querySelector('.avatar')?.getAttribute('data-initial')).toBe(name[0]);
+      expect(row?.querySelector('.msg-head .author')?.textContent).toBe(name);
+      expect(row?.querySelector('.msg-head time')?.getAttribute('datetime')).toBe(history.messages.at(-index - 1)?.created_at);
+    }
+  });
+
+  it('shows Edit and Remove only in the keyboard-reachable message menu', async () => {
+    mount(fake());
+    const log = within(await ready());
+    expect(log.queryByText('Edit')).toBeNull();
+    expect(log.queryByText('Remove')).toBeNull();
+    const opener = log.getByRole('button', { name: /^More actions for your message/ });
+    expect(opener.tabIndex).toBe(0);
+    opener.focus();
+    fireEvent.click(opener);
+    const menu = within(log.getByRole('menu'));
+    const edit = menu.getByRole('menuitem', { name: 'Edit' });
+    const remove = menu.getByRole('menuitem', { name: 'Remove' });
+    expect(document.activeElement).toBe(edit);
+    fireEvent.keyDown(edit, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(remove);
+    fireEvent.keyDown(remove, { key: 'Escape' });
+    expect(log.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it.each(['live', 'reconnect'] as const)('focuses the tombstone when a %s removal dismisses the focused menu', async (source) => {
+    const message = { ...ownMessage(), revision: 7, removed: true, body: removedBody, file_ids: undefined };
+    const changes = vi.fn<DmApi['changes']>().mockResolvedValue({ ok: true, value: { messages: [message] } });
+    const f = fake({ changes });
+    mount(f);
+    const log = within(await ready());
+    fireEvent.click(log.getByRole('button', { name: /^More actions for your message/ }));
+    expect(document.activeElement).toBe(log.getByRole('menuitem', { name: 'Edit' }));
+    act(() => {
+      if (source === 'live') f.frames({ type: 'removed', frame: { schema: 'conch.dm_message_removed.v1', message } });
+      else f.frames({ type: 'poll' });
+    });
+    const tombstone = await log.findByText(removedBody);
+    expect(log.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(tombstone.closest('li'));
   });
 
   it('keeps the name of a historical author as the conversation holds it, and says Former member when it holds none', async () => {
@@ -135,12 +209,38 @@ describe('the transcript', () => {
     await ready();
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await screen.findByRole('button', { name: 'Retry' });
+    const opener = screen.getByRole('button', { name: /^More actions for your message/ });
+    fireEvent.click(opener);
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Edit' }));
     rerender(view([conversation().peer_id]));
     expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
-    expect(screen.queryByRole('button', { name: /^Edit your message/ })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
-    expect(screen.getByRole('button', { name: /^Remove your message/ })).toBeDefined();
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+    fireEvent.click(opener);
+    expect(screen.queryByRole('menuitem', { name: 'Edit' })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Remove' }));
     expect(bodies()).toContain('Thanks, reading it now.');
+    rerender(view([]));
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it.each(['not_sent', 'unconfirmed'] as const)('keeps the author, avatar and time when a pending send ends as %s', async (failure) => {
+    const answer = later<Awaited<ReturnType<DmApi['send']>>>();
+    mount(fake({ send: vi.fn<DmApi['send']>().mockReturnValue(answer.promise) }), 12, 'hello');
+    const log = within(await ready());
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    const row = log.getByText('hello', { exact: true }).closest('li');
+    const time = row?.querySelector('.msg-head time');
+    expect(time?.getAttribute('datetime')).toBeTruthy();
+    expect(row?.querySelector('.msg-head .author')?.textContent).toBe('You');
+    expect(row?.querySelector('.avatar')?.getAttribute('data-initial')).toBe('Y');
+    expect(log.getByRole('status').textContent).toBe('Sending…');
+    await act(async () => { answer.resolve({ ok: false, failure }); await answer.promise; });
+    expect(log.getByRole('alert').closest('li')).toBe(row);
+    expect(row?.querySelector('.msg-head time')).toBe(time);
+    expect(log.getByRole('button', { name: 'Retry' })).toBeDefined();
   });
 
   it('never offers Retry for a definitively refused send after reopening the transcript', async () => {
@@ -189,18 +289,20 @@ describe('the transcript', () => {
   it('focuses the message editor or safe removal answer and restores the opening control on Escape', async () => {
     mount(fake());
     await ready();
-    const edit = screen.getByRole('button', { name: /^Edit your message/ });
-    edit.focus();
-    fireEvent.click(edit);
+    const more = () => screen.getByRole('button', { name: /^More actions for your message/ });
+    more().focus();
+    fireEvent.click(more());
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
     const box = screen.getByRole('textbox', { name: 'Edit message' });
     expect(document.activeElement).toBe(box);
     fireEvent.keyDown(box, { key: 'Escape' });
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^Edit your message/ }));
-    fireEvent.click(screen.getByRole('button', { name: /^Remove your message/ }));
+    expect(document.activeElement).toBe(more());
+    fireEvent.click(more());
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Remove' }));
     const keep = screen.getByRole('button', { name: 'Keep' });
     expect(document.activeElement).toBe(keep);
     fireEvent.keyDown(keep, { key: 'Escape' });
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^Remove your message/ }));
+    expect(document.activeElement).toBe(more());
   });
 
   it('refuses a whitespace-only message as channels do, and sends text with its nonce', async () => {
@@ -463,16 +565,18 @@ describe('the transcript', () => {
     const f = fake({ changes });
     mount(f);
     await ready();
-    expect(screen.getAllByRole('button', { name: /^Edit your message/ })).toHaveLength(1);
-    fireEvent.click(screen.getByRole('button', { name: /^Edit your message/ }));
+    expect(screen.getAllByRole('button', { name: /^More actions for your message/ })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: /^More actions for your message/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Edit message' }), { target: { value: 'Sure. Draft attached.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => { expect(f.api.edit).toHaveBeenCalledWith(12, 4305, 'Sure. Draft attached.'); });
-    fireEvent.click(await screen.findByRole('button', { name: /^Remove your message/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /^More actions for your message/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Remove' }));
     fireEvent.click(screen.getByRole('button', { name: 'Yes, remove' }));
     await waitFor(() => { expect(f.api.remove).toHaveBeenCalledWith(12, 4305); });
     await waitFor(() => { expect(screen.getByText(removedBody)).toBeDefined(); });
-    expect(screen.queryByRole('button', { name: /^Remove your message/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^More actions for your message/ })).toBeNull();
   });
 
   it('shows the tombstone the server holds when the conversation is read again after a reconnect', async () => {

@@ -214,7 +214,7 @@ test.describe('private calls over real LiveKit', () => {
   async function ring(caller: Device, callee: Human, listeners: readonly Device[]): Promise<number> {
     await openMessage(caller.page, callee.name);
     const t0 = Date.now();
-    await button(caller.page, 'Call').click();
+    await button(caller.page, `Call ${callee.name}`).click();
     await expect(button(caller.page, 'Cancel')).toBeVisible();
     for (const d of listeners) await expect(button(d.page, 'Answer')).toBeVisible();
     return Date.now() - t0;
@@ -358,7 +358,7 @@ test.describe('private calls over real LiveKit', () => {
       await expect(ctl(a.page)).toContainText('Call declined');
       await expect(button(b.page, 'Answer')).toHaveCount(0);
 
-      await button(a.page, 'Call').click();
+      await button(a.page, `Call ${bob.name}`).click();
       await expect(button(b.page, 'Answer')).toBeVisible();
       await button(a.page, 'Cancel').click();
       await expect(ctl(a.page)).toContainText('Call cancelled');
@@ -476,7 +476,7 @@ test.describe('private calls over real LiveKit', () => {
         record('block to both rings stopped', await within(t0, 'the ring stops on both devices', 15_000, async () =>
           (await button(b.page, 'Answer').count()) === 0 && (await button(a.page, 'Cancel').count()) === 0));
         await expect(ctl(a.page)).toContainText('Call cancelled');
-        await button(a.page, 'Call').click();
+        await button(a.page, `Call ${bob.name}`).click();
         await expect(ctl(a.page)).toContainText('Call unavailable');
         await expect(button(b.page, 'Answer')).toHaveCount(0);
         await scan([a, b]);
@@ -497,7 +497,7 @@ test.describe('private calls over real LiveKit', () => {
         const off = await call(local, vw.operator, 'PUT', `/v1/principals/${String(bob.id)}/dm-permission`, { dm_allowed: false });
         expect(off.status).toBe(200);
         try {
-          await button(a.page, 'Call').click();
+          await button(a.page, `Call ${bob.name}`).click();
           await expect(ctl(a.page)).toContainText('Call unavailable');
           await expect(button(b.page, 'Answer')).toHaveCount(0);
         } finally {
@@ -643,8 +643,8 @@ test.describe('private calls over real LiveKit', () => {
         expect(await currentCall(alice.token)).toBeUndefined();
         expect((await history(alice.token, conversation))[0]).toMatchObject({ state: 'failed', reason: 'server_restart' });
         // The pages follow the server: the same pair can call again.
-        await expect(button(a.page, 'Call')).toBeEnabled({ timeout: graceWithin });
-        await button(a.page, 'Call').click();
+        await expect(button(a.page, `Call ${bob.name}`)).toBeEnabled({ timeout: graceWithin });
+        await button(a.page, `Call ${bob.name}`).click();
         await expect(button(b.page, 'Answer')).toBeVisible({ timeout: 30_000 });
         await button(a.page, 'Cancel').click();
         await expect(button(b.page, 'Answer')).toHaveCount(0);
@@ -673,7 +673,7 @@ test.describe('private calls over real LiveKit', () => {
         expect(await currentCall(alice.token)).toBeUndefined();
         expect((await history(alice.token, conversation))[0]).toMatchObject({ state: 'failed', reason: 'server_restart' });
         // After the restart the pair can call again and the media works.
-        await button(a.page, 'Call').click();
+        await button(a.page, `Call ${bob.name}`).click();
         await expect(button(b.page, 'Answer')).toBeVisible({ timeout: 30_000 });
         await answerAndJoin(a, b);
         await button(b.page, 'Hang up').click();
