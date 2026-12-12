@@ -1,5 +1,5 @@
 // An unwatched stream's tile (voice-multi-share.md §7.1, §7.6; issue #2556):
-// the sharer's name with LIVE, the declared quality, a small live preview of
+// the sharer's name with LIVE, the requested quality, a small live preview of
 // the shared screen, and Watch stream, which opens the stream on the stage.
 //
 // The preview is the stream's picture alone, at its preview layer (320×180
@@ -46,7 +46,7 @@ export function StreamPreview({ client, principal, name, quality, audio = false,
   // Whose stream it is, as the panel names them.
   readonly principal: number;
   readonly name: string;
-  // The declared quality ("1080p · 30 fps"), or null.
+  // The requested quality ("1080p · 30 fps"), or null.
   readonly quality: string | null;
   // Whether the tile advertises sound available after Watch stream.
   readonly audio?: boolean;
@@ -96,7 +96,7 @@ export function StreamPreview({ client, principal, name, quality, audio = false,
       {compact ? <LiveBadge /> : (
         <p className="share-title">
           <Glyph name="screen" />
-          <span className="share-words"><LivePublisher name={name} />{quality === null ? null : <> · {quality}</>}{audio ? ' · with sound' : ''}</span>
+          <span className="share-words"><LivePublisher name={name} />{quality === null ? null : <> · Requested: {quality}</>}{audio ? ' · with sound' : ''}</span>
         </p>
       )}
       {frame}
