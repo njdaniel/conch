@@ -114,7 +114,89 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('account settings', () => {
+  it('shows a heading above the five ordered account and security entries', async () => {
+    serve(people({ [memberToken]: memberWho }));
+    await signedIn(memberToken);
+    const account = within(screen.getByRole('region', { name: 'Account and security' }));
+    const rows = [
+      account.getByRole('heading', { name: 'Account and security' }),
+      account.getByRole('button', { name: 'Change your name' }),
+      account.getByRole('heading', { name: 'Profile picture' }),
+      account.getByRole('button', { name: 'Password' }),
+      account.getByRole('button', { name: 'Recovery codes' }),
+      account.getByRole('button', { name: 'Your sign-ins' }),
+    ];
+    rows.slice(1).forEach((row, i) => {
+      expect(rows[i]?.compareDocumentPosition(row)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    });
+  });
+
+  it('shows the password-link notice inside Password when expanded', async () => {
+    serve({
+      ...people({ [memberToken]: memberWho }),
+      'GET /v1/notices/mine': () => json({ notices: [
+        { id: 3, kind: 'password_set_by_link', by_name: 'opal', at },
+      ] }),
+    });
+    await signedIn(memberToken);
+    const drawer = within(screen.getByRole('dialog', { name: 'Settings' }));
+    const notice = await drawer.findByText(/Your password was set through a link made by opal/);
+    const collapsedPanel = notice.closest('[hidden]');
+    const password = await openPassword();
+    expect(collapsedPanel).toBe(password);
+    expect(within(password).getByText(/Your password was set through a link made by opal/)).toBe(notice);
+    expect(within(password).getByRole('button', { name: 'Dismiss' })).toBeDefined();
+  });
+
+  it('keeps the state of each disclosure in sync with its panel', async () => {
+    serve({
+      ...people({ [memberToken]: memberWho }),
+      'GET /v1/credentials/mine': () => json({ credentials: [] }),
+      'GET /v1/password/recovery/codes': () => json({ remaining: 0 }),
+    });
+    await signedIn(memberToken);
+    const account = within(screen.getByRole('region', { name: 'Account and security' }));
+    for (const name of ['Change your name', 'Password', 'Recovery codes', 'Your sign-ins']) {
+      const toggle = account.getByRole('button', { name, expanded: false });
+      const panel = document.getElementById(toggle.getAttribute('aria-controls') ?? '');
+      expect(panel?.hidden).toBe(true);
+      fireEvent.click(toggle);
+      expect(account.getByRole('button', { name, expanded: true })).toBe(toggle);
+      expect(panel?.hidden).toBe(false);
+      if (name === 'Recovery codes') await account.findByText('0 recovery codes remaining.');
+      if (name === 'Your sign-ins') await account.findByRole('list', { name: 'Sign-ins' });
+      fireEvent.click(toggle);
+      expect(account.getByRole('button', { name, expanded: false })).toBe(toggle);
+      expect(panel?.hidden).toBe(true);
+    }
+  });
+});
+
 describe('recovery codes', () => {
+  it('shows status read failures and retries in the expanded panel', async () => {
+    let reads = 0;
+    serve({
+      ...people({ [memberToken]: memberWho }),
+      'GET /v1/password/recovery/codes': () => {
+        reads += 1;
+        if (reads === 1) throw new TypeError('Network request failed');
+        if (reads === 2) return refusal(503, 'unavailable');
+        return json({ remaining: 4 });
+      },
+    });
+    await signedIn(memberToken);
+    fireEvent.click(screen.getByRole('button', { name: 'Recovery codes' }));
+    const panel = within(screen.getByRole('region', { name: 'Recovery codes' }));
+    expect((await panel.findByRole('alert')).textContent).toBe('Cannot reach the server.');
+    fireEvent.click(panel.getByRole('button', { name: 'Retry' }));
+    expect((await panel.findByRole('alert')).textContent).toBe('Could not read your recovery codes.');
+    fireEvent.click(panel.getByRole('button', { name: 'Retry' }));
+    expect(await panel.findByText('4 recovery codes remaining.')).toBeDefined();
+    expect(panel.queryByRole('alert')).toBeNull();
+    expect(reads).toBe(3);
+  });
+
   it('uses recent auth and shows a generated set only until Done', async () => {
     let proved = false;
     const codes = Array.from({ length: 10 }, (_, i) => `test-recovery-code-${String(i)}`);
@@ -128,7 +210,8 @@ describe('recovery codes', () => {
       },
     });
     const { container } = await signedIn(memberToken);
-    const region = await openPassword();
+    fireEvent.click(await screen.findByRole('button', { name: 'Recovery codes' }));
+    const region = await screen.findByRole('region', { name: 'Recovery codes' });
     fireEvent.click(await within(region).findByRole('button', { name: 'Generate recovery codes' }));
     const confirm = await screen.findByRole('dialog', { name: 'Confirm it is you' });
     fill(confirm, 'Your password', oldPassword);

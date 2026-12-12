@@ -795,6 +795,138 @@ for (const [size, options] of [phoneSizes[2], ['1440×900', { viewport: { width:
   });
 }
 
+async function addVoiceOptionsOverflow(options: Locator): Promise<void> {
+  // Make overflow deterministic independently of which devices and other
+  // participants the client has settings for.
+  await options.evaluate((el) => {
+    for (let i = 0; i < 48; i++) {
+      const line = document.createElement('p');
+      line.className = 'hint';
+      line.textContent = `Additional option ${String(i + 1)}`;
+      el.append(line);
+    }
+  });
+}
+
+for (const [width, desktopStrip] of [[1440, false], [1215, true]] as const) {
+  test(`P2693 a tall Voice options popover keeps the top bar and dock clear at ${String(width)}×900`, async ({ meet, secrets, world }) => {
+    const channel = `p2693-${String(width)}-${Date.now().toString(36)}`;
+    await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+    const me = await member(world, channel, `${channel}-me`);
+    secrets.push(me.token);
+    const { page } = await meet({ viewport: { width, height: 900 } });
+    await servePresence(page, world, me.token, channel, []);
+    let release = () => {};
+    const grant = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/voice/session', async (route) => {
+      await grant;
+      await route.abort().catch(() => undefined);
+    });
+    try {
+      await signIn(page, world, me.token, me.name);
+      await openChannel(page, channel);
+      if (desktopStrip) await drawDesktopStrip(page);
+      const voice = page.getByRole('region', { name: 'Voice' });
+      await voice.getByRole('button', { name: 'Join voice' }).click();
+      const toggle = voice.getByRole('button', { name: 'Voice options' });
+      await toggle.click();
+      const options = voice.locator('.voice-options.popover:not(.sheet)');
+      await expect(options).toBeVisible();
+      await addVoiceOptionsOverflow(options);
+
+      const topbar = page.locator('.topbar');
+      await expect(topbar).toBeInViewport({ ratio: 1 });
+      const bar = await boxOf(topbar, 'the top bar');
+      const dock = await boxOf(page.locator('.dock'), 'the voice dock');
+      const popover = await boxOf(options, 'Voice options');
+      expect(popover.y, 'Voice options starts below the top bar').toBeGreaterThanOrEqual(bar.y + bar.height);
+      expect(popover.y + popover.height, 'Voice options ends above the dock').toBeLessThan(dock.y);
+      await expect(statusLine(page)).toContainText('Connected');
+      await expect(options.getByRole('heading', { name: 'Voice options' })).toBeInViewport({ ratio: 1 });
+      const close = options.getByRole('button', { name: 'Close', exact: true });
+      await expect(close).toBeInViewport({ ratio: 1 });
+
+      const scrollY = await page.evaluate(() => window.scrollY);
+      await page.mouse.move(popover.x + popover.width / 2, popover.y + popover.height / 2);
+      await page.mouse.wheel(0, 5000);
+      await expect.poll(() => options.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      await expect(options.getByText('Additional option 48', { exact: true })).toBeInViewport({ ratio: 1 });
+      expect(await page.evaluate(() => window.scrollY)).toBe(scrollY);
+      await close.click();
+      await expect(options).toBeHidden();
+      await expect(toggle).toBeFocused();
+    } finally {
+      release();
+    }
+  });
+}
+
+test('P2693 a late update notice repositions Voice options in an overflowing desktop lobby', async ({ meet, secrets, world }) => {
+  const channel = `p2693-notice-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const me = await member(world, channel, `${channel}-me`);
+  secrets.push(me.token);
+  const viewport = { width: 1215, height: 320 };
+  const { page } = await meet({ viewport });
+  await servePresence(page, world, me.token, channel, []);
+  let version = 'v-before';
+  await page.route('**/healthz', async (route) => {
+    await route.fulfill({ json: { status: 'ok', version, db: 'ok', voice: 'not_configured' } });
+  });
+  let release = () => {};
+  const grant = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/voice/session', async (route) => {
+    await grant;
+    await route.abort().catch(() => undefined);
+  });
+  try {
+    await signIn(page, world, me.token, me.name);
+    await openChannel(page, channel);
+    const voice = page.getByRole('region', { name: 'Voice' });
+    await voice.getByRole('button', { name: 'Join voice' }).click();
+    await voice.getByRole('button', { name: 'Voice options' }).click();
+    const options = voice.locator('.voice-options.popover:not(.sheet)');
+    await expect(options).toBeVisible();
+    await addVoiceOptionsOverflow(options);
+    // Clicking the toggle can scroll the document. Return to the top and let
+    // that placement settle before the notice moves the lobby.
+    await page.evaluate(async () => {
+      window.scrollTo(0, 0);
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => { requestAnimationFrame(() => { resolve(); }); });
+      });
+    });
+
+    const lobby = page.locator('.lobby');
+    const topbar = lobby.locator('.topbar');
+    const dock = lobby.locator('.dock');
+    const beforeLobby = await boxOf(lobby, 'the overflowing lobby');
+    const beforeBar = await boxOf(topbar, 'the top bar before the notice');
+    const beforeDock = await boxOf(dock, 'the dock before the notice');
+    expect(beforeLobby.height).toBeGreaterThan(viewport.height);
+    expect((await boxOf(options, 'Voice options before the notice')).y).toBeGreaterThanOrEqual(beforeBar.y + beforeBar.height);
+
+    version = 'v-after';
+    await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await expect(page.locator('.update-notice')).toBeVisible();
+    await expect(topbar).toBeInViewport({ ratio: 1 });
+
+    const bar = await boxOf(topbar, 'the top bar after the notice');
+    const dockAfter = await boxOf(dock, 'the dock after the notice');
+    const popover = await boxOf(options, 'Voice options after the notice');
+    expect(bar.y).toBeGreaterThan(beforeBar.y);
+    expect(dockAfter.y).toBeGreaterThan(beforeDock.y);
+    expect(bar.height).toBeCloseTo(beforeBar.height);
+    expect(dockAfter.height).toBeCloseTo(beforeDock.height);
+    expect((await boxOf(lobby, 'the lobby after the notice')).height).toBeCloseTo(beforeLobby.height);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    expect(popover.y, 'Voice options clears the moved top bar').toBeGreaterThanOrEqual(bar.y + bar.height);
+    expect(popover.y + popover.height, 'Voice options stays above the moved dock').toBeLessThan(dockAfter.y);
+  } finally {
+    release();
+  }
+});
+
 test('P2606 at 390×844 Escape closes Voice options and restores its button', async ({ meet, secrets, world }) => {
   const channel = `p2606-${String(Date.now())}`;
   await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
@@ -2006,6 +2138,88 @@ test('P2168 a private channel at the end of a long list adds no stray scroll', a
     expect.soft(overflow, `${size}: the document has no scroll of its own`).toBeLessThanOrEqual(1);
     await expect.soft(last, `${size}: the private row is still in view at the end of the column`).toBeInViewport({ ratio: 1 });
   }
+});
+
+test('P2703 Members opens at the top with the viewer’s Approver badge in view', async ({ meet, secrets, world }) => {
+  const tag = `p2703-${Date.now().toString(36)}`;
+  const first = `${tag}-first`;
+  const second = `${tag}-second`;
+  await makeChannel(world, first);
+  await makeChannel(world, second);
+  const earlier = await member(world, first, `${tag}-earlier`);
+  const me = await member(world, first, `${tag}-approver`, { can_decide: true });
+  secrets.push(earlier.token, me.token);
+  await memberOf(world, second, earlier.id, true);
+  await must(world, world.tokens.operator, 'PUT', `/v1/channels/${second}/members/${String(me.id)}`, { can_decide: true });
+  // The community directory keeps the scroller tall while the channel roster
+  // is loading, so shrinking content cannot clear the old scroll position.
+  for (let i = 0; i < 36; i++) {
+    const { principal } = await ok(world, world.tokens.operator, 'POST', '/v0/principals', createPrincipalResponse, {
+      kind: 'human', name: `${tag}-person-${String(i)}`,
+    });
+    await memberOf(world, first, principal.id, true);
+    await memberOf(world, second, principal.id, true);
+  }
+  await post(world, me.token, second, 'The release notes are ready.');
+  const { page: earlierPage } = await meet();
+  await signIn(earlierPage, world, earlier.token, earlier.name);
+  await openChannel(earlierPage, first);
+
+  for (const [size, options, desktopStrip] of [
+    ['1440×900', { viewport: { width: 1440, height: 900 } }, false],
+    ['1215×900', { viewport: { width: 1215, height: 900 } }, true],
+    ['768×1024', { viewport: { width: 768, height: 1024 }, hasTouch: true }, false],
+    [...phoneSizes[2], false],
+  ] as const) {
+    const { page } = await meet(options);
+    await signIn(page, world, me.token, me.name);
+    if (desktopStrip) await drawDesktopStrip(page, { origin: world.origin, account: me.name });
+    const toggle = page.getByRole('button', { name: 'Members', exact: true });
+    const scroller = page.getByRole('complementary', { name: 'Members panel' });
+    const list = scroller.getByRole('region', { name: 'Members list' });
+    const firstRow = list.locator('.ag-person').first();
+    const community = list.getByRole('region', { name: 'Community members' });
+    const openMembers = async () => {
+      if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+      await expect(list.locator('.ag-person.state-online').getByRole('button', { name: earlier.name, exact: true })).toBeVisible();
+    };
+    const expectAtTop = async () => {
+      await expect(firstRow.getByRole('button', { name: me.name, exact: true })).toBeVisible();
+      await expect.poll(() => scroller.evaluate((element) => element.scrollTop), `${size}: Members scrollTop`).toBe(0);
+      await expect(firstRow, `${size}: the first person is in view`).toBeInViewport({ ratio: 1 });
+      await expect(firstRow.getByText('Approver', { exact: true }), `${size}: the viewer’s badge is in view`).toBeInViewport({ ratio: 1 });
+    };
+    const scrollDown = async () => {
+      await expect(community.getByRole('listitem').last()).toBeVisible();
+      expect(await scroller.evaluate((element) => {
+        element.scrollTop = 200;
+        return element.scrollTop;
+      }), `${size}: Members can scroll`).toBeGreaterThan(0);
+    };
+    const closeMembers = async () => {
+      if (options.viewport.width < 1100) await page.keyboard.press('Escape');
+      else await toggle.click();
+      await expect(list).toBeHidden();
+    };
+
+    await openChannel(page, first);
+    await openMembers();
+    await scrollDown();
+    // The wide column stays open during the switch. A drawer is dismissed
+    // before the channel list can be used and reopened after the switch.
+    if (options.viewport.width < 1100) await closeMembers();
+    await openChannel(page, second);
+    await expect(messages(page).getByText('The release notes are ready.')).toBeVisible();
+    await openMembers();
+    await expectAtTop();
+
+    await scrollDown();
+    await closeMembers();
+    await openMembers();
+    await expectAtTop();
+    await page.close();
+  }
+  await earlierPage.close();
 });
 
 // Issue #2685: a long thread opens at its header, where the root and first

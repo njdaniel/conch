@@ -1131,6 +1131,23 @@ it('Voice options closes when re-authentication blocks it', () => {
   expect(document.querySelector('#voice-options')?.hasAttribute('hidden')).toBe(true);
 });
 
+it('P2693 the Voice options popover has a heading and Close returns focus to its toggle', () => {
+  const { voice } = panel(inVoice('connected', 'c'), 'c');
+  const toggle = within(voice).getByRole('button', { name: 'Voice options' });
+  fireEvent.click(toggle);
+
+  const options = voice.querySelector<HTMLElement>('.voice-options.popover:not(.sheet)');
+  if (options === null) throw new Error('Voice options did not open as a popover');
+  const close = within(options).getByRole('button', { name: 'Close' });
+  expect(within(options).getByRole('heading', { name: 'Voice options' })).toBeTruthy();
+  close.focus();
+  fireEvent.click(close);
+
+  expect(options.hasAttribute('hidden')).toBe(true);
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(document.activeElement).toBe(toggle);
+});
+
 // Issue #2189: Settings opened over the sheet makes the dock inert and the
 // sheet loses focus; when Settings closes (behind goes) focus is given back to
 // the sheet's Close, not left on the body.
