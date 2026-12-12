@@ -1,10 +1,11 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as api from './api';
 
 export function RecoveryCodes({ onUnauthorized }: { readonly onUnauthorized: () => void }) {
-  const id = useId();
   const lifecycle = useRef<AbortController | null>(null);
   const [remaining, setRemaining] = useState<number | null>(null);
+  const [statusProblem, setStatusProblem] = useState<string | null>(null);
+  const [reads, setReads] = useState(0);
   const [codes, setCodes] = useState<readonly string[] | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -17,9 +18,10 @@ export function RecoveryCodes({ onUnauthorized }: { readonly onUnauthorized: () 
       if (controller.signal.aborted) return;
       if (result.ok) setRemaining(result.value.remaining);
       else if (result.failure === 'unauthorized') onUnauthorized();
+      else setStatusProblem(result.failure === 'network' ? 'Cannot reach the server.' : 'Could not read your recovery codes.');
     });
     return () => { controller.abort(); };
-  }, [onUnauthorized]);
+  }, [onUnauthorized, reads]);
 
   function generate() {
     const signal = lifecycle.current?.signal;
@@ -44,10 +46,20 @@ export function RecoveryCodes({ onUnauthorized }: { readonly onUnauthorized: () 
     });
   }
 
-  if (remaining === null) return null;
+  if (remaining === null) {
+    if (statusProblem === null) return <p className="empty" role="status">Loading recovery codes…</p>;
+    return (
+      <>
+        <p className="notice" role="alert">{statusProblem}</p>
+        <button type="button" onClick={() => {
+          setStatusProblem(null);
+          setReads((n) => n + 1);
+        }}>Retry</button>
+      </>
+    );
+  }
   return (
-    <section aria-labelledby={id}>
-      <h3 id={id}>Recovery codes</h3>
+    <>
       <p>{remaining} recovery codes remaining.</p>
       {codes !== null ? (
         <div role="group" aria-label="New recovery codes">
@@ -69,6 +81,6 @@ export function RecoveryCodes({ onUnauthorized }: { readonly onUnauthorized: () 
         </button>
       )}
       {problem === '' ? null : <p className="notice" role="status">{problem}</p>}
-    </section>
+    </>
   );
 }

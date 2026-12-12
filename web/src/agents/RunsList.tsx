@@ -40,7 +40,7 @@ function RunRow({ run, name, now, onOpen }: {
   );
 }
 
-export function RunsList({ agents }: { readonly agents: Agents }) {
+export function RunsList({ agents, hasActivityWithoutSession }: { readonly agents: Agents; readonly hasActivityWithoutSession: boolean }) {
   const leaveDrawer = useContext(LeaveDrawer);
   const { state, members } = agents;
   const view = state.runs;
@@ -75,7 +75,9 @@ export function RunsList({ agents }: { readonly agents: Agents }) {
               ? view.note
               : view.filter !== 'all' && view.list.length > 0
                 ? `No ${view.filter} runs here`
-                : 'No runs in this channel'}
+                : hasActivityWithoutSession
+                  ? 'No runs reported. Agents can post and request approvals without a registered run.'
+                  : 'No runs in this channel'}
         </p>
       ) : (
         <ul aria-label="Channel runs">

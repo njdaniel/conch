@@ -403,12 +403,13 @@ export function MemberRow({
   );
 }
 
-function PeopleGroup({ title, people, controls }: { readonly title: string; readonly people: readonly Entry[]; readonly controls: MemberControlsProps }) {
+function PeopleGroup({ title, people, controls }: { readonly title?: string; readonly people: readonly Entry[]; readonly controls: MemberControlsProps }) {
   if (people.length === 0) return null;
+  const label = title === undefined ? 'Your channel membership' : `${title} — ${String(people.length)}`;
   return (
     <>
-      <h4>{`${title} — ${String(people.length)}`}</h4>
-      <ul aria-label={`${title} — ${String(people.length)}`}>
+      {title === undefined ? null : <h4>{label}</h4>}
+      <ul aria-label={label}>
         {people.map((person) => {
           const member = controls.members.find((m) => m.principal_id === person.id);
           return (
@@ -467,11 +468,18 @@ export function Members({ people, ...controls }: MemberControlsProps & { readonl
   const operator = !controls.viewer.guest && canDo(controls.viewer, 'manage_channels');
   const manager = !operator && !controls.viewer.guest && controls.channel.manages === true;
   const canAdd = operator || manager;
-  const online = people.filter((p) => p.state !== 'offline');
-  const offline = people.filter((p) => p.state === 'offline');
+  // Keep the viewer's Approver badge at the top even when the roster reports
+  // the viewer offline. The row still shows the presence the roster reported.
+  const approver = controls.members.some((m) => m.principal_id === controls.viewer.id && m.can_decide === true)
+    ? people.find((p) => p.id === controls.viewer.id)
+    : undefined;
+  const online = people.filter((p) => p !== approver && p.state !== 'offline');
+  const offline = people.filter((p) => p !== approver && p.state === 'offline');
+  const rowControls = { ...controls, onModerated: setFeedback, rowUi, setRowUi, onProfileDisappear: () => { heading.current?.focus(); } };
   return (
     <>
       <h3 ref={heading} tabIndex={-1}>People</h3>
+      {approver === undefined ? null : <PeopleGroup people={[approver]} controls={rowControls} />}
       {feedback === null ? null : <p role="status">{feedback}</p>}
       {canAdd ? <BanList key={`bans-${String(controls.channel.id)}`} {...controls} operator={operator} /> : null}
       {canAdd ? <AddPeople key={controls.channel.id} {...controls} /> : null}
@@ -483,8 +491,8 @@ export function Members({ people, ...controls }: MemberControlsProps & { readonl
         <p className="empty">Nobody</p>
       ) : (
         <>
-          <PeopleGroup title="Online" people={online} controls={{ ...controls, onModerated: setFeedback, rowUi, setRowUi, onProfileDisappear: () => { heading.current?.focus(); } }} />
-          <PeopleGroup title="Offline" people={offline} controls={{ ...controls, onModerated: setFeedback, rowUi, setRowUi, onProfileDisappear: () => { heading.current?.focus(); } }} />
+          <PeopleGroup title="Online" people={online} controls={rowControls} />
+          <PeopleGroup title="Offline" people={offline} controls={rowControls} />
         </>
       )}
     </>
