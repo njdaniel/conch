@@ -939,7 +939,7 @@ label {
 
 .areas {
   display: grid;
-  grid-template-columns: 15rem minmax(0, 1fr) 17rem;
+  grid-template-columns: 15rem minmax(0, 1fr) 18rem;
   min-height: 0;
 }
 
@@ -1299,7 +1299,7 @@ label {
 }
 
 .panel {
-  padding: var(--s4);
+  padding: var(--s4) var(--s2);
   border-left: 1px solid var(--border);
 }
 
@@ -2685,6 +2685,52 @@ label {
   }
 }
 
+/* The same, by the width the composer itself gets rather than the window's
+   (issue #2725): a wide window can still give the centre column little room
+   (the side columns, the desktop app's server rail), and the row then
+   squeezed the textarea to a sliver and pushed Add emoji and Send out of the
+   box. So the row gives way in two steps, measured on the composer: first
+   Attach, Add emoji and Send keep their icons and their names are read out
+   only (as at the phone size), then the toolbar becomes its toggle. Each
+   step leaves the text at least about 150px. */
+.composer {
+  container: composer / inline-size;
+}
+
+@container composer (max-width: 49rem) {
+  .composer-box .send .label,
+  .composer-box .attach-image .label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+@container composer (max-width: 38rem) {
+  .format-toggle {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .composer-formatting {
+    display: none;
+  }
+
+  .composer-formatting.open {
+    display: flex;
+    position: absolute;
+    bottom: calc(100% + var(--s1));
+    left: 0;
+    padding: var(--s1);
+    background: var(--raised);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+  }
+}
+
 .composer-formatting code {
   font-size: var(--small);
 }
@@ -2910,6 +2956,11 @@ label {
   padding: 0;
 }
 
+/* Let the first People row use the panel's full width below Close. */
+.ag-panel > ul {
+  clear: right;
+}
+
 .ag-panel li {
   padding: 0.2rem 0;
   overflow-wrap: anywhere;
@@ -2923,7 +2974,6 @@ label {
   font-weight: 600;
 }
 
-.ag-person,
 .ag-agent {
   display: flex;
   flex-wrap: wrap;
@@ -2931,8 +2981,112 @@ label {
   gap: 0 var(--s2);
 }
 
-.member-details {
-  display: contents;
+.ag-panel .ag-person.member-row {
+  --member-action-space: 0px;
+  --member-name-line: 2.25rem;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: minmax(var(--member-name-line), auto) auto;
+  align-items: center;
+  column-gap: var(--s2);
+  padding-right: 0;
+}
+
+.ag-person > .member-name {
+  min-width: 0;
+  margin-inline-end: var(--member-action-space);
+}
+
+.ag-person .ag-name,
+.ag-person .ag-name > .profile-card-name {
+  max-width: 100%;
+}
+
+.ag-person .ag-name > .profile-card-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-person > :is(.member-details, .member-confirm, .member-line) {
+  grid-column: 1 / -1;
+}
+
+.ag-person > .member-details {
+  grid-row: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.0625rem;
+  min-width: 0;
+  font-size: 0.6875rem;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+/* Fit presence and full badge labels on a single line at 320px. The optional
+   session count uses the space left on the detail line. */
+.member-details > :is(.ag-status, .identity-mark) {
+  flex: none;
+}
+
+.member-details > .identity-mark {
+  padding-inline: 0.0625rem;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.member-details > .member-sessions {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: max-content;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A channel member row keeps Message at its top right, out of the flow, in
+   space the row reserves beside its menu: the row is as tall as without it,
+   and its arrival moves nothing (issue #2702). Both controls stay at the
+   edge while the name truncates and the details use the full line below. */
+.ag-panel .ag-person.has-actions,
+.ag-panel .ag-person:has(> .dm-message-action) {
+  --member-action-space: 2.75rem;
+}
+
+.ag-panel .ag-person.has-actions:has(> .dm-message-action) {
+  --member-action-space: 5.5rem;
+}
+
+.ag-person > .message-menu { right: 0; }
+.ag-person > .dm-message-action { display: contents; }
+.ag-person > .dm-message-action > button {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 2.25rem;
+  padding: 0 var(--s2);
+}
+.ag-person.has-actions > .dm-message-action > button { right: 2.75rem; }
+.ag-person > .dm-message-action > [role='alert'] { grid-column: 1 / -1; }
+
+@media (max-width: 699px) {
+  .ag-panel .ag-person.member-row {
+    --member-name-line: 2.75rem;
+    padding-block: 0;
+  }
+
+  /* Keep the name, presence and badges on two lines beside touch targets. */
+  .ag-person > .dm-message-action > button { width: 2.75rem; }
+}
+
+.community-members-toggle {
+  padding-inline: var(--s1);
+  border-color: transparent;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
 }
 
 .ag-agent > .avatar {
@@ -3079,6 +3233,12 @@ label {
   margin-right: 0.3rem;
   border-radius: 50%;
   background: var(--muted);
+}
+
+.member-details > .ag-status::before {
+  width: 0.375rem;
+  height: 0.375rem;
+  margin-right: 0.1875rem;
 }
 
 .state-online > .member-details > .ag-status,
@@ -4218,11 +4378,13 @@ label {
 
 .share-head .share-title {
   flex: 1 1 10rem;
+  grid-area: title;
   min-width: 0;
   padding-bottom: 0;
 }
 
 .share-head .share-stop {
+  grid-area: stop;
   min-height: 2.75rem;
   max-width: 100%;
   margin-inline-start: auto;
@@ -4249,6 +4411,128 @@ label {
 .share-readout {
   font-size: var(--small);
   font-weight: 400;
+}
+
+/* Where the received measurements go (#2695). In a tile that shares a grid
+   with company they are in the header: beside Stop watching under the title,
+   independent of the publisher's name, or (phones, below) on their own line,
+   and the tile grows by them; so does the closed stage's lone player (a
+   phone's Chat), whose picture gives way to 3rem and scrolls. In the open
+   call view's lone player (.call-view.call-single-share) the header and the
+   picture are sized by the view, with no line to spare on a phone or in a
+   short window: there they hang from the header over the picture's top left
+   corner, as Pop out sits on its top right. They take no height, so samples
+   never move the picture or its controls, and they wrap, never cut. The
+   picture's floor holds two lines of them clear of the controls: 6rem, or
+   18vh (57.6 px at 320 px tall) in a short landscape window, where the
+   controls are a row under the picture. While the share waits for the tap
+   that starts its sound, the tap needs the picture's middle, so they go
+   back into the header until it is pressed. */
+.share-head:has(> .share-received) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "title stop" "received stop";
+  gap: 0 var(--s1);
+}
+
+.share-received {
+  grid-area: received;
+  min-width: 0;
+  font-size: var(--small);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.share-received > .share-readout {
+  display: block;
+}
+
+.share-received:empty {
+  display: none;
+}
+
+.call-view.call-single-share .share-head:has(> .share-received) {
+  position: relative;
+}
+
+/* White on the 60% black of Pop out: above AA over any picture. Taps go
+   through to the picture under it. */
+.call-view.call-single-share .share-head > .share-received {
+  position: absolute;
+  top: calc(100% + var(--s1));
+  left: var(--s1);
+  z-index: 1;
+  grid-area: auto;
+  box-sizing: border-box;
+  max-width: calc(100% - 2.75rem - 3 * var(--s1));
+  padding: 0.125rem var(--s1);
+  font-size: 0.75rem;
+  line-height: 1.2;
+  color: #ffffff;
+  background: color-mix(in srgb, #000000 60%, transparent);
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+}
+
+.call-view.call-single-share .share-head > .share-received > .share-readout {
+  font-size: inherit;
+}
+
+/* Forced colours keep a translucent background's alpha, and the system's
+   text colour over a light picture can then be unreadable: an opaque
+   backplate in the system's own colours instead. */
+@media (forced-colors: active) {
+  .call-view.call-single-share .share-head > .share-received {
+    color: CanvasText;
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+}
+
+/* Waiting for Tap to play sound: the measurements are a header line, so the
+   centred tap and they never share the picture. */
+.call-view.call-single-share .share-view:has(> .share-frame > .share-tap) .share-head > .share-received {
+  position: static;
+  grid-area: received;
+  max-width: none;
+  padding: 0;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  pointer-events: auto;
+}
+
+.share-head .share-words,
+.share-head .share-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--s1);
+  max-width: 100%;
+  min-width: 0;
+}
+
+.share-head .live-name,
+.share-head .share-publisher {
+  flex: 1 1 7.5rem;
+  min-width: 0;
+  max-width: max-content;
+}
+
+.share-head .share-publisher {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.share-head .watching-badge,
+.share-head .share-reconnecting {
+  flex: none;
+}
+
+.share-head .share-details:empty {
+  display: none;
 }
 
 .share-frame {
@@ -4471,8 +4755,9 @@ label {
 /* The call view (ADR-015, design §7.4, §7.7): on the stage, under its height
    rule, with a watched share inside it when both are open. Its title and
    controls keep their height, and stay in view while the pictures scroll
-   under them. Camera tiles keep 16:9 and camera-off tiles are compact; a
-   picture is contained, never cropped. The grid's columns and rows are
+   under them, except on the shortest landscape phones with a focused share
+   and company (#2769). Camera tiles keep 16:9 and camera-off tiles are compact;
+   a picture is contained, never cropped. The grid's columns and rows are
    gridOf's, as classes. */
 .call-view {
   /* Keep the live announcement inside the open call's own scroller. */
@@ -4553,10 +4838,11 @@ label {
 }
 
 /* The call's channel, sharers and speakers are words in both layouts, not
-   colour alone (issue #1498). They share the title's line rather than adding
-   a row, and give way with an ellipsis: the context's title attribute holds
-   all its words, and a screen reader reads them all. A row more would push
-   the strip's tiles down (below), and take a phone's log room (#1028). */
+   colour alone (issue #1498). The context usually shares the title's line
+   to keep room for the tiles and phone log (#1028). In a short portrait
+   call with one watched share, plain context can sit below Video while a
+   channel button stays alongside it. The context gives way with an ellipsis.
+   Its title attribute and accessible text keep all the words. */
 .call-heading {
   display: flex;
   align-items: center;
@@ -4766,28 +5052,6 @@ label {
 
 .call-view.call-single-share .share-head {
   grid-row: 1;
-}
-
-.call-view.call-single-share .share-title .share-words {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* The title's readout is one line in the open call view, cut with an ellipsis
-   (the whole text is still read out): its length, and so its wrapping, depends
-   on the font, and a three-line title took the picture's floor from a phone on
-   wider fonts (the stage then scrolled). It takes only what the title's own
-   text leaves. A lone phone player omits the readout, and the four-class
-   .share-words rule above still wins there, so each item's text stays
-   unwrapped while the phone rules' flex-wrap still moves whole items to a new
-   line; elsewhere the phone wrapping rules apply in full. */
-.call-view.call-single-share .share-title .share-readout {
-  flex: 1 1 0%;
-  min-width: 4rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .call-view.call-single-share .share-frame video {
@@ -5599,6 +5863,10 @@ button.link {
    top bar's buttons show their icons, their names hidden but still read out;
    the voice strip wraps. */
 @media (max-width: 699px) {
+  .panel {
+    width: min(22rem, 90vw);
+  }
+
   .areas,
   .areas.side-closed {
     grid-template-columns: minmax(0, 1fr);
@@ -5875,13 +6143,22 @@ button.link {
     font-size: 0.875rem;
   }
 
-  /* In a watched player on a phone, including a grid tile or the main tile
-     with company, the publisher gives up room first; the identity then wraps so
-     a short name, LIVE and Watching stay whole. Details can wrap, and a narrow
-     tile stacks quality and sound. The measured readout is in Voice diagnostics
-     instead. Compact keeps its layout. */
+  /* In a watched player on a phone, the publisher gives up room first; the
+     identity then wraps so a short name, LIVE and Watching stay whole. A
+     narrow tile stacks requested quality and sound. The received readout
+     can use the tile's full width. Compact keeps its layout. */
   .watched-share:has(.share-title) {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .watched-share .share-head:has(> .share-received) {
+    display: flex;
+    gap: var(--s1);
+  }
+
+  .watched-share .share-received {
+    order: 1;
+    flex: 1 0 100%;
   }
 
   .watched-share .share-title {
@@ -5892,37 +6169,7 @@ button.link {
   }
 
   .watched-share .share-title > .share-words {
-    display: flex;
     flex: 1 1 auto;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0 var(--s1);
-    min-width: 0;
-  }
-
-  .watched-share .share-identity {
-    display: flex;
-    flex: 0 1 auto;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0 var(--s1);
-    min-width: 0;
-    max-width: 100%;
-  }
-
-  .watched-share .live-name,
-  .watched-share .share-publisher {
-    flex: 1 1 7.5rem;
-    min-width: 0;
-    max-width: max-content;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .watched-share .watching-badge,
-  .watched-share .share-reconnecting {
-    flex: none;
   }
 
   .watched-share .share-reconnecting {
@@ -5934,20 +6181,26 @@ button.link {
     flex: 0 1 auto;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0 var(--s1);
     min-width: 0;
     max-width: 100%;
   }
 
-  .watched-share .share-details > span {
+  .watched-share .share-sound {
     white-space: nowrap;
   }
 
-  .watched-share .share-details:empty {
-    display: none;
+  /* Keep the sound separator attached to the end of the requested quality
+     when the sound label moves to the next line. */
+  .watched-share .share-request {
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
 
-  @container (max-width: 12rem) {
+  .watched-share .share-detail-separator {
+    white-space: pre;
+  }
+
+  @container (max-width: 14.5rem) {
     .watched-share .share-title > svg {
       display: none;
     }
@@ -5959,25 +6212,33 @@ button.link {
       font-size: 0.75rem;
     }
 
-    /* DejaVu Sans makes the whole quality wider than a 320 px three-column
-       tile. Wrap at its spaces instead of overflowing the title. */
-    .watched-share .share-details > .share-declared-quality {
-      max-width: 100%;
-      white-space: normal;
-    }
-
     .watched-share .share-detail-separator {
       display: none;
     }
   }
 
-  /* A lone portrait player has room for two lines beside Stop watching: the
-     identity, then the details in a smaller size. Both stay whole (#2608) and
-     wrap between items only where the header is too narrow. Landscape keeps
-     its one-row header (below). */
+  /* A lone portrait player puts the identity and requested quality beside
+     Stop watching (#2608), in the two lines of the button's 44 px. In the
+     open call view its measurements are on the picture (above); in Chat
+     they have the full width under them. */
   @media (orientation: portrait) {
-    .call-single-share .watched-share .share-head {
-      flex-wrap: nowrap;
+    /* In Chat the measurements have their own line. Give the row gap back
+       to the log so it has room with Jump to latest visible (#2695). */
+    .lobby.phone.view-chat .call-stage:not(.compact) .watched-share .share-head {
+      row-gap: 0;
+    }
+
+    .call-single-share .watched-share .share-head:has(> .share-received) {
+      display: grid;
+      grid-template-areas: "title stop" "received received";
+    }
+
+    .call-view.call-single-share .watched-share .share-head:has(> .share-received) {
+      grid-template-areas: "title stop";
+    }
+
+    .call-view.call-single-share .watched-share:has(> .share-frame > .share-tap) .share-head:has(> .share-received) {
+      grid-template-areas: "title stop" "received received";
     }
 
     .call-single-share .watched-share .share-title > svg {
@@ -5989,34 +6250,91 @@ button.link {
       grid-template-columns: minmax(0, 1fr);
     }
 
-    /* One row of details, not the narrow tile's column, even when the title
-       beside the button is under 12rem (320 px): the separators come back and
-       carry their own spaces, so the details need no gap. */
+    /* Keep quality and sound beside each other when they fit. The separator
+       carries its own spaces, so the details need no gap. */
     .call-single-share .watched-share .share-details {
       flex-direction: row;
       align-items: center;
-      gap: 0;
       font-size: 0.75rem;
+      font-weight: 400;
     }
 
     .call-single-share .watched-share .share-detail-separator {
       display: inline;
-      white-space: pre;
     }
 
+    /* Give the labelled requested quality as much width as possible
+       (#2695). Stop watching takes two lines in its 44 px and its longer
+       word sets its width. */
     .call-single-share .watched-share .share-stop {
+      width: min-content;
       padding-inline: var(--s1);
-      white-space: nowrap;
-    }
-  }
-
-  /* Under 360 px a wide font leaves the title too little room: the button's
-     two words take two lines in its 44 px, and the title the width. */
-  @media (orientation: portrait) and (max-width: 359px) {
-    .call-single-share .watched-share .share-stop {
-      max-width: 5.5rem;
       line-height: 1.1;
       white-space: normal;
+    }
+
+    /* Short portrait stages have little room above the picture. Keep the
+       call's two actions beside the heading, with room for wrapped share
+       details and the received line while Tap to play sound is on the picture. */
+    @media (min-height: 561px) and (max-height: 700px) {
+      .call-view.call-single-share {
+        row-gap: var(--s1);
+      }
+
+      .call-view.call-single-share > .call-head:has(> .call-controls > :nth-child(2):last-child) {
+        flex-wrap: nowrap;
+        column-gap: var(--s1);
+        padding-top: var(--s1);
+
+        & > .call-heading {
+          flex: 1 1 auto;
+          flex-direction: column;
+          align-items: flex-start;
+        }
+
+        & > .call-heading .call-context {
+          max-width: 100%;
+        }
+
+        /* A channel button is 44 px tall. Keep it beside Video and use
+           the icon's space for its name. Clip the label inside the button
+           and draw keyboard focus inside its border. */
+        & > .call-heading:has(.call-channel > button) {
+          flex-direction: row;
+          align-items: center;
+          column-gap: var(--s1);
+
+          & .call-title > svg {
+            display: none;
+          }
+
+          & .call-context {
+            min-width: 2.75rem;
+          }
+
+          & .call-channel > button {
+            max-width: 100%;
+          }
+
+          & .call-channel > button > span {
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+
+          & .call-channel > button:focus-visible {
+            outline-offset: -2px;
+          }
+        }
+
+        & > .call-controls {
+          flex: none;
+          gap: var(--s1);
+        }
+
+        & > .call-controls > button {
+          padding-inline: var(--s2);
+        }
+      }
     }
   }
 
@@ -6673,23 +6991,6 @@ button.link {
   .lobby.phone.view-voice .dock {
     overflow-y: visible;
   }
-
-  /* A lone landscape tile has room for the identity on one row and details on
-     the next, rather than wrapping their badges and separators into four. The
-     decorative icon gives its width to the details, which must not put sound
-     on a third row when the system font is DejaVu Sans. */
-  .call-grid.cols-1.rows-1 .watched-share .share-identity,
-  .call-grid.cols-1.rows-1 .watched-share .share-details {
-    flex-basis: 100%;
-  }
-
-  .call-grid.cols-1.rows-1 .watched-share .share-identity {
-    flex-wrap: nowrap;
-  }
-
-  .call-grid.cols-1.rows-1 .watched-share .share-title > svg {
-    display: none;
-  }
 }
 
 /* Most short landscape phones have a one-row call head, so the portrait
@@ -6706,6 +7007,88 @@ button.link {
      compact thumbnail keep their pictures. */
   .watched-share .share-head {
     padding-bottom: 0;
+  }
+
+  /* The expanded title and received stats share Stop watching's height.
+     The publisher can shrink to leave the requested quality and pills room. */
+  .call-grid.focus > .main .watched-share .share-head:has(> .share-received) {
+    display: grid;
+    gap: 0 var(--s1);
+  }
+
+  .call-grid.focus > .main .watched-share :is(.share-title > .share-words, .share-identity) {
+    flex-wrap: nowrap;
+  }
+
+  .call-grid.focus > .main .watched-share .share-details {
+    flex: none;
+    font-size: 0.75rem;
+    font-weight: 400;
+  }
+
+  /* Let the call view scroll the whole tile when the header, picture and
+     controls together are taller than the stage. The video already caps at
+     18vh here, so give its row that height. */
+  .call-view.call-single-share > .call-grid.cols-1.rows-1:has(.watched-share) {
+    flex: none;
+  }
+
+  .call-view.call-single-share > .call-grid.cols-1.rows-1 .watched-share {
+    grid-template-rows: auto 18vh;
+  }
+
+  /* A lone landscape grid tile is only 40vh × 16:9 wide. Keep its title to
+     two rows, with the sound label beside the identity. The received
+     measurements have the rest of the stop button's row; in the open call
+     view they are on the picture and the button has the row. */
+  .call-grid.cols-1.rows-1 .watched-share .share-head:has(> .share-received) {
+    display: grid;
+    grid-template-areas: "title title" "received stop";
+    gap: 0 var(--s1);
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share .share-title > .share-words {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share .share-identity {
+    grid-row: 1;
+    flex-wrap: nowrap;
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share .share-details {
+    display: contents;
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share .share-request {
+    grid-column: 1 / -1;
+    font-size: 0.75rem;
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share .share-sound {
+    grid-column: 2;
+    grid-row: 1;
+    font-size: 0.75rem;
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share :is(.share-title > svg, .share-detail-separator) {
+    display: none;
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share .share-stop {
+    max-width: 5rem;
+    padding-inline: var(--s1);
+    line-height: 1.1;
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share .share-received {
+    font-size: 0.75rem;
+    line-height: 1.15;
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share .share-readout {
+    font-size: inherit;
   }
 
   .centre:has(> .stage:not(:empty)) .call-grid > .main > .watched-share .share-frame video {
@@ -6726,6 +7109,9 @@ button.link {
 
       & > .call-view > .call-grid > .main {
         scroll-margin-top: 0;
+        /* Leave space below the call's clip edge when scrolling aligns the
+           tile to the top. Fractional scroll offsets can round past it. */
+        padding-block-start: var(--s1);
       }
     }
   }
@@ -7058,13 +7444,10 @@ button.link {
   color: var(--warn);
 }
 
+/* The strip's one button (Desktop app) takes the free space; the server list
+   is the server rail's Manage servers (issue #2725). */
 .desktop-bar button {
   margin-left: auto;
-}
-
-/* Two buttons in the strip: only the first takes the free space. */
-.desktop-bar .desktop-bar-settings + button {
-  margin-left: 0;
 }
 
 .desktop-settings {
@@ -8169,15 +8552,94 @@ button.link {
 .message-reaction-actions:has(> .message-action[hidden]:only-child) { display: none; }
 /* Reactions stay visible for touch and keyboard; all layout obeys the CSP. */
 .reactions { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin-block: var(--message-reaction-space); min-width: 0; }
-.reaction-pair { display: inline-flex; gap: .15rem; }
+.reaction-pair { display: inline-flex; align-items: center; gap: .15rem; }
 .reactions button { min-height: 2.75rem; }
-.reaction-chip[aria-pressed="true"] { border: 2px solid currentColor; background: var(--raised); }
+.reaction-chip { min-width: 2.75rem; }
+button.reaction-chip[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+button.reaction-chip[aria-pressed="true"]:hover:not([aria-disabled="true"]) {
+  background: var(--accent-hover);
+}
+button.reaction-chip[aria-disabled="true"] {
+  opacity: .55;
+  cursor: not-allowed;
+}
+/* Keep the reactor shortcut beside its chip so revealing it leaves wrapped rows in place. */
+.reaction-pair > .reaction-list-button {
+  display: grid;
+  place-items: center;
+  min-width: 1.5rem;
+  min-height: 1.5rem;
+  padding: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.reaction-pair > .reaction-chip:focus-visible + .reaction-list-button,
+.reaction-pair > .reaction-list-button:focus {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: hover) {
+  .reaction-pair:hover > .reaction-list-button {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
 .reaction-controls button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .reaction-controls button[aria-busy="true"] { cursor: wait; }
 .reaction-error { flex-basis: 100%; }
 .reactions .emoji-picker, .reactor-page { flex-basis: 100%; max-width: 100%; min-width: 0; }
 .reactor-page { border: 1px solid currentColor; border-radius: .5rem; padding: .5rem; overflow-wrap: anywhere; }
 .reactor-page ul { max-height: 16rem; overflow-y: auto; }
+
+.message.removed > .body {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.account-notice-summary {
+  display: none;
+}
+.account-notice-body {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+.account-notice-body > p {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 699px) {
+  .conversation > .account-notice:has(.account-notice-summary) {
+    padding-block: var(--s1);
+  }
+  .conversation > .account-notice > .account-notice-summary {
+    display: flex;
+    flex: 1 1 100%;
+    align-items: center;
+    gap: var(--s2);
+    min-width: 0;
+  }
+  .conversation > .account-notice .account-notice-summary > p {
+    flex-basis: auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .conversation > .account-notice .account-notice-summary > button {
+    flex: none;
+    min-height: 2.75rem;
+  }
+  .conversation > .account-notice:has(.account-notice-summary > [aria-expanded="false"]) > .account-notice-body {
+    display: none;
+  }
+}
 
 /* Preview as member (issue #1517). The top bar and the band under it are one
    grid row; without a band the wrapper draws nothing of its own. */
@@ -8678,24 +9140,6 @@ button.link {
    (issue #2702): the button's own size, unseen. */
 .dm-message-held { visibility: hidden; }
 
-/* A channel member row keeps Message at its top right, out of the flow, in
-   space the row reserves beside its menu: the row is as tall as without it,
-   and its arrival moves nothing (issue #2702). Both controls stay at the
-   edge when the name, presence or badges wrap. */
-.ag-person:has(> .dm-message-action) { padding-right: 2.75rem; }
-.ag-person.has-actions:has(> .dm-message-action) { padding-right: 5.5rem; }
-.ag-person:has(> .dm-message-action) > .message-menu { right: 0; }
-.ag-person > .dm-message-action { display: contents; }
-.ag-person > .dm-message-action > button {
-  position: absolute;
-  top: 0;
-  right: 0;
-  width: 2.25rem;
-  padding: 0 var(--s2);
-}
-.ag-person.has-actions > .dm-message-action > button { right: 2.75rem; }
-.ag-person > .dm-message-action > [role='alert'] { flex-basis: 100%; }
-
 @media (max-width: 699px) {
   .dm-row { border: 1px solid transparent; border-radius: var(--radius); }
   .dm-row .dm-open { border-left: 0; }
@@ -8703,19 +9147,6 @@ button.link {
   .dm-header .avatar { display: none; }
   .dm-composer .composer-box > :is(textarea, button) { min-height: 44px; }
   .dm-composer .composer-box > button { min-width: 44px; }
-  .ag-person:has(> .dm-message-action) { column-gap: var(--s1); }
-  /* Let presence and badges wrap beside the profile button and its touch
-     target when Message takes a second column of actions. */
-  .ag-person:has(> .dm-message-action) > .member-details {
-    display: flex;
-    flex: 1;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0 var(--s1);
-  }
-  .ag-person:has(> .dm-message-action) > .member-details > * { white-space: nowrap; }
-  .ag-person:has(> .dm-message-action) .ag-status::before { content: none; }
-  .ag-person > .dm-message-action > button { width: 2.75rem; }
 }
 
 /* Personal blocks (issue #1832): a blocked person's message is one quiet row

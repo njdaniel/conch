@@ -13,7 +13,7 @@ import { listChannelsResponse, type PutChannelMemberRequestV1 } from '../src/sch
 import { voiceOccupancyV1, voicePresenceV2, type VoiceOccupancyV1, type VoicePresenceV2 } from '../src/schema/voice';
 import { createCredentialResponseV1, createPrincipalResponse, openDMResponseV1, redeemInviteResponseV1 } from '../src/schema/generated';
 import {
-  accountPassword, channelButton, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phoneSizes,
+  accountPassword, channelButton, credentialField, drawDesktopRail, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, openCommunityMembers, phoneSizes,
   showView, signIn, signInWithPassword, statusLine, test,
 } from './fixtures';
 import { runV1 } from '../src/schema/run';
@@ -172,6 +172,16 @@ async function buildPlayerFixture(): Promise<string> {
   return bundle.output[0].code;
 }
 
+async function useLayoutFont(page: Page, appUrl: string, font: string, extra = ''): Promise<void> {
+  // The app's style-src 'self' forbids addStyleTag. A same-origin response
+  // override keeps CSP intact and chooses the font before the first render.
+  await page.route(new URL('assets/*.css', appUrl).href, async (route) => {
+    const response = await route.fetch();
+    const css = await response.text();
+    await route.fulfill({ response, body: `${css}\n:root { --font: '${font}', sans-serif; }\n${extra}` });
+  });
+}
+
 // Issue #2608: the real call and player, with fixed incoming stats and track
 // state, use the shipped stylesheet without LiveKit or a system PiP window.
 // Linux resolves system-ui differently across hosts, so exercise both the
@@ -179,22 +189,22 @@ async function buildPlayerFixture(): Promise<string> {
 for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 the watching header (${font})`, () => {
   let playerScript: string;
   const longName = 'AlexandriaMontgomeryWorthingtonInternationalBroadcasts';
+  const receivedStats = 'Received: 3840×2160 · 59 fps · 1.0 Mbps · 1.0% lost';
 
   test.beforeAll(async () => {
     playerScript = await buildPlayerFixture();
   });
 
-  const load = async (page: Page, world: World, layout: 'chat' | 'voice' | 'voice-shell', publisher: string, company = false, people = 0, cameras = false) => {
+  const load = async (page: Page, world: World, layout: 'chat' | 'voice' | 'voice-shell' | 'desktop-voice', publisher: string, company = false, people = 0, cameras = false, sound = false, voiceChannel?: string) => {
     await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: playerScript }));
-    // The app's style-src 'self' forbids addStyleTag. A same-origin response
-    // override keeps CSP intact and chooses the font before the first render.
-    await page.route(new URL('assets/*.css', world.appUrl).href, async (route) => {
-      const response = await route.fetch();
-      const css = await response.text();
-      await route.fulfill({ response, body: `${css}\n:root { --font: '${font}', sans-serif; }` });
-    });
+    // The desktop case gives both fonts a narrow stage and caps its height
+    // even when the app lets the stage grow to max-content.
+    const stage = layout === 'desktop-voice' ? '#root > .desktop-voice-fixture .stage { width: min(100%, 24rem); max-height: 18rem; }' : '';
+    await useLayoutFont(page, world.appUrl, font, stage);
     const url = new URL(world.appUrl);
-    url.search = new URLSearchParams({ layout, publisher, ...(company ? { company: '1' } : {}), ...(people > 0 ? { people: String(people) } : {}), ...(cameras ? { cameras: '1' } : {}) }).toString();
+    const params = new URLSearchParams({ layout, publisher, ...(company ? { company: '1' } : {}), ...(people > 0 ? { people: String(people) } : {}), ...(cameras ? { cameras: '1' } : {}), ...(sound ? { sound: '1' } : {}) });
+    if (voiceChannel !== undefined) params.set('voiceChannel', voiceChannel);
+    url.search = params.toString();
     await page.goto(url.toString());
     expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--font').trim())).toBe(`'${font}', sans-serif`);
   };
@@ -209,30 +219,41 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
     const title = view.locator('.share-title');
     const words = title.locator('.share-words');
     const details = title.locator('.share-details');
-    const quality = title.locator('.share-declared-quality');
+    const quality = title.locator('.share-request');
     const sound = title.locator('.share-sound');
     const publisher = title.locator('.live-name > :first-child');
-    await expect(details).toHaveText('Source · 60 fps · with sound');
-    await expect(view.locator('.share-readout')).toHaveCount(0);
+    const readout = view.getByRole('status', { name: 'Share quality' });
+    await expect(details).toHaveText('Requested: Source · 60 fps · with sound');
+    await expect(readout).toHaveText(receivedStats);
+    // A lone landscape grid tile lays out the detail spans on separate rows.
+    if (await details.evaluate((el) => getComputedStyle(el).display !== 'contents')) {
+      await expectWhole(details, 'quality and sound');
+      await expectInsideTile(details);
+    }
 
     for (const [part, what] of [
-      [title, 'title'], [words, 'words'], [details, 'quality and sound'], [quality, 'quality'], [sound, 'sound'],
+      [title, 'title'], [words, 'words'], [quality, 'requested quality'], [sound, 'sound'],
       [title.getByText('LIVE', { exact: true }), 'LIVE'], [title.getByText('Watching', { exact: true }), 'Watching'],
     ] as const) {
       await expectWhole(part, what);
       await expectInsideTile(part);
     }
+    await expectWhole(readout, 'received quality');
+    await expectStatsPlaced(readout);
 
     const detailLines = await details.evaluate((el) => {
       const lines = new Map<number, string[]>();
-      for (const part of el.children) {
+      for (const part of el.querySelectorAll('.share-declared-quality, .share-detail-separator, .share-sound')) {
         if (getComputedStyle(part).display === 'none') continue;
-        const top = Math.round(part.getBoundingClientRect().top);
+        // Compare the separator with the last fragment of requested quality.
+        const last = Array.from(part.getClientRects()).at(-1);
+        if (last === undefined) continue;
+        const top = Math.round(last.top);
         lines.set(top, [...(lines.get(top) ?? []), part.textContent.trim()]);
       }
       return [...lines.values()].map((parts) => parts.join(' '));
     });
-    // At 193-212 px, "with sound" can wrap to the next line and leave a trailing separator.
+    // Where "with sound" wraps after the separator, neither line starts with one.
     for (const line of detailLines) expect(line, 'a detail line has no leading separator').not.toMatch(/^·/);
 
     const pills = await title.evaluate((el) => {
@@ -271,6 +292,77 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
       return { fit, outer: box(outer), inner: box(inner) };
     });
     expect(fit.fit, `the header is inside its tile: ${JSON.stringify(fit)}`).toBeGreaterThanOrEqual(0);
+  };
+
+  // The received stats are in the header of a tile, and on the picture of the
+  // open call view's lone player (#2695), whose tile may be shorter than its
+  // scrolled content: there the whole caption is inside the picture's frame.
+  // Waiting for Tap to play sound, the lone player has them in its header.
+  // Wherever they are, they clear Pop out, the playback controls, Stop
+  // watching and the tap.
+  const expectStatsPlaced = async (readout: Locator) => {
+    const placed = await readout.evaluate((el) => {
+      const caption = el.closest('.share-received');
+      const view = el.closest('.share-view');
+      if (caption === null || view === null) throw new Error('Missing stats container or player');
+      const box = (rect: DOMRect) => ({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
+      const inner = caption.getBoundingClientRect();
+      const lone = el.closest('.call-view.call-single-share') !== null;
+      const onPicture = lone && getComputedStyle(caption).position === 'absolute';
+      const within = onPicture ? view.querySelector('.share-frame') : lone ? view.querySelector('.share-head') : null;
+      const outer = within?.getBoundingClientRect();
+      const fit = outer === undefined ? null : Math.min(inner.left - outer.left, outer.right - inner.right, inner.top - outer.top, outer.bottom - inner.bottom);
+      const overlaps: string[] = [];
+      for (const sel of ['.share-pip', '.share-controls', '.share-stop', '.share-tap']) {
+        for (const other of view.querySelectorAll(sel)) {
+          const r = other.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) continue;
+          if (r.left < inner.right && inner.left < r.right && r.top < inner.bottom && inner.top < r.bottom) overlaps.push(`${sel} ${JSON.stringify(box(r))}`);
+        }
+      }
+      return { lone, onPicture, fit, overlaps, caption: box(inner), within: outer === undefined ? null : box(outer) };
+    });
+    if (!placed.lone) await expectInsideTile(readout);
+    else expect(placed.fit ?? -1, `the stats are inside the ${placed.onPicture ? 'picture' : 'header'}: ${JSON.stringify(placed)}`).toBeGreaterThanOrEqual(-0.5);
+    expect(placed.overlaps, `the stats clear the player's controls: ${JSON.stringify(placed)}`).toEqual([]);
+    return placed.onPicture;
+  };
+
+  // In a narrow tile the stats must wrap. The lone player's caption is in a
+  // smaller size and may fit one line in a wider font: there it is enough
+  // that it is whole and in place.
+  const expectWrappedStats = async (readout: Locator, mustWrap = true) => {
+    await expect(readout).toHaveText(receivedStats);
+    await expect(readout).toBeVisible();
+    const geometry = await readout.evaluate((element) => {
+      const bounds = element.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(element.firstElementChild ?? element);
+      const text = range.getBoundingClientRect();
+      return {
+        horizontalOverflow: element.scrollWidth - element.clientWidth,
+        textFits: text.left >= bounds.left - 1 && text.right <= bounds.right + 1 && text.bottom <= bounds.bottom + 1,
+        lines: new Set(Array.from(range.getClientRects(), (rect) => rect.top)).size,
+      };
+    });
+    expect(geometry.horizontalOverflow, 'the stats have no horizontal overflow').toBeLessThanOrEqual(1);
+    expect(geometry.textFits, 'the full measurement fits in the readout').toBe(true);
+    if (mustWrap) expect(geometry.lines, 'the measurement wraps in the available width').toBeGreaterThan(1);
+    await expectStatsPlaced(readout);
+  };
+
+  const expectPictureFillsCall = async (view: Locator) => {
+    await expect(view.locator('.share-frame video')).toBeInViewport({ ratio: 1 });
+    const geometry = await view.evaluate((el) => {
+      const call = el.closest('.call-view');
+      const frame = el.querySelector('.share-frame');
+      if (call === null || frame === null) throw new Error('Missing open call or share frame');
+      const style = getComputedStyle(call);
+      const bottom = call.getBoundingClientRect().bottom - parseFloat(style.borderBottomWidth) - parseFloat(style.paddingBottom);
+      return { scroll: call.scrollHeight - call.clientHeight, slack: bottom - frame.getBoundingClientRect().bottom };
+    });
+    expect(geometry.scroll, 'the call view needs no scrolling').toBeLessThanOrEqual(1);
+    expect(geometry.slack, 'the picture fills the room under the header').toBeLessThanOrEqual(3);
   };
 
   const tapPopOut = async (view: Locator) => {
@@ -471,8 +563,8 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
     });
     expect(title.contentHeight, `the landscape header uses at most two line boxes: ${JSON.stringify(title)}`).toBeLessThanOrEqual(title.lineHeight * 2 + 0.5);
     // Stop watching (#2694) takes at most one 44 px row under the title in
-    // this 228 px tile, and the picture keeps the phone stage's 18vh, as it
-    // had before the header carried the button.
+    // this 228 px tile (the received stats are on the picture, #2695), and
+    // the picture keeps the phone stage's 18vh.
     const geometry = await view.evaluate((el) => {
       const box = (sel: string) => {
         const found = el.querySelector(sel);
@@ -486,9 +578,150 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
     expect(geometry.head, `the header is the title and one button row: ${JSON.stringify(geometry)}`).toBeLessThanOrEqual(geometry.title + 44 + 4 + 0.5);
     expect(geometry.stopInside, `Stop watching is inside the header: ${JSON.stringify(geometry)}`).toBe(true);
     expect(geometry.video, `the picture keeps 18vh: ${JSON.stringify(geometry)}`).toBeGreaterThanOrEqual(0.18 * 320 - 1);
-    const scroll = await page.locator('.call-view').evaluate((el) => el.scrollHeight - el.clientHeight);
+    for (const part of ['.share-head', '.share-frame', '.share-controls']) await expectInsideTile(view.locator(part));
+    const call = page.getByRole('region', { name: 'Video call' });
+    const scroll = await call.evaluate((el) => el.scrollHeight - el.clientHeight);
+    expect(scroll, 'the lone tile can scroll inside the call').toBeGreaterThan(0);
     expect(scroll, 'the landscape player does not add the old four-row scroll').toBeLessThanOrEqual(170);
+    const pageScroll = await page.evaluate(() => window.scrollY);
+    const callScroll = await call.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      return el.scrollTop;
+    });
+    expect(callScroll, 'the call view scrolls to reveal playback controls').toBeGreaterThan(0);
+    await expect(view.getByRole('button', { name: 'Full screen' })).toBeInViewport({ ratio: 0.99 });
+    expect(await page.evaluate(() => window.scrollY)).toBe(pageScroll);
     await expectFits(page, '568×320 lone landscape grid');
+  });
+
+  test('P2695 keeps the picture in the open call at 320×640', async ({ meet, world }) => {
+    const { page } = await meet({ viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+    await load(page, world, 'voice-shell', 'alice');
+    await showView(page, 'Voice');
+    await page.getByRole('region', { name: "alice's stream" }).getByRole('button', { name: 'Watch stream' }).tap();
+    const view = page.getByRole('region', { name: 'Shared screen' });
+    await expectPhoneHeader(view, 'whole');
+    await expectPictureFillsCall(view);
+  });
+
+  for (const width of [320, 360]) {
+    test(`P2695 keeps the voice channel button and the picture in view at ${String(width)}×640`, async ({ meet, world }) => {
+      const { page } = await meet({ viewport: { width, height: 640 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+      const voiceChannel = 'weekly-screen-sharing-and-design-review-voice-room';
+      await load(page, world, 'voice-shell', 'alice', false, 0, false, false, voiceChannel);
+      await showView(page, 'Voice');
+      await page.getByRole('region', { name: "alice's stream" }).getByRole('button', { name: 'Watch stream' }).tap();
+      const call = page.getByRole('region', { name: 'Video call' });
+      const channel = call.getByRole('button', { name: `#${voiceChannel}`, exact: true });
+      await expectPictureFillsCall(call.getByRole('region', { name: 'Shared screen' }));
+      await expect(channel).toBeInViewport({ ratio: 1 });
+      await expectWhole(channel, 'the channel label stays inside its button');
+      const covered = await channel.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return [box.left + 3, box.left + box.width / 2, box.right - 3].some((x) =>
+          !el.contains(document.elementFromPoint(x, box.top + box.height / 2)));
+      });
+      expect(covered, 'the channel button is unobstructed across its width').toBe(false);
+
+      await call.getByRole('button', { name: 'Back to grid' }).focus();
+      await page.keyboard.press('Shift+Tab');
+      await expect(channel).toBeFocused();
+      const ring = await channel.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const context = el.closest('.call-context')?.getBoundingClientRect();
+        if (context === undefined) throw new Error('Missing call context');
+        const { outlineWidth, outlineOffset, outlineStyle } = getComputedStyle(el);
+        const outset = Math.max(0, parseFloat(outlineWidth) + parseFloat(outlineOffset));
+        return {
+          visible: outlineStyle !== 'none' && parseFloat(outlineWidth) > 0,
+          fits: box.left - outset >= context.left && box.right + outset <= context.right
+            && box.top - outset >= context.top && box.bottom + outset <= context.bottom,
+        };
+      });
+      expect(ring, 'the keyboard focus ring fits inside the call context').toEqual({ visible: true, fits: true });
+    });
+  }
+
+  // A refused autoplay centres Tap to play sound on the picture: the stats
+  // leave it for the header until the tap, then return to the picture.
+  for (const [width, height, grid] of [[568, 320, true], [667, 375, false], [360, 640, false]] as const) {
+    test(`P2695 keeps the received stats clear of Tap to play sound at ${String(width)}×${String(height)}`, async ({ meet, world }) => {
+      const { page } = await meet({ viewport: { width, height }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+      await page.addInitScript(() => {
+        // The fixture has no media to play: the first sound is refused, as a
+        // browser does without a tap, and every other play succeeds.
+        let refused = false;
+        Object.defineProperty(HTMLMediaElement.prototype, 'play', {
+          value(this: HTMLMediaElement) {
+            if (this instanceof HTMLAudioElement && !refused) {
+              refused = true;
+              return Promise.reject(new DOMException('autoplay refused', 'NotAllowedError'));
+            }
+            return Promise.resolve();
+          },
+        });
+      });
+      const publisher = 'Alexandria Montgomery';
+      const portrait = height > width;
+      await load(page, world, portrait ? 'voice-shell' : 'voice', publisher, false, 0, false, true);
+      if (portrait) await showView(page, 'Voice');
+      await page.getByRole('region', { name: `${publisher}'s stream` }).getByRole('button', { name: 'Watch stream' }).tap();
+      if (grid) {
+        await page.getByRole('button', { name: 'Back to grid' }).tap();
+        await expect(page.locator('.call-grid')).toHaveClass(/cols-1 rows-1/);
+      }
+      const view = page.getByRole('region', { name: 'Shared screen' });
+      const readout = view.getByRole('status', { name: 'Share quality' });
+      const tap = view.getByRole('button', { name: 'Tap to play sound' });
+      await expect(tap).toBeVisible();
+      await expect(readout).toHaveText(receivedStats);
+      expect(await expectStatsPlaced(readout), 'waiting for the tap, the stats are in the header').toBe(false);
+      await expectWhole(readout, 'received quality beside the tap');
+      if (portrait) await expectPictureFillsCall(view);
+      await tap.tap();
+      await expect(tap).toHaveCount(0);
+      expect(await expectStatsPlaced(readout), 'after the tap, the stats are on the picture').toBe(true);
+      if (portrait) await expectPictureFillsCall(view);
+    });
+  }
+
+  test('P2695 wraps received stream stats without horizontal overflow in a phone grid', async ({ meet, world }) => {
+    const { page } = await meet({ viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+    await load(page, world, 'voice', 'alice', true, 4);
+    await page.getByRole('region', { name: "alice's stream" }).getByRole('button', { name: 'Watch stream' }).tap();
+    await page.getByRole('button', { name: 'Back to grid' }).tap();
+    await expect(page.locator('.call-grid')).toHaveClass(/cols-3/);
+    const view = page.getByRole('region', { name: 'Shared screen' });
+    await expectWrappedStats(view.getByRole('status', { name: 'Share quality' }));
+  });
+
+  test('P2695 keeps the picture and controls in view as stats arrive in a constrained open call', async ({ meet, world }) => {
+    const { page } = await meet({ viewport: { width: 1215, height: 900 } });
+    await load(page, world, 'desktop-voice', longName);
+    await drawDesktopStrip(page);
+    await page.getByRole('region', { name: `${longName}'s stream` }).getByRole('button', { name: 'Watch stream' }).click();
+    const call = page.getByRole('region', { name: 'Video call' });
+    await expect(call).toHaveClass(/call-view.*call-single-share/);
+    const view = call.getByRole('region', { name: 'Shared screen' });
+    const readout = view.getByRole('status', { name: 'Share quality' });
+    const picture = view.getByLabel(`${longName}'s screen`, { exact: true });
+    const controls = view.locator('.share-controls');
+    await expect(view.getByText('Requested: Source · 60 fps')).toBeVisible();
+    await expect(readout).toHaveCount(0);
+    const name = await view.locator('.live-name > :first-child').evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+    expect(name.client, 'the long name keeps some room').toBeGreaterThan(0);
+    expect(name.scroll, 'the long name gives up room').toBeGreaterThan(name.client);
+    await expect(picture).toBeInViewport({ ratio: 1 });
+    const before = await boxOf(picture, 'the picture before stats');
+
+    await page.evaluate(() => { window.dispatchEvent(new Event('layout-stats-ready')); });
+    await expectWrappedStats(readout, false);
+    await expect(picture).toBeInViewport({ ratio: 1 });
+    await expect(controls).toBeInViewport({ ratio: 1 });
+    await expect(view.getByRole('button', { name: 'Stop watching' })).toBeInViewport({ ratio: 1 });
+    const after = await boxOf(picture, 'the picture with stats');
+    expect(after.y, 'samples do not move the picture down').toBeCloseTo(before.y);
+    expect(after.height, 'samples do not shrink the picture').toBeCloseTo(before.height);
   });
 
   for (const width of [1215, 1440] as const) {
@@ -498,7 +731,8 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
       const view = page.getByRole('region', { name: 'Shared screen' });
       const readout = view.getByRole('status', { name: 'Share quality' });
       await expect(readout).toBeVisible();
-      await expect(readout).toHaveText('3840×2160 · 59 fps · 1.0 Mbps · 1.0% lost');
+      await expect(readout).toHaveText(receivedStats);
+      await expectWhole(readout, 'all four measured stats');
     });
   }
 });
@@ -622,7 +856,7 @@ test('P536 at every size the lobby fits, its composer and voice strip are uncove
     }
 
     // Members: a column on a wide window, a panel over the page otherwise.
-    const members = page.getByRole('button', { name: 'Members' });
+    const members = page.getByRole('button', { name: 'Members', exact: true });
     const list = page.getByRole('region', { name: 'Members list' });
     if ((await members.getAttribute('aria-expanded')) === 'true') {
       await expect(list).toContainText(`${tag}-roster-11`);
@@ -1657,6 +1891,119 @@ async function tallImage(page: Page): Promise<Uint8Array<ArrayBuffer>> {
   return new Uint8Array(image);
 }
 
+// Issue #2725: the desktop app's server rail sits at the window's left edge,
+// beside everything else: the strip, the lobby and its voice dock lay out in
+// what it leaves, collapsed or with names shown, and nothing covers anything.
+// The composer's controls (Attach, the text, formatting, Add emoji, Send) are
+// each fully in the box and the window at 1215×900 and 1024×768.
+test('P2725 at the desktop-app size the server rail sits beside the client, clear of the strip and the voice dock', async ({ meet, secrets, world }) => {
+  const tag = `p2725-${String(Date.now())}`;
+  const channel = `${tag}-c`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const addSecret = (secret: string) => { secrets.push(secret); };
+  const created = await member(world, channel, `${tag}-me`);
+  addSecret(created.token);
+  // A password account, as the app's (and the capture's) sign-in is.
+  const enrolled = await enrollPassword(world, created, addSecret);
+  const { page } = await meet({ viewport: { width: 1215, height: 900 } });
+  await servePresence(page, world, enrolled.token, channel, []);
+  const me = await signInDesktop(page, world, enrolled, addSecret);
+  await openChannel(page, channel);
+  // The channel's live socket may not connect in this capture-only build (the
+  // route-served document trips Chromium's local network checks), so the
+  // composer can be paused: the geometry is checked either way.
+  const dock = page.locator('.dock');
+  const join = dock.getByRole('button', { name: 'Join voice' });
+  await expect(join).toBeVisible();
+  await drawDesktopStrip(page, { origin: world.origin, account: me.name });
+  const host = new URL(world.origin).host;
+  await drawDesktopRail(page, [
+    { label: host, account: me.name, active: true, signIn: 'kept' },
+    { label: 'home.example.org', account: null, active: false, signIn: 'signed-out' },
+  ]);
+  const rail = page.getByRole('navigation', { name: 'Servers' });
+  const active = rail.getByRole('button', { name: `${host} — ${me.name}` });
+  await expect(active).toHaveAttribute('aria-current', 'page');
+  await expect(rail.getByRole('button', { name: 'home.example.org — not signed in' })).toBeVisible();
+
+  // The composer's own controls: each fully in view, inside the box and
+  // uncovered, with room left for the text (the rail must not squeeze it).
+  const box = page.locator('.composer-box');
+  const controls = [
+    ['Attach', box.getByRole('button', { name: 'Attach', exact: true })],
+    ['the message field', page.getByLabel(`Message #${channel}`)],
+    ['Add emoji', box.getByRole('button', { name: 'Add emoji' })],
+    ['Send', box.getByRole('button', { name: 'Send', exact: true })],
+  ] as const;
+  const formatting = [box.getByRole('button', { name: 'Formatting', exact: true }), box.getByRole('toolbar', { name: 'Formatting' })] as const;
+
+  // Each preference at each size. Below 1200px the rail keeps the choice but
+  // is drawn collapsed, with no toggle (ServerRail's roomyWidth), so the
+  // client keeps the width its own layout fits: the 1024×768 cases follow a
+  // 1215×900 one that set the preference.
+  const cases = [
+    [1215, 900, 'collapsed'],
+    [1215, 900, 'expanded'],
+    [1024, 768, 'expanded'],
+    [1215, 900, 'collapsed'],
+    [1024, 768, 'collapsed'],
+  ] as const;
+  for (const [width, height, state] of cases) {
+    await page.setViewportSize({ width, height });
+    const roomy = width >= 1200;
+    if (roomy) {
+      const expanded = await rail.evaluate((el) => el.classList.contains('expanded'));
+      if (expanded !== (state === 'expanded')) await rail.getByRole('button', { name: state === 'expanded' ? 'Show server names' : 'Hide server names' }).click();
+    }
+    await expect(rail).toHaveClass(state === 'expanded' && roomy ? /\bexpanded\b/ : /^desktop-rail$/);
+    await expect(rail.locator('.desktop-rail-toggle'), `the toggle at ${String(width)}px`).toHaveCount(roomy ? 1 : 0);
+    const where = `the rail with the ${state} preference at ${String(width)}×${String(height)}`;
+    await expect(async () => {
+      const r = await boxOf(rail, `${where}: the rail`);
+      expect(r.x, `${where}: the rail's left edge`).toBe(0);
+      expect(r.height, `${where}: the rail is the window's height`).toBeGreaterThanOrEqual(height - 1);
+      for (const [name, element] of [['the strip', page.locator('#root > .desktop-bar')], ['the lobby', page.locator('#root > .lobby')], ['the voice dock', dock], ['the composer', page.locator('.composer')]] as const) {
+        const b = await boxOf(element, `${where}: ${name}`);
+        expect(b.x, `${where}: ${name} starts at ${String(b.x)}, the rail ends at ${String(r.x + r.width)}`).toBeGreaterThanOrEqual(r.x + r.width - 0.5);
+        expect(b.x + b.width, `${where}: ${name} ends inside the window`).toBeLessThanOrEqual(width + 0.5);
+      }
+      // The dock is still on the window's bottom edge.
+      const d = await boxOf(dock, `${where}: the dock`);
+      expect(Math.abs(d.y + d.height - height), `${where}: the dock's bottom is at ${String(d.y + d.height)}`).toBeLessThanOrEqual(1);
+    }).toPass({ timeout: 5000 });
+    await expectFits(page, where);
+    await expectUncovered(page, join, `${where}: Join voice`);
+    await expectUncovered(page, page.getByRole('region', { name: 'Voice' }), `${where}: the voice strip`);
+    await expectUncovered(page, active, `${where}: the active entry`);
+    await expectUncovered(page, rail.getByRole('button', { name: 'Manage servers' }), `${where}: Manage servers`);
+
+    // Exactly one way to the formatting controls is on screen: the toolbar
+    // beside the text, or its toggle.
+    const shownFormatting = [];
+    for (const f of formatting) if (await f.isVisible()) shownFormatting.push(f);
+    expect(shownFormatting, `${where}: the formatting toolbar or its toggle is shown`).toHaveLength(1);
+    const b = await boxOf(box, `${where}: the composer box`);
+    for (const [name, control] of [...controls, ['the formatting controls', shownFormatting[0] ?? formatting[0]]] as const) {
+      await expect(control, `${where}: ${name} is fully in view`).toBeInViewport({ ratio: 1 });
+      const c = await boxOf(control, `${where}: ${name}`);
+      expect(c.x, `${where}: ${name} starts inside the composer box`).toBeGreaterThanOrEqual(b.x - 0.5);
+      expect(c.x + c.width, `${where}: ${name} ends at ${String(c.x + c.width)}, the box at ${String(b.x + b.width)}`).toBeLessThanOrEqual(b.x + b.width + 0.5);
+      await expectUncovered(page, control, `${where}: ${name}`);
+    }
+    const field = await boxOf(page.getByLabel(`Message #${channel}`), `${where}: the message field`);
+    expect(field.width, `${where}: the message field is ${String(field.width)} px wide`).toBeGreaterThanOrEqual(120);
+  }
+
+  // Collapsed, a hovered entry shows its account beside it (UX-01).
+  await rail.getByRole('button', { name: 'home.example.org — not signed in' }).hover();
+  const card = rail.locator('.desktop-rail-card');
+  await expect(card).toContainText('not signed in');
+  const c = await boxOf(card, 'the card');
+  const r = await boxOf(rail, 'the rail');
+  expect(c.x, 'the card is beside the rail').toBeGreaterThanOrEqual(r.x + r.width);
+  await expect(card).toBeInViewport({ ratio: 1 });
+});
+
 test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', async ({ meet, secrets, world }) => {
   const channel = `composer-${Date.now().toString(36)}`;
   await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
@@ -2130,7 +2477,6 @@ test('P2703 Members opens at the top with the viewer’s Approver badge in view'
     const scroller = page.getByRole('complementary', { name: 'Members panel' });
     const list = scroller.getByRole('region', { name: 'Members list' });
     const firstRow = list.locator('.ag-person').first();
-    const community = list.getByRole('region', { name: 'Community members' });
     const openMembers = async () => {
       if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
       await expect(list.locator('.ag-person.state-online').getByRole('button', { name: earlier.name, exact: true })).toBeVisible();
@@ -2142,6 +2488,7 @@ test('P2703 Members opens at the top with the viewer’s Approver badge in view'
       await expect(firstRow.getByText('Approver', { exact: true }), `${size}: the viewer’s badge is in view`).toBeInViewport({ ratio: 1 });
     };
     const scrollDown = async () => {
+      const community = await openCommunityMembers(list);
       await expect(community.getByRole('listitem').last()).toBeVisible();
       expect(await scroller.evaluate((element) => {
         element.scrollTop = 200;
@@ -2172,6 +2519,104 @@ test('P2703 Members opens at the top with the viewer’s Approver badge in view'
     await page.close();
   }
   await earlierPage.close();
+});
+
+test('P2715 People rows fit a long name, presence and badges on two lines', async ({ meet, secrets, world }) => {
+  const tag = `p2715-${Date.now().toString(36)}`;
+  await makeChannel(world, tag);
+  const viewer = await member(world, tag, `${tag}-viewer`, { manages: true, can_decide: true });
+  const peer = await member(world, tag, `${tag}-${'wide-name-'.repeat(7)}peer`, { manages: true, can_decide: true });
+  secrets.push(viewer.token, peer.token);
+  // A manager can see the peer's Approver badge. Promote the viewer as well
+  // so their own row exercises all four badges. Blocking leaves only the menu.
+  await must(world, world.tokens.operator, 'PUT', `/v1/principals/${String(viewer.id)}/role`, { role: 'operator' });
+  await must(world, viewer.token, 'PUT', `/v1/blocks/${String(peer.id)}`);
+
+  const measureRow = (row: Locator) => row.evaluate((element) => {
+    const name = element.querySelector<HTMLElement>('.ag-name > button');
+    const details = [...element.querySelectorAll<HTMLElement>('.member-details > *')];
+    const presence = element.querySelector<HTMLElement>('.member-details > .ag-status');
+    const menu = element.querySelector('.message-menu > .more-actions');
+    if (name === null || presence === null) throw new Error('The person needs a name and presence.');
+    const rowBox = element.getBoundingClientRect();
+    const nameBox = name.getBoundingClientRect();
+    const presenceBox = presence.getBoundingClientRect();
+    const menuBox = menu?.getBoundingClientRect();
+    const text = document.createRange();
+    text.selectNodeContents(name);
+    return {
+      nameLine: text.getBoundingClientRect().height <= Number.parseFloat(getComputedStyle(name).lineHeight) + 1,
+      truncated: name.scrollWidth > name.clientWidth && getComputedStyle(name).textOverflow === 'ellipsis',
+      belowName: presenceBox.top >= nameBox.bottom - 1,
+      sameLine: details.every((item) => {
+        const box = item.getBoundingClientRect();
+        return box.top < presenceBox.bottom && box.bottom > presenceBox.top;
+      }),
+      fitsRow: [name, ...details].every((item) => {
+        const box = item.getBoundingClientRect();
+        return box.left >= rowBox.left - 1 && box.right <= rowBox.right + 1 && box.bottom <= rowBox.bottom + 1;
+      }) && details.every((item) => item.scrollWidth <= item.clientWidth + 1),
+      hasDot: getComputedStyle(presence, '::before').content === '""',
+      clearsMenu: menuBox === undefined || nameBox.right <= menuBox.left + 1,
+      menuWidth: menuBox?.width ?? 0,
+      rowHeight: rowBox.height,
+    };
+  });
+  const twoLines = { nameLine: true, belowName: true, sameLine: true, fitsRow: true, hasDot: true, clearsMenu: true };
+
+  for (const [size, options, desktop] of [
+    ['1440×900', { viewport: { width: 1440, height: 900 } }, false],
+    ['1215×900 desktop layout', { viewport: { width: 1215, height: 900 } }, true],
+    [...phoneSizes[2], false],
+    [...phoneSizes[0], false],
+  ] as const) {
+    const { page } = await meet(options);
+    await useLayoutFont(page, world.appUrl, 'DejaVu Sans');
+    await page.goto(world.appUrl);
+    await (await credentialField(page)).fill(viewer.token);
+    await page.getByRole('button', { name: 'Use credential' }).click();
+    await page.getByRole('button', { name: 'Continue anyway' }).click();
+    await expect(statusLine(page)).toContainText('Connected');
+    if (desktop) await drawDesktopStrip(page, { origin: world.origin, account: viewer.name });
+    await openChannel(page, tag);
+    const members = page.getByRole('button', { name: 'Members', exact: true });
+    if (await members.getAttribute('aria-expanded') === 'false') await members.click();
+    const panel = page.getByRole('region', { name: 'Members list' });
+    const profileButton = { name: peer.name, exact: true };
+    const people = panel.locator('li.ag-person');
+    const row = people.filter({ has: page.getByRole('button', profileButton) });
+    await expect(row.locator('.ag-status')).toHaveText('offline');
+    await expect(row.locator('.member-details .identity-label')).toHaveText(['Manager', 'Approver']);
+    await expect(row.getByRole('button', { name: `Actions for ${peer.name}`, exact: true })).toBeVisible();
+    await expect(row.getByRole('button', { name: `Message ${peer.name}`, exact: true })).toHaveCount(0);
+    const peerGeometry = await measureRow(row);
+    expect(peerGeometry.truncated, `${size}: the long name ends in an ellipsis`).toBe(true);
+    expect.soft(peerGeometry, `${size}: the blocked peer's two lines fit beside its menu`).toMatchObject(twoLines);
+    if ('isMobile' in options) expect.soft(peerGeometry.menuWidth, `${size}: the menu has a full touch target`).toBeGreaterThanOrEqual(44);
+    await expect(row.getByTitle(peer.name, { exact: true })).toBeVisible();
+
+    const ownRow = people.filter({ has: page.getByRole('button', { name: viewer.name, exact: true }) });
+    await expect(ownRow.locator('.ag-status')).toHaveText('online');
+    await expect(ownRow.locator('.member-details .identity-label')).toHaveText(['You', 'Operator', 'Manager', 'Approver']);
+    await expect(ownRow.locator('.member-sessions')).toHaveCount(0);
+    const ownGeometry = await measureRow(ownRow);
+    expect.soft(ownGeometry, `${size}: all four badges and presence fit on one details line`).toMatchObject(twoLines);
+    if ('isMobile' in options) expect.soft(ownGeometry.rowHeight, `${size}: four badges fit within the phone row budget`).toBeLessThan(64);
+
+    const panelOverflow = await page.getByRole('complementary', { name: 'Members panel' })
+      .evaluate((element) => element.scrollWidth - element.clientWidth);
+    expect(panelOverflow, `${size}: the Members panel has no horizontal overflow`).toBeLessThanOrEqual(1);
+    await expectFits(page, `${size}: People panel`);
+
+    const directory = panel.getByRole('region', { name: 'Community members', exact: true });
+    const toggle = directory.getByRole('button', { name: 'Community members', exact: true });
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(directory.getByRole('list', { name: 'People', exact: true })).toBeHidden();
+    await expect(panel.getByRole('button', profileButton)).toHaveCount(1);
+    await toggle.press('Enter');
+    await expect(directory.getByRole('button', profileButton)).toBeVisible();
+    await page.close();
+  }
 });
 
 // Issue #2685: a long thread opens at its header, where the root and first

@@ -106,14 +106,14 @@ test.describe('saved server profiles', () => {
   });
 
   test('adds the second server, as another account, and the list shows both with their accounts', async () => {
-    await page.getByRole('button', { name: 'Servers' }).click();
+    await page.getByRole('button', { name: 'Manage servers' }).click();
     await page.getByLabel('Server address').fill(b.origin);
     page = await swap(browser, page, () => page.getByRole('button', { name: 'Continue' }).click());
     await expect(bar(page)).toContainText(hostB);
     await expect(bar(page)).toContainText('not signed in yet');
     await signIn(page, b.other.name, b.other.password);
     await expect(bar(page)).toContainText(b.other.name);
-    await page.getByRole('button', { name: 'Servers' }).click();
+    await page.getByRole('button', { name: 'Manage servers' }).click();
     const list = page.getByRole('region', { name: 'Servers' });
     await expect(list).toContainText(hostA);
     await expect(list).toContainText(a.member.name);
@@ -190,7 +190,7 @@ test.describe('saved server profiles', () => {
     // The proxy has the frame (and the answer) in hand before the switch.
     await expect.poll(() => proxyA.heldBytes()).toBeGreaterThan(before);
     await expect.poll(() => proxyA.heldText()).toContain('A-late-frame');
-    await page.getByRole('button', { name: 'Servers' }).click();
+    await page.getByRole('button', { name: 'Manage servers' }).click();
     page = await swap(browser, page, () => page.getByRole('button', { name: 'Switch to ' + hostB }).click());
     await expect(bar(page)).toContainText(hostB);
     await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
@@ -217,7 +217,7 @@ test.describe('saved server profiles', () => {
     const aId = ids.find((p) => p.origin === proxyA.origin)?.id ?? '';
     expect(/^[0-9a-f]{32}$/.test(bId), 'second profile has a 32-hex ID').toBe(true);
     expect(existsSync(join(userData, 'profiles', bId))).toBe(true);
-    await page.getByRole('button', { name: 'Servers' }).click();
+    await page.getByRole('button', { name: 'Manage servers' }).click();
     await page.getByRole('button', { name: `Remove ${hostB}…` }).click();
     await expect(page.getByRole('alertdialog')).toContainText('deletes its saved sign-in');
     expect(existsSync(join(userData, 'profiles', bId))).toBe(true);
@@ -250,7 +250,7 @@ test.describe('saved server profiles', () => {
     await expect(bar(page)).toContainText(hostA);
     await expect(await credentialField(page)).toBeVisible();
     // The reason and the Retry are in the server list.
-    await page.getByRole('button', { name: 'Servers' }).click();
+    await page.getByRole('button', { name: 'Manage servers' }).click();
     await expect(page.getByRole('status', { name: 'Sign-in storage' })).toContainText('You will sign in again next time');
     await page.getByRole('button', { name: 'Retry' }).click();
     await expect(page.getByRole('status', { name: 'Sign-in storage' })).toContainText('protects nothing');

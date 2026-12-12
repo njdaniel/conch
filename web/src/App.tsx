@@ -46,7 +46,7 @@ import { PasswordSettings } from './Settings';
 import { Setup } from './Setup';
 import { authReducer, initialAuth, keptAcross, operatorSession } from './state/auth';
 import { channelsReducer, initialChannels, type ChannelsAction } from './state/channels';
-import { connectionReducer } from './state/connection';
+import { connectionReducer, publishConnection } from './state/connection';
 import { ComposerAttachmentProvider, whisperNotice, type ComposerAttachmentContextValue } from './Composer';
 import { clearStored, forgetChannelStored, loadStored, pruneStored, saveDrafts, storedAudience, type StoredTarget } from './state/draftStore';
 import { draftFor, draftsReducer, initialDrafts, initialTargets, targetFor, targetsReducer, type Target, type TargetAction } from './state/drafts';
@@ -144,6 +144,16 @@ export function App({ origin }: { readonly origin: string }) {
 function Session({ origin, onRestart }: { readonly origin: string; readonly onRestart: () => void }) {
   const [auth, dispatchAuth] = useReducer(authReducer, undefined, () => initialAuth(api.hasToken()));
   const [connection, dispatchConnection] = useReducer(connectionReducer, 'signedOut');
+  // The desktop server rail shows it on the active server's entry (#2725).
+  useEffect(() => {
+    publishConnection(connection);
+  }, [connection]);
+  useEffect(
+    () => () => {
+      publishConnection(null);
+    },
+    [],
+  );
   const [channels, dispatchChannelsRaw] = useReducer(channelsReducer, initialChannels);
   const [chat, dispatchRaw] = useReducer(chatReducer, initialChat);
   const [lastPosts, setLastPosts] = useState<ReadonlyMap<number, ReadonlyMap<number, Pick<MessageV2, 'id' | 'created_at'>>>>(new Map());

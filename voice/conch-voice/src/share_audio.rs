@@ -295,6 +295,15 @@ pub struct ShareAudio<R: RoomHandle> {
 }
 
 impl<R: RoomHandle> ShareAudio<R> {
+    /// A running test share whose capture shutdown waits for the session's timeout.
+    #[cfg(test)]
+    pub(crate) fn with_unresponsive_capture() -> Self {
+        let mut share = Self::new(ShareSource::Unsupported);
+        share.engine = Some(Engine::unresponsive());
+        share.set(Status::Running(Report::Sources(1)));
+        share
+    }
+
     /// Nothing asked for, not muted.
     #[must_use]
     pub fn new(source: ShareSource) -> Self {

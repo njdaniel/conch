@@ -40,9 +40,9 @@ export function clock(when: string | number): string {
   return timeOf(when);
 }
 
-// newestSent: the id of the viewer's newest message among those shown, when it
-// is one sent from this page and confirmed; null otherwise. "Sent" shows under
-// that one only, not under every message (F26).
+// newestSent: the id of the viewer's newest message in the channel feed, when
+// it is one sent from this page and confirmed; null otherwise. The feed and
+// thread share this choice so "Sent" shows only once (F26, #2711).
 export function newestSent(messages: readonly MessageV2[], viewer: number, sentIds: ReadonlySet<number>): number | null {
   let newest: MessageV2 | null = null;
   for (const message of messages) {
@@ -325,9 +325,9 @@ function ShownMessage({
   const [menuOpen, setMenuOpen] = useState(false);
   const openers = useOpeners(items.length > 0, () => {
     setMenuOpen(true);
-  }, { row: 'li[data-message-id], .thread-view' });
+  }, { row: 'li[data-message-id], .thread-view', skip: '.reaction-pair' });
   const named = approval === null && editor === undefined && mentions(message.body, people.get(viewer)?.name ?? '');
-  const classes = ['message', ...(highlighted ? ['message-linked'] : []), ...(cont ? ['cont'] : []), ...(named ? ['mentions-you'] : []), ...(items.length > 0 ? ['has-actions'] : []), ...(editor === undefined ? [] : ['editing'])];
+  const classes = ['message', ...(message.removed === true ? ['removed'] : []), ...(highlighted ? ['message-linked'] : []), ...(cont ? ['cont'] : []), ...(named ? ['mentions-you'] : []), ...(items.length > 0 ? ['has-actions'] : []), ...(editor === undefined ? [] : ['editing'])];
   return (
     <li ref={row} className={classes.join(' ')} data-message-id={message.id} tabIndex={stop ? 0 : -1} aria-description={hasReactionControls && reactionNavigation ? "Use Right Arrow for reaction controls; Left and Right Arrow move between them, Escape returns to the message." : undefined} {...(context === undefined ? {} : { 'aria-describedby': `reply-context-${String(message.id)}` })} {...openers}>
       {named ? <span className="vh">Mentions you. </span> : null}
@@ -346,7 +346,7 @@ function ShownMessage({
         interactive={message.removed !== true && !cont}
         onCardDisappear={() => { row.current?.focus(); }}
         badge={message.audience === undefined ? null : audienceLabel(message.audience, viewer, nets)}
-        tag={sent ? 'Sent' : null}
+        tag={sent && message.removed !== true ? 'Sent' : null}
       >
         {(message.removed === true ? null : editor) ?? (approval === null ? (
           <>
@@ -527,7 +527,7 @@ function threadInView(pane: HTMLElement, scroller: HTMLElement): { readonly part
   return null;
 }
 
-function ThreadView({ highlightedId, onJumped, rootId, root, chat, channel, live, archived, announcementOnly, people: known, nets, viewer, draft, onDraft, onClose, onReplySend, onRetrySend, onDismissSend, onUnauthorized, onEditLast, editorFor, notices }: {
+function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, channel, live, archived, announcementOnly, people: known, nets, viewer, draft, onDraft, onClose, onReplySend, onRetrySend, onDismissSend, onUnauthorized, onEditLast, editorFor, notices }: {
   readonly highlightedId: number | null;
   readonly onJumped?: () => void;
   readonly notices: ReadonlyMap<number, string>;
@@ -536,6 +536,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, channel, live
   readonly rootId: number;
   readonly root: MessageV2 | undefined;
   readonly chat: ChannelChat;
+  readonly sentMark: number | null;
   readonly channel: string;
   readonly live: LiveStatus;
   // The channel is archived (issue #844): the thread reads, and takes no reply.
@@ -613,7 +614,6 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, channel, live
     if (held === undefined || isLater(message, held)) byId.set(message.id, safe(message));
   }
   const messages = [...byId.values()].sort((a, b) => a.id - b.id);
-  const sentMark = newestSent(messages, viewer, chat.sentIds);
   const threadAuthors = useMemo(() => [...new Set(messages.filter((m) => m.guest_author === undefined).map((m) => m.author_id))], [messages]);
   const people = useAuthorNames(channel, threadAuthors, known, onUnauthorized);
   const rootMessage = byId.get(rootId);
@@ -759,7 +759,11 @@ function messagesBelow(log: HTMLElement): number {
   const below = rows.length - lo;
   if (below > 0) return below;
   // The newest message can start on screen but extend well below it.
-  const end = newestEnd(log);
+  // A reaction update can extend an already visible message. Stop at the
+  // reaction bar so it doesn't add a Jump to latest row that moves the chip
+  // when the reader scrolls it into view to tap.
+  const reactions = rows[rows.length - 1]?.querySelector(':scope > .reaction-controls > .reactions');
+  const end = reactions?.getBoundingClientRect().top ?? newestEnd(log);
   return end !== null && end > bottom + 1 ? 1 : 0;
 }
 
@@ -1422,6 +1426,7 @@ export function Conversation({
       rootId={openThread}
       root={chat.byId.get(openThread)}
       chat={chat}
+      sentMark={sentMark}
       channel={channel}
       live={live}
       archived={archived}
@@ -1763,6 +1768,7 @@ export function Conversation({
           {shown.map((message, i) => {
             const before = shown[i - 1];
             const startsDay = !sameLocalDay(before?.created_at, message.created_at);
+            const sentInThread = threadAnchor !== null && (message.id === openThread || message.thread_root_id === openThread);
             return <Fragment key={message.id}>
               {startsDay ? <DayDivider at={message.created_at} /> : null}
               {message.id === unreadId ? (
@@ -1782,7 +1788,7 @@ export function Conversation({
                 nets={nets}
                 viewer={viewer}
                 channel={channel}
-                sent={message.id === sentMark}
+                sent={message.id === sentMark && !sentInThread}
                 cont={!startsDay && message.id !== unreadId && continues(before, message)}
                 onUnauthorized={onUnauthorized}
                 onReply={openFrom}

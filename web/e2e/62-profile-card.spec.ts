@@ -46,7 +46,7 @@ async function ownerIn(page: Page, world: World): Promise<void> {
 }
 
 async function openMembers(page: Page): Promise<Locator> {
-  const toggle = page.getByRole('button', { name: 'Members' });
+  const toggle = page.getByRole('button', { name: 'Members', exact: true });
   if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
   const panel = page.getByRole('region', { name: 'Members list' });
   await expect(panel).toBeVisible();

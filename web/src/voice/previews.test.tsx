@@ -108,7 +108,7 @@ describe('the stream tile', () => {
     const watch = vi.fn();
     render(<StreamPreview client={t.client} principal={8} name="bea" quality="1080p · 30 fps" preview onWatch={watch} />);
     const tile = screen.getByRole('region', { name: "bea's stream" });
-    expect(tile.textContent).toContain('bea · LIVE · 1080p · 30 fps');
+    expect(tile.textContent).toContain('bea · LIVE · Requested: 1080p · 30 fps');
     const video = within(tile).getByLabelText<HTMLVideoElement>("Preview of bea's screen");
     expect(video.muted).toBe(true);
     expect(tile.querySelector('audio')).toBeNull();

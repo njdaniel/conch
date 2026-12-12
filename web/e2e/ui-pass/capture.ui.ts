@@ -7,7 +7,8 @@
 // People and sizes:
 // - alice: a desktop browser, 1440×900;
 // - bob: a phone, 390×844;
-// - carol: 1215×900 with the desktop presentation and strip (drawDesktopStrip).
+// - carol: 1215×900 with the desktop presentation, strip (drawDesktopStrip) and,
+//   from the lobby on, the server rail with two servers (drawDesktopRail).
 //   The packaged app's own voice needs the Rust helper, so the capture runs
 //   the desktop layout in Chromium with browser voice.
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -21,7 +22,7 @@ import {
 import { history, post, reply } from '../api';
 import { toneFile } from '../tone';
 import {
-  accountPassword, closeAll, credentialField, drawDesktopStrip, expect, messages, openChannel, rememberPushToTalk,
+  accountPassword, closeAll, credentialField, drawDesktopRail, drawDesktopStrip, expect, messages, openChannel, openCommunityMembers, rememberPushToTalk,
   say, showView, signInWithPassword, test,
 } from '../fixtures';
 import { enter, inbound, joinVoice, keepConnections, leave, leaveVoice, type Someone } from '../people';
@@ -95,6 +96,7 @@ async function openDm(page: Page, peer: string): Promise<void> {
   await expect(inbox(page).getByLabel('Who can message me')).toHaveValue('everyone');
   const members = page.getByRole('button', { name: 'Members', exact: true });
   if ((await members.getAttribute('aria-expanded')) === 'false') await members.click();
+  await openCommunityMembers(page);
   await messageButton(page, peer).click();
   await expect(dm(page, peer)).toBeVisible();
 }
@@ -264,6 +266,32 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
     }
     await shoot('lobby', 'Signed in, channel open, nobody in voice.');
 
+    // Issue #2725: the desktop app's server rail, with two saved servers,
+    // collapsed and with names shown. It stays drawn for carol's later shots,
+    // as it is in the app.
+    if (carol !== undefined && await step('carol draws the server rail with two servers', async () => {
+      await drawDesktopRail(carol.page, [
+        { label: new URL(vw.origin).host, account: carol.member.name, active: true, signIn: 'kept' },
+        { label: 'home.example.org', account: 'carol', active: false, signIn: 'this-run' },
+      ]);
+    })) {
+      await shoot('server-rail', 'The desktop server rail with two saved servers, collapsed.', ['carol']);
+      const rail = carol.page.getByRole('navigation', { name: 'Servers' });
+      if (await step('carol hovers the second server', async () => {
+        await rail.getByRole('button', { name: 'home.example.org — carol' }).hover();
+        await expect(rail.locator('.desktop-rail-card')).toContainText('Signed in until the app closes');
+      })) await shoot('server-rail-hover', 'Hovering a collapsed rail entry shows its name, account and sign-in state.', ['carol']);
+      if (await step('carol shows the server names', async () => {
+        await rail.getByRole('button', { name: 'Show server names' }).click();
+        await expect(rail).toHaveClass(/\bexpanded\b/);
+      })) {
+        await shoot('server-rail-expanded', 'The desktop server rail with names, accounts and sign-in states shown.', ['carol']);
+        await step('carol hides the server names', async () => {
+          await rail.getByRole('button', { name: 'Hide server names' }).click();
+        });
+      }
+    }
+
     if (flows.has('chat')) {
       const root = 'The release notes are ready for review.';
       const reply = 'I checked the screenshots. They are ready to share.';
@@ -406,6 +434,7 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
         const preference = inbox(page).getByLabel('Who can message me');
         await expect(preference).toHaveValue('everyone');
         await showInViewport(preference);
+        await openCommunityMembers(page);
         await showInViewport(messageButton(page, 'alice'));
       }, ['carol']);
       await capture('dm-inbox', 'Carol’s Direct messages section after password sign-in.',

@@ -32,7 +32,7 @@
 // The profile shows a notice when a sign-in covered by this cleanup cannot
 // be confirmed ended at the server. Each outcome is one fixed log line.
 import type { MainLog } from '../diagnostics.ts';
-import type { CompatView, ProfileAddResult, ProfileNotice, ProfilesView, ProfileSwitchOptions, ProfileSwitchRefusal, ProfileView, ShareSoundChoice, SignOutOutcome, StorageStatus } from '../../../web/src/platform/desktop/bridge.ts';
+import type { CompatView, ProfileAddResult, ProfileNotice, ProfileSignIn, ProfilesView, ProfileSwitchOptions, ProfileSwitchRefusal, ProfileView, ShareSoundChoice, SignOutOutcome, StorageStatus } from '../../../web/src/platform/desktop/bridge.ts';
 import type { OperationId } from '../../../web/src/platform/operations.ts';
 import { parseServerAddress } from '../api/origin.ts';
 import { judge, permits, REQUIRED_FAMILIES, type CompatPolicy, type HealthResult, type Verdict } from '../compat.ts';
@@ -227,6 +227,14 @@ export class ProfilesService {
   // background restore that retries it.
   #unreachable: number | null = null;
   #retrying: { readonly activation: Activation; readonly generation: number; attempt: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
+  // The server rail's "kept" (issue #2725): the last answer of vault.has for
+  // each profile, which never decrypts, and the check in flight, if any.
+  // checkedView refreshes it; a put that stored or a purge that removed sets
+  // it at once. Display metadata only: nothing reads or keeps a sign-in by it.
+  readonly #inVault = new Map<string, boolean>();
+  #checking: Promise<void> | null = null;
+  // Counts the puts and purges that set #inVault themselves.
+  #vaultMarks = 0;
 
   constructor(deps: ProfilesDeps) {
     this.#deps = deps;
@@ -730,6 +738,8 @@ export class ProfilesService {
     const r = await within(this.#deps.vault.remove(id), this.#deps.vaultBoundMs ?? VAULT_BOUND_MS);
     if (r.done && r.value.kind === 'removed') {
       this.#signedOut.delete(id);
+      this.#vaultMarks++;
+      this.#inVault.set(id, false);
       return true;
     }
     this.#deps.log('conch-desktop: could not delete a profile vault entry', { ring: true });
@@ -756,7 +766,62 @@ export class ProfilesService {
       origin: p.origin,
       account: p.principal === null ? null : p.principal.name,
       active: p.id === active,
+      signIn: this.#signInOf(p.id, active),
     };
+  }
+
+  // signInOf is the rail's word for a profile's sign-in (issue #2725), from
+  // what main already holds and the last vault.has answer: nothing is read,
+  // decrypted or asked here. The compatibility verdict and an unanswered
+  // server are known only for the window in force, so only the active
+  // profile can be paused or unreachable. A held sign-in is this run's, even
+  // with an entry in the vault (a keep that has not landed); an entry the
+  // person signed out of, or one the sweep of #2217 is ending, is not kept.
+  #signInOf(id: string, active: string | null): ProfileSignIn {
+    const current = id === active ? this.#switcher.current : null;
+    if (current !== null) {
+      if (this.#verdict?.state === 'unsupported') return 'paused';
+      if (this.#verdict?.state === 'unreachable') return 'unreachable';
+      if (current.token() === null && this.#unreachable !== null && this.#unreachable === this.#activationGeneration) return 'unreachable';
+      if (this.windowOnlyOperator()) return 'window-only';
+    }
+    if (this.#held.has(id)) return 'this-run';
+    if (this.#inVault.get(id) === true && !this.#signedOut.has(id) && !this.#sweeping.has(id) && !this.#unended.has(id)) return 'kept';
+    if (current !== null && current.token() !== null) return 'window-only';
+    return 'signed-out';
+  }
+
+  // checkedView is view() after asking the vault, for each saved profile,
+  // whether it has an entry a read could open (vault.has: the same path checks
+  // as a read, and never a decrypt). The rail polls it (the profiles call).
+  // One check at a time: a poll that comes while one runs waits for it. Each
+  // answer is bounded; one that does not come in time leaves the last answer.
+  // An entry the sweep of #2217 is ending is not asked about.
+  async checkedView(): Promise<ProfilesView> {
+    if (this.#checking === null) {
+      const run: Promise<void> = this.#checkVault().finally(() => {
+        if (this.#checking === run) this.#checking = null;
+      });
+      this.#checking = run;
+    }
+    await this.#checking;
+    return this.view();
+  }
+
+  async #checkVault(): Promise<void> {
+    const { store, vault } = this.#deps;
+    if (store.corrupt) return;
+    const bound = this.#deps.vaultBoundMs ?? VAULT_BOUND_MS;
+    // A put or purge that lands meanwhile knows better than a read that may
+    // have come before it: its answer stands.
+    const marks = this.#vaultMarks;
+    await Promise.all(
+      store.list().map(async ({ id }) => {
+        if (this.#sweeping.has(id)) return;
+        const r = await within(vault.has(id), bound);
+        if (r.done && this.#vaultMarks === marks && store.get(id) !== undefined) this.#inVault.set(id, r.value);
+      }),
+    );
   }
 
   // findByOrigin is every saved profile for a canonical origin, in list order:
@@ -975,6 +1040,7 @@ export class ProfilesService {
     this.#signedOut.add(id);
     if (!(await this.#purge(id))) return false;
     this.#signedOut.delete(id);
+    this.#inVault.delete(id);
     return store.remove(id).catch(() => false);
   }
 
@@ -1362,6 +1428,10 @@ export class ProfilesService {
 
   async #put(id: string, token: string): Promise<PutResult | { readonly kind: 'failed' }> {
     const r = await within(this.#deps.vault.put(id, token).catch((): { readonly kind: 'failed' } => ({ kind: 'failed' })), this.#deps.vaultBoundMs ?? VAULT_BOUND_MS);
+    if (r.done && r.value.kind === 'stored') {
+      this.#vaultMarks++;
+      this.#inVault.set(id, true);
+    }
     return r.done ? r.value : { kind: 'failed' };
   }
 

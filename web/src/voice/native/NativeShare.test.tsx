@@ -502,7 +502,7 @@ describe('the others’ streams', () => {
     const t = fake();
     tiles(t.companion, presenceWith(2));
     const tile = screen.getByRole('region', { name: "Ada's stream" });
-    expect(tile.textContent).toContain('Ada · LIVE · 720p · 30 fps · with sound');
+    expect(tile.textContent).toContain('Ada · LIVE · Requested: 720p · 30 fps · with sound');
     expect(tile.querySelector('video')).toBeNull();
     expect(t.previewStream).not.toHaveBeenCalled();
     fireEvent.click(within(tile).getByRole('button', { name: 'Watch stream' }));
