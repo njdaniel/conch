@@ -15,7 +15,7 @@ import { createChannelResponseV1, type CreateChannelRequestV1 } from '../src/sch
 import { createCredentialResponseV1, createPrincipalResponse, type CreateCredentialRequestV1, type CreatePrincipalRequest } from '../src/schema/credential';
 import { permissionsResponseV1, type PutPermissionsRequestV1 } from '../src/schema/permission';
 import { post } from './api';
-import { expect, expectFits, openChannel, signIn, test } from './fixtures';
+import { expect, expectFits, openChannel, openCommunityMembers, signIn, test } from './fixtures';
 import { call, ok, type World } from './world';
 
 const sizes: readonly (readonly [string, BrowserContextOptions, boolean])[] = [
@@ -57,7 +57,7 @@ async function memberCell(world: World, granted: boolean): Promise<void> {
 }
 
 async function openMembers(page: Page): Promise<Locator> {
-  const toggle = page.getByRole('button', { name: 'Members' });
+  const toggle = page.getByRole('button', { name: 'Members', exact: true });
   if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
   const list = page.getByRole('region', { name: 'Members list' });
   await expect(list).toBeVisible();
@@ -81,7 +81,8 @@ for (const [size, options, phone] of sizes) {
       await signIn(page, world, alice.token, alice.name);
       await openChannel(page, withAlice);
       const panel = await openMembers(page);
-      const people = panel.getByRole('list', { name: 'People' });
+      const directory = await openCommunityMembers(panel);
+      const people = directory.getByRole('list', { name: 'People' });
       const row = (name: string) => people.getByRole('listitem').filter({ hasText: name });
       // With the directory on, she sees everyone, bob included, and nothing about scope.
       await expect(row(bob.name)).toBeVisible();
@@ -113,7 +114,8 @@ for (const [size, options, phone] of sizes) {
       // Back on, and the panel widens again, still without a reload.
       await memberCell(world, true);
       const again = await openMembers(page);
-      await expect(again.getByRole('list', { name: 'People' }).getByRole('listitem').filter({ hasText: bob.name })).toBeVisible();
+      const reopened = await openCommunityMembers(again);
+      await expect(reopened.getByRole('list', { name: 'People' }).getByRole('listitem').filter({ hasText: bob.name })).toBeVisible();
       await expect(again.getByText(scopeLine)).toHaveCount(0);
       expect(await page.evaluate(() => document.body.dataset['kept']), 'the page reloaded').toBe('yes');
     } finally {

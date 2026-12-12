@@ -14,7 +14,7 @@ import { channelDirectoryResponseV1, createChannelResponseV1, listChannelsRespon
 import { createCredentialResponseV1, createPrincipalResponse, type CreateCredentialRequestV1, type CreatePrincipalRequest } from '../src/schema/credential';
 import { serverMembersResponseV1 } from '../src/schema/principal';
 import { post } from './api';
-import { channelButton, expect, expectFits, showView, signIn, statusLine, test } from './fixtures';
+import { channelButton, expect, expectFits, openCommunityMembers, showView, signIn, statusLine, test } from './fixtures';
 import { watchTraffic } from './watch';
 import { call, ok, type World } from './world';
 
@@ -53,7 +53,7 @@ const directoryOf = async (world: World, token: string) => (await ok(world, toke
 const listOf = async (world: World, token: string) => (await ok(world, token, 'GET', '/v1/channels', listChannelsResponse)).channels.map((c) => c.name);
 
 async function openMembers(page: Page): Promise<Locator> {
-  const toggle = page.getByRole('button', { name: 'Members' });
+  const toggle = page.getByRole('button', { name: 'Members', exact: true });
   if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
   const list = page.getByRole('region', { name: 'Members list' });
   await expect(list).toBeVisible();
@@ -105,7 +105,7 @@ for (const [size, options, phone] of sizes) {
     // The community panel: the owner is listed, the newcomer is "You", and an
     // agent is marked as one. The directory lists no one else.
     const people = await openMembers(page);
-    const community = people.getByRole('list', { name: 'People' });
+    const community = (await openCommunityMembers(people)).getByRole('list', { name: 'People' });
     await expect(community.getByRole('listitem').filter({ hasText: owner.name })).toBeVisible();
     const self = community.getByRole('listitem').filter({ hasText: newcomer.name });
     await expect(self.getByText('You')).toBeVisible();

@@ -98,7 +98,7 @@ for (const hiding of [true, false]) {
       await channelButton(watcher.page, a).click();
       const roster = async () => {
         const panel = watcher.page.getByRole('region', { name: 'Members list' });
-        if (!(await panel.isVisible())) await watcher.page.getByRole('button', { name: 'Members' }).click();
+        if (!(await panel.isVisible())) await watcher.page.getByRole('button', { name: 'Members', exact: true }).click();
         return panel;
       };
       const people = await roster();

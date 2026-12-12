@@ -55,7 +55,7 @@ for (const [size, options, phone] of sizes) {
     await channelButton(page, channel).click();
     if (phone) {
       await showView(page, 'Chat');
-      const members = page.getByRole('button', { name: 'Members' });
+      const members = page.getByRole('button', { name: 'Members', exact: true });
       if ((await members.getAttribute('aria-expanded')) !== 'true') await members.tap();
     }
     const row = memberRow(page, name);

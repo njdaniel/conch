@@ -297,7 +297,7 @@ for (const [size, options] of phones) {
     await expect(settings).toBeFocused();
 
     // The members panel starts closed on a narrow screen.
-    const members = page.getByRole('button', { name: 'Members' });
+    const members = page.getByRole('button', { name: 'Members', exact: true });
     await expect(members).toHaveAttribute('aria-expanded', 'false');
     await members.tap();
     await expect(page.getByRole('region', { name: 'Members list' })).toBeVisible();
@@ -448,7 +448,7 @@ for (const [size, options] of phones) {
     await expect(page.getByLabel('To:')).toBeVisible();
 
     for (const [what, target] of [
-      ['Members', page.getByRole('button', { name: 'Members' })],
+      ['Members', page.getByRole('button', { name: 'Members', exact: true })],
       ['Settings', page.getByRole('button', { name: 'Settings' })],
       ['Invite someone', page.getByRole('region', { name: 'Invites' }).getByRole('button', { name: 'Invite someone' })],
       ['the audience select', page.getByLabel('To:')],

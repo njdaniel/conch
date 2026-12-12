@@ -318,7 +318,9 @@ describe('the community member panel', () => {
   const bot: ServerMemberV1 = { id: 3, kind: 'agent', name: 'builder', created_at: at };
 
   function panel(ids = '1') {
-    return render(<CommunityMembers viewer={2} channelIds={ids} directoryTick={0} onUnauthorized={() => seen.unauthorized++} />);
+    const view = render(<CommunityMembers viewer={2} channelIds={ids} directoryTick={0} onUnauthorized={() => seen.unauthorized++} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Community members' }));
+    return view;
   }
 
   it('lists every member the server sent, marks agents and shows roles, with no guests and no counts', async () => {
@@ -332,7 +334,7 @@ describe('the community member panel', () => {
     expect(within(items[1] as HTMLElement).queryByText('Operator')).toBeNull();
     // Member is the absence of a standing mark, not another badge.
     expect(within(items[1] as HTMLElement).queryByText('Member')).toBeNull();
-    // The section is named by its heading; the list is its own, "People".
+    // The section is named by its disclosure heading; the list is its own, "People".
     expect(screen.getByRole('region', { name: 'Community members' })).toBeDefined();
     expect(screen.queryByRole('list', { name: 'Community members' })).toBeNull();
     expect(within(items[2] as HTMLElement).getByText('Agent')).toBeDefined();

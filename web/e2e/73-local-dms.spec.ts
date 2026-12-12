@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 import { createChannelResponse, listChannelsResponse, redeemInviteResponseV1, whoAmIResponseV1, type CreateChannelRequest, type ListChannelsResponse, type RedeemInviteRequestV2 } from '../src/schema/generated';
 import { makeMemberLink } from './api';
-import { accountPassword, channelButton, drawDesktopStrip, expect, expectFits, mainNav, openChannel, phones, showView, signIn, signInWithPassword, statusLine, test } from './fixtures';
+import { accountPassword, channelButton, drawDesktopStrip, expect, expectFits, mainNav, openChannel, openCommunityMembers, phones, showView, signIn, signInWithPassword, statusLine, test } from './fixtures';
 import { call, ok, repoRoot, safePath } from './world';
 
 const dmInbox = (page: Page) => page.getByRole('navigation', { name: 'Direct messages' });
@@ -21,8 +21,8 @@ const dmLiveTimeout = 8_000;
 async function messageFromMembers(page: Page, peer: string): Promise<void> {
   const members = page.getByRole('button', { name: 'Members', exact: true });
   if ((await members.getAttribute('aria-expanded')) === 'false') await members.click();
-  await page.getByRole('region', { name: 'Community members', exact: true })
-    .getByRole('button', { name: `Message ${peer}`, exact: true }).click();
+  const directory = await openCommunityMembers(page);
+  await directory.getByRole('button', { name: `Message ${peer}`, exact: true }).click();
 }
 
 async function sendDM(page: Page, peer: string, body: string): Promise<void> {
@@ -59,12 +59,12 @@ async function expectHistory(page: Page, peer: string, bodies: readonly string[]
   }
 }
 
-test('#2702 the Message button fits in both member lists at the audit sizes, as tall as rows on main', async ({ meet, secrets, world }) => {
+test('#2702 the Message button fits in both member lists at the audit sizes without changing row height', async ({ meet, secrets, world }) => {
   const room = `member-dm-${Date.now().toString(36)}`;
   const name = `${room}-viewer`;
   const peer = `${room}-${'w'.repeat(60)}`;
-  // A short name, as the audit's bob: on a desktop its row is one line,
-  // Message or not, as on main, whose rows keep the same space for it.
+  // A short name, as the audit's bob: its presence keeps its own line
+  // when Message arrives, just as on the row with the long name.
   const short = `s${Date.now().toString(36).slice(-3)}`;
   await ok(world, world.tokens.operator, 'POST', '/v0/channels', createChannelResponse, { name: room });
   const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: 3, landing_channels: [room] });
@@ -107,7 +107,7 @@ test('#2702 the Message button fits in both member lists at the audit sizes, as 
     if ((await members.getAttribute('aria-expanded')) === 'false') await members.click();
     const panel = page.getByRole('region', { name: 'Members list' });
     const channelPeople = panel.getByRole('list', { name: /^(Online|Offline) — / });
-    const communityPeople = panel.getByRole('region', { name: 'Community members', exact: true });
+    const communityPeople = await openCommunityMembers(panel);
     const profileButton = page.getByRole('button', { name: peer, exact: true });
     const row = channelPeople.getByRole('listitem').filter({ has: profileButton });
     const message = row.getByRole('button', { name: `Message ${peer}`, exact: true });
@@ -115,16 +115,11 @@ test('#2702 the Message button fits in both member lists at the audit sizes, as 
     await expect(row.locator('[data-identity="manager"]')).toBeVisible();
     await expect(message).toHaveCount(0);
     const detailPositions = () => row.evaluate((element) => {
-      const rowLeft = element.getBoundingClientRect().left;
-      let rightEdge = rowLeft;
-      let line = 0;
-      const items = element.querySelectorAll(':scope > :is(.avatar, .profile-card-disclosure), :scope > .member-details > *');
-      return [...items].flatMap((item) => {
-        const { left, right } = item.getBoundingClientRect();
-        // A wrapped flex item starts to the left of the preceding item's end.
-        if (left < rightEdge) line += 1;
-        rightEdge = right;
-        return item.matches('.ag-status, .identity-mark') ? [{ line, left: Math.round(left - rowLeft) }] : [];
+      const rowBox = element.getBoundingClientRect();
+      return [...element.querySelectorAll(':scope > .member-details > *')].map((item) => {
+        const { left, top } = item.getBoundingClientRect();
+        // Measure from the row so scrolling the panel leaves these distances unchanged.
+        return { top: Math.round(top - rowBox.top), left: Math.round(left - rowBox.left) };
       });
     });
     // Where things sit up and down (issue #2702): each member row's top and
@@ -146,22 +141,18 @@ test('#2702 the Message button fits in both member lists at the audit sizes, as 
     });
     await row.getByRole('button', { name: peer, exact: true }).click();
     await expect(card).toBeVisible();
-    // The short-named row's presence and badges share its name's line.
+    // The short-named row's presence keeps a line below the name.
     const shortRow = channelPeople.getByRole('listitem').filter({ has: page.getByRole('button', { name: short, exact: true }) });
-    const oneLine = () => shortRow.evaluate((element) => {
-      const name = element.querySelector(':scope > .profile-card-disclosure');
-      const details = [...element.querySelectorAll(':scope > .member-details > *')];
-      if (name === null || details.length === 0) throw new Error('the short-named row has no name or details');
-      const { top, bottom } = name.getBoundingClientRect();
-      return details.every((item) => {
-        const box = item.getBoundingClientRect();
-        return box.top < bottom && box.bottom > top;
-      });
+    const detailBelowName = () => shortRow.evaluate((element) => {
+      const name = element.querySelector('.ag-name > button');
+      const details = element.querySelector(':scope > .member-details');
+      if (name === null || details === null) throw new Error('the short-named row has no name or details');
+      return details.getBoundingClientRect().top >= name.getBoundingClientRect().bottom;
     });
     const before = await detailPositions();
     const verticalBefore = await vertical();
     expect(verticalBefore.card, `${size}: the profile card is open`).not.toBeNull();
-    if (!('isMobile' in options)) expect(await oneLine(), `${size}: a short-named row is one line while the inbox loads`).toBe(true);
+    expect(await detailBelowName(), `${size}: the short-named row has a detail line while the inbox loads`).toBe(true);
     const failed = page.waitForResponse((response) => response.url().includes('/v1/dms/snapshot') && response.status() === 503);
     releaseSnapshot();
     await failed;
@@ -183,7 +174,7 @@ test('#2702 the Message button fits in both member lists at the audit sizes, as 
       await button.click({ trial: true });
     }
     expect(await detailPositions(), `${size}: presence and badges keep their position within the row`).toEqual(before);
-    if (!('isMobile' in options)) expect(await oneLine(), `${size}: a short-named row is still one line with Message`).toBe(true);
+    expect(await detailBelowName(), `${size}: the short-named row still has a detail line with Message`).toBe(true);
     // Message's fixed width holds its icon in either font.
     for (const button of await channelPeople.getByRole('button', { name: /^Message / }).all()) {
       const clipped = await button.evaluate((element) => element.scrollWidth - element.clientWidth);
