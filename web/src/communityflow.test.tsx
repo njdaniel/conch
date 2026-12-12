@@ -172,6 +172,10 @@ describe('a member’s page', () => {
 
   it('lists the community in its panel with the agent marked, beside the channel’s own people', async () => {
     render(<App origin={origin} />);
+    const toggle = await screen.findByRole('button', { name: 'Community members' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('list', { name: 'People' })).toBeNull();
+    fireEvent.click(toggle);
     const list = await screen.findByRole('list', { name: 'People' });
     const items = within(list).getAllByRole('listitem');
     expect(items.map((li) => li.querySelector('.community-name')?.textContent)).toEqual(['nick', 'ada', 'builder']);

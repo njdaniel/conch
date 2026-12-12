@@ -293,6 +293,7 @@ describe('the list', () => {
     window.location.hash = '#/c/channel-a';
     render(<App origin={origin} />);
     const region = await screen.findByRole('region', { name: 'Members list' });
+    fireEvent.click(within(region).getByRole('button', { name: 'Community members' }));
     await within(region).findByRole('list', { name: 'People' });
     expect(within(region).queryByText('Owner')).toBeNull();
     expect(within(rowOf(region, 'operator-1')).getByText('Operator')).toBeTruthy();
@@ -1294,6 +1295,7 @@ describe('what a person issued to others', () => {
     const props = { channelIds: '1', onUnauthorized: () => undefined };
     const shown = render(<CommunityMembers viewer={owner.id} who={owner} origin={origin} {...props} />);
     const region = await screen.findByRole('region', { name: 'Community members' });
+    fireEvent.click(within(region).getByRole('button', { name: 'Community members' }));
     await within(region).findByRole('list', { name: 'People' });
     await disableOperator(region);
     await waitFor(() => {
@@ -1319,6 +1321,7 @@ describe('what a person issued to others', () => {
     const props = { channelIds: '1', onUnauthorized: () => undefined };
     const shown = render(<CommunityMembers viewer={owner.id} who={owner} origin={origin} {...props} />);
     const region = await screen.findByRole('region', { name: 'Community members' });
+    fireEvent.click(within(region).getByRole('button', { name: 'Community members' }));
     await within(region).findByRole('list', { name: 'People' });
     await disableOperator(region);
     await within(region).findByRole('region', { name: 'Issued to others by operators' });

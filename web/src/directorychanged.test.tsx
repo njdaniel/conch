@@ -98,6 +98,7 @@ async function openChat(): Promise<FakeSocket> {
   await waitFor(() => {
     expect(screen.getByLabelText<HTMLTextAreaElement>('Message #general').disabled).toBe(false);
   });
+  fireEvent.click(await screen.findByRole('button', { name: 'Community members' }));
   await screen.findByRole('list', { name: 'People' });
   const events = eventsSockets()[0];
   if (events === undefined) throw new Error('no events socket');

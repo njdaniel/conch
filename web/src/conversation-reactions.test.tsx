@@ -109,6 +109,33 @@ it('offers Add reaction and Reply in the message menu without rendering an empty
   expect(document.activeElement).toBe(button);
 });
 
+it('counts clipped message text in Jump to latest without counting its reaction bar', async () => {
+  vi.mocked(api.readReactions).mockResolvedValue({
+    ok: true,
+    value: { summaries: [{
+      schema: 'conch.reaction_summary.v1', channel_id: 7, message_id: 1,
+      as_of: at, reactions: [{ emoji: '👍', count: 1, me: false }],
+    }] },
+  });
+  render(view([by(1, 2)]));
+  const chip = await screen.findByRole('button', { name: 'thumbs up: 1 reaction' });
+  const row = chip.closest('.message');
+  const bar = chip.closest('.reactions');
+  const log = screen.getByRole('log');
+  if (row === null || bar === null) throw new Error('missing reaction row');
+
+  Object.defineProperties(log, { clientHeight: { value: 200 }, scrollHeight: { value: 300 } });
+  vi.spyOn(row, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 100 - log.scrollTop, 200, 190));
+  vi.spyOn(bar, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 230 - log.scrollTop, 200, 50));
+  log.scrollTop = 10;
+  fireEvent.scroll(log);
+  expect(screen.getByRole('button', { name: 'Jump to latest (1 newer message)' })).toBeDefined();
+
+  log.scrollTop = 40;
+  fireEvent.scroll(log);
+  expect(screen.queryByRole('button', { name: /^Jump to latest/ })).toBeNull();
+});
+
 it('hides both composers on a live announcement change and keeps the thread and reactions', async () => {
   const messages = [by(1, 2)];
   const rendered = render(view(messages));

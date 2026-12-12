@@ -2810,6 +2810,10 @@ mod tests {
 
     /// A session as `join` makes it, with speakers opened by `open_sink`, not yet running.
     fn session(open_sink: OpenSink) -> Session<Nowhere> {
+        session_for(Destination::Channel("ops".to_owned()), open_sink)
+    }
+
+    fn session_for(destination: Destination, open_sink: OpenSink) -> Session<Nowhere> {
         let server = ServerAddress::parse("http://127.0.0.1:9").unwrap();
         let conchd = Conchd::new(
             &server,
@@ -2819,7 +2823,7 @@ mod tests {
         )
         .unwrap();
         let settings = Settings {
-            destination: Destination::Channel("ops".to_owned()),
+            destination,
             open_mic: Box::new(|_| Ok(None)),
             open_sink,
             input: None,
@@ -3013,59 +3017,55 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn leave_capture_gate_settle_and_close_share_one_deadline_from_leave() {
-        use crate::share_audio::ShareRequest;
-        use conch_voice_api::VoiceShareAudioScope;
+        // Microphone, share and gate acknowledgments each wait out 500 ms. With the early
+        // reconnect, skipping any one wait lets close finish at 1900 ms. With the late
+        // reconnect, skipping settle also lets close finish at 1900 ms. In both cases the
+        // full sequence runs past the original 2 s Leave deadline.
+        for (reconnect_ms, close_ms) in [(1200, 700), (1700, 400)] {
+            // A call has no presence or transmit-report tasks making network requests.
+            let mut session = session_for(
+                Destination::Call("test-call".to_owned()),
+                Box::new(|_| Ok(Box::new(CountingSink::new(&[])?))),
+            );
+            session.share = ShareAudio::with_unresponsive_capture();
+            session.timings.gate_shut_grace = Duration::from_millis(500);
+            let (mut joined, room_closed) = room_that_closes_after(close_ms);
+            let (sdk_events, events) = mpsc::unbounded_channel();
+            joined.events = events;
+            joined.companion = true;
+            session.connected(joined);
 
-        let mut session = session(Box::new(|_| Ok(Box::new(CountingSink::new(&[])?))));
-        session.share = ShareAudio::new(slow_share());
-        session.timings.gate_shut_grace = Duration::from_millis(500);
-        let (mut joined, room_closed) = room_that_closes_after(1200);
-        let (sdk_events, events) = mpsc::unbounded_channel();
-        joined.events = events;
-        joined.companion = true;
-        session.connected(joined);
-        let request = ShareRequest {
-            capturing: true,
-            scope: Some(VoiceShareAudioScope::SystemExcludingCall),
-            application_name: Some("Conch".to_owned()),
-            target: None,
-        };
-        let link = share_link::<Nowhere>(session.live.as_ref(), true);
-        assert_eq!(session.share.request(request, &link), ShareAnswer::Held);
-        while session.share.view().sources != 1 {
-            let wake = session.share.wake().await;
-            let link = share_link::<Nowhere>(session.live.as_ref(), true);
-            session.share.on_wake(wake, &link);
+            session.tell(PttInput::PublishGrant(true));
+            session.tell(PttInput::Microphone(true));
+            session.tell(PttInput::Line(LineCommand::Down));
+            assert!(session.ptt.transmission_under_way());
+            let (_gate_events, gate_events) = mpsc::unbounded_channel();
+            session.transmitter.events = gate_events;
+            session.live.as_mut().unwrap().reconnecting_since = Some(Instant::now());
+
+            let asked = Instant::now();
+            session.on_input(Some(Input::Control(Control::Leave { id: 2 })));
+            let reconnect_at = asked + Duration::from_millis(reconnect_ms);
+            let settle = tokio::spawn(async move {
+                tokio::time::sleep_until(reconnect_at).await;
+                let _ = sdk_events.send(SdkEvent::Reconnected);
+            });
+            session.leave_managed().await.unwrap();
+            let exited = asked.elapsed();
+            assert!(exited >= ROOM_LIMIT, "ended early: {exited:?}");
+            assert!(
+                exited < Duration::from_millis(2500),
+                "the stdin-EOF watchdog would have fired: {exited:?}"
+            );
+            assert!(
+                room_closed.await.is_err(),
+                "capture, gate and settle waits were not deducted from the close budget \
+                 (reconnect at {reconnect_ms} ms, close takes {close_ms} ms)"
+            );
+            settle.await.unwrap();
         }
-
-        session.tell(PttInput::PublishGrant(true));
-        session.tell(PttInput::Microphone(true));
-        session.tell(PttInput::Line(LineCommand::Down));
-        assert!(session.ptt.transmission_under_way());
-        let (_gate_events, gate_events) = mpsc::unbounded_channel();
-        session.transmitter.events = gate_events;
-        session.live.as_mut().unwrap().reconnecting_since = Some(Instant::now());
-
-        let asked = Instant::now();
-        session.on_input(Some(Input::Control(Control::Leave { id: 2 })));
-        let settle = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(1200)).await;
-            let _ = sdk_events.send(SdkEvent::Reconnected);
-        });
-        session.leave_managed().await.unwrap();
-        let exited = asked.elapsed();
-        assert!(exited >= ROOM_LIMIT, "ended early: {exited:?}");
-        assert!(
-            exited < Duration::from_millis(2500),
-            "the stdin-EOF watchdog would have fired: {exited:?}"
-        );
-        assert!(
-            room_closed.await.is_err(),
-            "capture and gate waits were not deducted from the close budget"
-        );
-        settle.await.unwrap();
     }
 
     #[tokio::test]

@@ -848,12 +848,12 @@ test.describe('screen share with LiveKit', () => {
       const before = await kept();
       expect(before.same).toBe(true);
 
-      await b.page.getByRole('button', { name: 'Members' }).click();
+      await b.page.getByRole('button', { name: 'Members', exact: true }).click();
       await b.page.getByRole('button', { name: 'Settings' }).click();
       await b.page.keyboard.press('Escape');
       await voiceRegion(b.page).getByRole('button', { name: 'Voice options' }).click();
       await b.page.setViewportSize({ width: 390, height: 844 });
-      await b.page.getByRole('button', { name: 'Members' }).click();
+      await b.page.getByRole('button', { name: 'Members', exact: true }).click();
       await expect(b.page.getByRole('region', { name: 'Members list' })).toBeFocused();
       await b.page.keyboard.press('Escape');
       await expectFits(b.page, 'watching at phone width');
