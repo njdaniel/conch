@@ -361,6 +361,119 @@ test.describe('with LiveKit', () => {
     });
   }
 
+  for (const { pointer, options, warningShown } of [
+    { pointer: 'touch', options: phone320, warningShown: false },
+    { pointer: 'mouse', options: { viewport: phone320.viewport, hasTouch: false }, warningShown: true },
+  ] as const) {
+    test(`P2774 the camera and open mic share one row at 320 px (${pointer}, ${warningShown ? 'with' : 'without'} the focus warning)`, async ({ browser }) => {
+      const channel = `p2774-a-channel-too-long-for-the-phone-strip-${pointer}`;
+      const made = await vw.api(vw.operator, 'POST', '/v0/channels', { name: channel });
+      expect(made.status).toBe(201);
+      const me = await vw.addMember(`p2774-camera-open-mic-${pointer}`);
+      const added = await vw.api(vw.operator, 'PUT', `/v1/channels/${channel}/members/${String(me.id)}`);
+      expect(added.status).toBe(204);
+      const a = await person(browser, me, options, async (page) => {
+        // Use the wider CI font so the same channel wraps on local machines.
+        await page.addInitScript(() => {
+          const sheet = new CSSStyleSheet();
+          sheet.replaceSync(':root { --font: "DejaVu Sans", sans-serif; }');
+          document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+        });
+      });
+      try {
+        const { page } = a;
+        await openChannel(page, channel);
+        await joinVoice({ ...a, channel }, 'Join voice');
+        const voice = voiceRegion(page);
+        await voice.getByRole('button', { name: 'Camera', exact: true }).click();
+        await expect(voice).toContainText('Sending video', { timeout: 30_000 });
+        await showView(page, 'Chat');
+
+        const state = voice.getByRole('button', { name: `Camera on in #${channel}`, exact: true });
+        const mode = voice.getByRole('button', { name: 'Open mic', exact: true });
+        const composer = conversation(page).locator('form.composer');
+        const warning = voice.locator('.talk-focus-warning');
+        const expectOneRow = async (talkControl: Locator) => {
+          await expect(state).toBeInViewport({ ratio: 1 });
+          const camera = await state.boundingBox();
+          const row = await voice.locator('.voice-row').boundingBox();
+          if (camera === null || row === null) throw new Error('The camera state and strip row need boxes');
+          const controls = [
+            talkControl,
+            mode,
+            voice.getByRole('button', { name: 'Mute', exact: true }),
+            voice.getByRole('button', { name: 'Leave voice', exact: true }),
+          ];
+          for (const control of controls) {
+            await expect(control).toBeInViewport({ ratio: 1 });
+            const box = await control.boundingBox();
+            if (box === null) throw new Error('Each strip control needs a box');
+            expect(box.x, 'the control is beside the camera state').toBeGreaterThanOrEqual(camera.x + camera.width - 0.5);
+            expect(box.x + box.width, 'the control fits across the strip row').toBeLessThanOrEqual(row.x + row.width + 0.5);
+            expect(Math.abs(box.y + box.height / 2 - (camera.y + camera.height / 2)), 'the control shares the camera state row').toBeLessThanOrEqual(0.5);
+          }
+        };
+
+        const pointerQuery = pointer === 'mouse' ? '(pointer: fine)' : '(pointer: coarse)';
+        expect(await page.evaluate((query) => matchMedia(query).matches, pointerQuery)).toBe(true);
+        await expect(mode).toHaveAttribute('aria-pressed', 'false');
+        await expectOneRow(voice.getByRole('button', { name: 'Hold to talk', exact: true }));
+        // The focus warning applies to push to talk. Open mic removes it, so
+        // the composer gains exactly the warning row's height and its gap.
+        let warningSpace = 0;
+        if (warningShown) {
+          await expect(warning).toBeInViewport({ ratio: 1 });
+          warningSpace = await warning.evaluate((el) => {
+            if (el.parentElement === null) throw new Error('The warning needs a parent');
+            return el.getBoundingClientRect().height + parseFloat(getComputedStyle(el.parentElement).rowGap);
+          });
+        } else {
+          await expect(warning).toHaveCount(0);
+        }
+        await expect(composer).toBeInViewport({ ratio: 1 });
+        const before = await composer.boundingBox();
+
+        if (pointer === 'touch') await mode.tap();
+        else await mode.click();
+        await expect(mode).toHaveAttribute('aria-pressed', 'true');
+        await expect(warning).toHaveCount(0);
+        await expectOneRow(voice.getByRole('meter', { name: 'Microphone level' }));
+        await expectFits(page, 'the phone strip with camera and open mic');
+        await expect(composer).toBeInViewport({ ratio: 1 });
+        const after = await composer.boundingBox();
+        if (before === null || after === null) throw new Error('The composer needs boxes in both microphone modes');
+        expect(after.x, 'the composer keeps its horizontal position').toBe(before.x);
+        expect(after.y - before.y, warningShown ? 'the composer recovers only the warning space' : 'the composer does not move').toBeCloseTo(warningSpace, 0);
+      } finally {
+        await a.close();
+      }
+    });
+  }
+
+  test('P2774 the narrow mouse layout gives Dismiss a 44 px target with a simulated touch count', async ({ browser }) => {
+    const a = await person(browser, await vw.addMember('p2774-focus-warning'), { viewport: phone320.viewport, hasTouch: false }, async (page) => {
+      // Chromium touch emulation makes the primary pointer coarse. Simulate
+      // only navigator.maxTouchPoints, leaving pointer media queries as they are.
+      await page.addInitScript(() => Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 1 }));
+    });
+    try {
+      const { page } = a;
+      expect(await page.evaluate(() => ({ fine: matchMedia('(pointer: fine)').matches, touchPoints: navigator.maxTouchPoints }))).toEqual({ fine: true, touchPoints: 1 });
+      await joinVoice(a, 'Join voice');
+      const dismiss = voiceRegion(page).getByRole('button', { name: 'Dismiss talk key warning', exact: true });
+      for (const view of ['Voice', 'Channels', 'Chat'] as const) {
+        await showView(page, view);
+        await expect(dismiss, view).toBeInViewport({ ratio: 1 });
+        const box = await dismiss.boundingBox();
+        if (box === null) throw new Error(`${view}: Dismiss needs a box`);
+        expect(box.height, `${view}: Dismiss target height`).toBeGreaterThanOrEqual(44);
+        expect(box.width, `${view}: Dismiss target width`).toBeGreaterThanOrEqual(44);
+      }
+    } finally {
+      await a.close();
+    }
+  });
+
   test('a channel double-click joins once and leaves an active room in place', async ({ browser }) => {
     const other = 'double-click-room';
     const made = await vw.api(vw.operator, 'POST', '/v0/channels', { name: other });
