@@ -9,6 +9,7 @@ import { makeMemberLink, post, withDefaultChannels } from './api';
 import { accountPassword, channelButton, conversation, credentialField, expect, expectFits, expectStateReadable, mainNav, messages, phones, phoneSizes, showView, signIn, statusLine, test } from './fixtures';
 import { createCredentialResponseV1, createPrincipalResponse, type CreateCredentialRequestV1, type CreatePrincipalRequest } from '../src/schema/credential';
 import type { InvitePermissionRequestV1 } from '../src/schema/generated';
+import type { ListAccountNoticesResponseV1 } from '../src/schema/signin';
 import { enter, inbound, joinVoice, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld } from './voice-world';
 import { call, inviteUrl, ok, type World } from './world';
@@ -20,6 +21,84 @@ const longAddress = (size: string) => `https://example.com/p467/${size}/${'segme
 const longLine = (size: string) => `p467 ${size} ${'a line that goes on for a while, '.repeat(12)}and ends`;
 
 const unique = (label: string) => `p467-${label}-${String(Date.now())}`;
+
+test('P2711 the collapsed password notice leaves more room for the feed on the 390×844 audit phone', async ({ meet, world }, info) => {
+  const prefix = unique('p2711');
+  for (let i = 1; i <= 28; i += 1) {
+    await post(world, world.tokens.nick, 'general', `${prefix} ${String(i)}`);
+  }
+  const { page } = await meet(phoneSizes[2][1]);
+  const notices: ListAccountNoticesResponseV1 = {
+    notices: [{ id: 1, kind: 'password_set_by_link', by_name: 'the community operator', at: '2026-12-09T09:00:00Z' }],
+  };
+  await page.route('**/v1/notices/mine', (route) => route.fulfill({ json: notices }));
+  await signIn(page, world, world.tokens.browser, 'browser-test');
+
+  const chat = conversation(page);
+  const notice = chat.locator('.account-notice');
+  const header = chat.locator('.conv-head');
+  const log = messages(page);
+  const details = notice.getByRole('button', { name: 'Details' });
+  const fullText = notice.getByText(/Your password was set through a link/);
+  await expect(log.getByText(`${prefix} 28`, { exact: true })).toBeVisible();
+  await expect(notice).toBeVisible();
+  await frames(page);
+
+  const [noticeBox, headerBox] = await Promise.all([notice.boundingBox(), header.boundingBox()]);
+  const height = await page.evaluate(() => window.innerHeight);
+  if (noticeBox === null || headerBox === null) throw new Error('The notice or channel header has no box');
+
+  const collapsed = await log.evaluate((el, label) => {
+    const bounds = el.getBoundingClientRect();
+    const rows = [...el.querySelectorAll(':scope > .messages > li[data-message-id]')];
+    const visible = rows.filter((row) => {
+      const box = row.getBoundingClientRect();
+      return row.textContent.includes(label) && box.top >= bounds.top - 1 && box.bottom <= bounds.bottom + 1;
+    }).length;
+    return { height: el.clientHeight, visible };
+  }, prefix);
+  // At 390×844 the top bar, channel header, composer and bottom nav use about
+  // 312 px. The one-line notice uses 62 px with its margin. Budget 96 px for
+  // the notice to allow 34 px of layout slack. On main, the full paragraph takes
+  // at least three 21.75 px lines plus the separate 44 px Dismiss row, its gap,
+  // padding, borders and margin (143 px or more).
+  const minFeedHeight = 844 - 312 - 96;
+  await info.attach('phone chat feed space', {
+    contentType: 'application/json',
+    body: JSON.stringify({ viewportHeight: height, noticeHeight: noticeBox.height, headerHeight: headerBox.height, minFeedHeight, collapsed }),
+  });
+  expect(collapsed.height, 'chat feed height on the 390×844 audit phone').toBeGreaterThanOrEqual(minFeedHeight);
+  expect((headerBox.y + headerBox.height - noticeBox.y) / height).toBeLessThan(0.15);
+  await expect(details).toHaveAttribute('aria-expanded', 'false');
+  await expect(fullText).toBeHidden();
+  await expect(notice.getByText('Password set by link', { exact: true })).toBeVisible();
+
+  await details.tap();
+  await expect(details).toHaveAttribute('aria-expanded', 'true');
+  await expect(fullText).toBeVisible();
+  await expect(notice.getByRole('button', { name: 'Dismiss' })).toBeVisible();
+  await details.tap();
+  await expect(fullText).toBeHidden();
+  await expectFits(page, 'the collapsed account notice');
+});
+
+test('P2711 a long operator name wraps in the expanded notice at 320 px', async ({ meet, world }) => {
+  const { page } = await meet(phoneSizes[0][1]);
+  const operator = 'W'.repeat(80);
+  const notices: ListAccountNoticesResponseV1 = {
+    notices: [{ id: 1, kind: 'password_set_by_link', by_name: operator, at: '2026-12-09T09:00:00Z' }],
+  };
+  await page.route('**/v1/notices/mine', (route) => route.fulfill({ json: notices }));
+  await signIn(page, world, world.tokens.browser, 'browser-test');
+
+  const notice = conversation(page).locator('.account-notice');
+  await notice.getByRole('button', { name: 'Details' }).tap();
+  await expect(notice.getByText(operator)).toBeVisible();
+  const body = notice.locator('.account-notice-body');
+  const { scrollWidth, clientWidth } = await body.evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
+  expect(scrollWidth).toBeLessThanOrEqual(clientWidth);
+  await expectFits(page, 'the expanded account notice');
+});
 
 for (const [size, options] of phoneSizes) {
   test(`P2705 at ${size} the Aa button is a 44 px touch target matching the other composer buttons`, async ({ meet, world }) => {
