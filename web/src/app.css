@@ -4218,11 +4218,13 @@ label {
 
 .share-head .share-title {
   flex: 1 1 10rem;
+  grid-area: title;
   min-width: 0;
   padding-bottom: 0;
 }
 
 .share-head .share-stop {
+  grid-area: stop;
   min-height: 2.75rem;
   max-width: 100%;
   margin-inline-start: auto;
@@ -4249,6 +4251,128 @@ label {
 .share-readout {
   font-size: var(--small);
   font-weight: 400;
+}
+
+/* Where the received measurements go (#2695). In a tile that shares a grid
+   with company they are in the header: beside Stop watching under the title,
+   independent of the publisher's name, or (phones, below) on their own line,
+   and the tile grows by them; so does the closed stage's lone player (a
+   phone's Chat), whose picture gives way to 3rem and scrolls. In the open
+   call view's lone player (.call-view.call-single-share) the header and the
+   picture are sized by the view, with no line to spare on a phone or in a
+   short window: there they hang from the header over the picture's top left
+   corner, as Pop out sits on its top right. They take no height, so samples
+   never move the picture or its controls, and they wrap, never cut. The
+   picture's floor holds two lines of them clear of the controls: 6rem, or
+   18vh (57.6 px at 320 px tall) in a short landscape window, where the
+   controls are a row under the picture. While the share waits for the tap
+   that starts its sound, the tap needs the picture's middle, so they go
+   back into the header until it is pressed. */
+.share-head:has(> .share-received) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "title stop" "received stop";
+  gap: 0 var(--s1);
+}
+
+.share-received {
+  grid-area: received;
+  min-width: 0;
+  font-size: var(--small);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.share-received > .share-readout {
+  display: block;
+}
+
+.share-received:empty {
+  display: none;
+}
+
+.call-view.call-single-share .share-head:has(> .share-received) {
+  position: relative;
+}
+
+/* White on the 60% black of Pop out: above AA over any picture. Taps go
+   through to the picture under it. */
+.call-view.call-single-share .share-head > .share-received {
+  position: absolute;
+  top: calc(100% + var(--s1));
+  left: var(--s1);
+  z-index: 1;
+  grid-area: auto;
+  box-sizing: border-box;
+  max-width: calc(100% - 2.75rem - 3 * var(--s1));
+  padding: 0.125rem var(--s1);
+  font-size: 0.75rem;
+  line-height: 1.2;
+  color: #ffffff;
+  background: color-mix(in srgb, #000000 60%, transparent);
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+}
+
+.call-view.call-single-share .share-head > .share-received > .share-readout {
+  font-size: inherit;
+}
+
+/* Forced colours keep a translucent background's alpha, and the system's
+   text colour over a light picture can then be unreadable: an opaque
+   backplate in the system's own colours instead. */
+@media (forced-colors: active) {
+  .call-view.call-single-share .share-head > .share-received {
+    color: CanvasText;
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+}
+
+/* Waiting for Tap to play sound: the measurements are a header line, so the
+   centred tap and they never share the picture. */
+.call-view.call-single-share .share-view:has(> .share-frame > .share-tap) .share-head > .share-received {
+  position: static;
+  grid-area: received;
+  max-width: none;
+  padding: 0;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  pointer-events: auto;
+}
+
+.share-head .share-words,
+.share-head .share-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--s1);
+  max-width: 100%;
+  min-width: 0;
+}
+
+.share-head .live-name,
+.share-head .share-publisher {
+  flex: 1 1 7.5rem;
+  min-width: 0;
+  max-width: max-content;
+}
+
+.share-head .share-publisher {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.share-head .watching-badge,
+.share-head .share-reconnecting {
+  flex: none;
+}
+
+.share-head .share-details:empty {
+  display: none;
 }
 
 .share-frame {
@@ -4471,8 +4595,9 @@ label {
 /* The call view (ADR-015, design §7.4, §7.7): on the stage, under its height
    rule, with a watched share inside it when both are open. Its title and
    controls keep their height, and stay in view while the pictures scroll
-   under them. Camera tiles keep 16:9 and camera-off tiles are compact; a
-   picture is contained, never cropped. The grid's columns and rows are
+   under them, except on the shortest landscape phones with a focused share
+   and company (#2769). Camera tiles keep 16:9 and camera-off tiles are compact;
+   a picture is contained, never cropped. The grid's columns and rows are
    gridOf's, as classes. */
 .call-view {
   /* Keep the live announcement inside the open call's own scroller. */
@@ -4766,28 +4891,6 @@ label {
 
 .call-view.call-single-share .share-head {
   grid-row: 1;
-}
-
-.call-view.call-single-share .share-title .share-words {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* The title's readout is one line in the open call view, cut with an ellipsis
-   (the whole text is still read out): its length, and so its wrapping, depends
-   on the font, and a three-line title took the picture's floor from a phone on
-   wider fonts (the stage then scrolled). It takes only what the title's own
-   text leaves. A lone phone player omits the readout, and the four-class
-   .share-words rule above still wins there, so each item's text stays
-   unwrapped while the phone rules' flex-wrap still moves whole items to a new
-   line; elsewhere the phone wrapping rules apply in full. */
-.call-view.call-single-share .share-title .share-readout {
-  flex: 1 1 0%;
-  min-width: 4rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .call-view.call-single-share .share-frame video {
@@ -5875,13 +5978,22 @@ button.link {
     font-size: 0.875rem;
   }
 
-  /* In a watched player on a phone, including a grid tile or the main tile
-     with company, the publisher gives up room first; the identity then wraps so
-     a short name, LIVE and Watching stay whole. Details can wrap, and a narrow
-     tile stacks quality and sound. The measured readout is in Voice diagnostics
-     instead. Compact keeps its layout. */
+  /* In a watched player on a phone, the publisher gives up room first; the
+     identity then wraps so a short name, LIVE and Watching stay whole. A
+     narrow tile stacks requested quality and sound. The received readout
+     can use the tile's full width. Compact keeps its layout. */
   .watched-share:has(.share-title) {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .watched-share .share-head:has(> .share-received) {
+    display: flex;
+    gap: var(--s1);
+  }
+
+  .watched-share .share-received {
+    order: 1;
+    flex: 1 0 100%;
   }
 
   .watched-share .share-title {
@@ -5892,37 +6004,7 @@ button.link {
   }
 
   .watched-share .share-title > .share-words {
-    display: flex;
     flex: 1 1 auto;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0 var(--s1);
-    min-width: 0;
-  }
-
-  .watched-share .share-identity {
-    display: flex;
-    flex: 0 1 auto;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0 var(--s1);
-    min-width: 0;
-    max-width: 100%;
-  }
-
-  .watched-share .live-name,
-  .watched-share .share-publisher {
-    flex: 1 1 7.5rem;
-    min-width: 0;
-    max-width: max-content;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .watched-share .watching-badge,
-  .watched-share .share-reconnecting {
-    flex: none;
   }
 
   .watched-share .share-reconnecting {
@@ -5934,20 +6016,26 @@ button.link {
     flex: 0 1 auto;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0 var(--s1);
     min-width: 0;
     max-width: 100%;
   }
 
-  .watched-share .share-details > span {
+  .watched-share .share-sound {
     white-space: nowrap;
   }
 
-  .watched-share .share-details:empty {
-    display: none;
+  /* Keep the sound separator attached to the end of the requested quality
+     when the sound label moves to the next line. */
+  .watched-share .share-request {
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
 
-  @container (max-width: 12rem) {
+  .watched-share .share-detail-separator {
+    white-space: pre;
+  }
+
+  @container (max-width: 14.5rem) {
     .watched-share .share-title > svg {
       display: none;
     }
@@ -5959,25 +6047,33 @@ button.link {
       font-size: 0.75rem;
     }
 
-    /* DejaVu Sans makes the whole quality wider than a 320 px three-column
-       tile. Wrap at its spaces instead of overflowing the title. */
-    .watched-share .share-details > .share-declared-quality {
-      max-width: 100%;
-      white-space: normal;
-    }
-
     .watched-share .share-detail-separator {
       display: none;
     }
   }
 
-  /* A lone portrait player has room for two lines beside Stop watching: the
-     identity, then the details in a smaller size. Both stay whole (#2608) and
-     wrap between items only where the header is too narrow. Landscape keeps
-     its one-row header (below). */
+  /* A lone portrait player puts the identity and requested quality beside
+     Stop watching (#2608), in the two lines of the button's 44 px. In the
+     open call view its measurements are on the picture (above); in Chat
+     they have the full width under them. */
   @media (orientation: portrait) {
-    .call-single-share .watched-share .share-head {
-      flex-wrap: nowrap;
+    /* In Chat the measurements have their own line. Give the row gap back
+       to the log so it has room with Jump to latest visible (#2695). */
+    .lobby.phone.view-chat .call-stage:not(.compact) .watched-share .share-head {
+      row-gap: 0;
+    }
+
+    .call-single-share .watched-share .share-head:has(> .share-received) {
+      display: grid;
+      grid-template-areas: "title stop" "received received";
+    }
+
+    .call-view.call-single-share .watched-share .share-head:has(> .share-received) {
+      grid-template-areas: "title stop";
+    }
+
+    .call-view.call-single-share .watched-share:has(> .share-frame > .share-tap) .share-head:has(> .share-received) {
+      grid-template-areas: "title stop" "received received";
     }
 
     .call-single-share .watched-share .share-title > svg {
@@ -5989,32 +6085,25 @@ button.link {
       grid-template-columns: minmax(0, 1fr);
     }
 
-    /* One row of details, not the narrow tile's column, even when the title
-       beside the button is under 12rem (320 px): the separators come back and
-       carry their own spaces, so the details need no gap. */
+    /* Keep quality and sound beside each other when they fit. The separator
+       carries its own spaces, so the details need no gap. */
     .call-single-share .watched-share .share-details {
       flex-direction: row;
       align-items: center;
-      gap: 0;
       font-size: 0.75rem;
+      font-weight: 400;
     }
 
     .call-single-share .watched-share .share-detail-separator {
       display: inline;
-      white-space: pre;
     }
 
+    /* The labelled requested quality needs the width for one line beside
+       the button (#2695): the button's two words take two lines in its
+       44 px, as narrow as its longer word, and the title the width. */
     .call-single-share .watched-share .share-stop {
+      width: min-content;
       padding-inline: var(--s1);
-      white-space: nowrap;
-    }
-  }
-
-  /* Under 360 px a wide font leaves the title too little room: the button's
-     two words take two lines in its 44 px, and the title the width. */
-  @media (orientation: portrait) and (max-width: 359px) {
-    .call-single-share .watched-share .share-stop {
-      max-width: 5.5rem;
       line-height: 1.1;
       white-space: normal;
     }
@@ -6673,23 +6762,6 @@ button.link {
   .lobby.phone.view-voice .dock {
     overflow-y: visible;
   }
-
-  /* A lone landscape tile has room for the identity on one row and details on
-     the next, rather than wrapping their badges and separators into four. The
-     decorative icon gives its width to the details, which must not put sound
-     on a third row when the system font is DejaVu Sans. */
-  .call-grid.cols-1.rows-1 .watched-share .share-identity,
-  .call-grid.cols-1.rows-1 .watched-share .share-details {
-    flex-basis: 100%;
-  }
-
-  .call-grid.cols-1.rows-1 .watched-share .share-identity {
-    flex-wrap: nowrap;
-  }
-
-  .call-grid.cols-1.rows-1 .watched-share .share-title > svg {
-    display: none;
-  }
 }
 
 /* Most short landscape phones have a one-row call head, so the portrait
@@ -6706,6 +6778,88 @@ button.link {
      compact thumbnail keep their pictures. */
   .watched-share .share-head {
     padding-bottom: 0;
+  }
+
+  /* The expanded title and received stats share Stop watching's height.
+     The publisher can shrink to leave the requested quality and pills room. */
+  .call-grid.focus > .main .watched-share .share-head:has(> .share-received) {
+    display: grid;
+    gap: 0 var(--s1);
+  }
+
+  .call-grid.focus > .main .watched-share :is(.share-title > .share-words, .share-identity) {
+    flex-wrap: nowrap;
+  }
+
+  .call-grid.focus > .main .watched-share .share-details {
+    flex: none;
+    font-size: 0.75rem;
+    font-weight: 400;
+  }
+
+  /* Let the call view scroll the whole tile when the header, picture and
+     controls together are taller than the stage. The video already caps at
+     18vh here, so give its row that height. */
+  .call-view.call-single-share > .call-grid.cols-1.rows-1:has(.watched-share) {
+    flex: none;
+  }
+
+  .call-view.call-single-share > .call-grid.cols-1.rows-1 .watched-share {
+    grid-template-rows: auto 18vh;
+  }
+
+  /* A lone landscape grid tile is only 40vh × 16:9 wide. Keep its title to
+     two rows, with the sound label beside the identity. The received
+     measurements have the rest of the stop button's row; in the open call
+     view they are on the picture and the button has the row. */
+  .call-grid.cols-1.rows-1 .watched-share .share-head:has(> .share-received) {
+    display: grid;
+    grid-template-areas: "title title" "received stop";
+    gap: 0 var(--s1);
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share .share-title > .share-words {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share .share-identity {
+    grid-row: 1;
+    flex-wrap: nowrap;
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share .share-details {
+    display: contents;
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share .share-request {
+    grid-column: 1 / -1;
+    font-size: 0.75rem;
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share .share-sound {
+    grid-column: 2;
+    grid-row: 1;
+    font-size: 0.75rem;
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share :is(.share-title > svg, .share-detail-separator) {
+    display: none;
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share .share-stop {
+    max-width: 5rem;
+    padding-inline: var(--s1);
+    line-height: 1.1;
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share .share-received {
+    font-size: 0.75rem;
+    line-height: 1.15;
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share .share-readout {
+    font-size: inherit;
   }
 
   .centre:has(> .stage:not(:empty)) .call-grid > .main > .watched-share .share-frame video {
@@ -6726,6 +6880,9 @@ button.link {
 
       & > .call-view > .call-grid > .main {
         scroll-margin-top: 0;
+        /* Leave space below the call's clip edge when scrolling aligns the
+           tile to the top. Fractional scroll offsets can round past it. */
+        padding-block-start: var(--s1);
       }
     }
   }

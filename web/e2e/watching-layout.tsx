@@ -1,4 +1,4 @@
-// Browser fixture for P2608 and P2683. Draw the real call and player with the
+// Browser fixture for P2608, P2683 and P2695. Draw the real call and player with the
 // shipped stylesheet, fixed incoming stats and track state instead of LiveKit.
 import { useContext, useEffect, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
@@ -16,13 +16,16 @@ import { FakeClock } from '../src/voice/fakes';
 const params = new URLSearchParams(location.search);
 const chat = params.get('layout') === 'chat';
 const desktopPreview = params.get('layout') === 'desktop-preview';
+const desktopVoice = params.get('layout') === 'desktop-voice';
 const voiceShell = params.get('layout') === 'voice-shell';
 const company = params.get('company') === '1';
 const cameras = params.get('cameras') === '1';
 const name = params.get('publisher') ?? 'alice';
 const principal = 8;
 const quality = 'Source · 60 fps';
-const streamTracks: VoiceState['streamTracks'] = new Map([[principal, { video: true, audio: false }]]);
+// With sound=1 the stream has sound, so a page that refuses autoplay shows
+// Tap to play sound (P2695).
+const streamTracks: VoiceState['streamTracks'] = new Map([[principal, { video: true, audio: params.get('sound') === '1' }]]);
 const noRoom = (): never => { throw new Error('The layout fixture has no LiveKit room'); };
 const client = new VoiceClient({
   clock: new FakeClock(),
@@ -37,13 +40,18 @@ const client = new VoiceClient({
 // The camera case opens Voice with both the stream and camera viewing held.
 if (chat || cameras) client.switchStream(principal);
 if (cameras) client.viewVideo(true);
+// The constrained player test measures the picture before the first poll returns.
+const samplesReady = desktopVoice ? new Promise<void>((resolve) => {
+  window.addEventListener('layout-stats-ready', () => { resolve(); }, { once: true });
+}) : Promise.resolve();
 let reads = 0;
 const playerClient: ShareViewClient = {
   attachStream: () => undefined,
   watchStream: () => undefined,
-  readShareStats: () => {
+  readShareStats: async () => {
+    await samplesReady;
     reads += 1;
-    return Promise.resolve({
+    return {
       width: 3840,
       height: 2160,
       fps: 59,
@@ -51,7 +59,7 @@ const playerClient: ShareViewClient = {
       timestamp: reads * 1000,
       packetsReceived: reads * 1000,
       packetsLost: reads * 10,
-    });
+    };
   },
 };
 
@@ -114,8 +122,8 @@ function WatchingLayout() {
   );
 
   const stage = <div className="stage"><WatchingCall open={!chat} /></div>;
-  if (desktopPreview) return (
-    <div className="lobby desktop-preview-fixture">
+  if (desktopPreview || desktopVoice) return (
+    <div className={`lobby ${desktopPreview ? 'desktop-preview-fixture' : 'desktop-voice-fixture'}`}>
       <header className="topbar">Conch</header>
       <div className="areas">
         <div className="channels" />

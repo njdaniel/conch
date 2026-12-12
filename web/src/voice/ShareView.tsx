@@ -171,7 +171,7 @@ export function ShareView({
   // has sound.
   readonly name: string;
   readonly audio: boolean;
-  // The declared quality shown before and during watching; not a measurement.
+  // The requested quality shown before and during watching; not a measurement.
   readonly quality?: string | null;
   // This stream's volume belongs to the panel, so moving its tile keeps it.
   readonly volume?: number;
@@ -352,27 +352,33 @@ export function ShareView({
   return (
     <section aria-label="Shared screen" className={`share-view${browserPhone ? ' watched-share' : ''}${faded ? ' idle' : ''}${waking ? ' waking' : ''}`} onPointerMove={wake} onPointerDown={pressDown} onClickCapture={swallowClick}>
       <header className="share-head">
-        {compact ? !reconnecting && <LiveBadge /> : browserPhone ? (
-          <p className="share-title">
-            <Glyph name="screen" />
-            <span className="share-words">
-              <span className="share-identity">
-                {reconnecting ? <><span className="share-publisher">{name}</span><span className="share-reconnecting"> · Reconnecting</span></> : <LivePublisher name={name} />}
-                {watching && !reconnecting ? <span className="watching-badge">Watching</span> : null}
+        {compact ? !reconnecting && <LiveBadge /> : (
+          <>
+            <p className="share-title">
+              <Glyph name="screen" />
+              <span className="share-words">
+                <span className="share-identity">
+                  {reconnecting ? <><span className="share-publisher">{name}</span><span className="share-reconnecting"> · Reconnecting</span></> : <LivePublisher name={name} />}
+                  {watching && !reconnecting ? <span className="watching-badge">Watching</span> : null}
+                </span>
+                <span className="share-details">
+                  {quality == null ? null : (
+                    <span className="share-request">
+                      <span className="share-declared-quality">Requested: {quality}</span>
+                      {audio ? <span className="share-detail-separator" aria-hidden>{'\u00a0'}· </span> : null}
+                    </span>
+                  )}
+                  {audio ? <span className="share-sound">with sound</span> : null}
+                </span>
               </span>
-              <span className="share-details">
-                {quality === null || quality === undefined ? null : <span className="share-declared-quality">{quality}</span>}
-                {audio && quality !== null && quality !== undefined ? <span className="share-detail-separator" aria-hidden> · </span> : null}
-                {audio ? <span className="share-sound">with sound</span> : null}
-              </span>
-            </span>
-          </p>
-        ) : (
-          <p className="share-title">
-            <Glyph name="screen" />
-            <span className="share-words">{reconnecting ? `${name} · Reconnecting` : <LivePublisher name={name} />}{watching && !reconnecting ? <> <span className="watching-badge">Watching</span></> : null}{quality === null || quality === undefined ? null : <> · {quality}</>}{audio ? ' · with sound' : ''}</span>
-            <ShareReadout client={client} direction="received" principal={principal} />
-          </p>
+            </p>
+            {/* What arrives, labelled (#2695): in the header, except in the
+                open call view's lone player, where it is over the picture's
+                top left corner and takes no height (app.css). */}
+            <div className="share-received">
+              {reconnecting || state.phase === 'reconnecting' ? null : <ShareReadout client={client} direction="received" principal={principal} prefix="Received: " />}
+            </div>
+          </>
         )}
         <button type="button" className="share-stop" onClick={() => { client.watchStream(principal, false); }}>Stop watching</button>
       </header>
