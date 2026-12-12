@@ -473,8 +473,8 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
         await frameSettings(toggle);
       }, members);
       for (const [state, label, note] of [
-        ['name', 'Change your name', 'The open form for changing the account name.'],
-        ['password', 'Password', 'Password and recovery controls.'],
+        ['name', 'Change your name', 'The Account and security heading and the open form for changing the account name.'],
+        ['password', 'Password', 'The password form.'],
         ['sign-ins', 'Your sign-ins', 'The current and other sign-ins for this account.'],
       ] as const) {
         await capture(`settings-${state}`, note, async ({ page }) => {
@@ -482,7 +482,8 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
           await button.click();
           await expect(button).toHaveAttribute('aria-expanded', 'true');
           if (state === 'sign-ins') await expect(account(page).getByRole('list', { name: 'Sign-ins', exact: true })).toBeVisible();
-          await frameSettings(button);
+          const anchor = state === 'name' ? account(page).getByRole('heading', { name: 'Account and security', exact: true }) : button;
+          await frameSettings(anchor);
         }, members);
       }
       for (const [state, region, note] of [
@@ -490,7 +491,14 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
         ['add-device', 'Add a device', 'The form for adding another device.'],
       ] as const) {
         await capture(`settings-${state}`, note, async ({ page }) => {
-          await frameSettings(account(page).getByRole('region', { name: region, exact: true }));
+          if (state === 'recovery-codes') {
+            const password = account(page).getByRole('button', { name: 'Password', exact: true, expanded: true });
+            if (await password.isVisible()) await password.click();
+            await account(page).getByRole('button', { name: 'Recovery codes', exact: true }).click();
+          }
+          const panel = account(page).getByRole('region', { name: region, exact: true });
+          if (state === 'recovery-codes') await expect(panel.getByText(/\d+ recovery codes remaining\./)).toBeVisible();
+          await frameSettings(panel);
         }, members);
       }
       for (const [state, region, note] of [

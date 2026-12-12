@@ -1379,6 +1379,47 @@ label {
   border-bottom: 0;
 }
 
+.account-security {
+  display: grid;
+  gap: var(--s3);
+  min-width: 0;
+}
+
+.account-security > h3 {
+  margin: 0;
+}
+
+/* The account entries in Settings share a disclosure cue tied to the
+   state announced by each button. */
+.drawer .recovery-settings {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.drawer :is(.change-name, .password-settings, .recovery-settings, .signins) > button[aria-expanded] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  width: 100%;
+  text-align: start;
+}
+
+.drawer :is(.change-name, .password-settings, .recovery-settings, .signins) > button[aria-expanded]::after {
+  content: '';
+  flex: none;
+  width: 0.5em;
+  height: 0.5em;
+  margin-inline-end: var(--s1);
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+}
+
+.drawer :is(.change-name, .password-settings, .recovery-settings, .signins) > button[aria-expanded='true']::after {
+  transform: rotate(225deg);
+}
+
 .sound-settings > label {
   display: flex;
   align-items: center;
