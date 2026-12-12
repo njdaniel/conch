@@ -1,7 +1,12 @@
 // Browser fixture for P2608 and P2683. Draw the real call and player with the
 // shipped stylesheet, fixed incoming stats and track state instead of LiveKit.
-import { useSyncExternalStore } from 'react';
+import { useContext, useEffect, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
+import { Lobby } from '../src/Lobby';
+import { VoicePhase, VoiceStrip } from '../src/phone';
+import { StageHost } from '../src/stage';
+import { initialChannels } from '../src/state/channels';
 import { CallView, type Tile } from '../src/voice/CallView';
 import { ShareView, type ShareViewClient } from '../src/voice/ShareView';
 import { StreamPreview } from '../src/voice/StreamPreview';
@@ -11,7 +16,9 @@ import { FakeClock } from '../src/voice/fakes';
 const params = new URLSearchParams(location.search);
 const chat = params.get('layout') === 'chat';
 const desktopPreview = params.get('layout') === 'desktop-preview';
+const voiceShell = params.get('layout') === 'voice-shell';
 const company = params.get('company') === '1';
+const cameras = params.get('cameras') === '1';
 const name = params.get('publisher') ?? 'alice';
 const principal = 8;
 const quality = 'Source · 60 fps';
@@ -27,7 +34,9 @@ const client = new VoiceClient({
   stopShare: noRoom,
 });
 // Chat shows a stream that was already watched in Voice.
-if (chat) client.switchStream(principal);
+// The camera case opens Voice with both the stream and camera viewing held.
+if (chat || cameras) client.switchStream(principal);
+if (cameras) client.viewVideo(true);
 let reads = 0;
 const playerClient: ShareViewClient = {
   attachStream: () => undefined,
@@ -46,7 +55,7 @@ const playerClient: ShareViewClient = {
   },
 };
 
-function WatchingLayout() {
+function WatchingCall({ open }: { readonly open: boolean }) {
   const live = useSyncExternalStore(client.subscribe, client.snapshot);
   const state: VoiceState = { ...live, phase: 'connected', channel: 'voice-room', streamTracks };
   const watched = state.watched.has(principal);
@@ -73,9 +82,38 @@ function WatchingLayout() {
       render: (_onFocus, compact) => <StreamPreview client={client} principal={other} name={publisher} quality={quality} preview={false} compact={compact} onWatch={() => { client.switchStream(other); }} />,
     });
   }
+  if (open && state.viewing) tiles.push({ principal: 7, name: 'You', me: true, camera: false });
   const people = Number(params.get('people') ?? '0');
   for (let i = 0; i < people; i += 1) tiles.push({ principal: 20 + i, name: `Person ${String(i + 1)}`, me: false, camera: false });
-  const stage = <div className="stage"><CallView client={client} state={state} tiles={tiles} hidden={0} open={!chat} /></div>;
+  return <CallView client={client} state={state} tiles={tiles} hidden={0} open={open} />;
+}
+
+function WatchingDock() {
+  const reportPhase = useContext(VoicePhase);
+  const stage = useContext(StageHost);
+  const strip = useContext(VoiceStrip);
+  useEffect(() => { reportPhase('connected'); }, [reportPhase]);
+  return (
+    <section className="voice" aria-label="Voice">
+      <p>In voice in #voice-room</p>
+      <button type="button">Leave voice</button>
+      {stage === null || strip !== null ? null : createPortal(<WatchingCall open />, stage)}
+    </section>
+  );
+}
+
+const noop = () => undefined;
+
+function WatchingLayout() {
+  // The shortest landscape cases need the real bars and the stage's portal,
+  // plus a dock below the stage to exercise the sticky navigation.
+  if (voiceShell) return (
+    <Lobby origin={location.origin} name="Alice" channels={initialChannels} unread={new Map()} connection="connected"
+      conversation={null} panel={null} invites={null} voice={<WatchingDock />}
+      onOpen={noop} onRetry={noop} onSignOut={noop} onSignOutEverywhere={noop} signOutProblem={null} />
+  );
+
+  const stage = <div className="stage"><WatchingCall open={!chat} /></div>;
   if (desktopPreview) return (
     <div className="lobby desktop-preview-fixture">
       <header className="topbar">Conch</header>

@@ -184,7 +184,7 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
     playerScript = await buildPlayerFixture();
   });
 
-  const load = async (page: Page, world: World, layout: 'chat' | 'voice', publisher: string, company = false, people = 0) => {
+  const load = async (page: Page, world: World, layout: 'chat' | 'voice' | 'voice-shell', publisher: string, company = false, people = 0, cameras = false) => {
     await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: playerScript }));
     // The app's style-src 'self' forbids addStyleTag. A same-origin response
     // override keeps CSP intact and chooses the font before the first render.
@@ -194,7 +194,7 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
       await route.fulfill({ response, body: `${css}\n:root { --font: '${font}', sans-serif; }` });
     });
     const url = new URL(world.appUrl);
-    url.search = new URLSearchParams({ layout, publisher, ...(company ? { company: '1' } : {}), ...(people > 0 ? { people: String(people) } : {}) }).toString();
+    url.search = new URLSearchParams({ layout, publisher, ...(company ? { company: '1' } : {}), ...(people > 0 ? { people: String(people) } : {}), ...(cameras ? { cameras: '1' } : {}) }).toString();
     await page.goto(url.toString());
     expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--font').trim())).toBe(`'${font}', sans-serif`);
   };
@@ -392,26 +392,51 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
     await expectFits(page, '667×375 expanded landscape player');
   });
 
-  for (const [width, height] of [[640, 360], [667, 375]] as const) {
-    test(`P2618 keeps landscape controls in the visible stage with company at ${String(width)}×${String(height)}`, async ({ meet, world }) => {
+  for (const [width, height, cameras] of [[568, 320, false], [568, 320, true], [640, 360, false], [667, 375, false]] as const) {
+    const size = `${String(width)}×${String(height)}${cameras ? ' with camera viewing on' : ''}`;
+    test(`P2618 keeps landscape controls in the visible stage with company at ${size}`, async ({ meet, world }) => {
       const { page } = await meet({ viewport: { width, height }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
       const publisher = 'Nick Daniel';
-      const size = `${String(width)}×${String(height)}`;
-      await load(page, world, 'voice', publisher, true);
-      await page.getByRole('region', { name: `${publisher}'s stream` }).getByRole('button', { name: 'Watch stream' }).tap();
+      const shortest = width === 568;
+      await load(page, world, shortest ? 'voice-shell' : 'voice', publisher, true, 0, cameras);
+      if (shortest) await showView(page, 'Voice');
+      if (!cameras) await page.getByRole('region', { name: `${publisher}'s stream` }).getByRole('button', { name: 'Watch stream' }).tap();
       const view = page.getByRole('region', { name: 'Shared screen' });
+      const stopWatching = view.getByRole('button', { name: 'Stop watching' });
       await expect(view.locator('..')).toHaveClass(/main/);
-      await expect(page.locator('.call-grid > li')).toHaveCount(3);
-      await expect(view.getByRole('button', { name: 'Stop watching' })).toBeVisible();
+      await expect(page.locator('.call-grid > li')).toHaveCount(cameras ? 4 : 3);
+      await expect(stopWatching).toBeVisible();
 
-      const controls = await boxOf(view.locator('.share-controls'), `${size}: share controls`);
+      const playback = view.locator('.share-controls');
+      const controls = await boxOf(playback, `${size}: share controls`);
       const stage = await boxOf(page.locator('.stage'), `${size}: stage`);
       expect(controls.y, `${size}: controls start below the stage's top edge`).toBeGreaterThanOrEqual(Math.max(stage.y, 0) - 0.5);
       expect(controls.y, `${size}: controls start above the stage's bottom edge`).toBeLessThan(Math.min(stage.y + stage.height, height));
 
-      const title = await boxOf(view.locator('.share-title'), `${size}: watched title`);
-      const head = await boxOf(page.locator('.call-head'), `${size}: call head`);
+      const watchedTitle = view.locator('.share-title');
+      const callHead = page.locator('.call-head');
+      const title = await boxOf(watchedTitle, `${size}: watched title`);
+      const head = await boxOf(callHead, `${size}: call head`);
       expect(title.y, `${size}: the watched title is below the call head`).toBeGreaterThanOrEqual(head.y + head.height - 1);
+      if (cameras) {
+        await expect(callHead.locator('.call-controls button')).toHaveCount(5);
+        const back = await boxOf(callHead.getByRole('button', { name: 'Back to grid' }), `${size}: Back to grid`);
+        const compact = await boxOf(callHead.getByRole('button', { name: 'Compact' }), `${size}: Compact`);
+        expect(compact.y, `${size}: the call buttons wrap`).toBeGreaterThanOrEqual(back.y + back.height);
+      }
+      if (shortest) {
+        const stop = await boxOf(stopWatching, `${size}: Stop watching`);
+        const topbar = await boxOf(page.locator('.topbar'), `${size}: top bar`);
+        const nav = await boxOf(mainNav(page), `${size}: bottom navigation`);
+        expect(stop.y, `${size}: Stop watching is below the call head`).toBeGreaterThanOrEqual(head.y + head.height - 1);
+        expect(topbar.y, `${size}: the top bar stays on screen`).toBeGreaterThanOrEqual(-0.5);
+        expect(stage.y, `${size}: the stage starts below the top bar`).toBeGreaterThanOrEqual(topbar.y + topbar.height - 0.5);
+        expect(nav.y + nav.height, `${size}: the sticky navigation stays at the viewport edge`).toBeCloseTo(height, 0);
+        expect(stage.y + stage.height, `${size}: the stage ends above the sticky navigation`).toBeLessThanOrEqual(nav.y + 0.5);
+        for (const [part, label] of [[watchedTitle, 'title'], [stopWatching, 'Stop watching'], [playback, 'playback controls']] as const) {
+          await expect(part, `${size}: the full ${label} stays visible without scrolling the page`).toBeInViewport({ ratio: 0.99 });
+        }
+      }
       await expectFits(page, `${size} landscape with company`);
     });
   }

@@ -56,7 +56,7 @@
 // filtering the last camera closes it, the stopping words stay until their usual
 // timeout. The person's own camera is CameraNote's (VoicePanel.tsx), and is not
 // said twice.
-import { useEffect, useRef, useState, type KeyboardEvent as KeyEvent, type ReactElement, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as KeyEvent, type ReactElement, type RefObject } from 'react';
 import { Avatar, Glyph } from '../Icons';
 import { usePhone } from '../phone';
 import type { VoiceClient, VoiceState } from './connection';
@@ -72,6 +72,9 @@ import { VoiceStatus } from './VoiceStatus';
 // which matches the room's camera cap (voiceCameraCap,
 // internal/server/voice_camera.go; voice-multi-share.md §7.1).
 export const maxTiles = 9;
+
+// Keep in sync with the focused-share layout for the smallest landscape phones in app.css.
+const shortLandscape = '(max-width: 600px) and (max-height: 360px) and (orientation: landscape)';
 
 // Tile is one person or live stream in the grid. A share supplies its own
 // player through render; watched and startedAt carry its subscription and
@@ -405,6 +408,55 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
   const listClass = !open ? 'call-pass' : focus ? 'call-grid focus' : `call-grid cols-${String(grid.columns)} rows-${String(grid.rows)}`;
   const singleShare = !compact && shown.length === 1 && shown[0]?.kind === 'share' && shown[0].watched === true;
   const viewClass = [open ? 'call-view' : 'call-stage', compact ? 'compact' : '', singleShare ? 'call-single-share' : ''].filter(Boolean).join(' ');
+  const revealShare = narrow && open && !compact && !singleShare && focusedStream !== null;
+  useLayoutEffect(() => {
+    const call = view.current;
+    if (!revealShare || mainKey === null || call === null || typeof window.matchMedia !== 'function') return;
+    const tile = items.current.get(mainKey);
+    const stage = call.parentElement;
+    const lobby = stage?.closest('.lobby.phone.view-voice');
+    const topGroup = lobby?.querySelector(':scope > .top-group');
+    const topbar = topGroup?.querySelector('.topbar');
+    const nav = lobby?.querySelector(':scope > .phone-nav');
+    if (tile === undefined || !stage?.classList.contains('stage') || !lobby || !topGroup || !topbar || !nav) return;
+
+    const media = window.matchMedia(shortLandscape);
+    const setInsets = () => {
+      const top = stage.getBoundingClientRect().top - lobby.getBoundingClientRect().top;
+      const bottom = nav.getBoundingClientRect().height;
+      // Set through the CSSOM, which style-src 'self' allows.
+      stage.style.setProperty('--voice-stage-insets', `${String(top + bottom)}px`);
+    };
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(setInsets);
+    const reset = () => {
+      if (stage.style.getPropertyValue('--voice-stage-insets') === '') return;
+      stage.style.removeProperty('--voice-stage-insets');
+      // The head is sticky again. Reset the scroll used to reveal the player.
+      call.scrollTop = 0;
+    };
+    const update = () => {
+      observer?.disconnect();
+      if (!media.matches) {
+        reset();
+        return;
+      }
+      setInsets();
+      // The head scrolls with the tiles here (#2769). Bring the player into
+      // view inside the call while the page's top bar and nav stay in place.
+      call.scrollTop += tile.getBoundingClientRect().top - call.getBoundingClientRect().top - call.clientTop;
+      observer?.observe(topGroup, { box: 'border-box' });
+      observer?.observe(topbar, { box: 'border-box' });
+      observer?.observe(nav, { box: 'border-box' });
+    };
+    update();
+    media.addEventListener('change', update);
+    return () => {
+      media.removeEventListener('change', update);
+      observer?.disconnect();
+      reset();
+    };
+  }, [mainKey, revealShare]);
+
   const hasSelf = tiles.some((t) => t.kind !== 'share' && t.me);
   const switchable = tiles.filter((t) => t.kind === 'share' && !t.me);
   const sharingNames = tiles.filter((t) => t.kind === 'share').map((t) => t.name);
