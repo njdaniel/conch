@@ -519,8 +519,18 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
     expect(geometry.stopInside, `Stop watching is inside the header: ${JSON.stringify(geometry)}`).toBe(true);
     expect(geometry.video, `the picture keeps 18vh: ${JSON.stringify(geometry)}`).toBeGreaterThanOrEqual(0.18 * 320 - 1);
     for (const part of ['.share-head', '.share-frame', '.share-controls']) await expectInsideTile(view.locator(part));
-    const scroll = await page.locator('.call-view').evaluate((el) => el.scrollHeight - el.clientHeight);
+    const call = page.getByRole('region', { name: 'Video call' });
+    const scroll = await call.evaluate((el) => el.scrollHeight - el.clientHeight);
+    expect(scroll, 'the lone tile can scroll inside the call').toBeGreaterThan(0);
     expect(scroll, 'the landscape player does not add the old four-row scroll').toBeLessThanOrEqual(170);
+    const pageScroll = await page.evaluate(() => window.scrollY);
+    const callScroll = await call.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      return el.scrollTop;
+    });
+    expect(callScroll, 'the call view scrolls to reveal playback controls').toBeGreaterThan(0);
+    await expect(view.getByRole('button', { name: 'Full screen' })).toBeInViewport({ ratio: 0.99 });
+    expect(await page.evaluate(() => window.scrollY)).toBe(pageScroll);
     await expectFits(page, '568×320 lone landscape grid');
   });
 
