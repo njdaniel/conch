@@ -226,12 +226,14 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
     }
 
     for (const [part, what] of [
-      [title, 'title'], [words, 'words'], [quality, 'requested quality'], [sound, 'sound'], [readout, 'received quality'],
+      [title, 'title'], [words, 'words'], [quality, 'requested quality'], [sound, 'sound'],
       [title.getByText('LIVE', { exact: true }), 'LIVE'], [title.getByText('Watching', { exact: true }), 'Watching'],
     ] as const) {
       await expectWhole(part, what);
       await expectInsideTile(part);
     }
+    await expectWhole(readout, 'received quality');
+    await expectStatsPlaced(readout);
 
     const detailLines = await details.evaluate((el) => {
       const lines = new Map<number, string[]>();
@@ -286,6 +288,25 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
     expect(fit.fit, `the header is inside its tile: ${JSON.stringify(fit)}`).toBeGreaterThanOrEqual(0);
   };
 
+  // The received stats are in the header of a tile, and on the picture of the
+  // open call view's lone player (#2695), whose tile may be shorter than its
+  // scrolled content: there they start inside the picture's frame.
+  const expectStatsPlaced = async (readout: Locator) => {
+    const onPicture = await readout.evaluate((el) => el.closest('.call-view.call-single-share') !== null);
+    if (!onPicture) {
+      await expectInsideTile(readout);
+      return;
+    }
+    const fit = await readout.evaluate((el) => {
+      const frame = el.closest('.share-view')?.querySelector('.share-frame');
+      if (frame === null || frame === undefined) throw new Error('Missing picture frame');
+      const outer = frame.getBoundingClientRect();
+      const inner = el.getBoundingClientRect();
+      return { left: inner.left - outer.left, right: outer.right - inner.right, top: inner.top - outer.top, below: outer.bottom - inner.top };
+    });
+    expect(Math.min(fit.left, fit.right, fit.top, fit.below), `the stats are on the picture: ${JSON.stringify(fit)}`).toBeGreaterThanOrEqual(0);
+  };
+
   const expectWrappedStats = async (readout: Locator) => {
     await expect(readout).toHaveText(receivedStats);
     await expect(readout).toBeVisible();
@@ -303,7 +324,7 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
     expect(geometry.horizontalOverflow, 'the stats have no horizontal overflow').toBeLessThanOrEqual(1);
     expect(geometry.textFits, 'the full measurement fits in the readout').toBe(true);
     expect(geometry.lines, 'the measurement wraps in the available width').toBeGreaterThan(1);
-    await expectInsideTile(readout);
+    await expectStatsPlaced(readout);
   };
 
   const tapPopOut = async (view: Locator) => {
@@ -503,8 +524,9 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
       return { contentHeight, lineHeight: Number.parseFloat(style.lineHeight) };
     });
     expect(title.contentHeight, `the landscape header uses at most two line boxes: ${JSON.stringify(title)}`).toBeLessThanOrEqual(title.lineHeight * 2 + 0.5);
-    // Stop watching (#2694) shares one 44 px row with the received stats in
-    // this 228 px tile, and the picture keeps the phone stage's 18vh.
+    // Stop watching (#2694) takes at most one 44 px row under the title in
+    // this 228 px tile (the received stats are on the picture, #2695), and
+    // the picture keeps the phone stage's 18vh.
     const geometry = await view.evaluate((el) => {
       const box = (sel: string) => {
         const found = el.querySelector(sel);

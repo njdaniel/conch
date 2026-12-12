@@ -4253,9 +4253,17 @@ label {
   font-weight: 400;
 }
 
-/* Give received stats the full width beside Stop watching, independent of
-   the publisher's name. Keep the two lines a constrained desktop player
-   needs for the stats so polling does not move the picture (#2695). */
+/* Where the received measurements go (#2695). In a tile that shares a grid
+   with company they are in the header: beside Stop watching under the title,
+   independent of the publisher's name, or (phones, below) on their own line,
+   and the tile grows by them; so does the closed stage's lone player (a
+   phone's Chat), whose picture gives way to 3rem and scrolls. In the open
+   call view's lone player (.call-view.call-single-share) the header and the
+   picture are sized by the view, with no line to spare on a phone or in a
+   short window, and the picture keeps a 6rem floor: there they hang from the
+   header over the picture's top left corner, as Pop out sits on its top
+   right. They take no height, so samples never move the picture or its
+   controls, and they wrap, never cut. */
 .share-head:has(> .share-received) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -4275,8 +4283,29 @@ label {
   display: block;
 }
 
-.call-view.call-single-share .share-view:not(.watched-share) .share-received {
-  min-height: 2lh;
+.share-received:empty {
+  display: none;
+}
+
+.call-view.call-single-share .share-head:has(> .share-received) {
+  position: relative;
+}
+
+/* White on the 60% black of Pop out: above AA over any picture. Taps go
+   through to the picture under it. */
+.call-view.call-single-share .share-head > .share-received {
+  position: absolute;
+  top: calc(100% + var(--s1));
+  left: var(--s1);
+  z-index: 1;
+  grid-area: auto;
+  box-sizing: border-box;
+  max-width: calc(100% - 2.75rem - 3 * var(--s1));
+  padding: 0.125rem var(--s1);
+  color: #ffffff;
+  background: color-mix(in srgb, #000000 60%, transparent);
+  border-radius: var(--radius-sm);
+  pointer-events: none;
 }
 
 .share-head .share-words,
@@ -5932,10 +5961,6 @@ button.link {
     flex: 1 0 100%;
   }
 
-  .watched-share .share-received:empty {
-    display: none;
-  }
-
   .watched-share .share-title {
     container-type: inline-size;
     gap: var(--s1);
@@ -5993,7 +6018,9 @@ button.link {
   }
 
   /* A lone portrait player puts the identity and requested quality beside
-     Stop watching (#2608), then gives the measurements the full width. */
+     Stop watching (#2608), in the two lines of the button's 44 px. In the
+     open call view its measurements are on the picture (above); in Chat
+     they have the full width under them. */
   @media (orientation: portrait) {
     /* In Chat the measurements have their own line. Give the row gap back
        to the log so it has room with Jump to latest visible (#2695). */
@@ -6004,6 +6031,10 @@ button.link {
     .call-single-share .watched-share .share-head:has(> .share-received) {
       display: grid;
       grid-template-areas: "title stop" "received received";
+    }
+
+    .call-view.call-single-share .watched-share .share-head:has(> .share-received) {
+      grid-template-areas: "title stop";
     }
 
     .call-single-share .watched-share .share-title > svg {
@@ -6028,17 +6059,12 @@ button.link {
       display: inline;
     }
 
+    /* The labelled requested quality needs the width for one line beside
+       the button (#2695): the button's two words take two lines in its
+       44 px, as narrow as its longer word, and the title the width. */
     .call-single-share .watched-share .share-stop {
+      width: min-content;
       padding-inline: var(--s1);
-      white-space: nowrap;
-    }
-  }
-
-  /* Under 360 px a wide font leaves the title too little room: the button's
-     two words take two lines in its 44 px, and the title the width. */
-  @media (orientation: portrait) and (max-width: 359px) {
-    .call-single-share .watched-share .share-stop {
-      max-width: 5.5rem;
       line-height: 1.1;
       white-space: normal;
     }
@@ -6744,8 +6770,9 @@ button.link {
   }
 
   /* A lone landscape grid tile is only 40vh × 16:9 wide. Keep its title to
-     two rows, with the sound label beside the identity. Give the received
-     measurements the rest of the stop button's row. */
+     two rows, with the sound label beside the identity. The received
+     measurements have the rest of the stop button's row; in the open call
+     view they are on the picture and the button has the row. */
   .call-grid.cols-1.rows-1 .watched-share .share-head:has(> .share-received) {
     display: grid;
     grid-template-areas: "title title" "received stop";

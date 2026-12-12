@@ -372,6 +372,9 @@ export function ShareView({
                 </span>
               </span>
             </p>
+            {/* What arrives, labelled (#2695): in the header, except in the
+                open call view's lone player, where it is over the picture's
+                top left corner and takes no height (app.css). */}
             <div className="share-received">
               {reconnecting || state.phase === 'reconnecting' ? null : <ShareReadout client={client} direction="received" principal={principal} prefix="Received: " />}
             </div>
