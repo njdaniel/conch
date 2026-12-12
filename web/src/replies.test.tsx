@@ -90,6 +90,29 @@ afterEach(() => {
 });
 
 describe('one-level replies', () => {
+  it('moves Sent from an open thread to the newest own message and keeps Failed', async () => {
+    const acknowledgedReply = { ...reply(2), author_id: 2 };
+    const laterPost = { ...root(), id: 3, author_id: 2, body: 'later post' };
+    const failed: PendingSend = { localId: 2, channelId: 7, authorId: 2, body: 'failed reply', at: 1, status: 'failed', phase: 'failed', attachments: [], reconcileAfter: 0, threadRootId: 1 };
+    const initial = [root(), acknowledgedReply];
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: initial } });
+    const { rerender } = render(cloneElement(conversation(initial, [failed]), {
+      chat: { ...chat(initial, [failed]), sentIds: new Set([2]) },
+    }));
+    openReply();
+    const thread = await screen.findByRole('region', { name: threadName });
+    await within(thread).findByText('Sent');
+    expect(screen.getAllByText('Sent')).toHaveLength(1);
+
+    const updated = [...initial, laterPost];
+    rerender(cloneElement(conversation(updated, [failed]), {
+      chat: { ...chat(updated, [failed]), sentIds: new Set([2, 3]) },
+    }));
+    expect(messageRow(3).getByText('Sent')).toBeTruthy();
+    expect(within(thread).queryByText('Sent')).toBeNull();
+    expect(within(thread).getByText('Failed')).toBeTruthy();
+  });
+
   it('opens root and replies, preserves audience, sends by keyboard, and restores focus', async () => {
     const audience = { kind: 'net', net_id: 4 } as const;
     vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(audience), reply(2)] } });

@@ -1,10 +1,11 @@
-import { Children, createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { Children, createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent, type ReactNode, type RefCallback, type RefObject } from 'react';
 import * as api from './api';
 import { EmojiPicker } from './EmojiPicker';
 import { emojiNow } from './emoji/emoji';
 import { canDo } from './admin/permissions';
 import { guestName } from './guestName';
-import type { MenuItem } from './MessageMenu';
+import { Glyph } from './Icons';
+import { useOpeners, type MenuItem } from './MessageMenu';
 import { MAX_REACTION_BATCH_MESSAGES, DEFAULT_REACTOR_LIMIT, type ReactionSummaryV1, type ReactionCountV1, type ReactionV1 } from './schema/reaction';
 import { compareReactionTime, emptyReactions, optimisticReactions, reactionReducer } from './state/reactions';
 import type { Person } from './useLiveChannel';
@@ -247,6 +248,67 @@ export function useReactionPicker(id: number, enabled: boolean, opener: RefObjec
   };
 }
 
+function ReactionChip({ reaction, name, tabIndex, busy, ready, toggleDisabled, pairRef, onToggle, onList }: {
+  readonly reaction: ReactionCountV1;
+  readonly name: string | undefined;
+  readonly tabIndex: number;
+  readonly busy: boolean;
+  readonly ready: boolean;
+  readonly toggleDisabled: boolean;
+  readonly pairRef: RefCallback<HTMLSpanElement>;
+  readonly onToggle: () => void;
+  readonly onList: (opener: HTMLButtonElement) => void;
+}) {
+  const chip = useRef<HTMLButtonElement>(null);
+  const held = useRef(false);
+  // Saving or rate-limiting blocks toggles, but the chip still opens the reactor list.
+  const openers = useOpeners(ready, () => {
+    if (chip.current === null) return;
+    held.current = true;
+    onList(chip.current);
+  }, { insideDialog: true });
+  return (
+    <span ref={pairRef} className="reaction-pair">
+      <button
+        ref={chip}
+        type="button"
+        tabIndex={tabIndex}
+        data-reaction-control=""
+        className="reaction-chip"
+        aria-label={`${name ?? 'Emoji'}: ${String(reaction.count)} reaction${reaction.count === 1 ? '' : 's'}`}
+        aria-pressed={Boolean(reaction.me)}
+        aria-busy={busy}
+        aria-disabled={toggleDisabled || undefined}
+        {...openers}
+        onPointerDown={() => { held.current = false; }}
+        onTouchStart={(event) => {
+          held.current = false;
+          openers.onTouchStart?.(event);
+        }}
+        onClick={(event) => {
+          // The click some browsers send after a long press must not toggle.
+          if (held.current && event.detail > 0) {
+            held.current = false;
+            return;
+          }
+          if (!toggleDisabled) onToggle();
+        }}
+      >
+        <span aria-hidden="true">{reaction.emoji} {reaction.count}{reaction.me ? ' ✓' : ''}</span>
+      </button>
+      <button
+        type="button"
+        tabIndex={tabIndex}
+        data-reaction-control=""
+        className="reaction-list-button"
+        aria-label={`Who reacted with ${name ?? 'this emoji'}`}
+        aria-haspopup="dialog"
+        onClick={(event) => { onList(event.currentTarget); }}
+      ><Glyph name="members" /></button>
+    </span>
+  );
+}
+
 export function ReactionBar({ id, channel, label, people, onUnauthorized, logNavigation = false, children, enabled = true, picker }: {
   readonly logNavigation?: boolean;
   readonly children?: ReactNode;
@@ -272,7 +334,8 @@ export function ReactionBar({ id, channel, label, people, onUnauthorized, logNav
   }, []);
   function onControlKey(event: KeyboardEvent<HTMLDivElement>) {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
-    const buttons = Array.from(toolbar.current?.querySelectorAll<HTMLButtonElement>('button[data-reaction-control]') ?? []).filter((button) => !button.disabled && button.getAttribute('aria-disabled') !== 'true');
+    const buttons = Array.from(toolbar.current?.querySelectorAll<HTMLButtonElement>('button[data-reaction-control]') ?? [])
+      .filter((button) => !button.disabled && (button === event.target || button.getAttribute('aria-disabled') !== 'true'));
     const at = buttons.indexOf(event.target as HTMLButtonElement);
     if (at < 0) return; // Picker and reactor dialogs keep their own keys.
     let next: number;
@@ -290,7 +353,12 @@ export function ReactionBar({ id, channel, label, people, onUnauthorized, logNav
     else buttons[next]?.focus();
   }
   const names = useMemo(() => new Map(emojiNow()?.all.map((e) => [e.key, e.name]) ?? []), []);
-  const closeList = useCallback(() => { setListing(null); listOpener.current?.focus(); }, []);
+  const closeList = useCallback(() => {
+    setListing(null);
+    const opener = listOpener.current;
+    if (opener?.isConnected === true && !opener.disabled) opener.focus();
+    else toolbar.current?.closest<HTMLElement>('li[data-message-id]')?.focus();
+  }, []);
   const ready = enabled && controls !== null && !controls.unsupported && controls.ready.has(id);
   const showPicker = picker.open && ready;
   useEffect(() => {
@@ -305,10 +373,24 @@ export function ReactionBar({ id, channel, label, people, onUnauthorized, logNav
   return <div ref={toolbar} onKeyDown={onControlKey} className="reaction-controls" role="group" aria-label={`Reactions for ${label}`} aria-live="off">
     {Children.toArray(children).length === 0 ? null : <div className="message-reaction-actions">{children}</div>}
     {counts.length > 0 || problem !== undefined || showPicker || shownList !== null ? <div className="reactions">
-      {counts.map((r) => <span ref={reactionPair} className="reaction-pair" key={r.emoji}>
-        <button type="button" tabIndex={logNavigation ? -1 : 0} data-reaction-control="" className="reaction-chip" aria-label={`${names.get(r.emoji) ?? 'Emoji'}: ${String(r.count)} reaction${r.count === 1 ? '' : 's'}`} aria-pressed={Boolean(r.me)} aria-busy={busy} disabled={busy || !ready || cooling} onClick={() => { controls.change(id, r.emoji, !r.me); }}><span aria-hidden="true">{r.emoji} {r.count}</span></button>
-        <button type="button" tabIndex={logNavigation ? -1 : 0} data-reaction-control="" className="reaction-list-button" aria-label={`Who reacted with ${names.get(r.emoji) ?? 'this emoji'}`} onClick={(event) => { listOpener.current = event.currentTarget; if (showPicker) picker.close(); setListing(r.emoji); }}>Who?</button>
-      </span>)}
+      {counts.map((reaction) => (
+        <ReactionChip
+          key={reaction.emoji}
+          reaction={reaction}
+          name={names.get(reaction.emoji)}
+          tabIndex={logNavigation ? -1 : 0}
+          busy={busy}
+          ready={ready}
+          toggleDisabled={busy || !ready || cooling}
+          pairRef={reactionPair}
+          onToggle={() => { controls.change(id, reaction.emoji, !reaction.me); }}
+          onList={(opener) => {
+            listOpener.current = opener;
+            if (showPicker) picker.close();
+            setListing(reaction.emoji);
+          }}
+        />
+      ))}
       {problem === undefined ? null : <span role="status" className="reaction-error">{problem} <button type="button" tabIndex={logNavigation ? -1 : 0} data-reaction-control="" disabled={busy || cooling} onClick={() => { controls.retry(id); }}>Retry reaction</button></span>}
       {showPicker ? <EmojiPicker onClose={picker.close} onPick={(emoji) => { picker.close(); controls.change(id, emoji.key, true); }} /> : null}
       {shownList === null ? null : <ReactorPage key={`${channel}/${shownList}`} channel={channel} id={id} emoji={shownList} name={names.get(shownList) ?? 'emoji'} people={people} version={controls.version(id)} onClose={closeList} onUnauthorized={onUnauthorized} />}

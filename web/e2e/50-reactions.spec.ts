@@ -7,7 +7,7 @@ import { postMessageResponseV2 } from '../src/schema/message';
 import { readStateV1 } from '../src/schema/readstate';
 import { listNetsResponseV1 } from '../src/schema/net';
 import { reactionSummaryV1, listReactorsResponseV1, reactionSummariesResponseV1 } from '../src/schema/reaction';
-import { post, readState } from './api';
+import { post, readState, reply } from './api';
 import { expect, expectFits, openChannel, phones, signIn, test } from './fixtures';
 import { call, ok, type World } from './world';
 let serial = 0;
@@ -64,12 +64,18 @@ test('two clients converge on add/remove/count/list/reload/reconnect without mov
   await pick(first.page, a);
   await expect(chip(a, 1)).toHaveAttribute('aria-pressed', 'true');
   await expect(chip(b, 1)).toHaveAttribute('aria-pressed', 'false');
-  // The chip and its Who button fit in one row on the phone.
+  const selectedFill = await chip(a, 1).evaluate((el) => getComputedStyle(el).backgroundColor);
+  const regularFill = await chip(b, 1).evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(selectedFill).not.toBe(regularFill);
+  // The phone shows only the chip until the reader asks for the reactors.
   await expect(b.getByRole('button', { name: /^Add reaction/ })).toHaveCount(0);
+  await expect(b.getByRole('button', { name: 'Who reacted with thumbs up' })).toHaveCSS('opacity', '0');
   const bar = await b.locator('.reactions').boundingBox();
   const pair = await b.locator('.reaction-pair').boundingBox();
-  if (bar === null || pair === null) throw new Error('missing reaction row');
+  const chipBox = await chip(b, 1).boundingBox();
+  if (bar === null || pair === null || chipBox === null) throw new Error('missing reaction row');
   expect(bar.height).toBeLessThanOrEqual(pair.height + 1);
+  expect(pair.width - chipBox.width).toBeLessThan(32);
   await ok(world, author.token, 'PUT', '/v1/channels/general/read-state', readStateV1, { last_read_id: message.id });
   const before = await readState(world, author.token);
   await chip(b, 1).tap();
@@ -82,6 +88,7 @@ test('two clients converge on add/remove/count/list/reload/reconnect without mov
   await first.page.keyboard.press('ArrowRight');
   const who = a.getByRole('button', { name: 'Who reacted with thumbs up' });
   await expect(who).toBeFocused();
+  await expect(who).toHaveCSS('opacity', '1');
   await first.page.keyboard.press('Enter');
   const reactors = first.page.getByRole('dialog', { name: 'Who reacted with thumbs up' });
   await expect(reactors.getByRole('list')).toContainText(author.principal.name);
@@ -178,6 +185,55 @@ async function human(world: World, secrets: string[], channel: string) {
   return { principal, token };
 }
 
+test('P2711 the reactor shortcut stays beside its chip when reactions wrap in the feed and thread', async ({ meet, world, secrets }) => {
+  // Keep the two rows in a fresh channel so feed history cannot bring a
+  // Jump to latest row into the hover and wrapping measurements.
+  const { channel } = await ok(world, world.tokens.operator, 'POST', '/v1/channels', createChannelResponseV1, { name: unique('wrapped'), visibility: 'private' });
+  const author = await human(world, secrets, channel.name);
+  const message = await post(world, author.token, channel.name, `${unique('wrapped')} https://example.com/`);
+  await reply(world, author.token, channel.name, message.id, unique('reply'));
+  const emojis = ['👍', '❤️', '😂', '🔥', '🎉', '🚀', '👀', '👏'];
+  for (const emoji of emojis) {
+    await ok(world, author.token, 'PUT', path(channel.name, message.id, emoji), reactionSummaryV1);
+  }
+  // A narrow viewport exercises wrapping with a mouse available for hover.
+  const { page } = await meet({ viewport: { width: 390, height: 844 } });
+  await signIn(page, world, author.token, author.principal.name);
+  await openChannel(page, channel.name);
+
+  async function checkWrapped(item: Locator) {
+    const bar = item.locator('.reactions');
+    const pairs = bar.locator('.reaction-pair');
+    await expect(pairs).toHaveCount(emojis.length);
+    const first = pairs.first();
+    const last = pairs.last();
+    await expect(bar).toBeInViewport({ ratio: 1 });
+    const [barBox, firstBox, lastBox] = await Promise.all([bar.boundingBox(), first.boundingBox(), last.boundingBox()]);
+    if (barBox === null || firstBox === null || lastBox === null) throw new Error('Missing reaction rows');
+    expect(lastBox.y, 'the chips wrap onto another row').toBeGreaterThanOrEqual(firstBox.y + firstBox.height);
+
+    for (const pair of [first, last]) {
+      const reaction = pair.locator('.reaction-chip');
+      const shortcut = pair.getByRole('button', { name: /^Who reacted with / });
+      await reaction.hover();
+      await expect(shortcut).toHaveCSS('opacity', '1');
+      const [pairBox, reactionBox, shortcutBox] = await Promise.all([pair.boundingBox(), reaction.boundingBox(), shortcut.boundingBox()]);
+      if (pairBox === null || reactionBox === null || shortcutBox === null) throw new Error('Missing reactor shortcut');
+      expect(shortcutBox.y).toBeGreaterThanOrEqual(pairBox.y);
+      expect(shortcutBox.y + shortcutBox.height).toBeLessThanOrEqual(pairBox.y + pairBox.height);
+      expect(shortcutBox.x).toBeGreaterThanOrEqual(reactionBox.x + reactionBox.width);
+      expect(shortcutBox.x + shortcutBox.width).toBeLessThanOrEqual(pairBox.x + pairBox.width);
+      expect(shortcutBox.x + shortcutBox.width).toBeLessThanOrEqual(barBox.x + barBox.width);
+      expect((await bar.boundingBox())?.height).toBe(barBox.height);
+    }
+  }
+
+  const item = row(page, message.id);
+  await checkWrapped(item);
+  await item.getByRole('button', { name: '1 reply', exact: true }).click();
+  await checkWrapped(page.locator(`.thread-view [data-message-id="${String(message.id)}"]`));
+});
+
 test('the message menu omits Add reaction on an older server and closes when the message is removed', async ({ meet, world, secrets }) => {
   const author = await human(world, secrets, 'general');
   const message = await post(world, author.token, 'general', unique('older-server'));
@@ -260,7 +316,11 @@ test('reactor pages are bounded, moderator removals require confirmation, and re
   expect((await call(world, world.tokens.operator, 'PUT', `/v1/channels/${encodeURIComponent(channel)}/members/${String(reader.principal.id)}`, { manages: true })).status).toBe(204);
   const { page } = await meet(); await signIn(page, world, reader.token, reader.principal.name); await openChannel(page, channel);
   const item = row(page, message.id);
-  await item.getByRole('button', { name: 'Who reacted with thumbs up' }).click();
+  const who = item.getByRole('button', { name: 'Who reacted with thumbs up' });
+  await expect(who).toHaveCSS('opacity', '0');
+  await chip(item, 2).hover();
+  await expect(who).toHaveCSS('opacity', '1');
+  await who.click();
   await page.getByRole('button', { name: 'Remove this reaction', exact: true }).first().click();
   await expect(page.getByText(/the person may react again/)).toBeVisible();
   await page.getByRole('button', { name: 'Confirm removal' }).click();

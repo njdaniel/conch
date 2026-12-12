@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
-import { ActionsMenu } from './MessageMenu';
+import { ActionsMenu, longPressMs } from './MessageMenu';
 import { ReactionBar, ReactionScope, useReactionPicker } from './Reactions';
 import { reactionSummarySchema, type ReactionSummaryV1 } from './schema/reaction';
 vi.mock('./api', () => ({ readReactions: vi.fn(), listReactors: vi.fn(), writeReaction: vi.fn(), moderateReaction: vi.fn(), watchReactions: vi.fn(), whoAmI: vi.fn(), listMembers: vi.fn(), channelNotFound: 'channel_not_found' }));
@@ -47,6 +47,66 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 describe('reaction controls', () => {
+  it('marks the viewer’s reaction with a check and aria-pressed', async () => {
+    render(view());
+    const button = await screen.findByRole('button', { name: 'thumbs up: 1 reaction', pressed: true });
+    expect(button.textContent).toContain('✓');
+    act(() => { receive({ kind: 'summary', summary: sum(1, false, '2026-11-06T10:00:01Z') }); });
+    expect(screen.getByRole('button', { name: 'thumbs up: 1 reaction', pressed: false }).textContent).not.toContain('✓');
+  });
+  it('offers the reactor list without a permanent Who? label', async () => {
+    render(view());
+    const shortcut = await screen.findByRole('button', { name: 'Who reacted with thumbs up' });
+    expect(screen.queryByText('Who?')).toBeNull();
+    expect(shortcut.getAttribute('aria-haspopup')).toBe('dialog');
+  });
+  it('opens reactors on a long press without toggling the reaction on release', async () => {
+    render(view());
+    const button = await screen.findByRole('button', { name: 'thumbs up: 1 reaction' });
+    vi.useFakeTimers();
+    try {
+      fireEvent.touchStart(button, { touches: [{ clientX: 10, clientY: 10 }] });
+      await act(() => vi.advanceTimersByTimeAsync(longPressMs));
+      expect(screen.getByRole('dialog', { name: 'Who reacted with thumbs up' })).toBeTruthy();
+      expect(screen.getByText('Ada')).toBeTruthy();
+      fireEvent.touchEnd(button);
+      fireEvent.click(button, { detail: 1 });
+      expect(api.writeReaction).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Close reactors' }));
+      expect(document.activeElement).toBe(button);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(['saving', 'rate-limited'] as const)('opens reactors by touch while a reaction is %s', async (state) => {
+    vi.mocked(api.readReactions).mockResolvedValue({ ok: true, value: { summaries: [sum(1, false)] } });
+    vi.mocked(api.writeReaction).mockReturnValue(new Promise(() => undefined));
+    if (state === 'rate-limited') {
+      vi.mocked(api.writeReaction).mockResolvedValueOnce({ ok: false, failure: 'invalid', code: 'rate_limited', retryAfter: 8 });
+    }
+    render(view());
+    const button = await screen.findByRole('button', { name: 'thumbs up: 1 reaction' });
+    vi.useFakeTimers();
+    try {
+      await act(async () => { fireEvent.click(button); await Promise.resolve(); });
+      expect(button.getAttribute('aria-disabled')).toBe('true');
+      expect(button.hasAttribute('disabled')).toBe(false);
+      expect(button.getAttribute('aria-busy')).toBe(String(state === 'saving'));
+
+      fireEvent.click(button);
+      fireEvent.touchStart(button, { touches: [{ clientX: 10, clientY: 10 }] });
+      await act(() => vi.advanceTimersByTimeAsync(longPressMs));
+      expect(screen.getByRole('dialog', { name: 'Who reacted with thumbs up' })).toBeTruthy();
+      expect(screen.getByText('Ada')).toBeTruthy();
+      fireEvent.touchEnd(button);
+      fireEvent.click(button, { detail: 1 });
+      expect(api.writeReaction).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole('button', { name: 'Close reactors' }));
+      expect(document.activeElement).toBe(button);
+      fireEvent.keyDown(button, { key: 'ArrowRight' });
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Who reacted with thumbs up' }));
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(['success', 'rollback'] as const)('moves focus before optimistic last-chip removal and keeps it after %s', async (result) => {
     let finish!: (result: api.ApiResult<ReactionSummaryV1>) => void;
     vi.mocked(api.writeReaction).mockReturnValue(new Promise((resolve) => { finish = resolve; }));
