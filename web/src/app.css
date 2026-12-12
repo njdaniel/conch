@@ -6669,8 +6669,8 @@ button.link {
   }
 }
 
-/* A short landscape phone has a one-row call head, so the portrait two-row
-   offset would leave the focused tile too low. */
+/* Most short landscape phones have a one-row call head, so the portrait
+   two-row offset would leave the focused tile too low. */
 @media (max-width: 699px) and (max-height: 560px) and (orientation: landscape) {
   .call-grid > li {
     scroll-margin-top: 3.5rem;
@@ -6687,6 +6687,24 @@ button.link {
 
   .centre:has(> .stage:not(:empty)) .call-grid > .main > .watched-share .share-frame video {
     max-height: calc(18vh - 1rem);
+  }
+
+  /* On the smallest landscape phones the call buttons can wrap below the
+     heading (#2769). Scroll the head with the tiles to give the focused
+     player the space between the top bar and the sticky navigation. */
+  @media (max-width: 600px) and (max-height: 360px) {
+    .lobby.phone.view-voice .stage:has(> .call-view:not(.compact, .call-single-share) > .call-grid.focus > .main > .watched-share) {
+      box-sizing: border-box;
+      max-height: calc(var(--app-height, 100dvh) - var(--notice-h, 0px) - var(--voice-stage-insets, 55dvh));
+
+      & > .call-view > .call-head {
+        position: static;
+      }
+
+      & > .call-view > .call-grid > .main {
+        scroll-margin-top: 0;
+      }
+    }
   }
 }
 
