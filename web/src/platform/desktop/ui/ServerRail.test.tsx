@@ -342,6 +342,35 @@ describe('keys', () => {
     }
   });
 
+  it('a held key’s repeats switch nothing', async () => {
+    const fake = install({ switchTo: () => Promise.resolve(false) });
+    draw();
+    await settle();
+    fireEvent.keyDown(document.body, { key: '2', code: 'Digit2', ctrlKey: true, repeat: true });
+    fireEvent.keyDown(document.body, { key: 'ArrowDown', ctrlKey: true, shiftKey: true, repeat: true });
+    expect(fake.profileSwitch).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.body, { key: '2', code: 'Digit2', ctrlKey: true });
+    expect(fake.profileSwitch).toHaveBeenCalledTimes(1);
+  });
+
+  it('none fire while an alertdialog is open (the operator’s leave confirmation)', async () => {
+    const fake = install({ switchTo: () => Promise.resolve(false) });
+    draw();
+    await settle();
+    const confirm = document.createElement('div');
+    confirm.setAttribute('role', 'alertdialog');
+    document.body.append(confirm);
+    try {
+      fireEvent.keyDown(document.body, { key: '2', code: 'Digit2', ctrlKey: true });
+      fireEvent.keyDown(document.body, { key: 'ArrowDown', ctrlKey: true, shiftKey: true });
+      expect(fake.profileSwitch).not.toHaveBeenCalled();
+    } finally {
+      confirm.remove();
+    }
+    fireEvent.keyDown(document.body, { key: '2', code: 'Digit2', ctrlKey: true });
+    expect(fake.profileSwitch).toHaveBeenCalledTimes(1);
+  });
+
   it('inside the rail the arrows move focus, and Enter switches', async () => {
     const fake = install({ switchTo: () => Promise.resolve(false) });
     draw();

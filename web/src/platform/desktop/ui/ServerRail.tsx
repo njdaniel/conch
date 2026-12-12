@@ -13,7 +13,8 @@
 // Keys (UX-21): Ctrl+1 … Ctrl+9 (Cmd on macOS) switch to entries 1–9,
 // Ctrl+Shift+↑/↓ to the previous or next one; inside the rail ↑/↓, Home and
 // End move focus and Enter switches. None of them fire in a text field, while
-// composing, behind a modal or while a dialog is open; ChannelNav's keys
+// composing, on a held key's repeats, behind a modal or while a dialog or an
+// alertdialog is open; ChannelNav's keys
 // (Alt+↑/↓, Alt+Shift+↑/↓, Ctrl+K) are left alone.
 //
 // Every switch is the existing profileSwitch call, with main's own checks:
@@ -46,9 +47,11 @@ function isMac(): boolean {
 }
 
 // Whether a dialog is open: the keys leave the page alone then (as
-// ChannelNav's do).
+// ChannelNav's do). An alertdialog counts: OperatorLeave's confirmation is
+// one, and a switch from behind it would spend the switch allowance its
+// Confirm then needs.
 function dialogOpen(): boolean {
-  return [...document.querySelectorAll('[role="dialog"], [aria-modal="true"], dialog[open]')].some((el) => el.closest('[hidden], [inert]') === null);
+  return [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]')].some((el) => el.closest('[hidden], [inert]') === null);
 }
 
 // The entry's state, in words. The active entry leads with the lobby's
@@ -169,7 +172,8 @@ export function ServerRail({ view, manageOpen, onAdd, onManage, onRefused }: Pro
   useEffect(() => {
     function onKey(event: globalThis.KeyboardEvent): void {
       const now = latest.current;
-      if (event.defaultPrevented || event.isComposing || isTyping(event.target) || now.modal || dialogOpen()) return;
+      // A held key's repeats switch nothing: one press, one switch.
+      if (event.repeat || event.defaultPrevented || event.isComposing || isTyping(event.target) || now.modal || dialogOpen()) return;
       const primary = isMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
       if (!primary || event.altKey) return;
       if (!event.shiftKey) {
