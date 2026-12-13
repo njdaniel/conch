@@ -3858,6 +3858,61 @@ dd > .identity-agent {
   white-space: nowrap;
 }
 
+/* The camera and volume icons are for the phone Voice view's chips; the
+   words show everywhere else. */
+.voice-roster .tag > .icon {
+  display: none;
+}
+
+/* A chip not sharing has the sharer's wrappers too, so its name keeps its
+   focus and popover as LIVE comes and goes (#2512); they take no part in
+   its layout. */
+.voice-roster :is(.occupant, .occupant-name) {
+  display: contents;
+}
+
+/* A clipped name is a tab stop that shows the whole name (#2512). Its ring
+   is inside it, clear of the chip's edge and the name's own clipping. */
+.voice-roster .who[role='button'] {
+  cursor: pointer;
+}
+
+.voice-roster .who[role='button']:focus-visible {
+  outline-offset: -2px;
+}
+
+.voice-roster li:has(.who[role='button']) {
+  cursor: pointer;
+}
+
+/* The whole name, in the top layer under the chip: it moves nothing. */
+.voice-full-name {
+  max-inline-size: min(24rem, calc(100vw - 2 * var(--s3)));
+  box-sizing: border-box;
+  padding: var(--s1) var(--s2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  font-size: 0.875rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.voice-full-name::before {
+  content: attr(data-name);
+}
+
+@supports (position-area: block-end) {
+  .voice-full-name {
+    inset: auto;
+    margin: var(--s1) 0;
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline;
+  }
+}
+
 /* LIVE stays on the name's line, above the word's: centred on the name's
    0.95rem line, as a 1.2rem pill. */
 .voice-roster .named + .live-badge {
@@ -7073,6 +7128,146 @@ button.link {
   .lobby.phone.view-voice .voice-roster .live-name > .named {
     display: flex;
     flex-direction: column;
+  }
+
+  /* Nothing in the roster moves the controls under it (#2512, #2211, #2202).
+     The count has a line of its own, and the chips fill two columns of
+     fixed-height rows, at least two rows (four people) whoever is in voice,
+     so a name arriving or changing, a badge coming or going, or a person
+     joining or leaving within four changes no row. Each chip is half the
+     row; a name that fits is whole, and one that does not ends in an
+     ellipsis, which RosterName makes a control that shows the whole name.
+     Chips with Remove from voice keep the wrapping layout above. */
+  .lobby.phone.view-voice .voice-who:has(> .voice-roster:not(.moderated)) {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--s1);
+  }
+
+  /* The count is a heading once presence lists the page and a plain line in
+     the unseen roster held before (#2202): the same line either way. */
+  .lobby.phone.view-voice .voice-who:has(> .voice-roster:not(.moderated)) > .voice-count {
+    line-height: 1.25rem;
+  }
+
+  .lobby.phone.view-voice .voice-roster:not(.moderated) {
+    --voice-chip-height: calc(1.6rem + 0.3rem + 2px);
+    display: grid;
+    flex: none;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(2, var(--voice-chip-height));
+    grid-auto-rows: var(--voice-chip-height);
+    gap: var(--s2);
+    align-content: start;
+  }
+
+  /* A chip is a grid of its own: the avatar over both lines, then the
+     name's line and, under it, the line of the word (speaking, muted,
+     deafened), the agent mark and the camera and volume icons. The wrappers
+     take no part. The name has at least three characters' room and ends in
+     an ellipsis past what it has; LIVE is on the name's line at the chip's
+     end, over the word line, so the two share the width (#2775). Both lines
+     are centred on the avatar, and the word line has no height while it
+     holds nothing, so a quiet name sits where the viewer's own does. */
+  .lobby.phone.view-voice .voice-roster:not(.moderated) li {
+    box-sizing: border-box;
+    display: grid;
+    grid-template-columns: auto minmax(3ch, 1fr) repeat(4, auto);
+    grid-template-rows: 1fr auto auto 1fr;
+    align-items: center;
+    gap: 0;
+    min-width: 0;
+    height: var(--voice-chip-height);
+    overflow: hidden;
+  }
+
+  /* The capped roster's chips past the third are shown again above (as
+     flex); here they are chips like the rest. */
+  .lobby.phone.view-voice .voice-roster.capped:not(.moderated) li.beyond {
+    display: grid;
+  }
+
+  .lobby.phone.view-voice .voice-roster:not(.moderated) li :is(.occupant, .occupant-name, .live-occupant, .live-name, .named) {
+    display: contents;
+  }
+
+  .lobby.phone.view-voice .voice-roster:not(.moderated) li .face {
+    grid-row: 1 / -1;
+    grid-column: 1;
+    margin-inline-end: 0.35rem;
+  }
+
+  /* Specific enough to win over the capped roster's restored names: the
+     fourth person caps the roster, and that must change nothing here. */
+  .lobby.phone.view-voice .voice-roster:not(.moderated) li :is(.named, .occupant-name, .live-name) > .who {
+    display: block;
+    grid-row: 2;
+    grid-column: 2 / -1;
+    min-width: 3ch;
+    overflow: hidden;
+    contain: inline-size;
+    line-height: 0.95rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lobby.phone.view-voice .voice-roster:not(.moderated) li .live-name .who {
+    grid-column: 2 / 3;
+  }
+
+  .lobby.phone.view-voice .voice-roster:not(.moderated) li .live-badge {
+    grid-row: 2;
+    grid-column: 3 / -1;
+    align-self: center;
+    justify-self: end;
+    margin: 0 0 0 var(--s1);
+    padding-inline: 0.35rem;
+    /* As tall as the name's line, so it never meets the icons under it. */
+    line-height: 0.95rem;
+  }
+
+  .lobby.phone.view-voice .voice-roster:not(.moderated) li .flag-slot {
+    grid-row: 3;
+    grid-column: 2 / 4;
+    justify-self: start;
+  }
+
+  .lobby.phone.view-voice .voice-roster:not(.moderated) li .flag-slot:not(:has(.flag))::before,
+  .lobby.phone.view-voice .voice-roster:not(.moderated) li .flag-slot:not(:has(.flag))::after {
+    line-height: 0;
+  }
+
+  .lobby.phone.view-voice .voice-roster:not(.moderated) li :is(.identity-mark, .tag-camera, .tag-speaker) {
+    grid-row: 3;
+    margin-inline-start: 0.15rem;
+  }
+
+  .lobby.phone.view-voice .voice-roster:not(.moderated) li .identity-mark {
+    grid-column: 4;
+  }
+
+  .lobby.phone.view-voice .voice-roster:not(.moderated) li .tag-camera {
+    grid-column: 5;
+  }
+
+  .lobby.phone.view-voice .voice-roster:not(.moderated) li .tag-speaker {
+    grid-column: 6;
+  }
+
+  /* Camera and volume are icons here; their words are still read out. */
+  /* The words have no size here (font-size 0), so only the icon shows. */
+  .lobby.phone.view-voice .voice-roster:not(.moderated) li :is(.tag-camera, .tag-speaker) {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 0.15rem;
+    font-size: 0;
+    line-height: 0;
+  }
+
+  .lobby.phone.view-voice .voice-roster:not(.moderated) li :is(.tag-camera, .tag-speaker) > .icon {
+    display: block;
+    width: 0.625rem;
+    height: 0.625rem;
   }
 
   /* Restore single-line truncation inside the publisher group when this view

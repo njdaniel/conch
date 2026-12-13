@@ -53,7 +53,7 @@ import { createPortal } from 'react-dom';
 import { readHideNonVideo, writeHideNonVideo } from '../api';
 import { archivedLine } from '../archived';
 import { useSidebarSpeakers } from '../ChannelList';
-import { Avatar, Glyph } from '../Icons';
+import { Avatar, Glyph, type IconName } from '../Icons';
 import { IdentityMarks } from '../Identity';
 import type { ChannelV0 } from '../schema/channel';
 import { MicTestShown, onPhoneCamera, useCoarsePointer, usePhone, useReportVoicePhase, voicePhaseLabel, VoiceSheet, VoiceStrip, voiceStripLabel } from '../phone';
@@ -126,9 +126,21 @@ export const stoppedFor = 5000;
 
 // A state beside a name in the roster: a pill on screen, " (speaking)" in the
 // text read out.
-function Tag({ text }: { readonly text: string }) {
+// A glyph, where given, stands for the words in the phone Voice view's
+// crowded chip (#2512): the words give way to it there, and are still read.
+function Tag({ text, glyph }: { readonly text: string; readonly glyph?: IconName }) {
+  if (glyph === undefined) {
+    return (
+      <span className="tag">
+        <span className="vh"> (</span>
+        {text}
+        <span className="vh">)</span>
+      </span>
+    );
+  }
   return (
-    <span className="tag">
+    <span className={`tag tag-${glyph}`}>
+      <Glyph name={glyph} />
       <span className="vh"> (</span>
       {text}
       <span className="vh">)</span>
@@ -1202,6 +1214,66 @@ function shownOnPhone(roster: readonly Occupant[], viewer: number): ReadonlySet<
   return new Set([...mine, ...others].slice(0, phoneChips).map((o) => o.principal));
 }
 
+// RosterName is a chip's name (#2512). Where the roster clips it (the phone's
+// Voice view gives each chip half a row), it ends in an ellipsis and becomes
+// a tab stop: focus, a tap on the chip, Enter or Space show the whole name in
+// a popover under it, and Escape or a press elsewhere closes it. Its
+// accessible name is always the whole name. The element is the same span
+// whether clipped or not, so a badge that comes or goes, narrowing or
+// widening the name, neither closes the popover nor drops focus: a focused
+// name stays a tab stop until it loses focus.
+function RosterName({ name }: { readonly name: string }) {
+  const text = useRef<HTMLSpanElement>(null);
+  const popover = useRef<HTMLSpanElement>(null);
+  const [clipped, setClipped] = useState(false);
+  const [focused, setFocused] = useState(false);
+
+  useLayoutEffect(() => {
+    const el = text.current;
+    if (el === null) return;
+    // A capped roster's hidden names are 1px wide: nothing to show there.
+    const measure = () => { setClipped(el.clientWidth > 1 && el.scrollWidth > el.clientWidth); };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => { observer.disconnect(); };
+  }, [name]);
+
+  // jsdom has no popovers.
+  const open = (el: HTMLElement | null): boolean => el !== null && typeof el.showPopover === 'function' && el.matches(':popover-open');
+  const show = () => {
+    const el = popover.current;
+    const source = text.current;
+    if (el === null || source === null || typeof el.showPopover !== 'function' || open(el)) return;
+    el.showPopover({ source });
+  };
+  const live = clipped || focused;
+  return (
+    <>
+      <span
+        className="who" ref={text}
+        role={live ? 'button' : undefined}
+        tabIndex={live ? 0 : undefined}
+        onFocus={() => { setFocused(true); if (clipped) show(); }}
+        onBlur={() => { setFocused(false); if (open(popover.current)) popover.current?.hidePopover(); }}
+        onClick={() => { if (live) show(); }}
+        onKeyDown={(event) => {
+          if (!live || (event.key !== 'Enter' && event.key !== ' ')) return;
+          // Activating the name is not talking: the talk key's window
+          // listener never sees the press, even when it is Enter or Space.
+          event.preventDefault();
+          event.stopPropagation();
+          show();
+        }}
+      >{name}</span>
+      {/* The whole name is drawn from data-name, so the chip's text and
+          what is read out stay the name once. */}
+      {live ? <span ref={popover} popover="auto" className="voice-full-name" data-name={name} aria-hidden="true" /> : null}
+    </>
+  );
+}
+
 // Roster is who is in voice, with how many as its heading, which also names
 // the list. A publisher in the room's live streams has a pill beside their
 // name. The avatar, name and pill stay together as the rest of the chip wraps.
@@ -1250,6 +1322,9 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
   // sort (by principal, as the roster is), so the row wraps now and not a
   // moment after the join.
   const unlisted = reserve && !roster.some((o) => o.principal === viewer);
+  // Every chip carries Remove from voice: on a phone those chips keep their
+  // own wrapping layout, not the Voice view's two columns.
+  const moderated = mayModerate && channel !== undefined;
   const ownName = nameOf(people, viewer, viewer, false, viewerName);
   const placeholder = (
     <li key="held" className="me reserved" aria-hidden="true" inert>
@@ -1265,7 +1340,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
     return unlisted ? (
       <div className="voice-who reserved" aria-hidden="true" inert>
         <span className="voice-count">1 in voice</span>
-        <ul className="voice-roster">{placeholder}</ul>
+        <ul className={moderated ? 'voice-roster moderated' : 'voice-roster'}>{placeholder}</ul>
       </div>
     ) : null;
   }
@@ -1274,7 +1349,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
       <h2 id="voice-count" className="voice-count">
         {roster.length} in voice
       </h2>
-      <ul id="voice-roster" aria-labelledby="voice-count" className={capped ? 'voice-roster capped' : 'voice-roster'}>
+      <ul id="voice-roster" aria-labelledby="voice-count" className={['voice-roster', capped ? 'capped' : '', moderated ? 'moderated' : ''].filter((c) => c !== '').join(' ')}>
         {roster.flatMap((o, i) => {
           const local = o.principal === viewer && !elsewhere && ownSilence !== undefined;
           const silence = local ? ownSilence ?? undefined : voiceSilence(o);
@@ -1299,24 +1374,33 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
               {silence === undefined ? null : <VoiceSilence silence={silence} decorative={o.principal !== viewer} />}
             </span>
           );
-          const who = <span className="who">{name}</span>;
+          const who = <RosterName name={name} />;
           const named = o.principal === viewer ? who : <span className="named">{who}<Flag text={flag} /></span>;
           return [
           unlisted && i === heldAt ? placeholder : null,
           (
-          <li key={o.principal} aria-label={labels.length === 0 ? undefined : [name, ...labels].join(', ')} className={[mark ?? '', kept.has(o.principal) ? '' : 'beyond', o.principal === viewer ? 'me' : ''].filter((c) => c !== '').join(' ') || undefined}>
-            {sharing ? (
-              <span className="live-occupant">
-                {face}
-                <span className="live-name">{named}<LiveBadge named /></span>
-              </span>
-            ) : <>{face}{named}</>}
+          <li key={o.principal} aria-label={labels.length === 0 ? undefined : [name, ...labels].join(', ')} className={[mark ?? '', kept.has(o.principal) ? '' : 'beyond', o.principal === viewer ? 'me' : ''].filter((c) => c !== '').join(' ') || undefined}
+            onClick={(event) => {
+              // The whole chip is a touch target for the name. Its own buttons
+              // and the open popover keep their normal interactions.
+              if (event.target instanceof Element && event.target.closest('button, .who, .voice-full-name') === null) {
+                event.currentTarget.querySelector<HTMLElement>('.who[role="button"]')?.click();
+              }
+            }}
+          >
+            {/* The same elements whether or not they share, so the name
+                keeps its focus and popover as LIVE comes and goes (#2512);
+                the plain wrappers take no part in the layout. */}
+            <span className={sharing ? 'live-occupant' : 'occupant'}>
+              {face}
+              <span className={sharing ? 'live-name' : 'occupant-name'}>{named}{sharing ? <LiveBadge named /> : null}</span>
+            </span>
             <IdentityMarks kind={people.get(o.principal)?.kind} only={['agent']} />
             {!mayModerate || channel === undefined ? null : <button type="button" aria-label={`Remove ${nameOf(people, o.principal, viewer, false, viewerName)} from voice`} onClick={(event) => { kickOpener.current = event.currentTarget; setKick({ id: o.principal, name: nameOf(people, o.principal, viewer, false, viewerName) }); }}>Remove from voice</button>}
             <Said text={mark} />
             {/* Others' claims; the person's own camera is said from their
                 own track, in the strip (S5). */}
-            {o.camera && o.principal !== viewer ? <Tag text="camera" /> : null}
+            {o.camera && o.principal !== viewer ? <Tag text="camera" glyph="camera" /> : null}
             {o.principal === viewer ? null : <VolumeTag volume={volumes.get(o.principal)} />}
           </li>
           ),
@@ -1356,7 +1440,7 @@ const percent = (volume: number): number => Math.round(volume * 100);
 // full volume (issue #661): why they may sound quiet.
 function VolumeTag({ volume }: { readonly volume: number | undefined }) {
   if (volume === undefined || percent(volume) === 100) return null;
-  return <Tag text={`volume ${String(percent(volume))}%`} />;
+  return <Tag text={`volume ${String(percent(volume))}%`} glyph="speaker" />;
 }
 
 // Volumes is a slider for each other person in the room, 0 to 100% in steps
