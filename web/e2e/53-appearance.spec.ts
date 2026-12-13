@@ -327,8 +327,11 @@ const gap = (page: Page) => page.evaluate(() => {
 
 async function setDensity(page: Page, density: 'compact' | 'comfortable'): Promise<void> {
   await page.getByRole('button', { name: 'Settings' }).click();
-  await page.getByRole('dialog', { name: 'Settings' }).getByLabel('Chat density').selectOption(density);
+  const drawer = page.getByRole('dialog', { name: 'Settings' });
+  await drawer.getByLabel('Chat density').selectOption(density);
+  await expect(page.locator('html')).toHaveAttribute('data-density', density);
   await page.keyboard.press('Escape');
+  await expect(drawer).toBeHidden();
 }
 
 test('a reader at the bottom stays at the newest message across a density change', async ({ meet, world }) => {
@@ -379,19 +382,37 @@ test('with a thread expanded, a density change keeps the main log\'s own row on 
   const answer = await reply(world, world.tokens.nick, 'general', root.id, `${tag} answer`);
   for (let i = 0; i < 20; i++) await post(world, world.tokens.nick, 'general', `${tag} after ${String(i).padStart(2, '0')}`);
   await signIn(page, world, world.tokens.browser, 'browser-test');
-  const mainRow = page.locator(`[role="log"][aria-label="Messages"] > .messages > li[data-message-id="${String(answer.id)}"]`);
+  const log = messages(page);
+  const mainRow = log.locator(`:scope > .messages > li[data-message-id="${String(answer.id)}"]`);
   await expect(mainRow).toBeAttached();
-  const rootRow = page.locator(`[role="log"][aria-label="Messages"] > .messages > li[data-message-id="${String(root.id)}"]`);
-  await rootRow.getByRole('button', { name: /^More actions for / }).click();
-  await rootRow.getByRole('menuitem', { name: 'Reply', exact: true }).click();
-  const thread = page.getByRole('region', { name: /^Thread around / });
+  const rootRow = log.locator(`:scope > .messages > li[data-message-id="${String(root.id)}"]`);
+  // Open the existing thread directly. The reply count appears once the feed
+  // holds the seeded reply, and Enter works even when the root is scrolled away.
+  const replyCount = rootRow.getByRole('button', { name: '1 reply', exact: true });
+  await expect(replyCount).toBeVisible();
+  await replyCount.press('Enter');
+  const thread = rootRow.getByRole('region', { name: /^Thread around / });
   await expect(thread.getByText(`${tag} answer`, { exact: true })).toBeVisible();
   await expect(page.locator(`[data-message-id="${String(answer.id)}"]`)).toHaveCount(2);
-  await mainRow.evaluate((el) => {
+  // The log records its density anchor in the scroll handler. Wait for that
+  // event before changing density so the handler has seen the new position.
+  await mainRow.evaluate(async (el) => {
     const log = el.closest('[role="log"]') as HTMLElement;
+    const previousTop = log.scrollTop;
     log.scrollTop += el.getBoundingClientRect().top - log.getBoundingClientRect().top;
+    if (log.scrollTop === previousTop) return;
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        log.removeEventListener('scroll', scrolled);
+        reject(new Error('The message log changed scrollTop but did not dispatch a scroll event'));
+      }, 5_000);
+      function scrolled() {
+        window.clearTimeout(timer);
+        resolve();
+      }
+      log.addEventListener('scroll', scrolled, { once: true });
+    });
   });
-  await page.waitForTimeout(150);
   const offset = () => mainRow.evaluate((el) => {
     const log = el.closest('[role="log"]') as HTMLElement;
     return el.getBoundingClientRect().top - log.getBoundingClientRect().top;
@@ -401,7 +422,8 @@ test('with a thread expanded, a density change keeps the main log\'s own row on 
   expect(before).toBeLessThan(40);
   for (const density of ['compact', 'comfortable'] as const) {
     await setDensity(page, density);
-    await expect.poll(offset, { message: `the main-log occurrence stays on top at ${density}` }).toBeLessThanOrEqual(before + 6);
-    expect(await offset()).toBeGreaterThanOrEqual(before - 6);
+    await expect.poll(async () => Math.abs(await offset() - before), {
+      message: `the main-log occurrence stays on top at ${density}`,
+    }).toBeLessThanOrEqual(6);
   }
 });
