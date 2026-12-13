@@ -10,14 +10,18 @@ import (
 	"encoding/base64"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/njdaniel/conch/internal/server/push/pushtest"
@@ -648,30 +652,80 @@ func TestPortRuleBeforeSend(t *testing.T) {
 // TestHangingProviderTimesOut: a provider that never answers costs one worker
 // for the client's timeout, and is a "timeout" failure. Other wakes go on.
 func TestHangingProviderTimesOut(t *testing.T) {
-	// A short client timeout, far under waitFor's budget: the test must not
-	// depend on headroom between two wall-clock timeouts.
-	h := newHarness(t, harnessOpts{clientTimeout: 200 * time.Millisecond})
-	h.prov.Script(func(n int, _ *pushtest.Delivery) pushtest.Reply {
-		if n == 1 {
-			return pushtest.Reply{Hang: true}
+	synctest.Test(t, func(t *testing.T) {
+		// Keep the real TLS client and provider on pipes so the client timeout
+		// uses synctest's clock and cannot race a wall-clock polling budget.
+		listener := &pipeListener{connections: make(chan net.Conn), closed: make(chan struct{})}
+		hung := make(chan struct{})
+		provider := &httptest.Server{
+			Listener: listener,
+			Config: &http.Server{ReadHeaderTimeout: time.Minute, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// Consume the body so the server can detect the client disconnect.
+				if _, err := io.Copy(io.Discard, r.Body); err != nil {
+					t.Errorf("read wake: %v", err)
+					return
+				}
+				if r.URL.Path == "/hang" {
+					close(hung)
+					<-r.Context().Done()
+					// Abort without a response: returning normally lets
+					// net/http send an implicit 200, which can reach the
+					// client before it times out and count as sent.
+					panic(http.ErrAbortHandler)
+				}
+				select {
+				case <-hung:
+					w.WriteHeader(http.StatusCreated)
+				case <-r.Context().Done():
+				}
+			})},
 		}
-		return pushtest.Reply{Status: 201}
+		provider.StartTLS()
+		t.Cleanup(provider.Close)
+
+		roots := x509.NewCertPool()
+		roots.AddCert(provider.Certificate())
+		dialer := NewDialer(fixed("93.184.216.34"), false)
+		dialer.connect = listener.dial
+		client := newClient(dialer, roots)
+		sub := pushtest.NewSubscriber(t)
+		first := Target{
+			RegistrationID: "reg-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+			Endpoint:       "https://example.com/hang",
+			P256DH:         sub.P256DH(),
+			Auth:           sub.Auth(),
+		}
+		second := first
+		second.RegistrationID = "reg-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+		second.Endpoint = "https://example.com/ok"
+		obs := newObserver()
+		sender, err := NewSender(SenderConfig{
+			Source: &source{targets: []Target{first, second}}, Observer: obs,
+			Client: client, Key: newTestKey(t),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sender.Start(t.Context())
+		t.Cleanup(sender.Stop)
+		sender.Enqueue(post)
+
+		// Record the second wake while the first is still hanging. One worker
+		// would have to time out first, so it cannot send with the clock paused.
+		synctest.Wait()
+		sent := "wake:" + OutcomeSent
+		if events := obs.recordedEvents(); !slices.Equal(events, []string{sent}) {
+			t.Fatalf("second wake must be sent before the first times out; events = %v", events)
+		}
+
+		// Advance through the real client's deadline, then let the sender record
+		// the timeout before reading the events again.
+		time.Sleep(client.Timeout)
+		synctest.Wait()
+		if events := obs.recordedEvents(); !slices.Equal(events, []string{sent, "failure:" + ClassTimeout, "wake:" + OutcomeFailed}) {
+			t.Fatalf("first wake must fail once with a timeout; events = %v", events)
+		}
 	})
-	second := h.target
-	second.RegistrationID = "reg-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
-	h.src.targets = []Target{h.target, second}
-	h.start(t)
-	h.sender.Enqueue(post)
-	waitFor(t, "the second wake to be sent while the first hangs", func() bool { return h.obs.wake(OutcomeSent) == 1 })
-	waitFor(t, "the timeout", func() bool { return h.obs.failure(ClassTimeout) == 1 })
-	// Compare recorded order instead of checking for no timeout after observing
-	// sent: the timeout could occur between that observation and the check.
-	// One worker must time out before it can send the second wake, so fails here.
-	events := h.obs.recordedEvents()
-	sent, timeout := slices.Index(events, "wake:"+OutcomeSent), slices.Index(events, "failure:"+ClassTimeout)
-	if sent >= timeout {
-		t.Fatalf("second wake must be sent before the first times out; events = %v", events)
-	}
 }
 
 // TestSenderBounds: the queue is bounded and never blocks, drops are counted,
