@@ -14,10 +14,11 @@ import { ChannelJoin, type ChannelJoinHandler } from './voice/channelJoin';
 import { headingId } from './Conversation';
 import { Avatar, Glyph } from './Icons';
 import { desktopAppUrl } from './desktopApp';
+import { downloadPagePath } from './download';
 import { DmInbox } from './dm/DmInbox';
 import { DmOpened, useDm } from './dm/DmContext';
 import { DmRoute } from './dm/DmRoute';
-import { ServerVersion, TemporaryBanner } from './ServerVersion';
+import { ServerVersion, TemporaryBanner, useServerHealth } from './ServerVersion';
 import { AddPerson, JoiningSettings, SettingsOpen, type JoiningRequest } from './joiningSettings';
 import { DrawerOver, LeaveDrawer, OverlayReport, setPageModal } from './pageModal';
 import { ShowConversation } from './NotificationCenter';
@@ -243,6 +244,8 @@ export function Lobby({
 }) {
   const desktop = useContext(DesktopOS) !== null;
   const browser = platform.name === 'browser';
+  // Refresh availability when the connection returns, including after a server rollback.
+  const health = useServerHealth(connection === 'connected');
   const [desktopAppDismissed, setDesktopAppDismissed] = useState(
     () => browser && platform.credentials.readPreference(desktopAppDismissalKey) === 'dismissed',
   );
@@ -994,6 +997,9 @@ export function Lobby({
             <h2 id="settings-heading" ref={settingsHeading} tabIndex={-1}>
               Settings
             </h2>
+            {browser && health?.downloadPage ? (
+              <a className="get-app-link" href={downloadPagePath} target="_blank" rel="noopener noreferrer">Get the apps</a>
+            ) : null}
             <button type="button" className="icon-button close" onClick={closeSettings}>
               <Glyph name="close" />
               <span className="label">Close</span>
@@ -1098,7 +1104,7 @@ export function Lobby({
               <a href={desktopAppUrl} target="_blank" rel="noopener noreferrer">Get the desktop app</a>
             ) : null}
             {report}
-            <ServerVersion className="hint" quiet />
+            <ServerVersion className="hint" quiet health={health} />
           </section>
         </div>
         {overlay}
