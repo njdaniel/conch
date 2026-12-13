@@ -11,10 +11,11 @@
 // Watching beside your voice on another device keeps the whole row in place
 // while the connection confirms the viewer's listen-only grant (issue #2210).
 import type { BrowserContextOptions, Locator, Page } from '@playwright/test';
+import { parseEventFrame } from '../src/agents/frames';
 import { drawDesktopStrip, expect, expectFits, phones, phoneSizes, showView, test } from './fixtures';
 import { enter, joinVoice, leaveVoice, type Someone } from './people';
 import { syntheticMicrophone } from './synthetic-mic';
-import { dockerAvailable, startVoiceWorld, type VoiceWorld } from './voice-world';
+import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from './voice-world';
 import { loadWorld } from './world';
 
 // who: a plain member alone in the room; a manager alone, whose chip also
@@ -35,8 +36,8 @@ const layouts = [
   { name: '1440×900 browser, a channel manager in the open microphone', who: 'manager', mode: 'unchosen', context: { viewport: { width: 1440, height: 900 } } },
   { name: '390×844 phone, joining two people already in voice', who: 'crowd', context: phones[0][1] },
   { name: '360×740 phone, joining two people already in voice', who: 'crowd', context: phones[1][1] },
-  // The joiner has the lowest id, so the real chip sorts first; the names
-  // differ in width, so a held chip in another slot wraps the row differently.
+  // The joiner has the lowest id, so the reservation belongs before the two
+  // long-name chips, where the real chip will replace it.
   { name: '390×844 phone, joining two people with names of 18 and 21 characters', who: 'crowd', names: ['Abcdefghijklmnop', 'Ghijklmnopqrstuvwxy'], context: phones[0][1] },
   { name: '360×740 phone, joining two people with names of 18 and 21 characters', who: 'crowd', names: ['Abcdefghijklmnop', 'Ghijklmnopqrstuvwxy'], context: phones[1][1] },
   { name: '390×844 phone with Watch only beside your own voice', who: 'viewer', context: phones[0][1] },
@@ -382,20 +383,107 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
     }
   });
 
+  test('P2202 a late member name moves no control after joining at 360×740 phone', async ({ browser }) => {
+    if (vw === undefined) throw new Error('no voice world');
+    // With content-sized chips (before #2512), the fallback fitted beside
+    // Alice but this name pushed the chip onto a second row, 40.375 px.
+    const member = await vw.addMember('W'.repeat(14));
+    const membersUrl = `${vw.origin}/v1/channels/${vw.channel}/members`;
+    let releaseNames: () => void = () => undefined;
+    const namesReady = new Promise<void>((resolve) => { releaseNames = resolve; });
+    let namesReleased = false;
+    const people: Someone[] = [];
+    try {
+      const other = await enter(browser, vw, member);
+      people.push(other);
+      await joinVoice(other, 'Join voice');
+      const phone = await enter(browser, vw, vw.alice, {
+        context: phones[1][1],
+        before: async (page) => {
+          // Hold the HTTP member list and suppress its duplicate on the
+          // channel events socket. Voice presence and LiveKit stay live.
+          await page.route(membersUrl, async (route) => {
+            await namesReady;
+            await route.continue();
+          });
+          await page.routeWebSocket(/\/v1\/events\/ws(?:\?|$)/, (socket) => {
+            socket.connectToServer().onMessage((message) => {
+              if (namesReleased || parseEventFrame(message)?.kind !== 'members') socket.send(message);
+            });
+          });
+        },
+      });
+      people.push(phone);
+      await joinVoice(phone, 'Join voice');
+
+      const { page } = phone;
+      const roster = page.getByRole('region', { name: 'Voice' }).getByRole('list', { name: '2 in voice' });
+      const names = roster.getByRole('listitem').locator('.who');
+      await expect(names).toHaveText([vw.alice.name, `Member ${String(member.id)}`], { timeout: 30_000 });
+      const labels = ['Hold to talk', ...controls];
+      const before = await boxesOf(page, labels);
+
+      namesReleased = true;
+      releaseNames();
+      await expect(names).toHaveText([vw.alice.name, member.name], { timeout: 30_000 });
+      const after = await boxesOf(page, labels);
+      for (const label of labels) {
+        const initial = before[label];
+        const resolved = after[label];
+        if (initial == null || resolved == null) throw new Error(`${label} has no box before or after the name arrives`);
+        for (const [i, value] of initial.entries()) {
+          expect(Math.abs(value - (resolved[i] ?? Number.NaN)), `${label} box[${String(i)}] after the name arrives`).toBeLessThanOrEqual(0.5);
+        }
+      }
+
+      await test.step('the clipped name is available to a screen reader and opens on focus or tap', async () => {
+        const label = { name: member.name, exact: true };
+        const chip = roster.getByRole('listitem').filter({ has: page.getByRole('button', label) });
+        const name = chip.getByRole('button', label);
+        const fullName = chip.locator('.voice-full-name');
+        await expect(name).toHaveAccessibleName(member.name);
+        expect(await name.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+        await expect(fullName).toBeHidden();
+        await name.focus();
+        await expect(fullName).toBeVisible();
+        // Drawn from data-name, so the name is in the chip's text once.
+        await expect(fullName).toHaveAttribute('data-name', member.name);
+        await page.keyboard.press('Escape');
+        await expect(fullName).toBeHidden();
+        await chip.locator('.avatar').tap();
+        await expect(fullName).toBeVisible();
+      });
+    } finally {
+      releaseNames();
+      for (const person of people.reverse()) await person.close();
+    }
+  });
+
   for (const { name, who, context, ...rest } of layouts) {
     test(`${who === 'viewer' ? 'P2210' : 'P2202'} the controls do not move after joining at ${name}`, async ({ browser }) => {
       if (vw === undefined) throw new Error('no voice world');
-      // Someone of their own each time, so nobody from an earlier case is
-      // still listed in voice when they join.
+      // A new joiner each time, so lingering presence cannot list them as
+      // already in voice on another device.
       const [me] = await vw.members(1);
       if (me === undefined) throw new Error('no member');
       if (who === 'manager') expect((await vw.api(vw.operator, 'PUT', `/v1/channels/${vw.channel}/members/${String(me.id)}`, { manages: true })).status).toBe(204);
+      // Create the crowd before the joiner loads the channel's member list.
+      // The joiner's lower id still puts their chip first.
+      const crowd: Member[] = [];
+      if (who === 'crowd') {
+        for (const n of 'names' in rest ? rest.names : ['Abcdef', 'Ghijkl']) {
+          // Eight characters each unless the case says otherwise, and not a name of an earlier case.
+          crowd.push(await vw.addMember(`${n}${String(++crowds).padStart(2, '0')}`));
+        }
+      }
+      const crowdNames = crowd.map(({ name }) => name);
       const others: Someone[] = [];
       const person = await enter(browser, vw, me, { context, ...('mode' in rest ? { mode: rest.mode } : {}) });
       try {
         const { page } = person;
         await showView(page, 'Voice');
         const voice = page.getByRole('region', { name: 'Voice' });
+        const rosterNames = voice.getByRole('list', { name: / in voice$/ }).getByRole('listitem').locator('.who');
         const join = voice.getByRole('button', { name: who === 'viewer' ? 'Watch only' : 'Join voice' });
         await expect(join).toBeEnabled({ timeout: 30_000 });
         if (who === 'viewer') {
@@ -404,14 +492,14 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
           await joinVoice(other, 'Join voice');
           await expect(voice).toContainText('You are in voice on another device.', { timeout: 30_000 });
         } else if (who === 'crowd') {
-          for (const n of 'names' in rest ? rest.names : ['Abcdef', 'Ghijkl']) {
-            // Eight characters each unless the case says otherwise, and not a name of an earlier case.
-            const m = await vw.addMember(`${n}${String(++crowds).padStart(2, '0')}`);
+          for (const m of crowd) {
             const other = await enter(browser, vw, m, { context: { viewport: { width: 1440, height: 900 } } });
             others.push(other);
             await joinVoice(other, 'Join voice');
           }
-          await expect(voice.getByRole('list', { name: / in voice$/ }).getByRole('listitem')).toHaveCount(2, { timeout: 30_000 });
+          // Presence and member names arrive separately. Two chips can still
+          // show fallback names or include someone from a previous case.
+          await expect(rosterNames).toHaveText(crowdNames, { timeout: 30_000 });
         } else {
           // The room is empty: the roster is not drawn before this page joins.
           await expect(voice.getByRole('heading', { name: / in voice$/ })).toHaveCount(0, { timeout: 40_000 });
@@ -453,6 +541,11 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
         }, [...labels]);
         await join.click();
         await expect(voice.getByRole('button', { name: 'Leave voice' })).toBeVisible({ timeout: 30_000 });
+        if (who === 'crowd') {
+          // Keep sampling through the presence frame that replaces the hidden
+          // reservation with the joiner's real roster chip, even under load.
+          await expect(rosterNames).toHaveText([me.name, ...crowdNames], { timeout: 30_000 });
+        }
         if (who === 'viewer') {
           await expect(voice.locator('.voice-phase')).toHaveText(`Connected in #${vw.channel}`, { timeout: 30_000 });
           await expect(voice.locator('.voice-sub')).toContainText('Watching beside your voice on another device.');
@@ -643,8 +736,8 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
     }
   });
 
-  for (const { name, context } of hold) {
-    test(`P2211 a fourth person joining and leaving moves no control at ${name}`, async ({ browser }) => {
+  for (const [size, context] of [phoneSizes[2], phoneSizes[1], phoneSizes[0]]) {
+    test(`P2211 a fourth person joining and leaving moves no control at ${size} phone`, async ({ browser }) => {
       if (vw === undefined) throw new Error('no voice world');
       const [me] = await vw.members(1);
       if (me === undefined) throw new Error('no member');
@@ -652,10 +745,10 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
       const others: Someone[] = [];
       try {
         const { page } = person;
-        // Names of seven characters, so that three chips already fill two rows
-        // and a fourth takes a place in the second: only the roster's gap
-        // could move anything.
-        for (const n of ['Aaaaa', 'Bbbbb']) {
+        // Names that each fill a row of content-sized chips, even at 430 px:
+        // before #2512 a fourth person added a row and moved every control.
+        // The Voice view's two columns of fixed rows hold four people in two.
+        for (const n of ['Aaaaaaaaaa Wellington', 'Bbbbbbbbbb Wellington']) {
           const m = await vw.addMember(`${n}${String(++crowds).padStart(2, '0')}`);
           const other = await enter(browser, vw, m, { context: { viewport: { width: 1440, height: 900 } } });
           others.push(other);
@@ -664,17 +757,18 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
         await joinVoice(person, 'Join voice');
         const voice = page.getByRole('region', { name: 'Voice' });
         const roster = voice.getByRole('list', { name: / in voice$/ });
-        await expect(roster.getByRole('listitem')).toHaveCount(3, { timeout: 30_000 });
+        const chips = roster.getByRole('listitem');
+        await expect(chips).toHaveCount(3, { timeout: 30_000 });
         await page.waitForTimeout(1_000);
-        const sampler = sampleEvery(page, ['Share quality', 'Voice options', 'Leave voice']);
-        const m = await vw.addMember(`Ccccc${String(++crowds).padStart(2, '0')}`);
+        const sampler = sampleEvery(page, ['Hold to talk', ...controls]);
+        const m = await vw.addMember(`Cccccccccc Wellington${String(++crowds).padStart(2, '0')}`);
         const fourth = await enter(browser, vw, m, { context: { viewport: { width: 1440, height: 900 } } });
         others.push(fourth);
         await joinVoice(fourth, 'Join voice');
-        await expect(roster.getByRole('listitem')).toHaveCount(4, { timeout: 30_000 });
+        await expect(chips).toHaveCount(4, { timeout: 30_000 });
         await page.waitForTimeout(1_000);
         await leaveVoice(fourth);
-        await expect(roster.getByRole('listitem')).toHaveCount(3, { timeout: 30_000 });
+        await expect(chips).toHaveCount(3, { timeout: 30_000 });
         await page.waitForTimeout(1_000);
         expect(await sampler.stop()).toEqual([]);
       } finally {
@@ -683,4 +777,101 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
       }
     });
   }
+
+  // Issue #2512: four people on a 360 px phone, and the fourth, in the second
+  // row, starts and stops sharing. LIVE coming and going changes no row (it
+  // pushed the chip beside it onto a third), and the sharer's clipped name
+  // keeps its keyboard focus and its open popover throughout. The share's
+  // stage opens above the dock and moves the whole dock, so the controls are
+  // measured from the roster's top, and the roster's height with them.
+  test('P2512 LIVE coming and going moves no control and keeps the name\'s focus at 360×740 phone', async ({ browser }) => {
+    if (vw === undefined) throw new Error('no voice world');
+    const [me] = await vw.members(1);
+    if (me === undefined) throw new Error('no member');
+    const person = await enter(browser, vw, me, { context: phones[1][1] });
+    const others: Someone[] = [];
+    try {
+      const { page } = person;
+      const names: string[] = [];
+      for (const n of ['Abigail', 'Bartholomew Wellington', 'Christopher Wellington']) {
+        const m = await vw.addMember(`${n} ${String(++crowds).padStart(2, '0')}`);
+        names.push(m.name);
+        const other = await enter(browser, vw, m, { context: { viewport: { width: 1440, height: 900 } } });
+        others.push(other);
+        await joinVoice(other, 'Join voice');
+      }
+      const sharer = others[2];
+      const sharerName = names[2];
+      if (sharer === undefined || sharerName === undefined) throw new Error('no sharer');
+      await joinVoice(person, 'Join voice');
+      const voice = page.getByRole('region', { name: 'Voice' });
+      const roster = voice.getByRole('list', { name: '4 in voice' });
+      await expect(roster.getByRole('listitem').locator('.who')).toHaveText([me.name, ...names], { timeout: 30_000 });
+      const name = roster.getByRole('button', { name: sharerName, exact: true });
+      const chip = roster.getByRole('listitem').filter({ has: page.getByRole('button', { name: sharerName, exact: true }) });
+      const fullName = chip.locator('.voice-full-name');
+      const live = chip.getByText('LIVE', { exact: true });
+      await expect(name).toBeVisible({ timeout: 15_000 });
+      await page.waitForTimeout(1_000);
+
+      await name.focus();
+      await expect(fullName).toBeVisible();
+      // Every frame, in the page: the roster's height and each control's
+      // place below the roster's top, against the first frame. A jump that
+      // lasts one frame fails as one that stays does.
+      const handles = [
+        await roster.elementHandle(),
+        await voice.getByRole('button', { name: 'Hold to talk', exact: true }).elementHandle(),
+        await voice.getByRole('button', { name: 'Leave voice', exact: true }).elementHandle(),
+      ];
+      await page.evaluate(([ul, ...controls]) => {
+        const watch: FrameWatch = {};
+        (window as unknown as { conchFrameWatch?: FrameWatch }).conchFrameWatch = watch;
+        const read = (): number[] => {
+          if (ul?.isConnected !== true) return [Number.NaN];
+          const top = ul.getBoundingClientRect();
+          return [top.height, ...controls.map((el) => (el?.isConnected === true ? el.getBoundingClientRect().top - top.top : Number.NaN))];
+        };
+        const first = read();
+        watch.moved = [];
+        watch.running = true;
+        const frame = (t: number) => {
+          if (watch.running !== true) return;
+          const now = read();
+          if (now.length !== first.length || now.some((v, i) => !(Math.abs(v - (first[i] ?? Number.NaN)) <= 0.5))) {
+            if ((watch.moved?.length ?? 0) < 5) watch.moved?.push(`at ${String(Math.round(t))} ms: ${JSON.stringify(first)} to ${JSON.stringify(now)}`);
+          }
+          requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+      }, handles);
+      const moved = () => page.evaluate(() => (window as unknown as { conchFrameWatch?: FrameWatch }).conchFrameWatch?.moved ?? ['no watch']);
+      const stillOpen = async (when: string) => {
+        await expect(name, `${when}: the name keeps focus`).toBeFocused();
+        await expect(fullName, `${when}: the popover stays open`).toBeVisible();
+        expect(await name.evaluate((el) => el.isConnected && el.nextElementSibling?.matches(':popover-open') === true), `${when}: the same name and popover`).toBe(true);
+      };
+      await name.evaluate((el) => { el.dataset['before'] = 'share'; });
+      const sharerVoice = sharer.page.getByRole('region', { name: 'Voice' });
+      await sharerVoice.getByRole('button', { name: 'Share screen' }).click();
+      await expect(live).toBeVisible({ timeout: 15_000 });
+      await page.waitForTimeout(1_000);
+      await stillOpen('with LIVE');
+      await sharerVoice.getByRole('button', { name: 'Stop sharing' }).click();
+      await expect(live).toHaveCount(0, { timeout: 15_000 });
+      await page.waitForTimeout(1_000);
+      await stillOpen('after LIVE');
+      // The element is the one focused before the share began, not a new one.
+      await expect(name).toHaveAttribute('data-before', 'share');
+      expect(await moved(), 'the roster height and the controls below it, every frame').toEqual([]);
+      await page.evaluate(() => { const watch = (window as unknown as { conchFrameWatch?: FrameWatch }).conchFrameWatch; if (watch !== undefined) watch.running = false; });
+    } finally {
+      await person.close();
+      for (const o of others) await o.close();
+    }
+  });
 });
+
+// FrameWatch is the page's own record of a watch run in
+// requestAnimationFrame (issue #2512): whether it runs and what moved.
+interface FrameWatch { moved?: string[]; running?: boolean }
