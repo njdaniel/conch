@@ -13,6 +13,7 @@ import { DesktopOS } from './platform/os';
 import { VoicePhase, VoiceSheet } from './phone';
 import { LeaveDrawer, usePageModal } from './pageModal';
 import { initialChannels } from './state/channels';
+import type { ConnectionState } from './state/connection';
 
 const events: string[] = [];
 
@@ -31,7 +32,10 @@ function lobby(voice: ReactNode = <Probe name="voice" />, os: string | null = nu
   return render(lobbyTree(voice, os, overlay));
 }
 
-function lobbyTree(voice: ReactNode, os: string | null, overlay?: ReactNode, loaded = false) {
+function lobbyTree(voice: ReactNode, os: string | null, overlay?: ReactNode, {
+  loaded = false,
+  connection = 'connected',
+}: { loaded?: boolean; connection?: ConnectionState } = {}) {
   return (
     <DesktopOS.Provider value={os}><Lobby
       overlay={overlay}
@@ -40,7 +44,7 @@ function lobbyTree(voice: ReactNode, os: string | null, overlay?: ReactNode, loa
       me={2}
       channels={loaded ? { ...initialChannels, loaded: true } : initialChannels}
       unread={new Map()}
-      connection="connected"
+      connection={connection}
       conversation={<Probe name="conversation" />}
       panel={<p>Nobody</p>}
       voice={voice}
@@ -148,6 +152,65 @@ describe('the desktop app banner', () => {
 });
 
 describe('Settings', () => {
+  it.each([
+    ['desktop-width browser', 'browser', false, { download_page: true }, '/get-conch'],
+    ['phone browser', 'browser', true, { download_page: true }, '/get-conch'],
+    ['browser with downloads disabled', 'browser', false, { download_page: false }, null],
+    ['browser on an older server', 'browser', false, {}, null],
+    ['desktop app', 'desktop', false, { download_page: true }, null],
+  ] as const)('shows Get the apps only when available in the %s', async (_client, platformName, phone, flag, href) => {
+    const platformSpy = vi.spyOn(platform, 'name', 'get').mockReturnValue(platformName);
+    try {
+      const version = 'v1.2.3';
+      vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(Response.json({ status: 'ok', version, db: 'ok', voice: 'ok', ...flag }))));
+      if (phone) windowOf(true);
+      lobby(undefined, platformName === 'desktop' ? 'win32' : null);
+      fireEvent.click(screen.getByRole('button', { name: /^Settings/ }));
+      const panel = within(screen.getByRole('dialog', { name: 'Settings' }));
+      const account = within(panel.getByRole('region', { name: 'Account' }));
+      expect(account.getByText(/Signed in as/).textContent).toContain('ada');
+      await panel.findByText(version);
+
+      const link = panel.queryByRole('link', { name: 'Get the apps' });
+      if (href === null) {
+        expect(link).toBeNull();
+      } else {
+        expect(link?.getAttribute('href')).toBe(href);
+        expect(link?.getAttribute('target')).toBe('_blank');
+        expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
+      }
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
+  it('refreshes Get the apps after reconnects, including after an initial failure and a rollback', async () => {
+    const health = { status: 'ok', db: 'ok', voice: 'ok' };
+    const fetchHealth = vi.fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(Response.json({ ...health, version: 'v1.2.3', download_page: true }))
+      .mockResolvedValueOnce(Response.json({ ...health, version: 'v1.2.2' }));
+    vi.stubGlobal('fetch', fetchHealth);
+    const tree = (connection: ConnectionState) => lobbyTree(null, null, undefined, { connection });
+    const { rerender } = render(tree('connected'));
+    fireEvent.click(screen.getByRole('button', { name: /^Settings/ }));
+    const panel = within(screen.getByRole('dialog', { name: 'Settings' }));
+    const link = { name: 'Get the apps' };
+    await act(async () => {});
+    expect(fetchHealth).toHaveBeenCalledTimes(1);
+    expect(panel.queryByRole('link', link)).toBeNull();
+
+    rerender(tree('reconnecting'));
+    rerender(tree('connected'));
+    expect((await panel.findByRole('link', link)).getAttribute('href')).toBe('/get-conch');
+
+    rerender(tree('reconnecting'));
+    rerender(tree('connected'));
+    await panel.findByText('v1.2.2');
+    expect(fetchHealth).toHaveBeenCalledTimes(3);
+    expect(panel.queryByRole('link', link)).toBeNull();
+  });
+
   it.each(['desktop', 'phone'] as const)('offers the desktop app download in browser Settings at %s width', (layout) => {
     if (layout === 'phone') windowOf(true);
     lobby();
@@ -696,7 +759,7 @@ describe('the voice options sheet and the lobby', () => {
     function Behind() {
       return <p>{useContext(VoiceSheet).behind ? 'behind' : 'clear'}</p>;
     }
-    render(lobbyTree(<Behind />, null, undefined, true));
+    render(lobbyTree(<Behind />, null, undefined, { loaded: true }));
     expect(screen.getByText('clear')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Find a channel/ }));
     expect(screen.getByRole('dialog', { name: 'Find a channel' })).toBeTruthy();

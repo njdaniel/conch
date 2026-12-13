@@ -20,25 +20,40 @@ export function TemporaryBanner() {
   );
 }
 
+export function useServerHealth(enabled = true): api.ServerHealth | null {
+  const [health, setHealth] = useState<api.ServerHealth | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    void api.serverHealth().then((h) => {
+      if (live) setHealth(h);
+    });
+    return () => {
+      live = false;
+    };
+  }, [enabled]);
+  return health;
+}
+
 // quiet leaves the banner to the caller, which shows it where it is seen (the
 // lobby shows it outside the Settings drawer).
 // beforeVersion lets the sign-in page use the same health response for its
 // download link.
-export function ServerVersion({ className, quiet = false, beforeVersion }: {
+// Settings supplies its own health response for both the download link and version.
+export function ServerVersion({ className, quiet = false, beforeVersion, health: suppliedHealth }: {
   className?: string;
   quiet?: boolean;
   beforeVersion?: (health: api.ServerHealth) => ReactNode;
+  health?: api.ServerHealth | null;
 } = {}) {
-  const [health, setHealth] = useState<api.ServerHealth | null>(null);
+  const fetchedHealth = useServerHealth(suppliedHealth === undefined);
+  const health = suppliedHealth === undefined ? fetchedHealth : suppliedHealth;
   // The desktop app's own version, beside the server's; the browser has none.
   const [app, setApp] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
     void platform.services.appVersion?.().then((v) => {
       if (live) setApp(v);
-    });
-    void api.serverHealth().then((h) => {
-      if (live) setHealth(h);
     });
     return () => {
       live = false;

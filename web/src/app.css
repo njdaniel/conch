@@ -1413,6 +1413,19 @@ label {
   font-size: 1.15rem;
 }
 
+#settings-panel .drawer-head {
+  gap: var(--s3);
+}
+
+#settings-panel .drawer-head .get-app-link {
+  margin-inline-start: auto;
+}
+
+/* Keep the header the same height when the download link arrives. */
+#settings-panel .drawer-head .close {
+  min-height: 2.75rem;
+}
+
 .drawer-section {
   display: grid;
   gap: var(--s3);
