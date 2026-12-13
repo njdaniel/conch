@@ -543,7 +543,8 @@ export function VoicePanel({
   // watches the stream and puts it on the stage (issue #2556); a watched one
   // owns its player, volume and focus control, and is marked as watched. The
   // viewer's own tile offers Stop sharing (voice-multi-share.md §7.1, #1509).
-  // Each compact tile shows the LIVE badge in place of its full title.
+  // Each compact tile shows the LIVE badge in place of its full title; a
+  // phone without a switcher needs the watched publisher's name here too.
   // How many tiles the stage holds, known once the people's tiles are
   // (below): a stream watched while it has company is put on the stage,
   // focused; alone, it already fills the call view (issue #2556).
@@ -561,7 +562,7 @@ export function VoicePanel({
       kind: 'share',
       watched,
       startedAt: stream.startedAt,
-      render: (focus, compact, onToggleLayout) => {
+      render: (focus, compact, onToggleLayout, showCompactPublisher) => {
         if (me) return <SelfShareView client={client} quality={quality} compact={compact} />;
         if (!watched) return (
           <StreamPreview
@@ -588,7 +589,7 @@ export function VoicePanel({
             }}
           />
         );
-        return <ShareView client={client} state={state} principal={stream.principal} name={name} audio={stream.sharingAudio} quality={quality} volume={shareVolumes.current.get(stream.principal) ?? 1} onVolumeChange={(volume) => { shareVolumes.current.set(stream.principal, volume); }} onFocus={focus} compact={compact} onToggleLayout={onToggleLayout} watching />;
+        return <ShareView client={client} state={state} principal={stream.principal} name={name} audio={stream.sharingAudio} quality={quality} volume={shareVolumes.current.get(stream.principal) ?? 1} onVolumeChange={(volume) => { shareVolumes.current.set(stream.principal, volume); }} onFocus={focus} compact={compact} showCompactPublisher={showCompactPublisher} onToggleLayout={onToggleLayout} watching />;
       },
     };
   });
@@ -609,8 +610,8 @@ export function VoicePanel({
       camera: false,
       kind: 'share',
       watched: true,
-      render: (focus, compact, onToggleLayout) => (
-        <ShareView client={client} state={state} principal={principal} name={name} audio={false} reconnecting volume={shareVolumes.current.get(principal) ?? 1} onVolumeChange={(volume) => { shareVolumes.current.set(principal, volume); }} onFocus={focus} compact={compact} onToggleLayout={onToggleLayout} />
+      render: (focus, compact, onToggleLayout, showCompactPublisher) => (
+        <ShareView client={client} state={state} principal={principal} name={name} audio={false} reconnecting volume={shareVolumes.current.get(principal) ?? 1} onVolumeChange={(volume) => { shareVolumes.current.set(principal, volume); }} onFocus={focus} compact={compact} showCompactPublisher={showCompactPublisher} onToggleLayout={onToggleLayout} />
       ),
     };
   });
@@ -809,7 +810,8 @@ export function VoicePanel({
                     every join. */}
                 {hasHelp ? (
                   <button type="button" className="quiet voice-help-button" aria-expanded={help} aria-controls="voice-notes" aria-label="About talking and sharing" onClick={() => { setHelp(!help); }}>
-                    <span aria-hidden="true">i</span>
+                    <span className="voice-help-label">About talking</span>
+                    <span className="voice-help-icon" aria-hidden="true">i</span>
                   </button>
                 ) : null}
                 <button type="button" className="quiet" {...optionButton}>

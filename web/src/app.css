@@ -3566,16 +3566,15 @@ label {
   white-space: nowrap;
 }
 
-/* About talking and sharing: a small round "i", a disclosure for the talk key
-   and sharing notes. */
+/* About talking and sharing opens the talk key and sharing notes. The phone
+   keeps the small round "i" to fit beside the other voice controls. */
 .voice-controls button.voice-help-button {
   flex: 0 0 auto;
-  width: 2.75rem;
-  min-width: 2.75rem;
-  padding: 0;
-  border-radius: 50%;
-  font-style: italic;
   font-weight: 600;
+}
+
+.voice-help-icon {
+  display: none;
 }
 
 /* "<name> stopped sharing." where the stage was, for a few seconds. */
@@ -3966,6 +3965,14 @@ label {
 .share-chooser-menu [role='group'] {
   display: grid;
   gap: var(--s1);
+}
+
+.share-chooser-heading {
+  margin: 0;
+  padding-inline: var(--s2);
+  color: var(--muted);
+  font-size: var(--small);
+  font-weight: 600;
 }
 
 .share-chooser-menu button[role^='menuitem'] {
@@ -4862,6 +4869,17 @@ label {
   white-space: nowrap;
 }
 
+.call-stream-switcher {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.call-stream-switcher select {
+  flex: none;
+  max-width: 50%;
+}
+
 .call-title {
   display: flex;
   align-items: center;
@@ -5358,6 +5376,20 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
   grid-area: live;
   flex-wrap: nowrap;
   padding-bottom: 0;
+}
+
+.share-compact-identity {
+  display: grid;
+  justify-items: start;
+  max-width: 5rem;
+  font-size: var(--small);
+}
+
+.share-compact-publisher {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .compact .share-view .share-frame {
@@ -6017,6 +6049,22 @@ button.link {
   .voice-controls button:not(.talk) {
     min-width: 2.75rem;
     padding-inline: 0.5rem;
+  }
+
+  .voice-controls button.voice-help-button {
+    width: 2.75rem;
+    min-width: 2.75rem;
+    padding: 0;
+    border-radius: 50%;
+    font-style: italic;
+  }
+
+  .voice-help-label {
+    display: none;
+  }
+
+  .voice-help-icon {
+    display: inline;
   }
 
   /* The count, then the chips: three, then "+N more" for the rest (issue

@@ -158,7 +158,8 @@ export function ShareQualityMenu({ quality, onChoose, disabled, v3 = false }: {
         <span aria-hidden="true">▾</span>
       </button>
       <div id="share-chooser-menu" ref={menu} className="share-chooser-menu" role="menu" aria-label="Share quality" hidden={!open} onKeyDown={onMenuKey}>
-        <div role="group" aria-label="Resolution">
+        <div role="group" aria-labelledby="share-chooser-resolution">
+          <p id="share-chooser-resolution" className="share-chooser-heading">Resolution</p>
           {shareResolutionChoices(v3).map((resolution) => (
             <button
               key={resolution}
@@ -174,7 +175,8 @@ export function ShareQualityMenu({ quality, onChoose, disabled, v3 = false }: {
             </button>
           ))}
         </div>
-        <div role="group" aria-label="Frame rate">
+        <div role="group" aria-labelledby="share-chooser-frame-rate">
+          <p id="share-chooser-frame-rate" className="share-chooser-heading">Frame rate</p>
           {shareFrameRates.map((frameRate) => (
             <button
               key={frameRate}

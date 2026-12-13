@@ -56,6 +56,15 @@ test.describe('the share quality menu', { tag: '@voice' }, () => {
         await expect(menu).toBeInViewport({ ratio: 1 });
         if (fits) {
           expect(await menu.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0);
+          for (const name of ['Resolution', 'Frame rate']) {
+            const group = menu.getByRole('group', { name });
+            const heading = group.getByText(name, { exact: true });
+            await expect(heading).toBeInViewport({ ratio: 1 });
+            const label = await heading.boundingBox();
+            const firstChoice = await group.getByRole('menuitemradio').first().boundingBox();
+            if (label === null || firstChoice === null) throw new Error('the heading and its first choice must have boxes');
+            expect(label.y + label.height, `${name} is above its choices`).toBeLessThanOrEqual(firstChoice.y);
+          }
         } else {
           await menu.hover();
           await page.mouse.wheel(0, 1000);

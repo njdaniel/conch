@@ -931,13 +931,60 @@ describe('focus on a phone', () => {
     expect(client.snapshot().focusedShare).toBe(9);
     const share = within(callRegion()).getByRole('region', { name: 'Shared screen' });
     expect(share.closest('li')?.className).toBe('call-share main');
-    expect(screen.getByLabelText("Watching member-2's screen")).toBeTruthy();
     fireEvent.click(within(callRegion()).getByRole('button', { name: 'Back to grid' }));
     expect(client.snapshot().focusedShare).toBeNull();
     expect([...client.snapshot().watched]).toEqual([9]);
     expect(share.closest('li')?.className).toBe('call-share');
     expect(within(callRegion()).queryByRole('button', { name: 'Back to grid' })).toBeNull();
     expect(document.activeElement).toBe(within(share).getByRole('button', { name: "Focus member-2's screen" }));
+  });
+
+  it('shows the phone stream switcher only while there is a choice of live remote streams', () => {
+    widthOf(true);
+    const state = inVoice({ watched: new Set([9]), focusedShare: 9 });
+    const single = roomWith([], 9);
+    const { client, view } = streamsPanel(state, single);
+    const redraw = (presence: VoicePresenceV2) => {
+      view.rerender(<Live state={state} snapshot={{ kind: 'presence', presence }} client={client} allowed />);
+    };
+    const call = within(callRegion());
+    const watching = "Watching member-2's screen";
+    expect(call.queryByRole('combobox')).toBeNull();
+    expect(call.queryByText(watching)).toBeNull();
+    const player = call.getByRole('region', { name: 'Shared screen' });
+    expect(within(player).getByText('Watching')).toBeTruthy();
+
+    fireEvent.click(call.getByRole('button', { name: 'Compact' }));
+    const publisher = within(player).getByText('member-2', { exact: true });
+    expect(publisher.closest('.call-title, [hidden]')).toBeNull();
+    expect(call.queryByRole('combobox')).toBeNull();
+    fireEvent.click(call.getByRole('button', { name: 'Expand' }));
+
+    redraw(twoStreams());
+    const switcher = call.getByRole('combobox', { name: watching });
+    expect(within(switcher).getAllByRole('option').map((option) => option.textContent)).toEqual(['member-2', 'member-1']);
+
+    redraw(single);
+    expect(call.queryByRole('combobox')).toBeNull();
+    expect(call.getByRole('region', { name: 'Shared screen' })).toBe(player);
+  });
+
+  it.each([false, true])('recovers focus in the header when the other stream stops (compact: %s)', (compact) => {
+    widthOf(true);
+    const state = inVoice({ watched: new Set([9]), focusedShare: 9 });
+    const { client, view } = streamsPanel(state, twoStreams());
+    const call = within(callRegion());
+    if (compact) fireEvent.click(call.getByRole('button', { name: 'Compact' }));
+    const player = call.getByRole('region', { name: 'Shared screen' });
+    const switcher = call.getByRole('combobox', { name: "Watching member-2's screen" });
+    switcher.focus();
+    expect(document.activeElement).toBe(switcher);
+
+    view.rerender(<Live state={state} snapshot={{ kind: 'presence', presence: roomWith([], 9) }} client={client} allowed />);
+
+    expect(call.queryByRole('combobox')).toBeNull();
+    expect(call.getByRole('region', { name: 'Shared screen' })).toBe(player);
+    expect(document.activeElement).toBe(call.getByRole('button', { name: compact ? 'Expand' : 'Back to grid' }));
   });
 
   it('Watch focuses the stream and moves keyboard focus onto its stage, and Escape from there returns to the grid', () => {
