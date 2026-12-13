@@ -914,7 +914,7 @@ describe('NativeVoicePanel', () => {
       await frame(presence([1, '2026-01-01T00:00:00Z']));
       expect(sources).not.toHaveBeenCalled();
       fireEvent.click(screen.getByRole('button', { name: 'Voice diagnostics' }));
-      expect(screen.getByText('Call quality from the desktop voice needs a newer helper')).toBeTruthy();
+      expect(screen.getByText('Call quality isn’t shown in the desktop app yet')).toBeTruthy();
       expect(await screen.findByText(/Your share .* Resolution 1280×720 · Limit cpu/)).toBeTruthy();
       expect(getRTCStatsReport).toHaveBeenCalledTimes(1);
     });
