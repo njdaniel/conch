@@ -149,10 +149,9 @@ export function useSidebarSpeakers(channel: number | null, viewer: number, speak
 // are outside the tab order, since the channel's button, which is in it, does
 // what they do; they are read as text under the channel. For the joined room
 // the sidebar mirrors the voice bar's speaking label, and counts speakers
-// among the folded rows (#2692): a ring on the speaker's dot, drawn outside
-// the row's flow so nothing moves, and "speaking" in the row's name. The
-// sidebar's column is too narrow for the word beside a name and LIVE; the
-// voice bar's roster shows it. Mute and deafen are the voice bar's.
+// among the folded rows (#2692). A waveform is centred over the dot's slot
+// and the row's name says "speaking". The voice bar's roster
+// has room for the word and also shows mute and deafen.
 function VoicePeople({
   channel,
   people,
@@ -189,13 +188,14 @@ function VoicePeople({
         return (
           <li key={id} className={[live ? 'live' : '', speaking ? 'speaking' : ''].filter((c) => c !== '').join(' ') || undefined}>
             <button type="button" tabIndex={-1} onClick={open} aria-label={live || speaking ? label : undefined}>
+              <span className="voice-person-mark" aria-hidden="true"><Glyph name="wave" /></span>
               {live ? (
                 <span className="live-name">
                   <span>{name}</span>
                   <LiveBadge named />
                 </span>
               ) : (
-                name
+                <span className="voice-person-name">{name}</span>
               )}
             </button>
           </li>

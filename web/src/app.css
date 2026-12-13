@@ -1125,13 +1125,17 @@ label {
 }
 
 .channel-list .in-voice-people button {
+  --voice-person-padding: 0.6rem;
+  --voice-person-dot-size: 0.4rem;
+
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: flex-start;
   gap: 0.35rem;
   width: 100%;
   min-height: 1.6rem;
-  padding: 0 0.6rem;
+  padding: 0 var(--voice-person-padding);
   color: var(--muted);
   font-size: 0.85rem;
   text-align: left;
@@ -1143,30 +1147,49 @@ label {
   border-radius: var(--radius-sm);
 }
 
-/* A small dot before each person, the speaker's colour. */
+/* Reserve the original dot's slot outside the button's text content. */
 .channel-list .in-voice-people button::before {
   content: '';
-  flex: none;
-  width: 0.4rem;
-  height: 0.4rem;
+  flex: 0 0 var(--voice-person-dot-size);
+  height: var(--voice-person-dot-size);
   background: var(--accent);
   border-radius: 50%;
 }
 
-/* Someone in the joined room speaking (#2692): their dot gains a ring, drawn
-   outside its box so the row does not move. The row's name says "speaking";
-   the voice bar's roster has the word on screen. */
-.channel-list .in-voice-people li.speaking button::before {
-  box-shadow: 0 0 0 0.125rem var(--surface), 0 0 0 0.25rem var(--accent);
+/* Someone in the joined room speaking (#2692, #2775): the waveform extends
+   into the button padding and gap, keeping the name in place. Its
+   currentColor stroke follows the system foreground in forced colors. The
+   row's name says "speaking". */
+.channel-list .in-voice-people .voice-person-mark {
+  --voice-person-icon-size: 0.875rem;
+
+  display: none;
+  position: absolute;
+  top: 50%;
+  inset-inline-start: calc(var(--voice-person-padding) + (var(--voice-person-dot-size) - var(--voice-person-icon-size)) / 2);
+  width: var(--voice-person-icon-size);
+  height: var(--voice-person-icon-size);
+  transform: translateY(-50%);
+  color: var(--accent);
+}
+
+.channel-list .in-voice-people li.speaking .voice-person-mark {
+  display: block;
+}
+
+.channel-list .in-voice-people .voice-person-mark .icon {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.channel-list .in-voice-people :is(li.speaking, .more) button::before {
+  visibility: hidden;
 }
 
 .channel-list .in-voice-people .more button {
   color: var(--muted);
   font-style: italic;
-}
-
-.channel-list .in-voice-people .more button::before {
-  background: transparent;
 }
 
 /* Someone sharing a screen (issue #2555): the voice panel's LIVE pill after
@@ -3639,7 +3662,7 @@ label {
   list-style: none;
 }
 
-/* "+N more" is for a phone, where the roster is capped. */
+/* "+N more" opens the rest of a capped roster. */
 .voice-more {
   display: none;
 }
@@ -3716,9 +3739,10 @@ label {
   color: var(--danger);
 }
 
-/* State marks sit on the avatar's own box, out of the chip's flow, so the
-   chip stays the same size (#2211). The green dot is open for sending and
-   filled for speaking. Mute and deafen use distinct icons. */
+/* In a wide roster, state marks sit on the avatar's own box, out of the
+   chip's flow, so the chip stays the same size (#2211). The green dot is
+   open for sending and filled for speaking. Mute and deafen use distinct
+   icons. */
 .voice-roster .face {
   position: relative;
   display: inline-grid;
@@ -3740,6 +3764,10 @@ label {
 
 .voice-roster .state.speaking {
   background: var(--accent);
+}
+
+.voice-roster .state .icon {
+  display: none;
 }
 
 .voice-silence {
@@ -3835,8 +3863,8 @@ label {
   color: var(--danger);
 }
 
-/* The word says another person's mute or deafen; the badge on the avatar is
-   for a capped roster, where there is no room for the word. */
+/* The word says another person's mute or deafen. Narrow layouts also show
+   the icon beside the avatar, including where there is no room for words. */
 .voice-roster li:not(.me) .face .voice-silence {
   display: none;
 }
@@ -5971,10 +5999,8 @@ button.link {
     padding: var(--s2);
   }
 
-  /* The strip in voice fits in 200 px of a 390×844 phone (issue #600): the
-     count beside the chips, the controls in one row, and less space between
-     the rows. (Under Chat and Channels it is now one row of four, issue
-     #1028, in the phone layout's block below.) */
+  /* Use less space between rows on a phone (issue #600). The strip under
+     Chat and Channels has its own one-row layout below (issue #1028). */
   .voice-bar,
   .voice-row {
     row-gap: var(--s1);
@@ -6059,6 +6085,36 @@ button.link {
   .voice-roster.capped .who {
     min-width: 0;
     white-space: nowrap;
+  }
+
+  /* Put the status glyph at the avatar's bottom edge, clear of its
+     centred initial. It extends less than the gap to the name or LIVE
+     and takes no space in the chip's layout (#2211, #2775). */
+  .lobby.phone .voice-roster li .face > :is(.state, .voice-silence) {
+    display: grid;
+    place-items: center;
+    top: auto;
+    right: -0.3rem;
+    bottom: 0;
+    width: 0.625rem;
+    height: 0.625rem;
+    border: 0;
+    background: transparent;
+    pointer-events: none;
+  }
+
+  .lobby.phone .voice-roster .state {
+    color: var(--accent);
+  }
+
+  .lobby.phone .voice-roster .face > :is(.state, .voice-silence) .icon {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  .lobby.phone .voice-roster li .face > .state:has(+ .voice-silence) {
+    display: none;
   }
 
   /* With the roster capped the line about sharing is its link: the full
@@ -6914,16 +6970,23 @@ button.link {
     white-space: normal;
   }
 
+  /* Count padding and border in the long sharer's maximum chip width.
+     The name can shrink so LIVE stays inside the chip. */
+  .lobby.phone.view-voice .voice-roster li:has(> .live-occupant) {
+    box-sizing: border-box;
+  }
+
+  .lobby.phone.view-voice .voice-roster .live-name > .named {
+    display: flex;
+    flex-direction: column;
+  }
+
   /* Restore single-line truncation inside the publisher group when this view
      makes the capped roster's names visible. */
   .lobby.phone.view-voice .voice-roster.capped li .live-name > .who,
   .lobby.phone.view-voice .voice-roster.capped li .live-name .named > .who {
     overflow: hidden;
     white-space: nowrap;
-  }
-
-  .lobby.phone.view-voice .voice-roster.capped li:not(.me) .face .voice-silence {
-    display: none;
   }
 
   .lobby.phone.view-voice .voice-roster.capped li:not(.me) {

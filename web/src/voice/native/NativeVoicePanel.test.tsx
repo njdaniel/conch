@@ -4,7 +4,7 @@ import { act, cleanup, createEvent, fireEvent, render, renderHook, screen, waitF
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '../../api';
-import { VoiceStrip } from '../../phone';
+import { VoicePhase, VoiceStrip } from '../../phone';
 import { setSoundAudience, sounds } from '../../sounds';
 import type { NativeVoiceHelper, NativeVoiceView, VoiceKeyDevicesResult, VoiceTalkBindingResult } from '../../platform/desktop/bridge';
 import type { NativeVoice, NativeVoiceError, NativeVoiceOutcome } from '../../platform/types';
@@ -353,6 +353,32 @@ describe('usePresence', () => {
 });
 
 describe('NativeVoicePanel', () => {
+  it('reports its session phase to the lobby while outside the Voice view', () => {
+    const fake = new Fake();
+    const report = vi.fn();
+    const { unmount } = render(
+      <VoicePhase.Provider value={report}>
+        <VoiceStrip.Provider value={() => undefined}>
+          <NativeVoicePanel source={fake.nv} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />
+        </VoiceStrip.Provider>
+      </VoicePhase.Provider>,
+    );
+    expect(report).toHaveBeenLastCalledWith('idle');
+    fake.set({ status: 'starting', generation: 1, channel: 'general', retryable: false });
+    expect(report).toHaveBeenLastCalledWith('connecting');
+    fake.set(running());
+    expect(report).toHaveBeenLastCalledWith('connected');
+    fake.set(running({ phase: 'reconnecting' }));
+    expect(report).toHaveBeenLastCalledWith('reconnecting');
+    fake.set({ status: 'failed', generation: 1, channel: 'general', retryable: true });
+    expect(report).toHaveBeenLastCalledWith('unavailable');
+    fake.set({ status: 'ended', generation: 1, channel: 'general', retryable: false });
+    expect(report).toHaveBeenLastCalledWith('idle');
+    fake.set(running());
+    unmount();
+    expect(report).toHaveBeenLastCalledWith('idle');
+  });
+
   it('plays remote join, leave and share cues once, with no initial or reconnect backlog', async () => {
     const play = vi.spyOn(sounds, 'play').mockImplementation(() => undefined);
     setSoundAudience({ me: 1, allows: () => true });
@@ -516,9 +542,10 @@ describe('NativeVoicePanel', () => {
       const fake = new Fake(running({ transmitting: true }));
       strip(fake);
       const participant = { principal_id: 1, can_publish: true, transmitting: true, joined_at: '2026-01-01T00:00:00Z' };
-      await frame({ ...presence(), rooms: [{ participants: [participant] }] });
+      await frame({ ...presence(), rooms: [{ participants: [{ ...participant, transmitting: false }] }] });
       const list = within(screen.getByRole('list'));
-      expect(list.getByRole('listitem').querySelector('.state.sending')).not.toBeNull();
+      expect(list.getByRole('listitem').querySelector('.state.sending svg')).not.toBeNull();
+      await frame({ ...presence(), rooms: [{ participants: [participant] }] });
 
       // The helper confirms the change before room presence catches up.
       fake.set(running(state));
