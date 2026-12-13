@@ -572,9 +572,13 @@ var recentAuthRoutes = map[string]reauthRule{
 	// other people's credentials, always someone else's (issue #1024).
 	"POST /v1/principals/{id}/issued/revoke-all": reauthAlways,
 	// A member link makes principals; an operator's has no allowance and may
-	// never expire. A member's links are not in the class. POST /v1/invites
-	// makes nothing for anyone (issue #1134), so it is not in the class.
-	"POST /v2/invites": reauthOperators,
+	// never expire. A member's links are not in the class. An operator's
+	// limited link (issue #2830: expiring within 30 days, at most 10 uses, no
+	// landing channels, within the member allowance) needs no proof either:
+	// the handler decides on the decoded body and refuses anything else.
+	// POST /v1/invites makes nothing for anyone (issue #1134), so it is not
+	// in the class.
+	"POST /v2/invites": reauthOperatorsUnlessLimited,
 	// The permissions document grants rights (ADR-014 design §7.2).
 	"PUT /v1/permissions": reauthAlways,
 	// The setup choice writes every cell of the document (Permissions V2

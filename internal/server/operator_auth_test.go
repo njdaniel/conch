@@ -595,7 +595,7 @@ var reauthDecisions = map[string]reauthDecision{
 	// Every write anyone authenticated may make: in the class only where an
 	// operator's use creates a principal or a link (rule: reauthOperators).
 	"POST /v1/invites":                     {reauthNone, "retired for everyone: answers 409 invite_kind_retired and makes nothing (issue #1134)"},
-	"POST /v2/invites":                     {reauthOperators, "an operator's member link makes principals, with no allowance, and may never expire"},
+	"POST /v2/invites":                     {reauthOperatorsUnlessLimited, "an operator's member link makes principals, with no allowance, and may never expire; a limited one (30 days, 10 uses, no landing channels, within the member allowance) is bounded like a member's and needs no proof, decided by the handler on the body (issue #2830)"},
 	"DELETE /v1/invites/{id}":              {reauthNone, "closes an invite"},
 	"POST /v1/ws-tickets":                  {reauthNone, "a one-use socket ticket for the caller's own credential, no principal or link"},
 	"POST /v0/channels/{channel}/messages": {reauthNone, "a message"},
@@ -700,11 +700,20 @@ func TestRecentAuthClass(t *testing.T) {
 			t.Errorf("route %s has no re-authentication decision: classify it by the rule of design §5.3", rt.pattern)
 			continue
 		}
-		if (rt.access == accessAuthenticated || rt.access == accessChannelManager) && d.rule != reauthNone && d.rule != reauthOperators {
+		if (rt.access == accessAuthenticated || rt.access == accessChannelManager) && d.rule != reauthNone && d.rule != reauthOperators && d.rule != reauthOperatorsUnlessLimited {
 			t.Errorf("%s: an authenticated route is in the class for operators only, not %d", rt.pattern, d.rule)
+		}
+		// Only a handler that reads the mark may be handed the decision.
+		if d.rule == reauthOperatorsUnlessLimited && !proofDeferringRoutes[rt.pattern] {
+			t.Errorf("%s defers the proof to a handler that does not read proofDeferred", rt.pattern)
 		}
 		if got := recentAuthRoutes[rt.pattern]; got != d.rule {
 			t.Errorf("%s: class %d, decided %d (%s)", rt.pattern, got, d.rule, d.why)
+		}
+	}
+	for p := range proofDeferringRoutes {
+		if recentAuthRoutes[p] != reauthOperatorsUnlessLimited {
+			t.Errorf("%s reads proofDeferred but is not deferred to: class %d", p, recentAuthRoutes[p])
 		}
 	}
 	for p := range recentAuthRoutes {
@@ -737,7 +746,14 @@ func TestRecentAuthGate(t *testing.T) {
 		if pattern == "POST /v1/principals/{id}/credentials/revoke-all" {
 			path = fmt.Sprintf("/v1/principals/%d/credentials/revoke-all", f.alice.ID)
 		}
-		rec := f.send(t, routeMethod(pattern), path, session, exp.body, "")
+		body := exp.body
+		if rule == reauthOperatorsUnlessLimited {
+			// The handler decides on the body (issue #2830): a malformed one
+			// is a 400 that makes nothing, so the gate is held to a well-formed
+			// request that is not limited.
+			body = `{"kind":"member"}`
+		}
+		rec := f.send(t, routeMethod(pattern), path, session, body, "")
 		// The session is the owner's: a route in the class for anyone but an
 		// owner lets it through (TestAuditExportNeedsAProofFromNonOwners has
 		// the operator's side).
