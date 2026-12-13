@@ -1288,14 +1288,13 @@ test("P587 the voice roster shows everyone and how many, and the strip's control
     await expect(chips).toHaveCount(8);
 
     if (phone) {
-      // The Voice view shows everyone, by name (issue #929): the compact
-      // strip's three chips and "+5 more" are for the strip under Chat and
-      // Channels, once joined.
-      await expect(strip.getByRole('button', { name: /more$/ })).toBeHidden();
-      for (let i = 0; i < 8; i++) {
-        await expect(chips.nth(i)).toBeVisible();
+      // The Voice view shows three named chips until the listener expands it.
+      await expect(roster.getByRole('listitem')).toHaveCount(3);
+      for (let i = 0; i < 3; i++) {
         await expect(chips.nth(i).locator('.who')).toBeVisible();
       }
+      await strip.getByRole('button', { name: '+5 more', exact: true }).click();
+      await expect(roster.getByRole('listitem')).toHaveCount(8);
     } else {
       await expect(strip.getByRole('button', { name: /more$/ })).toBeHidden();
       // With everyone shown, the controls are where they were with one.
@@ -1314,7 +1313,7 @@ test("P587 the voice roster shows everyone and how many, and the strip's control
     }
 
     // With the roster growth measured, start a share beyond the compact
-    // roster's first three chips. The phone Voice view shows that publisher
+    // roster's first three chips. The expanded roster shows that publisher
     // with the LIVE pill (#2555).
     const publisher = others[3];
     if (publisher === undefined) throw new Error('missing publisher');
@@ -1352,7 +1351,7 @@ for (const [size, options] of phoneSizes.filter(([, { viewport }]) => viewport.w
     const second = await member(world, channel, `${tag}-second`);
     const publisher = await member(world, channel, `A publisher with a long display name ${tag}`);
     secrets.push(moderator.token, first.token, second.token, publisher.token);
-    // Four participants exercise the capped roster that the Voice view expands.
+    // Four participants put the publisher behind the Voice view's cap.
     const everyone = [moderator.id, first.id, second.id, publisher.id];
     const { page } = await meet(options);
     const presence = await servePresence(page, world, moderator.token, channel, everyone);
@@ -1361,7 +1360,9 @@ for (const [size, options] of phoneSizes.filter(([, { viewport }]) => viewport.w
     await showView(page, 'Voice');
     presence.show(everyone, { id: publisher.id, camera: true });
 
-    const live = page.getByRole('region', { name: 'Voice' }).getByRole('listitem', { name: `${publisher.name}, sharing their screen` });
+    const voice = page.getByRole('region', { name: 'Voice' });
+    await voice.getByRole('button', { name: '+1 more', exact: true }).click();
+    const live = voice.getByRole('listitem', { name: `${publisher.name}, sharing their screen` });
     await live.scrollIntoViewIfNeeded();
     const remove = live.getByRole('button', { name: `Remove ${publisher.name} from voice` });
     const camera = live.locator('.tag').filter({ hasText: 'camera' });

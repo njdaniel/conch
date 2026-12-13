@@ -13,13 +13,14 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { isArchived } from '../../archived';
 import { Glyph } from '../../Icons';
-import { VoiceStrip } from '../../phone';
+import { useReportVoicePhase, VoiceStrip } from '../../phone';
 import type { NativeVoiceView } from '../../platform/desktop/bridge';
 import type { NativeVoice, NativeVoiceError } from '../../platform/types';
 import type { ChannelV0 } from '../../schema/channel';
 import type { VoicePresence } from '../../schema/voice';
 import type { Person } from '../../useLiveChannel';
 import { useChannelJoin } from '../channelJoin';
+import type { Phase } from '../connection';
 import { occupants, sharers } from '../presence';
 import { nameOf, Options, Roster, useOptionsDisclosure } from '../VoicePanel';
 import { VoiceDiagnostics } from '../VoiceDiagnostics';
@@ -79,16 +80,17 @@ const errorWords: Readonly<Record<NativeVoiceError, string>> = {
   locked: 'Your screen is locked. Unlock it to unmute.',
 };
 
-// The phase class the strip's dot follows (the browser strip's).
-function phaseClass(view: NativeVoiceView): string {
-  if (view.status === 'starting') return 'phase-connecting';
+// The phase controls the lobby's dock visibility and the strip's dot.
+function dockPhase(view: NativeVoiceView, session: boolean): Phase {
+  if (!session) return 'idle';
+  if (view.status === 'starting') return 'connecting';
   if (view.status === 'running') {
     const phase = view.helper?.phase;
-    if (phase === 'connected') return 'phase-connected';
-    if (phase === 'reconnecting') return 'phase-reconnecting';
-    return 'phase-connecting';
+    if (phase === 'connected' || phase === 'reconnecting') return phase;
+    return 'connecting';
   }
-  return 'phase-idle';
+  // A session draining or offering Retry or Leave keeps its dock.
+  return 'unavailable';
 }
 
 // A session is on while the helper runs, starts, stops or has just failed or
@@ -148,6 +150,8 @@ export function NativeVoicePanel({
   // page owes it; undefined unless main's switch is on.
   const sound = useShareSound(source, companion, view);
   const session = hasSession(view);
+  const phase = dockPhase(view, session);
+  useReportVoicePhase(phase);
   const [setup, setSetup] = useState<{ readonly binding: 'talk' | 'mute' } | null>(null);
   const [setupRequest, setSetupRequest] = useState(0);
   const openSetup = (binding: 'talk' | 'mute') => {
@@ -269,7 +273,6 @@ export function NativeVoicePanel({
 
   const available = presence !== null && presence.available && presence.configured;
   const cutOff = presence !== null && !presence.available;
-  const roster = cutOff ? [] : room.sort((a, b) => a.principal - b.principal);
   const noSpeaking: ReadonlySet<number> = new Set();
   const noVolumes: ReadonlyMap<number, number> = new Map();
 
@@ -278,6 +281,10 @@ export function NativeVoicePanel({
   const live = helper !== undefined && view.status === 'running' && helper.phase === 'connected';
   const muted = helper?.muted === true;
   const deafened = helper?.deafened === true;
+  const transmitting = live && helper.transmitting && !muted && !deafened;
+  // The helper confirms the local microphone state before presence catches
+  // up. Other people's transmission comes from room presence.
+  const roster = cutOff ? [] : room.map((o) => session && o.principal === viewer ? { ...o, transmitting } : o).sort((a, b) => a.principal - b.principal);
   const canReportPresence = useCallback((channel: string, sid: string) => {
     const current = source.snapshot();
     return current.status === 'running' && current.channel === channel &&
@@ -325,7 +332,7 @@ export function NativeVoicePanel({
   );
 
   return (
-    <section aria-label="Voice" className={`voice ${phaseClass(view)}${helper?.transmitting === true && !muted && !deafened ? ' sending' : ''}`}>
+    <section aria-label="Voice" className={`voice phase-${phase}${transmitting ? ' sending' : ''}`}>
       <div className="voice-bar" inert={covered}>
         {roster.length === 0 ? null : <Roster roster={roster} people={named} viewer={viewer} viewerName={viewerName} elsewhere={duplicate} ownSilence={ownSilence} speaking={noSpeaking} liveStreams={liveStreams} volumes={noVolumes} />}
         <div className="voice-row">

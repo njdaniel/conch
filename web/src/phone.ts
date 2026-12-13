@@ -1,10 +1,20 @@
-import { createContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useState } from 'react';
 import type { NativeVoiceView } from './platform/desktop/bridge';
 import type { Phase } from './voice/connection';
 
-// The browser voice section reports its phase so the lobby can label voice
+// The voice section reports its phase so the lobby can label voice
 // and decide when to show the compact strip under Chat and Channels.
 export const VoicePhase = createContext<(phase: Phase) => void>(() => undefined);
+
+export function useReportVoicePhase(phase: Phase): void {
+  const report = useContext(VoicePhase);
+  useEffect(() => {
+    report(phase);
+  }, [phase, report]);
+  useEffect(() => () => {
+    report('idle');
+  }, [report]);
+}
 
 export const voicePhaseLabel: Readonly<Record<Phase, string>> = {
   idle: 'Not in voice',
@@ -52,8 +62,9 @@ export const MicTestShown = createContext(true);
 
 // Whether the voice section is the phone's strip under Chat and Channels, and
 // if so the way to the Voice view (issue #1028). In voice, the strip is one
-// row of four controls: where voice is (a button to the Voice view), Hold to
-// talk, Mute and Leave voice. Everything else of voice is in the Voice view.
+// row of controls: where voice is (a button to the Voice view), Hold to
+// talk, the mode toggle, Mute and Leave voice. The roster and other
+// controls are in the Voice view.
 // Null in the Voice view and at 700 px and wider, where the section is whole.
 export const VoiceStrip = createContext<(() => void) | null>(null);
 

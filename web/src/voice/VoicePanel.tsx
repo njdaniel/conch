@@ -56,7 +56,7 @@ import { useSidebarSpeakers } from '../ChannelList';
 import { Avatar, Glyph } from '../Icons';
 import { IdentityMarks } from '../Identity';
 import type { ChannelV0 } from '../schema/channel';
-import { MicTestShown, onPhoneCamera, useCoarsePointer, usePhone, VoicePhase, voicePhaseLabel, VoiceSheet, VoiceStrip, voiceStripLabel } from '../phone';
+import { MicTestShown, onPhoneCamera, useCoarsePointer, usePhone, useReportVoicePhase, voicePhaseLabel, VoiceSheet, VoiceStrip, voiceStripLabel } from '../phone';
 import { platform } from '../platform';
 import { StageHost } from '../stage';
 import { MicTest } from './MicTest';
@@ -138,15 +138,17 @@ function Tag({ text }: { readonly text: string }) {
 
 // Dot is a chip's sending or speaking mark: a dot on the corner of its avatar
 // (the avatar's own box, so it stays there however the chip wraps), out of the
-// chip's flow, so the chip is the same size with it and without it. It used to
-// be a pill after the name, and a pill wider than the room left wrapped the
+// chip's flow. In a narrow window, a reserved slot beside the avatar
+// holds a waveform for speaking or a microphone for sending. In both layouts
+// the chip is the same size with or without the mark. It used to be a pill
+// after the name, and a pill wider than the room left wrapped the
 // chip onto a second line and moved every control below it, Hold to talk under
 // a held finger among them (issue #2211). The dot is for the eye; Said is the
 // word read out, after the name as before. Flag is the word shown. The same
 // mark drives the phone's roster highlight, including while presence reports
 // sending before LiveKit reports speech (issue #2660).
 function Dot({ text }: { readonly text: 'sending' | 'speaking' }) {
-  return <span className={`state ${text}`} aria-hidden="true" />;
+  return <span className={`state ${text}`} aria-hidden="true"><Glyph name={text === 'speaking' ? 'wave' : 'mic'} /></span>;
 }
 
 function Said({ text }: { readonly text: 'sending' | 'speaking' | undefined }) {
@@ -163,8 +165,8 @@ function Said({ text }: { readonly text: 'sending' | 'speaking' | undefined }) {
 // speech the poller still reports beside a mute shows in the ring. A mute or
 // deafen flag is the image, named as the badge was; the speaking flag is for
 // the eye, since Said reads out the word. Where a capped roster has no room
-// for words the slot is hidden, the word is still read out, and the badge on
-// the avatar shows mute and deafen as before.
+// for words the slot is hidden, the word is still read out, and the badge
+// beside the avatar shows mute and deafen.
 function Flag({ text }: { readonly text: Silence | 'speaking' | undefined }) {
   let flag = null;
   if (text === 'speaking') flag = <span className="tag flag speaking" aria-hidden="true">speaking</span>;
@@ -241,13 +243,12 @@ export function VoicePanel({
   // button, in the notes and in the phone's strip, which hides them.
   const noPlayback = (state.phase === 'connected' || state.phase === 'reconnecting') && !state.playback && !state.companion;
   // The phone layout's Voice button and strip follow it (issue #929).
-  const reportPhase = useContext(VoicePhase);
+  useReportVoicePhase(state.phase);
   const micTestShown = useContext(MicTestShown);
   // On a phone under Chat and Channels, in voice, the section is the strip of
-  // four controls (issue #1028); the rest is in the Voice view, which the
-  // strip's state button opens. Nothing is unmounted for it but what the
-  // strip does not draw: the notes and Voice options stay, hidden, and the
-  // watched share stays on the stage.
+  // controls (issue #1028). The strip's state button opens the Voice view,
+  // where the roster is shown. The notes and Voice options stay mounted,
+  // hidden, and the watched share stays on the stage.
   const toVoiceView = useContext(VoiceStrip);
   const stripOpens = inVoice ? toVoiceView : null;
   const strip = stripOpens !== null;
@@ -255,14 +256,6 @@ export function VoicePanel({
   useEffect(() => {
     client.showVideo(!strip);
   }, [client, strip]);
-  useEffect(() => {
-    reportPhase(state.phase);
-  }, [state.phase, reportPhase]);
-  useEffect(() => {
-    return () => {
-      reportPhase('idle');
-    };
-  }, [reportPhase]);
   const presence = snapshot.kind === 'presence' ? snapshot.presence : null;
   // Leave voice takes itself away once the client has drained (up to a
   // second): if it had focus then, focus goes to Join voice rather than to
@@ -1194,7 +1187,7 @@ function Elsewhere({ where, onOpen }: { readonly where: Busiest; readonly onOpen
 }
 
 // How many chips a phone shows before "+N more" (issue #587). Which ones
-// are hidden is a class each chip carries and a CSS rule hides, so the strip
+// are hidden is a class each chip carries and a CSS rule hides, so the layout
 // measures nothing.
 const phoneChips = 3;
 
@@ -1213,9 +1206,10 @@ function shownOnPhone(roster: readonly Occupant[], viewer: number): ReadonlySet<
 // name. The avatar, name and pill stay together as the rest of the chip wraps.
 // Another person's speaking, mute or deafen is a word under the name, on a
 // line of its own (#2692).
-// At 700 px and wider every chip shows, wrapping onto more lines;
-// on a phone three show, the viewer's own among them, and "+N more" shows
-// the rest. While this page is in voice (reserve) and presence does not yet
+// At 700 px and wider every chip shows, wrapping onto more lines.
+// In the phone's Voice view and the narrow native dock three show, the
+// viewer's own among them, and "+N more" shows the rest in place. While this
+// page is in voice (reserve) and presence does not yet
 // list it, the roster holds the page's own chip, invisible, in the slot the
 // real one takes (the roster is in principal order): the real chip arrives with
 // the next presence snapshot a moment after the join, and where the roster is
@@ -1297,8 +1291,9 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
             <span className="face">
               <Avatar id={o.principal} name={people.get(o.principal)?.name ?? nameOf(people, o.principal, viewer, false, viewerName)} />
               {/* One activity badge per chip (#2198, UI-talk-4). A remote
-                  microphone the poller still sees sending gets its activity
-                  badge beside the reported mute or deafen icon. */}
+                  microphone the poller still sees sending keeps its dot in
+                  the wide roster. A narrow roster shows mute or deafen in
+                  the shared icon slot when both states are present. */}
               {mark === undefined ? null : <Dot text={mark} />}
               {silence === undefined ? null : <VoiceSilence silence={silence} decorative={o.principal !== viewer} />}
             </span>
