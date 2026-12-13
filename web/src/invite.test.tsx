@@ -763,7 +763,56 @@ describe('member links', () => {
     fireEvent.change(expiry, { target: { value: 'Never expires' } });
     fireEvent.click(within(panel).getByRole('button', { name: 'Make link' }));
     await within(panel).findByRole('textbox', { name: 'Invite link' });
-    expect(calls.find((c) => c.method === 'POST' && c.path === '/v2/invites')?.body).toEqual({ kind: 'member', never_expires: true });
+    // The operator's form starts capped (issue #2830); the cap goes with it.
+    expect(calls.find((c) => c.method === 'POST' && c.path === '/v2/invites')?.body).toEqual({ kind: 'member', never_expires: true, max_uses: 5 });
+  });
+
+  // Issue #2830: an operator's form starts on a limited link (the default
+  // 7 days, at most 5 people), which the server makes without a password, so
+  // Make link sends it and nothing asks. Never expires or no cap is not
+  // limited: the form says it asks for the password first, and a
+  // reauth_required answer brings up the password prompt as before.
+  it("starts an operator on a limited link, which makes without a prompt", async () => {
+    const calls = forOperator({ 'POST /v2/invites': () => json({ invite: linkOf(8, 1, { max_uses: 5 }), code: newCode }, 201) });
+    render(<App origin={origin} />);
+    const panel = await openPanel();
+    expect(within(panel).getByRole<HTMLSelectElement>('combobox').value).toBe('7 days');
+    expect(within(panel).getByRole<HTMLInputElement>('checkbox', { name: 'Limit the number of people' }).checked).toBe(true);
+    expect(within(panel).getByRole<HTMLInputElement>('spinbutton').value).toBe('5');
+    expect(within(panel).queryByText(/asks for your password first/)).toBeNull();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Make link' }));
+    await within(panel).findByRole('textbox', { name: 'Invite link' });
+    expect(calls.filter((c) => c.method === 'POST' && c.path === '/v2/invites').map((c) => c.body)).toEqual([{ kind: 'member', max_uses: 5 }]);
+    expect(calls.some((c) => c.path === '/v1/reauth')).toBe(false);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each([
+    ['never expires', (panel: HTMLElement) => {
+      fireEvent.change(within(panel).getByRole('combobox'), { target: { value: 'Never expires' } });
+    }],
+    ['no cap', (panel: HTMLElement) => {
+      fireEvent.click(within(panel).getByRole('checkbox', { name: 'Limit the number of people' }));
+    }],
+    ['more than 10 people', (panel: HTMLElement) => {
+      fireEvent.change(within(panel).getByRole('spinbutton'), { target: { value: '11' } });
+    }],
+  ])('tells an operator that a link with %s asks for the password, and prompts when the server asks', async (_, choose) => {
+    forOperator({ 'POST /v2/invites': () => refusal(403, 'reauth_required') });
+    render(<App origin={origin} />);
+    const panel = await openPanel();
+    choose(panel);
+    expect(within(panel).getByText('A link for more than 10 people, or one that never expires, asks for your password first.')).toBeDefined();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Make link' }));
+    expect(await screen.findByRole('dialog')).toBeDefined();
+  });
+
+  it('starts a member uncapped and never says a link asks for the password', async () => {
+    forMember();
+    render(<App origin={origin} />);
+    const panel = await openPanel();
+    expect(within(panel).getByRole<HTMLInputElement>('checkbox', { name: 'Limit the number of people' }).checked).toBe(false);
+    expect(within(panel).queryByText(/asks for your password first/)).toBeNull();
   });
 
   it('offers no "Never expires" to an operator who lacks manage_members', async () => {

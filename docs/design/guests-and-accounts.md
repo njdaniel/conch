@@ -426,6 +426,18 @@ invite permission, open joining and manifests); or removes or ends a person (dis
 bulk revoke, End all guest visits). Password and TOTP changes are in it. The route-table
 test enumerates the class and fails on any operator route not classified either way.
 
+One exception is decided on the request, not the route *(issue #2830)*: an operator's
+browser session makes a **limited** member link (`POST /v2/invites`) without a proof. A
+link is limited when its effective expiry (`expires_at`, or the server's default when
+absent) is at most 30 days ahead (with five minutes of slack for a browser clock running
+ahead), `max_uses` is at most 10, it names no landing channels, its
+`credential_lifetime_seconds` is at most the default, and the operator's open limited links
+are fewer than the member allowance. A refused request gives its creation token back. Anything else
+from an operator still answers 403 `reauth_required`. The gate cannot read the body, so it
+passes that one route to its handler marked (`reauthOperatorsUnlessLimited`), and the
+store decides in the transaction that counts the open limited links and inserts; the
+`invite_created` row of such a link carries `reauth=limited_link`.
+
 Offline host commands bootstrap the first operator or reset operator authentication, with
 a short-lived one-use setup token (ten minutes, stored hashed) bound to a restricted setup
 flow. No general API access before password+TOTP enrollment succeeds. Redeeming the token
@@ -558,7 +570,8 @@ The route-table test (G2/G4) classifies every operator route **R** or not; the r
 creates a principal, credential, link, permit or hook; grants a right or access; or
 removes or ends a person. Operator routes outside the class by that rule, and so pinned
 "not R": channel, net, manifest reads, lists, reports, audit export, invite close and
-settings reads. Every anonymous route that takes a password, code or token requires
+settings reads. An operator's limited member link is the one request-dependent exception
+(§5.3, issue #2830). Every anonymous route that takes a password, code or token requires
 HTTPS beyond loopback (403 `https_required`) and is rate-limited like invite redemption.
 
 | Route | Access | Body → answer | Refusals beyond the common ones |

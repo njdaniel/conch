@@ -154,6 +154,11 @@ func parseMemberLinkExpiry(v string) int64 {
 //     the allowance (ErrInviteAllowanceExceeded; an uncapped link counts as
 //     open).
 //
+// Under opts.WithoutProof (an operator's browser session with no recent
+// proof, issue #2830) it first holds the request to a limited link
+// (limitedLinkTx), before anything else is read, and refuses anything else
+// with ErrLinkNeedsProof; the audit row then carries reauth=limited_link.
+//
 // Each refusal is a *PermissionError wrapping its sentinel (errors.Is still
 // matches), naming the permission it lacks (ADR-014 design §7.4); the handler
 // tells only a caller whose role could hold it.
@@ -173,6 +178,13 @@ func (s *Store) CreateMemberLink(ctx context.Context, actor string, creatorID in
 
 	var out schema.InviteV2
 	err = s.withImmediateTx(ctx, func(tx execer) error {
+		// First, so a link that needs a proof is answered so whatever else
+		// holds, as the recent-auth gate answered it before #2830.
+		if opts.WithoutProof {
+			if err := limitedLinkTx(ctx, tx, creatorID, req, allowance, now); err != nil {
+				return err
+			}
+		}
 		if paused, err := invitesPausedTx(ctx, tx); err != nil {
 			return err
 		} else if paused {
@@ -297,12 +309,91 @@ func (s *Store) CreateMemberLink(ctx context.Context, actor string, creatorID in
 		}
 		detail := fmt.Sprintf("invite=%d kind=%s link=%s channels=%s expires=%s max_uses=%s",
 			id, schema.InviteKindOpen, linkMember, joinIDsOrNone(ids), expiry, uses)
+		if opts.WithoutProof {
+			detail += " reauth=" + ReauthLimitedLink
+		}
 		return appendAuditEventTx(ctx, tx, actor, AuditInviteCreated, inviteSubject(id), detail, now)
 	})
 	if err != nil {
 		return schema.CreateInviteResponseV2{}, err
 	}
 	return schema.CreateInviteResponseV2{Invite: out, Code: code}, nil
+}
+
+// A limited link (issue #2830) is one an operator's browser session may
+// make without a recent proof of password and code: it expires, at most
+// LimitedLinkMaxLifetime ahead; it admits at most LimitedLinkMaxUses people;
+// it names no landing channels; its joiner's first credential lives no
+// longer than the default (schema.DefaultInviteCredentialLifetimeSeconds);
+// and its maker holds fewer open limited links than the member allowance.
+// These are server constants, not settings.
+const (
+	LimitedLinkMaxLifetime = 30 * 24 * time.Hour
+	// LimitedLinkClockSlack is how far past LimitedLinkMaxLifetime an
+	// expires_at may fall and still be limited: a browser whose clock runs
+	// ahead of the server's names "30 days" a little later than the server
+	// counts it. The allowance count allows the same slack, so a link made
+	// inside it still counts.
+	LimitedLinkClockSlack = 5 * time.Minute
+	LimitedLinkMaxUses    = 10
+	// ReauthLimitedLink is the reauth= word of an invite_created row for a
+	// link made without a proof.
+	ReauthLimitedLink = "limited_link"
+)
+
+// limitedLinkTx returns ErrLinkNeedsProof unless req, made by creatorID at
+// now, is a limited link. The expiry it holds to is the link's effective
+// one: expires_at, or the server's default when absent, which is no expiry
+// when the setting is 0. Anything it cannot read refuses.
+func limitedLinkTx(ctx context.Context, tx execer, creatorID int64, req schema.CreateInviteRequestV2, allowance int, now time.Time) error {
+	if req.NeverExpires || req.MaxUses == nil || *req.MaxUses < 1 || *req.MaxUses > LimitedLinkMaxUses || len(req.LandingChannels) > 0 {
+		return ErrLinkNeedsProof
+	}
+	if req.CredentialLifetimeSeconds != nil && *req.CredentialLifetimeSeconds > schema.DefaultInviteCredentialLifetimeSeconds {
+		return ErrLinkNeedsProof
+	}
+	latest := now.Add(LimitedLinkMaxLifetime + LimitedLinkClockSlack)
+	if req.ExpiresAt != nil {
+		if req.ExpiresAt.Time().Truncate(time.Millisecond).After(latest) {
+			return ErrLinkNeedsProof
+		}
+	} else {
+		secs, err := memberLinkDefaultExpiryTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if secs <= 0 || now.Add(time.Duration(secs)*time.Second).After(latest) {
+			return ErrLinkNeedsProof
+		}
+	}
+	open, err := openLimitedLinksTx(ctx, tx, creatorID, now)
+	if err != nil {
+		return err
+	}
+	if open >= allowance {
+		return ErrLinkNeedsProof
+	}
+	return nil
+}
+
+// openLimitedLinksTx counts creatorID's open member links that are limited
+// as stored: not closed, expired or used up; capped at LimitedLinkMaxUses;
+// expiring at most LimitedLinkMaxLifetime (and the clock slack) after they
+// were made; and with no
+// landing channels. A link made with a proof counts too when it has that
+// shape, so the bound errs towards asking.
+func openLimitedLinksTx(ctx context.Context, tx execer, creatorID int64, now time.Time) (int, error) {
+	var n int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM invites i
+		 WHERE i.created_by = ? AND i.link = 'member' AND i.closed_at IS NULL AND i.expires_at > ?
+		   AND i.max_uses IS NOT NULL AND i.max_uses <= ? AND i.uses < i.max_uses
+		   AND i.expires_at <= i.created_at + ?
+		   AND NOT EXISTS (SELECT 1 FROM invite_channels c WHERE c.invite_id = i.id)`,
+		creatorID, now.UnixMilli(), LimitedLinkMaxUses, (LimitedLinkMaxLifetime + LimitedLinkClockSlack).Milliseconds()).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: count open limited links: %w", err)
+	}
+	return n, nil
 }
 
 // joinIDsOrNone is the audit text of a list of ids: "none" when empty.

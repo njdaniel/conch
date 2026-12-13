@@ -56,6 +56,12 @@ func readCreateMemberLink(w http.ResponseWriter, r *http.Request) (schema.Create
 
 // handleCreateMemberLink serves POST /v2/invites: the caller makes a member
 // link. The code is in the 201 body and nowhere else, sent no-store.
+//
+// An operator's browser session with no recent proof reaches it only marked
+// proofDeferred (reauthOperatorsUnlessLimited, issue #2830). The store then
+// makes the link only if it is limited, deciding in the transaction that
+// counts the open limited links and inserts, and anything else is 403
+// reauth_required, as the gate answered it before.
 func (s *Server) handleCreateMemberLink(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	caller, ok := s.inviteCaller(w, r)
@@ -76,7 +82,8 @@ func (s *Server) handleCreateMemberLink(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	resp, err := s.store.CreateMemberLink(ctx, auditActor(ctx), caller.ID, req, store.InviteOptions{Allowance: s.cfg.InviteAllowance}, now)
+	opts := store.InviteOptions{Allowance: s.cfg.InviteAllowance, WithoutProof: proofDeferred(ctx)}
+	resp, err := s.store.CreateMemberLink(ctx, auditActor(ctx), caller.ID, req, opts, now)
 	// Each refusal that rests on a permission names it to a caller whose role
 	// could hold it (ADR-014 design §7.4).
 	var perm schema.Permission
@@ -85,6 +92,11 @@ func (s *Server) handleCreateMemberLink(w http.ResponseWriter, r *http.Request) 
 		perm = refusedPermission(caller, pe.Permission)
 	}
 	switch {
+	case errors.Is(err, store.ErrLinkNeedsProof):
+		// Nothing was made: the token goes back, so a link that prompts
+		// costs one creation, not two.
+		s.inviteLimits.refundCreate(caller.ID, s.now())
+		s.denyRecentAuth(w, r, caller)
 	case errors.Is(err, store.ErrInviteRequestInvalid):
 		// Validated above; the clock moved past a just-valid expiry.
 		writeError(w, http.StatusBadRequest, "invalid_request", "the invite request is not valid")
@@ -111,7 +123,7 @@ func (s *Server) handleCreateMemberLink(w http.ResponseWriter, r *http.Request) 
 		slog.ErrorContext(ctx, "invites: create member link failed", "principal", caller.ID, "error", err)
 		writeInternalError(w)
 	default:
-		slog.InfoContext(ctx, "invites: created", "principal", caller.ID, "invite", resp.Invite.ID, "kind", resp.Invite.Kind)
+		slog.InfoContext(ctx, "invites: created", "principal", caller.ID, "invite", resp.Invite.ID, "kind", resp.Invite.Kind, "without_proof", opts.WithoutProof)
 		writeSecretJSON(w, http.StatusCreated, resp)
 	}
 }
