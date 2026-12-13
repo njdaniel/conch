@@ -1,0 +1,14 @@
+{
+  "kind": "dm",
+  "conversation_id": 31,
+  "message_id": 903,
+  "revision": 1765622400456,
+  "target": "en",
+  "request_id": "dm-903-1",
+  "state": "remote_not_allowed",
+  "provider": {
+    "id": "deepl-8c2e4f",
+    "locality": "hosted",
+    "endpoint": "https://api.translate.example/v2/translate"
+  }
+}

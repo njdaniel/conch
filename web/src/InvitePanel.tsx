@@ -53,6 +53,15 @@ const defaultLabel = '7 days';
 // The most people one link may admit (pkg/schema MaxInviteMaxUses).
 const maxUses = 1_000_000;
 
+// An operator's limited link needs no password (issue #2830): it expires
+// within 30 days, admits at most limitedUses people and lands in the default
+// channels. The server decides; the form starts an operator on one, capped at
+// operatorDefaultUses, so the common case never asks. A member's links never
+// ask, and a member's form starts uncapped as before.
+const limitedUses = 10;
+const operatorDefaultUses = '5';
+const asksPasswordLine = 'A link for more than 10 people, or one that never expires, asks for your password first.';
+
 // An operator can lift the pause, so is told where (issue #909). A member is
 // told the plain line, once a refusal has shown it: they have no route to read
 // the pause state (F21).
@@ -154,8 +163,8 @@ export function InvitePanel({
   const scopeId = useId();
   const toggle = useRef<HTMLButtonElement>(null);
   const [lifetime, setLifetime] = useState(defaultLabel);
-  const [capped, setCapped] = useState(false);
-  const [cap, setCap] = useState('10');
+  const [capped, setCapped] = useState(operator);
+  const [cap, setCap] = useState(operator ? operatorDefaultUses : '10');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const joining = useContext(JoiningSettings);
@@ -302,6 +311,9 @@ export function InvitePanel({
   const capValid = Number.isInteger(cappedUses) && cappedUses >= 1 && cappedUses <= maxUses;
   const canCreate = !busy && !(capped && !capValid);
   const choices = holdsMembers ? [...lifetimes, neverLifetime] : lifetimes;
+  // Whether an operator's choice is a limited link, which the server makes
+  // without asking for the password; the server decides again.
+  const limited = capped && capValid && cappedUses <= limitedUses && lifetime !== neverLabel;
 
   function create(event: SyntheticEvent) {
     event.preventDefault();
@@ -559,6 +571,7 @@ export function InvitePanel({
                 ) : null}
               </div>
               {remaining === undefined ? null : <p className="hint">{remaining === 1 ? '1 link left' : `${String(remaining)} links left`}</p>}
+              {operator && !limited ? <p className="hint">{asksPasswordLine}</p> : null}
               <button ref={makeButton} type="submit" disabled={!canCreate} aria-busy={busy} aria-describedby={scopeDescription}>
                 {busy ? 'Making the link…' : 'Make link'}
               </button>

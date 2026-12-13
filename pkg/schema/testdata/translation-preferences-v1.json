@@ -1,0 +1,9 @@
+{
+  "target": "en",
+  "auto": true,
+  "never_translate": [
+    "en",
+    "es"
+  ],
+  "disclosure_ack_provider_id": "lt-3b9f0c7d2e1a"
+}

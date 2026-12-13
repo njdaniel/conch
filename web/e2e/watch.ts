@@ -1,11 +1,34 @@
 // What a page is sent, for the specs that look for a leak (A14, issue #447;
 // C991, issue #991): every frame on every socket it opens (LiveKit's included)
-// and the body of every answer from the API, each with where it came from.
-import type { Page } from '@playwright/test';
+// and the body of every answer from the API, each with where it came from. An
+// answer a navigation cut off is not waited for (issue #2821).
+import type { Page, Request } from '@playwright/test';
 
 // A binary frame (LiveKit's) is bytes; decoded one character per byte, a name
 // in it reads as itself.
 const latin1 = new TextDecoder('latin1');
+
+// The statuses whose answers carry no body (Fetch: null body status).
+const noBody = new Set([101, 103, 204, 205, 304]);
+
+// How long a check waits for the answers still downloading.
+const settleMs = 15_000;
+
+// settled waits for every read, failing by name after settleMs rather than
+// hanging the test until its own timeout.
+async function settled(reads: readonly Promise<void>[]): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`watchTraffic: an answer was still unsettled after ${String(settleMs)} ms`));
+    }, settleMs);
+  });
+  try {
+    await Promise.race([Promise.all(reads), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 interface Entry {
   // The API path an answer came from; empty for a socket frame.
@@ -26,6 +49,18 @@ export interface Traffic {
 export function watchTraffic(page: Page): Traffic {
   const seen: Entry[] = [];
   const reads: Promise<void>[] = [];
+  // Finished answers whose body could not be read: a check reports them.
+  const unread: string[] = [];
+  // An answer's body is read once its request has finished downloading
+  // (requestfinished). One a reload cuts off before it finishes fails instead
+  // (requestfailed) and is let go: it never fully reached the page, and
+  // waiting on its text() hung A14 until its timeout (issue #2821). An answer
+  // that never settles either way within settleMs fails the check by name
+  // instead of hanging it, and so does a finished answer whose body cannot be
+  // read: neither is skipped.
+  const settle = new Map<Request, (finished: boolean) => void>();
+  page.on('requestfinished', (req) => settle.get(req)?.(true));
+  page.on('requestfailed', (req) => settle.get(req)?.(false));
   page.on('websocket', (ws) => {
     ws.on('framereceived', (frame) => {
       const payload: unknown = frame.payload;
@@ -36,22 +71,33 @@ export function watchTraffic(page: Page): Traffic {
     // The API's answers; the client's own files are the same for everyone.
     const path = new URL(res.url()).pathname;
     if (!/^\/v[0-9]+\//.test(path)) return;
+    // A status that carries no body has nothing to read; the answer A14 hung
+    // on was a 204 a reload cut off (issue #2821).
+    if (noBody.has(res.status())) return;
+    const req = res.request();
     reads.push(
-      res.text().then(
-        (body) => {
+      new Promise<boolean>((resolve) => { settle.set(req, resolve); })
+        .then(async (finished) => {
+          settle.delete(req);
+          if (!finished) return;
+          const body = await res.text().catch(() => undefined);
+          if (body === undefined) {
+            unread.push(path);
+            return;
+          }
           seen.push({ path, text: body });
-        },
-        () => undefined,
-      ),
+        }),
     );
   });
   return {
     text: async () => {
-      await Promise.all(reads);
+      await settled(reads);
+      if (unread.length > 0) throw new Error(`watchTraffic: finished answers whose body could not be read: ${unread.join(', ')}`);
       return seen.map((e) => e.text).join('\n');
     },
     textExcept: async (path) => {
-      await Promise.all(reads);
+      await settled(reads);
+      if (unread.length > 0) throw new Error(`watchTraffic: finished answers whose body could not be read: ${unread.join(', ')}`);
       return seen.filter((e) => e.path !== path).map((e) => e.text).join('\n');
     },
   };

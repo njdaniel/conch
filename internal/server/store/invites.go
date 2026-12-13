@@ -89,6 +89,10 @@ var (
 	// ErrInviteAllowanceExceeded is returned when the inviter already has as
 	// many outstanding personal invites as the allowance permits.
 	ErrInviteAllowanceExceeded = errors.New("store: invite allowance exceeded")
+	// ErrLinkNeedsProof is returned by CreateMemberLink under
+	// InviteOptions.WithoutProof for a link that is not a limited link: the
+	// caller needs a recent proof of password and code to make it.
+	ErrLinkNeedsProof = errors.New("store: this link needs a recent proof")
 	// ErrInviteGrantExceedsInviter is returned when an invite names a channel
 	// or voice its maker does not hold, or asks for the right to invite from a
 	// maker who is not an operator (only operators grant it, issue #457).
@@ -124,6 +128,14 @@ type InviteOptions struct {
 	// Allowance is the most outstanding personal invites one non-operator
 	// inviter may hold; zero or less means DefaultPersonalInviteAllowance.
 	Allowance int
+	// WithoutProof is set by the server for an operator's browser session
+	// that holds no recent proof of password and code (issue #2830): the
+	// store makes the member link only if it is a limited link
+	// (LimitedLinkMaxLifetime, LimitedLinkMaxUses, no landing channels, and
+	// fewer open limited links than the allowance), else it refuses with
+	// ErrLinkNeedsProof, and the audit row says the link was made without a
+	// proof. Only CreateMemberLink reads it.
+	WithoutProof bool
 }
 
 // allowance is the per-inviter allowance these options set.

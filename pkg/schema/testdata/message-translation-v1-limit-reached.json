@@ -1,0 +1,17 @@
+{
+  "kind": "channel",
+  "channel_id": 7,
+  "message_id": 4220,
+  "revision": 1765622500000,
+  "target": "de",
+  "request_id": "x-4220",
+  "state": "limit_reached",
+  "source_lang": "fr",
+  "confidence": 99,
+  "provider": {
+    "id": "deepl-8c2e4f",
+    "locality": "hosted",
+    "endpoint": "https://api.translate.example/v2/translate"
+  },
+  "retry_after_ms": 36000000
+}

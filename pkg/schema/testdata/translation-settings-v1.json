@@ -1,0 +1,24 @@
+{
+  "enabled": true,
+  "provider_id": "lt-3b9f0c7d2e1a",
+  "locality": "self_hosted",
+  "endpoint": "http://10.0.0.5:5000/",
+  "provider_retention": "LibreTranslate on our own server; requests are not logged.",
+  "languages": [
+    {
+      "code": "en",
+      "targets": [
+        "es",
+        "de",
+        "zh-Hant"
+      ]
+    },
+    {
+      "code": "es",
+      "targets": [
+        "en"
+      ]
+    }
+  ],
+  "hosted_private": false
+}
