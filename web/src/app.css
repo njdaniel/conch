@@ -3878,6 +3878,20 @@ label {
   margin-left: auto;
 }
 
+/* Make room for About talking without adding height to the desktop voice
+   dock. At 1215 px under the app strip, an extra row takes the conversation
+   and a watched share past the bottom of a 900 px window (#2710). */
+@media (min-width: 700px) {
+  .voice-controls:has(> .voice-help-button) {
+    column-gap: var(--s1);
+  }
+
+  .voice-controls:has(> .voice-help-button) > button,
+  .voice-controls:has(> .voice-help-button) > .share-split > button {
+    padding-inline: var(--s2);
+  }
+}
+
 .voice-watch {
   display: flex;
   flex-wrap: wrap;
@@ -4869,17 +4883,6 @@ label {
   white-space: nowrap;
 }
 
-.call-stream-switcher {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-}
-
-.call-stream-switcher select {
-  flex: none;
-  max-width: 50%;
-}
-
 .call-title {
   display: flex;
   align-items: center;
@@ -5376,20 +5379,6 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
   grid-area: live;
   flex-wrap: nowrap;
   padding-bottom: 0;
-}
-
-.share-compact-identity {
-  display: grid;
-  justify-items: start;
-  max-width: 5rem;
-  font-size: var(--small);
-}
-
-.share-compact-publisher {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .compact .share-view .share-frame {
@@ -6455,6 +6444,31 @@ button.link {
   .call-stage.compact .share-controls button:has(> .label) {
     flex: 0 0 2.75rem;
     padding-inline: 0;
+  }
+
+  .call-stream-switcher {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+  }
+
+  .call-stream-switcher select {
+    flex: none;
+    max-width: 50%;
+  }
+
+  .compact .share-compact-identity {
+    display: grid;
+    justify-items: start;
+    max-width: 5rem;
+    font-size: var(--small);
+  }
+
+  .compact .share-compact-publisher {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   /* Focusing a tile must not scroll its title under the sticky call head. */

@@ -1175,7 +1175,16 @@ test.describe('screen share with LiveKit', () => {
         await b.page.setViewportSize({ width, height });
         const where = `${String(width)}×${String(height)}, watching under the desktop app's strip`;
         await check("watching, under the desktop app's strip", true);
+        // The visible help label must fit on the same control row (#2710).
+        const controls = bob.locator('.voice-controls');
+        await expect(controls.getByText('About talking', { exact: true })).toBeVisible();
         await expect(async () => {
+          const extraControlHeight = await controls.evaluate((row) => {
+            const buttons = row.querySelectorAll(':scope > button, :scope > .share-split');
+            const tallest = Math.max(...Array.from(buttons, (button) => button.getBoundingClientRect().height));
+            return row.getBoundingClientRect().height - tallest;
+          });
+          expect(extraControlHeight, `${where}: the voice controls fit on one row`).toBeLessThanOrEqual(1);
           const scroll = await b.page.evaluate(() => ({ page: document.documentElement.scrollHeight, window: window.innerHeight }));
           expect(scroll.page, `${where}: the page is ${String(scroll.page)} px tall in a ${String(scroll.window)} px window`).toBeLessThanOrEqual(scroll.window + 1);
           const d = await dock.boundingBox();

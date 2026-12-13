@@ -940,7 +940,7 @@ describe('focus on a phone', () => {
   });
 
   it('shows the phone stream switcher only while there is a choice of live remote streams', () => {
-    widthOf(true);
+    const width = widthOf(true);
     const state = inVoice({ watched: new Set([9]), focusedShare: 9 });
     const single = roomWith([], 9);
     const { client, view } = streamsPanel(state, single);
@@ -958,6 +958,14 @@ describe('focus on a phone', () => {
     const publisher = within(player).getByText('member-2', { exact: true });
     expect(publisher.closest('.call-title, [hidden]')).toBeNull();
     expect(call.queryByRole('combobox')).toBeNull();
+
+    // Widening keeps the same player and a LIVE badge in the compact row.
+    width.set(false);
+    expect(within(player).queryByText('member-2', { exact: true })).toBeNull();
+    expect(within(player).getByText('LIVE', { exact: true })).toBeTruthy();
+    expect(call.getByRole('region', { name: 'Shared screen' })).toBe(player);
+    width.set(true);
+    expect(within(player).getByText('member-2', { exact: true })).toBeTruthy();
     fireEvent.click(call.getByRole('button', { name: 'Expand' }));
 
     redraw(twoStreams());
