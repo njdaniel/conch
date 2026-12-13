@@ -596,24 +596,31 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
         });
         const id = approvalId;
         if (id !== undefined) {
-          // The approval's own card (issue #2688), drawn from the server's
-          // approval object, beside the agent's words about it.
+          // The approval's own card (issue #2688) shows the agent's request
+          // and the decision from the server's approval record.
           const approvalCard = (page: Page) => page.getByRole('article', { name: `Approval #${String(id)}` });
-          const pending = `Waiting for approval #${String(id)} to publish the release notes.`;
-          if (await step('agent posts the pending approval status', async () => {
-            await callAgent(local, worker.token, 'post_message', { channel: vw.channel, body: pending });
-          })) await capture('agent-pending', 'The Members panel is open while the agent is waiting for Alice’s approval.', async ({ page }) => {
+          await capture('agent-pending', 'The agent’s approval card is waiting for a decision.', async ({ page, member }) => {
             await showView(page, 'Chat');
-            await expect(messages(page).getByText(pending, { exact: true })).toBeVisible();
-            await expect(approvalCard(page)).toBeVisible({ timeout: 15_000 });
+            const card = approvalCard(page);
+            const waiting = card.getByText('Waiting for a decision', { exact: true });
+            await expect(waiting).toBeVisible({ timeout: 15_000 });
+            await expect(card.getByText(title, { exact: true })).toBeVisible();
+            await showInViewport(card);
             const members = page.getByRole('region', { name: 'Members list', exact: true });
+            if (member.name === 'bob') {
+              await expect(members).toBeHidden();
+              await expect(waiting).toBeInViewport();
+              return;
+            }
             if (!await members.isVisible()) await page.getByRole('button', { name: 'Members', exact: true }).click();
             await expect(members).toBeVisible();
             const aliceRow = members.locator('.ag-person').filter({ has: page.getByRole('button', { name: approver.name, exact: true }) });
             await showInViewport(aliceRow.getByText('Approver', { exact: true }));
+            return 'The agent’s approval card is pending with Alice marked Approver in Members.';
           });
+          const reason = 'Release notes reviewed.';
           if (await step('alice approves and the agent observes the resolution', async () => {
-            const request: CastDecisionRequestV1 = { principal_id: approver.id, option_id: 'approve', reason: 'Release notes reviewed.' };
+            const request: CastDecisionRequestV1 = { principal_id: approver.id, option_id: 'approve', reason };
             const decision = await call(local, approver.token, 'POST', `/v1/approvals/${String(id)}/decisions`, request);
             if (decision.status !== 200 && decision.status !== 204) throw new Error(`Decision returned HTTP ${String(decision.status)}`);
             const checked = await callAgent(local, worker.token, 'check_decision', { approval_id: id }) as {
@@ -624,13 +631,14 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
               throw new Error('The agent did not see the approval resolve as approved');
             }
           })) {
-            const status = 'Alice approved publishing the release notes.';
-            if (await step('agent posts the approval outcome', async () => {
-              await callAgent(local, worker.token, 'post_message', { channel: vw.channel, body: status });
-            })) await capture('agent-resolved', 'The agent reports the real approval outcome in the channel.', async ({ page }) => {
+            await capture('agent-resolved', 'The agent’s approval card shows Alice’s decision and reason.', async ({ page, member }) => {
               await showView(page, 'Chat');
-              await expect(messages(page).getByText(status, { exact: true })).toBeVisible();
-              await expect(approvalCard(page).getByRole('list', { name: 'Decision' })).toBeVisible({ timeout: 15_000 });
+              if (member.name === 'bob') await expect(page.getByRole('region', { name: 'Members list', exact: true })).toBeHidden();
+              const card = approvalCard(page);
+              const decision = card.getByRole('list', { name: 'Decision' });
+              await expect(decision).toContainText(reason, { timeout: 15_000 });
+              await showInViewport(card);
+              await expect(decision).toBeInViewport();
             });
           }
         }

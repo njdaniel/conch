@@ -91,7 +91,7 @@ export function PreviewPanel({ store, channel }: { readonly store: PreviewStore;
           <ul aria-label="Members">
             {members.map((m) => (
               <li key={m.principal_id} className="community-member">
-                <Avatar id={m.principal_id} name={nameOf(m)} avatar={m.avatar_sha256} />
+                <Avatar id={m.principal_id} name={nameOf(m)} avatar={m.avatar_sha256} agent={m.kind === 'agent'} />
                 <span className="community-name">{nameOf(m)}</span>
                 <IdentityMarks {...m} id={m.principal_id} viewer={store.target.id} />
               </li>
@@ -110,7 +110,7 @@ export function PreviewPanel({ store, channel }: { readonly store: PreviewStore;
               const offered = memberActions(who, person);
               return (
                 <li key={person.id} className="community-member">
-                  <Avatar id={person.id} name={person.name} avatar={person.avatar_sha256} />
+                  <Avatar id={person.id} name={person.name} avatar={person.avatar_sha256} agent={person.kind === 'agent'} />
                   <span className="community-name">{person.name}</span>
                   <IdentityMarks {...person} id={person.id} viewer={store.target.id} />
                   {offered.length === 0 ? null : <span className="hint">{` · ${store.target.name} would be offered: ${offered.map((a) => a.label).join(', ')}`}</span>}

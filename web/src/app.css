@@ -526,7 +526,8 @@ label {
   line-height: 1;
 }
 
-.avatar[data-initial]::before {
+.avatar:not(.agent-avatar)[data-initial]::before,
+.agent-avatar-initial::before {
   content: attr(data-initial);
 }
 
@@ -536,6 +537,28 @@ label {
   height: 100%;
   object-fit: cover;
   border-radius: inherit;
+}
+
+/* Keep the diamond inside the avatar and leave room below it for wide
+   initials, even in the smaller channel member rows. */
+.agent-avatar {
+  position: relative;
+}
+
+.agent-avatar-initial {
+  translate: 0 0.25rem;
+}
+
+.agent-avatar-marker {
+  position: absolute;
+  inset-block-start: 0.125rem;
+  inset-inline-end: 0.125rem;
+  box-sizing: border-box;
+  width: 0.4375rem;
+  height: 0.4375rem;
+  transform: rotate(45deg);
+  border: 1px solid var(--surface);
+  background: var(--focus);
 }
 
 .avatar-settings,
@@ -3365,6 +3388,15 @@ label {
   border: 1px solid var(--accent);
   border-radius: 0.35rem;
   color: var(--accent);
+}
+
+.msg-head > .identity-agent,
+:is(.ag-agent, .community-member) > .identity-agent,
+dd > .identity-agent {
+  background: var(--raised);
+  border-color: var(--focus);
+  border-radius: 0;
+  color: var(--text);
 }
 
 .identity-label {

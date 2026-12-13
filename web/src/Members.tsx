@@ -554,7 +554,7 @@ function CommunityRow({
   );
   return (
     <li className={`community-member${has ? ' member-row has-actions' : ''}`} {...openers}>
-      <Avatar id={person.id} name={person.name} avatar={person.avatar_sha256} />
+      <Avatar id={person.id} name={person.name} avatar={person.avatar_sha256} agent={person.kind === 'agent'} />
       {/* The row carries the You badge. The profile card is inside the row,
           so giving it the viewer ID would add a second You badge when open. */}
       <ProfileCard id={person.id} person={person} avatar={person.avatar_sha256} className="community-name" onDisappear={onProfileDisappear} describedBy={person.id === viewer ? selfBadge : undefined} />
