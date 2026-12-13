@@ -383,7 +383,7 @@ describe('DM credential capability', () => {
     await refocus();
     expect(requests.mock.calls.filter(([input]) => requestPath(input).startsWith('/v1/dms'))).toEqual([]);
     expect(inbox().getByRole('status').textContent).toBe('Direct messages are unavailable here. The server did not grant DM access to this sign-in.');
-    expect(inbox().queryByRole('combobox', { name: 'Who can message me' })).toBeNull();
+    expect(inbox().queryByRole('button', { name: 'DM contact preferences' })).toBeNull();
     expect(sockets.some((socket) => socket.url.includes('/v1/events/person/ws'))).toBe(false);
   });
 
@@ -607,7 +607,7 @@ describe('DM credential capability', () => {
     });
     render(<App origin={origin} />);
     signIn();
-    expect(await screen.findByRole('combobox', { name: 'Who can message me' })).toBeDefined();
+    expect(await screen.findByRole('button', { name: 'DM contact preferences' })).toBeDefined();
     fireEvent.click(inbox().getByRole('button', { name: /^Grace/ }));
     await screen.findByRole('region', { name: 'Conversation with Grace' });
     fireEvent.click(await screen.findByRole('button', { name: 'Hide the conversation with Grace' }));
@@ -615,7 +615,7 @@ describe('DM credential capability', () => {
     expect(hide).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('region', { name: 'Conversation with Grace' })).toBeNull();
     expect(inbox().queryByRole('list', { name: 'Conversations' })).toBeNull();
-    expect(inbox().queryByRole('combobox', { name: 'Who can message me' })).toBeNull();
+    expect(inbox().queryByRole('button', { name: 'DM contact preferences' })).toBeNull();
     await refocus();
     expect(readSnapshot).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('button', { name: 'Settings' })).toBeDefined();
@@ -635,7 +635,7 @@ describe('DM credential capability', () => {
       signIn();
       await screen.findByText(`Direct messages are unavailable here. ${reason}`);
       expect(readSnapshot).toHaveBeenCalledTimes(1);
-      expect(inbox().queryByRole('combobox', { name: 'Who can message me' })).toBeNull();
+      expect(inbox().queryByRole('button', { name: 'DM contact preferences' })).toBeNull();
       await refocus();
       await act(() => vi.advanceTimersByTimeAsync(45_000));
       expect(requests.mock.calls.filter(([input]) => requestPath(input).startsWith('/v1/dms'))).toHaveLength(1);

@@ -4,11 +4,11 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { closeSync, mkdtempSync, openSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Page } from '@playwright/test';
-import { createChannelResponse, listChannelsResponse, redeemInviteResponseV1, whoAmIResponseV1, type CreateChannelRequest, type ListChannelsResponse, type RedeemInviteRequestV2 } from '../src/schema/generated';
+import type { Locator, Page } from '@playwright/test';
+import { createChannelResponse, listChannelsResponse, openDMResponseV1, postDMMessageResponseV1, redeemInviteResponseV1, whoAmIResponseV1, type CreateChannelRequest, type ListChannelsResponse, type RedeemInviteRequestV2 } from '../src/schema/generated';
 import { makeMemberLink } from './api';
 import { accountPassword, channelButton, drawDesktopStrip, expect, expectFits, mainNav, openChannel, openCommunityMembers, phones, showView, signIn, signInWithPassword, statusLine, test } from './fixtures';
-import { call, ok, repoRoot, safePath } from './world';
+import { call, ok, repoRoot, safePath, type World } from './world';
 
 const dmInbox = (page: Page) => page.getByRole('navigation', { name: 'Direct messages' });
 const dmRow = (page: Page, peer: string) => dmInbox(page).getByRole('button', { name: new RegExp(`^${peer}\\b`) });
@@ -36,19 +36,18 @@ async function sendDM(page: Page, peer: string, body: string): Promise<void> {
 
 async function expectUnread(page: Page, peer: string, count: number, timeout = dmPollTimeout): Promise<void> {
   const row = dmRow(page, peer);
-  const heading = dmInbox(page).getByRole('heading', { name: /^Direct messages/ });
+  const heading = dmInbox(page).getByRole('heading', { name: 'Direct messages', exact: true });
   if (count === 0) {
     await expect(row).toBeVisible();
     await expect(row).not.toContainText('unread');
-    await expect(heading).toHaveText('Direct messages');
   } else {
     const badge = `${String(count)} unread`;
     await expect.poll(() => row.getByText(badge, { exact: true }).isVisible(), {
       message: `${peer}'s inbox row shows ${badge}`,
       timeout,
     }).toBe(true);
-    await expect(heading.getByText(badge, { exact: true })).toBeVisible();
   }
+  await expect(heading).toBeVisible();
 }
 
 async function expectHistory(page: Page, peer: string, bodies: readonly string[], timeout = dmPollTimeout): Promise<void> {
@@ -58,6 +57,108 @@ async function expectHistory(page: Page, peer: string, bodies: readonly string[]
     await expect(log.getByRole('listitem').nth(index).getByText(body, { exact: true })).toBeVisible();
   }
 }
+
+async function openPhoneDm(page: Page, world: World, secrets: string[], bodies: readonly string[]) {
+  const room = `dm-top-${Date.now().toString(36)}`;
+  await ok(world, world.tokens.operator, 'POST', '/v0/channels', createChannelResponse, { name: room });
+  const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: 2, landing_channels: [room] });
+  secrets.push(code);
+  const aliceName = `${room}-alice`;
+  const bobName = `${room}-bob`;
+  const redeem = (name: string) => ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name, password: accountPassword });
+  const alice = await redeem(aliceName);
+  const bob = await redeem(bobName);
+  secrets.push(alice.token, bob.token);
+  const { conversation } = await ok(world, alice.token, 'POST', '/v1/dms', openDMResponseV1, { peer_id: bob.principal.id });
+  const messagesPath = `/v1/dms/${String(conversation.id)}/messages`;
+  for (const [index, body] of bodies.entries()) {
+    await ok(world, alice.token, 'POST', messagesPath, postDMMessageResponseV1, { body, client_nonce: `release-notes-${String(index)}` });
+  }
+
+  await page.goto(world.appUrl);
+  await signInWithPassword(page, bobName);
+  await expect(statusLine(page)).toContainText('Connected');
+  await openChannel(page, room);
+  await showView(page, 'Channels');
+  await dmRow(page, aliceName).tap();
+
+  const dm = transcript(page, aliceName);
+  const log = dm.getByRole('log', { name: 'Messages' });
+  const rows = log.locator('ol > li[data-message]');
+  await expect(rows).toHaveCount(bodies.length);
+  return { aliceName, dm, log, rows };
+}
+
+function authorClearance(author: Locator): Promise<number> {
+  return author.evaluate((element) => {
+    const log = element.closest<HTMLElement>('.dm-log');
+    const header = element.closest('.dm-transcript')?.querySelector('.dm-header');
+    if (!log || !header) throw new Error('DM log or header missing');
+    const logTop = log.getBoundingClientRect().top + log.clientTop;
+    const visibleTop = Math.max(header.getBoundingClientRect().bottom, logTop, 0);
+    const visibleBottom = Math.min(logTop + log.clientHeight, window.innerHeight);
+    const { top, bottom } = element.getBoundingClientRect();
+    return Math.min(top - visibleTop, visibleBottom - bottom);
+  });
+}
+
+test('P2712 the first DM author clears the phone header in a short transcript', async ({ meet, secrets, world }) => {
+  const { page } = await meet(phones[0][1]);
+  const { aliceName, log, rows } = await openPhoneDm(page, world, secrets, [
+    'Can you look at the release notes?',
+    'The draft is ready.',
+  ]);
+  const author = rows.first().locator('.author');
+  await expect(author).toHaveText(aliceName);
+  await expect.poll(() => log.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0);
+  await expect.poll(() => authorClearance(author)).toBeGreaterThanOrEqual(0);
+  await expect(author).toBeInViewport({ ratio: 1 });
+});
+
+test('P2712 the first visible DM author clears the phone header at the bottom of an overflowing transcript', async ({ meet, secrets, world }) => {
+  const [size, options] = phones[0];
+  const { page } = await meet(options);
+  const bodies = [
+    'Earlier release notes\n'.repeat(48).trimEnd(),
+    'More release notes\n'.repeat(48).trimEnd(),
+    'Can you look at the release notes?\n'.repeat(28).trimEnd(),
+    'The draft is ready.',
+  ];
+  const { aliceName, dm, log, rows } = await openPhoneDm(page, world, secrets, bodies);
+  const author = rows.nth(bodies.length - 2).locator('.author');
+  await expect(author).toHaveText(aliceName);
+  await expect.poll(() => log.evaluate((el) => el.scrollHeight - el.clientHeight), {
+    message: `the seeded transcript overflows at ${size}`,
+  }).toBeGreaterThan(0);
+
+  // Size the visible log so bottom-scrolling would bisect this name line
+  // in normal flow. With older history, it is the first row still on screen.
+  const { viewportHeight, nameTop } = await author.evaluate((element) => {
+    const log = element.closest<HTMLElement>('.dm-log');
+    if (log === null) throw new Error('DM log missing');
+    log.scrollTop = 0;
+    const { top, height } = element.getBoundingClientRect();
+    const nameTop = top - log.getBoundingClientRect().top - log.clientTop;
+    const nameMiddle = nameTop + height / 2;
+    return {
+      viewportHeight: window.innerHeight + Math.round(log.scrollHeight - nameMiddle - log.clientHeight),
+      nameTop,
+    };
+  });
+  await dm.getByRole('button', { name: 'Back', exact: true }).tap();
+  await page.setViewportSize({ width: options.viewport.width, height: viewportHeight });
+  await dmRow(page, aliceName).tap();
+  await expect(rows).toHaveCount(bodies.length);
+  await expect.poll(() => log.evaluate((el) => el.scrollTop), {
+    message: 'the log scrolls past the author’s normal position',
+  }).toBeGreaterThan(Math.max(0, nameTop));
+  await expect.poll(() => log.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
+  await expect.poll(() => authorClearance(author), {
+    message: 'the full author name is inside the visible log at the bottom',
+  }).toBeGreaterThanOrEqual(0);
+  await expect(author).toBeInViewport({ ratio: 1 });
+  await expect.poll(() => author.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+});
 
 test('#2702 the Message button fits in both member lists at the audit sizes without changing row height', async ({ meet, secrets, world }) => {
   const room = `member-dm-${Date.now().toString(36)}`;
@@ -370,7 +471,7 @@ test('#2035 local DMs recover unread and history after going offline, reload and
       if (session === null) throw new Error(`${name} has no browser credential`);
       secrets.push(session);
       await expect(page.getByRole('region', { name: 'Voice' })).toContainText('Voice is not set up on this server');
-      await expect(dmInbox(page).getByLabel('Who can message me')).toHaveValue('everyone');
+      await expect(dmInbox(page).getByRole('button', { name: 'DM contact preferences' })).toBeVisible();
     };
     await signIn(alice.page, aliceName);
     await signIn(bob.page, bobName);
@@ -572,7 +673,7 @@ test('#2035 local DMs recover unread and history after going offline, reload and
       const log = dm.getByRole('log', { name: 'Messages' });
       const peerRow = log.getByRole('listitem').filter({ hasText: last });
       const hiddenPunctuation = peerRow.locator('.msg-head .vh');
-      expect(await hiddenPunctuation.evaluate((element) => element instanceof HTMLElement && element.offsetParent === element.closest('.dm-log'))).toBe(true);
+      expect(await hiddenPunctuation.evaluate((element) => element instanceof HTMLElement && element.closest('.dm-log')?.contains(element.offsetParent))).toBe(true);
       const row = log.getByRole('listitem').last();
       await expect(row.getByText('OK', { exact: true })).toBeVisible();
       await expect(row.locator('.avatar')).toBeVisible();

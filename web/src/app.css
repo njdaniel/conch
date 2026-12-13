@@ -9272,7 +9272,10 @@ button.reaction-chip[aria-disabled="true"] {
 .keep-mounted { display: contents; }
 .keep-mounted[hidden] { display: none; }
 .dm-inbox { margin-block: var(--s4); }
-.dm-inbox h2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2); }
+.dm-inbox-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
+.dm-preference-panel { padding-block: var(--s2); }
+.dm-preference { display: grid; gap: var(--s1); }
+.dm-preference select { min-width: 0; max-width: 100%; }
 .dm-inbox ul { list-style: none; margin: 0; padding: 0; }
 .dm-row { display: flex; align-items: center; gap: 0.5rem; }
 .dm-row .dm-open {
@@ -9315,11 +9318,34 @@ button.reaction-chip[aria-disabled="true"] {
    (issue #2702): the button's own size, unseen. */
 .dm-message-held { visibility: hidden; }
 
+@media (min-width: 700px) {
+  .channels .dm-preference select { font-size: var(--small); padding-inline: var(--s1); }
+}
+
+@media (min-width: 700px) and (max-width: 1099px) {
+  /* Use the sidebar's gutters to fit the longest option in the 13rem column. */
+  .channels .dm-preference-panel { margin-inline: calc(-1 * var(--s2)); }
+  .channels .dm-preference select { font-size: 0.75rem; padding-inline: 2px; }
+}
+
 @media (max-width: 699px) {
   .dm-row { border: 1px solid transparent; border-radius: var(--radius); }
   .dm-row .dm-open { border-left: 0; }
   .dm-row button, .dm-header button { min-height: 2.75rem; min-width: 2.75rem; }
   .dm-header .avatar { display: none; }
+  /* Keep the gap below the conversation header outside the scroller. */
+  .dm-log { margin-block-start: var(--s2); }
+  /* Keep the author in view when the scrollport starts partway through a
+     message. A block row lets its heading stick within the whole message. */
+  .dm-message {
+    position: relative;
+    display: block;
+    padding-inline-start: calc(var(--s2) + 2.25rem + var(--message-gap));
+  }
+  .dm-message > .avatar { position: absolute; inset-inline-start: var(--s2); }
+  .dm-message > .msg-head { position: sticky; inset-block-start: 0; background: var(--bg); }
+  .dm-message:is(:hover, :focus) > .msg-head { background: var(--raised); }
+  .dm-preference select { min-height: 2.75rem; }
   .dm-composer .composer-box > :is(textarea, button) { min-height: 44px; }
   .dm-composer .composer-box > button { min-width: 44px; }
 }
