@@ -86,6 +86,18 @@ export const MAX_AVATAR_SOURCE_AXIS = 4096;
 export const MAX_AVATAR_SOURCE_PIXELS = 12000000;
 export const AVATAR_SIZE = 256;
 export const AVATAR_MEDIA_TYPE = 'image/png';
+export const MAX_TRANSLATE_BATCH = 50;
+export const TRANSLATION_AUTO_MIN_CONFIDENCE = 80;
+export const TRANSLATION_AUTO_MIN_LETTERS = 12;
+export const TRANSLATION_AUTO_MAX_ATTEMPTS = 3;
+export const TRANSLATION_RECOVERY_WINDOW_SECONDS = 86400;
+export const TRANSLATION_REREQUEST_MIN_MS = 5000;
+export const TRANSLATION_REREQUEST_MAX_MS = 60000;
+export const MAX_TRANSLATION_RETRY_AFTER_MS = 2764800000;
+export const MAX_TRANSLATION_REQUEST_ID_BYTES = 64;
+export const TRANSLATION_REQUEST_ID_PATTERN = '^[A-Za-z0-9_-]{1,64}$';
+export const MAX_TRANSLATION_NEVER_TRANSLATE = 64;
+export const LANGUAGE_TAG_PATTERN = '^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$';
 
 // schema.PrincipalKind
 export type PrincipalKind = 'human' | 'agent';
@@ -7073,6 +7085,470 @@ export const listPrivateCallsResponseV1 = object<ListPrivateCallsResponseV1>({
   calls: array(privateCallV1),
   next_cursor: optional(str),
 });
+
+// schema.TranslationMode
+export type TranslationMode = 'auto' | 'explicit';
+
+export const translationMode = vocab<TranslationMode>({ auto: true, explicit: true });
+
+// schema.TranslateMessagesRequestV1
+export interface TranslateMessagesRequestV1 {
+  request_id: string;
+  target: string;
+  message_ids: number[];
+  mode: TranslationMode;
+  retry?: boolean;
+}
+
+export const translateMessagesRequestV1 = object<TranslateMessagesRequestV1>({
+  request_id: str,
+  target: str,
+  message_ids: array(intBetween(1)),
+  mode: translationMode,
+  retry: optional(bool),
+});
+
+// schema.TranslationMessageKind
+export type TranslationMessageKind = 'channel' | 'dm';
+
+export const translationMessageKind = vocab<TranslationMessageKind>({ channel: true, dm: true });
+
+// schema.TranslationState
+export type TranslationState =
+  | 'translated'
+  | 'same_language'
+  | 'uncertain'
+  | 'no_text'
+  | 'not_translatable'
+  | 'unsupported_language'
+  | 'pending'
+  | 'failed'
+  | 'translation_off'
+  | 'remote_not_allowed'
+  | 'rate_limited'
+  | 'limit_reached'
+  | 'not_found';
+
+export const translationState = vocab<TranslationState>({
+  translated: true,
+  same_language: true,
+  uncertain: true,
+  no_text: true,
+  not_translatable: true,
+  unsupported_language: true,
+  pending: true,
+  failed: true,
+  translation_off: true,
+  remote_not_allowed: true,
+  rate_limited: true,
+  limit_reached: true,
+  not_found: true,
+});
+
+// schema.TranslationPartKind
+export type TranslationPartKind =
+  | 'text'
+  | 'link'
+  | 'mention'
+  | 'emoji'
+  | 'code'
+  | 'code_block'
+  | 'spoiler';
+
+export const translationPartKind = vocab<TranslationPartKind>({
+  text: true,
+  link: true,
+  mention: true,
+  emoji: true,
+  code: true,
+  code_block: true,
+  spoiler: true,
+});
+
+// schema.TranslationSpoilerPartV1
+export interface TranslationSpoilerPartV1 {
+  kind: TranslationPartKind;
+  text: string;
+}
+
+const translationSpoilerPartV1Shape = object<TranslationSpoilerPartV1>({
+  kind: translationPartKind,
+  text: str,
+});
+
+export function translationSpoilerPartV1(value: unknown, path = '$'): string[] {
+  const problems = translationSpoilerPartV1Shape(value, path);
+  if (problems.length > 0) {
+    return problems;
+  }
+  const v = value as TranslationSpoilerPartV1;
+  if (v.kind === 'spoiler') {
+    problems.push(path + '.kind: want a part a spoiler may hold, not a spoiler');
+  }
+  if (v.text === '') {
+    problems.push(path + '.text: want text');
+  }
+  return problems;
+}
+
+// schema.TranslationPartV1, by kind.
+export type TranslationPartV1 = TextTranslationPartV1 | LinkTranslationPartV1 | MentionTranslationPartV1 | EmojiTranslationPartV1 | CodeTranslationPartV1 | CodeBlockTranslationPartV1 | SpoilerTranslationPartV1;
+
+export interface TextTranslationPartV1 {
+  kind: 'text';
+  text: string;
+}
+
+export interface LinkTranslationPartV1 {
+  kind: 'link';
+  text: string;
+}
+
+export interface MentionTranslationPartV1 {
+  kind: 'mention';
+  text: string;
+}
+
+export interface EmojiTranslationPartV1 {
+  kind: 'emoji';
+  text: string;
+}
+
+export interface CodeTranslationPartV1 {
+  kind: 'code';
+  text: string;
+}
+
+export interface CodeBlockTranslationPartV1 {
+  kind: 'code_block';
+  text: string;
+}
+
+export interface SpoilerTranslationPartV1 {
+  kind: 'spoiler';
+  parts: TranslationSpoilerPartV1[];
+}
+
+export const translationPartV1 = tagged<TranslationPartV1, 'kind'>('kind', {
+  text: object<TextTranslationPartV1>({
+    kind: vocab<'text'>({ text: true }),
+    text: str,
+  }),
+  link: object<LinkTranslationPartV1>({
+    kind: vocab<'link'>({ link: true }),
+    text: str,
+  }),
+  mention: object<MentionTranslationPartV1>({
+    kind: vocab<'mention'>({ mention: true }),
+    text: str,
+  }),
+  emoji: object<EmojiTranslationPartV1>({
+    kind: vocab<'emoji'>({ emoji: true }),
+    text: str,
+  }),
+  code: object<CodeTranslationPartV1>({
+    kind: vocab<'code'>({ code: true }),
+    text: str,
+  }),
+  code_block: object<CodeBlockTranslationPartV1>({
+    kind: vocab<'code_block'>({ code_block: true }),
+    text: str,
+  }),
+  spoiler: object<SpoilerTranslationPartV1>({
+    kind: vocab<'spoiler'>({ spoiler: true }),
+    parts: array(translationSpoilerPartV1),
+  }),
+});
+
+// schema.TranslationReason: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownTranslationReason is the known ones.
+export type KnownTranslationReason =
+  | 'markup_lost'
+  | 'provider_unavailable'
+  | 'provider_redirect'
+  | 'provider_timeout'
+  | 'provider_error'
+  | 'queue_full';
+export type TranslationReason = KnownTranslationReason | (string & {});
+
+export const translationReason = tolerant<KnownTranslationReason>({
+  markup_lost: true,
+  provider_unavailable: true,
+  provider_redirect: true,
+  provider_timeout: true,
+  provider_error: true,
+  queue_full: true,
+});
+
+// schema.TranslationLocality
+export type TranslationLocality = 'self_hosted' | 'hosted';
+
+export const translationLocality = vocab<TranslationLocality>({ self_hosted: true, hosted: true });
+
+// schema.TranslationProviderV1
+export interface TranslationProviderV1 {
+  id: string;
+  locality: TranslationLocality;
+  endpoint: string;
+}
+
+export const translationProviderV1 = object<TranslationProviderV1>({
+  id: str,
+  locality: translationLocality,
+  endpoint: str,
+});
+
+// schema.MessageTranslationV1
+export interface MessageTranslationV1 {
+  kind: TranslationMessageKind;
+  channel_id?: number;
+  conversation_id?: number;
+  message_id: number;
+  revision?: number;
+  target: string;
+  request_id: string;
+  state: TranslationState;
+  source_lang?: string;
+  confidence?: number;
+  parts?: TranslationPartV1[];
+  reason?: TranslationReason;
+  provider: TranslationProviderV1;
+  retry_after_ms?: number;
+}
+
+const languageTag = new RegExp(LANGUAGE_TAG_PATTERN);
+const translationRequestID = new RegExp(TRANSLATION_REQUEST_ID_PATTERN);
+// States that need source_lang, and states reached before any detection.
+const translationDetected: ReadonlySet<string> = new Set(['translated', 'same_language', 'unsupported_language']);
+const translationUndetected: ReadonlySet<string> = new Set([
+  'not_found', 'no_text', 'not_translatable', 'translation_off', 'remote_not_allowed',
+]);
+
+const messageTranslationV1Shape = object<MessageTranslationV1>({
+  kind: translationMessageKind,
+  channel_id: optional(intBetween(1)),
+  conversation_id: optional(intBetween(1)),
+  message_id: intBetween(1),
+  revision: optional(intBetween(1)),
+  target: str,
+  request_id: str,
+  state: translationState,
+  source_lang: optional(str),
+  confidence: optional(intBetween(0, 100)),
+  parts: optional(array(translationPartV1)),
+  reason: optional(translationReason),
+  provider: translationProviderV1,
+  retry_after_ms: optional(intBetween(0, MAX_TRANSLATION_RETRY_AFTER_MS)),
+});
+
+export function messageTranslationV1(value: unknown, path = '$'): string[] {
+  const problems = messageTranslationV1Shape(value, path);
+  if (problems.length > 0) {
+    return problems;
+  }
+  const v = value as MessageTranslationV1;
+  if ((v.channel_id !== undefined) === (v.conversation_id !== undefined) ||
+      (v.kind === 'channel') !== (v.channel_id !== undefined)) {
+    problems.push(path + ': want channel_id alone for a channel message, conversation_id alone for a dm');
+  }
+  if ((v.state === 'not_found') !== (v.revision === undefined)) {
+    problems.push(path + '.revision: want one on every state but not_found, and none on it');
+  }
+  if (!languageTag.test(v.target)) {
+    problems.push(path + '.target: want a language tag');
+  }
+  if (v.source_lang !== undefined && !languageTag.test(v.source_lang)) {
+    problems.push(path + '.source_lang: want a language tag');
+  }
+  if (!translationRequestID.test(v.request_id)) {
+    problems.push(path + '.request_id: want ' + TRANSLATION_REQUEST_ID_PATTERN);
+  }
+  if (translationDetected.has(v.state) && v.source_lang === undefined) {
+    problems.push(path + '.source_lang: want one on ' + v.state);
+  }
+  if (translationUndetected.has(v.state) && (v.source_lang !== undefined || v.confidence !== undefined)) {
+    problems.push(path + ': want no detection on ' + v.state);
+  }
+  if (v.confidence !== undefined && v.source_lang === undefined) {
+    problems.push(path + '.confidence: want it only beside source_lang');
+  }
+  if (v.state === 'translated' ? v.parts === undefined || v.parts.length === 0 : v.parts !== undefined) {
+    problems.push(path + '.parts: want parts on translated, and only on translated');
+  }
+  if ((v.state === 'failed') !== (v.reason !== undefined)) {
+    problems.push(path + '.reason: want a reason on failed, and only on failed');
+  }
+  if (v.state === 'rate_limited' || v.state === 'limit_reached'
+    ? v.retry_after_ms === undefined || v.retry_after_ms === 0
+    : v.state !== 'pending' && v.state !== 'failed' && v.retry_after_ms !== undefined) {
+    problems.push(path + '.retry_after_ms: want one on rate_limited and limit_reached, none but on pending and failed');
+  }
+  return problems;
+}
+
+// schema.TranslateMessagesResponseV1
+export interface TranslateMessagesResponseV1 {
+  translations: MessageTranslationV1[];
+}
+
+const translateMessagesResponseV1Shape = object<TranslateMessagesResponseV1>({
+  translations: array(messageTranslationV1),
+});
+
+export function translateMessagesResponseV1(value: unknown, path = '$'): string[] {
+  const problems = translateMessagesResponseV1Shape(value, path);
+  if (problems.length > 0) {
+    return problems;
+  }
+  const v = value as TranslateMessagesResponseV1;
+  if (v.translations.length === 0 || v.translations.length > MAX_TRANSLATE_BATCH) {
+    problems.push(path + '.translations: want 1 to ' + String(MAX_TRANSLATE_BATCH) + ' items');
+  }
+  if (new Set(v.translations.map((t) => t.message_id)).size !== v.translations.length) {
+    problems.push(path + '.translations: want one item per message');
+  }
+  return problems;
+}
+
+// schema.TranslationPreferencesV1
+export interface TranslationPreferencesV1 {
+  target?: string;
+  auto: boolean;
+  never_translate?: string[];
+  disclosure_ack_provider_id?: string;
+  hosted_opt_in_provider_id?: string;
+}
+
+export const translationPreferencesV1 = object<TranslationPreferencesV1>({
+  target: optional(str),
+  auto: bool,
+  never_translate: optional(array(str)),
+  disclosure_ack_provider_id: optional(str),
+  hosted_opt_in_provider_id: optional(str),
+});
+
+// schema.TranslationLanguageV1
+export interface TranslationLanguageV1 {
+  code: string;
+  targets: string[];
+}
+
+export const translationLanguageV1 = object<TranslationLanguageV1>({
+  code: str,
+  targets: array(str),
+});
+
+// schema.TranslationSettingsV1
+export interface TranslationSettingsV1 {
+  enabled: boolean;
+  provider_id: string;
+  locality: TranslationLocality;
+  endpoint: string;
+  provider_retention?: string;
+  languages?: TranslationLanguageV1[];
+  hosted_private: boolean;
+  hosted_user_daily_chars?: number;
+  hosted_server_monthly_chars?: number;
+}
+
+export const translationSettingsV1 = object<TranslationSettingsV1>({
+  enabled: bool,
+  provider_id: str,
+  locality: translationLocality,
+  endpoint: str,
+  provider_retention: optional(str),
+  languages: optional(array(translationLanguageV1)),
+  hosted_private: bool,
+  hosted_user_daily_chars: optional(intBetween(0)),
+  hosted_server_monthly_chars: optional(intBetween(0)),
+});
+
+// schema.PutTranslationSettingsRequestV1
+export interface PutTranslationSettingsRequestV1 {
+  enabled: boolean;
+  hosted_private: boolean;
+}
+
+export const putTranslationSettingsRequestV1 = object<PutTranslationSettingsRequestV1>({
+  enabled: bool,
+  hosted_private: bool,
+});
+
+// schema.TranslationReadyV1
+export const translationReadyV1Schema = 'conch.translation_ready.v1';
+
+export interface TranslationReadyV1 {
+  schema: typeof translationReadyV1Schema;
+  translation: MessageTranslationV1;
+}
+
+const translationReadyV1Shape = object<TranslationReadyV1>({
+  schema: vocab<typeof translationReadyV1Schema>({ [translationReadyV1Schema]: true }),
+  translation: messageTranslationV1,
+});
+
+export function translationReadyV1(value: unknown, path = '$'): string[] {
+  const problems = translationReadyV1Shape(value, path);
+  if (problems.length > 0) {
+    return problems;
+  }
+  const v = value as TranslationReadyV1;
+  if (v.translation.state === 'pending' || v.translation.state === 'not_found') {
+    problems.push(path + '.translation.state: want a completion, not ' + v.translation.state);
+  }
+  return problems;
+}
+
+// schema.TranslationResetScope
+export type TranslationResetScope = 'server' | 'channel' | 'dm';
+
+export const translationResetScope = vocab<TranslationResetScope>({
+  server: true,
+  channel: true,
+  dm: true,
+});
+
+// schema.TranslationResetReason: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownTranslationResetReason is the known ones.
+export type KnownTranslationResetReason = 'provider_changed' | 'off';
+export type TranslationResetReason = KnownTranslationResetReason | (string & {});
+
+export const translationResetReason = tolerant<KnownTranslationResetReason>({
+  provider_changed: true,
+  off: true,
+});
+
+// schema.TranslationResetV1
+export const translationResetV1Schema = 'conch.translation_reset.v1';
+
+export interface TranslationResetV1 {
+  schema: typeof translationResetV1Schema;
+  scope: TranslationResetScope;
+  channel_id?: number;
+  conversation_id?: number;
+  reason: TranslationResetReason;
+}
+
+const translationResetV1Shape = object<TranslationResetV1>({
+  schema: vocab<typeof translationResetV1Schema>({ [translationResetV1Schema]: true }),
+  scope: translationResetScope,
+  channel_id: optional(intBetween(1)),
+  conversation_id: optional(intBetween(1)),
+  reason: translationResetReason,
+});
+
+export function translationResetV1(value: unknown, path = '$'): string[] {
+  const problems = translationResetV1Shape(value, path);
+  if (problems.length > 0) {
+    return problems;
+  }
+  const v = value as TranslationResetV1;
+  if ((v.scope === 'channel') !== (v.channel_id !== undefined) ||
+      (v.scope === 'dm') !== (v.conversation_id !== undefined)) {
+    problems.push(path + ': want channel_id alone for a channel scope, conversation_id alone for a dm, neither for the server');
+  }
+  return problems;
+}
 
 // schema.Error
 export interface ErrorV0 {

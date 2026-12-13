@@ -169,6 +169,23 @@ var TSConstants = []TSConstant{
 	{Name: "MAX_AVATAR_SOURCE_PIXELS", Value: MaxAvatarSourcePixels},
 	{Name: "AVATAR_SIZE", Value: AvatarSize},
 	{Name: "AVATAR_MEDIA_TYPE", Value: AvatarMediaType},
+
+	// Chat message translation (issue #2835, docs/design/chat-translation.md
+	// §3, §4.5, §7): the batch bound, the auto-mode thresholds every client
+	// explains its states by, the re-request timing, and the forms of a
+	// request id and a language tag.
+	{Name: "MAX_TRANSLATE_BATCH", Value: MaxTranslateBatch},
+	{Name: "TRANSLATION_AUTO_MIN_CONFIDENCE", Value: TranslationAutoMinConfidence},
+	{Name: "TRANSLATION_AUTO_MIN_LETTERS", Value: TranslationAutoMinLetters},
+	{Name: "TRANSLATION_AUTO_MAX_ATTEMPTS", Value: TranslationAutoMaxAttempts},
+	{Name: "TRANSLATION_RECOVERY_WINDOW_SECONDS", Value: TranslationRecoveryWindowSeconds},
+	{Name: "TRANSLATION_REREQUEST_MIN_MS", Value: TranslationRerequestMinMS},
+	{Name: "TRANSLATION_REREQUEST_MAX_MS", Value: TranslationRerequestMaxMS},
+	{Name: "MAX_TRANSLATION_RETRY_AFTER_MS", Value: int64(MaxTranslationRetryAfterMS)},
+	{Name: "MAX_TRANSLATION_REQUEST_ID_BYTES", Value: MaxTranslationRequestIDBytes},
+	{Name: "TRANSLATION_REQUEST_ID_PATTERN", Value: TranslationRequestIDPattern},
+	{Name: "MAX_TRANSLATION_NEVER_TRANSLATE", Value: MaxTranslationNeverTranslate},
+	{Name: "LANGUAGE_TAG_PATTERN", Value: LanguageTagPattern},
 }
 
 // TSTypes is every struct the web client reads or sends, and the refusal
@@ -704,6 +721,22 @@ var TSTypes = []TSType{
 	{Value: PrivateCallSnapshotV1{}, Family: "private-call-snapshot-v1", Schema: PrivateCallSnapshotSchemaV1},
 	{Value: ListPrivateCallsResponseV1{}, Family: "list-private-calls-response-v1"},
 
+	// Chat message translation (issue #2835, docs/design/chat-translation.md
+	// §4.5): the translate request and its answer, one message's outcome and
+	// its parts, the person's preference, the server's settings and their
+	// PUT form, and the per-person socket's two frames.
+	{Value: TranslateMessagesRequestV1{}, Family: "translate-messages-request-v1"},
+	{Value: TranslateMessagesResponseV1{}, Family: "translate-messages-response-v1"},
+	{Value: MessageTranslationV1{}, Family: "message-translation-v1"},
+	{Value: TranslationProviderV1{}},
+	{Value: TranslationSpoilerPartV1{}},
+	{Value: TranslationPreferencesV1{}, Family: "translation-preferences-v1"},
+	{Value: TranslationLanguageV1{}},
+	{Value: TranslationSettingsV1{}, Family: "translation-settings-v1"},
+	{Value: PutTranslationSettingsRequestV1{}, Family: "put-translation-settings-request-v1"},
+	{Value: TranslationReadyV1{}, Family: "translation-ready-v1", Schema: TranslationReadySchemaV1},
+	{Value: TranslationResetV1{}, Family: "translation-reset-v1", Schema: TranslationResetSchemaV1},
+
 	// The body of every refusal.
 	{Value: Error{}, Name: "ErrorV0", Family: "error"},
 }
@@ -718,6 +751,21 @@ var TSUnions = []TSUnion{
 		Variants: map[string][]string{
 			string(MessageContextChannel): {"channel_id", "channel_name"},
 			string(MessageContextDirect):  {"conversation_id"},
+		},
+	},
+	// One part of a translation (issue #2835, design §4.2): text or an
+	// original span carries text; a spoiler carries its own parts.
+	{
+		Value: TranslationPartV1{},
+		Tag:   "kind",
+		Variants: map[string][]string{
+			string(TranslationPartText):      {"text"},
+			string(TranslationPartLink):      {"text"},
+			string(TranslationPartMention):   {"text"},
+			string(TranslationPartEmoji):     {"text"},
+			string(TranslationPartCode):      {"text"},
+			string(TranslationPartCodeBlock): {"text"},
+			string(TranslationPartSpoiler):   {"parts"},
 		},
 	},
 	// A message's audience: a net, or a list of principals (ADR-005).
@@ -829,6 +877,9 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	"LoginNext":            TSStrict,
 	"AdminActionStatus":    TSStrict,
 	"MessageContextKind":   TSStrict,
+	// Chat message translation (issue #2835): a part's kind picks the
+	// variant.
+	"TranslationPartKind": TSStrict,
 	// Strict: the page switches on an action's gate class to say whether a
 	// person will be asked.
 	"AdminGate": TSStrict,
@@ -960,4 +1011,17 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	"Capability":        TSStrict,
 	"ChannelPermission": TSStrict,
 	"TradeSide":         TSStrict,
+
+	// Chat message translation (issue #2835, design §4.5). Strict: the
+	// state, the mode the client writes, the message kind it matches on and
+	// the locality it discloses. Tolerant: a failure's reason, which a page
+	// shows as a generic failure, and a reset's reason, since a client
+	// resets whatever the reason says.
+	"TranslationState":       TSStrict,
+	"TranslationMode":        TSStrict,
+	"TranslationMessageKind": TSStrict,
+	"TranslationLocality":    TSStrict,
+	"TranslationResetScope":  TSStrict,
+	"TranslationReason":      TSTolerant,
+	"TranslationResetReason": TSTolerant,
 }
