@@ -306,6 +306,19 @@ func TestReactionConstants(t *testing.T) {
 		"MAX_AVATAR_SOURCE_PIXELS": MaxAvatarSourcePixels,
 		"AVATAR_SIZE":              AvatarSize,
 		"AVATAR_MEDIA_TYPE":        AvatarMediaType,
+		// Chat message translation (issue #2835).
+		"MAX_TRANSLATE_BATCH":                 MaxTranslateBatch,
+		"TRANSLATION_AUTO_MIN_CONFIDENCE":     TranslationAutoMinConfidence,
+		"TRANSLATION_AUTO_MIN_LETTERS":        TranslationAutoMinLetters,
+		"TRANSLATION_AUTO_MAX_ATTEMPTS":       TranslationAutoMaxAttempts,
+		"TRANSLATION_RECOVERY_WINDOW_SECONDS": TranslationRecoveryWindowSeconds,
+		"TRANSLATION_REREQUEST_MIN_MS":        TranslationRerequestMinMS,
+		"TRANSLATION_REREQUEST_MAX_MS":        TranslationRerequestMaxMS,
+		"MAX_TRANSLATION_RETRY_AFTER_MS":      int64(MaxTranslationRetryAfterMS),
+		"MAX_TRANSLATION_REQUEST_ID_BYTES":    MaxTranslationRequestIDBytes,
+		"TRANSLATION_REQUEST_ID_PATTERN":      TranslationRequestIDPattern,
+		"MAX_TRANSLATION_NEVER_TRANSLATE":     MaxTranslationNeverTranslate,
+		"LANGUAGE_TAG_PATTERN":                LanguageTagPattern,
 	}
 	if len(TSConstants) != len(want) {
 		t.Errorf("TSConstants has %d entries, want %d", len(TSConstants), len(want))

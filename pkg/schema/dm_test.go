@@ -556,6 +556,12 @@ func TestDMWireRevealsNoPriorOpenOrAccountState(t *testing.T) {
 			continue
 		}
 		for _, key := range []string{"created", "opened_by", "opened_at", "peer_available", "available", "blocked", "blocked_by", "reason"} {
+			if key == "reason" && strings.Contains(filepath.Base(file), "translation") && allowedDMTranslationReasons(doc) {
+				// A DM translation's reason (issue #2835), only at its two
+				// places and only with a pinned value: why the provider
+				// failed or why translations were reset, never the peer.
+				continue
+			}
 			if hasKey(doc, key) {
 				t.Errorf("%s carries %q", filepath.Base(file), key)
 			}
@@ -616,6 +622,122 @@ func hasKey(v any, key string) bool {
 		}
 	}
 	return false
+}
+
+// dmTranslationFailureReasons and dmTranslationResetReasons are the only
+// values a DM translation fixture may carry as "reason" (issue #2835): why
+// the provider failed, and why translations were reset. Each is about the
+// provider or the server's switches, never the peer. They are listed here
+// by hand, not read from TranslationReason or TranslationResetReason, so a
+// value added to either vocabulary (a peer-related one such as an author's
+// veto above all) fails this guard until it is reviewed and added here.
+var (
+	dmTranslationFailureReasons = map[string]bool{
+		"markup_lost": true, "provider_unavailable": true, "provider_redirect": true,
+		"provider_timeout": true, "provider_error": true, "queue_full": true,
+	}
+	dmTranslationResetReasons = map[string]bool{"provider_changed": true, "off": true}
+)
+
+// allowedDMTranslationReasons reports whether every "reason" in doc is at one
+// of the two places a translation document holds one, with a value pinned
+// above: a reset frame's own reason, or a translation item's reason (the
+// document itself, a ready frame's translation, or a response's
+// translations[i]). A reason anywhere else, or any other value, is not
+// allowed.
+func allowedDMTranslationReasons(doc any) bool {
+	m, ok := doc.(map[string]any)
+	if !ok {
+		return false
+	}
+	var allowed int
+	check := func(holder any, values map[string]bool) bool {
+		h, ok := holder.(map[string]any)
+		if !ok {
+			return true
+		}
+		r, present := h["reason"]
+		if !present {
+			return true
+		}
+		s, ok := r.(string)
+		if !ok || !values[s] {
+			return false
+		}
+		allowed++
+		return true
+	}
+	switch m["schema"] {
+	case TranslationResetSchemaV1:
+		if !check(m, dmTranslationResetReasons) {
+			return false
+		}
+	case TranslationReadySchemaV1:
+		if !check(m["translation"], dmTranslationFailureReasons) {
+			return false
+		}
+	default:
+		items, isResponse := m["translations"].([]any)
+		if !isResponse {
+			items = []any{m}
+		}
+		for _, item := range items {
+			if !check(item, dmTranslationFailureReasons) {
+				return false
+			}
+		}
+	}
+	return countKey(doc, "reason") == allowed
+}
+
+// countKey counts the objects in v that hold key, at any depth.
+func countKey(v any, key string) int {
+	n := 0
+	switch x := v.(type) {
+	case map[string]any:
+		if _, ok := x[key]; ok {
+			n++
+		}
+		for _, e := range x {
+			n += countKey(e, key)
+		}
+	case []any:
+		for _, e := range x {
+			n += countKey(e, key)
+		}
+	}
+	return n
+}
+
+func TestAllowedDMTranslationReasons(t *testing.T) {
+	item := func(reason string) map[string]any {
+		return map[string]any{"kind": "dm", "conversation_id": 31.0, "state": "failed", "reason": reason}
+	}
+	tests := []struct {
+		name string
+		doc  any
+		want bool
+	}{
+		{name: "failed item", doc: item("provider_timeout"), want: true},
+		{name: "ready frame", doc: map[string]any{"schema": TranslationReadySchemaV1, "translation": item("markup_lost")}, want: true},
+		{name: "response", doc: map[string]any{"translations": []any{item("queue_full"), item("provider_error")}}, want: true},
+		{name: "reset", doc: map[string]any{"schema": TranslationResetSchemaV1, "scope": "dm", "reason": "off"}, want: true},
+		{name: "peer reason on an item", doc: item("author_declined"), want: false},
+		{name: "peer reason in a ready frame", doc: map[string]any{"schema": TranslationReadySchemaV1, "translation": item("author_declined")}, want: false},
+		{name: "peer reason in a response", doc: map[string]any{"translations": []any{item("queue_full"), item("author_declined")}}, want: false},
+		{name: "peer reason on a reset", doc: map[string]any{"schema": TranslationResetSchemaV1, "scope": "dm", "reason": "author_declined"}, want: false},
+		{name: "reset reason on an item", doc: item("provider_changed"), want: false},
+		{name: "failure reason on a reset", doc: map[string]any{"schema": TranslationResetSchemaV1, "scope": "dm", "reason": "markup_lost"}, want: false},
+		{name: "reason at another path", doc: map[string]any{"schema": TranslationReadySchemaV1, "translation": item("markup_lost"), "peer": map[string]any{"reason": "markup_lost"}}, want: false},
+		{name: "not a string", doc: map[string]any{"state": "failed", "reason": 1.0}, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := allowedDMTranslationReasons(tt.doc); got != tt.want {
+				t.Errorf("allowedDMTranslationReasons() = %v, want %v", got, tt.want)
+			}
+		})
+	}
 }
 
 // TestDMAndChannelIdentitiesStayApart pins the acceptance criterion that a

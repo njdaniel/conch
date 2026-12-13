@@ -1,0 +1,9 @@
+{
+  "request_id": "retry-4211-2",
+  "target": "zh-Hant",
+  "message_ids": [
+    4211
+  ],
+  "mode": "explicit",
+  "retry": true
+}

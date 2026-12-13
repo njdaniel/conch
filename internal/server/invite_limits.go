@@ -272,6 +272,16 @@ func (l *inviteLimiter) takeCreate(principalID int64, now time.Time) (inviteLimi
 	return limit, ok, retry
 }
 
+// refundCreate gives back one invite creation of principalID: a request the
+// store refused for want of a recent proof (issue #2830), so the retry after
+// re-authenticating is the one that counts.
+func (l *inviteLimiter) refundCreate(principalID int64, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	limit := l.limits.createPerPrincipal
+	l.creates.bucket(limit, fmt.Sprint(principalID), inviteOverflowKey, now).refund(limit, now)
+}
+
 // setInviteLimits replaces the limits and forgets every bucket. For tests,
 // before the server serves.
 func (s *Server) setInviteLimits(l inviteLimits) { s.inviteLimits = newInviteLimiter(l) }

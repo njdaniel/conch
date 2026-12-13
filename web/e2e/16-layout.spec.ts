@@ -1389,6 +1389,80 @@ for (const [size, options] of phoneSizes.filter(([, { viewport }]) => viewport.w
 }
 
 
+// Issue #2512: the phone Voice view's chips are half a row. At 320 px the
+// most crowded remote chip, a long name sharing with its camera on, keeps
+// the name at least a few characters wide with its ellipsis, LIVE whole and
+// the camera as a whole icon, all inside the chip, and the roster no taller.
+// A quiet remote name is centred on its avatar as the viewer's own is.
+test('P2512 at 320×640 a sharer with the camera on fits half a row and the names are level', async ({ meet, secrets, world }) => {
+  const tag = `p2512-${String(Date.now())}`;
+  const channel = `${tag}-voice`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const me = await member(world, channel, `${tag}-me`);
+  const quiet = await member(world, channel, `Jo${tag.slice(-3)}`);
+  const publisher = await member(world, channel, `A publisher with a long display name ${tag}`);
+  const fourth = await member(world, channel, `${tag}-fourth`);
+  secrets.push(me.token, quiet.token, publisher.token, fourth.token);
+  const everyone = [me.id, quiet.id, publisher.id, fourth.id];
+  const [, options] = phoneSizes[0];
+  const { page } = await meet(options);
+  const presence = await servePresence(page, world, me.token, channel, everyone);
+  await signIn(page, world, me.token, me.name);
+  await openChannel(page, channel);
+  await showView(page, 'Voice');
+  const roster = page.getByRole('region', { name: 'Voice' }).getByRole('list', { name: '4 in voice' });
+  const chipOf = (who: Member) => roster.getByRole('listitem').filter({ has: page.locator('.who').and(page.getByText(who.name, { exact: true })) });
+  await expect(chipOf(publisher)).toBeVisible();
+
+  // The names are level: the quiet remote one is where the viewer's is.
+  // The viewer is listed in voice elsewhere, so their own name has a suffix.
+  const centre = async (name: Locator) => {
+    const box = await boxOf(name, 'a name');
+    return box.y + box.height / 2;
+  };
+  expect(Math.abs((await centre(chipOf(quiet).locator('.who'))) - (await centre(roster.locator('li.me .who')))), 'a quiet name is level with the viewer’s').toBeLessThanOrEqual(1);
+  const before = await boxOf(roster, 'the roster');
+
+  presence.show(everyone, { id: publisher.id, camera: true });
+  const chip = roster.getByRole('listitem', { name: `${publisher.name}, sharing their screen` });
+  const live = chip.getByText('LIVE', { exact: true });
+  const camera = chip.locator('.tag-camera');
+  await expect(live).toBeVisible();
+  await expect(camera).toBeVisible();
+  await expect(camera).toContainText('camera');
+  const after = await boxOf(roster, 'the roster');
+  expect(Math.abs(after.height - before.height), 'LIVE and the camera add no row').toBeLessThanOrEqual(0.5);
+
+  const outer = await boxOf(chip, 'the sharer’s chip');
+  expect(await chip.evaluate((li) => li.scrollWidth <= li.clientWidth && li.scrollHeight <= li.clientHeight), 'nothing overflows the chip').toBe(true);
+  const name = chip.locator('.who');
+  const nameBox = await boxOf(name, 'the sharer’s name');
+  const layout = await publisherNameLayout(name);
+  expect(layout.elided, 'the long name ends in an ellipsis').toBe(true);
+  const threeLetters = await name.evaluate((el) => { const probe = document.createElement('span'); probe.textContent = 'Aaa'; el.append(probe); const w = probe.getBoundingClientRect().width; probe.remove(); return w; });
+  expect(nameBox.width, 'the name keeps room for a few letters').toBeGreaterThanOrEqual(threeLetters - 1);
+  const icon = await boxOf(camera.locator('.icon'), 'the camera icon');
+  expect(icon.width, 'the camera icon is drawn whole').toBeGreaterThanOrEqual(9);
+  const parts = [['the name', nameBox], ['LIVE', await boxOf(live, 'LIVE')], ['the camera', await boxOf(camera, 'the camera')]] as const;
+  for (const [what, box] of parts) {
+    expect(box.x, `${what} starts inside the chip`).toBeGreaterThanOrEqual(outer.x - 0.5);
+    expect(box.x + box.width, `${what} ends inside the chip`).toBeLessThanOrEqual(outer.x + outer.width + 0.5);
+    expect(box.y, `${what} is inside the chip`).toBeGreaterThanOrEqual(outer.y - 0.5);
+    expect(box.y + box.height, `${what} is inside the chip`).toBeLessThanOrEqual(outer.y + outer.height + 0.5);
+  }
+  for (let i = 0; i < parts.length; i++) {
+    for (let j = i + 1; j < parts.length; j++) {
+      const [a, p] = parts[i] ?? [];
+      const [b, q] = parts[j] ?? [];
+      if (p === undefined || q === undefined) continue;
+      const meet = p.x < q.x + q.width - 0.5 && q.x < p.x + p.width - 0.5 && p.y < q.y + q.height - 0.5 && q.y < p.y + p.height - 0.5;
+      expect(meet, `${a ?? ''} and ${b ?? ''} do not overlap`).toBe(false);
+    }
+  }
+  await expectUncovered(page, live, 'LIVE');
+  await expectFits(page, 'a crowded chip at 320 px');
+});
+
 // Serve the channel list an occupancy document, as for presence in #587, so
 // we can check its layout from outside the call without LiveKit.
 async function showChannelListShare(page: Page, world: World, channel: string, viewer: Member, other: Member, publisher: Member): Promise<Locator> {

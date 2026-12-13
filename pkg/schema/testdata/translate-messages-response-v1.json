@@ -1,0 +1,140 @@
+{
+  "translations": [
+    {
+      "kind": "channel",
+      "channel_id": 7,
+      "message_id": 4209,
+      "revision": 1765622336789,
+      "target": "en",
+      "request_id": "auto-18",
+      "state": "translated",
+      "source_lang": "es",
+      "confidence": 97,
+      "parts": [
+        {
+          "kind": "mention",
+          "text": "@ada"
+        },
+        {
+          "kind": "text",
+          "text": " the deploy is ready, see "
+        },
+        {
+          "kind": "link",
+          "text": "https://example.com/runs/42"
+        },
+        {
+          "kind": "text",
+          "text": " and run "
+        },
+        {
+          "kind": "code",
+          "text": "make check"
+        },
+        {
+          "kind": "spoiler",
+          "parts": [
+            {
+              "kind": "text",
+              "text": "it failed twice first"
+            }
+          ]
+        }
+      ],
+      "provider": {
+        "id": "lt-3b9f0c7d2e1a",
+        "locality": "self_hosted",
+        "endpoint": "http://10.0.0.5:5000/"
+      }
+    },
+    {
+      "kind": "channel",
+      "channel_id": 7,
+      "message_id": 4210,
+      "revision": 1765622340001,
+      "target": "en",
+      "request_id": "auto-18",
+      "state": "pending",
+      "provider": {
+        "id": "lt-3b9f0c7d2e1a",
+        "locality": "self_hosted",
+        "endpoint": "http://10.0.0.5:5000/"
+      }
+    },
+    {
+      "kind": "channel",
+      "channel_id": 7,
+      "message_id": 4211,
+      "revision": 1765622351000,
+      "target": "en",
+      "request_id": "auto-18",
+      "state": "same_language",
+      "source_lang": "en",
+      "confidence": 91,
+      "provider": {
+        "id": "lt-3b9f0c7d2e1a",
+        "locality": "self_hosted",
+        "endpoint": "http://10.0.0.5:5000/"
+      }
+    },
+    {
+      "kind": "channel",
+      "channel_id": 7,
+      "message_id": 4212,
+      "revision": 1765622352000,
+      "target": "en",
+      "request_id": "auto-18",
+      "state": "uncertain",
+      "source_lang": "es",
+      "confidence": 41,
+      "provider": {
+        "id": "lt-3b9f0c7d2e1a",
+        "locality": "self_hosted",
+        "endpoint": "http://10.0.0.5:5000/"
+      }
+    },
+    {
+      "kind": "channel",
+      "channel_id": 7,
+      "message_id": 4213,
+      "revision": 1765622353000,
+      "target": "en",
+      "request_id": "auto-18",
+      "state": "failed",
+      "reason": "markup_lost",
+      "provider": {
+        "id": "lt-3b9f0c7d2e1a",
+        "locality": "self_hosted",
+        "endpoint": "http://10.0.0.5:5000/"
+      }
+    },
+    {
+      "kind": "channel",
+      "channel_id": 7,
+      "message_id": 4214,
+      "revision": 1765622354000,
+      "target": "en",
+      "request_id": "auto-18",
+      "state": "rate_limited",
+      "provider": {
+        "id": "lt-3b9f0c7d2e1a",
+        "locality": "self_hosted",
+        "endpoint": "http://10.0.0.5:5000/"
+      },
+      "retry_after_ms": 1000
+    },
+    {
+      "kind": "channel",
+      "channel_id": 7,
+      "message_id": 4215,
+      "target": "en",
+      "request_id": "auto-18",
+      "state": "not_found",
+      "provider": {
+        "id": "lt-3b9f0c7d2e1a",
+        "locality": "self_hosted",
+        "endpoint": "http://10.0.0.5:5000/"
+      }
+    }
+  ]
+}

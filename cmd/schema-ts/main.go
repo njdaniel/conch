@@ -404,6 +404,16 @@ func (g *generator) writeStruct(d *decl) error {
 		g.writeVoiceControlStartV4(d, fields)
 	case reflect.TypeFor[schema.VoiceControlProcessingV4]():
 		g.writeVoiceControlProcessingV4(d, fields)
+	case reflect.TypeFor[schema.MessageTranslationV1]():
+		g.writeRules(d, fields, messageTranslationPrelude, messageTranslationRules)
+	case reflect.TypeFor[schema.TranslateMessagesResponseV1]():
+		g.writeRules(d, fields, "", translateResponseRules)
+	case reflect.TypeFor[schema.TranslationReadyV1]():
+		g.writeRules(d, fields, "", translationReadyRules)
+	case reflect.TypeFor[schema.TranslationResetV1]():
+		g.writeRules(d, fields, "", translationResetRules)
+	case reflect.TypeFor[schema.TranslationSpoilerPartV1]():
+		g.writeRules(d, fields, "", translationSpoilerPartRules)
 	default:
 		fmt.Fprintf(b, "export const %s = ", d.value)
 		g.writeObject(d.name, fields, "")
@@ -411,6 +421,109 @@ func (g *generator) writeStruct(d *decl) error {
 	}
 	return nil
 }
+
+// writeRules writes a struct's shape validator as <name>Shape and, as the
+// exported validator, one that runs it and then, once the shape holds, the
+// rules between fields that a shape cannot say, as the Go type's Validate
+// does. prelude is TypeScript written once before it; rules are statements
+// over v, the value as the type, that push onto problems.
+func (g *generator) writeRules(d *decl, fields []field, prelude, rules string) {
+	b := &g.body
+	b.WriteString(prelude)
+	fmt.Fprintf(b, "const %sShape = ", d.value)
+	g.writeObject(d.name, fields, "")
+	fmt.Fprintf(b, ";\n\nexport function %s(value: unknown, path = '$'): string[] {\n", d.value)
+	fmt.Fprintf(b, "  const problems = %sShape(value, path);\n", d.value)
+	b.WriteString("  if (problems.length > 0) {\n    return problems;\n  }\n")
+	fmt.Fprintf(b, "  const v = value as %s;\n", d.name)
+	b.WriteString(rules)
+	b.WriteString("  return problems;\n}\n")
+}
+
+// The translation rules (issue #2835), each the TypeScript of the Go
+// Validate it names, so the web client refuses what conchd refuses.
+
+// messageTranslationPrelude is what MessageTranslationV1.Validate's rules
+// need: the two patterns, and which states carry a detection.
+const messageTranslationPrelude = `const languageTag = new RegExp(LANGUAGE_TAG_PATTERN);
+const translationRequestID = new RegExp(TRANSLATION_REQUEST_ID_PATTERN);
+// States that need source_lang, and states reached before any detection.
+const translationDetected: ReadonlySet<string> = new Set(['translated', 'same_language', 'unsupported_language']);
+const translationUndetected: ReadonlySet<string> = new Set([
+  'not_found', 'no_text', 'not_translatable', 'translation_off', 'remote_not_allowed',
+]);
+
+`
+
+// messageTranslationRules is MessageTranslationV1.Validate.
+const messageTranslationRules = `  if ((v.channel_id !== undefined) === (v.conversation_id !== undefined) ||
+      (v.kind === 'channel') !== (v.channel_id !== undefined)) {
+    problems.push(path + ': want channel_id alone for a channel message, conversation_id alone for a dm');
+  }
+  if ((v.state === 'not_found') !== (v.revision === undefined)) {
+    problems.push(path + '.revision: want one on every state but not_found, and none on it');
+  }
+  if (!languageTag.test(v.target)) {
+    problems.push(path + '.target: want a language tag');
+  }
+  if (v.source_lang !== undefined && !languageTag.test(v.source_lang)) {
+    problems.push(path + '.source_lang: want a language tag');
+  }
+  if (!translationRequestID.test(v.request_id)) {
+    problems.push(path + '.request_id: want ' + TRANSLATION_REQUEST_ID_PATTERN);
+  }
+  if (translationDetected.has(v.state) && v.source_lang === undefined) {
+    problems.push(path + '.source_lang: want one on ' + v.state);
+  }
+  if (translationUndetected.has(v.state) && (v.source_lang !== undefined || v.confidence !== undefined)) {
+    problems.push(path + ': want no detection on ' + v.state);
+  }
+  if (v.confidence !== undefined && v.source_lang === undefined) {
+    problems.push(path + '.confidence: want it only beside source_lang');
+  }
+  if (v.state === 'translated' ? v.parts === undefined || v.parts.length === 0 : v.parts !== undefined) {
+    problems.push(path + '.parts: want parts on translated, and only on translated');
+  }
+  if ((v.state === 'failed') !== (v.reason !== undefined)) {
+    problems.push(path + '.reason: want a reason on failed, and only on failed');
+  }
+  if (v.state === 'rate_limited' || v.state === 'limit_reached'
+    ? v.retry_after_ms === undefined || v.retry_after_ms === 0
+    : v.state !== 'pending' && v.state !== 'failed' && v.retry_after_ms !== undefined) {
+    problems.push(path + '.retry_after_ms: want one on rate_limited and limit_reached, none but on pending and failed');
+  }
+`
+
+// translateResponseRules is TranslateMessagesResponseV1.Validate.
+const translateResponseRules = `  if (v.translations.length === 0 || v.translations.length > MAX_TRANSLATE_BATCH) {
+    problems.push(path + '.translations: want 1 to ' + String(MAX_TRANSLATE_BATCH) + ' items');
+  }
+  if (new Set(v.translations.map((t) => t.message_id)).size !== v.translations.length) {
+    problems.push(path + '.translations: want one item per message');
+  }
+`
+
+// translationReadyRules is TranslationReadyV1.Validate.
+const translationReadyRules = `  if (v.translation.state === 'pending' || v.translation.state === 'not_found') {
+    problems.push(path + '.translation.state: want a completion, not ' + v.translation.state);
+  }
+`
+
+// translationResetRules is TranslationResetV1.Validate.
+const translationResetRules = `  if ((v.scope === 'channel') !== (v.channel_id !== undefined) ||
+      (v.scope === 'dm') !== (v.conversation_id !== undefined)) {
+    problems.push(path + ': want channel_id alone for a channel scope, conversation_id alone for a dm, neither for the server');
+  }
+`
+
+// translationSpoilerPartRules is TranslationSpoilerPartV1.Validate.
+const translationSpoilerPartRules = `  if (v.kind === 'spoiler') {
+    problems.push(path + '.kind: want a part a spoiler may hold, not a spoiler');
+  }
+  if (v.text === '') {
+    problems.push(path + '.text: want text');
+  }
+`
 
 // writeVoiceControlStartV4 checks destination semantics before the shape
 // validator can strip undeclared keys in lenient mode.
@@ -662,6 +775,18 @@ func (g *generator) ref(t reflect.Type, where string) (expr, error) {
 			return expr{"number", "intBetween(0, VOICE_CONTROL_MAX_ID)", []string{"intBetween"}}, nil
 		case "VoiceControlCallQualityV4.PrincipalID", "VoiceControlStartV4.PrincipalID", "VoicePresenceStateV1.Revision":
 			return expr{"number", "intBetween(1)", []string{"intBetween"}}, nil
+		// Chat message translation (issue #2835): positive ids and the
+		// bounds the Go Validate methods check.
+		case "TranslateMessagesRequestV1.MessageIDs", "MessageTranslationV1.ChannelID", "MessageTranslationV1.ConversationID",
+			"MessageTranslationV1.MessageID", "MessageTranslationV1.Revision",
+			"TranslationResetV1.ChannelID", "TranslationResetV1.ConversationID":
+			return expr{"number", "intBetween(1)", []string{"intBetween"}}, nil
+		case "MessageTranslationV1.Confidence":
+			return expr{"number", "intBetween(0, 100)", []string{"intBetween"}}, nil
+		case "MessageTranslationV1.RetryAfterMS":
+			return expr{"number", "intBetween(0, MAX_TRANSLATION_RETRY_AFTER_MS)", []string{"intBetween"}}, nil
+		case "TranslationSettingsV1.HostedUserDailyChars", "TranslationSettingsV1.HostedServerMonthlyChars":
+			return expr{"number", "intBetween(0)", []string{"intBetween"}}, nil
 		}
 		return expr{"number", "int", []string{"int"}}, nil
 	case reflect.Bool:

@@ -15,6 +15,7 @@ import { initialVoice, VoiceClient, type Phase, type Processing, type VoiceState
 import { FakeClock } from './fakes';
 import { ownPageNote, soundNote, type ShareFeatures, type ShareQuality } from './share';
 import { ShareQualityMenu, autoNote, sourceSixtyNote } from './ShareQualityMenu';
+import { useTalkKeys } from './talkKeys';
 import { resetSharePreview, SelfShareView } from './ShareView';
 import { useState } from 'react';
 import { MicTestShown, VoicePhase, VoiceSheet, VoiceStrip } from '../phone';
@@ -688,6 +689,139 @@ describe('the strip in voice', () => {
     });
   });
 
+  // Issue #2512: on a phone's Voice view a chip is half the row and a long
+  // name ends in an ellipsis. That name is a control that shows the whole
+  // name, and it stays the same element as LIVE comes and goes, so an open
+  // popover and the keyboard focus survive a share starting or stopping.
+  describe('a clipped name in the roster', () => {
+    const people: ReadonlyMap<number, Person> = new Map([[3, { name: 'Ana' } as Person], [7, { name: 'Bartholomew' } as Person]]);
+    const occupant = (principal: number): Occupant => ({ principal, transmitting: false, camera: false, sharing: false, sharingAudio: false, joinedAt: '2026-10-18T00:00:00Z' });
+    const roster = (liveStreams: ReadonlySet<number>, mayModerate = false, who = people) => (
+      <Roster channel="c" mayModerate={mayModerate} roster={[occupant(3), occupant(7)]} people={who} viewer={3} viewerName="Ana" elsewhere={false} speaking={new Set()} liveStreams={liveStreams} volumes={new Map()} />
+    );
+    // jsdom has no layout: Ana fits and Bartholomew is clipped.
+    const clip = () => {
+      const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(60);
+      const textWidth = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.textContent === 'Bartholomew' ? 90 : 35;
+      });
+      return () => { width.mockRestore(); textWidth.mockRestore(); };
+    };
+
+    it('is a control named by the whole name, and a name that fits is not', () => {
+      const restore = clip();
+      try {
+        render(roster(new Set()));
+        const name = screen.getByRole('button', { name: 'Bartholomew' });
+        expect(name.tagName).toBe('SPAN');
+        expect(name.tabIndex).toBe(0);
+        expect(name.textContent).toBe('Bartholomew');
+        // The popover draws the name from an attribute: the chip's text and
+        // what is read out hold the name once.
+        const popover = name.parentElement?.querySelector('.voice-full-name');
+        expect(popover?.getAttribute('popover')).toBe('auto');
+        expect(popover?.getAttribute('data-name')).toBe('Bartholomew');
+        expect(popover?.getAttribute('aria-hidden')).toBe('true');
+        expect(popover?.textContent).toBe('');
+        expect(screen.queryByRole('button', { name: 'Ana' })).toBeNull();
+        expect(document.querySelectorAll('.voice-full-name')).toHaveLength(1);
+      } finally {
+        restore();
+      }
+    });
+
+    it('opens from the name, Enter or a tap anywhere on the chip but its buttons', () => {
+      const restore = clip();
+      try {
+        render(roster(new Set(), true));
+        const name = screen.getByRole('button', { name: 'Bartholomew' });
+        const chip = name.closest('li');
+        if (chip === null) throw new Error('no chip');
+        const show = vi.fn();
+        const popover = chip.querySelector<HTMLElement>('.voice-full-name');
+        if (popover === null) throw new Error('no popover');
+        popover.showPopover = show;
+        Object.defineProperty(popover, 'matches', { value: () => false });
+        fireEvent.click(name);
+        fireEvent.keyDown(name, { key: 'Enter' });
+        const avatar = chip.querySelector('.avatar');
+        if (avatar === null) throw new Error('no avatar');
+        fireEvent.click(avatar);
+        expect(show).toHaveBeenCalledTimes(3);
+        expect(show).toHaveBeenCalledWith({ source: name });
+        fireEvent.click(within(chip).getByRole('button', { name: 'Remove Bartholomew from voice' }));
+        expect(show).toHaveBeenCalledTimes(3);
+      } finally {
+        restore();
+      }
+    });
+
+    it('keeps the same name, its focus and its popover as LIVE comes and goes', () => {
+      const restore = clip();
+      try {
+        const { rerender } = render(roster(new Set()));
+        const name = screen.getByRole('button', { name: 'Bartholomew' });
+        const popover = name.parentElement?.querySelector('.voice-full-name');
+        name.focus();
+        expect(document.activeElement).toBe(name);
+        rerender(roster(new Set([7])));
+        expect(screen.getByRole('listitem', { name: 'Bartholomew, sharing their screen' }).querySelector('.who')).toBe(name);
+        expect(name.parentElement?.querySelector('.voice-full-name')).toBe(popover);
+        expect(document.activeElement).toBe(name);
+        rerender(roster(new Set()));
+        expect(screen.getByRole('button', { name: 'Bartholomew' })).toBe(name);
+        expect(name.parentElement?.querySelector('.voice-full-name')).toBe(popover);
+        expect(document.activeElement).toBe(name);
+      } finally {
+        restore();
+      }
+    });
+
+    // Activating the name is never talking, even with Space or Enter bound
+    // as the talk key: the window's talk-key listener does not see it.
+    it.each([['Space', ' '], ['Enter', 'Enter']])('does not reach the talk key bound to %s', (code, key) => {
+      const restore = clip();
+      try {
+        const press = vi.fn();
+        const release = vi.fn();
+        const Talk = () => { useTalkKeys({ keyboard: true, mouse: false, talkKey: code, press, release }); return null; };
+        render(<>{roster(new Set())}<Talk /></>);
+        const name = screen.getByRole('button', { name: 'Bartholomew' });
+        const popover = name.parentElement?.querySelector<HTMLElement>('.voice-full-name');
+        if (popover == null) throw new Error('no popover');
+        const show = vi.fn();
+        popover.showPopover = show;
+        Object.defineProperty(popover, 'matches', { value: () => false });
+        name.focus();
+        show.mockClear();
+        fireEvent.keyDown(name, { key, code });
+        expect(show).toHaveBeenCalledTimes(1);
+        expect(press).not.toHaveBeenCalled();
+        // The same key elsewhere on the page still talks.
+        fireEvent.keyDown(document.body, { key, code });
+        expect(press).toHaveBeenCalledTimes(1);
+      } finally {
+        restore();
+      }
+    });
+
+    it('stays a tab stop while focused, even once the whole name fits', () => {
+      const restore = clip();
+      const { rerender } = render(roster(new Set()));
+      const name = screen.getByRole('button', { name: 'Bartholomew' });
+      name.focus();
+      restore();
+      // A name that changes is measured again, and this one fits.
+      rerender(roster(new Set(), false, new Map([[3, { name: 'Ana' } as Person], [7, { name: 'Bart' } as Person]])));
+      expect(screen.getByText('Bart')).toBe(name);
+      expect(name.tabIndex).toBe(0);
+      expect(document.activeElement).toBe(name);
+      fireEvent.blur(name);
+      expect(name.hasAttribute('tabindex')).toBe(false);
+      expect(name.hasAttribute('role')).toBe(false);
+    });
+  });
+
   it('keeps the roster above the state and controls, the focus warning beside the state line, with Leave voice last', () => {
     const { voice } = panel(joined(false), 'c', { kind: 'presence', presence: someone });
     const bar = voice.querySelector('.voice-bar');
@@ -976,7 +1110,8 @@ describe('what is sent, as the strip says it', () => {
       if (chip === undefined) throw new Error('no chip');
       return chip;
     };
-    const shape = (chip: Element) => Array.from(chip.querySelectorAll(':scope > *:not(.face):not(.said), :scope > .face > *:not(.state)')).filter((el) => !el.classList.contains('state')).map((el) => `${el.tagName}.${el.className}`);
+    // The chip's own children, and those of its wrappers (#2512) and avatar.
+    const shape = (chip: Element) => Array.from(chip.querySelectorAll(':scope > *:not(.said), :scope > :is(.occupant, .live-occupant) > *, :scope :is(.occupant-name, .live-name) > *, :scope .face > *')).filter((el) => !el.classList.contains('state')).map((el) => `${el.tagName}.${el.className}`);
 
     it.each([[true], [false]])('does not change what is in the chip\'s flow, for a manager: %s', (mayModerate) => {
       const quiet = chipOf(false, new Set(), mayModerate);
@@ -1017,7 +1152,7 @@ describe('what is sent, as the strip says it', () => {
       cleanup();
       const quiet = chipOf(true, new Set(), true);
       expect(quiet.querySelector('.flag')).toBeNull();
-      expect(quiet.querySelector(':scope > .named > .who + .flag-slot')).not.toBeNull();
+      expect(quiet.querySelector(':scope > .occupant > .occupant-name > .named > .who + .flag-slot')).not.toBeNull();
     });
 
     it('keeps the viewer\'s own chip as it was while they speak', () => {
