@@ -1,0 +1,26 @@
+{
+  "kind": "dm",
+  "conversation_id": 31,
+  "message_id": 902,
+  "revision": 1765622400123,
+  "target": "en",
+  "request_id": "dm-902-1",
+  "state": "translated",
+  "source_lang": "ja",
+  "confidence": 88,
+  "parts": [
+    {
+      "kind": "text",
+      "text": "See you tomorrow "
+    },
+    {
+      "kind": "emoji",
+      "text": ":wave:"
+    }
+  ],
+  "provider": {
+    "id": "lt-3b9f0c7d2e1a",
+    "locality": "self_hosted",
+    "endpoint": "http://10.0.0.5:5000/"
+  }
+}

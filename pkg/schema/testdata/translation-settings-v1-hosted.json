@@ -1,0 +1,19 @@
+{
+  "enabled": true,
+  "provider_id": "deepl-8c2e4f",
+  "locality": "hosted",
+  "endpoint": "https://api.translate.example/v2/translate",
+  "provider_retention": "The vendor keeps submitted text for up to 30 days under its terms.",
+  "languages": [
+    {
+      "code": "fr",
+      "targets": [
+        "de",
+        "en"
+      ]
+    }
+  ],
+  "hosted_private": true,
+  "hosted_user_daily_chars": 50000,
+  "hosted_server_monthly_chars": 5000000
+}

@@ -1,0 +1,19 @@
+{
+  "schema": "conch.translation_ready.v1",
+  "translation": {
+    "kind": "dm",
+    "conversation_id": 31,
+    "message_id": 904,
+    "revision": 1765622400789,
+    "target": "en",
+    "request_id": "dm-904-1",
+    "state": "failed",
+    "reason": "provider_timeout",
+    "provider": {
+      "id": "lt-3b9f0c7d2e1a",
+      "locality": "self_hosted",
+      "endpoint": "http://10.0.0.5:5000/"
+    },
+    "retry_after_ms": 5000
+  }
+}
