@@ -737,6 +737,7 @@ describe('what is sent, as the strip says it', () => {
   it('keeps the talk key and sharing notes behind About talking and sharing, which toggles them', () => {
     const { voice } = panel(inVoice('connected', 'c'), 'c');
     const about = within(voice).getByRole('button', { name: 'About talking and sharing' });
+    expect(within(about).getByText('About talking')).toBeTruthy();
     expect(about.getAttribute('aria-expanded')).toBe('false');
     expect(voice.querySelector('.voice-notes .talk-key-note')).toBeNull();
     expect(voice.querySelector('.voice-notes .share-line')).toBeNull();
@@ -3381,6 +3382,16 @@ describe('the share quality menu', () => {
     const names = screen.getAllByRole('menuitemradio').map((el) => el.textContent);
     expect(names.slice(0, 4).map((n) => n.split('about')[0])).toEqual(['Auto', '720p', '1080p', 'Source (up to 4K)']);
     for (const name of names.slice(0, 4)) expect(name).toMatch(/about \d+ Mbps up \(estimate\)/);
+  });
+
+  it('puts a visible label above each group of quality choices', () => {
+    render(<Harness start={{ resolution: '1080p', frameRate: 30 }} />);
+    fireEvent.click(opener());
+    const menu = within(screen.getByRole('menu', { name: 'Share quality' }));
+    for (const name of ['Resolution', 'Frame rate']) {
+      const group = within(menu.getByRole('group', { name }));
+      expect(group.getByText(name)).toBeTruthy();
+    }
   });
 
   it('chooses by a click and stays open for a frame rate; the choice is the one checked', () => {

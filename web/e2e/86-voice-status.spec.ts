@@ -2,7 +2,7 @@
 // and UI-stream-6): one phrase for what others hear, on one line at the three
 // sizes the design is held to; no amber microphone chip; the stopped-sharing
 // notice where the stage was, and gone after a few seconds; and a phone's
-// watch header that says "Watching NAME's screen" once, beside the channel.
+// watch stage that shows the channel and names the watched stream once (#2710).
 // Explicit mute and deafen mark the local roster chip (issue #2607) and
 // observers' chips and call tiles (issue #2614).
 // Against the pinned LiveKit of voice-world.ts: without Docker it fails when
@@ -157,6 +157,18 @@ test.describe('the voice strip status', () => {
         // Voice options.
         await chooseMicrophone(strip, 'push to talk', desktop ? 'click' : 'tap');
         const about = strip.getByRole('button', { name: 'About talking and sharing' });
+        const helpLabel = about.getByText('About talking', { exact: true });
+        if (desktop) {
+          await expect(helpLabel).toBeVisible();
+          const buttonBox = await about.boundingBox();
+          const labelBox = await helpLabel.boundingBox();
+          if (buttonBox === null || labelBox === null) throw new Error('the help button and its label must have boxes');
+          expect(labelBox.x).toBeGreaterThanOrEqual(buttonBox.x);
+          expect(labelBox.x + labelBox.width).toBeLessThanOrEqual(buttonBox.x + buttonBox.width);
+        } else {
+          await expect(helpLabel).toBeHidden();
+          await expect(about.locator('.voice-help-icon')).toBeVisible();
+        }
         await expect(about).toHaveAttribute('aria-expanded', 'false');
         await expect(strip.locator('.share-line')).toHaveCount(0);
         if (desktop) await about.click();
@@ -208,9 +220,9 @@ test.describe('the voice strip status', () => {
     }
   });
 
-  // On a phone the watch header's switcher says "Watching alice's screen",
-  // once, and the title row shows the channel's name whole.
-  test('P2198 a phone\'s watch header says Watching once and shows the channel', async ({ browser }) => {
+  // On a phone with one share the player says who is being watched. The
+  // title row shows the channel's name whole and the player starts below it.
+  test('P2198 P2710 one watched share on a phone starts directly below the call header', async ({ browser }) => {
     test.setTimeout(120_000);
     let a: Someone | undefined;
     let b: Someone | undefined;
@@ -224,19 +236,69 @@ test.describe('the voice strip status', () => {
       await showView(b.page, 'Voice');
       await b.page.locator('.call-share').filter({ hasText: 'alice · LIVE' }).getByRole('button', { name: 'Watch stream' }).tap({ timeout: 30_000 });
       const call = b.page.getByRole('region', { name: 'Video call' });
-      await expect(call.locator('label.call-state')).toContainText("Watching alice's screen");
-      const head = await call.locator('.call-head').innerText();
-      const label = await call.locator('label.call-state').innerText();
-      expect(`${head}\n${label}`.match(/Watching alice's screen/g) ?? [], 'the phrase is said once in the header').toHaveLength(1);
-      expect(head).not.toContain("Watching alice's screen");
+      const player = call.getByRole('region', { name: 'Shared screen' });
+      await expect(player.getByText('Watching', { exact: true })).toBeVisible();
+      await expect(call.getByRole('combobox')).toHaveCount(0);
+      await expect(call.getByText("Watching alice's screen", { exact: true })).toHaveCount(0);
+      const { space, gap } = await call.evaluate((el) => {
+        el.scrollTop = 0;
+        const head = el.querySelector('.call-head');
+        const grid = el.querySelector('.call-grid');
+        if (head === null || grid === null) throw new Error('missing call header or grid');
+        return {
+          space: grid.getBoundingClientRect().top - head.getBoundingClientRect().bottom,
+          gap: parseFloat(getComputedStyle(el).rowGap),
+        };
+      });
+      expect(Math.abs(space - gap), 'only the layout gap separates the player and the call header').toBeLessThanOrEqual(1);
       // The channel is in the title row, whole.
       const channel = call.locator('.call-channel');
       await expect(channel).toContainText(`#${b.channel}`);
       const clipped = await call.locator('.call-context').evaluate((el) => el.scrollWidth > el.clientWidth + 1);
       expect(clipped, 'the channel name is cut short').toBe(false);
+
+      await call.getByRole('button', { name: 'Compact' }).tap();
+      await expect(player.getByText('alice', { exact: true })).toBeInViewport({ ratio: 1 });
     } finally {
       await a?.close();
       await b?.close();
+    }
+  });
+
+  test('P2710 a long publisher name leaves the stream switcher in view at 360 px', async ({ browser }) => {
+    test.setTimeout(120_000);
+    const joined: Someone[] = [];
+    try {
+      const publisher = await vw.addMember('Alexandria Montgomery-Wellington from the accessibility testing team');
+      const a = await enter(browser, vw, publisher);
+      joined.push(a);
+      const b = await enter(browser, vw, vw.carol);
+      joined.push(b);
+      const viewer = await enter(browser, vw, vw.bob, { context: { viewport: { width: 360, height: 844 }, hasTouch: true } });
+      joined.push(viewer);
+      for (const person of joined) await joinVoice(person, 'Join voice');
+      for (const sharer of [a, b]) {
+        await voice(sharer.page).getByRole('button', { name: 'Share screen' }).click();
+        await expect(voice(sharer.page)).toContainText('You are sharing your screen with sound.', { timeout: 30_000 });
+      }
+
+      const call = viewer.page.getByRole('region', { name: 'Video call' });
+      const tile = call.getByRole('region', { name: `${publisher.name}'s stream` });
+      await tile.getByRole('button', { name: 'Watch stream' }).tap({ timeout: 30_000 });
+      const watching = `Watching ${publisher.name}'s screen`;
+      const switcher = call.getByRole('combobox', { name: watching });
+      await expect(switcher.getByRole('option')).toHaveCount(2);
+      await call.evaluate((el) => { el.scrollTop = 0; });
+      await expect(switcher).toBeInViewport({ ratio: 1 });
+      const label = call.getByText(watching, { exact: true });
+      expect(await label.evaluate((el) => el.scrollWidth > el.clientWidth), 'the label truncates on the phone').toBe(true);
+      const labelBox = await label.boundingBox();
+      const selectBox = await switcher.boundingBox();
+      if (labelBox === null || selectBox === null) throw new Error('the stream label and select must have boxes');
+      expect(selectBox.x).toBeGreaterThanOrEqual(labelBox.x + labelBox.width);
+      expect(selectBox.x + selectBox.width).toBeLessThanOrEqual(360);
+    } finally {
+      await Promise.all(joined.map((person) => person.close()));
     }
   });
 
