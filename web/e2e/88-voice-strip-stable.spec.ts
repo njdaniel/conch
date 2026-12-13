@@ -65,8 +65,8 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
 
   // Issue #2692 (UI-talk-4, UI-talk-6): listeners see speech, mute and deafen
   // as words. Both speakers share a screen: Jo, whose short name puts LIVE
-  // nearest the word, and a long name. With four in voice, the phone's Voice
-  // view can expand its three-chip roster to show all four.
+  // nearest the word, and a long name. The phone's Voice view shows all
+  // four listeners and speakers by name (issue #929).
   // The desktop listener manages the channel, so every chip carries Remove
   // from voice, and is 1000 px wide, where the sidebar is 13rem (and tall
   // enough that the strip, under two shares, is on screen). No word
@@ -134,8 +134,7 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
       if (manager === undefined) throw new Error('no member');
       expect((await vw.api(vw.operator, 'PUT', `/v1/channels/${vw.channel}/members/${String(manager.id)}`, { manages: true })).status).toBe(204);
       const short = await vw.addMember('Jo');
-      // This listener sorts last, so the cap has to keep their chip in place
-      // of another participant's.
+      // This listener sorts last, so their chip follows the other three.
       const [viewer] = await vw.members(1);
       if (viewer === undefined) throw new Error('no phone listener');
       const phone = await enter(browser, vw, viewer, { context: phones[0][1] });
@@ -187,9 +186,6 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
       await joinVoice(jo, 'Join voice');
       await voice(jo.page).getByRole('button', { name: 'Share screen' }).click();
       const phoneVoice = voice(phone.page);
-      const more = phoneVoice.getByRole('button', { name: '+1 more', exact: true });
-      const fewer = phoneVoice.getByRole('button', { name: 'Show fewer', exact: true });
-      await more.click();
       const listeners = [phone, desktop];
       const speakers = [long.name, short.name];
       // Both shares have reached every surface measured before the baseline.
@@ -274,7 +270,6 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
         }
       });
       await showView(phone.page, 'Voice');
-      await more.click();
       await setSignal(false);
       for (const name of speakers) await expect(chip(phone.page, name).locator('.flag', { hasText: 'speaking' })).toHaveCount(0, { timeout: 15_000 });
       for (const name of speakers) {
@@ -311,63 +306,75 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
       await expectSameBox(talk, beforeMute, 'Hold to talk after unmute');
       await expectSameBox(phoneChip, beforeMuteChip, 'roster chip after unmute');
 
-      // The strip leaves the roster to Voice, where the fourth chip can be
-      // revealed in place. Check all three state icons while it is capped.
-      for (const [size, { viewport }] of [phoneSizes[2], phoneSizes[0]]) await test.step(`P2775 the capped phone roster keeps its icons clear at ${size}`, async () => {
+      // Chat and Channels leave the roster to Voice, where all four names
+      // have room. The native dock under Chat and Channels uses the capped
+      // layout, so also exercise its styles on the same live roster.
+      for (const [size, { viewport }] of [phoneSizes[0], phoneSizes[2]]) await test.step(`P2775 roster icons stay clear at ${size}`, async () => {
         const page = phone.page;
         const list = phoneVoice.getByRole('list', { name: '4 in voice' });
         const items = list.getByRole('listitem');
         const longChip = chip(page, long.name);
+        const lobby = page.locator('.lobby.phone');
+        const capped = viewport.width === 390;
         await page.setViewportSize(viewport);
         for (const view of ['Chat', 'Channels'] as const) {
           await showView(page, view);
           await expect(phoneVoice.getByRole('list')).toHaveCount(0);
         }
         await showView(page, 'Voice');
-        await expect(items).toHaveCount(3);
-        await expect(chip(page, viewer.name)).toBeVisible();
-        await expect(chip(page, short.name)).toBeHidden();
-        await expect(more).toHaveAttribute('aria-expanded', 'false');
-        await more.click();
         await expect(items).toHaveCount(4);
-        await expect(chip(page, short.name)).toBeVisible();
-        await expect(fewer).toHaveAttribute('aria-expanded', 'true');
-        await fewer.click();
-        await expect(items).toHaveCount(3);
+        await expect(phoneVoice.locator('.voice-more')).toBeHidden();
+        for (const name of [long.name, manager.name, short.name, viewer.name]) {
+          expect((await boxOf(chip(page, name).locator('.who'))).width, `${name}'s name has room`).toBeGreaterThan(1);
+        }
 
         const avatar = longChip.locator('.avatar');
         await expect(avatar).toHaveAttribute('data-initial', 'W');
         await longChip.scrollIntoViewIfNeeded();
 
         const clearIcon = async (selector: string, state: string) => {
-          const where = `Voice at ${size} shows the ${state} icon`;
+          const where = `the roster at ${size} shows the ${state} icon`;
           const iconBox = await boxOf(longChip.locator(selector));
           const avatarBox = await boxOf(avatar);
           const right = avatarBox.x + avatarBox.width;
-          expect(iconBox.x, `${where}: clear of the initial`).toBeGreaterThanOrEqual(right - 0.5);
-          expect(iconBox.x, `${where}: beside the initial`).toBeLessThanOrEqual(right + 4);
+          expect(iconBox.x, `${where}: clear of the initial`).toBeGreaterThanOrEqual(avatarBox.x + avatarBox.width * 0.75);
+          expect(iconBox.x, `${where}: at the avatar edge`).toBeLessThan(right);
+          expect(iconBox.x + iconBox.width, `${where}: extends past the avatar edge`).toBeGreaterThan(right);
           inside(iconBox, await boxOf(longChip), where);
           inside(iconBox, await boxOf(list), where);
           await uncovered(avatar, `${where}: the initial is uncovered`);
           await expectFits(page, where);
         };
 
-        const speaking = longChip.locator('.face .state.speaking svg');
-        await expect(speaking).toBeHidden();
-        const before = await boxOf(longChip);
-        await setSignal(true);
-        await clearIcon('.face .state.speaking svg', 'speaking');
-        await expectSameBox(longChip, before, `the ${size} chip during speech`);
-        await setSignal(false);
-        await expect(speaking).toBeHidden({ timeout: 15_000 });
-        await expectSameBox(longChip, before, `the ${size} chip after speech`);
-        for (const [press, undo, word] of [['Mute', 'Unmute', 'muted'], ['Deafen', 'Undeafen', 'deafened']] as const) {
-          await voice(sharer.page).getByRole('button', { name: press, exact: true }).click();
-          await clearIcon(`.face .voice-silence.${word} svg`, word);
-          await expect(longChip.getByRole('img', { name: word === 'muted' ? 'Muted' : 'Deafened' })).toHaveCount(1);
-          await expect(longChip).toHaveAccessibleName(`${long.name}, ${word}, sharing their screen`);
-          await voice(sharer.page).getByRole('button', { name: undo, exact: true }).click();
-          await expect(longChip.locator(`.face .voice-silence.${word}`)).toHaveCount(0, { timeout: 15_000 });
+        try {
+          if (capped) {
+            await lobby.evaluate((el) => { el.classList.remove('view-voice'); });
+            await expect(list).toHaveClass(/\bcapped\b/);
+            await expect(items).toHaveCount(3);
+            await expect(phoneVoice.getByRole('button', { name: '+1 more', exact: true })).toBeVisible();
+            await expect(longChip.locator('.who')).toHaveCSS('clip-path', 'inset(50%)');
+            await longChip.scrollIntoViewIfNeeded();
+          }
+          const speaking = longChip.locator('.face .state.speaking svg');
+          await expect(speaking).toBeHidden();
+          const before = await boxOf(longChip);
+          await setSignal(true);
+          await clearIcon('.face .state.speaking svg', 'speaking');
+          await expectSameBox(longChip, before, `the ${size} chip during speech`);
+          await setSignal(false);
+          await expect(speaking).toBeHidden({ timeout: 15_000 });
+          await expectSameBox(longChip, before, `the ${size} chip after speech`);
+          for (const [press, undo, word] of [['Mute', 'Unmute', 'muted'], ['Deafen', 'Undeafen', 'deafened']] as const) {
+            await voice(sharer.page).getByRole('button', { name: press, exact: true }).click();
+            await clearIcon(`.face .voice-silence.${word} svg`, word);
+            await expectSameBox(longChip, before, `the ${size} chip while ${word}`);
+            await expect(longChip.getByRole('img', { name: word === 'muted' ? 'Muted' : 'Deafened' })).toHaveCount(1);
+            await expect(longChip).toHaveAccessibleName(`${long.name}, ${word}, sharing their screen`);
+            await voice(sharer.page).getByRole('button', { name: undo, exact: true }).click();
+            await expect(longChip.locator(`.face .voice-silence.${word}`)).toHaveCount(0, { timeout: 15_000 });
+          }
+        } finally {
+          if (capped) await lobby.evaluate((el) => { el.classList.add('view-voice'); });
         }
       });
     } finally {
@@ -616,7 +623,7 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
         const at = document.elementFromPoint(button.x + button.width / 2, button.y + button.height / 2);
         return {
           icon: { left: icon.left, top: icon.top, bottom: icon.bottom },
-          face: { right: face.right, top: face.top, bottom: face.bottom },
+          face: { right: face.right, width: face.width, top: face.top, bottom: face.bottom },
           onButton: at?.tagName === 'BUTTON',
           chipHeight: chipEl?.getBoundingClientRect().height ?? 0,
         };
@@ -625,8 +632,8 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
       if (got === null) throw new Error('no mark, avatar or button');
       // The chip is the wrapped one: taller than a single line.
       expect(got.chipHeight, 'the name should wrap the chip').toBeGreaterThan(40);
-      expect(got.icon.left, 'the icon clears the initial').toBeGreaterThanOrEqual(got.face.right - 0.5);
-      expect(got.icon.left, 'the icon stays next to its avatar').toBeLessThanOrEqual(got.face.right + 4);
+      expect(got.icon.left, 'the icon clears the initial').toBeGreaterThanOrEqual(got.face.right - got.face.width / 4);
+      expect(got.icon.left, 'the icon starts at the avatar edge').toBeLessThan(got.face.right);
       expect(got.icon.top, 'the icon starts within the avatar’s row').toBeGreaterThanOrEqual(got.face.top - 0.5);
       expect(got.icon.bottom, 'the icon ends within the avatar’s row').toBeLessThanOrEqual(got.face.bottom + 0.5);
       expect(got.onButton, 'the mark must not take a press meant for Remove from voice').toBe(true);
@@ -645,8 +652,9 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
       const others: Someone[] = [];
       try {
         const { page } = person;
-        // Names of seven characters exercise wrapping before the cap. The
-        // fourth stays behind "+1 more", which must not move any controls.
+        // Names of seven characters, so that three chips already fill two rows
+        // and a fourth takes a place in the second: only the roster's gap
+        // could move anything.
         for (const n of ['Aaaaa', 'Bbbbb']) {
           const m = await vw.addMember(`${n}${String(++crowds).padStart(2, '0')}`);
           const other = await enter(browser, vw, m, { context: { viewport: { width: 1440, height: 900 } } });
@@ -663,14 +671,10 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
         const fourth = await enter(browser, vw, m, { context: { viewport: { width: 1440, height: 900 } } });
         others.push(fourth);
         await joinVoice(fourth, 'Join voice');
-        const capped = voice.getByRole('list', { name: '4 in voice' });
-        await expect(capped.getByRole('listitem')).toHaveCount(3, { timeout: 30_000 });
-        const more = voice.getByRole('button', { name: '+1 more', exact: true });
-        await expect(more).toBeVisible();
+        await expect(roster.getByRole('listitem')).toHaveCount(4, { timeout: 30_000 });
         await page.waitForTimeout(1_000);
         await leaveVoice(fourth);
-        await expect(voice.getByRole('list', { name: '3 in voice' }).getByRole('listitem')).toHaveCount(3, { timeout: 30_000 });
-        await expect(more).toBeHidden();
+        await expect(roster.getByRole('listitem')).toHaveCount(3, { timeout: 30_000 });
         await page.waitForTimeout(1_000);
         expect(await sampler.stop()).toEqual([]);
       } finally {

@@ -138,8 +138,8 @@ function Tag({ text }: { readonly text: string }) {
 
 // Dot is a chip's sending or speaking mark: a dot on the corner of its avatar
 // (the avatar's own box, so it stays there however the chip wraps), out of the
-// chip's flow. In a narrow window, a reserved slot beside the avatar
-// holds a waveform for speaking or a microphone for sending. In both layouts
+// chip's flow. In a narrow window, the mark at the avatar's edge is a
+// waveform for speaking or a microphone for sending. In both layouts
 // the chip is the same size with or without the mark. It used to be a pill
 // after the name, and a pill wider than the room left wrapped the
 // chip onto a second line and moved every control below it, Hold to talk under
@@ -1186,9 +1186,8 @@ function Elsewhere({ where, onOpen }: { readonly where: Busiest; readonly onOpen
   );
 }
 
-// How many chips a phone shows before "+N more" (issue #587). Which ones
-// are hidden is a class each chip carries and a CSS rule hides, so the layout
-// measures nothing.
+// How many chips a capped roster shows before "+N more" (issue #587).
+// Each chip carries a class that CSS can hide without measuring the layout.
 const phoneChips = 3;
 
 // shownOnPhone is who a capped roster keeps: the viewer's own chip first
@@ -1206,10 +1205,10 @@ function shownOnPhone(roster: readonly Occupant[], viewer: number): ReadonlySet<
 // name. The avatar, name and pill stay together as the rest of the chip wraps.
 // Another person's speaking, mute or deafen is a word under the name, on a
 // line of its own (#2692).
-// At 700 px and wider every chip shows, wrapping onto more lines.
-// In the phone's Voice view and the narrow native dock three show, the
-// viewer's own among them, and "+N more" shows the rest in place. While this
-// page is in voice (reserve) and presence does not yet
+// The phone's Voice view and windows at 700 px and wider show everyone,
+// with names, wrapping onto more lines. A narrow native dock under Chat
+// or Channels shows three chips, including the viewer, and "+N more" opens
+// the rest. While this page is in voice (reserve) and presence does not yet
 // list it, the roster holds the page's own chip, invisible, in the slot the
 // real one takes (the roster is in principal order): the real chip arrives with
 // the next presence snapshot a moment after the join, and where the roster is
@@ -1293,7 +1292,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
               {/* One activity badge per chip (#2198, UI-talk-4). A remote
                   microphone the poller still sees sending keeps its dot in
                   the wide roster. A narrow roster shows mute or deafen in
-                  the shared icon slot when both states are present. */}
+                  the same spot when both states are present. */}
               {mark === undefined ? null : <Dot text={mark} />}
               {silence === undefined ? null : <VoiceSilence silence={silence} decorative={o.principal !== viewer} />}
             </span>
