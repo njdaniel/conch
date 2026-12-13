@@ -1280,7 +1280,8 @@ async fn a_pending_publish_holds_acks_in_order_and_blocks_nothing() {
 }
 
 /// The owner going closes the captures and the track with the rest, within the owner-loss
-/// bound; a publish still under way when it goes is let go of, and what it publishes is
+/// bound. A frame held before admission is rejected once the helper handles owner loss.
+/// A publish still under way when the owner goes is let go of, and what it publishes is
 /// taken back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn owner_loss_closes_the_captures_and_the_track_within_the_bound() {
@@ -1293,13 +1294,30 @@ async fn owner_loss_closes_the_captures_and_the_track_within_the_bound() {
     rig.send(&share_on(2));
     ack_v3(&rig, 2).await;
     assert_eq!(world.open(), 3);
+    wait_for("share frames reaching the track", || {
+        rig.sdk.share_frames() > 0
+    })
+    .await;
+    let held = rig.sdk.hold_next_share_send();
+    held.entered().await;
     let sent = rig.sdk.share_frames();
+    let flushes = rig.sdk.share_flushes();
     let began = Instant::now();
     rig.close();
-    assert_eq!(rig.exit_code().await, 0);
-    assert!(began.elapsed() < Duration::from_millis(VOICE_CONTROL_OWNER_LOSS_EXIT_MS));
+    let exit_code = rig.exit_code().await;
+    let elapsed = began.elapsed();
+    // Once the reader thread reports EOF, the session closes the handoff gate
+    // before the source flush runs. Release the frame only after that flush.
+    wait_for("owner loss flushing the share source", || {
+        rig.sdk.share_flushes() > flushes
+    })
+    .await;
+    held.release();
+    assert_eq!(exit_code, 0);
+    assert!(elapsed < Duration::from_millis(VOICE_CONTROL_OWNER_LOSS_EXIT_MS));
     assert_eq!(world.open(), 0);
     assert!(!rig.sdk.share_muted(), "no synchronous SDK mute");
+    wait_for("the held share send returning", || held.finished()).await;
     assert_eq!(rig.sdk.share_frames(), sent, "no frame after owner loss");
     let last = state_v3(&rig).unwrap();
     assert_eq!(last.phase.as_str(), "stopped");
