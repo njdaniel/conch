@@ -79,8 +79,14 @@ describe('the inbox', () => {
     expect(rows[0]?.textContent).toContain('1 unread');
     expect(rows[1]?.textContent).toContain('Former member');
     expect(rows[2]?.textContent).toContain('Linus');
-    expect(within(nav).getByRole('heading', { name: /Direct messages/ }).textContent).toContain('1 unread');
     expect(screen.queryByRole('region', { name: 'Members list' })).toBeNull();
+  });
+
+  it('shows the unread count once, on the conversation row', async () => {
+    render(provide(fake().api, <DmInbox />));
+    const nav = within(screen.getByRole('navigation', { name: 'Direct messages' }));
+    const row = await nav.findByRole('button', { name: /^Grace/ });
+    expect(nav.getAllByText('1 unread', { exact: true })).toEqual([within(row).getByText('1 unread')]);
   });
 
   it('clears the snapshot unread count after reading through the production adapter', async () => {
@@ -117,7 +123,7 @@ describe('the inbox', () => {
       const view = render(provide(dmApi, <DmInbox />));
       const nav = screen.getByRole('navigation', { name: 'Direct messages' });
       const open = await within(nav).findByRole('button', { name: /^Grace/ });
-      expect(within(nav).getAllByText('1 unread')).toHaveLength(2);
+      expect(within(open).getByText('1 unread')).toBeDefined();
       expect(markRead).not.toHaveBeenCalled();
       fireEvent.click(open);
       view.rerender(provide(dmApi, <><DmInbox /><DmRoute conversationId={row.id} /></>));
@@ -165,7 +171,7 @@ describe('the inbox', () => {
     render(provide(fake({ snapshot }).api, <DmInbox />));
     const nav = screen.getByRole('navigation', { name: 'Direct messages' });
     await within(nav).findByText(`Direct messages are unavailable here. ${reason}`);
-    expect(within(nav).queryByRole('combobox', { name: 'Who can message me' })).toBeNull();
+    expect(within(nav).queryByRole('button', { name: 'DM contact preferences' })).toBeNull();
     expect(within(nav).queryByRole('button', { name: 'Try again' })).toBeNull();
     act(() => { window.dispatchEvent(new Event('focus')); });
     expect(snapshot).toHaveBeenCalledTimes(1);
@@ -205,7 +211,7 @@ describe('the inbox', () => {
     await waitFor(() => { expect(document.activeElement).toBe(next); });
   });
 
-  it('pages open and archived rows beyond the snapshot cap without double-counting overlap', async () => {
+  it('pages open and archived rows beyond the snapshot cap without duplicating overlapping rows', async () => {
     const top = conversation();
     const older = { ...top, id: 21, peer_name: 'Ken', unread: 3 };
     const archived = { ...top, id: 22, peer_name: 'Margaret', unread: 5, state: 'archived' as const };
@@ -216,7 +222,8 @@ describe('the inbox', () => {
     const f = fake({ snapshot: vi.fn(() => Promise.resolve({ ok: true as const, value: { ...snapshot(), more: true } })), list });
     render(provide(f.api, <DmInbox />));
     expect(await screen.findByRole('button', { name: /^Margaret/ })).toBeDefined();
-    expect(screen.getByRole('heading', { name: /Direct messages/ }).textContent).toContain('9 unread');
+    const rows = within(screen.getByRole('list', { name: 'Conversations' }));
+    expect(rows.getAllByText(/^\d+ unread$/).map((badge) => badge.textContent).sort()).toEqual(['1 unread', '3 unread', '5 unread']);
     expect(list.mock.calls).toEqual([['open', undefined], ['open', 'older'], ['archived', undefined]]);
   });
 
@@ -237,11 +244,12 @@ describe('the inbox', () => {
     await screen.findByRole('list', { name: 'Conversations' });
     const reads = vi.mocked(f.api.snapshot).mock.calls.length;
     act(() => { f.frames({ type: 'message', message: { ...peerMessage(), id: 4311, revision: 7 } }); });
-    expect(await screen.findByText('2 unread', { selector: 'h2 *, h2' })).toBeDefined();
+    const row = within(screen.getByRole('button', { name: /^Grace/ }));
+    expect(await row.findByText('2 unread')).toBeDefined();
     expect(vi.mocked(f.api.snapshot).mock.calls.length).toBe(reads);
     // A repeat of the same revision is a duplicate and counts nothing.
     act(() => { f.frames({ type: 'message', message: { ...peerMessage(), id: 4311, revision: 7 } }); });
-    expect(screen.getByText('2 unread', { selector: 'h2 *, h2' })).toBeDefined();
+    expect(row.getByText('2 unread')).toBeDefined();
   });
 
   it('reads the snapshot when a frame leaves a gap, and replaces the rows with a stream snapshot', async () => {
@@ -299,7 +307,7 @@ describe('the inbox', () => {
       f.frames({ type: 'message', message: { ...peerMessage(), id: 4311, revision: 7 } });
       f.frames({ type: 'message', message: { ...peerMessage(), id: 4312, revision: 8 } });
     });
-    expect(await screen.findByText('3 unread', { selector: 'h2 *, h2' })).toBeDefined();
+    expect(await within(screen.getByRole('button', { name: /^Grace/ })).findByText('3 unread')).toBeDefined();
     expect(vi.mocked(f.api.snapshot).mock.calls.length).toBe(reads);
   });
 
@@ -368,13 +376,23 @@ describe('the inbox', () => {
       expect((await restore()).ok).toBe(true);
       const inbox = <DmProvider scope="https://a.example|3" me={me}><DmInbox /></DmProvider>;
       const view = render(inbox);
+      const gear = await screen.findByRole('button', { name: 'DM contact preferences' });
+      expect(gear.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByRole('combobox', { name: 'Who can message me' })).toBeNull();
+      fireEvent.click(gear);
+      expect(gear.getAttribute('aria-expanded')).toBe('true');
       const select = await screen.findByRole<HTMLSelectElement>('combobox', { name: 'Who can message me' });
+      const rows = screen.getByRole('list', { name: 'Conversations' });
+      expect(select.compareDocumentPosition(rows) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       await waitFor(() => { expect(select.value).toBe(initial.accept); });
       fireEvent.change(select, { target: { value: saved.accept } });
       await waitFor(() => { expect(select.value).toBe(saved.accept); });
+      fireEvent.click(gear);
+      expect(screen.queryByRole('combobox', { name: 'Who can message me' })).toBeNull();
 
       view.unmount();
       render(inbox);
+      fireEvent.click(await screen.findByRole('button', { name: 'DM contact preferences' }));
       const reopened = await screen.findByRole<HTMLSelectElement>('combobox', { name: 'Who can message me' });
       await waitFor(() => { expect(reopened.value).toBe(saved.accept); });
     } finally {
@@ -422,7 +440,7 @@ describe('the inbox', () => {
       expect(within(view.container).getByText('Message history is unavailable on this server.')).toBeDefined();
       expect(within(view.container).queryByRole('textbox')).toBeNull();
       view.unmount();
-      expect(within(nav).queryByRole('combobox', { name: 'Who can message me' })).toBeNull();
+      expect(within(nav).queryByRole('button', { name: 'DM contact preferences' })).toBeNull();
       fireEvent.click(within(nav).getByRole('button', { name: /Hide.*Grace/ }));
       await within(nav).findByText(/No direct messages yet/);
       fireEvent.click(screen.getByRole('button', { name: 'Grace' }));

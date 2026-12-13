@@ -93,7 +93,6 @@ async function enterDesktop(browser: Browser, vw: VoiceWorld, member: Member, op
 }
 
 async function openDm(page: Page, peer: string): Promise<void> {
-  await expect(inbox(page).getByLabel('Who can message me')).toHaveValue('everyone');
   const members = page.getByRole('button', { name: 'Members', exact: true });
   if ((await members.getAttribute('aria-expanded')) === 'false') await members.click();
   await openCommunityMembers(page);
@@ -261,7 +260,7 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
 
     if (flows.has('dm') && carol !== undefined) {
       await step('carol loads the desktop-layout DM inbox', async () => {
-        await expect(inbox(carol.page).getByLabel('Who can message me')).toHaveValue('everyone');
+        await expect(inbox(carol.page).getByRole('button', { name: 'DM contact preferences' })).toBeVisible();
       });
     }
     await shoot('lobby', 'Signed in, channel open, nobody in voice.');
@@ -431,6 +430,7 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
 
     if (flows.has('dm')) {
       await capture('dm-desktop-entry', 'Carol can reach her inbox, contact preference and Message in the desktop layout.', async ({ page }) => {
+        await inbox(page).getByRole('button', { name: 'DM contact preferences' }).click();
         const preference = inbox(page).getByLabel('Who can message me');
         await expect(preference).toHaveValue('everyone');
         await showInViewport(preference);
@@ -438,7 +438,11 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
         await showInViewport(messageButton(page, 'alice'));
       }, ['carol']);
       await capture('dm-inbox', 'Carol’s Direct messages section after password sign-in.',
-        ({ page, member }) => frameDesktopDm(page, local, member.token), ['carol']);
+        async ({ page, member }) => {
+          const gear = inbox(page).getByRole('button', { name: 'DM contact preferences', expanded: true });
+          if (await gear.isVisible()) await gear.click();
+          return frameDesktopDm(page, local, member.token);
+        }, ['carol']);
       const body = 'Can you take one last look at the release notes?';
       const reply = 'I will review them this afternoon.';
       if (alice !== undefined && await step('alice opens an empty DM from Community members', async () => {

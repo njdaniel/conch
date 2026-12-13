@@ -1,9 +1,10 @@
 // The DM inbox: a navigation of its own, beside Channels and apart from the
 // member directory. Each row is one conversation: the other person, an unread
 // count, and Hide (for the viewer only). Up and Down move between rows.
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+// The gear next to the heading opens the contact preference above the list.
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { DMAcceptPolicy, DMConversationV1 } from '../schema/generated';
-import { Avatar } from '../Icons';
+import { Avatar, Glyph } from '../Icons';
 import { timeOf } from '../time';
 import type { DmApi } from './api';
 import { DmContext, type DmUnavailable, type DmValue } from './DmContext';
@@ -119,11 +120,14 @@ export function DmInbox({ onOpen }: { readonly onOpen?: OnOpen }) {
 function InboxPanel({ dm, onOpen }: { readonly dm: DmValue; readonly onOpen: OnOpen | undefined }) {
   const [problem, setProblem] = useState('');
   const [hiding, setHiding] = useState<number | null>(null);
+  const [showPreference, setShowPreference] = useState(false);
+  const preferenceId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const restore = useRef<{ readonly button: HTMLButtonElement; readonly index: number } | null>(null);
   const { inbox, api } = dm;
   const { status, conversations, enabled, selected } = inbox.state;
+  const readPreference = status === 'ready' ? api.preferences : undefined;
   useLayoutEffect(() => {
     const target = restore.current;
     if (target === null || target.button.isConnected) return;
@@ -149,10 +153,20 @@ function InboxPanel({ dm, onOpen }: { readonly dm: DmValue; readonly onOpen: OnO
   }
   return (
     <nav aria-label="Direct messages" className="dm-inbox">
-      <h2 ref={heading} tabIndex={-1} data-dm-inbox-heading>
-        Direct messages
-        {inbox.unread > 0 ? <span className="badge">{`${String(inbox.unread)} unread`}</span> : null}
-      </h2>
+      <div className="dm-inbox-heading">
+        <h2 ref={heading} tabIndex={-1} data-dm-inbox-heading>Direct messages</h2>
+        {readPreference === undefined ? null : (
+          <button type="button" className="icon-button" aria-label="DM contact preferences" title="DM contact preferences"
+            aria-expanded={showPreference} aria-controls={preferenceId} onClick={() => { setShowPreference((open) => !open); }}>
+            <Glyph name="settings" />
+          </button>
+        )}
+      </div>
+      {readPreference === undefined ? null : (
+        <div id={preferenceId} className="dm-preference-panel" hidden={!showPreference}>
+          <ContactPreference read={readPreference} save={api.setPreferences} />
+        </div>
+      )}
       {status === 'loading' ? <p role="status" className="empty">Loading messages…</p> : null}
       {status === 'failed' ? (
         <div className="problem">
@@ -175,7 +189,6 @@ function InboxPanel({ dm, onOpen }: { readonly dm: DmValue; readonly onOpen: OnO
         </ul>
       ) : null}
       {problem === '' ? null : <p role="alert" className="hint">{problem}</p>}
-      {status === 'ready' && api.preferences !== undefined ? <ContactPreference read={api.preferences} save={api.setPreferences} /> : null}
     </nav>
   );
 }

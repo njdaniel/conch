@@ -97,7 +97,6 @@ test('P2716 the desktop capture shows the server and password account with deskt
 
   await expect(page.locator('.desktop-app-banner')).toHaveCount(0);
   const inbox = page.getByRole('navigation', { name: 'Direct messages' });
-  await expect(inbox.getByLabel('Who can message me')).toHaveValue('everyone');
   // Make the inbox initially clipped by Channels, as it is in a long list.
   await inbox.evaluate((nav) => {
     const panel = nav.closest<HTMLElement>('.channels');
@@ -108,6 +107,8 @@ test('P2716 the desktop capture shows the server and password account with deskt
   await expect(inbox).not.toBeInViewport();
   expect(await frameDesktopDm(page, world, carol.token)).toBeUndefined();
   await expect(inbox).toBeInViewport({ ratio: 1 });
+  await inbox.getByRole('button', { name: 'DM contact preferences' }).click();
+  await expect(inbox.getByRole('combobox', { name: 'Who can message me' })).toHaveValue('everyone');
   await page.getByRole('button', { name: /^Settings(?:, signed in as .+)?$/ }).click();
   const settings = page.getByRole('dialog', { name: 'Settings' });
   await expect(settings.getByRole('region', { name: 'Sign out' })).toContainText('Sign out ends this sign-in in this app.');
