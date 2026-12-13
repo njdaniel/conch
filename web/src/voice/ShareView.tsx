@@ -140,7 +140,8 @@ export function ShareCaptureWarning({ stalled, client }: {
 // ShareView plays one watched publisher's screen and sound with independent
 // controls and an optional focus action (voice-multi-share.md §7.1, #1509).
 // Each watched stream has Stop watching in its header (#2694). Compact keeps
-// the LIVE badge in the thumbnail row in place of the full title. It leaves
+// the LIVE badge in the thumbnail row in place of the full title, with the
+// publisher's name on a phone when there is no switcher (#2710). It leaves
 // the player attached and subscribed. The view carries the
 // layout toggle only when given one: on a closed stage with no call header
 // (CallView says where; issue #1498). Reconnecting:
@@ -159,6 +160,7 @@ export function ShareView({
   onVolumeChange,
   onFocus,
   compact = false,
+  showCompactPublisher = false,
   onToggleLayout,
   reconnecting = false,
   watching = false,
@@ -178,6 +180,7 @@ export function ShareView({
   readonly onVolumeChange?: (volume: number) => void;
   readonly onFocus?: () => void;
   readonly compact?: boolean;
+  readonly showCompactPublisher?: boolean;
   readonly onToggleLayout?: () => void;
   readonly reconnecting?: boolean;
   // Whether to mark the tile as the one watched (the call view's stream
@@ -352,7 +355,14 @@ export function ShareView({
   return (
     <section aria-label="Shared screen" className={`share-view${browserPhone ? ' watched-share' : ''}${faded ? ' idle' : ''}${waking ? ' waking' : ''}`} onPointerMove={wake} onPointerDown={pressDown} onClickCapture={swallowClick}>
       <header className="share-head">
-        {compact ? !reconnecting && <LiveBadge /> : (
+        {compact ? (
+          showCompactPublisher ? (
+            <span className="share-compact-identity">
+              <span className="share-compact-publisher" title={name}>{name}</span>
+              {reconnecting ? null : <LiveBadge />}
+            </span>
+          ) : !reconnecting && <LiveBadge />
+        ) : (
           <>
             <p className="share-title">
               <Glyph name="screen" />

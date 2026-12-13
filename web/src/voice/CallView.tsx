@@ -56,7 +56,7 @@
 // filtering the last camera closes it, the stopping words stay until their usual
 // timeout. The person's own camera is CameraNote's (VoicePanel.tsx), and is not
 // said twice.
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as KeyEvent, type ReactElement, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as KeyEvent, type ReactElement, type RefObject } from 'react';
 import { Avatar, Glyph } from '../Icons';
 import { usePhone } from '../phone';
 import type { VoiceClient, VoiceState } from './connection';
@@ -92,7 +92,7 @@ export interface Tile {
   readonly kind?: 'person' | 'share';
   readonly watched?: boolean;
   readonly startedAt?: string;
-  readonly render?: (focus: (() => void) | undefined, compact: boolean, onExpand?: () => void) => ReactElement;
+  readonly render?: (focus: (() => void) | undefined, compact: boolean, onExpand: (() => void) | undefined, showCompactPublisher: boolean) => ReactElement;
 }
 
 // callTiles is who gets a person tile: everyone in voice while they and the
@@ -458,7 +458,7 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
   }, [mainKey, revealShare]);
 
   const hasSelf = tiles.some((t) => t.kind !== 'share' && t.me);
-  const switchable = tiles.filter((t) => t.kind === 'share' && !t.me);
+  const switchable = tiles.filter((t) => t.kind === 'share' && !t.me && liveStreams?.has(t.principal) !== false);
   const sharingNames = tiles.filter((t) => t.kind === 'share').map((t) => t.name);
   const ownSilence = state.viewer ? undefined : voiceSilence(state);
   const tileSilence = (t: Tile) => t.me && !state.viewer ? ownSilence : t.silence;
@@ -480,8 +480,26 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
     setLayoutSaid(next ? 'Call view compact.' : 'Call view expanded.');
   };
 
-  // The phone's switcher: the focused stream and the way to change it.
-  const switcher = open && narrow && focusedStream !== null;
+  // The phone's switcher shows the focused stream when there are other live
+  // streams to choose from.
+  const switcher = open && narrow && focusedStream !== null && switchable.length > 1;
+  const showCompactPublisher = narrow && compact && !switcher;
+  const watchingTitle = focusedStream === null ? '' : `Watching ${focusedStream.name}'s screen`;
+
+  // The other share can end while the switcher has focus and the watched
+  // player stays mounted. Read focus before the select leaves the DOM.
+  const switcherHadFocus = useRef(false);
+  const switcherRef = useCallback((select: HTMLSelectElement | null) => {
+    if (select === null) return;
+    return () => { switcherHadFocus.current = document.activeElement === select; };
+  }, []);
+  useLayoutEffect(() => {
+    if (switcher || !switcherHadFocus.current) return;
+    switcherHadFocus.current = false;
+    if (open && (document.activeElement === document.body || document.activeElement === null)) {
+      view.current?.querySelector<HTMLElement>('.call-controls > button')?.focus();
+    }
+  }, [open, switcher]);
 
   return (
     <section ref={view} tabIndex={open ? -1 : undefined} aria-label={open ? 'Video call' : undefined} className={viewClass} onKeyDown={open ? onKey : undefined}>
@@ -497,10 +515,10 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
             <p className="call-title">
               <Glyph name="camera" />
               Video
-              {/* On a phone the switcher below says "Watching NAME's screen"
-                  once, on its label; the title row keeps its room for the
-                  channel (issue #2198, UI-stream-6). */}
-              {main === null || (switcher && main.kind === 'share') ? null : <span className="call-state" title={main.kind === 'share' ? `Watching ${main.name}'s screen` : enlargedWords(main)}>{main.kind === 'share' ? `Watching ${main.name}'s screen` : enlargedWords(main)}</span>}
+              {/* On a phone the switcher or player below names the stream;
+                  the title row keeps its room for the channel
+                  (issues #2198, #2710). */}
+              {main === null || (narrow && main.kind === 'share') ? null : <span className="call-state" title={main.kind === 'share' ? watchingTitle : enlargedWords(main)}>{main.kind === 'share' ? watchingTitle : enlargedWords(main)}</span>}
             </p>
             <p className="call-context" title={context}>
               <span className="call-channel">
@@ -527,10 +545,12 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
           the stage holds the focused stream alone, and the log keeps its
           room (issue #1028). */}
       {switcher ? (
-        <label className="call-state">Watching {focusedStream.name}&apos;s screen
-          <select aria-label={`Watching ${focusedStream.name}'s screen`} value={focusedStream.principal} onChange={(e) => {
+        <label className="call-stream-switcher">
+          <span className="call-state" title={watchingTitle}>{watchingTitle}</span>
+          <select ref={switcherRef} aria-label={watchingTitle} value={focusedStream.principal} onChange={(e) => {
             client.switchStream(Number(e.target.value));
           }}>
+            {liveStreams?.has(focusedStream.principal) === false ? <option value={focusedStream.principal} disabled>{focusedStream.name} (reconnecting)</option> : null}
             {switchable.map((t) => <option key={t.principal} value={t.principal}>{t.name}</option>)}
           </select>
         </label>
@@ -552,7 +572,7 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
             >
               {/* Focus belongs to the open call view. In Chat the share is
                   already the stage's only picture. */}
-              {t.kind === 'share' && t.render !== undefined ? t.render(open ? () => { enlarge(t); } : undefined, compact, !open && isMain && !narrow ? changeLayout : undefined) : (
+              {t.kind === 'share' && t.render !== undefined ? t.render(open ? () => { enlarge(t); } : undefined, compact, !open && isMain && !narrow ? changeLayout : undefined, showCompactPublisher) : (
                 <TileView
                   client={client}
                   tile={t}
