@@ -1,0 +1,25 @@
+{
+  "schema": "conch.translation_ready.v1",
+  "translation": {
+    "kind": "channel",
+    "channel_id": 7,
+    "message_id": 4210,
+    "revision": 1765622340001,
+    "target": "en",
+    "request_id": "auto-18",
+    "state": "translated",
+    "source_lang": "de",
+    "confidence": 95,
+    "parts": [
+      {
+        "kind": "text",
+        "text": "Good morning, everyone."
+      }
+    ],
+    "provider": {
+      "id": "lt-3b9f0c7d2e1a",
+      "locality": "self_hosted",
+      "endpoint": "http://10.0.0.5:5000/"
+    }
+  }
+}

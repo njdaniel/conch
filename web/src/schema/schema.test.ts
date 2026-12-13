@@ -22,6 +22,11 @@ import {
   runV1,
   sessionRosterV1,
   sessionV1,
+  translateMessagesResponseV1,
+  translationReadyV1,
+  translationResetV1,
+  translationSpoilerPartV1,
+  messageTranslationV1,
   whoAmIResponseV1,
   wsTicketV1,
   type JoinSettingsResponseV1,
@@ -188,6 +193,77 @@ describe('tolerant vocabularies', () => {
   ];
 
   it.each(refused)('still refuses $name', ({ check, value, want }) => {
+    const problems = check(value);
+    expect(problems.some((p) => p.startsWith(want)), problems.join('; ')).toBe(true);
+  });
+});
+
+// Chat message translation (issue #2835). The rules between fields that a
+// shape cannot say are generated from the Go Validate methods
+// (cmd/schema-ts writeRules); each must refuse what Go refuses.
+describe('translation', () => {
+  // Every translation fixture is checked above only if its family is in the
+  // generated list: a row removed from pkg/schema/ts.go must fail here, not
+  // drop its fixtures from the check.
+  it.each([...byName.keys()].filter((file) => file.includes('transl') && !file.startsWith('error-')))(
+    '%s is in a generated family',
+    (file) => {
+      expect(families.some(([family]) => inFamily(file, family))).toBe(true);
+    },
+  );
+
+  const provider = { id: 'p1', locality: 'self_hosted', endpoint: 'http://10.0.0.5:5000/' };
+  const translated = {
+    kind: 'channel',
+    channel_id: 7,
+    message_id: 42,
+    revision: 1765622336789,
+    target: 'en',
+    request_id: 'r-1',
+    state: 'translated',
+    source_lang: 'es',
+    confidence: 90,
+    parts: [{ kind: 'text', text: 'hello' }],
+    provider,
+  };
+  const pending = { ...translated, state: 'pending', source_lang: undefined, confidence: undefined, parts: undefined };
+  // JSON drops undefined keys, as the wire would.
+  const wire = (v: unknown): unknown => JSON.parse(JSON.stringify(v)) as unknown;
+
+  it('accepts a valid item, response and frames', () => {
+    expect(messageTranslationV1(wire(translated))).toEqual([]);
+    expect(messageTranslationV1(wire(pending))).toEqual([]);
+    expect(translateMessagesResponseV1(wire({ translations: [translated, { ...pending, message_id: 43 }] }))).toEqual([]);
+    expect(translationResetV1({ schema: 'conch.translation_reset.v1', scope: 'server', reason: 'off' })).toEqual([]);
+  });
+
+  const reset = { schema: 'conch.translation_reset.v1', reason: 'off' };
+  const refusals: { name: string; check: Validator<unknown>; value: unknown; want: string }[] = [
+    { name: 'a channel item with both ids', check: messageTranslationV1, value: { ...translated, conversation_id: 31 }, want: '$: want channel_id alone' },
+    { name: 'a channel item with neither id', check: messageTranslationV1, value: wire({ ...translated, channel_id: undefined }), want: '$: want channel_id alone' },
+    { name: 'a channel item by conversation id', check: messageTranslationV1, value: wire({ ...translated, channel_id: undefined, conversation_id: 7 }), want: '$: want channel_id alone' },
+    { name: 'a dm item by channel id', check: messageTranslationV1, value: { ...translated, kind: 'dm' }, want: '$: want channel_id alone' },
+    { name: 'a pending item with parts', check: messageTranslationV1, value: wire({ ...pending, parts: [{ kind: 'text', text: 'x' }] }), want: '$.parts: want parts on translated' },
+    { name: 'a translated item without parts', check: messageTranslationV1, value: { ...translated, parts: [] }, want: '$.parts: want parts on translated' },
+    { name: 'a translated item without source_lang', check: messageTranslationV1, value: wire({ ...translated, source_lang: undefined, confidence: undefined }), want: '$.source_lang: want one on translated' },
+    { name: 'a not_found item with a revision', check: messageTranslationV1, value: wire({ ...pending, state: 'not_found' }), want: '$.revision: want one on every state but not_found' },
+    { name: 'a not_found item with a detection', check: messageTranslationV1, value: wire({ ...pending, state: 'not_found', revision: undefined, source_lang: 'es' }), want: '$: want no detection on not_found' },
+    { name: 'a failed item without a reason', check: messageTranslationV1, value: wire({ ...pending, state: 'failed' }), want: '$.reason: want a reason on failed' },
+    { name: 'a rate_limited item without a delay', check: messageTranslationV1, value: wire({ ...pending, state: 'rate_limited' }), want: '$.retry_after_ms: want one on rate_limited' },
+    { name: 'a delay past the bound', check: messageTranslationV1, value: wire({ ...pending, retry_after_ms: 2764800001 }), want: '$.retry_after_ms: want an integer from 0 to 2764800000' },
+    { name: 'a confidence over 100', check: messageTranslationV1, value: { ...translated, confidence: 101 }, want: '$.confidence: want an integer from 0 to 100' },
+    { name: 'a bad language tag', check: messageTranslationV1, value: { ...translated, target: 'en_GB' }, want: '$.target: want a language tag' },
+    { name: 'a bad request id', check: messageTranslationV1, value: { ...translated, request_id: 'a b' }, want: '$.request_id: want' },
+    { name: 'an empty response', check: translateMessagesResponseV1, value: { translations: [] }, want: '$.translations: want 1 to 50 items' },
+    { name: 'a response answering one message twice', check: translateMessagesResponseV1, value: { translations: [translated, translated] }, want: '$.translations: want one item per message' },
+    { name: 'a pending ready frame', check: translationReadyV1, value: { schema: 'conch.translation_ready.v1', translation: wire(pending) }, want: '$.translation.state: want a completion' },
+    { name: 'a dm reset with both ids', check: translationResetV1, value: { ...reset, scope: 'dm', channel_id: 7, conversation_id: 31 }, want: '$: want channel_id alone for a channel scope' },
+    { name: 'a dm reset with neither id', check: translationResetV1, value: { ...reset, scope: 'dm' }, want: '$: want channel_id alone for a channel scope' },
+    { name: 'a server reset with an id', check: translationResetV1, value: { ...reset, scope: 'server', channel_id: 7 }, want: '$: want channel_id alone for a channel scope' },
+    { name: 'a spoiler inside a spoiler', check: translationSpoilerPartV1, value: { kind: 'spoiler', text: 'x' }, want: '$.kind: want a part a spoiler may hold' },
+  ];
+
+  it.each(refusals)('refuses $name', ({ check, value, want }) => {
     const problems = check(value);
     expect(problems.some((p) => p.startsWith(want)), problems.join('; ')).toBe(true);
   });

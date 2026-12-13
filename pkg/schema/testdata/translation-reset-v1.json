@@ -1,0 +1,5 @@
+{
+  "schema": "conch.translation_reset.v1",
+  "scope": "server",
+  "reason": "provider_changed"
+}
