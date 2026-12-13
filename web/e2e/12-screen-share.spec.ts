@@ -28,6 +28,33 @@ import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from '
 const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
 const shareView = (page: Page) => page.getByRole('region', { name: 'Shared screen' });
 
+// Record a short-lived share message in the browser, starting before the
+// action that produces it. A Playwright assertion started after the action
+// returns can miss a message the page already showed and removed.
+async function observeShareText(page: Page, region: 'Voice' | 'Shared screen', text: string, minimumDuration = 0): Promise<() => Promise<boolean>> {
+  const observed = await page.evaluateHandle(({ region, text, minimumDuration }) => {
+    const result = { seen: false };
+    let timer: number | undefined;
+    const record = () => {
+      result.seen = true;
+      observer.disconnect();
+    };
+    const observer = new MutationObserver(() => {
+      const sections = document.querySelectorAll(`section[aria-label="${region}"]`);
+      if (![...sections].some((section) => section.textContent.includes(text))) {
+        window.clearTimeout(timer);
+        timer = undefined;
+        return;
+      }
+      if (minimumDuration === 0) record();
+      else timer ??= window.setTimeout(record, minimumDuration);
+    });
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+    return result;
+  }, { region, text, minimumDuration });
+  return () => observed.evaluate((result) => result.seen);
+}
+
 // A narrow window, a phone's width, for the layer test: what decides the
 // layer is the size of the view, not the device.
 const narrow: BrowserContextOptions = { viewport: { width: 360, height: 740 } };
@@ -701,12 +728,19 @@ test.describe('screen share with LiveKit', () => {
       await joinVoice(d, 'Join voice');
       await share(a);
       await watching(b);
+      // Receiving the stream does not mean conchd has listed Bob yet. A watch
+      // lost before that first listing only gets endingLimit to learn whether
+      // the room was deleted. Start the renewal with Bob listed in this room.
+      const bobListed = voiceRegion(b.page).getByRole('list', { name: /^\d+ in voice$/ }).getByText('bob', { exact: true });
+      await expect(bobListed).toBeVisible();
       // Where the browser has video PiP (#1839), the viewer pops the picture
       // out first: it stays out through the renewal, in the same element,
       // which the old room's track leaves and the new room's plays into.
       const pip = browserName === 'chromium';
       const video = shareView(b.page).locator('video');
       if (pip) {
+        // RTP counters can include the preview. PiP needs metadata on this video.
+        await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.videoWidth), { message: 'Bob’s watched video has loaded its picture' }).toBeGreaterThan(0);
         await shareView(b.page).getByRole('button', { name: 'Pop out', exact: true }).click();
         await expect.poll(() => video.evaluate((v) => document.pictureInPictureElement === v)).toBe(true);
         await video.evaluate((v) => { v.dataset.before = 'renewal'; });
@@ -718,10 +752,10 @@ test.describe('screen share with LiveKit', () => {
       // grant reaches the page after conchd's answer (issue #525).
       late.on = true;
       await vw.disable(dave);
-      await expect(voiceRegion(a.page)).toContainText('The voice room was renewed, and your share carried on in the new one.', { timeout: 30_000 });
+      await expect(voiceRegion(a.page), 'Alice resumes sharing after Dave is disabled').toContainText('The voice room was renewed, and your share carried on in the new one.', { timeout: 30_000 });
       await expect(voiceRegion(a.page)).toContainText('You are sharing your screen with sound.');
       expect(await picks(a.page), 'the picker is not opened again').toBe(1);
-      await expect(shareView(b.page)).toContainText('alice · LIVE', { timeout: 30_000 });
+      await expect(shareView(b.page), 'Bob still watches Alice after the room is renewed').toContainText('alice · LIVE', { timeout: 30_000 });
       await expect.poll(async () => (await inbound(b.page)).frames, { timeout: 30_000 }).toBeGreaterThan(10);
       const frames = (await inbound(b.page)).frames;
       await expect.poll(async () => (await inbound(b.page)).frames, { timeout: 15_000 }).toBeGreaterThan(frames);
@@ -739,15 +773,22 @@ test.describe('screen share with LiveKit', () => {
       // back; the capture is stopped. The viewer's page cannot tell that from
       // a renewal it waits out, so the view stays, reconnecting, until the
       // wait for the share runs out (resumeLimit; #1839), and then goes.
+      // Wait for Bob to be listed in the renewed room before Alice stops.
+      // That lets his page recognize an ordinary stop and end the old watch.
+      await expect(bobListed).toBeVisible();
+      const aliceSawStop = await observeShareText(a.page, 'Voice', 'You stopped sharing.');
       await voiceRegion(a.page).getByRole('button', { name: 'Stop sharing' }).click();
-      await expect(voiceRegion(a.page)).toContainText('You stopped sharing.');
+      await expect.poll(aliceSawStop, { message: 'Alice sees the stop-sharing notice' }).toBe(true);
+      await expect(shareView(b.page)).toHaveCount(0, { timeout: 15_000 });
       await joinVoice(e, 'Join voice');
       await share(e);
-      await expect(shareView(b.page)).toHaveCount(0, { timeout: 15_000 });
       await watching(b, 'erin');
       const middle = (await shareRows()).length;
+      // Outlast endingLimit while leaving ample slack before resumeLimit.
+      const reconnectHold = 10_000;
+      const bobKeptReconnecting = await observeShareText(b.page, 'Shared screen', 'erin · Reconnecting', reconnectHold);
       await vw.disable(erin);
-      await expect(shareView(b.page)).toContainText('erin · Reconnecting', { timeout: 30_000 });
+      await expect.poll(bobKeptReconnecting, { message: 'Bob’s player keeps showing Erin reconnecting for 10 seconds', timeout: 30_000 + reconnectHold }).toBe(true);
       await expect
         .poll(() => e.page.evaluate(() => (window as unknown as { __screen: MediaStream | null }).__screen?.getVideoTracks()[0]?.readyState ?? 'gone'), { timeout: 30_000 })
         .toBe('ended');
