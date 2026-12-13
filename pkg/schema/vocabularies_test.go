@@ -275,6 +275,16 @@ var validators = map[string]func(string) bool{
 	"PrivateCallState":  validOf[PrivateCallState](),
 	"PrivateCallReason": validOf[PrivateCallReason](),
 	"PrivateCallRole":   validOf[PrivateCallRole](),
+
+	// Chat message translation (issue #2835).
+	"TranslationMode":        validOf[TranslationMode](),
+	"TranslationMessageKind": validOf[TranslationMessageKind](),
+	"TranslationState":       validOf[TranslationState](),
+	"TranslationReason":      validOf[TranslationReason](),
+	"TranslationLocality":    validOf[TranslationLocality](),
+	"TranslationPartKind":    validOf[TranslationPartKind](),
+	"TranslationResetScope":  validOf[TranslationResetScope](),
+	"TranslationResetReason": validOf[TranslationResetReason](),
 }
 
 // namers is every …Names() func, by the type it names. TestVocabularies fails

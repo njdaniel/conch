@@ -1,0 +1,6 @@
+{
+  "schema": "conch.translation_reset.v1",
+  "scope": "channel",
+  "channel_id": 7,
+  "reason": "off"
+}

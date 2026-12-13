@@ -1,5 +1,7 @@
 package schema
 
+import "regexp"
+
 // Vocabularies is every closed vocabulary in this package: each string type
 // whose values are a fixed list, keyed by the type's Go name, with its values
 // in the order their constants are declared. cmd/schema-ts reads it to write
@@ -297,6 +299,47 @@ var Vocabularies = map[string][]string{
 		PrivateCallReasonJoinTimeout, PrivateCallReasonServerRestart,
 	),
 	"PrivateCallRole": values(PrivateCallRoleCaller, PrivateCallRoleCallee),
+
+	// Chat message translation (issue #2835, docs/design/chat-translation.md
+	// §4.5). Language tags are not a closed list (the provider's list is the
+	// server's), so they are checked by ValidLanguageTag below instead.
+	"TranslationMode":        values(TranslationModeAuto, TranslationModeExplicit),
+	"TranslationMessageKind": values(TranslationMessageChannel, TranslationMessageDM),
+	"TranslationState": values(
+		TranslationStateTranslated, TranslationStateSameLanguage, TranslationStateUncertain,
+		TranslationStateNoText, TranslationStateNotTranslatable, TranslationStateUnsupportedLanguage,
+		TranslationStatePending, TranslationStateFailed, TranslationStateTranslationOff,
+		TranslationStateRemoteNotAllowed, TranslationStateRateLimited, TranslationStateLimitReached,
+		TranslationStateNotFound,
+	),
+	"TranslationReason": values(
+		TranslationReasonMarkupLost, TranslationReasonProviderUnavailable, TranslationReasonProviderRedirect,
+		TranslationReasonProviderTimeout, TranslationReasonProviderError, TranslationReasonQueueFull,
+	),
+	"TranslationLocality": values(TranslationLocalitySelfHosted, TranslationLocalityHosted),
+	"TranslationPartKind": values(
+		TranslationPartText, TranslationPartLink, TranslationPartMention, TranslationPartEmoji,
+		TranslationPartCode, TranslationPartCodeBlock, TranslationPartSpoiler,
+	),
+	"TranslationResetScope":  values(TranslationResetServer, TranslationResetChannel, TranslationResetDM),
+	"TranslationResetReason": values(TranslationResetProviderChanged, TranslationResetOff),
+}
+
+// LanguageTagPattern is the BCP 47 subset Conch accepts as a language tag
+// (issue #2835, docs/design/chat-translation.md §4.5): a 2- or 3-letter
+// lowercase language, then optionally a title-case 4-letter script, then
+// optionally an uppercase 2-letter or 3-digit region, in canonical case:
+// "en", "fil", "zh-Hant", "pt-BR", "es-419", "sr-Latn-RS". Variants,
+// extensions and private use are refused. The server canonicalizes a
+// provider's codes into this form before listing them; the web client reads
+// the same pattern as LANGUAGE_TAG_PATTERN.
+const LanguageTagPattern = `^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$`
+
+var languageTagRE = regexp.MustCompile(LanguageTagPattern)
+
+// ValidLanguageTag reports whether tag is in the LanguageTagPattern subset.
+func ValidLanguageTag(tag string) bool {
+	return languageTagRE.MatchString(tag)
 }
 
 // values lists a vocabulary by its constants, so an entry above cannot hold a

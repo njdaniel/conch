@@ -35,7 +35,9 @@ import (
 //   - The recent-auth gate: a browser session of an operator needs a proof
 //     of password and code no older than ten minutes for every route of the
 //     re-authentication class (recentAuthRoutes, routes.go; review F8). A
-//     script credential is outside it (the S15 boundary).
+//     script credential is outside it (the S15 boundary). An operator's
+//     limited member link needs none (issue #2830): the gate defers that one
+//     route to its handler, which decides on the body.
 //
 // Every route here takes a code or a token, so each checks what
 // passwordRoute checks first: authentication on, HTTPS or loopback. Nothing
@@ -451,7 +453,9 @@ func writeSetupTokenInvalid(w http.ResponseWriter) {
 // that, from an operator, creates what the class covers, such as an invite,
 // which makes principals; a member's use is unaffected); or for anyone but
 // an owner (ADR-014 design §7.2: the audit export, which an owner read
-// without a proof before ADR-014 and still does).
+// without a proof before ADR-014 and still does); or as reauthOperators,
+// except that the gate cannot tell from the path what the body asks for, so
+// it hands the decision to the handler (reauthOperatorsUnlessLimited, below).
 type reauthRule int
 
 const (
@@ -460,7 +464,33 @@ const (
 	reauthOnOthers
 	reauthOperators
 	reauthNonOwners
+	// reauthOperatorsUnlessLimited is reauthOperators for a route whose
+	// handler lets an operator's session with no proof make a limited thing
+	// (issue #2830: POST /v2/invites, a limited member link). Where the gate
+	// would refuse, it passes the request on marked proofDeferred instead,
+	// and the handler holds the decoded request to the limit itself,
+	// answering reauth_required for anything else. It fails closed: the gate
+	// defers only on a route of proofDeferringRoutes, whose handler is known
+	// to read the mark, and refuses as reauthOperators anywhere else.
+	reauthOperatorsUnlessLimited
 )
+
+// proofDeferringRoutes are the routes whose handler reads proofDeferred and
+// refuses what needs a proof (handleCreateMemberLink). A route carries
+// reauthOperatorsUnlessLimited only if it is here (TestRecentAuthClass).
+var proofDeferringRoutes = map[string]bool{
+	"POST /v2/invites": true,
+}
+
+type proofDeferredKey struct{}
+
+// proofDeferred reports whether the recent-auth gate passed this request on
+// without a proof, under reauthOperatorsUnlessLimited: the handler must then
+// make only what needs none, and refuse the rest with denyRecentAuth.
+func proofDeferred(ctx context.Context) bool {
+	v, ok := ctx.Value(proofDeferredKey{}).(bool)
+	return ok && v
+}
 
 type requestCredentialKey struct{}
 
@@ -499,7 +529,7 @@ func (s *Server) recentAuthGate(rule reauthRule, next http.Handler) http.Handler
 				next.ServeHTTP(w, r)
 				return
 			}
-		case reauthOperators:
+		case reauthOperators, reauthOperatorsUnlessLimited:
 			if !isOperator(caller) {
 				next.ServeHTTP(w, r)
 				return
@@ -517,6 +547,12 @@ func (s *Server) recentAuthGate(rule reauthRule, next http.Handler) http.Handler
 		// door's dispatch; its compensating control is the approval gate.
 		if !cred.Session || caller.Kind == store.PrincipalAgent || (cred.RecentAuthUntil != nil && s.now().Before(*cred.RecentAuthUntil)) {
 			next.ServeHTTP(w, r)
+			return
+		}
+		// An operator's browser session with no proof, on a route whose
+		// handler decides from the body (issue #2830): passed on, marked.
+		if rule == reauthOperatorsUnlessLimited && proofDeferringRoutes[r.Pattern] {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), proofDeferredKey{}, true)))
 			return
 		}
 		s.denyRecentAuth(w, r, caller)

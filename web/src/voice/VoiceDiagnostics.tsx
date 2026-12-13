@@ -43,7 +43,7 @@ function VoiceDiagnosticsReadout({ client, participants = [], sharing, watched, 
     <>
       <section aria-label="Call quality">
         <h3>Call quality</h3>
-        {desktop ? <p className="hint">Call quality from the desktop voice needs a newer helper</p> : participants.length === 0 ? (
+        {desktop ? <p className="hint">Call quality isn’t shown in the desktop app yet</p> : participants.length === 0 ? (
           <p className="hint">No remote participants.</p>
         ) : (
           <ul>

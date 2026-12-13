@@ -300,12 +300,13 @@ pub fn write_attach(out: &mut impl Write, nonce: &Secret) -> Result<(), Error> {
 
 /// Everything before the session for `--events-pipe path`, in this order: the path is
 /// absolute; the nonce is there and well formed; the socket and its directory are as they
-/// must be; the connection is made; the attach line is written. The first thing to fail is
-/// the error, and nothing after it was done.
+/// must be; the connection is made; the attach line is written; the write timeout is cleared.
+/// The first thing to fail is the error, and nothing after it was done.
 ///
 /// # Errors
 ///
 /// [`Error::Attach`] with the reason, which never repeats the nonce.
+/// On macOS, clearing `SO_SNDTIMEO` can return `EINVAL` if the owner has closed the socket.
 #[cfg(unix)]
 pub fn attach(
     path: &Path,
@@ -328,7 +329,7 @@ pub fn attach(
     // (`managed::Events`), not the helper.
     events
         .set_write_timeout(None)
-        .map_err(|_| Error::Attach("attach not written"))?;
+        .map_err(|_| Error::Attach("attach timeout not cleared"))?;
     let end = events
         .try_clone()
         .map_err(|_| Error::Attach("cannot read"))?;
@@ -1489,11 +1490,13 @@ mod tests {
 
     #[test]
     fn attach_attaches_with_the_line_first_and_hands_back_both_handles() {
+        const READ_TIMEOUT: Option<Duration> = Some(Duration::from_secs(5));
         let fixture = fixture();
         let scrubber = Scrubber::new();
         let socket = fixture.socket.clone();
         let owner = std::thread::spawn(move || {
             let (mut peer, _) = fixture.listener.accept().unwrap();
+            peer.set_read_timeout(READ_TIMEOUT).unwrap();
             let mut got = Vec::new();
             let mut byte = [0_u8; 1];
             while peer.read(&mut byte).unwrap() == 1 {
@@ -1502,12 +1505,25 @@ mod tests {
                     break;
                 }
             }
-            got
+            // Keep the peer alive through attach's write timeout reset on macOS.
+            (peer, got)
         });
-        let endpoint = attach(&socket, &environment(Some(FAKE)), &scrubber).unwrap();
-        let got = owner.join().unwrap();
+        let Endpoint {
+            mut events,
+            mut end,
+        } = attach(&socket, &environment(Some(FAKE)), &scrubber).unwrap();
+        const HELLO: &[u8] = b"{\"kind\":\"hello\"}\n";
+        events.write_all(HELLO).unwrap();
+        let (mut peer, got) = owner.join().unwrap();
+        assert_eq!(got.last(), Some(&b'\n'));
         assert!(parse_attached(&got[..got.len() - 1]).unwrap().matches(FAKE));
-        drop(endpoint);
+
+        let mut next = [0; HELLO.len()];
+        peer.read_exact(&mut next).unwrap();
+        assert_eq!(&next, HELLO);
+        end.set_read_timeout(READ_TIMEOUT).unwrap();
+        drop(peer);
+        assert_eq!(end.read(&mut [0]).unwrap(), 0);
     }
 
     #[test]

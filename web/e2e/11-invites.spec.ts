@@ -325,7 +325,8 @@ test('A8 a member whose right to make links is off is told why and offered no fo
 
 // The operator's panel, at phone size, where the lobby fits the screen (issue
 // #467): "Never expires" is offered to operators alone, the default is the
-// server's 7 days, and the panel fits with every control an operator gets. The
+// server's 7 days capped at 5 people (a limited link, which needs no password,
+// issue #2830), and the panel fits with every control an operator gets. The
 // test does not sign out: that would revoke the world's operator credential.
 test('A8 an operator makes a link with its defaults and one that never expires, and closes them', async ({ meet, world }) => {
   const operatorId = await principalId(world, world.tokens.operator);
@@ -340,20 +341,20 @@ test('A8 an operator makes a link with its defaults and one that never expires, 
   await panel.getByRole('button', { name: 'Invite someone' }).click();
   await expect(panel.getByRole('combobox')).toHaveValue('7 days');
   await expect(panel.getByRole('combobox').locator('option')).toHaveText(['1 day', '7 days', '30 days', 'Never expires']);
-  await expect(panel.getByRole('checkbox', { name: 'Limit the number of people' })).not.toBeChecked();
-  // With a cap's field shown too, then without it again.
-  await panel.getByRole('checkbox', { name: 'Limit the number of people' }).check();
+  // An operator starts on a limited link: capped, at 5 people, with the
+  // cap's field shown.
+  await expect(panel.getByRole('checkbox', { name: 'Limit the number of people' })).toBeChecked();
   await expect(panel.getByRole('spinbutton')).toBeVisible();
+  await expect(panel.getByRole('spinbutton')).toHaveValue('5');
   await expectFits(page, "the operator's link form");
-  await panel.getByRole('checkbox', { name: 'Limit the number of people' }).uncheck();
   const before = Date.now();
   await panel.getByRole('button', { name: 'Make link' }).click();
   await expect(panel.getByRole('textbox', { name: 'Invite link' })).toBeVisible();
 
-  // What the server made: uncapped, a week long.
+  // What the server made: capped at 5, a week long.
   const first = (await memberLinksOf(world, world.tokens.operator)).filter((i) => i.created_by === operatorId)[0];
   if (first === undefined) throw new Error('the operator has no member link');
-  expect(first.max_uses).toBeUndefined();
+  expect(first.max_uses).toBe(5);
   const lifetime = Date.parse(first.expires_at ?? '') - before;
   expect(lifetime).toBeGreaterThan(7 * 24 * 60 * 60 * 1000 - 60_000);
   expect(lifetime).toBeLessThan(7 * 24 * 60 * 60 * 1000 + 60_000);

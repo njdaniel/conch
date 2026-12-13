@@ -23,7 +23,7 @@ import { history, post, reply } from '../api';
 import { toneFile } from '../tone';
 import {
   accountPassword, closeAll, credentialField, drawDesktopRail, drawDesktopStrip, expect, messages, openChannel, openCommunityMembers, rememberPushToTalk,
-  say, showView, signInWithPassword, test,
+  say, showView, signIn, signInWithPassword, test,
 } from '../fixtures';
 import { enter, inbound, joinVoice, keepConnections, leave, leaveVoice, type Someone } from '../people';
 import { dockerAvailable, startVoiceWorld, watchPage, type Member, type VoiceWorld } from '../voice-world';
@@ -1125,6 +1125,18 @@ test('capture the public download flow', async ({ meet, world }, info) => {
           shots.push({ step: state, person, size, file, note });
         });
       }
+      await step(`download-settings (${person})`, async () => {
+        await signIn(page, world, world.tokens.browser, 'browser-test');
+        await page.getByRole('button', { name: /^Settings(?:, signed in as .+)?$/ }).click();
+        const drawer = settings(page);
+        await expect(drawer.getByRole('region', { name: 'Account', exact: true })).toBeVisible();
+        // Wait for health to settle on both the before and after builds.
+        await drawer.locator('.version').waitFor({ state: 'attached' });
+        await settle(page);
+        const file = `download-settings-${person}.png`;
+        await page.screenshot({ path: join(out, file), fullPage: true });
+        shots.push({ step: 'download-settings', person, size, file, note: 'Signed-in browser at the top of Settings.' });
+      });
     });
   }
   writeFileSync(join(out, 'download-manifest.json'), `${JSON.stringify({ shots, failures }, null, 2)}\n`);
