@@ -253,13 +253,18 @@ test.describe('screen share with LiveKit', () => {
       await joinVoice(a, 'Join voice');
       await share(a);
       await joinVoice(b, 'Watch only');
-      await watching(b);
+      await test.step('Receive live screen video and audio', () => watching(b));
       const before = { microphone: await micAsks(b.page), picker: await picks(b.page) };
       const view = shareView(b.page);
+      const video = view.locator('video');
       await view.getByLabel('Share volume', { exact: true }).fill('0.3');
-      await view.getByRole('button', { name: 'Mute share', exact: true }).click();
+      // Playback can take long enough for the controls to fade. Keyboard
+      // activation works even when the row no longer receives pointer events.
+      await view.getByRole('button', { name: 'Mute share', exact: true }).press('Enter');
+      // RTP counters include the preview. PiP needs metadata on this video.
+      await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.videoWidth), { message: 'the watched video has loaded its picture' }).toBeGreaterThan(0);
       await view.getByRole('button', { name: 'Pop out', exact: true }).click();
-      await expect.poll(() => view.locator('video').evaluate((v) => document.pictureInPictureElement === v)).toBe(true);
+      await expect.poll(() => video.evaluate((v) => document.pictureInPictureElement === v), { message: 'Pop out opens PiP for the watched video' }).toBe(true);
       await expect(view.getByRole('button', { name: 'Return to stage', pressed: true })).toBeVisible();
       await expect(view.locator('audio')).toHaveJSProperty('volume', 0.3);
       await expect(view.locator('audio')).toHaveJSProperty('muted', true);
@@ -269,17 +274,17 @@ test.describe('screen share with LiveKit', () => {
       // Closing the PiP window puts the picture back on the stage, still
       // playing, in the same video element.
       await view.getByRole('button', { name: 'Return to stage', exact: true }).click();
-      await expect.poll(() => b.page.evaluate(() => document.pictureInPictureElement === null)).toBe(true);
+      await expect.poll(() => b.page.evaluate(() => document.pictureInPictureElement === null), { message: 'Return to stage closes PiP' }).toBe(true);
       await expect(view.getByRole('button', { name: 'Pop out', pressed: false })).toBeVisible();
-      await expect(view.locator('video')).toHaveCount(1);
+      await expect(video).toHaveCount(1);
       const back = (await inbound(b.page)).frames;
       await expect.poll(async () => (await inbound(b.page)).frames).toBeGreaterThan(back);
       // Popped out again, Stop watching closes it.
       await view.getByRole('button', { name: 'Pop out', exact: true }).click();
-      await expect.poll(() => view.locator('video').evaluate((v) => document.pictureInPictureElement === v)).toBe(true);
+      await expect.poll(() => video.evaluate((v) => document.pictureInPictureElement === v), { message: 'Pop out reopens PiP for the watched video' }).toBe(true);
       expect({ microphone: await micAsks(b.page), picker: await picks(b.page) }).toEqual(before);
       await view.getByRole('button', { name: 'Stop watching', exact: true }).click();
-      await expect.poll(() => b.page.evaluate(() => document.pictureInPictureElement === null)).toBe(true);
+      await expect.poll(() => b.page.evaluate(() => document.pictureInPictureElement === null), { message: 'Stop watching closes PiP' }).toBe(true);
       await expect(view).toHaveCount(0);
       await expectClean(b);
     } finally {
