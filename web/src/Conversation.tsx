@@ -126,7 +126,7 @@ export function MessageLine({
   // one. On screen the header reads name, identity marks, time, audience.
   return (
     <>
-      <Avatar id={authorId} name={author} avatar={avatar} />
+      <Avatar id={authorId} name={author} avatar={avatar} agent={person?.kind === 'agent'} />
       <div className="msg-head">
         {badge === null ? null : <span className="audience">{badge} </span>}
         <time dateTime={at} title={dateTimeOf(at)}>{clock(at)}</time> {interactive ? <ProfileCard id={authorId} person={person} avatar={avatar} viewer={viewer} name={author} className="author" onDisappear={onCardDisappear} /> : <span className="author">{author}</span>}

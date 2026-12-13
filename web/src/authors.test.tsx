@@ -124,11 +124,17 @@ describe('author identity marks', () => {
     return found;
   };
 
-  it('marks an agent author in the TUI text order', () => {
-    render(view([by(1, 3)], new Map([[3, { name: 'bot', kind: 'agent' }]])));
+  it('marks only agent avatars and keeps the Agent badge in the TUI text order (#2713)', () => {
+    const people = new Map<number, Person>([...members, [3, { name: 'bot', kind: 'agent' }]]);
+    render(view([by(1, 3), by(2, 2)], people));
     const head = header('from 3');
-    expect(head.querySelector('[data-identity="agent"]')).not.toBeNull();
+    expect(head.querySelector('.identity-agent .identity-label')?.textContent).toBe('agent');
     expect(head.textContent).toMatch(/^\d{2}:\d{2} bot \[agent\]: $/);
+    expect(head.parentElement?.querySelector('.avatar[aria-hidden="true"] > .agent-avatar-marker')).not.toBeNull();
+
+    const human = header('from 2');
+    expect(human.querySelector('.identity-agent')).toBeNull();
+    expect(human.parentElement?.querySelector('.agent-avatar-marker')).toBeNull();
   });
 
   it('marks a manager author only when the people map carries manages', () => {

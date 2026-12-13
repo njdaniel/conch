@@ -106,6 +106,25 @@ async function expectOnScreen(page: Page, element: Locator, what: string): Promi
   expect(box.y + box.height, where).toBeLessThanOrEqual(screen.height);
 }
 
+// The agent marker fits inside the avatar and clears its initial (#2713).
+async function expectAgentAvatar(row: Locator): Promise<void> {
+  const avatar = row.locator('.agent-avatar');
+  const marker = avatar.locator('.agent-avatar-marker');
+  const initial = avatar.locator('.agent-avatar-initial');
+  await expect(marker).toBeVisible();
+  await expect(initial).toBeVisible();
+  await expect(mark(row, 'agent')).toHaveCSS('border-radius', '0px');
+  const bounds = await avatar.boundingBox();
+  const diamond = await marker.boundingBox();
+  const glyph = await initial.boundingBox();
+  if (bounds === null || diamond === null || glyph === null) throw new Error('The agent avatar, marker or initial has no box');
+  expect(diamond.x).toBeGreaterThanOrEqual(bounds.x);
+  expect(diamond.y).toBeGreaterThanOrEqual(bounds.y);
+  expect(diamond.x + diamond.width).toBeLessThanOrEqual(bounds.x + bounds.width);
+  expect(diamond.y + diamond.height).toBeLessThanOrEqual(bounds.y + bounds.height);
+  expect(diamond.y + diamond.height, 'the marker clears the top of the initial').toBeLessThanOrEqual(glyph.y);
+}
+
 // Scenario 5 applies to every context each scenario opens, not to an empty page
 // of its own. The meet fixture separately checks every page for credentials.
 function expectClean(pages: readonly WatchedPage[]): void {
@@ -131,12 +150,15 @@ test('1: a plain member sees Agent but not Owner; the owner sees Owner in the co
     await signIn(memberContext.page, world, member.token, member.name);
     await openChannel(memberContext.page, 'general');
     await openMembers(memberContext.page);
-    await expect(mark(messageRow(memberContext.page, agentMessageId), 'agent')).toBeVisible();
+    await expectAgentAvatar(messageRow(memberContext.page, agentMessageId));
     await expect(mark(channelRow(memberContext.page, 'worker-test'), 'agent')).toBeVisible();
-    await expect(mark(agentRow(memberContext.page, 'worker-test'), 'agent')).toBeVisible();
-    await expect(agentRow(memberContext.page, 'worker-test').locator('.avatar')).toBeVisible();
+    const channelAgent = agentRow(memberContext.page, 'worker-test');
+    await expect(channelAgent.locator('.agent-avatar-initial')).toHaveAttribute('data-initial', 'W');
+    await expect(channelAgent.locator('.agent-avatar')).toHaveCSS('width', '28px');
+    await expectAgentAvatar(channelAgent);
     await openCommunityMembers(memberContext.page);
     await expect(mark(communityRow(memberContext.page, 'worker-test'), 'agent')).toBeVisible();
+    await expectAgentAvatar(communityRow(memberContext.page, 'worker-test'));
     for (const row of [messageRow(memberContext.page, ownerMessage.id), channelRow(memberContext.page, owner.name), communityRow(memberContext.page, owner.name)]) {
       await expect(mark(row, 'owner')).toHaveCount(0);
     }
@@ -257,6 +279,7 @@ test('4: at 390×844 marks keep the message menu on screen and author text keeps
 
     const agent = messageRow(page, agentMessageId);
     await expect(mark(agent, 'agent')).toBeVisible();
+    await expectAgentAvatar(agent);
     const text = (await agent.locator('.msg-head').textContent())?.replace(/\s+/g, ' ').trim();
     expect(text).toMatch(/^\d{2}:\d{2} worker-test \[agent\]:$/);
     const ownRow = messageRow(page, own.id);

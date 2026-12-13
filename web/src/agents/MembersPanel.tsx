@@ -100,7 +100,7 @@ function AgentRow({ entry, approval, lastPost, expanded, onToggle, sessionRuns, 
         ) : null
       }
     >
-      <Avatar id={entry.id} name={entry.name} avatar={member?.avatar_sha256} />
+      <Avatar id={entry.id} name={entry.name} avatar={member?.avatar_sha256} agent />
       <button type="button" className="quiet agent-session-toggle" aria-label={`${expanded ? 'Hide' : 'Show'} sessions for ${entry.name}`} aria-expanded={expanded} onClick={onToggle}>
         <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
       </button>

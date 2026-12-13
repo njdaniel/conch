@@ -299,6 +299,17 @@ describe('the preview', () => {
   describe('identity marks', () => {
     const marksOf = (row: HTMLElement) => Array.from(row.querySelectorAll('[data-identity]')).map((m) => m.getAttribute('data-identity'));
 
+    it('marks agent avatars in both preview member lists (#2713)', async () => {
+      world.previewDirectory = [person(2, 'alice'), person(4, 'builder', { kind: 'agent' })];
+      world.previewMembers = [member(2, 'alice'), { ...member(4, 'builder'), kind: 'agent' }];
+      await previewAlice();
+      for (const name of ['Channel members', 'Community members']) {
+        const region = await screen.findByRole('region', { name });
+        expect(rowOf(region, 'builder').querySelector('.agent-avatar[aria-hidden="true"] > .agent-avatar-marker')).not.toBeNull();
+        expect(rowOf(region, 'alice').querySelector('.agent-avatar-marker')).toBeNull();
+      }
+    });
+
     it('draws no Owner and no Operator the previewed payloads do not carry, whatever the administrator is', async () => {
       // The administrator (owner, operator) is the signed-in person; the
       // previewed rows omit owner and role altogether.

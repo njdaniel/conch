@@ -136,15 +136,17 @@ export function PrivateMark() {
   );
 }
 
-// A person's picture or initial in a coloured circle. The letter comes from CSS
-// (attr(data-initial)), so it is in no text a test or a screen reader reads:
-// the name beside it is.
-export function Avatar({ id, name, avatar }: { readonly id: number; readonly name: string; readonly avatar?: string | null }) {
+// A person's picture or initial in a coloured circle. CSS reads the initial
+// from data-initial, including on the element positioned below the agent
+// marker. Screen readers read the name beside the avatar.
+export function Avatar({ id, name, avatar, agent = false }: { readonly id: number; readonly name: string; readonly avatar?: string | null; readonly agent?: boolean }) {
   const url = useAvatar(id, avatar);
   const initial = Array.from(name.trim())[0]?.toUpperCase() ?? '?';
   return (
-    <span className={`avatar hue-${String(Math.abs(id) % 6)}`} data-initial={url === null ? initial : undefined} aria-hidden="true">
+    <span className={`avatar hue-${String(Math.abs(id) % 6)}${agent ? ' agent-avatar' : ''}`} data-initial={url === null ? initial : undefined} aria-hidden="true">
       {url !== null && avatar ? <img src={url} alt="" onError={() => { rejectAvatar(id, avatar, url); }} /> : null}
+      {agent && url === null ? <span className="agent-avatar-initial" data-initial={initial} /> : null}
+      {agent ? <span className="agent-avatar-marker" /> : null}
     </span>
   );
 }

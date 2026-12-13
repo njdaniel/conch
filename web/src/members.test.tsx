@@ -362,6 +362,23 @@ describe('administration controls', () => {
 });
 
 describe('identity marks', () => {
+  it('marks only agent avatars in the community member rows (#2713)', async () => {
+    vi.mocked(api.directoryMembers).mockResolvedValue({
+      ok: true,
+      value: { members: [
+        { id: 3, name: 'avery', kind: 'human', created_at: at },
+        { id: 4, name: 'bot', kind: 'agent', created_at: at },
+      ] },
+    });
+    render(<CommunityMembers viewer={2} channelIds="1" onUnauthorized={onUnauthorized} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Community members' }));
+    await screen.findByRole('button', { name: 'bot' });
+
+    expect(row('bot').querySelector('.identity-agent .identity-label')?.textContent).toBe('Agent');
+    expect(row('bot').querySelector('.avatar[aria-hidden="true"] > .agent-avatar-marker')).not.toBeNull();
+    expect(row('avery').querySelector('.identity-agent, .agent-avatar-marker')).toBeNull();
+  });
+
   it('groups presence and badges beside the profile control so they can wrap together', () => {
     draw(props('operator'));
     const person = within(row('avery'));
