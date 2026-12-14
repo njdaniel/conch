@@ -679,7 +679,7 @@ var reauthDecisions = map[string]reauthDecision{
 	"DELETE /v1/dms/{conversation}/messages/{message}":                                     {reauthNone, "a person removes their own direct message, with no grant"},
 	"POST /v1/dms/{conversation}/files":                                                    {reauthNone, "a person uploads a file to their own conversation (issue #2023), with no grant"},
 	"POST /v1/approvals":                                                                   {reauthNone, "an approval request (approval-path, unchanged)"},
-	"POST /v1/approvals/{id}/decisions":                                                    {reauthNone, "a decision; the store checks proof for a kept sign-in deciding a gated action"},
+	"POST /v1/approvals/{id}/decisions":                                                    {reauthNone, "a decision; the store checks proof for a kept sign-in deciding any approval (issue #2855)"},
 }
 
 func TestRecentAuthClass(t *testing.T) {

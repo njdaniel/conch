@@ -292,25 +292,25 @@ func TestApprovalGateRegistryKeepsDecisions(t *testing.T) {
 		{name: "the requester decides their own ordinary approval", decide: func(t *testing.T, f *aiAdminFixture) (bool, error) {
 			f.seatDecider(t, f.alice.ID)
 			a := f.ordinaryApproval(t, f.alice.ID)
-			_, res, err := f.s.CastMemberDecision(ctx, a.ID, f.alice.ID, "yes", "mine")
+			_, res, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), a.ID, f.alice.ID, "yes", "mine")
 			return res != nil, err
 		}},
 		{name: "a member without any catalog permission decides an ordinary approval", decide: func(t *testing.T, f *aiAdminFixture) (bool, error) {
 			f.seatDecider(t, f.alice.ID)
 			a := f.ordinaryApproval(t, f.op.ID)
-			_, res, err := f.s.CastMemberDecision(ctx, a.ID, f.alice.ID, "yes", "ok")
+			_, res, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), a.ID, f.alice.ID, "yes", "ok")
 			return res != nil, err
 		}},
 		{name: "a gated approval still needs its permission", wantErr: ErrDecisionNeedsPermission, decide: func(t *testing.T, f *aiAdminFixture) (bool, error) {
 			f.seatDecider(t, f.alice.ID)
 			a := f.gatedApproval(t, f.agent.ID, 1)
-			_, res, err := f.s.CastMemberDecision(ctx, a.ID, f.alice.ID, "run", "x")
+			_, res, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), a.ID, f.alice.ID, "run", "x")
 			return res != nil, err
 		}},
 		{name: "a gated approval resolves for a holder", decide: func(t *testing.T, f *aiAdminFixture) (bool, error) {
 			f.seatDecider(t, f.op.ID)
 			a := f.gatedApproval(t, f.agent.ID, 1)
-			_, res, err := f.s.CastMemberDecision(ctx, a.ID, f.op.ID, "run", "x")
+			_, res, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), a.ID, f.op.ID, "run", "x")
 			return res != nil, err
 		}},
 	}
@@ -413,7 +413,7 @@ func TestApprovalGateDecisionTimeFallback(t *testing.T) {
 			// Even the owner is refused: an unregistered gate names no
 			// permission anyone could hold. Repeated attempts write one row.
 			for range 3 {
-				if _, _, err := f.s.CastMemberDecision(ctx, linked.ID, f.owner.ID, "yes", "x"); !errors.Is(err, ErrDecisionNeedsPermission) {
+				if _, _, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), linked.ID, f.owner.ID, "yes", "x"); !errors.Is(err, ErrDecisionNeedsPermission) {
 					t.Fatalf("decision on the linked approval: err = %v, want ErrDecisionNeedsPermission", err)
 				}
 			}
@@ -446,7 +446,7 @@ func TestApprovalGateDecisionTimeFallback(t *testing.T) {
 				t.Errorf("decision_cast rows for the refused decision = %d, %v; want none", decisions, err)
 			}
 
-			if _, res, err := f.s.CastMemberDecision(ctx, unlinked.ID, f.owner.ID, "yes", "x"); err != nil || res == nil {
+			if _, res, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), unlinked.ID, f.owner.ID, "yes", "x"); err != nil || res == nil {
 				t.Fatalf("decision on an approval the table does not link: res = %v, err = %v; want resolved", res, err)
 			}
 		})
