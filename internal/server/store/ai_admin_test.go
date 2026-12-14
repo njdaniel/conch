@@ -347,14 +347,14 @@ func TestAgentDecisionNeverCounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.s.CastMemberDecision(ctx, a.ID, f.agent.ID, "approve", "self"); !errors.Is(err, ErrNoDecideRight) {
+	if _, _, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), a.ID, f.agent.ID, "approve", "self"); !errors.Is(err, ErrNoDecideRight) {
 		t.Fatalf("the agent deciding its own approval: err = %v, want ErrNoDecideRight", err)
 	}
 	// A decision row of the agent's, written raw, must not count either.
 	if _, err := f.s.db.Exec("INSERT INTO approval_decisions (approval_id, principal_id, option_id, reason, created_at) VALUES (?, ?, 'approve', 'raw', ?)", a.ID, f.agent.ID, now.UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
-	_, res, err := f.s.CastMemberDecision(ctx, a.ID, f.owner.ID, "approve", "ok")
+	_, res, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), a.ID, f.owner.ID, "approve", "ok")
 	if err != nil {
 		t.Fatal(err)
 	}

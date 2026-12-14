@@ -115,7 +115,7 @@ func TestCastMemberDecisionChecksTheRightInTheTransaction(t *testing.T) {
 			if err := tc.before(f); err != nil {
 				t.Fatal(err)
 			}
-			_, r, err := f.s.CastMemberDecision(ctx, f.approvalID, f.ann.ID, "approve", "ok")
+			_, r, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), f.approvalID, f.ann.ID, "approve", "ok")
 			if !errors.Is(err, tc.want) || r != nil {
 				t.Fatalf("decision = %v, %v; want %v", r, err, tc.want)
 			}
@@ -155,7 +155,7 @@ func TestCastMemberDecisionCountsOnlyCurrentHolders(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newDecideFixture(t, 2)
-			if _, r, err := f.s.CastMemberDecision(ctx, f.approvalID, f.ann.ID, "approve", "yes"); err != nil || r != nil {
+			if _, r, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), f.approvalID, f.ann.ID, "approve", "yes"); err != nil || r != nil {
 				t.Fatalf("ann = %v, %v", r, err)
 			}
 			if err := tc.lose(f); err != nil {
@@ -164,10 +164,10 @@ func TestCastMemberDecisionCountsOnlyCurrentHolders(t *testing.T) {
 			if a, err := f.s.ApprovalByID(ctx, f.approvalID); err != nil || a.State != schema.ApprovalStatePending {
 				t.Fatalf("after ann lost the right approval = %+v, %v; want pending", a, err)
 			}
-			if _, r, err := f.s.CastMemberDecision(ctx, f.approvalID, f.bob.ID, "approve", "yes"); err != nil || r != nil {
+			if _, r, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), f.approvalID, f.bob.ID, "approve", "yes"); err != nil || r != nil {
 				t.Fatalf("bob = %v, %v; want pending, ann's decision no longer counts", r, err)
 			}
-			_, r, err := f.s.CastMemberDecision(ctx, f.approvalID, f.cy.ID, "approve", "yes")
+			_, r, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), f.approvalID, f.cy.ID, "approve", "yes")
 			if err != nil || r == nil {
 				t.Fatalf("cy = %v, %v; want the resolution", r, err)
 			}
@@ -213,16 +213,16 @@ func TestCastDecisionWithoutAuthenticationCountsEveryDecision(t *testing.T) {
 func TestBannedDeciderNoLongerCountsTowardQuorum(t *testing.T) {
 	ctx := context.Background()
 	f := newDecideFixture(t, 2)
-	if _, r, err := f.s.CastMemberDecision(ctx, f.approvalID, f.ann.ID, "approve", "ok"); err != nil || r != nil {
+	if _, r, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), f.approvalID, f.ann.ID, "approve", "ok"); err != nil || r != nil {
 		t.Fatalf("ann's decision = %v, %v; want recorded and unresolved", r, err)
 	}
 	if _, err := f.s.BanChannelMember(ctx, "system", f.channelID, f.ann.ID, 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, r, err := f.s.CastMemberDecision(ctx, f.approvalID, f.bob.ID, "approve", "ok"); err != nil || r != nil {
+	if _, r, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), f.approvalID, f.bob.ID, "approve", "ok"); err != nil || r != nil {
 		t.Fatalf("bob's decision = %v, %v; want unresolved, ann no longer counting", r, err)
 	}
-	if _, r, err := f.s.CastMemberDecision(ctx, f.approvalID, f.cy.ID, "approve", "ok"); err != nil || r == nil {
+	if _, r, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), f.approvalID, f.cy.ID, "approve", "ok"); err != nil || r == nil {
 		t.Fatalf("cy's decision = %v, %v; want the quorum of bob and cy met", r, err)
 	}
 }
