@@ -1,6 +1,6 @@
 # Draft: ADR-022: Desktop updates: an offline-signed channel feed, a signed APT repository, and in-app installs once signed
 
-- **Status:** Draft for Nick, 2026-12-14. **Revised the same day** after the independent security review (verdict CHANGES; must-fix 1–10 addressed), and **again** after its re-review (must-fix 1–3: custody, time fields, the derivation invariant). **Not accepted.** It takes effect only when Nick moves it to `docs/adr/ADR-022-desktop-updates.md` and merges that PR. Until then the manual-only policy below stands, and no key, account, hosting, workflow or release changes.
+- **Status:** Draft for Nick, 2026-12-14. **Revised the same day** after the independent security review (verdict CHANGES; must-fix 1–10 addressed), **again** after its re-review (must-fix 1–3: custody, time fields, the derivation invariant), and after a third pass (custody: a clean signing environment). **Not accepted.** It takes effect only when Nick moves it to `docs/adr/ADR-022-desktop-updates.md` and merges that PR. Until then the manual-only policy below stands, and no key, account, hosting, workflow or release changes.
 - **Goes in its own PR,** separate from the design document, so Nick reviews the ADR text on its own.
 - **Decider:** Nick (Tier-H). Releases, keys, purchases, new dependencies and schema versions are his (ADR-000; CLAUDE.md).
 - **Proposal:** #2896, under the epic #2895 (Nick's request of 2026-12-14).
@@ -45,18 +45,22 @@ The PR that accepts this ADR adds a header note to each of those documents point
 
 3. **The trust root: offline-signed channel feeds, under a custody property.**
    - **The feed.** Each component, channel and platform has a feed (a `pkg/schema` type, `UpdateFeed` v1, through the `schema-change` skill). It lists the recent releases with asset name, SHA-256, size, app and helper version and the compatible server list, and carries `component`, `channel`, `platform`, `issued_at` and `expires_at`.
-   - **The signature.** It is a list of Ed25519 signatures over a domain-separated message (`conch-update-feed-v1`, a zero byte, the exact bytes), so keys rotate without stranding installs. The update keys sign nothing else.
+   - **The signature.** It is a list of Ed25519 signatures over a domain-separated digest, `conch-update-feed-v1` || `0x00` || SHA-256(feed bytes), fixed before v1 freezes because token applets sign digests, so keys rotate without stranding installs. The update keys sign nothing else.
    - **Custody is a property:**
      - (a) no private update or APT key is readable by the OS account that agents, CI or any automated tool run as;
      - (b) each signature needs Nick's physical act at the moment of signing;
      - (c) the signing step runs code agents cannot modify and shows Nick what he signs.
 
    - **How custody is met is Nick's choice** (design Q2). On his workstation the account agents run as has routes to root (`sudo`, `docker`, `libvirt`), so a separate software-key account there does **not** meet (a). Software keys are acceptable only where that account has no route to root: not in `sudo`, `docker`, `libvirt`, `lxd` or `disk`, and no root-capable password typed where it can observe.
-   - **Recommended: hardware touch tokens for all four keys** (feed primary and backup, both APT keys), on at least two tokens, one kept off-site.
-     - Each signature is a physical touch.
-     - Signing is entered at a console login, never `su` from a desktop terminal.
-     - No secret is ever passed on a command line.
-   - **The residual, stated plainly:** no key can be copied and nothing is signed without Nick, but a rooted workstation can still change what he signs at a ceremony. He therefore compares the `checksums.txt` digest **on a second device** (his phone) against the public release page before touching. A dedicated offline signing device, or agents running as their own account with no route to root, are the stronger alternatives.
+   - **Tokens on this workstation are not enough either.** Root controls both the screen and the bytes sent to a token, so it can show the real public digest and sign something else.
+   - **Recommended: a clean signing environment for every ceremony.**
+     - Boot the workstation from trusted read-only media (a verified live USB; no purchase), or use a dedicated offline device.
+     - The keys are on hardware tokens: all four keys, on at least two tokens, one kept off-site. Touch policy "fixed" ("always" on PIV), the admin PIN changed, keys generated on the token, the tokens used for nothing else and plugged in only at ceremonies.
+     - `update-sign` and its ledger live in that environment.
+     - Nick compares the digest it shows with the public release page **on his phone** before touching. In this environment that check is meaningful, and properties (a)–(c) hold.
+     - `update-sign --refresh` makes the 14-day APT re-sign a small offline step.
+   - **Alternative, an explicitly accepted risk: tokens on the workstation.** No key can be copied, but property (c) is not met: a rooted workstation can swap what is signed, and that is unmitigated. It is paired with an independent monitor that compares published `Packages` and feeds against the attested release assets and alerts Nick's phone. The monitor detects; it does not prevent.
+   - Agents running as their own account with no route to root is stronger for every option.
    - **Agent deny rules** cover the signing tool and its paths, as a second line only.
    - **`update-sign` is installed from the commit hash** Nick reads on the merged PR. Its changes are Nick's own merges.
    - **Three steps:**
@@ -66,7 +70,7 @@ The PR that accepts this ADR adds a header note to each of those documents point
        - its own ledger of earlier signed content;
        - its own clock.
 
-       It copies its inputs into its own storage and follows no symlinks. It sets every time field (`issued_at`, `expires_at`, `Date`, `Valid-Until`) itself, strictly greater than its ledger's last value, so a refresh needs no bundle.
+       It copies its inputs into its own storage and follows no symlinks. Its ledger is the last signed outputs, verified by signature before use. It sets every time field (`issued_at`, `expires_at`, `Date`, `Valid-Until`) itself, strictly greater than its ledger's last value, so a refresh needs no bundle.
      - `update-publish`: no key; it deploys atomically.
    - **Signing is the channel promotion.** An unsigned release stays a manual download.
    - **The keys:**
@@ -126,7 +130,7 @@ The PR that accepts this ADR adds a header note to each of those documents point
 
 - Accepting this ADR, and the `UpdateFeed` schema type.
 - The namespace commitment (Decision 12).
-- The custody choice and set-up (recommended: touch tokens for all four keys, about USD 110 to 220, not checked) and the key ceremony: two feed keys, two APT keys, the backup proven.
+- The custody choice and set-up (recommended: a clean signing environment, a verified read-only live USB or a dedicated offline device, with touch tokens for all four keys, about USD 110 to 220, not checked), and the key ceremony: two feed keys, two APT keys, the backup proven. If he chooses tokens on the workstation instead, his written acceptance of the unmitigated swap risk and the independent monitor.
 - The agent deny rules in settings.
 - The hosting account and its scoped credential. The recommendation is Cloudflare Pages at `updates.conchvoice.com`, preferably under a dedicated Cloudflare account because Pages tokens are account-wide (not checked).
 - Windows signing enrollment. The recommendation is Azure Artifact Signing Basic at USD 119.88 a year (`docs/design/windows-signing.md`, prices of 2026-11-12).
@@ -139,7 +143,7 @@ The PR that accepts this ADR adds a header note to each of those documents point
 - **Convenience.** On Linux, after one verified install, updates arrive through `apt` with the system's own updates. On Windows and macOS, after signing, through "Restart to update". After a server upgrade, testers are told which desktop matches it.
 - **Steps for Nick:**
   - one `update-sign` per release, plus a re-sign every 14 days for APT;
-  - a token touch each time, at a console login;
+  - booting the clean signing environment and a token touch each time;
   - comparing one digest on his phone with the release page.
 
   A release he does not sign is not offered to installed apps. A missed APT re-sign makes `apt update` report an error after 45 days; the expiry watch exists to prevent that.
