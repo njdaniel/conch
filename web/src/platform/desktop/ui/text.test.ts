@@ -1,25 +1,29 @@
 import { describe, expect, it } from 'vitest';
-import { railInitial, railName, releasesPage } from './text';
+import { railInitial, railName, serverReleaseLabel, upgradeLine, upgradeStatusLine } from './text';
 
-const releases = 'https://github.com/njdaniel/conch/releases';
-
-describe('releasesPage', () => {
-  it.each(['v1.2.3', 'v0.1.0-alpha.28'])('links to the release for %s', (version) => {
-    expect(releasesPage(version)).toBe(`${releases}/tag/${version}`);
+// Issue #2905: the unsupported server's row names a release only when main
+// found it; the address is main's, never built here.
+describe('serverReleaseLabel', () => {
+  it('leads with the release main found for the server', () => {
+    expect(serverReleaseLabel('v0.1.0-alpha.32')).toBe('Get Conch v0.1.0-alpha.32 for this server');
   });
 
-  it.each([
-    null,
-    'v0.0.0-dev',
-    'v1.2.3-dirty',
-    'dev-01877d5d419e-dirty',
-    'v0.1.0-alpha.27-1-g01877d5',
-    'v0.0.0-20261206000000-01877d5d419e',
-    'v01.2.3',
-    'v1.2.3-alpha..28',
-    'v1.2.3/../../releases',
-  ])('links to the releases list for %s', (version) => {
-    expect(releasesPage(version)).toBe(releases);
+  it('offers the releases list otherwise', () => {
+    expect(serverReleaseLabel(null)).toBe('Get the app release that matches this server');
+  });
+});
+
+describe('the upgrade lines', () => {
+  it('names the newest and, beside it, the server’s match', () => {
+    expect(upgradeLine('v0.1.0-alpha.33', null)).toBe('Conch v0.1.0-alpha.33 is available.');
+    expect(upgradeLine('v0.1.0-alpha.33', 'v0.1.0-alpha.33')).toBe('Conch v0.1.0-alpha.33 is available. It matches your server.');
+    expect(upgradeLine('v0.1.0-alpha.33', 'v0.1.0-alpha.32')).toBe('Conch v0.1.0-alpha.33 is available. Conch v0.1.0-alpha.32 matches your server.');
+  });
+
+  it('never says up to date when the check failed', () => {
+    expect(upgradeStatusLine({ status: 'unknown' })).not.toMatch(/newest|up to date/i);
+    expect(upgradeStatusLine({ status: 'current' })).toBe('This is the newest release.');
+    expect(upgradeStatusLine({ status: 'off' })).toBe('');
   });
 });
 

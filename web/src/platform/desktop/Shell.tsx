@@ -19,6 +19,8 @@
 //
 // When the installed files were replaced under the running app, a notice with
 // a Restart button sits above the strip (./ui/UpdateNotice; issue #1600).
+// When a newer desktop release is on GitHub, a notice says so and opens its
+// page on a click (./ui/UpgradeNotice; issue #2905).
 import { useEffect, useState, type ReactNode } from 'react';
 import { signedIn } from './credentials';
 import { bridge } from './access';
@@ -31,15 +33,17 @@ import { ProfileBar } from './ui/ProfileBar';
 import { Recovery } from './ui/Recovery';
 import { ServerList } from './ui/ServerList';
 import { UpdateNotice } from './ui/UpdateNotice';
+import { UpgradeNotice } from './ui/UpgradeNotice';
 
 type Phase = 'loading' | 'recovery' | 'list' | 'blocked' | 'ready' | 'missing';
 
-// The update notice is outside every phase: a package update is as true on the
-// server list, the recovery screen and the blocked screen as in the client.
+// The update notices are outside every phase: a package update is as true on
+// the server list, the recovery screen and the blocked screen as in the client.
 export function DesktopShell({ children }: { readonly children: ReactNode }) {
   return (
     <>
       <UpdateNotice />
+      <UpgradeNotice />
       <Phases>{children}</Phases>
     </>
   );

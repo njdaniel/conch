@@ -20,6 +20,9 @@
 // onUpdateState hands the page each InstalledView main sends on the update
 // channel (issue #1600), and drops any message that is not exactly one.
 //
+// onUpgradeState does the same for an UpgradeView on the upgrade channel
+// (issue #2905): a known status, and tags that pass the release-tag check.
+//
 // onInviteArrived tells the page that a conch:// link reached the app (issue
 // #1592). The message carries nothing: exactly {type: 'arrived'}, and the page
 // then asks inviteArrived, so a link or code never rides an event.
@@ -29,7 +32,7 @@
 // page each frame of a batch in order and then acknowledges the batch, which
 // is what lets main send the next. An unsubscribed feed is forgotten here at
 // once: whatever main had already sent for it is dropped.
-import type { CompanionEndReason, CompanionEvent, ExposedDesktopBridge, FeedHandlers, FeedRequest, InstalledView, NativeVoiceView, NotificationClick, Unsubscribe } from '../../web/src/platform/desktop/bridge.ts';
+import type { CompanionEndReason, CompanionEvent, ExposedDesktopBridge, FeedHandlers, FeedRequest, InstalledView, NativeVoiceView, NotificationClick, UpgradeView, Unsubscribe } from '../../web/src/platform/desktop/bridge.ts';
 import {
   voiceControlBlock,
   voiceControlCapture,
@@ -181,6 +184,24 @@ function isInstalledView(value: unknown): value is InstalledView {
   return typeof v['updated'] === 'boolean' && (v['version'] === null || (typeof v['version'] === 'string' && v['version'].length <= 64));
 }
 
+// An upgrade message is exactly an UpgradeView. Its tags are main's, already
+// checked; this repeats the shape of one (the release-tag pattern of
+// main/update-notice.ts) so that nothing else reaches the page as one.
+const RELEASE_TAG = /^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/u;
+const isTag = (value: unknown): value is string => typeof value === 'string' && value.length <= 64 && RELEASE_TAG.test(value);
+function isUpgradeView(value: unknown): value is UpgradeView {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  if (v['status'] === 'off' || v['status'] === 'unknown' || v['status'] === 'current') return only(v, ['status']);
+  return (
+    v['status'] === 'available' &&
+    only(v, ['status', 'newest', 'server', 'show']) &&
+    isTag(v['newest']) &&
+    (v['server'] === null || isTag(v['server'])) &&
+    typeof v['show'] === 'boolean'
+  );
+}
+
 // Checked by the compiler against CompanionEndReason: a reason added there
 // and not here fails tsc.
 const COMPANION_END_REASONS: Readonly<Record<CompanionEndReason, true>> = {
@@ -219,6 +240,7 @@ export function createBridge(
   listenUpdate: Listen = () => undefined,
   listenInvite: Listen = () => undefined,
   listenCompanionStopCapture: Listen = () => undefined,
+  listenUpgrade: Listen = () => undefined,
 ): Readonly<ExposedDesktopBridge> {
   const call =
     <T>(name: InvokedFunction) =>
@@ -362,6 +384,26 @@ export function createBridge(
       }
     }
   });
+  // The upgrade state: main's view of a newer desktop release.
+  const upgradeListeners = new Set<(view: UpgradeView) => void>();
+  listenUpgrade((message) => {
+    if (!isUpgradeView(message)) return;
+    for (const listener of [...upgradeListeners]) {
+      try {
+        listener(message);
+      } catch (error) {
+        queueMicrotask(() => {
+          throw error;
+        });
+      }
+    }
+  });
+  const onUpgradeState = (listener: (view: UpgradeView) => void): Unsubscribe => {
+    upgradeListeners.add(listener);
+    return () => {
+      upgradeListeners.delete(listener);
+    };
+  };
   // An invite link arrived: a bare word, nothing more.
   const inviteListeners = new Set<() => void>();
   listenInvite((message) => {
@@ -500,6 +542,13 @@ export function createBridge(
     updateState: call('updateState'),
     updateRestart: call('updateRestart'),
     onUpdateState,
+    // A newer desktop release (issue #2905): verbs only; main builds each
+    // address.
+    upgradeState: call('upgradeState'),
+    upgradeOpen: call('upgradeOpen'),
+    upgradeOpenServer: call('upgradeOpenServer'),
+    upgradeDismiss: call('upgradeDismiss'),
+    onUpgradeState,
     // The diagnostics bundle (issue #2084): look, then save.
     diagnosticsPreview: call('diagnosticsPreview'),
     diagnosticsSave: call('diagnosticsSave'),

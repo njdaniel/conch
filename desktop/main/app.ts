@@ -50,6 +50,7 @@ import { installGuards } from './guards.ts';
 import { deliverUpdate, Installed, shouldAskAfterFailure } from './installed.ts';
 import { updateDialogButtons, updateDialogDetail, updateDialogMessage } from '../../web/src/platform/desktop/ui/text.ts';
 import { Ipc } from './ipc.ts';
+import { deliverUpgrade, UpdateNotice } from './update-notice.ts';
 import { Links } from './links.ts';
 import { integrationsView } from './integrations.ts';
 import { Lifecycle } from './lifecycle.ts';
@@ -302,6 +303,8 @@ export async function start(): Promise<void> {
   // The app-wide settings: <root>/settings.json, in memory only when the root
   // is not private. The tray (below) answers trayWorking; with none, closing
   // always quits.
+  // The release notice (below) follows the settings switch once it exists.
+  let releaseNotice: UpdateNotice | null = null;
   settings = new SettingsService({
     files: checked.ok ? createSettingsFiles(root) : memorySettingsFiles(),
     autostart: new Autostart({ packaged: app.isPackaged, execPath: process.execPath, env: process.env, home: app.getPath('home'), log }),
@@ -312,6 +315,7 @@ export async function start(): Promise<void> {
       void tray?.sync().catch(() => {
         log('tray: could not follow the setting');
       });
+      releaseNotice?.settingsChanged();
     },
     log,
   });
@@ -751,6 +755,40 @@ export async function start(): Promise<void> {
   };
   for (const argv of [process.argv, ...earlyArgv]) argvSink(argv);
   earlyArgv.length = 0;
+  // A newer desktop release on GitHub (issue #2905): its own credential-free
+  // fetch of a fixed address, 30 s after start and every 6 h after, never a
+  // download. The notice waits while a call or a screen share is on; main
+  // opens only a page it built, after the person's click.
+  const notice = new UpdateNotice({
+    fetch: (url, init) => globalThis.fetch(url, init),
+    running: app.getVersion(),
+    enabled: () => settings.current.checkForUpdates,
+    server: () => profiles.view().compat.server,
+    busy: () => {
+      const { status } = voice.state();
+      return status === 'starting' || status === 'running' || companion.liveOrigin() !== null;
+    },
+    after: (fn, ms) => {
+      const timer = setTimeout(fn, ms);
+      timer.unref();
+      return () => {
+        clearTimeout(timer);
+      };
+    },
+    random: Math.random,
+    open: (url) => shell.openExternal(url),
+    log,
+  });
+  releaseNotice = notice;
+  notice.subscribe((view) => {
+    deliverUpgrade({ contents: () => (live.owned() === null ? null : (live.window?.webContents ?? null)), gate: () => live.gate }, view);
+  });
+  voice.subscribe(() => {
+    notice.refresh();
+  });
+  companion.onChange(() => {
+    notice.refresh();
+  });
   const ipc = new Ipc({
     owned: () => live.owned(),
     get gate() {
@@ -774,6 +812,7 @@ export async function start(): Promise<void> {
     voice,
     privateCalls,
     installed,
+    upgrade: notice,
     invites,
     notifications,
     settings,
@@ -872,6 +911,7 @@ export async function start(): Promise<void> {
     ending = true;
     event.preventDefault();
     installed.stop();
+    notice.stop();
     // Stop power listeners and, on Linux, the monitor child by its own handle.
     watcher?.stop();
     // Media stops before the process goes.
@@ -881,5 +921,6 @@ export async function start(): Promise<void> {
     });
   });
 
+  notice.start();
   await profiles.start();
 }

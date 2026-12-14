@@ -437,7 +437,8 @@ declare global {
       Partial<DesktopCompanionBridge> &
       Partial<DesktopInviteBridge> &
       Partial<DesktopShareSoundBridge> &
-      Partial<DesktopDiagnosticsBridge>;
+      Partial<DesktopDiagnosticsBridge> &
+      Partial<DesktopUpgradeBridge>;
   }
 }
 
@@ -773,6 +774,8 @@ export interface DesktopSettingsView {
   // #2725). A preference of this computer, kept by main because a profile's
   // window is in a fresh in-memory partition; never synced to a server.
   readonly serverRailExpanded: boolean;
+  // Check GitHub for a newer desktop release (issue #2905): on by default.
+  readonly checkForUpdates: boolean;
 }
 
 export type LaunchUnavailable = 'unpackaged' | 'unsafe-location' | 'launch-unsupported';
@@ -783,6 +786,7 @@ export interface SettingsChange {
   // The answer to "Can you see the Conch icon in your panel?" (Q-D5-2).
   readonly trayConfirmed?: boolean;
   readonly serverRailExpanded?: boolean;
+  readonly checkForUpdates?: boolean;
 }
 
 export type SettingsResult =
@@ -1029,6 +1033,36 @@ export interface DesktopUpdateBridge {
   onUpdateState(listener: (view: InstalledView) => void): Unsubscribe;
 }
 
+// Whether a newer desktop release is on GitHub (issue #2905, phase 0 of the
+// desktop updates, docs/design/desktop-updates.md §8.1). Main checks and
+// decides; every tag here passed main's release-tag check, and the page shows
+// it as text only.
+//   - off: the check is turned off in settings, or this is a test build;
+//   - unknown: not checked yet, or the check failed (never "up to date");
+//   - current: the last check found nothing newer than this app;
+//   - available: newest is the newest release newer than this app; server is
+//     the release matching the active server's version, when that tag is in
+//     GitHub's list and newer than this app, else null; show is false while
+//     a call or a screen share is on, or after the person dismissed newest.
+export type UpgradeView =
+  | { readonly status: 'off' | 'unknown' | 'current' }
+  | { readonly status: 'available'; readonly newest: string; readonly server: string | null; readonly show: boolean };
+
+// The upgrade family: verbs only. Main builds every address, from a fixed
+// GitHub prefix and a tag of its own list; no function takes a tag or a URL.
+// upgradeOpen opens the newest release's page; upgradeOpenServer the page of
+// the release matching the active server, or the releases list when there is
+// none; upgradeDismiss hides the notice until a newer release appears. All
+// three need the person's click. (No name says "release": IPC names are
+// checked never to, since the talk key's press and release never cross.)
+export interface DesktopUpgradeBridge {
+  upgradeState(): Promise<UpgradeView>;
+  upgradeOpen(): Promise<void>;
+  upgradeOpenServer(): Promise<void>;
+  upgradeDismiss(): Promise<void>;
+  onUpgradeState(listener: (view: UpgradeView) => void): Unsubscribe;
+}
+
 // The diagnostics bundle (issue #2084): the build versions and recent
 // diagnostic events. Main holds the preview text by ID. Save takes that ID
 // after the person's own input and the native dialog supplies the path.
@@ -1051,5 +1085,6 @@ export type ExposedDesktopBridge = ConchDesktopBridge &
   DesktopCompanionBridge &
   DesktopInviteBridge &
   DesktopUpdateBridge &
+  DesktopUpgradeBridge &
   DesktopShareSoundBridge &
   DesktopDiagnosticsBridge;
