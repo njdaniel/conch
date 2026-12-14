@@ -129,6 +129,7 @@ import {
   listOwnPushRegistrationsResponseV1,
   notificationPreferencesV1,
   putNotificationPreferencesRequestV1,
+  listPendingNotificationsResponseV2,
   listBlocksResponseV1,
   channelNotificationsV1,
   listChannelNotificationsResponseV1,
@@ -491,6 +492,8 @@ export const operations = {
   endPushRegistration: op('DELETE', '/v1/push/registrations/{id}', 'bearer'),
   getNotificationPreferences: op('GET', '/v1/notifications/preferences', 'bearer', { response: reply(notificationPreferencesV1) }),
   putNotificationPreferences: op('PUT', '/v1/notifications/preferences', 'bearer', { request: check(putNotificationPreferencesRequestV1), response: reply(notificationPreferencesV1) }),
+  // The pending feed (issue #2240): the client reads its missed calls.
+  listPendingNotificationsV2: op('GET', '/v2/notifications/pending', 'bearer', { response: reply(listPendingNotificationsResponseV2) }),
   // Direct-message contact preferences belong to the signed-in person.
   getDmPreferences: op('GET', '/v1/dms/preferences', 'bearer', { response: reply(dmPreferencesV1) }),
   putDmPreferences: op('PUT', '/v1/dms/preferences', 'bearer', { request: check(dmPreferencesV1), response: reply(dmPreferencesV1) }),

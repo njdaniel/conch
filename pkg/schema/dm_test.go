@@ -87,6 +87,9 @@ func TestDMGoldenFixtures(t *testing.T) {
 		{"list-pending-notifications-response-v2.json", func() dmValidator { return new(ListPendingNotificationsResponseV2) }},
 		{"list-pending-notifications-response-v2-empty.json", func() dmValidator { return new(ListPendingNotificationsResponseV2) }},
 		{"list-pending-notifications-response-v2-empty-more.json", func() dmValidator { return new(ListPendingNotificationsResponseV2) }},
+		{"list-pending-notifications-response-v2-missed-call.json", func() dmValidator { return new(ListPendingNotificationsResponseV2) }},
+		{"missed-call-notification-v1.json", func() dmValidator { return new(MissedCallNotificationV1) }},
+		{"missed-call-notification-v1-unnamed.json", func() dmValidator { return new(MissedCallNotificationV1) }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.file, func(t *testing.T) { assertValidGoldenFixture(t, tt.file, tt.new) })
@@ -503,6 +506,105 @@ func TestNotificationSummaryV2Validate(t *testing.T) {
 	}
 }
 
+// TestMissedCallNotificationValidate covers the missed-call entry (issue
+// #2240) alone and in a page: its fields, a repeated attempt, time order, the
+// shared bound with summaries and the cursor it needs.
+func TestMissedCallNotificationValidate(t *testing.T) {
+	at := NewTimestamp(time.Date(2026, 12, 14, 9, 0, 40, 0, time.UTC))
+	entry := func(change func(*MissedCallNotificationV1)) MissedCallNotificationV1 {
+		n := MissedCallNotificationV1{
+			Schema: MissedCallNotificationSchemaV1, CallID: "k3Vd9QmTz0Lp7XwR2aNcYb", Revision: 2,
+			ConversationID: 12, CallerID: 5, CallerName: "Grace", MissedAt: at,
+		}
+		if change != nil {
+			change(&n)
+		}
+		return n
+	}
+	other := entry(func(n *MissedCallNotificationV1) { n.CallID = "Rw7nB2xKp0Qz5LmT9cVdJa" })
+	summary := NotificationSummaryV2{
+		Schema: NotificationSummarySchemaV2, Context: MessageContext{Kind: MessageContextDirect, ConversationID: 12},
+		MessageID: 9, PostedAt: at, Kind: NotificationKindDirect, AuthorID: 5,
+	}
+	full := make([]NotificationSummaryV2, MaxPendingNotificationsPage)
+	for i := range full {
+		full[i] = summary
+		full[i].MessageID = int64(i + 1)
+	}
+	tests := []struct {
+		name string
+		doc  dmValidator
+		ok   bool
+	}{
+		{"entry", entry(nil), true},
+		{"entry without a caller name", entry(func(n *MissedCallNotificationV1) { n.CallerName = "" }), true},
+		{"wrong schema", entry(func(n *MissedCallNotificationV1) { n.Schema = NotificationSummarySchemaV2 }), false},
+		{"no call id", entry(func(n *MissedCallNotificationV1) { n.CallID = "" }), false},
+		{"short call id", entry(func(n *MissedCallNotificationV1) { n.CallID = "short" }), false},
+		{"call id not URL-safe", entry(func(n *MissedCallNotificationV1) { n.CallID = "k3Vd9QmTz0Lp7XwR2aNc/b" }), false},
+		{"revision of a ring", entry(func(n *MissedCallNotificationV1) { n.Revision = 1 }), false},
+		{"no conversation", entry(func(n *MissedCallNotificationV1) { n.ConversationID = 0 }), false},
+		{"unsafe conversation", entry(func(n *MissedCallNotificationV1) { n.ConversationID = 1 << 53 }), false},
+		{"no caller", entry(func(n *MissedCallNotificationV1) { n.CallerID = 0 }), false},
+		{"no time", entry(func(n *MissedCallNotificationV1) { n.MissedAt = Timestamp{} }), false},
+		{"page with a missed call", ListPendingNotificationsResponseV2{Summaries: []NotificationSummaryV2{summary}, MissedCalls: []MissedCallNotificationV1{entry(nil)}, Cursor: "c_9"}, true},
+		{"page with only missed calls", ListPendingNotificationsResponseV2{Summaries: []NotificationSummaryV2{}, MissedCalls: []MissedCallNotificationV1{entry(nil), other}, Cursor: "c_9"}, true},
+		{"page with missed calls, no cursor", ListPendingNotificationsResponseV2{Summaries: []NotificationSummaryV2{}, MissedCalls: []MissedCallNotificationV1{entry(nil)}}, false},
+		{"page repeats an attempt", ListPendingNotificationsResponseV2{Summaries: []NotificationSummaryV2{}, MissedCalls: []MissedCallNotificationV1{entry(nil), entry(nil)}, Cursor: "c_9"}, false},
+		{"page missed calls out of time order", ListPendingNotificationsResponseV2{Summaries: []NotificationSummaryV2{}, MissedCalls: []MissedCallNotificationV1{
+			entry(func(n *MissedCallNotificationV1) { n.MissedAt = NewTimestamp(at.Time().Add(time.Minute)) }), other}, Cursor: "c_9"}, false},
+		{"page with a bad missed call", ListPendingNotificationsResponseV2{Summaries: []NotificationSummaryV2{}, MissedCalls: []MissedCallNotificationV1{entry(func(n *MissedCallNotificationV1) { n.CallerID = 0 })}, Cursor: "c_9"}, false},
+		{"page full of summaries", ListPendingNotificationsResponseV2{Summaries: full, Cursor: "c_9"}, true},
+		{"page over the bound together", ListPendingNotificationsResponseV2{Summaries: full, MissedCalls: []MissedCallNotificationV1{entry(nil)}, Cursor: "c_9"}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.doc.Validate()
+			if tt.ok && err != nil {
+				t.Fatalf("Validate() = %v, want nil", err)
+			}
+			if !tt.ok && err == nil {
+				t.Fatal("Validate() = nil, want an error")
+			}
+		})
+	}
+}
+
+// TestPendingV2OldClientIgnoresMissedCalls is the compatibility claim of
+// issue #2240: a page with missed calls is read by a client built before
+// them, which declares only summaries, cursor and more, exactly as the same
+// page without them, and an empty list is not sent at all, so every page
+// that has none is byte for byte what it was.
+func TestPendingV2OldClientIgnoresMissedCalls(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "list-pending-notifications-response-v2-missed-call.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type oldPage struct {
+		Summaries []NotificationSummaryV2 `json:"summaries"`
+		Cursor    string                  `json:"cursor,omitempty"`
+		More      bool                    `json:"more"`
+	}
+	var old oldPage
+	if err := json.Unmarshal(raw, &old); err != nil {
+		t.Fatalf("an old client cannot decode the page: %v", err)
+	}
+	page := ListPendingNotificationsResponseV2{Summaries: old.Summaries, Cursor: old.Cursor, More: old.More}
+	if err := page.Validate(); err != nil {
+		t.Fatalf("the page without its missed calls does not validate: %v", err)
+	}
+	if len(old.Summaries) != 1 || old.Summaries[0].MessageID != 4310 {
+		t.Fatalf("an old client reads summaries %+v", old.Summaries)
+	}
+	empty, err := json.Marshal(ListPendingNotificationsResponseV2{Summaries: []NotificationSummaryV2{}, MissedCalls: []MissedCallNotificationV1{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(empty), "missed_calls") {
+		t.Errorf("an empty missed-call list is sent: %s", empty)
+	}
+}
+
 // TestPendingV2CannotStall pins the progress rule: a page that says More must
 // have moved the cursor past ?after=, so a client never asks the same question
 // twice. The stall the review found is an empty page, from a bounded scan of
@@ -763,7 +865,7 @@ func TestDMAndChannelIdentitiesStayApart(t *testing.T) {
 			continue // a fixture that is not one JSON document is another test's
 		}
 		// Private calls name a conversation, never a channel, as DMs do.
-		isDM := strings.Contains(base, "dm-") || strings.Contains(base, "private-call")
+		isDM := strings.Contains(base, "dm-") || strings.Contains(base, "private-call") || strings.Contains(base, "missed-call")
 		switch {
 		case isDM:
 			dm++

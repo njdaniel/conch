@@ -76,6 +76,7 @@ var principalReads = []principalRead{
 	// directory's rule; the per-person switch is one bit; SetDMAllowed is
 	// the operator's switch, behind manage_members, as SetVoiceAllowed.
 	{"store/dm_policy.go", "dmMayKnowTx", 1, readPredicate},
+	{"store/dm_visibility.go", "pendingMissedCallCandidates", 1, readPredicate},
 	// dmPeerFormerTx: the former-member label of a pair's peer (Decision 11).
 	// Gated by pair membership, not by the directory's rule: an enabled peer
 	// is named whatever knownPrincipalsSQL says (p.disabled_at IS NULL OR
@@ -109,6 +110,9 @@ var principalReads = []principalRead{
 	// The DM sender checks liveness and provenance and returns registration
 	// targets to the push worker, with no principal metadata in the wake.
 	{"store/dm_visibility.go", "Store.DMPushTargets", 1, readOwnOrInternal},
+	// #2240: the missed-call wake reads the callee's own credential and
+	// generation, and returns only registration targets.
+	{"store/dm_visibility.go", "Store.MissedCallPushTargets", 1, readOwnOrInternal},
 	// #1715: the push sender's target query reads each candidate's name (for
 	// the mention rule), kind, disabled, hidden and generation, to decide whom
 	// to wake. It serves nothing: a wake carries only a registration id.
@@ -259,6 +263,7 @@ var predicateNames = map[string][]string{
 	"Store.PutBlock":                    {"listedPrincipalSQL"},
 	"openDMTx":                          {"knownPrincipalsSQL", "listedPrincipalSQL"},
 	"dmMayKnowTx":                       {"knownPrincipalsSQL"},
+	"pendingMissedCallCandidates":       {"knownPrincipalsSQL"},
 	"dmPeerFormerTx":                    {"knownPrincipalsSQL"},
 	"dmFillPeerTx":                      {"knownPrincipalsSQL"},
 }

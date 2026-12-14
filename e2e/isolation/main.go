@@ -247,6 +247,11 @@ func run(h *harness) (summary, error) {
 	h.say("ok   the groups: A (%d people and an agent) joined through the operator's member link; B (%d people) through member links, the second made by a B tester, and one the operator made by hand, with an agent",
 		len(w.a.people), len(w.b.people))
 
+	// amy's ring to abe runs out while the rest goes on (issue #2240).
+	if err := w.ringOutA(); err != nil {
+		return sum, fmt.Errorf("group A's unanswered ring: %w", err)
+	}
+
 	bob := w.b.people[1]
 	bsock, err := openBSockets(bob, w.b.channels)
 	if err != nil {
@@ -261,6 +266,14 @@ func run(h *harness) (summary, error) {
 	if err := w.privateAnnouncementA(); err != nil {
 		return sum, fmt.Errorf("group A's private announcement channel: %w", err)
 	}
+
+	// The ring ends before amy goes into voice: a person's call and their
+	// place in a channel's room share one LiveKit identity.
+	ringWait := time.Until(w.a.missedCallEnds)
+	if err := w.checkMissedCallA(); err != nil {
+		return sum, fmt.Errorf("group A's missed call: %w", err)
+	}
+	h.say("ok   missed call: amy's unanswered ring gave abe, its callee, one missed-call entry and amy, its caller, none (waited %s past A's activity for it to run out); B's pending-feed row keeps it from B", max(ringWait, 0).Round(time.Second))
 
 	var v *voiceA
 	if lk != nil {
