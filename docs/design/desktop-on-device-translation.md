@@ -15,7 +15,7 @@
 | Delivery | **Main downloads packs on demand from Mozilla's attachments CDN** (`firefox-settings-attachments.cdn.mozilla.net`) and checks each file against a sha256 and size compiled into the app. Nothing downloads until the person confirms, in a dialog main draws, the directions, their total size and the host. The request carries no cookies or credentials. A file whose bytes do not match is discarded. On the device path, no message text leaves the computer (§4). |
 | Where it runs | **A hidden, sandboxed "engine" renderer** at `conch-app://engine/`, running a classic dedicated Worker. It has no bridge to the page and its own in-memory partition, and main reaches it only through a `MessagePort`. Main sends it the wasm and model bytes after checking their hashes, and checks every result before the chat window sees it (§5). |
 | CSP | `'wasm-unsafe-eval'` and `worker-src 'self'` appear **only in the engine document's CSP**, which also has `connect-src 'none'`. The chat window's CSP (`desktop/main/csp.ts`) and conchd's `/app/` `webCSP` **do not change**, and tests pin that neither gains `wasm-unsafe-eval` (§5.3). |
-| Network from the engine | HTTP, WebSocket and WebTransport are refused (CSP plus main's filter on the engine partition). WebRTC does not pass through either of those, so the engine session sets `disable_non_proxied_udp` and denies every permission. D2 proves this, or records what remains as a residual (§5.4). |
+| Network from the engine | HTTP, WebSocket and WebTransport are refused (CSP plus main's filter on the engine partition). WebRTC passes through neither. The engine session sets `disable_non_proxied_udp` and denies every permission, which narrows WebRTC but does not block it: TURN over TCP is expected to remain, and it is recorded as a residual (§5.4). |
 | Language detection | **`eld` 2.1.1** (Efficient Language Detector, pure JavaScript, Apache-2.0, no dependencies, no wasm or eval), with the `small` n-gram database (1.6 MB of source), in the engine worker. fastText `lid.176.ftz` (CC-BY-SA-3.0) and CLD3 were considered and not chosen (§6). |
 | Fit | Results are `MessageTranslationV1` objects with the same states and `parts` as the server path, so T3's UI renders either one. This needs an **additive** schema change: locality `device` with no endpoint, and four new failure reasons (§7). |
 | Which path | **On the computer by default.** The server's provider is used only for a pair with no on-device pack, and only once the reader has accepted that provider's disclosure (§7.5). |
@@ -45,7 +45,6 @@
 - **One delivery path for the wasm.** The wasm is never served over `conch-app:`. Main reads it from the app (`out/engine-vendor/bergamot-translator.wasm`), checks its sha256 against `pins.json` (compiled into main) **at run time, on every load**, and sends the bytes to the engine. The worker hands them to the glue as `Module.wasmBinary`, so the engine never fetches anything. The glue is plain JavaScript. The engine host serves it from its own asset manifest, and the build checks the manifest's hash for it against `pins.json`.
 - **The glue works under a strict CSP.** The glue contains no `eval` and no `new Function`: embind is built without dynamic execution, so only wasm compilation needs `'wasm-unsafe-eval'`.
 - **The fast gemm is Firefox-only.** The glue looks for `WebAssembly.mozIntGemm`, a privileged Firefox intrinsic. Without it, the glue uses `fallbackGemm` (wasm → JS → wasm). Mozilla's own benchmark (bug 1746631, en→es) measured 105 words/s with wasm gemm, against 440 with the intrinsic and 625 with native AVX2. Electron always takes the fallback path, which is the main cost in §8. A relaxed-SIMD build is upstream's possible future fix (bug 1713056). We do not patch the engine.
-- **Glue and wasm must agree.** D2 checks at load that the glue's `BERGAMOT_VERSION_FULL` and the wasm's embedded version both say v0.6.0, and refuses to run if they do not.
 - **A reproducible-build check is a follow-up, not a gate.** D9 rebuilds the wasm from `mozilla/translations@1de4a085` with `inference/scripts/build-wasm.py` and a pinned Emscripten, and compares hashes. Until then we trust Mozilla's published artifact, pinned by hash, as Firefox users do.
 
 ## 3. Models
@@ -99,15 +98,15 @@ Main downloads packs only after the person confirms a download dialog that main 
 The privacy argument:
 
 - **On the device path, message text never leaves the computer.** The download does not change that. It happens once per direction per computer, not once per message. It carries no message content, account, server address, cookie or Conch identifier.
-- **What it does reveal** is that this IP address wanted, say, the Spanish→English pack. Firefox users already give the same host the same signal, and it is far less than what the server path reveals (the server sees every message it translates). The dialog says so plainly and names the host: "To translate Spanish into English on this computer, Conch downloads a 37 MB language pack from Mozilla (firefox-settings-attachments.cdn.mozilla.net). Mozilla sees your IP address and which pack, not your messages."
+- **What it does reveal** is that this IP address wanted, say, the Spanish→English pack. Firefox users already give the same host the same signal, and it is far less than what the server path reveals (the server sees every message it translates). The dialog is a per-language prompt. It lists the directions it covers underneath, says so plainly and names the host: "To translate Spanish on this computer, Conch downloads a 37 MB language pack from Mozilla (firefox-settings-attachments.cdn.mozilla.net). Mozilla sees your IP address and which pack, not your messages."
 - **Serving packs from conchd** would remove the third party. But it would put model hosting on every operator, need a server slice and API parity, and leave on-device translation dead on any server that did not opt in. It stays a follow-up mirror (D10). The pinned hashes make any mirror safe, because a mirror can only serve bytes the app already trusts.
 - **Bundling** is the most private, but even eight languages would add about 693 MB to every install.
 
 Rules for the download (D4):
 
-- **Only main downloads, with Node's `fetch`**, the client `api/client.ts` already uses. Proxies are refused (`api/trust.ts` already refuses to start when the environment names one). `redirect: 'manual'`, and any 3xx is a failure: **no redirect is followed, to any host**. Only `https`. Node's `fetch` keeps no cookies and sends no credentials. It sends its default headers, which include `User-Agent: node` and `Accept: */*`, and nothing that identifies Conch, the person or the server. The host is a constant in the code, not a setting. Before this, main talked only to the profile's conchd and LiveKit. This is the one added host, for this one purpose.
+- **Only main downloads, with Node's `fetch`**, the client `api/client.ts` already uses. Proxies are refused (`api/trust.ts` already refuses to start when the environment names one). `redirect: 'manual'`, and any 3xx is a failure: **no redirect is followed, to any host**. Only `https`. Node's `fetch` keeps no cookies and sends no credentials. It sends its default headers, which include `User-Agent: node` and `Accept: */*`, and nothing that identifies Conch, the person or the server. The host is a constant in the code, not a setting. Before this, main talked only to the profile's conchd; the renderer and the voice helper reach LiveKit. This is the one host main adds, for this one purpose.
 - **Consent is drawn by main, with bounds.** The renderer may only ask main for a **direction key taken from the compiled manifest**. Main refuses any other key. Main then shows a native dialog (`dialog.showMessageBox` on the chat window) naming the direction or directions, the total size and the host. Nothing downloads unless the person clicks Download in that dialog. Main runs **one download at a time**, and **caps all packs together at 2 GB** on disk; past the cap it refuses, and Settings says which packs to remove. **Residual:** a compromised renderer can open the dialog over and over (a nuisance), and it could try to talk the person into a click. It cannot pick a host or a file outside the manifest.
-- **Consent covers exactly what is needed.** For es→en that is one pack. For es→fr it is two (es→en and en→fr), and the dialog shows both and their total. Consent is per computer, not per account: it is kept in **`userData/translation/packs.json`** (mode 0600, replaced atomically), because `settings.json` holds only booleans. That file also holds the installed files and the declined languages (§7.4). Removing a pack in Settings deletes its files and its consent.
+- **Consent covers exactly what is needed.** It is recorded per direction and shown as a per-language prompt. For es→en that is one pack. For es→fr it is two (es→en and en→fr), and the dialog shows both and their total. Consent is per computer, not per account: it is kept in **`userData/translation/packs.json`** (mode 0600, replaced atomically), because `settings.json` holds only booleans. That file also holds the installed files and the declined languages (§7.4). Removing a pack in Settings deletes its files and its consent.
 - **Verification.** Main streams each file to a temporary file under `userData/translation/models/`, bounds it by the manifest's size, and computes its sha256 while streaming. If both match, the file is renamed to `<sha256>.bin` (mode 0600). On any mismatch it is deleted. Every load hashes the file again before main sends its bytes to the engine; for about 37 MB that costs 50–100 ms, cheap next to loading the model.
 - **Updates.** A new Conch release may pin newer model versions. **A pack whose files are not the pinned ones cannot be used until the person updates it.** Settings and the per-message affordance show "Spanish pack out of date · Update (37 MB)", and the item is reported as a missing pack (§7.3), never as a failure. Nothing downloads in the background. Old files are deleted once the update is verified.
 
@@ -129,7 +128,7 @@ Rules for the download (D4):
 - **Window.** Main creates a `BrowserWindow` with `show: false`. It uses the pinned `webPreferences()` of `window.ts` (sandbox, context isolation, no Node, no webviews), plus one more pinned key, **`backgroundThrottling: false`**. A never-shown window is otherwise throttled, and the page's relay runs on its main thread. D2 measures latency with and without the key, and the key's value is pinned by the same test as the rest of the list. The window gets its **own in-memory partition**, `conch-engine-<generation>`, and a **separate preload of about 20 lines**. That preload's only job is to receive one `MessagePort` from main and hand it to the page. It has no `contextBridge` surface and no `ipcRenderer.invoke`. The window loads `conch-app://engine/index.html`.
 - **Guarded, never owned.** `ipc.ts` keeps answering only the chat window's `webContents`. The engine's contents is **never an owned sender**: any IPC from it is refused. `guards.ts` applies to it in full. It may not navigate, open windows, download, or get any permission. Its partition's `onBeforeRequest` cancels everything except `conch-app://engine/` assets, and that partition serves host `engine` only, never `ui`. D2 tests the filter, the navigation refusal and the per-partition host on the engine session.
 - **Owner and app lifecycle.** `app.ts` treats every `BrowserWindow` as a candidate for close-to-tray and quit (`browser-window-created`, `window-all-closed`). It also hooks every `webContents` for update notices (`did-finish-load`, `did-fail-load`, `render-process-gone` → `installed.pageStarted/pageFailed`). The engine is excluded from all of these. **The engine is destroyed when its owner window closes**, so `window-all-closed` still fires and closing still quits. An engine crash is handled by the engine's own supervisor, never reported as a failed page. D2 adds `app.ts` to its files and a test that closing the chat window with the engine alive quits the app.
-- **Worker.** The engine page starts one **classic** dedicated Worker (`conch-app://engine/worker.js`, built by Vite as a single classic script). The worker loads the pinned glue with `importScripts('vendor/bergamot-translator.js')`, so those pinned bytes are served as they are and never pass through the bundler. It instantiates the wasm from the bytes main sent, runs `BlockingService`, and runs `eld` beside it. The page's main thread only relays messages, so it stays responsive for cancelling and shutting down.
+- **Worker.** The engine page starts one **classic** dedicated Worker (`conch-app://engine/worker.js`, built by Vite as a single classic script). The worker loads the pinned glue with `importScripts('vendor/bergamot-translator.js')`, that is `conch-app://engine/vendor/bergamot-translator.js`, so those pinned bytes are served as they are and never pass through the bundler. D1's copy step places the glue at `desktop/out/engine/vendor/` after the engine bundle is built (D2's Vite config does not empty that directory) and before `manifest.ts` runs, in every build path. Only the wasm goes to `out/engine-vendor/`. It instantiates the wasm from the bytes main sent, runs `BlockingService`, and runs `eld` beside it. The page's main thread only relays messages, so it stays responsive for cancelling and shutting down.
 - **Protocol (main ↔ engine).** Fixed message types with size limits, defined and validated on both sides in `desktop/shared/translation-engine.ts`:
   - requests: `init {wasm: ArrayBuffer}`, `load {direction, files: ArrayBuffer[]}`, `detect {id, text}`, `translate {id, segments[], source, target, pivot}`, `cancel {id}`, `unload {direction}`;
   - replies carry the request's id.
@@ -157,8 +156,8 @@ frame-ancestors 'none'; form-action 'none'
 
 linux-desktop §3 and §10 record that main's request filter never sees WebRTC (ICE, STUN, TURN) or WebTransport (`guards.ts`: they "never reach onBeforeRequest"). For the engine:
 
-- **WebTransport** is subject to the page's CSP `connect-src`, and the engine's is `'none'`. D2's packaged smoke proves a `new WebTransport('https://…')` from the engine page fails.
-- **WebRTC** is subject to neither the CSP nor the filter. The engine session therefore gets `webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')`. Main refuses proxies, so no UDP path is left. The engine's permission handler also denies every permission (media, display capture, everything else). D2's smoke opens an `RTCPeerConnection` from the engine page against a local STUN and TURN listener (UDP and TCP) and asserts that no packet arrives. **If any packet arrives, the gap is recorded as an accepted residual** in a new engine row of linux-desktop §10, beside the chat window's existing WebRTC and WebTransport row. Either way, the row is added (D2). To exploit it, an attacker would first have to escape the wasm sandbox into the engine page's JavaScript. The page holds only our script and the pinned glue.
+- **WebTransport** is subject to the page's CSP `connect-src`, and the engine's is `'none'`. D2's packaged smoke proves a `new WebTransport('https://…')` from the engine page fails. The CSP is enforced inside the renderer, so it binds the page as written. It does not bind a renderer whose process is already compromised.
+- **WebRTC** is subject to neither the CSP nor the filter. The engine session gets `webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')` and a permission handler that denies every permission (media, display capture, everything else). That policy stops direct UDP. It does not block WebRTC: it forces traffic over TCP, so **TURN over TCP to a server the page names is expected to work**. (Main's refusal of proxies applies to its Node `fetch`, not to the engine session.) D2's smoke opens an `RTCPeerConnection` from the engine page against a local STUN and TURN listener, over UDP and over TCP. It asserts that no UDP packet arrives, and it records the TCP result. D2 adds an engine row to linux-desktop §10, beside the chat window's existing WebRTC and WebTransport row. The row states TURN over TCP as an **expected, accepted residual**. It also states that the engine's CSP is enforced inside the renderer and does not bind a compromised one. To use the residual, an attacker would first have to escape the wasm sandbox into the engine page's JavaScript, and that page holds only our script and the pinned glue.
 
 ## 6. Language detection on the device
 
@@ -174,8 +173,8 @@ The server path detects through the provider and refuses client-side detection (
 **Mapping to the wire:**
 
 - **Confidence.** `eld`'s scores are not percentages. D5 fits a monotone table that maps them to a whole-number `confidence`, so that "≥ 80" means at least 95 % precision on the shared corpus. `isReliable() === false` caps confidence at 79. The table and its test live with the code.
-- **No language detected.** If `eld` returns no language (for example, only an unsupported script), there is no `source_lang`. In auto mode the item is `uncertain` without `source_lang`, which T1's `Validate` allows. In explicit mode it is `failed` with the new reason **`language_undetected`**, and "Translate from…" is offered. It is never `unsupported_language`, because that state requires a `source_lang`.
-- **Chinese.** `eld` answers `zh`, but Mozilla's models are `zh-Hans` and `zh-Hant`. The detector chooses by script, counting characters that exist only in Traditional or only in Simplified. Ties go to `zh-Hans`, and "Translate from…" lets the person correct it.
+- **No language detected.** If `eld` returns no language (for example, only an unsupported script), there is no `source_lang`. In auto mode the item is `uncertain` without `source_lang`, which T1's `Validate` allows. In explicit mode it is `failed` with the new reason **`language_undetected`**. Retry is offered. It is never `unsupported_language`, because that state requires a `source_lang`.
+- **Chinese.** `eld` answers `zh`, but Mozilla's models are `zh-Hans` and `zh-Hant`. The detector chooses by script, counting characters that exist only in Traditional or only in Simplified. Ties go to `zh-Hans`. A wrong choice is a known limitation, because there is no way to override the source language in the first slices.
 - **Mixed-language messages** count as their dominant language, as on the server.
 
 ## 7. Fit with the design and T1's wire types
@@ -298,19 +297,19 @@ These figures are **estimates**, from Mozilla's measurements and the model sizes
 
 - **No new licence enters a lockfile.** `eld` is Apache-2.0, already in `desktop/licences-allowlist.txt`, and it pulls in nothing else. The vendored files are not npm packages, so they are not in the lockfile.
 - **MPL-2.0 ships in the app for the first time.** Today `desktop/licences-allowlist.txt` allows MPL-2.0 for lightningcss, a build tool. MPL-2.0 is file-level copyleft and names AGPL-3.0 as a "Secondary License" (§1.12), so it combines with Conch's AGPL-3.0. The obligations are to keep the notices and to tell recipients where the source is.
-- **Third-party notices (D1).** `third-party/bergamot/` holds the MPL-2.0 text and a `NOTICE.md` naming the wasm (`mozilla/translations@1de4a085`), the glue (`@eea6e5a8`) and the models (MPL-2.0, from Mozilla, downloaded at run time). It is added as an electron-builder `extraResources` entry for every platform, so it lands at:
-  - Linux (`.deb`): `/opt/conch-desktop/resources/third-party/bergamot/`
-  - Windows: `<install dir>\resources\third-party\bergamot\`
-  - macOS: `Conch.app/Contents/Resources/third-party/bergamot/`
+- **Third-party notices (D1).** `third_party/bergamot/` holds the MPL-2.0 text and a `NOTICE.md` naming the wasm (`mozilla/translations@1de4a085`), the glue (`@eea6e5a8`) and the models (MPL-2.0, from Mozilla, downloaded at run time). It is added as an electron-builder `extraResources` entry for every platform, so it lands at:
+  - Linux (`.deb`): `/opt/conch-desktop/resources/third_party/bergamot/`
+  - Windows: `<install dir>\resources\third_party\bergamot\`
+  - macOS: `Conch.app/Contents/Resources/third_party/bergamot/`
 
   `desktop/build/check-release-asar.ts`, or the release guard, checks that it is present.
 - **The allowlists change their wording.** The header of `desktop/deps-allowlist.txt` says "Every entry is a devDependency: nothing from node_modules ships in the app". `desktop/licences-allowlist.txt:6-7` says "Every package here is a build, lint or test tool: none ships in the app". `eld` is still a devDependency, but its code ships, so both comments name it as the one exception (D5).
 
 ## 10. Implementation plan
 
-Each issue follows the issue template (Context / Files / Acceptance criteria / Required tests / Blocked-by) and is executable cold. "Shared corpus" means chat-translation §8's multilingual corpus. It lives at `internal/server/translate/testdata/corpus/`, the path T2 uses. T2 has not merged, so the first issue that needs the corpus (D2, otherwise D5) creates it, and T2 conforms.
+Each issue follows the issue template (Context / Files / Acceptance criteria / Required tests / Blocked-by) and is executable cold. "Shared corpus" means chat-translation §8's multilingual corpus. It lives at `internal/server/translate/testdata/`, the path T2 uses. T2 has not merged, so the first issue that needs the corpus (D2, otherwise D5) creates it, and T2 conforms.
 
-**Build flag.** Every D-issue's code sits behind `CONCH_DESKTOP_TRANSLATION`, a build-time define for desktop main and for the web client's desktop mode. `scripts/desktop-release-guard.sh` and `release.yml` refuse a release build with the flag set. So the feature cannot be reached in release builds until **D8's security pass removes the flag**.
+**Build flag.** Every D-issue's code sits behind `CONCH_DESKTOP_TRANSLATION` (introduced by D1), a build-time define for desktop main and for the web client's desktop mode. `scripts/desktop-release-guard.sh` and `release.yml` refuse a release build with the flag set. So the feature cannot be reached in release builds until **D8's security pass removes the flag**.
 
 **DA — ADR-021 amendment (docs, its own PR; Nick merges).**
 *Files:* `docs/adr/ADR-021-optional-translation-providers.md` (an amendment section).
@@ -347,18 +346,22 @@ It records Nick's decisions of 2026-12-13 and the principal's decision on prefer
 *Files:*
 - `desktop/translation/pins.json`, with both revisions and a header rule like `scripts/desktop-pins.sh`'s;
 - `scripts/desktop-translation-fetch.sh` and its test;
-- `scripts/desktop-build.sh`: the fetch runs after the `rm -rf desktop/out` at line 52 and copies from `~/.cache/conch/translation/` into `desktop/out/engine-vendor/`;
-- `desktop/build/electron-builder.config.json`: `files` gains `out/engine-vendor/**`, and an `extraResources` entry for `third-party/bergamot/` on every platform;
+- `scripts/desktop-build.sh`: the fetch runs after the `rm -rf desktop/out` at line 52. Its copy step puts the wasm in `desktop/out/engine-vendor/` and the glue in `desktop/out/engine/vendor/`, after the engine bundle and before `manifest.ts`;
+- `desktop/build/electron-builder.config.json`: `files` gains `out/engine-vendor/**`, and an `extraResources` entry for `third_party/bergamot/` on every platform;
 - `.github/workflows/ci.yml` (the Windows and macOS desktop steps at lines 870-871 and 1072-1073, which build without `desktop-build.sh`) and `.github/workflows/release.yml` (lines 433-434): the same fetch step;
-- `third-party/bergamot/` (MPL-2.0 text, `NOTICE.md`);
-- `desktop/build/check-release-asar.ts`.
+- `third_party/bergamot/` (MPL-2.0 text, `NOTICE.md`);
+- `desktop/build/check-release-asar.ts`;
+- the `CONCH_DESKTOP_TRANSLATION` build flag: its defines in `desktop/vite.*.config.ts` and in the web client's desktop-mode `web/vite.config.ts`, read by every translation module and bridge registration;
+- `scripts/desktop-release-guard.sh` and its test, and `.github/workflows/release.yml`: refuse a release build with the flag set.
 
 *Acceptance:*
+- The flag is introduced here. With it off (the default): no build path fetches or packs the engine (no `out/engine-vendor/`, no `out/engine/vendor/`); the bundles contain no engine code; and the bridge has no translation or pack functions.
+- A release build with the flag set fails in the release guard and in `release.yml`.
 - Every build path (Linux script, Windows and macOS CI, release) fetches the wasm and glue, checks sha256 and size, and fails on a mismatch without leaving a file behind.
 - The cache avoids downloading again.
 - The packaged app contains `out/engine-vendor/` and the notices at each platform's path.
 
-*Tests:* a script test against a local file server (a good hash, a wrong hash, a short file, a redirect refused); a release-asar check that the vendored files and notices are present.
+*Tests:* a script test against a local file server (a good hash, a wrong hash, a short file, a redirect refused); a release-asar check that the vendored files and notices are present when the flag is on; a release-guard test that refuses the flag; a build test that, with the flag off, finds no engine file, no engine code in the main, preload or web bundles, and none of the translation bridge function names.
 *Blocked by:* none.
 
 **D2 — Engine host, network containment and measurement (desktop).**
@@ -374,8 +377,8 @@ It records Nick's decisions of 2026-12-13 and the principal's decision on prefer
 - `desktop/vite.*.config.ts`;
 - `internal/server/static_test.go` (the `webCSP` test);
 - `docs/design/linux-desktop.md` §10 (the engine row);
-- `scripts/desktop-translation-fixture.sh`, which fetches the pinned en→es 2.1 pack by hash into `~/.cache/conch/translation/` for tests;
-- `internal/server/translate/testdata/corpus/`, if T2 has not created it.
+- `scripts/desktop-translation-fixture.sh`, which fetches the pinned en→es and es→en packs by hash into `~/.cache/conch/translation/` for tests (D8 needs both directions). Once D4 lands, the script takes its pins from `desktop/translation/models.json`, and a test fails if a fixture differs from the pin;
+- `internal/server/translate/testdata/`, if T2 has not created it.
 
 *Acceptance:*
 - In the packaged app on Linux and Windows, a debug-only main entry point translates a fixed English sentence into Spanish with the fixture pack.
@@ -406,8 +409,10 @@ It records Nick's decisions of 2026-12-13 and the principal's decision on prefer
 **D4 — Language packs: manifest, consent, download, storage (desktop main + web settings).**
 *Files:*
 - `desktop/translation/models.json` and `scripts/desktop-translation-models.sh` (highest version, every file of that version, desktop-release records only) and its test;
+- `scripts/desktop-translation-fixture.sh`: switched to read its pins from `models.json`, with the match test;
 - `desktop/main/translation/packs.ts` (Node `fetch`, the native dialog, one download at a time, the 2 GB cap, `userData/translation/packs.json`);
 - bridge plumbing for `listLanguagePacks`, `downloadLanguagePack` (with a gesture) and `removeLanguagePack`: `web/src/platform/desktop/bridge.ts`, `desktop/preload/bridge.ts`, `desktop/shared/bridge-names.ts`, `desktop/main/ipc.ts`;
+- `docs/design/linux-desktop.md` §3 (the amendment: main's network gains Mozilla's attachments host, for language packs only);
 - `web/src/platform/desktop/LanguagePacks.tsx` (Settings → Language and translation → Language packs: size, host, update, remove, declined languages).
 
 *Acceptance:*
@@ -421,7 +426,7 @@ It records Nick's decisions of 2026-12-13 and the principal's decision on prefer
 - unit with a fake `fetch`: wrong hash, wrong size, oversize stream, any 3xx, 404 (→ `model_unavailable`), a key not in the manifest refused, no dialog click means no request, a second download queued, over the cap refused, removal, an out-of-date pack reported for update;
 - manifest script: the highest version wins, the files of a lower version are never mixed in, nightly-only records are ignored, the sort is stable.
 
-*Blocked by:* D2.
+*Blocked by:* D2, D3 (`model_unavailable`).
 
 **D5 — On-device detection and segmentation parity (web + desktop).**
 *Files:*
@@ -430,7 +435,7 @@ It records Nick's decisions of 2026-12-13 and the principal's decision on prefer
 - `desktop/engine/detect.ts` (`eld` small, the calibration table, the Chinese script rule, `language_undetected`);
 - `desktop/package.json` and `desktop/package-lock.json` (`eld` 2.1.1 as a devDependency);
 - `desktop/deps-allowlist.txt` (the `eld` line and its header) and `desktop/licences-allowlist.txt:6-7` (the comment);
-- `internal/server/translate/testdata/corpus/`, if neither T2 nor D2 has created it.
+- `internal/server/translate/testdata/`, if neither T2 nor D2 has created it.
 
 *Acceptance:*
 - The TS segmenter produces the vector file's segments and `parts`, as T2's Go segmenter does on the same file.
@@ -461,7 +466,8 @@ It records Nick's decisions of 2026-12-13 and the principal's decision on prefer
 - queue full; a timeout counted from engine start (a long queue wait does not time out); a crash giving `engine_error`;
 - never-translate in auto mode only; `language_undetected`;
 - the server switch off; channel `off`;
-- IPC refused from a wrong sender or a stale generation.
+- IPC refused from a wrong sender or a stale generation;
+- no message text, segment or translation appears in main's log or in the diagnostics export (a test feeds a marker string through every path and searches both).
 
 *Blocked by:* D2, D3, D4, D5, T7 (the channel `translation` setting). If T7 has not merged, the channel check reads "no policy" and a test pins that, until T7 lands.
 
@@ -514,7 +520,8 @@ It records Nick's decisions of 2026-12-13 and the principal's decision on prefer
   - the download path (host, redirects, proxies, cap) and main's consent dialog with its residual;
   - the new bridge surface;
   - the pin, fixture and models scripts;
-  - the run-time wasm hash check.
+  - the run-time wasm hash check;
+  - no message text, segments or translations in main's log or diagnostics export.
 - The flag is removed only after that pass approves.
 
 *Tests:* the smoke spec; a memory assertion (stable private memory under the D2 bound plus 50 %); the slow-computer rule with a fake clock and throughput.
@@ -535,7 +542,7 @@ It records Nick's decisions of 2026-12-13 and the principal's decision on prefer
    - **The engine-window-only CSP**, with `script-src 'self' 'wasm-unsafe-eval'`, `worker-src 'self'` and `connect-src 'none'` (§5.3). The chat window's CSP and conchd's `/app/` `webCSP` are unchanged, and tests pin that.
    - **The hidden, sandboxed engine window**, with the `security-reviewer` pass in D8 before release builds can reach it.
    - **For information (additive, no version bump):** `TranslationLocality` `device`, and the reasons `model_unavailable`, `engine_error`, `engine_timeout` and `language_undetected` (D3, through `schema-change`).
-2. **Delivery:** language packs download from Mozilla's CDN (`firefox-settings-attachments.cdn.mozilla.net`) after per-direction consent (§4.2). That host is the desktop's first third-party host, and main contacts it only after that consent. The conchd mirror stays a follow-up (D10).
+2. **Delivery:** language packs download from Mozilla's CDN (`firefox-settings-attachments.cdn.mozilla.net`) after consent: per direction underneath, shown to the person as a per-language prompt (§4.2). That host is the desktop's first third-party host, and main contacts it only after that consent. The conchd mirror stays a follow-up (D10).
 3. **Default path:** on the computer. The server's provider is used only for a pair with no on-device pack, and only with the reader's consent for that provider: its disclosure accepted (§7.5).
 
 **The principal's decision:**
