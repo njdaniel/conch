@@ -540,7 +540,7 @@ describe('the others’ streams', () => {
       expect(screen.queryByRole('region', { name: 'Your stream' })).toBeNull();
     });
 
-    it('is hidden by its toggle, and the browser keeps the choice for the next share', () => {
+    it('is hidden by its toggle, and the choice holds for the next share in this run', () => {
       const attach = vi.fn<CompanionClient['attachShareSelf']>();
       const t = connected();
       tiles(withSelf(t.companion, attach), presenceWith(1));

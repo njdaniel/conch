@@ -850,6 +850,33 @@ for (const [size, options] of phoneSizes.filter(([, { viewport }]) => viewport.w
   }
 }
 
+// Issue #2864: in the desktop strip the sharer's tile has a width of its own,
+// and hidden it is one row, the title beside its one control, no taller than
+// with the preview.
+test('P2864 the desktop strip\'s own tile is one row when its preview is hidden', async ({ meet, world }) => {
+  const { page } = await meet({ viewport: { width: 1215, height: 900 } });
+  selfScript ??= await buildPlayerFixture();
+  const script = selfScript;
+  await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: script }));
+  const url = new URL(world.appUrl);
+  url.search = new URLSearchParams({ layout: 'desktop-self' }).toString();
+  await page.goto(url.toString());
+  const own = page.getByRole('region', { name: 'Your stream' });
+  await expect(own.getByLabel('Preview of your screen', { exact: true })).toBeVisible();
+  await expect(own.getByRole('button', { name: 'Stop sharing' })).toHaveCount(0);
+  const shown = await boxOf(own, 'the tile with its preview');
+  expect(shown.width, 'the tile has a width of its own').toBeGreaterThan(200);
+  await own.getByRole('button', { name: 'Hide preview of your screen' }).click();
+  const toggle = own.getByRole('button', { name: 'Show preview of your screen' });
+  await expectUncovered(page, toggle, 'Show preview');
+  const hidden = await boxOf(own, 'the tile without its preview');
+  expect(hidden.height, 'hidden, the tile is no taller than shown').toBeLessThanOrEqual(shown.height + 0.5);
+  const title = await boxOf(own.locator('.share-title'), 'the title');
+  const button = await boxOf(toggle, 'Show preview');
+  expect(button.x, 'the toggle is beside the title').toBeGreaterThanOrEqual(title.x + title.width - 0.5);
+  expect(Math.abs(button.y + button.height / 2 - (title.y + title.height / 2)), 'the title and the toggle share a row').toBeLessThanOrEqual(2);
+});
+
 async function must(world: World, token: string, method: 'POST' | 'PUT', path: string, body?: unknown): Promise<unknown> {
   const reply = await call(world, token, method, path, body);
   if (reply.status < 200 || reply.status > 299) throw new Error(`${method} ${path}: status ${String(reply.status)}`);

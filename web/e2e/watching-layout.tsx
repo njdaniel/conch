@@ -1,7 +1,8 @@
 // Browser fixture for P2608, P2683, P2695 and P2864. Draw the real call and player with the
 // shipped stylesheet, fixed incoming stats and track state instead of LiveKit.
 // With self=1 the call holds the sharer's own tile alone (P2864), its preview
-// a canvas's stream in place of a screen capture.
+// a canvas's stream in place of a screen capture; layout=desktop-self draws
+// that tile in the desktop strip's streams row.
 import { useContext, useEffect, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
@@ -151,6 +152,12 @@ function WatchingDock() {
 const noop = () => undefined;
 
 function WatchingLayout() {
+  // The desktop strip's own tile (P2864): its streams row, no Stop of its own.
+  if (params.get('layout') === 'desktop-self') return (
+    <section className="voice" aria-label="Voice">
+      <div className="voice-streams"><SelfShareView client={selfClient} quality={quality} stop={false} /></div>
+    </section>
+  );
   const channels = viewed === null ? initialChannels : {
     channels: [viewed, voiceChannel].map((name, index) => ({ id: index + 1, name, created_at: '2026-01-01T00:00:00Z' })),
     loaded: true,

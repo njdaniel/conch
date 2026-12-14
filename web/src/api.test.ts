@@ -2390,6 +2390,11 @@ describe('Hide preview of your screen kept in the browser (#2864)', () => {
     expect(readSharePreviewHidden()).toBe(false);
   });
 
+  it('reads any other stored value as the default', () => {
+    window.localStorage.setItem('conch.web.voice.share-preview-hidden.v1', 'perhaps');
+    expect(readSharePreviewHidden()).toBe(false);
+  });
+
   it('is tolerated when the storage throws', () => {
     const refuse = () => {
       throw new Error('storage is off');

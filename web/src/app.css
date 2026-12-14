@@ -4723,6 +4723,7 @@ dd > .identity-agent {
   grid-template-rows: auto auto;
   /* Safe: a tile shorter than its title and controls (large text on a phone)
      overflows downwards, never up over the call's header (#2864). */
+  align-content: center;
   align-content: safe center;
   align-items: center;
   column-gap: var(--s2);
@@ -4782,6 +4783,23 @@ dd > .identity-agent {
   max-width: 30rem;
 }
 
+/* Hidden, the desktop tile is one row: the title, then its one control. */
+.voice-streams > .share-view.own:not(.self) {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.voice-streams > .share-view.own:not(.self) .share-title {
+  flex: 1 1 auto;
+  padding-bottom: 0;
+}
+
+.voice-streams > .share-view.own:not(.self) .share-controls {
+  flex: none;
+  padding-top: 0;
+}
+
 /* The sharer's tile is its own container: a narrow tile (a grid cell, the
    strip) shows the toggle as an icon alone, so the row never wraps and the
    tile is no taller than it was without the toggle. */
@@ -4825,6 +4843,11 @@ dd > .identity-agent {
 @container (max-width: 23rem) {
   .share-view.own .share-controls button {
     white-space: normal;
+  }
+
+  /* The compact strip is one row whatever the text: never wrapped. */
+  .compact .share-view.own .share-controls button {
+    white-space: nowrap;
   }
 }
 
@@ -5504,6 +5527,8 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
 .compact .share-view .share-frame {
   grid-area: picture;
   width: auto;
+  /* Not the sharer's tile's 16:9 box (#2864): the strip's height decides. */
+  aspect-ratio: auto;
 }
 
 /* The compact row's preview is the same thumbnail as a watched stream's. */
