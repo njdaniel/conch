@@ -399,6 +399,10 @@ export interface VoiceState {
   readonly why: string | null;
   readonly mode: GateMode;
   readonly muted: boolean;
+  // Whether the mute is the page's, not the person's: the open microphone
+  // muted as the page was hidden on a phone (pageHidden, issue #2877). It
+  // lasts until the person mutes or unmutes; the page says why meanwhile.
+  readonly mutedOnHide: boolean;
   readonly deafened: boolean;
   readonly listenOnly: boolean;
   // Joined to watch: connected without the microphone, until asked for it.
@@ -744,6 +748,15 @@ function pageEndDetail(err: unknown): string | undefined {
   return PAGE_END_DETAIL.test(detail) ? detail : undefined;
 }
 
+// mutesOnHide is whether a phone page going out of sight mutes the
+// microphone (issue #2877): in voice with it, in the open-microphone mode, and
+// not muted already. Push to talk shuts on lost instead, and nothing is sent
+// without a microphone.
+function mutesOnHide(s: VoiceState): boolean {
+  const inVoice = s.phase === 'connecting' || s.phase === 'connected' || s.phase === 'reconnecting';
+  return inVoice && s.mode === 'open' && !s.muted && !s.listenOnly && !s.watchOnly && !s.viewer && !s.companion;
+}
+
 export const initialVoice: VoiceState = {
   phase: 'idle',
   channel: null,
@@ -753,6 +766,7 @@ export const initialVoice: VoiceState = {
   why: null,
   mode: 'open',
   muted: false,
+  mutedOnHide: false,
   deafened: false,
   listenOnly: false,
   watchOnly: false,
@@ -1578,8 +1592,18 @@ export class VoiceClient {
   // released with a DELETE naming the claim. Nothing restarts it when the
   // page shows again: only the button does. The desktop layout never calls
   // it (O9).
+  //
+  // The open microphone is muted too (issue #2877): a phone browser out of
+  // sight is no longer the person's to watch, and push to talk already shuts
+  // on the same event (lost). It stays muted when the page shows again, until
+  // the person unmutes. Push to talk is left as lost leaves it. The desktop
+  // app (env.companion) is never muted here: its voice is the helper's.
   pageHidden(): void {
     this.hides++;
+    if (this.env.companion === undefined && mutesOnHide(this.state)) {
+      this.setMuted(true);
+      this.set({ mutedOnHide: true });
+    }
     if (!cameraOn(this.state.camera)) return;
     void this.stopCamera();
   }
@@ -2051,7 +2075,7 @@ export class VoiceClient {
       this.localSpeaking = false;
       this.transmittingNow = false;
     }
-    this.set(muted ? { muted, transmitting: false, speaking: this.speakingNow() } : { muted });
+    this.set(muted ? { muted, mutedOnHide: false, transmitting: false, speaking: this.speakingNow() } : { muted, mutedOnHide: false });
     this.applyBlock();
   }
 
@@ -2115,7 +2139,8 @@ export class VoiceClient {
   // once, with no release delay (issue #965): the delay can be 2 s, and
   // whoever switched window is not talking to the room any more. A press
   // still waiting for its answer never opens the track. The open microphone
-  // goes on, as it does in a tab out of sight.
+  // goes on, as it does in a tab out of sight, except on a phone, where the
+  // page hidden mutes it (pageHidden, issue #2877).
   lost(): void {
     this.gate.lost();
   }

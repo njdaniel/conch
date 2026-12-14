@@ -7,7 +7,6 @@ import * as api from '../api';
 import { usePrivateCalls } from '../calls/PrivateCallControls';
 import { isArchived } from '../archived';
 import { soundAudience, sounds, voiceSounds } from '../sounds';
-import { pageHiddenOnPhone } from '../phone';
 import { platform } from '../platform';
 import type { ChannelV0 } from '../schema/channel';
 import type { SocketCloseReason } from '../schema/generated';
@@ -20,6 +19,7 @@ import { defaultTail, snapTail } from './gate';
 import { companionEnv } from './native/companionEnv';
 import { defaultTalkKey } from './keys';
 import { useTalkKeys } from './talkKeys';
+import { onPhoneHide } from './phoneHide';
 import { parsePresence } from './presence';
 import { usePresenceState } from './usePresenceState';
 import { canChooseOutput, newLiveKitRoom } from './sdk';
@@ -478,17 +478,12 @@ export function useVoice({
   }, [state.output]);
 
   // A hidden page on a phone ends the camera as its button does (design §8,
-  // O9); the desktop's hidden page changes nothing. Showing the page again
-  // starts nothing: only the button does.
-  useEffect(() => {
-    const onVisibility = () => {
-      if (pageHiddenOnPhone()) client.pageHidden();
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
-  }, [client]);
+  // O9), and mutes the open microphone (issue #2877); the desktop's hidden
+  // page changes nothing. Showing the page again starts nothing and unmutes
+  // nothing: only the buttons do.
+  useEffect(() => onPhoneHide(() => {
+    client.pageHidden();
+  }), [client]);
 
   // Signing out ends voice.
   useEffect(() => {

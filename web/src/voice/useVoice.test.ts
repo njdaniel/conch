@@ -746,6 +746,53 @@ describe('a hidden page', () => {
     expect(queries.at(-1)).toBe('(max-width: 699px), (pointer: coarse) and (hover: none)');
   });
 
+  // Issue #2877: the open microphone, in voice, on a phone and on a desktop.
+  async function openMic() {
+    const sending: boolean[] = [];
+    fake.session = () =>
+      Promise.resolve({ ok: true, value: { livekit_url: 'wss://lk.example', identity: 'p7', rooms: [{ room: 'r', token: 't', can_publish: true, expires_at: '2026-10-16T00:00:15.000Z' }] } });
+    fake.room = () => talkingRoom(sending);
+    fake.mode = 'open';
+    const view = hook({ channel: 'c' });
+    act(() => {
+      view.result.current.join();
+    });
+    await flush();
+    expect(view.result.current.state).toMatchObject({ phase: 'connected', mode: 'open', muted: false });
+    return view;
+  }
+
+  describe('with the open microphone in voice', () => {
+    afterEach(() => {
+      fake.session = () => new Promise(() => undefined);
+      fake.room = () => ({});
+      fake.mode = null;
+    });
+
+    it('on a phone mutes it, and showing the page again leaves it muted with the reason', async () => {
+      window_(true);
+      const view = await openMic();
+      visibility('hidden');
+      expect(view.result.current.state).toMatchObject({ muted: true, mutedOnHide: true, transmitting: false });
+      visibility('visible');
+      await flush();
+      expect(view.result.current.state).toMatchObject({ muted: true, mutedOnHide: true });
+      // Only the person unmutes.
+      act(() => {
+        view.result.current.client.setMuted(false);
+      });
+      expect(view.result.current.state).toMatchObject({ muted: false, mutedOnHide: false });
+    });
+
+    it('on a desktop leaves it as it was', async () => {
+      window_(false);
+      const view = await openMic();
+      visibility('hidden');
+      visibility('visible');
+      expect(view.result.current.state).toMatchObject({ muted: false, mutedOnHide: false });
+    });
+  });
+
   it('stops listening when the page goes', () => {
     window_(true);
     const { result, unmount } = hook({ channel: null });

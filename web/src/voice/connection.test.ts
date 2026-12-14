@@ -3780,6 +3780,84 @@ describe('the page hidden on a phone', () => {
   });
 });
 
+// The open microphone on a phone page hidden (issue #2877): muted at once,
+// and muted still when the page shows again, until the person unmutes.
+describe('the open microphone, the page hidden on a phone', () => {
+  async function speaking(t = setup()) {
+    await joined(t);
+    const room = t.rooms[0];
+    if (room === undefined) throw new Error('no room');
+    t.client.setMode('open');
+    room.levelNow = 0.5;
+    t.clock.advance(levelEvery);
+    await settle();
+    expect(t.client.snapshot().transmitting).toBe(true);
+    return { t, room };
+  }
+
+  it('is muted, and sending stops', async () => {
+    const { t, room } = await speaking();
+    t.client.pageHidden();
+    await settle();
+    expect(t.client.snapshot()).toMatchObject({ muted: true, mutedOnHide: true, talking: false, transmitting: false });
+    expect(room.sending.at(-1)).toBe(false);
+    expect(t.reports).toEqual(['started', 'stopped']);
+  });
+
+  it('stays muted when the page shows again, however loud: nothing unmutes it but the person', async () => {
+    const { t, room } = await speaking();
+    t.client.pageHidden();
+    await settle();
+    // The page shows again: nothing is called, and speech opens nothing.
+    room.levelNow = 1;
+    t.clock.advance(60_000);
+    await settle();
+    expect(t.client.snapshot()).toMatchObject({ muted: true, mutedOnHide: true, talking: false, transmitting: false });
+    expect(t.reports).toEqual(['started', 'stopped']);
+    // Unmute: the reason goes, and the open microphone hears again.
+    t.client.setMuted(false);
+    t.clock.advance(levelEvery);
+    await settle();
+    expect(t.client.snapshot()).toMatchObject({ muted: false, mutedOnHide: false, transmitting: true });
+  });
+
+  it('a person who mutes again owns the mute: the reason goes', async () => {
+    const { t } = await speaking();
+    t.client.pageHidden();
+    t.client.setMuted(true);
+    expect(t.client.snapshot()).toMatchObject({ muted: true, mutedOnHide: false });
+  });
+
+  it('already muted, gives no reason: the mute was the person\'s', async () => {
+    const t = await joined();
+    t.client.setMode('open');
+    t.client.setMuted(true);
+    t.client.pageHidden();
+    expect(t.client.snapshot()).toMatchObject({ muted: true, mutedOnHide: false });
+  });
+
+  it('in push to talk mutes nothing: lost shuts the gate there', async () => {
+    const t = await joined();
+    t.client.pageHidden();
+    expect(t.client.snapshot()).toMatchObject({ mode: 'ptt', muted: false, mutedOnHide: false });
+  });
+
+  it('out of voice mutes nothing, so the next join is not muted', () => {
+    const t = setup();
+    t.client.setMode('open');
+    t.client.pageHidden();
+    expect(t.client.snapshot()).toMatchObject({ muted: false, mutedOnHide: false });
+  });
+
+  it('in the desktop app mutes nothing', async () => {
+    const t = setup(undefined, undefined, 0, false, undefined, undefined, undefined, undefined, undefined, [], (order) => nativeCompanion(order).env);
+    const { t: same } = await speaking(t);
+    same.client.pageHidden();
+    await settle();
+    expect(same.client.snapshot()).toMatchObject({ muted: false, mutedOnHide: false, transmitting: true });
+  });
+});
+
 describe('the video shown here', () => {
   it('is told to every room, and to the next connection as it was left', async () => {
     const t = setup([okSession(), okSession()]);

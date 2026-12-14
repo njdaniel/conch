@@ -69,6 +69,7 @@ import { openAudio, type Departure, type Phase, type Processing, type VoiceState
 import { clampTail, maxTail, releasePage, releaseStep } from './gate';
 import { keyLabel, talkKeyForMouseButton } from './keys';
 import { departureBound, useDepartedOccupancy, useVisibleOccupancy } from './departure';
+import { hiddenMuteNote } from './phoneHide';
 import { occupants, qualityLabel, sharers, type Occupant } from './presence';
 import { endedNote, ownPageNote, resumedNote, resumingNote, sharedNote, shortShareNote, soundNote, type ShareFrameRate, type ShareResolution } from './share';
 import { ShareQualityMenu, autoNote, cautionFor, estimateWords, resolutionWords, shareFrameRates, shareResolutionChoices } from './ShareQualityMenu';
@@ -863,6 +864,11 @@ export function VoicePanel({
           </p>
         ) : null}
         {strip && noPlayback ? <HearButton voice={voice} /> : null}
+        {strip && state.mutedOnHide ? (
+          <p role="status" className="hint strip-note">
+            {hiddenMuteNote}
+          </p>
+        ) : null}
       </div>
 
       <div id="voice-notes" className="voice-notes" hidden={strip} inert={covered}>
@@ -888,6 +894,12 @@ export function VoicePanel({
             {noMeter ? (
               <p role="status" className="hint">
                 {meterNote}
+              </p>
+            ) : null}
+            {/* A phone page hidden muted the open microphone (issue #2877). */}
+            {state.mutedOnHide ? (
+              <p role="status" className="hint">
+                {hiddenMuteNote}
               </p>
             ) : null}
             {state.mode === 'ptt' && silenced && !state.listenOnly && !state.watchOnly ? (
