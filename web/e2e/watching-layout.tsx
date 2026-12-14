@@ -1,5 +1,7 @@
-// Browser fixture for P2608, P2683 and P2695. Draw the real call and player with the
+// Browser fixture for P2608, P2683, P2695 and P2864. Draw the real call and player with the
 // shipped stylesheet, fixed incoming stats and track state instead of LiveKit.
+// With self=1 the call holds the sharer's own tile alone (P2864), its preview
+// a canvas's stream in place of a screen capture.
 import { useContext, useEffect, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
@@ -8,7 +10,7 @@ import { VoicePhase, VoiceStrip } from '../src/phone';
 import { StageHost } from '../src/stage';
 import { initialChannels } from '../src/state/channels';
 import { CallView, type Tile } from '../src/voice/CallView';
-import { ShareView, type ShareViewClient } from '../src/voice/ShareView';
+import { SelfShareView, ShareView, type SelfShareClient, type ShareViewClient } from '../src/voice/ShareView';
 import { StreamPreview } from '../src/voice/StreamPreview';
 import { VoiceClient, type VoiceState } from '../src/voice/connection';
 import { FakeClock } from '../src/voice/fakes';
@@ -65,11 +67,45 @@ const playerClient: ShareViewClient = {
   },
 };
 
+const selfShare = params.get('self') === '1';
+// A stand-in capture: a canvas drawn once a second, so the preview has frames.
+let canvasStream: MediaStream | null = null;
+const captured = (): MediaStream => {
+  if (canvasStream !== null) return canvasStream;
+  const canvas = document.createElement('canvas');
+  canvas.width = 1280;
+  canvas.height = 720;
+  const draw = () => {
+    const g = canvas.getContext('2d');
+    if (g === null) return;
+    g.fillStyle = '#2a6';
+    g.fillRect(0, 0, canvas.width, canvas.height);
+    g.fillStyle = '#fff';
+    g.fillRect(80, 80, 480, 270);
+  };
+  draw();
+  window.setInterval(draw, 1000);
+  canvasStream = canvas.captureStream(1);
+  return canvasStream;
+};
+const selfClient: SelfShareClient = {
+  attachShareSelf: (el) => { if (el !== null) el.srcObject = captured(); },
+  stopShare: () => undefined,
+  shareSurface: () => 'monitor',
+};
+
 function WatchingCall({ open }: { readonly open: boolean }) {
   const live = useSyncExternalStore(client.subscribe, client.snapshot);
   const state: VoiceState = { ...live, phase: 'connected', channel: voiceChannel, streamTracks };
   const watched = state.watched.has(principal);
-  const tiles: Tile[] = [{
+  const tiles: Tile[] = selfShare ? [{
+    principal: 7,
+    name: 'You',
+    me: true,
+    camera: false,
+    kind: 'share',
+    render: (_onFocus, compact) => <SelfShareView client={selfClient} quality={quality} compact={compact} />,
+  }] : [{
     principal,
     name,
     me: false,

@@ -14,6 +14,7 @@ import { stillEveryMs, stillForMs } from '../previews';
 import { askedText, newLiveKitRoom } from '../sdk';
 import { qualityLaterNote, type SettledQuality, type ShareDirection, type ShareQuality, type ShareSample, type ShareState } from '../share';
 import { estimateWords, sourceSixtyNote } from '../ShareQualityMenu';
+import { reloadSharePreview, resetSharePreview } from '../ShareView';
 import { NativeStreams, ShareButton, ShareNotes, ShareSoundMute, shareDisabledReason } from './NativeShare';
 import type { Companion, CompanionClient } from './useCompanion';
 import type { ShareSoundUi } from './useShareSound';
@@ -35,6 +36,9 @@ import {
 } from './words';
 
 afterEach(cleanup);
+
+// Another publisher's preview, not the sharer's own (#2864).
+const othersPreview = /^Preview of (?!your screen)/;
 
 function fake(over: Partial<VoiceState> = {}, stats: ShareSample | null = null) {
   const calls: string[] = [];
@@ -58,6 +62,8 @@ function fake(over: Partial<VoiceState> = {}, stats: ShareSample | null = null) 
     readShareStats: (direction, principal) => { reads.push([direction, principal]); return Promise.resolve(stats); },
     diagnosticsSources: () => [],
     outOfVoice: () => undefined,
+    attachShareSelf: () => undefined,
+    shareSurface: () => null,
   };
   // The real client starts at the desktop's default, Source at 60 fps.
   const state: VoiceState = { ...initialVoice, shareQuality: companionDefaultQuality, ...over };
@@ -498,6 +504,57 @@ describe('the others’ streams', () => {
     phase: 'connected', channel: 'general', companion: true, share: { kind: 'sharing', audio: false }, ...over,
   });
 
+  // The sharer's own preview (#2864): the companion's capture, this page's
+  // own track, in a muted thumbnail; the strip's Share button is its Stop.
+  describe('the sharer\'s own preview', () => {
+    afterEach(resetSharePreview);
+    const withSelf = (c: Companion, attachShareSelf: CompanionClient['attachShareSelf']): Companion => ({ ...c, client: { ...c.client, attachShareSelf } });
+
+    it('plays the companion\'s capture muted, first, with no Stop of its own, and lets it go when the share ends', () => {
+      const attach = vi.fn<CompanionClient['attachShareSelf']>();
+      const t = connected();
+      const { rerender } = tiles(withSelf(t.companion, attach), presenceWith(1, 2));
+      const own = screen.getByRole('region', { name: 'Your stream' });
+      const video = within(own).getByLabelText<HTMLVideoElement>('Preview of your screen');
+      expect(video.muted).toBe(true);
+      expect(own.querySelector('audio')).toBeNull();
+      expect(attach).toHaveBeenLastCalledWith(video);
+      expect(within(own).getByRole('img', { name: 'sharing their screen' }).textContent).toBe('LIVE');
+      expect(own.querySelector('.share-title')?.textContent).toBe('You · LIVE · 720p · 30 fps');
+      expect(within(own).queryByRole('button', { name: 'Stop sharing' })).toBeNull();
+      // First among the tiles, before the others' streams.
+      expect(own.parentElement?.firstElementChild).toBe(own);
+      // No watch, preview or subscription of the person's own stream.
+      expect(t.previewStream).not.toHaveBeenCalledWith(1, expect.anything());
+      expect(screen.queryByRole('region', { name: 'You\'s stream' })).toBeNull();
+      rerender(<NativeStreams companion={withSelf({ ...t.companion, state: { ...t.companion.state, share: { kind: 'idle', ended: 'self' } } }, attach)} presence={presenceWith(2)} viewer={1} people={people} joined="general" live />);
+      expect(screen.queryByRole('region', { name: 'Your stream' })).toBeNull();
+      expect(attach).toHaveBeenLastCalledWith(null);
+    });
+
+    it('shows nothing while the share is starting, or for a share in another channel', () => {
+      tiles(connected({ share: { kind: 'publishing' } }).companion, null);
+      expect(screen.queryByRole('region', { name: 'Your stream' })).toBeNull();
+      cleanup();
+      tiles(connected({ channel: 'random' }).companion, null);
+      expect(screen.queryByRole('region', { name: 'Your stream' })).toBeNull();
+    });
+
+    it('is hidden by its toggle, and the browser keeps the choice for the next share', () => {
+      const attach = vi.fn<CompanionClient['attachShareSelf']>();
+      const t = connected();
+      tiles(withSelf(t.companion, attach), presenceWith(1));
+      fireEvent.click(screen.getByRole('button', { name: 'Hide preview of your screen' }));
+      expect(screen.queryByLabelText('Preview of your screen')).toBeNull();
+      expect(attach).toHaveBeenLastCalledWith(null);
+      cleanup();
+      reloadSharePreview();
+      tiles(withSelf(t.companion, attach), presenceWith(1));
+      expect(screen.queryByLabelText('Preview of your screen')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Show preview of your screen' })).toBeTruthy();
+    });
+  });
+
   it('offers Watch stream before the companion connects, and starts it on click', () => {
     const t = fake();
     tiles(t.companion, presenceWith(2));
@@ -512,7 +569,7 @@ describe('the others’ streams', () => {
   it('shows at most four muted previews and skips streams without a preview layer', () => {
     const t = connected({ previewUnavailable: new Set([3]) });
     const { container } = tiles(t.companion, presenceWith(2, 3, 4, 5, 6, 7));
-    const previews = screen.getAllByLabelText<HTMLVideoElement>(/^Preview of /);
+    const previews = screen.getAllByLabelText<HTMLVideoElement>(othersPreview);
     expect(previews).toHaveLength(4);
     expect(previews.every((video) => video.muted)).toBe(true);
     expect(container.querySelector('audio')).toBeNull();
@@ -547,7 +604,7 @@ describe('the others’ streams', () => {
     try {
       const t = connected();
       tiles(t.companion, presenceWith(2));
-      expect(screen.queryByLabelText(/^Preview of /)).toBeNull();
+      expect(screen.queryByLabelText(othersPreview)).toBeNull();
       expect(t.previewStream).not.toHaveBeenCalled();
       expect(screen.getByRole('button', { name: 'Watch stream' })).toBeTruthy();
 
@@ -557,7 +614,7 @@ describe('the others’ streams', () => {
       connection.saveData = true;
       act(() => { connection.dispatchEvent(new Event('change')); });
       expect(t.previewStream).toHaveBeenLastCalledWith(2, false);
-      expect(screen.queryByLabelText(/^Preview of /)).toBeNull();
+      expect(screen.queryByLabelText(othersPreview)).toBeNull();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -578,7 +635,7 @@ describe('the others’ streams', () => {
       expect(t.previewStream).toHaveBeenLastCalledWith(3, true);
       const watching = { ...t.companion, state: { ...t.companion.state, watched: new Set([2]) } };
       rerender(<NativeStreams companion={watching} presence={presence} viewer={1} people={people} joined="general" live />);
-      expect(screen.queryByLabelText(/^Preview of /)).toBeNull();
+      expect(screen.queryByLabelText(othersPreview)).toBeNull();
       expect(t.previewStream).toHaveBeenLastCalledWith(3, false);
     } finally {
       vi.useRealTimers();
@@ -598,7 +655,7 @@ describe('the others’ streams', () => {
     expect(screen.getByRole('region', { name: 'Shared screen' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Stop watching' })).toBeTruthy();
     expect(screen.queryByLabelText("Preview of Ada's screen")).toBeNull();
-    expect(screen.getAllByLabelText(/^Preview of /)).toHaveLength(1);
+    expect(screen.getAllByLabelText(othersPreview)).toHaveLength(1);
     expect(t.previewStream.mock.calls).toEqual([[2, true], [3, true], [2, false]]);
   });
 
@@ -652,12 +709,12 @@ describe('the others’ streams', () => {
     expect(client.snapshot()).toMatchObject({ phase: 'connected', watched: new Set() });
     expect(previews.mock.calls).toEqual([[new Set()]]);
     expect(attach.mock.calls).toEqual([[3, null]]);
-    expect(screen.queryAllByLabelText(/^Preview of /)).toHaveLength(0);
+    expect(screen.queryAllByLabelText(othersPreview)).toHaveLength(0);
 
     await act(settle);
     expect(close).toHaveBeenCalledOnce();
     expect(end).not.toHaveBeenCalled();
-    expect(screen.queryAllByLabelText(/^Preview of /)).toHaveLength(0);
+    expect(screen.queryAllByLabelText(othersPreview)).toHaveLength(0);
     expect(previews).toHaveBeenCalledOnce();
     expect(attach).toHaveBeenCalledOnce();
     await act(() => {

@@ -782,6 +782,74 @@ test('P2683 under the desktop app’s strip a stream preview leaves Watch and ch
   await expect(stage.getByRole('region', { name: 'Shared screen' })).toBeVisible();
 });
 
+// Issue #2864: on a phone, the sharer's own preview is a thumbnail in the
+// Voice view's call, with the LIVE badge, beside its controls: at 100% and at
+// 200% text it covers neither them nor the dock's Leave voice, and the page
+// does not widen. Hidden, the tile keeps its title and controls. 200% text
+// is at 390 px: at 320 px the top bar alone takes over half the window, and
+// the call view scrolls its tiles under its own header (a separate issue).
+let selfScript: string | undefined;
+for (const [size, options] of phoneSizes.filter(([, { viewport }]) => viewport.width === 320 || viewport.width === 390)) {
+  for (const text of options.viewport.width === 320 ? ['100%'] as const : ['100%', '200%'] as const) {
+    test(`P2864 at ${size}, ${text} text, the sharer's preview leaves its controls and Leave voice uncovered`, async ({ meet, world }) => {
+      const { page } = await meet(options);
+      selfScript ??= await buildPlayerFixture();
+      const script = selfScript;
+      await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: script }));
+      // Larger text as a browser's setting gives it: the root's font size,
+      // which every rem follows. The app's style-src 'self' forbids a style
+      // tag, so it is added to the stylesheet's own response.
+      if (text === '200%') {
+        await page.route(new URL('assets/*.css', world.appUrl).href, async (route) => {
+          const response = await route.fetch();
+          await route.fulfill({ response, body: `${await response.text()}\nhtml:root { font-size: 32px; }` });
+        });
+      }
+      const url = new URL(world.appUrl);
+      url.search = new URLSearchParams({ layout: 'voice-shell', self: '1' }).toString();
+      await page.goto(url.toString());
+      expect(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe(text === '200%' ? '32px' : '16px');
+      await showView(page, 'Voice');
+
+      const own = page.getByRole('region', { name: 'Your stream' });
+      const preview = own.getByLabel('Preview of your screen', { exact: true });
+      const toggle = own.getByRole('button', { name: 'Hide preview of your screen' });
+      const stop = own.getByRole('button', { name: 'Stop sharing' });
+      const leave = page.getByRole('button', { name: 'Leave voice' });
+      await expect(own.getByText('LIVE', { exact: true })).toBeVisible();
+      await expect.poll(() => preview.evaluate((video: HTMLVideoElement) => video.videoWidth), { message: 'the preview plays' }).toBeGreaterThan(0);
+      const picture = await boxOf(preview, 'the preview');
+      const screenSize = page.viewportSize();
+      if (screenSize === null) throw new Error('no window size');
+      expect(picture.width, `${size}: the preview is drawn`).toBeGreaterThan(0);
+      expect(picture.width, `${size}: the preview is a thumbnail, not the stage`).toBeLessThanOrEqual(screenSize.width / 2);
+      // LIVE as the call first draws it, before anything is scrolled to.
+      const live = own.getByText('LIVE', { exact: true });
+      await expect(live, `${size}, ${text}: LIVE is in the window`).toBeInViewport({ ratio: 1 });
+      expect(await live.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return at !== null && (at === el || el.contains(at));
+      }), `${size}, ${text}: LIVE is not covered`).toBe(true);
+      for (const [what, control] of [['Stop sharing', stop], ['Hide preview', toggle], ['Leave voice', leave]] as const) {
+        await expectUncovered(page, control, `${size}, ${text}: ${what}`);
+        // Both measured where the page is now scrolled to.
+        const box = await boxOf(control, what);
+        const picture = await boxOf(preview, 'the preview');
+        const meets = box.x < picture.x + picture.width && picture.x < box.x + box.width && box.y < picture.y + picture.height && picture.y < box.y + box.height;
+        expect(meets, `${size}, ${text}: the preview does not overlap ${what}`).toBe(false);
+      }
+      await expectFits(page, `${size}, ${text}: sharing with the preview`);
+
+      await toggle.tap();
+      await expect(preview).toHaveCount(0);
+      await expectUncovered(page, own.getByRole('button', { name: 'Show preview of your screen' }), `${size}, ${text}: Show preview`);
+      await expectUncovered(page, stop, `${size}, ${text}: Stop sharing, hidden`);
+      await expectFits(page, `${size}, ${text}: sharing with the preview hidden`);
+    });
+  }
+}
+
 async function must(world: World, token: string, method: 'POST' | 'PUT', path: string, body?: unknown): Promise<unknown> {
   const reply = await call(world, token, method, path, body);
   if (reply.status < 200 || reply.status > 299) throw new Error(`${method} ${path}: status ${String(reply.status)}`);

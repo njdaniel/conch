@@ -3100,6 +3100,26 @@ export function writeHideNonVideo(hide: boolean): void {
   }
 }
 
+// Whether the sharer hid the preview of their own screen (#2197, #2864): a
+// non-secret preference, kept like Hide non-video participants.
+const sharePreviewHiddenKey = 'conch.web.voice.share-preview-hidden.v1';
+
+export function readSharePreviewHidden(): boolean {
+  try {
+    return platform.credentials.readPreference(sharePreviewHiddenKey) === 'on';
+  } catch {
+    return false;
+  }
+}
+
+export function writeSharePreviewHidden(hidden: boolean): void {
+  try {
+    platform.credentials.writePreference(sharePreviewHiddenKey, hidden ? 'on' : 'off');
+  } catch {
+    // Storage can be unavailable; the choice lasts until the page reloads.
+  }
+}
+
 // The last share quality chosen in this browser: a non-secret preference.
 const shareQualityKey = 'conch.web.voice.share-quality.v1';
 
