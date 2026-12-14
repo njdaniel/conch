@@ -1207,3 +1207,60 @@ func TestTranslationStartWithoutProviderClearsCache(t *testing.T) {
 		}
 	}
 }
+
+// TestWhoAmITranslationCapability: whoami says translation is offered only
+// with a provider configured and the switch on (issue #2837), so a client
+// with none never asks for the settings, which would answer 404.
+func TestWhoAmITranslationCapability(t *testing.T) {
+	translation := func(t *testing.T, f *trFixture, who string) bool {
+		t.Helper()
+		res := f.call(t, "GET", "/v1/whoami", who, "")
+		if res.status != http.StatusOK {
+			t.Fatalf("whoami: status %d: %s", res.status, res.body)
+		}
+		var doc schema.WhoAmIResponseV1
+		if err := json.Unmarshal([]byte(res.body), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc.Capabilities != nil && doc.Capabilities.Translation
+	}
+	setSwitch := func(t *testing.T, f *trFixture, on bool) {
+		t.Helper()
+		body := `{"enabled":false,"hosted_private":false}`
+		if on {
+			body = `{"enabled":true,"hosted_private":false}`
+		}
+		if res := f.call(t, "PUT", "/v1/translation/settings", "root", body); res.status != http.StatusOK {
+			t.Fatalf("switch: status %d: %s", res.status, res.body)
+		}
+	}
+	tests := []struct {
+		name  string
+		setup func(t *testing.T) *trFixture
+		want  bool
+	}{
+		{"no provider", newTrFixtureOff, false},
+		{"a provider and the switch on", func(t *testing.T) *trFixture { return newTrFixture(t, nil) }, true},
+		{"a provider and the switch off", func(t *testing.T) *trFixture {
+			f := newTrFixture(t, nil)
+			setSwitch(t, f, false)
+			return f
+		}, false},
+		{"the switch turned on again", func(t *testing.T) *trFixture {
+			f := newTrFixture(t, nil)
+			setSwitch(t, f, false)
+			setSwitch(t, f, true)
+			return f
+		}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := tt.setup(t)
+			for _, who := range []string{"ann", "root"} {
+				if got := translation(t, f, who); got != tt.want {
+					t.Errorf("%s: capabilities.translation = %v, want %v", who, got, tt.want)
+				}
+			}
+		})
+	}
+}

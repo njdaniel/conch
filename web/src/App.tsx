@@ -76,6 +76,9 @@ import { MembersPanel } from './agents/MembersPanel';
 import { CommunityMembers } from './Members';
 import { useDirectoryChanged } from './useDirectoryChanged';
 import { BlockedPeople, BlocksProvider, useBlocks } from './blocks';
+import { personHub } from './state/personHub';
+import { TranslationProvider } from './translation/context';
+import { TranslationSettings } from './translation/TranslationSettings';
 import { RunDetail } from './agents/RunDetail';
 import { useAgents } from './agents/useAgents';
 import { useNow } from './agents/useNow';
@@ -1951,6 +1954,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         {/* whoami reports whether the signed-in credential may use DM routes. */}
         <DmContext.Provider value={dmAccess}>
         <BlocksProvider value={blocks}>
+        {/* Chat translation (issue #2837): one client per person, asking
+            nothing unless whoami says the server offers translation. */}
+        <TranslationProvider key={auth.principal.id} available={auth.principal.capabilities?.translation === true} hub={personHub} guest={visit !== null} onUnauthorized={onUnauthorized}>
         <Lobby
           origin={origin}
           name={shownName}
@@ -2046,7 +2052,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               ) : null}
             </>
           }
-          appearance={<AppearanceSettings value={appearance} onChange={changeAppearance} />}
+          appearance={<><AppearanceSettings value={appearance} onChange={changeAppearance} /><TranslationSettings guest={visit !== null} /></>}
           account={
             <>
               <div className="standing">
@@ -2425,6 +2431,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           onSignOutEverywhere={signOutEverywhere}
           signOutProblem={everywhereFailed}
         />
+        </TranslationProvider>
         </BlocksProvider>
         </DmContext.Provider>
         </ComposerAttachmentProvider>

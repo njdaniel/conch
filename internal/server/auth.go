@@ -695,8 +695,11 @@ func (s *Server) bindCallerID(w http.ResponseWriter, r *http.Request, id *int64,
 }
 
 // handleWhoAmI serves GET /v1/whoami. It advertises capabilities.dm when the
-// credential passes the gate for DMs and private calls. Without a caller it
-// answers 401.
+// credential passes the gate for DMs and private calls, and
+// capabilities.translation when a translation provider is configured and the
+// server's switch is on (issue #2837, chat-translation design §4.5): a client
+// asks for the translation settings only then. Without a caller it answers
+// 401.
 func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 	caller, ok := callerFrom(r.Context())
 	if !ok {
@@ -727,8 +730,15 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 		Permissions:         perms,
 		PermissionsRevision: revision,
 	}
+	var caps schema.WhoAmICapabilitiesV1
 	if refusal, err := s.dmCredentialRefusal(r.Context()); refusal == "" && err == nil {
-		resp.Capabilities = &schema.WhoAmICapabilitiesV1{DM: true}
+		caps.DM = true
+	}
+	// Translation (issue #2837): a provider configured and the switch on, so
+	// a client with none never asks for the settings that would answer 404.
+	caps.Translation = s.translationOn(r.Context())
+	if caps != (schema.WhoAmICapabilitiesV1{}) {
+		resp.Capabilities = &caps
 	}
 	// ADR-011 item 2.3: everyone is told, absent in normal mode.
 	if s.cfg.temporary() {
