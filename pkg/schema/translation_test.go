@@ -31,6 +31,9 @@ func TestTranslationGoldenFixtures(t *testing.T) {
 		{name: "reset server", file: "translation-reset-v1.json", new: func() any { return &TranslationResetV1{} }},
 		{name: "reset channel", file: "translation-reset-v1-channel.json", new: func() any { return &TranslationResetV1{} }},
 		{name: "reset dm", file: "translation-reset-v1-dm-off.json", new: func() any { return &TranslationResetV1{} }},
+		// provider_epoch, added by T2 (issue #2836), additive.
+		{name: "settings with epoch", file: "translation-settings-v1-epoch.json", new: func() any { return &TranslationSettingsV1{} }},
+		{name: "reset with epoch", file: "translation-reset-v1-epoch.json", new: func() any { return &TranslationResetV1{} }},
 		{name: "unavailable", file: "error-translation-unavailable.json", new: func() any { return &Error{} }},
 		{name: "disclosure required", file: "error-translation-disclosure-required.json", new: func() any { return &Error{} }},
 	}
@@ -395,6 +398,9 @@ func TestTranslationSettingsValidate(t *testing.T) {
 			s.Locality, s.Endpoint, s.ProviderRetention = TranslationLocalityHosted, "https://api.example/", " \t\n "
 		}, wantErr: "needs provider_retention"},
 		{name: "no provider id", mut: func(s *TranslationSettingsV1) { s.ProviderID = "" }, wantErr: "provider id"},
+		{name: "epoch", mut: func(s *TranslationSettingsV1) { s.ProviderEpoch = 7 }},
+		{name: "negative epoch", mut: func(s *TranslationSettingsV1) { s.ProviderEpoch = -1 }, wantErr: "provider_epoch"},
+		{name: "epoch past the safe integer", mut: func(s *TranslationSettingsV1) { s.ProviderEpoch = MaxTranslationChars + 1 }, wantErr: "provider_epoch"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -445,6 +451,10 @@ func TestTranslationFramesValidate(t *testing.T) {
 		{name: "channel without id", f: TranslationResetV1{Scope: TranslationResetChannel, Reason: TranslationResetOff}, wantErr: "positive channel_id"},
 		{name: "bad scope", f: TranslationResetV1{Scope: "net", ChannelID: 7, Reason: TranslationResetOff}, wantErr: "scope"},
 		{name: "bad reason", f: TranslationResetV1{Scope: TranslationResetServer, Reason: "bored"}, wantErr: "reason"},
+		{name: "server provider_changed with epoch", f: TranslationResetV1{Scope: TranslationResetServer, Reason: TranslationResetProviderChanged, ProviderEpoch: 4}},
+		{name: "epoch on off", f: TranslationResetV1{Scope: TranslationResetServer, Reason: TranslationResetOff, ProviderEpoch: 4}, wantErr: "carries provider_epoch"},
+		{name: "epoch on channel", f: TranslationResetV1{Scope: TranslationResetChannel, ChannelID: 7, Reason: TranslationResetProviderChanged, ProviderEpoch: 4}, wantErr: "carries provider_epoch"},
+		{name: "negative epoch", f: TranslationResetV1{Scope: TranslationResetServer, Reason: TranslationResetProviderChanged, ProviderEpoch: -1}, wantErr: "provider_epoch must be"},
 	}
 	for _, tt := range resetTests {
 		t.Run("reset "+tt.name, func(t *testing.T) {

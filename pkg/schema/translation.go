@@ -726,9 +726,18 @@ func (l TranslationLanguageV1) Validate() error {
 // and the API key is never returned. With no provider the route is 404.
 type TranslationSettingsV1 struct {
 	// Enabled is the server switch; off denies everything (design §5.1).
-	Enabled    bool                `json:"enabled"`
-	ProviderID string              `json:"provider_id"`
-	Locality   TranslationLocality `json:"locality"`
+	Enabled    bool   `json:"enabled"`
+	ProviderID string `json:"provider_id"`
+	// ProviderEpoch counts the server's provider changes (issue #2836, design
+	// §4.5): it moves on, persisted, in the same step as a provider change
+	// deletes the old provider's consents and cache rows, and is never
+	// reused. A client remembers it and, on every socket hello, re-reads
+	// these settings: an epoch it does not remember means a provider change
+	// happened while it was away (A to B and back to A included), and it
+	// resets as for a provider_changed frame. Absent (0) only from a server
+	// older than T2; a server with a provider always sends one, from 1.
+	ProviderEpoch int64               `json:"provider_epoch,omitempty"`
+	Locality      TranslationLocality `json:"locality"`
 	// Endpoint is the normalized endpoint (scheme, host, port, path) text is
 	// sent to, shown in full.
 	Endpoint string `json:"endpoint"`
@@ -770,6 +779,9 @@ func (s TranslationSettingsV1) Validate() error {
 			return fmt.Errorf("schema: translation language %s is listed twice", l.Code)
 		}
 		seen[l.Code] = true
+	}
+	if s.ProviderEpoch < 0 || s.ProviderEpoch > MaxTranslationChars {
+		return fmt.Errorf("schema: translation provider_epoch must be 0 to %d", int64(MaxTranslationChars))
 	}
 	for _, c := range []int64{s.HostedUserDailyChars, s.HostedServerMonthlyChars} {
 		if c < 0 || c > MaxTranslationChars {
@@ -853,6 +865,10 @@ type TranslationResetV1 struct {
 	ChannelID      int64                  `json:"channel_id,omitempty"`
 	ConversationID int64                  `json:"conversation_id,omitempty"`
 	Reason         TranslationResetReason `json:"reason"`
+	// ProviderEpoch is the server's provider epoch after the change
+	// (TranslationSettingsV1.ProviderEpoch), on a server-scope
+	// provider_changed reset; absent otherwise. The client remembers it.
+	ProviderEpoch int64 `json:"provider_epoch,omitempty"`
 }
 
 // Validate reports whether the frame is well-formed. An unrecognized reason
@@ -879,6 +895,12 @@ func (f TranslationResetV1) Validate() error {
 	}
 	if !f.Reason.Valid() {
 		return fmt.Errorf("schema: translation reset reason %q is not recognized", f.Reason)
+	}
+	if f.ProviderEpoch != 0 && (f.Scope != TranslationResetServer || f.Reason != TranslationResetProviderChanged) {
+		return errors.New("schema: only a server provider_changed translation reset carries provider_epoch")
+	}
+	if f.ProviderEpoch < 0 || f.ProviderEpoch > MaxTranslationChars {
+		return fmt.Errorf("schema: translation reset provider_epoch must be 0 to %d", int64(MaxTranslationChars))
 	}
 	return nil
 }

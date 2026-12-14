@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/njdaniel/conch/internal/server/approvals"
@@ -153,6 +154,12 @@ type Config struct {
 	// cmd/conchd), so a key that changed has already ended the registrations
 	// made under the old one.
 	Push PushConfig
+	// Translation configures the optional chat-translation provider (issue
+	// #2836, ADR-021). The zero value is no provider: every translation
+	// route answers 404 translation_unavailable and nothing runs. Serve
+	// records the provider before it binds; a provider that is not the one
+	// recorded deletes the old one's consents and cache rows (translation.go).
+	Translation TranslationConfig
 }
 
 // temporary reports whether the server runs in temporary mode. It decides
@@ -257,6 +264,9 @@ type Server struct {
 	// person is the registry of per-person stream sockets (person_stream.go),
 	// kept apart from events: it carries no channel.
 	person *personHub
+	// translation is the running translation service, nil with no provider
+	// (translation.go). Replaced whole on a provider change.
+	translation atomic.Pointer[translationService]
 	// dmSnapshotSource builds the DM snapshot a person socket opens with.
 	dmSnapshotSource dmSnapshotSource
 	// dmFrameAccess decides, per DM frame at write time, whether a person
@@ -632,6 +642,28 @@ func (s *Server) Serve(ctx context.Context) error {
 	// Push settings that cannot work are a configuration error too.
 	if err := ValidatePushConfig(s.cfg.Push); err != nil {
 		return fmt.Errorf("server: %w", err)
+	}
+	// Translation settings that cannot work (a hosted provider before T5)
+	// stop the server too. With no provider, a start reads whether any
+	// cached translations remain and deletes them, and does nothing else.
+	if err := ValidateTranslationConfig(s.cfg.Translation); err != nil {
+		return fmt.Errorf("server: %w", err)
+	}
+	if s.cfg.Translation.Configured() {
+		if err := s.configureTranslation(ctx, s.cfg.Translation); err != nil {
+			return fmt.Errorf("server: translation: %w", err)
+		}
+		defer s.stopTranslation()
+		defer s.startTranslationSweeper(ctx)()
+	} else if n, err := s.store.ClearTranslationCache(ctx); err != nil {
+		// With no provider the sweeper does not run: derived rows of a
+		// provider that was removed are deleted here instead of
+		// outliving their TTL. Nothing stored means nothing written.
+		// Translation is optional, so a failure here is logged and the
+		// server starts anyway; the next start tries again.
+		slog.Warn("translate: could not delete the translations of a removed provider", "err", err)
+	} else if n > 0 {
+		slog.Info("translate: no provider configured; deleted the translations of the previous one", "rows", n)
 	}
 	if err := s.store.RestartPrivateCalls(ctx, s.now()); err != nil {
 		return fmt.Errorf("server: reconcile private calls: %w", err)

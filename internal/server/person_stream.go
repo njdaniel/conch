@@ -32,8 +32,11 @@ import (
 // Making channel optional would put a second, person-scoped mode inside code
 // whose one job is to carry channel documents, and "this socket never carries
 // a channel frame" would depend on a branch inside it. Here it is structural:
-// this file has no channel in any signature, and the only way a frame reaches
-// a socket is through a registered DM frame or a committed call revision.
+// the only way a frame reaches a socket is through a registered DM frame, a
+// committed call revision, or a translation frame (below). It carries no
+// channel's message, roster or event stream; the one exception is a reader's
+// own translation of a channel message, addressed to that reader and checked
+// against their current access before it is written.
 //
 // What a socket sends, in order: conch.person_stream_hello.v1 (its own
 // instance id), conch.dm_snapshot.v1, a private call snapshot (sent again
@@ -70,6 +73,15 @@ import (
 // dropCredential, as for channel sockets; and the interval re-check and the
 // re-check before each write close a socket whose credential or
 // principal lapsed without a drop reaching it (fail closed).
+//
+// Chat translation (issue #2836) adds two kinds. translation_ready carries a
+// reader's own translation of a channel message they asked for: the one
+// channel content this socket carries. It is queued only by
+// publishTranslation, never by publish, and before each is written the
+// socket asks translationDeliverable whether the reader may still read the
+// message at that revision with that provider, and has consented to it
+// (fail closed: TestTranslationNoFrameWithoutAccess). translation_reset
+// names no one and no message and goes to every socket.
 //
 // This file holds no DM visibility rule and no SQL beyond the credential and
 // principal re-checks. DM handlers compute recipients against current state
@@ -153,6 +165,26 @@ var personFrameKinds = []personFrameKind{
 	kindOf(schema.DMChangedSchemaV1, func(f readerDMChange) dmKey {
 		return dmKey{conversationID: f.ConversationID, readerID: f.readerID}
 	}),
+	// Chat translation (issue #2836): a reader's own translation outcome,
+	// only through publishTranslation, which binds the reference the socket
+	// checks before writing; and the reset, which names no one and no
+	// message.
+	kindOf(schema.TranslationReadySchemaV1, func(translationReadyFrame) dmKey { return dmKey{} }),
+	kindOf(schema.TranslationResetSchemaV1, func(schema.TranslationResetV1) dmKey { return dmKey{} }),
+}
+
+// translationReadyFrame binds a ready frame to what its delivery check needs.
+// Only TranslationReadyV1 is encoded on the wire.
+type translationReadyFrame struct {
+	schema.TranslationReadyV1
+	ref translationRef
+}
+
+func (f translationReadyFrame) Validate() error {
+	if f.ref.providerID == "" || f.ref.messageID <= 0 {
+		return errors.New("a translation frame needs its delivery reference")
+	}
+	return f.TranslationReadyV1.Validate()
 }
 
 // personFrame is an encoded DM frame or a reference to a persisted call
@@ -163,6 +195,10 @@ type personFrame struct {
 
 	callID       string
 	callRevision int64
+
+	// translation, when set, is a ready frame's reference: the socket asks
+	// translationDeliverable before writing it.
+	translation *translationRef
 }
 
 var errPersonFrameKind = errors.New("server: a document that is not a person-stream frame")
@@ -265,6 +301,11 @@ func (h *personHub) publish(principalID int64, doc personDoc) error {
 	if principalID <= 0 {
 		return errors.New("server: person stream frame has no addressee")
 	}
+	if _, ready := doc.(translationReadyFrame); ready {
+		// A translation goes only through publishTranslation, which binds
+		// the reference the socket checks before writing it.
+		return errors.New("server: a translation frame is published by publishTranslation only")
+	}
 	f, err := newPersonFrame(doc)
 	if err != nil {
 		return err
@@ -274,6 +315,40 @@ func (h *personHub) publish(principalID int64, doc personDoc) error {
 	}
 	h.enqueue(principalID, f)
 	return nil
+}
+
+// publishTranslation queues a ready frame for principalID's sockets, each
+// written only if translationDeliverable still allows it then.
+func (h *personHub) publishTranslation(principalID int64, doc schema.TranslationReadyV1, ref translationRef) error {
+	if principalID <= 0 {
+		return errors.New("server: translation frame has no addressee")
+	}
+	f, err := newPersonFrame(translationReadyFrame{TranslationReadyV1: doc, ref: ref})
+	if err != nil {
+		return err
+	}
+	f.translation = &ref
+	h.enqueue(principalID, f)
+	return nil
+}
+
+// publishAll queues doc, a frame that names no one, for every socket: the
+// translation reset. A ready frame never goes this way.
+func (h *personHub) publishAll(doc schema.TranslationResetV1) {
+	f, err := newPersonFrame(doc)
+	if err != nil {
+		slog.Error("server: built an invalid translation reset", "error", err)
+		return
+	}
+	h.mu.Lock()
+	ids := make(map[int64]bool, len(h.subs))
+	for sub := range h.subs {
+		ids[sub.principalID] = true
+	}
+	h.mu.Unlock()
+	for id := range ids {
+		h.enqueue(id, f)
+	}
 }
 
 func (h *personHub) enqueue(principalID int64, f personFrame) {
@@ -607,6 +682,15 @@ func (p *personStream) flush(ctx context.Context) bool {
 	for _, f := range frames {
 		if f.callID != "" {
 			if !p.sendPrivateCallUpdate(ctx, f.callID, f.callRevision) {
+				return false
+			}
+			continue
+		}
+		if f.translation != nil {
+			if !p.s.translationDeliverable(ctx, p.principalID, *f.translation) {
+				continue // lost access, consent or the provider: nothing sent
+			}
+			if !p.write(ctx, f.raw) {
 				return false
 			}
 			continue

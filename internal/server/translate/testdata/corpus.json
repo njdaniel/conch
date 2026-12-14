@@ -1,0 +1,22 @@
+[
+  {"name": "english", "lang": "en", "body": "The meeting moved to Thursday afternoon, see you there.", "spans": []},
+  {"name": "spanish", "lang": "es", "body": "La reunión se ha movido al jueves por la tarde, nos vemos allí.", "spans": []},
+  {"name": "german", "lang": "de", "body": "Das Treffen wurde auf Donnerstagnachmittag verschoben, bis dann.", "spans": []},
+  {"name": "russian", "lang": "ru", "body": "Встреча перенесена на вечер четверга, увидимся там.", "spans": []},
+  {"name": "japanese", "lang": "ja", "body": "会議は木曜日の午後に変更されました。そこで会いましょう。", "spans": []},
+  {"name": "chinese", "lang": "zh-Hans", "body": "会议改到星期四下午了，到时候见。", "spans": []},
+  {"name": "arabic", "lang": "ar", "body": "تم نقل الاجتماع إلى بعد ظهر يوم الخميس، أراك هناك.", "spans": []},
+  {"name": "mixed", "lang": "en", "body": "Okay, the build is green. Pero el despliegue sigue pendiente.", "spans": []},
+  {"name": "short ok", "lang": "en", "body": "ok", "spans": []},
+  {"name": "short jaja", "lang": "es", "body": "jaja", "spans": []},
+  {"name": "emoji only", "lang": "", "body": "🎉🎉 👍", "no_text": true, "spans": []},
+  {"name": "code only", "lang": "", "body": "`make check`", "no_text": true, "spans": ["code"]},
+  {"name": "mention only", "lang": "", "body": "@ann @olga", "no_text": true, "spans": ["mention", "mention"]},
+  {"name": "url only", "lang": "", "body": "https://example.com/a/b?c=d", "no_text": true, "spans": ["link"]},
+  {"name": "url heavy", "lang": "en", "body": "Read https://example.com/one and https://example.org/two (also http://x.test/three).", "spans": ["link", "link", "link"]},
+  {"name": "fence mid message", "lang": "en", "body": "Run this first:\n```\nmake check\n```\nthen tell me what failed.", "spans": ["code_block"]},
+  {"name": "adjacent mentions", "lang": "en", "body": "@ann@olga please look at this today", "spans": ["mention", "mention"]},
+  {"name": "mention inside emphasis", "lang": "en", "body": "Thanks **@ann** for the quick review", "spans": ["mention"]},
+  {"name": "custom emoji", "lang": "en", "body": "Shipped it :party_parrot: finally", "spans": ["emoji"]},
+  {"name": "spoiler", "lang": "en", "body": "The ending is ||the butler did it|| and nobody saw it coming", "spans": ["spoiler"]}
+]
