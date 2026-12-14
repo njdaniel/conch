@@ -169,7 +169,7 @@ Today the Android app holds its bearer in memory only, so a relaunch is signed o
     - another session of the same operator: the desktop's kept sign-in, or a fresh sign-in with the YubiKey, revoking "Kept on \<phone\>" in **Your sign-ins** (or **Sign out everywhere**, which ends his other sign-ins too);
     - another owner (only an owner may act on an owner), revoking that sign-in or all of his;
     - on the host, restart with `CONCHD_OPERATOR_KEEP_SIGNIN=off`. This also ends every kept desktop sign-in, his included;
-    - on the host, `conchd operator recover`. This revokes every one of the operator's credentials and removes his authenticator, so he enrols again.
+    - on the host, `conchd operator recover`. This revokes every one of the operator's credentials and removes his authenticator, so he enrols again. It also ends his pending sign-ins, links and proofs, invalidates his recovery codes and prints a one-use setup token. It keeps his password, so where password-only is allowed his password alone signs him in until he enrols again.
 
     Then close any member links made since the loss, disable the people who joined through them, and read the audit for what the credential did.
 11. **iOS stays out of scope** until the iOS app exists. Its equivalent would be the Keychain with a this-device-only accessibility class and a user-presence access control. That needs its own amendment.
@@ -193,7 +193,7 @@ The desktop amendment's threat table applies. The phone-specific rows:
 | Risk | Mitigation |
 | --- | --- |
 | A lost or stolen phone, locked | The key unseals only after the biometric or device credential, at a cold start and on every return after a lock (A, item 5). Revoke from another session, another owner or the host (item 10). 7-day idle and 14-day hard limits. |
-| A stolen phone that is unlocked, PIN unknown | Blocked at a cold start by the key, and again on return after a lock or after 5 minutes away (item 5). **Residual, accepted:** the app left open in the foreground and taken within that window. |
+| A stolen phone that is unlocked, PIN unknown | Blocked at a cold start by the key, and again on return after a lock or after 5 minutes away (item 5). **Residual, accepted:** the app left open in the foreground and taken within that window. It lasts until the screen next locks, the app is away 5 minutes, or the sign-in is revoked or expires. |
 | A stolen phone whose PIN is known | The device credential opens the app, so the thief has the operator's everyday access until revocation or expiry. Recent-auth still guards the `recentAuthRoutes` and, after B, every approval decision. **Residual, accepted:** the bearer reaches everything outside `recentAuthRoutes`, including audit export (owners), the member list, reports, channel and net administration, ending the operator's other sign-ins, and limited member links (10 uses, 30 days). Accounts made through those links outlive the revocation; item 10 says how to clean up. |
 | A backup or device transfer carries the credential | Excluded from both by the data-extraction rules (item 8). The Keystore key never leaves the device, so a copied ciphertext cannot be opened elsewhere. |
 | A rooted phone, or code running as the app | Root or code running as the app can use the key and obtain the bearer, which then works from anywhere until it expires or is revoked. Nothing detects rooting. **Accepted**; revocation and the lifetimes are the recovery. |
