@@ -3797,7 +3797,7 @@ describe('the open microphone, the page hidden on a phone', () => {
 
   it('is muted, and sending stops', async () => {
     const { t, room } = await speaking();
-    t.client.pageHidden();
+    t.client.muteHidden();
     await settle();
     expect(t.client.snapshot()).toMatchObject({ muted: true, mutedOnHide: true, talking: false, transmitting: false });
     expect(room.sending.at(-1)).toBe(false);
@@ -3806,7 +3806,7 @@ describe('the open microphone, the page hidden on a phone', () => {
 
   it('stays muted when the page shows again, however loud: nothing unmutes it but the person', async () => {
     const { t, room } = await speaking();
-    t.client.pageHidden();
+    t.client.muteHidden();
     await settle();
     // The page shows again: nothing is called, and speech opens nothing.
     room.levelNow = 1;
@@ -3823,7 +3823,7 @@ describe('the open microphone, the page hidden on a phone', () => {
 
   it('a person who mutes again owns the mute: the reason goes', async () => {
     const { t } = await speaking();
-    t.client.pageHidden();
+    t.client.muteHidden();
     t.client.setMuted(true);
     expect(t.client.snapshot()).toMatchObject({ muted: true, mutedOnHide: false });
   });
@@ -3832,29 +3832,87 @@ describe('the open microphone, the page hidden on a phone', () => {
     const t = await joined();
     t.client.setMode('open');
     t.client.setMuted(true);
-    t.client.pageHidden();
+    t.client.muteHidden();
     expect(t.client.snapshot()).toMatchObject({ muted: true, mutedOnHide: false });
   });
 
   it('in push to talk mutes nothing: lost shuts the gate there', async () => {
     const t = await joined();
-    t.client.pageHidden();
+    t.client.muteHidden();
     expect(t.client.snapshot()).toMatchObject({ mode: 'ptt', muted: false, mutedOnHide: false });
   });
 
   it('out of voice mutes nothing, so the next join is not muted', () => {
     const t = setup();
     t.client.setMode('open');
-    t.client.pageHidden();
+    t.client.muteHidden();
     expect(t.client.snapshot()).toMatchObject({ muted: false, mutedOnHide: false });
   });
 
   it('in the desktop app mutes nothing', async () => {
     const t = setup(undefined, undefined, 0, false, undefined, undefined, undefined, undefined, undefined, [], (order) => nativeCompanion(order).env);
     const { t: same } = await speaking(t);
-    same.client.pageHidden();
+    same.client.muteHidden();
     await settle();
     expect(same.client.snapshot()).toMatchObject({ muted: false, mutedOnHide: false, transmitting: true });
+  });
+
+  it('in the wait before a retry is muted, and the rejoin publishes nothing', async () => {
+    const { t } = await speaking(setup([okSession(), okSession()]));
+    t.rooms[0]?.events?.onDisconnected('lost');
+    expect(t.client.snapshot().phase).toBe('unavailable');
+    t.client.muteHidden();
+    t.clock.advance(1000);
+    await settle();
+    const room = t.rooms[1];
+    if (room === undefined) throw new Error('no second room');
+    room.levelNow = 1;
+    t.clock.advance(levelEvery * 4);
+    await settle();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'connected', muted: true, mutedOnHide: true, transmitting: false });
+    expect(room.sending).toEqual([]);
+  });
+
+  it('while the SDK reconnects is muted, and stays muted once it is back', async () => {
+    const { t, room } = await speaking();
+    room.events?.onReconnecting();
+    t.client.muteHidden();
+    room.events?.onReconnected();
+    room.levelNow = 1;
+    t.clock.advance(levelEvery * 4);
+    await settle();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'connected', muted: true, mutedOnHide: true, transmitting: false });
+    expect(room.sending.at(-1)).toBe(false);
+  });
+
+  it('stays muted, with its reason, through a leave and a rejoin', async () => {
+    const { t } = await speaking(setup([okSession(), okSession()]));
+    t.client.muteHidden();
+    await t.client.leave();
+    await settle();
+    t.client.join('general');
+    await settle();
+    const room = t.rooms[1];
+    if (room === undefined) throw new Error('no second room');
+    room.levelNow = 1;
+    t.clock.advance(levelEvery * 4);
+    await settle();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'connected', muted: true, mutedOnHide: true, transmitting: false });
+    expect(room.sending).toEqual([]);
+  });
+
+  it.each([
+    ['listen only', (t: ReturnType<typeof setup>) => { t.client.join('general'); }, () => setup([okSession(false)])],
+    ['watch only', (t: ReturnType<typeof setup>) => { t.client.join('general', { watchOnly: true }); }, () => setup()],
+    ['the viewer', (t: ReturnType<typeof setup>) => { t.client.join('general', { watchOnly: true, beside: true }); }, () => setup()],
+  ])('%s, with no microphone, mutes nothing', async (_what, join, make) => {
+    const t = make();
+    t.client.setMode('open');
+    join(t);
+    await settle();
+    expect(t.client.snapshot().phase).toBe('connected');
+    t.client.muteHidden();
+    expect(t.client.snapshot()).toMatchObject({ muted: false, mutedOnHide: false });
   });
 });
 

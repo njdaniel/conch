@@ -9,7 +9,7 @@ import type { ChannelV0 } from '../schema/channel';
 import type { VoicePresenceV2 } from '../schema/voice';
 import type { Person } from '../useLiveChannel';
 import { departureBound } from './departure';
-import { hiddenMuteNote } from './phoneHide';
+import { hiddenMuteNote, hiddenMuteStripNote } from './phoneHide';
 import type { Occupant } from './presence';
 import type { InVoice } from './useOccupancy';
 import { initialVoice, VoiceClient, type Phase, type Processing, type VoiceState } from './connection';
@@ -918,6 +918,10 @@ describe('what is sent, as the strip says it', () => {
     expect(line).toHaveLength(1);
     redraw(muted);
     expect(voice.textContent).not.toContain(hiddenMuteNote);
+    for (const patch of [{ listenOnly: true }, { watchOnly: true }]) {
+      redraw({ ...muted, mutedOnHide: true, ...patch });
+      expect(voice.textContent, JSON.stringify(patch)).not.toContain(hiddenMuteNote);
+    }
   });
 
   it('opens notes that the compact call keeps: they are not the supplemental ones it hides', () => {
@@ -3249,12 +3253,19 @@ describe('the phone strip under Chat and Channels (issue #1028)', () => {
   it('says in the strip why the microphone was muted when the page was hidden, and only then', () => {
     const shown = mount({ ...inVoice('connected', 'channel-a'), mode: 'open', muted: true, mutedOnHide: true }, () => undefined);
     const note = shown.voice.querySelector('.strip-note');
-    expect(note?.textContent).toBe(hiddenMuteNote);
+    expect(note?.textContent).toBe(hiddenMuteStripNote);
     expect(note?.getAttribute('role')).toBe('status');
     expect(note?.closest('.voice-notes')).toBeNull();
     cleanup();
     const own = mount({ ...inVoice('connected', 'channel-a'), mode: 'open', muted: true }, () => undefined);
-    expect(own.voice.textContent).not.toContain(hiddenMuteNote);
+    expect(own.voice.textContent).not.toContain(hiddenMuteStripNote);
+    cleanup();
+    // Rejoined with no microphone: Unmute to talk would be wrong advice.
+    for (const patch of [{ listenOnly: true }, { watchOnly: true }, { viewer: true, watchOnly: true, listenOnly: true }]) {
+      const none = mount({ ...inVoice('connected', 'channel-a'), mode: 'open', muted: true, mutedOnHide: true, ...patch }, () => undefined);
+      expect(none.voice.textContent, JSON.stringify(patch)).not.toContain(hiddenMuteStripNote);
+      cleanup();
+    }
   });
 
   // The strip hides the notes: the button to hear the channel is its own.

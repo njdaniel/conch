@@ -157,14 +157,14 @@ afterEach(() => {
 
 // A room that records the track's mutes and answers everything else with
 // nothing.
-function talkingRoom(sending: boolean[], sid = 'PA_first'): unknown {
+function talkingRoom(sending: boolean[], sid = 'PA_first', level: () => number = () => 0): unknown {
   const methods: Record<string, unknown> = {
     participantSid: () => sid,
     setSending: (on: boolean) => {
       sending.push(on);
       return Promise.resolve();
     },
-    level: () => 0,
+    level,
     microphoneInUse: () => null,
     microphoneProcessing: () => null,
   };
@@ -743,15 +743,19 @@ describe('a hidden page', () => {
     const hidden = vi.spyOn(result.current.client, 'pageHidden');
     visibility('hidden');
     expect(hidden).toHaveBeenCalledTimes(1);
-    expect(queries.at(-1)).toBe('(max-width: 699px), (pointer: coarse) and (hover: none)');
+    // The camera's rule; the microphone's (issue #2877) is the touch leg alone.
+    expect(queries).toContain('(max-width: 699px), (pointer: coarse) and (hover: none)');
+    expect(queries).toContain('(pointer: coarse) and (hover: none)');
   });
 
   // Issue #2877: the open microphone, in voice, on a phone and on a desktop.
+  // The room is silent until loud() makes it loud enough to open the gate.
   async function openMic() {
     const sending: boolean[] = [];
+    let level = 0;
     fake.session = () =>
       Promise.resolve({ ok: true, value: { livekit_url: 'wss://lk.example', identity: 'p7', rooms: [{ room: 'r', token: 't', can_publish: true, expires_at: '2026-10-16T00:00:15.000Z' }] } });
-    fake.room = () => talkingRoom(sending);
+    fake.room = () => talkingRoom(sending, 'PA_first', () => level);
     fake.mode = 'open';
     const view = hook({ channel: 'c' });
     act(() => {
@@ -759,7 +763,11 @@ describe('a hidden page', () => {
     });
     await flush();
     expect(view.result.current.state).toMatchObject({ phase: 'connected', mode: 'open', muted: false });
-    return view;
+    const loud = async () => {
+      level = 1;
+      await pass(500);
+    };
+    return { view, sending, loud };
   }
 
   describe('with the open microphone in voice', () => {
@@ -769,27 +777,50 @@ describe('a hidden page', () => {
       fake.mode = null;
     });
 
-    it('on a phone mutes it, and showing the page again leaves it muted with the reason', async () => {
+    it('on a touch phone mutes it, sends nothing however loud, and showing the page again leaves it muted with the reason', async () => {
       window_(true);
-      const view = await openMic();
+      const { view, sending, loud } = await openMic();
       visibility('hidden');
       expect(view.result.current.state).toMatchObject({ muted: true, mutedOnHide: true, transmitting: false });
+      await loud();
+      expect(sending).toEqual([]);
       visibility('visible');
-      await flush();
-      expect(view.result.current.state).toMatchObject({ muted: true, mutedOnHide: true });
-      // Only the person unmutes.
+      await pass(500);
+      expect(view.result.current.state).toMatchObject({ muted: true, mutedOnHide: true, transmitting: false });
+      expect(sending).toEqual([]);
+      // Only the person unmutes, and then the loud room is sent.
       act(() => {
         view.result.current.client.setMuted(false);
       });
       expect(view.result.current.state).toMatchObject({ muted: false, mutedOnHide: false });
+      await pass(500);
+      expect(sending).toContain(true);
     });
 
-    it('on a desktop leaves it as it was', async () => {
+    it('on a desktop leaves it as it was: the loud room is sent', async () => {
       window_(false);
-      const view = await openMic();
+      const { view, sending, loud } = await openMic();
       visibility('hidden');
+      await loud();
       visibility('visible');
       expect(view.result.current.state).toMatchObject({ muted: false, mutedOnHide: false });
+      expect(sending).toContain(true);
+    });
+
+    // A narrow desktop window is a phone for the camera, not for the
+    // microphone: it would mute on every tab switch.
+    it('in a narrow desktop window with a fine pointer leaves it as it was, and still stops the camera', async () => {
+      vi.stubGlobal(
+        'matchMedia',
+        vi.fn((query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined })),
+      );
+      const { view, sending, loud } = await openMic();
+      const hidden = vi.spyOn(view.result.current.client, 'pageHidden');
+      visibility('hidden');
+      expect(hidden).toHaveBeenCalledTimes(1);
+      await loud();
+      expect(view.result.current.state).toMatchObject({ muted: false, mutedOnHide: false });
+      expect(sending).toContain(true);
     });
   });
 
