@@ -1,7 +1,7 @@
 # Design: desktop updates (Linux, Windows, macOS)
 
 - **Status:** Proposed, 2026-12-14, **for Nick**. This document authorizes nothing. No workflow, release, key, account, hosting or code changes with it. The decision it asks for is recorded as a draft ADR, `docs/adr/drafts/ADR-022-desktop-updates.md`, in its own PR.
-- **Revised 2026-12-14** after the independent security review (verdict CHANGES; must-fix 1–10, nits 11–21). Where a section changed because of a finding, it says "(review N)".
+- **Revised 2026-12-14** after the independent security review (verdict CHANGES; must-fix 1–10, nits 11–21). Where a section changed because of a finding, it says "(review N)". **Revised again** after the re-review (must-fix 1–3, nits 4–11), marked "(re-review N)". The re-review cleared phase 0.
 - **Issue:** #2896, first child of the epic #2895. Children: #2897 (Linux APT), #2898 (Windows), #2899 (macOS), #2900 (shared UX), #2901 (release pipeline), #2902 (security and recovery), #2903 (acceptance and migration readiness).
 - **Coordinates with:** #2331 and its R5 #2336 (channels, update metadata), #2522 (the ADR proposal for environments, channels and the update trust root), #2147 (independent versions and compatibility), #774 and #1595 (the Linux package), #780 and `windows-signing.md` (#901), #1751 and `macos-desktop.md`.
 - **Goal (Nick, 2026-12-14):** Discord-like convenience. A person installs once, then gets reliable notifications and a low-friction, verified upgrade. Linux is OS-managed through a signed APT repository, with no silent root. Windows and macOS update in the app. Manual verified downloads stay as the fallback, and nothing bypasses the release gates. A minimal safe path is wanted before the **19 December migration**.
@@ -11,7 +11,7 @@
 
 1. **Today every desktop update is manual, by policy.** The policy is Q-D6-8 (#1595, Nick, 2026-11-09), with D1-8 and the Windows and macOS designs' "manual, verified first". Nothing in the app downloads anything. Integrity rests on `checksums.txt` and GitHub build attestations. No update metadata is signed, and there is no channel concept.
 2. **The exact-tag gate shapes the UX.** A packaged desktop signs in only to the server releases it was built for (`desktop/main/compat.ts:8-10`, `:70-76`). An update that jumps past the person's server locks them out of it. But a server's claimed version is unauthenticated, so it may only **annotate**: the app always shows the newest signed release, and marks which release matches the active server and which saved servers a candidate would not sign in to (review 2).
-3. **Trust comes from a signed channel feed,** never from a server. A small JSON feed per channel and platform is signed with Ed25519 keys that agents cannot reach. The keys live in a separate OS account or on a touch token, and each signature is Nick's physical act in his own terminal (review 1). Signing a release into a channel *is* the promotion act. The app compiles in the feed's address and the public keys. It checks the signature, the channel, a bounded lifetime, a time-bounded monotonic counter and the version, then the file's SHA-256 and size, then the platform signature. It checks again immediately before installing (review 3, 4).
+3. **Trust comes from a signed channel feed,** never from a server. A small JSON feed per channel and platform is signed with Ed25519 keys that agents cannot reach. The recommended custody is hardware touch tokens for all four keys, so no key can be copied and each signature is Nick's physical touch; a rooted workstation could still swap what he signs, so he checks the digest on his phone (review 1, re-review 1; Q2). Signing a release into a channel *is* the promotion act. The app compiles in the feed's address and the public keys. It checks the signature, the channel, a bounded lifetime, a time-bounded monotonic counter and the version, then the file's SHA-256 and size, then the platform signature. It checks again immediately before installing (review 3, 4).
 4. **Linux:** a signed APT repository, one suite per channel. Its pool entries redirect to the GitHub release assets. The only trust bootstrap is installing an attested `.deb`, which carries the keyring with two APT keys from day one (review 6, 7). On Linux the APT signature is the **only** signature in the install path, and the package's maintainer scripts run as root. That is why the APT key has the strictest custody (review 8). The app never runs `sudo` or `pkexec`.
 5. **Windows and macOS:** an in-house verifier and installer hand-off in the Electron main process, with no new dependency. It waits on platform code signing: Azure Artifact Signing, USD 119.88 a year, for Windows; the Apple Developer Program, USD 99 a year, plus notarization and the #1751 release job, for macOS. Until then these platforms get the notice and the verified manual download.
 6. **By 19 December:** an "update available" notice in the desktop app (#2900, phase 0), under four conditions (review 9):
@@ -86,7 +86,7 @@ The draft ADR changes Q-D6-8, D1-8's update clause, Windows §9.5, macOS §12.4 
 | **Exists** | Released `.deb` with checksum and attestation; root-owned `/opt` install; AppArmor profile; replaced-under-running-app notice (#1600); manual update doc | Released per-user NSIS installer, unsigned; checksum and attestation; per-user data kept on uninstall | Unsigned DMG as a CI artifact only; electron-builder config ready for a zip (Squirrel.Mac) later |
 | **Missing** | APT repository; two repository keys; keyring and sources in the package; in-app notice of a newer release; channel suites; an expiry watch | Authenticode signing; signed feed; in-app download, verify and silent per-user install; locked-file handling on update | Developer ID signing, notarization and stapling; a release job (#1751); any released build; in-app update |
 | **Install mechanism** | `apt` (OS-managed). The app hands off; it never escalates | In-app: download, verify, re-verify at install, then run the signed NSIS installer silently, per-user, on restart | In-app: download the zip, verify, re-verify at install, replace the bundle on restart (in-house), or Squirrel.Mac (assess in #2899) |
-| **Signing prerequisite** | Two OpenPGP repository keys (Ed25519), offline; no purchase. Optionally touch tokens | Azure Artifact Signing Basic, **USD 9.99 a month, USD 119.88 a year** (`docs/design/windows-signing.md:13`, prices of 2026-11-12). Alternatives: SignPath Foundation (free, at their discretion, publisher shown as "SignPath Foundation", `:16`); an IV certificate with a cloud signer, about USD 310 a year (`:224`) | Apple Developer Program, **USD 99 a year** (`docs/design/macos-desktop.md:416`), with Developer ID and notarization, which has no separate charge stated |
+| **Signing prerequisite** | Two OpenPGP repository keys (Ed25519) on hardware touch tokens (recommended, Q2) | Azure Artifact Signing Basic, **USD 9.99 a month, USD 119.88 a year** (`docs/design/windows-signing.md:13`, prices of 2026-11-12). Alternatives: SignPath Foundation (free, at their discretion, publisher shown as "SignPath Foundation", `:16`); an IV certificate with a cloud signer, about USD 310 a year (`:224`) | Apple Developer Program, **USD 99 a year** (`docs/design/macos-desktop.md:416`), with Developer ID and notarization, which has no separate charge stated |
 | **Other costs** | Hosting of the metadata (§4.2): free tier expected, **memory, not checked**. Touch tokens, if chosen (Q2): about USD 55 each, two or more, **memory, not checked** | Identity validation lead time; Smart App Control blocks unsigned builds outright (`windows-signing.md:63`) | A Mac for MF17 hardware checks. Nick has none; testers do |
 | **Blockers** | ADR acceptance; key ceremony (Nick); hosting choice and credential (Nick); security review | Signing enrollment (Nick's accounts, eligibility: an individual in the USA or Canada, `windows-signing.md:222`); #780's open hardware gates; no auto-installer while unsigned (R5 B3) | Developer Program enrollment (#1988); MF13, MF14 and MF15 (#1749 to #1751); keychain behaviour across an unsigned-to-signed change (`macos-desktop.md:388`) |
 | **Earliest in-app install** | n/a (OS-managed) | The first alpha after signing is live in `release.yml` | The first alpha after #1751 ships a notarized build |
@@ -158,27 +158,64 @@ On Nick's machine, agents run as his own user, with his files, his `PATH` and hi
 - change the promote script, or `gh`, `jq` or `gpg` on `PATH`, to capture the passphrase or swap the bytes signed;
 - use gpg-agent's cached key for its cache window.
 
-**Two ways to meet the property** (Nick chooses, Q2):
+**A separate OS account alone does not meet the property on this workstation** (re-review 1). The account agents run as (`nick`) is in `sudo`, `docker` and `libvirt`, and `/var/run/docker.sock` is writable by it. Any of these is a route to root, and root reads every account's files. Typing a password with `su` in a desktop terminal also exposes it through the terminal's pty to processes of the desktop user. So a software-key account on the same machine is safe only if the agents' account has **no route to root**:
+- not in `sudo`, `docker`, `libvirt`, `lxd` or `disk`;
+- no root-capable password typed anywhere that account can observe.
 
-1. **Recommended, no cost: a separate OS account, `conch-sign`,** on Nick's workstation.
-   - The keys and a pinned copy of the signing tool are owned by `conch-sign`, mode 0700.
-   - Nick switches to it in **his own terminal** with its password (`su - conch-sign`, or a TTY login). An agent tool call never does this.
-   - Inside that account gpg runs with `--pinentry-mode loopback` and a cache TTL of 0, so nothing stays unlocked.
-   - Precondition: the account agents run as has **no passwordless `sudo`** and cannot read `conch-sign`'s home. Nick checks this once at the ceremony.
-2. **Stronger, small cost: touch-to-sign hardware tokens** (for example YubiKeys, about USD 55 each, **memory, not checked**), for the APT keys at least.
-   - The OpenPGP applet signs Ed25519 with touch required, so even same-user malware cannot sign without Nick's finger.
-   - The raw-Ed25519 feed keys can stay in `conch-sign`, or move to a token later.
+Nick's daily account fails that precondition, which is why custody is Nick's decision (Q2), with this recommendation:
+
+1. **Recommended: hardware touch tokens for all four keys** (the feed primary and backup, and both APT keys).
+   - The private keys are generated on, or imported into, tokens and never exist as files afterwards. Each signature needs a **physical touch** (the OpenPGP applet's touch policy set to "on" or "fixed").
+   - The APT keys are OpenPGP Ed25519 keys on the token.
+   - The feed keys are Ed25519 keys on the token's OpenPGP or PIV applet. `update-sign` extracts the raw 64-byte Ed25519 signature for the feed's signature list; #2901 confirms that path on the chosen token.
+   - The primary and backup feed keys sit on different tokens, as do the two APT keys, so there are **at least two tokens**, one kept off-site. Cost: about USD 55 each, so about USD 110 to 220 (**memory, not checked**).
+   - **What this gives:** no key can be copied off the machine, and nothing is signed without Nick's touch.
+   - **What it does not give, stated plainly:** a rooted workstation can still change *what* Nick signs at a ceremony, by swapping the bytes between display and touch.
+   - **The mitigation for that:** `update-sign` shows the SHA-256 of `checksums.txt` and the tag, and Nick compares them **on a second device** (his phone) against the public release page before touching. A rooted workstation can fake its own screen, not his phone's view of GitHub.
+2. **Stronger alternatives,** with their costs:
+   - **A dedicated signing device,** a small offline machine (for example a refurbished laptop or mini PC, about USD 150 to 300, **memory, not checked**), that receives bundles on removable media and shows the digest on its own screen. It removes the rooted-workstation residual. It costs another machine to keep patched, plus a slower ceremony.
+   - **Agents run as their own unprivileged account** (no `sudo`, `docker`, `libvirt`, `lxd` or `disk`), with a separate `conch-sign` account. Then the software-key option above becomes sound. It costs a change to how every worker, worktree and tool on this machine is set up, and Nick keeps his own privileges.
+3. **Not acceptable:** software keys in any account on this workstation while the agents' account has a route to root.
+
+**Entering the signing context.** Use a **console login** (a virtual terminal, Ctrl+Alt+F3, as the signing user when one exists), or the token's PIN on the token path. **Never `su`** from a desktop terminal.
+
+**No secrets on argv** (re-review 9). `/proc` is not mounted with `hidepid`, so any process can read any command line. PINs and passphrases go through pinentry or standard input, never as arguments.
+
+**Installing `update-sign`** (re-review 10). The copy that signs is installed from a specific commit: Nick reads the commit hash on the **merged PR** in his browser and installs from that hash. Into the signing account when there is one; with tokens, into a directory agents cannot write. Any change to `update-sign` is a PR Nick merges himself, like an approval-path PR.
 
 **The promote flow is split into three steps** (review 1):
 
 | Step | Runs as | Network | Key | What it does |
 | --- | --- | --- | --- | --- |
 | `update-prepare <tag> <channel>` | Nick or an agent | yes | none | Downloads the release files; verifies every attestation with `gh attestation verify --signer-workflow …/release.yml --source-ref refs/tags/<tag>`, plus `checksums.txt` and the `release-evidence.json` gates; refuses drafts, out-of-grammar tags and non-increasing versions. Writes an **unsigned bundle**: the feeds, the APT `Release` and `Packages` files, and a `summary.txt` |
-| `update-sign <bundle>` | `conch-sign`, by Nick in his own terminal | none used | yes | A pinned copy outside every agent-writable tree. Re-parses the bundle strictly and re-derives `Packages` and the feeds from the `checksums.txt` inside it. Shows the tag, the versions, every asset's SHA-256, `issued_at`, `expires_at` and the **SHA-256 of `checksums.txt`**. Nick compares that digest with the one on the GitHub release page in his browser (`release-evidence.json`'s `candidate_sha256`). After his passphrase or touch, it signs the feeds (domain-separated Ed25519) and `InRelease` and `Release.gpg` with both APT keys during rotation, and writes a signed bundle |
+| `update-sign <bundle>` | Nick, at the console, with the tokens | none used | yes (tokens) | The pinned copy (above). Obeys the **derivation invariant** below. Shows the tag, the versions, every asset's SHA-256, the times it chose and the **SHA-256 of `checksums.txt`**. Nick compares that digest on his phone with the GitHub release page (`release-evidence.json`'s `candidate_sha256`). After his touch, it signs the feeds (domain-separated Ed25519) and `InRelease` and `Release.gpg` (with both APT keys during rotation), and writes a signed bundle |
 | `update-publish <signed bundle>` | Nick or an agent | yes | none | Verifies the signatures with the public keys in the repository and deploys the bundle to the update host in one atomic deployment (§4.5). Holds only the host token |
 
+**The derivation invariant** (re-review 3). Every byte `update-sign` signs is derived by `update-sign` itself, from exactly three sources:
+1. **Release files whose hashes are in the `checksums.txt` Nick compared:**
+   - the `.deb` itself, for every `Packages` control field (`Package`, `Version`, `Depends`, `Installed-Size` and the rest are read from the package's own control file);
+   - `update-manifest.json`, for app and helper versions and server lists;
+   - the asset files, for sizes and hashes.
+2. **Its own ledger** of earlier signed content, for the older entries a feed or `Packages` keeps listing.
+3. **Its own clock and policy**, for every time field.
+
+Further rules:
+- It copies every input into its own storage first, follows no symlinks, and re-hashes each copy against `checksums.txt`.
+- It never signs a file the bundle supplied. `update-prepare`'s feeds and `Packages` are only a preview, which `update-sign` diffs against its own output and reports.
+- The 14-day APT re-sign and an unchanged feed's re-sign therefore need **no bundle at all**: `update-sign --refresh <channel>` re-derives from the ledger and the clock.
+- Required tests (#2902):
+  - a bundle with an extra `Packages` stanza;
+  - an altered older entry;
+  - an altered `Depends`;
+  - a symlinked input;
+  - a file whose hash is not in `checksums.txt`.
+
+  Each must change nothing that is signed, or refuse.
+
+**Time fields and the ledger** (re-review 2). `update-sign` sets `issued_at`, `expires_at`, `Date` and `Valid-Until` from its own clock and its policy (§4.3, Q9), ignoring any value in the bundle. It keeps a **per-feed and per-suite ledger** of the last value it signed, and always signs a strictly greater `issued_at` and `Date`. If its clock is behind the ledger (a clock set back), it uses the ledger value plus one second and warns.
+
 - **Signing is the promotion.** After a release publishes through the existing gates and Nick's one approval on `android-sign`, signing the release into a channel is the act that offers it to installed apps. A release that is never signed into a channel stays a manual download.
-- **Agent deny rules** (a recommendation; settings are Nick's): add permission deny rules, like the one for `scripts/voice-pins.sh`, for running or editing `update-sign`, for any path under `conch-sign`'s home, and for `su`/`sudo` to `conch-sign`. Agents may run `update-prepare` and `update-publish`.
+- **Agent deny rules** (a recommendation; settings are Nick's): add permission deny rules, like the one for `scripts/voice-pins.sh`, for running or editing the installed `update-sign`, for its ledger and any signing-account path, and for `su`/`sudo` to a signing account. These are a second line only: with a route to root they cannot be the control, and the tokens are. Agents may run `update-prepare` and `update-publish`.
 - **Why offline at all.** Agents work under Nick's GitHub account (ADR-019 Decision 5), so a key in CI falls with that account. Decision 23 already chose "key outside CI".
 - **The alternative (not recommended now):** a two-tier key, in which the offline root signs a short-lived (90-day) delegation to an online key in the `release` environment, and CI signs every feed automatically. A compromised account can then push a signed, installable update until the delegation expires. Revisit it if per-release signing becomes the bottleneck.
 - **Platform signing credentials stay in CI** (Azure Artifact Signing through OpenID Connect in a tag-only environment, `windows-signing.md` §4; Developer ID in #1751). On Windows and macOS an install needs both the platform signature and the offline feed signature (§3.1(3)).
@@ -188,12 +225,13 @@ On Nick's machine, agents run as his own user, with his files, his `PATH` and hi
 In the Electron main process, in a new module (`desktop/main/updates/`), never in the renderer:
 
 1. Fetch the feed and its `.sigs` from the compiled-in base with `net`, over HTTPS only. The request carries no credentials, no cookies and no identifiers beyond the default user agent, does not follow redirects for the feed, has a size limit of 64 KiB and a timeout of 30 s.
-2. Verify: accept if **any** signature in `.sigs` verifies under **any** compiled-in public key (primary or backup, plus any rotation key; review 14).
+2. Verify: accept if **any** signature in `.sigs` verifies under **any** compiled-in public key (primary or backup, plus any rotation key; review 14). The `.sigs` file is capped at 4 KiB and 8 signatures; anything larger is refused before any verification (re-review 8).
 3. Parse strictly (§3.2). Check `type`, `version`, `component`, `channel` (equal to the app's channel) and `platform` (equal to the running platform).
 4. **Lifetime and freshness** (review 3, 16):
    - Refuse if `expires_at − issued_at` exceeds 45 days, if `expires_at` is past, or if `issued_at` is more than 5 minutes ahead of the local clock.
-   - Refuse if `issued_at` is before the highest `issued_at` this install has accepted for this channel (an equal value is the same feed), or before the **app's own build time**. That floor gives fresh installs, and installs with a lost `state.json`, a starting point instead of none.
-   - A stored value more than 1 day ahead of the local clock means the clock went backwards. It is discarded, with a log line, and the build-time floor applies.
+   - Refuse if `issued_at` is before the highest `issued_at` this install has accepted for this channel, or before the **app's own build time**. That floor gives fresh installs, and installs with a lost `state.json`, a starting point instead of none.
+   - **An equal `issued_at` must be the same feed.** The app stores the accepted feed's SHA-256 beside its `issued_at`, and refuses an equal timestamp with a different hash (re-review 2). `update-sign`'s ledger guarantees that a legitimate feed never reuses a timestamp (§3.3).
+   - **A clock more than 1 day behind the stored value** is reported as "Updates unknown: check your computer's clock". Stored state is **never lowered** for a clock (re-review 4). The stored state is reset only when the app's own version changes (an install from any source), and then the new build-time floor applies.
    - A missing or corrupt `state.json` is treated as a fresh install.
 5. **Candidate:** apply §3.6, and refuse a candidate whose version is not greater than the running one by SemVer precedence. There is no automatic downgrade, ever.
 6. Download the asset (§3.2 and §3.8), then check its size and SHA-256 against the feed.
@@ -201,13 +239,13 @@ In the Electron main process, in a new module (`desktop/main/updates/`), never i
    - **Windows:** Authenticode valid, pinned to the signer's **identity**, not the display name. With Azure Artifact Signing the leaf certificate changes daily and the subject is a legal name, so the pin is the per-identity EKU OID recorded at enrollment (**memory, not checked**; #2898 confirms it). PowerShell runs by absolute path (`%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`), with the file path passed as an argument and never interpolated into the script. The installer's signed embedded version (`FileVersion`) must equal the feed's `app_version` (review 11, 12).
    - **macOS:** `codesign --verify --deep --strict` and `spctl -a`, the Team ID pinned, and `CFBundleShortVersionString` equal to `app_version`.
    - **Linux:** §4.6.
-8. **At install time, again** (review 4): the staged entry's `tag` and `sha256` must be in the newest accepted feed, and that feed must be unexpired. Re-fetch the feed if it is older than 1 hour. Re-hash the file and re-run step 7 **immediately** before launching the installer. Then run it from the private cache (§3.8).
+8. **At install time, again** (review 4): the staged entry's `tag` and `sha256` must be in the newest accepted feed, and that feed must be unexpired. Re-fetch the feed if it is older than 1 hour; **if that re-fetch fails for any reason, nothing installs** and the person is told to try again (re-review 5). Re-hash the file and re-run step 7 **immediately** before launching the installer. Then run it from the private cache (§3.8).
 
 ### 3.5 Downgrade, replay, freeze and withdrawal
 
 | Attack | Defence |
 | --- | --- |
-| Replay an older signed feed | `issued_at` is monotonic per channel and persisted. An older feed is refused. A fresh install's floor is its build time (§3.4) |
+| Replay an older signed feed | `issued_at` is monotonic per channel and persisted, together with the accepted feed's hash. An older feed, or a different feed with the same timestamp, is refused. A fresh install's floor is its build time (§3.4). `update-sign` never signs a non-increasing time (its ledger) |
 | Offer an older release (downgrade) | The candidate must be newer than the running version. A downgrade is a manual reinstall with the documented data warning (`docs/desktop/linux.md`, "Downgrade") |
 | Relabelled downgrade: an old, genuinely signed build listed under a higher `app_version` (review 11) | The installer's signed embedded version must equal `app_version` (§3.4 step 7) |
 | Freeze: keep serving an old, valid feed | Bounded by `expires_at`, at most 45 days after signing. Past expiry the app shows updates as "unknown", and after 7 days says "Update information is out of date (signed on `<date>`)" with a manual-download link |
@@ -240,7 +278,11 @@ A hostile server can therefore add a misleading line, but it cannot hide a signe
 
 ### 3.8 Downloads, the private cache, interruption and storage (review 5)
 
-- **The cache is private and never derived from `--user-data-dir`.** It lives in a fixed per-user OS location: `%LOCALAPPDATA%\conch-desktop-updates\` on Windows (created by the app, with its DACL checked to be the user only) and `~/Library/Caches/chat.conch.desktop/updates/` on macOS. Linux needs none. `state.json` lives there too.
+- **The cache is private and never derived from `--user-data-dir`.** It lives in a fixed per-user OS location (re-review 6):
+  - **Windows:** `%LOCALAPPDATA%\conch-desktop-updates\`. The app creates it and checks its DACL by **comparing SIDs** through PowerShell, as `data-root.ts:14` already does for the data root: the owner and every allow entry must be the user's SID, SYSTEM or Administrators. `state.json` lives there too.
+  - **macOS:** downloads in `~/Library/Caches/chat.conch.desktop/updates/`, which the OS may purge (a purge only costs a re-download). `state.json` goes in `~/Library/Application Support/chat.conch.desktop-updates/`, which is not purgeable and not derived from `--user-data-dir`.
+  - **Linux:** no downloads. `state.json` lives in `$XDG_STATE_HOME/conch-desktop/updates/` (default `~/.local/state/conch-desktop/updates/`), mode 0700.
+- **One updater at a time.** Several app instances (one per profile directory) share the one cache and state, so the updater takes an exclusive **lock** in the cache directory. A second instance only reads the state, and shows the notice (re-review 6).
 - If the data-root verdict is `allowed`, meaning a shared user data directory (`data-root.ts:45,66`), the app still **checks and notifies, but never downloads or installs**. It offers the manual download instead.
 - Download into `<cache>/<tag>/<asset>.part`, with HTTP `Range` resume. Ranged requests work after GitHub's redirect: the review got a 206 with `accept-ranges`. Retry with backoff of 1 min, 5 min and 30 min, then wait for the next scheduled check.
 - On completion, check the size, then the SHA-256, then rename to the final name. A `.part` file is never executed or handed off. A hash mismatch deletes the file and reports a "tampered or corrupted download" failure (§5).
@@ -254,7 +296,7 @@ A hostile server can therefore add a misleading line, but it cannot hide a signe
   - Generate the primary and backup feed keys, and **two** APT keys.
   - Commit the public halves. Record the full fingerprints in the tagged docs.
   - **Prove the backup once** by signing a test feed with it and verifying it in a test build.
-- **The backup is a co-equal root from day one** (review 15). It is stored encrypted under its own passphrase, never as a printed plaintext seed, on media kept apart from the primary.
+- **The backup is a co-equal root from day one** (review 15). It lives on its own token, kept off-site, never as a printed plaintext seed. (If Nick chooses software keys on a dedicated signing device instead, it is encrypted under its own passphrase on separate media.)
 - **Rotation without stranding installs** (review 14):
   - Feeds carry a signature *list*, so during a rotation `update-sign` signs with both the old and the new key.
   - Old installs verify the old signature and new installs the new one.
@@ -333,9 +375,9 @@ The base URL is compiled into the app and written into the package's sources fil
 
 ### 4.3 Signing keys, `Valid-Until` and Nick's absence (review 7)
 
-- **Two OpenPGP keys** (Ed25519, signing-only, 2-year expiry, extended by shipping the refreshed public key in the package). Both are in the keyring from the **first** release. The primary signs; the second is the standby, kept under the same custody on separate media. apt 2.8.4 on Pop!_OS 24.04 accepts Ed25519 keys (**confirmed** by the review); `sqv` (newer Debian) was not checked.
+- **Two OpenPGP keys** (Ed25519, signing-only, 2-year expiry, extended by shipping the refreshed public key in the package). Both are in the keyring from the **first** release. The primary signs; the second is the standby, on a different token kept off-site. apt 2.8.4 on Pop!_OS 24.04 accepts Ed25519 keys (**confirmed** by the review); `sqv` (newer Debian) was not checked.
 - **Why separate from the feed keys:** different formats, and a different blast radius. The APT key can make a package install **as root** on every Linux install with the source enabled; the feed keys cannot.
-- **`Valid-Until` is 45 days** after signing, and the suite is **re-signed every 14 days**, even with no release. apt 2.8.4 treats an expired `Release` as a hard error, so a missed re-sign makes every tester's `apt update` report an error for this source.
+- **`Valid-Until` is 45 days** after signing, and the suite is **re-signed every 14 days**, even with no release, with `update-sign --refresh alpha`, which needs no bundle (the derivation invariant, §3.3). apt 2.8.4 treats an expired `Release` as a hard error, so a missed re-sign makes every tester's `apt update` report an error for this source.
 - **The expiry watch.** A scheduled check needs no key. It can be an agent's routine or a CI cron on the public URL. It reads `InRelease`'s `Valid-Until` and each feed's `expires_at`, and alerts Nick at 21 days left and daily from 10 days left. It changes nothing.
 - **Absence longer than the window:** apt reports the error and nothing installs. Windows and macOS show "Update information is out of date" (§3.5). The manual download keeps working.
 - **Rotation:** `update-sign` signs `InRelease` with both keys during a rotation. A release then drops the retired key from the keyring.
@@ -399,7 +441,7 @@ Installing the `.deb` is already a root action the person chose. Shipping the so
 - **Installed from the repository** (the sources file exists and apt's lists hold our `InRelease`): "Conch `X` is available. It installs with your system updates." The buttons:
   - "How to update now" shows `sudo apt update && sudo apt install conch-desktop` to copy;
   - "Release notes".
-- **The exact-tag gate and apt** (review 20). `apt upgrade` always takes the newest version in the suite, whatever the person's server runs. That matches §3.6 rule 1 (the newest is always offered), and the notice carries §3.6's annotations. When the matching release is not the newest, the notice also shows `sudo apt install conch-desktop=<debian_version>`. The version comes only from the signed feed and must match `^[0-9]+\.[0-9]+\.[0-9]+(~[0-9A-Za-z.]+)?$` before it is shown. During alpha, servers and desktops release together and Nick's servers upgrade the same day, so the newest is usually the match.
+- **The exact-tag gate and apt** (review 20). `apt upgrade` always takes the newest version in the suite, whatever the person's server runs. That matches §3.6 rule 1 (the newest is always offered), and the notice carries §3.6's annotations. When the matching release is not the newest, the notice also shows `sudo apt install 'conch-desktop=<debian_version>'`, quoted (re-review 11). The version comes only from the signed feed and must match `^[0-9]+\.[0-9]+\.[0-9]+(~[0-9A-Za-z.]+)?$` before it is shown. During alpha, servers and desktops release together and Nick's servers upgrade the same day, so the newest is usually the match.
 - **Not using the repository:** "Conch `X` is available", with "Download" (the fixed GitHub release page) and "Set up automatic updates", which points to the install guide. The only setup it describes is installing the attested `.deb`, which brings the source.
 - **Channel switch on Linux:** the app shows the one-line edit of the root-owned sources file and does not perform it.
 - The app **never** runs `sudo`, `pkexec`, PackageKit or a terminal for the person.
@@ -433,19 +475,19 @@ All of these are `release.yml` changes. Each gets a security review and Nick's s
 5. **Only approved artifacts:** `update-prepare` and `update-sign` refuse a draft, a re-run, a tag without passing `release-evidence.json` gates, and any file whose attestation fails with the pinned `--signer-workflow` and `--source-ref`.
 6. **Compatibility (#2147):** the feed carries each build's server list (§3.6), which the generated `compat.json` and `compat-extra.json` already define. The helper pairing stays enforced at build (`desktop-build.sh`) and at run time (the helper's hello). The feed never offers a helper alone. When component tags (`conch-desktop/v*`, decision 18) arrive, the feed's `tag` follows them unchanged.
 7. **Release notes** (`release.yml:944-951`): the `.deb` paragraph gains "or update through the Conch APT repository (`docs/desktop/linux.md`)" once #2897 ships. Windows loses "unsigned" once it is signed.
-8. **The release skill** gains steps after publish: an agent runs `update-prepare <tag> alpha`; Nick runs `update-sign` in his own terminal as `conch-sign`; an agent runs `update-publish` and confirms the feed's `issued_at` on the host. It also records the 14-day APT re-sign and the expiry watch.
+8. **The release skill** gains steps after publish: an agent runs `update-prepare <tag> alpha`; Nick runs `update-sign` at a console login with his tokens and checks the digest on his phone; an agent runs `update-publish` and confirms the feed's `issued_at` on the host. It also records the 14-day APT re-sign and the expiry watch.
 
 ## 7. Threat model
 
 | Threat | What the attacker gets today | With this design | Residual |
 | --- | --- | --- | --- |
-| **Compromised or hostile Conch server** | Can claim any version. The app links to the GitHub release for that tag (`text.ts:203-216`) | Can only annotate (§3.6). It cannot hide the newest signed release, supply a URL, file, hash, key or channel, or choose a download unless its claim equals a feed tag | A misleading annotation; can withhold its own compatibility |
+| **Compromised or hostile Conch server** | Can claim any version. The app links to the GitHub release for that tag (`text.ts:203-216`) | Can only annotate (§3.6). It cannot hide the newest signed release, or supply a URL, file, hash, key or channel | A misleading annotation. It can **stop the automatic download** (by claiming a version that is not the newest feed tag) or **choose which signed entry is staged** (by claiming an older feed tag that is still newer than the running app); the person can still choose the newest by hand. It can withhold its own compatibility |
 | **Compromised update host** (Cloudflare account or token, DNS for the zone, the droplet) | n/a | Can serve old or garbage files. Signature, `issued_at` and lifetime refuse them. The keyring is never fetched from the host (§4.4), so it cannot introduce a key | Freeze up to expiry (45 days); apt errors after `Valid-Until`; an IP census of installs |
 | **Compromised GitHub release or CDN** (a file swapped in transit or at rest, including mutable alpha.27 and earlier) | Integrity rests on `checksums.txt` and attestations a person checks by hand | The SHA-256 in the signed feed or in signed `Packages` refuses it. Windows and macOS also check the platform signature | None for integrity |
 | **Compromised GitHub account or workflow** (agents act as Nick) | Can tag and publish an attested release, and sign the APK after approving itself | Can publish a release, but cannot get it into a feed or APT suite without Nick's signing act. In phase 0 it **is** advertised (§8) | The manual path and phase 0's notice; any CI-held platform signing credential |
-| **Compromised agent session on Nick's workstation** (review 1) | Everything Nick's user can do | Can run `update-prepare` and `update-publish`, and change the bundle. It cannot read `conch-sign`'s keys or run `update-sign`. A swapped bundle shows a `checksums.txt` digest that differs from the GitHub release page, and the re-derivation in `update-sign` refuses inconsistent input | If Nick skips the digest comparison, he could sign a manipulated bundle, but only of hashes for files the bundle names, and on Windows and macOS those still need our platform signature. If agents' account has passwordless `sudo`, the separation fails: precondition in §3.3 |
+| **Compromised agent session on Nick's workstation, with its route to root** (review 1, re-review 1) | Everything Nick's user can do, and root through `sudo`, `docker` or `libvirt` | With tokens (§3.3): it cannot copy a key or sign without Nick's touch. It can run `update-prepare` and `update-publish` and change the bundle, but `update-sign` signs only what it derives itself (the derivation invariant). As root it **can** change what is displayed and signed at a ceremony | The rooted-ceremony swap. Mitigated by Nick comparing the `checksums.txt` digest **on his phone** against the public release page before touching; removed only by a dedicated signing device or agents without a route to root (Q2). Software keys on this workstation fall entirely to this threat, so they are not acceptable |
 | **Stolen feed key** | n/a | On its own: can point a feed at a real asset, or at a release made with the GitHub account. Windows and macOS still need our platform signature; relabelled versions fail §3.4 step 7. Cannot freeze permanently (§3.5) | With the account and the platform signing credential: installable malware until the key is dropped from installs (§3.9) |
-| **Stolen APT key** | n/a | With control of what the host serves: a malicious `conch-desktop` whose maintainer scripts run **as root**, able to `Replaces` other packages' files. The pin does not stop this (§4.4) | The highest-impact key. Custody per §3.3, preferably a touch token; rotate on suspicion through the package keyring |
+| **Stolen APT key** | n/a | With control of what the host serves: a malicious `conch-desktop` whose maintainer scripts run **as root**, able to `Replaces` other packages' files. The pin does not stop this (§4.4) | The highest-impact key. Custody per §3.3 (touch tokens); rotate on suspicion through the package keyring |
 | **MITM** | TLS to GitHub | TLS plus signatures. A MITM can only block. Apt's HTTPS plus the signed `InRelease` likewise | Denial |
 | **Rollback, replay or fast-forward** | n/a | Monotonic `issued_at`, the future-skew bound, the 45-day maximum lifetime and version monotonicity (§3.5); for APT, `Valid-Until` and version ordering | Freeze within the lifetime |
 | **Another local account** (review 5) | n/a | The cache and state are in a fixed private per-user location, never in a shared `--user-data-dir`. With a shared data root the app does not download or install. The file is re-verified immediately before it runs | Same-user malware is out of scope, as for any app |
@@ -503,8 +545,8 @@ All of these are `release.yml` changes. Each gets a security review and Nick's s
 | 0 | #2896 | This design and ADR-022 (draft) | — | the ADR (its own PR) | done (CHANGES, addressed here); re-review the revision |
 | 0 | #2900 (A) | Phase-0 notice from the GitHub Releases API, with §8's four conditions | Q13, Q14 | the namespace commitment; the privacy default (Q5) | yes: a new outbound fetch |
 | 1 | #2901 (A) | `UpdateFeed` schema type, `update-manifest.json` in `attest`, `update-prepare`, `update-sign`, `update-publish`, hosting deployment, the expiry watch | ADR-022 accepted; Q2, Q3 | schema (new type); the `release.yml` change; the host account | yes: `release.yml`, the scripts, custody |
-| 1 | #2902 (A) | Verifier module and tests: tampered file; tampered, expired, over-long-lifetime or future-dated feed; replay; downgrade and relabelled downgrade; wrong channel, platform or component; the five `S` cases; server-supplied URL ignored; interrupted download; redirects and size abort; withdrawal; install-time re-check; shared data root; corrupt `state.json`; multi-signature rotation | #2901 (A) schema | — | yes |
-| 1 | Nick | Custody set-up (`conch-sign` account or tokens) and key ceremony: two feed keys, two APT keys, the backup proven; public keys and fingerprints committed; agent deny rules | ADR-022 | **keys**, settings | the procedure, before keys are made |
+| 1 | #2902 (A) | Verifier module and tests: tampered file; tampered, expired, over-long-lifetime or future-dated feed; replay; downgrade and relabelled downgrade; wrong channel, platform or component; the five `S` cases; server-supplied URL ignored; interrupted download; redirects and size abort; withdrawal; install-time re-check and a failed re-fetch; shared data root; corrupt `state.json`; an equal `issued_at` with a different hash; a clock a day behind; an oversized `.sigs`; two instances and the lock; multi-signature rotation; and for `update-sign`, the derivation tests of §3.3 (extra stanza, altered older entry, altered `Depends`, symlink, unlisted hash) and the ledger's strictly increasing times | #2901 (A) schema | — | yes |
+| 1 | Nick | Custody set-up (tokens, or Q2's alternatives) and key ceremony: two feed keys, two APT keys, the backup proven; public keys and fingerprints committed; agent deny rules | ADR-022 | **keys**, settings | the procedure, before keys are made |
 | 2 | #2897 | APT repository, keyring, sources and pin in the `.deb`, container install and upgrade test, `Valid-Until` and re-sign cadence, docs | phase 1; Q3, Q4 | the hosting; the package's new files | yes: root trust |
 | 2 | #2900 (B) | Feed-based notice on all platforms (replaces phase 0's source), Linux hand-off text | #2902 (A) | — | with #2902 |
 | 3 | #2898 | Windows: signing job, in-app download, Authenticode identity pin, silent per-user install from the private cache, locked-file and failed-install tests | Windows signing enrollment (**cost**) | **purchase**, new Actions as dependency lines, `release.yml` | yes, focused on the Authenticode check |
@@ -518,13 +560,13 @@ Lanes after phase 1 run in parallel (#2895's plan). The interfaces between them 
 ## 10. Open questions for Nick
 
 1. **Change the manual-only policy?** It is recorded in Q-D6-8, D1-8, Windows §9.5, macOS §12.4 and decision 27. **Recommend: yes, through ADR-022.** OS-managed APT on Linux, and in-app verified installs on Windows and macOS only once each platform's builds are code-signed. The manual verified download stays as the fallback.
-2. **Key custody.** **Recommend: keys offline, unreachable by the account agents run as, and each signature your physical act** (§3.3):
-   - a separate `conch-sign` OS account, used only in your own terminal;
-   - two touch tokens (about USD 110, **memory, not checked**) for the APT keys, the root-capable ones;
-   - signing is the channel promotion;
-   - agent deny rules for `update-sign` and the key paths.
-
-   The alternative is a 90-day delegated online key in the `release` environment, which is fully automatic but falls with your GitHub account.
+2. **Key custody** (re-review 1). Your daily account, which agents also run as, has routes to root (`sudo`, `docker`, `libvirt`), so a separate software-key account on this workstation does not protect the keys. **Recommend: hardware touch tokens for all four keys** (feed primary and backup, both APT keys), at least two tokens, one off-site, about USD 110 to 220 (**memory, not checked**). Each signature is a physical touch, signing is entered at a console login (never `su` from a desktop terminal), and you compare the `checksums.txt` digest on your phone against the public release page before touching.
+   - **Residual, plainly:** no key exfiltration and no signing without you, but a rooted workstation could change what you sign at a ceremony; the phone check is the mitigation.
+   - **Stronger alternatives:**
+     - a dedicated offline signing device (about USD 150 to 300, plus upkeep), which removes that residual;
+     - agents running as their own unprivileged account with no route to root, which costs a rework of every worker set-up.
+   - Agent deny rules as a second line.
+   - Not recommended: a 90-day delegated online key in the `release` environment (fully automatic, but it falls with your GitHub account), or software keys anywhere on this workstation.
 3. **Where the feed and APT metadata are hosted.** **Recommend: a Cloudflare Pages project at `updates.conchvoice.com`,** preferably under a dedicated Cloudflare account, because Pages tokens are account-wide (**not checked**). The site serves no HTML. The droplet is a mirror at most; GitHub Pages cannot host the APT pool.
 4. **Does the `.deb` enable the APT source by default?** Accurate statement: an enabled source means the APT key, together with control of what the host serves, is root on every install that has it (§4.4). **Recommend: yes,** with the keyring, the sources conffile and the pins, disclosed in the install guide and the release notes, and the strict key custody of Q2. That is the "install once" convenience. The alternative is an opt-in command after install.
 5. **The update check's privacy default.** **Recommend: on by default,** with a Desktop-settings toggle. It sends nothing but a plain HTTPS request to GitHub and the update host. Development builds never check.
