@@ -1511,6 +1511,17 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// nothing reads them while no provider is configured. The statements are
 	// in translation_migration.go.
 	{name: "chat_translation", stmts: translationMigration},
+	// 73: the client a pending login's keep opt-in came from (issue #2856,
+	// ADR-012 phone amendment), which picks the kept sign-in's bounds at
+	// mint. Before it only the desktop could opt in, so a pending opt-in
+	// already recorded is the desktop's.
+	{
+		name: "kept_sign_in_client",
+		stmts: []string{
+			`ALTER TABLE pending_logins ADD COLUMN keep_client TEXT NOT NULL DEFAULT ''`,
+			`UPDATE pending_logins SET keep_client = 'desktop' WHERE keep_device_name <> ''`,
+		},
+	},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

@@ -62,6 +62,15 @@ type TSConstant struct {
 // scripts/schema-ts-check.sh noticing.
 var TSConstants = []TSConstant{
 	{Name: "MAX_RECOVERY_INSTRUCTIONS_BYTES", Value: MaxRecoveryInstructionsBytes},
+	// Kept operator sign-ins (ADR-012 and its phone amendment): the
+	// declarations a client sends with keep, and the bounds each gets, so a
+	// form can say how long the sign-in lasts.
+	{Name: "SIGN_IN_CLIENT_DESKTOP", Value: SignInClientDesktop},
+	{Name: "SIGN_IN_CLIENT_ANDROID", Value: SignInClientAndroid},
+	{Name: "KEPT_OPERATOR_SIGN_IN_HARD_SECONDS", Value: KeptOperatorSignInHardSeconds},
+	{Name: "KEPT_OPERATOR_SIGN_IN_IDLE_SECONDS", Value: KeptOperatorSignInIdleSeconds},
+	{Name: "KEPT_ANDROID_SIGN_IN_HARD_SECONDS", Value: KeptAndroidSignInHardSeconds},
+	{Name: "KEPT_ANDROID_SIGN_IN_IDLE_SECONDS", Value: KeptAndroidSignInIdleSeconds},
 	{Name: "EMOJI_VERSION", Value: EmojiVersion},
 	{Name: "MAX_REACTION_KEY_BYTES", Value: MaxReactionKeyBytes},
 	{Name: "MAX_REACTION_KEY_CODE_POINTS", Value: MaxReactionKeyCodePoints},

@@ -319,6 +319,13 @@ func TestReactionConstants(t *testing.T) {
 		"TRANSLATION_REQUEST_ID_PATTERN":      TranslationRequestIDPattern,
 		"MAX_TRANSLATION_NEVER_TRANSLATE":     MaxTranslationNeverTranslate,
 		"LANGUAGE_TAG_PATTERN":                LanguageTagPattern,
+		// Kept operator sign-ins (ADR-012 and its phone amendment, #2856).
+		"SIGN_IN_CLIENT_DESKTOP":             SignInClientDesktop,
+		"SIGN_IN_CLIENT_ANDROID":             SignInClientAndroid,
+		"KEPT_OPERATOR_SIGN_IN_HARD_SECONDS": KeptOperatorSignInHardSeconds,
+		"KEPT_OPERATOR_SIGN_IN_IDLE_SECONDS": KeptOperatorSignInIdleSeconds,
+		"KEPT_ANDROID_SIGN_IN_HARD_SECONDS":  KeptAndroidSignInHardSeconds,
+		"KEPT_ANDROID_SIGN_IN_IDLE_SECONDS":  KeptAndroidSignInIdleSeconds,
 	}
 	if len(TSConstants) != len(want) {
 		t.Errorf("TSConstants has %d entries, want %d", len(TSConstants), len(want))

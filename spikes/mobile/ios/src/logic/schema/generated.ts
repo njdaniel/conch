@@ -9,6 +9,12 @@ import { array, bool, int, intBetween, json, object, optional, str, tagged, time
 
 // Constants of pkg/schema the client must agree with the server on.
 export const MAX_RECOVERY_INSTRUCTIONS_BYTES = 2048;
+export const SIGN_IN_CLIENT_DESKTOP = 'desktop';
+export const SIGN_IN_CLIENT_ANDROID = 'android';
+export const KEPT_OPERATOR_SIGN_IN_HARD_SECONDS = 2592000;
+export const KEPT_OPERATOR_SIGN_IN_IDLE_SECONDS = 1209600;
+export const KEPT_ANDROID_SIGN_IN_HARD_SECONDS = 1209600;
+export const KEPT_ANDROID_SIGN_IN_IDLE_SECONDS = 604800;
 export const EMOJI_VERSION = '18.0';
 export const MAX_REACTION_KEY_BYTES = 64;
 export const MAX_REACTION_KEY_CODE_POINTS = 16;
