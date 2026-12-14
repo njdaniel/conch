@@ -34,6 +34,10 @@ import {
   revokeIssuedResponseV1,
   searchDMMessagesResponseV1,
   setDMStateRequestV1,
+  translateMessagesRequestV1,
+  translateMessagesResponseV1,
+  translationPreferencesV1,
+  translationSettingsV1,
 } from '../schema/generated';
 import { reactionSummaryV1, reactionSummariesResponseV1, listReactorsResponseV1 } from '../schema/reaction';
 // The operation table: every request the client makes of conchd, keyed by a
@@ -536,6 +540,14 @@ export const operations = {
   uploadDmFile: op('POST', '/v1/dms/{conversation}/files', 'bearer', { response: reply(dmFileV1) }),
   dmFileMeta: op('GET', '/v1/dms/{conversation}/files/{file}', 'bearer', { response: reply(dmFileV1) }),
   dmFileBytes: op('GET', '/v1/dms/{conversation}/files/{file}/content', 'bearer'),
+
+  // Chat translation (issue #2837, docs/design/chat-translation.md §4.5,
+  // ADR-021): optional. With no provider every one of these answers 404
+  // translation_unavailable, and the client draws nothing.
+  translationSettings: op('GET', '/v1/translation/settings', 'bearer', { response: reply(translationSettingsV1) }),
+  translationPreferences: op('GET', '/v1/translation/preferences', 'bearer', { response: reply(translationPreferencesV1) }),
+  putTranslationPreferences: op('PUT', '/v1/translation/preferences', 'bearer', { request: check(translationPreferencesV1), response: reply(translationPreferencesV1) }),
+  translateChannelMessages: op('POST', '/v2/channels/{channel}/translations', 'bearer', { request: check(translateMessagesRequestV1), response: reply(translateMessagesResponseV1) }),
 
   invitePrivateCall: op('POST', '/v1/dms/{conversation}/calls', 'bearer', { request: check(invitePrivateCallRequestV1), response: reply(privateCallResponseV1) }),
   listPrivateCalls: op('GET', '/v1/dms/{conversation}/calls', 'bearer', { response: reply(listPrivateCallsResponseV1) }),
