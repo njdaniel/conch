@@ -13,6 +13,7 @@ import type { InVoice } from './voice/useOccupancy';
 import { ChannelJoin, type ChannelJoinHandler } from './voice/channelJoin';
 import { headingId } from './Conversation';
 import { Avatar, Glyph } from './Icons';
+import { AndroidAppBanner, useAndroidAppBanner } from './AndroidAppBanner';
 import { desktopAppUrl } from './desktopApp';
 import { downloadPagePath } from './download';
 import { DmInbox } from './dm/DmInbox';
@@ -249,6 +250,8 @@ export function Lobby({
   const [desktopAppDismissed, setDesktopAppDismissed] = useState(
     () => browser && platform.credentials.readPreference(desktopAppDismissalKey) === 'dismissed',
   );
+  // Android's browser and PWA are offered the Android app instead (issue #2889).
+  const androidApp = useAndroidAppBanner(health);
   const joinVoice = useRef<ChannelJoinHandler | null>(null);
   const [channelPanelOpen, setPanelOpen] = useState(isWide);
   const wideNow = useWide();
@@ -731,8 +734,11 @@ export function Lobby({
   };
 
   const showCalls = privateCalls !== undefined && me > 0 && visit === undefined;
-  const showDesktopAppBanner = browser && !phone && !live && !desktopAppDismissed;
-  const hasBand = band !== undefined || showCalls || showDesktopAppBanner;
+  const showDesktopAppBanner = browser && !phone && !live && !desktopAppDismissed && !androidApp.android;
+  // Like the desktop app's, gone while in voice: the strip and a call's
+  // controls keep the phone's room (issue #2889).
+  const showAndroidAppBanner = androidApp.show && !live;
+  const hasBand = band !== undefined || showCalls || showDesktopAppBanner || showAndroidAppBanner;
   const lobby = (
     <JoiningSettings.Provider value={joining}>
     <SettingsOpen.Provider value={settingsOpen}>
@@ -753,6 +759,12 @@ export function Lobby({
               platform.credentials.writePreference(desktopAppDismissalKey, 'dismissed');
             }}>×</button>
           </section>
+        ) : null}
+        {showAndroidAppBanner ? (
+          <AndroidAppBanner onDismiss={(hadFocus) => {
+            if (hadFocus) settingsButton.current?.focus();
+            androidApp.dismiss();
+          }} />
         ) : null}
         <header className="topbar" inert={settingsOpen || asking || voiceSheet || membersOver}>
           <h1 className="brand">Conch</h1>

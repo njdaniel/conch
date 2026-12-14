@@ -334,7 +334,14 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			writeUnauthenticated(w)
 			return
 		}
-		principal, cred, err := s.store.ResolveRequestCredential(r.Context(), token)
+		// A wake read is not the person's use: it resolves under every bound
+		// but moves no clock (issue #2876).
+		wakeRead := matched && wakeReadRoutes[pattern]
+		resolve := s.store.ResolveRequestCredential
+		if wakeRead {
+			resolve = s.store.ResolveRequestCredentialWithoutRenewal
+		}
+		principal, cred, err := resolve(r.Context(), token)
 		switch {
 		case errors.Is(err, store.ErrCredentialInvalid):
 			s.metrics.authFailed("invalid_credential")
@@ -362,16 +369,34 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			writeSetupScopeRefused(w)
 			return
 		}
-		// A REST request moves an idle-bounded credential's idle expiry (a
-		// guest's, an operator's browser session); opening a socket does
-		// not, and nothing on an open socket does (issue #705, review F5),
-		// so a stolen token kept alive by a ping loop still runs out.
-		if cred.IdleBounded && !cred.Kept && !isSocketRoute(pattern) {
+		// A REST request moves an idle-bounded, non-kept credential's idle
+		// expiry (a guest's, an operator's browser session). Opening a socket
+		// does not, and nothing on an open socket does (issue #705, review
+		// F5), so a stolen guest or browser token kept alive by a ping loop
+		// still runs out. That exemption is only this call: a socket opened
+		// with a bearer still renews a kept or renewable credential inside
+		// ResolveRequestCredential. A wake read moves neither (issue #2876).
+		if cred.IdleBounded && !cred.Kept && !isSocketRoute(pattern) && !wakeRead {
 			s.store.NoteGuestUse(r.Context(), cred.ID)
 		}
 		ctx := withRequestCredential(withCredentialID(withCaller(r.Context(), principal), cred.ID), cred)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// wakeReadRoutes are the reads a push wake makes a phone do by itself, with
+// nobody at it (docs/design/mobile-notifications.md, Q5; issue #2876): the
+// pending feed, and the current call. Anyone who can DM, ring or post to a
+// person can cause one, so a request to these routes never counts as use: it
+// moves no credential's idle or renewal clock, while every bound is still
+// enforced. It is decided by the route, not by anything the client sends, so
+// no request can opt another route out of renewal, and a client that forgets
+// a marker cannot keep a lost phone's sign-in alive. A person who opens the
+// app reaches other routes (whoami, the channel list), and those renew.
+var wakeReadRoutes = map[string]bool{
+	"GET /v1/notifications/pending": true,
+	"GET /v2/notifications/pending": true,
+	"GET /v1/calls/current":         true,
 }
 
 // isSocketRoute reports whether pattern is a WebSocket route: every one of
@@ -670,8 +695,11 @@ func (s *Server) bindCallerID(w http.ResponseWriter, r *http.Request, id *int64,
 }
 
 // handleWhoAmI serves GET /v1/whoami. It advertises capabilities.dm when the
-// credential passes the gate for DMs and private calls. Without a caller it
-// answers 401.
+// credential passes the gate for DMs and private calls, and
+// capabilities.translation when a translation provider is configured and the
+// server's switch is on (issue #2837, chat-translation design §4.5): a client
+// asks for the translation settings only then. Without a caller it answers
+// 401.
 func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 	caller, ok := callerFrom(r.Context())
 	if !ok {
@@ -702,8 +730,15 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 		Permissions:         perms,
 		PermissionsRevision: revision,
 	}
+	var caps schema.WhoAmICapabilitiesV1
 	if refusal, err := s.dmCredentialRefusal(r.Context()); refusal == "" && err == nil {
-		resp.Capabilities = &schema.WhoAmICapabilitiesV1{DM: true}
+		caps.DM = true
+	}
+	// Translation (issue #2837): a provider configured and the switch on, so
+	// a client with none never asks for the settings that would answer 404.
+	caps.Translation = s.translationOn(r.Context())
+	if caps != (schema.WhoAmICapabilitiesV1{}) {
+		resp.Capabilities = &caps
 	}
 	// ADR-011 item 2.3: everyone is told, absent in normal mode.
 	if s.cfg.temporary() {

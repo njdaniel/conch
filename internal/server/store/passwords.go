@@ -1316,8 +1316,8 @@ func setRecentAuthTx(ctx context.Context, tx execer, credentialID int64, until t
 // enabled, of the present generation and full scope) and its proof has not
 // run out. It is what a route of the re-authentication class asks; making a
 // device link (#712) asks it again inside its transaction (recentAuthTx).
-// The same transactional check applies when a kept sign-in decides a gated
-// approval or dismisses a kept sign-in notice.
+// The same transactional check applies when a kept sign-in decides any
+// approval (issue #2855) or dismisses a kept sign-in notice.
 // An unknown credential is false, with no error.
 func (s *Store) RecentAuthStands(ctx context.Context, credentialID int64, now time.Time) (bool, error) {
 	_, _, stands, err := recentAuthTx(ctx, s.db, credentialID, now)

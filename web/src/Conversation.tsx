@@ -2,7 +2,7 @@ import { BlockedRow, isCollapsedFor, useBlocksContext } from './blocks';
 import { platform } from './platform';
 import { hashForMessage } from './route';
 import { ModerationConfirm, useMayModerate, useMayRemoveOwn, useTombstones } from './Moderation';
-import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { createContext, Fragment, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import * as api from './api';
 import { archivedLine } from './archived';
@@ -34,6 +34,13 @@ import { mentions } from './useNotifications';
 import { useAuthorNames } from './useAuthorNames';
 import { dateOf, dateTimeOf, sameLocalDay, timeOf } from './time';
 import { fromServer } from './schema/validate';
+import { useMessageTranslation } from './translation/MessageTranslation';
+import { TranslationNotes } from './translation/ConversationNotes';
+
+// KeepView is the conversation's own scroll keeper, which a row calls when a
+// translation swaps its text (chat translation design §6.2): a reader in older
+// history keeps the message they were reading where it was (UX-07).
+const KeepView = createContext<(() => void) | null>(null);
 
 // The time of day, in the reader's own locale and time zone (time.ts).
 export function clock(when: string | number): string {
@@ -203,6 +210,7 @@ function ShownMessage({
   highlighted = false,
   onJumped,
   onConfirming,
+  inSearch = false,
 }: {
   readonly message: MessageV2;
   readonly people: ReadonlyMap<number, Person>;
@@ -241,6 +249,10 @@ function ShownMessage({
   // Told while this row asks a question (Remove's confirmation), so the
   // phone's thread view does not cover it (issue #2685).
   readonly onConfirming?: (id: number, open: boolean) => void;
+  // A search result or its context (SearchPanel): not in a conversation, so
+  // its menu keeps the plain placement rather than the chat sheet above the
+  // composer (design §6.3), which is hidden while search is open.
+  readonly inSearch?: boolean;
 }) {
   const row = useRef<HTMLLIElement>(null);
   const jumpedNow = useRef(onJumped);
@@ -263,6 +275,17 @@ function ShownMessage({
   const more = useRef<HTMLButtonElement>(null);
   const { addReaction, picker, hasReactionControls } = useReactionPicker(message.id, message.removed !== true, more);
   const who = messageName(message, people);
+  const translation = useMessageTranslation({ message, channel, viewer, who, row });
+  // A swap of the shown text, or of the line under it, changes the row's
+  // height: the conversation keeps the reader's place.
+  const keepView = useContext(KeepView);
+  const swapped = `${translation.body === null ? 'o' : 't'}|${translation.indicator === null ? '' : 'i'}`;
+  const lastSwap = useRef(swapped);
+  useLayoutEffect(() => {
+    if (lastSwap.current === swapped) return;
+    lastSwap.current = swapped;
+    keepView?.();
+  }, [swapped, keepView]);
   const approval = message.removed === true ? null : approvalOf(message);
   const attachments = message.removed === true ? null : attachmentsOf(message);
   // An image sent with no text has its filename as the body, and the figure
@@ -291,15 +314,16 @@ function ShownMessage({
     row.current?.focus({ preventScroll: true });
     jumpedNow.current();
   }, [highlighted]);
-  function copy(kind: 'link' | 'text') {
+  function copy(kind: 'link' | 'text' | 'original') {
     if (message.removed === true) return;
     const request = ++copyRequest.current;
-    const value = kind === 'link' ? `${platform.services.origin()}/app/${hashForMessage(channel, message.id)}` : message.body;
+    // Copy text copies what is shown: the translation while it is shown.
+    const value = kind === 'link' ? `${platform.services.origin()}/app/${hashForMessage(channel, message.id)}` : kind === 'text' ? translation.shownText ?? message.body : message.body;
     setManualCopy(null);
     more.current?.focus();
     void Promise.resolve().then(() => platform.services.copyText(value)).then(() => {
       if (request !== copyRequest.current) return;
-      setCopyNotice(kind === 'link' ? 'Link copied.' : 'Text copied.');
+      setCopyNotice(kind === 'link' ? 'Link copied.' : kind === 'original' ? 'Original copied.' : 'Text copied.');
     }).catch(() => {
       if (request !== copyRequest.current) return;
       setCopyNotice('Clipboard unavailable. Copy the selected text.');
@@ -319,8 +343,13 @@ function ShownMessage({
     }]),
     ...(addReaction === undefined ? [] : [addReaction]),
     ...(mayRemove ? [{ key: 'remove-message', label: mayRemoveOwn ? 'Remove' : 'Remove message', onSelect: () => { setRemoving(true); } }] : []),
+    // A translation item hands focus back to the More actions button, as
+    // Copy does: the menu item it was on goes with the menu, and a sheet it
+    // opens returns focus there when it closes.
+    ...(editor === undefined ? translation.items.map((item) => ({ ...item, onSelect: () => { more.current?.focus(); item.onSelect(); } })) : []),
     { key: 'copy-link', label: 'Copy link', onSelect: () => { copy('link'); } },
     { key: 'copy-text', label: 'Copy text', onSelect: () => { copy('text'); } },
+    ...(translation.shownText === null || editor !== undefined ? [] : [{ key: 'copy-original', label: 'Copy original', onSelect: () => { copy('original'); } }]),
   ];
   const [menuOpen, setMenuOpen] = useState(false);
   const openers = useOpeners(items.length > 0, () => {
@@ -350,8 +379,11 @@ function ShownMessage({
       >
         {(message.removed === true ? null : editor) ?? (approval === null ? (
           <>
-            {nameOnly ? null : <Linkified text={displayBody(message)} />}
+            {nameOnly ? null : translation.body ?? (translation.originalLang === undefined ? <Linkified text={displayBody(message)} /> : (
+              <div className="original-body" lang={translation.originalLang} dir="auto"><Linkified text={displayBody(message)} /></div>
+            ))}
             <EditedMarker message={message} channel={channel} viewer={viewer} onUnauthorized={onUnauthorized} />
+            {translation.indicator}
           </>
         ) : <ApprovalCard approval={approval} people={people} />)}
         {attachments === null ? null : (
@@ -362,11 +394,15 @@ function ShownMessage({
           </span>
         )}
       </MessageLine>
-      {message.removed === true || copyNotice === '' ? null : <p role="status">{copyNotice}</p>}
+      {/* The row's polite status line: a copy, or an explicit translation's
+          outcome, said once (chat translation design §6.4). */}
+      {/* The outcome is for a screen reader only (vh): the row's height
+          never changes for it. A copy's notice shows as before. */}
+      {message.removed === true || (copyNotice === '' && translation.announcement === '') ? null : <p role="status" {...(copyNotice === '' ? { className: 'vh' } : {})}>{copyNotice === '' ? translation.announcement : copyNotice}</p>}
       {message.removed === true || manualCopy === null ? null : <label>Copy manually<textarea ref={copyField} readOnly value={manualCopy} onFocus={(event) => { event.currentTarget.select(); }} /></label>}
       {notice === undefined || notice === null ? null : <p role="status" className="edit-notice">{notice}</p>}
       {items.length === 0 ? null : (
-        <ActionsMenu label={`More actions for ${who}`} items={items} open={menuOpen} onOpenChange={setMenuOpen} button={more} />
+        <ActionsMenu label={`More actions for ${who}`} items={items} open={menuOpen} onOpenChange={setMenuOpen} button={more} {...(inSearch ? {} : { placement: 'chat' as const })} />
       )}
       {onOpen === undefined ? null : <button type="button" className="search-open" aria-label={`Open context for ${who}`} onClick={() => {
         onOpen(message.id);
@@ -1550,6 +1586,24 @@ export function Conversation({
     if (held !== null && row !== null) el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - held.offset;
   }, [density, threadPage]);
 
+  // A translation swapping a row's text (chat translation design §6.2) keeps
+  // the reader's place as the density change above does: one at the newest
+  // message stays there, one who scrolled up keeps the message they were
+  // reading where it was. Called from the row's layout effect, after the DOM
+  // changed and before it is painted; a browser's own scroll anchoring may
+  // already have done it, and then this moves nothing.
+  const keepView = useCallback(() => {
+    const el = log.current;
+    if (el === null || threadPage) return;
+    if (atBottom.current) {
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    const held = view.current;
+    const row = held === null ? null : el.querySelector<HTMLElement>(`:scope > .messages > li[data-message-id="${held.id}"]`);
+    if (held !== null && row !== null) el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - held.offset;
+  }, [threadPage]);
+
   // The New messages divider is usually placed after the log has settled at
   // the newest message: the opening read mark arrives after the history, or
   // paging crosses it. The divider, and the full header its first unread
@@ -1705,6 +1759,7 @@ export function Conversation({
       </header>
       <div className="conversation-feed" inert={threadPage}>
       {live === 'reconnecting' ? <p className="stale banner">This conversation may be out of date</p> : null}
+      <TranslationNotes channelId={channelId} />
       {chat.history === 'error' ? (
         <div className="banner problem">
           <p>Cannot load the messages</p>
@@ -1756,6 +1811,7 @@ export function Conversation({
             <p>Write a message to start.</p>
           </div>
         ) : null}
+        <KeepView.Provider value={keepView}>
         <ol
           ref={list}
           className="messages"
@@ -1805,6 +1861,7 @@ export function Conversation({
             <Pending key={`local-${String(send.localId)}`} send={send} after={pending[i - 1]?.at ?? shown.at(-1)?.created_at} me={me} nets={nets} viewer={viewer} onRetry={announcementOnly ? undefined : onRetrySend} onDismiss={onDismissSend} />
           ))}
         </ol>
+        </KeepView.Provider>
       </div>
       {unreadProblem === '' ? null : (
         <div className="unread-problem">
