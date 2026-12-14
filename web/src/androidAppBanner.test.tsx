@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { useContext, useEffect, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { androidAppDismissalKey } from './AndroidAppBanner';
+import { windowOf } from './fakewindow';
 import { Lobby } from './Lobby';
 import { VoicePhase } from './phone';
 import { platform } from './platform';
@@ -51,16 +52,6 @@ function userAgent(agent: string) {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent);
 }
 
-// The installed PWA: display-mode standalone, and every other query too (the
-// phone layout).
-function standalone() {
-  vi.stubGlobal('matchMedia', vi.fn((query: string) => ({
-    matches: query.includes('display-mode: standalone') || query.includes('max-width'),
-    addEventListener: () => undefined,
-    removeEventListener: () => undefined,
-  })));
-}
-
 // Lets the health answer arrive.
 async function settle() {
   await act(async () => {});
@@ -81,6 +72,7 @@ describe('the Android app banner', () => {
     userAgent(androidChrome);
     render(tree());
     const banner = await screen.findByRole('region', { name });
+    expect(banner.getAttribute('aria-labelledby')).toBe('android-app-banner-line');
     expect(banner.nextElementSibling).toBe(screen.getByRole('banner'));
     const download = within(banner).getByRole('link', { name: 'Download app' });
     expect(download.getAttribute('href')).toBe('/get-conch');
@@ -93,9 +85,11 @@ describe('the Android app banner', () => {
     expect(screen.queryByRole('region', { name: 'Get the desktop app' })).toBeNull();
   });
 
-  it('offers the Android app in the installed PWA', async () => {
+  // The banner does not read the display mode: a tab and the installed PWA
+  // (standalone) are the same page. On a phone both draw the phone layout.
+  it('offers the Android app in the phone layout', async () => {
     userAgent(androidChrome);
-    standalone();
+    windowOf(true);
     const { container } = render(tree());
     expect(container.querySelector('.lobby.phone')).not.toBeNull();
     expect(await screen.findByRole('region', { name })).toBeDefined();
@@ -125,7 +119,8 @@ describe('the Android app banner', () => {
 
   it.each([
     ['a development build', { version: 'v0.0.0-dev' }],
-    ['a dirty build', { version: 'v0.1.0-alpha.28-dirty' }],
+    // The grammar alone would take this as a prerelease named dirty.
+    ['a dirty build', { version: 'v1.2.3-dirty' }],
     ['a build past a tag', { version: 'v0.1.0-alpha.27-1-g01877d5' }],
     ['a server with no download page', { download_page: false }],
   ])('is not shown when the server offers no APK: %s', async (_what, health) => {

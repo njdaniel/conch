@@ -6629,9 +6629,16 @@ button.link {
     padding-top: var(--s1);
   }
 
+  /* The form spans the top bar, just under it, wherever the bar is: a band
+     or the update notice above it moves it down (issue #2889). The bar is
+     the containing block, so .invites is not positioned here. */
+  .invites {
+    position: static;
+  }
+
   #invites-body:not([hidden]) {
-    position: fixed;
-    top: 3.5rem;
+    position: absolute;
+    top: calc(100% + var(--s1));
     left: var(--s2);
     right: var(--s2);
     width: auto;
@@ -7692,20 +7699,22 @@ button.link {
 
 @media (min-height: 561px) {
   /* Give the lobby the space left by any notice or shell strip. Its first
-     grid row shares that space with the conversation and voice dock, so the
-     desktop app banner takes room within the viewport as it wraps. */
-  #root:has(> .lobby :is(.desktop-app-banner, .android-app-banner)) {
+     grid row shares that space with the conversation and voice dock, so an
+     app banner takes room within the viewport as it wraps. Not the phone
+     layout, which keeps its own --app-height and takes a banner in its first
+     row (issue #2889). */
+  #root:has(> .lobby:not(.phone) :is(.desktop-app-banner, .android-app-banner)) {
     display: flex;
     flex-direction: column;
     height: 100vh;
     height: 100dvh;
   }
 
-  #root:has(> .lobby :is(.desktop-app-banner, .android-app-banner)) > :is(.desktop-bar, .update-notice) {
+  #root:has(> .lobby:not(.phone) :is(.desktop-app-banner, .android-app-banner)) > :is(.desktop-bar, .update-notice) {
     flex: none;
   }
 
-  #root:has(> .lobby :is(.desktop-app-banner, .android-app-banner)) > .lobby {
+  #root:has(> .lobby:not(.phone) :is(.desktop-app-banner, .android-app-banner)) > .lobby {
     flex: 1 0 0;
     height: auto;
     min-height: 0;

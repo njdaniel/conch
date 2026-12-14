@@ -13,7 +13,7 @@ import { platform } from './platform';
 // Per browser and server (the page's origin), like the desktop app banner's.
 export const androidAppDismissalKey = 'conch.web.android-app-banner.v1';
 
-// The label of the banner's region, and its line.
+// The banner's line, which also names its region.
 export const androidAppBannerName = 'Get the Conch Android app';
 
 // inAndroidBrowser reads this page's user agent: see androidBrowser.
@@ -47,8 +47,8 @@ export function useAndroidAppBanner(health: ServerHealth | null): {
 // been dismissed; the caller moves focus that was on the dismiss button.
 export function AndroidAppBanner({ onDismiss }: { readonly onDismiss: (hadFocus: boolean) => void }) {
   return (
-    <section aria-label={androidAppBannerName} className="android-app-banner">
-      <p>{androidAppBannerName}.</p>
+    <section aria-labelledby="android-app-banner-line" className="android-app-banner">
+      <p id="android-app-banner-line">{androidAppBannerName}</p>
       <a className="android-app-download" href={downloadPagePath} target="_blank" rel="noopener noreferrer">Download app</a>
       <button type="button" className="quiet" aria-label="Dismiss Android app banner" onClick={(event) => {
         onDismiss(document.activeElement === event.currentTarget);

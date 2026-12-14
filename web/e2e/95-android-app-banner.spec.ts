@@ -2,8 +2,10 @@
 // this server's Android app by a band over the top bar. On the two phones of
 // the voice-strip audit, 390×844 and 320×640, the band fits the window, its two
 // controls are 44 px each way, it covers neither the composer nor the main
-// navigation nor the Voice view's Join voice, and a dismissal outlasts a
-// reload. With LiveKit (Docker) the band is gone while in voice, so the strip
+// navigation nor the Voice view's Join voice, Invite someone's form opens
+// under the top bar and leaves its buttons reachable, and a dismissal outlasts
+// a reload. On an Android tablet and a phone on its side (the wide layout) the
+// band fits and covers nothing either. With LiveKit (Docker) the band is gone while in voice, so the strip
 // keeps the room, and comes back after leaving.
 //
 // The suite's conchd is a development build, whose /get-conch has no APK, and
@@ -122,12 +124,83 @@ for (const [size, options] of sizes) {
     const { scroll, inner } = await page.evaluate(() => ({ scroll: document.documentElement.scrollHeight, inner: window.innerHeight }));
     expect(scroll, 'the document does not scroll with the band').toBeLessThanOrEqual(inner);
 
+    // Invite someone's form opens under the top bar, wherever the band puts
+    // it: the toggle, Members and Settings stay reachable, and a tap on the
+    // toggle closes it again.
+    const invites = page.getByRole('region', { name: 'Invites' });
+    const toggle = invites.getByRole('button', { name: 'Invite someone' });
+    await toggle.tap();
+    const form = page.locator('#invites-body');
+    await expect(form).toBeVisible();
+    const formBox = await boxOf(form, 'the invite form');
+    const barBox = await boxOf(page.getByRole('banner'), 'the top bar');
+    expect.soft(formBox.y, 'the invite form opens under the top bar').toBeGreaterThanOrEqual(barBox.y + barBox.height - 0.5);
+    for (const [what, control] of [
+      ['Invite someone', toggle],
+      ['Members', page.getByRole('button', { name: 'Members', exact: true })],
+      ['Settings', page.getByRole('button', { name: /^Settings/ })],
+    ] as const) {
+      expect.soft(await reached(control), `with the invite form open, a tap on ${what} reaches it`).toBe(true);
+    }
+    await toggle.tap();
+    await expect(form).toBeHidden();
+
     await dismiss.tap();
     await expect(band).toHaveCount(0);
     await page.reload();
     await expect(page.getByRole('status', { name: 'Status' })).toContainText('Connected');
     await expect(page.getByLabel('Message #general')).toBeVisible();
+    // The server has answered (Settings offers the download page) before the
+    // band's absence counts.
+    await page.getByRole('button', { name: /^Settings/ }).tap();
+    await expect(page.getByRole('dialog', { name: 'Settings' }).getByRole('link', { name: 'Get the apps' })).toHaveAttribute('href', '/get-conch');
     await expect(page.getByRole('region', { name: bannerName })).toHaveCount(0);
+  });
+}
+
+// An Android tablet, and a phone on its side: 700 px and wider is the wide
+// layout, where the band is the same one over the top bar.
+const wideSizes: readonly (readonly [string, BrowserContextOptions])[] = [
+  ['800×1280', { viewport: { width: 800, height: 1280 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true }],
+  ['844×390', { viewport: { width: 844, height: 390 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true }],
+];
+
+for (const [size, options] of wideSizes) {
+  test(`P2889 at ${size} on Android the band fits and covers nothing`, async ({ meet, world }) => {
+    const { page } = await meet(android(options));
+    await asRelease(page);
+    await signIn(page, world, world.tokens.browser, 'browser-test');
+    await openChannel(page, 'general');
+    const band = page.getByRole('region', { name: bannerName });
+    await expect(band).toBeVisible();
+    await expect(page.locator('.lobby.phone')).toHaveCount(0);
+    await expect(page.locator('.desktop-app-banner'), 'the desktop app is not offered to Android').toHaveCount(0);
+    const screen = page.viewportSize();
+    if (screen === null) throw new Error('no viewport');
+    const bandBox = await boxOf(band, 'the band');
+    expect(bandBox.y, 'the band is at the top').toBeLessThanOrEqual(1);
+    expect(bandBox.x + bandBox.width, 'the band fits the width').toBeLessThanOrEqual(screen.width + 0.5);
+    for (const [what, control] of [
+      ['Download app', band.getByRole('link', { name: 'Download app' })],
+      ['the dismiss button', band.getByRole('button', { name: 'Dismiss Android app banner' })],
+    ] as const) {
+      const box = await boxOf(control, what);
+      expect.soft(box.width, `${what} is ${String(box.width)} px wide`).toBeGreaterThanOrEqual(44);
+      expect.soft(box.height, `${what} is ${String(box.height)} px high`).toBeGreaterThanOrEqual(44);
+      expect.soft(await reached(control), `a tap on ${what} reaches it`).toBe(true);
+    }
+    await expectFits(page, `${size} with the band`);
+    await expectClear(page, bandBox, page.getByRole('banner'), 'the top bar');
+    for (const [what, control] of [
+      ['Invite someone', page.getByRole('region', { name: 'Invites' }).getByRole('button', { name: 'Invite someone' })],
+      ['Members', page.getByRole('button', { name: 'Members', exact: true })],
+      ['Settings', page.getByRole('button', { name: /^Settings/ })],
+      ['the message box', page.getByLabel('Message #general')],
+      ['Send', page.getByRole('button', { name: 'Send', exact: true })],
+    ] as const) {
+      await control.scrollIntoViewIfNeeded();
+      await expectClear(page, await boxOf(band, 'the band'), control, what);
+    }
   });
 }
 
