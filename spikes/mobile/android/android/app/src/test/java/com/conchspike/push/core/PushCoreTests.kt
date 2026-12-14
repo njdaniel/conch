@@ -86,9 +86,19 @@ private class FakePort(val feeds: Map<String, List<FetchResult>>) : SweepPort {
 
 // A fake enrol port: the answers it gives, and every call in order, the
 // store's write ("keep") among them.
-private class FakeEnrol(val registered: Reply?, val who: Reply?) : EnrolPort {
+private class FakeEnrol(
+  val registered: Reply?,
+  val who: Reply?,
+  val held: Reply? = Reply(200, """{"registrations":[]}"""),
+  val keepThrows: Boolean = false,
+) : EnrolPort {
   val calls = mutableListOf<String>()
   var kept: Registered? = null
+
+  override fun mine(): Reply? {
+    calls += "mine"
+    return held
+  }
 
   override fun register(): Reply? {
     calls += "register"
@@ -106,6 +116,7 @@ private class FakeEnrol(val registered: Reply?, val who: Reply?) : EnrolPort {
 
   override fun keep(reg: Registered) {
     calls += "keep"
+    if (keepThrows) throw IllegalStateException("keystore")
     kept = reg
   }
 }
@@ -114,6 +125,8 @@ private const val FP = "0123456789abcdef"
 
 private fun registration(id: String) =
   Reply(201, """{"id":"$id","transport":"webpush","platform":"android","target_fingerprint":"$FP"}""")
+
+private fun ownRegistration(id: String) = """{"id":"$id","transport":"webpush","platform":"android","target_fingerprint":"$FP"}"""
 
 private fun who(id: Long, role: String) = Reply(200, """{"id":$id,"kind":"human","name":"ann","role":"$role"}""")
 
@@ -457,7 +470,7 @@ fun main() {
   case("enrol: nothing is kept before the registration's 201 and the whoami after it") {
     val port = FakeEnrol(registration(ID_A), who(7, "member"))
     enrol(port, 7)
-    eq(listOf("register", "whoami", "keep"), port.calls, "order")
+    eq(listOf("mine", "register", "whoami", "keep"), port.calls, "order")
   }
   case("enrol: a 201 and a member's whoami for the same principal keeps the sign-in") {
     val port = FakeEnrol(registration(ID_A), who(7, "member"))
@@ -467,7 +480,7 @@ fun main() {
   case("enrol: an operator's whoami deletes the registration and keeps nothing") {
     val port = FakeEnrol(registration(ID_A), who(7, "operator"))
     eq(Enrolled.Withdrawn("refused_role"), enrol(port, 7))
-    eq(listOf("register", "whoami", "delete $ID_A"), port.calls, "calls")
+    eq(listOf("mine", "register", "whoami", "delete $ID_A"), port.calls, "calls")
     eq(null, port.kept, "kept")
   }
   case("enrol: any whoami but a member of this principal deletes and keeps nothing") {
@@ -484,7 +497,7 @@ fun main() {
     for ((answer, reason) in answers) {
       val port = FakeEnrol(registration(ID_A), answer)
       eq(Enrolled.Withdrawn(reason), enrol(port, 7), "$answer")
-      eq(listOf("register", "whoami", "delete $ID_A"), port.calls, "$answer calls")
+      eq(listOf("mine", "register", "whoami", "delete $ID_A"), port.calls, "$answer calls")
       eq(null, port.kept, "$answer kept")
     }
   }
@@ -503,9 +516,29 @@ fun main() {
     for ((reply, want) in cases) {
       val port = FakeEnrol(reply, who(7, "member"))
       eq(want, enrol(port, 7), "$reply")
-      eq(listOf("register"), port.calls, "$reply calls")
+      eq(listOf("mine", "register"), port.calls, "$reply calls")
       eq(null, port.kept, "$reply kept")
     }
+  }
+
+  case("enrol: the credential's existing registrations are deleted before the POST") {
+    val held = Reply(200, """{"registrations":[${ownRegistration(ID_B)},${ownRegistration(ID_C)}]}""")
+    val port = FakeEnrol(registration(ID_A), who(7, "member"), held)
+    eq(Enrolled.Kept(Registered(ID_A, FP)), enrol(port, 7))
+    eq(listOf("mine", "delete $ID_B", "delete $ID_C", "register", "whoami", "keep"), port.calls, "order")
+  }
+  case("enrol: an unreadable or failed list of registrations deletes nothing and goes on") {
+    for (held in listOf(null, Reply(503, null), Reply(200, "junk"))) {
+      val port = FakeEnrol(registration(ID_A), who(7, "member"), held)
+      eq(Enrolled.Kept(Registered(ID_A, FP)), enrol(port, 7), "$held")
+      eq(listOf("mine", "register", "whoami", "keep"), port.calls, "$held calls")
+    }
+  }
+  case("enrol: a keep that throws deletes the registration and keeps nothing") {
+    val port = FakeEnrol(registration(ID_A), who(7, "member"), keepThrows = true)
+    eq(Enrolled.Withdrawn("store"), enrol(port, 7))
+    eq(listOf("mine", "register", "whoami", "keep", "delete $ID_A"), port.calls, "calls")
+    eq(null, port.kept, "kept")
   }
 
   println("push core: $passed passed, $failures failed")

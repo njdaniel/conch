@@ -8,13 +8,18 @@ package com.conchspike.push.core
 // and a fresh whoami, asked with that same bearer after the registration's
 // 2xx, says it is a member's:
 //
+//   0. GET  /v1/push/registrations/mine  the bearer's orphans, each DELETEd
 //   1. POST /v1/push/registrations     with the bearer held in memory only
 //   2. GET  /v1/whoami                 the same bearer; member, same principal
 //   3. keep                            only now is the bearer persisted
 //
-// Any other whoami answer deletes the registration just made and keeps
-// nothing; a refused or failed registration keeps nothing. Nothing here
-// touches the store: the port's keep does, and only from step 3.
+// Step 0 is best effort: a turn-on that died after the server's 2xx, or a
+// withdrawal whose DELETE failed, leaves a registration on the credential,
+// and the server caps them per credential. Any whoami answer but a member's
+// deletes the registration just made and keeps nothing, and so does a keep
+// that throws (the Keystore failing, say); a refused or failed registration
+// keeps nothing. Nothing here touches the store: the port's keep does, and
+// only from step 3.
 
 // Reply is an HTTP answer: the status and the body. Null where a port returns
 // one means there was no answer.
@@ -23,6 +28,9 @@ data class Reply(val status: Int, val body: String?)
 // What enrol asks of the platform, every request with the bearer being
 // enrolled (never a stored one).
 interface EnrolPort {
+  // GET /v1/push/registrations/mine.
+  fun mine(): Reply?
+
   // POST /v1/push/registrations with the registration body.
   fun register(): Reply?
 
@@ -33,6 +41,7 @@ interface EnrolPort {
   fun delete(id: String)
 
   // Persist the sign-in with its registration: the only write enrol makes.
+  // A throw means nothing was kept; enrol then deletes the registration.
   fun keep(reg: Registered)
 }
 
@@ -42,7 +51,8 @@ sealed interface Enrolled {
 
   // Registered, but whoami did not answer a member of this principal (or did
   // not answer at all): the registration was deleted and nothing kept.
-  // reason: "refused_role", "signed_out" or "retry".
+  // Also a keep that threw. reason: "refused_role", "signed_out", "retry"
+  // or "store".
   data class Withdrawn(val reason: String) : Enrolled
 
   // The registration route answered 401: the credential is dead.
@@ -64,6 +74,11 @@ fun whoamiKeeps(reply: Reply?, principalId: Long): Boolean {
 }
 
 fun enrol(port: EnrolPort, principalId: Long): Enrolled {
+  // Orphans first, so they never hold the cap against this registration.
+  val mine = port.mine()
+  if (mine != null && mine.status == 200) {
+    mine.body?.let(::parseOwnRegistrations)?.forEach { port.delete(it.id) }
+  }
   val reply = port.register()
   return when (answerOf(reply?.status, errorCode(reply?.body))) {
     Answer.OK -> {
@@ -72,8 +87,13 @@ fun enrol(port: EnrolPort, principalId: Long): Enrolled {
       val reg = reply?.body?.let(::parseRegistration) ?: return Enrolled.Retry
       val who = port.whoami()
       if (whoamiKeeps(who, principalId)) {
-        port.keep(reg)
-        Enrolled.Kept(reg)
+        try {
+          port.keep(reg)
+          Enrolled.Kept(reg)
+        } catch (e: Exception) {
+          port.delete(reg.id)
+          Enrolled.Withdrawn("store")
+        }
       } else {
         port.delete(reg.id)
         Enrolled.Withdrawn(

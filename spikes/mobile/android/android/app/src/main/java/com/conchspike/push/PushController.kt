@@ -331,9 +331,10 @@ object PushController {
   }
 
   // enrolPending makes the first registration of the turn-on p (core enrol):
-  // the registration with the in-memory bearer, then whoami with it, and only
-  // for a member the store's write. Every other outcome keeps nothing; a
-  // registration made for a non-member is deleted.
+  // the bearer's orphaned registrations deleted, the registration with the
+  // in-memory bearer, then whoami with it, and only for a member the store's
+  // write. Every other outcome keeps nothing; a registration made for a
+  // non-member, or whose save threw, is deleted.
   private fun enrolPending(app: Context, store: PushStore, p: Profile, endpoint: PushEndpoint) {
     val keys = endpoint.pubKeySet
     if (keys == null || !validEndpoint(endpoint.url) || !validKeys(keys.pubKey, keys.auth)) {
@@ -343,6 +344,8 @@ object PushController {
     val body = registrationBody(app.packageName, endpoint.url, keys.pubKey, keys.auth)
     val port =
       object : EnrolPort {
+        override fun mine(): Reply? = ConchHttp.call(p.origin, "GET", "/v1/push/registrations/mine", p.bearer)?.let { Reply(it.status, it.body) }
+
         override fun register(): Reply? = ConchHttp.call(p.origin, "POST", "/v1/push/registrations", p.bearer, body)?.let { Reply(it.status, it.body) }
 
         override fun whoami(): Reply? = ConchHttp.call(p.origin, "GET", "/v1/whoami", p.bearer)?.let { Reply(it.status, it.body) }
@@ -351,9 +354,12 @@ object PushController {
           if (validRegistrationId(id)) ConchHttp.call(p.origin, "DELETE", "/v1/push/registrations/$id", p.bearer)
         }
 
+        // pending is cleared only once the save has succeeded: a save that
+        // throws leaves it for pendingFailed, after enrol deletes the
+        // registration.
         override fun keep(reg: Registered) {
-          pending = null
           store.save(p.copy(registrationId = reg.id, fingerprint = reg.fingerprint, state = "on", reason = null))
+          pending = null
         }
       }
     when (val out = enrol(port, p.principalId)) {
