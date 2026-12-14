@@ -1,6 +1,7 @@
 # ADR-016: A phone app for Android and iOS
 
 - **Status:** Accepted, with one amendment. Nick, 2026-11-05, in session, recorded on [#1106](https://github.com/njdaniel/conch/issues/1106): "accept ADR-016 as recommended, include the phone camera". M1-1 to M1-8 are accepted as recommended; M1-9 is amended so that the phone camera is in scope (Decision 10). As written below, this accepts a **track and an experiment candidate**, not a production stack: the stack is accepted at M6 ([#1111](https://github.com/njdaniel/conch/issues/1111)) from the Android and iOS receipts, and every dependency is signed where it lands.
+- **Amended (proposed), 2026-12-14:** Decision 10's "DMs" leaves the out-of-scope list for the Android app; see [Amendment: Direct messages and 1:1 calls in the Android app](#amendment-direct-messages-and-11-calls-in-the-android-app) (#2865).
 - **Date:** 2026-11-01
 - **Decider:** Nick (Tier-H)
 - **Proposal:** [#757](https://github.com/njdaniel/conch/issues/757) (the track), [#1106](https://github.com/njdaniel/conch/issues/1106) (this ADR)
@@ -80,3 +81,83 @@ Each is a separate yes, no or amendment; the design's §0 carries the same list 
 ## Sources
 
 The design's §12 lists every repository file (at `7472b65`) and every external page read on 2026-11-01, and marks what was written from memory. The capability record lists the pages that returned no usable text.
+
+## Amendment: Direct messages and 1:1 calls in the Android app
+
+- **Status:** Proposed. Nick signs off on the PR and accepts the amendment by merging it.
+- **Date:** 2026-12-14
+- **Decider:** Nick (Tier-H)
+- **Proposal:** [#2865](https://github.com/njdaniel/conch/issues/2865); Nick's decision of 2026-12-14: allow DMs and 1:1 calls in the Android app. It answers decision 13 of [#2013](https://github.com/njdaniel/conch/issues/2013) (2026-11-19: hold [#2037](https://github.com/njdaniel/conch/issues/2037) until Decision 10 is amended).
+- **Amends:** Decision 10 and M1-9: "DMs" leaves the out-of-scope list. The rest of that list stands, including "administration beyond what every member already has". Through this, [ADR-017](ADR-017-local-direct-messages-and-calls.md) Decision 13 ("Phones are held (#2037). Native mobile ringing is out.") and its "Not amended" row for this ADR are answered for Android: phones are no longer held, and a push-woken ring notification is admitted under the limits of item 4 below. Every other ADR-017 rule applies to the phone as written. Decisions 1, 3, 4, 5 and 6 of this ADR are unchanged and are what this builds on.
+
+### Context
+
+ADR-017 made DMs and voice-only private calls first-class for the browser and the desktop, and left phones out until this ADR's Decision 10 was amended. The server side is on main: conversations, messages, files, read marks and per-conversation search (`internal/server/dms.go`, `dm_messages.go`, `dm_files.go`); call attempts, ringing on the per-person stream and the call room (`private_call.go`, `private_call_stream.go`, `private_call_media.go`); the act-as refusal (#2047); personal blocks (`GET`/`PUT`/`DELETE /v1/blocks`, `internal/server/routes.go:276-280`). A new DM already sends a content-free push wake through the one helper (`internal/server/push_send.go:35`). A ringing call sends none, and a missed call has no pending entry yet ([#2240](https://github.com/njdaniel/conch/issues/2240)).
+
+The phone browser already reaches DMs and calls, but only while the page is in front. It shuts the talk gate whenever the page is hidden or loses focus (`web/src/voice/useVoice.ts:644-660`; #2037 cited this as line 450 before the file moved), and a locked phone suspends the page. So a call in the phone browser is not expected to survive a screen lock, and nothing is promised there (this ADR's Context; M-L1 is not run). The Android app holds channel voice through a microphone and media-playback foreground service started by the Join press (`spikes/mobile/android/android/app/src/main/java/com/conchspike/VoiceService.kt`). Whether a room survives five minutes of lock is not yet measured: M-L2 is partial and M-L3 is not run ([mobile-android-voice.md](../reviews/mobile-android-voice.md) lines 65-66).
+
+Android push is [#2866](https://github.com/njdaniel/conch/issues/2866): UnifiedPush with ntfy as the distributor, no Google, with `org.unifiedpush.android:connector` approved by Nick on 2026-12-14.
+
+### Decision
+
+1. **The Android app may open DMs and place and answer 1:1 voice calls, foreground first.** It is a client of the existing DM and call routes and gets no route, field or server rule of its own (Decision 1). Its wire types come from `pkg/schema` through generation, as the rest of the app's do. The first slice works while the app is in front: inbox, conversation, text and image send, edit and author removal, read marks, per-conversation search, and a call from Ring through Hang up. The content limits are ADR-017 Decision 5's: no typed payloads, so no approval or admin-action card reaches a DM on the phone either. Calls are voice only (ADR-017 Decision 6). The phone camera of Decision 10's amendment is for channel voice only and never joins a call room.
+2. **Calls follow this ADR's voice rules.** A call is a voice session under Decision 5: the same gate, the same 30 s bound, the microphone muted before publish, and nothing opens it on resume. Background, lock and an audio interruption shut the gate with no tail. The background open microphone stays off by default and is offered only where Decision 5's per-OS receipt allows it. The foreground service that holds channel voice also holds a call, and it starts only from a press made while the app is visible: Ring, or Answer. That is also what Android requires, since it denies microphone access to a foreground service started from the background. ADR-017 Decision 6's rule holds: answering while in channel voice leaves channel voice after an explicit prompt, and the phone is never in two rooms at once.
+3. **Background and screen lock.**
+   - **DMs:** nothing live is promised in the background. JavaScript timers pause there ([mobile-android-voice.md](../reviews/mobile-android-voice.md) line 132), so the app catches up from the conversation's changes on return, and a new message arrives as a push notification where #2866 is set up.
+   - **A call in progress** stays connected through a lock with the gate shut, on an OS and model only once a lock-and-background receipt for calls (M-L2, M-L3 and M-L7 run with a call) says so (Decision 7). Until then, and wherever the receipt fails, the app ends the call when it goes to the background and says so before it happens ("Calls end when you leave Conch on this phone"). It never leaves a hidden session behind.
+   - **The phone browser** keeps today's behaviour and says so: a call needs the page in front and ends or goes silent on a lock. That line goes in the browser's call screen on a phone, not only in docs.
+4. **Ringing on the phone.**
+   - **In the foreground**, the app rings from the per-person stream, as the browser does.
+   - **In the background**, the app rings only through push. A content-free wake (#2866's receiver) makes the app fetch the call attempt with its own credential. If the attempt is still `ringing` for this person, the app shows a call notification under M3's minimal-preview contract and the per-credential preview switch. The push payload is never trusted for content or state.
+   - **Tapping the notification opens the app** on the incoming call, after the same fresh authorization as any notification tap. **The notification has no Answer action:** answering is a press in the app (Decision 5: a notification never joins, unmutes or opens a session; item 2). The notification is withdrawn when the app learns the attempt has left `ringing`. Until the server wakes on that transition, the notification times out at the attempt's ring deadline (40 s, [direct-messages.md](../design/direct-messages.md) §4.1).
+   - **The server does not yet send a wake for a ring.** That is a server change of its own (Consequences). Until it lands, and on a phone with no UnifiedPush distributor, the app rings only in the foreground and says so, as #2866 says for notifications.
+   - **Out of this amendment:** a full-screen incoming-call intent, Android Telecom (`ConnectionService`), lock-screen answer, and any VoIP push. Each is its own decision for Nick after #2037's receipts. A ring wake is an ordinary content-free wake, not a VoIP push (Decision 6).
+5. **Missed calls.** When #2240 lands, its callee-only `missed_call` entry, deduplicated by attempt and revision, appears in the app's notification feed. Its single wake reaches the phone through #2866. Until then, a missed call is visible only in the conversation's call history. A ring wake that arrives after the attempt ended shows no ring; it shows the missed call once #2240 provides one.
+6. **ADR-017's privacy rules hold on the phone, unchanged.**
+   - **Act-as is excluded.** DM and call routes refuse a credential issued by someone other than its holder, or made by redeeming a sign-in link someone else made (ADR-017 Decision 7). A phone credential made that way (Decision 4 allows a sign-in link from another device) gets the refusal. The app treats it as final for that sign-in, says this sign-in cannot open direct messages, and never retries. The phone adds no new credential class and no exception.
+   - **The contact policy.** The phone offers the three preferences (everyone, people I share a channel with, nobody) as a personal setting. It shows ADR-017's single "unavailable" and `contact_unavailable` exactly as the server sends them, and never infers or displays a reason (ADR-017 Decisions 3, 4 and 10).
+   - **Blocks.** A person can block and unblock from the phone through the existing personal routes (#1832). The app applies the block to its inbox, composer and ringing as the browser does.
+   - **The pair is the boundary.** No notification, log line, diagnostics screen or crash report names the counterparty beyond what the preview switch allows on screen. Device tests scan logcat and the diagnostics screen for message bodies and peer names, as ADR-012's phone amendment does for secrets.
+7. **No administration in the phone app, still** (Decision 10). The operator's DM switches, the per-person "direct messages off" under `manage_members` and the server-wide one (ADR-017 Decision 9), stay off the phone, as do every other administrative screen and approval decisions (Decision 6, D7). A person's own DM settings (contact preference, blocks, hiding a conversation) are personal, not administration, and are in.
+8. **iOS: the same rules, waiting on the Apple builds.** Items 1 to 7 apply to the iOS app unchanged when it exists. Its call lifecycle needs its own receipt (`docs/reviews/mobile-ios-voice.md` M-L2 and M-L3, not run), and the Apple builds come from CI and TestFlight. iOS has no UnifiedPush, so background ringing there waits on APNs through the push relay (`docs/design/mobile-notifications.md` D-1), and CallKit is its own decision, like Android Telecom. Until then an iPhone rings in the foreground only.
+
+### Alternatives
+
+| Choice | Reason |
+| --- | --- |
+| Keep phones on the browser for DMs and calls | That is main today. A call ends or goes silent on a lock, and nothing on the phone rings in the background. Nick chose the app (2026-12-14). |
+| Background ringing first, through Telecom or a full-screen intent | That gives the most phone-like ringing and the most new surface: a calling-app role, Android 14's full-screen-intent restrictions, a lock-screen answer that skips the app's authorization, and an exception to Decision 5's "a notification never joins". Foreground first gives #2037's receipts something to measure first. |
+| An Answer action on the ring notification | It would join and open the microphone from a notification, against Decisions 5 and 6. Android also refuses microphone access to a foreground service started from the background. |
+| A wake carrying the caller and the call id | The push contract is content-free (`internal/server/push/doc.go`). The wake makes the app fetch, so a stale, replayed or forged wake rings nothing (#2866's acceptance criteria). |
+| DMs now, calls later | DMs alone would close little of #2037. The call's foreground lifecycle reuses channel voice's service and gate, and the background parts are already gated by receipts. |
+
+### Security considerations
+
+| Risk | Mitigation |
+| --- | --- |
+| A forged or replayed push makes the phone ring | The wake is content-free and RFC 8291-encrypted to the app. The app rings only for an attempt it fetched itself that is still `ringing` for this person (item 4). |
+| A ring on a locked phone reveals who is calling | M3's minimal preview and the per-credential preview switch decide what the lock screen shows (item 4). The push server sees only timing and size ([mobile-notifications.md](../design/mobile-notifications.md), the observer table). |
+| Ringing probes whether a person is online | Unchanged: the caller sees one "unavailable" (ADR-017 Decision 10). Push delivery outcomes are never reported to the caller. |
+| An operator's act-as credential on a phone reads DMs | Refused by the server (ADR-017 Decision 7, #2047); the phone adds no path around it (item 6). |
+| A lost phone holds DMs | The credential rules of Decision 4 and, for operators, ADR-012's phone amendment apply. Revoking the credential ends the phone's DM sockets and any ringing or call within ADR-017's bounds (design §6). The app clears cached DM content on sign-out. |
+| Counterparty names leak into logs | Device tests scan logcat and diagnostics (item 6). |
+
+### Consequences
+
+- **#2037 is unheld** for Android. Its acceptance runs foreground first: text, receive, answer, decline, consent, reconnect and suspended-app limits. It adds lock and background rows for calls (item 3). Its iOS rows wait on the Apple builds.
+- **The Android app's DM and call screens** are implementation issues under #757 and #2013. They are built against the existing routes and generated types. Each gets a `security-reviewer` pass where ADR-017's gates say so (authorization, live fan-out, push).
+- **A server ring wake is new work** (not yet filed): one content-free wake per ringing attempt to the callee's push registrations, through the one push helper, and one when ringing ends. Protocol design comes first. It shares #2240's deduplication by attempt and revision and gets a security review. It is not an approval-path change.
+- **#2866** shows DM wakes as written. It shows call rings once the ring wake lands, and missed calls once #2240 lands.
+- **#2240** is unchanged; the phone becomes one more consumer.
+- **The browser's phone layout** gains the call-screen line of item 3 (a small web issue, not yet filed).
+- **ADR-017** would conventionally get a dated header note pointing here. That edit is outside #2865's one file and is left for Nick or a follow-up.
+- **Nothing here moves** the cross-room gap of Decision 3 (M1-4) or any dependency. No new dependency is added: #2866's connector is already signed.
+
+### Questions for Nick
+
+| # | Question | Recommendation |
+| --- | --- | --- |
+| A1 | Accept this amendment: DMs and 1:1 calls in the Android app, foreground first, background calls and ringing gated as in items 3 and 4 | Accept as written |
+| A2 | The background open microphone in a call, so a person can talk with the screen locked | No change now: Decision 5's per-OS opt-in after M-L4 applies to calls as to channel voice; revisit after #2037's call rows |
+| A3 | A **Decline** action on the ring notification. It starts no capture, so Decision 5 does not forbid it, but it acts on the call from the lock screen | Not in the first slice; reconsider with #2037's receipts |
+| A4 | Android Telecom, a full-screen incoming call, and iOS CallKit | Out of this amendment; each its own decision after the receipts |
