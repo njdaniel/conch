@@ -52,14 +52,18 @@ export function UpgradeNotice() {
     <section role="status" aria-label={upgradeText.label} className="notice desktop-update" inert={modal}>
       <p>{upgradeLine(view.newest, view.server)}</p>
       <p className="hint">{upgradeText.how}</p>
-      <button
-        type="button"
-        onClick={() => {
-          runUpgrade('upgradeOpen');
-        }}
-      >
-        {upgradeText.get(view.newest)}
-      </button>{' '}
+      {view.newest === null ? null : (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              runUpgrade('upgradeOpen');
+            }}
+          >
+            {upgradeText.get(view.newest)}
+          </button>{' '}
+        </>
+      )}
       {view.server === null || view.server === view.newest ? null : (
         <>
           <button

@@ -227,7 +227,8 @@ export const upgradeText = {
   how: 'This opens the release page on GitHub. Conch downloads and installs nothing itself.',
 } as const;
 
-export function upgradeLine(newest: string, server: string | null): string {
+export function upgradeLine(newest: string | null, server: string | null): string {
+  if (newest === null) return server === null ? '' : `Conch ${server} matches your server.`;
   const line = `Conch ${newest} is available.`;
   if (server === newest) return `${line} It matches your server.`;
   return server === null ? line : `${line} Conch ${server} matches your server.`;
@@ -244,7 +245,7 @@ export function upgradeStatusLine(view: UpgradeView): string {
     case 'current':
       return 'This is the newest release.';
     case 'available':
-      return `Conch ${view.newest} is available.`;
+      return view.newest === null ? upgradeLine(null, view.server) : `Conch ${view.newest} is available.`;
   }
 }
 

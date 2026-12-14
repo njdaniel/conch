@@ -196,8 +196,9 @@ function isUpgradeView(value: unknown): value is UpgradeView {
   return (
     v['status'] === 'available' &&
     only(v, ['status', 'newest', 'server', 'show']) &&
-    isTag(v['newest']) &&
+    (v['newest'] === null || isTag(v['newest'])) &&
     (v['server'] === null || isTag(v['server'])) &&
+    (v['newest'] !== null || v['server'] !== null) &&
     typeof v['show'] === 'boolean'
   );
 }

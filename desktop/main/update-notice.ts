@@ -197,17 +197,18 @@ async function read(fetch: Fetch, signal: AbortSignal): Promise<readonly Release
 
 // The releases offered to this app: the newest newer one, and the one matching
 // the server when that tag is in the list and newer. A pre-release is offered
-// to a pre-release app only, but the server's match is offered either way: it
-// is the one this app needs to sign in there.
-export function select(releases: readonly Release[], running: string, server: string | null): { readonly newest: string; readonly server: string | null } | null {
+// as the newest to a pre-release app only. The server's match is returned on
+// its own, whatever it is (it is the one this app needs to sign in there), and
+// never becomes the newest: a stable app with only a pre-release match has no
+// newest. Null when neither exists.
+export function select(releases: readonly Release[], running: string, server: string | null): { readonly newest: string | null; readonly server: string | null } | null {
   const serverTag = releaseTag(server);
   const newer = releases.filter((r) => compareTags(r.tag, running) > 0);
-  const match = serverTag === null ? undefined : newer.find((r) => r.tag === serverTag);
+  const match = serverTag === null ? null : (newer.find((r) => r.tag === serverTag)?.tag ?? null);
   const preApp = running.includes('-');
-  const offered = newer.filter((r) => r === match || !r.prerelease || preApp);
   let newest: string | null = null;
-  for (const r of offered) if (newest === null || compareTags(r.tag, newest) > 0) newest = r.tag;
-  return newest === null ? null : { newest, server: match?.tag ?? null };
+  for (const r of newer.filter((n) => !n.prerelease || preApp)) if (newest === null || compareTags(r.tag, newest) > 0) newest = r.tag;
+  return newest === null && match === null ? null : { newest, server: match };
 }
 
 export interface UpdateNoticeDeps {
@@ -298,7 +299,7 @@ export class UpdateNotice {
     if (this.#releases === null || running === null) return { status: 'unknown' };
     const chosen = select(this.#releases, running, this.#deps.server());
     if (chosen === null) return { status: this.#failed ? 'unknown' : 'current' };
-    const show = chosen.newest !== this.#dismissed && !this.#deps.busy();
+    const show = (chosen.newest ?? chosen.server) !== this.#dismissed && !this.#deps.busy();
     return { status: 'available', newest: chosen.newest, server: chosen.server, show };
   }
 
@@ -342,7 +343,7 @@ export class UpdateNotice {
   // dismiss hides the notice until a newer release than the one shown appears.
   dismiss(): void {
     const view = this.view();
-    if (view.status === 'available') this.#dismissed = view.newest;
+    if (view.status === 'available') this.#dismissed = view.newest ?? view.server;
     this.refresh();
   }
 

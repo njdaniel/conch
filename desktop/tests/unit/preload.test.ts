@@ -579,7 +579,7 @@ describe('the upgrade family (issue #2905)', () => {
     });
     const seen: unknown[] = [];
     const off = bridge.onUpgradeState((v) => seen.push(v));
-    const good = [{ status: 'off' }, { status: 'unknown' }, { status: 'current' }, { status: 'available', newest: 'v0.1.0-alpha.32', server: null, show: true }, { status: 'available', newest: 'v0.2.0', server: 'v0.1.0-alpha.32', show: false }];
+    const good = [{ status: 'off' }, { status: 'unknown' }, { status: 'current' }, { status: 'available', newest: 'v0.1.0-alpha.32', server: null, show: true }, { status: 'available', newest: 'v0.2.0', server: 'v0.1.0-alpha.32', show: false }, { status: 'available', newest: null, server: 'v0.2.0-rc.1', show: true }];
     for (const view of good) deliver(view);
     for (const bad of [
       null,
@@ -587,6 +587,7 @@ describe('the upgrade family (issue #2905)', () => {
       { status: 'up-to-date' },
       { status: 'current', newest: 'v1.0.0' },
       { status: 'available', newest: 'v1.0.0', server: null },
+      { status: 'available', newest: null, server: null, show: true },
       { status: 'available', newest: 'v1.0.0', server: null, show: 'yes' },
       { status: 'available', newest: 'https://evil.example/', server: null, show: true },
       { status: 'available', newest: 'v1.0.0/../../x', server: null, show: true },

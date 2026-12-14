@@ -18,6 +18,8 @@ describe('the upgrade lines', () => {
     expect(upgradeLine('v0.1.0-alpha.33', null)).toBe('Conch v0.1.0-alpha.33 is available.');
     expect(upgradeLine('v0.1.0-alpha.33', 'v0.1.0-alpha.33')).toBe('Conch v0.1.0-alpha.33 is available. It matches your server.');
     expect(upgradeLine('v0.1.0-alpha.33', 'v0.1.0-alpha.32')).toBe('Conch v0.1.0-alpha.33 is available. Conch v0.1.0-alpha.32 matches your server.');
+    // A stable app whose server runs a pre-release: only the match.
+    expect(upgradeLine(null, 'v1.1.0-rc.1')).toBe('Conch v1.1.0-rc.1 matches your server.');
   });
 
   it('never says up to date when the check failed', () => {

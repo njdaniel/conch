@@ -401,6 +401,11 @@ export async function start(): Promise<void> {
         log('tray: sign-in status could not be refreshed');
       }
     },
+    // A switch or a recheck can change which release matches the server
+    // (issue #2905): the notice is derived again, with no new request.
+    onCompatChange: () => {
+      releaseNotice?.refresh();
+    },
     platform: process.platform,
     now: Date.now,
     log,

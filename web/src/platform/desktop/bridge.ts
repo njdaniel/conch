@@ -1040,13 +1040,15 @@ export interface DesktopUpdateBridge {
 //   - off: the check is turned off in settings, or this is a test build;
 //   - unknown: not checked yet, or the check failed (never "up to date");
 //   - current: the last check found nothing newer than this app;
-//   - available: newest is the newest release newer than this app; server is
-//     the release matching the active server's version, when that tag is in
-//     GitHub's list and newer than this app, else null; show is false while
-//     a call or a screen share is on, or after the person dismissed newest.
+//   - available: newest is the newest release newer than this app (a
+//     pre-release only for a pre-release app), or null; server is the release
+//     matching the active server's version, when that tag is in GitHub's list
+//     and newer than this app, else null; at least one of the two is a tag.
+//     The server's match never stands in for newest. show is false while a
+//     call or a screen share is on, or after the person dismissed it.
 export type UpgradeView =
   | { readonly status: 'off' | 'unknown' | 'current' }
-  | { readonly status: 'available'; readonly newest: string; readonly server: string | null; readonly show: boolean };
+  | { readonly status: 'available'; readonly newest: string | null; readonly server: string | null; readonly show: boolean };
 
 // The upgrade family: verbs only. Main builds every address, from a fixed
 // GitHub prefix and a tag of its own list; no function takes a tag or a URL.

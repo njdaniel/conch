@@ -220,8 +220,20 @@ describe('which release is offered', () => {
       { tag: 'v1.1.0-rc.1', prerelease: true },
     ];
     expect(select(mixed, 'v0.9.0', null)).toEqual({ newest: 'v1.0.0', server: null });
-    expect(select(mixed, 'v0.9.0', 'v1.1.0-rc.1')).toEqual({ newest: 'v1.1.0-rc.1', server: 'v1.1.0-rc.1' });
     expect(select(mixed, 'v0.9.0-alpha.1', null)).toEqual({ newest: 'v1.1.0-rc.1', server: null });
+  });
+
+  // Security review nit 1 (PR #2908): the server's pre-release match is
+  // returned on its own and never becomes the newest of a stable app.
+  it('keeps a stable app’s newest when the server runs a pre-release', () => {
+    const mixed = [
+      { tag: 'v1.0.0', prerelease: false },
+      { tag: 'v1.1.0-rc.1', prerelease: true },
+    ];
+    expect(select(mixed, 'v0.9.0', 'v1.1.0-rc.1')).toEqual({ newest: 'v1.0.0', server: 'v1.1.0-rc.1' });
+    // With no stable release newer, there is no newest, only the match.
+    expect(select([{ tag: 'v1.1.0-rc.1', prerelease: true }], 'v1.0.0', 'v1.1.0-rc.1')).toEqual({ newest: null, server: 'v1.1.0-rc.1' });
+    expect(select([{ tag: 'v1.1.0-rc.1', prerelease: true }], 'v1.0.0', null)).toBeNull();
   });
 });
 
@@ -379,6 +391,35 @@ describe('the notice', () => {
     r.state.answer = () => json([release('v0.1.0-alpha.34'), release('v0.1.0-alpha.33')]);
     await r.notice.check();
     expect(r.notice.view()).toMatchObject({ newest: 'v0.1.0-alpha.34', show: true });
+  });
+
+  // Security review nit 2 (PR #2908): a switch or a recheck derives the view
+  // again from the list already fetched; nothing is asked of GitHub.
+  it('follows a change of the server without a new request', async () => {
+    const r = rig();
+    r.state.server = 'v0.1.0-alpha.32';
+    await r.notice.check();
+    expect(r.views.at(-1)).toMatchObject({ server: 'v0.1.0-alpha.32' });
+    r.state.server = 'v0.1.0-alpha.33';
+    r.notice.refresh();
+    expect(r.views.at(-1)).toEqual({ status: 'available', newest: 'v0.1.0-alpha.33', server: 'v0.1.0-alpha.33', show: true });
+    r.state.server = null;
+    r.notice.refresh();
+    expect(r.views.at(-1)).toMatchObject({ server: null });
+    expect(r.asked).toHaveLength(1);
+  });
+
+  it('with only the server’s match, opens it and has no newest to open', async () => {
+    const r = rig('1.0.0');
+    r.state.answer = () => json([release('v1.1.0-rc.1')]);
+    r.state.server = 'v1.1.0-rc.1';
+    await r.notice.check();
+    expect(r.notice.view()).toEqual({ status: 'available', newest: null, server: 'v1.1.0-rc.1', show: true });
+    await r.notice.open();
+    await r.notice.openServer();
+    expect(r.opened).toEqual([RELEASES_PAGE, `${RELEASES_PAGE}/tag/v1.1.0-rc.1`]);
+    r.notice.dismiss();
+    expect(r.notice.view()).toMatchObject({ show: false });
   });
 
   it('overlapping checks share one request', async () => {

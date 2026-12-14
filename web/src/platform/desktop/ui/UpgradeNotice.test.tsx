@@ -91,6 +91,15 @@ describe('UpgradeNotice', () => {
     expect(w.upgradeOpenServer).toHaveBeenCalledWith();
   });
 
+  it('with only the server’s match, offers only that', async () => {
+    const w = install({ status: 'available', newest: null, server: 'v1.1.0-rc.1', show: true });
+    render(<UpgradeNotice />);
+    expect(await screen.findByText('Conch v1.1.0-rc.1 matches your server.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Get Conch v1\.1\.0-rc\.1$/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Get Conch v1.1.0-rc.1 for this server' }));
+    expect(w.upgradeOpenServer).toHaveBeenCalledWith();
+  });
+
   it('dismisses through main', async () => {
     const w = install({ status: 'available', newest: 'v0.1.0-alpha.33', server: null, show: true });
     render(<UpgradeNotice />);
