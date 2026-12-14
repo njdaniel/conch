@@ -228,8 +228,16 @@ func (s *Server) pendingCursorMAC(credentialID int64, position []byte) []byte {
 	return mac.Sum(nil)
 }
 
+// pendingCursor signs a position as "at:conversation:message", or, for a
+// missed call (issue #2240), "at:conversation:c<call id>": a call's message
+// part is always math.MaxInt64 and is not written, which keeps the cursor
+// within schema.MaxDMCursorBytes.
 func (s *Server) pendingCursor(credentialID int64, position store.PendingNotificationPosition) string {
-	raw := []byte(strconv.FormatInt(position.At, 10) + ":" + strconv.FormatInt(position.ConversationID, 10) + ":" + strconv.FormatInt(position.MessageID, 10))
+	last := strconv.FormatInt(position.MessageID, 10)
+	if position.CallID != "" {
+		last = "c" + position.CallID
+	}
+	raw := []byte(strconv.FormatInt(position.At, 10) + ":" + strconv.FormatInt(position.ConversationID, 10) + ":" + last)
 	return base64.RawURLEncoding.EncodeToString(append(raw, s.pendingCursorMAC(credentialID, raw)...))
 }
 
@@ -251,6 +259,12 @@ func (s *Server) parsePendingCursor(credentialID int64, cursor string) (store.Pe
 	}
 	at, errAt := strconv.ParseInt(parts[0], 10, 64)
 	conversation, errConversation := strconv.ParseInt(parts[1], 10, 64)
+	if call, ok := strings.CutPrefix(parts[2], "c"); ok {
+		// The server signed it, so the id is one it issued; it is still
+		// held to the attempt id's shape.
+		return store.PendingNotificationPosition{At: at, ConversationID: conversation, MessageID: math.MaxInt64, CallID: call},
+			errAt == nil && errConversation == nil && conversation > 0 && len(call) >= schema.MinPrivateCallIDBytes && schemaCursorOK(call)
+	}
 	message, errMessage := strconv.ParseInt(parts[2], 10, 64)
 	return store.PendingNotificationPosition{At: at, ConversationID: conversation, MessageID: message},
 		errAt == nil && errConversation == nil && errMessage == nil
