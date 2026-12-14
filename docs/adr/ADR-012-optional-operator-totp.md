@@ -131,3 +131,79 @@ The threat table follows [epic #2257](https://github.com/njdaniel/conch/issues/2
 
 - The server change follows Nick's sign-off and precedes desktop support. The login request adds `keep` and the credential metadata adds `kept` and `device_name` through `pkg/schema`, with Nick's sign-off on version bumps. Implementation PRs get security review.
 - Server tests cover issuance, idle and hard expiry, bounded renewal, reauth and revocation on policy changes. Packaged desktop smoke tests cover opt-in and restore with TOTP, window-only sign-in without TOTP where password-only is allowed, unavailable vaults, sensitive-action prompts, and the return to sign-in after revocation or expiry.
+
+## Amendment: A kept operator sign-in on a trusted phone (Android app)
+
+- **Status:** Proposed. Nick signs off on the PR and accepts the amendment by merging it.
+- **Date:** 2026-12-13
+- **Decider:** Nick (Tier-H)
+- **Proposal:** [#2852](https://github.com/njdaniel/conch/issues/2852); Nick's decisions of 2026-12-13: keep the operator sign-in on a trusted phone, unlock it with the phone's biometric or device credential and shorter lifetimes (A), and require fresh proof for every approval decision on a kept sign-in (B).
+- **Amends:** The desktop amendment above: item 1 ("Desktop only") gains the Android app; item 3 gains decision B for desktop and phone alike. Its other items apply as written, except the phone's lifetimes (item 1 below). [ADR-016](ADR-016-mobile-app.md) Decision 4 (one credential per phone install, kept in the platform keystore) is unchanged and is what this builds on.
+
+### Context
+
+Nick cannot sign in as the operator on his phone. Every operator sign-in needs the authenticator code, his codes live on a YubiKey he does not carry, and the desktop amendment keeps operator sign-ins only in the desktop app. He chose a kept sign-in on a trusted phone over three alternatives: the same codes in a phone authenticator app, a member account for everyday use, and password-only sign-in (#2852).
+
+Today the Android app holds its bearer in memory only, so a relaunch is signed out ([client.ts](../../spikes/mobile/android/src/app/client.ts#L1-L12)). ADR-016 Decision 4 and [the mobile design](../design/mobile-app.md) §3.3 and §8 plan Keystore-backed storage for every phone credential, but it is not built. The server keeps a sign-in only for `client: "desktop"`, and checks nothing but that string ([`keepSignInDevice`](../../internal/server/login.go#L554-L564)). A kept sign-in needs a recent-auth proof to decide an approval only when the approval gates an administrative action ([approvals.go](../../internal/server/store/approvals.go#L596-L605)).
+
+### Decision
+
+1. **The Android app may keep an operator sign-in, under the desktop rules, with shorter lifetimes.** It is opt-in: **Keep me signed in on this phone**, unticked by default. Minting one needs a password and an enrolled TOTP authenticator. It expires after **7 days idle or 14 days from issuance** (decision A); the desktop keeps 14 and 30. It never grants or satisfies recent authentication. It is listed in **Your sign-ins** as "Kept on \<device name\>" (default "Android"), revocable on its own, and ended by **Sign out everywhere** and revoke-all. A new one sends the in-app notice. Mint, renewal past a day and revocation are audited without secrets; the mint row records the client and the device name. `CONCHD_OPERATOR_KEEP_SIGNIN` covers it: turning the setting off, or changing the operator TOTP policy, revokes kept phone sign-ins with the desktop ones. Ordinary operator sign-ins on the phone keep the 12-hour and 1-hour limits and live in memory only. The phone app gains no administration beyond what it has today (ADR-016 Decision 10).
+2. **Every approval decision on a kept sign-in needs fresh proof (decision B).** A kept sign-in, desktop or phone, must hold a current recent-auth proof (password and TOTP) to decide **any** approval, not only one that gates an administrative action. This is an approval-path server change: it has its own issue and an end-to-end test of request → notify → resolve → audit, is labelled `approval-path`, and Nick merges it. It lands before or with the server change that lets the phone keep a sign-in.
+3. **Release build only.** Only the release-signed build (`com.gankbears.conch`) offers or restores a kept sign-in. The `.debug` and `.spike` variants are signed with the committed, public `debug.keystore`, so anyone could ship a build that reads their storage; they keep sign-ins in memory only. The keep and restore path is tested two ways: a module test of the Kotlin seal-and-open code that does not depend on the variant gate, and a by-hand check on a release-signed build. CI's spike build covers only the refusal.
+4. **Sealed with a hardware-backed Keystore key.** The app makes a non-exportable AES-GCM key in the Android Keystore and requires it to be in the TEE or StrongBox (`KeyInfo` security level). With only software-backed storage it does not offer keeping, the sign-in stays in memory, and the form says why. The sealed record binds the server's origin and the principal id with the credential, and keeping is offered only for an `https` origin. The password is never saved. The app seals an operator credential only when the server marks it `kept` and the operator opted in.
+5. **Biometric or device credential to open it (decision A).** The key requires user authentication on **every use**, bound to the prompt (`BiometricPrompt` with `BIOMETRIC_STRONG | DEVICE_CREDENTIAL` and a `CryptoObject`), with no validity window: a window would count the owner's last unlock of the phone as the authentication. So keeping needs a secure screen lock (`KeyguardManager.isDeviceSecure`), and a thief with an unlocked phone still needs the owner's finger or credential. The prompt runs:
+   - at a cold start, enforced by the key, which unseals the credential only after the prompt succeeds;
+   - on every return to the foreground after the screen was locked;
+   - on every return after 5 minutes or more in the background.
+
+   The last two are an app-level gate in front of the UI: the bearer is already in memory, so the app hides its screens until the prompt succeeds. Background voice keeps running and does not prompt. If the lock is removed, Android invalidates the key; the next start treats that as a lock removal (item 7).
+6. **Restored only on a definite yes.** After unsealing, the app calls `GET /v1/whoami` against the bound origin:
+   - **confirmed** (the bound principal, `kept: true`): use it;
+   - **definitively rejected** (401, a different principal, `kept: false`): delete it (item 7);
+   - **anything else** (network error, 5xx, a locked or unavailable key): keep it sealed, do not use it, and retry.
+7. **Ending it on the phone.** Sign-out, a removed screen lock, an invalidated key and a failed class check revoke the credential on the server best-effort (`DELETE /v1/credentials/current`), then delete the ciphertext and the key. The server can be told only while the app can still read the bearer. After the lock is removed or the key is invalidated it cannot, so the server's copy idles out within 7 days and stays listed in **Your sign-ins** until then or until it is revoked from another session.
+8. **Not in backups or transfers.** The ciphertext lives in app-private storage excluded from both cloud backup and device-to-device transfer by `android:dataExtractionRules` (and `fullBackupContent` for older releases). `allowBackup="false"` alone does not stop device transfer on API 31 and later.
+9. **The phone browser stays excluded.** A browser has no OS-protected storage, so a kept bearer there could be read by any script or extension on the origin. On a phone the app is the trusted surface.
+10. **A lost phone.** Decision A bounds the window to 7 days idle and 14 hard and puts the biometric or device credential in front of a cold start and of every return after a lock or 5 minutes away (item 5). To end it sooner, lightest first:
+    - another session of the same operator: the desktop's kept sign-in, or a fresh sign-in with the YubiKey, revoking "Kept on \<phone\>" in **Your sign-ins** (or **Sign out everywhere**, which ends his other sign-ins too);
+    - another owner (only an owner may act on an owner), revoking that sign-in or all of his;
+    - on the host, restart with `CONCHD_OPERATOR_KEEP_SIGNIN=off`. This also ends every kept desktop sign-in, his included;
+    - on the host, `conchd operator recover`. This revokes every one of the operator's credentials and removes his authenticator, so he enrols again. It also ends his pending sign-ins, links and proofs, invalidates his recovery codes and prints a one-use setup token. It keeps his password, so where password-only is allowed his password alone signs him in until he enrols again.
+
+    Then close any member links made since the loss, disable the people who joined through them, and read the audit for what the credential did.
+11. **iOS stays out of scope** until the iOS app exists. Its equivalent would be the Keychain with a this-device-only accessibility class and a user-presence access control. That needs its own amendment.
+
+### Alternatives
+
+| Choice | Reason |
+| --- | --- |
+| The same TOTP codes in a phone authenticator app | Nick declined it (2026-12-13). It moves the second factor onto the device it protects. |
+| A member account for everyday use | Nick declined it. It doubles the accounts and still leaves no operator sign-in on the phone. |
+| Password-only operator sign-in | Nick declined it. It weakens every operator sign-in on the server, not just one device. |
+| The desktop's lifetimes and no biometric | Nick chose A: a phone is lost more easily than a desktop, so it gets a shorter window and a biometric or device-credential gate at a cold start and on every return after a lock or 5 minutes away. |
+| Keep in the phone browser too | No OS-protected storage (item 9). |
+| Android Key Attestation, or a device-bound key that signs each request | Not in this version. Attestation would let the server check the key's security level and the app's signature, but it needs the server to verify Google's attestation chain and revocation list, a new dependency and moving part for one person's phone. A device-bound key would make a copied bearer useless elsewhere. The desktop rejected it because the bearer and the key share one vault; that reason does not hold here, since an Android Keystore key cannot be exported. **A possible follow-up**, with its own issue. |
+| A general Keystore library (for example `react-native-keychain`) | Rejected; see Consequences. |
+
+### Security considerations
+
+The desktop amendment's threat table applies. The phone-specific rows:
+
+| Risk | Mitigation |
+| --- | --- |
+| A lost or stolen phone, locked | The key unseals only after the biometric or device credential, at a cold start and on every return after a lock (A, item 5). Revoke from another session, another owner or the host (item 10). 7-day idle and 14-day hard limits. |
+| A stolen phone that is unlocked, PIN unknown | Blocked at a cold start by the key, and again on return after a lock or after 5 minutes away (item 5). **Residual, accepted:** the app left open in the foreground and taken within that window. It lasts until the screen next locks, the app is away 5 minutes, or the sign-in is revoked or expires. |
+| A stolen phone whose PIN is known | The device credential opens the app, so the thief has the operator's everyday access until revocation or expiry. Recent-auth still guards the `recentAuthRoutes` and, after B, every approval decision. **Residual, accepted:** the bearer reaches everything outside `recentAuthRoutes`, including audit export (owners), the member list, reports, channel and net administration, ending the operator's other sign-ins, and limited member links (10 uses, 30 days). Accounts made through those links outlive the revocation; item 10 says how to clean up. |
+| A backup or device transfer carries the credential | Excluded from both by the data-extraction rules (item 8). The Keystore key never leaves the device, so a copied ciphertext cannot be opened elsewhere. |
+| A rooted phone, or code running as the app | Root or code running as the app can use the key and obtain the bearer, which then works from anywhere until it expires or is revoked. Nothing detects rooting. **Accepted**; revocation and the lifetimes are the recovery. |
+| A debug or spike build reads the store | Those variants are signed with the public debug keystore and never keep (item 3). |
+| A client claims storage it lacks | The server checks only the `client` string, so anyone with the password and a current code can already claim `desktop`; adding `android` widens nothing. The class rests on TOTP at mint, the notice, the listing and the audit, not on the claim. Key Attestation would change that and is not used (Alternatives). |
+
+### Consequences
+
+- **Approval path first:** decision B's server change (its own issue, end-to-end test, `approval-path`, merged by Nick) lands before or with the server change below.
+- **Server:** `LoginRequestV1` and `TOTPLoginRequestV1` accept `client: "android"` with `keep` and `device_name`, through `schema-change`, with Nick's sign-off on any version bump. `validateKeepDeviceName` validates Android device names as it does desktop ones; `keepSignInDevice` defaults to "Android" and applies the 7/14-day bounds. The mint audit row records client and device. Server tests repeat the desktop ones for `android`: issuance, idle and hard expiry, bounded renewal, no reauth, revocation on policy change. The implementation PR gets a security review.
+- **Android app:** a Kotlin module beside `ConchVoiceModule.kt`: make the user-auth-required key, report its security level and whether the device is secure, seal, open behind `BiometricPrompt`, delete. Plus the data-extraction rules, the sign-out route call and the flows of items 3 to 8. The positive keep and restore path is tested by a module test independent of the variant gate and by a by-hand check on a release-signed build; CI's spike build tests only the refusal. Device tests cover: the biometric prompt at a cold start, after a lock and after 5 minutes away, its cancellation, and background voice continuing without a prompt; a software-only key (no keep offered); the `.spike` and `.debug` builds never offering or restoring; each restore outcome of item 6; removal of the screen lock; revocation from another device; no keep offered without TOTP; a restored backup or transfer yielding no usable credential. The tests scan logcat and the Diagnostics screen for the bearer, the password and codes. The Android PR gets its own `security-reviewer` pass. The module is the store ADR-016 Decision 4 plans, so member sign-ins can use it later, in their own issue.
+- **Why an in-repo module and not a dependency:** the job is a small amount of code over platform APIs (`android.security.keystore`, `javax.crypto`, and the platform `android.hardware.biometrics.BiometricPrompt`, which takes `BIOMETRIC_STRONG | DEVICE_CREDENTIAL` from API 30, below the app's API 31 floor), so there is little third-party code to review, allowlist or keep pinned. The repository already builds its own Kotlin modules for voice. A general library brings storage modes and an iOS half this decision does not use, in a security-reviewed path. Writing it ourselves means owning the crypto choices, which here are one platform AEAD with a key the platform generates. If Nick prefers a library, it needs his sign-off and a line in the spike's allowlist.
+- **Docs:** `docs/mobile/` says how to keep an operator sign-in, that it needs a screen lock and a hardware-backed key, and what to do after losing the phone (item 10).
