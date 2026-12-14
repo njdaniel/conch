@@ -791,7 +791,7 @@ curl -s -X POST localhost:8080/mcp \
         "name":"post_message","arguments":{"channel":"ops","body":"release 42 is built"}}}'
 ```
 
-Approvals are requested by agents over MCP and decided by humans with `conch approve` / `conch reject`, which choose an option by its kind, never by the agent's label or id, and print it as "Approve: <label>" or "Reject: <label>" (`--option <id>` picks one when there are several of that kind, or a custom one; #2729); the decider is always the logged-in person and must be a member of the approval's channel who holds its right to decide. Every member an operator adds holds it, unless added with `conch admin member add --no-decide`. A person who joins through an invite never does. `conch admin member decide [--off] <channel> <principal-id>` grants it or takes it away. A member without it sees the channel's approvals marked view-only, and a decision is refused with `403 decision_not_permitted`.
+Approvals are requested by agents over MCP and decided by humans with `conch approve` / `conch reject`, which choose an option by its kind, never by the agent's label or id, and print it as "Approve: <label>" or "Reject: <label>" (`--option <id>` picks one when there are several of that kind, or a custom one; #2729); the decider is always the logged-in person and must be a member of the approval's channel who holds its right to decide. Every member an operator adds holds it, unless added with `conch admin member add --no-decide`. A person who joins through an invite never does. `conch admin member decide [--off] <channel> <principal-id>` grants it or takes it away. A member without it sees the channel's approvals marked view-only, and a decision is refused with `403 decision_not_permitted`. A decision made with a kept operator sign-in ([Keeping an operator signed in](#keeping-an-operator-signed-in)) needs a recent proof of the password and code, for every approval, not only one that gates an administrative action (ADR-012, #2855): without one it is refused with `403 reauth_required` and audited as an `access_denied` on the decision route, and nothing is decided. The web and desktop clients then ask for the password and code and send the decision again. Other sign-ins and credentials decide as before.
 
 #### AI administrators
 
@@ -1244,7 +1244,8 @@ unchecked by default. The server switch `CONCHD_OPERATOR_KEEP_SIGNIN`
 defaults to `on`. Setting it to `off` and restarting `conchd` revokes kept
 operator sign-ins. A kept session expires after 14 days without use or 30
 days after issuance. On relaunch, sensitive actions still ask for a recent
-sign-in proof. To revoke a kept session yourself, find **Kept on** followed
+sign-in proof, and so does deciding any approval: the client asks for the
+password and code, and the proof lasts 10 minutes. To revoke a kept session yourself, find **Kept on** followed
 by the device name under **Settings → Your sign-ins**, and choose **End
 this sign-in**. [Deployment settings](deploy.md#keeping-an-operator-signed-in-on-desktop).
 

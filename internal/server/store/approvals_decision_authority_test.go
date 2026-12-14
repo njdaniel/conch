@@ -52,11 +52,11 @@ func TestDecisionTimeAuthority(t *testing.T) {
 		f := newAIAdminFixture(t)
 		f.seatDecider(t, f.alice.ID) // a member: manage_members is operator-only
 		a := f.gatedApproval(t, f.agent.ID, 1)
-		if _, _, err := f.s.CastMemberDecision(ctx, a.ID, f.alice.ID, "run", "x"); !errors.Is(err, ErrDecisionNeedsPermission) {
+		if _, _, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), a.ID, f.alice.ID, "run", "x"); !errors.Is(err, ErrDecisionNeedsPermission) {
 			t.Fatalf("alice's decision: err = %v, want ErrDecisionNeedsPermission", err)
 		}
 		f.seatDecider(t, f.op.ID) // an operator holds manage_members by default
-		if _, res, err := f.s.CastMemberDecision(ctx, a.ID, f.op.ID, "run", "x"); err != nil || res == nil {
+		if _, res, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), a.ID, f.op.ID, "run", "x"); err != nil || res == nil {
 			t.Fatalf("operator's decision: res = %v, err = %v; want resolved", res, err)
 		}
 	})
@@ -65,7 +65,7 @@ func TestDecisionTimeAuthority(t *testing.T) {
 		f := newAIAdminFixture(t)
 		f.s.OnAdminActionPermission(func(string) (schema.Permission, bool) { return "", false })
 		a := f.gatedApproval(t, f.agent.ID, 1)
-		if _, _, err := f.s.CastMemberDecision(ctx, a.ID, f.owner.ID, "run", "x"); !errors.Is(err, ErrDecisionNeedsPermission) {
+		if _, _, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), a.ID, f.owner.ID, "run", "x"); !errors.Is(err, ErrDecisionNeedsPermission) {
 			t.Fatalf("owner's decision on an unmapped action: err = %v, want ErrDecisionNeedsPermission", err)
 		}
 	})
@@ -93,7 +93,7 @@ func TestDecisionTimeAuthority(t *testing.T) {
 			t.Fatal("a gated approval requested by a human operator was created; want refused")
 		}
 		a := f.gatedApproval(t, f.agent.ID, 1)
-		if _, _, err := f.s.CastMemberDecision(ctx, a.ID, f.agent.ID, "run", "x"); !errors.Is(err, ErrNoDecideRight) && !errors.Is(err, ErrNotFound) {
+		if _, _, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), a.ID, f.agent.ID, "run", "x"); !errors.Is(err, ErrNoDecideRight) && !errors.Is(err, ErrNotFound) {
 			t.Fatalf("the requesting agent's decision: err = %v, want refused", err)
 		}
 	})
@@ -102,7 +102,7 @@ func TestDecisionTimeAuthority(t *testing.T) {
 		f := newAIAdminFixture(t)
 		f.seatDecider(t, f.op.ID)
 		a := f.gatedApproval(t, f.agent.ID, 2)
-		if _, res, err := f.s.CastMemberDecision(ctx, a.ID, f.op.ID, "run", "x"); err != nil || res != nil {
+		if _, res, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), a.ID, f.op.ID, "run", "x"); err != nil || res != nil {
 			t.Fatalf("operator's first vote: res = %v, err = %v; want pending", res, err)
 		}
 		// The owner takes manage_members (and act_as_members, which needs it)
@@ -120,7 +120,7 @@ func TestDecisionTimeAuthority(t *testing.T) {
 		}, time.Now()); err != nil {
 			t.Fatalf("revoke operators' manage_members: %v", err)
 		}
-		if _, res, err := f.s.CastMemberDecision(ctx, a.ID, f.owner.ID, "run", "x"); err != nil || res != nil {
+		if _, res, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), a.ID, f.owner.ID, "run", "x"); err != nil || res != nil {
 			t.Fatalf("owner's vote after the revoke: res = %v, err = %v; want still pending (the operator's vote no longer counts)", res, err)
 		}
 	})
@@ -246,7 +246,7 @@ func TestDecisionTimeAuthority(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, res, err := f.s.CastMemberDecision(ctx, a.ID, f.alice.ID, "yes", "x"); err != nil || res == nil {
+		if _, res, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), a.ID, f.alice.ID, "yes", "x"); err != nil || res == nil {
 			t.Fatalf("a member deciding her own ordinary approval: res = %v, err = %v; want resolved", res, err)
 		}
 	})
