@@ -168,6 +168,7 @@ var routePermissions = map[string]schema.Permission{
 	"DELETE /v1/channels/{channel}/nets/{net}/members/{principal_id}": schema.PermManageChannels,
 	"PUT /v1/join/settings":                                           schema.PermChangeServerSettings,
 	"PUT /v1/dms/settings":                                            schema.PermChangeServerSettings,
+	"PUT /v1/translation/settings":                                    schema.PermChangeServerSettings,
 	"PUT /v1/permissions":                                             schema.PermChangeServerSettings,
 	"GET /v1/audit":                                                   schema.PermReadAuditLog,
 }
@@ -625,6 +626,14 @@ var routeExpectations = map[string]routeExpectation{
 	// The setup choice (issue #2675): an empty body is a 400 before the
 	// store is asked, so it changes nothing.
 	"PUT /v1/permissions/setup": {classOwner, "/v1/permissions/setup", `{}`, 400},
+	// Chat translation (issue #2836): with no provider configured, as in
+	// this fixture, every route is 404 translation_unavailable once the
+	// caller is admitted.
+	"POST /v2/channels/{channel}/translations": {classAuth, "/v2/channels/general/translations", `{}`, 404},
+	"GET /v1/translation/preferences":          {classAuth, "/v1/translation/preferences", "", 404},
+	"PUT /v1/translation/preferences":          {classAuth, "/v1/translation/preferences", `{}`, 404},
+	"GET /v1/translation/settings":             {classAuth, "/v1/translation/settings", "", 404},
+	"PUT /v1/translation/settings":             {classPerm, "/v1/translation/settings", `{}`, 404},
 }
 
 // isDeviceLinkRoute reports whether pattern is one of a member's own device
@@ -897,6 +906,11 @@ func TestRoleMatrix(t *testing.T) {
 			}
 			// The voice preferences handler needs a self-made sign-in too.
 			if exp.path == voicePreferencesPath {
+				memberWant = http.StatusForbidden
+			}
+			// So does a person's translation consent (issue #2836); an
+			// agent keeps it, so the bot still reaches the handler.
+			if rt.pattern == "PUT /v1/translation/preferences" {
 				memberWant = http.StatusForbidden
 			}
 			cases := []struct {

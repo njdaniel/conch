@@ -74,6 +74,8 @@ var selfMadeCredentialRoutes = map[string]dmGuestPolicy{
 	"GET /v1/dms/settings":                  dmGuestForbidden,
 	"PUT /v1/dms/settings":                  dmGuestForbidden,
 	"PUT /v1/principals/{id}/dm-permission": dmGuestForbidden,
+	// A person's translation consent (#2836): their own sign-in only.
+	"PUT /v1/translation/preferences": translationConsentOwn,
 	// DM recovery and the reader's own mark (#2022).
 	"GET /v1/dms/snapshot":                  dmGuestForbidden,
 	"GET /v1/dms/{conversation}/changes":    dmGuestForbidden,
@@ -97,6 +99,14 @@ type dmGuestPolicy int
 const (
 	dmGuestForbidden dmGuestPolicy = iota
 	privateCallGuestForbidden
+	// translationConsentOwn is the translation consent (issue #2836): a
+	// person's acknowledgement of the provider is theirs to give, so a
+	// person's credential made by another (an operator's act-as, a
+	// sign-in link, a preview) is refused with own_sign_in_required. Unlike
+	// the DM routes, an agent and a guest keep the route: an agent's
+	// credentials are always issued to it, and a guest stores only its own
+	// acknowledgement.
+	translationConsentOwn
 )
 
 // requireDMCredential enforces the credential decision and writes and audits
@@ -108,6 +118,9 @@ func (s *Server) requireDMCredential(next http.Handler, guestPolicy dmGuestPolic
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		refusal, err := s.dmCredentialRefusal(ctx)
+		if guestPolicy == translationConsentOwn {
+			refusal, err = s.translationCredentialRefusal(ctx)
+		}
 		if err != nil {
 			slog.ErrorContext(ctx, "provenance: read credential failed", "error", err)
 			writeInternalError(w)
@@ -171,6 +184,35 @@ func (s *Server) dmCredentialRefusal(ctx context.Context) (string, error) {
 		return schema.ErrorCodeOwnSignInRequired, nil
 	case caller.GuestState != "" && caller.GuestState != schema.GuestStateConverted:
 		return schema.ErrorCodeGuestNotAllowed, nil
+	}
+	return "", nil
+}
+
+// translationCredentialRefusal is dmCredentialRefusal for the translation
+// consent: the setup scope and a human member's own sign-in are required;
+// agents and guests pass on to the handler.
+func (s *Server) translationCredentialRefusal(ctx context.Context) (string, error) {
+	caller, ok := callerFrom(ctx)
+	if !ok {
+		return errUnauthenticated.Code, nil
+	}
+	if cred, ok := requestCredentialFrom(ctx); ok && (cred.Scope != schema.CredentialScopeFull || cred.SetupTOTPOnly) {
+		return schema.ErrorCodeSetupIncomplete, nil
+	}
+	if caller.Kind != store.PrincipalHuman || caller.IsGuest() {
+		return "", nil
+	}
+	if _, previewed := previewFrom(ctx); previewed {
+		return schema.ErrorCodeOwnSignInRequired, nil
+	}
+	self, err := s.requestCredentialSelfMade(ctx)
+	switch {
+	case errors.Is(err, errNoRequestCredential), errors.Is(err, store.ErrCredentialNotFound):
+		return errUnauthenticated.Code, nil
+	case err != nil:
+		return "", err
+	case !self:
+		return schema.ErrorCodeOwnSignInRequired, nil
 	}
 	return "", nil
 }

@@ -117,7 +117,7 @@ This needs a no-link render path for text parts: today `Linkified`'s `plain()` (
 | Membership, net seat, whisper audience, history bound, block, disable, credential revocation | No deletion: the cache holds no per-reader data, and every read runs the visibility check first (§4.4). A reader who loses access gets `404`, as for the message itself. |
 | Provider change | conchd deletes every disclosure acknowledgement, hosted opt-in and row in either cache table whose `provider_id` differs from the new provider's, in the same step as it sends the reset frame (ADR-021, §4.5). |
 | Age | Both tables carry `last_read_at`, touched when a row is used (at most once an hour per row, to spare writes). Rows of either table unused for 30 days (`--translate-cache-ttl`) are swept by the existing sweep loop. |
-| Size | `--translate-cache-max-bytes` (default 256 MiB) counts both tables (`length(parts_json)` plus a fixed per-row overhead for detections); past it the sweep deletes least-recently-used rows of both. |
+| Size | `--translate-cache-max-bytes` (default 256 MiB) counts both tables (`length(parts_json)` plus a fixed per-row overhead for detections); past it the sweep deletes least-recently-used rows of both. The size is measured once per sweep and each batch subtracts what it deleted; every step is a run of short transactions of at most 256 rows, so the sweep never holds the write lock for long. With no provider configured the sweeper does not run; instead a start without one deletes every row of both tables (preferences and the provider state are kept). |
 | Late provider results | The cache write checks the message's current revision and the configured `provider_id` before writing (§4.4). |
 | Backup and restore | The tables ride in the database like any row. A restore that rolls back an edit or a removal rolls back the cache with it, so keys stay consistent. |
 
@@ -125,7 +125,7 @@ This needs a no-link render path for text parts: today `Linkified`'s `plain()` (
 
 Order of checks for every translation request, mirroring message-editing §4.2:
 
-1. No provider configured → `404 translation_unavailable` (the same body on every route, so a probe learns only that the feature is off).
+1. No provider configured → `404 translation_unavailable` (the same body on every route, so a probe learns only that the feature is off). On the channel route `channelForCaller` comes first (T2): every route that names a channel answers `channel_not_found` for a non-member exactly as for a channel that does not exist, provider or not.
 2. Channel route: `channelForCaller` (`404 channel_not_found`). DM route: the DM checks, **including the act-as rule** (`403 own_sign_in_required`, direct-messages §7), and agents refused as on every DM route.
 3. The request-count bucket (§7), which bounds the route's own cost → `429 rate_limited`. It is not the translation quota.
 4. Body bounds as for posts; at most `schema.MaxTranslateBatch` (50) ids; target must be a language the provider lists → `400 unsupported_language`.
@@ -157,7 +157,7 @@ T1 merged before `provider_epoch` was defined. T2 adds the field to the settings
 | `MessageTranslationV1` | `kind` (`channel`/`dm`), exactly one of `channel_id` (channel) or `conversation_id` (DM), `message_id`, `revision` (absent on `not_found`), `target`, `request_id`, `state` (`translated`, `same_language`, `uncertain`, `no_text`, `not_translatable`, `unsupported_language`, `pending`, `failed`, `translation_off`, `remote_not_allowed`, `rate_limited`, `limit_reached`, `not_found`), `source_lang`, `confidence` (whole-number percent, 0–100, only with `source_lang`), `parts` (only when `translated`, §4.2), `reason` (only when `failed`), `provider` (`id`, `locality`, `endpoint`), `retry_after_ms` (required for `rate_limited` and `limit_reached`, optional for `pending` and `failed`) |
 | `TranslationPreferencesV1` | `target`, `auto`, `never_translate` (list), `disclosure_ack_provider_id`, `hosted_opt_in_provider_id`. Per-channel `auto` overrides follow in slice T6. |
 | `TranslationSettingsV1` | `enabled`, `provider_id`, `provider_epoch` (added in T2), `locality`, `endpoint`, `provider_retention` (the operator's statement, §5.2), `languages` (entries with `code` and `targets`), `hosted_private`, `hosted_user_daily_chars`, `hosted_server_monthly_chars` |
-| `PutTranslationSettingsRequestV1` | `enabled` and `hosted_private`, both required in the `PUT` form for operators |
+| `PutTranslationSettingsRequestV1` | `enabled` and `hosted_private`, both required in the `PUT` form for operators. `hosted_private: true` is refused (`400`) while the provider is self-hosted, and a provider change resets it to the configured value: an allowance given to one provider never carries over to another. |
 | `conch.translation_ready.v1` frame | `schema` and `translation` (one `MessageTranslationV1` per waiting request, carrying that request's `request_id`), on the per-person socket, to the requesting person's sessions only |
 | `conch.translation_reset.v1` frame | `schema`, `scope` (`server` with neither id, `channel` with `channel_id` only, or `dm` with `conversation_id` only), `reason` (`provider_changed`, `off`) and `provider_epoch` (added in T2). Sent on the per-person socket to every affected person when the provider changes, the server switch turns off, or a channel policy turns `off` (or `self_hosted_only` under a hosted provider). |
 | Channel settings field `translation` | `inherit`, `self_hosted_only`, `off` (slice T7) |
@@ -262,6 +262,10 @@ The indicator is one line under the body, ellipsized, with Show original as its 
 | Provider concurrency | 4 requests in flight (`--translate-concurrency`) | per server |
 | Queue | 512 messages; beyond it `pending` items become `failed` with `retry_after_ms` | per server |
 | Timeout | 10 s per provider call | per call |
+| Body size | 4 × `--translate-max-chars` bytes (8000 with the default 2000; `translateMaxBodyFactor`) | a body over it answers `not_translatable`, checked before it is parsed, segmented or charged, at the route and again by the worker after admission (`MessageTranslationV1` has no reason on `not_translatable`, so clients show it as "can't be translated") |
+| Provider batches per job | 8 (`translateMaxBatchesPerJob`) | a backstop behind the body size: a job that would send more answers `not_translatable` without a Translate call |
+| Provider output | each segment at most 8 × its input bytes plus 256; at most 256 KiB per batch; at most 1 MiB read of any answer | past it the call is a transient `failed`, `provider_error`, and nothing is recorded or delivered |
+| Language list | read at most once an hour, through the breaker and the timeout; a failed read is remembered for 30 s, during which the last list (or none) is used without asking again | GET settings never waits on it: a stale list is refreshed in the background |
 | Circuit breaker | 5 consecutive failures open it for 60 s; meanwhile every uncached item is `failed`, reason `provider_unavailable`, without calling the provider | per server |
 | Hosted only: per-person daily characters | 50 000 (`--translate-hosted-user-daily-chars`) | characters sent; `limit_reached` past it |
 | Hosted only: per-server monthly characters | operator-set; `0` means no cap | as above; shown to members in settings |

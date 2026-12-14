@@ -254,6 +254,13 @@ func (s *Server) routeTable() []route {
 		rt("PUT /v1/dms/preferences", accessAuthenticated, hf(s.handlePutDMPreferences)),
 		rt("GET /v1/dms/settings", accessOperator, hf(s.handleGetDMServerSettings)),
 		rt("PUT /v1/dms/settings", accessPermission, hf(s.handlePutDMServerSettings)).needs(schema.PermChangeServerSettings),
+		// Chat translation (issue #2836, ADR-021): 404 translation_unavailable
+		// on every route with no provider configured.
+		rt("POST /v2/channels/{channel}/translations", accessAuthenticated, hf(s.handleTranslateChannelMessages)),
+		rt("GET /v1/translation/preferences", accessAuthenticated, hf(s.handleGetTranslationPreferences)),
+		rt("PUT /v1/translation/preferences", accessAuthenticated, hf(s.handlePutTranslationPreferences)),
+		rt("GET /v1/translation/settings", accessAuthenticated, hf(s.handleGetTranslationSettings)),
+		rt("PUT /v1/translation/settings", accessPermission, hf(s.handlePutTranslationSettings)).needs(schema.PermChangeServerSettings),
 		rt("GET /v1/dms/snapshot", accessAuthenticated, hf(s.handleDMSnapshot)),
 		rt("GET /v1/dms/{conversation}", accessAuthenticated, hf(s.handleGetDM)),
 		rt("PUT /v1/dms/{conversation}/state", accessAuthenticated, hf(s.handleSetDMState)),
@@ -555,9 +562,13 @@ var recentAuthRoutes = map[string]reauthRule{
 	"PUT /v1/principals/{id}/dm-permission":                        reauthAlways,
 	"PUT /v1/invites/settings":                                     reauthAlways,
 	"PUT /v1/dms/settings":                                         reauthAlways,
-	"POST /v1/principals/{id}/sign-in-links":                       reauthAlways,
-	"POST /v1/password/recovery/requests/{id}/issue":               reauthAlways,
-	"PUT /v1/password/recovery/instructions":                       reauthAlways,
+	// The translation switches (issue #2836) are a server setting like the
+	// DM switches: turning translation on sends members' text to the
+	// provider.
+	"PUT /v1/translation/settings":                   reauthAlways,
+	"POST /v1/principals/{id}/sign-in-links":         reauthAlways,
+	"POST /v1/password/recovery/requests/{id}/issue": reauthAlways,
+	"PUT /v1/password/recovery/instructions":         reauthAlways,
 	// Guest entry (issue #710): opening or closing joining to guests, and
 	// ending visits, one or in bulk.
 	"PUT /v1/join/settings":    reauthAlways,
