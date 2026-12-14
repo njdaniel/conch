@@ -3,15 +3,16 @@
 // joined call's handle. Output: the handle's switches, set from this
 // person's choices. No camera and no screen share: v1 calls are voice only.
 //
-// On a touch phone the handle mutes the microphone itself when the page is
-// hidden (sdk.ts connectPrivateCall, issue #2869); these controls show that
-// mute and say why, and only the person's Unmute ends it.
+// The handle holds the microphone's state (the person's mute, the mode, and
+// on a touch phone the page's own mute when it is hidden: sdk.ts
+// connectPrivateCall, issue #2869); these controls show it and say why, and
+// only the person's Unmute ends the page's mute.
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { readVoiceMode, writeVoiceMode } from '../api';
 import { hiddenMuteNote, onTouchPhone } from '../voice/phoneHide';
 import { useTalkKeys } from '../voice/talkKeys';
 import { readKey, readMicrophone } from '../voice/useVoice';
-import type { PrivateCallMediaHandle } from './api';
+import type { CallMicrophone, PrivateCallMediaHandle } from './api';
 
 // How a browser call starts: the saved microphone, and live unless the
 // person's saved mode is push-to-talk (nothing is sent until the key is held).
@@ -19,28 +20,24 @@ export function browserCallStart(): { readonly microphone: string | null; readon
   return { microphone: readMicrophone()?.id ?? null, transmit: readVoiceMode() !== 'ptt' };
 }
 
-const noHiddenMute = () => () => undefined;
+// What the controls show before a handle: nothing is drawn then.
+const noMicrophone: CallMicrophone = { muted: false, mutedOnHide: false, pushToTalk: false };
+const noSubscribe = () => () => undefined;
+const readNoMicrophone = () => noMicrophone;
 
 // What a touch phone's call says before any hide (issue #2869).
 export const keepPageOpenNote = 'Keep this page open: your microphone mutes if your screen locks or you switch apps, and the call may drop.';
 
 export function BrowserCallControls({ handle }: { readonly call: string; readonly handle?: PrivateCallMediaHandle }) {
-  // The person's mute. The page's own (hiddenMute) is the handle's, read here.
-  const [muted, setMuted] = useState(false);
-  const [ptt, setPtt] = useState(() => readVoiceMode() === 'ptt');
-  const [held, setHeld] = useState(false);
+  // The microphone's state is the handle's, never this component's: the
+  // call's controls can be drawn twice at once (a phone's lobby keeps the
+  // DM's beside the banner's), or drawn again later, and must agree.
+  const mic = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.microphone ?? readNoMicrophone);
   const [talkKey] = useState(readKey);
   const [phone] = useState(onTouchPhone);
-  const hiddenMute = handle?.hiddenMute;
-  const mutedOnHide = useSyncExternalStore(hiddenMute?.subscribe ?? noHiddenMute, () => hiddenMute?.muted() ?? false);
-  // A handle that comes later gets the person's mute. Only a mute is
-  // applied here: an unmute is the click's alone, so that nothing rendered
-  // undoes the page's own mute.
-  useEffect(() => { if (muted) handle?.setMuted(true); }, [handle, muted]);
-  useEffect(() => { handle?.setTransmitting(!ptt || held); }, [handle, ptt, held]);
-  const press = useCallback(() => { setHeld(true); }, []);
-  const release = useCallback(() => { setHeld(false); }, []);
-  useTalkKeys({ keyboard: ptt, mouse: ptt, talkKey, press, release });
+  const press = useCallback(() => { handle?.setTalking(true); }, [handle]);
+  const release = useCallback(() => { handle?.setTalking(false); }, [handle]);
+  useTalkKeys({ keyboard: mic.pushToTalk, mouse: mic.pushToTalk, talkKey, press, release });
   // Losing focus or the page being hidden lets go of a held key, as it does
   // in channel voice.
   useEffect(() => {
@@ -53,13 +50,13 @@ export function BrowserCallControls({ handle }: { readonly call: string; readonl
     };
   }, [release]);
   if (handle === undefined) return null;
-  const silent = muted || mutedOnHide;
+  const silent = mic.muted || mic.mutedOnHide;
   return <>
-    <button type="button" aria-pressed={silent} onClick={() => { setMuted(!silent); handle.setMuted(!silent); }}>{silent ? 'Unmute' : 'Mute'}</button>
-    <button type="button" onClick={() => { writeVoiceMode(ptt ? 'open' : 'ptt'); setHeld(false); setPtt(!ptt); }}>
-      {ptt ? 'Use open mic' : 'Use push-to-talk'}
+    <button type="button" aria-pressed={silent} onClick={() => { handle.setMuted(!silent); }}>{silent ? 'Unmute' : 'Mute'}</button>
+    <button type="button" onClick={() => { writeVoiceMode(mic.pushToTalk ? 'open' : 'ptt'); handle.setPushToTalk(!mic.pushToTalk); }}>
+      {mic.pushToTalk ? 'Use open mic' : 'Use push-to-talk'}
     </button>
-    {mutedOnHide ? <p role="status" className="hint call-mic-note">{hiddenMuteNote}</p>
-      : phone && hiddenMute !== undefined ? <p className="hint call-mic-note">{keepPageOpenNote}</p> : null}
+    {mic.mutedOnHide ? <p role="status" className="hint call-mic-note">{hiddenMuteNote}</p>
+      : phone ? <p className="hint call-mic-note">{keepPageOpenNote}</p> : null}
   </>;
 }

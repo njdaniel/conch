@@ -128,7 +128,7 @@ import {
 } from 'livekit-client';
 import { platform } from '../platform';
 import type { PrivateCallSessionV1 } from '../schema/generated';
-import type { PrivateCallMediaHandle } from '../calls/api';
+import type { CallMicrophone, PrivateCallMediaHandle } from '../calls/api';
 import type { DisconnectCause } from './disconnect';
 import type { Camera, CameraProfile, KeptCamera } from './camera';
 import type { CameraTrack, Microphone, Output, Processing, Room, RoomEvents, ShareSink, ShareSurface } from './connection';
@@ -245,34 +245,47 @@ export async function connectPrivateCall(
   room.on(RoomEvent.Disconnected, () => { close(true); });
   signal.addEventListener('abort', stop, { once: true });
   // The track sends only while it is muted neither by the person nor for
-  // the hidden page, and not held back by push-to-talk.
+  // the hidden page, and in push to talk only while the key is held.
   let muted = false;
-  let transmitting = start.transmit;
+  let pushToTalk = !start.transmit;
+  let talking = false;
   // hidden is the latch: the page hidden on a touch phone, from the hide
   // until it shows again or the person unmutes. mutedOnHide is the mute it
   // made, until the person mutes or unmutes.
   let hidden = pageHiddenOnTouchPhone();
   let mutedOnHide = false;
+  let shown: CallMicrophone = { muted, mutedOnHide, pushToTalk };
   const listeners = new Set<() => void>();
-  const sends = () => !muted && !mutedOnHide && transmitting;
+  // changed tells every control of a new state, if it is one.
+  const changed = () => {
+    if (shown.muted === muted && shown.mutedOnHide === mutedOnHide && shown.pushToTalk === pushToTalk) return;
+    shown = { muted, mutedOnHide, pushToTalk };
+    for (const listener of [...listeners]) listener();
+  };
+  const sends = () => !muted && !mutedOnHide && (!pushToTalk || talking);
   const apply = () => {
     const track = microphone;
     if (track === undefined || lifetime.signal.aborted) return;
     void (sends() ? track.unmute() : track.mute()).catch(() => undefined);
   };
   // muteIfHidden mutes the microphone, with the reason, if it would send
-  // while the page is hidden. It reports whether it did.
-  const muteIfHidden = (): boolean => {
-    if (!hidden || !sends()) return false;
-    mutedOnHide = true;
-    for (const listener of [...listeners]) listener();
-    return true;
+  // while the page is hidden.
+  const muteIfHidden = () => {
+    if (hidden && sends()) mutedOnHide = true;
   };
   const unwatch = onPhoneHide(() => {
     hidden = true;
-    if (muteIfHidden()) apply();
+    muteIfHidden();
+    apply();
+    changed();
   }, { touch: true, shown: () => { hidden = false; } });
   lifetime.signal.addEventListener('abort', unwatch, { once: true });
+  // Unmuted by someone else (the room API) while it should be silent: muted
+  // again, as channel voice does. An unmute of our own comes while it sends.
+  room.on(RoomEvent.TrackUnmuted, (pub: TrackPublication, participant: Participant) => {
+    if (participant !== room.localParticipant || pub.source !== Track.Source.Microphone || sends() || lifetime.signal.aborted) return;
+    void (pub as LocalTrackPublication).mute().catch(() => undefined);
+  });
   try {
     await room.connect(grant.livekit_url, grant.token);
     lifetime.signal.throwIfAborted();
@@ -281,6 +294,7 @@ export async function connectPrivateCall(
     // Read again: a hide whose event this page missed still counts.
     hidden ||= pageHiddenOnTouchPhone();
     muteIfHidden();
+    changed();
     if (!sends()) await microphone.mute();
     await room.localParticipant.publishTrack(microphone, { source: Track.Source.Microphone });
     lifetime.signal.throwIfAborted();
@@ -293,20 +307,30 @@ export async function connectPrivateCall(
       // An unmute is the person's click, which proves the page is in sight:
       // the hide is over even if its shown event never came.
       if (!value) hidden = false;
-      const had = mutedOnHide;
       muted = value;
       mutedOnHide = false;
       apply();
-      if (had) for (const listener of [...listeners]) listener();
+      changed();
     },
-    setTransmitting: (value) => { transmitting = value; muteIfHidden(); apply(); },
+    setPushToTalk: (value) => {
+      pushToTalk = value;
+      talking = false;
+      muteIfHidden();
+      apply();
+      changed();
+    },
+    setTalking: (value) => {
+      if (talking === value) return;
+      talking = value;
+      muteIfHidden();
+      apply();
+      changed();
+    },
     close: () => { stop(); return Promise.resolve(); },
-    hiddenMute: {
-      muted: () => mutedOnHide,
-      subscribe: (listener) => {
-        listeners.add(listener);
-        return () => { listeners.delete(listener); };
-      },
+    microphone: () => shown,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
     },
   };
 }
