@@ -1727,7 +1727,7 @@ describe('inviting into a channel', () => {
 
   const hostile = '<b>server text</b>';
   it.each([
-    ['invite_grant_exceeds_inviter', 403, 'A link can land people only in channels you are in.'],
+    ['invite_grant_exceeds_inviter', 403, 'Only someone who may manage channels can make a link that adds people to a channel.'],
     ['channel_not_found', 404, 'One of those channels does not exist any more.'],
     ['channel_archived', 409, 'That channel is archived. Restore it first, or make the link without it.'],
   ])('says a %s refusal in its own words', async (code, status, line) => {
@@ -1742,13 +1742,19 @@ describe('inviting into a channel', () => {
       { ...linkOf(holder.id), id: 8, landing_channels: [{ id: 4, name: 'russia' }] },
       { ...linkOf(holder.id), id: 9, landing_channels: [{ id: 3, name: 'dev' }], other_channels: 2 },
       { ...linkOf(holder.id), id: 10 },
+      { ...linkOf(holder.id), id: 11, legacy: true, channels: [{ id: 2, name: 'ops' }], other_channels: 1 },
+      { ...linkOf(holder.id), id: 12, other_channels: 1 },
     ]);
     const list = within(await panel.findByRole('list', { name: 'Your links' }));
     const items = list.getAllByRole('listitem');
-    expect(items).toHaveLength(3);
+    expect(items).toHaveLength(5);
     expect(items[0]?.textContent).toContain('adds them to #russia');
-    expect(items[1]?.textContent).toContain('adds them to #dev, 2 other channels');
+    expect(items[1]?.textContent).toContain('adds them to #dev and 2 other channels');
     expect(items[2]?.textContent).not.toContain('adds them to');
+    // A legacy invite's channels are granted beside the defaults, and the
+    // count of those the reader may not see is said with them.
+    expect(items[3]?.textContent).toContain('also adds them to #ops and 1 other channel');
+    expect(items[4]?.textContent).toContain('adds them to 1 other channel');
   });
 });
 

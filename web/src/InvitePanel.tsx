@@ -15,9 +15,11 @@
 // Opened from a channel, a holder of manage_channels is also offered "Also add
 // them to #<channel>" (issue #2910): the link then names that channel as its
 // landing channel (ADR-014 O5), which the server takes in place of the default
-// channels. The channel is one the person is in, since the page resolves it
-// from their own channel list. It is on by default for a private channel. The
-// server checks the permission again when the link is made and when it is used.
+// channels. The server's rule is the maker's manage_channels alone, checked
+// when the link is made and again when it is used; it does not check that the
+// maker is in the channel. The page is narrower: it offers only the channel
+// the panel was opened from, which comes from the person's own channel list.
+// It is on by default for a private channel.
 // Anyone else, a channel manager included (a Permissions V2 question, #2265),
 // is shown the step to add the person after they join, as before.
 import { useCallback, useContext, useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
@@ -84,7 +86,7 @@ export const brakeOffLine = 'You may not make invite links. An operator has turn
 // Said by a refusal's code, in the page's words.
 const createRefusals: Readonly<Record<string, string>> = {
   invite_not_allowed: brakeOffLine,
-  invite_grant_exceeds_inviter: 'A link can land people only in channels you are in.',
+  invite_grant_exceeds_inviter: 'Only someone who may manage channels can make a link that adds people to a channel.',
   invite_allowance_exceeded: 'You already have as many open links as you may. Close one, or wait until one expires.',
   invites_paused: pausedForMember,
   invite_kind_retired: 'This server no longer makes that kind of invite.',
@@ -149,14 +151,19 @@ function landingByDefault(channel: ChannelV0): boolean {
   return channel.visibility === 'private' && channel.default !== true;
 }
 
-// The landing channels a link lists, by name, and how many more the reader
-// may not see (other_channels): empty for a link that lands in the defaults.
+// The channels a link adds its joiners to, by name, and how many more the
+// reader may not see: empty for a link that lands in the defaults alone. An
+// invite carries one list (store wireV2): a member link's landing channels,
+// which replace the defaults, or a legacy invite's channels, which it grants
+// beside them. other_channels counts what was left out of that one list.
 function landingOf(invite: InviteV2): string {
-  const named = (invite.landing_channels ?? []).map((c) => `#${c.name}`);
+  const legacy = invite.legacy === true;
+  const named = ((legacy ? invite.channels : invite.landing_channels) ?? []).map((c) => `#${c.name}`);
   const other = invite.other_channels ?? 0;
   if (named.length === 0 && other === 0) return '';
-  if (other > 0) named.push(other === 1 ? '1 other channel' : `${String(other)} other channels`);
-  return `adds them to ${named.join(', ')}`;
+  const others = other === 1 ? '1 other channel' : `${String(other)} other channels`;
+  const listed = named.length === 0 ? others : other === 0 ? named.join(', ') : `${named.join(', ')} and ${others}`;
+  return `${legacy ? 'also adds them to' : 'adds them to'} ${listed}`;
 }
 
 function channelInviteStep(channel: ChannelV0, mayManageChannels: boolean): string | undefined {
