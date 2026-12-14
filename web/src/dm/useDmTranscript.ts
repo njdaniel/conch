@@ -295,8 +295,10 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     const onFocus = () => {
       const visibleNow = document.visibilityState !== 'hidden';
       setVisible(visibleNow);
+      setFocused(document.hasFocus());
       if (visibleNow) sync();
     };
+    const onBlur = () => { setFocused(document.hasFocus()); };
     // A credential replaced: a retry waiting on its timer was meant for the
     // old one; drop it and read again under the new.
     const stopReplacing = onCredentialReplacing((event) => {
@@ -305,12 +307,9 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
       recovery.timer = null;
       sync();
     });
-    const onFocusChange = () => { setFocused(document.hasFocus()); };
     document.addEventListener('visibilitychange', onFocus);
     window.addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', onFocusChange);
-    window.addEventListener('focus', onFocusChange);
-    window.addEventListener('blur', onFocusChange);
+    window.addEventListener('blur', onBlur);
     return () => {
       stopReplacing();
       recovery.active = false;
@@ -320,9 +319,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
       stop();
       document.removeEventListener('visibilitychange', onFocus);
       window.removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', onFocusChange);
-      window.removeEventListener('focus', onFocusChange);
-      window.removeEventListener('blur', onFocusChange);
+      window.removeEventListener('blur', onBlur);
     };
   }, [api, key, conversation, load, catchUp, act, recovery]);
 

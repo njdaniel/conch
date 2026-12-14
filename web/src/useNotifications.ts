@@ -242,7 +242,10 @@ export function useNotifications({
   }, [dismissWhere]);
 
   useEffect(() => {
-    if (activeDmApi === null) clearDms();
+    if (activeDmApi === null) {
+      setMissedCalls(noMissedCalls);
+      clearDms();
+    }
   }, [activeDmApi, clearDms]);
 
   useEffect(() => () => {

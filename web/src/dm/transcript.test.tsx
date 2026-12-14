@@ -7,7 +7,7 @@ import type { PrivateCallAPI } from '../calls/api';
 import { DmInbox } from './DmInbox';
 import type { DMConversationV1, DMMessageV1, DMReadStateV1, ListDMMessagesResponseV1 } from '../schema/generated';
 import { dmApi, type DmApi } from './api';
-import { DmProvider } from './DmContext';
+import { DmMissedCalls, DmProvider } from './DmContext';
 import { DmRoute } from './DmRoute';
 import { DmTranscript } from './DmTranscript';
 import { removedBody } from './model';
@@ -890,9 +890,10 @@ describe('the transcript', () => {
 describe('the transcript with a missed call', () => {
   const entry = 'call:c-1:2';
   // A conversation with no message yet, as the server gives it, under id 12.
-  const emptyFake = () => fake({
+  const emptyFake = (over: Partial<DmApi> = {}) => fake({
     get: vi.fn<DmApi['get']>().mockResolvedValue({ ok: true, value: { ...fixture<DMConversationV1>('dm-conversation-v1-new'), id: 12 } }),
     history: vi.fn<DmApi['history']>().mockResolvedValue({ ok: true, value: fixture<ListDMMessagesResponseV1>('list-dm-messages-response-v1-empty') }),
+    ...over,
   });
   const open = (f: Fake, missedCall: string | null, viewing = true) => {
     const onMissedCallRead = vi.fn<(entry: string) => void>();
@@ -921,7 +922,7 @@ describe('the transcript with a missed call', () => {
     expect(f.api.markRead).toHaveBeenCalledTimes(1);
   });
 
-  it('marks at the current read mark when every message is already read, leaving unread as it was', async () => {
+  it('marks at the current read mark when every message is already read, so the mark does not move', async () => {
     const f = fake({ get: vi.fn<DmApi['get']>().mockResolvedValue({ ok: true, value: { ...conversation(), last_read_id: 4310, unread: 0 } }) });
     const { onMissedCallRead, onRead } = open(f, entry);
     await waitFor(() => { expect(onMissedCallRead).toHaveBeenCalledWith(entry); });
@@ -966,5 +967,53 @@ describe('the transcript with a missed call', () => {
     await waitFor(() => { expect(f.api.history).toHaveBeenCalled(); });
     await settle();
     expect(f.api.markRead).not.toHaveBeenCalled();
+  });
+
+  it('retries a transient failure of the mark after a poll, and sends none once it is acknowledged', async () => {
+    const markRead = vi.fn<DmApi['markRead']>()
+      .mockResolvedValueOnce({ ok: false, failure: 'network' })
+      .mockResolvedValue({ ok: true, value: { ...fixture<DMReadStateV1>('dm-read-state-v1'), conversation_id: 12, last_read_id: 0, unread: 0 } });
+    const f = emptyFake({ markRead });
+    const { onMissedCallRead } = open(f, entry);
+    await waitFor(() => { expect(markRead.mock.calls).toEqual([[12, 0]]); });
+    await settle();
+    expect(onMissedCallRead).not.toHaveBeenCalled();
+    act(() => { f.frames({ type: 'poll' }); });
+    await waitFor(() => { expect(onMissedCallRead).toHaveBeenCalledWith(entry); });
+    act(() => { f.frames({ type: 'poll' }); });
+    await settle();
+    expect(markRead.mock.calls).toEqual([[12, 0], [12, 0]]);
+  });
+
+  it('sends no second mark when the window loses and regains focus after the mark', async () => {
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const f = emptyFake();
+    const { onMissedCallRead } = open(f, entry);
+    await waitFor(() => { expect(onMissedCallRead).toHaveBeenCalledWith(entry); });
+    focus.mockReturnValue(false);
+    act(() => { window.dispatchEvent(new Event('blur')); });
+    focus.mockReturnValue(true);
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    await settle();
+    expect(vi.mocked(f.api.markRead).mock.calls).toEqual([[12, 0]]);
+    expect(onMissedCallRead).toHaveBeenCalledTimes(1);
+  });
+
+  it('gets its entry from the route and says there which entry the mark ended', async () => {
+    const calls: PrivateCallAPI = { subscribe: vi.fn(), history: vi.fn().mockResolvedValue({ calls: [] }), invite: vi.fn(), action: vi.fn() };
+    const f = emptyFake();
+    const marked = vi.fn<(conversation: number, entry: string) => void>();
+    render(
+      <PrivateCallProvider scope={{ origin: 'https://a.example', account: me }} options={{ api: calls }} channelVoice={{ isBusy: () => false, leave: () => Promise.resolve() }}>
+        <DmProvider api={f.api} scope={scope} me={me}>
+          <DmMissedCalls.Provider value={{ pending: new Map([[12, entry]]), marked }}>
+            <DmRoute conversationId={12} />
+          </DmMissedCalls.Provider>
+        </DmProvider>
+      </PrivateCallProvider>,
+    );
+    await waitFor(() => { expect(marked).toHaveBeenCalledWith(12, entry); });
+    await settle();
+    expect(vi.mocked(f.api.markRead).mock.calls).toEqual([[12, 0]]);
   });
 });

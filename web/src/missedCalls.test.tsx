@@ -234,6 +234,50 @@ describe('the notification feed', () => {
     expect(result.current.missedCalls.size).toBe(0);
   });
 
+  // The feed gives the entry on its first read only, so a record held after
+  // a change is the old one, not a refill.
+  const once = () => {
+    let first = true;
+    return vi.fn<PendingRead>(() => {
+      const answer = first ? page([entry()], 'c1') : page([], undefined);
+      first = false;
+      return Promise.resolve(answer);
+    });
+  };
+
+  it('drops the pending record for another account, another server, no DM API, or lost access', async () => {
+    for (const o of ['https://missed.example', 'https://other.example']) for (const a of [3, 4]) api.writeNotificationPreferences(o, a, { policy: 'mentions', muted: [], native: false });
+    const changes: readonly [string, (p: Parameters<typeof useNotifications>[0]) => Parameters<typeof useNotifications>[0]][] = [
+      ['account', (p) => ({ ...p, principal: { id: 4, name: 'Bea' } })],
+      ['origin', (p) => ({ ...p, origin: 'https://other.example' })],
+      ['no DM API', (p) => ({ ...p, dmApi: null })],
+    ];
+    for (const [name, change] of changes) {
+      const pending = once();
+      const view = hook(pending);
+      await settle();
+      await settle();
+      expect(view.result.current.missedCalls.size, name).toBe(1);
+      const props: Parameters<typeof useNotifications>[0] = {
+        signedIn: true, origin: 'https://missed.example', principal: { id: 3, name: 'Ada' }, channels: [], loaded: true, eventsLive: true,
+        event: null, readStateEvent: null, onOpen: vi.fn(), dmApi: view.dm.api, onOpenDm: view.onOpenDm,
+      };
+      view.rerender(change(props));
+      await settle();
+      await settle();
+      expect(view.result.current.missedCalls.size, name).toBe(0);
+      view.unmount();
+    }
+
+    const view = hook(once());
+    await settle();
+    await settle();
+    expect(view.result.current.missedCalls.size).toBe(1);
+    act(() => { for (const s of hubSubscribers) s.receive({ connection: 2, accessLost: true }); });
+    expect(view.result.current.missedCalls.size).toBe(0);
+    expect(view.result.current.alerts).toHaveLength(0);
+  });
+
   it('honours a block, a DM mute and the policy off', async () => {
     const pending = vi.fn<PendingRead>(() => Promise.resolve(page([entry()], 'c1')));
     const blocked = hook(pending, { blocked: new Set([5]) });
