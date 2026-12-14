@@ -132,6 +132,7 @@ import type { PrivateCallMediaHandle } from '../calls/api';
 import type { DisconnectCause } from './disconnect';
 import type { Camera, CameraProfile, KeptCamera } from './camera';
 import type { CameraTrack, Microphone, Output, Processing, Room, RoomEvents, ShareSink, ShareSurface } from './connection';
+import { onPhoneHide, pageHiddenOnTouchPhone } from './phoneHide';
 import { personOf, principalOf, publisherOf } from './presence';
 import { maxPreviews, offersPreview, previewLayer, type Layer } from './previews';
 import { LogRing, Redactor } from './redact';
@@ -193,6 +194,13 @@ quietSdk();
 //
 // The microphone is the person's saved device, and it is published muted when
 // the call starts in push-to-talk: nothing is heard before the key is held.
+//
+// On a touch phone (phoneHide.ts, the rule channel voice uses; issue #2869)
+// the page hidden mutes the microphone wherever it would send: live at the
+// hide, or going live while the page stays hidden (published by a join or an
+// answer that completes then, or the mode switched to open mic). That lasts
+// until the person mutes or unmutes; showing the page unmutes nothing. The
+// desktop browser never gets here, and the desktop app's calls are its own.
 export interface PrivateCallStart {
   readonly microphone: string | null;
   readonly transmit: boolean;
@@ -236,30 +244,70 @@ export async function connectPrivateCall(
   const stop = () => { close(false); };
   room.on(RoomEvent.Disconnected, () => { close(true); });
   signal.addEventListener('abort', stop, { once: true });
+  // The track sends only while it is muted neither by the person nor for
+  // the hidden page, and not held back by push-to-talk.
+  let muted = false;
+  let transmitting = start.transmit;
+  // hidden is the latch: the page hidden on a touch phone, from the hide
+  // until it shows again or the person unmutes. mutedOnHide is the mute it
+  // made, until the person mutes or unmutes.
+  let hidden = pageHiddenOnTouchPhone();
+  let mutedOnHide = false;
+  const listeners = new Set<() => void>();
+  const sends = () => !muted && !mutedOnHide && transmitting;
+  const apply = () => {
+    const track = microphone;
+    if (track === undefined || lifetime.signal.aborted) return;
+    void (sends() ? track.unmute() : track.mute()).catch(() => undefined);
+  };
+  // muteIfHidden mutes the microphone, with the reason, if it would send
+  // while the page is hidden. It reports whether it did.
+  const muteIfHidden = (): boolean => {
+    if (!hidden || !sends()) return false;
+    mutedOnHide = true;
+    for (const listener of [...listeners]) listener();
+    return true;
+  };
+  const unwatch = onPhoneHide(() => {
+    hidden = true;
+    if (muteIfHidden()) apply();
+  }, { touch: true, shown: () => { hidden = false; } });
+  lifetime.signal.addEventListener('abort', unwatch, { once: true });
   try {
     await room.connect(grant.livekit_url, grant.token);
     lifetime.signal.throwIfAborted();
     microphone = await captureMicrophone(start.microphone);
     lifetime.signal.throwIfAborted();
-    if (!start.transmit) await microphone.mute();
+    // Read again: a hide whose event this page missed still counts.
+    hidden ||= pageHiddenOnTouchPhone();
+    muteIfHidden();
+    if (!sends()) await microphone.mute();
     await room.localParticipant.publishTrack(microphone, { source: Track.Source.Microphone });
     lifetime.signal.throwIfAborted();
   } catch (error) {
     stop();
     throw error;
   }
-  // The track sends only while it is neither muted nor held back.
-  let muted = false;
-  let transmitting = start.transmit;
-  const apply = () => {
-    const track = microphone;
-    if (track === undefined || lifetime.signal.aborted) return;
-    void (muted || !transmitting ? track.mute() : track.unmute()).catch(() => undefined);
-  };
   return {
-    setMuted: (value) => { muted = value; apply(); },
-    setTransmitting: (value) => { transmitting = value; apply(); },
+    setMuted: (value) => {
+      // An unmute is the person's click, which proves the page is in sight:
+      // the hide is over even if its shown event never came.
+      if (!value) hidden = false;
+      const had = mutedOnHide;
+      muted = value;
+      mutedOnHide = false;
+      apply();
+      if (had) for (const listener of [...listeners]) listener();
+    },
+    setTransmitting: (value) => { transmitting = value; muteIfHidden(); apply(); },
     close: () => { stop(); return Promise.resolve(); },
+    hiddenMute: {
+      muted: () => mutedOnHide,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+    },
   };
 }
 

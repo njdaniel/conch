@@ -45,9 +45,22 @@ export interface PrivateCallAPI {
 // switches act on the one published track: it sends only while it is neither
 // muted nor held back by push-to-talk. Closing is the abort signal's job too.
 export interface PrivateCallMediaHandle {
+  // The person's mute. Unmuting also ends the page's own mute (hiddenMute).
   setMuted(muted: boolean): void;
   setTransmitting(transmitting: boolean): void;
   close(): Promise<void>;
+  // The page's own mute: the microphone muted as a phone page was hidden
+  // (issue #2869), until the person mutes or unmutes. Absent where the page
+  // never mutes itself.
+  readonly hiddenMute?: HiddenMute;
+}
+
+export interface HiddenMute {
+  // Whether the microphone is muted now for the page being hidden.
+  readonly muted: () => boolean;
+  // Calls listener whenever muted() may have changed; returns the function
+  // that stops listening.
+  readonly subscribe: (listener: () => void) => () => void;
 }
 
 export interface PrivateCallMedia {
