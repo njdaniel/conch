@@ -5,7 +5,7 @@ import { BlocksProvider, type Blocks } from '../blocks';
 import { PrivateCallProvider } from '../calls/PrivateCallControls';
 import type { PrivateCallAPI } from '../calls/api';
 import { DmInbox } from './DmInbox';
-import type { DMMessageV1, DMReadStateV1, ListDMMessagesResponseV1 } from '../schema/generated';
+import type { DMConversationV1, DMMessageV1, DMReadStateV1, ListDMMessagesResponseV1 } from '../schema/generated';
 import { dmApi, type DmApi } from './api';
 import { DmProvider } from './DmContext';
 import { DmRoute } from './DmRoute';
@@ -882,5 +882,89 @@ describe('the transcript', () => {
     await ready();
     act(() => { f.frames({ type: 'message', message: { ...peerMessage(), conversation_id: 99, id: 1, revision: 7, body: 'elsewhere' } }); });
     expect(bodies()).not.toContain('elsewhere');
+  });
+});
+
+// Issue #2881: a pending missed-call entry ends only at a read mark, so
+// seeing the conversation sends one even with no newer message to mark.
+describe('the transcript with a missed call', () => {
+  const entry = 'call:c-1:2';
+  // A conversation with no message yet, as the server gives it, under id 12.
+  const emptyFake = () => fake({
+    get: vi.fn<DmApi['get']>().mockResolvedValue({ ok: true, value: { ...fixture<DMConversationV1>('dm-conversation-v1-new'), id: 12 } }),
+    history: vi.fn<DmApi['history']>().mockResolvedValue({ ok: true, value: fixture<ListDMMessagesResponseV1>('list-dm-messages-response-v1-empty') }),
+  });
+  const open = (f: Fake, missedCall: string | null, viewing = true) => {
+    const onMissedCallRead = vi.fn<(entry: string) => void>();
+    const onRead = vi.fn<(state: DMReadStateV1) => void>();
+    const result = render(<DmTranscript conversationId={12} api={f.api} scope={scope} viewer={me} draft="" onDraft={() => undefined} onRead={onRead} viewing={viewing} missedCall={missedCall} onMissedCallRead={onMissedCallRead} />);
+    return { ...result, onMissedCallRead, onRead };
+  };
+  const settle = () => act(() => new Promise<void>((resolve) => { setTimeout(resolve, 20); }));
+
+  beforeEach(() => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  });
+
+  it('sends one mark at 0 for an empty conversation, and none when it is opened again with nothing pending', async () => {
+    const f = emptyFake();
+    const first = open(f, entry);
+    await waitFor(() => { expect(first.onMissedCallRead).toHaveBeenCalledWith(entry); });
+    await settle();
+    expect(f.api.markRead).toHaveBeenCalledTimes(1);
+    expect(f.api.markRead).toHaveBeenCalledWith(12, 0);
+    first.unmount();
+
+    open(f, null);
+    await waitFor(() => { expect(f.api.history).toHaveBeenCalledTimes(2); });
+    await settle();
+    expect(f.api.markRead).toHaveBeenCalledTimes(1);
+  });
+
+  it('marks at the current read mark when every message is already read, leaving unread as it was', async () => {
+    const f = fake({ get: vi.fn<DmApi['get']>().mockResolvedValue({ ok: true, value: { ...conversation(), last_read_id: 4310, unread: 0 } }) });
+    const { onMissedCallRead, onRead } = open(f, entry);
+    await waitFor(() => { expect(onMissedCallRead).toHaveBeenCalledWith(entry); });
+    await settle();
+    expect(vi.mocked(f.api.markRead).mock.calls).toEqual([[12, 4310]]);
+    expect(onRead.mock.calls.map(([state]) => [state.last_read_id, state.unread])).toEqual([[4310, 0]]);
+  });
+
+  it('sends only the newest message’s mark when there is one, which ends the entry too', async () => {
+    const f = fake();
+    const { onMissedCallRead } = open(f, entry);
+    await waitFor(() => { expect(onMissedCallRead).toHaveBeenCalledWith(entry); });
+    await settle();
+    expect(vi.mocked(f.api.markRead).mock.calls).toEqual([[12, 4310]]);
+  });
+
+  it('sends none while the window is unfocused, and one once it is focused', async () => {
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    const f = emptyFake();
+    const { onMissedCallRead } = open(f, entry);
+    await waitFor(() => { expect(f.api.history).toHaveBeenCalled(); });
+    await settle();
+    expect(f.api.markRead).not.toHaveBeenCalled();
+    focus.mockReturnValue(true);
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    await waitFor(() => { expect(onMissedCallRead).toHaveBeenCalledWith(entry); });
+    expect(vi.mocked(f.api.markRead).mock.calls).toEqual([[12, 0]]);
+  });
+
+  it('sends none while the page is hidden', async () => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    const f = emptyFake();
+    open(f, entry);
+    await waitFor(() => { expect(f.api.history).toHaveBeenCalled(); });
+    await settle();
+    expect(f.api.markRead).not.toHaveBeenCalled();
+  });
+
+  it('sends none while another view covers the conversation', async () => {
+    const f = emptyFake();
+    open(f, entry, false);
+    await waitFor(() => { expect(f.api.history).toHaveBeenCalled(); });
+    await settle();
+    expect(f.api.markRead).not.toHaveBeenCalled();
   });
 });

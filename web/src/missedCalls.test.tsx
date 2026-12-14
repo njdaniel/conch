@@ -218,6 +218,22 @@ describe('the notification feed', () => {
     expect(result.current.alerts).toHaveLength(0);
   });
 
+  // Issue #2881: the entry stays pending for its conversation, the alert
+  // opened or not, until a read mark ends it.
+  it('holds each entry as pending for its conversation until its read mark', async () => {
+    const pending = vi.fn<PendingRead>(() => Promise.resolve(page([entry()], 'c1')));
+    const { result } = hook(pending, { blocked: new Set([5]) });
+    await settle();
+    await settle();
+    expect(result.current.alerts).toHaveLength(0);
+    expect([...result.current.missedCalls]).toEqual([[12, 'call:k3Vd9QmTz0Lp7XwR2aNcYb:2']]);
+    // A mark for an older entry of the conversation leaves the newer one.
+    act(() => { result.current.missedCallRead(12, 'call:k3Vd9QmTz0Lp7XwR2aNcYb:1'); });
+    expect(result.current.missedCalls.size).toBe(1);
+    act(() => { result.current.missedCallRead(12, 'call:k3Vd9QmTz0Lp7XwR2aNcYb:2'); });
+    expect(result.current.missedCalls.size).toBe(0);
+  });
+
   it('honours a block, a DM mute and the policy off', async () => {
     const pending = vi.fn<PendingRead>(() => Promise.resolve(page([entry()], 'c1')));
     const blocked = hook(pending, { blocked: new Set([5]) });

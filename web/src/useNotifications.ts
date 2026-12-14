@@ -88,6 +88,7 @@ function settingsAt(settings: ChannelNotificationsV1, now: number): ChannelNotif
 // What a failed channel settings write says (issue #1831).
 export type ChannelSettingsFailure = 'network' | 'unauthorized' | 'refused' | 'limit' | 'rate_limited';
 const noDmMutes: readonly number[] = [];
+const noMissedCalls: ReadonlyMap<number, string> = new Map();
 const dmAlertId = (conversation: number, message: number) => `dm:${String(conversation)}:${String(message)}`;
 
 export function useNotifications({
@@ -168,6 +169,18 @@ export function useNotifications({
       channelPolicy(preferences.policy, preferences.muted.includes(channel), settingsOf(channel), Date.now()) !== 'off' && channels.some((c) => c.id === channel) });
     return () => { setSoundAudience(null); };
   }, [account, signedIn, eventsLive, preferences, channels, settingsOf]);
+  // The missed-call entries the feed gave this sign-in, by conversation, until
+  // a read mark ends them (issue #2881). Every entry counts, an alert shown or
+  // not: the server holds it either way.
+  const [missedCalls, setMissedCalls] = useState(noMissedCalls);
+  const missedCallRead = useCallback((conversation: number, entry: string) => {
+    setMissedCalls((previous) => {
+      if (previous.get(conversation) !== entry) return previous;
+      const next = new Map(previous);
+      next.delete(conversation);
+      return next;
+    });
+  }, []);
   const [alerts, setAlerts] = useState<readonly NotificationAlert[]>([]);
   const latestAlerts = useRef(alerts);
   const updateAlerts = useCallback((next: readonly NotificationAlert[]) => {
@@ -252,6 +265,7 @@ export function useNotifications({
     setPreferences(api.readNotificationPreferences(origin, account));
     setChannelSettings(noChannelSettings);
     setBrowserPermission(permission());
+    setMissedCalls(noMissedCalls);
     clear();
   }, [origin, account, clear]);
 
@@ -397,13 +411,21 @@ export function useNotifications({
   useMissedCalls({
     enabled: activeDmApi !== null && preferences.policy !== 'off' && account !== 0,
     scope: `${origin}/${String(account)}`,
-    clear: () => { dismissWhere((alert) => 'call' in alert); },
+    clear: () => {
+      setMissedCalls(noMissedCalls);
+      dismissWhere((alert) => 'call' in alert);
+    },
     // A ring missed live comes from the call frame, whatever the server's
     // copy of the policy, and names no caller: the conversation is read for
     // the name the DMs show (a failed read leaves "Missed call").
     receive: (entries, live) => {
       const session = dmSession.current;
       if (session === null) return;
+      setMissedCalls((previous) => {
+        const next = new Map(previous);
+        for (const entry of entries) next.set(entry.conversation_id, missedCallAlertId(entry));
+        return next;
+      });
       for (const entry of entries) {
         if (blocked.has(entry.caller_id) || mutedDms.includes(entry.conversation_id)) continue;
         const show = (named: typeof entry) => {
@@ -633,5 +655,7 @@ export function useNotifications({
     enableNative,
     openAlert,
     clearAlerts: clear,
+    missedCalls,
+    missedCallRead,
   };
 }
