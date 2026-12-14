@@ -94,6 +94,9 @@ var principalReads = []principalRead{
 	{"store/blocks.go", "Store.PutBlock", 1, readPredicate},
 	{"store/bans.go", "managerBanTargetTx", 1, readOperatorOrMaker},
 	{"store/audience.go", "listChannelAuthors", 1, readGated},
+	// #2836: a translation waiter's own standing (enabled, not hidden, its
+	// kind), re-checked before each provider call and delivery; never served.
+	{"store/audience.go", "translationReaderStandsTx", 1, readOwnOrInternal},
 	// #1828: recheck only the removing caller’s kind under the write lock.
 	{"store/audience.go", "Store.removeMessage", 1, readOwnOrInternal},
 	// #1282: the humans who hold a message of an author that ListChannelAuthors

@@ -277,7 +277,7 @@ func guestRows() []row {
 			return post("/v0/channels", schema.CreateChannelRequest{Name: "a-channel-of-her-own"})
 		}),
 	}
-	return slices.Concat(historyRows(), rows,
+	return slices.Concat(historyRows(), rows, translationGuestRows(),
 		recoveryPublicRows(aRecoveryCodeName), recoveryQueueRows(operatorOnly), credentialManagementRefusals(operatorOnly))
 }
 

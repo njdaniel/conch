@@ -7442,6 +7442,7 @@ export const translationLanguageV1 = object<TranslationLanguageV1>({
 export interface TranslationSettingsV1 {
   enabled: boolean;
   provider_id: string;
+  provider_epoch?: number;
   locality: TranslationLocality;
   endpoint: string;
   provider_retention?: string;
@@ -7454,6 +7455,7 @@ export interface TranslationSettingsV1 {
 export const translationSettingsV1 = object<TranslationSettingsV1>({
   enabled: bool,
   provider_id: str,
+  provider_epoch: optional(int),
   locality: translationLocality,
   endpoint: str,
   provider_retention: optional(str),
@@ -7527,6 +7529,7 @@ export interface TranslationResetV1 {
   channel_id?: number;
   conversation_id?: number;
   reason: TranslationResetReason;
+  provider_epoch?: number;
 }
 
 const translationResetV1Shape = object<TranslationResetV1>({
@@ -7535,6 +7538,7 @@ const translationResetV1Shape = object<TranslationResetV1>({
   channel_id: optional(intBetween(1)),
   conversation_id: optional(intBetween(1)),
   reason: translationResetReason,
+  provider_epoch: optional(int),
 });
 
 export function translationResetV1(value: unknown, path = '$'): string[] {

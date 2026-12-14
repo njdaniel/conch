@@ -267,6 +267,19 @@ Flags for serve:
                          a warning when it is on. Any reverse proxy or tunnel in front of it,
                          trusted or not, makes it reachable: never use it on such a server.
 
+Chat translation is off unless --translate-url names a LibreTranslate endpoint
+you run (env CONCHD_TRANSLATE_URL; docs/adr/ADR-021-optional-translation-providers.md).
+Its other settings, each also read from CONCHD_TRANSLATE_<NAME>, mean nothing
+without it: --translate-api-key-file (a file holding the provider's key; never
+a flag value), --translate-locality (self_hosted; hosted stops serve until
+hosted providers ship), --translate-provider-retention (what the provider
+keeps, shown to members), --translate-max-chars (2000) and --translate-max-batch
+(16), the provider's own limits, --translate-cache-ttl (720h) and
+--translate-cache-max-bytes (268435456), --translate-concurrency (4) and
+--translate-server-rate (10 a second). Changing the provider deletes every
+member's consent and every cached translation of the old one. Translation down
+never stops chat: messages, approvals and audit work without it.
+
 Operators' authenticator secrets are kept encrypted under a host key read only
 from the environment, never a flag: CONCHD_TOTP_KEY, the base64 of 32 random
 bytes (openssl rand -base64 32). Back it up apart from the data directory: a
@@ -343,6 +356,9 @@ type serveOptions struct {
 	mode                  store.Mode
 	operatorTOTP          store.OperatorTOTP
 	operatorKeepSignIn    bool
+	// translation is the optional chat-translation provider (issue #2836);
+	// the zero value is off.
+	translation server.TranslationConfig
 }
 
 // parseServeArgs resolves the serve flags and their environment fallbacks.
@@ -475,7 +491,12 @@ func parseServeArgs(args []string) (serveOptions, error) {
 		agentUploadsDefault = v
 	}
 	agentUploads := fs.Int("agent-uploads-per-hour", agentUploadsDefault, "how many images an hour each agent may upload, when its manifest grants files.upload; 0 lets no agent upload")
+	translateFlags := registerTranslateFlags(fs)
 	if err := fs.Parse(args); err != nil {
+		return serveOptions{}, err
+	}
+	translation, err := translateFlags.resolve()
+	if err != nil {
 		return serveOptions{}, err
 	}
 	if *dataDir == "" {
@@ -587,7 +608,8 @@ func parseServeArgs(args []string) (serveOptions, error) {
 		metricsListen: *metricsListen, metricsRemote: *metricsRemote, relaxInviteLimits: *relaxInviteLimits,
 		pushWebPush: *pushWebPush, pushAllowPrivate: *pushAllowPrivate,
 		pushSubject: *pushSubject, pushMaxPerMinute: *pushMaxPerMinute, pushExpire: *pushExpire,
-		serverName: *serverName, mode: mode, operatorTOTP: operatorTOTP, operatorKeepSignIn: operatorKeepSignIn,
+		translation: translation,
+		serverName:  *serverName, mode: mode, operatorTOTP: operatorTOTP, operatorKeepSignIn: operatorKeepSignIn,
 		dataDir: *dataDir, listen: *listen, authMode: authMode, mcpTokens: mcpTokens,
 		ntfyServer: *ntfyServer, ntfyTopic: *ntfyTopic, ntfyUrgentTopic: *ntfyUrgentTopic,
 	}, nil
@@ -742,6 +764,7 @@ func runServe(args []string) error {
 		Mode:                  opts.mode,
 		OperatorTOTP:          opts.operatorTOTP,
 		Push:                  pushCfg,
+		Translation:           opts.translation,
 		Ntfy: approvals.NtfyConfig{
 			Server:         opts.ntfyServer,
 			ApprovalsTopic: opts.ntfyTopic,

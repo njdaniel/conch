@@ -3446,3 +3446,255 @@ func blockExemptMessage(ctx context.Context, q execer, messageID int64) (bool, e
 	}
 	return payload.Valid && schema.BlockExemptPayload(payload.String), nil
 }
+
+// Chat translation (issue #2836, docs/design/chat-translation.md §4.4). Every
+// read of a message for a translation is here, under the one message rule:
+// the route's sources, the admission check the worker runs before each
+// provider call, the check before each delivery, and the conditional cache
+// writes, which read the message's current revision in their own statement.
+// Nothing here is cached per reader: each call re-runs the visibility check.
+
+// TranslationSource is what the translate route needs of a message the
+// reader may see.
+type TranslationSource struct {
+	ID int64
+	// Revision is COALESCE(edited_at, created_at) in Unix milliseconds: the
+	// text this source is of.
+	Revision int64
+	Body     string
+	// Translatable is false for a removed message and for one that carries
+	// a payload (a file, an approval, any typed payload): not_translatable.
+	Translatable bool
+}
+
+// messageRevision is a message's revision as the cache keys it.
+func messageRevision(m Message) int64 {
+	if !m.EditedAt.IsZero() {
+		return m.EditedAt.UnixMilli()
+	}
+	return m.CreatedAt.UnixMilli()
+}
+
+// TranslationSources reads each of ids in channelID that reader may see now,
+// by visibleMessageTx (the one message rule, current membership and an
+// enabled principal), in one read transaction. An id missing from the answer
+// is one the reader cannot read, for whatever reason: not_found, the same
+// for all. A removed message the reader may see is there, not translatable.
+func (s *Store) TranslationSources(ctx context.Context, channelID int64, reader Reader, ids []int64) (map[int64]TranslationSource, error) {
+	out := make(map[int64]TranslationSource, len(ids))
+	err := s.withReadTx(ctx, func(tx execer) error {
+		for _, id := range ids {
+			m, err := visibleMessageTx(ctx, tx, channelID, reader, id)
+			if errors.Is(err, ErrMessageNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			out[id] = TranslationSource{ID: id, Revision: messageRevision(m), Body: m.Body, Translatable: !m.Removed && m.Payload == nil}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// withReadTx runs fn in one deferred transaction that is always rolled back:
+// every read in it sees one snapshot.
+func (s *Store) withReadTx(ctx context.Context, fn func(tx execer) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin read: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	return fn(tx)
+}
+
+// TranslationAdmission is one admission check (design §4.4, "Checks are
+// repeated where time passes"): a job's message, revision and provider, and
+// the principals waiting on it.
+type TranslationAdmission struct {
+	ChannelID, MessageID, Revision int64
+	ProviderID                     string
+	Waiters                        []int64
+}
+
+// TranslationAdmitted is the answer of an admission check.
+type TranslationAdmitted struct {
+	// Live is false when the job is to be cancelled whatever its waiters:
+	// the provider is not the job's, the server switch is off, or the
+	// message is no longer at the job's revision (edited or removed).
+	Live bool
+	// Allowed says, per waiter, whether they may still have this message
+	// translated by this provider: it is visible to them now, they are an
+	// enabled principal and, for an agent, its manifest still lets it read
+	// the channel, and their acknowledgement names this provider.
+	Allowed []bool
+	// Body is the message's text at this moment, when Live and a waiter is
+	// allowed: the text sent, so the provider never sees a revision the key
+	// does not name.
+	Body string
+}
+
+// AdmitTranslation runs the admission check in one read transaction: the
+// provider state, then each waiter's visibility, standing and consent, and
+// the message's revision as one of them reads it.
+func (s *Store) AdmitTranslation(ctx context.Context, a TranslationAdmission) (TranslationAdmitted, error) {
+	out := TranslationAdmitted{Allowed: make([]bool, len(a.Waiters))}
+	err := s.withReadTx(ctx, func(tx execer) error {
+		st, found, err := translationStateTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !found || st.ProviderID != a.ProviderID || !st.Enabled {
+			return nil
+		}
+		out.Live = true
+		seen := false
+		for i, id := range a.Waiters {
+			m, err := visibleMessageTx(ctx, tx, a.ChannelID, Reader{PrincipalID: id, Scoped: true}, a.MessageID)
+			if errors.Is(err, ErrMessageNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if m.Removed || messageRevision(m) != a.Revision || m.Payload != nil {
+				out.Live = false
+				return nil
+			}
+			ok, err := translationReaderStandsTx(ctx, tx, id, a.ChannelID)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				continue
+			}
+			ack, _, err := translationConsentTx(ctx, tx, id, a.ProviderID, false)
+			if err != nil {
+				return err
+			}
+			if !ack {
+				continue
+			}
+			out.Allowed[i] = true
+			if !seen {
+				out.Body, seen = m.Body, true
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return TranslationAdmitted{}, err
+	}
+	return out, nil
+}
+
+// translationReaderStandsTx reports whether principalID is an enabled,
+// visible principal and, for an agent, one whose manifest still lets it read
+// channelID: what channelForCaller checked at the request, asked again.
+func translationReaderStandsTx(ctx context.Context, tx execer, principalID, channelID int64) (bool, error) {
+	var kind string
+	err := tx.QueryRowContext(ctx,
+		`SELECT kind FROM principals WHERE id = ? AND disabled_at IS NULL AND hidden_at IS NULL`, principalID).Scan(&kind)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("store: check translation reader %d: %w", principalID, err)
+	}
+	if PrincipalKind(kind) == PrincipalHuman {
+		return true, nil
+	}
+	m, err := agentManifestTx(ctx, tx, principalID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return m.Allows(schema.CapabilityMessagesRead) && m.AllowsChannel(channelID, schema.ChannelPermissionRead), nil
+}
+
+// TranslationDeliverable is the check before each delivery (design §4.4): an
+// admission check for one reader, at the moment a frame is about to be
+// written.
+func (s *Store) TranslationDeliverable(ctx context.Context, principalID, channelID, messageID, revision int64, providerID string) (bool, error) {
+	got, err := s.AdmitTranslation(ctx, TranslationAdmission{ChannelID: channelID, MessageID: messageID, Revision: revision,
+		ProviderID: providerID, Waiters: []int64{principalID}})
+	if err != nil {
+		return false, err
+	}
+	return got.Live && got.Allowed[0], nil
+}
+
+// translationWriteCond is the condition of a conditional cache write: the
+// channel message is at the key's revision and not removed, and the key's
+// provider is the one configured. Its arguments are the message id, the
+// revision and the provider id.
+const translationWriteCond = `EXISTS (SELECT 1 FROM messages m
+		 WHERE m.id = ? AND COALESCE(m.edited_at, m.created_at) = ? AND NOT ` + removedCond + `)
+	 AND EXISTS (SELECT 1 FROM translation_state ts WHERE ts.id = 1 AND ts.provider_id = ?)`
+
+var errTranslationKind = errors.New("store: only channel translations are stored in this slice")
+
+// PutTranslationDetection records a detection under key (its Target is
+// ignored), conditionally: a detection that lands after an edit, a removal
+// or a provider change writes nothing and reports false.
+func (s *Store) PutTranslationDetection(ctx context.Context, key TranslationKey, d TranslationDetection, now time.Time) (bool, error) {
+	if key.Kind != schema.TranslationMessageChannel {
+		return false, errTranslationKind
+	}
+	res, err := s.db.ExecContext(ctx,
+		`INSERT INTO translation_detections (kind, message_id, revision, provider_id, source_lang, confidence, created_at, last_read_at)
+		 SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE `+translationWriteCond+`
+		 ON CONFLICT (kind, message_id, revision, provider_id) DO UPDATE SET source_lang = excluded.source_lang, confidence = excluded.confidence`,
+		string(key.Kind), key.MessageID, key.Revision, key.ProviderID, d.Lang, d.Confidence, now.UnixMilli(), now.UnixMilli(),
+		key.MessageID, key.Revision, key.ProviderID)
+	if err != nil {
+		return false, fmt.Errorf("store: record a detection: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// PutTranslationOutcome records a terminal outcome under key, replacing one
+// there (an explicit retry, or an expired record), conditionally as
+// PutTranslationDetection is: a late answer writes no row, so it cannot
+// recreate one an edit's or a removal's trigger deleted.
+func (s *Store) PutTranslationOutcome(ctx context.Context, key TranslationKey, o TranslationOutcome, now time.Time) (bool, error) {
+	if key.Kind != schema.TranslationMessageChannel {
+		return false, errTranslationKind
+	}
+	var reason, parts any
+	if o.State == schema.TranslationStateFailed {
+		reason = string(o.Reason)
+	}
+	if o.State == schema.TranslationStateTranslated {
+		raw, err := json.Marshal(o.Parts)
+		if err != nil {
+			return false, err
+		}
+		parts = string(raw)
+	}
+	var expires any
+	if !o.ExpiresAt.IsZero() {
+		expires = o.ExpiresAt.UnixMilli()
+	}
+	res, err := s.db.ExecContext(ctx,
+		`INSERT INTO translation_cache (kind, message_id, revision, target_lang, provider_id, state, reason, parts_json, expires_at, created_at, last_read_at)
+		 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE `+translationWriteCond+`
+		 ON CONFLICT (kind, message_id, revision, target_lang, provider_id) DO UPDATE SET state = excluded.state,
+		   reason = excluded.reason, parts_json = excluded.parts_json, expires_at = excluded.expires_at,
+		   created_at = excluded.created_at, last_read_at = excluded.last_read_at`,
+		string(key.Kind), key.MessageID, key.Revision, key.Target, key.ProviderID, string(o.State), reason, parts, expires,
+		now.UnixMilli(), now.UnixMilli(),
+		key.MessageID, key.Revision, key.ProviderID)
+	if err != nil {
+		return false, fmt.Errorf("store: record a translation: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}

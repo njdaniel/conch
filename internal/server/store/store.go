@@ -1503,6 +1503,14 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 ) WITHOUT ROWID`,
 		},
 	},
+	// 72 (translationMigration): chat translation (issue #2836, slice T2 of
+	// #2501, docs/design/chat-translation.md §4.1, §4.3; ADR-021). The two
+	// derived cache tables, the people's preferences and the server's
+	// provider state, and the triggers that invalidate the cache in the
+	// transaction of an edit or a removal. Every table starts empty and
+	// nothing reads them while no provider is configured. The statements are
+	// in translation_migration.go.
+	{name: "chat_translation", stmts: translationMigration},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of
