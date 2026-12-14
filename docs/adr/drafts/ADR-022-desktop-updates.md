@@ -1,6 +1,6 @@
 # Draft: ADR-022: Desktop updates: an offline-signed channel feed, a signed APT repository, and in-app installs once signed
 
-- **Status:** Draft for Nick, 2026-12-14. **Revised the same day** after the independent security review (verdict CHANGES; must-fix 1–10 addressed). **Not accepted.** It takes effect only when Nick moves it to `docs/adr/ADR-022-desktop-updates.md` and merges that PR. Until then the manual-only policy below stands, and no key, account, hosting, workflow or release changes.
+- **Status:** Draft for Nick, 2026-12-14. **Revised the same day** after the independent security review (verdict CHANGES; must-fix 1–10 addressed), and **again** after its re-review (must-fix 1–3: custody, time fields, the derivation invariant). **Not accepted.** It takes effect only when Nick moves it to `docs/adr/ADR-022-desktop-updates.md` and merges that PR. Until then the manual-only policy below stands, and no key, account, hosting, workflow or release changes.
 - **Goes in its own PR,** separate from the design document, so Nick reviews the ADR text on its own.
 - **Decider:** Nick (Tier-H). Releases, keys, purchases, new dependencies and schema versions are his (ADR-000; CLAUDE.md).
 - **Proposal:** #2896, under the epic #2895 (Nick's request of 2026-12-14).
@@ -51,15 +51,26 @@ The PR that accepts this ADR adds a header note to each of those documents point
      - (b) each signature needs Nick's physical act at the moment of signing;
      - (c) the signing step runs code agents cannot modify and shows Nick what he signs.
 
-     The design meets it with a separate `conch-sign` OS account, used by Nick only in his own terminal (with no passwordless `sudo` for the agents' account), and optionally touch-to-sign tokens.
-   - **Agent deny rules** cover the signing tool and the key paths.
+   - **How custody is met is Nick's choice** (design Q2). On his workstation the account agents run as has routes to root (`sudo`, `docker`, `libvirt`), so a separate software-key account there does **not** meet (a). Software keys are acceptable only where that account has no route to root: not in `sudo`, `docker`, `libvirt`, `lxd` or `disk`, and no root-capable password typed where it can observe.
+   - **Recommended: hardware touch tokens for all four keys** (feed primary and backup, both APT keys), on at least two tokens, one kept off-site.
+     - Each signature is a physical touch.
+     - Signing is entered at a console login, never `su` from a desktop terminal.
+     - No secret is ever passed on a command line.
+   - **The residual, stated plainly:** no key can be copied and nothing is signed without Nick, but a rooted workstation can still change what he signs at a ceremony. He therefore compares the `checksums.txt` digest **on a second device** (his phone) against the public release page before touching. A dedicated offline signing device, or agents running as their own account with no route to root, are the stronger alternatives.
+   - **Agent deny rules** cover the signing tool and its paths, as a second line only.
+   - **`update-sign` is installed from the commit hash** Nick reads on the merged PR. Its changes are Nick's own merges.
    - **Three steps:**
      - `update-prepare`: network, no key; an agent may run it. It re-verifies attestations, checksums and release evidence.
-     - `update-sign`: no network; Nick only. It re-derives the signed content from `checksums.txt` and shows its digest, which Nick compares with the GitHub release page.
+     - `update-sign`: no network; Nick only. It obeys the **derivation invariant**: every byte it signs is derived by itself from three sources, and nothing the bundle supplies is signed. The sources are:
+       - release files whose hashes are in the `checksums.txt` Nick compared (the `.deb`'s own control fields, `update-manifest.json`'s versions and server lists);
+       - its own ledger of earlier signed content;
+       - its own clock.
+
+       It copies its inputs into its own storage and follows no symlinks. It sets every time field (`issued_at`, `expires_at`, `Date`, `Valid-Until`) itself, strictly greater than its ledger's last value, so a refresh needs no bundle.
      - `update-publish`: no key; it deploys atomically.
    - **Signing is the channel promotion.** An unsigned release stays a manual download.
    - **The keys:**
-     - a primary and a co-equal backup feed key, each encrypted under its own passphrase, the backup proven once at the ceremony;
+     - a primary and a co-equal backup feed key, on separate tokens, the backup proven once at the ceremony;
      - two APT keys.
 
      All the public halves are compiled into the app or shipped in the package from the first release.
@@ -70,14 +81,15 @@ The PR that accepts this ADR adds a header note to each of those documents point
    - **parsing:** strict, rejecting integers above 2^53−1;
    - **matching:** `component`, `channel` and `platform` match;
    - **lifetime:** at most a compiled-in 45 days; not expired; `issued_at` no more than 5 minutes ahead of the local clock;
-   - **monotonic `issued_at`:** not below the highest accepted, and not below the app's build time;
+   - **monotonic `issued_at`:** not below the highest accepted, not below the app's build time, and an equal timestamp only with the same feed hash. A clock a day behind the stored value is reported as "check your clock" and never lowers the stored state;
+   - **the signature list:** capped in size and count;
    - **version:** a candidate strictly newer than the running version;
    - **the file:** its size and SHA-256;
    - **the platform signature:** the signer identity pinned, and the embedded version equal to the feed's.
 
-   **At install time** the staged entry must still be in the newest accepted, unexpired feed, and the file is re-hashed and its signature re-checked immediately before it runs. **Withdrawal** is a newer feed without the entry, and it deletes the staged file. A failed check installs nothing and is reported as "unknown", never "up to date".
+   **At install time** the staged entry must still be in the newest accepted, unexpired feed, and the file is re-hashed and its signature re-checked immediately before it runs. If the re-fetch fails, nothing installs. **Withdrawal** is a newer feed without the entry, and it deletes the staged file. A failed check installs nothing and is reported as "unknown", never "up to date".
 
-   The update cache and its state live in a fixed private per-user location, never in a `--user-data-dir`. With a shared data root the app notifies but never downloads or installs.
+   The update cache and its state live in a fixed private per-user location, never in a `--user-data-dir`, under one updater lock across instances. With a shared data root the app notifies but never downloads or installs.
 
 5. **In-house, not `electron-updater`.** The updater is a small module in `desktop/main/updates/`. Its IPC takes verbs only, and main builds every URL and path. `electron-updater` is not adopted: its metadata is unsigned, it has no replay or expiry protection, and it would be the first runtime package shipped from `node_modules` (`desktop/deps-allowlist.txt`). For the macOS install step, Electron's built-in `autoUpdater` may be used behind the feed check if #2899 shows it fits. That adds no new dependency. Any local feed server it needs binds `127.0.0.1` only, with a random port and a single-use path.
 
@@ -114,7 +126,7 @@ The PR that accepts this ADR adds a header note to each of those documents point
 
 - Accepting this ADR, and the `UpdateFeed` schema type.
 - The namespace commitment (Decision 12).
-- The custody set-up (the `conch-sign` account, optionally touch tokens) and the key ceremony: two feed keys, two APT keys, the backup proven.
+- The custody choice and set-up (recommended: touch tokens for all four keys, about USD 110 to 220, not checked) and the key ceremony: two feed keys, two APT keys, the backup proven.
 - The agent deny rules in settings.
 - The hosting account and its scoped credential. The recommendation is Cloudflare Pages at `updates.conchvoice.com`, preferably under a dedicated Cloudflare account because Pages tokens are account-wide (not checked).
 - Windows signing enrollment. The recommendation is Azure Artifact Signing Basic at USD 119.88 a year (`docs/design/windows-signing.md`, prices of 2026-11-12).
@@ -127,13 +139,13 @@ The PR that accepts this ADR adds a header note to each of those documents point
 - **Convenience.** On Linux, after one verified install, updates arrive through `apt` with the system's own updates. On Windows and macOS, after signing, through "Restart to update". After a server upgrade, testers are told which desktop matches it.
 - **Steps for Nick:**
   - one `update-sign` per release, plus a re-sign every 14 days for APT;
-  - his passphrase or touch each time;
-  - comparing one digest with the release page.
+  - a token touch each time, at a console login;
+  - comparing one digest on his phone with the release page.
 
   A release he does not sign is not offered to installed apps. A missed APT re-sign makes `apt update` report an error after 45 days; the expiry watch exists to prevent that.
 - **New things to keep:**
   - four keys, their backups and the rotation procedure;
-  - the `conch-sign` account;
+  - the tokens and the signing ledger;
   - a hosting project;
   - the `UpdateFeed` type;
   - the updater module;
@@ -146,7 +158,7 @@ The PR that accepts this ADR adds a header note to each of those documents point
 ## Alternatives considered
 
 - **Keep manual only.** Safe, but every server upgrade costs every tester a manual reinstall, against Nick's 2026-12-14 goal.
-- **Key files in Nick's home directory, used by a script agents can run.** Rejected after the security review: it falls to a compromised agent session, which is the same threat by another route.
+- **Key files in Nick's home directory, or in a separate account on the same workstation.** Rejected after the security review and its re-review: the agents' account has routes to root there, so both fall to a compromised agent session, which is the same threat by another route.
 - **A delegated online key in the `release` environment** (an offline root signing a 90-day key for CI). Fully automatic, but a compromised GitHub account could push a signed, installable update until the delegation expires. Revisit if per-release signing becomes the bottleneck.
 - **A server-selected update target.** Rejected: the server's version is unauthenticated, so it could hide updates. It only annotates (Decision 7).
 - **`electron-updater`.** Decision 5.
