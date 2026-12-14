@@ -342,6 +342,10 @@ type RoleChangeResult struct {
 	// Changed is false when the target already held the requested role and
 	// owner mark: nothing was written and no audit row was appended.
 	Changed bool
+	// PushCredentialsRevoked are the credentials a promotion revoked because
+	// they held a push registration (issue #2875), for the caller to close
+	// their sockets. They are counted in CredentialsRevoked too.
+	PushCredentialsRevoked []int64
 }
 
 // SetRole sets targetID's role and owner mark in one IMMEDIATE transaction
@@ -359,6 +363,11 @@ type RoleChangeResult struct {
 //   - Setting the owner mark revokes every live credential and every bound hook
 //     of targetID, and closes its open sign-in, reset, enrollment and device
 //     links.
+//   - Promoting a member to operator revokes every credential of targetID
+//     that has ever held a push registration and ends every registration
+//     targetID still has (issue #2875), each audited: a member's bearer kept
+//     on a phone for wakes must not go on as an operator's. Their other
+//     credentials stand. A demotion restores none of it.
 //   - Demoting an operator to member revokes their kept and setup-scoped
 //     credentials and spends their unredeemed setup tokens (issue #2440).
 //   - Demoting an operator to member closes the open invite links and sign-in
@@ -466,10 +475,19 @@ func setRoleTx(ctx context.Context, tx execer, actor string, actorID, targetID i
 	}
 
 	var invitesClosed, credsRevoked, hooksRevoked int
-	if !target.Owner && wantOwner {
-		if credsRevoked, err = revokePrincipalCredentialsTx(ctx, tx, actor, targetID, "owner mark set", SessionEndedByRevocation, now, runs); err != nil {
+	var pushRevoked []int64
+	if target.Role == RoleMember && role == RoleOperator {
+		if pushRevoked, err = endPromotedPushTx(ctx, tx, actor, targetID, now, runs); err != nil {
 			return RoleChangeResult{}, err
 		}
+		credsRevoked += len(pushRevoked)
+	}
+	if !target.Owner && wantOwner {
+		n, err := revokePrincipalCredentialsTx(ctx, tx, actor, targetID, "owner mark set", SessionEndedByRevocation, now, runs)
+		if err != nil {
+			return RoleChangeResult{}, err
+		}
+		credsRevoked += n
 		if hooksRevoked, err = revokePrincipalHooksTx(ctx, tx, actor, targetID, "owner mark set", now); err != nil {
 			return RoleChangeResult{}, err
 		}
@@ -520,6 +538,7 @@ func setRoleTx(ctx context.Context, tx execer, actor string, actorID, targetID i
 	if err != nil {
 		return RoleChangeResult{}, err
 	}
+	out.PushCredentialsRevoked = pushRevoked
 	if target.Role == RoleOperator && role == RoleMember {
 		// A demotion ends none of what the operator issued to others
 		// (ADR-014 O13, issue #1024): the answer lists it, read in this

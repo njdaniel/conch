@@ -1,0 +1,29 @@
+{
+  "summaries": [
+    {
+      "schema": "conch.notification_summary.v2",
+      "context": {
+        "kind": "direct",
+        "conversation_id": 12
+      },
+      "message_id": 4310,
+      "posted_at": "2026-11-19T09:14:30.000Z",
+      "kind": "direct",
+      "author_id": 5,
+      "author_name": "Grace"
+    }
+  ],
+  "missed_calls": [
+    {
+      "schema": "conch.missed_call_notification.v1",
+      "call_id": "k3Vd9QmTz0Lp7XwR2aNcYb",
+      "revision": 2,
+      "conversation_id": 12,
+      "caller_id": 5,
+      "caller_name": "Grace",
+      "missed_at": "2026-11-19T09:15:10.000Z"
+    }
+  ],
+  "cursor": "pf_Wn4-7RkQ",
+  "more": false
+}

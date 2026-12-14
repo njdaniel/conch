@@ -34,7 +34,7 @@ func TestClaimAdminActionRunOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, res, err := f.s.CastMemberDecision(ctx, a.ID, f.owner.ID, "run", "ok"); err != nil || res == nil {
+	if _, res, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), a.ID, f.owner.ID, "run", "ok"); err != nil || res == nil {
 		t.Fatalf("owner's decision: %v, %v", res, err)
 	}
 	var wg sync.WaitGroup

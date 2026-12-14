@@ -692,6 +692,9 @@ var TSTypes = []TSType{
 	{Value: PersonStreamHelloV1{}, Family: "person-stream-hello-v1", Schema: PersonStreamHelloSchemaV1},
 	{Value: NotificationSummaryV2{}, Family: "notification-summary-v2", Schema: NotificationSummarySchemaV2},
 	{Value: ListPendingNotificationsResponseV2{}, Family: "list-pending-notifications-response-v2"},
+	// Missed calls in the v2 feed (issue #2240): an optional list beside
+	// the summaries.
+	{Value: MissedCallNotificationV1{}, Family: "missed-call-notification-v1", Schema: MissedCallNotificationSchemaV1},
 	// Personal blocks (issue #1832, docs/design/blocks.md): one entry, the
 	// caller's list, and the events signal that their list changed.
 	{Value: BlockV1{}, Family: "block-v1"},

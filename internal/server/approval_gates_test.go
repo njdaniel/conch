@@ -71,6 +71,19 @@ var gateRows = []gateRow{
 	},
 }
 
+// ownDecidingCredential is a context naming a credential of id's that no
+// one else issued (the host's), as a member decision must name one
+// (store.ErrNoDecidingCredential).
+func ownDecidingCredential(t *testing.T, d *doorFixture, id int64) context.Context {
+	t.Helper()
+	ctx := context.Background()
+	cred, _, err := d.srv.store.CreateCredential(ctx, "system", id, "own", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store.WithDecidingCredential(ctx, cred.ID, time.Now)
+}
+
 // TestGatedApprovalSelfDecisionRefused is the behavioural test of §3.9,
 // table-driven over every registered gate: the requester as decider gets
 // ErrSelfDecision, a decider without the gate's permission gets
@@ -96,7 +109,7 @@ func TestGatedApprovalSelfDecisionRefused(t *testing.T) {
 	arms := []arm{
 		{name: "the requester", want: store.ErrSelfDecision, run: func(t *testing.T, d *doorFixture, _ gateRow, rita store.Principal, id int64) error {
 			d.setRequester(t, id, rita.ID)
-			_, _, err := d.srv.store.CastMemberDecision(ctx, id, rita.ID, "run", "mine")
+			_, _, err := d.srv.store.CastMemberDecision(ownDecidingCredential(t, d, rita.ID), id, rita.ID, "run", "mine")
 			return err
 		}},
 		{name: "a decider without the permission", want: store.ErrDecisionNeedsPermission, run: func(t *testing.T, d *doorFixture, row gateRow, rita store.Principal, id int64) error {
@@ -104,7 +117,7 @@ func TestGatedApprovalSelfDecisionRefused(t *testing.T) {
 			if held, err := d.srv.store.Permitted(ctx, rita.ID, row.perm); err != nil || held {
 				t.Fatalf("rita holds %s = %v, %v after the cut; want not", row.perm, held, err)
 			}
-			_, _, err := d.srv.store.CastMemberDecision(ctx, id, rita.ID, "run", "x")
+			_, _, err := d.srv.store.CastMemberDecision(ownDecidingCredential(t, d, rita.ID), id, rita.ID, "run", "x")
 			return err
 		}},
 		{name: "an act-as credential from a lesser issuer", want: store.ErrActAsDecision, run: func(t *testing.T, d *doorFixture, _ gateRow, rita store.Principal, id int64) error {
@@ -120,7 +133,7 @@ func TestGatedApprovalSelfDecisionRefused(t *testing.T) {
 			return err
 		}},
 		{name: "an owner", run: func(t *testing.T, d *doorFixture, _ gateRow, _ store.Principal, id int64) error {
-			_, res, err := d.srv.store.CastMemberDecision(ctx, id, d.root.ID, "run", "x")
+			_, res, err := d.srv.store.CastMemberDecision(ownDecidingCredential(t, d, d.root.ID), id, d.root.ID, "run", "x")
 			if err == nil && res == nil {
 				t.Fatal("the owner's decision did not resolve")
 			}
@@ -128,7 +141,7 @@ func TestGatedApprovalSelfDecisionRefused(t *testing.T) {
 		}},
 		{name: "an owner who is the requester", run: func(t *testing.T, d *doorFixture, _ gateRow, _ store.Principal, id int64) error {
 			d.setRequester(t, id, d.root.ID)
-			_, res, err := d.srv.store.CastMemberDecision(ctx, id, d.root.ID, "run", "x")
+			_, res, err := d.srv.store.CastMemberDecision(ownDecidingCredential(t, d, d.root.ID), id, d.root.ID, "run", "x")
 			if err == nil && res == nil {
 				t.Fatal("the owner's decision did not resolve")
 			}
