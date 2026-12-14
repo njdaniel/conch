@@ -1511,6 +1511,16 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// nothing reads them while no provider is configured. The statements are
 	// in translation_migration.go.
 	{name: "chat_translation", stmts: translationMigration},
+	// 73: when each reader last marked a conversation read (issue #2240,
+	// docs/design/direct-messages.md §2.1). updated_at stays the time
+	// last_read_id last moved, as DMReadStateV1 reports it; read_at moves on
+	// every mark, even one that changes nothing, and ends a missed-call entry
+	// (missedCallPendingSQL) in an empty or fully read conversation. Existing
+	// marks start at their updated_at.
+	{name: "dm_read_marks_read_at", stmts: []string{
+		`ALTER TABLE dm_read_marks ADD COLUMN read_at INTEGER NOT NULL DEFAULT 0`,
+		`UPDATE dm_read_marks SET read_at = updated_at`,
+	}},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

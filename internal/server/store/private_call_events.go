@@ -11,10 +11,16 @@ import (
 
 // PrivateCallUpdate identifies a committed revision to be offered to the
 // two participants. Delivery must load and authorize the revision again.
+// State and ConversationID are the revision's own, so that the server can
+// queue the one push wake of a missed call (issue #2240) without a read;
+// a revision is committed once, so a missed attempt gives one update in that
+// state.
 type PrivateCallUpdate struct {
 	ID                 string
 	Revision           int64
 	CallerID, CalleeID int64
+	ConversationID     int64
+	State              schema.PrivateCallState
 }
 
 // OnPrivateCallUpdate installs the post-commit callback. Set it before using
@@ -44,7 +50,10 @@ func (s *Store) withPrivateCallTx(ctx context.Context, fn func(execer) error) er
 
 func recordPrivateCallUpdate(tx execer, c privateCall) {
 	if tx, ok := tx.(*privateCallTx); ok {
-		tx.updates = append(tx.updates, PrivateCallUpdate{c.ID, c.Revision, c.CallerID, c.CalleeID})
+		tx.updates = append(tx.updates, PrivateCallUpdate{
+			ID: c.ID, Revision: c.Revision, CallerID: c.CallerID, CalleeID: c.CalleeID,
+			ConversationID: c.ConversationID, State: c.State,
+		})
 	}
 }
 
