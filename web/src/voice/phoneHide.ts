@@ -14,21 +14,23 @@ export const hiddenMuteStripNote = 'Muted when you left. Unmute to talk.';
 
 // The microphone's phone is a touch device, told two ways, either enough:
 //   - a touch-only device, however wide it is held;
-//   - a touch screen in a narrow window: some phone browsers misreport hover
-//     or the pointer (older Android Chrome and OEM builds, Firefox for
-//     Android with a stylus), and must not fail open.
-// A mouse-only narrow desktop window is neither (it has no touch points), so
-// it is not muted on every tab switch. The camera's phone (phone.ts) counts
-// any narrow window.
+//   - touch points on a small screen (its short side under 700 px): some
+//     phone browsers misreport hover or the pointer (older Android Chrome
+//     and OEM builds, Firefox for Android with a stylus), and must not fail
+//     open. The screen, not the window, so that a phone in landscape or
+//     asking for the desktop site still counts.
+// A mouse-only narrow desktop window is neither (it has no touch points, and
+// a desktop screen is wider), so it is not muted on every tab switch. The
+// camera's phone (phone.ts) counts any narrow window.
 const touchOnly = '(pointer: coarse) and (hover: none)';
-const narrow = '(max-width: 699px)';
+const smallScreen = 700;
 
 // onTouchPhone is whether the microphone's phone rule applies now. False
 // where there is no matchMedia (jsdom).
 export function onTouchPhone(): boolean {
   if (typeof window.matchMedia !== 'function') return false;
   if (window.matchMedia(touchOnly).matches) return true;
-  return navigator.maxTouchPoints > 0 && window.matchMedia(narrow).matches;
+  return navigator.maxTouchPoints > 0 && Math.min(window.screen.width, window.screen.height) < smallScreen;
 }
 
 // pageHiddenOnTouchPhone is whether the page is hidden and the microphone's

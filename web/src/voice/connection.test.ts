@@ -3940,6 +3940,24 @@ describe('the open microphone, the page hidden on a phone', () => {
     expect(t.client.snapshot()).toMatchObject({ muted: false, mutedOnHide: false });
   });
 
+  // A renewal makes a new connection; the hide that is over does not mute it.
+  it.each([
+    ['shown, then unmuted', true],
+    ['unmuted with no shown event: the click proves the page is in sight', false],
+  ])('a hide that is over does not mute a new connection: %s', async (_what, shown) => {
+    const { t } = await speaking(setup([okSession(), okSession()]));
+    t.client.muteHidden();
+    if (shown) t.client.pageShown();
+    t.client.setMuted(false);
+    t.rooms[0]?.events?.onDisconnected('room_deleted');
+    await settle();
+    t.clock.advance(1000);
+    await settle();
+    expect(t.rooms).toHaveLength(2);
+    await loud(t, t.rooms[1]);
+    expect(t.client.snapshot()).toMatchObject({ phase: 'connected', muted: false, mutedOnHide: false, transmitting: true });
+  });
+
   it('Use microphone while hidden, from watch only, is muted', async () => {
     const t = setup();
     t.client.setMode('open');

@@ -2104,6 +2104,9 @@ export class VoiceClient {
   }
 
   setMuted(muted: boolean): void {
+    // An unmute is the person's click, which proves the page is in sight:
+    // the hide is over even if its shown event never came (issue #2877).
+    if (!muted) this.hiddenOnPhone = false;
     if (muted) {
       this.localSpeaking = false;
       this.transmittingNow = false;

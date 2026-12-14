@@ -808,13 +808,16 @@ describe('a hidden page', () => {
     });
 
     // A phone browser that misreports hover and the pointer (security
-    // review of #2885): its touch points in a narrow window are enough.
-    it('on a narrow touch screen that says hover and a fine pointer mutes it', async () => {
+    // review of #2885): its touch points on a small screen are enough, held
+    // in landscape too.
+    it('on a phone in landscape that says hover and a fine pointer mutes it', async () => {
       vi.stubGlobal(
         'matchMedia',
-        vi.fn((query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined })),
+        vi.fn(() => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined })),
       );
       Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, get: () => 5 });
+      Object.defineProperty(window.screen, 'width', { configurable: true, get: () => 844 });
+      Object.defineProperty(window.screen, 'height', { configurable: true, get: () => 390 });
       try {
         const { view, sending, loud } = await openMic();
         visibility('hidden');
@@ -823,6 +826,8 @@ describe('a hidden page', () => {
         expect(sending).toEqual([]);
       } finally {
         Reflect.deleteProperty(navigator, 'maxTouchPoints');
+        Reflect.deleteProperty(window.screen, 'width');
+        Reflect.deleteProperty(window.screen, 'height');
       }
     });
 

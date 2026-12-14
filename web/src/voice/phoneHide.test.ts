@@ -47,18 +47,30 @@ describe('onPhoneHide', () => {
     function touchPoints(n: number) {
       Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, get: () => n });
     }
+    // The screen, width by height, as the device is held.
+    function screenOf(width: number, height: number) {
+      Object.defineProperty(window.screen, 'width', { configurable: true, get: () => width });
+      Object.defineProperty(window.screen, 'height', { configurable: true, get: () => height });
+    }
     afterEach(() => {
       Reflect.deleteProperty(navigator, 'maxTouchPoints');
+      Reflect.deleteProperty(window.screen, 'width');
+      Reflect.deleteProperty(window.screen, 'height');
     });
 
+    // Each row: what matchMedia matches, touch points, the screen, whether it mutes.
     it.each([
-      ['a touch-only device, wide', ['(pointer: coarse) and (hover: none)'], 5, true],
-      ['touch points in a narrow window that says hover and a fine pointer', ['(max-width: 699px)'], 5, true],
-      ['a mouse-only narrow desktop window', ['(max-width: 699px)'], 0, false],
-      ['touch points in a wide window that says hover', [], 10, false],
-    ] as const)('%s: %s', (_what, matching, points, mutes) => {
+      ['a touch-only device on a tablet screen', ['(pointer: coarse) and (hover: none)'], 5, [1024, 1366], true],
+      ['a phone that says hover and a fine pointer, upright', [], 5, [390, 844], true],
+      ['a phone that says hover and a fine pointer, in landscape', [], 5, [844, 390], true],
+      ['a phone asking for the desktop site (a wide window)', ['(min-width: 980px)'], 5, [412, 915], true],
+      ['a mouse-only narrow desktop window', ['(max-width: 699px)'], 0, [1920, 1080], false],
+      ['a mouse-only small screen', [], 0, [390, 844], false],
+      ['a touch laptop that says hover, in a narrow window', ['(max-width: 699px)'], 10, [1920, 1080], false],
+    ] as const)('%s', (_what, matching, points, [width, height], mutes) => {
       media(...matching);
       touchPoints(points);
+      screenOf(width, height);
       const hidden = vi.fn();
       const stop = onPhoneHide(hidden, { touch: true });
       visibility('hidden');
