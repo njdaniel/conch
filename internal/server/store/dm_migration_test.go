@@ -44,7 +44,7 @@ var wantDMTables = []string{
 // dmDropStatements removes objects added by migration 53 and later, children before parents,
 // for tests that exercise migrations from a database older than version 53.
 var dmDropStatements = []string{
-	"ALTER TABLE pending_logins DROP COLUMN keep_client", // migration 73 (issue #2856)
+	"ALTER TABLE pending_logins DROP COLUMN keep_client", // migration 74 (issue #2856)
 	"DROP TRIGGER translation_dm_removal",                // migration 72 (issue #2836)
 	"DROP TRIGGER translation_dm_edit",                   // migration 72
 	"DROP TRIGGER translation_channel_removal",           // migration 72

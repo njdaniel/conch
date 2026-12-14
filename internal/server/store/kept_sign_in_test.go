@@ -323,7 +323,7 @@ func TestKeptOperatorSignInCannotRotate(t *testing.T) {
 	}
 }
 
-// TestKeptSignInClientMigration is migration 73 on a database that holds
+// TestKeptSignInClientMigration is migration 74 on a database that holds
 // pending logins from before it: an in-flight opt-in, which only the desktop
 // could make then, is backfilled as the desktop's and completes with the
 // desktop's 30 and 14 days; a pending login without one stays ordinary.

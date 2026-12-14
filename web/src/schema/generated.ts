@@ -6764,15 +6764,40 @@ export const notificationSummaryV2 = object<NotificationSummaryV2>({
   text: optional(str),
 });
 
+// schema.MissedCallNotificationV1
+export const missedCallNotificationV1Schema = 'conch.missed_call_notification.v1';
+
+export interface MissedCallNotificationV1 {
+  schema: typeof missedCallNotificationV1Schema;
+  call_id: string;
+  revision: number;
+  conversation_id: number;
+  caller_id: number;
+  caller_name?: string;
+  missed_at: string;
+}
+
+export const missedCallNotificationV1 = object<MissedCallNotificationV1>({
+  schema: vocab<typeof missedCallNotificationV1Schema>({ [missedCallNotificationV1Schema]: true }),
+  call_id: str,
+  revision: int,
+  conversation_id: int,
+  caller_id: int,
+  caller_name: optional(str),
+  missed_at: timestamp,
+});
+
 // schema.ListPendingNotificationsResponseV2
 export interface ListPendingNotificationsResponseV2 {
   summaries: NotificationSummaryV2[];
+  missed_calls?: MissedCallNotificationV1[];
   cursor?: string;
   more: boolean;
 }
 
 export const listPendingNotificationsResponseV2 = object<ListPendingNotificationsResponseV2>({
   summaries: array(notificationSummaryV2),
+  missed_calls: optional(array(missedCallNotificationV1)),
   cursor: optional(str),
   more: bool,
 });
