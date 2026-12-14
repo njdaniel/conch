@@ -9,16 +9,21 @@ import android.os.PowerManager
 import com.conchspike.push.core.Answer
 import com.conchspike.push.core.DrainEnd
 import com.conchspike.push.core.EndpointStep
+import com.conchspike.push.core.EnrolPort
+import com.conchspike.push.core.Enrolled
 import com.conchspike.push.core.FetchResult
 import com.conchspike.push.core.Gate
 import com.conchspike.push.core.Generic
 import com.conchspike.push.core.LiveProfile
 import com.conchspike.push.core.Recognition
+import com.conchspike.push.core.Registered
 import com.conchspike.push.core.Rendered
+import com.conchspike.push.core.Reply
 import com.conchspike.push.core.SweepGate
 import com.conchspike.push.core.SweepPort
 import com.conchspike.push.core.answerOf
 import com.conchspike.push.core.endpointStep
+import com.conchspike.push.core.enrol
 import com.conchspike.push.core.errorCode
 import com.conchspike.push.core.mayKeep
 import com.conchspike.push.core.originOk
@@ -52,14 +57,28 @@ import org.unifiedpush.android.connector.data.PushMessage
 // One profile at a time: the spike signs in to one server and account. The
 // core (push/core) is written for many; the store holds one.
 //
-// The kept sign-in exists only while notifications are on or being turned on
-// (state pending or on). Every terminal failure (no distributor, the
-// distributor or the server refusing, the distributor dropping the app)
-// deletes it, as sign-out and a 401 do.
+// A sign-in being turned on is held in memory only (pending, below), never
+// in the store, until its first registration has answered 2xx and a whoami
+// asked with the same bearer says it is a member's (core enrol; #2875
+// revokes at promotion every credential that ever held a registration, so a
+// bearer kept without one would survive a promotion). A process that dies
+// before then keeps nothing; the person turns notifications on again.
+//
+// So the kept sign-in exists only once notifications are on, and while a
+// kept one registers again (refresh: state pending, a bearer that has held a
+// registration). Every terminal failure (no distributor, the distributor or
+// the server refusing, the distributor dropping the app) deletes it, as
+// sign-out and a 401 do; a failure while turning on keeps nothing to delete.
 object PushController {
   private val executor = Executors.newSingleThreadScheduledExecutor()
   private val main = Handler(Looper.getMainLooper())
   private val gate = SweepGate()
+
+  // The sign-in being turned on, not yet registered: memory only, read and
+  // written on the push thread only. failure is the last turn-on's failure,
+  // for status (state failed and its reason; no credential).
+  private var pending: Profile? = null
+  private var failure: String? = null
 
   // Told of a state change, for the app's settings screen (ConchPushModule).
   @Volatile var listener: ((state: String, reason: String?) -> Unit)? = null
@@ -99,14 +118,16 @@ object PushController {
 
   // ---- turning notifications on
 
-  // enable keeps the sign-in, moves the feed cursor to now, picks the
-  // distributor and asks it for an endpoint; the registration with conchd
-  // follows in onNewEndpoint. done gets, once, "pending", "no_distributor",
-  // "refused_role" or "refused".
+  // enable holds the sign-in in memory (pending), picks the distributor and
+  // asks it for an endpoint; the registration with conchd, the whoami check
+  // and only then the store's write follow in onNewEndpoint (enrolPending).
+  // done gets, once, "pending", "no_distributor", "refused_role" or
+  // "refused".
   //
-  // role is from a whoami JavaScript made just before: only a member's
-  // sign-in is kept, and a missing role is refused. This is the persistence
-  // boundary's own check (PushStore.save checks again).
+  // role is from a whoami JavaScript made just before: a missing or
+  // non-member role is refused here, before anything is asked of the
+  // distributor. It is checked again after the registration, with the
+  // bearer itself (core enrol), and PushStore.save checks it a third time.
   fun enable(
     ctx: Context,
     activity: Activity?,
@@ -135,33 +156,33 @@ object PushController {
         answer("refused")
         return@run
       }
-      var p = store.profile()
-      if (p != null && (p.origin != origin || p.principalId != principalId)) {
-        // Another server or account: the old one is retired first, so its
-        // registration never wakes this phone for the new one.
-        retire(app, store, p, deleteRemote = true)
-        p = null
-      }
+      // A kept sign-in, for this account or another, is retired first, its
+      // registration deleted with its own bearer: the new bearer goes through
+      // the whole first registration, and another account's registration
+      // never wakes this phone for the new one. An earlier turn-on still
+      // waiting is dropped.
+      store.profile()?.let { retire(app, store, it, deleteRemote = true) }
+      dropPending(app)
+      failure = null
       val fresh =
-        p?.copy(bearer = bearer, name = name, vapid = vapid, quiet = quiet, state = "pending", reason = null)
-          ?: Profile(
-            key = UUID.randomUUID().toString(),
-            instance = INSTANCE_PREFIX + UUID.randomUUID().toString(),
-            origin = origin,
-            principalId = principalId,
-            name = name,
-            role = role ?: "",
-            bearer = bearer,
-            registrationId = null,
-            fingerprint = null,
-            cursor = null,
-            quiet = quiet,
-            vapid = vapid,
-            state = "pending",
-            reason = null,
-          )
-      store.save(fresh)
-      if (fresh.cursor == null) primeCursor(app, store)
+        Profile(
+          key = UUID.randomUUID().toString(),
+          instance = INSTANCE_PREFIX + UUID.randomUUID().toString(),
+          origin = origin,
+          principalId = principalId,
+          name = name,
+          role = role ?: "",
+          bearer = bearer,
+          registrationId = null,
+          fingerprint = null,
+          cursor = null,
+          quiet = quiet,
+          vapid = vapid,
+          state = "pending",
+          reason = null,
+        )
+      // Memory only: nothing is written until enrolPending keeps it.
+      pending = fresh
       // From here the answer comes from the main thread.
       handedOff.set(true)
       main.post {
@@ -170,12 +191,12 @@ object PushController {
             UnifiedPush.register(app, fresh.instance, MESSAGE_FOR_DISTRIBUTOR, vapid)
             answer("pending")
           } catch (e: Exception) {
-            run { terminal(app, store, "vapid") }
+            run { pendingFailed(app, fresh, "vapid") }
             answer("refused")
           }
         }
         val none = {
-          run { terminal(app, store, "no_distributor") }
+          run { pendingFailed(app, fresh, "no_distributor") }
           answer("no_distributor")
         }
         try {
@@ -201,7 +222,8 @@ object PushController {
   }
 
   // primeCursor moves the cursor past what is already pending, showing
-  // nothing: turning notifications on is not a burst of old alerts.
+  // nothing: turning notifications on is not a burst of old alerts. It runs
+  // on the kept profile, right after enrolPending keeps it.
   private fun primeCursor(ctx: Context, store: PushStore) {
     repeat(PRIME_ROUNDS) {
       val p = store.profile() ?: return
@@ -223,11 +245,41 @@ object PushController {
     emit("failed", reason)
   }
 
+  // dropPending forgets a turn-on still waiting, and tells the distributor to
+  // drop its instance. It holds no registration (enrolPending either keeps it
+  // or deletes the one it made), so there is nothing on the server to end.
+  private fun dropPending(ctx: Context) {
+    val p = pending ?: return
+    pending = null
+    try {
+      UnifiedPush.unregister(ctx, p.instance)
+    } catch (e: Exception) {
+      // No distributor left to tell: nothing to undo.
+    }
+  }
+
+  // pendingFailed ends the turn-on p, if it is still the one waiting: nothing
+  // was kept, so nothing is deleted from the store.
+  private fun pendingFailed(ctx: Context, p: Profile, reason: String) {
+    if (pending?.instance != p.instance) return
+    dropPending(ctx)
+    failure = reason
+    emit("failed", reason)
+  }
+
   // ---- the distributor's events (ConchPushService)
 
   fun onNewEndpoint(ctx: Context, endpoint: PushEndpoint, instance: String) = run {
     val app = ctx.applicationContext
     val store = PushStore(app)
+    val waiting = pending
+    if (waiting != null && waiting.instance == instance) {
+      enrolPending(app, store, waiting, endpoint)
+      return@run
+    }
+    // A kept profile: its bearer has held a registration already, so the
+    // server ends it at a promotion; a rotation or a registration made again
+    // (refresh) uses it as kept.
     val p = store.profile()
     if (p == null || p.instance != instance) {
       // An instance this phone no longer uses: let the distributor drop it.
@@ -278,11 +330,64 @@ object PushController {
     }
   }
 
+  // enrolPending makes the first registration of the turn-on p (core enrol):
+  // the registration with the in-memory bearer, then whoami with it, and only
+  // for a member the store's write. Every other outcome keeps nothing; a
+  // registration made for a non-member is deleted.
+  private fun enrolPending(app: Context, store: PushStore, p: Profile, endpoint: PushEndpoint) {
+    val keys = endpoint.pubKeySet
+    if (keys == null || !validEndpoint(endpoint.url) || !validKeys(keys.pubKey, keys.auth)) {
+      pendingFailed(app, p, "endpoint_refused")
+      return
+    }
+    val body = registrationBody(app.packageName, endpoint.url, keys.pubKey, keys.auth)
+    val port =
+      object : EnrolPort {
+        override fun register(): Reply? = ConchHttp.call(p.origin, "POST", "/v1/push/registrations", p.bearer, body)?.let { Reply(it.status, it.body) }
+
+        override fun whoami(): Reply? = ConchHttp.call(p.origin, "GET", "/v1/whoami", p.bearer)?.let { Reply(it.status, it.body) }
+
+        override fun delete(id: String) {
+          if (validRegistrationId(id)) ConchHttp.call(p.origin, "DELETE", "/v1/push/registrations/$id", p.bearer)
+        }
+
+        override fun keep(reg: Registered) {
+          pending = null
+          store.save(p.copy(registrationId = reg.id, fingerprint = reg.fingerprint, state = "on", reason = null))
+        }
+      }
+    when (val out = enrol(port, p.principalId)) {
+      is Enrolled.Kept -> {
+        primeCursor(app, store)
+        emit("on", null)
+      }
+      Enrolled.SignedOut -> {
+        dropPending(app)
+        emit("signed_out", null)
+      }
+      is Enrolled.Withdrawn ->
+        if (out.reason == "signed_out") {
+          dropPending(app)
+          emit("signed_out", null)
+        } else {
+          pendingFailed(app, p, out.reason)
+        }
+      is Enrolled.Refused -> pendingFailed(app, p, out.reason)
+      Enrolled.Retry -> pendingFailed(app, p, "retry")
+    }
+  }
+
   fun onRegistrationFailed(ctx: Context, reason: FailedReason, instance: String) = run {
     val app = ctx.applicationContext
     val store = PushStore(app)
-    if (store.profile()?.instance != instance) return@run
     val name = "distributor_" + reason.name.lowercase()
+    val waiting = pending
+    if (waiting != null && waiting.instance == instance) {
+      // Turning on: nothing was kept, whatever the reason.
+      pendingFailed(app, waiting, name)
+      return@run
+    }
+    if (store.profile()?.instance != instance) return@run
     when (reason) {
       // The person must act (in ntfy), or the app was refused: terminal.
       FailedReason.ACTION_REQUIRED, FailedReason.VAPID_REQUIRED -> terminal(app, store, name)
@@ -294,6 +399,11 @@ object PushController {
   fun onUnregistered(ctx: Context, instance: String) = run {
     val app = ctx.applicationContext
     val store = PushStore(app)
+    val waiting = pending
+    if (waiting != null && waiting.instance == instance) {
+      pendingFailed(app, waiting, "distributor_unregistered")
+      return@run
+    }
     val p = store.profile() ?: return@run
     if (p.instance != instance) return@run
     // The distributor dropped the app (ntfy uninstalled, or the person
@@ -385,11 +495,13 @@ object PushController {
 
   // signOut, before the app revokes its credential: everything local goes
   // first, then the server's registration is deleted while the credential
-  // still works (§5.4). done always runs.
+  // still works (§5.4). A turn-on still waiting is dropped. done always runs.
   fun signOut(ctx: Context, done: () -> Unit) =
     run(finally = done) {
       val app = ctx.applicationContext
       val store = PushStore(app)
+      dropPending(app)
+      failure = null
       store.profile()?.let { retire(app, store, it, deleteRemote = true) }
       emit("off", null)
     }
@@ -400,8 +512,32 @@ object PushController {
     run(finally = done) {
       val app = ctx.applicationContext
       val store = PushStore(app)
+      dropPending(app)
+      failure = null
       store.profile()?.let { retire(app, store, it, deleteRemote = false) }
     }
+
+  // status answers the state for the settings screen: the kept profile's,
+  // else pending while a turn-on waits, else the last turn-on's failure,
+  // else off. done always runs.
+  fun status(ctx: Context, done: (state: String, reason: String?) -> Unit) {
+    var state = "off"
+    var reason: String? = null
+    run(finally = { done(state, reason) }) {
+      val p = PushStore(ctx.applicationContext).profile()
+      when {
+        p != null -> {
+          state = p.state
+          reason = p.reason
+        }
+        pending != null -> state = "pending"
+        failure != null -> {
+          state = "failed"
+          reason = failure
+        }
+      }
+    }
+  }
 
   private fun signedOut(ctx: Context, store: PushStore) {
     store.profile()?.let { retire(ctx, store, it, deleteRemote = false) }

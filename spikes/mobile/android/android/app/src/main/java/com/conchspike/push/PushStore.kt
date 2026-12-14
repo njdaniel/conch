@@ -32,9 +32,13 @@ import javax.crypto.spec.GCMParameterSpec
 // allowBackup="false" and data extraction rules that exclude everything from
 // cloud backup and device transfer). The ciphertext is bound to its origin and
 // principal (GCM associated data), and only a member's sign-in is ever kept:
-// PushController refuses any other role before it saves. With notifications off nothing is kept and the app is
-// as before: the bearer in memory only. Sign-out, turning notifications off
-// and a 401 all delete it.
+// PushController refuses any other role before it saves, and saves a new
+// sign-in only after its first registration answered 2xx and a whoami with
+// the same bearer said member (core enrol; #2875 ends at a promotion every
+// credential that has held a registration). With notifications off, or
+// while they are being turned on, nothing is kept and the app is as before:
+// the bearer in memory only. Sign-out, turning notifications off and a 401
+// all delete it.
 //
 // Also kept: the registration id the server issued and its fingerprint, the
 // feed cursor, the tombstones of retired registration ids (§5.2) and the tap

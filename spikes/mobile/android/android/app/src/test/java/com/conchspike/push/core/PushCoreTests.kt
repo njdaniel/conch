@@ -84,6 +84,39 @@ private class FakePort(val feeds: Map<String, List<FetchResult>>) : SweepPort {
   }
 }
 
+// A fake enrol port: the answers it gives, and every call in order, the
+// store's write ("keep") among them.
+private class FakeEnrol(val registered: Reply?, val who: Reply?) : EnrolPort {
+  val calls = mutableListOf<String>()
+  var kept: Registered? = null
+
+  override fun register(): Reply? {
+    calls += "register"
+    return registered
+  }
+
+  override fun whoami(): Reply? {
+    calls += "whoami"
+    return who
+  }
+
+  override fun delete(id: String) {
+    calls += "delete $id"
+  }
+
+  override fun keep(reg: Registered) {
+    calls += "keep"
+    kept = reg
+  }
+}
+
+private const val FP = "0123456789abcdef"
+
+private fun registration(id: String) =
+  Reply(201, """{"id":"$id","transport":"webpush","platform":"android","target_fingerprint":"$FP"}""")
+
+private fun who(id: Long, role: String) = Reply(200, """{"id":$id,"kind":"human","name":"ann","role":"$role"}""")
+
 private fun ok(body: String) = FetchResult.Ok(parsePage(body) ?: throw AssertionError("fixture page did not parse: $body"))
 
 private fun profile(key: String, id: String?, quiet: Boolean = false) = LiveProfile(key, "$key.example", id, null, quiet)
@@ -419,6 +452,60 @@ fun main() {
     eq(Recognition.UNKNOWN, recogniseWake(wake(ID_C), true, live, dead, 2_000))
     eq(null, recogniseWake(wake(ID_A), false, live, dead, 2_000))
     eq(null, recogniseWake("{}".toByteArray(), true, live, dead, 2_000))
+  }
+
+  case("enrol: nothing is kept before the registration's 201 and the whoami after it") {
+    val port = FakeEnrol(registration(ID_A), who(7, "member"))
+    enrol(port, 7)
+    eq(listOf("register", "whoami", "keep"), port.calls, "order")
+  }
+  case("enrol: a 201 and a member's whoami for the same principal keeps the sign-in") {
+    val port = FakeEnrol(registration(ID_A), who(7, "member"))
+    eq(Enrolled.Kept(Registered(ID_A, FP)), enrol(port, 7))
+    eq(Registered(ID_A, FP), port.kept, "kept")
+  }
+  case("enrol: an operator's whoami deletes the registration and keeps nothing") {
+    val port = FakeEnrol(registration(ID_A), who(7, "operator"))
+    eq(Enrolled.Withdrawn("refused_role"), enrol(port, 7))
+    eq(listOf("register", "whoami", "delete $ID_A"), port.calls, "calls")
+    eq(null, port.kept, "kept")
+  }
+  case("enrol: any whoami but a member of this principal deletes and keeps nothing") {
+    val answers =
+      listOf(
+        who(8, "member") to "refused_role",
+        Reply(200, """{"id":7,"kind":"human","name":"ann"}""") to "refused_role",
+        Reply(200, "junk") to "refused_role",
+        Reply(403, null) to "refused_role",
+        Reply(401, null) to "signed_out",
+        Reply(503, null) to "retry",
+        null to "retry",
+      )
+    for ((answer, reason) in answers) {
+      val port = FakeEnrol(registration(ID_A), answer)
+      eq(Enrolled.Withdrawn(reason), enrol(port, 7), "$answer")
+      eq(listOf("register", "whoami", "delete $ID_A"), port.calls, "$answer calls")
+      eq(null, port.kept, "$answer kept")
+    }
+  }
+  case("enrol: a failed registration keeps nothing and asks nothing more") {
+    val cases =
+      listOf(
+        null to Enrolled.Retry,
+        Reply(503, null) to Enrolled.Retry,
+        Reply(429, null) to Enrolled.Retry,
+        Reply(401, null) to Enrolled.SignedOut,
+        Reply(403, """{"code":"push_disabled"}""") to Enrolled.Refused("push_disabled"),
+        Reply(400, null) to Enrolled.Refused("refused"),
+        // A 2xx that is not a registration: no id, nothing kept.
+        Reply(201, "{}") to Enrolled.Retry,
+      )
+    for ((reply, want) in cases) {
+      val port = FakeEnrol(reply, who(7, "member"))
+      eq(want, enrol(port, 7), "$reply")
+      eq(listOf("register"), port.calls, "$reply calls")
+      eq(null, port.kept, "$reply kept")
+    }
   }
 
   println("push core: $passed passed, $failures failed")

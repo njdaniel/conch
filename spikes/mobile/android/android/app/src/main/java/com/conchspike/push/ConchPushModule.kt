@@ -61,22 +61,24 @@ class ConchPushModule(private val context: ReactApplicationContext) : ReactConte
     promise.resolve(Notifier(context, PushStore(context)).allowed())
   }
 
-  // The registration's state: off (nothing kept), pending, on, failed.
+  // The registration's state: off (nothing kept), pending (a turn-on held in
+  // memory, or a kept sign-in registering again), on, failed
+  // (PushController.status).
   @ReactMethod
   fun status(promise: Promise) {
-    var p: Profile? = null
-    PushController.run(finally = {
+    PushController.status(context) { state, reason ->
       promise.resolve(
         Arguments.createMap().apply {
-          putString("state", p?.state ?: "off")
-          putString("reason", p?.reason)
+          putString("state", state)
+          putString("reason", reason)
         },
       )
-    }) { p = PushStore(context).profile() }
+    }
   }
 
   // role is from the whoami JavaScript made just before; only "member" is
-  // kept (PushController.enable).
+  // kept, and only after the registration's 2xx and a second whoami with the
+  // bearer itself (PushController.enable, core enrol).
   @ReactMethod
   fun enable(
     origin: String,
