@@ -3842,11 +3842,116 @@ describe('the open microphone, the page hidden on a phone', () => {
     expect(t.client.snapshot()).toMatchObject({ mode: 'ptt', muted: false, mutedOnHide: false });
   });
 
-  it('out of voice mutes nothing, so the next join is not muted', () => {
+  it('out of voice mutes nothing; once the page shows again, the next join is not muted', async () => {
     const t = setup();
     t.client.setMode('open');
     t.client.muteHidden();
     expect(t.client.snapshot()).toMatchObject({ muted: false, mutedOnHide: false });
+    t.client.pageShown();
+    t.client.join('general');
+    await settle();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'connected', muted: false, mutedOnHide: false });
+  });
+
+  // Loud enough to open the gate, for long enough.
+  async function loud(t: ReturnType<typeof setup>, room: StubRoom | undefined) {
+    if (room === undefined) throw new Error('no room');
+    room.levelNow = 1;
+    t.clock.advance(levelEvery * 4);
+    await settle();
+  }
+  const mutedNothingSent = { phase: 'connected', muted: true, mutedOnHide: true, talking: false, transmitting: false };
+
+  it('a hide while a first join connects mutes', async () => {
+    const t = setup();
+    t.client.setMode('open');
+    t.client.join('general');
+    expect(t.client.snapshot().phase).toBe('connecting');
+    t.client.muteHidden();
+    await settle();
+    await loud(t, t.rooms[0]);
+    expect(t.client.snapshot()).toMatchObject(mutedNothingSent);
+    expect(t.rooms[0]?.sending).toEqual([]);
+  });
+
+  // The security review of #2885: listenOnly was left set by the stay
+  // before, until the next grant said otherwise.
+  it.each([
+    ['a viewer stay', (t: ReturnType<typeof setup>) => { t.client.join('general', { watchOnly: true, beside: true }); }, () => setup([okSession()])],
+    ['a listen-only stay', (t: ReturnType<typeof setup>) => { t.client.join('general'); }, () => setup([okSession(false), okSession()])],
+  ])('after %s, a hide while the next join connects mutes', async (_what, stay, make) => {
+    const t = make();
+    t.client.setMode('open');
+    stay(t);
+    await settle();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'connected', listenOnly: true });
+    await t.client.leave();
+    await settle();
+    t.client.join('general');
+    expect(t.client.snapshot()).toMatchObject({ phase: 'connecting', listenOnly: false });
+    t.client.muteHidden();
+    await settle();
+    await loud(t, t.rooms[1]);
+    expect(t.client.snapshot()).toMatchObject(mutedNothingSent);
+    expect(t.rooms[1]?.sending).toEqual([]);
+  });
+
+  it('after a viewer stay, a hide in the next join\'s retry wait mutes', async () => {
+    const t = setup([okSession(), okSession()], [], 0, false, (room, index) => { room.connectError = index === 1; });
+    t.client.setMode('open');
+    t.client.join('general', { watchOnly: true, beside: true });
+    await settle();
+    await t.client.leave();
+    await settle();
+    t.client.join('general');
+    await settle();
+    expect(t.client.snapshot().phase).toBe('unavailable');
+    t.client.muteHidden();
+    t.clock.advance(1000);
+    await settle();
+    await loud(t, t.rooms[2]);
+    expect(t.client.snapshot()).toMatchObject(mutedNothingSent);
+    expect(t.rooms[2]?.sending).toEqual([]);
+  });
+
+  // While the page stays hidden, whatever makes the open microphone live
+  // mutes it then.
+  it('a join that lands while the page is hidden is muted', async () => {
+    const t = setup();
+    t.client.setMode('open');
+    t.client.muteHidden();
+    t.client.join('general');
+    await settle();
+    await loud(t, t.rooms[0]);
+    expect(t.client.snapshot()).toMatchObject(mutedNothingSent);
+    expect(t.rooms[0]?.sending).toEqual([]);
+  });
+
+  it('push to talk set to the open microphone while hidden is muted; once shown, it is not', async () => {
+    const t = await joined();
+    t.client.muteHidden();
+    expect(t.client.snapshot()).toMatchObject({ muted: false, mutedOnHide: false });
+    t.client.setMode('open');
+    expect(t.client.snapshot()).toMatchObject({ muted: true, mutedOnHide: true });
+    t.client.setMuted(false);
+    t.client.setMode('ptt');
+    t.client.pageShown();
+    t.client.setMode('open');
+    expect(t.client.snapshot()).toMatchObject({ muted: false, mutedOnHide: false });
+  });
+
+  it('Use microphone while hidden, from watch only, is muted', async () => {
+    const t = setup();
+    t.client.setMode('open');
+    t.client.join('general', { watchOnly: true });
+    await settle();
+    t.client.muteHidden();
+    expect(t.client.snapshot()).toMatchObject({ muted: false, watchOnly: true });
+    await t.client.useMicrophone();
+    await settle();
+    await loud(t, t.rooms[0]);
+    expect(t.client.snapshot()).toMatchObject({ ...mutedNothingSent, watchOnly: false });
+    expect(t.rooms[0]?.sending).toEqual([]);
   });
 
   it('in the desktop app mutes nothing', async () => {

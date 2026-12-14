@@ -478,16 +478,21 @@ export function useVoice({
   }, [state.output]);
 
   // A hidden page on a phone ends the camera as its button does (design §8,
-  // O9); on a touch-only phone it also mutes the open microphone (issue
-  // #2877), which a narrow desktop window does not. The desktop's hidden page
-  // changes nothing. Showing the page again starts nothing and unmutes
+  // O9); on a touch phone it also mutes the open microphone (issue #2877),
+  // which a mouse-only narrow desktop window does not. The desktop's hidden
+  // page changes nothing. Showing the page again starts nothing and unmutes
   // nothing: only the buttons do.
   useEffect(() => onPhoneHide(() => {
     client.pageHidden();
   }), [client]);
   useEffect(() => onPhoneHide(() => {
     client.muteHidden();
-  }, { touchOnly: true }), [client]);
+  }, {
+    touch: true,
+    shown: () => {
+      client.pageShown();
+    },
+  }), [client]);
 
   // Signing out ends voice.
   useEffect(() => {

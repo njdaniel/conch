@@ -807,6 +807,35 @@ describe('a hidden page', () => {
       expect(sending).toContain(true);
     });
 
+    // A phone browser that misreports hover and the pointer (security
+    // review of #2885): its touch points in a narrow window are enough.
+    it('on a narrow touch screen that says hover and a fine pointer mutes it', async () => {
+      vi.stubGlobal(
+        'matchMedia',
+        vi.fn((query: string) => ({ matches: query.includes('max-width'), addEventListener: () => undefined, removeEventListener: () => undefined })),
+      );
+      Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, get: () => 5 });
+      try {
+        const { view, sending, loud } = await openMic();
+        visibility('hidden');
+        await loud();
+        expect(view.result.current.state).toMatchObject({ muted: true, mutedOnHide: true });
+        expect(sending).toEqual([]);
+      } finally {
+        Reflect.deleteProperty(navigator, 'maxTouchPoints');
+      }
+    });
+
+    it('tells the client when the page shows again', async () => {
+      window_(true);
+      const { view } = await openMic();
+      const shown = vi.spyOn(view.result.current.client, 'pageShown');
+      visibility('hidden');
+      expect(shown).not.toHaveBeenCalled();
+      visibility('visible');
+      expect(shown).toHaveBeenCalledTimes(1);
+    });
+
     // A narrow desktop window is a phone for the camera, not for the
     // microphone: it would mute on every tab switch.
     it('in a narrow desktop window with a fine pointer leaves it as it was, and still stops the camera', async () => {

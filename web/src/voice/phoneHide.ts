@@ -12,30 +12,47 @@ import { pageHiddenOnPhone } from '../phone';
 export const hiddenMuteNote = 'Your microphone was muted when you left this page. Unmute to talk.';
 export const hiddenMuteStripNote = 'Muted when you left. Unmute to talk.';
 
-// A touch-only device, however wide it is held: the microphone's phone. The
-// camera's phone (phone.ts) also counts a narrow window, which for the
-// microphone would mute a narrow desktop window on every tab switch.
+// The microphone's phone is a touch device, told two ways, either enough:
+//   - a touch-only device, however wide it is held;
+//   - a touch screen in a narrow window: some phone browsers misreport hover
+//     or the pointer (older Android Chrome and OEM builds, Firefox for
+//     Android with a stylus), and must not fail open.
+// A mouse-only narrow desktop window is neither (it has no touch points), so
+// it is not muted on every tab switch. The camera's phone (phone.ts) counts
+// any narrow window.
 const touchOnly = '(pointer: coarse) and (hover: none)';
+const narrow = '(max-width: 699px)';
 
-// pageHiddenOnTouch is whether the page is hidden on a touch-only device.
-// False where there is no matchMedia (jsdom).
-export function pageHiddenOnTouch(): boolean {
-  return document.visibilityState === 'hidden' && typeof window.matchMedia === 'function' && window.matchMedia(touchOnly).matches;
+// onTouchPhone is whether the microphone's phone rule applies now. False
+// where there is no matchMedia (jsdom).
+export function onTouchPhone(): boolean {
+  if (typeof window.matchMedia !== 'function') return false;
+  if (window.matchMedia(touchOnly).matches) return true;
+  return navigator.maxTouchPoints > 0 && window.matchMedia(narrow).matches;
+}
+
+// pageHiddenOnTouchPhone is whether the page is hidden and the microphone's
+// phone rule applies.
+export function pageHiddenOnTouchPhone(): boolean {
+  return document.visibilityState === 'hidden' && onTouchPhone();
 }
 
 export interface PhoneHideOptions {
-  // Only a touch-only device counts, not a narrow window: the microphone's
-  // rule. Without it, the camera's rule (pageHiddenOnPhone).
-  readonly touchOnly?: boolean;
+  // The microphone's rule (onTouchPhone) rather than the camera's
+  // (pageHiddenOnPhone).
+  readonly touch?: boolean;
+  // Called each time the page shows again, whatever the device.
+  readonly shown?: () => void;
 }
 
-// onPhoneHide calls hidden each time the page is hidden while the phone rules
-// apply, read at that moment. Showing the page again calls nothing. It
-// returns the function that stops listening.
+// onPhoneHide calls hidden each time the page is hidden while the phone rule
+// applies, read at that moment. It returns the function that stops
+// listening.
 export function onPhoneHide(hidden: () => void, options: PhoneHideOptions = {}): () => void {
-  const applies = options.touchOnly === true ? pageHiddenOnTouch : pageHiddenOnPhone;
+  const applies = options.touch === true ? pageHiddenOnTouchPhone : pageHiddenOnPhone;
   const onVisibility = () => {
     if (applies()) hidden();
+    else if (document.visibilityState === 'visible') options.shown?.();
   };
   document.addEventListener('visibilitychange', onVisibility);
   return () => {
