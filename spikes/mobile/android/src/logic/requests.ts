@@ -8,7 +8,7 @@
 // The bearer is sent only as an Authorization header (authorization below),
 // never in a URL; a socket carries the single-use ticket from POST
 // /v1/ws-tickets in its query and nothing else.
-export type Method = 'GET' | 'POST' | 'DELETE';
+export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
 
 export interface Route {
   readonly method: Method;
@@ -28,6 +28,10 @@ export const requests = {
   // holds in memory only.
   login: route('POST', '/v1/login'),
   redeemSignInLink: route('POST', '/v1/sign-in-links/redeem'),
+  // Sign-out revokes the credential on the server (#2866): while
+  // notifications are on the sign-in is kept on the phone, so forgetting it
+  // locally is not enough.
+  logout: route('DELETE', '/v1/credentials/current'),
   listChannels: route('GET', '/v1/channels'),
   listMembers: route('GET', '/v1/channels/{channel}/members'),
   whoami: route('GET', '/v1/whoami'),
@@ -41,6 +45,13 @@ export const requests = {
   voiceOccupancy: route('GET', '/v1/voice/occupancy'),
   claimCamera: route('POST', '/v1/channels/{channel}/voice/camera', ['started_at']),
   stopCamera: route('DELETE', '/v1/channels/{channel}/voice/camera', ['started_at']),
+  // Notifications (#2866): which push transports the server has on, and the
+  // credential's own preferences (the server wakes nobody whose policy is
+  // off). The registration routes themselves are called by the native side
+  // (push/PushController.kt), which runs when JavaScript does not.
+  pushConfig: route('GET', '/v1/push/config'),
+  notificationPreferences: route('GET', '/v1/notifications/preferences'),
+  putNotificationPreferences: route('PUT', '/v1/notifications/preferences'),
   voiceSocket: route('GET', '/v1/voice/ws', ['ticket'], true),
   occupancySocket: route('GET', '/v1/voice/occupancy/ws', ['ticket'], true),
 } as const satisfies Record<string, Route>;

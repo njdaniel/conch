@@ -1,5 +1,9 @@
 package com.conchspike
 
+import android.content.Intent
+import android.os.Bundle
+import com.conchspike.push.Notifier
+import com.conchspike.push.PushTaps
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
@@ -19,4 +23,27 @@ class MainActivity : ReactActivity() {
    */
   override fun createReactActivityDelegate(): ReactActivityDelegate =
       DefaultReactActivityDelegate(this, mainComponentName, fabricEnabled)
+
+  // A notification tap (#2866): only its token is read. MainActivity is
+  // exported, so any app can send this action and extra; the safety is the
+  // token itself: random, single use and short-lived (PushStore.takeTap), so
+  // a forged one matches nothing, and it names nothing. JavaScript looks it
+  // up (ConchPushModule.takeTap) and authorizes afresh before opening
+  // anything.
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    if (savedInstanceState == null) tap(intent)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    tap(intent)
+  }
+
+  private fun tap(intent: Intent?) {
+    if (intent?.action != Notifier.ACTION_TAP) return
+    val token = intent.getStringExtra(Notifier.EXTRA_TAP) ?: return
+    intent.removeExtra(Notifier.EXTRA_TAP)
+    PushTaps.set(token)
+  }
 }
