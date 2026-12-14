@@ -776,6 +776,55 @@ label {
   font-size: 1.25rem;
 }
 
+/* The Android app banner (issue #2889): one row over the top bar, in the
+   lobby's first grid row, so it pushes the page down and covers nothing. Its
+   two controls are 44 px each way; the line wraps rather than the row. */
+.android-app-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s1) var(--s2) var(--s1) var(--s4);
+  background: var(--accent-bg);
+  border-bottom: 1px solid var(--accent);
+  color: var(--text);
+  font-size: var(--small);
+  line-height: 1.25;
+}
+
+.android-app-banner p {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.android-app-download {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-height: 2.75rem;
+  padding-inline: var(--s3);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.android-app-download:hover {
+  background: var(--accent-hover);
+}
+
+.android-app-banner button {
+  flex: none;
+  width: 2.75rem;
+  min-height: 2.75rem;
+  padding: 0;
+  font-size: 1.25rem;
+}
+
 .topbar {
   position: relative;
   display: flex;
@@ -7645,18 +7694,18 @@ button.link {
   /* Give the lobby the space left by any notice or shell strip. Its first
      grid row shares that space with the conversation and voice dock, so the
      desktop app banner takes room within the viewport as it wraps. */
-  #root:has(> .lobby .desktop-app-banner) {
+  #root:has(> .lobby :is(.desktop-app-banner, .android-app-banner)) {
     display: flex;
     flex-direction: column;
     height: 100vh;
     height: 100dvh;
   }
 
-  #root:has(> .lobby .desktop-app-banner) > :is(.desktop-bar, .update-notice) {
+  #root:has(> .lobby :is(.desktop-app-banner, .android-app-banner)) > :is(.desktop-bar, .update-notice) {
     flex: none;
   }
 
-  #root:has(> .lobby .desktop-app-banner) > .lobby {
+  #root:has(> .lobby :is(.desktop-app-banner, .android-app-banner)) > .lobby {
     flex: 1 0 0;
     height: auto;
     min-height: 0;
@@ -7665,11 +7714,11 @@ button.link {
   /* Keep the conversation and stage's content minimum. The dock scrolls
      inside its own row when room runs short. If even its minimum cannot fit,
      the grid can extend down the document, with the composer above the dock. */
-  #root > .lobby:not(.phone):has(.desktop-app-banner) {
+  #root > .lobby:not(.phone):has(.desktop-app-banner, .android-app-banner) {
     grid-template-rows: max-content minmax(min-content, 1fr) auto;
   }
 
-  #root > .lobby:not(.phone):has(.desktop-app-banner) > .dock:has(.voice-controls) {
+  #root > .lobby:not(.phone):has(.desktop-app-banner, .android-app-banner) > .dock:has(.voice-controls) {
     min-height: 2.75rem;
   }
 }

@@ -1,0 +1,187 @@
+// Issue #2889: Android's browser (and the PWA installed from it) is offered
+// this server's Android app by a band over the top bar. On the two phones of
+// the voice-strip audit, 390×844 and 320×640, the band fits the window, its two
+// controls are 44 px each way, it covers neither the composer nor the main
+// navigation nor the Voice view's Join voice, and a dismissal outlasts a
+// reload. With LiveKit (Docker) the band is gone while in voice, so the strip
+// keeps the room, and comes back after leaving.
+//
+// The suite's conchd is a development build, whose /get-conch has no APK, and
+// the band rightly stays away; each page here is told a release version by
+// rewriting /healthz, as 54-update-notice fakes an upgrade. It is Chromium with
+// an Android user agent and an emulated phone, not a real phone: the device
+// check stays a by-hand item.
+import type { BrowserContextOptions, Locator, Page } from '@playwright/test';
+import { closeAll, expect, expectFits, mainNav, openChannel, phoneSizes, showView, signIn, test } from './fixtures';
+import { dockerAvailable, startVoiceWorld, type VoiceWorld } from './voice-world';
+
+const androidAgent = 'Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+const releaseVersion = 'v0.1.0-alpha.28';
+const bannerName = 'Get the Conch Android app';
+
+const sizes = phoneSizes.filter(([size]) => size === '390×844' || size === '320×640');
+const android = (options: BrowserContextOptions): BrowserContextOptions => ({ ...options, userAgent: androidAgent });
+
+// asRelease answers the page's /healthz as the real server does, but with a
+// release's version, so the page reads its download page as offering an APK.
+async function asRelease(page: Page): Promise<void> {
+  await page.route('**/healthz', async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as Record<string, unknown>;
+    await route.fulfill({ response, json: { ...body, version: releaseVersion, download_page: true } });
+  });
+}
+
+interface Box {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+async function boxOf(el: Locator, what: string): Promise<Box> {
+  const found = await el.boundingBox();
+  if (found === null) throw new Error(`${what} has no box`);
+  return found;
+}
+
+function overlap(a: Box, b: Box): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+// reached says whether a tap at the middle of an element reaches it.
+function reached(el: Locator): Promise<boolean> {
+  return el.evaluate((node) => {
+    const r = node.getBoundingClientRect();
+    const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return at !== null && (at === node || node.contains(at));
+  });
+}
+
+// expectClear checks that an element lies in the window, is not under the
+// band, and is what a tap at its middle reaches.
+async function expectClear(page: Page, band: Box | null, el: Locator, what: string): Promise<void> {
+  const box = await boxOf(el, what);
+  const screen = page.viewportSize();
+  if (screen === null) throw new Error('no viewport');
+  expect.soft(box.x, `${what} starts in the window`).toBeGreaterThanOrEqual(0);
+  expect.soft(box.x + box.width, `${what} ends in the window`).toBeLessThanOrEqual(screen.width + 0.5);
+  expect.soft(box.y + box.height, `${what} is above the window's bottom`).toBeLessThanOrEqual(screen.height + 0.5);
+  if (band !== null) expect.soft(overlap(band, box), `the band covers ${what}`).toBe(false);
+  expect.soft(await reached(el), `a tap on ${what} reaches it`).toBe(true);
+}
+
+for (const [size, options] of sizes) {
+  test(`P2889 at ${size} the Android app band fits, covers no control, and stays dismissed after a reload`, async ({ meet, world }) => {
+    const { page } = await meet(android(options));
+    await asRelease(page);
+    await signIn(page, world, world.tokens.browser, 'browser-test');
+    await openChannel(page, 'general');
+
+    const band = page.getByRole('region', { name: bannerName });
+    await expect(band).toBeVisible();
+    await expect(band).toContainText(bannerName);
+    const download = band.getByRole('link', { name: 'Download app' });
+    const dismiss = band.getByRole('button', { name: 'Dismiss Android app banner' });
+    await expect(download).toHaveAttribute('href', '/get-conch');
+
+    const screen = page.viewportSize();
+    if (screen === null) throw new Error('no viewport');
+    const bandBox = await boxOf(band, 'the band');
+    expect(bandBox.y, 'the band is at the top').toBeLessThanOrEqual(1);
+    expect(bandBox.x + bandBox.width, 'the band fits the width').toBeLessThanOrEqual(screen.width + 0.5);
+    for (const [what, control] of [['Download app', download], ['the dismiss button', dismiss]] as const) {
+      const box = await boxOf(control, what);
+      expect.soft(box.width, `${what} is ${String(box.width)} px wide`).toBeGreaterThanOrEqual(44);
+      expect.soft(box.height, `${what} is ${String(box.height)} px high`).toBeGreaterThanOrEqual(44);
+      expect.soft(box.x + box.width, `${what} ends in the window`).toBeLessThanOrEqual(screen.width + 0.5);
+      expect.soft(await reached(control), `a tap on ${what} reaches it`).toBe(true);
+    }
+    // A keyboard reaches both controls, and a focused one shows a ring.
+    await dismiss.focus();
+    await page.keyboard.press('Shift+Tab');
+    await expect(download).toBeFocused();
+    const ring = await download.evaluate((el) => getComputedStyle(el).outlineStyle);
+    expect.soft(ring, 'Download app shows focus').not.toBe('none');
+    await expectFits(page, `${size} with the band`);
+
+    // Chat: the top bar, the composer and the main navigation are clear.
+    await expectClear(page, bandBox, page.getByRole('banner'), 'the top bar');
+    await expectClear(page, bandBox, page.getByLabel('Message #general'), 'the message box');
+    await expectClear(page, bandBox, page.getByRole('button', { name: 'Send', exact: true }), 'Send');
+    for (const view of ['Chat', 'Channels', 'Voice'] as const) {
+      await expectClear(page, bandBox, mainNav(page).getByRole('button', { name: view, exact: true }), `the ${view} tab`);
+    }
+    // Voice: whatever the view offers (Join voice where voice is set up) is clear.
+    await showView(page, 'Voice');
+    const voice = page.getByRole('region', { name: 'Voice' });
+    for (const control of await voice.getByRole('button').filter({ visible: true }).all()) {
+      await expectClear(page, bandBox, control, `the Voice view's ${(await control.textContent()) ?? 'button'}`);
+    }
+    await showView(page, 'Chat');
+    const { scroll, inner } = await page.evaluate(() => ({ scroll: document.documentElement.scrollHeight, inner: window.innerHeight }));
+    expect(scroll, 'the document does not scroll with the band').toBeLessThanOrEqual(inner);
+
+    await dismiss.tap();
+    await expect(band).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByRole('status', { name: 'Status' })).toContainText('Connected');
+    await expect(page.getByLabel('Message #general')).toBeVisible();
+    await expect(page.getByRole('region', { name: bannerName })).toHaveCount(0);
+  });
+}
+
+test.describe('the Android app band in voice, with LiveKit', () => {
+  test.use({ actionTimeout: 20_000 });
+  let vw: VoiceWorld;
+  let stopWorld: (() => void) | undefined;
+
+  test.beforeAll(async ({ }, info) => {
+    if (!dockerAvailable()) {
+      if (process.env['CI'] !== undefined) throw new Error('the Android app band in voice needs Docker for the pinned LiveKit image, and there is none');
+      info.skip(true, 'Docker is not available; this case needs it (it fails, rather than skips, when CI is set)');
+      return;
+    }
+    const { loadWorld } = await import('./world');
+    vw = await startVoiceWorld(loadWorld());
+    stopWorld = vw.stop;
+  });
+  test.afterAll(() => {
+    stopWorld?.();
+  });
+
+  for (const [size, options] of sizes) {
+    test(`P2889 at ${size} the band is gone while in voice and back after`, async ({ browser }) => {
+      const context = await browser.newContext(android(options));
+      try {
+        const page = await context.newPage();
+        await asRelease(page);
+        await signIn(page, vw, vw.bob.token, vw.bob.name);
+        await openChannel(page, vw.channel);
+        const band = page.getByRole('region', { name: bannerName });
+        await expect(band).toBeVisible();
+
+        await showView(page, 'Voice');
+        const voice = page.getByRole('region', { name: 'Voice' });
+        const join = voice.getByRole('button', { name: 'Join voice' });
+        await expectClear(page, await boxOf(band, 'the band'), join, 'Join voice');
+        await join.tap();
+        await expect(voice).toContainText(/Connected in #/, { timeout: 30_000 });
+        await expect(band, 'the band is gone in voice').toHaveCount(0);
+
+        await showView(page, 'Chat');
+        await expectClear(page, null, page.getByLabel(`Message #${vw.channel}`), 'the message box');
+        const leave = voice.getByRole('button', { name: 'Leave voice', exact: true });
+        await expectClear(page, null, leave, 'Leave voice');
+        await expectClear(page, null, voice.getByRole('button', { name: 'Mute', exact: true }), 'Mute');
+        await expectFits(page, `${size} in voice`);
+
+        await leave.tap();
+        await expect(band, 'the band is back after leaving').toBeVisible({ timeout: 15_000 });
+        await expectClear(page, await boxOf(band, 'the band'), page.getByLabel(`Message #${vw.channel}`), 'the message box after leaving');
+      } finally {
+        await closeAll(context, { runBeforeUnload: true });
+      }
+    });
+  }
+});
