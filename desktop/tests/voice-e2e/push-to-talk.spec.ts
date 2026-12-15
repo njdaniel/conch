@@ -101,8 +101,13 @@ async function joinVoice(): Promise<void> {
 }
 
 async function leave(): Promise<void> {
+  const self = voice(desktop).locator('.voice-roster > li.me');
+  // Join can finish locally before the presence feed lists us. If that first
+  // roster update lands after Leave, the next Join can see it as another device.
+  await expect(self, 'voice presence has seen this session join').toBeVisible({ timeout: 15_000 });
   await activateDesktopControl(voice(desktop).getByRole('button', { name: 'Leave voice' }));
   await expect(voice(desktop).getByRole('button', { name: 'Join voice' })).toBeVisible({ timeout: 15_000 });
+  await expect(self, 'voice presence has cleared the previous session').toHaveCount(0, { timeout: 15_000 });
 }
 
 // Choose the key in the setup by pressing it in the window, as a person does.
