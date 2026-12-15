@@ -1,0 +1,8 @@
+{
+  "schema": "conch.missed_call_notification.v1",
+  "call_id": "Rw7nB2xKp0Qz5LmT9cVdJa",
+  "revision": 2,
+  "conversation_id": 31,
+  "caller_id": 44,
+  "missed_at": "2026-12-01T18:02:41.000Z"
+}

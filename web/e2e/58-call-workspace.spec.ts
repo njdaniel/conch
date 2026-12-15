@@ -1161,6 +1161,11 @@ test.describe('the persistent call workspace', () => {
       await a.page.getByRole('button', { name: 'Compact', exact: true }).click();
       await expect(a.page.locator('.call-view.compact')).toHaveCount(1);
       await checkOwn(a.page, 'alone, compact', true);
+      // The strip's thumbnail keeps its 6rem width at the strip's height: the
+      // full tile's aspect ratio is not the strip's (#2864).
+      const stripFrame = await ownStage(a.page).locator('.share-frame').boundingBox();
+      expect(stripFrame?.width ?? 0, 'the compact thumbnail is 6rem wide').toBeGreaterThanOrEqual(95);
+      expect(stripFrame?.height ?? 0, 'the compact thumbnail is the strip\'s height').toBeLessThanOrEqual(45);
       await a.page.getByRole('button', { name: 'Expand', exact: true }).click();
       await expect(a.page.locator('.call-view.compact')).toHaveCount(0);
 

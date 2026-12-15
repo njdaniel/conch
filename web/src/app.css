@@ -776,6 +776,55 @@ label {
   font-size: 1.25rem;
 }
 
+/* The Android app banner (issue #2889): one row over the top bar, in the
+   lobby's first grid row, so it pushes the page down and covers nothing. Its
+   two controls are 44 px each way; the line wraps rather than the row. */
+.android-app-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s1) var(--s2) var(--s1) var(--s4);
+  background: var(--accent-bg);
+  border-bottom: 1px solid var(--accent);
+  color: var(--text);
+  font-size: var(--small);
+  line-height: 1.25;
+}
+
+.android-app-banner p {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.android-app-download {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-height: 2.75rem;
+  padding-inline: var(--s3);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.android-app-download:hover {
+  background: var(--accent-hover);
+}
+
+.android-app-banner button {
+  flex: none;
+  width: 2.75rem;
+  min-height: 2.75rem;
+  padding: 0;
+  font-size: 1.25rem;
+}
+
 .topbar {
   position: relative;
   display: flex;
@@ -4715,11 +4764,16 @@ dd > .identity-agent {
    than the title and a row of buttons it had without a picture, at every
    window height (a watched share's 40vh pushed the page and the voice bar
    under the fold at 720 px tall). The picture is contained in its box, never
-   cropped. */
+   cropped. It follows the text size, but never takes more than two fifths of
+   its tile (the tile is its container, below): at 200% text on a 320 px phone
+   the title and controls keep the rest (#2864). */
 .share-view.self {
   grid-template-columns: auto minmax(0, 1fr);
   grid-template-rows: auto auto;
+  /* Safe: a tile shorter than its title and controls (large text on a phone)
+     overflows downwards, never up over the call's header (#2864). */
   align-content: center;
+  align-content: safe center;
   align-items: center;
   column-gap: var(--s2);
 }
@@ -4727,8 +4781,9 @@ dd > .identity-agent {
 .share-view.self .share-frame {
   grid-column: 1;
   grid-row: 1 / span 2;
-  width: 6rem;
-  height: 3.4rem;
+  width: min(6rem, 40cqi);
+  height: auto;
+  aspect-ratio: 6 / 3.4;
   max-height: none;
 }
 
@@ -4770,6 +4825,30 @@ dd > .identity-agent {
   white-space: nowrap;
 }
 
+/* In the desktop strip's streams (#2864), the sharer's tile is a flex item,
+   whose size containment would otherwise give it no width at all. */
+.voice-streams > .share-view.own {
+  flex: 1 1 18rem;
+  max-width: 30rem;
+}
+
+/* Hidden, the desktop tile is one row: the title, then its one control. */
+.voice-streams > .share-view.own:not(.self) {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.voice-streams > .share-view.own:not(.self) .share-title {
+  flex: 1 1 auto;
+  padding-bottom: 0;
+}
+
+.voice-streams > .share-view.own:not(.self) .share-controls {
+  flex: none;
+  padding-top: 0;
+}
+
 /* The sharer's tile is its own container: a narrow tile (a grid cell, the
    strip) shows the toggle as an icon alone, so the row never wraps and the
    tile is no taller than it was without the toggle. */
@@ -4806,6 +4885,19 @@ dd > .identity-agent {
 
 .share-view.own .share-controls button {
   white-space: nowrap;
+}
+
+/* With large text a narrow tile has less room than Stop sharing's words:
+   they wrap inside the button rather than spill over its edges (#2864). */
+@container (max-width: 23rem) {
+  .share-view.own .share-controls button {
+    white-space: normal;
+  }
+
+  /* The compact strip is one row whatever the text: never wrapped. */
+  .compact .share-view.own .share-controls button {
+    white-space: nowrap;
+  }
 }
 
 .share-frame .hint {
@@ -5484,6 +5576,8 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
 .compact .share-view .share-frame {
   grid-area: picture;
   width: auto;
+  /* Not the sharer's tile's 16:9 box (#2864): the strip's height decides. */
+  aspect-ratio: auto;
 }
 
 /* The compact row's preview is the same thumbnail as a watched stream's. */
@@ -6580,9 +6674,16 @@ button.link {
     padding-top: var(--s1);
   }
 
+  /* The form spans the top bar, just under it, wherever the bar is: a band
+     or the update notice above it moves it down (issue #2889). The bar is
+     the containing block, so .invites is not positioned here. */
+  .invites {
+    position: static;
+  }
+
   #invites-body:not([hidden]) {
-    position: fixed;
-    top: 3.5rem;
+    position: absolute;
+    top: calc(100% + var(--s1));
     left: var(--s2);
     right: var(--s2);
     width: auto;
@@ -7643,20 +7744,22 @@ button.link {
 
 @media (min-height: 561px) {
   /* Give the lobby the space left by any notice or shell strip. Its first
-     grid row shares that space with the conversation and voice dock, so the
-     desktop app banner takes room within the viewport as it wraps. */
-  #root:has(> .lobby .desktop-app-banner) {
+     grid row shares that space with the conversation and voice dock, so an
+     app banner takes room within the viewport as it wraps. Not the phone
+     layout, which keeps its own --app-height and takes a banner in its first
+     row (issue #2889). */
+  #root:has(> .lobby:not(.phone) :is(.desktop-app-banner, .android-app-banner)) {
     display: flex;
     flex-direction: column;
     height: 100vh;
     height: 100dvh;
   }
 
-  #root:has(> .lobby .desktop-app-banner) > :is(.desktop-bar, .update-notice) {
+  #root:has(> .lobby:not(.phone) :is(.desktop-app-banner, .android-app-banner)) > :is(.desktop-bar, .update-notice) {
     flex: none;
   }
 
-  #root:has(> .lobby .desktop-app-banner) > .lobby {
+  #root:has(> .lobby:not(.phone) :is(.desktop-app-banner, .android-app-banner)) > .lobby {
     flex: 1 0 0;
     height: auto;
     min-height: 0;
@@ -7665,11 +7768,11 @@ button.link {
   /* Keep the conversation and stage's content minimum. The dock scrolls
      inside its own row when room runs short. If even its minimum cannot fit,
      the grid can extend down the document, with the composer above the dock. */
-  #root > .lobby:not(.phone):has(.desktop-app-banner) {
+  #root > .lobby:not(.phone):has(.desktop-app-banner, .android-app-banner) {
     grid-template-rows: max-content minmax(min-content, 1fr) auto;
   }
 
-  #root > .lobby:not(.phone):has(.desktop-app-banner) > .dock:has(.voice-controls) {
+  #root > .lobby:not(.phone):has(.desktop-app-banner, .android-app-banner) > .dock:has(.voice-controls) {
     min-height: 2.75rem;
   }
 }
@@ -9614,4 +9717,240 @@ button.reaction-chip[aria-disabled="true"] {
 .profile-card-block,
 .voice-volume-unmute {
   margin-top: 0.25rem;
+}
+
+/* Chat translation (issue #2837, docs/design/chat-translation.md §6). */
+
+/* The bounded chat menu (§6.3): MessageMenu.tsx measures the room into
+   --chat-menu-room (and, as a phone's sheet, --chat-menu-bottom: the
+   composer's top edge from the layout viewport's bottom), and the menu
+   scrolls inside it. Channel, member and admin menus have no .chat. */
+.actions-menu.chat {
+  max-height: var(--chat-menu-room, none);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+@media (max-width: 699px) {
+  .actions-menu.chat.chat-sheet {
+    position: fixed;
+    top: auto;
+    right: 0;
+    bottom: var(--chat-menu-bottom, 0px);
+    left: 0;
+    z-index: 30;
+    max-height: calc(var(--chat-menu-room, 50vh) - env(safe-area-inset-top, 0px));
+    box-sizing: border-box;
+    border-radius: var(--radius) var(--radius) 0 0;
+  }
+}
+
+/* The translated body, in place of the original: plain text parts keep the
+   message's line breaks. */
+.translated-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The one line under a message's body: what is shown and the one action.
+   Text, not colour alone, tells a translation from the original (UX-17,
+   UX-22). One line on a phone, ellipsized, with the action its own target. */
+.translation-line {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  min-width: 0;
+  margin: 0.15rem 0 0;
+  color: var(--muted);
+  font-size: var(--small);
+}
+
+.translation-line .translation-what {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.translation-line button {
+  flex: none;
+  min-height: auto;
+  padding: 0 0.15rem;
+  color: var(--accent);
+  font-size: inherit;
+  text-decoration: underline;
+  background: transparent;
+  border-color: transparent;
+}
+
+.translation-line button:disabled {
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.translation-line.problem .translation-what {
+  color: var(--text);
+}
+
+@media (max-width: 699px) {
+  .translation-line button {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}
+
+/* Once per conversation, under the header; never over the composer. */
+.translation-note {
+  margin: var(--s2) var(--s4) 0;
+}
+
+.banner.translation-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  background: var(--raised);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+}
+
+.banner.translation-note p {
+  flex: 1 1 12rem;
+  margin: 0;
+}
+
+/* The disclosure and Translate to… sheets. */
+.translation-layer .backdrop {
+  z-index: 40;
+}
+
+.translation-sheet {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 41;
+  display: grid;
+  gap: var(--s2);
+  width: min(28rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  box-sizing: border-box;
+  overflow-y: auto;
+  padding: var(--s4) var(--s5);
+  transform: translate(-50%, -50%);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.translation-sheet h2 {
+  margin: 0;
+  font-size: 1.1rem;
+}
+
+.translation-sheet p {
+  margin: 0;
+}
+
+.translation-endpoint {
+  overflow-wrap: anywhere;
+}
+
+.translation-sheet .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+/* Translate to… is a full-height list with a search field (§6.5). */
+.translation-languages {
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto auto;
+  height: calc(100vh - 2rem);
+}
+
+.translation-language-list {
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.translation-language-list button {
+  justify-content: flex-start;
+  width: 100%;
+  background: transparent;
+  border-color: transparent;
+}
+
+.translation-language-list button:hover,
+.translation-language-list button:focus-visible {
+  background: var(--hover);
+}
+
+@media (max-width: 699px) {
+  .translation-sheet {
+    top: auto;
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    max-height: 100dvh;
+    padding: var(--s3) var(--s4);
+    transform: none;
+    border-radius: var(--radius) var(--radius) 0 0;
+  }
+
+  .translation-languages {
+    height: 100dvh;
+    border-radius: 0;
+  }
+
+  .translation-sheet button,
+  .translation-language-list button {
+    min-height: 2.75rem;
+  }
+}
+
+/* Settings → Language and translation. */
+.translation-settings form {
+  display: grid;
+  gap: var(--s2);
+}
+
+.translation-settings form > button {
+  justify-self: start;
+}
+
+.translation-settings label.check {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.translation-never {
+  display: grid;
+  gap: var(--s1);
+  min-width: 0;
+  margin: 0;
+  padding: var(--s2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.translation-never-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
+  gap: var(--s1) var(--s2);
+  max-height: 12rem;
+  overflow-y: auto;
+}
+
+.translation-consent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.translation-consent p {
+  margin: 0;
 }

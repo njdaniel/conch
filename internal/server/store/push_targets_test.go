@@ -369,6 +369,9 @@ func TestPushRegistrationLive(t *testing.T) {
 		{"the generation moved on", func(t *testing.T, f *pushTargetFixture) {
 			f.exec(t, "UPDATE principals SET auth_generation = auth_generation + 1 WHERE id = ?", f.dave.ID)
 		}, false},
+		{"the principal is an operator (issue 2875: operators are woken)", func(t *testing.T, f *pushTargetFixture) {
+			f.exec(t, "UPDATE principals SET role = 'operator' WHERE id = ?", f.dave.ID)
+		}, true},
 		{"the principal was removed from the channel (not this check's business)", func(t *testing.T, f *pushTargetFixture) {
 			if _, err := f.s.RemoveChannelMember(context.Background(), "system", f.ch.ID, f.dave.ID); err != nil {
 				t.Fatal(err)

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -67,6 +69,99 @@ func (w *world) acceptCallA() error {
 	}
 	w.a.callID = accepted.Call.ID
 	w.marks.str("A's call attempt", w.a.callID)
+	return nil
+}
+
+// ringOutA starts a ring nobody answers (issue #2240): amy calls abe in a
+// conversation of their own, so the ring runs out while the run goes on and
+// does not add its 40 s. Its attempt id and the conversation are markers:
+// the missed-call entry is abe's alone, and no body B is given may hold
+// either. Both people want notifications, so the feed would give the entry
+// to whichever of them it wrongly reached.
+func (w *world) ringOutA() error {
+	abe, amy := w.a.people[1], w.a.people[2]
+	for _, m := range []*member{abe, amy} {
+		if err := m.api.call(http.MethodPut, "/v1/notifications/preferences", allPreferences, nil); err != nil {
+			return err
+		}
+	}
+	var dm schema.OpenDMResponseV1
+	if err := amy.api.call(http.MethodPost, "/v1/dms", schema.OpenDMRequestV1{PeerID: abe.id}, &dm); err != nil {
+		return fmt.Errorf("amy opens a conversation with abe: %w", err)
+	}
+	w.a.missedDMID = dm.Conversation.ID
+	w.marks.id("conversation", "amy's conversation with abe", w.a.missedDMID)
+	var invite schema.PrivateCallResponseV1
+	path := fmt.Sprintf("/v1/dms/%d/calls", w.a.missedDMID)
+	if err := amy.api.call(http.MethodPost, path, schema.InvitePrivateCallRequestV1{ActionID: "isolation-ring-out"}, &invite); err != nil {
+		return err
+	}
+	if invite.Call.State != schema.PrivateCallStateRinging {
+		return fmt.Errorf("amy's call to abe is %s, want ringing", invite.Call.State)
+	}
+	w.a.missedCallID = invite.Call.ID
+	w.marks.str("A's missed call attempt", w.a.missedCallID)
+	w.a.missedCallEnds = time.Now().Add((schema.PrivateCallRingSeconds + 1) * time.Second)
+	return nil
+}
+
+// checkMissedCallA waits for amy's ring to run out, then requires one entry
+// for it in abe's pending feed and none in amy's. abe asking for his current
+// call settles the ring at once, as the sweep would. It runs before A goes
+// into voice (amy is in A's room), before the matrix, whose pending-feed row
+// (checkPendingFeedV2OfB) then has a real missed call to keep from B, and
+// before acceptCallA, which rings abe.
+func (w *world) checkMissedCallA() error {
+	abe, amy := w.a.people[1], w.a.people[2]
+	time.Sleep(time.Until(w.a.missedCallEnds))
+	missedIn := func(m *member) ([]schema.MissedCallNotificationV1, error) {
+		var out []schema.MissedCallNotificationV1
+		after := ""
+		for range 10 {
+			path := "/v2/notifications/pending"
+			if after != "" {
+				path += "?after=" + url.QueryEscape(after)
+			}
+			var page schema.ListPendingNotificationsResponseV2
+			if err := m.api.call(http.MethodGet, path, nil, &page); err != nil {
+				return nil, err
+			}
+			if err := page.Validate(); err != nil {
+				return nil, fmt.Errorf("%s's pending feed: %w", m.name, err)
+			}
+			out = append(out, page.MissedCalls...)
+			if !page.More {
+				return out, nil
+			}
+			after = page.Cursor
+		}
+		return nil, fmt.Errorf("%s's pending feed did not end in ten pages", m.name)
+	}
+	var got []schema.MissedCallNotificationV1
+	if err := waitFor("abe's missed call from amy", 30*time.Second, func() (bool, string) {
+		var snap schema.PrivateCallSnapshotV1
+		if err := abe.api.call(http.MethodGet, "/v1/calls/current", nil, &snap); err != nil {
+			return false, err.Error()
+		}
+		var err error
+		if got, err = missedIn(abe); err != nil {
+			return false, err.Error()
+		}
+		return len(got) > 0, fmt.Sprintf("%d missed calls", len(got))
+	}); err != nil {
+		return err
+	}
+	if len(got) != 1 || got[0].CallID != w.a.missedCallID || got[0].ConversationID != w.a.missedDMID ||
+		got[0].CallerID != amy.id || got[0].CallerName != amy.name {
+		return fmt.Errorf("abe's missed calls are %+v, want amy's one ring", got)
+	}
+	mine, err := missedIn(amy)
+	if err != nil {
+		return err
+	}
+	if len(mine) != 0 {
+		return fmt.Errorf("the caller's pending feed holds %d missed calls", len(mine))
+	}
 	return nil
 }
 

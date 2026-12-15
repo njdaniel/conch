@@ -12,8 +12,9 @@ import type { InviteCheck, ProfileView, ProfilesView } from '../bridge';
 import { InviteLink } from './InviteLink';
 import { OperatorLeave } from './OperatorLeave';
 import { StorageStatus } from './StorageStatus';
+import { runUpgrade, useUpgrade } from './UpgradeNotice';
 import {
-  addRefusalLines, example, isTestBuild, noticeLine, pausedSavedSignIn, pausedVersion, releasesPage, switchingPrivacy, testBuildNextStep, unreachableSavedSignIn, unreadable,
+  addRefusalLines, example, isTestBuild, noticeLine, pausedSavedSignIn, pausedVersion, serverReleaseLabel, switchingPrivacy, testBuildNextStep, unreachableSavedSignIn, unreadable,
 } from './text';
 import './servers.css';
 
@@ -49,6 +50,10 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
   const held = paused === undefined ? undefined : current;
   const profiles = held === undefined ? view.profiles : [held, ...view.profiles.filter((profile) => profile.id !== held.id)];
   const { compat } = view;
+  // A newer desktop release, for the unsupported server's row (issue #2905):
+  // asked again when the server's version changes.
+  const upgrade = useUpgrade(compat.server);
+  const serverTag = upgrade?.status === 'available' ? upgrade.server : null;
 
   useEffect(() => {
     if (focusAdd === undefined || focusAdd === 0) return;
@@ -228,9 +233,14 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
                   <p>{testBuildNextStep(compat.server)}</p>
                 ) : (
                   <p>
-                    <a href={releasesPage(compat.server)} target="_blank" rel="noopener noreferrer">
-                      Get the app release that matches this server
-                    </a>{' '}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        runUpgrade('upgradeOpenServer');
+                      }}
+                    >
+                      {serverReleaseLabel(serverTag)}
+                    </button>{' '}
                     to sign in, or ask the server’s operator which app release to use.
                   </p>
                 )}

@@ -11,6 +11,7 @@ import type {
   DesktopCompanionBridge,
   DesktopDiagnosticsBridge,
   DesktopInviteBridge,
+  DesktopUpgradeBridge,
   DesktopSettingsBridge,
   DesktopShareSoundBridge,
   DesktopUpdateBridge,
@@ -133,6 +134,12 @@ export const UPDATE_FUNCTIONS = ['updateState', 'updateRestart'] as const satisf
 
 export type UpdateFunction = (typeof UPDATE_FUNCTIONS)[number];
 
+// The upgrade family (issue #2905): a newer desktop release on GitHub. Verbs
+// only: none takes a tag or an address. onUpgradeState is its event.
+export const UPGRADE_FUNCTIONS = ['upgradeState', 'upgradeOpen', 'upgradeOpenServer', 'upgradeDismiss'] as const satisfies readonly (keyof DesktopUpgradeBridge)[];
+
+export type UpgradeFunction = (typeof UPGRADE_FUNCTIONS)[number];
+
 // The diagnostics bundle (issue #2084): DesktopDiagnosticsBridge. The save is
 // the person's act alone (gesture-gated in main).
 export const DIAGNOSTICS_FUNCTIONS = ['diagnosticsPreview', 'diagnosticsSave'] as const satisfies readonly (keyof DesktopDiagnosticsBridge)[];
@@ -158,6 +165,7 @@ export type InvokedFunction =
   | SettingsFunction
   | CompanionFunction
   | UpdateFunction
+  | UpgradeFunction
   | ShareSoundFunction
   | DiagnosticsFunction;
 
@@ -171,6 +179,7 @@ export const INVOKED_FUNCTIONS: readonly InvokedFunction[] = [
   ...SETTINGS_FUNCTIONS,
   ...COMPANION_FUNCTIONS,
   ...UPDATE_FUNCTIONS,
+  ...UPGRADE_FUNCTIONS,
   ...SHARE_SOUND_FUNCTIONS,
   ...DIAGNOSTICS_FUNCTIONS,
 ];
@@ -216,6 +225,10 @@ export const COMPANION_STOP_CAPTURE = 'conch:companion-stop-capture';
 // Another channel main sends on: the installed state, an InstalledView as
 // the message, when it changes. Same targets and gate as VOICE_EVENTS.
 export const UPDATE_EVENTS = 'conch:update';
+
+// Another: the upgrade state, an UpgradeView as the message, when it changes
+// (issue #2905). Same targets and gate as UPDATE_EVENTS.
+export const UPGRADE_EVENTS = 'conch:upgrade';
 
 // Another: a payload-free word that a conch:// invite link reached the app
 // (issue #1592). The link itself stays in main until the page asks for it

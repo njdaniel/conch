@@ -847,6 +847,8 @@ describe('NativeVoicePanel', () => {
         readShareStats: () => Promise.resolve(null),
         diagnosticsSources: () => [],
         outOfVoice: () => { outs.push(outs.length + 1); },
+        attachShareSelf: () => undefined,
+        shareSurface: () => null,
       };
       const companion: Companion = { client, state };
       return { companion, calls, presences, outs };

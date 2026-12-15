@@ -34,6 +34,10 @@ import {
   revokeIssuedResponseV1,
   searchDMMessagesResponseV1,
   setDMStateRequestV1,
+  translateMessagesRequestV1,
+  translateMessagesResponseV1,
+  translationPreferencesV1,
+  translationSettingsV1,
 } from '../schema/generated';
 import { reactionSummaryV1, reactionSummariesResponseV1, listReactorsResponseV1 } from '../schema/reaction';
 // The operation table: every request the client makes of conchd, keyed by a
@@ -129,6 +133,7 @@ import {
   listOwnPushRegistrationsResponseV1,
   notificationPreferencesV1,
   putNotificationPreferencesRequestV1,
+  listPendingNotificationsResponseV2,
   listBlocksResponseV1,
   channelNotificationsV1,
   listChannelNotificationsResponseV1,
@@ -491,6 +496,8 @@ export const operations = {
   endPushRegistration: op('DELETE', '/v1/push/registrations/{id}', 'bearer'),
   getNotificationPreferences: op('GET', '/v1/notifications/preferences', 'bearer', { response: reply(notificationPreferencesV1) }),
   putNotificationPreferences: op('PUT', '/v1/notifications/preferences', 'bearer', { request: check(putNotificationPreferencesRequestV1), response: reply(notificationPreferencesV1) }),
+  // The pending feed (issue #2240): the client reads its missed calls.
+  listPendingNotificationsV2: op('GET', '/v2/notifications/pending', 'bearer', { response: reply(listPendingNotificationsResponseV2) }),
   // Direct-message contact preferences belong to the signed-in person.
   getDmPreferences: op('GET', '/v1/dms/preferences', 'bearer', { response: reply(dmPreferencesV1) }),
   putDmPreferences: op('PUT', '/v1/dms/preferences', 'bearer', { request: check(dmPreferencesV1), response: reply(dmPreferencesV1) }),
@@ -536,6 +543,14 @@ export const operations = {
   uploadDmFile: op('POST', '/v1/dms/{conversation}/files', 'bearer', { response: reply(dmFileV1) }),
   dmFileMeta: op('GET', '/v1/dms/{conversation}/files/{file}', 'bearer', { response: reply(dmFileV1) }),
   dmFileBytes: op('GET', '/v1/dms/{conversation}/files/{file}/content', 'bearer'),
+
+  // Chat translation (issue #2837, docs/design/chat-translation.md §4.5,
+  // ADR-021): optional. With no provider every one of these answers 404
+  // translation_unavailable, and the client draws nothing.
+  translationSettings: op('GET', '/v1/translation/settings', 'bearer', { response: reply(translationSettingsV1) }),
+  translationPreferences: op('GET', '/v1/translation/preferences', 'bearer', { response: reply(translationPreferencesV1) }),
+  putTranslationPreferences: op('PUT', '/v1/translation/preferences', 'bearer', { request: check(translationPreferencesV1), response: reply(translationPreferencesV1) }),
+  translateChannelMessages: op('POST', '/v2/channels/{channel}/translations', 'bearer', { request: check(translateMessagesRequestV1), response: reply(translateMessagesResponseV1) }),
 
   invitePrivateCall: op('POST', '/v1/dms/{conversation}/calls', 'bearer', { request: check(invitePrivateCallRequestV1), response: reply(privateCallResponseV1) }),
   listPrivateCalls: op('GET', '/v1/dms/{conversation}/calls', 'bearer', { response: reply(listPrivateCallsResponseV1) }),

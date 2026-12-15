@@ -175,7 +175,7 @@ export function SearchPanel({ channelId, channel, live, people, nets, viewer, on
           <div className="log search-results">
             <p className="hint">Newest matches first</p>
             <ol className="messages" aria-label="Search results">
-              {results.map((message) => <Message key={message.id} message={message} {...messageProps} onOpen={(id) => {
+              {results.map((message) => <Message key={message.id} message={message} {...messageProps} inSearch onOpen={(id) => {
                 void openContext(id);
               }} />)}
             </ol>
@@ -195,7 +195,7 @@ export function SearchPanel({ channelId, channel, live, people, nets, viewer, on
           {!context.error && context.messages.length === 0 ? <p role="status">Loading context…</p> : null}
           <div className="log">
             <ol className="messages" aria-label="Message context">
-              {context.messages.map((message) => <Message key={message.id} message={message} {...messageProps} />)}
+              {context.messages.map((message) => <Message key={message.id} message={message} {...messageProps} inSearch />)}
             </ol>
           </div>
         </div>
