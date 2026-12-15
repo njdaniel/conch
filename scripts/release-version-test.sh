@@ -93,6 +93,10 @@ chmod +x "$tmp/okbin/cargo" "$tmp/failbin/cargo"
 printf '[workspace]\nmembers = []\n\n[workspace.package]\nversion = "0.1.0-alpha.19"\n' >"$repo/voice/Cargo.toml"
 printf '# a lock the stand-in cargo leaves alone\n' >"$repo/voice/Cargo.lock"
 printf 'The convention.\n' >"$repo/changelog.d/README.md"
+# A README naming the current release, tracked so the docs check reads it.
+printf '# Conch\n\n### Available in alpha.19\n' >"$repo/README.md"
+git -C "$repo" init -q
+git -C "$repo" add README.md
 compat '["v0.1.0-alpha.18", "v0.1.0-alpha.19"]'
 # The migration lock (#2370): every migration shipped, so a prep with nothing to
 # stamp changes nothing.
@@ -194,6 +198,11 @@ prep_no "the newest release in CHANGELOG.md is 0.1.0-alpha.19, not 0.1.0-alpha.1
 prep_ok v0.1.0-alpha.20
 case $out in *"added the [0.1.0-alpha.20] section from 6 fragment(s) and the [Unreleased] notes"*"deleted the 6 assembled fragment(s)"*"release-version-check: OK"*) ;;
 *) fail "the summary does not name the section and the fragments: $out" ;;
+esac
+# The documentation step (#2758) follows, and its advisory docs check names
+# the README heading the new release leaves stale without failing the prep.
+case $out in *"documentation checklist for v0.1.0-alpha.20"*"\"Available in\" heading and release-notes link to name v0.1.0-alpha.20"*"no current release claim for v0.1.0-alpha.20"*"advisory docs-check failed"*) ;;
+*) fail "the prep did not end with the documentation checklist and docs check: $out" ;;
 esac
 # The migration lock: the unreleased lines carry the tag; the others are as they were.
 [ "$(cat "$repo/$miglock")" = "$(printf '1 first v0.1.0-alpha.1\n2 second v0.1.0-alpha.19\n3 third v0.1.0-alpha.20\n4 fourth v0.1.0-alpha.20')" ] ||

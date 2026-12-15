@@ -28,10 +28,13 @@ CLAIMS = (
     re.compile(FRESH + BRIDGE + TAG, re.I),
     re.compile(TAG + BRIDGE + FRESH, re.I),
 )
-# The root README also uses short alpha versions in current release claims.
+# The root README also makes current release claims as "Available in
+# alpha.31" or "the alpha.31 release notes", with a short alpha version or a
+# full tag. It must make at least one for the newest CHANGELOG release.
+README_VERSION = rf"(?:{SHORT_ALPHA}|{TAG})"
 README_SHORT_CLAIMS = (
-    re.compile(rf"(?:{FRESH}|\b(?:latest|current|newest|available\s+in)\b){BRIDGE}{SHORT_ALPHA}", re.I),
-    re.compile(rf"{SHORT_ALPHA}{BRIDGE}(?:{FRESH}|\brelease\s+notes\b)", re.I),
+    re.compile(rf"(?:{FRESH}|\b(?:latest|current|newest|available\s+in)\b){BRIDGE}{README_VERSION}", re.I),
+    re.compile(rf"{README_VERSION}{BRIDGE}(?:{FRESH}|\brelease\s+notes\b)", re.I),
 )
 EXCLUDED = ("docs/adr/", "docs/design/mockups/", "docs/reviews/")
 NON_COMPONENTS = ("third_party/", "scripts/testdata/")
@@ -281,8 +284,7 @@ def check_platforms(root, readme, report):
         if MATRIX in line and (line.strip() == MATRIX or line.lstrip().startswith("|"))
     }
     if not matrix_lines:
-        # TODO(#2758): Require the marker after the README refresh PR merges.
-        print(f"docs-check: NOTE: README.md has no {MATRIX} marker; skipping README matrix", flush=True)
+        report("README.md", 1, f"no {MATRIX} marker on the platform table")
         return
     expected = {name.casefold(): entry for name, entry in platforms.items() if isinstance(entry, dict)}
     seen = set()
@@ -359,6 +361,7 @@ def main():
         print(f"docs-check: {path}:{line}: {problem}", flush=True)
 
     readme = ""
+    readme_current = False
     for path in sorted(set(files) - {""}):
         if path.startswith(EXCLUDED) or not (
             path.startswith("docs/") or
@@ -394,16 +397,22 @@ def main():
         for paragraph in re.finditer(r"(?m)^[ \t]*\S[^\n]*(?:\n[ \t]*\S[^\n]*)*", plain):
             for pattern in patterns:
                 for claim in pattern.finditer(paragraph[0]):
-                    version = claim[1]
+                    group = next(i for i in range(1, len(claim.groups()) + 1) if claim[i])
+                    version = claim[group]
                     if version.lower().startswith("alpha."):
                         tag = version
                         version = f"{newest_core}-{version.lower()}"
                     else:
                         tag = f"v{version}"
-                    line = plain.count("\n", 0, paragraph.start() + claim.start(1)) + 1
+                    line = plain.count("\n", 0, paragraph.start() + claim.start(group)) + 1
+                    if path == "README.md" and semver(version) == newest_version:
+                        readme_current = True
                     if semver(version) < newest_version and (line, version) not in reported:
                         report(path, line, f"stale latest/current claim {tag}; CHANGELOG.md names v{newest}")
                         reported.add((line, version))
+    if (root / "README.md").is_file() and not readme_current:
+        report("README.md", 1, f"no current release claim for v{newest} (CHANGELOG.md's newest); "
+               f"update the \"Available in\" heading")
     check_platforms(root, readme, report)
 
     if options.external:

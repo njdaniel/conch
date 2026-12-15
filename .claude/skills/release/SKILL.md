@@ -43,7 +43,9 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
    issue. `v0.1.0-alpha.28` was signed off before this gate took effect.
 7. **Documentation freshness is recorded on the release issue.** Run
    `make docs-check` at the exact candidate commit. Update the root README's
-   "Available in" heading for each release. Review the root and component
+   "Available in" heading and release-notes link for each release in the
+   release PR: `make docs-check` fails until the README names the newest
+   CHANGELOG release, and `release-prep.sh` prints that finding. Review the root and component
    READMEs, manual, install guides, compatibility and platform matrices,
    download links, changelog and known limitations against that candidate's
    artifacts and test evidence. Record the tag and commit,
