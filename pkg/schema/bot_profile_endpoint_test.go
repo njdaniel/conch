@@ -38,6 +38,14 @@ func TestNormalizeBotEndpointMatchesTranslate(t *testing.T) {
 		"http://%zz/",
 		"http://h/" + strings.Repeat("a", schema.MaxBotEndpointBytes),
 	}
+	// Excluded from the comparison, where the two deliberately differ until
+	// issue #2962 fixes translate: an empty fragment (a bare "#"), which
+	// translate.NormalizeEndpoint accepts and NormalizeBotEndpoint refuses.
+	for _, raw := range []string{"https://api.example/v1#", "http://ollama.internal:11434/#"} {
+		if got, err := schema.NormalizeBotEndpoint(raw); err == nil {
+			t.Errorf("NormalizeBotEndpoint(%q) = %q, want a refusal of the empty fragment", raw, got)
+		}
+	}
 	for _, raw := range cases {
 		want, wantErr := translate.NormalizeEndpoint(raw)
 		got, gotErr := schema.NormalizeBotEndpoint(raw)

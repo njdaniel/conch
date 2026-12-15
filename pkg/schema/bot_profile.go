@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // Server chatbots (issue #2924, slice SB1 of epic #2915; ADR-023,
@@ -230,9 +231,11 @@ func (m BotMemory) Valid() bool {
 // default, and the path, "/" when empty. User information, a query or a
 // fragment is refused, so no key can ride in the URL.
 //
-// These are exactly the rules of internal/server/translate.NormalizeEndpoint,
-// reimplemented here because that package imports this one;
-// bot_profile_endpoint_test.go checks the two agree on every case.
+// These are the rules of internal/server/translate.NormalizeEndpoint,
+// reimplemented here because that package imports this one, with one
+// deliberate difference: an empty fragment (a bare "#") is refused here and
+// accepted there until issue #2962 fixes translate.
+// bot_profile_endpoint_test.go checks the two agree on every other case.
 func NormalizeBotEndpoint(raw string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
@@ -242,7 +245,10 @@ func NormalizeBotEndpoint(raw string) (string, error) {
 	if scheme != "http" && scheme != "https" {
 		return "", errors.New("schema: bot provider_endpoint must be http or https")
 	}
-	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
+	// A bare "#" leaves Fragment empty, so any "#" at all is refused: in a
+	// URL it can only start a fragment. (translate.NormalizeEndpoint still
+	// accepts a bare "#"; issue #2962.)
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") || u.Opaque != "" {
 		return "", errors.New("schema: bot provider_endpoint must be scheme, host, port and path only")
 	}
 	host := strings.ToLower(u.Hostname())
@@ -548,7 +554,7 @@ func (c BotChannelV1) Validate() error {
 // profile share (design §2.1) and returns the normalized endpoint. Errors
 // name the field and rule, never the value: it may be hostile.
 func validateBotDeclaration(persona string, adapter BotProviderAdapter, endpoint string, locality BotProviderLocality, retention, model string) (string, error) {
-	if err := ValidateDisplayName("bot profile persona", persona, MaxBotPersonaLength); err != nil {
+	if err := validateBotText("bot profile persona", persona, MaxBotPersonaLength); err != nil {
 		return "", err
 	}
 	if !adapter.Valid() {
@@ -569,7 +575,7 @@ func validateBotDeclaration(persona string, adapter BotProviderAdapter, endpoint
 		if strings.TrimSpace(retention) == "" {
 			return "", errors.New("schema: a hosted bot profile needs provider_retention")
 		}
-		if err := ValidateDisplayName("bot profile provider_retention", retention, MaxBotRetentionLength); err != nil {
+		if err := validateBotText("bot profile provider_retention", retention, MaxBotRetentionLength); err != nil {
 			return "", err
 		}
 	default:
@@ -580,7 +586,7 @@ func validateBotDeclaration(persona string, adapter BotProviderAdapter, endpoint
 	if strings.TrimSpace(model) == "" {
 		return "", errors.New("schema: bot profile model is required")
 	}
-	if err := ValidateDisplayName("bot profile model", model, MaxBotModelLength); err != nil {
+	if err := validateBotText("bot profile model", model, MaxBotModelLength); err != nil {
 		return "", err
 	}
 	return normalized, nil
@@ -598,6 +604,22 @@ func validateBotBinding(what string, trigger int64, triggerField string, revisio
 	}
 	if (trigger > 0) != (revision > 0) {
 		return fmt.Errorf("schema: %s %s and bot_revision come together or not at all", what, triggerField)
+	}
+	return nil
+}
+
+// validateBotText is ValidateDisplayName for a profile's disclosed text
+// (persona, provider_retention, model), with no bidi control at all (design
+// §2.1). ValidateDisplayName lets the directional marks LRM (U+200E), RLM
+// (U+200F) and ALM (U+061C) through for mixed-script names; a disclosure
+// refuses every Unicode Bidi_Control character, those three included, since
+// it is the one text that says where members' messages go.
+func validateBotText(field, s string, max int) error {
+	if err := ValidateDisplayName(field, s, max); err != nil {
+		return err
+	}
+	if strings.ContainsFunc(s, func(c rune) bool { return unicode.Is(unicode.Bidi_Control, c) }) {
+		return fmt.Errorf("schema: %s must not contain bidi controls", field)
 	}
 	return nil
 }

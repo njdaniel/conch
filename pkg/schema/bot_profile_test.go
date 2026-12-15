@@ -25,6 +25,7 @@ func TestBotGoldenFixtures(t *testing.T) {
 		{name: "put channel policy response", file: "put-channel-bot-policy-response-v1.json", new: func() any { return &PutChannelBotPolicyResponseV1{} }},
 		{name: "message context", file: "message-context-v1.json", new: func() any { return &MessageContextV1{} }},
 		{name: "message context, trigger only", file: "message-context-v1-trigger-only.json", new: func() any { return &MessageContextV1{} }},
+		{name: "message context, converted guest", file: "message-context-v1-converted-guest.json", new: func() any { return &MessageContextV1{} }},
 		{name: "bot intervention", file: "bot-intervention-v1.json", new: func() any { return &BotInterventionV1{} }},
 		{name: "bot interventions", file: "list-bot-interventions-response-v1.json", new: func() any { return &ListBotInterventionsResponseV1{} }},
 		{name: "bot interventions, empty", file: "list-bot-interventions-response-v1-empty.json", new: func() any { return &ListBotInterventionsResponseV1{} }},
@@ -146,7 +147,18 @@ func TestBotProfileValidate(t *testing.T) {
 		{name: "valid trigger all", mutate: func(p *BotProfileV1) { p.Trigger = BotTriggerAll }},
 		{name: "valid context 0", mutate: func(p *BotProfileV1) { p.ContextMessages = 0 }},
 		{name: "valid context 50", mutate: func(p *BotProfileV1) { p.ContextMessages = 50 }},
-		{name: "valid RLM in persona", mutate: func(p *BotProfileV1) { p.Persona = "bot \u200f name" }},
+		{name: "valid ZWJ in persona", mutate: func(p *BotProfileV1) { p.Persona = "bot \u200d name" }},
+		// Every Bidi_Control is refused, the marks ValidateDisplayName allows
+		// included (design \u00a72.1).
+		{name: "persona with LRM", mutate: func(p *BotProfileV1) { p.Persona = "bot \u200e name" }, wantErr: "bidi"},
+		{name: "persona with RLM", mutate: func(p *BotProfileV1) { p.Persona = "bot \u200f name" }, wantErr: "bidi"},
+		{name: "persona with ALM", mutate: func(p *BotProfileV1) { p.Persona = "bot \u061c name" }, wantErr: "bidi"},
+		{name: "retention with LRM", mutate: func(p *BotProfileV1) { hosted(p); p.ProviderRetention = "kept \u200e30 days" }, wantErr: "bidi"},
+		{name: "retention with RLM", mutate: func(p *BotProfileV1) { hosted(p); p.ProviderRetention = "kept \u200f30 days" }, wantErr: "bidi"},
+		{name: "retention with ALM", mutate: func(p *BotProfileV1) { hosted(p); p.ProviderRetention = "kept \u061c30 days" }, wantErr: "bidi"},
+		{name: "model with LRM", mutate: func(p *BotProfileV1) { p.Model = "llama\u200e3" }, wantErr: "bidi"},
+		{name: "model with RLM", mutate: func(p *BotProfileV1) { p.Model = "llama\u200f3" }, wantErr: "bidi"},
+		{name: "model with ALM", mutate: func(p *BotProfileV1) { p.Model = "llama\u061c3" }, wantErr: "bidi"},
 
 		{name: "wrong schema", mutate: func(p *BotProfileV1) { p.Schema = "conch.bot_profile.v2" }, wantErr: "schema must be"},
 		{name: "no principal", mutate: func(p *BotProfileV1) { p.PrincipalID = 0 }, wantErr: "principal_id"},
@@ -163,6 +175,7 @@ func TestBotProfileValidate(t *testing.T) {
 		{name: "endpoint with empty query", mutate: func(p *BotProfileV1) { p.ProviderEndpoint = "http://ollama.internal:11434/?"; rederive(p) }, wantErr: "scheme, host, port and path only"},
 		{name: "endpoint with userinfo", mutate: func(p *BotProfileV1) { p.ProviderEndpoint = "http://user:sk-secret@ollama.internal/"; rederive(p) }, wantErr: "scheme, host, port and path only"},
 		{name: "endpoint with fragment", mutate: func(p *BotProfileV1) { p.ProviderEndpoint = "http://ollama.internal/#key"; rederive(p) }, wantErr: "scheme, host, port and path only"},
+		{name: "endpoint with empty fragment", mutate: func(p *BotProfileV1) { p.ProviderEndpoint = "https://api.example/v1#"; rederive(p) }, wantErr: "scheme, host, port and path only"},
 		{name: "endpoint ftp", mutate: func(p *BotProfileV1) { p.ProviderEndpoint = "ftp://ollama.internal/"; rederive(p) }, wantErr: "http or https"},
 		{name: "endpoint relative", mutate: func(p *BotProfileV1) { p.ProviderEndpoint = "/api/chat"; rederive(p) }, wantErr: "http or https"},
 		{name: "endpoint no host", mutate: func(p *BotProfileV1) { p.ProviderEndpoint = "http:///api"; rederive(p) }, wantErr: "no host"},
@@ -246,6 +259,22 @@ func TestPutBotProfileRequestValidate(t *testing.T) {
 		{name: "endpoint with ?key=", mutate: func(r *PutBotProfileRequestV1) { r.ProviderEndpoint = "https://llm.example/v1?key=AIza-secret" }, wantErr: "scheme, host, port and path only"},
 		{name: "endpoint with userinfo", mutate: func(r *PutBotProfileRequestV1) { r.ProviderEndpoint = "https://sk-secret@llm.example/v1" }, wantErr: "scheme, host, port and path only"},
 		{name: "endpoint with fragment", mutate: func(r *PutBotProfileRequestV1) { r.ProviderEndpoint = "https://llm.example/v1#x" }, wantErr: "scheme, host, port and path only"},
+		{name: "endpoint with empty fragment", mutate: func(r *PutBotProfileRequestV1) { r.ProviderEndpoint = "https://api.example/v1#" }, wantErr: "scheme, host, port and path only"},
+		{name: "persona with LRM", mutate: func(r *PutBotProfileRequestV1) { r.Persona = "hi \u200e there" }, wantErr: "bidi"},
+		{name: "persona with RLM", mutate: func(r *PutBotProfileRequestV1) { r.Persona = "hi \u200f there" }, wantErr: "bidi"},
+		{name: "persona with ALM", mutate: func(r *PutBotProfileRequestV1) { r.Persona = "hi \u061c there" }, wantErr: "bidi"},
+		{name: "retention with LRM", mutate: func(r *PutBotProfileRequestV1) {
+			r.ProviderLocality, r.ProviderRetention = BotLocalityHosted, "kept \u200e30 days"
+		}, wantErr: "bidi"},
+		{name: "retention with RLM", mutate: func(r *PutBotProfileRequestV1) {
+			r.ProviderLocality, r.ProviderRetention = BotLocalityHosted, "kept \u200f30 days"
+		}, wantErr: "bidi"},
+		{name: "retention with ALM", mutate: func(r *PutBotProfileRequestV1) {
+			r.ProviderLocality, r.ProviderRetention = BotLocalityHosted, "kept \u061c30 days"
+		}, wantErr: "bidi"},
+		{name: "model with LRM", mutate: func(r *PutBotProfileRequestV1) { r.Model = "qwen\u200e2" }, wantErr: "bidi"},
+		{name: "model with RLM", mutate: func(r *PutBotProfileRequestV1) { r.Model = "qwen\u200f2" }, wantErr: "bidi"},
+		{name: "model with ALM", mutate: func(r *PutBotProfileRequestV1) { r.Model = "qwen\u061c2" }, wantErr: "bidi"},
 		{name: "endpoint opaque", mutate: func(r *PutBotProfileRequestV1) { r.ProviderEndpoint = "http:llm.example" }, wantErr: "scheme, host, port and path only"},
 		{name: "hosted over http", mutate: func(r *PutBotProfileRequestV1) {
 			r.ProviderLocality, r.ProviderRetention, r.ProviderEndpoint = BotLocalityHosted, "Kept.", "http://api.example/"
@@ -502,6 +531,8 @@ func TestMessageContextValidate(t *testing.T) {
 	msg := func(id, author int64) MessageV2 {
 		return MessageV2{Schema: MessageSchemaV2, ID: id, ChannelID: 7, AuthorID: author, CreatedAt: at, Body: "text"}
 	}
+	pat := GuestAttributionV1{Handle: "guest-a7k4m2q9x3h5t8wz", Label: "Pat", Tag: "a7k4"}
+	other := GuestAttributionV1{Handle: "guest-b8m5n3r2y4j6w9xa", Tag: "b8m5"}
 	author := func(id int64, kind PrincipalKind) MessageContextAuthorV1 {
 		return MessageContextAuthorV1{ID: id, Name: "p", Kind: kind}
 	}
@@ -561,6 +592,42 @@ func TestMessageContextValidate(t *testing.T) {
 		}, wantErr: "not keyed by its own id"},
 		{name: "author without name", mutate: func(c *MessageContextV1) { c.Authors["4"] = MessageContextAuthorV1{ID: 4, Kind: PrincipalAgent} }, wantErr: "no name"},
 		{name: "author of unknown kind", mutate: func(c *MessageContextV1) { c.Authors["4"] = author(4, "guest") }, wantErr: "kind"},
+
+		// Converted guests (ADR-009 §4.4): author 4 posted message 10 during
+		// a visit, then converted; the account is now named "pat-account".
+		{name: "guest-only author named by handle", mutate: func(c *MessageContextV1) {
+			c.Messages[0].GuestAuthor = &pat
+			c.Authors["4"] = MessageContextAuthorV1{ID: 4, Name: pat.Handle, Kind: PrincipalHuman, Guest: true}
+		}},
+		{name: "guest-only author named by current account name", mutate: func(c *MessageContextV1) {
+			c.Messages[0].GuestAuthor = &pat
+			c.Authors["4"] = MessageContextAuthorV1{ID: 4, Name: "pat-account", Kind: PrincipalHuman, Guest: true}
+		}, wantErr: "guest handle"},
+		{name: "guest-only author as a plain entry", mutate: func(c *MessageContextV1) {
+			c.Messages[0].GuestAuthor = &pat
+			c.Authors["4"] = MessageContextAuthorV1{ID: 4, Name: "pat-account", Kind: PrincipalHuman}
+		}, wantErr: "projected as a guest"},
+		{name: "guest-only author of kind agent", mutate: func(c *MessageContextV1) {
+			c.Messages[0].GuestAuthor = &pat
+			c.Authors["4"] = MessageContextAuthorV1{ID: 4, Name: pat.Handle, Kind: PrincipalAgent, Guest: true}
+		}, wantErr: "kind human"},
+		{name: "guest trigger author", mutate: func(c *MessageContextV1) {
+			c.Trigger.GuestAuthor = &pat
+			c.Messages[1].GuestAuthor = &pat
+			c.Authors["3"] = MessageContextAuthorV1{ID: 3, Name: pat.Handle, Kind: PrincipalHuman, Guest: true}
+		}},
+		{name: "author with guest and plain messages keeps the current name", mutate: func(c *MessageContextV1) {
+			c.Trigger.GuestAuthor = &pat
+			c.Authors["3"] = MessageContextAuthorV1{ID: 3, Name: "pat-account", Kind: PrincipalHuman}
+		}},
+		{name: "plain author marked guest", mutate: func(c *MessageContextV1) {
+			c.Authors["4"] = MessageContextAuthorV1{ID: 4, Name: "p", Kind: PrincipalAgent, Guest: true}
+		}, wantErr: "not a guest entry"},
+		{name: "one author under two guest handles", mutate: func(c *MessageContextV1) {
+			c.Trigger.GuestAuthor = &pat
+			c.Messages[1].GuestAuthor = &other
+			c.Authors["3"] = MessageContextAuthorV1{ID: 3, Name: pat.Handle, Kind: PrincipalHuman, Guest: true}
+		}, wantErr: "two guest handles"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
