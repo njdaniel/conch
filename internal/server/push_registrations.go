@@ -29,6 +29,13 @@ import (
 // guest with 403 guest_not_allowed (membersOnly), a setup-scope credential by
 // the authentication layer, and none is previewable or in the admin catalog.
 // The config alone is for any signed-in caller: nothing in it is secret.
+// An operator is not refused, and is woken: the web client registers for
+// Web Push on any account, and phones are ADR-016 A8 (PR #2871). A promotion
+// ends the person's registrations and revokes every credential that has ever
+// held one, active or ended (issue #2875). A member-era credential that never
+// registered survives and may register after the promotion; the server cannot
+// tell it apart. The phone must store its bearer only after the 201 and a
+// whoami role check; that is #2866's to build.
 //
 // The registration is the calling credential's own. /mine lists that
 // credential's, and PUT and DELETE act on one of its registrations by id; no

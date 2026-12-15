@@ -11,6 +11,7 @@ import type { MessageV2 } from './schema/message';
 import type { ReadStateV1 } from './schema/readstate';
 import { isLater } from './state/messages';
 import { useDmNotificationEvents } from './useDmNotificationEvents';
+import { missedCallAlertId, missedCallTitle, useMissedCalls } from './missedCalls';
 import type { DmApi } from './dm/api';
 import { peerName } from './dm/model';
 import { channelAlerts, channelPolicy, defaultChannelNotifications, mutedAt } from './notificationLevels';
@@ -39,7 +40,13 @@ interface DirectAlert {
   readonly body: string;
 }
 
-export type NotificationAlert = ChannelAlert | DirectAlert;
+// A missed call (issue #2240): a direct alert for the conversation, from
+// the server's pending feed, named by its attempt. author is the caller.
+interface MissedCallAlert extends DirectAlert {
+  readonly call: string;
+}
+
+export type NotificationAlert = ChannelAlert | DirectAlert | MissedCallAlert;
 
 type Preferences = api.NotificationPreferences;
 
@@ -214,6 +221,13 @@ export function useNotifications({
     dismissWhere((alert) => 'conversation' in alert);
   }, [dismissWhere]);
 
+  // The DM stream's own reset drops the message alerts it re-derives after a
+  // reconnect, and keeps the missed calls, which come from the feed once.
+  const clearDmMessages = useCallback(() => {
+    openDmRequest.current++;
+    dismissWhere((alert) => 'conversation' in alert && !('call' in alert));
+  }, [dismissWhere]);
+
   useEffect(() => {
     if (activeDmApi === null) clearDms();
   }, [activeDmApi, clearDms]);
@@ -359,7 +373,7 @@ export function useNotifications({
 
   // The inbox keeps its normal lifecycle when message alerts are off.
   useDmNotificationEvents(preferences.policy === 'off' ? null : activeDmApi, dmScope, {
-    clear: clearDms,
+    clear: clearDmMessages,
     remove: (conversation, message) => { dismiss(dmAlertId(conversation, message)); },
     receive: (message, conversation, preview, live) => {
       const session = dmSession.current;
@@ -374,6 +388,39 @@ export function useNotifications({
       if (live) sounds.play('message');
       showAlert({ id, session, conversation: conversation.id, author: message.author_id, title, body },
         title.slice(0, 128), body, 'direct-messages');
+    },
+  });
+
+  // Missed calls (issue #2240) come from the server's pending feed, which
+  // gives them to the callee's own sign-in only. They follow a DM's switches:
+  // the policy, the conversation's mute and a block.
+  useMissedCalls({
+    enabled: activeDmApi !== null && preferences.policy !== 'off' && account !== 0,
+    scope: `${origin}/${String(account)}`,
+    clear: () => { dismissWhere((alert) => 'call' in alert); },
+    // A ring missed live comes from the call frame, whatever the server's
+    // copy of the policy, and names no caller: the conversation is read for
+    // the name the DMs show (a failed read leaves "Missed call").
+    receive: (entries, live) => {
+      const session = dmSession.current;
+      if (session === null) return;
+      for (const entry of entries) {
+        if (blocked.has(entry.caller_id) || mutedDms.includes(entry.conversation_id)) continue;
+        const show = (named: typeof entry) => {
+          if (dmSession.current !== session) return;
+          const title = missedCallTitle(named);
+          showAlert({ id: missedCallAlertId(named), session, conversation: named.conversation_id, author: named.caller_id, call: named.call_id, title, body: '' },
+            title.slice(0, 128), '', 'direct-messages');
+        };
+        if (!live || entry.caller_name !== undefined) {
+          show(entry);
+          continue;
+        }
+        void session.api.get(entry.conversation_id).then((result) => {
+          show(result.ok && result.value.id === entry.conversation_id && result.value.peer_id === entry.caller_id
+            ? { ...entry, caller_name: peerName(result.value) } : entry);
+        });
+      }
     },
   });
 

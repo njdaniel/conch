@@ -71,7 +71,8 @@ func (s *Server) handleSetRole(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	if res.CredentialsRevoked > 0 {
+	switch {
+	case res.CredentialsRevoked > len(res.PushCredentialsRevoked):
 		// Setting the owner mark revoked the target's live credentials; close
 		// their open message, events and voice sockets as handleRevokeAllCredentials
 		// does (disable.go).
@@ -80,7 +81,14 @@ func (s *Server) handleSetRole(w http.ResponseWriter, r *http.Request) {
 		s.person.dropPrincipalAll(id)
 		s.events.notifyRosters()
 		s.voicePrincipalLostAccess(ctx, id, voiceReasonCredsRevoked)
-	} else if res.Changed {
+	case len(res.PushCredentialsRevoked) > 0:
+		// A promotion revoked only the credentials that held a push
+		// registration (issue #2875): their sockets close, and the target's
+		// other sign-ins stand.
+		for _, cid := range res.PushCredentialsRevoked {
+			s.credentialRevoked(ctx, cid)
+		}
+	case res.Changed:
 		s.events.notifyRosters()
 	}
 	if res.Changed {

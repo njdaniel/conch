@@ -26,6 +26,14 @@ function text_(nodes: ReactNode): string {
   return Array.isArray(nodes) ? nodes.map((node: ReactNode) => (typeof node === 'string' ? node : '')).join('') : '';
 }
 
+// LinkText draws a link span exactly as a body draws it: the URL linked
+// through SafeLink. A translation's `link` part (chat translation, design
+// §4.2) is the original span, verbatim, so it is drawn here; its `text`
+// parts never are (translation/parts.tsx draws them as plain text).
+export function LinkText({ text }: { readonly text: string }) {
+  return <>{plain(text, 'link')}</>;
+}
+
 function plain(text: string, prefix: string): ReactNode[] {
   if (!text.includes('://')) return [text];
   return linkify(text).map((segment, index) => segment.kind === 'text'
@@ -168,7 +176,7 @@ function inline(text: string, prefix: string, depth: number, budget: Budget, pla
 
 // Native buttons participate in the message log's existing roving Tab order.
 // No key handler is needed: Enter and Space activate the same copy operation.
-function CodeBlock({ text }: { readonly text: string }) {
+export function CodeBlock({ text }: { readonly text: string }) {
   const [status, setStatus] = useState('');
   async function copy() {
     try {
