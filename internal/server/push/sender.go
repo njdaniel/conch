@@ -121,9 +121,15 @@ const (
 // with the attempts, inside RetryWindow.
 var retryBackoff = [MaxRetries]time.Duration{2 * time.Second, 10 * time.Second}
 
-// Post names a committed message. It holds no text.
+// Post names a committed message, or a missed call (issue #2240). It holds no
+// text. A missed call has CallID and CallRevision set, ConversationID its
+// conversation, AuthorID its caller and MessageID zero; it is rechecked
+// before every attempt as a DM is, since ConversationID is set. The wake it
+// becomes is the same content-free wake as a message's.
 type Post struct {
 	ChannelID, ConversationID, MessageID, AuthorID int64
+	CallID                                         string
+	CallRevision                                   int64
 }
 
 // Target is one registration to wake, as a Source gives it.
@@ -448,8 +454,9 @@ type result struct {
 // send makes one attempt of j and decides what comes next.
 func (s *Sender) send(ctx context.Context, j *job) {
 	if j.post.ConversationID != 0 {
-		// Recheck the DM itself and the recipient's credential: jobs may have
-		// waited in the worker queue or on a retry timer since evaluation.
+		// Recheck the DM (or missed call) itself and the recipient's
+		// credential: jobs may have waited in the worker queue or on a retry
+		// timer since evaluation.
 		qctx, cancel := context.WithTimeout(ctx, storeTimeout)
 		targets, err := s.cfg.Source.Targets(qctx, j.post, s.cfg.Now())
 		cancel()

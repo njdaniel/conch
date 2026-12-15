@@ -85,7 +85,13 @@ type group struct {
 	dmMessageID               int64  // the message Ann sent to Abe (A only)
 	dmFileID, dmPendingFileID int64  // Ann's attached and pending DM files (A only)
 	callID                    string // A's accepted attempt in that conversation
-	approval                  int64
+	// missedCallID is amy's ring to abe that nobody answers (A only, issue
+	// #2240), in their own conversation missedDMID; it rings out at
+	// missedCallEnds while the run goes on (ringOutA, checkMissedCallA).
+	missedCallID   string
+	missedDMID     int64
+	missedCallEnds time.Time
+	approval       int64
 	// agentSession is the group agent's own session (B only).
 	agentSession int64
 	reportID     int64

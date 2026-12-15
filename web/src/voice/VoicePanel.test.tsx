@@ -17,7 +17,7 @@ import { FakeClock } from './fakes';
 import { ownPageNote, soundNote, type ShareFeatures, type ShareQuality } from './share';
 import { ShareQualityMenu, autoNote, sourceSixtyNote } from './ShareQualityMenu';
 import { useTalkKeys } from './talkKeys';
-import { resetSharePreview, SelfShareView } from './ShareView';
+import { reloadSharePreview, resetSharePreview, SelfShareView } from './ShareView';
 import { useState } from 'react';
 import { MicTestShown, VoicePhase, VoiceSheet, VoiceStrip } from '../phone';
 import { StageHost } from '../stage';
@@ -3766,6 +3766,35 @@ describe('the sharer\'s preview', () => {
       expect(video).not.toBeNull();
       expect(calls.at(-1)).toBe(video);
       expect(within(own()).getByRole('button', { name: 'Hide preview of your screen' }).textContent).toBe('Hide preview');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('keeps the hide choice in this browser, so a reload and the next share start hidden (#2864)', () => {
+    const first = panel(joined, 'c', sharing);
+    fireEvent.click(screen.getByRole('button', { name: 'Hide preview of your screen' }));
+    expect(window.localStorage.getItem('conch.web.voice.share-preview-hidden.v1')).toBe('on');
+    first.unmount();
+    reloadSharePreview();
+    panel(joined, 'c', sharing);
+    const own = screen.getByRole('region', { name: 'Your stream' });
+    expect(own.querySelector('video')).toBeNull();
+    fireEvent.click(within(own).getByRole('button', { name: 'Show preview of your screen' }));
+    expect(window.localStorage.getItem('conch.web.voice.share-preview-hidden.v1')).toBe('off');
+    expect(own.querySelector('video')).not.toBeNull();
+  });
+
+  it('goes, and lets the capture go, when the share stops (#2864)', () => {
+    const calls: (HTMLVideoElement | null)[] = [];
+    const spy = vi.spyOn(VoiceClient.prototype, 'attachShareSelf').mockImplementation((el) => { calls.push(el); });
+    try {
+      const { redraw } = panel(joined, 'c', sharing);
+      expect(screen.getByRole('region', { name: 'Your stream' })).toBeTruthy();
+      redraw({ ...joined, share: { kind: 'idle', ended: 'self' } }, { kind: 'presence', presence: { ...presence, rooms: [{ participants: [{ ...mine, sharing: false }] }] } });
+      expect(screen.queryByRole('region', { name: 'Your stream' })).toBeNull();
+      expect(screen.queryByLabelText('Preview of your screen')).toBeNull();
+      expect(calls.at(-1)).toBeNull();
     } finally {
       spy.mockRestore();
     }

@@ -11,6 +11,17 @@
 // holder of manage_members also gets "Disable joiners" on a link; a member does
 // not (design O2). Every refusal is said in the page's own words by its code:
 // the server's message is never shown.
+//
+// Opened from a channel, a holder of manage_channels is also offered "Also add
+// them to #<channel>" (issue #2910): the link then names that channel as its
+// landing channel (ADR-014 O5), which the server takes in place of the default
+// channels. The server's rule is the maker's manage_channels alone, checked
+// when the link is made and again when it is used; it does not check that the
+// maker is in the channel. The page is narrower: it offers only the channel
+// the panel was opened from, which comes from the person's own channel list.
+// It is on by default for a private channel.
+// Anyone else, a channel manager included (a Permissions V2 question, #2265),
+// is shown the step to add the person after they join, as before.
 import { useCallback, useContext, useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
 import * as api from './api';
 import { DESKTOP_UNAVAILABLE, desktopUnavailableLine } from './appLimit';
@@ -61,6 +72,8 @@ const maxUses = 1_000_000;
 const limitedUses = 10;
 const operatorDefaultUses = '5';
 const asksPasswordLine = 'A link for more than 10 people, or one that never expires, asks for your password first.';
+// A link that names a landing channel is never limited (issue #2830).
+const landingAsksPasswordLine = 'A link that adds people to a channel asks for your password first.';
 
 // An operator can lift the pause, so is told where (issue #909). A member is
 // told the plain line, once a refusal has shown it: they have no route to read
@@ -73,11 +86,12 @@ export const brakeOffLine = 'You may not make invite links. An operator has turn
 // Said by a refusal's code, in the page's words.
 const createRefusals: Readonly<Record<string, string>> = {
   invite_not_allowed: brakeOffLine,
-  invite_grant_exceeds_inviter: 'A link can land people only in channels you are in.',
+  invite_grant_exceeds_inviter: 'Only someone who may manage channels can make a link that adds people to a channel.',
   invite_allowance_exceeded: 'You already have as many open links as you may. Close one, or wait until one expires.',
   invites_paused: pausedForMember,
   invite_kind_retired: 'This server no longer makes that kind of invite.',
   channel_not_found: 'One of those channels does not exist any more.',
+  channel_archived: 'That channel is archived. Restore it first, or make the link without it.',
   human_required: 'Only people make invite links.',
   reauth_required: 'It needs your password first.',
 };
@@ -130,6 +144,27 @@ type Joiners =
 
 // A question before disabling joiners: how many, from the dry run.
 type Asking = { readonly id: number; readonly count: number };
+
+// Whether "Also add them to #<channel>" starts on: for a private channel, the
+// one a newcomer could not find for themselves.
+function landingByDefault(channel: ChannelV0): boolean {
+  return channel.visibility === 'private' && channel.default !== true;
+}
+
+// The channels a link adds its joiners to, by name, and how many more the
+// reader may not see: empty for a link that lands in the defaults alone. An
+// invite carries one list (store wireV2): a member link's landing channels,
+// which replace the defaults, or a legacy invite's channels, which it grants
+// beside them. other_channels counts what was left out of that one list.
+function landingOf(invite: InviteV2): string {
+  const legacy = invite.legacy === true;
+  const named = ((legacy ? invite.channels : invite.landing_channels) ?? []).map((c) => `#${c.name}`);
+  const other = invite.other_channels ?? 0;
+  if (named.length === 0 && other === 0) return '';
+  const others = other === 1 ? '1 other channel' : `${String(other)} other channels`;
+  const listed = named.length === 0 ? others : other === 0 ? named.join(', ') : `${named.join(', ')} and ${others}`;
+  return `${legacy ? 'also adds them to' : 'adds them to'} ${listed}`;
+}
 
 function channelInviteStep(channel: ChannelV0, mayManageChannels: boolean): string | undefined {
   if (channel.visibility === 'private') {
@@ -279,6 +314,8 @@ export function InvitePanel({
   // holds (the link just made, shown only once) is there when the drawer goes.
   const drawer = useContext(DrawerOver);
   const channel = open && asked !== closedAsk ? request?.channel : undefined;
+  // "Also add them to #<channel>" as last set, and for which ask.
+  const [landingChoice, setLandingChoice] = useState<{ readonly ask: number; readonly on: boolean } | null>(null);
   useEffect(() => {
     if (asked === 0) return;
     setOpen(true);
@@ -303,7 +340,15 @@ export function InvitePanel({
 
   const who = latest ?? me;
   const mayManageChannels = canDo(me, 'manage_channels') && canDo(who, 'manage_channels');
-  const nextStep = channel === undefined ? undefined : channelInviteStep(channel, mayManageChannels);
+  // "Also add them to #<channel>": offered only to a holder of
+  // manage_channels, for a channel they are in (the page's own list). The
+  // choice made is for this opening of the panel: a new ask starts from the
+  // channel's default again.
+  const offerLanding = channel !== undefined && mayManageChannels;
+  const landingOn =
+    offerLanding && (landingChoice !== null && landingChoice.ask === asked ? landingChoice.on : landingByDefault(channel));
+  const landing = landingOn ? channel : undefined;
+  const nextStep = channel === undefined || landing !== undefined ? undefined : channelInviteStep(channel, mayManageChannels);
   const scopeDescription = channel === undefined ? undefined : scopeId;
   // Absent for an operator, who has no allowance.
   const remaining = who.invites_remaining;
@@ -313,7 +358,8 @@ export function InvitePanel({
   const choices = holdsMembers ? [...lifetimes, neverLifetime] : lifetimes;
   // Whether an operator's choice is a limited link, which the server makes
   // without asking for the password; the server decides again.
-  const limited = capped && capValid && cappedUses <= limitedUses && lifetime !== neverLabel;
+  // A link that names a landing channel is never limited.
+  const limited = capped && capValid && cappedUses <= limitedUses && lifetime !== neverLabel && landing === undefined;
 
   function create(event: SyntheticEvent) {
     event.preventDefault();
@@ -327,6 +373,7 @@ export function InvitePanel({
         ? {}
         : { expires_at: new Date(Date.now() + chosen.seconds * 1000).toISOString() }),
       ...(capped ? { max_uses: cappedUses } : {}),
+      ...(landing === undefined ? {} : { landing_channels: [landing.name] }),
     };
     setBusy(true);
     setProblem(null);
@@ -483,7 +530,14 @@ export function InvitePanel({
             ) : null}
             {channel === undefined ? null : (
               <div id={scopeId}>
-                <p className="hint">This is a server member invite. New members start in the server&apos;s default channels.</p>
+                {landing === undefined ? (
+                  <p className="hint">This is a server member invite. New members start in the server&apos;s default channels.</p>
+                ) : (
+                  <p className="hint">
+                    {`People who use this link join the server and #${landing.name}.`}
+                    {landing.default === true ? ' They start there, not in the other default channels.' : ' They start there instead of in the default channels.'}
+                  </p>
+                )}
                 {nextStep === undefined ? null : <p className="hint">{nextStep}</p>}
               </div>
             )}
@@ -528,6 +582,20 @@ export function InvitePanel({
             )}
             <form className="invite-form" onSubmit={create}>
               {channel === undefined ? <p className="hint">A link lands the people who use it in the server&apos;s default channels.</p> : null}
+              {!offerLanding ? null : (
+                <div className="invite-landing">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={landingOn}
+                      onChange={(event) => {
+                        setLandingChoice({ ask: asked, on: event.target.checked });
+                      }}
+                    />{' '}
+                    {`Also add them to #${channel.name}`}
+                  </label>
+                </div>
+              )}
               <label>
                 Expires after{' '}
                 <select
@@ -571,7 +639,7 @@ export function InvitePanel({
                 ) : null}
               </div>
               {remaining === undefined ? null : <p className="hint">{remaining === 1 ? '1 link left' : `${String(remaining)} links left`}</p>}
-              {operator && !limited ? <p className="hint">{asksPasswordLine}</p> : null}
+              {operator && !limited ? <p className="hint">{landing === undefined ? asksPasswordLine : landingAsksPasswordLine}</p> : null}
               <button ref={makeButton} type="submit" disabled={!canCreate} aria-busy={busy} aria-describedby={scopeDescription}>
                 {busy ? 'Making the link…' : 'Make link'}
               </button>
@@ -595,6 +663,7 @@ export function InvitePanel({
                 {invites.map((invite) => {
                   const state = stateOf(invite, now, paused);
                   const seen = joiners.get(invite.id);
+                  const lands = landingOf(invite);
                   return (
                     <li key={invite.id}>
                       <span className="invite-state">{state}</span> <span>· {usesOf(invite)}</span>{' '}
@@ -608,6 +677,7 @@ export function InvitePanel({
                           </>
                         )}
                       </span>
+                      {lands === '' ? null : <span className="invite-lands"> · {lands}</span>}
                       <div className="actions">
                         {invite.joiners === 0 ? null : (
                           <button
