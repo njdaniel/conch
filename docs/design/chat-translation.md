@@ -162,6 +162,7 @@ T1 merged before `provider_epoch` was defined. T2 adds the field to the settings
 | `conch.translation_reset.v1` frame | `schema`, `scope` (`server` with neither id, `channel` with `channel_id` only, or `dm` with `conversation_id` only), `reason` (`provider_changed`, `off`) and `provider_epoch` (added in T2). Sent on the per-person socket to every affected person when the provider changes, the server switch turns off, or a channel policy turns `off` (or `self_hosted_only` under a hosted provider). |
 | Channel settings field `translation` | `inherit`, `self_hosted_only`, `off` (slice T7) |
 | Language tag vocabulary | a validated BCP 47 subset in `vocabularies.go`, exported to TypeScript |
+| `WhoAmICapabilitiesV1.translation` | added in T3 (#2837), optional, omitted when false: true when the server has a provider configured and its switch on. A client asks `GET /v1/translation/settings` only then, so a server with none sees no request that would answer `404 translation_unavailable` (and a browser logs no failed request). It says nothing of the caller's consent or of any one channel. Turning the switch on sends no frame: an open page learns it the next time it reads whoami. |
 
 Routes (sketch): `POST /v2/channels/{channel}/translations`, `POST /v1/dms/{conversation}/translations`, `GET/PUT /v1/translation/preferences`, `GET/PUT /v1/translation/settings`. MCP: `read_channel` is unchanged; a `translate_messages` tool follows in T8 for parity.
 
@@ -202,7 +203,7 @@ Web and the Electron desktop app (Linux, Windows) are one React implementation. 
 
 ### 6.1 Preference (UX-08, UX-22)
 
-Settings → **Language and translation**: Preferred reading language (a picker of the provider's languages, names from `Intl.DisplayNames` in the reader's UI locale; prefilled from the client locale but not saved until confirmed), **Translate messages automatically** (off by default), **Don't translate** (languages the person reads, default the preferred language only), **Allow hosted translation of private conversations** (only when hosted). Stored server-side, so one choice follows the person to every client. Hidden entirely when the server has no provider (UX-07: no control for a feature that does not exist).
+Settings → **Language and translation**: Preferred reading language (a picker of the provider's languages, names from `Intl.DisplayNames` in the reader's UI locale; prefilled from the client locale but not saved until confirmed), **Translate messages automatically** (off by default), **Don't translate** (languages the person reads, default the preferred language only), **Allow hosted translation of private conversations** (only when hosted). Stored server-side, so one choice follows the person to every client. Hidden entirely when the server has no provider (UX-07: no control for a feature that does not exist): the client reads whoami's `capabilities.translation` (§4.5) and asks for the settings and preferences only when it is true. Edits not yet saved survive a background read of the preference.
 
 ### 6.2 Message states
 

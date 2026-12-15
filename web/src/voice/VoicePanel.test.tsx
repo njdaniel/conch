@@ -9,6 +9,7 @@ import type { ChannelV0 } from '../schema/channel';
 import type { VoicePresenceV2 } from '../schema/voice';
 import type { Person } from '../useLiveChannel';
 import { departureBound } from './departure';
+import { hiddenMuteNote, hiddenMuteStripNote } from './phoneHide';
 import type { Occupant } from './presence';
 import type { InVoice } from './useOccupancy';
 import { initialVoice, VoiceClient, type Phase, type Processing, type VoiceState } from './connection';
@@ -16,7 +17,7 @@ import { FakeClock } from './fakes';
 import { ownPageNote, soundNote, type ShareFeatures, type ShareQuality } from './share';
 import { ShareQualityMenu, autoNote, sourceSixtyNote } from './ShareQualityMenu';
 import { useTalkKeys } from './talkKeys';
-import { resetSharePreview, SelfShareView } from './ShareView';
+import { reloadSharePreview, resetSharePreview, SelfShareView } from './ShareView';
 import { useState } from 'react';
 import { MicTestShown, VoicePhase, VoiceSheet, VoiceStrip } from '../phone';
 import { StageHost } from '../stage';
@@ -907,6 +908,20 @@ describe('what is sent, as the strip says it', () => {
     expect(about()).not.toBeNull();
     redraw({ ...inVoice('connected', 'c'), mode: 'open', share: { kind: 'stopping' } });
     expect(about()).toBeNull();
+  });
+
+  // Issue #2877: one line says why, while the mute is the page's.
+  it('says why the microphone was muted when the page was hidden, until the person mutes or unmutes', () => {
+    const muted = { ...inVoice('connected', 'c'), mode: 'open' as const, muted: true };
+    const { voice, redraw } = panel({ ...muted, mutedOnHide: true }, 'c');
+    const line = within(voice).getAllByRole('status').filter((n) => n.textContent === hiddenMuteNote);
+    expect(line).toHaveLength(1);
+    redraw(muted);
+    expect(voice.textContent).not.toContain(hiddenMuteNote);
+    for (const patch of [{ listenOnly: true }, { watchOnly: true }]) {
+      redraw({ ...muted, mutedOnHide: true, ...patch });
+      expect(voice.textContent, JSON.stringify(patch)).not.toContain(hiddenMuteNote);
+    }
   });
 
   it('opens notes that the compact call keeps: they are not the supplemental ones it hides', () => {
@@ -3233,6 +3248,26 @@ describe('the phone strip under Chat and Channels (issue #1028)', () => {
     expect(ptt.voice.querySelector('.strip-note')).toBeNull();
   });
 
+  // Issue #2877: the strip hides the notes, so the mute a hidden phone page
+  // made says why on a line of its own.
+  it('says in the strip why the microphone was muted when the page was hidden, and only then', () => {
+    const shown = mount({ ...inVoice('connected', 'channel-a'), mode: 'open', muted: true, mutedOnHide: true }, () => undefined);
+    const note = shown.voice.querySelector('.strip-note');
+    expect(note?.textContent).toBe(hiddenMuteStripNote);
+    expect(note?.getAttribute('role')).toBe('status');
+    expect(note?.closest('.voice-notes')).toBeNull();
+    cleanup();
+    const own = mount({ ...inVoice('connected', 'channel-a'), mode: 'open', muted: true }, () => undefined);
+    expect(own.voice.textContent).not.toContain(hiddenMuteStripNote);
+    cleanup();
+    // Rejoined with no microphone: Unmute to talk would be wrong advice.
+    for (const patch of [{ listenOnly: true }, { watchOnly: true }, { viewer: true, watchOnly: true, listenOnly: true }]) {
+      const none = mount({ ...inVoice('connected', 'channel-a'), mode: 'open', muted: true, mutedOnHide: true, ...patch }, () => undefined);
+      expect(none.voice.textContent, JSON.stringify(patch)).not.toContain(hiddenMuteStripNote);
+      cleanup();
+    }
+  });
+
   // The strip hides the notes: the button to hear the channel is its own.
   it('shows Tap to hear the channel in the strip while connected or reconnecting with no playback, and only then', () => {
     for (const phase of ['connected', 'reconnecting'] as const) {
@@ -3731,6 +3766,35 @@ describe('the sharer\'s preview', () => {
       expect(video).not.toBeNull();
       expect(calls.at(-1)).toBe(video);
       expect(within(own()).getByRole('button', { name: 'Hide preview of your screen' }).textContent).toBe('Hide preview');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('keeps the hide choice in this browser, so a reload and the next share start hidden (#2864)', () => {
+    const first = panel(joined, 'c', sharing);
+    fireEvent.click(screen.getByRole('button', { name: 'Hide preview of your screen' }));
+    expect(window.localStorage.getItem('conch.web.voice.share-preview-hidden.v1')).toBe('on');
+    first.unmount();
+    reloadSharePreview();
+    panel(joined, 'c', sharing);
+    const own = screen.getByRole('region', { name: 'Your stream' });
+    expect(own.querySelector('video')).toBeNull();
+    fireEvent.click(within(own).getByRole('button', { name: 'Show preview of your screen' }));
+    expect(window.localStorage.getItem('conch.web.voice.share-preview-hidden.v1')).toBe('off');
+    expect(own.querySelector('video')).not.toBeNull();
+  });
+
+  it('goes, and lets the capture go, when the share stops (#2864)', () => {
+    const calls: (HTMLVideoElement | null)[] = [];
+    const spy = vi.spyOn(VoiceClient.prototype, 'attachShareSelf').mockImplementation((el) => { calls.push(el); });
+    try {
+      const { redraw } = panel(joined, 'c', sharing);
+      expect(screen.getByRole('region', { name: 'Your stream' })).toBeTruthy();
+      redraw({ ...joined, share: { kind: 'idle', ended: 'self' } }, { kind: 'presence', presence: { ...presence, rooms: [{ participants: [{ ...mine, sharing: false }] }] } });
+      expect(screen.queryByRole('region', { name: 'Your stream' })).toBeNull();
+      expect(screen.queryByLabelText('Preview of your screen')).toBeNull();
+      expect(calls.at(-1)).toBeNull();
     } finally {
       spy.mockRestore();
     }

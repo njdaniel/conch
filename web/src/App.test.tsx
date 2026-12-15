@@ -1615,6 +1615,149 @@ describe('inviting from a channel', () => {
   });
 });
 
+// Issue #2910 (ADR-014 O5): opened from a channel, a holder of manage_channels
+// who is in it may land the people a link brings in that channel. A channel
+// manager or a member is shown the panel as before.
+describe('inviting into a channel', () => {
+  const rows = [
+    { id: 1, name: 'general', created_at, visibility: 'public', default: true },
+    { id: 2, name: 'ops', created_at, visibility: 'public' },
+    { id: 3, name: 'dev', created_at, visibility: 'private', manages: true },
+    { id: 4, name: 'russia', created_at, visibility: 'private' },
+  ];
+  const holder = { ...operator, may_invite: true, permissions: ['make_member_links', 'manage_members', 'manage_channels'] };
+  const linkOf = (by: number) => ({
+    id: 7,
+    kind: 'member',
+    created_by: by,
+    created_by_name: 'nick',
+    created_at,
+    uses: 0,
+    joiners: 0,
+    credential_lifetime_seconds: 7776000,
+  });
+  const option = (name: string) => `Also add them to #${name}`;
+
+  async function openFrom(
+    who: Record<string, unknown>,
+    name: string,
+    made: () => Response = () => json({ invite: linkOf(Number(who.id)), code: `conch_inv_${'N'.repeat(43)}` }, 201),
+    listed: readonly unknown[] = [],
+  ) {
+    const fetchMock = serve({
+      ...asMember,
+      '/v1/whoami': () => json(who),
+      '/v1/channels': () => json({ channels: rows }),
+      '/v2/invites': (_auth, init) => (init?.method === 'POST' ? made() : json({ invites: listed })),
+    });
+    render(<App origin={origin} />);
+    signIn();
+    // A credential is a script's: an operator's is warned of first.
+    if (who.role === 'operator') fireEvent.click(await screen.findByRole('button', { name: 'Continue anyway' }));
+    fireEvent.click(await screen.findByRole('button', { name: `Actions for ${name}` }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Invite people' }));
+    const panel = within(screen.getByRole('region', { name: 'Invites' }));
+    const posts = () =>
+      fetchMock.mock.calls
+        .filter(([path, init]) => path === '/v2/invites' && init?.method === 'POST')
+        .map(([, init]) => (typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined));
+    return { panel, posts };
+  }
+
+  it.each([
+    ['russia', true],
+    ['dev', true],
+    ['ops', false],
+    ['general', false],
+  ])('offers a holder of manage_channels the option from #%s, on by default only for a private channel', async (name, on) => {
+    const { panel } = await openFrom(holder, name);
+    expect(panel.getByRole<HTMLInputElement>('checkbox', { name: option(name) }).checked).toBe(on);
+  });
+
+  it.each([
+    ['a member', { ...member, may_invite: true }, 'russia'],
+    ['a channel manager', { ...member, may_invite: true, permissions: ['make_member_links'] }, 'dev'],
+    ['an operator without manage_channels', { ...holder, permissions: ['make_member_links', 'manage_members'] }, 'russia'],
+  ])('never offers %s the option, and keeps the step after they join', async (_who, who, name) => {
+    const { panel, posts } = await openFrom(who, name);
+    expect(panel.queryByRole('checkbox', { name: option(name) })).toBeNull();
+    expect(panel.getByText("This is a server member invite. New members start in the server's default channels.")).toBeDefined();
+    expect(panel.getByText(new RegExp(`^After they join the server, .*#${name}`))).toBeDefined();
+    fireEvent.click(panel.getByRole('button', { name: 'Make link' }));
+    await panel.findByRole('button', { name: 'Copy link' });
+    expect(posts()).toHaveLength(1);
+    expect(posts()[0]).not.toHaveProperty('landing_channels');
+  });
+
+  it('lands the link in the channel, says so, and asks the operator for a password', async () => {
+    const { panel, posts } = await openFrom(holder, 'russia');
+    expect(panel.getByText('People who use this link join the server and #russia. They start there instead of in the default channels.')).toBeDefined();
+    expect(panel.queryByText(/After they join the server/)).toBeNull();
+    expect(panel.getByText('A link that adds people to a channel asks for your password first.')).toBeDefined();
+    fireEvent.click(panel.getByRole('button', { name: 'Make link' }));
+    await panel.findByRole('button', { name: 'Copy link' });
+    expect(posts()).toEqual([{ kind: 'member', max_uses: 5, landing_channels: ['russia'] }]);
+  });
+
+  it('makes a plain member link once the option is turned off', async () => {
+    const { panel, posts } = await openFrom(holder, 'russia');
+    fireEvent.click(panel.getByRole('checkbox', { name: option('russia') }));
+    expect(panel.getByText("This is a server member invite. New members start in the server's default channels.")).toBeDefined();
+    expect(panel.getByText('After they join the server, open #russia and use Add by name in the Members panel.')).toBeDefined();
+    expect(panel.queryByText('A link that adds people to a channel asks for your password first.')).toBeNull();
+    fireEvent.click(panel.getByRole('button', { name: 'Make link' }));
+    await panel.findByRole('button', { name: 'Copy link' });
+    expect(posts()).toEqual([{ kind: 'member', max_uses: 5 }]);
+  });
+
+  it('sends a public channel when the option is turned on', async () => {
+    const { panel, posts } = await openFrom(holder, 'ops');
+    fireEvent.click(panel.getByRole('checkbox', { name: option('ops') }));
+    fireEvent.click(panel.getByRole('button', { name: 'Make link' }));
+    await panel.findByRole('button', { name: 'Copy link' });
+    expect(posts()).toEqual([{ kind: 'member', max_uses: 5, landing_channels: ['ops'] }]);
+  });
+
+  it('is not offered from the plain Invite someone button', async () => {
+    const { panel } = await openFrom(holder, 'russia');
+    fireEvent.keyDown(panel.getByRole('button', { name: 'Make link' }), { key: 'Escape' });
+    fireEvent.click(panel.getByRole('button', { name: 'Invite someone' }));
+    expect(panel.queryByRole('checkbox', { name: /Also add them to/ })).toBeNull();
+  });
+
+  const hostile = '<b>server text</b>';
+  it.each([
+    ['invite_grant_exceeds_inviter', 403, 'Only someone who may manage channels can make a link that adds people to a channel.'],
+    ['channel_not_found', 404, 'One of those channels does not exist any more.'],
+    ['channel_archived', 409, 'That channel is archived. Restore it first, or make the link without it.'],
+  ])('says a %s refusal in its own words', async (code, status, line) => {
+    const { panel } = await openFrom(holder, 'russia', () => json({ code, message: hostile }, status));
+    fireEvent.click(panel.getByRole('button', { name: 'Make link' }));
+    expect(await panel.findByText(line)).toBeDefined();
+    expect(panel.queryByText(hostile)).toBeNull();
+  });
+
+  it('lists the channels each link adds people to', async () => {
+    const { panel } = await openFrom(holder, 'russia', undefined, [
+      { ...linkOf(holder.id), id: 8, landing_channels: [{ id: 4, name: 'russia' }] },
+      { ...linkOf(holder.id), id: 9, landing_channels: [{ id: 3, name: 'dev' }], other_channels: 2 },
+      { ...linkOf(holder.id), id: 10 },
+      { ...linkOf(holder.id), id: 11, legacy: true, channels: [{ id: 2, name: 'ops' }], other_channels: 1 },
+      { ...linkOf(holder.id), id: 12, other_channels: 1 },
+    ]);
+    const list = within(await panel.findByRole('list', { name: 'Your links' }));
+    const items = list.getAllByRole('listitem');
+    expect(items).toHaveLength(5);
+    expect(items[0]?.textContent).toContain('adds them to #russia');
+    expect(items[1]?.textContent).toContain('adds them to #dev and 2 other channels');
+    expect(items[2]?.textContent).not.toContain('adds them to');
+    // A legacy invite's channels are granted beside the defaults, and the
+    // count of those the reader may not see is said with them.
+    expect(items[3]?.textContent).toContain('also adds them to #ops and 1 other channel');
+    expect(items[4]?.textContent).toContain('adds them to 1 other channel');
+  });
+});
+
 // Issue #590 (F20): arriving in the lobby puts focus on the open channel's
 // heading, so the next Tab starts there and not at the top of the page. Only
 // arriving does: opening another channel leaves focus where it is.

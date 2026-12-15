@@ -69,6 +69,7 @@ import { openAudio, type Departure, type Phase, type Processing, type VoiceState
 import { clampTail, maxTail, releasePage, releaseStep } from './gate';
 import { keyLabel, talkKeyForMouseButton } from './keys';
 import { departureBound, useDepartedOccupancy, useVisibleOccupancy } from './departure';
+import { hiddenMuteNote, hiddenMuteStripNote } from './phoneHide';
 import { occupants, qualityLabel, sharers, type Occupant } from './presence';
 import { endedNote, ownPageNote, resumedNote, resumingNote, sharedNote, shortShareNote, soundNote, type ShareFrameRate, type ShareResolution } from './share';
 import { ShareQualityMenu, autoNote, cautionFor, estimateWords, resolutionWords, shareFrameRates, shareResolutionChoices } from './ShareQualityMenu';
@@ -710,6 +711,9 @@ export function VoicePanel({
   // A viewer is listen only from the first frame. Use the join's viewer flag
   // for the row's status and help before the grant confirms it (#2210).
   const listenOnly = state.viewer || state.listenOnly;
+  // A phone page hidden muted the open microphone (issue #2877). Without a
+  // microphone (a later rejoin to listen or watch) Unmute to talk is wrong.
+  const hiddenMuted = state.mutedOnHide && !listenOnly && !state.watchOnly;
   const shareLine = !listenOnly && features.canShare && state.share.kind === 'idle';
   const sharable = shareLine;
   // What About talking and sharing would show: the talk-key line, the sharing
@@ -863,6 +867,11 @@ export function VoicePanel({
           </p>
         ) : null}
         {strip && noPlayback ? <HearButton voice={voice} /> : null}
+        {strip && hiddenMuted ? (
+          <p role="status" className="hint strip-note">
+            {hiddenMuteStripNote}
+          </p>
+        ) : null}
       </div>
 
       <div id="voice-notes" className="voice-notes" hidden={strip} inert={covered}>
@@ -888,6 +897,12 @@ export function VoicePanel({
             {noMeter ? (
               <p role="status" className="hint">
                 {meterNote}
+              </p>
+            ) : null}
+            {/* A phone page hidden muted the open microphone (issue #2877). */}
+            {hiddenMuted ? (
+              <p role="status" className="hint">
+                {hiddenMuteNote}
               </p>
             ) : null}
             {state.mode === 'ptt' && silenced && !state.listenOnly && !state.watchOnly ? (

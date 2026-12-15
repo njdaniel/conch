@@ -46,6 +46,7 @@ import type { Notifications } from './notifications.ts';
 import { HOST, SCHEME } from './scheme.ts';
 import type { Diagnostics } from './diagnostics.ts';
 import type { Installed } from './installed.ts';
+import type { UpdateNotice } from './update-notice.ts';
 import type { VoiceService } from './voice/service.ts';
 import type { SettingsService } from './settings.ts';
 import type { Companion } from './voice/companion.ts';
@@ -90,6 +91,9 @@ export interface IpcDeps {
   readonly privateCalls?: Pick<PrivateCalls, 'act' | 'leaveVoice'> & Partial<Pick<PrivateCalls, 'trackInvite'>>;
   // The installed files replaced under the running app (issue #1600).
   readonly installed: InstalledApi;
+  // A newer desktop release on GitHub (issue #2905). Absent: the state is
+  // off and the opens and dismissal do nothing.
+  readonly upgrade?: UpgradeApi;
   // Opening an invite link (issue #1591).
   readonly invites: InvitesApi;
   // Desktop notifications (issue #1590): owned by the active activation.
@@ -122,6 +126,8 @@ export type ProfilesApi = Pick<
 >;
 
 export type InstalledApi = Pick<Installed, 'view' | 'restart'>;
+export type UpgradeApi = Pick<UpdateNotice, 'view' | 'open' | 'openServer' | 'dismiss'>;
+const NO_UPGRADE: UpgradeApi = { view: () => ({ status: 'off' }), open: () => Promise.resolve(), openServer: () => Promise.resolve(), dismiss: () => undefined };
 export type InvitesApi = Pick<Invites, 'check' | 'accept' | 'cancel' | 'take' | 'arrived'>;
 
 export type VoiceApi = Pick<VoiceService, 'state' | 'join' | 'leave' | 'retry' | 'setMute' | 'setDeafen' | 'setDevices' | 'setTalkMode' | 'setAndSaveTalkMode' | 'devices' | 'saveDevice' | 'keyDevices' | 'saveTalkBinding'>;
@@ -244,6 +250,7 @@ interface Handlers {
   readonly voice: VoiceApi;
   readonly privateCalls?: Pick<PrivateCalls, 'act' | 'leaveVoice'> & Partial<Pick<PrivateCalls, 'trackInvite'>>;
   readonly installed: InstalledApi;
+  readonly upgrade: UpgradeApi;
   readonly invites: InvitesApi;
   readonly notifications: NotificationsApi;
   readonly settings: SettingsApi;
@@ -421,14 +428,15 @@ function parseSettingsChange(args: readonly unknown[]): readonly unknown[] | nul
   const [change] = args;
   if (args.length !== 1 || !isRecord(change)) return null;
   const keys = Object.keys(change);
-  if (keys.length === 0 || !keys.every((key) => key === 'closeToTray' || key === 'launchAtLogin' || key === 'trayConfirmed' || key === 'serverRailExpanded')) return null;
-  const { closeToTray, launchAtLogin, trayConfirmed, serverRailExpanded } = change;
-  if ([closeToTray, launchAtLogin, trayConfirmed, serverRailExpanded].some((value) => value !== undefined && typeof value !== 'boolean')) return null;
+  if (keys.length === 0 || !keys.every((key) => key === 'closeToTray' || key === 'launchAtLogin' || key === 'trayConfirmed' || key === 'serverRailExpanded' || key === 'checkForUpdates')) return null;
+  const { closeToTray, launchAtLogin, trayConfirmed, serverRailExpanded, checkForUpdates } = change;
+  if ([closeToTray, launchAtLogin, trayConfirmed, serverRailExpanded, checkForUpdates].some((value) => value !== undefined && typeof value !== 'boolean')) return null;
   return [{
     ...(closeToTray === undefined ? {} : { closeToTray }),
     ...(launchAtLogin === undefined ? {} : { launchAtLogin }),
     ...(trayConfirmed === undefined ? {} : { trayConfirmed }),
     ...(serverRailExpanded === undefined ? {} : { serverRailExpanded }),
+    ...(checkForUpdates === undefined ? {} : { checkForUpdates }),
   }];
 }
 
@@ -982,6 +990,21 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     },
     gesture: true,
   },
+  // The upgrade family (issue #2905): verbs only, no argument. Main builds
+  // each address from its fixed prefix and a tag of its own list. Opening a
+  // page and dismissing are the person's acts alone.
+  upgradeState: { limit: 120, maxBytes: 0, parse: none, run: ({ upgrade }) => upgrade.view() },
+  upgradeOpen: { limit: 10, maxBytes: 0, parse: none, run: ({ upgrade }) => upgrade.open(), gesture: true },
+  upgradeOpenServer: { limit: 10, maxBytes: 0, parse: none, run: ({ upgrade }) => upgrade.openServer(), gesture: true },
+  upgradeDismiss: {
+    limit: 10,
+    maxBytes: 0,
+    parse: none,
+    run: ({ upgrade }) => {
+      upgrade.dismiss();
+    },
+    gesture: true,
+  },
   // Opening an invite link (issue #1591). A link is untrusted text, capped;
   // main parses it. Checking contacts nothing. Accepting adds, switches or
   // stages, so it is the person's act alone. The handle is what main issued,
@@ -1199,6 +1222,7 @@ export class Ipc {
         voice: this.#deps.voice,
         ...(this.#deps.privateCalls === undefined ? {} : { privateCalls: this.#deps.privateCalls }),
         installed: this.#deps.installed,
+        upgrade: this.#deps.upgrade ?? NO_UPGRADE,
         invites: this.#deps.invites,
         notifications: this.#deps.notifications,
         settings: this.#deps.settings,

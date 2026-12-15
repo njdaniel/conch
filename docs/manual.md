@@ -1173,7 +1173,12 @@ the joiner in the default channels as they are when the link is used, with full
 history, voice on and the per-person member-link switch on. Role permissions still
 apply. With no default channels, the new member starts in no channel and can use
 **Browse channels**. A holder of `manage_channels` may name landing channels instead
-through the API or `--landing-channel` in the CLI.
+through the API or `--landing-channel` in the CLI. In the browser, they can open
+**Invite people** from a channel they are in and tick **Also add them to #channel**.
+The box is ticked by default for a private channel. The link then lands people in that channel
+and not in the default channels. **Your links** shows the channels each link adds
+people to. Without `manage_channels` (a channel manager or a member), the panel has
+no such option. It says how to add the person after they join.
 
 Members can make member links by default. Making one needs `make_member_links`
 and, for a member, the `may_invite` switch. Links are reusable until they expire,
@@ -1624,6 +1629,7 @@ This proves both halves against real processes. The degraded half needs no LiveK
 - **Where to get it.** Download `Conch-<version>-unsigned-preview-setup.exe` from the published release matching your server. See the [Windows install and verification guide](desktop/windows.md).
 - **Installing.** The installer is for one user and needs no administrator. It never installs for all users, even with `/allusers`. It installs into `%LOCALAPPDATA%\Programs\Conch`, and you can choose another folder. It bundles the voice helper as `resources\conch-voice.exe`. It adds Start menu and desktop shortcuts, and registers `conch://` invite links for your account only (`HKEY_CURRENT_USER\Software\Classes\conch`).
 - **Your data.** Saved servers and settings live in `%APPDATA%\conch-desktop`.
+- **Staying up to date.** The desktop app, on Windows and Linux, asks GitHub for the list of Conch releases 30 seconds after it starts and about every six hours, and says "Conch X is available" when one is newer than the app. Its button opens that release's page on GitHub; the app downloads and installs nothing. When your server's version is a newer release on that list, it also offers **Get Conch S for this server**, and so does the paused row of a server this app cannot sign in to; otherwise that button opens the list of releases. It never offers an older release, it waits while a call or a screen share is on, and a failed check (no network, GitHub's rate limit) is never reported as up to date. The request carries no account, server or profile. Turn it off in **Settings → Desktop app → Check for updates automatically**. The notice trusts GitHub and the Conch account that publishes the releases, as visiting the page does, but it reaches every running app: a release published from a stolen account would be advertised within hours, so you still verify and install the file by hand. Details: [Linux guide](desktop/linux.md#staying-up-to-date) (#2905).
 - **Removing it.** Use *Apps* in Settings, or run `Uninstall Conch.exe` in the install folder. That removes the program, its shortcuts and the `conch://` handler. It keeps `%APPDATA%\conch-desktop`. Delete that folder yourself to forget your saved servers.
 - **What has been checked.** CI installs it silently, checks the files and the `conch://` key, uninstalls it and checks that a seeded profile is still there, all on a GitHub-hosted runner. It never starts the app there. Running the app on a real PC, with voice, is issue #903. Developers: [desktop/README.md](../desktop/README.md).
 

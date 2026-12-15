@@ -26,7 +26,7 @@ import { announcementLine, channelAnnouncementOnly, postingRestricted } from './
 import { ChannelSettingsAsk } from './ChannelSettingsAsk';
 import { RenameChannel } from './RenameChannel';
 import { SetTopic } from './SetTopic';
-import { DmContext, useDmValue } from './dm/DmContext';
+import { DmContext, DmMissedCalls, useDmValue, type DmMissedCallMarks } from './dm/DmContext';
 import { scopeKey } from './dm/keys';
 import { channelFromHash, messageFromHash, forgetChannel, hashForChannel, rememberChannel, rememberedChannel, showChannelInAddress, takeLinkFromAddress } from './route';
 import type { ChannelDocV1 } from './schema/channel';
@@ -76,6 +76,9 @@ import { MembersPanel } from './agents/MembersPanel';
 import { CommunityMembers } from './Members';
 import { useDirectoryChanged } from './useDirectoryChanged';
 import { BlockedPeople, BlocksProvider, useBlocks } from './blocks';
+import { personHub } from './state/personHub';
+import { TranslationProvider } from './translation/context';
+import { TranslationSettings } from './translation/TranslationSettings';
 import { RunDetail } from './agents/RunDetail';
 import { useAgents } from './agents/useAgents';
 import { useNow } from './agents/useNow';
@@ -892,6 +895,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       selectDm(conversation);
     },
   });
+  const { missedCalls, missedCallRead } = notifications;
+  const missedCallMarks = useMemo<DmMissedCallMarks>(() => ({ pending: missedCalls, marked: missedCallRead }), [missedCalls, missedCallRead]);
   // The approvals that wait for the viewer's decision (issue #2689): the
   // page's one poll of the open approvals, shared by the open channel's
   // cards and its Agents panel. Only the channels the viewer has: the
@@ -1950,7 +1955,11 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         <ComposerAttachmentProvider value={composerAttachments}>
         {/* whoami reports whether the signed-in credential may use DM routes. */}
         <DmContext.Provider value={dmAccess}>
+        <DmMissedCalls.Provider value={missedCallMarks}>
         <BlocksProvider value={blocks}>
+        {/* Chat translation (issue #2837): one client per person, asking
+            nothing unless whoami says the server offers translation. */}
+        <TranslationProvider key={auth.principal.id} available={auth.principal.capabilities?.translation === true} hub={personHub} guest={visit !== null} onUnauthorized={onUnauthorized}>
         <Lobby
           origin={origin}
           name={shownName}
@@ -2046,7 +2055,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               ) : null}
             </>
           }
-          appearance={<AppearanceSettings value={appearance} onChange={changeAppearance} />}
+          appearance={<><AppearanceSettings value={appearance} onChange={changeAppearance} /><TranslationSettings guest={visit !== null} /></>}
           account={
             <>
               <div className="standing">
@@ -2425,7 +2434,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           onSignOutEverywhere={signOutEverywhere}
           signOutProblem={everywhereFailed}
         />
+        </TranslationProvider>
         </BlocksProvider>
+        </DmMissedCalls.Provider>
         </DmContext.Provider>
         </ComposerAttachmentProvider>
         </PreviewEntry.Provider>
