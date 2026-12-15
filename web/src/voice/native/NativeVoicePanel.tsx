@@ -40,6 +40,8 @@ import { focusMayMove } from './setupFocus';
 // How long the duplicate-identity warning waits for a second Join.
 export const confirmWithin = 10_000;
 
+const OWN_JOIN_SKEW_MS = 3_000;
+
 export const duplicateWarning = 'This account is already in voice from another client; joining here will disconnect it';
 
 // Why voice cannot start here (supervisor and endpoint refusals), in words.
@@ -199,7 +201,9 @@ export function NativeVoicePanel({
   if (session && joined !== null && mine !== undefined && presence !== null) own.current = { channel: joined, joinedAt: mine.joinedAt };
 
   // Presence has no participant SID. If the first entry arrives after Leave,
-  // its join time can still match the interval from Join to local connection.
+  // compare the server's join time with the desktop clock from Join to connection.
+  // Allow for clock skew at both bounds and stamp connectedAt once, when the
+  // helper first reports connected. A mismatch falls back to the duplicate-device confirmation.
   const localJoin = useRef<{ readonly channel: string; readonly viewer: number; readonly requestedAt: number; readonly connectedAt: number | null } | null>(null);
   const attempt = localJoin.current;
   if (live && attempt !== null && attempt.channel === joined && attempt.viewer === viewer && attempt.connectedAt === null) {
@@ -211,7 +215,7 @@ export function NativeVoicePanel({
     const recent = localJoin.current;
     if (recent === null || recent.channel !== shown || recent.viewer !== viewer || recent.connectedAt === null) return true;
     const joinedAt = Date.parse(occupant.joinedAt);
-    return !(joinedAt >= recent.requestedAt && joinedAt <= recent.connectedAt);
+    return !(joinedAt >= recent.requestedAt - OWN_JOIN_SKEW_MS && joinedAt <= recent.connectedAt + OWN_JOIN_SKEW_MS);
   };
   const duplicate = !session && otherDevice(mine);
 

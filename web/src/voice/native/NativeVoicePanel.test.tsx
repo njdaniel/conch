@@ -126,13 +126,13 @@ const channels: ChannelV0[] = [];
 const people: ReadonlyMap<number, Person> = new Map([[2, { name: 'Ada' } as Person]]);
 
 function strip(fake: Fake, channel: string | null = 'general', binding?: string, viewerName?: string) {
-  const ui = (ch: string | null, chat: boolean) => (
+  const ui = (ch: string | null, chat: boolean, viewer = 1) => (
     <VoiceStrip.Provider value={chat ? () => undefined : null}>
-      <NativeVoicePanel source={fake.nv} binding={binding} signedIn channel={ch} viewer={1} {...(viewerName === undefined ? {} : { viewerName })} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />
+      <NativeVoicePanel source={fake.nv} binding={binding} signedIn channel={ch} viewer={viewer} {...(viewerName === undefined ? {} : { viewerName })} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />
     </VoiceStrip.Provider>
   );
   const r = render(ui(channel, false));
-  return { ...r, show: (ch: string | null, chat = false) => { r.rerender(ui(ch, chat)); } };
+  return { ...r, show: (ch: string | null, chat = false, viewer = 1) => { r.rerender(ui(ch, chat, viewer)); } };
 }
 
 describe('native Voice options disclosure (#2195)', () => {
@@ -803,11 +803,17 @@ describe('NativeVoicePanel', () => {
     });
 
     it.each([
-      { device: 'this app', joinedAt: '2026-01-01T00:00:01Z', warns: false },
-      { device: 'another device', joinedAt: '2026-01-01T00:00:03Z', warns: true },
-    ])('checks the first roster entry after Leave when it belongs to $device', async ({ joinedAt, warns }) => {
+      { entry: 'this app', joinedAt: '2026-01-01T00:00:01Z', warns: false },
+      { entry: 'this app with the server clock behind', joinedAt: '2025-12-31T23:59:57Z', warns: false },
+      { entry: 'this app with the server clock ahead', joinedAt: '2026-01-01T00:00:05Z', warns: false },
+      { entry: 'another device after connect', joinedAt: '2026-01-01T00:00:06Z', warns: true },
+      { entry: 'another device after a live re-render', joinedAt: '2026-01-01T00:00:06Z', warns: true, liveRerender: true },
+      { entry: 'another device well before Join', joinedAt: '2025-12-31T23:59:50Z', warns: true },
+      { entry: 'the viewer in a different channel', joinedAt: '2026-01-01T00:00:01Z', warns: true, channel: 'random' },
+      { entry: 'a different viewer', joinedAt: '2026-01-01T00:00:01Z', warns: true, viewer: 2 },
+    ])('checks the first roster entry after Leave for $entry', async ({ joinedAt, warns, liveRerender = false, channel = 'general', viewer = 1 }) => {
       const fake = new Fake();
-      strip(fake, 'general', undefined, 'nick');
+      const { show } = strip(fake, 'general', undefined, 'nick');
       await frame(presence());
       vi.useFakeTimers();
       const click = (name: string | RegExp) => act(async () => {
@@ -821,11 +827,17 @@ describe('NativeVoicePanel', () => {
       expect(fake.calls).toEqual([joinCall]);
       vi.setSystemTime(new Date('2026-01-01T00:00:02Z'));
       fake.set(running());
+      if (liveRerender) {
+        vi.setSystemTime(new Date('2026-01-01T00:00:08Z'));
+        fake.set(running({ muted: true }));
+      }
 
-      vi.setSystemTime(new Date('2026-01-01T00:00:04Z'));
+      vi.setSystemTime(new Date('2026-01-01T00:00:10Z'));
       await click('Leave voice');
       fake.set(idle);
-      sendFrame(presence([1, joinedAt]));
+      show(channel, false, viewer);
+      expect(sockets.at(-1)?.channel).toBe(channel);
+      sendFrame(presence([viewer, joinedAt]));
 
       expect(screen.getByText(warns ? 'nick (on another device)' : 'nick')).toBeTruthy();
       await click(/Join voice/);
@@ -835,7 +847,7 @@ describe('NativeVoicePanel', () => {
         await click(/Join voice/);
       }
       expect(screen.queryByText(duplicateWarning)).toBeNull();
-      expect(fake.calls).toEqual([joinCall, 'leave', joinCall]);
+      expect(fake.calls).toEqual([joinCall, 'leave', `join ${channel} muted=${String(liveRerender)} deafened=false`]);
     });
 
     it('warns when presence shows a different session than the one noted', async () => {
