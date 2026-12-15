@@ -197,6 +197,10 @@ android {
         versionCode releaseVersion.code
         versionName releaseVersion.name
     }
+    // AGP makes unit-test tasks for this build type only. The spike, so that
+    // keptSignInTest (below) runs in CI's spike build against the spike's
+    // BuildConfig, without compiling the debug variant as well.
+    testBuildType "spike"
     signingConfigs {
         debug {
             storeFile file('debug.keystore')
@@ -262,6 +266,25 @@ def checkReleaseInputs = tasks.register("checkReleaseInputs") {
 }
 tasks.matching { it.name == "preReleaseBuild" }.configureEach {
     dependsOn checkReleaseInputs
+}
+
+// The kept operator sign-in's module test (#2857; ADR-012, phone amendment,
+// item 3): src/test/java/com/conchspike/KeptSignInModuleTest.kt, the
+// seal-and-open code and the gate on the JVM with a software key, run as a
+// plain main() because the app has no test dependency. It runs against the
+// spike variant, whose BuildConfig it checks is refused, and assembleSpike
+// depends on it, so CI's spike build runs it and covers the refusal.
+def keptSignInTest = tasks.register("keptSignInTest", JavaExec) {
+    description = "Runs the kept sign-in module test against the spike variant."
+    group = "verification"
+    dependsOn "compileSpikeUnitTestKotlin"
+    mainClass = "com.conchspike.KeptSignInModuleTestKt"
+    classpath = files({ tasks.named("testSpikeUnitTest").get().classpath })
+    systemProperty "conch.repo", rootProject.file("../../../..").canonicalPath
+    systemProperty "conch.app", projectDir.canonicalPath
+}
+tasks.matching { it.name == "assembleSpike" }.configureEach {
+    dependsOn keptSignInTest
 }
 
 dependencies {

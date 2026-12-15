@@ -17,6 +17,7 @@
   "include": [
     "src/logic/**/*.ts",
     "src/app/client.ts",
+    "src/app/keptSignIn.ts",
     "src/app/controller.ts",
     "src/app/camera/controls.ts",
     "src/app/camera/policy.ts",

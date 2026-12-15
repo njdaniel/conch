@@ -6,15 +6,19 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.module.model.ReactModuleInfo
 import com.facebook.react.module.model.ReactModuleInfoProvider
 
+// The spike's own native modules: the voice bridge (ConchVoiceModule) and the
+// kept operator sign-in (KeptSignInModule, #2857).
 class ConchVoicePackage : BaseReactPackage() {
   override fun getModule(name: String, reactContext: ReactApplicationContext): NativeModule? =
-    if (name == ConchVoiceModule.NAME) ConchVoiceModule(reactContext) else null
+    when (name) {
+      ConchVoiceModule.NAME -> ConchVoiceModule(reactContext)
+      KeptSignInModule.NAME -> KeptSignInModule(reactContext)
+      else -> null
+    }
 
   override fun getReactModuleInfoProvider() = ReactModuleInfoProvider {
-    mapOf(
-      ConchVoiceModule.NAME to ReactModuleInfo(
-        ConchVoiceModule.NAME, ConchVoiceModule.NAME, false, false, false, false,
-      ),
-    )
+    listOf(ConchVoiceModule.NAME, KeptSignInModule.NAME).associateWith {
+      ReactModuleInfo(it, it, false, false, false, false)
+    }
   }
 }

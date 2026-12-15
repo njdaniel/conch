@@ -58,7 +58,8 @@ your phone.
 3. Google Play Protect may say the app is from an unknown developer or offer
    to scan it. Scanning is fine; install only an APK you verified.
 4. Open **Conch Spike** (the preview's name on the phone), type your server's `https://` address, and sign in with
-   your name and password, or paste a one-use sign-in link.
+   your name and password, or paste a one-use sign-in link. An operator then
+   enters the authenticator code.
 
 With USB debugging on, `adb install -r conch-android-<tag>.apk` does the
 same from a computer.
@@ -68,8 +69,52 @@ same from a computer.
 Install the newer signed APK over the installed app. The release APKs
 share the application ID `com.gankbears.conch` and signing key. The newer
 version code lets Android update the app in place. Sign in again after the
-update because the preview keeps sign-ins in memory. **Settings → Apps →
+update because the preview keeps sign-ins in memory; an operator's
+[kept sign-in](#staying-signed-in-as-the-operator) survives the update.
+**Settings → Apps →
 Conch Spike** shows the installed release tag. Android refuses downgrades.
+
+## Staying signed in as the operator
+
+Every sign-in lasts only while the app is open, except an operator's kept
+sign-in (ADR-012, the phone amendment). On the authenticator-code step, turn
+on **Keep me signed in on this phone** (it starts off). Conch then asks for
+your fingerprint, face or screen lock and seals the sign-in on the phone.
+The password is never kept.
+
+- **Where it is offered.** Only in the signed release app
+  (`com.gankbears.conch`), for an `https://` server, on a phone with a
+  screen lock (PIN, pattern or password) and a hardware-backed keystore. If
+  any is missing, the code step says which, and the sign-in lasts only while
+  the app is open. The `.spike` and `.debug` builds never keep a sign-in: they
+  are signed with a public key.
+- **When it asks.** When Conch starts, after the screen locks, and when you
+  come back after 5 minutes or more away, Conch hides its screens until your
+  fingerprint, face or screen lock confirms it's you. Voice keeps running
+  in the background and is never interrupted to ask.
+- **How long it lasts.** The server ends it after 7 days without use or 14
+  days after you signed in, whichever comes first. Then you sign in again
+  with your password and code. Sensitive actions, and deciding an approval,
+  still ask for your password and code.
+- **When Conch starts and the server can't be reached,** the sign-in stays
+  sealed and unused; choose **Try again**. If the server says it has ended
+  (signed out elsewhere, revoked or expired), Conch removes it from the phone.
+- **Signing out** ends it on the server and removes it from the phone.
+  Turning off the screen lock, or anything else that resets the phone's
+  keystore key (adding a fingerprint, for example), removes it from the
+  phone; the server is told if Conch is open at the time, and otherwise the
+  sign-in stays listed as **Kept on Android** in **Your sign-ins** until it
+  ends within 7 days or you end it there from another sign-in.
+- **Not in backups.** The sealed sign-in is left out of cloud backups and of
+  moving to a new phone, and its key never leaves the phone.
+
+**A lost phone.** From another sign-in (the desktop, or a browser with your
+authenticator), open **Settings → Your sign-ins** and end **Kept on
+Android**, or choose **Sign out everywhere**. Another owner can end it for
+you, and on the host `CONCHD_OPERATOR_KEEP_SIGNIN=off` (with a restart) or
+`conchd operator recover` ends it too: see
+[Keeping an operator signed in](../manual.md#keeping-an-operator-signed-in).
+Then end any member links made since the loss and read the audit log.
 
 ## Uninstall
 

@@ -27,7 +27,13 @@ export const requests = {
   // carries a credential in the URL; both answer with the bearer, which the app
   // holds in memory only.
   login: route('POST', '/v1/login'),
+  // An operator's second step: the challenge and the authenticator code, and
+  // the "Keep me signed in on this phone" opt-in (#2857).
+  loginTotp: route('POST', '/v1/login/totp'),
   redeemSignInLink: route('POST', '/v1/sign-in-links/redeem'),
+  // Ends the credential that sends it: signing out of a kept sign-in, and
+  // ending one whose record is deleted (ADR-012, phone amendment, item 7).
+  revokeCurrentCredential: route('DELETE', '/v1/credentials/current'),
   listChannels: route('GET', '/v1/channels'),
   listMembers: route('GET', '/v1/channels/{channel}/members'),
   whoami: route('GET', '/v1/whoami'),
