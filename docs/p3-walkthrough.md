@@ -412,11 +412,13 @@ print, which is why they are not in a fenced block: the test that checks every
 fenced command against the runner's output would refuse them.)
 
 `agent-a.env` then holds no fixture command and no fixture mode, so
-`conch-adapter` runs its default command (`claude -p ... --dangerously-skip-permissions`
-with the model `sonnet`), which needs the `claude` CLI installed and signed in.
-It can read, change and delete what your account can in the directory you start
-it from, and it uses your own quota. Start it only in a directory you would let it
-change:
+`conch-adapter` runs its default command (`claude -p ... --tools ""
+--strict-mcp-config` with the model `sonnet`), which needs the `claude` CLI
+installed and signed in. That default gives the model no tools: it answers in
+text and cannot read, change or delete anything, and it uses your own quota.
+(To walk through a tool-using agent, set `CONCH_ADAPTER_CMD` yourself; then
+anyone who can post in the channel steers it with your account's permissions.)
+Start it in a directory you are content to have it run in:
 
 ```sh
 set -a; . <root>/agent-a.env; set +a; <root>/bin/conch-adapter

@@ -565,15 +565,23 @@ CONCH_ADAPTER_CHANNEL=ops \
 bin/conch-adapter
 ```
 
-**Run with permissions skipped.** The default command is
-`claude -p {prompt} --model {model} --dangerously-skip-permissions --output-format text`.
-The Claude Code subprocess runs with permissions skipped: it can read and write
-files and run commands as the user who started the adapter, on the strength of
-whatever is in its prompt. That prompt holds the messages it is answering, and
-any `message` intervention a person sent to the run (below). Only people who can
-see a run can send it an intervention (the server's rule), and the text still
-goes straight to that subprocess. Run the adapter as a user, in a directory and
-on a host where that is acceptable, and give its agent a manifest for the one
+**The default command has no tools.** The default command is
+`claude -p {prompt} --model {model} --tools "" --strict-mcp-config --output-format text`.
+`--tools ""` removes every built-in tool, `--strict-mcp-config` keeps the MCP
+servers in your user and project Claude Code config from loading, and
+permissions are not skipped. The model can only answer in text. Its prompt holds
+the messages it is answering, and any `message` intervention a person sent to the
+run (below), so anyone who can post where the adapter listens steers it; with no
+tools, that is all they can do. (Claude Code hooks in your own settings still
+run, as your configuration; they are not reachable from channel text.)
+
+**A tool-using agent is your choice, and a risk.** To give the model tools, set
+`CONCH_ADAPTER_CMD` to a command you write, for example one with
+`--dangerously-skip-permissions`. That subprocess then reads and writes files and
+runs commands as the user who started the adapter, on the strength of whatever
+is in its prompt, which any person who can post in the channel (or send a
+`message` intervention) influences. Do that only as a user, in a directory and on
+a host where that is acceptable, and give its agent a manifest for the one
 channel it serves.
 
 The subprocess does not receive the agent's Conch credentials: the adapter
