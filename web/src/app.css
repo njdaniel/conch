@@ -10064,3 +10064,7 @@ button.reaction-chip[aria-disabled="true"] {
 .translation-consent p {
   margin: 0;
 }
+
+/* Why a private call's microphone is muted (issue #2869): its own line below
+   the call's buttons. */
+.private-call-actions > .call-mic-note { flex-basis: 100%; }

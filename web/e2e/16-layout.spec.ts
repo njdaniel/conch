@@ -9,17 +9,20 @@ import type { BrowserContextOptions, Locator, Page, WebSocket, WebSocketRoute } 
 import { resolve } from 'node:path';
 import { build } from 'vite';
 import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
+import { hiddenMuteNote } from '../src/voice/phoneHide';
+import { keepPageOpenNote } from '../src/calls/BrowserCallControls';
 import { listChannelsResponse, type PutChannelMemberRequestV1 } from '../src/schema/channel';
 import { voiceOccupancyV1, voicePresenceV2, type VoiceOccupancyV1, type VoicePresenceV2 } from '../src/schema/voice';
 import { createCredentialResponseV1, createPrincipalResponse, openDMResponseV1, redeemInviteResponseV1 } from '../src/schema/generated';
 import {
-  accountPassword, channelButton, credentialField, drawDesktopRail, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, openCommunityMembers, phoneSizes,
+  accountPassword, channelButton, closeAll, credentialField, drawDesktopRail, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, openCommunityMembers, phoneSizes,
   showView, signIn, signInWithPassword, statusLine, test, useDesktopLayout,
 } from './fixtures';
 import { runV1 } from '../src/schema/run';
 import { attach, history, makeChannel, makeMemberLink, memberOf, openSession, post, reply } from './api';
 import { busyHistoryCount, enrollPassword, frameDesktopDm, openDesktopSignIn, seedBusyHistory, signInDesktop } from './ui-pass/client';
-import { call, ok, principalId, type World } from './world';
+import { call, loadWorld, ok, principalId, type World } from './world';
+import { dockerAvailable, startVoiceWorld, type VoiceWorld } from './voice-world';
 
 const sizes: readonly (readonly [string, BrowserContextOptions])[] = [
   ...phoneSizes,
@@ -3260,4 +3263,131 @@ test('P2721 the shortcut sheet fits at 390 px with 44 px rows', async ({ meet, w
 
   await sheet.getByRole('button', { name: 'Close' }).click();
   await expect(entry).toBeFocused();
+});
+
+// Issue #2869: in a phone browser a private call says the microphone mutes if
+// the page is left, and once it was left, that it was muted. At 390×844 and
+// 320×640 either line fits the window, covers none of the call's buttons, and
+// the page does not scroll. Geometry, not pixels. The call is real (LiveKit in
+// Docker), since the controls show only once its audio is joined; the hide is
+// the page's visibilityState overridden and the event dispatched, as
+// 46-camera-phone does.
+test.describe('P2869 a private call on a phone', () => {
+  let vw: VoiceWorld;
+  let local: World;
+  let stopWorld: (() => void) | undefined;
+
+  test.beforeAll(async ({ }, info) => {
+    if (!dockerAvailable()) {
+      if (process.env['CI'] !== undefined) throw new Error('the phone call layout needs Docker for the pinned LiveKit image');
+      info.skip(true, 'Docker is not available; the phone call layout needs it');
+      return;
+    }
+    vw = await startVoiceWorld(loadWorld());
+    stopWorld = vw.stop;
+    local = { ...loadWorld(), origin: vw.origin, appUrl: vw.appUrl };
+  });
+
+  test.afterAll(() => {
+    stopWorld?.();
+  });
+
+  const callControls = (page: Page) => page.locator('section[aria-label="Private call"], section[aria-label="Private call controls"]');
+  const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+
+  // Each person has an account of their own (the act-as rule refuses an
+  // operator-issued credential on DM and call routes).
+  async function people(tag: string): Promise<[string, string]> {
+    const { code } = await makeMemberLink(local, vw.operator, { kind: 'member', max_uses: 2, landing_channels: [vw.channel] });
+    const names: string[] = [];
+    for (const who of ['caller', 'phone']) {
+      const name = `${tag}-${who}-${Math.floor(Math.random() * 0xffff).toString(16)}`;
+      const made = await ok(local, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name, password: accountPassword });
+      vw.addLiveKitToken(made.token);
+      names.push(name);
+    }
+    return [names[0] ?? '', names[1] ?? ''];
+  }
+
+  async function signedIn(page: Page, name: string): Promise<void> {
+    await page.goto(vw.appUrl);
+    await signInWithPassword(page, name);
+    await expect(statusLine(page)).toContainText('Connected');
+  }
+
+  // expectCallFits checks the line in the call: inside the window, over none of
+  // the call's buttons and under none, which are each what a tap reaches, and
+  // the page scrolls neither way.
+  async function expectCallFits(page: Page, line: Locator, what: string): Promise<void> {
+    await expect(line).toBeVisible();
+    const screen = page.viewportSize();
+    if (screen === null) throw new Error('no window');
+    const note = await boxOf(line, what);
+    const where = `${what} is at x ${String(note.x)}, y ${String(note.y)}, ${String(note.width)}×${String(note.height)} on a ${String(screen.width)}×${String(screen.height)} window`;
+    expect(note.x, where).toBeGreaterThanOrEqual(0);
+    expect(note.y, where).toBeGreaterThanOrEqual(0);
+    expect(note.x + note.width, where).toBeLessThanOrEqual(screen.width + 0.5);
+    expect(note.y + note.height, where).toBeLessThanOrEqual(screen.height + 0.5);
+    const buttons = callControls(page).getByRole('button');
+    const count = await buttons.count();
+    expect(count, 'the call has buttons').toBeGreaterThan(0);
+    for (let i = 0; i < count; i++) {
+      const b = buttons.nth(i);
+      if (!(await b.isVisible())) continue;
+      const label = `the call's ${(await b.textContent()) ?? 'button'} button`;
+      const box = await boxOf(b, label);
+      const apart = box.x + box.width <= note.x + 0.5 || note.x + note.width <= box.x + 0.5 || box.y + box.height <= note.y + 0.5 || note.y + note.height <= box.y + 0.5;
+      expect(apart, `${what} overlaps ${label}`).toBe(true);
+      await expectUncovered(page, b, label);
+    }
+    const page_ = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth, scrollHeight: document.documentElement.scrollHeight,
+      innerWidth: window.innerWidth, innerHeight: window.innerHeight,
+    }));
+    expect(page_.scrollWidth, `${what}: the page is ${String(page_.scrollWidth)} px wide`).toBeLessThanOrEqual(page_.innerWidth);
+    expect(page_.scrollHeight, `${what}: the page is ${String(page_.scrollHeight)} px tall`).toBeLessThanOrEqual(page_.innerHeight);
+  }
+
+  for (const [size, options] of [phoneSizes[2], phoneSizes[0]] as const) {
+    test(`at ${size} the keep-open line and the mute note fit and cover no call button`, async ({ browser }) => {
+      test.setTimeout(120_000);
+      const [callerName, phoneName] = await people(`p2869-${size.replace('×', 'x')}`);
+      const callerContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+      const phoneContext = await browser.newContext({ ...options, serviceWorkers: 'block' });
+      try {
+        const caller = await callerContext.newPage();
+        const phone = await phoneContext.newPage();
+        await signedIn(caller, callerName);
+        await signedIn(phone, phoneName);
+
+        // The caller (a desktop) rings the phone from their conversation.
+        const members = button(caller, 'Members');
+        if ((await members.getAttribute('aria-expanded')) === 'false') await members.click();
+        const directory = await openCommunityMembers(caller);
+        await directory.getByRole('button', { name: `Message ${phoneName}`, exact: true }).click();
+        await button(caller, `Call ${phoneName}`).click();
+        await button(phone, 'Answer').click();
+        await button(caller, 'Join call').click();
+        await button(phone, 'Join call').click();
+        await expect(callControls(phone).getByRole('button', { name: 'Mute', exact: true })).toBeVisible({ timeout: 30_000 });
+
+        await expectCallFits(phone, callControls(phone).getByText(keepPageOpenNote, { exact: true }), 'the keep-open line');
+
+        // The page is left and comes back: muted, and it says why.
+        await phone.evaluate(() => {
+          let state: DocumentVisibilityState = 'hidden';
+          Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+          document.dispatchEvent(new Event('visibilitychange'));
+          state = 'visible';
+          document.dispatchEvent(new Event('visibilitychange'));
+        });
+        await expect(callControls(phone).getByRole('button', { name: 'Unmute', exact: true })).toBeVisible();
+        await expect(callControls(phone).getByText(keepPageOpenNote, { exact: true })).toHaveCount(0);
+        await expectCallFits(phone, callControls(phone).getByText(hiddenMuteNote, { exact: true }), 'the mute note');
+      } finally {
+        await closeAll(phoneContext);
+        await closeAll(callerContext);
+      }
+    });
+  }
 });
