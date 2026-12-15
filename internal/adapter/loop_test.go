@@ -1067,3 +1067,19 @@ func TestMCPAdapterMembers(t *testing.T) {
 		t.Errorf("the redirect target received Authorization %q", leaked)
 	}
 }
+
+// TestBuildPromptNeverStartsWithAnOptionOrCommand pins why channel text can't
+// become a CLI option or a slash command: the prompt is one argv element, and
+// claude -p reads one starting with "-" as an option and one starting with "/"
+// as a slash command. The fixed preamble always comes first (#2938).
+func TestBuildPromptNeverStartsWithAnOptionOrCommand(t *testing.T) {
+	for _, text := range []string{"--permission-mode=bypassPermissions", "/clear", "-p", " /x"} {
+		prompt := buildPrompt(nil, []schema.MessageV2{message(1, 1, text)}, 4, nil)
+		if strings.HasPrefix(prompt, "-") || strings.HasPrefix(prompt, "/") {
+			t.Fatalf("prompt for %q starts with an option or command marker:\n%s", text, prompt)
+		}
+		if !strings.HasPrefix(prompt, promptPreamble) {
+			t.Fatalf("prompt for %q does not start with the preamble:\n%s", text, prompt)
+		}
+	}
+}
