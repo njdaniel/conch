@@ -95,9 +95,20 @@ const conflictMessage = 'Failed to load resource: the server responded with a st
 
 // A claim-scoped release can lose the race with room rotation (#2829).
 // Match the response and Chromium's own error at the retired claim's URL.
-// The caller starts and stops watching around the Stop sharing click. At most one
+// Watch around the click, but use its browser timestamp to exclude requests
+// that start while Playwright is still waiting to dispatch it. At most one
 // line can be excused, even if its text appears again.
-function watchRetiredShareRelease(page: Page, releaseUrl: string, lines: readonly string[]): () => Promise<number | undefined> {
+async function watchRetiredShareRelease(
+  stopSharing: Locator, releaseUrl: string, lines: readonly string[],
+): Promise<() => Promise<number | undefined>> {
+  const page = stopSharing.page();
+  const click = await stopSharing.evaluateHandle((button) => {
+    const timing = { at: Number.POSITIVE_INFINITY };
+    button.addEventListener('click', () => {
+      timing.at = performance.timeOrigin + performance.now();
+    }, { capture: true, once: true });
+    return timing;
+  });
   const requests = new Set<Request>();
   const responses: Response[] = [];
   const errors: number[] = [];
@@ -121,8 +132,11 @@ function watchRetiredShareRelease(page: Page, releaseUrl: string, lines: readonl
     page.off('console', onConsole);
     page.off('response', onResponse);
     page.off('request', onRequest);
+    const clickedAt = await click.evaluate(({ at }) => at);
+    await click.dispose();
     const [response] = responses;
     if (responses.length !== 1 || response?.request().method() !== 'DELETE' || errors.length !== 1) return;
+    if (response.request().timing().startTime <= clickedAt) return;
     const body: unknown = await response.json().catch(() => null);
     if (body !== null && typeof body === 'object' && 'code' in body && body.code === 'voice_share_stale') return errors[0];
   };
@@ -135,26 +149,31 @@ test('only the browser conflict for the retired share release is allowed', async
   const current = `${origin}${path}?started_at=2026-12-15T01%3A00%3A01Z`;
   const lines: string[] = [];
   page.on('console', (message) => { lines.push(`${message.type()}: ${message.text()}`); });
-  await page.route(origin + '/', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
+  await page.route(origin + '/', (route) => route.fulfill({
+    contentType: 'text/html', body: '<!doctype html><button>Stop sharing</button>',
+  }));
   await page.goto(origin);
+  const stopSharing = page.getByRole('button', { name: 'Stop sharing' });
+  const requestRelease = (method: string, url: string) => page.evaluate(async ({ url, method }) => {
+    const response = await fetch(url, { method });
+    await response.json();
+  }, { url, method });
 
   async function check(method: string, url: string, code: string, allowed: boolean, count = 1): Promise<void> {
     const respond = (route: Route) => route.fulfill({ status: 409, json: { code } });
     await page.route(url, respond);
     try {
-      const finish = watchRetiredShareRelease(page, retired, lines);
+      const finish = await watchRetiredShareRelease(stopSharing, retired, lines);
       // An app log with the same text must still fail expectClean.
       const scriptLog = page.waitForEvent('console', (message) =>
         message.location().url === retired && message.text() === conflictMessage && message.args().length === 1);
       await page.addScriptTag({ content: `console.error(${JSON.stringify(conflictMessage)});\n//# sourceURL=${retired}` });
       await scriptLog;
+      await stopSharing.click();
       const before = lines.length;
       for (let i = 0; i < count; i++) {
         const logged = page.waitForEvent('console', (message) => message.location().url === url && message.text() === conflictMessage);
-        await page.evaluate(async ({ url, method }) => {
-          const response = await fetch(url, { method });
-          await response.json();
-        }, { url, method });
+        await requestRelease(method, url);
         await logged;
       }
       expect(await finish()).toBe(allowed ? before : undefined);
@@ -168,6 +187,18 @@ test('only the browser conflict for the retired share release is allowed', async
   await check('DELETE', current, 'voice_share_stale', false);
   await check('DELETE', retired, 'voice_no_session', false);
   await check('DELETE', retired, 'voice_share_stale', false, 2);
+
+  const finish = await watchRetiredShareRelease(stopSharing, retired, lines);
+  // The request has already started when Playwright dispatches the click.
+  // Delay the 409 until afterward, when the allowance window is open.
+  await page.route(retired, async (route) => {
+    await stopSharing.click();
+    await route.fulfill({ status: 409, json: { code: 'voice_share_stale' } });
+  }, { times: 1 });
+  const logged = page.waitForEvent('console', (message) => message.location().url === retired && message.text() === conflictMessage);
+  await requestRelease('DELETE', retired);
+  await logged;
+  expect(await finish(), 'a release started before the click stays unexpected').toBeUndefined();
 });
 
 test.describe('the persistent call workspace', () => {
@@ -1638,9 +1669,10 @@ test.describe('the persistent call workspace', () => {
       await expect(call(d.page)).toHaveCount(0, { timeout: 30_000 });
       await expect(shareView(d.page)).toHaveCount(0);
       const { active: beforeStop } = await aliceShare();
+      const stopSharing = voice(a.page).getByRole('button', { name: 'Stop sharing' });
+      const retiredRelease = await watchRetiredShareRelease(stopSharing, releaseUrl(startedAt), a.watch.console);
       const stopFrom = shareRequests.length;
-      const retiredRelease = watchRetiredShareRelease(a.page, releaseUrl(startedAt), a.watch.console);
-      await voice(a.page).getByRole('button', { name: 'Stop sharing' }).click();
+      await stopSharing.click();
       await expect(voice(a.page).getByRole('button', { name: 'Share screen', exact: true })).toBeEnabled();
       // A claim already on its way can land after the button changes back.
       // Let conchd answer it before using presence to decide which share ended.
