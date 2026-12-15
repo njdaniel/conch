@@ -230,7 +230,11 @@ var Vocabularies = map[string][]string{
 	"ChannelVisibility": values(ChannelPublic, ChannelPrivate),
 	"ChannelPosting":    values(ChannelPostingEveryone, ChannelPostingManagers),
 	"InviteKindV2":      values(InviteKindMember),
-	"DirectoryScope":    values(DirectoryScopeEveryone, DirectoryScopeSharedChannels),
+	// Member link requests (Permissions V2 B2b, issue #2949): closed and
+	// client-tolerant.
+	"MemberLinkRequestState": values(MemberLinkRequestPending, MemberLinkRequestApproved, MemberLinkRequestRefused,
+		MemberLinkRequestExpired, MemberLinkRequestClaimed),
+	"DirectoryScope": values(DirectoryScopeEveryone, DirectoryScopeSharedChannels),
 
 	// AI administrators (issue #1326, docs/design/ai-administrators.md §3.3
 	// to §3.6). AdminAction is in catalog order, the order of AdminActions.

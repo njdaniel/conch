@@ -153,3 +153,35 @@ func (c *Client) MemberLinkJoiners(ctx context.Context, id int64) (schema.Invite
 	}
 	return result.InviteJoinersResponseV1, nil
 }
+
+// RequestMemberLink asks for a member link when the caller may not make one
+// (POST /v2/invites/requests). The answer carries no code: a holder of
+// manage_members approves, and the requester claims afterwards.
+func (c *Client) RequestMemberLink(ctx context.Context, request schema.CreateMemberLinkRequestRequestV1) (schema.MemberLinkRequestV1, error) {
+	var result schema.MemberLinkRequestV1
+	if err := c.roundTrip(ctx, "request member link", http.MethodPost, c.resolve("v2", "invites", "requests"), request, &result); err != nil {
+		return schema.MemberLinkRequestV1{}, err
+	}
+	return result, nil
+}
+
+// ListMemberLinkRequests returns the caller's own link requests, or every one
+// for a holder of manage_members, newest first.
+func (c *Client) ListMemberLinkRequests(ctx context.Context) (schema.MemberLinkRequestListV1, error) {
+	var result memberLinkRequestsDoc
+	if err := c.roundTrip(ctx, "list member link requests", http.MethodGet, c.resolve("v2", "invites", "requests"), nil, &result); err != nil {
+		return schema.MemberLinkRequestListV1{}, err
+	}
+	return result.MemberLinkRequestListV1, nil
+}
+
+// ClaimMemberLinkRequest mints the link of an approved request
+// (POST /v2/invites/requests/{id}/claim). The answer's code is shown once.
+func (c *Client) ClaimMemberLinkRequest(ctx context.Context, id int64) (schema.ClaimMemberLinkRequestResponseV1, error) {
+	endpoint := c.resolve("v2", "invites", "requests", strconv.FormatInt(id, 10), "claim")
+	var result schema.ClaimMemberLinkRequestResponseV1
+	if err := c.roundTrip(ctx, "claim member link", http.MethodPost, endpoint, nil, &result); err != nil {
+		return schema.ClaimMemberLinkRequestResponseV1{}, err
+	}
+	return result, nil
+}

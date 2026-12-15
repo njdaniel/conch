@@ -1223,8 +1223,26 @@ The maker can see and close their own links and see their joiners. A holder of
 | `POST /v2/invites/redeem` | Use the code with a name and password to make an account. Needs HTTPS or loopback. |
 | `GET /v2/invites/{id}/joiners` | List who joined through a link you made, or any link with `manage_members`. |
 | `DELETE /v1/invites/{id}` | Close your link, or any link with `manage_members`. Existing accounts stay. |
+| `POST /v2/invites/requests` | Ask for a member link you may not make yourself (`note`, `max_uses` 1–5, `expires_in_seconds` 1 hour to 7 days). |
+| `GET /v2/invites/requests` | List your link requests, or all of them with `manage_members`; `requests_on` says whether requests are taken. |
+| `POST /v2/invites/requests/{id}/claim` | Claim the link of your approved request, once; returns its code once. |
 
 Use `conch admin invite create --expires 24h --uses 5` to make a link.
+
+**Asking for a link.** A member who may not make member links (the member cell
+is off, or their invite permission is) can ask for one when an operator has
+named a **link-request channel** (`link_request_channel_id` in
+`PUT /v1/join/settings`; `0` turns requests off). The request is an approval in
+that channel, decided by someone holding `manage_members` other than the
+requester; a braked requester's card says who turned their permission off and
+when. One request may be open at a time, and five may be made a day. After it
+is approved the requester claims the link once within seven days: at most five
+uses, lasting at most seven days from the claim, no landing channels. The link
+works only while its approver still holds `manage_members`, and closes if the
+requester is braked. From the command line: `conch invites request [--note]
+[--uses N] [--expires 3d]`, `conch invites requests` and
+`conch invites claim <id>`, which prints the link once. The browser's **Invite
+someone** panel asks and claims the same way.
 The browser's **Invite someone** panel also makes member links. Keep the link
 private: anyone holding it can use it. See [member links and the invite brake](deploy.md#member-links-and-the-invite-brake)
 for closing links and pausing invites.

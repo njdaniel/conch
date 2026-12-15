@@ -156,6 +156,10 @@ type ApprovalParams struct {
 	// AdminAction, set only by the admin door (issue #1330), makes this a
 	// gated admin action's approval: see AdminActionRequest.
 	AdminAction *AdminActionRequest
+	// MemberLinkRequest, set only by the link request route (issue #2949),
+	// makes this a member link request's approval: see
+	// MemberLinkRequestParams.
+	MemberLinkRequest *MemberLinkRequestParams
 }
 
 // execer is the subset of *sql.Conn / *sql.DB used inside a transaction body.
@@ -292,11 +296,28 @@ func (s *Store) CreateApproval(ctx context.Context, p ApprovalParams) (Approval,
 	}
 
 	err = s.withImmediateTx(ctx, func(tx execer) error {
-		// An archived channel takes no new approvals (issue #1296). The check
-		// shares the insert's transaction, so an archive cannot slip in
-		// between. Approvals already open there are untouched: they can still
-		// be decided, escalate and expire.
-		if err := channelPostingTx(ctx, tx, p.ChannelID, p.RequesterID, p.Origin); err != nil {
+		var linkFacts MemberLinkRequestFacts
+		if p.MemberLinkRequest != nil {
+			// A request's approval is the server's, composed from what this
+			// transaction reads, and carries no payload; it is raised in the
+			// link-request channel, which the requester need not be in, so
+			// the channel's posting rule does not apply, only the archived
+			// guard (checkMemberLinkRequestTx).
+			if p.Payload != nil || p.AdminAction != nil || p.MemberLinkRequest.Compose == nil {
+				return ErrAdminPayloadReserved
+			}
+			f, err := checkMemberLinkRequestTx(ctx, tx, &p, now)
+			if err != nil {
+				return err
+			}
+			linkFacts = f
+			a.Title, a.Body = p.MemberLinkRequest.Compose(f)
+			p.Title, p.Body = a.Title, a.Body
+		} else if err := channelPostingTx(ctx, tx, p.ChannelID, p.RequesterID, p.Origin); err != nil {
+			// An archived channel takes no new approvals (issue #1296). The
+			// check shares the insert's transaction, so an archive cannot
+			// slip in between. Approvals already open there are untouched:
+			// they can still be decided, escalate and expire.
 			return err
 		}
 		// The admin door's payload is the door's alone (F1 of #1328's
@@ -345,6 +366,12 @@ func (s *Store) CreateApproval(ctx context.Context, p ApprovalParams) (Approval,
 		// the trail (ai-administrators §3.5.1).
 		if p.AdminAction != nil {
 			return insertAdminActionTx(ctx, tx, id, p.AdminAction, now)
+		}
+		// The request's gate row, in the approval's own transaction, so the
+		// approval is gated from the moment it exists (§3.9), and
+		// link_requested follows approval_created in the trail.
+		if p.MemberLinkRequest != nil {
+			return insertMemberLinkRequestTx(ctx, tx, id, &p, linkFacts, now)
 		}
 		return nil
 	})

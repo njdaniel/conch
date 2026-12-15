@@ -614,6 +614,13 @@ type JoinSettingsV1 struct {
 	// sent by one with it.
 	OpenSignup                     *bool  `json:"open_signup,omitempty"`
 	MemberLinkDefaultExpirySeconds *int64 `json:"member_link_default_expiry_seconds,omitempty"`
+	// LinkRequestChannelID is the channel member link requests are raised
+	// in (issue #2949, permissions-v2 §3.2): a member who may not make
+	// member links asks there, and a holder of manage_members decides.
+	// Absent while none is named, which turns requests off. Every member
+	// who may decide approvals there must hold manage_members when it is
+	// named (decider_lacks_manage_members otherwise).
+	LinkRequestChannelID *int64 `json:"link_request_channel_id,omitempty"`
 }
 
 // DefaultJoinSettings is the policy of a server nobody has changed: the
@@ -661,6 +668,9 @@ func (s JoinSettingsV1) Validate() error {
 	}
 	if err := validateMemberLinkDefaultExpiry(s.MemberLinkDefaultExpirySeconds); err != nil {
 		return err
+	}
+	if s.LinkRequestChannelID != nil && *s.LinkRequestChannelID <= 0 {
+		return errors.New("schema: link_request_channel_id must name a channel")
 	}
 	return validateChannelNames("open channel", s.OpenChannels, MaxOpenChannels)
 }
@@ -718,6 +728,9 @@ type PutJoinSettingsRequestV1 struct {
 
 	OpenSignup                     *bool  `json:"open_signup,omitempty"`
 	MemberLinkDefaultExpirySeconds *int64 `json:"member_link_default_expiry_seconds,omitempty"`
+	// LinkRequestChannelID names the link-request channel (issue #2949); 0
+	// names none, which turns member link requests off.
+	LinkRequestChannelID *int64 `json:"link_request_channel_id,omitempty"`
 }
 
 // Validate reports whether the request changes something and every value it
@@ -727,7 +740,7 @@ func (r PutJoinSettingsRequestV1) Validate() error {
 	if r.OpenJoining == nil && r.GuestsEnabled == nil && r.JoiningPaused == nil && r.JoinVoice == nil &&
 		r.MaxGuests == nil && r.MaxGuestsPerAddress == nil && r.GuestIdleSeconds == nil &&
 		r.GuestAbsoluteSeconds == nil && r.OpenChannels == nil &&
-		r.OpenSignup == nil && r.MemberLinkDefaultExpirySeconds == nil {
+		r.OpenSignup == nil && r.MemberLinkDefaultExpirySeconds == nil && r.LinkRequestChannelID == nil {
 		return errors.New("schema: the request changes no setting")
 	}
 	if r.OpenJoining != nil && !r.OpenJoining.Valid() {
@@ -735,6 +748,9 @@ func (r PutJoinSettingsRequestV1) Validate() error {
 	}
 	if err := validateMemberLinkDefaultExpiry(r.MemberLinkDefaultExpirySeconds); err != nil {
 		return err
+	}
+	if r.LinkRequestChannelID != nil && *r.LinkRequestChannelID < 0 {
+		return errors.New("schema: link_request_channel_id must be a channel's id, or 0 for none")
 	}
 	if r.OpenChannels != nil {
 		return validateChannelNames("open channel", *r.OpenChannels, MaxOpenChannels)
@@ -784,6 +800,12 @@ func (r PutJoinSettingsRequestV1) Apply(s JoinSettingsV1) JoinSettingsV1 {
 	if r.MemberLinkDefaultExpirySeconds != nil {
 		v := *r.MemberLinkDefaultExpirySeconds
 		out.MemberLinkDefaultExpirySeconds = &v
+	}
+	if r.LinkRequestChannelID != nil {
+		out.LinkRequestChannelID = nil
+		if v := *r.LinkRequestChannelID; v > 0 {
+			out.LinkRequestChannelID = &v
+		}
 	}
 	if r.GuestsEnabled != nil && !*r.GuestsEnabled && r.OpenJoining == nil && out.OpenJoining == OpenJoiningGuest {
 		out.OpenJoining = OpenJoiningOff

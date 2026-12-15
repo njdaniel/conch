@@ -68,6 +68,8 @@ func RunWithStdin(ctx context.Context, args []string, stdin io.Reader, stdout, s
 		return runNets(ctx, args[1:], stdout, stderr)
 	case "channels":
 		return runChannels(ctx, args[1:], stdout, stderr)
+	case "invites":
+		return runInvites(ctx, args[1:], stdout, stderr)
 	case "admin":
 		return runAdmin(ctx, args[1:], stdin, stdout, stderr)
 	case "voice":
@@ -142,6 +144,9 @@ Usage:
   conch nets archive [--server <url>] <channel> <name>
   conch nets add [--server <url>] <channel> <name> <principal-id> [--monitor]
   conch nets remove [--server <url>] <channel> <name> <principal-id>
+  conch invites request [--server <url>] [--json] [--note <text>] [--uses <1-5>] [--expires <duration up to 7d>]
+  conch invites requests [--server <url>] [--json]
+  conch invites claim [--server <url>] [--json] <request-id>
   conch channels list [--server <url>] [--json] [--all] [--preview-as <member>]
   conch channels join [--server <url>] [--json] <channel>
   conch channels leave [--server <url>] [--json] <channel>

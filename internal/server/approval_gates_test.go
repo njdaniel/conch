@@ -41,13 +41,23 @@ func TestAdminActionDecisionPermission(t *testing.T) {
 // gateRow is one row of TestGatedApprovalSelfDecisionRefused: a kind of
 // gated approval, the gate table that links it, the permission its decider
 // needs, the permissions that take that one from operators (dependents
-// first), and how to raise one.
+// first), how to raise one, and the id of its approving option ("run" when
+// empty).
 type gateRow struct {
-	name  string
-	table string
-	perm  schema.Permission
-	cut   []schema.Permission
-	raise func(t *testing.T, d *doorFixture) int64
+	name   string
+	table  string
+	perm   schema.Permission
+	cut    []schema.Permission
+	raise  func(t *testing.T, d *doorFixture) int64
+	option string
+}
+
+// approveOption is the row's approving option.
+func (r gateRow) approveOption() string {
+	if r.option == "" {
+		return "run"
+	}
+	return r.option
 }
 
 var gateRows = []gateRow{
@@ -69,6 +79,40 @@ var gateRows = []gateRow{
 			return d.submitGated(t, submitBody(schema.AdminActionListRecoveryRequests, nil, "", "check the queue"))
 		},
 	},
+	{
+		// Member link requests (issue #2949): a braked member asks, in the
+		// approval channel named as the link-request channel.
+		name: "member_link_requests", table: "member_link_requests", perm: schema.PermManageMembers,
+		cut:    []schema.Permission{schema.PermActAsMembers, schema.PermManageMembers},
+		option: store.MemberLinkRequestApproveOption,
+		raise: func(t *testing.T, d *doorFixture) int64 {
+			return raiseLinkRequest(t, d.authFixture, d.approvalCh.ID, "bea")
+		},
+	},
+}
+
+// raiseLinkRequest names channelID the link-request channel, makes a member
+// named name whose may_invite brake root turned off, and has them ask for a
+// link over REST. It returns the request's approval.
+func raiseLinkRequest(t *testing.T, f *authFixture, channelID int64, name string) int64 {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := f.srv.store.PutJoinSettings(ctx, "system", 0, schema.PutJoinSettingsRequestV1{LinkRequestChannelID: &channelID}); err != nil {
+		t.Fatalf("name the link-request channel: %v", err)
+	}
+	p, err := f.srv.store.CreatePrincipal(ctx, store.PrincipalHuman, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.srv.store.SetMayInvite(ctx, fmt.Sprintf("principal:%d", f.root.ID), p.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	_, tok := mustCredential(t, f, p.ID, nil)
+	rec := f.do(t, "POST", "/v2/invites/requests", tok, `{"note":"for a friend"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("request = %d %s", rec.Code, rec.Body)
+	}
+	return decodeBody[schema.MemberLinkRequestV1](t, rec).ApprovalID
 }
 
 // ownDecidingCredential is a context naming a credential of id's that no
@@ -107,9 +151,9 @@ func TestGatedApprovalSelfDecisionRefused(t *testing.T) {
 		want error // nil: resolves
 	}
 	arms := []arm{
-		{name: "the requester", want: store.ErrSelfDecision, run: func(t *testing.T, d *doorFixture, _ gateRow, rita store.Principal, id int64) error {
+		{name: "the requester", want: store.ErrSelfDecision, run: func(t *testing.T, d *doorFixture, row gateRow, rita store.Principal, id int64) error {
 			d.setRequester(t, id, rita.ID)
-			_, _, err := d.srv.store.CastMemberDecision(ownDecidingCredential(t, d, rita.ID), id, rita.ID, "run", "mine")
+			_, _, err := d.srv.store.CastMemberDecision(ownDecidingCredential(t, d, rita.ID), id, rita.ID, row.approveOption(), "mine")
 			return err
 		}},
 		{name: "a decider without the permission", want: store.ErrDecisionNeedsPermission, run: func(t *testing.T, d *doorFixture, row gateRow, rita store.Principal, id int64) error {
@@ -117,10 +161,10 @@ func TestGatedApprovalSelfDecisionRefused(t *testing.T) {
 			if held, err := d.srv.store.Permitted(ctx, rita.ID, row.perm); err != nil || held {
 				t.Fatalf("rita holds %s = %v, %v after the cut; want not", row.perm, held, err)
 			}
-			_, _, err := d.srv.store.CastMemberDecision(ownDecidingCredential(t, d, rita.ID), id, rita.ID, "run", "x")
+			_, _, err := d.srv.store.CastMemberDecision(ownDecidingCredential(t, d, rita.ID), id, rita.ID, row.approveOption(), "x")
 			return err
 		}},
-		{name: "an act-as credential from a lesser issuer", want: store.ErrActAsDecision, run: func(t *testing.T, d *doorFixture, _ gateRow, rita store.Principal, id int64) error {
+		{name: "an act-as credential from a lesser issuer", want: store.ErrActAsDecision, run: func(t *testing.T, d *doorFixture, row gateRow, rita store.Principal, id int64) error {
 			quinn := d.operator(t, "quinn")
 			cred, _, err := d.srv.store.CreateCredential(ctx, fmt.Sprintf("principal:%d", quinn.ID), rita.ID, "made by quinn", nil)
 			if err != nil {
@@ -129,19 +173,19 @@ func TestGatedApprovalSelfDecisionRefused(t *testing.T) {
 			if _, err := d.srv.store.SetRole(ctx, fmt.Sprintf("principal:%d", d.root.ID), d.root.ID, quinn.ID, store.RoleMember, nil); err != nil {
 				t.Fatal(err)
 			}
-			_, _, err = d.srv.store.CastMemberDecision(store.WithDecidingCredential(ctx, cred.ID, time.Now), id, rita.ID, "run", "x")
+			_, _, err = d.srv.store.CastMemberDecision(store.WithDecidingCredential(ctx, cred.ID, time.Now), id, rita.ID, row.approveOption(), "x")
 			return err
 		}},
-		{name: "an owner", run: func(t *testing.T, d *doorFixture, _ gateRow, _ store.Principal, id int64) error {
-			_, res, err := d.srv.store.CastMemberDecision(ownDecidingCredential(t, d, d.root.ID), id, d.root.ID, "run", "x")
+		{name: "an owner", run: func(t *testing.T, d *doorFixture, row gateRow, _ store.Principal, id int64) error {
+			_, res, err := d.srv.store.CastMemberDecision(ownDecidingCredential(t, d, d.root.ID), id, d.root.ID, row.approveOption(), "x")
 			if err == nil && res == nil {
 				t.Fatal("the owner's decision did not resolve")
 			}
 			return err
 		}},
-		{name: "an owner who is the requester", run: func(t *testing.T, d *doorFixture, _ gateRow, _ store.Principal, id int64) error {
+		{name: "an owner who is the requester", run: func(t *testing.T, d *doorFixture, row gateRow, _ store.Principal, id int64) error {
 			d.setRequester(t, id, d.root.ID)
-			_, res, err := d.srv.store.CastMemberDecision(ownDecidingCredential(t, d, d.root.ID), id, d.root.ID, "run", "x")
+			_, res, err := d.srv.store.CastMemberDecision(ownDecidingCredential(t, d, d.root.ID), id, d.root.ID, row.approveOption(), "x")
 			if err == nil && res == nil {
 				t.Fatal("the owner's decision did not resolve")
 			}

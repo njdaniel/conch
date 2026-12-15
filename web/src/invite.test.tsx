@@ -606,16 +606,20 @@ const forOperator = (extra: Record<string, Route> = {}) => {
 
 describe('member links', () => {
   // A member whose right to make links is off (the brake) is told why and is
-  // offered no form; nothing of links is asked of the server.
+  // offered no form; nothing of links is asked of the server but the member's
+  // own link requests (issue #2949, memberlinkrequests.test.tsx).
   it('tells a member whose right is off why, and offers no form', async () => {
-    const calls = serve(as(memberToken, { ...member, may_invite: false }, channelList('general')));
+    const calls = serve({
+      ...as(memberToken, { ...member, may_invite: false }, channelList('general')),
+      'GET /v2/invites/requests': () => json({ requests: [], requests_on: false }),
+    });
     window.localStorage.setItem(key, memberToken);
     render(<App origin={origin} />);
     const panel = await openPanel();
     expect(within(panel).getByText('You may not make invite links. An operator has turned that off for you.')).toBeDefined();
     expect(within(panel).queryByRole('button', { name: 'Make link' })).toBeNull();
     expect(within(panel).queryByRole('combobox')).toBeNull();
-    expect(calls.some((c) => c.path.startsWith('/v2/invites'))).toBe(false);
+    expect(calls.filter((c) => c.path.startsWith('/v2/invites') && c.path !== '/v2/invites/requests')).toEqual([]);
     // The channel row's ⋯ is Leave and the channel's notifications, not Invite
     // (issues #1135, #1095, #1831).
     await screen.findByRole('button', { name: 'general' });
