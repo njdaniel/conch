@@ -16,8 +16,14 @@ import (
 )
 
 // defaultCommand is what the adapter runs when CONCH_ADAPTER_CMD is not set:
-// today's behaviour, the local Claude Code CLI.
-const defaultCommand = "claude -p {prompt} --model {model} --dangerously-skip-permissions --output-format text"
+// the local Claude Code CLI with no tools. The prompt is channel text, so
+// anyone who can post where the adapter listens steers this process; it must
+// not be able to read files, run commands or call MCP servers. --tools ""
+// (one empty argument, which splitCommand keeps) removes every built-in tool,
+// --strict-mcp-config stops the operator's user and project MCP servers from
+// loading, and there is no --dangerously-skip-permissions. An operator who
+// wants a tool-using agent sets CONCH_ADAPTER_CMD deliberately.
+const defaultCommand = `claude -p {prompt} --model {model} --tools "" --strict-mcp-config --output-format text`
 
 const (
 	promptPlaceholder = "{prompt}"
