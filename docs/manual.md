@@ -1257,9 +1257,12 @@ this sign-in**. [Deployment settings](deploy.md#keeping-an-operator-signed-in-on
 The server also keeps an operator sign-in for the Android app, under the
 same rules with shorter lifetimes (ADR-012, the phone amendment): it
 expires after **7 days without use or 14 days after issuance**, whichever
-comes first. The app's **Keep me signed in on this phone** is unchecked by
-default; until the app offers it, its operator sign-ins last as ordinary
-ones do. The same `CONCHD_OPERATOR_KEEP_SIGNIN` switch covers it, and
+comes first. The app's **Keep me signed in on this phone**, on the
+authenticator-code step, is unchecked by default and offered only on the
+release build with a screen lock and a hardware-backed key; the app seals
+the sign-in behind the phone's fingerprint, face or screen lock
+([Conch for Android](mobile/android-install.md#staying-signed-in-as-the-operator)).
+The same `CONCHD_OPERATOR_KEEP_SIGNIN` switch covers it, and
 turning it off, or changing the operator TOTP policy, revokes kept phone
 sign-ins with the desktop ones. It needs an enrolled authenticator, sends
 the same notice, is listed as **Kept on** followed by the phone's name

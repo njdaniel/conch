@@ -9,7 +9,10 @@
 //   told 'whoami_401' or 'ticket_401' so the app tears media down before it
 //   shows signed out (logic/auth.ts). Session cleanup can finish after sign-out
 //   and does not signal the current login.
-// - Nothing here persists: no storage, no file. A relaunch is signed out.
+// - Nothing here persists: no storage, no file. An ordinary sign-in is gone
+//   at a relaunch. A kept operator sign-in (#2857) is sealed and opened by the
+//   native module through app/keptSignIn.ts; this object only holds its bearer
+//   in memory, like any other, once restore has checked it (adoptKept).
 import type { ApiFailure, CameraClaimResult, TransmitAnswer, VoiceSessionResult } from '../logic/api';
 import { afterAuthSignal } from '../logic/auth';
 import { isDevelopmentServer } from '../logic/development';
@@ -24,6 +27,7 @@ import type {
   RedeemSignInLinkRequestV1,
   RedeemSignInLinkResponseV1,
   SessionV1,
+  TOTPLoginRequestV1,
   VoiceTransmitReportV1,
   VoicePresenceV1,
   VoiceTransmitState,
@@ -130,6 +134,42 @@ export class ApiClient {
     const out = await this.read(reply.value, loginResponseV1);
     if (out.ok && out.value.next === 'signed_in') this.bearer = out.value.token;
     return out;
+  }
+
+  // loginTotp is an operator's second step. With keep, it asks the server to
+  // keep the sign-in for this phone (client "android", listed as "Kept on
+  // Android"); the answer's credential says whether it did (kept).
+  async loginTotp(challenge: string, code: string, keep: boolean): Promise<Result<LoginResponseV1>> {
+    const body: TOTPLoginRequestV1 = keep ? { challenge, code, client: 'android', keep: true } : { challenge, code };
+    const reply = await this.send('loginTotp', {}, {}, body, false);
+    if (!reply.ok) return reply;
+    const out = await this.read(reply.value, loginResponseV1);
+    if (out.ok && out.value.next === 'signed_in') this.bearer = out.value.token;
+    return out;
+  }
+
+  // checkKept asks whoami with a kept sign-in's own origin and bearer, before
+  // the client holds them: a 401 here is restore's answer, not the current
+  // sign-in's signal.
+  async checkKept(origin: string, bearer: string): Promise<Result<WhoAmIResponseV1>> {
+    const reply = await this.send('whoami', {}, {}, undefined, true, undefined, null, { origin, bearer });
+    return reply.ok ? this.read(reply.value, whoAmIResponseV1) : reply;
+  }
+
+  // adoptKept makes a checked kept sign-in the current one.
+  adoptKept(origin: string, bearer: string): void {
+    this.origin = origin;
+    this.bearer = bearer;
+  }
+
+  // revokeCurrent ends the credential on the server (DELETE
+  // /v1/credentials/current), the current one or the one named. Best-effort:
+  // it answers whether the server said so, and never raises the auth signal.
+  async revokeCurrent(auth?: { readonly origin: string; readonly bearer: string }): Promise<boolean> {
+    const target = auth ?? { origin: this.origin, bearer: this.bearer };
+    if (target.bearer === null) return false;
+    const reply = await this.send('revokeCurrentCredential', {}, {}, undefined, true, undefined, null, target);
+    return reply.ok;
   }
 
   // redeemSignInLink spends a one-use code. The link may be pasted whole

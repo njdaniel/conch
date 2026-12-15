@@ -1,9 +1,17 @@
-// Sign-in: a password, or a one-use sign-in link. The bearer the server answers
-// with is held in the client's memory (client.ts) and nowhere else; the server
-// address is typed here and is not stored either.
-import { useState } from 'react';
-import { ScrollView, Text, TextInput, View } from 'react-native';
-import { client, signedIn } from '../services';
+// Sign-in: a password, or a one-use sign-in link, and an operator's
+// authenticator code after the password. The bearer the server answers with is
+// held in the client's memory (client.ts); the server address is typed here
+// and is not stored either.
+// On the code step an operator may choose "Keep me signed in on this phone"
+// (#2857; ADR-012, phone amendment). It starts off, and is offered only where
+// the phone can keep it (the release build, an https:// server, a screen lock,
+// a hardware-backed key); otherwise the form says why and the sign-in stays in
+// memory. Kept, the sign-in is sealed behind the phone's biometric or screen
+// lock (keptSignIn.ts). The password is never kept.
+import { useEffect, useState } from 'react';
+import { Alert, ScrollView, Switch, Text, TextInput, View } from 'react-native';
+import { keepText, type KeepAvailability } from '../../logic/kept';
+import { client, kept, signedIn } from '../services';
 import { Button, Note, Screen, styles } from './common';
 
 const refusals: Readonly<Record<string, string>> = {
@@ -14,18 +22,39 @@ const refusals: Readonly<Record<string, string>> = {
   link_malformed: 'That link is not written correctly. Paste it again, or paste just its code.',
 };
 
-export function SignIn(props: { onDone: () => void }) {
+type Step = { readonly kind: 'password' } | { readonly kind: 'code'; readonly challenge: string };
+
+export function SignIn(props: { onDone: () => void; notice?: string }) {
   const [server, setServer] = useState('');
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
   const [link, setLink] = useState('');
-  const [problem, setProblem] = useState<string | null>(null);
+  const [code, setCode] = useState('');
+  const [step, setStep] = useState<Step>({ kind: 'password' });
+  const [keep, setKeep] = useState(false);
+  const [availability, setAvailability] = useState<KeepAvailability | null>(null);
+  const [problem, setProblem] = useState<string | null>(props.notice ?? null);
   const [busy, setBusy] = useState(false);
+
+  // The code step asks whether this phone can keep the sign-in, once per step.
+  useEffect(() => {
+    if (step.kind !== 'code') return;
+    let live = true;
+    setAvailability(null);
+    setKeep(false);
+    void kept.availability(client.server).then((a) => {
+      if (live) setAvailability(a);
+    });
+    return () => {
+      live = false;
+    };
+  }, [step]);
 
   const finish = async (): Promise<void> => {
     const me = await client.whoami();
     if (!me.ok) {
       // A credential held for a person we cannot name is not kept.
+      await kept.signOut();
       client.signOut();
       setPassword('');
       setLink('');
@@ -49,16 +78,55 @@ export function SignIn(props: { onDone: () => void }) {
     setProblem(null);
     client.setServer(server);
     const result = await client.login(name.trim(), password);
+    setPassword('');
     if (!result.ok) {
       setProblem(words(result));
-      setPassword('');
       setLink('');
     } else if (result.value.next === 'totp') {
-      setPassword('');
-      setProblem('This account uses a second step. The spike does not support it; use a sign-in link.');
+      setCode('');
+      setStep({ kind: 'code', challenge: result.value.challenge });
     } else {
       await finish();
     }
+    setBusy(false);
+  };
+
+  const withCode = async (challenge: string): Promise<void> => {
+    setBusy(true);
+    setProblem(null);
+    const wantKeep = keep && availability?.available === true;
+    const result = await client.loginTotp(challenge, code.trim(), wantKeep);
+    setCode('');
+    if (!result.ok) {
+      setProblem(
+        result.code === 'auth_failed'
+          ? 'That code is not right, or this sign-in has expired. Try the next code, or start over.'
+          : words(result),
+      );
+      setBusy(false);
+      return;
+    }
+    if (result.value.next !== 'signed_in') {
+      setStep({ kind: 'password' });
+      setProblem('The server asked for another step. Start over.');
+      setBusy(false);
+      return;
+    }
+    const { principal, credential, token } = result.value;
+    if (wantKeep) {
+      if (credential.kept === true) {
+        const sealed = await kept.keep(client.server, principal.id, token);
+        if (!sealed.ok) {
+          setStep({ kind: 'password' });
+          setProblem(sealed.line);
+          setBusy(false);
+          return;
+        }
+      } else {
+        Alert.alert('Not kept', keepText.notKeptByServer);
+      }
+    }
+    await finish();
     setBusy(false);
   };
 
@@ -74,6 +142,49 @@ export function SignIn(props: { onDone: () => void }) {
     } else await finish();
     setBusy(false);
   };
+
+  if (step.kind === 'code') {
+    const offered = availability?.available === true;
+    const keepLine = availability === null ? keepText.checking : offered ? (keep ? keepText.on : keepText.off) : kept.refusal(availability.reason);
+    return (
+      <Screen title="Authenticator code">
+        <ScrollView keyboardShouldPersistTaps="handled">
+          <Text style={styles.label}>The code from your authenticator</Text>
+          <TextInput
+            style={styles.input}
+            value={code}
+            onChangeText={setCode}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="number-pad"
+            textContentType="oneTimeCode"
+            autoComplete="one-time-code"
+            accessibilityLabel="Authenticator code"
+          />
+          {offered ? (
+            <View style={[styles.row, { alignItems: 'center', marginTop: 12 }]}>
+              <Switch value={keep} onValueChange={setKeep} disabled={busy} accessibilityLabel={keepText.label} />
+              <Text style={[styles.noteText, styles.grow]}>{keepText.label}</Text>
+            </View>
+          ) : null}
+          <Text style={styles.small} accessibilityLiveRegion="polite">
+            {keepLine}
+          </Text>
+          <Button label="Sign in" kind="primary" disabled={busy || code.trim() === '' || availability === null} onPress={() => void withCode(step.challenge)} />
+          <Button
+            label="Start over"
+            disabled={busy}
+            onPress={() => {
+              setCode('');
+              setProblem(null);
+              setStep({ kind: 'password' });
+            }}
+          />
+          <Note text={problem} kind="warn" />
+        </ScrollView>
+      </Screen>
+    );
+  }
 
   return (
     <Screen title="Sign in">
@@ -107,7 +218,7 @@ export function SignIn(props: { onDone: () => void }) {
         />
         <Button label="Use the link" disabled={busy || server.trim() === '' || link.trim() === ''} onPress={() => void withLink()} />
         <Note text={problem} kind="warn" />
-        <Note text="Your sign-in is kept in memory only. Closing the app signs you out." />
+        <Note text={`Your sign-in is kept in memory only. Closing the app signs you out. ${keepText.operatorOnly}`} />
       </ScrollView>
     </Screen>
   );
