@@ -399,6 +399,10 @@ export interface VoiceState {
   readonly why: string | null;
   readonly mode: GateMode;
   readonly muted: boolean;
+  // Whether the mute is the page's, not the person's: the open microphone
+  // muted as the page was hidden on a touch phone (muteHidden, issue #2877). It
+  // lasts until the person mutes or unmutes; the page says why meanwhile.
+  readonly mutedOnHide: boolean;
   readonly deafened: boolean;
   readonly listenOnly: boolean;
   // Joined to watch: connected without the microphone, until asked for it.
@@ -744,6 +748,17 @@ function pageEndDetail(err: unknown): string | undefined {
   return PAGE_END_DETAIL.test(detail) ? detail : undefined;
 }
 
+// mutesOnHide is whether a phone page going out of sight mutes the
+// microphone (issue #2877): in voice with it, in the open-microphone mode, and
+// not muted already. In voice includes the wait before a retry (unavailable),
+// whose rejoin would otherwise publish the microphone from the hidden page.
+// Push to talk shuts on lost instead, and nothing is sent without a
+// microphone.
+function mutesOnHide(s: VoiceState): boolean {
+  const inVoice = s.phase !== 'idle' && s.phase !== 'stopped';
+  return inVoice && s.mode === 'open' && !s.muted && !s.listenOnly && !s.watchOnly && !s.viewer && !s.companion;
+}
+
 export const initialVoice: VoiceState = {
   phase: 'idle',
   channel: null,
@@ -753,6 +768,7 @@ export const initialVoice: VoiceState = {
   why: null,
   mode: 'open',
   muted: false,
+  mutedOnHide: false,
   deafened: false,
   listenOnly: false,
   watchOnly: false,
@@ -905,6 +921,9 @@ export class VoiceClient {
   // Whether the video is shown on this page now (showVideo): false in the
   // phone layout outside the Voice view.
   private videoShown = true;
+  // Whether the page is hidden on a phone for the microphone (muteHidden,
+  // until pageShown; issue #2877).
+  private hiddenOnPhone = false;
   // Counts the page being hidden on a phone (pageHidden), so that a start
   // still choosing its camera can tell it was hidden meanwhile.
   private hides = 0;
@@ -1076,6 +1095,10 @@ export class VoiceClient {
       reportNote: null,
       watchOnly: options.watchOnly === true || companion,
       viewer: !companion && options.watchOnly === true && options.beside === true,
+      // Said again by the grant once connected (connect). A listen-only or
+      // viewer stay before must not leave it set meanwhile: a page hidden
+      // while connecting would then not be muted (issue #2877).
+      listenOnly: false,
       companion,
       companionRefusal: null,
       companionShareUnavailable: null,
@@ -1089,6 +1112,7 @@ export class VoiceClient {
       meter: true,
       playback: true,
     });
+    this.muteIfHidden();
     if (companion) this.followCompanion();
     void this.connect();
   }
@@ -1219,6 +1243,7 @@ export class VoiceClient {
     this.audio = audio;
     const mine = this.attempt;
     this.set({ watchOnly: false });
+    this.muteIfHidden();
     try {
       await this.findChosen(room);
       if (mine !== this.attempt) return;
@@ -1582,6 +1607,37 @@ export class VoiceClient {
     this.hides++;
     if (!cameraOn(this.state.camera)) return;
     void this.stopCamera();
+  }
+
+  // muteHidden is the page going out of sight on a touch phone (the caller
+  // decides that: phoneHide.ts onTouchPhone, so that a mouse-only narrow
+  // desktop window is not muted on every tab switch): the open microphone is muted
+  // (issue #2877). A phone browser out of sight is no longer the person's to
+  // watch, and push to talk already shuts on the same event (lost). It stays
+  // muted when the page shows again, until the person unmutes. Push to talk
+  // is left as lost leaves it. The desktop app (env.companion) is never muted
+  // here: its voice is the helper's.
+  //
+  // The page stays hidden until pageShown: whatever makes the open
+  // microphone live meanwhile (a join, its connection, Use microphone, the
+  // mode set to open) mutes it then, with the reason (muteIfHidden).
+  muteHidden(): void {
+    this.hiddenOnPhone = true;
+    this.muteIfHidden();
+  }
+
+  // pageShown is the page in sight again: nothing is unmuted, and nothing
+  // later is muted for the hide.
+  pageShown(): void {
+    this.hiddenOnPhone = false;
+  }
+
+  // muteIfHidden mutes the open microphone, with the reason, while the page
+  // is hidden on a phone (muteHidden).
+  private muteIfHidden(): void {
+    if (!this.hiddenOnPhone || this.env.companion !== undefined || !mutesOnHide(this.state)) return;
+    this.setMuted(true);
+    this.set({ mutedOnHide: true });
   }
 
   // chooseCamera chooses the camera, kept for every later capture. While the
@@ -2044,14 +2100,18 @@ export class VoiceClient {
     this.gate.setMode(mode);
     this.modes?.set(mode);
     this.set({ mode });
+    this.muteIfHidden();
   }
 
   setMuted(muted: boolean): void {
+    // An unmute is the person's click, which proves the page is in sight:
+    // the hide is over even if its shown event never came (issue #2877).
+    if (!muted) this.hiddenOnPhone = false;
     if (muted) {
       this.localSpeaking = false;
       this.transmittingNow = false;
     }
-    this.set(muted ? { muted, transmitting: false, speaking: this.speakingNow() } : { muted });
+    this.set(muted ? { muted, mutedOnHide: false, transmitting: false, speaking: this.speakingNow() } : { muted, mutedOnHide: false });
     this.applyBlock();
   }
 
@@ -2115,7 +2175,8 @@ export class VoiceClient {
   // once, with no release delay (issue #965): the delay can be 2 s, and
   // whoever switched window is not talking to the room any more. A press
   // still waiting for its answer never opens the track. The open microphone
-  // goes on, as it does in a tab out of sight.
+  // goes on, as it does in a tab out of sight, except on a touch phone,
+  // where the page hidden mutes it (muteHidden, issue #2877).
   lost(): void {
     this.gate.lost();
   }
@@ -2658,6 +2719,7 @@ export class VoiceClient {
     }
     this.connectedAt = this.now();
     this.set({ phase: 'connected', participantSid: room.participantSid?.(), why: null, listenOnly: !grant.can_publish, ...inUseOn(room) });
+    this.muteIfHidden();
     this.recordListing();
     this.applyBlock();
     // The microphone chosen, or its voice processing, changed while

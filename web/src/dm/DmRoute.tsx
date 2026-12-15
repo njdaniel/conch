@@ -7,9 +7,9 @@
 // view (a placeholder in a test, a later design) is a different value of the
 // same type. The view is keyed by scope and conversation, so another
 // conversation, account or server is a new view with nothing carried over.
-import type { ReactNode } from 'react';
+import { useContext, type ReactNode } from 'react';
 import { DMCallControls } from '../calls/PrivateCallControls';
-import { useDm } from './DmContext';
+import { DmMissedCalls, useDm } from './DmContext';
 import { DmTranscript, DmPeerHeading, type DmConversationViewProps } from './DmTranscript';
 import { peerName } from './model';
 
@@ -24,6 +24,7 @@ export function DmRoute({ conversationId, view, onClose, viewing = true }: {
   readonly viewing?: boolean;
 }) {
   const dm = useDm();
+  const missed = useContext(DmMissedCalls);
   if (dm === null) return null;
   const { api, scope, me, inbox, drafts, sendsFor } = dm;
   const inboxRow = inbox.state.conversations.find((row) => row.id === conversationId);
@@ -53,6 +54,8 @@ export function DmRoute({ conversationId, view, onClose, viewing = true }: {
     enabled: inbox.state.enabled,
     snapshotVersion: inbox.state.snapshotVersion,
     viewing,
+    missedCall: missed?.pending.get(conversationId) ?? null,
+    onMissedCallRead: missed === null ? undefined : (entry) => { missed.marked(conversationId, entry); },
   };
   return (
     <div className="dm-route" data-conversation={`dm:${String(conversationId)}`} onKeyDown={(event) => {

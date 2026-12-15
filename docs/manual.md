@@ -1173,7 +1173,12 @@ the joiner in the default channels as they are when the link is used, with full
 history, voice on and the per-person member-link switch on. Role permissions still
 apply. With no default channels, the new member starts in no channel and can use
 **Browse channels**. A holder of `manage_channels` may name landing channels instead
-through the API or `--landing-channel` in the CLI.
+through the API or `--landing-channel` in the CLI. In the browser, they can open
+**Invite people** from a channel they are in and tick **Also add them to #channel**.
+The box is ticked by default for a private channel. The link then lands people in that channel
+and not in the default channels. **Your links** shows the channels each link adds
+people to. Without `manage_channels` (a channel manager or a member), the panel has
+no such option. It says how to add the person after they join.
 
 Members can make member links by default. Making one needs `make_member_links`
 and, for a member, the `may_invite` switch. Links are reusable until they expire,
@@ -1248,6 +1253,32 @@ sign-in proof, and so does deciding any approval: the client asks for the
 password and code, and the proof lasts 10 minutes. To revoke a kept session yourself, find **Kept on** followed
 by the device name under **Settings → Your sign-ins**, and choose **End
 this sign-in**. [Deployment settings](deploy.md#keeping-an-operator-signed-in-on-desktop).
+
+The server also keeps an operator sign-in for the Android app, under the
+same rules with shorter lifetimes (ADR-012, the phone amendment): it
+expires after **7 days without use or 14 days after issuance**, whichever
+comes first. The app's **Keep me signed in on this phone** is unchecked by
+default; until the app offers it, its operator sign-ins last as ordinary
+ones do. The same `CONCHD_OPERATOR_KEEP_SIGNIN` switch covers it, and
+turning it off, or changing the operator TOTP policy, revokes kept phone
+sign-ins with the desktop ones. It needs an enrolled authenticator, sends
+the same notice, is listed as **Kept on** followed by the phone's name
+(**Kept on Android** when the app sends none), and ends the same ways:
+**End this sign-in**, **Sign out everywhere** or revoke-all. A lost phone's
+sign-in can be ended from any other sign-in of the same operator, by
+another owner, or on the host.
+
+For a client: `POST /v1/login` or `POST /v1/login/totp` with `"keep": true`,
+a `"client"` of `"desktop"` or `"android"`, and an optional `"device_name"`
+(a display name of at most 100 characters; `"Desktop"` or `"Android"` when
+absent) asks for a kept sign-in; either step may ask, and the code step's
+request wins. Any other `client` gets an ordinary operator sign-in, as does
+a server that predates the client's value: the answer's `credential.kept`
+says which was issued, and `GET /v1/whoami` reports `auth.kept`. The
+lifetimes are stored on the credential when it is made and checked on every
+use. The audit row of the mint, `credential_created`, names the client and
+the device (`client=android device="Pixel 8"`); no other row names the
+device, and none carries the token or the password.
 
 ### Recovering an account
 
