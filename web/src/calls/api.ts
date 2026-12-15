@@ -41,13 +41,34 @@ export interface PrivateCallAPI {
   session?(scope: CallScope, call: string, signal: AbortSignal): Promise<PrivateCallSessionV1>;
 }
 
-// What a joined browser call lets the page do with its microphone. Both
-// switches act on the one published track: it sends only while it is neither
-// muted nor held back by push-to-talk. Closing is the abort signal's job too.
+// What a joined browser call lets the page do with its microphone. Every
+// switch acts on the one published track: it sends only while it is muted
+// neither by the person nor by the page, and, in push to talk, while the key
+// is held. The handle holds the microphone's state, so that every control
+// drawn for the call (the DM's and the lobby's banner, issue #2869) shows the
+// same one. Closing is the abort signal's job too.
 export interface PrivateCallMediaHandle {
+  // The person's mute. Unmuting also ends the page's own mute.
   setMuted(muted: boolean): void;
-  setTransmitting(transmitting: boolean): void;
+  // Push to talk, or the open microphone. A held key is let go.
+  setPushToTalk(pushToTalk: boolean): void;
+  // Whether the talk key is held; heard only in push to talk.
+  setTalking(talking: boolean): void;
   close(): Promise<void>;
+  // The microphone's state now: the same object until it changes.
+  readonly microphone: () => CallMicrophone;
+  // Calls listener whenever microphone() changes; returns the function that
+  // stops listening.
+  readonly subscribe: (listener: () => void) => () => void;
+}
+
+export interface CallMicrophone {
+  // The person's mute.
+  readonly muted: boolean;
+  // The page's own mute: the microphone muted as a phone page was hidden
+  // (issue #2869), until the person mutes or unmutes.
+  readonly mutedOnHide: boolean;
+  readonly pushToTalk: boolean;
 }
 
 export interface PrivateCallMedia {

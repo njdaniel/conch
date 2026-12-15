@@ -500,8 +500,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	issue := store.LoginIssue{PrincipalID: p.ID, AuthGeneration: cand.AuthGeneration, Record: cand.Record, Rehash: res.rehash}
 	if p.Role == store.RoleOperator && cand.TOTPEnrolled {
-		device := s.keepSignInDevice(req.Client, req.Keep, req.DeviceName)
-		pending, err := s.store.CreatePendingLogin(ctx, issue, s.pendingAddressKey(addr), s.now(), device)
+		keep := s.keepSignIn(req.Client, req.Keep, req.DeviceName)
+		pending, err := s.store.CreatePendingLogin(ctx, issue, s.pendingAddressKey(addr), s.now(), keep)
 		switch {
 		case errors.Is(err, store.ErrLoginStale):
 			s.loginFailed(w, r, key, true, loginReasonStale)
@@ -552,15 +552,32 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// keepSignInDevice returns a device name only for an explicit desktop opt-in.
-func (s *Server) keepSignInDevice(client string, keep bool, device string) string {
-	if s.cfg.DisableOperatorKeepSignIn || client != schema.SignInClientDesktop || !keep {
-		return ""
+// keepSignInDefaultDevice is the device name a kept sign-in is listed under
+// when its client sent none ("Kept on Desktop", "Kept on Android").
+var keepSignInDefaultDevice = map[string]string{
+	schema.SignInClientDesktop: "Desktop",
+	schema.SignInClientAndroid: "Android",
+}
+
+// keepSignIn returns an opt-in only for an explicit keep from a client that
+// may keep an operator sign-in (schema.KeptSignInLifetimes): the desktop or
+// the Android app. Anything else, the browser's declaration included, is no
+// opt-in and gets the ordinary operator session. The request's Validate has
+// already checked the device name.
+func (s *Server) keepSignIn(client string, keep bool, device string) store.KeepSignIn {
+	if s.cfg.DisableOperatorKeepSignIn || !keep {
+		return store.KeepSignIn{}
+	}
+	if _, _, ok := schema.KeptSignInLifetimes(client); !ok {
+		return store.KeepSignIn{}
 	}
 	if device == "" {
-		return "Desktop"
+		device = keepSignInDefaultDevice[client]
 	}
-	return device
+	if device == "" {
+		return store.KeepSignIn{}
+	}
+	return store.KeepSignIn{Client: client, Device: device}
 }
 
 // loginFailed settles a failed sign-in: the failure stands in the name's

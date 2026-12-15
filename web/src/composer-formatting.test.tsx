@@ -1,7 +1,8 @@
 import { createEvent, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Composer } from './Composer';
+import { Composer, formattingControls } from './Composer';
+import { ariaShortcut, messageShortcuts, shortcutLabel } from './KeyboardShortcuts';
 
 const target = { net: null, whisper: null, refusal: null, note: null };
 
@@ -74,6 +75,32 @@ describe('composer formatting shortcuts', () => {
     expect(onSend).not.toHaveBeenCalled();
     fireEvent.keyDown(box(), { key: 'Enter' });
     expect(onSend).toHaveBeenCalledWith('/shrug **hello**', undefined, []);
+  });
+
+  // The shortcut sheet lists formattingControls (issue #2721): these are the
+  // keys the cases above press, and the handler takes exactly what they say.
+  it('lists the keys the handler takes', () => {
+    const listed = formattingControls.flatMap(({ label, shortcut }) => shortcut === undefined ? [] : [[label, shortcutLabel(shortcut, false), ariaShortcut(shortcut)]]);
+    expect(listed).toEqual([
+      ['Bold', 'Ctrl+B', 'Control+B Meta+B'],
+      ['Italic', 'Ctrl+I', 'Control+I Meta+I'],
+      ['Strikethrough', 'Ctrl+Shift+X', 'Control+Shift+X Meta+Shift+X'],
+      ['Inline code', 'Ctrl+E', 'Control+E Meta+E'],
+    ]);
+    for (const { label, shortcut } of formattingControls) {
+      if (shortcut === undefined) continue;
+      render(<Harness />);
+      select('word');
+      fireEvent.keyDown(box(), { key: shortcut.key.toLowerCase(), ctrlKey: true, shiftKey: shortcut.shift === true });
+      expect(box().value, label).not.toBe('word');
+      expect(screen.getByRole('button', { name: label }).getAttribute('aria-keyshortcuts')).toBe(ariaShortcut(shortcut));
+      cleanup();
+    }
+  });
+
+  it('names Enter on Send, from the same constant the handler reads', () => {
+    render(<Harness />);
+    expect(screen.getByRole('button', { name: 'Send' }).getAttribute('aria-keyshortcuts')).toBe(messageShortcuts.send.shortcut.key);
   });
 });
 

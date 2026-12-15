@@ -8,6 +8,7 @@ import (
 
 	"github.com/njdaniel/conch/internal/server/push"
 	"github.com/njdaniel/conch/internal/server/store"
+	"github.com/njdaniel/conch/pkg/schema"
 )
 
 // The Web Push sender's wiring (issue #1715; docs/design/mobile-notifications.md
@@ -15,7 +16,8 @@ import (
 // tells the sockets that are open, and the push sender, which tells the phones
 // whose sign-ins asked to hear about it. messageCommitted and
 // dmMessageCommitted tie those side effects to a new post in each context
-// (TestNewMessagesReachPushThroughOneHelper). Both use the same wake queue.
+// (TestNewMessagesReachPushThroughOneHelper). Both use the same wake queue,
+// as does privateCallCommitted for a missed call (issue #2240).
 //
 // The post's part in push is one non-blocking send to a bounded channel
 // (push.Sender.Enqueue). Whom to wake, the limits, the encryption and the
@@ -45,6 +47,22 @@ func (s *Server) enqueueMessageWake(post push.Post) {
 	}
 }
 
+// privateCallCommitted is the store's post-commit callback for a call
+// revision: it offers the revision to the participants' sockets and, when
+// the revision is the one that made the attempt missed, queues its one
+// content-free wake for the callee (issue #2240). The store commits each
+// revision once and an attempt becomes missed at one revision, so an attempt
+// queues at most one wake; whom it reaches is MissedCallPushTargets'.
+func (s *Server) privateCallCommitted(update store.PrivateCallUpdate) {
+	s.person.publishPrivateCall(update)
+	if update.State == schema.PrivateCallStateMissed {
+		s.enqueueMessageWake(push.Post{
+			ConversationID: update.ConversationID, AuthorID: update.CallerID,
+			CallID: update.ID, CallRevision: update.Revision,
+		})
+	}
+}
+
 // pushSource gives the sender its targets and records what came of a send. It
 // is the store behind the sender, and holds no target past a call.
 type pushSource struct{ st *store.Store }
@@ -52,9 +70,12 @@ type pushSource struct{ st *store.Store }
 func (p pushSource) Targets(ctx context.Context, post push.Post, now time.Time) ([]push.Target, error) {
 	var found []store.PushWakeTarget
 	var err error
-	if post.ConversationID != 0 {
+	switch {
+	case post.CallID != "":
+		found, err = p.st.MissedCallPushTargets(ctx, post.CallID, post.CallRevision, now)
+	case post.ConversationID != 0:
 		found, err = p.st.DMPushTargets(ctx, post.ConversationID, post.MessageID, now)
-	} else {
+	default:
 		found, err = p.st.PushTargets(ctx, post.ChannelID, post.MessageID, now)
 	}
 	if err != nil {

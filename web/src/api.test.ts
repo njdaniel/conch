@@ -51,12 +51,14 @@ import {
   setPassword,
   signOutEverywhere,
   readHideNonVideo,
+  readSharePreviewHidden,
   readTalkKeyLabel,
   readVoiceMode,
   stopVoiceShare,
   uploadFile,
   whoAmI,
   writeHideNonVideo,
+  writeSharePreviewHidden,
   writeTalkKeyLabel,
   writeVoiceMode,
 } from './api';
@@ -2375,6 +2377,32 @@ describe('Hide non-video participants kept in the browser', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(refuse);
     expect(readHideNonVideo()).toBe(false);
     expect(() => { writeHideNonVideo(true); }).not.toThrow();
+    vi.restoreAllMocks();
+  });
+});
+
+describe('Hide preview of your screen kept in the browser (#2864)', () => {
+  it('is off by default and reads back either choice', () => {
+    expect(readSharePreviewHidden()).toBe(false);
+    writeSharePreviewHidden(true);
+    expect(readSharePreviewHidden()).toBe(true);
+    writeSharePreviewHidden(false);
+    expect(readSharePreviewHidden()).toBe(false);
+  });
+
+  it('reads any other stored value as the default', () => {
+    window.localStorage.setItem('conch.web.voice.share-preview-hidden.v1', 'perhaps');
+    expect(readSharePreviewHidden()).toBe(false);
+  });
+
+  it('is tolerated when the storage throws', () => {
+    const refuse = () => {
+      throw new Error('storage is off');
+    };
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(refuse);
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(refuse);
+    expect(readSharePreviewHidden()).toBe(false);
+    expect(() => { writeSharePreviewHidden(true); }).not.toThrow();
     vi.restoreAllMocks();
   });
 });

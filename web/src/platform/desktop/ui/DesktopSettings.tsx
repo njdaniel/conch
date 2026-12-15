@@ -11,7 +11,8 @@ import { diagnosticsBridge, settingsBridge } from '../access';
 import { DesktopOS } from '../../os';
 import { copyText } from '../clipboard';
 import type { DiagnosticsPreview, DesktopSettingsView, IntegrationsView, SettingsChange } from '../bridge';
-import { diagnosticsText, integrationNames, integrationSentence, integrationsPlainText, integrationsText, integrationStateWords, settingsRefusalLine, settingsText } from './text';
+import { diagnosticsText, integrationNames, integrationSentence, integrationsPlainText, integrationsText, integrationStateWords, settingsRefusalLine, settingsText, upgradeStatusLine } from './text';
+import { useUpgrade } from './UpgradeNotice';
 
 // What works on this desktop (issue #1593): main's held states as a list, and
 // a "Copy this list" button for a problem report. Shown only when main
@@ -166,6 +167,8 @@ export function DesktopSettings() {
   const [line, setLine] = useState('');
   const [busy, setBusy] = useState(false);
   const id = useId();
+  // What the last update check found (issue #2905).
+  const upgrade = useUpgrade();
 
   useEffect(() => {
     let live = true;
@@ -274,6 +277,21 @@ export function DesktopSettings() {
           {settingsRefusalLine(view.launchUnavailable ?? 'unpackaged', platform)}
         </p>
       )}
+      <label>
+        <input
+          type="checkbox"
+          checked={view.checkForUpdates}
+          disabled={busy}
+          aria-describedby={`${id}-updates`}
+          onChange={(event) => {
+            void change({ checkForUpdates: event.currentTarget.checked });
+          }}
+        />{' '}
+        {settingsText.checkUpdates}
+      </label>
+      <p id={`${id}-updates`} className="desktop-settings-note">
+        {settingsText.checkUpdatesNote} {view.checkForUpdates && upgrade !== null ? upgradeStatusLine(upgrade) : ''}
+      </p>
       {line === '' ? null : <p role="alert">{line}</p>}
       <Integrations settings={view} />
       <DiagnosticsExport />

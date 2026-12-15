@@ -140,6 +140,12 @@ type WhoAmICapabilitiesV1 struct {
 	// routes. Omission means false. Individual requests still have their
 	// own conversation and call checks.
 	DM bool `json:"dm,omitempty"`
+	// Translation is true when the server has a translation provider
+	// configured and its translation switch on (ADR-021, issue #2837): a
+	// client asks GET /v1/translation/settings only then. Omission means
+	// false, and a client draws no translation control. It says nothing of
+	// the caller's own consent or of any one channel.
+	Translation bool `json:"translation,omitempty"`
 }
 
 // Validate reports whether r is a well-formed whoami response: server_mode,

@@ -3,11 +3,12 @@
 // share ends and voice removal never change that layout by themselves. The
 // same machine supplies fake microphone, camera and screen devices through
 // the pinned LiveKit of voice-world.ts; these are not real-device tests.
-import type { Browser, BrowserContextOptions, Locator, Page } from '@playwright/test';
+import type { Browser, BrowserContextOptions, ConsoleMessage, Locator, Page, Request, Route } from '@playwright/test';
 import { secretLines, withoutJoinTokenInSocketRefusals, type BrowserLogEntry } from './console-lines';
 import { channelButton, drawDesktopStrip, expect, openChannel, showView, test } from './fixtures';
 import { enter, inbound as inboundStats, joinVoice, leave, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from './voice-world';
+import { voicePresenceV2Schema, type VoicePresenceV2 } from '../src/schema/voice';
 
 // A person is people.ts's Someone: its pages keep every peer connection (for
 // inbound and kept) and are watched.
@@ -89,6 +90,134 @@ async function openWorkspaceChannel(page: Page, name: string): Promise<void> {
   }
   await openChannel(page, name);
 }
+
+const conflictMessage = 'Failed to load resource: the server responded with a status of 409 (Conflict)';
+
+// A claim-scoped release can lose the race with room rotation (#2829).
+// While watching, the page's fetch records each DELETE it issues to the
+// retired claim's URL, and whether the Stop sharing click had happened when
+// the page issued it. One line is excused, and only when exactly one such
+// DELETE was issued, after the click, and conchd answered it 409
+// voice_share_stale, and Chromium logged exactly one 409 for that URL.
+async function watchRetiredShareRelease(
+  stopSharing: Locator, releaseUrl: string, lines: readonly string[],
+): Promise<() => Promise<number | undefined>> {
+  const page = stopSharing.page();
+  const watch = await stopSharing.evaluateHandle((button, url) => {
+    const state = { clicked: false, releases: [] as { afterClick: boolean; status?: number; code?: unknown }[] };
+    const own = Object.getOwnPropertyDescriptor(window, 'fetch');
+    const original = window.fetch.bind(window);
+    const onClick = (event: Event) => {
+      if (event.target instanceof Node && button.contains(event.target)) state.clicked = true;
+    };
+    const watched: typeof window.fetch = async (input, init) => {
+      const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+      const target = new URL(input instanceof Request ? input.url : input, location.href).href;
+      const release = method.toUpperCase() === 'DELETE' && target === url
+        ? { afterClick: state.clicked, status: undefined as number | undefined, code: undefined as unknown }
+        : undefined;
+      if (release !== undefined) state.releases.push(release);
+      const response = await original(input, init);
+      if (release !== undefined) {
+        release.status = response.status;
+        const body: unknown = await response.clone().json().catch(() => null);
+        if (body !== null && typeof body === 'object' && 'code' in body) release.code = body.code;
+      }
+      return response;
+    };
+    window.addEventListener('click', onClick, { capture: true });
+    window.fetch = watched;
+    return {
+      state,
+      stop: () => {
+        window.removeEventListener('click', onClick, { capture: true });
+        if (window.fetch === watched && own !== undefined) Object.defineProperty(window, 'fetch', own);
+      },
+    };
+  }, releaseUrl);
+  const errors: number[] = [];
+  const onConsole = (message: ConsoleMessage) => {
+    // Chromium's own network line has no arguments; a script's console.error
+    // of the same text has one.
+    if (message.type() === 'error' && message.text() === conflictMessage &&
+        message.location().url === releaseUrl && message.args().length === 0) {
+      // The page watcher was attached first and already appended this line.
+      errors.push(lines.length - 1);
+    }
+  };
+  page.on('console', onConsole);
+  return async () => {
+    page.off('console', onConsole);
+    const releases = await watch.evaluate(({ state, stop }) => {
+      stop();
+      return state.releases;
+    });
+    await watch.dispose();
+    const [release] = releases;
+    if (releases.length !== 1 || errors.length !== 1 || release === undefined) return;
+    if (release.afterClick && release.status === 409 && release.code === 'voice_share_stale') return errors[0];
+  };
+}
+
+test('only the browser conflict for the retired share release is allowed', async ({ page }) => {
+  const origin = 'http://call-workspace.test';
+  const path = '/v1/channels/voice-room/voice/share';
+  const retired = `${origin}${path}?started_at=2026-12-15T01%3A00%3A00Z`;
+  const current = `${origin}${path}?started_at=2026-12-15T01%3A00%3A01Z`;
+  const lines: string[] = [];
+  page.on('console', (message) => { lines.push(`${message.type()}: ${message.text()}`); });
+  await page.route(origin + '/', (route) => route.fulfill({
+    contentType: 'text/html', body: '<!doctype html><button>Stop sharing</button>',
+  }));
+  await page.goto(origin);
+  const stopSharing = page.getByRole('button', { name: 'Stop sharing' });
+  const requestRelease = (method: string, url: string) => page.evaluate(async ({ url, method }) => {
+    const response = await fetch(url, { method });
+    await response.json();
+  }, { url, method });
+
+  async function check(method: string, url: string, code: string, allowed: boolean, count = 1): Promise<void> {
+    const respond = (route: Route) => route.fulfill({ status: 409, json: { code } });
+    await page.route(url, respond);
+    try {
+      const finish = await watchRetiredShareRelease(stopSharing, retired, lines);
+      // An app log with the same text must still fail expectClean.
+      const scriptLog = page.waitForEvent('console', (message) =>
+        message.location().url === retired && message.text() === conflictMessage && message.args().length === 1);
+      await page.addScriptTag({ content: `console.error(${JSON.stringify(conflictMessage)});\n//# sourceURL=${retired}` });
+      await scriptLog;
+      await stopSharing.click();
+      const before = lines.length;
+      for (let i = 0; i < count; i++) {
+        const logged = page.waitForEvent('console', (message) => message.location().url === url && message.text() === conflictMessage);
+        await requestRelease(method, url);
+        await logged;
+      }
+      expect(await finish()).toBe(allowed ? before : undefined);
+    } finally {
+      await page.unroute(url, respond);
+    }
+  }
+
+  await check('DELETE', retired, 'voice_share_stale', true);
+  await check('POST', retired, 'voice_share_stale', false);
+  await check('DELETE', current, 'voice_share_stale', false);
+  await check('DELETE', retired, 'voice_no_session', false);
+  await check('DELETE', retired, 'voice_share_stale', false, 2);
+
+  const finish = await watchRetiredShareRelease(stopSharing, retired, lines);
+  // The page issues the DELETE before the click; its 409 is held until after
+  // the click, so only when the page issued it tells the two apart.
+  await page.route(retired, async (route) => {
+    await stopSharing.click();
+    await route.fulfill({ status: 409, json: { code: 'voice_share_stale' } });
+  }, { times: 1 });
+  const logged = page.waitForEvent('console', (message) => message.location().url === retired && message.text() === conflictMessage);
+  await requestRelease('DELETE', retired);
+  await logged;
+  expect(await finish(), 'a release issued before the click stays unexpected').toBeUndefined();
+  expect(await page.evaluate(() => window.fetch.toString()), 'the page has its own fetch back').toContain('[native code]');
+});
 
 test.describe('the persistent call workspace', () => {
   let vw: VoiceWorld;
@@ -177,13 +306,14 @@ test.describe('the persistent call workspace', () => {
     await expect(button).toHaveAttribute('aria-pressed', String(on));
   }
 
-  async function expectClean(p: Person, renewalLog: readonly BrowserLogEntry[] = []): Promise<void> {
+  async function expectClean(p: Person, renewalLog: readonly BrowserLogEntry[] = [], retiredShareError?: number): Promise<void> {
     await p.watch.settled();
     const lines = withoutJoinTokenInSocketRefusals(p.watch.console, renewalLog, vw.livekitOrigin);
     expect(secretLines(lines, p.watch.browserLog, vw.secrets), 'a secret in the console').toEqual([]);
-    // Only lines whose token the shared matcher removed can skip the error check.
-    const errors = lines.filter((line, i) => line === p.watch.console[i] && /^(error|pageerror): /.test(line));
-    expect(errors, 'no console error').toEqual([]);
+    // Skip only a line whose token the shared matcher removed or the confirmed
+    // release of a retired share. Both still went through the secret check.
+    const errors = lines.filter((line, i) => i !== retiredShareError && line === p.watch.console[i] && /^(error|pageerror): /.test(line));
+    expect(errors, `${p.member.name} has no unexpected console error`).toEqual([]);
     expect(p.watch.console.filter((line) => /Content Security Policy|Refused to|[Pp]ermissions policy/.test(line))).toEqual([]);
     expect(p.watch.policy, 'Permissions-Policy reports').toEqual([]);
     expect(p.watch.failed, 'requests to conchd that failed').toEqual([]);
@@ -1161,6 +1291,11 @@ test.describe('the persistent call workspace', () => {
       await a.page.getByRole('button', { name: 'Compact', exact: true }).click();
       await expect(a.page.locator('.call-view.compact')).toHaveCount(1);
       await checkOwn(a.page, 'alone, compact', true);
+      // The strip's thumbnail keeps its 6rem width at the strip's height: the
+      // full tile's aspect ratio is not the strip's (#2864).
+      const stripFrame = await ownStage(a.page).locator('.share-frame').boundingBox();
+      expect(stripFrame?.width ?? 0, 'the compact thumbnail is 6rem wide').toBeGreaterThanOrEqual(95);
+      expect(stripFrame?.height ?? 0, 'the compact thumbnail is the strip\'s height').toBeLessThanOrEqual(45);
       await a.page.getByRole('button', { name: 'Expand', exact: true }).click();
       await expect(a.page.locator('.call-view.compact')).toHaveCount(0);
 
@@ -1513,6 +1648,33 @@ test.describe('the persistent call workspace', () => {
         await p.watch.settled();
         return { p, logFrom: p.watch.browserLog.length, tokensBefore: p.watch.conchdTokens.length };
       }));
+      // Stop sharing is available during resumption. If Alice still holds the
+      // old claim locally, releasing it can race conchd retiring the room.
+      // Allow the resulting 409 only for that claim, on Alice's page, and only
+      // if rotation ended it and the server has no replacement claim to stop.
+      const voicePath = `/v1/channels/${encodeURIComponent(vw.channel)}/voice`;
+      const aliceShare = async () => {
+        const presence = await vw.api(a.member.token, 'GET', `${voicePath}?schema=${voicePresenceV2Schema}`);
+        expect(presence.status, presence.text).toBe(200);
+        const { rooms, share_ended } = JSON.parse(presence.text) as VoicePresenceV2;
+        const active = rooms.flatMap((room) => room.participants)
+          .find((participant) => participant.principal_id === a.member.id && participant.sharing)?.share_started_at;
+        return { active, ended: share_ended };
+      };
+      const { active: startedAt } = await aliceShare();
+      if (startedAt === undefined) throw new Error("Alice's current share is missing before room rotation");
+      const shareUrl = new URL(`${voicePath}/share`, vw.origin);
+      const releaseUrl = (claim: string) => {
+        const url = new URL(shareUrl);
+        url.searchParams.set('started_at', claim);
+        return url.href;
+      };
+      const shareRequests: Request[] = [];
+      const onShareRequest = (request: Request) => {
+        const url = new URL(request.url());
+        if (url.origin === shareUrl.origin && url.pathname === shareUrl.pathname) shareRequests.push(request);
+      };
+      a.page.on('request', onShareRequest);
       await vw.disable(dave);
       const renewed = await Promise.all(renewing.map(async ({ p, logFrom, tokensBefore }) => {
         await expect.poll(() => p.watch.conchdTokens.length, { timeout: 30_000 }).toBeGreaterThan(tokensBefore);
@@ -1524,12 +1686,43 @@ test.describe('the persistent call workspace', () => {
       }));
       await expect(call(d.page)).toHaveCount(0, { timeout: 30_000 });
       await expect(shareView(d.page)).toHaveCount(0);
-      await voice(a.page).getByRole('button', { name: 'Stop sharing' }).click();
+      const { active: beforeStop } = await aliceShare();
+      const stopSharing = voice(a.page).getByRole('button', { name: 'Stop sharing' });
+      const retiredRelease = await watchRetiredShareRelease(stopSharing, releaseUrl(startedAt), a.watch.console);
+      const stopFrom = shareRequests.length;
+      await stopSharing.click();
+      await expect(voice(a.page).getByRole('button', { name: 'Share screen', exact: true })).toBeEnabled();
+      // A claim already on its way can land after the button changes back.
+      // Let conchd answer it before using presence to decide which share ended.
+      await Promise.all(shareRequests.filter((request) => request.method() === 'POST').map((request) => request.response()));
+      await expect.poll(async () => {
+        const { active, ended } = await aliceShare();
+        return active === undefined ? ended : undefined;
+      }, { timeout: 15_000, message: "Alice's share ended after Stop sharing" }).toBeDefined();
+      const { active, ended } = await aliceShare();
+      expect(active, "Alice's active share after Stop sharing").toBeUndefined();
+      if (ended === undefined) throw new Error("Alice's share end is missing after Stop sharing");
+      const endedByRotation = beforeStop === undefined && ended.started_at === startedAt && ended.reason === 'rotated';
+      if (!endedByRotation) {
+        expect(ended.reason, "Alice's replacement share end reason").toBe('self');
+        expect(ended.started_at).not.toBe(startedAt);
+        if (beforeStop !== undefined) expect(ended.started_at).toBe(beforeStop);
+        const replacementUrl = releaseUrl(ended.started_at);
+        await expect.poll(async () => {
+          const release = shareRequests.slice(stopFrom).find((request) =>
+            request.method() === 'DELETE' && request.url() === replacementUrl);
+          return (await release?.response())?.status();
+        }, { message: "Alice's replacement share release status" }).toBe(204);
+      }
+      await a.watch.settled();
+      a.page.off('request', onShareRequest);
+      const retiredShareError = await retiredRelease();
 
-      // 6. Every context stayed free of console, policy, request and secret
-      // failures. Dave's check ran before disablement, whose 401s are expected.
+      // 6. Check every context for unexpected console, policy, request and
+      // secret failures. Dave's check ran before disablement, whose 401s are
+      // expected.
       await expectClean(b);
-      for (const { p, log } of renewed) await expectClean(p, log);
+      for (const { p, log } of renewed) await expectClean(p, log, p === a && endedByRotation ? retiredShareError : undefined);
     } finally {
       for (const p of people) await leave(p);
     }

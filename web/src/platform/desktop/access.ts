@@ -1,6 +1,6 @@
 // The one place the desktop adapter reads window.conchDesktop, the object the
 // preload exposes (./bridge types it). It is absent outside the desktop shell.
-import type { ConchDesktopBridge, DesktopDiagnosticsBridge, DesktopInviteBridge, DesktopSettingsBridge, DesktopVoiceBridge } from './bridge';
+import type { ConchDesktopBridge, DesktopDiagnosticsBridge, DesktopInviteBridge, DesktopSettingsBridge, DesktopUpgradeBridge, DesktopVoiceBridge } from './bridge';
 
 export function bridge(): ConchDesktopBridge | undefined {
   return window.conchDesktop;
@@ -17,6 +17,11 @@ export function settingsBridge(): Partial<DesktopSettingsBridge> | undefined {
 }
 
 export function voiceDiagnosticBridge(): Partial<Pick<DesktopVoiceBridge, 'reportVoiceDiagnostic'>> | undefined {
+  return window.conchDesktop;
+}
+
+// A newer desktop release (issue #2905): present when the preload exposes it.
+export function upgradeBridge(): Partial<DesktopUpgradeBridge> | undefined {
   return window.conchDesktop;
 }
 
