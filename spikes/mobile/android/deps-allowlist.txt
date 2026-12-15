@@ -1,8 +1,25 @@
-# Direct npm dependencies of the Android spike (#1109, M4-A), under ADR-016.
-# One package name per line; comments and blank lines ignored. Each line needs
-# Nick's sign-off in the PR that adds it. Enforced by check.sh through
-# scripts/web-depgate.sh. The exact versions are in package.json; the
-# transitive ones follow, pinned by package-lock.json.
+# Direct dependencies of the Android spike (#1109, M4-A), under ADR-016.
+# One per line; comments and blank lines ignored. Each line needs Nick's
+# sign-off in the PR that adds it.
+#
+# npm: a package name. Enforced by check.sh through scripts/web-depgate.sh.
+# The exact versions are in package.json; the transitive ones follow, pinned
+# by package-lock.json.
+#
+# Gradle: under "Gradle" below, every coordinate in a dependencies { } block
+# of any *.gradle or *.gradle.kts under android/, written exactly as there:
+# group:artifact, or group:artifact:x.y.z with one exact version. Enforced by
+# check.sh, which compares the strings: a coordinate not listed, or listed at
+# another version, fails; so does any line in such a block that is not
+# blank, a // comment, the closing } or implementation("..."),
+# classpath("...") or pushCoreRuntime("..."). A block opens only on a line
+# that is exactly `dependencies {`. Outside one, any non-comment line
+# containing "ependencies", "detachedConfiguration" or "apply from" fails.
+# android/app/build.gradle must exist and name at least one. (Gradle's
+# build, .gradle and .cxx output directories are not read.) A coordinate
+# without a version is pinned by the lockfiles (android/app/gradle.lockfile,
+# android/buildscript-gradle.lockfile), which check.sh requires to name only
+# exact versions; so are the transitive ones.
 #
 # No test dependencies (jest), linter (eslint) or formatter (prettier): unit
 # tests run with `node --test` on `tsc` output.
@@ -30,3 +47,27 @@ typescript
 @livekit/react-native
 @livekit/react-native-webrtc
 livekit-client
+
+# Gradle: the build's own plugins (android/build.gradle, buildscript). No
+# version there; the React Native and AGP setup picks them and
+# buildscript-gradle.lockfile pins them. Present since M4-A; listed when this
+# gate began reading every Gradle file (#2866).
+com.android.tools.build:gradle
+com.facebook.react:react-native-gradle-plugin
+org.jetbrains.kotlin:kotlin-gradle-plugin
+
+# Gradle (android/app/build.gradle).
+# React Native's own artifacts: no version in build.gradle, the React Native
+# Gradle plugin sets it to react-native's (package.json), and the lockfile
+# pins it. Present since M4-A; listed when this gate was added (#2866).
+com.facebook.react:react-android
+com.facebook.react:hermes-android
+# Notifications through UnifiedPush, no Google (#2866): Apache-2.0. Nick
+# approved it on 2026-12-14. It brings com.google.crypto.tink:tink (Web Push
+# decryption; Apache-2.0) and that library's protobuf-java (BSD-3-Clause),
+# gson, error_prone_annotations (Apache-2.0) and jsr305 (BSD-3-Clause):
+# libraries, no Google service.
+org.unifiedpush.android:connector:3.3.6
+# The push core tests' standard library (#2866; pushCoreRuntime, pushCoreTest
+# only, in no APK): not a new library, the version the app already resolves.
+org.jetbrains.kotlin:kotlin-stdlib:2.2.10

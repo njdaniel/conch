@@ -264,12 +264,53 @@ tasks.matching { it.name == "preReleaseBuild" }.configureEach {
     dependsOn checkReleaseInputs
 }
 
+// The push core's JVM test runtime (#2866, pushCoreTest below): a named
+// configuration, so it is locked in app/gradle.lockfile and its coordinate is
+// a line of the dependencies block check.sh reads.
+configurations {
+    pushCoreRuntime {
+        canBeConsumed = false
+        canBeResolved = true
+    }
+}
+
 dependencies {
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
 
     // Hermes only: no JavaScriptCore fallback (its coordinate is a version range).
     implementation("com.facebook.react:hermes-android")
+
+    // Notifications without Google (#2866): the UnifiedPush connector, which
+    // talks to a distributor such as ntfy and decrypts RFC 8291 Web Push with
+    // its own key pair. Apache-2.0; Nick approved it on 2026-12-14. One exact
+    // version, listed in ../../deps-allowlist.txt (check.sh compares them).
+    implementation("org.unifiedpush.android:connector:3.3.6")
+
+    // The push core tests' standard library: the one the app already
+    // resolves, at the same exact version. Not packaged in any APK.
+    pushCoreRuntime("org.jetbrains.kotlin:kotlin-stdlib:2.2.10")
+}
+
+// The push core's JVM tests (#2866). The core (src/main/java/com/conchspike/
+// push/core) is pure Kotlin with no Android import, so its tests run on the
+// build machine through their own main (src/test/.../PushCoreTests.kt):
+// ./gradlew pushCoreTest. No JUnit, which would be a new dependency. The
+// standard library comes from the pushCoreRuntime configuration above.
+tasks.register("pushCoreTest", JavaExec) {
+    group = "verification"
+    description = "Runs the push core's JVM tests (#2866)."
+    dependsOn "compileDebugUnitTestKotlin"
+    classpath = files(
+        layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
+        layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
+    ) + configurations.pushCoreRuntime
+    mainClass = "com.conchspike.push.core.PushCoreTestsKt"
+}
+// CI's spike build (assembleSpike) runs them, so a failing core test fails
+// the job that builds the APK.
+tasks.matching { it.name == "assembleSpike" }.configureEach {
+    dependsOn "pushCoreTest"
 }
 
 // Every configuration is locked: app/gradle.lockfile names the exact versions.
