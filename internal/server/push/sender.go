@@ -43,9 +43,10 @@ import (
 //   - the per-registration state (coalescing, the hourly count, the failure
 //     backoff) and the per-person budget share hold at most MaxTracked entries
 //     each and forget one an hour after its last wake (limiter.go);
-//   - a retry is preceded by a liveness check of the registration, and is dropped
-//     silently if it has ended; DMs recheck eligibility before every attempt and
-//     count drops (dm_recheck_dropped).
+//   - every channel attempt is preceded by a liveness check of the
+//     registration (issue #2875), and is dropped silently if it has ended, or
+//     dropped and counted (recheck_failed) if the check failed; DMs recheck
+//     eligibility before every attempt and count drops (dm_recheck_dropped).
 //
 // What is never in a log line, an error, a metric or an audit row: an endpoint,
 // a host, a path, a key, a token. A request's own error is a *url.Error whose
@@ -64,6 +65,9 @@ const (
 	OutcomeQueueFull        = "queue_full"
 	OutcomeRetryDropped     = "retry_dropped"
 	OutcomeDMRecheckDropped = "dm_recheck_dropped"
+	// OutcomeRecheckFailed: a channel wake was dropped because the liveness
+	// check before its attempt failed (the store did not answer).
+	OutcomeRecheckFailed    = "recheck_failed"
 	OutcomeProviderRejected = "provider_rejected"
 	OutcomeFailed           = "failed"
 	// OutcomeBackoff: the registration is backing off after a network failure,
@@ -76,7 +80,7 @@ const (
 func Outcomes() []string {
 	return []string{
 		OutcomeSent, OutcomeCoalesced, OutcomeCapped, OutcomeOverBudget,
-		OutcomeQueueFull, OutcomeRetryDropped, OutcomeDMRecheckDropped, OutcomeProviderRejected, OutcomeFailed, OutcomeBackoff,
+		OutcomeQueueFull, OutcomeRetryDropped, OutcomeDMRecheckDropped, OutcomeRecheckFailed, OutcomeProviderRejected, OutcomeFailed, OutcomeBackoff,
 	}
 }
 
@@ -117,9 +121,15 @@ const (
 // with the attempts, inside RetryWindow.
 var retryBackoff = [MaxRetries]time.Duration{2 * time.Second, 10 * time.Second}
 
-// Post names a committed message. It holds no text.
+// Post names a committed message, or a missed call (issue #2240). It holds no
+// text. A missed call has CallID and CallRevision set, ConversationID its
+// conversation, AuthorID its caller and MessageID zero; it is rechecked
+// before every attempt as a DM is, since ConversationID is set. The wake it
+// becomes is the same content-free wake as a message's.
 type Post struct {
 	ChannelID, ConversationID, MessageID, AuthorID int64
+	CallID                                         string
+	CallRevision                                   int64
 }
 
 // Target is one registration to wake, as a Source gives it.
@@ -144,7 +154,8 @@ type Source interface {
 	// MarkWake records a wake sent at now.
 	MarkWake(ctx context.Context, registrationID string, now time.Time) error
 	// Live reports whether the registration is still active and its
-	// credential still live, which is asked before a retry.
+	// credential still live, which is asked before every attempt of a
+	// channel wake (a DM wake asks Targets again).
 	Live(ctx context.Context, registrationID string, now time.Time) (bool, error)
 	// Reject ends a registration the push service refused (404 or 410), with
 	// one audit row, once.
@@ -443,8 +454,9 @@ type result struct {
 // send makes one attempt of j and decides what comes next.
 func (s *Sender) send(ctx context.Context, j *job) {
 	if j.post.ConversationID != 0 {
-		// Recheck the DM itself and the recipient's credential: jobs may have
-		// waited in the worker queue or on a retry timer since evaluation.
+		// Recheck the DM (or missed call) itself and the recipient's
+		// credential: jobs may have waited in the worker queue or on a retry
+		// timer since evaluation.
 		qctx, cancel := context.WithTimeout(ctx, storeTimeout)
 		targets, err := s.cfg.Source.Targets(qctx, j.post, s.cfg.Now())
 		cancel()
@@ -454,10 +466,14 @@ func (s *Sender) send(ctx context.Context, j *job) {
 			return
 		}
 		j.target = targets[i]
-	} else if j.attempt > 0 && !s.stillLive(ctx, j.target.RegistrationID) {
-		// It ended, or its sign-in did, since the first attempt: drop the retry
-		// without a word. The stored target has been cleared, and the person
-		// has nothing to be told.
+	} else if !s.stillLive(ctx, j.target.RegistrationID) {
+		// Asked before every attempt, the first included (issue #2875): the
+		// wake may have waited in the queue or on a retry timer since it was
+		// evaluated, and in that time the registration may have ended, or its
+		// sign-in may have been revoked (a promotion revokes the sign-ins
+		// that held a registration). Drop it. An answer of no is silent: the
+		// stored target has been cleared, and the person has nothing to be
+		// told. A failed question is counted and logged by stillLive.
 		return
 	}
 	res := s.attempt(ctx, j.target)
@@ -506,7 +522,23 @@ func (s *Sender) stillLive(ctx context.Context, id string) bool {
 	sctx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
 	ok, err := s.cfg.Source.Live(sctx, id, s.cfg.Now())
-	return err == nil && ok
+	if err != nil {
+		if ctx.Err() != nil {
+			// The sender is stopping: nothing to count.
+			return false
+		}
+		// Fail closed, and say so: the wake is dropped and counted, and the
+		// log names the registration's id and the store's error, which names
+		// a statement and never a target or a token. The warning is thinned
+		// to one a minute, as the other store and send failures are.
+		s.cfg.Observer.Wake(OutcomeRecheckFailed)
+		if n, ok := s.failWarn.allow(s.cfg.Now()); ok {
+			slog.Warn("push: could not recheck a registration before a wake; the wake is dropped",
+				"registration", id, "failures_since_last_warning", n, "error", err)
+		}
+		return false
+	}
+	return ok
 }
 
 // failedQuietly counts and logs one failed attempt: the class and the

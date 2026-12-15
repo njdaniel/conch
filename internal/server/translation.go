@@ -463,6 +463,22 @@ func (t *translationService) currentState(ctx context.Context) (store.Translatio
 	return st, true, nil
 }
 
+// translationOn reports whether translation is offered now: a provider
+// configured and its stored state, this provider's, with the switch on. A
+// store failure reads as off (whoami's translation capability, issue #2837).
+func (s *Server) translationOn(ctx context.Context) bool {
+	svc := s.translation.Load()
+	if svc == nil {
+		return false
+	}
+	st, ok, err := svc.currentState(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "translate: read state for whoami failed", "error", err)
+		return false
+	}
+	return ok && st.Enabled
+}
+
 // handleGetTranslationSettings serves GET /v1/translation/settings: the
 // non-secret part, read-only, to anyone signed in (the disclosure sheet).
 func (s *Server) handleGetTranslationSettings(w http.ResponseWriter, r *http.Request) {

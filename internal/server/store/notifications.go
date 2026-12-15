@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -215,8 +216,34 @@ func isJSSpace(r rune) bool {
 // PendingNotificationPosition is the internal position signed by the server
 // for the v2 feed. At an equal timestamp channel messages sort before DMs.
 // ConversationID is zero for a channel, whose message IDs are global.
+//
+// A missed call (issue #2240) is at its ended_at in its conversation, after
+// every DM of that conversation at the same time: its MessageID is
+// math.MaxInt64 and CallID is the attempt id, which orders calls among
+// themselves. CallID is empty for a message. Positions are ordered by
+// (At, ConversationID, MessageID, CallID), which is Less.
 type PendingNotificationPosition struct {
 	At, ConversationID, MessageID int64
+	CallID                        string
+}
+
+// Less reports whether p is before q in the feed's order.
+func (p PendingNotificationPosition) Less(q PendingNotificationPosition) bool {
+	if p.At != q.At {
+		return p.At < q.At
+	}
+	if p.ConversationID != q.ConversationID {
+		return p.ConversationID < q.ConversationID
+	}
+	if p.MessageID != q.MessageID {
+		return p.MessageID < q.MessageID
+	}
+	return p.CallID < q.CallID
+}
+
+// missedCallPosition is the feed position of a missed call.
+func missedCallPosition(endedAt, conversationID int64, callID string) PendingNotificationPosition {
+	return PendingNotificationPosition{At: endedAt, ConversationID: conversationID, MessageID: math.MaxInt64, CallID: callID}
 }
 
 type pendingDirect struct {
@@ -226,9 +253,19 @@ type pendingDirect struct {
 	spoiler  bool
 }
 
+type pendingMissedCall struct {
+	position PendingNotificationPosition
+	revision int64
+	caller   int64
+	// hasMessage: the conversation holds a message, so its peer is named
+	// to the reader as the DM list names them (dmFillPeerTx's Revision > 0).
+	hasMessage bool
+}
+
 // ListPendingNotificationsV2 merges the same channel candidates as v1 with
-// unread DMs. Access, credential liveness, preferences and summaries come
-// from one read snapshot. Act-as credentials retain the channel-only feed.
+// unread DMs and the reader's missed calls. Access, credential liveness,
+// preferences and summaries come from one read snapshot. Act-as credentials
+// retain the channel-only feed.
 func (s *Store) ListPendingNotificationsV2(ctx context.Context, reader Reader, credentialID int64, after PendingNotificationPosition, now time.Time) (page schema.ListPendingNotificationsResponseV2, position PendingNotificationPosition, err error) {
 	page.Summaries = []schema.NotificationSummaryV2{}
 	position = after
@@ -266,10 +303,16 @@ func (s *Store) ListPendingNotificationsV2(ctx context.Context, reader Reader, c
 		return page, position, err
 	}
 	var direct []pendingDirect
+	var calls []pendingMissedCall
 	// A DM has no channel settings: the global policy alone decides, and
-	// off admits none (issue #1831 leaves DMs as they were).
+	// off admits none (issue #1831 leaves DMs as they were). A missed call
+	// is the DMs' kind of notice and follows the same rule (issue #2240).
 	if own && prefs.Policy != schema.NotificationPolicyOff {
 		direct, err = pendingDMCandidates(ctx, tx, reader.PrincipalID, after, limit)
+		if err != nil {
+			return page, position, err
+		}
+		calls, err = pendingMissedCallCandidates(ctx, tx, reader.PrincipalID, after, now, limit)
 		if err != nil {
 			return page, position, err
 		}
@@ -281,8 +324,34 @@ func (s *Store) ListPendingNotificationsV2(ctx context.Context, reader Reader, c
 	}
 
 	var kept []pendingCandidate
-	for examined := 0; examined < PendingNotificationScanBound && len(page.Summaries) < schema.MaxPendingNotificationsPage && (len(channel) != 0 || len(direct) != 0); examined++ {
-		if len(direct) != 0 && (len(channel) == 0 || direct[0].position.At < channel[0].summary.PostedAt.Time().UnixMilli()) {
+	channelAt := func(c pendingCandidate) PendingNotificationPosition {
+		return PendingNotificationPosition{At: c.summary.PostedAt.Time().UnixMilli(), MessageID: c.summary.MessageID}
+	}
+	for examined := 0; examined < PendingNotificationScanBound && len(page.Summaries)+len(page.MissedCalls) < schema.MaxPendingNotificationsPage && (len(channel) != 0 || len(direct) != 0 || len(calls) != 0); examined++ {
+		// Take the earliest head of the three, in Less's order.
+		var next PendingNotificationPosition
+		source := ""
+		if len(channel) != 0 {
+			next, source = channelAt(channel[0]), "channel"
+		}
+		if len(direct) != 0 && (source == "" || direct[0].position.Less(next)) {
+			next, source = direct[0].position, "direct"
+		}
+		if len(calls) != 0 && (source == "" || calls[0].position.Less(next)) {
+			source = "call"
+		}
+		switch source {
+		case "call":
+			c := calls[0]
+			calls = calls[1:]
+			position = c.position
+			entry, err := pendingMissedCallEntry(ctx, tx, reader.PrincipalID, c)
+			if err != nil {
+				return page, position, err
+			}
+			page.MissedCalls = append(page.MissedCalls, entry)
+			continue
+		case "direct":
 			c := direct[0]
 			direct = direct[1:]
 			position = c.position
@@ -295,7 +364,7 @@ func (s *Store) ListPendingNotificationsV2(ctx context.Context, reader Reader, c
 		}
 		c := channel[0]
 		channel = channel[1:]
-		position = PendingNotificationPosition{At: c.summary.PostedAt.Time().UnixMilli(), MessageID: c.summary.MessageID}
+		position = channelAt(c)
 		admitted, err := qualifyPendingChannel(ctx, tx, &c, prefs, alerts, blocked, name)
 		if err != nil {
 			return page, position, err
@@ -310,7 +379,7 @@ func (s *Store) ListPendingNotificationsV2(ctx context.Context, reader Reader, c
 			})
 		}
 	}
-	page.More = len(channel) != 0 || len(direct) != 0
+	page.More = len(channel) != 0 || len(direct) != 0 || len(calls) != 0
 	names, err := pendingChannelNames(ctx, tx, reader, kept)
 	if err != nil {
 		return page, position, err
@@ -340,4 +409,25 @@ func pendingDirectSummary(ctx context.Context, q execer, viewer int64, c pending
 		summary.Text = notificationText(c.body)
 	}
 	return summary, nil
+}
+
+// pendingMissedCallEntry names the caller as the conversation names its peer
+// to the reader: a conversation with no message names them only to who may
+// know them (dmFillPeerTx). The pair check is the candidate query's
+// (pendingMissedCallCandidates), so every candidate is an entry.
+func pendingMissedCallEntry(ctx context.Context, q execer, viewer int64, c pendingMissedCall) (entry schema.MissedCallNotificationV1, err error) {
+	entry = schema.MissedCallNotificationV1{
+		Schema: schema.MissedCallNotificationSchemaV1, CallID: c.position.CallID, Revision: c.revision,
+		ConversationID: c.position.ConversationID, CallerID: c.caller,
+		MissedAt: schema.NewTimestamp(time.UnixMilli(c.position.At)),
+	}
+	peer := DMConversation{ID: c.position.ConversationID, PeerID: c.caller}
+	if c.hasMessage {
+		peer.Revision = 1
+	}
+	if err := dmFillPeerTx(ctx, q, viewer, &peer); err != nil {
+		return entry, err
+	}
+	entry.CallerName = peer.PeerName
+	return entry, nil
 }

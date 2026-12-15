@@ -24,6 +24,18 @@ import (
 // channel message ids.
 //
 // This is a new version of a published family and needs Nick's sign-off.
+//
+// Missed calls (issue #2240, ADR-017 design §4.1). A ring that times out
+// leaves the callee a missed-call entry: MissedCallNotificationV1, in the
+// optional MissedCalls list of the v2 page. It is an addition, not a new
+// version. A missed call is not a message: it has no message id, so it
+// cannot be a NotificationSummaryV2 without bending one (a client of v2
+// checks message_id and the context kind, a union's tag, strictly, and would
+// refuse the whole page). A list of its own, omitted when empty, is a key
+// that a client built before it does not declare: Go's decoder ignores it,
+// the browser's validators drop it (fromServer), and every summary of the
+// page reads as before. Such a client never shows the missed call, which it
+// can still find in the conversation's call history.
 
 // NotificationSummarySchemaV2 is the schema name of a v2 feed summary.
 const NotificationSummarySchemaV2 = "conch.notification_summary.v2"
@@ -189,10 +201,20 @@ func (s NotificationSummaryV2) Validate() error {
 // candidate past ?after=) is the cursor ?after= itself, or empty at the
 // start, and then More is false. Like v1's, the cursor is never a function
 // of messages the reader may not see.
+//
+// Missed calls (issue #2240). MissedCalls holds the reader's missed-call
+// entries that the same walk reached, omitted when there are none. They take
+// part in the cursor and the bound as summaries do: an entry is one examined
+// candidate, ordered by its missed_at among the summaries' posted_at (at an
+// equal time, after them), and a page holds at most
+// MaxPendingNotificationsPage summaries and entries together. So an attempt
+// appears once in a walk; a client keeps its (call_id, revision) to drop a
+// repeat after a fresh walk.
 type ListPendingNotificationsResponseV2 struct {
-	Summaries []NotificationSummaryV2 `json:"summaries"`
-	Cursor    string                  `json:"cursor,omitempty"`
-	More      bool                    `json:"more"`
+	Summaries   []NotificationSummaryV2    `json:"summaries"`
+	MissedCalls []MissedCallNotificationV1 `json:"missed_calls,omitempty"`
+	Cursor      string                     `json:"cursor,omitempty"`
+	More        bool                       `json:"more"`
 }
 
 // Validate reports whether the page is well-formed: a list, not null, of at
@@ -203,8 +225,8 @@ func (r ListPendingNotificationsResponseV2) Validate() error {
 	if r.Summaries == nil {
 		return errors.New("schema: pending notifications summaries must be a list, not null")
 	}
-	if len(r.Summaries) > MaxPendingNotificationsPage {
-		return fmt.Errorf("schema: pending notifications summaries must be at most %d", MaxPendingNotificationsPage)
+	if len(r.Summaries)+len(r.MissedCalls) > MaxPendingNotificationsPage {
+		return fmt.Errorf("schema: pending notifications summaries and missed calls must be at most %d together", MaxPendingNotificationsPage)
 	}
 	type key struct {
 		kind MessageContextKind
@@ -229,11 +251,24 @@ func (r ListPendingNotificationsResponseV2) Validate() error {
 			return fmt.Errorf("schema: pending notifications summaries[%d] is earlier than the one before", i)
 		}
 	}
+	calls := make(map[string]struct{}, len(r.MissedCalls))
+	for i, c := range r.MissedCalls {
+		if err := c.Validate(); err != nil {
+			return fmt.Errorf("schema: pending notifications missed_calls[%d]: %w", i, err)
+		}
+		if _, dup := calls[c.CallID]; dup {
+			return fmt.Errorf("schema: pending notifications missed_calls[%d] is listed twice", i)
+		}
+		calls[c.CallID] = struct{}{}
+		if i > 0 && c.MissedAt.Time().Before(r.MissedCalls[i-1].MissedAt.Time()) {
+			return fmt.Errorf("schema: pending notifications missed_calls[%d] is earlier than the one before", i)
+		}
+	}
 	if r.Cursor != "" && !validDMToken(r.Cursor, MaxDMCursorBytes) {
 		return fmt.Errorf("schema: pending notifications cursor must be 1 to %d URL-safe characters", MaxDMCursorBytes)
 	}
-	if len(r.Summaries) > 0 && r.Cursor == "" {
-		return errors.New("schema: pending notifications cursor is required when there are summaries")
+	if len(r.Summaries)+len(r.MissedCalls) > 0 && r.Cursor == "" {
+		return errors.New("schema: pending notifications cursor is required when there are summaries or missed calls")
 	}
 	if r.More && r.Cursor == "" {
 		return errors.New("schema: pending notifications cursor is required when more is true")
@@ -248,6 +283,72 @@ func (r ListPendingNotificationsResponseV2) Validate() error {
 func (r ListPendingNotificationsResponseV2) CheckProgress(after string) error {
 	if r.More && r.Cursor == after {
 		return errors.New("schema: pending notifications more is true but the cursor did not advance past after")
+	}
+	return nil
+}
+
+// MissedCallNotificationSchemaV1 is the schema name of a missed-call entry.
+const MissedCallNotificationSchemaV1 = "conch.missed_call_notification.v1"
+
+// MissedCallPendingSeconds is how long a missed call stays in the callee's
+// pending feed after it was missed: a day, the default lifetime of a push
+// wake. Past it the call is in the conversation's call history only.
+const MissedCallPendingSeconds = 86400
+
+// MissedCallNotificationV1 is one missed call in the pending feed (issue
+// #2240): a ring to the reader that was not answered before its deadline
+// (PrivateCallStateMissed). It is the callee's alone: the caller, any other
+// person and an act-as credential never get one, as the call history shows a
+// missed attempt to its callee only. Declined, cancelled, answered and
+// revoked attempts leave none.
+//
+// It names the attempt and the revision at which it was missed, so that a
+// client can drop a repeat; the conversation, to open on a tap; and who
+// called. It carries nothing else of the call: no endpoint, room, reason or
+// deadline. CallerName is the name the conversation gives its peer to the
+// reader (DMConversationV1's peer name), omitted when that gives none.
+//
+//	{"schema": "conch.missed_call_notification.v1", "call_id": "...",
+//	 "revision": 2, "conversation_id": 12, "caller_id": 5,
+//	 "caller_name": "Grace", "missed_at": "2026-12-14T09:00:40.000Z"}
+//
+// An entry is in the feed while it was missed less than
+// MissedCallPendingSeconds ago and the reader has not marked the
+// conversation read since; the cursor keeps one walk from giving it twice.
+// The feed's rules for DMs decide who may read it at all: a person's own
+// sign-in, under a notification policy other than "off".
+type MissedCallNotificationV1 struct {
+	Schema         string    `json:"schema"`
+	CallID         string    `json:"call_id"`
+	Revision       int64     `json:"revision"`
+	ConversationID int64     `json:"conversation_id"`
+	CallerID       int64     `json:"caller_id"`
+	CallerName     string    `json:"caller_name,omitempty"`
+	MissedAt       Timestamp `json:"missed_at"`
+}
+
+// Validate reports whether the entry is well-formed: its schema, an attempt
+// id of the private call's shape, a revision past the ring (a missed attempt
+// has made at least one transition), a positive safe conversation id, a
+// positive caller and a time.
+func (n MissedCallNotificationV1) Validate() error {
+	if n.Schema != MissedCallNotificationSchemaV1 {
+		return fmt.Errorf("schema: missed call notification schema must be %q, got %q", MissedCallNotificationSchemaV1, n.Schema)
+	}
+	if !validDMToken(n.CallID, MaxPrivateCallIDBytes) || len(n.CallID) < MinPrivateCallIDBytes {
+		return fmt.Errorf("schema: missed call notification call_id must be %d to %d URL-safe characters", MinPrivateCallIDBytes, MaxPrivateCallIDBytes)
+	}
+	if n.Revision < 2 {
+		return errors.New("schema: missed call notification revision must be at least 2: a missed attempt rang first")
+	}
+	if !validDMConversationID(n.ConversationID) {
+		return errors.New("schema: missed call notification conversation_id must be a positive safe integer")
+	}
+	if n.CallerID <= 0 {
+		return errors.New("schema: missed call notification caller_id must be positive")
+	}
+	if n.MissedAt.IsZero() {
+		return errors.New("schema: missed call notification missed_at must be set")
 	}
 	return nil
 }
