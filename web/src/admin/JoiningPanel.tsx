@@ -30,6 +30,7 @@ import { InviteSettings } from '../InviteSettings';
 import { JoiningSettings } from '../joiningSettings';
 import type { ChannelV0 } from '../schema/channel';
 import type { EndGuestsResponseV1, GuestAdminV1, JoinSettingsResponseV1, JoinWarning, OpenJoiningMode, PutJoinSettingsRequestV1 } from '../schema/guest';
+import type { Permission, SetupChoice } from '../schema/permission';
 import type { WhoAmIResponseV1 } from '../schema/principal';
 import { InvitesList } from './InvitesList';
 import { canDo, reasonFor, refusalLine } from './permissions';
@@ -58,10 +59,68 @@ export function warningLine(warning: JoinWarning, live: number): string {
       return 'An account holds the server’s name, or one that looks the same. It is kept; you may rename it.';
     case 'no_default_channel':
       return 'No channel is a default channel, so someone who joins through a link or the address lands in no channel.';
+    case 'members_can_invite':
+      return 'The server’s address lets no one in, but members can still bring people in with member links.';
     default:
       // A warning a newer server added (issue #1051): shown by its name.
       return warning;
   }
+}
+
+// addressAdmitsNoOne reports whether the saved settings leave the bare
+// address closed to new accounts: open sign-up off (or, on a server that
+// predates it, an address that offers no account), or joining paused.
+function addressAdmitsNoOne(settings: JoinSettingsResponseV1['settings']): boolean {
+  if (settings.joining_paused) return true;
+  if (settings.open_signup !== undefined) return !settings.open_signup;
+  return settings.open_joining !== 'account' && settings.open_joining !== 'both';
+}
+
+// WhoCanInvite is the "Who can invite" line (Permissions V2 B1, design §3.2,
+// §4.3), shown while the address lets no one in. Who can invite is the
+// server's word: members_can_invite in the join settings' warnings. On a
+// server whose setup choice is open, members inviting is intended, so the
+// line is neutral; on a pending, restricted or existing server (or a choice
+// this page does not know), it is a visible warning with a link to the cell.
+// A server that reports no setup choice predates the warning: no line.
+export function WhoCanInvite({
+  warnings,
+  setupChoice,
+  onOpenRoles,
+}: {
+  readonly warnings: readonly JoinWarning[];
+  readonly setupChoice: SetupChoice;
+  readonly onOpenRoles?: (permission: Permission) => void;
+}) {
+  const members = warnings.includes('members_can_invite');
+  const loud = members && setupChoice !== 'open';
+  return (
+    <p className={`who-can-invite ${loud ? 'notice' : 'hint'}`} data-testid="who-can-invite">
+      <span>
+        The address doesn’t let anyone in. <em>Who can invite:</em> {members ? 'members and operators' : 'operators only'}.
+      </span>
+      {!loud ? null : (
+        <>
+          <span>
+            {setupChoice === 'pending'
+              ? 'No one has chosen what members can do yet, so members can bring people in with member links.'
+              : 'Members can bring people in with member links.'}
+          </span>
+          {onOpenRoles === undefined ? null : (
+            <button
+              type="button"
+              className="link"
+              onClick={() => {
+                onOpenRoles('make_member_links');
+              }}
+            >
+              Change who can make member links
+            </button>
+          )}
+        </>
+      )}
+    </p>
+  );
 }
 
 type EndAll =
@@ -75,10 +134,17 @@ const hoursOf = (seconds: number): string => String(seconds / 3600);
 export function JoiningPanel({
   who,
   channels,
+  setupChoice,
+  onOpenRoles,
   onUnauthorized,
 }: {
   readonly who: WhoAmIResponseV1;
   readonly channels: readonly ChannelV0[];
+  // The server's setup choice (GET /v1/permissions), for the "Who can
+  // invite" line; undefined on a server that predates it, or not yet read.
+  readonly setupChoice?: SetupChoice;
+  // Where the line links to the make_member_links cell.
+  readonly onOpenRoles?: (permission: Permission) => void;
   readonly onUnauthorized: () => void;
 }) {
   const canChange = canDo(who, 'change_server_settings');
@@ -231,6 +297,9 @@ export function JoiningPanel({
   }
 
   const asked = endAll.phase === 'asked' ? endAll.found : null;
+  // The warnings listed as they are; members_can_invite is the "Who can
+  // invite" line's instead, where the page knows the setup choice.
+  const listed = loaded === null ? [] : loaded.warnings.filter((w) => setupChoice === undefined || w !== 'members_can_invite');
 
   return (
     <div className="guest-settings">
@@ -348,9 +417,12 @@ export function JoiningPanel({
                 {line?.text ?? ''}
               </p>
             </form>
-            {loaded.warnings.length === 0 ? null : (
+            {setupChoice === undefined || !addressAdmitsNoOne(loaded.settings) ? null : (
+              <WhoCanInvite warnings={loaded.warnings} setupChoice={setupChoice} {...(onOpenRoles === undefined ? {} : { onOpenRoles })} />
+            )}
+            {listed.length === 0 ? null : (
               <ul className="join-warnings" aria-label="Warnings">
-                {loaded.warnings.map((w) => (
+                {listed.map((w) => (
                   <li key={w}>{warningLine(w, loaded.live_guests)}</li>
                 ))}
               </ul>

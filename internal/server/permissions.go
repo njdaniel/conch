@@ -153,6 +153,11 @@ func memberCell(rows []schema.PermissionRowV1, perm schema.Permission) bool {
 //   - open_signup_on: member links are off for members, and the address
 //     still admits accounts (open joining that takes accounts, not paused;
 //     open sign-up once #987 replaces the joining modes).
+//   - member_links_while_invite_only: the other direction (Permissions V2
+//     B1, design §4.3): open sign-up is off, but the member cell of
+//     make_member_links is on, so members can still bring people in. It
+//     follows the cells alone, whatever the setup choice; the client decides
+//     how loudly to show it.
 func (s *Server) permissionsWarnings(ctx context.Context, doc store.PermissionsDocument) ([]schema.PermissionsWarning, error) {
 	out := []schema.PermissionsWarning{}
 	if !memberCell(doc.Rows, schema.PermSeeMemberDirectory) {
@@ -164,17 +169,25 @@ func (s *Server) permissionsWarnings(ctx context.Context, doc store.PermissionsD
 			out = append(out, schema.PermissionsWarningDefaultChannelExposesMembers)
 		}
 	}
-	if !memberCell(doc.Rows, schema.PermMakeMemberLinks) {
-		join, _, err := s.store.JoinSettings(ctx)
-		if err != nil {
-			return nil, err
-		}
-		mode := join.OpenJoining
-		if (mode == schema.OpenJoiningAccount || mode == schema.OpenJoiningBoth) && !join.JoiningPaused {
-			out = append(out, schema.PermissionsWarningOpenSignupOn)
-		}
+	join, _, err := s.store.JoinSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	switch memberLinks := memberCell(doc.Rows, schema.PermMakeMemberLinks); {
+	case !memberLinks && openSignupOn(join):
+		out = append(out, schema.PermissionsWarningOpenSignupOn)
+	case memberLinks && !openSignupOn(join):
+		out = append(out, schema.PermissionsWarningMemberLinksWhileInviteOnly)
 	}
 	return out, nil
+}
+
+// openSignupOn reports whether the bare address admits accounts now: open
+// joining that takes accounts, not paused. Both invite-only warnings read it,
+// so each is exactly the other's missing direction.
+func openSignupOn(join schema.JoinSettingsV1) bool {
+	mode := join.OpenJoining
+	return (mode == schema.OpenJoiningAccount || mode == schema.OpenJoiningBoth) && !join.JoiningPaused
 }
 
 // handlePutPermissions serves PUT /v1/permissions (accessPermission +

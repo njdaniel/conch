@@ -183,6 +183,7 @@ export function NativeVoicePanel({
   }, [companionClient, joined]);
 
   const helper = view.helper;
+  const live = helper !== undefined && view.status === 'running' && helper.phase === 'connected';
   // The person's last mute and deafen, as the helper confirmed them: what the
   // next Join asks for.
   const last = useRef({ muted: false, deafened: false });
@@ -196,8 +197,22 @@ export function NativeVoicePanel({
   const liveStreams = new Set(streams.map((s) => s.principal));
   const mine = room.find((o) => o.principal === viewer);
   if (session && joined !== null && mine !== undefined && presence !== null) own.current = { channel: joined, joinedAt: mine.joinedAt };
-  const otherDevice = (occupant: typeof mine) =>
-    occupant !== undefined && !(own.current !== null && own.current.channel === shown && own.current.joinedAt === occupant.joinedAt);
+
+  // Presence has no participant SID. If the first entry arrives after Leave,
+  // its join time can still match the interval from Join to local connection.
+  const localJoin = useRef<{ readonly channel: string; readonly viewer: number; readonly requestedAt: number; readonly connectedAt: number | null } | null>(null);
+  const attempt = localJoin.current;
+  if (live && attempt !== null && attempt.channel === joined && attempt.viewer === viewer && attempt.connectedAt === null) {
+    localJoin.current = { ...attempt, connectedAt: Date.now() };
+  }
+  const otherDevice = (occupant: typeof mine) => {
+    if (occupant === undefined) return false;
+    if (own.current?.channel === shown && own.current.joinedAt === occupant.joinedAt) return false;
+    const recent = localJoin.current;
+    if (recent === null || recent.channel !== shown || recent.viewer !== viewer || recent.connectedAt === null) return true;
+    const joinedAt = Date.parse(occupant.joinedAt);
+    return !(joinedAt >= recent.requestedAt && joinedAt <= recent.connectedAt);
+  };
   const duplicate = !session && otherDevice(mine);
 
   const [warned, setWarned] = useState<string | null>(null);
@@ -265,6 +280,7 @@ export function NativeVoicePanel({
     }
     setWarned(null);
     joining.current = true;
+    localJoin.current = { channel, viewer, requestedAt: Date.now(), connectedAt: null };
     void outcome(() => actions.join({ channel, muted: last.current.muted, deafened: last.current.deafened })).finally(() => {
       joining.current = false;
     });
@@ -278,7 +294,6 @@ export function NativeVoicePanel({
 
   const why = view.status === 'unavailable' ? unavailableWhy(view.problem, view.cause) : null;
   const unavailable = view.status === 'unavailable';
-  const live = helper !== undefined && view.status === 'running' && helper.phase === 'connected';
   const muted = helper?.muted === true;
   const deafened = helper?.deafened === true;
   const transmitting = live && helper.transmitting && !muted && !deafened;

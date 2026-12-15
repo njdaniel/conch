@@ -10,6 +10,7 @@ export {
   inviteJoinersResponseV1,
   permission,
   permissionsResponseV1,
+  permissionsSetupRequestV1,
   putPermissionsRequestV1,
   type InviteJoinerV1,
   type IssuedByOperatorV1,
@@ -24,6 +25,9 @@ export {
   type PermissionPresetV1,
   type PermissionRowV1,
   type PermissionsResponseV1,
+  type PermissionsSetupRequestV1,
   type PermissionsWarning,
   type PutPermissionsRequestV1,
+  type KnownSetupChoice,
+  type SetupChoice,
 } from './generated';

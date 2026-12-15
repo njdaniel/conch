@@ -578,6 +578,19 @@ func (s *Server) joinSettingsResponse(ctx context.Context, caller store.Principa
 	if st.ServerNameHolders > 0 {
 		out.Warnings = append(out.Warnings, schema.JoinWarningServerNameInUse)
 	}
+	if !openSignupOn(st.Settings) {
+		// Invite-only, but members can still make member links (Permissions
+		// V2 B1, design §4.3). Told here, to the authenticated reader of the
+		// settings, and never in GET /v1/join (handleJoinInfo): no fact
+		// derived from a cell reaches an unauthenticated reader.
+		doc, err := s.store.Permissions(ctx)
+		if err != nil {
+			return schema.JoinSettingsResponseV1{}, err
+		}
+		if memberCell(doc.Rows, schema.PermMakeMemberLinks) {
+			out.Warnings = append(out.Warnings, schema.JoinWarningMembersCanInvite)
+		}
+	}
 	return out, nil
 }
 
@@ -585,7 +598,7 @@ func (s *Server) joinSettingsResponse(ctx context.Context, caller store.Principa
 func (s *Server) writeJoinSettings(w http.ResponseWriter, r *http.Request, caller store.Principal, st store.JoinState) {
 	out, err := s.joinSettingsResponse(r.Context(), caller, st)
 	if err != nil {
-		slog.ErrorContext(r.Context(), "join: read channel sight failed", "principal", caller.ID, "error", err)
+		slog.ErrorContext(r.Context(), "join: build the settings answer failed", "principal", caller.ID, "error", err)
 		writeInternalError(w)
 		return
 	}

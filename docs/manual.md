@@ -1246,6 +1246,26 @@ history and voice. `GET /v1/join/settings` reads the settings.
 The settings stay on v1; `member_link_default_expiry_seconds` sets the default link
 lifetime. `conch admin join set --link-expiry 7d` sets it from the CLI.
 
+With open sign-up off, the sign-in page says only "You need an invite link or an
+account to join.", the same on every such server: `GET /v1/join` tells someone
+not signed in nothing about who can invite. The admin panel's Joining section
+says it instead, as the **Who can invite** line ("members and operators" or
+"operators only"). It is a plain line on a server whose setup choice is open,
+and a warning, with a link to the *Make member links* cell, on a server whose
+choice is pending, restricted or existing. The same fact is the
+`members_can_invite` warning of `GET /v1/join/settings` and the
+`member_links_while_invite_only` warning of `GET /v1/permissions`. Neither
+refuses anything.
+
+On a new server whose owner hasn't chosen yet, the web client asks the owner
+"What can members do?" on sign-in, with the two setup choices: **Open** (anyone
+can start channels and invite people) and **Restricted** (only the owner and
+operators create channels and invite people, and members won't see a list of
+everyone on the server). The card writes through `PUT /v1/permissions/setup`,
+once; it never shows on a server that has chosen, or on one that existed before
+the choice was added. **Decide later** hides it until the page is opened again;
+meanwhile the server runs open, today's defaults.
+
 ### Signing in with a password
 
 A member who joined with a password (through `POST /v2/invites/redeem`) signs in again from any device with `POST /v1/login` and `{"name":…,"password":…}`, over HTTPS or from loopback: the answer is `{"next":"signed_in",…}` with a new credential, kept to last as an invite's is. Every failure, whatever its cause (no such name, a wrong password, a disabled or hidden account, an agent, an account with no password yet), is the same `401 auth_failed` after the same work. An operator's right password answers only `{"next":"totp","challenge":…}`, for the second factor, and an operator who has not set both up gets `auth_failed`. Accounts made without a password (through v1 before it stopped making accounts, or by an operator) have none and keep signing in with their credentials and sign-in links. Limits: ten failures per address and five per typed name in ten minutes (then `429` at once, with `Retry-After`, for a name whether anyone has it or not), thirty sign-ins per name an hour, and a bounded queue for the hashing itself. Audited: `login` and `credential_created`; failures as `login_failed`, thinned, with the reason and the name only when it is someone's.
