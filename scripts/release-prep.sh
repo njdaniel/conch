@@ -40,7 +40,8 @@
 # It edits only CHANGELOG.md, changelog.d/, voice/Cargo.{toml,lock} and the
 # migration lock; it does not commit. --dry-run prints the section and what
 # would change, runs an advisory docs check against the proposed CHANGELOG,
-# and changes nothing (it does not run cargo).
+# and changes nothing (it does not run cargo). Both runs end with the
+# release's documentation checklist and that advisory docs check.
 # usage: release-prep.sh [--dry-run] <tag>          for example v0.1.0-alpha.25
 # RELEASE_CHECK_ROOT moves the repository root, for the script's test.
 set -euo pipefail
@@ -363,6 +364,21 @@ nmig=$(grep -c ' unreleased$' "$miglock" || true)
 was=$(read_voice)
 [ -n "$was" ] || fail "no version in the [workspace.package] table of $cargo"
 
+# The release's documentation step (#2758), printed by both runs. The docs
+# check is advisory here: it reads the new CHANGELOG, so it names the README's
+# "Available in" heading until the release PR updates it, and make check
+# fails on the same finding.
+docs_checklist() { # docs_checklist <CHANGELOG to check against>
+    echo "release-prep: documentation checklist for $tag"
+    echo "  Update the root README's \"Available in\" heading and release-notes link to name $tag; make docs-check fails until it does."
+    echo "  Review README and component READMEs, manual, install guides, compatibility and platform matrices, download links, CHANGELOG and known limitations."
+    echo "  Run make docs-check on the candidate and record the tag, commit, reviewer, checks and results on the release issue."
+    echo "  After publication, confirm conchvoice.com shows $tag and run scripts/docs-check.sh --external; verify README links in a browser."
+    if ! DOCS_CHECK_ROOT="$root" DOCS_CHECK_CHANGELOG="$1" "$here/docs-check.sh"; then
+        echo "release-prep: advisory docs-check failed; resolve findings before tagging (the README heading finding is expected until the release PR updates it)" >&2
+    fi
+}
+
 if [ "$dry_run" = true ]; then
     echo "release-prep: dry run for $tag; nothing is changed"
     echo "  $changelog_dry"
@@ -383,13 +399,7 @@ if [ "$dry_run" = true ]; then
         on { print }
     ' "$src"
     echo
-    echo "release-prep: documentation checklist for $tag"
-    echo "  Review README and component READMEs, manual, install guides, compatibility and platform matrices, download links, CHANGELOG and known limitations."
-    echo "  Run make docs-check on the candidate and record the tag, commit, reviewer, checks and results on the release issue."
-    echo "  After publication, confirm conchvoice.com shows $tag and run scripts/docs-check.sh --external; verify README links in a browser."
-    if ! DOCS_CHECK_ROOT="$root" DOCS_CHECK_CHANGELOG="$src" "$here/docs-check.sh"; then
-        echo "release-prep: advisory docs-check failed; resolve findings before tagging" >&2
-    fi
+    docs_checklist "$src"
     exit 0
 fi
 
@@ -451,4 +461,6 @@ echo "  $changelog_line"
 [ "$nmig" -eq 0 ] || echo "  $miglock: stamped $nmig migration(s) with v$app"
 [ "$nfrags" -eq 0 ] || echo "  $fragdir/: deleted the $nfrags assembled fragment(s)"
 RELEASE_CHECK_ROOT=$root "$here/release-version-check.sh" || fail "the version check failed; fix what it names, then run release-prep.sh $tag again"
+echo
+docs_checklist "$root/$changelog"
 echo "release-prep: OK: commit $cargo, $lock, $changelog${frags[0]:+ and the deleted $fragdir/ fragments} in the release PR"

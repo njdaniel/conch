@@ -360,7 +360,9 @@ entry labelled **Kept on** followed by the device name.
 
 To disable this option, set `CONCHD_OPERATOR_KEEP_SIGNIN=off` in the server's
 environment file and restart `conchd`. It revokes any kept operator sign-ins
-at startup. Changing the operator TOTP policy also revokes them.
+at startup. Changing the operator TOTP policy also revokes them. The same
+switch covers a sign-in kept by the Android app, which expires after 7 days
+without use or 14 days after issuance.
 
 ### An AI administrator, from the host
 

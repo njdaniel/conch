@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { BridgeReply, CompatView, ConchDesktopBridge, DesktopInviteBridge, DesktopSettingsBridge, DesktopSettingsView, IntegrationRow, InviteCheck, ProfileAddResult, ProfilesView, ProfileView, SettingsResult } from './bridge';
+import type { BridgeReply, CompatView, ConchDesktopBridge, DesktopInviteBridge, DesktopSettingsBridge, DesktopSettingsView, DesktopUpgradeBridge, IntegrationRow, InviteCheck, ProfileAddResult, ProfilesView, ProfileView, SettingsResult } from './bridge';
 import { NotificationSettings } from '../../NotificationSettings';
 import { credentials } from './credentials';
 import { DesktopShell } from './Shell';
@@ -335,7 +335,7 @@ async function integrationList(): Promise<HTMLElement> {
 
 describe('the desktop app settings (issue #1587)', () => {
   const active = view({ profiles: [profile(ID_A, 'chat.example.org', 'ada', true)], active: ID_A });
-  const settings = (over: Partial<DesktopSettingsView> = {}): DesktopSettingsView => ({ closeToTray: false, launchAtLogin: false, trayWorking: false, trayDetected: false, trayConfirmed: false, launchAvailable: true, serverRailExpanded: false, ...over });
+  const settings = (over: Partial<DesktopSettingsView> = {}): DesktopSettingsView => ({ closeToTray: false, launchAtLogin: false, trayWorking: false, trayDetected: false, trayConfirmed: false, launchAvailable: true, serverRailExpanded: false, checkForUpdates: true, ...over });
 
   function installSettings(first: DesktopSettingsView, settingsSet: DesktopSettingsBridge['settingsSet'], platform = 'linux'): void {
     install({ profiles: () => Promise.resolve({ ...active, platform }) });
@@ -357,6 +357,22 @@ describe('the desktop app settings (issue #1587)', () => {
     expect(tray).toHaveProperty('disabled', true);
     expect(screen.getByText('No tray is available on this desktop')).toBeDefined();
     expect(screen.getByRole('checkbox', { name: 'Open Conch when I log in' })).toHaveProperty('checked', false);
+  });
+
+  // Issue #2905: the update check is on by default and the person can turn it off.
+  it('turns "Check for updates automatically" off through main', async () => {
+    const settingsSet = vi.fn((): Promise<SettingsResult> => Promise.resolve({ ok: true, view: settings({ checkForUpdates: false }) }));
+    installSettings(settings(), settingsSet);
+    await open();
+    const box = screen.getByRole('checkbox', { name: 'Check for updates automatically' });
+    expect(box).toHaveProperty('checked', true);
+    fireEvent.click(box);
+    await waitFor(() => {
+      expect(settingsSet).toHaveBeenCalledWith({ checkForUpdates: false });
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('checkbox', { name: 'Check for updates automatically' })).toHaveProperty('checked', false);
+    });
   });
 
   it('lets the tray choice be made once a tray works', async () => {
@@ -649,20 +665,36 @@ describe('server compatibility (issue #946)', () => {
     expect(screen.queryByText(/has not been tested/)).toBeNull();
   });
 
+  // The paused row never links anywhere itself (#2594 security review; issue
+  // #2905): main opens the page, the server's release only when GitHub listed
+  // it, the releases list otherwise.
   it.each([
-    // The paused row always links to GitHub (#2594 security review).
-    ['v9.9.9', 'https://github.com/njdaniel/conch/releases/tag/v9.9.9'],
-    ['v0.0.0-dev', 'https://github.com/njdaniel/conch/releases'],
-    ['v1.2.3-dirty', 'https://github.com/njdaniel/conch/releases'],
-  ])('puts both versions and the update link on the paused server row (%s)', async (server, href) => {
+    ['no update state', undefined, 'Get the app release that matches this server'],
+    ['the server’s release not found', { status: 'available', newest: 'v9.9.10', server: null, show: true } as const, 'Get the app release that matches this server'],
+    ['the server’s release found', { status: 'available', newest: 'v9.9.10', server: 'v9.9.9', show: true } as const, 'Get Conch v9.9.9 for this server'],
+  ])('puts both versions and the update button on the paused server row (%s)', async (_name, upgrade, label) => {
+    const server = 'v9.9.9';
     const restore = vi.fn(() => Promise.resolve({ ok: false as const, kind: 'unauthorized' as const, status: 401 }));
     install({ profiles: () => Promise.resolve(on({ state: 'unsupported', server, desktop: '1.2.3' })), restore });
+    const upgradeOpenServer = vi.fn(() => Promise.resolve());
+    if (upgrade !== undefined) {
+      const base = window.conchDesktop;
+      const upgradeBridge: DesktopUpgradeBridge = {
+        upgradeState: () => Promise.resolve(upgrade),
+        upgradeOpen: () => Promise.resolve(),
+        upgradeOpenServer,
+        upgradeDismiss: () => Promise.resolve(),
+        onUpgradeState: () => () => undefined,
+      };
+      Object.defineProperty(window, 'conchDesktop', { value: { ...base, ...upgradeBridge }, configurable: true, writable: true });
+    }
     render(<DesktopShell>{child}</DesktopShell>);
     const row = within(await screen.findByRole('listitem'));
     expect(row.getByRole('alert').textContent).toBe(`This app (1.2.3) hasn’t been tested with this server version (${server}).`);
-    const update = row.getByRole('link', { name: 'Get the app release that matches this server' });
-    expect(update.getAttribute('href')).toBe(href);
-    expect(update.getAttribute('target')).toBe('_blank');
+    const update = await row.findByRole('button', { name: label });
+    expect(row.queryByRole('link', { name: label })).toBeNull();
+    fireEvent.click(update);
+    if (upgrade !== undefined) expect(upgradeOpenServer).toHaveBeenCalledOnce();
     expect(row.getByText('If you have a saved sign-in, you’re still signed in, waiting for a compatible version.')).toBeTruthy();
     expect(row.queryByText('not signed in yet')).toBeNull();
     expect(screen.queryByText('the client')).toBeNull();
@@ -686,7 +718,7 @@ describe('server compatibility (issue #946)', () => {
     const row = within(first);
     expect(row.getByRole('alert').textContent).toBe('This app (0.0.0-dev+123abcd) hasn’t been tested with this server version (v9.9.9).');
     expect(row.getByText(/This is a test build.*build\/compat\.json is missing/)).toBeTruthy();
-    expect(row.queryByRole('link', { name: 'Get the app release that matches this server' })).toBeNull();
+    expect(row.queryByRole('button', { name: 'Get the app release that matches this server' })).toBeNull();
     expect(row.queryByText(/signed in, waiting for a compatible version/)).toBeNull();
     // Review of #2584: the row Nick saw had no bound account; it never says
     // "not signed in yet" while paused.
@@ -709,7 +741,7 @@ describe('server compatibility (issue #946)', () => {
     render(<DesktopShell>{child}</DesktopShell>);
     const row = within(await screen.findByRole('listitem'));
     expect(row.getByRole('alert').textContent).toMatch(/could not be read because it did not answer/);
-    expect(row.queryByRole('link', { name: 'Get the app release that matches this server' })).toBeNull();
+    expect(row.queryByRole('button', { name: 'Get the app release that matches this server' })).toBeNull();
     expect(screen.queryByText('the client')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
     await waitFor(() => {

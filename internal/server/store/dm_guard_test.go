@@ -75,8 +75,15 @@ func TestOnlyDMVisibilityGoReadsDMRows(t *testing.T) {
 		"DMConversationFor", "ListDMConversations", "DMMessageFor", "ListDMMessagesPage",
 		"ListDMChanges", "SearchDMMessages", "DMReadMarkFor", "DMFileVisibleTo",
 		"DMSnapshotFor", "DMFrameAllowed", "DMMessageFrameRecipients", "DMPushTargets",
+		"MissedCallPushTargets",
+		// The pending feed's DM and missed-call readers (notifications.go
+		// calls them) are package functions, pinned the same way.
+		"func pendingDMCandidates", "func pendingMissedCallCandidates",
 	} {
-		i := strings.Index(src, "func (s *Store) "+reader+"(")
+		if !strings.HasPrefix(reader, "func ") {
+			reader = "func (s *Store) " + reader
+		}
+		i := strings.Index(src, reader+"(")
 		if i < 0 {
 			t.Fatalf("dm_visibility.go has no %s", reader)
 		}
@@ -89,6 +96,19 @@ func TestOnlyDMVisibilityGoReadsDMRows(t *testing.T) {
 			!strings.Contains(body, "dmConversationTx(") && !strings.Contains(body, "dmFileTx(") &&
 			!strings.Contains(body, "dmListConversationsTx(") {
 			t.Errorf("%s reads without the visibility function", reader)
+		}
+		// The feed's readers select candidates in SQL, so the condition
+		// itself must be in the statement: a later check (the pair check in
+		// pendingMissedCallEntry) does not stand in for it.
+		if strings.HasPrefix(reader, "func pending") && !strings.Contains(body, "+dmVisibleCond+") {
+			t.Errorf("%s selects without dmVisibleCond in its statement", reader)
+		}
+		// And a missed call is the call history's to give: the caller must
+		// be someone the callee may know (privateCallPairTx), in the
+		// statement, so a refused attempt never moves the feed's cursor
+		// (TestPrincipalReadsStayBehindTheMayKnowPredicate pins the rule).
+		if reader == "func pendingMissedCallCandidates" && (!strings.Contains(body, "knownPrincipalsSQL(") || !strings.Contains(body, "pc.caller IN (SELECT id FROM known_caller)")) {
+			t.Errorf("%s selects without the pair check (knownPrincipalsSQL, on the caller) in its statement", reader)
 		}
 	}
 }

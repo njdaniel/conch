@@ -138,7 +138,7 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 	sameAddress := s.pendingAddressMatches(pending.AddressKey, addr)
 	issued, err := s.store.CompleteTOTPLogin(ctx, store.TOTPLogin{
 		ChallengeHash: hash, AddressMatches: sameAddress, Check: s.totpCheck(pending.PrincipalID, req.Code),
-		KeepDeviceName:    s.keepSignInDevice(req.Client, req.Keep, req.DeviceName),
+		Keep:              s.keepSignIn(req.Client, req.Keep, req.DeviceName),
 		DisableKeepSignIn: s.cfg.DisableOperatorKeepSignIn,
 	}, s.now())
 	switch {

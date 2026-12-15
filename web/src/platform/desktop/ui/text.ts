@@ -1,6 +1,6 @@
 // What the server list says, in words (issue #945). Pure functions of the
 // bridge's view; no component state.
-import type { IntegrationId, IntegrationRow, IntegrationState, IntegrationsView, IntegrationWhy, InviteAccept, InviteRefusal, ProfileAddResult, ProfileNotice, ProfileSignIn, ProfileView, SettingsResult, StorageStatus } from '../bridge';
+import type { IntegrationId, IntegrationRow, IntegrationState, IntegrationsView, IntegrationWhy, InviteAccept, InviteRefusal, ProfileAddResult, ProfileNotice, ProfileSignIn, ProfileView, SettingsResult, StorageStatus, UpgradeView } from '../bridge';
 
 // Written in two parts: the page's source holds no absolute URL.
 export const example = ['https:', 'chat.example.org'].join('//');
@@ -200,20 +200,14 @@ export const testBuildNextStep = (server: string | null): string =>
     ? 'This is a test build. Check the server version and the tested list in desktop/build/compat.json.'
     : 'This is a test build. Its desktop/build/compat.json is missing this server version. Use a compatible build.';
 
-// This link uses the desktop's external-link handler when clicked. It stays
-// on GitHub even when the server has a /get-conch page (#2594 security
-// review): the row is shown precisely when the server's version is one this
-// app does not know, so a hostile server could claim any version and lead
-// the person to its own page offering a fake installer. A clean release tag
-// deep-links that release; anything else opens the releases list.
-// Mirror downloadTag and the development build exclusions in
-// internal/server/download.go. v0.0.0-dev is buildinfo.Unknown.
-const releaseTag = /^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/u;
-const releasesRoot = ['https:', 'github.com/njdaniel/conch/releases'].join('//');
-export const releasesPage = (server: string | null): string =>
-  server !== null && server !== 'v0.0.0-dev' && !server.endsWith('-dirty') && releaseTag.test(server)
-    ? `${releasesRoot}/tag/${server}`
-    : releasesRoot;
+// The unsupported server's row (#2594 security review; issue #2905) leads with
+// the release matching the server only when main found that tag in GitHub's
+// list of releases and it is newer than this app; otherwise it offers the
+// releases list. Main opens the page (upgradeOpenServer), built from a fixed
+// GitHub prefix and a tag it checked; never a server-provided page, since a
+// hostile server could claim any version and lead the person to a fake
+// installer.
+export const serverReleaseLabel = (tag: string | null): string => (tag === null ? 'Get the app release that matches this server' : `Get Conch ${tag} for this server`);
 
 export const unreadable = (desktop: string): string =>
   `This server’s version could not be read because it did not answer, so it cannot be checked against this app (${desktop}).`;
@@ -222,6 +216,38 @@ export const overrideLine = 'Development build: servers that are not on the test
 
 export const incompatibleLine = (family: string, server: string | null, desktop: string): string =>
   `This server’s ${family} answers are not what this app (${desktop}) expects, so its version (${server ?? 'unknown'}) is incompatible with it. This is not a network problem; use a server version that has been tested with this app.`;
+
+// The "update available" notice (issue #2905). The tags are main's, checked
+// to be release tags, and shown as text. The notice only opens a page.
+export const upgradeText = {
+  label: 'Update available',
+  get: (tag: string): string => `Get Conch ${tag}`,
+  getForServer: (tag: string): string => `Get Conch ${tag} for this server`,
+  dismiss: 'Not now',
+  how: 'This opens the release page on GitHub. Conch downloads and installs nothing itself.',
+} as const;
+
+export function upgradeLine(newest: string | null, server: string | null): string {
+  if (newest === null) return server === null ? '' : `Conch ${server} matches your server.`;
+  const line = `Conch ${newest} is available.`;
+  if (server === newest) return `${line} It matches your server.`;
+  return server === null ? line : `${line} Conch ${server} matches your server.`;
+}
+
+// The settings line under "Check for updates" (issue #2905): what the last
+// check found. A failed check is never "up to date".
+export function upgradeStatusLine(view: UpgradeView): string {
+  switch (view.status) {
+    case 'off':
+      return '';
+    case 'unknown':
+      return 'Conch hasn’t been able to check for updates yet. It will try again later.';
+    case 'current':
+      return 'This is the newest release.';
+    case 'available':
+      return view.newest === null ? upgradeLine(null, view.server) : `Conch ${view.newest} is available.`;
+  }
+}
 
 // The desktop app's own settings page (issue #1587).
 export const settingsText = {
@@ -234,6 +260,8 @@ export const settingsText = {
   trayYes: 'Yes, I can see it',
   trayNo: 'No, quit when I close',
   launch: 'Open Conch when I log in',
+  checkUpdates: 'Check for updates automatically',
+  checkUpdatesNote: 'Asks GitHub for the list of Conch releases every few hours. Nothing about you or your servers is sent.',
   failed: 'The desktop app could not change that.',
 } as const;
 

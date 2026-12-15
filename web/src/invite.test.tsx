@@ -984,7 +984,7 @@ describe('member links', () => {
   it.each([
     { code: 'invite_not_allowed', status: 403, line: 'You may not make invite links. An operator has turned that off for you.' },
     { code: 'invite_allowance_exceeded', status: 403, line: 'You already have as many open links as you may. Close one, or wait until one expires.' },
-    { code: 'invite_grant_exceeds_inviter', status: 403, line: 'A link can land people only in channels you are in.' },
+    { code: 'invite_grant_exceeds_inviter', status: 403, line: 'Only someone who may manage channels can make a link that adds people to a channel.' },
     { code: 'invites_paused', status: 503, line: 'Invites are paused on this server for now.' },
     { code: 'invite_kind_retired', status: 409, line: 'This server no longer makes that kind of invite.' },
     { code: 'rate_limited', status: 429, line: 'You have made too many links for now. Try again in 15 minutes.' },

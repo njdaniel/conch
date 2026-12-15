@@ -566,6 +566,65 @@ test.describe('screen share with LiveKit', () => {
     }
   });
 
+  // Issue #2864: the sharer sees a small live preview of their own screen,
+  // played from the capture itself, muted: one video track is sent, the one
+  // shown, and nothing is received. A viewer's view is as it was: no tile of
+  // theirs is the sharer's own. Stopping takes the preview away.
+  test('the sharer sees a muted preview of the capture they send, the viewer sees none, and Stop takes it away', async ({ browser }) => {
+    const a = await person(browser, 'alice');
+    const b = await person(browser, 'bob');
+    const own = (page: Page) => page.getByRole('region', { name: 'Your stream' });
+    const preview = (page: Page) => page.locator('video[aria-label="Preview of your screen"]');
+    try {
+      await joinVoice(a, 'Join voice');
+      await joinVoice(b, 'Watch only');
+      await share(a);
+
+      await expect(own(a.page)).toBeVisible({ timeout: 30_000 });
+      await expect(own(a.page).getByText('LIVE', { exact: true })).toBeVisible();
+      await expect.poll(() => preview(a.page).evaluate((video: HTMLVideoElement) => {
+        const w = window as unknown as { __screen: MediaStream | null; __pcs?: RTCPeerConnection[] };
+        const captured = w.__screen?.getVideoTracks()[0];
+        const shown = video.srcObject instanceof MediaStream ? video.srcObject.getVideoTracks()[0] : undefined;
+        const sent = (w.__pcs ?? []).flatMap((pc) => pc.getSenders()).map((sender) => sender.track).filter((track) => track?.kind === 'video' && track.readyState === 'live');
+        const received = (w.__pcs ?? []).flatMap((pc) => pc.getReceivers()).filter((r) => r.track.kind === 'video' && !r.track.muted);
+        return {
+          shownIsCapture: captured !== undefined && shown?.id === captured.id,
+          sentVideo: sent.length,
+          sentIsCapture: sent.every((track) => track?.id === captured?.id),
+          receivedVideo: received.length,
+          playing: video.readyState >= 2 && !video.paused && video.videoWidth > 0,
+          muted: video.muted,
+          sound: video.srcObject instanceof MediaStream ? video.srcObject.getAudioTracks().length : -1,
+        };
+      }), { message: 'the preview plays the capture that is sent, and nothing more is sent or received', timeout: 30_000 }).toEqual({
+        shownIsCapture: true, sentVideo: 1, sentIsCapture: true, receivedVideo: 0, playing: true, muted: true, sound: 0,
+      });
+      // A small thumbnail, not a stage.
+      const box = await preview(a.page).boundingBox();
+      expect(box?.width ?? 0, 'the preview is a thumbnail').toBeLessThanOrEqual(200);
+      expect(box?.width ?? 0, 'the preview is drawn').toBeGreaterThan(0);
+      await expect(a.page.locator('audio[aria-label$="stream audio"]')).toHaveCount(0);
+
+      // The viewer sees alice's stream as before, and no preview of their own.
+      await expect(b.page.locator('.call-share').filter({ hasText: 'alice · LIVE' })).toBeVisible();
+      await expect(own(b.page)).toHaveCount(0);
+      await expect(preview(b.page)).toHaveCount(0);
+      await watching(b);
+      await expect(own(b.page)).toHaveCount(0);
+
+      // Stop: the preview goes, with no frozen last frame left behind.
+      await voiceRegion(a.page).getByRole('button', { name: 'Stop sharing' }).click();
+      await expect(own(a.page)).toHaveCount(0, { timeout: 30_000 });
+      await expect(preview(a.page)).toHaveCount(0);
+      await expect(shareView(b.page)).toHaveCount(0, { timeout: 15_000 });
+      await expectClean(a);
+      await expectClean(b);
+    } finally {
+      for (const p of [a, b]) await p.close();
+    }
+  });
+
   // Issue #1485: the viewer's share volume is kept across shares, and the
   // next share's sound plays (not just unmuted) at that volume.
   test('a second share plays at the volume the viewer set on the first', async ({ browser }) => {
