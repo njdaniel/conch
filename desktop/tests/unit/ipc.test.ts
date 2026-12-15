@@ -9,7 +9,7 @@ import type { Service } from '../../main/api/service.ts';
 import { Diagnostics, DiagnosticSamples, diagnosticsLogger, LogRing, RING_LINES, type MainLog } from '../../main/diagnostics.ts';
 import { DocumentGate } from '../../main/document.ts';
 import { Gestures, LINK_GESTURE_MS } from '../../main/gestures.ts';
-import { checkCaller, Ipc, parseRequest, plain, type CompanionApi, type DiagnosticsApi, type InstalledApi, type IntegrationsApi, type InvitesApi, type NotificationsApi, type ProfilesApi, type VoiceApi, type SettingsApi, type ContentsLike, type FrameLike, type InvokeEvent } from '../../main/ipc.ts';
+import { checkCaller, Ipc, parseRequest, plain, type CompanionApi, type DiagnosticsApi, type InstalledApi, type IntegrationsApi, type InvitesApi, type NotificationsApi, type ProfilesApi, type VoiceApi, type SettingsApi, type UpgradeApi, type ContentsLike, type FrameLike, type InvokeEvent } from '../../main/ipc.ts';
 import { COMPANION_FUNCTIONS, INVOKED_FUNCTIONS, TAG_MAX, VOICE_EVENTS, VOICE_FUNCTIONS } from '../../shared/bridge-names.ts';
 import { ShareAllowance } from '../../main/share-allowance.ts';
 import { deliverVoice } from '../../main/voice/events.ts';
@@ -92,12 +92,13 @@ function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log:
   realGestures?.attach(contents);
   const gestures = realGestures ?? { take: () => (input.recent ? ('pointer' as const) : null) };
   const installed = new Proxy({} as InstalledApi, { get: (_t, name: string) => record(`installed.${name}`) });
+  const upgrade = new Proxy({} as UpgradeApi, { get: (_t, name: string) => record(`upgrade.${name}`) });
   const share = new ShareAllowance({ now: () => clock.now, generation: () => gate.generation });
   let owned: ContentsLike = contents;
   const diagnostics = makeDiagnostics?.(ring, log);
   const keyringQuit = (): void => { calls.push(['keyringQuit', []]); };
   const privateCalls = callMedia ?? { act: record('privateCalls.act') as unknown as PrivateCalls['act'], leaveVoice: voice.leave };
-  const ipc = new Ipc({ owned: () => owned, gate, service, feeds, files, gestures, profiles, keyringQuit, voice, privateCalls, invites, notifications, settings, integrations, companion, share, installed, ...(diagnostics === undefined ? {} : { diagnostics }), now: () => clock.now, log });
+  const ipc = new Ipc({ owned: () => owned, gate, service, feeds, files, gestures, profiles, keyringQuit, voice, privateCalls, invites, notifications, settings, integrations, companion, share, installed, upgrade, ...(diagnostics === undefined ? {} : { diagnostics }), now: () => clock.now, log });
   return {
     ipc, gate, contents, main, calls, logs, ring, clock, permit, protectedStorage, signIn, input, share, activation,
     event: (over = {}) => ({ sender: owned, senderFrame: owned.mainFrame, ...over }),
@@ -1449,6 +1450,46 @@ describe('the update family (issue #1600)', () => {
     f.gate.begin();
     for (const name of ['updateState', 'updateRestart'] as const) expect(await f.ipc.invoke(f.event(), name, []), name).toEqual({ ok: false, kind: 'refused' });
     expect(f.calls).toEqual([]);
+  });
+});
+
+describe('the upgrade family (issue #2905)', () => {
+  const verbs = ['upgradeState', 'upgradeOpen', 'upgradeOpenServer', 'upgradeDismiss'] as const;
+
+  it('state is a plain read; opening a page and dismissing run only after a gesture', async () => {
+    const f = fixture();
+    expect(await f.ipc.invoke(f.event(), 'upgradeState', [])).toEqual({ ok: true, value: { ran: 'upgrade.view' } });
+    for (const name of ['upgradeOpen', 'upgradeOpenServer', 'upgradeDismiss'] as const) expect(await f.ipc.invoke(f.event(), name, []), name).toEqual({ ok: false, kind: 'refused' });
+    expect(f.calls.map(([name]) => name)).toEqual(['upgrade.view']);
+    f.input.recent = true;
+    for (const name of ['upgradeOpen', 'upgradeOpenServer', 'upgradeDismiss'] as const) expect((await f.ipc.invoke(f.event(), name, [])).ok, name).toBe(true);
+    expect(f.calls.map(([name]) => name)).toEqual(['upgrade.view', 'upgrade.open', 'upgrade.openServer', 'upgrade.dismiss']);
+  });
+
+  // Verbs only: a tag, an address or anything else from the page is refused
+  // before main looks at it.
+  it('takes no argument: not a tag, not an address', async () => {
+    const f = fixture();
+    f.input.recent = true;
+    for (const name of verbs) {
+      for (const args of [['v9.9.9'], ['https://evil.example/'], [{ url: 'https://evil.example/' }], [null]]) expect(await f.ipc.invoke(f.event(), name, args), name).toEqual({ ok: false, kind: 'refused' });
+    }
+    expect(f.calls).toEqual([]);
+  });
+
+  it('is refused from a stale document', async () => {
+    const f = fixture();
+    f.input.recent = true;
+    f.gate.begin();
+    for (const name of verbs) expect(await f.ipc.invoke(f.event(), name, []), name).toEqual({ ok: false, kind: 'refused' });
+    expect(f.calls).toEqual([]);
+  });
+
+  it('takes the "Check for updates" setting as a boolean only', async () => {
+    const f = fixture();
+    f.input.recent = true;
+    expect(await f.ipc.invoke(f.event(), 'settingsSet', [{ checkForUpdates: false }])).toEqual({ ok: true, value: { ran: 'settings.set' } });
+    expect(await f.ipc.invoke(f.event(), 'settingsSet', [{ checkForUpdates: 'no' }])).toEqual({ ok: false, kind: 'refused' });
   });
 });
 
