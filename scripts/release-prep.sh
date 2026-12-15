@@ -375,7 +375,7 @@ docs_checklist() { # docs_checklist <CHANGELOG to check against>
     echo "  Run make docs-check on the candidate and record the tag, commit, reviewer, checks and results on the release issue."
     echo "  After publication, confirm conchvoice.com shows $tag and run scripts/docs-check.sh --external; verify README links in a browser."
     if ! DOCS_CHECK_ROOT="$root" DOCS_CHECK_CHANGELOG="$1" "$here/docs-check.sh"; then
-        echo "release-prep: advisory docs-check failed; resolve findings before tagging" >&2
+        echo "release-prep: advisory docs-check failed; resolve findings before tagging (the README heading finding is expected until the release PR updates it)" >&2
     fi
 }
 

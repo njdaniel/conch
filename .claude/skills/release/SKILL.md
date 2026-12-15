@@ -45,10 +45,10 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
    `make docs-check` at the exact candidate commit. Update the root README's
    "Available in" heading and release-notes link for each release in the
    release PR: `make docs-check` fails until the README names the newest
-   CHANGELOG release, and `release-prep.sh` prints that finding. Review the root and component
-   READMEs, manual, install guides, compatibility and platform matrices,
-   download links, changelog and known limitations against that candidate's
-   artifacts and test evidence. Record the tag and commit,
+   CHANGELOG release, and `release-prep.sh` prints that finding. Review the
+   root and component READMEs, manual, install guides, compatibility and
+   platform matrices, download links, changelog and known limitations against
+   that candidate's artifacts and test evidence. Record the tag and commit,
    what was checked, by whom, and the results. See
    [Maintaining docs](../../../docs/maintaining-docs.md).
 

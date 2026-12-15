@@ -410,7 +410,7 @@ def main():
                     if semver(version) < newest_version and (line, version) not in reported:
                         report(path, line, f"stale latest/current claim {tag}; CHANGELOG.md names v{newest}")
                         reported.add((line, version))
-    if (root / "README.md").is_file() and not readme_current:
+    if (root / "README.md").is_file() and "README.md" in files and not readme_current:
         report("README.md", 1, f"no current release claim for v{newest} (CHANGELOG.md's newest); "
                f"update the \"Available in\" heading")
     check_platforms(root, readme, report)

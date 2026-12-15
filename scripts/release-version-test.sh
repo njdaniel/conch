@@ -93,7 +93,8 @@ chmod +x "$tmp/okbin/cargo" "$tmp/failbin/cargo"
 printf '[workspace]\nmembers = []\n\n[workspace.package]\nversion = "0.1.0-alpha.19"\n' >"$repo/voice/Cargo.toml"
 printf '# a lock the stand-in cargo leaves alone\n' >"$repo/voice/Cargo.lock"
 printf 'The convention.\n' >"$repo/changelog.d/README.md"
-# A README naming the current release, tracked so the docs check reads it.
+# A README naming the current release. docs-check lists files with git
+# ls-files and checks only a tracked root README, so the repository is git.
 printf '# Conch\n\n### Available in alpha.19\n' >"$repo/README.md"
 git -C "$repo" init -q
 git -C "$repo" add README.md
