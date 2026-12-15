@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, u
 import { EmojiPicker } from './EmojiPicker';
 import { closedShortcodeAt, completeShortcode, completionAt, emojiNow, exactEmoji, insertAt, loadEmoji, type Emoji, type EmojiIndex } from './emoji/emoji';
 import { Glyph } from './Icons';
+import { ariaShortcut, matchesShortcut, messageShortcuts, regionKeys, type ShortcutRow } from './KeyboardShortcuts';
 import { formatSize, isPreviewType } from './fileSize';
 import { formatText, type FormatKind } from './formatting';
 import { completeMention, mentionAt } from './mention';
@@ -119,11 +120,11 @@ function DraftPreview({ attachment, busy, onSpoiler, onRemove, onCancel, onRetry
   );
 }
 
-const formattingControls: readonly { readonly kind: FormatKind; readonly label: string; readonly visible: ReactNode; readonly shortcut?: string }[] = [
-  { kind: 'bold', label: 'Bold', visible: <strong>B</strong>, shortcut: 'Control+B Meta+B' },
-  { kind: 'italic', label: 'Italic', visible: <em>I</em>, shortcut: 'Control+I Meta+I' },
-  { kind: 'strike', label: 'Strikethrough', visible: <s>S</s>, shortcut: 'Control+Shift+X Meta+Shift+X' },
-  { kind: 'code', label: 'Inline code', visible: <code>{'</>'}</code>, shortcut: 'Control+E Meta+E' },
+export const formattingControls: readonly (ShortcutRow & { readonly kind: FormatKind; readonly visible: ReactNode })[] = [
+  { kind: 'bold', label: 'Bold', visible: <strong>B</strong>, shortcut: { primary: true, key: 'B' } },
+  { kind: 'italic', label: 'Italic', visible: <em>I</em>, shortcut: { primary: true, key: 'I' } },
+  { kind: 'strike', label: 'Strikethrough', visible: <s>S</s>, shortcut: { primary: true, shift: true, key: 'X' } },
+  { kind: 'code', label: 'Inline code', visible: <code>{'</>'}</code>, shortcut: { primary: true, key: 'E' } },
   { kind: 'codeBlock', label: 'Code block', visible: 'Code' },
   { kind: 'quote', label: 'Quote', visible: '>' },
   { kind: 'spoiler', label: 'Spoiler', visible: 'Spoiler' },
@@ -350,18 +351,17 @@ export function Composer({
 
   function key(event: KeyboardEvent) {
     const composingNow = event.nativeEvent.isComposing || composing.current;
-    if (editable && !composingNow && !event.altKey && (event.ctrlKey || event.metaKey)) {
-      const pressed = event.key.toLowerCase();
-      const formatting = !event.shiftKey && pressed === 'b' ? 'bold' : !event.shiftKey && pressed === 'i' ? 'italic' : !event.shiftKey && pressed === 'e' ? 'code' : event.shiftKey && pressed === 'x' ? 'strike' : null;
-      if (formatting !== null) {
+    if (editable && !composingNow) {
+      const formatting = formattingControls.find(({ shortcut }) => shortcut !== undefined && matchesShortcut(event, shortcut));
+      if (formatting !== undefined) {
         event.preventDefault();
-        applyFormatting(formatting);
+        applyFormatting(formatting.kind);
         return;
       }
     }
     // Enter sends, Shift+Enter adds a line; Enter while composing (an input
     // method choosing a character) is not a send.
-    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
+    if (event.key !== messageShortcuts.send.shortcut.key || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
     submit();
   }
@@ -427,6 +427,9 @@ export function Composer({
   return (
     <form
       className={value === channelValue ? 'composer' : 'composer narrowed'}
+      aria-label="Message composer"
+      aria-keyshortcuts={regionKeys}
+      data-shortcut-region=""
       onDragOver={(event) => {
         if (enabled && event.dataTransfer.types.includes('Files')) event.preventDefault();
       }}
@@ -647,7 +650,7 @@ export function Composer({
               return;
             }
           }
-          if (event.key === 'ArrowUp' && editable && draft === '' && !mentioning && !suggesting && !composing.current && !event.nativeEvent.isComposing && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && onEditLast?.(event.currentTarget)) {
+          if (matchesShortcut(event, messageShortcuts.editLast.shortcut) && editable && draft === '' && !mentioning && !suggesting && !composing.current && !event.nativeEvent.isComposing && onEditLast?.(event.currentTarget)) {
             event.preventDefault();
             return;
           }
@@ -672,7 +675,7 @@ export function Composer({
             ref={(node) => { formatButtons.current[index] = node; }}
             type="button"
             aria-label={control.label}
-            aria-keyshortcuts={control.shortcut}
+            aria-keyshortcuts={control.shortcut === undefined ? undefined : ariaShortcut(control.shortcut)}
             tabIndex={index === formatFocus ? 0 : -1}
             disabled={!editable}
             onFocus={() => { setFormatFocus(index); }}
@@ -704,7 +707,7 @@ export function Composer({
         <Glyph name="smile" />
         <span className="label">Add emoji</span>
       </button>
-      <button type="submit" className="primary send" disabled={!canSend}>
+      <button type="submit" className="primary send" disabled={!canSend} aria-keyshortcuts={ariaShortcut(messageShortcuts.send.shortcut)}>
         <Glyph name="send" />
         <span className="label">Send</span>
       </button>

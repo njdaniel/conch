@@ -3003,3 +3003,108 @@ test('P2685 with a share watched, a thread on a short phone scrolls to its reply
   await expect.poll(() => log.evaluate((el) => el.scrollTop)).toBe(feedTop);
   await expect(opener).toBeFocused();
 });
+
+test('P2721 keyboard help restores focus and F6 cycles through visible regions', async ({ meet, world }) => {
+  const { page } = await meet({ viewport: { width: 1440, height: 900 } });
+  await signIn(page, world, world.tokens.browser, 'browser-test');
+  await openChannel(page, 'general');
+
+  const draft = page.getByLabel('Message #general');
+  await draft.focus();
+  await page.keyboard.press('Control+/');
+  const sheet = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+  await expect(sheet.getByRole('button', { name: 'Close' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await expect(draft).toBeFocused();
+
+  const sidebar = page.getByRole('region', { name: 'Channel sidebar' });
+  const conversation = page.getByRole('region', { name: 'Conversation', exact: true });
+  const composer = page.getByRole('form', { name: 'Message composer' });
+  const members = page.getByRole('region', { name: 'Members list' });
+  const voice = page.getByRole('region', { name: 'Voice', exact: true });
+  const membersButton = page.getByRole('button', { name: 'Members', exact: true });
+  await membersButton.focus();
+  for (const region of [sidebar, conversation, composer, members, voice, sidebar]) {
+    await page.keyboard.press('F6');
+    await expect(region).toBeFocused();
+  }
+  for (const region of [voice, members, composer, conversation, sidebar]) {
+    await page.keyboard.press('Shift+F6');
+    await expect(region).toBeFocused();
+  }
+
+  await membersButton.click();
+  await expect(members).toBeHidden();
+  await draft.focus();
+  await page.keyboard.press('F6');
+  await expect(voice).toBeFocused();
+  await page.keyboard.press('Shift+F6');
+  await expect(composer).toBeFocused();
+
+  // Opened from a region, the sheet keeps Tab inside it and gives focus back
+  // to that region; the key that opened it closes it too.
+  await page.keyboard.press('Control+/');
+  const close = sheet.getByRole('button', { name: 'Close' });
+  const list = sheet.getByRole('region', { name: 'Shortcut list' });
+  await expect(close).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(list).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(close).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(list).toBeFocused();
+  await page.keyboard.press('Control+/');
+  await expect(sheet).toBeHidden();
+  await expect(composer).toBeFocused();
+});
+
+test('P2721 the shortcut sheet fits at 390 px with 44 px rows', async ({ meet, world }) => {
+  const [size, options] = phoneSizes[2];
+  const { page } = await meet(options);
+  await signIn(page, world, world.tokens.browser, 'browser-test');
+  await openChannel(page, 'general');
+
+  const settingsButton = page.getByRole('button', { name: /^Settings/ });
+  await settingsButton.focus();
+  // Chat is the only visible view. F6 skips the Channels, Members and Voice areas.
+  for (const region of [
+    page.getByRole('region', { name: 'Conversation', exact: true }),
+    page.getByRole('form', { name: 'Message composer' }),
+    page.getByRole('region', { name: 'Conversation', exact: true }),
+  ]) {
+    await page.keyboard.press('F6');
+    await expect(region).toBeFocused();
+  }
+
+  await settingsButton.click();
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  const entry = settings.getByRole('button', { name: 'Keyboard shortcuts' });
+  await entry.click();
+  const sheet = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+  await expect(sheet).toBeVisible();
+  await expectFits(page, `${size}: keyboard shortcuts`);
+  const layout = await sheet.evaluate((el) => {
+    const { left, right, top, bottom } = el.getBoundingClientRect();
+    const list = el.querySelector('.shortcuts-list');
+    return {
+      left, right, top, bottom,
+      overflow: Math.max(el.scrollWidth - el.clientWidth, list === null ? 0 : list.scrollWidth - list.clientWidth),
+      rowHeights: [...el.querySelectorAll('dl > div')].map((row) => row.getBoundingClientRect().height),
+    };
+  });
+  expect(layout.left, `${size}: the sheet starts on screen`).toBeGreaterThanOrEqual(0);
+  expect(layout.right, `${size}: the sheet ends on screen`).toBeLessThanOrEqual(options.viewport.width);
+  expect(layout.top, `${size}: the sheet's top is on screen`).toBeGreaterThanOrEqual(0);
+  expect(layout.bottom, `${size}: the sheet's bottom is on screen`).toBeLessThanOrEqual(options.viewport.height);
+  expect(layout.overflow, `${size}: nothing in the sheet scrolls sideways`).toBeLessThanOrEqual(1);
+  expect(layout.rowHeights.length).toBeGreaterThan(0);
+  expect(Math.min(...layout.rowHeights), `${size}: every row is a 44 px target`).toBeGreaterThanOrEqual(44);
+  // The list scrolls under the head: its last row can be brought into view.
+  const lastRow = sheet.getByRole('region', { name: 'Formatting' }).getByText('Inline code');
+  await lastRow.scrollIntoViewIfNeeded();
+  await expect(lastRow, `${size}: the last row scrolls into view`).toBeInViewport({ ratio: 1 });
+
+  await sheet.getByRole('button', { name: 'Close' }).click();
+  await expect(entry).toBeFocused();
+});

@@ -28,6 +28,7 @@ The complete operational guide: setup, the CLI and TUI, MCP and adapters, nets, 
   - [Known limitations](#known-limitations)
   - [Optional: push to phones (Web Push and UnifiedPush)](#optional-push-to-phones-web-push-and-unifiedpush)
   - [Optional: TLS and a reverse proxy](#optional-tls-and-a-reverse-proxy)
+- [Keyboard shortcuts in the browser and desktop app](#keyboard-shortcuts-in-the-browser-and-desktop-app)
 - [Invites](#invites)
   - [Joining and guests: no guests for now](#joining-and-guests-no-guests-for-now)
   - [Signing in with a password](#signing-in-with-a-password)
@@ -1165,6 +1166,14 @@ A browser opens `https://conch.lan/` and the page reaches `conchd` on `wss://con
 #### What was verified, and what was not
 
 With Caddy and nginx absent from the machine that wrote this recipe, the two configurations above were not run. What was run: `conchd` behind a TLS reverse proxy of the same shape (a small Go program using `httputil.ReverseProxy` with a self-signed certificate) with `Host` preserved and with `Host` rewritten to the backend. `conch login`, `whoami`, `admin channel create`, `send` and `tail` worked over `https://` and `wss://` once the certificate was trusted through `SSL_CERT_FILE`, and failed with an unknown-authority error without it. A WebSocket upgrade carrying `Origin: https://<proxy>` got `101` with `Host` preserved and `403` with `Host` rewritten, which is why the nginx block sets it. `conch-adapter` and `conch-voice` were read, not run, over TLS. Treat the Caddy and nginx text as unrun until you have tried it on your host.
+
+## Keyboard shortcuts in the browser and desktop app
+
+**Ctrl+/** (**⌘/** on macOS) opens a sheet that lists every keyboard shortcut the client has, grouped as Navigation, Messages, Voice and Formatting, with the key names of your platform (⌘ ⌥ ⇧ on macOS, Ctrl Alt Shift elsewhere). The Voice row shows your talk key, or *not set*. Without a keyboard, or on a phone, open it from **Settings → Keyboard shortcuts**. Escape, Ctrl+/ again or **Close** shuts it, and focus goes back to where it was. In the desktop app the sheet also lists the server rail's keys (Ctrl+1…9, Ctrl+Shift+Up/Down).
+
+Ctrl+/ works by the same rule as Ctrl+K: in the message composer or outside any text field, not in another field (search, a form, editing a message), not while an input method is composing, and not while a dialog is open.
+
+**F6** moves focus to the next area of the page and **Shift+F6** to the previous one, in this order: the channel sidebar, the conversation, the composer, the members panel when it is open, and the voice area when it is shown. Areas that are hidden (a closed members panel, the views a phone is not showing) are skipped. F6 types nothing, so it also works from inside a text field. If you have set **F6 itself as your talk key**, F6 is the talk key and does not move focus.
 
 ## Invites
 

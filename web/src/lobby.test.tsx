@@ -35,7 +35,8 @@ function lobby(voice: ReactNode = <Probe name="voice" />, os: string | null = nu
 function lobbyTree(voice: ReactNode, os: string | null, overlay?: ReactNode, {
   loaded = false,
   connection = 'connected',
-}: { loaded?: boolean; connection?: ConnectionState } = {}) {
+  conversation = <Probe name="conversation" />,
+}: { loaded?: boolean; connection?: ConnectionState; conversation?: ReactNode } = {}) {
   return (
     <DesktopOS.Provider value={os}><Lobby
       overlay={overlay}
@@ -45,7 +46,7 @@ function lobbyTree(voice: ReactNode, os: string | null, overlay?: ReactNode, {
       channels={loaded ? { ...initialChannels, loaded: true } : initialChannels}
       unread={new Map()}
       connection={connection}
-      conversation={<Probe name="conversation" />}
+      conversation={conversation}
       panel={<p>Nobody</p>}
       voice={voice}
       invites={null}
@@ -69,6 +70,105 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe('Keyboard shortcuts', () => {
+  const sheet = () => screen.queryByRole('dialog', { name: 'Keyboard shortcuts' });
+
+  it.each([
+    ['Linux x86_64', { ctrlKey: true }, 'Ctrl+/', 'Alt+Shift+Down', 'Ctrl+B'],
+    ['MacIntel', { metaKey: true }, '⌘/', '⌥⇧↓', '⌘B'],
+  ] as const)('uses the platform bindings on %s and returns focus to the composer', (os, modifier, help, unread, bold) => {
+    const platformName = vi.spyOn(navigator, 'platform', 'get').mockReturnValue(os);
+    window.sessionStorage.setItem('conch.web.voice.key', 'Mouse4');
+    try {
+      render(lobbyTree(null, null, undefined, { conversation: <textarea id="composer-text" aria-label="Message" /> }));
+      const composer = screen.getByRole('textbox', { name: 'Message' });
+      composer.focus();
+      fireEvent.keyDown(composer, { key: '/', ...modifier });
+      const dialog = within(screen.getByRole('dialog', { name: 'Keyboard shortcuts' }));
+      const close = dialog.getByRole('button', { name: 'Close' });
+      expect(document.activeElement).toBe(close);
+      const keyFor = (group: string, action: string) => within(dialog.getByRole('region', { name: group })).getByText(action).nextElementSibling?.textContent;
+      expect(keyFor('Navigation', 'Keyboard shortcuts')).toBe(help);
+      expect(keyFor('Navigation', 'Next unread channel')).toBe(unread);
+      expect(keyFor('Formatting', 'Bold')).toBe(bold);
+      expect(keyFor('Messages', 'Edit your last message (empty composer)')).toBe(os === 'MacIntel' ? '↑' : 'Up');
+      expect(keyFor('Voice', 'Hold to talk')).toBe('Mouse 4');
+      fireEvent.keyDown(close, { key: 'Escape' });
+      expect(sheet()).toBeNull();
+      expect(document.activeElement).toBe(composer);
+    } finally {
+      window.sessionStorage.removeItem('conch.web.voice.key');
+      platformName.mockRestore();
+    }
+  });
+
+  it('leaves other text fields, IME composition and open dialogs alone', () => {
+    render(lobbyTree(null, null, undefined, { loaded: true, conversation: <input aria-label="Search" /> }));
+    const otherField = screen.getByRole('textbox', { name: 'Search' });
+    expect(fireEvent.keyDown(otherField, { key: '/', ctrlKey: true })).toBe(true);
+    expect(fireEvent.keyDown(document.body, { key: '/', ctrlKey: true, isComposing: true })).toBe(true);
+    expect(sheet()).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^Settings/ }));
+    const settings = screen.getByRole('dialog', { name: 'Settings' });
+    expect(fireEvent.keyDown(settings, { key: '/', ctrlKey: true })).toBe(true);
+    expect(sheet()).toBeNull();
+    const entry = within(settings).getByRole('button', { name: 'Keyboard shortcuts' });
+    expect(entry.getAttribute('aria-keyshortcuts')).toBe('Control+/ Meta+/');
+    fireEvent.click(entry);
+    const close = within(screen.getByRole('dialog', { name: 'Keyboard shortcuts' })).getByRole('button', { name: 'Close' });
+    expect(settings.closest('[inert]')).not.toBeNull();
+    fireEvent.keyDown(close, { key: 'Escape' });
+    expect(document.activeElement).toBe(entry);
+  });
+});
+
+describe('F6 region cycling', () => {
+  // jsdom lays nothing out: every element is given a box, so only hidden and
+  // inert decide which regions are shown.
+  beforeEach(() => {
+    vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([new DOMRect(0, 0, 10, 10)] as unknown as DOMRectList);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    window.sessionStorage.removeItem('conch.web.voice.key');
+  });
+
+  it('moves between the regions from any field, and gives F6 to a talk key set to it', () => {
+    render(lobbyTree(<section aria-label="Voice"><p>Not in voice</p></section>, null, undefined, { loaded: true, conversation: <input aria-label="Search" /> }));
+    const sidebar = screen.getByRole('region', { name: 'Channel sidebar' });
+    const conversation = screen.getByRole('region', { name: 'Conversation' });
+    const field = screen.getByRole('textbox', { name: 'Search' });
+    field.focus();
+    // A field that is not the composer still lets F6 out.
+    expect(fireEvent.keyDown(field, { key: 'F6', shiftKey: true })).toBe(false);
+    expect(document.activeElement).toBe(sidebar);
+    expect(sidebar.getAttribute('aria-keyshortcuts')).toBe('F6 Shift+F6');
+    fireEvent.keyDown(sidebar, { key: 'F6' });
+    expect(document.activeElement).toBe(conversation);
+    // Not while an input method is composing.
+    expect(fireEvent.keyDown(conversation, { key: 'F6', isComposing: true })).toBe(true);
+    expect(document.activeElement).toBe(conversation);
+    const members = screen.getByRole('region', { name: 'Members list' });
+    const voice = screen.getByRole('region', { name: 'Voice' });
+    fireEvent.keyDown(conversation, { key: 'F6' });
+    expect(document.activeElement).toBe(members);
+    fireEvent.keyDown(members, { key: 'F6' });
+    expect(document.activeElement).toBe(voice);
+    fireEvent.keyDown(voice, { key: 'F6' });
+    expect(document.activeElement).toBe(sidebar);
+    // With the members panel closed, it is skipped both ways.
+    fireEvent.click(screen.getByRole('button', { name: 'Members' }));
+    expect(members.closest('[hidden]')).not.toBeNull();
+    fireEvent.keyDown(sidebar, { key: 'F6', shiftKey: true });
+    expect(document.activeElement).toBe(voice);
+    fireEvent.keyDown(voice, { key: 'F6', shiftKey: true });
+    expect(document.activeElement).toBe(conversation);
+    window.sessionStorage.setItem('conch.web.voice.key', 'F6');
+    expect(fireEvent.keyDown(conversation, { key: 'F6' })).toBe(true);
+    expect(document.activeElement).toBe(conversation);
+  });
 });
 
 describe('the desktop app banner', () => {
