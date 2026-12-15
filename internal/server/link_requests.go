@@ -141,6 +141,9 @@ func (s *Server) handleCreateLinkRequest(w http.ResponseWriter, r *http.Request)
 	case errors.Is(err, store.ErrLinkRequestNotMember):
 		s.denyForbidden(w, r, caller, schema.ErrorCodeInviteNotAllowed, "only a member may ask for a member link")
 		return
+	case errors.Is(err, store.ErrLinkRequestBanned):
+		s.denyForbidden(w, r, caller, schema.ErrorCodeInviteNotAllowed, "you may not ask for a member link on this server")
+		return
 	case errors.Is(err, store.ErrChannelArchived):
 		writeError(w, http.StatusConflict, errChannelArchived.Code, "the link-request channel is archived")
 		return
@@ -159,7 +162,28 @@ func (s *Server) handleCreateLinkRequest(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	slog.InfoContext(ctx, "link requests: requested", "principal", caller.ID, "request", out.ID, "approval", created.ID, "braked", out.RequesterBraked)
+	if ok := s.keepBraker(w, r, caller, &out); !ok {
+		return
+	}
 	writeJSON(w, http.StatusCreated, out)
+}
+
+// keepBraker leaves out who turned the requester's invite permission off
+// (braked_by, braked_by_name) for a reader who does not hold
+// manage_members: the requester learns that they are braked and when, never
+// by which operator. A decider sees it on the approval. It reports false
+// when the permission check failed and the answer is written.
+func (s *Server) keepBraker(w http.ResponseWriter, r *http.Request, caller store.Principal, reqs ...*schema.MemberLinkRequestV1) bool {
+	manager, ok := s.canOrFail(w, r, caller, schema.PermManageMembers)
+	if !ok {
+		return false
+	}
+	if !manager {
+		for _, q := range reqs {
+			q.BrakedBy, q.BrakedByName = 0, ""
+		}
+	}
+	return true
 }
 
 func writeLinkRequestsOff(w http.ResponseWriter) {
@@ -193,6 +217,12 @@ func (s *Server) handleListLinkRequests(w http.ResponseWriter, r *http.Request) 
 		slog.ErrorContext(ctx, "link requests: read channel failed", "error", err)
 		writeInternalError(w)
 		return
+	}
+	if !everyone {
+		// The braking operator is a manager's to know (keepBraker).
+		for i := range list {
+			list[i].BrakedBy, list[i].BrakedByName = 0, ""
+		}
 	}
 	writeJSON(w, http.StatusOK, schema.MemberLinkRequestListV1{Requests: list, RequestsOn: on})
 }
@@ -237,6 +267,9 @@ func (s *Server) handleClaimLinkRequest(w http.ResponseWriter, r *http.Request) 
 		writeInternalError(w)
 	default:
 		slog.InfoContext(ctx, "link requests: claimed", "principal", caller.ID, "request", id, "invite", resp.Invite.ID)
+		if ok := s.keepBraker(w, r, caller, &resp.Request); !ok {
+			return
+		}
 		writeSecretJSON(w, http.StatusOK, resp)
 	}
 }

@@ -103,6 +103,9 @@ var (
 	// no longer holds manage_members, the requester is no longer a member,
 	// or the requester was braked after asking. Nothing is claimed.
 	ErrLinkRequestAuthorityLost = errors.New("store: the member link request no longer stands")
+	// ErrLinkRequestBanned: the requester is banned from the link-request
+	// channel, where the request would be posted.
+	ErrLinkRequestBanned = errors.New("store: the requester is banned from the link-request channel")
 )
 
 // MemberLinkRequestFacts are what the request's transaction read about the
@@ -312,6 +315,13 @@ func checkMemberLinkRequestTx(ctx context.Context, tx execer, p *ApprovalParams,
 	if !member || !found || requester.Kind != PrincipalHuman {
 		return f, ErrLinkRequestNotMember
 	}
+	// A request is a post in the link-request channel: someone banned from
+	// it may not make one (ErrLinkRequestBanned).
+	if banned, err := channelBannedTx(ctx, tx, ch, p.RequesterID); err != nil {
+		return f, err
+	} else if banned {
+		return f, ErrLinkRequestBanned
+	}
 	rights, err := makerRightsTx(ctx, tx, p.RequesterID, false)
 	if err != nil {
 		return f, err
@@ -401,12 +411,21 @@ const memberLinkRequestColumns = `r.id, r.approval_id, r.requester_id, p.name, r
 	  ORDER BY d.id DESC LIMIT 1)),
 	coalesce(bp.name, '')`
 
-const memberLinkRequestFrom = ` FROM member_link_requests r
+// memberLinkRequestFromSQL is the FROM clause of every request read. It
+// joins principals twice, for the requester's name and the braking
+// operator's, so it is a function and not a constant: the principal-read
+// guard (TestPrincipalReadsStayBehindTheMayKnowPredicate) sees the
+// literal here and lists it. Its readers are the requester (their own
+// requests) and holders of manage_members; the handlers keep the braking
+// operator from anyone else.
+func memberLinkRequestFromSQL() string {
+	return ` FROM member_link_requests r
 	JOIN principals p ON p.id = r.requester_id
 	JOIN approvals a ON a.id = r.approval_id
 	LEFT JOIN approval_resolutions res ON res.approval_id = r.approval_id
 	LEFT JOIN invites i ON i.id = r.invite_id
 	LEFT JOIN principals bp ON bp.id = r.braked_by`
+}
 
 // memberLinkRequestRow is one request as read with its approval.
 type memberLinkRequestRow struct {
@@ -491,7 +510,7 @@ func (r memberLinkRequestRow) wire(now time.Time) schema.MemberLinkRequestV1 {
 // approvalID, at now; ErrNotFound when there is none.
 func (s *Store) MemberLinkRequestByApproval(ctx context.Context, approvalID int64, now time.Time) (schema.MemberLinkRequestV1, error) {
 	r, err := scanMemberLinkRequest(s.db.QueryRowContext(ctx,
-		"SELECT "+memberLinkRequestColumns+memberLinkRequestFrom+" WHERE r.approval_id = ?", approvalID))
+		"SELECT "+memberLinkRequestColumns+memberLinkRequestFromSQL()+" WHERE r.approval_id = ?", approvalID))
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return schema.MemberLinkRequestV1{}, ErrNotFound
@@ -501,17 +520,16 @@ func (s *Store) MemberLinkRequestByApproval(ctx context.Context, approvalID int6
 	return r.wire(now), nil
 }
 
-// listMemberLinkRequestsQuery lists requests newest first: one requester's,
-// or everyone's when the first two arguments are 0.
-const listMemberLinkRequestsQuery = "SELECT " + memberLinkRequestColumns + memberLinkRequestFrom +
-	" WHERE (? = 0 OR r.requester_id = ?) ORDER BY r.created_at DESC, r.id DESC LIMIT ?"
-
 // ListMemberLinkRequests returns requesterID's requests (every requester's
 // when 0), newest first, at most memberLinkRequestListLimit of them, as they
 // stand at now. The caller decides whose requests the reader may see. The
 // result is never nil.
 func (s *Store) ListMemberLinkRequests(ctx context.Context, requesterID int64, now time.Time) ([]schema.MemberLinkRequestV1, error) {
-	rows, err := s.db.QueryContext(ctx, listMemberLinkRequestsQuery, requesterID, requesterID, memberLinkRequestListLimit)
+	// One requester's requests, or everyone's when requesterID is 0.
+	rows, err := s.db.QueryContext(ctx, "SELECT "+memberLinkRequestColumns+memberLinkRequestFromSQL()+ //nolint:gosec // G202: fixed fragments only; every value is bound
+
+		" WHERE (? = 0 OR r.requester_id = ?) ORDER BY r.created_at DESC, r.id DESC LIMIT ?",
+		requesterID, requesterID, memberLinkRequestListLimit)
 	if err != nil {
 		return nil, fmt.Errorf("store: list member link requests: %w", err)
 	}
@@ -560,7 +578,7 @@ func (s *Store) ClaimMemberLinkRequest(ctx context.Context, actor string, reques
 	var out schema.ClaimMemberLinkRequestResponseV1
 	err = s.withImmediateTx(ctx, func(tx execer) error {
 		r, err := scanMemberLinkRequest(tx.QueryRowContext(ctx,
-			"SELECT "+memberLinkRequestColumns+memberLinkRequestFrom+" WHERE r.id = ?", requestID))
+			"SELECT "+memberLinkRequestColumns+memberLinkRequestFromSQL()+" WHERE r.id = ?", requestID))
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			return ErrNotFound
@@ -590,8 +608,22 @@ func (s *Store) ClaimMemberLinkRequest(ctx context.Context, actor string, reques
 		if !found || !member || requester.Kind != PrincipalHuman {
 			return fmt.Errorf("%w: the requester is no longer a member", ErrLinkRequestAuthorityLost)
 		}
-		if !r.braked && brakeWithholds(requester, schema.PermMakeMemberLinks) {
-			return fmt.Errorf("%w: the requester's invite permission was turned off after asking", ErrLinkRequestAuthorityLost)
+		if brakeWithholds(requester, schema.PermMakeMemberLinks) {
+			// A brake the decider was shown stands; one set after the
+			// request was made does not. A requester braked when asking
+			// whose brake was lifted and set again has a newer brake row
+			// than the request: that is a fresh brake, and refuses too.
+			fresh := !r.braked
+			if !fresh {
+				var latest MemberLinkRequestFacts
+				if err := brakeFactsTx(ctx, tx, requesterID, &latest); err != nil {
+					return err
+				}
+				fresh = latest.BrakedAt.UnixMilli() > r.createdAt
+			}
+			if fresh {
+				return fmt.Errorf("%w: the requester's invite permission was turned off after asking", ErrLinkRequestAuthorityLost)
+			}
 		}
 		if !r.approvedBy.Valid {
 			return fmt.Errorf("%w: no approver on record", ErrLinkRequestAuthorityLost)
@@ -657,7 +689,7 @@ func (s *Store) ClaimMemberLinkRequest(ctx context.Context, actor string, reques
 			return fmt.Errorf("store: claim member link request: read back: %w", err)
 		}
 		claimed, err := scanMemberLinkRequest(tx.QueryRowContext(ctx,
-			"SELECT "+memberLinkRequestColumns+memberLinkRequestFrom+" WHERE r.id = ?", r.id))
+			"SELECT "+memberLinkRequestColumns+memberLinkRequestFromSQL()+" WHERE r.id = ?", r.id))
 		if err != nil {
 			return fmt.Errorf("store: claim member link request: read back: %w", err)
 		}

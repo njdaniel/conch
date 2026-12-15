@@ -465,8 +465,14 @@ func TestMemberLinkRequestBrakedRequester(t *testing.T) {
 	req := l.mustRequest(t)
 	today := time.Now().UTC().Format("2006-01-02")
 	sentence := "Their invite permission was turned off by root on " + today + "."
-	if !req.RequesterBraked || req.BrakedBy != l.root.ID || req.BrakedByName != "root" || req.BrakedAt == nil {
-		t.Fatalf("request = %+v; want the brake by root", req)
+	// The requester learns that she is braked and when, never by whom
+	// (the 201 and her own list); a holder of manage_members sees who.
+	if !req.RequesterBraked || req.BrakedBy != 0 || req.BrakedByName != "" || req.BrakedAt == nil {
+		t.Fatalf("request = %+v; want the brake and its time, without the operator", req)
+	}
+	if raw := l.send(t, "GET", "/v2/invites/requests", l.beaTok, "", "").Body.String(); strings.Contains(raw, "braked_by") ||
+		!strings.Contains(raw, `"requester_braked":true`) {
+		t.Errorf("bea's own list = %s; want requester_braked and no braked_by", raw)
 	}
 	a, err := l.srv.store.ApprovalByID(context.Background(), req.ApprovalID)
 	if err != nil {
@@ -479,8 +485,135 @@ func TestMemberLinkRequestBrakedRequester(t *testing.T) {
 		t.Errorf("notification = %q; want %q", p[0], sentence)
 	}
 	list := decodeBody[schema.MemberLinkRequestListV1](t, l.send(t, "GET", "/v2/invites/requests", l.rootTok, "", ""))
-	if len(list.Requests) != 1 || !list.Requests[0].RequesterBraked || list.Requests[0].BrakedByName != "root" || !list.RequestsOn {
+	if len(list.Requests) != 1 || !list.Requests[0].RequesterBraked || list.Requests[0].BrakedBy != l.root.ID ||
+		list.Requests[0].BrakedByName != "root" || !list.RequestsOn {
 		t.Errorf("root's list = %+v", list)
+	}
+}
+
+// syncClock sets the fixture's clock to the wall clock: SetMayInvite
+// stamps its audit row with the wall clock, and a request's created_at is
+// the fixture's, so a test that orders the two keeps them on one clock. The
+// pause keeps the two events in different milliseconds.
+func (l *linkFixture) syncClock() {
+	time.Sleep(3 * time.Millisecond)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.clock = time.Now()
+}
+
+// brake turns bea's invite permission off (on is false) or on, as root.
+func (l *linkFixture) brake(t *testing.T, on bool) {
+	t.Helper()
+	if _, err := l.srv.store.SetMayInvite(context.Background(), fmt.Sprintf("principal:%d", l.root.ID), l.bea.ID, !on); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A brake the decider was shown stands at the claim; a fresh one does not:
+// a braked requester whose brake was lifted and set again after she asked
+// cannot claim.
+func TestMemberLinkRequestFreshBrake(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		rebrake bool
+		want    int
+	}{
+		{name: "the brake the decider saw", want: http.StatusOK},
+		{name: "lifted and set again after asking", rebrake: true, want: http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLinkFixture(t)
+			l.setMemberLinksCell(t, true)
+			l.brake(t, true)
+			l.syncClock()
+			req := l.mustRequest(t)
+			if !req.RequesterBraked {
+				t.Fatalf("request = %+v; want braked", req)
+			}
+			if rec := l.decide(t, l.ritaTok, req.ApprovalID, store.MemberLinkRequestApproveOption); rec.Code != http.StatusOK {
+				t.Fatalf("approve = %d %s", rec.Code, rec.Body)
+			}
+			if tc.rebrake {
+				time.Sleep(3 * time.Millisecond)
+				l.brake(t, false)
+				l.brake(t, true)
+			}
+			rec := l.claim(t, l.beaTok, req.ID)
+			if tc.want == http.StatusOK {
+				if rec.Code != http.StatusOK {
+					t.Fatalf("claim = %d %s; want 200", rec.Code, rec.Body)
+				}
+				return
+			}
+			assertErrorBody(t, rec, tc.want, schema.ErrorCodeInviteNotAllowed)
+			var n int
+			if err := l.db.QueryRow("SELECT COUNT(*) FROM invites WHERE request_id = ?", req.ID).Scan(&n); err != nil || n != 0 {
+				t.Errorf("links minted = %d, %v; want none", n, err)
+			}
+		})
+	}
+}
+
+// A request is a post in the link-request channel: someone banned from it
+// is refused, and no approval is raised.
+func TestMemberLinkRequestBannedRequester(t *testing.T) {
+	l := newLinkFixture(t)
+	if _, err := l.srv.store.BanChannelMember(context.Background(), fmt.Sprintf("principal:%d", l.root.ID), l.ch.ID, l.bea.ID, l.root.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertErrorBody(t, l.request(t, l.beaTok, `{"note":"let me in"}`), http.StatusForbidden, schema.ErrorCodeInviteNotAllowed)
+	var n int
+	if err := l.db.QueryRow("SELECT COUNT(*) FROM member_link_requests").Scan(&n); err != nil || n != 0 {
+		t.Errorf("requests = %d, %v; want none", n, err)
+	}
+	if err := l.db.QueryRow("SELECT COUNT(*) FROM approvals").Scan(&n); err != nil || n != 0 {
+		t.Errorf("approvals = %d, %v; want none", n, err)
+	}
+}
+
+// Two claims of one approved request race: the claim's transaction marks
+// the row claimed, so exactly one succeeds and exactly one link exists.
+func TestMemberLinkRequestConcurrentClaims(t *testing.T) {
+	for i := range 8 {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			l := newLinkFixture(t)
+			req := l.mustRequest(t)
+			if rec := l.decide(t, l.ritaTok, req.ApprovalID, store.MemberLinkRequestApproveOption); rec.Code != http.StatusOK {
+				t.Fatalf("approve = %d %s", rec.Code, rec.Body)
+			}
+			var wg sync.WaitGroup
+			codes := make([]int, 2)
+			bodies := make([]string, 2)
+			for g := range 2 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					req := httptest.NewRequest("POST", fmt.Sprintf("/v2/invites/requests/%d/claim", req.ID), nil)
+					req.Header.Set("Authorization", "Bearer "+l.beaTok)
+					rec := httptest.NewRecorder()
+					l.srv.Handler().ServeHTTP(rec, req)
+					codes[g], bodies[g] = rec.Code, rec.Body.String()
+				}()
+			}
+			wg.Wait()
+			won := 0
+			for g := range 2 {
+				switch {
+				case codes[g] == http.StatusOK:
+					won++
+				case codes[g] != http.StatusConflict || !strings.Contains(bodies[g], schema.ErrorCodeApprovalAlreadyRun):
+					t.Errorf("claim %d = %d %s; want 200 or 409 %s", g, codes[g], bodies[g], schema.ErrorCodeApprovalAlreadyRun)
+				}
+			}
+			if won != 1 {
+				t.Errorf("%d claims succeeded (%v), want exactly 1", won, codes)
+			}
+			var n int
+			if err := l.db.QueryRow("SELECT COUNT(*) FROM invites WHERE request_id = ?", req.ID).Scan(&n); err != nil || n != 1 {
+				t.Errorf("links minted = %d, %v; want 1", n, err)
+			}
+		})
 	}
 }
 
