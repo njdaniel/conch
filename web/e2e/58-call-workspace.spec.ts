@@ -3,7 +3,7 @@
 // share ends and voice removal never change that layout by themselves. The
 // same machine supplies fake microphone, camera and screen devices through
 // the pinned LiveKit of voice-world.ts; these are not real-device tests.
-import type { Browser, BrowserContextOptions, ConsoleMessage, Locator, Page, Request, Response, Route } from '@playwright/test';
+import type { Browser, BrowserContextOptions, ConsoleMessage, Locator, Page, Request, Route } from '@playwright/test';
 import { secretLines, withoutJoinTokenInSocketRefusals, type BrowserLogEntry } from './console-lines';
 import { channelButton, drawDesktopStrip, expect, openChannel, showView, test } from './fixtures';
 import { enter, inbound as inboundStats, joinVoice, leave, type Someone } from './people';
@@ -94,51 +94,68 @@ async function openWorkspaceChannel(page: Page, name: string): Promise<void> {
 const conflictMessage = 'Failed to load resource: the server responded with a status of 409 (Conflict)';
 
 // A claim-scoped release can lose the race with room rotation (#2829).
-// Match the response and Chromium's own error at the retired claim's URL.
-// Watch around the click, but use its browser timestamp to exclude requests
-// that start while Playwright is still waiting to dispatch it. At most one
-// line can be excused, even if its text appears again.
+// While watching, the page's fetch records each DELETE it issues to the
+// retired claim's URL, and whether the Stop sharing click had happened when
+// the page issued it. One line is excused, and only when exactly one such
+// DELETE was issued, after the click, and conchd answered it 409
+// voice_share_stale, and Chromium logged exactly one 409 for that URL.
 async function watchRetiredShareRelease(
   stopSharing: Locator, releaseUrl: string, lines: readonly string[],
 ): Promise<() => Promise<number | undefined>> {
   const page = stopSharing.page();
-  const click = await stopSharing.evaluateHandle((button) => {
-    const timing = { at: Number.POSITIVE_INFINITY };
-    button.addEventListener('click', () => {
-      timing.at = performance.timeOrigin + performance.now();
-    }, { capture: true, once: true });
-    return timing;
-  });
-  const requests = new Set<Request>();
-  const responses: Response[] = [];
+  const watch = await stopSharing.evaluateHandle((button, url) => {
+    const state = { clicked: false, releases: [] as { afterClick: boolean; status?: number; code?: unknown }[] };
+    const own = Object.getOwnPropertyDescriptor(window, 'fetch');
+    const original = window.fetch.bind(window);
+    const onClick = (event: Event) => {
+      if (event.target instanceof Node && button.contains(event.target)) state.clicked = true;
+    };
+    const watched: typeof window.fetch = async (input, init) => {
+      const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+      const target = new URL(input instanceof Request ? input.url : input, location.href).href;
+      const release = method.toUpperCase() === 'DELETE' && target === url
+        ? { afterClick: state.clicked, status: undefined as number | undefined, code: undefined as unknown }
+        : undefined;
+      if (release !== undefined) state.releases.push(release);
+      const response = await original(input, init);
+      if (release !== undefined) {
+        release.status = response.status;
+        const body: unknown = await response.clone().json().catch(() => null);
+        if (body !== null && typeof body === 'object' && 'code' in body) release.code = body.code;
+      }
+      return response;
+    };
+    window.addEventListener('click', onClick, { capture: true });
+    window.fetch = watched;
+    return {
+      state,
+      stop: () => {
+        window.removeEventListener('click', onClick, { capture: true });
+        if (window.fetch === watched && own !== undefined) Object.defineProperty(window, 'fetch', own);
+      },
+    };
+  }, releaseUrl);
   const errors: number[] = [];
-  const onRequest = (request: Request) => {
-    if (request.url() === releaseUrl) requests.add(request);
-  };
-  const onResponse = (response: Response) => {
-    if (requests.has(response.request()) && response.status() === 409) responses.push(response);
-  };
   const onConsole = (message: ConsoleMessage) => {
+    // Chromium's own network line has no arguments; a script's console.error
+    // of the same text has one.
     if (message.type() === 'error' && message.text() === conflictMessage &&
         message.location().url === releaseUrl && message.args().length === 0) {
       // The page watcher was attached first and already appended this line.
       errors.push(lines.length - 1);
     }
   };
-  page.on('request', onRequest);
-  page.on('response', onResponse);
   page.on('console', onConsole);
   return async () => {
     page.off('console', onConsole);
-    page.off('response', onResponse);
-    page.off('request', onRequest);
-    const clickedAt = await click.evaluate(({ at }) => at);
-    await click.dispose();
-    const [response] = responses;
-    if (responses.length !== 1 || response?.request().method() !== 'DELETE' || errors.length !== 1) return;
-    if (response.request().timing().startTime <= clickedAt) return;
-    const body: unknown = await response.json().catch(() => null);
-    if (body !== null && typeof body === 'object' && 'code' in body && body.code === 'voice_share_stale') return errors[0];
+    const releases = await watch.evaluate(({ state, stop }) => {
+      stop();
+      return state.releases;
+    });
+    await watch.dispose();
+    const [release] = releases;
+    if (releases.length !== 1 || errors.length !== 1 || release === undefined) return;
+    if (release.afterClick && release.status === 409 && release.code === 'voice_share_stale') return errors[0];
   };
 }
 
@@ -189,8 +206,8 @@ test('only the browser conflict for the retired share release is allowed', async
   await check('DELETE', retired, 'voice_share_stale', false, 2);
 
   const finish = await watchRetiredShareRelease(stopSharing, retired, lines);
-  // The request has already started when Playwright dispatches the click.
-  // Delay the 409 until afterward, when the allowance window is open.
+  // The page issues the DELETE before the click; its 409 is held until after
+  // the click, so only when the page issued it tells the two apart.
   await page.route(retired, async (route) => {
     await stopSharing.click();
     await route.fulfill({ status: 409, json: { code: 'voice_share_stale' } });
@@ -198,7 +215,8 @@ test('only the browser conflict for the retired share release is allowed', async
   const logged = page.waitForEvent('console', (message) => message.location().url === retired && message.text() === conflictMessage);
   await requestRelease('DELETE', retired);
   await logged;
-  expect(await finish(), 'a release started before the click stays unexpected').toBeUndefined();
+  expect(await finish(), 'a release issued before the click stays unexpected').toBeUndefined();
+  expect(await page.evaluate(() => window.fetch.toString()), 'the page has its own fetch back').toContain('[native code]');
 });
 
 test.describe('the persistent call workspace', () => {
