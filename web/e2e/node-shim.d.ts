@@ -94,3 +94,13 @@ declare const process: {
 interface ImportMeta {
   readonly dirname: string;
 }
+
+declare module 'node:sqlite' {
+  // 96-setup-choice.spec.ts writes the row the B1 freeze migration writes
+  // into a stopped server's database (issue #2676).
+  export class DatabaseSync {
+    constructor(path: string);
+    prepare(sql: string): { run(...params: (string | number | null)[]): unknown };
+    close(): void;
+  }
+}

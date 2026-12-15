@@ -74,6 +74,7 @@ act_as_members: can sign in as, and post as, any member who isn't an owner. It d
 read_audit_log: sees every member and every private channel's name in the audit trail
 preset: group
 you may change: member, operator
+warning: member_links_while_invite_only
 `
 
 // TestAdminPermissionsCommands walks the three commands through one
@@ -114,7 +115,7 @@ func TestAdminPermissionsCommands(t *testing.T) {
 
 		// The owner grants it to operators; the operator then changes members.
 		{name: "owner grants the permission to operators", who: "owner", args: []string{"permissions", "set", "--operators", "on", "change_server_settings"},
-			wantOut: "change_server_settings: members off, operators on (revision 2)\n"},
+			wantOut: "change_server_settings: members off, operators on (revision 2)\nwarning: member_links_while_invite_only\n"},
 		{name: "operator changes a member cell", who: "operator-1", args: []string{"permissions", "set", "--members", "off", "make_member_links"},
 			wantOut: "make_member_links: members off, operators on (revision 3)\n"},
 		{name: "operator may change members only", who: "operator-1", args: []string{"permissions", "show"},

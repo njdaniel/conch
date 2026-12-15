@@ -495,7 +495,7 @@ for (const [size, options] of phones) {
   test(`P990 at ${size} the sign-in-only front door fits and offers nothing to join`, async ({ meet, world }) => {
     const { page } = await meet(options);
     await page.goto(world.appUrl);
-    await expect(page.getByText('This server is invite-only.')).toBeVisible();
+    await expect(page.getByText('You need an invite link or an account to join.')).toBeVisible();
     await expect(page.getByRole('button', { name: /create an account|guest/i })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
     await expectFits(page, 'the sign-in-only front door');

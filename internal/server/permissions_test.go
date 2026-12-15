@@ -106,8 +106,10 @@ func TestPermissionsGet(t *testing.T) {
 	if !slices.Equal(owner.Editable, []schema.PermissionRole{schema.PermissionRoleMember, schema.PermissionRoleOperator}) {
 		t.Errorf("owner's editable = %v, want both columns", owner.Editable)
 	}
-	if len(owner.Warnings) != 0 || owner.IssuedToOthers != nil {
-		t.Errorf("warnings %v, issued %v under the defaults", owner.Warnings, owner.IssuedToOthers)
+	// The defaults are invite-only with member links on: the one warning is
+	// member_links_while_invite_only (Permissions V2 B1, design §4.3).
+	if !slices.Equal(owner.Warnings, []schema.PermissionsWarning{schema.PermissionsWarningMemberLinksWhileInviteOnly}) || owner.IssuedToOthers != nil {
+		t.Errorf("warnings %v, issued %v under the defaults; want [member_links_while_invite_only] and none", owner.Warnings, owner.IssuedToOthers)
 	}
 
 	op := decodeBody[schema.PermissionsResponseV1](t, f.do(t, "GET", "/v1/permissions", f.opTok, ""))

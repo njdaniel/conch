@@ -8145,6 +8145,35 @@ button.link {
   font-size: 0.95rem;
 }
 
+/* The first-owner setup card (Permissions V2 B1): in the lobby's banner
+   area, above the conversation, until the owner chooses. */
+.setup-card.setup-choice {
+  margin: var(--s2) var(--s4) 0;
+}
+
+.setup-choice h2,
+.setup-choice h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.setup-choice-option {
+  display: grid;
+  gap: var(--s1);
+}
+
+.setup-choice-option p {
+  margin: 0;
+}
+
+/* The Joining panel's "Who can invite" line (B1, design §4.3). */
+.who-can-invite {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s2);
+  align-items: baseline;
+}
+
 .setup-card .actions,
 .invites-list .actions {
   display: flex;

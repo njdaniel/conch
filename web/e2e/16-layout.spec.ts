@@ -2123,7 +2123,7 @@ for (const [size, options] of [
   test(`P2714 a password refusal is spaced from the invite-only line at ${size}`, async ({ meet, world }) => {
     const { page } = await meet(options);
     await page.goto(world.appUrl);
-    const inviteOnly = page.getByText('This server is invite-only.');
+    const inviteOnly = page.getByText('You need an invite link or an account to join.');
     await expect(inviteOnly).toBeVisible();
     if (size === '1215×900 desktop layout') await drawDesktopStrip(page);
     const signInForm = page.getByRole('region', { name: 'Sign in' });

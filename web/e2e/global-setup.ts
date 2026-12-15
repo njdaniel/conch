@@ -10,7 +10,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { loadWorld, repoRoot, safePath } from './world';
+import { permissionsResponseV1 } from '../src/schema/permission';
+import { call, loadWorld, ok, repoRoot, safePath, type World } from './world';
 
 export const webDir = resolve(repoRoot, 'web');
 
@@ -32,7 +33,20 @@ function must(what: string, result: ReturnType<typeof spawnSync>): void {
   }
 }
 
-export default function globalSetup(): void {
+// answerSetupChoice records the shared community's setup choice as open
+// (Permissions V2 B1, issue #2676): its operator was made by a script, which
+// leaves the choice pending, and an owner of a pending server is asked "What
+// can members do?" on every page. Open is today's defaults and changes no
+// cell, so the specs run on the server they always had; the card itself is
+// 96-setup-choice.spec.ts's, against servers of its own.
+async function answerSetupChoice(world: World): Promise<void> {
+  const doc = await ok(world, world.tokens.operator, 'GET', '/v1/permissions', permissionsResponseV1);
+  if (doc.setup_choice !== 'pending') return;
+  const put = await call(world, world.tokens.operator, 'PUT', '/v1/permissions/setup', { choice: 'open', revision: doc.revision });
+  if (put.status !== 200) throw new Error(`choosing open for the suite's community: ${String(put.status)} ${JSON.stringify(put.body)}`);
+}
+
+export default async function globalSetup(): Promise<void> {
   // The runner makes the root itself and refuses one that exists, so the
   // temporary directory holds the root as a child.
   const parent = mkdtempSync(join(tmpdir(), 'conch-web-e2e-'));
@@ -44,7 +58,7 @@ export default function globalSetup(): void {
   try {
     must('npm run build', spawnSync('npm', ['run', 'build'], { cwd: webDir, env: { ...process.env, PATH: safePath() }, encoding: 'utf8', timeout: 300_000 }));
     must('go run ./e2e/p3-local --keep --relax-invite-limits', spawnSync('go', ['run', './e2e/p3-local', '--keep', '--relax-invite-limits'], { cwd: repoRoot, env: runnerEnv(root), encoding: 'utf8', timeout: 600_000 }));
-    loadWorld();
+    await answerSetupChoice(loadWorld());
   } catch (err) {
     // Playwright does not run the teardown of a setup that threw, so this
     // removes what it made: the root through the runner, then the parent. If
