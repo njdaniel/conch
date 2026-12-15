@@ -1,14 +1,10 @@
 // Issue #1018 (Admin A6, ADR-014): the administration console and its Server
-// section, against the real server. The owner finds the setup card while the
-// permissions document is at its first revision, reads what Personal changes
-// and applies it; an operator who was not given change_server_settings sees
+// section, against the real server. The owner reads the Server section, which
+// offers no preset card on a server that reports its setup choice (Permissions
+// V2 B1, #2676); an operator who was not given change_server_settings sees
 // the Server writes disabled, with the reason; a member sees one line of what
-// they may do and no console.
-//
-// This runs after the other specs and is the only one that changes the
-// permissions document, so the setup card is there for it: if the revision
-// has moved the test says so rather than failing on a missing card. The
-// operator and the member are made here, with names of their own.
+// they may do and no console. The operator and the member are made here, with
+// names of their own.
 import type { BrowserContextOptions, Page } from '@playwright/test';
 import { createCredentialResponseV1, createPrincipalResponse, type CreateCredentialRequestV1, type CreatePrincipalRequest } from '../src/schema/credential';
 import { permissionsResponseV1 } from '../src/schema/permission';
@@ -44,39 +40,27 @@ const sizes: readonly (readonly [string, BrowserContextOptions, boolean])[] = [
   ['390×844', { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true }, true],
 ];
 
-test('A1018 at 1440×900 the owner reads what Personal changes in the setup card and applies it, and the card goes', async ({ meet, world }) => {
+// The preset card ("How will this server be used?") is for a server that
+// predates the setup choice. This one reports its choice (open, answered by
+// global-setup.ts), so the owner is never offered it: the first-owner card of
+// Permissions V2 B1 replaces it (96-setup-choice.spec.ts). The card's apply
+// path is unit-tested against such an older server (adminconsole.test.tsx).
+test('A1018 at 1440×900 the owner reads the Server section, which offers no preset card on a server that reports its setup choice', async ({ meet, world }) => {
   const before = await ok(world, world.tokens.operator, 'GET', '/v1/permissions', permissionsResponseV1);
-  expect(before.revision, `the permissions document is at revision ${String(before.revision)}, and the setup card is only there at revision 1; a spec before this one changed the permissions document`).toBe(1);
-  // The suite shares one server: whatever happens, put the document back on a
-  // preset that leaves members what they had, so a later spec does not inherit Personal.
-  try {
-    const { page } = await meet({ viewport: { width: 1440, height: 900 } });
-    await operatorIn(page, world, world.tokens.operator, 'operator');
-    await page.getByRole('button', { name: 'Settings' }).click();
-    const group = page.getByRole('group', { name: 'Server settings' });
-    await expect(group.getByText('Set on the server’s host')).toBeVisible();
-    // The name is text, not a field.
-    await expect(group.getByLabel(/server name/i)).toHaveCount(0);
-    const card = group.getByRole('region', { name: 'Set up this server' });
-    await expect(card.getByText('How will this server be used?')).toBeVisible();
-    await card.getByRole('button', { name: 'Personal server' }).click();
-    const ask = card.getByRole('group', { name: 'Apply Personal server' });
-    await expect(ask).toBeVisible();
-    // Asking changes nothing.
-    expect((await ok(world, world.tokens.operator, 'GET', '/v1/permissions', permissionsResponseV1)).revision).toBe(1);
-    await ask.getByRole('button', { name: 'Apply Personal server' }).click();
-    await expect(card).toHaveCount(0);
-    const after = await ok(world, world.tokens.operator, 'GET', '/v1/permissions', permissionsResponseV1);
-    expect(after.revision).toBeGreaterThan(1);
-    expect(after.preset).toBe('personal');
-    await expect(group.getByText(/Members see:/)).toBeVisible();
-    await expect(group.getByText(/Voice: on for members/)).toBeVisible();
-  } finally {
-    const current = await ok(world, world.tokens.operator, 'GET', '/v1/permissions', permissionsResponseV1);
-    const restored = await call(world, world.tokens.operator, 'PUT', '/v1/permissions', { revision: current.revision, preset: 'group' });
-    expect(restored.status, `restoring the group preset: ${JSON.stringify(restored.body)}`).toBeLessThan(300);
-    expect(restored.status).toBeGreaterThanOrEqual(200);
-  }
+  expect(before.setup_choice).toBe('open');
+  const { page } = await meet({ viewport: { width: 1440, height: 900 } });
+  await operatorIn(page, world, world.tokens.operator, 'operator');
+  await page.getByRole('button', { name: 'Settings' }).click();
+  const group = page.getByRole('group', { name: 'Server settings' });
+  await expect(group.getByText('Set on the server’s host')).toBeVisible();
+  // The name is text, not a field.
+  await expect(group.getByLabel(/server name/i)).toHaveCount(0);
+  await expect(group.getByText(/Members see:/)).toBeVisible();
+  await expect(group.getByText(/Voice: on for members/)).toBeVisible();
+  await expect(group.getByRole('region', { name: 'Set up this server' })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'What can members do?' })).toHaveCount(0);
+  // Reading changed nothing.
+  expect((await ok(world, world.tokens.operator, 'GET', '/v1/permissions', permissionsResponseV1)).revision).toBe(before.revision);
 });
 
 for (const [size, options, phone] of sizes) {

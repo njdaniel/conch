@@ -24,7 +24,7 @@ it('describes the password refusal and clears it when the operator disclosure op
   const onPassword = vi.fn();
   const props = { origin: 'https://chat.example.org', notice: null, onSubmit: vi.fn(), onPassword, onForget: vi.fn(), onJoined: vi.fn() };
   const { rerender } = render(<SignIn {...props} checking={false} line={line} />);
-  await screen.findByText('This server is invite-only.');
+  await screen.findByText('You need an invite link or an account to join.');
 
   const password = screen.getByLabelText('Password');
   const alert = screen.getByRole('alert');

@@ -107,6 +107,7 @@ import {
   inviteJoinersResponseV1,
   listInvitesResponseV2,
   permissionsResponseV1,
+  permissionsSetupRequestV1,
   previewResponseV1,
   putPermissionsRequestV1,
   invitePreviewRequestV1,
@@ -402,6 +403,8 @@ export const operations = {
   disableJoiners: op('POST', '/v1/invites/{id}/disable-joiners', 'bearer', { request: check(disableJoinersRequestV1), response: reply(disableJoinersResponseV1) }),
   getPermissions: op('GET', '/v1/permissions', 'bearer', { response: reply(permissionsResponseV1) }),
   putPermissions: op('PUT', '/v1/permissions', 'bearer', { request: check(putPermissionsRequestV1), response: reply(permissionsResponseV1) }),
+  // The owner's one setup choice (Permissions V2 B1): owner only, once.
+  putPermissionsSetup: op('PUT', '/v1/permissions/setup', 'bearer', { request: check(permissionsSetupRequestV1), response: reply(permissionsResponseV1) }),
   closeInvite: op('DELETE', '/v1/invites/{id}', 'bearer'),
   previewInvite: op('POST', '/v1/invites/preview', 'none', { request: check(invitePreviewRequestV1), response: reply(invitePreviewV1) }),
   redeemInvite: op('POST', '/v2/invites/redeem', 'none', { request: check(redeemInviteRequestV2), response: reply(redeemInviteResponseV1), renderer: false, credentials: token }),

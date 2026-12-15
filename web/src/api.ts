@@ -97,6 +97,7 @@ import {
   type InviteJoinerV1,
   type InviteV2,
   type PermissionsResponseV1,
+  type PermissionsSetupRequestV1,
   type PutPermissionsRequestV1,
 } from './schema/permission';
 import {
@@ -1311,6 +1312,15 @@ export function permissions(): Promise<ApiResult<PermissionsResponseV1>> {
 // carries the server's code, and for permission_denied the permission.
 export async function putPermissions(request: PutPermissionsRequestV1): Promise<InviteResult<PermissionsResponseV1>> {
   return readSent(await authedSend(call('putPermissions'), request), permissionsResponseV1);
+}
+
+// putPermissionsSetup records the owner's setup choice (PUT
+// /v1/permissions/setup, Permissions V2 B1): open or restricted, once, against
+// the revision that was read. Only an owner may, and only while the server's
+// choice is pending (409 setup_already_chosen after); it needs a recent proof
+// (reauth_required), as authedSend asks for. The answer is the document.
+export async function putPermissionsSetup(request: PermissionsSetupRequestV1): Promise<InviteResult<PermissionsResponseV1>> {
+  return readSent(await authedSend(call('putPermissionsSetup'), request), permissionsResponseV1);
 }
 
 // signOutPrincipalEverywhere revokes every credential of another person
