@@ -3,11 +3,12 @@
 // share ends and voice removal never change that layout by themselves. The
 // same machine supplies fake microphone, camera and screen devices through
 // the pinned LiveKit of voice-world.ts; these are not real-device tests.
-import type { Browser, BrowserContextOptions, Locator, Page } from '@playwright/test';
+import type { Browser, BrowserContextOptions, ConsoleMessage, Locator, Page, Response, Route } from '@playwright/test';
 import { secretLines, withoutJoinTokenInSocketRefusals, type BrowserLogEntry } from './console-lines';
 import { channelButton, drawDesktopStrip, expect, openChannel, showView, test } from './fixtures';
 import { enter, inbound as inboundStats, joinVoice, leave, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from './voice-world';
+import { voicePresenceV2Schema, type VoicePresenceV2 } from '../src/schema/voice';
 
 // A person is people.ts's Someone: its pages keep every peer connection (for
 // inbound and kept) and are watched.
@@ -89,6 +90,73 @@ async function openWorkspaceChannel(page: Page, name: string): Promise<void> {
   }
   await openChannel(page, name);
 }
+
+const conflictMessage = 'Failed to load resource: the server responded with a status of 409 (Conflict)';
+
+// A claim-scoped release can lose the race with room rotation (#2829).
+// Match the response and Chromium's own error at the retired claim's URL.
+// The caller starts and stops watching around the rotation. At most one
+// line can be excused, even if its text appears again.
+function watchRetiredShareRelease(page: Page, releaseUrl: string, lines: readonly string[]): () => Promise<number | undefined> {
+  const responses: Response[] = [];
+  const errors: number[] = [];
+  const onResponse = (response: Response) => {
+    if (response.url() === releaseUrl && response.status() === 409) responses.push(response);
+  };
+  const onConsole = (message: ConsoleMessage) => {
+    if (message.type() === 'error' && message.text() === conflictMessage &&
+        message.location().url === releaseUrl && message.args().length === 0) {
+      // The page watcher was attached first and already appended this line.
+      errors.push(lines.length - 1);
+    }
+  };
+  page.on('response', onResponse);
+  page.on('console', onConsole);
+  return async () => {
+    page.off('console', onConsole);
+    page.off('response', onResponse);
+    const [response] = responses;
+    if (responses.length !== 1 || response?.request().method() !== 'DELETE' || errors.length !== 1) return;
+    const body: unknown = await response.json().catch(() => null);
+    if (body !== null && typeof body === 'object' && 'code' in body && body.code === 'voice_share_stale') return errors[0];
+  };
+}
+
+test('only the browser conflict for the retired share release is allowed', async ({ page }) => {
+  const origin = 'http://call-workspace.test';
+  const path = '/v1/channels/voice-room/voice/share';
+  const retired = `${origin}${path}?started_at=2026-12-15T01%3A00%3A00Z`;
+  const current = `${origin}${path}?started_at=2026-12-15T01%3A00%3A01Z`;
+  const lines: string[] = [];
+  page.on('console', (message) => { lines.push(`${message.type()}: ${message.text()}`); });
+  await page.route(origin + '/', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
+  await page.goto(origin);
+
+  async function check(method: string, url: string, code: string, allowed: boolean): Promise<void> {
+    const respond = (route: Route) => route.fulfill({ status: 409, json: { code } });
+    await page.route(url, respond);
+    try {
+      const finish = watchRetiredShareRelease(page, retired, lines);
+      // An app log with the same text must still fail expectClean.
+      await page.evaluate((message) => { console.error(message); }, conflictMessage);
+      const before = lines.length;
+      const logged = page.waitForEvent('console', (message) => message.location().url === url && message.text() === conflictMessage);
+      await page.evaluate(async ({ url, method }) => {
+        const response = await fetch(url, { method });
+        await response.json();
+      }, { url, method });
+      await logged;
+      expect(await finish()).toBe(allowed ? before : undefined);
+    } finally {
+      await page.unroute(url, respond);
+    }
+  }
+
+  await check('DELETE', retired, 'voice_share_stale', true);
+  await check('POST', retired, 'voice_share_stale', false);
+  await check('DELETE', current, 'voice_share_stale', false);
+  await check('DELETE', retired, 'voice_no_session', false);
+});
 
 test.describe('the persistent call workspace', () => {
   let vw: VoiceWorld;
@@ -177,13 +245,14 @@ test.describe('the persistent call workspace', () => {
     await expect(button).toHaveAttribute('aria-pressed', String(on));
   }
 
-  async function expectClean(p: Person, renewalLog: readonly BrowserLogEntry[] = []): Promise<void> {
+  async function expectClean(p: Person, renewalLog: readonly BrowserLogEntry[] = [], retiredShareError?: number): Promise<void> {
     await p.watch.settled();
     const lines = withoutJoinTokenInSocketRefusals(p.watch.console, renewalLog, vw.livekitOrigin);
     expect(secretLines(lines, p.watch.browserLog, vw.secrets), 'a secret in the console').toEqual([]);
-    // Only lines whose token the shared matcher removed can skip the error check.
-    const errors = lines.filter((line, i) => line === p.watch.console[i] && /^(error|pageerror): /.test(line));
-    expect(errors, 'no console error').toEqual([]);
+    // Skip only a line whose token the shared matcher removed or the confirmed
+    // release of a retired share. Both still went through the secret check.
+    const errors = lines.filter((line, i) => i !== retiredShareError && line === p.watch.console[i] && /^(error|pageerror): /.test(line));
+    expect(errors, `${p.member.name} has no unexpected console error`).toEqual([]);
     expect(p.watch.console.filter((line) => /Content Security Policy|Refused to|[Pp]ermissions policy/.test(line))).toEqual([]);
     expect(p.watch.policy, 'Permissions-Policy reports').toEqual([]);
     expect(p.watch.failed, 'requests to conchd that failed').toEqual([]);
@@ -1518,6 +1587,19 @@ test.describe('the persistent call workspace', () => {
         await p.watch.settled();
         return { p, logFrom: p.watch.browserLog.length, tokensBefore: p.watch.conchdTokens.length };
       }));
+      // Stop sharing is available during resumption. If Alice still holds the
+      // old claim locally, releasing it can race conchd retiring the room.
+      // Allow the resulting 409 only for that claim, on Alice's page.
+      const voicePath = `/v1/channels/${encodeURIComponent(vw.channel)}/voice`;
+      const beforeDisable = await vw.api(a.member.token, 'GET', `${voicePath}?schema=${voicePresenceV2Schema}`);
+      expect(beforeDisable.status).toBe(200);
+      const { rooms } = JSON.parse(beforeDisable.text) as VoicePresenceV2;
+      const startedAt = rooms.flatMap((room) => room.participants)
+        .find((participant) => participant.principal_id === a.member.id)?.share_started_at;
+      if (startedAt === undefined) throw new Error("Alice's current share is missing before room rotation");
+      const releaseUrl = new URL(`${voicePath}/share`, vw.origin);
+      releaseUrl.searchParams.set('started_at', startedAt);
+      const retiredRelease = watchRetiredShareRelease(a.page, releaseUrl.href, a.watch.console);
       await vw.disable(dave);
       const renewed = await Promise.all(renewing.map(async ({ p, logFrom, tokensBefore }) => {
         await expect.poll(() => p.watch.conchdTokens.length, { timeout: 30_000 }).toBeGreaterThan(tokensBefore);
@@ -1530,11 +1612,15 @@ test.describe('the persistent call workspace', () => {
       await expect(call(d.page)).toHaveCount(0, { timeout: 30_000 });
       await expect(shareView(d.page)).toHaveCount(0);
       await voice(a.page).getByRole('button', { name: 'Stop sharing' }).click();
+      await expect(voice(a.page).getByRole('button', { name: 'Share screen', exact: true })).toBeEnabled();
+      await a.watch.settled();
+      const retiredShareError = await retiredRelease();
 
-      // 6. Every context stayed free of console, policy, request and secret
-      // failures. Dave's check ran before disablement, whose 401s are expected.
+      // 6. Check every context for unexpected console, policy, request and
+      // secret failures. Dave's check ran before disablement, whose 401s are
+      // expected.
       await expectClean(b);
-      for (const { p, log } of renewed) await expectClean(p, log);
+      for (const { p, log } of renewed) await expectClean(p, log, p === a ? retiredShareError : undefined);
     } finally {
       for (const p of people) await leave(p);
     }
