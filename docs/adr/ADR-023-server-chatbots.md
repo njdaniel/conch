@@ -1,11 +1,11 @@
 # ADR-023: Server chatbots as agent principals run by an external worker
 
-- **Status:** Proposed (revision 6). It is accepted when Nick merges the PR that moves it to `docs/adr/`. No child issue of #2915 starts before then, and the decisions in design §5 (N1–N17) are answered with it.
+- **Status:** Proposed. It is accepted when Nick merges the PR that adds it. Nick adopted the design's recommendations for every decision, N1–N17 (design §5), on 2026-12-15, in session ("accept the recommendations for N1–N17"). No child issue of #2915 starts before this ADR is accepted.
 - **Date:** 2026-12-14
 - **Decider:** Nick (Tier-H)
 - **Epic:** [#2915](https://github.com/njdaniel/conch/issues/2915)
-- **Design:** [docs/design/server-chatbots.md](../../design/server-chatbots.md). **Threat model:** [docs/design/server-chatbots-threat-model.md](../../design/server-chatbots-threat-model.md).
-- **Builds on:** ADR-000 D3, D4, D6 and D10; [ADR-001](../ADR-001-mcp-native-architecture.md); [ADR-002](../ADR-002-single-binary-sqlite.md); [ADR-021](../ADR-021-optional-translation-providers.md) (Proposed).
+- **Design:** [docs/design/server-chatbots.md](../design/server-chatbots.md). **Threat model:** [docs/design/server-chatbots-threat-model.md](../design/server-chatbots-threat-model.md).
+- **Builds on:** ADR-000 D3, D4, D6 and D10; [ADR-001](ADR-001-mcp-native-architecture.md); [ADR-002](ADR-002-single-binary-sqlite.md); [ADR-021](ADR-021-optional-translation-providers.md) (Proposed).
 - **Distinct from:** ADR-020 (Proposed, [#2583](https://github.com/njdaniel/conch/pull/2583)), personal assistant delegation.
 - **Amends:** nothing. It adds an optional client, compatible schema additions and server-side rules that apply only to agents an operator marks as bots.
 
@@ -69,7 +69,7 @@ Conch already has governed agent principals (D10), a reference runtime adapter (
 
 ## Consequences
 
-- **Nothing is built by this ADR.** It authorizes the phase-1 issues in [server-chatbots-issues.md](../../design/server-chatbots-issues.md).
+- **Nothing is built by this ADR.** It authorizes the phase-1 issues in [server-chatbots-issues.md](../design/server-chatbots-issues.md).
   - The schema additions go through `schema-change`.
   - SB2–SB5, SB9, SB10–SB12 and SB14 get a `security-reviewer` pass.
   - Hosted delivery stays closed in `conchd` until SB10.
