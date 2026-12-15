@@ -197,6 +197,38 @@ call goes on, but Join and Retry say "Restart Conch to finish the update".
 
 Your saved servers and sign-ins stay.
 
+### Staying up to date
+
+The app tells you when a newer release is out. It asks GitHub for the list of
+Conch releases 30 seconds after it starts, then about every six hours. When one
+is newer than this app, a notice says "Conch X is available" with a **Get
+Conch X** button. The button opens that release's page on GitHub in your
+browser; you download, verify and install it as above. The app downloads and
+installs nothing itself.
+
+- **After your server upgrades, update the desktop app to the same version.**
+  An app signs in only to the server releases it was built for. When the
+  release matching your server is on GitHub and newer than this app, the
+  notice says so and adds **Get Conch S for this server**. The paused server's
+  row leads with the same button. Without such a release, the button opens the
+  list of releases.
+- **It never offers an older release** than the one you run. To go back, see
+  [Downgrade](#downgrade).
+- **It waits during a call or a screen share.** The notice appears once
+  neither is on. **Not now** hides it until a newer release comes out.
+- **What is sent.** A plain request to `api.github.com`, with no account,
+  server or profile in it. GitHub sees your IP address and the time. Turn it
+  off in **Settings → Desktop app → Check for updates automatically**. Test
+  builds never check.
+- **If it cannot check** (no network, or GitHub's rate limit), it says nothing
+  and tries again later. It never claims you are up to date when it could not
+  check.
+- **What you are trusting.** The notice trusts GitHub and the Conch account
+  that publishes the releases, as visiting the page does, but it reaches every
+  running app: a release published from a stolen account would be advertised
+  within hours. Only the release page is opened, and you still verify and
+  install the file by hand.
+
 ## Downgrade
 
 Going back to an older version is **not tested and not supported**. Install a

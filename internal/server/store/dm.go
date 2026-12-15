@@ -648,27 +648,30 @@ func (s *Store) markDMRead(ctx context.Context, reader, convID, lastReadID int64
 			return err
 		}
 		lastReadID = min(lastReadID, newest)
-		if lastReadID > 0 {
-			if lastReadID < newest {
-				if err := dmMessageCursorTx(ctx, tx, convID, lastReadID); err != nil {
-					return err
-				}
+		if lastReadID > 0 && lastReadID < newest {
+			if err := dmMessageCursorTx(ctx, tx, convID, lastReadID); err != nil {
+				return err
 			}
-			res, err := tx.ExecContext(ctx, `INSERT INTO dm_read_marks (principal_id, conversation_id, last_read_id, updated_at)
-				VALUES (?, ?, ?, ?)
-				ON CONFLICT (principal_id, conversation_id) DO UPDATE SET
-				    updated_at = excluded.updated_at, last_read_id = excluded.last_read_id
-				WHERE excluded.last_read_id > dm_read_marks.last_read_id`,
-				reader, convID, lastReadID, now.UnixMilli())
-			if err != nil {
-				return fmt.Errorf("store: mark conversation %d read for principal %d: %w", convID, reader, err)
-			}
-			n, err := res.RowsAffected()
-			if err != nil {
-				return fmt.Errorf("store: mark conversation %d read for principal %d: %w", convID, reader, err)
-			}
-			changed = n != 0
 		}
+		before, err := dmReadMarkTx(ctx, tx, convID, reader)
+		if err != nil {
+			return err
+		}
+		// last_read_id and updated_at move only forward, together; a mark
+		// that never moved has updated_at 0, as no mark at all reads. read_at
+		// records every mark, even one in an empty or fully read
+		// conversation, and ends the reader's missed-call entries there
+		// (issue #2240, missedCallPendingSQL).
+		if _, err := tx.ExecContext(ctx, `INSERT INTO dm_read_marks (principal_id, conversation_id, last_read_id, updated_at, read_at)
+			VALUES (?1, ?2, ?3, CASE WHEN ?3 > 0 THEN ?4 ELSE 0 END, ?4)
+			ON CONFLICT (principal_id, conversation_id) DO UPDATE SET
+			    read_at = MAX(dm_read_marks.read_at, excluded.read_at),
+			    updated_at = CASE WHEN excluded.last_read_id > dm_read_marks.last_read_id THEN excluded.updated_at ELSE dm_read_marks.updated_at END,
+			    last_read_id = MAX(dm_read_marks.last_read_id, excluded.last_read_id)`,
+			reader, convID, lastReadID, now.UnixMilli()); err != nil {
+			return fmt.Errorf("store: mark conversation %d read for principal %d: %w", convID, reader, err)
+		}
+		changed = lastReadID > before.LastReadID
 		out, err = dmReadMarkTx(ctx, tx, convID, reader)
 		return err
 	})

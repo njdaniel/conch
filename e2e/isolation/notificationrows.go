@@ -306,7 +306,8 @@ func checkPendingFeedOfB(w *world, a api) error {
 }
 
 // checkPendingFeedV2OfB walks the mixed feed with previews enabled. Neither of
-// B's probers has received a DM, so only B's channel summaries may appear.
+// B's probers has received a DM or been rung, so only B's channel summaries
+// may appear, and no missed call.
 func checkPendingFeedV2OfB(w *world, a api) error {
 	if err := a.call(http.MethodPut, "/v1/notifications/preferences", allPreferences, nil); err != nil {
 		return err
@@ -337,6 +338,15 @@ func checkPendingFeedV2OfB(w *world, a api) error {
 		}
 		if err := page.CheckProgress(after); err != nil {
 			return err
+		}
+		// Missed calls (issue #2240) are their callee's alone: amy's ring to
+		// abe has run out by now (checkMissedCallA saw abe's entry), no
+		// prober of B's was ever rung, so none may appear here, and the
+		// attempt's id and its conversation are markers the leak scan above
+		// refuses anywhere in the body.
+		if len(page.MissedCalls) != 0 {
+			c := page.MissedCalls[0]
+			return fmt.Errorf("the pending feed holds a missed call (conversation %d, caller %d)", c.ConversationID, c.CallerID)
 		}
 		for _, s := range page.Summaries {
 			if s.Context.Kind == schema.MessageContextDirect {
