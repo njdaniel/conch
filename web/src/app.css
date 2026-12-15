@@ -9357,6 +9357,99 @@ button.reaction-chip[aria-disabled="true"] {
   margin: 0;
 }
 
+/* Keyboard shortcut sheet and region focus (issue #2721). */
+[data-shortcut-region]:focus-visible {
+  outline-offset: -2px;
+}
+
+.shortcuts-backdrop {
+  align-items: center;
+  padding: var(--s4);
+}
+
+.shortcuts-sheet {
+  width: min(32rem, 100%);
+  min-width: 0;
+  max-height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+/* The list scrolls under a fixed head; it is a tab stop so a keyboard can
+   scroll it. */
+.shortcuts-list {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.shortcuts-list:focus-visible {
+  outline-offset: -2px;
+}
+
+.shortcuts-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  padding: var(--s2) var(--s3);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.shortcuts-head h2 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+
+.shortcuts-head button {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.shortcuts-sheet section {
+  padding: var(--s3);
+}
+
+.shortcuts-sheet h3 {
+  margin: 0;
+  font-size: var(--small);
+  color: var(--muted);
+}
+
+.shortcuts-sheet dl,
+.shortcuts-sheet dd {
+  margin: 0;
+}
+
+.shortcuts-sheet dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  align-items: center;
+  gap: var(--s2);
+  box-sizing: border-box;
+  min-height: 44px;
+  padding-block: var(--s1);
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.shortcuts-sheet dd {
+  text-align: right;
+}
+
+.shortcuts-sheet kbd {
+  font-family: var(--mono);
+  font-size: var(--small);
+}
+
 /* Favorites, groups and their editor (issue #1493). */
 .channel-group-head {
   margin: var(--s3) 0 var(--s1) var(--s2);

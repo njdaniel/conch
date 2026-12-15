@@ -1882,6 +1882,25 @@ describe('talk-key capture', () => {
     expect(setTalkKey).not.toHaveBeenCalled();
   });
 
+  // Issue #2721: the key being chosen is not also a page shortcut. The page's
+  // shortcuts (F6, Ctrl+/, Ctrl+K) listen on the document: they never see it.
+  it.each([
+    ['F6', { key: 'F6', code: 'F6' }],
+    ['Ctrl+/', { key: '/', code: 'Slash', ctrlKey: true }],
+    ['Ctrl+K', { key: 'k', code: 'KeyK', ctrlKey: true }],
+  ])('keeps %s from the page shortcuts', (_name, init) => {
+    const page = vi.fn();
+    document.addEventListener('keydown', page);
+    try {
+      const { setTalkKey } = capturing();
+      fireEvent.keyDown(screen.getByRole('button', { name: 'Press a key or Mouse 4/5 (Escape cancels)' }), init);
+      expect(setTalkKey).toHaveBeenCalledWith(init.code);
+      expect(page).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener('keydown', page);
+    }
+  });
+
   it.each([
     ['Mouse4', 'Mouse 4'],
     ['Mouse5', 'Mouse 5'],
