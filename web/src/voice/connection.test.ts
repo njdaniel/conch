@@ -3780,6 +3780,265 @@ describe('the page hidden on a phone', () => {
   });
 });
 
+// The open microphone on a phone page hidden (issue #2877): muted at once,
+// and muted still when the page shows again, until the person unmutes.
+describe('the open microphone, the page hidden on a phone', () => {
+  async function speaking(t = setup()) {
+    await joined(t);
+    const room = t.rooms[0];
+    if (room === undefined) throw new Error('no room');
+    t.client.setMode('open');
+    room.levelNow = 0.5;
+    t.clock.advance(levelEvery);
+    await settle();
+    expect(t.client.snapshot().transmitting).toBe(true);
+    return { t, room };
+  }
+
+  it('is muted, and sending stops', async () => {
+    const { t, room } = await speaking();
+    t.client.muteHidden();
+    await settle();
+    expect(t.client.snapshot()).toMatchObject({ muted: true, mutedOnHide: true, talking: false, transmitting: false });
+    expect(room.sending.at(-1)).toBe(false);
+    expect(t.reports).toEqual(['started', 'stopped']);
+  });
+
+  it('stays muted when the page shows again, however loud: nothing unmutes it but the person', async () => {
+    const { t, room } = await speaking();
+    t.client.muteHidden();
+    await settle();
+    // The page shows again: nothing is called, and speech opens nothing.
+    room.levelNow = 1;
+    t.clock.advance(60_000);
+    await settle();
+    expect(t.client.snapshot()).toMatchObject({ muted: true, mutedOnHide: true, talking: false, transmitting: false });
+    expect(t.reports).toEqual(['started', 'stopped']);
+    // Unmute: the reason goes, and the open microphone hears again.
+    t.client.setMuted(false);
+    t.clock.advance(levelEvery);
+    await settle();
+    expect(t.client.snapshot()).toMatchObject({ muted: false, mutedOnHide: false, transmitting: true });
+  });
+
+  it('a person who mutes again owns the mute: the reason goes', async () => {
+    const { t } = await speaking();
+    t.client.muteHidden();
+    t.client.setMuted(true);
+    expect(t.client.snapshot()).toMatchObject({ muted: true, mutedOnHide: false });
+  });
+
+  it('already muted, gives no reason: the mute was the person\'s', async () => {
+    const t = await joined();
+    t.client.setMode('open');
+    t.client.setMuted(true);
+    t.client.muteHidden();
+    expect(t.client.snapshot()).toMatchObject({ muted: true, mutedOnHide: false });
+  });
+
+  it('in push to talk mutes nothing: lost shuts the gate there', async () => {
+    const t = await joined();
+    t.client.muteHidden();
+    expect(t.client.snapshot()).toMatchObject({ mode: 'ptt', muted: false, mutedOnHide: false });
+  });
+
+  it('out of voice mutes nothing; once the page shows again, the next join is not muted', async () => {
+    const t = setup();
+    t.client.setMode('open');
+    t.client.muteHidden();
+    expect(t.client.snapshot()).toMatchObject({ muted: false, mutedOnHide: false });
+    t.client.pageShown();
+    t.client.join('general');
+    await settle();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'connected', muted: false, mutedOnHide: false });
+  });
+
+  // Loud enough to open the gate, for long enough.
+  async function loud(t: ReturnType<typeof setup>, room: StubRoom | undefined) {
+    if (room === undefined) throw new Error('no room');
+    room.levelNow = 1;
+    t.clock.advance(levelEvery * 4);
+    await settle();
+  }
+  const mutedNothingSent = { phase: 'connected', muted: true, mutedOnHide: true, talking: false, transmitting: false };
+
+  it('a hide while a first join connects mutes', async () => {
+    const t = setup();
+    t.client.setMode('open');
+    t.client.join('general');
+    expect(t.client.snapshot().phase).toBe('connecting');
+    t.client.muteHidden();
+    await settle();
+    await loud(t, t.rooms[0]);
+    expect(t.client.snapshot()).toMatchObject(mutedNothingSent);
+    expect(t.rooms[0]?.sending).toEqual([]);
+  });
+
+  // The security review of #2885: listenOnly was left set by the stay
+  // before, until the next grant said otherwise.
+  it.each([
+    ['a viewer stay', (t: ReturnType<typeof setup>) => { t.client.join('general', { watchOnly: true, beside: true }); }, () => setup([okSession()])],
+    ['a listen-only stay', (t: ReturnType<typeof setup>) => { t.client.join('general'); }, () => setup([okSession(false), okSession()])],
+  ])('after %s, a hide while the next join connects mutes', async (_what, stay, make) => {
+    const t = make();
+    t.client.setMode('open');
+    stay(t);
+    await settle();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'connected', listenOnly: true });
+    await t.client.leave();
+    await settle();
+    t.client.join('general');
+    expect(t.client.snapshot()).toMatchObject({ phase: 'connecting', listenOnly: false });
+    t.client.muteHidden();
+    await settle();
+    await loud(t, t.rooms[1]);
+    expect(t.client.snapshot()).toMatchObject(mutedNothingSent);
+    expect(t.rooms[1]?.sending).toEqual([]);
+  });
+
+  it('after a viewer stay, a hide in the next join\'s retry wait mutes', async () => {
+    const t = setup([okSession(), okSession()], [], 0, false, (room, index) => { room.connectError = index === 1; });
+    t.client.setMode('open');
+    t.client.join('general', { watchOnly: true, beside: true });
+    await settle();
+    await t.client.leave();
+    await settle();
+    t.client.join('general');
+    await settle();
+    expect(t.client.snapshot().phase).toBe('unavailable');
+    t.client.muteHidden();
+    t.clock.advance(1000);
+    await settle();
+    await loud(t, t.rooms[2]);
+    expect(t.client.snapshot()).toMatchObject(mutedNothingSent);
+    expect(t.rooms[2]?.sending).toEqual([]);
+  });
+
+  // While the page stays hidden, whatever makes the open microphone live
+  // mutes it then.
+  it('a join that lands while the page is hidden is muted', async () => {
+    const t = setup();
+    t.client.setMode('open');
+    t.client.muteHidden();
+    t.client.join('general');
+    await settle();
+    await loud(t, t.rooms[0]);
+    expect(t.client.snapshot()).toMatchObject(mutedNothingSent);
+    expect(t.rooms[0]?.sending).toEqual([]);
+  });
+
+  it('push to talk set to the open microphone while hidden is muted; once shown, it is not', async () => {
+    const t = await joined();
+    t.client.muteHidden();
+    expect(t.client.snapshot()).toMatchObject({ muted: false, mutedOnHide: false });
+    t.client.setMode('open');
+    expect(t.client.snapshot()).toMatchObject({ muted: true, mutedOnHide: true });
+    t.client.setMuted(false);
+    t.client.setMode('ptt');
+    t.client.pageShown();
+    t.client.setMode('open');
+    expect(t.client.snapshot()).toMatchObject({ muted: false, mutedOnHide: false });
+  });
+
+  // A renewal makes a new connection; the hide that is over does not mute it.
+  it.each([
+    ['shown, then unmuted', true],
+    ['unmuted with no shown event: the click proves the page is in sight', false],
+  ])('a hide that is over does not mute a new connection: %s', async (_what, shown) => {
+    const { t } = await speaking(setup([okSession(), okSession()]));
+    t.client.muteHidden();
+    if (shown) t.client.pageShown();
+    t.client.setMuted(false);
+    t.rooms[0]?.events?.onDisconnected('room_deleted');
+    await settle();
+    t.clock.advance(1000);
+    await settle();
+    expect(t.rooms).toHaveLength(2);
+    await loud(t, t.rooms[1]);
+    expect(t.client.snapshot()).toMatchObject({ phase: 'connected', muted: false, mutedOnHide: false, transmitting: true });
+  });
+
+  it('Use microphone while hidden, from watch only, is muted', async () => {
+    const t = setup();
+    t.client.setMode('open');
+    t.client.join('general', { watchOnly: true });
+    await settle();
+    t.client.muteHidden();
+    expect(t.client.snapshot()).toMatchObject({ muted: false, watchOnly: true });
+    await t.client.useMicrophone();
+    await settle();
+    await loud(t, t.rooms[0]);
+    expect(t.client.snapshot()).toMatchObject({ ...mutedNothingSent, watchOnly: false });
+    expect(t.rooms[0]?.sending).toEqual([]);
+  });
+
+  it('in the desktop app mutes nothing', async () => {
+    const t = setup(undefined, undefined, 0, false, undefined, undefined, undefined, undefined, undefined, [], (order) => nativeCompanion(order).env);
+    const { t: same } = await speaking(t);
+    same.client.muteHidden();
+    await settle();
+    expect(same.client.snapshot()).toMatchObject({ muted: false, mutedOnHide: false, transmitting: true });
+  });
+
+  it('in the wait before a retry is muted, and the rejoin publishes nothing', async () => {
+    const { t } = await speaking(setup([okSession(), okSession()]));
+    t.rooms[0]?.events?.onDisconnected('lost');
+    expect(t.client.snapshot().phase).toBe('unavailable');
+    t.client.muteHidden();
+    t.clock.advance(1000);
+    await settle();
+    const room = t.rooms[1];
+    if (room === undefined) throw new Error('no second room');
+    room.levelNow = 1;
+    t.clock.advance(levelEvery * 4);
+    await settle();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'connected', muted: true, mutedOnHide: true, transmitting: false });
+    expect(room.sending).toEqual([]);
+  });
+
+  it('while the SDK reconnects is muted, and stays muted once it is back', async () => {
+    const { t, room } = await speaking();
+    room.events?.onReconnecting();
+    t.client.muteHidden();
+    room.events?.onReconnected();
+    room.levelNow = 1;
+    t.clock.advance(levelEvery * 4);
+    await settle();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'connected', muted: true, mutedOnHide: true, transmitting: false });
+    expect(room.sending.at(-1)).toBe(false);
+  });
+
+  it('stays muted, with its reason, through a leave and a rejoin', async () => {
+    const { t } = await speaking(setup([okSession(), okSession()]));
+    t.client.muteHidden();
+    await t.client.leave();
+    await settle();
+    t.client.join('general');
+    await settle();
+    const room = t.rooms[1];
+    if (room === undefined) throw new Error('no second room');
+    room.levelNow = 1;
+    t.clock.advance(levelEvery * 4);
+    await settle();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'connected', muted: true, mutedOnHide: true, transmitting: false });
+    expect(room.sending).toEqual([]);
+  });
+
+  it.each([
+    ['listen only', (t: ReturnType<typeof setup>) => { t.client.join('general'); }, () => setup([okSession(false)])],
+    ['watch only', (t: ReturnType<typeof setup>) => { t.client.join('general', { watchOnly: true }); }, () => setup()],
+    ['the viewer', (t: ReturnType<typeof setup>) => { t.client.join('general', { watchOnly: true, beside: true }); }, () => setup()],
+  ])('%s, with no microphone, mutes nothing', async (_what, join, make) => {
+    const t = make();
+    t.client.setMode('open');
+    join(t);
+    await settle();
+    expect(t.client.snapshot().phase).toBe('connected');
+    t.client.muteHidden();
+    expect(t.client.snapshot()).toMatchObject({ muted: false, mutedOnHide: false });
+  });
+});
+
 describe('the video shown here', () => {
   it('is told to every room, and to the next connection as it was left', async () => {
     const t = setup([okSession(), okSession()]);
