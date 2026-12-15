@@ -72,7 +72,8 @@ type RequestCredential struct {
 	// IdleBounded says it has an idle bound, which a REST request moves
 	// (NoteGuestUse): a guest's, or an operator's browser session.
 	IdleBounded bool
-	// Kept is a desktop operator sign-in whose idle clock moves here.
+	// Kept is a kept operator sign-in (desktop or Android) whose idle clock
+	// moves here, within the bounds stored on its row at mint.
 	Kept bool
 	// RecentAuthUntil is its recent-auth proof as it was read, nil when it
 	// has none.

@@ -251,10 +251,10 @@ type PendingLogin struct {
 // operator has a confirmed second factor: an operator whose setup is
 // incomplete gets ErrLoginStale, never a challenge. Nothing is audited here:
 // the sign-in is audited when the second factor completes it.
-func (s *Store) CreatePendingLogin(ctx context.Context, in LoginIssue, addressKey string, now time.Time, keepDeviceName ...string) (PendingLogin, error) {
-	var device string
-	if len(keepDeviceName) != 0 {
-		device = keepDeviceName[0]
+func (s *Store) CreatePendingLogin(ctx context.Context, in LoginIssue, addressKey string, now time.Time, keepSignIn ...KeepSignIn) (PendingLogin, error) {
+	var keep KeepSignIn
+	if len(keepSignIn) != 0 {
+		keep = keepSignIn[0]
 	}
 	now = now.Truncate(time.Millisecond)
 	challenge, err := newOpaqueSecret(schema.PendingLoginPrefix, schema.PendingLoginRandomBytes)
@@ -276,9 +276,9 @@ func (s *Store) CreatePendingLogin(ctx context.Context, in LoginIssue, addressKe
 			return ErrLoginStale
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO pending_logins (challenge_hash, principal_id, address_key, auth_generation, created_at, expires_at, keep_device_name)
-			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			hashCredentialToken(challenge), in.PrincipalID, addressKey, in.AuthGeneration, now.UnixMilli(), exp.UnixMilli(), device); err != nil {
+			`INSERT INTO pending_logins (challenge_hash, principal_id, address_key, auth_generation, created_at, expires_at, keep_client, keep_device_name)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			hashCredentialToken(challenge), in.PrincipalID, addressKey, in.AuthGeneration, now.UnixMilli(), exp.UnixMilli(), keep.Client, keep.Device); err != nil {
 			return fmt.Errorf("store: pending login: %w", err)
 		}
 		return nil

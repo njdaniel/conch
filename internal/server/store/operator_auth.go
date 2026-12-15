@@ -178,9 +178,10 @@ type TOTPLogin struct {
 	ChallengeHash  string
 	AddressMatches bool
 	Check          TOTPCheck
-	// KeepDeviceName is set only for an explicit desktop opt-in. It can
-	// supply or override the opt-in recorded with the pending login.
-	KeepDeviceName    string
+	// Keep is set only for an explicit opt-in from a client that may keep a
+	// sign-in. It can supply or override the opt-in recorded with the
+	// pending login.
+	Keep              KeepSignIn
 	DisableKeepSignIn bool
 }
 
@@ -200,8 +201,10 @@ type TOTPLogin struct {
 // credential_created are audited; the proof is part of the login, not a
 // reauth.
 //
-// If the desktop opted in and the startup policy permits it, the operator
-// gets a kept sign-in instead, with no recent-auth proof.
+// If the desktop or the Android app opted in and the startup policy permits
+// it, the operator gets a kept sign-in instead, with the client's bounds
+// (schema.KeptSignInLifetimes) and no recent-auth proof; its
+// credential_created row names the client and the device.
 //
 // A wrong address or code counts as one of the challenge's attempts and is
 // committed as such (the challenge is spent at the last one), then answered
@@ -225,11 +228,11 @@ func (s *Store) CompleteTOTPLogin(ctx context.Context, in TOTPLogin, now time.Ti
 			id, principalID, generation, expiresAt int64
 			attempts                               int
 			spent                                  sql.NullInt64
-			keepDevice                             string
+			keep                                   KeepSignIn
 		)
 		switch err := tx.QueryRowContext(ctx,
-			"SELECT id, principal_id, auth_generation, expires_at, attempts, spent_at, keep_device_name FROM pending_logins WHERE challenge_hash = ?",
-			in.ChallengeHash).Scan(&id, &principalID, &generation, &expiresAt, &attempts, &spent, &keepDevice); {
+			"SELECT id, principal_id, auth_generation, expires_at, attempts, spent_at, keep_client, keep_device_name FROM pending_logins WHERE challenge_hash = ?",
+			in.ChallengeHash).Scan(&id, &principalID, &generation, &expiresAt, &attempts, &spent, &keep.Client, &keep.Device); {
 		case errors.Is(err, sql.ErrNoRows):
 			return ErrChallengeInvalid
 		case err != nil:
@@ -282,10 +285,17 @@ func (s *Store) CompleteTOTPLogin(ctx context.Context, in TOTPLogin, now time.Ti
 		} else if n != 1 {
 			return ErrChallengeInvalid
 		}
-		if in.KeepDeviceName != "" {
-			keepDevice = in.KeepDeviceName
+		// The code step's opt-in replaces the password step's, but two steps
+		// that name different keeping clients are not one device's opt-in:
+		// they get the ordinary session (fail closed, security review).
+		if in.Keep != (KeepSignIn{}) {
+			if keep != (KeepSignIn{}) && keep.Client != in.Keep.Client {
+				keep = KeepSignIn{}
+			} else {
+				keep = in.Keep
+			}
 		}
-		cred, err := completeOperatorSessionTx(ctx, tx, principalID, token, keepDevice, in.DisableKeepSignIn, now)
+		cred, err := completeOperatorSessionTx(ctx, tx, principalID, token, keep, in.DisableKeepSignIn, now)
 		if err != nil {
 			return err
 		}
@@ -294,7 +304,11 @@ func (s *Store) CompleteTOTPLogin(ctx context.Context, in TOTPLogin, now time.Ti
 		if err := appendAuditEventTx(ctx, tx, actor, AuditLogin, actor, fmt.Sprintf("credential=%d", cred.ID), now); err != nil {
 			return err
 		}
-		return appendAuditEventTx(ctx, tx, actor, "credential_created", actor, credentialDetail(cred.ID, cred.Label), now)
+		detail := credentialDetail(cred.ID, cred.Label)
+		if cred.Kept != nil && *cred.Kept {
+			detail = keptMintDetail(cred.ID, keep.Client, cred.DeviceName)
+		}
+		return appendAuditEventTx(ctx, tx, actor, "credential_created", actor, detail, now)
 	})
 	switch {
 	case err != nil:
