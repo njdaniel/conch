@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  askForMemberLink,
+  claimMemberLink,
+  memberLinkRequests,
   changePassword,
   dmRequest,
   dmTransport,
@@ -1025,6 +1028,94 @@ describe('invites', () => {
       failure: 'invalid',
       code: 'invite_allowance_exceeded',
       message: 'you already have as many open personal invites as you may',
+    });
+  });
+
+  // Permissions V2 B2b (issue #2949): asking for a member link, reading one's
+  // requests, and claiming the approved one, whose answer holds the code.
+  describe('member link requests', () => {
+    const stamp = '2026-10-14T00:00:00Z';
+    const request = {
+      id: 8,
+      approval_id: 31,
+      requester_id: 2,
+      requester_name: 'ada',
+      channel_id: 4,
+      max_uses: 2,
+      expires_in_seconds: 86400,
+      state: 'pending',
+      created_at: stamp,
+    };
+    const invite = { id: 9, kind: 'member', created_by: 2, created_by_name: 'ada', created_at: stamp, uses: 0, joiners: 0, credential_lifetime_seconds: 60 };
+
+    it('asks with the body given, and answers the request it made', async () => {
+      await signedInFrom(window.localStorage, memberToken);
+      const calls = serve(() => json(request, 201));
+      expect(await askForMemberLink({ note: 'for my sister', max_uses: 2, expires_in_seconds: 86400 })).toEqual({ ok: true, value: request });
+      expect(calls).toEqual([{ path: '/v2/invites/requests', method: 'POST', auth: `Bearer ${memberToken}` }]);
+      const [, init] = vi.mocked(fetch).mock.calls[0] ?? [];
+      expect(JSON.parse(init?.body as string)).toEqual({ note: 'for my sister', max_uses: 2, expires_in_seconds: 86400 });
+    });
+
+    it.each(['link_requests_off', 'link_request_not_needed', 'link_request_open', 'channel_archived', 'invalid_request'])(
+      'answers a refusal %s with its code',
+      async (code) => {
+        await signedInFrom(window.localStorage, memberToken);
+        serve(() => json({ code, message: 'no' }, 409));
+        expect(await askForMemberLink({})).toEqual({ ok: false, failure: 'invalid', code, message: 'no' });
+      },
+    );
+
+    it('reads the list and whether requests are on, and refuses a malformed one', async () => {
+      await signedInFrom(window.localStorage, memberToken);
+      const calls = serve(() => json({ requests: [request], requests_on: true }));
+      expect(await memberLinkRequests()).toEqual({ ok: true, value: { requests: [request], requests_on: true } });
+      expect(calls).toEqual([{ path: '/v2/invites/requests', method: 'GET', auth: `Bearer ${memberToken}` }]);
+      serve(() => json({ requests: [request] }));
+      expect(await memberLinkRequests()).toEqual({ ok: false, failure: 'invalid' });
+    });
+
+    it('keeps a state this bundle does not know, by its name', async () => {
+      await signedInFrom(window.localStorage, memberToken);
+      serve(() => json({ requests: [{ ...request, state: 'paused_by_aliens' }], requests_on: true }));
+      const result = await memberLinkRequests();
+      expect(result.ok && result.value.requests[0]?.state).toBe('paused_by_aliens');
+    });
+
+    it('claims by id with no body, and hands back the code in the answer only', async () => {
+      await signedInFrom(window.localStorage, memberToken);
+      const claimed = { request: { ...request, state: 'claimed', invite_id: 9 }, invite, code: 'conch_inv_secret' };
+      const calls = serve(() => json(claimed));
+      expect(await claimMemberLink(8)).toEqual({ ok: true, value: claimed });
+      expect(calls).toEqual([{ path: '/v2/invites/requests/8/claim', method: 'POST', auth: `Bearer ${memberToken}` }]);
+      const [, init] = vi.mocked(fetch).mock.calls[0] ?? [];
+      expect(init?.body).toBeUndefined();
+      // Nothing is kept of it: no storage holds the code.
+      for (const storage of [window.localStorage, window.sessionStorage]) {
+        for (let i = 0; i < storage.length; i++) expect(storage.getItem(storage.key(i) ?? '')).not.toContain('conch_inv_secret');
+      }
+    });
+
+    it.each([
+      [404, 'link_request_not_found'],
+      [409, 'approval_not_approved'],
+      [409, 'approval_run_window_passed'],
+      [409, 'approval_already_run'],
+      [403, 'invite_not_allowed'],
+      [403, 'invite_allowance_exceeded'],
+      [403, 'invites_paused'],
+    ])('answers a claim refused %i %s with its code', async (status, code) => {
+      await signedInFrom(window.localStorage, memberToken);
+      serve(() => json({ code, message: 'no' }, status));
+      expect(await claimMemberLink(8)).toEqual({ ok: false, failure: 'invalid', code, message: 'no' });
+    });
+
+    it('answers no reply as network, and a malformed claim as invalid', async () => {
+      await signedInFrom(window.localStorage, memberToken);
+      serve(() => Promise.reject(new Error('offline')));
+      expect(await claimMemberLink(8)).toEqual({ ok: false, failure: 'network' });
+      serve(() => json({ code: 'conch_inv_secret' }));
+      expect(await claimMemberLink(8)).toEqual({ ok: false, failure: 'invalid' });
     });
   });
 

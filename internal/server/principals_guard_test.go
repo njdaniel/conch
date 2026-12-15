@@ -182,6 +182,8 @@ var principalReads = []principalRead{
 	{"store/invites.go", "Store.invitedBy", 1, readOperatorOrMaker},
 	{"store/invites.go", "usableInviteTx", 1, readOperatorOrMaker},
 	{"store/invites_v2.go", "Store.CreateMemberLink", 1, readOperatorOrMaker},
+	// The requester's own new link, read back after the claim (issue #2949).
+	{"store/member_link_requests.go", "Store.ClaimMemberLinkRequest", 1, readOperatorOrMaker},
 	{"store/invites_v2.go", "Store.ListMemberLinks", 1, readOperatorOrMaker},
 	{"store/invites_v2.go", "inviteJoinersTx", 1, readOperatorOrMaker},
 	{"store/manifests.go", "Store.CountAgentsWithoutManifest", 1, readOperatorOrMaker},

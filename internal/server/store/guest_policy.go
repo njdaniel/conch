@@ -57,7 +57,7 @@ const (
 // stored: open_joining reads from open_signup, join_voice reads true, and the
 // open channels are the default channels.
 var joinSettingKeys = []string{settingOpenSignup, settingMemberLinkDefaultExpirySeconds, settingGuestsEnabled, settingJoiningPaused,
-	settingMaxGuests, settingMaxGuestsPerAddress, settingGuestIdleSeconds, settingGuestAbsoluteSeconds}
+	settingMaxGuests, settingMaxGuestsPerAddress, settingGuestIdleSeconds, settingGuestAbsoluteSeconds, settingLinkRequestChannel}
 
 // Audit actions of the entry policy (design §7.3). None carries a client
 // address, a token or a code.
@@ -291,6 +291,12 @@ func joinSettingsTx(ctx context.Context, tx execer) (schema.JoinSettingsV1, erro
 			readInt(v, &out.GuestIdleSeconds)
 		case settingGuestAbsoluteSeconds:
 			readInt(v, &out.GuestAbsoluteSeconds)
+		case settingLinkRequestChannel:
+			// A value that is not a positive id names no channel: requests
+			// stay off (linkRequestChannelTx reads it the same way).
+			if id, err := strconv.ParseInt(v, 10, 64); err == nil && id > 0 {
+				out.LinkRequestChannelID = &id
+			}
 		}
 	}
 	err = rows.Err()
@@ -581,6 +587,15 @@ func (s *Store) PutJoinSettings(ctx context.Context, actor string, actorID int64
 		}
 		if err := refreshOpenChannelsListerTx(ctx, tx, actorID, nextIDs); err != nil {
 			return err
+		}
+
+		// The link-request channel (issue #2949): named only behind the
+		// decider check, audited as link_request_channel_set, and not part
+		// of join_settings_changed.
+		if req.LinkRequestChannelID != nil {
+			if err := setLinkRequestChannelTx(ctx, tx, actor, actorID, *req.LinkRequestChannelID, now); err != nil {
+				return err
+			}
 		}
 
 		c, n := cur.Settings, next

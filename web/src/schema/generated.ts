@@ -4323,6 +4323,7 @@ export interface JoinSettingsV1 {
   other_open_channels?: number;
   open_signup?: boolean;
   member_link_default_expiry_seconds?: number;
+  link_request_channel_id?: number;
 }
 
 export const joinSettingsV1 = object<JoinSettingsV1>({
@@ -4338,6 +4339,7 @@ export const joinSettingsV1 = object<JoinSettingsV1>({
   other_open_channels: optional(int),
   open_signup: optional(bool),
   member_link_default_expiry_seconds: optional(int),
+  link_request_channel_id: optional(int),
 });
 
 // schema.PutJoinSettingsRequestV1
@@ -4353,6 +4355,7 @@ export interface PutJoinSettingsRequestV1 {
   open_channels?: string[];
   open_signup?: boolean;
   member_link_default_expiry_seconds?: number;
+  link_request_channel_id?: number;
 }
 
 export const putJoinSettingsRequestV1 = object<PutJoinSettingsRequestV1>({
@@ -4367,6 +4370,7 @@ export const putJoinSettingsRequestV1 = object<PutJoinSettingsRequestV1>({
   open_channels: optional(array(str)),
   open_signup: optional(bool),
   member_link_default_expiry_seconds: optional(int),
+  link_request_channel_id: optional(int),
 });
 
 // schema.JoinWarning: closed on the server and client-tolerant, so a value this
@@ -5568,6 +5572,8 @@ export interface InviteV2 {
   other_channels?: number;
   credential_lifetime_seconds: number;
   legacy?: boolean;
+  approved_by?: number;
+  request_id?: number;
 }
 
 export const inviteV2 = object<InviteV2>({
@@ -5586,6 +5592,8 @@ export const inviteV2 = object<InviteV2>({
   other_channels: optional(int),
   credential_lifetime_seconds: int,
   legacy: optional(bool),
+  approved_by: optional(int),
+  request_id: optional(int),
 });
 
 // schema.CreateInviteRequestV2
@@ -5644,6 +5652,104 @@ export const invitePreviewV2 = object<InvitePreviewV2>({
   channels: array(str),
   expires_at: optional(timestamp),
   join: joinOptionsV1,
+});
+
+// schema.CreateMemberLinkRequestRequestV1
+export interface CreateMemberLinkRequestRequestV1 {
+  note?: string;
+  max_uses?: number;
+  expires_in_seconds?: number;
+}
+
+export const createMemberLinkRequestRequestV1 = object<CreateMemberLinkRequestRequestV1>({
+  note: optional(str),
+  max_uses: optional(int),
+  expires_in_seconds: optional(int),
+});
+
+// schema.MemberLinkRequestState: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownMemberLinkRequestState is the known ones.
+export type KnownMemberLinkRequestState =
+  | 'pending'
+  | 'approved'
+  | 'refused'
+  | 'expired'
+  | 'claimed';
+export type MemberLinkRequestState = KnownMemberLinkRequestState | (string & {});
+
+export const memberLinkRequestState = tolerant<KnownMemberLinkRequestState>({
+  pending: true,
+  approved: true,
+  refused: true,
+  expired: true,
+  claimed: true,
+});
+
+// schema.MemberLinkRequestV1
+export interface MemberLinkRequestV1 {
+  id: number;
+  approval_id: number;
+  requester_id: number;
+  requester_name: string;
+  channel_id: number;
+  note?: string;
+  max_uses: number;
+  expires_in_seconds: number;
+  state: MemberLinkRequestState;
+  created_at: string;
+  approved_by?: number;
+  claim_by?: string;
+  claimed_at?: string;
+  invite_id?: number;
+  requester_braked?: boolean;
+  braked_by?: number;
+  braked_by_name?: string;
+  braked_at?: string;
+}
+
+export const memberLinkRequestV1 = object<MemberLinkRequestV1>({
+  id: int,
+  approval_id: int,
+  requester_id: int,
+  requester_name: str,
+  channel_id: int,
+  note: optional(str),
+  max_uses: int,
+  expires_in_seconds: int,
+  state: memberLinkRequestState,
+  created_at: timestamp,
+  approved_by: optional(int),
+  claim_by: optional(timestamp),
+  claimed_at: optional(timestamp),
+  invite_id: optional(int),
+  requester_braked: optional(bool),
+  braked_by: optional(int),
+  braked_by_name: optional(str),
+  braked_at: optional(timestamp),
+});
+
+// schema.MemberLinkRequestListV1
+export interface MemberLinkRequestListV1 {
+  requests: MemberLinkRequestV1[];
+  requests_on: boolean;
+}
+
+export const memberLinkRequestListV1 = object<MemberLinkRequestListV1>({
+  requests: array(memberLinkRequestV1),
+  requests_on: bool,
+});
+
+// schema.ClaimMemberLinkRequestResponseV1
+export interface ClaimMemberLinkRequestResponseV1 {
+  request: MemberLinkRequestV1;
+  invite: InviteV2;
+  code: string;
+}
+
+export const claimMemberLinkRequestResponseV1 = object<ClaimMemberLinkRequestResponseV1>({
+  request: memberLinkRequestV1,
+  invite: inviteV2,
+  code: str,
 });
 
 // schema.ServerMemberV1

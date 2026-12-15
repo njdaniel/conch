@@ -212,9 +212,17 @@ type inviteRow struct {
 	creatorHuman bool
 	creatorMay   bool
 	creatorVoice bool
+	// approvedBy and requestID are set on a link minted from an approved
+	// member link request (migration 75, issue #2949): the approver, whose
+	// authority the link stands on, and the request. NULL on every other
+	// link.
+	approvedBy sql.NullInt64
+	requestID  sql.NullInt64
 	// maker is what the maker holds now, read by loadMakerTx; zero (holding
-	// nothing) until it is loaded.
-	maker makerRights
+	// nothing) until it is loaded. approver is what approvedBy holds now,
+	// loaded with it for a requested link.
+	maker    makerRights
+	approver makerRights
 }
 
 // makerRights is what an invite's maker holds now, by permission (ADR-014
@@ -264,26 +272,36 @@ func makerRightsTx(ctx context.Context, tx execer, principalID int64, standing b
 	}, nil
 }
 
-// loadMakerTx fills r.maker from the maker as it is now.
+// loadMakerTx fills r.maker from the maker as it is now, and r.approver from
+// the approver of a requested link.
 func (r *inviteRow) loadMakerTx(ctx context.Context, tx execer) error {
 	m, err := makerRightsTx(ctx, tx, r.createdBy, true)
 	if err != nil {
 		return fmt.Errorf("store: invite maker rights: %w", err)
 	}
 	r.maker = m
+	if r.approvedBy.Valid {
+		a, err := makerRightsTx(ctx, tx, r.approvedBy.Int64, true)
+		if err != nil {
+			return fmt.Errorf("store: invite approver rights: %w", err)
+		}
+		r.approver = a
+	}
 	return nil
 }
 
 const inviteColumns = `i.id, i.kind, i.code_hash, i.created_by, i.created_at, i.expires_at, i.max_uses, i.uses,
 	i.closed_at, i.voice, i.may_invite, i.credential_lifetime_ms, i.join_as, i.link,
-	p.name, p.disabled_at IS NOT NULL, p.kind = 'human', p.may_invite, p.voice_allowed`
+	p.name, p.disabled_at IS NOT NULL, p.kind = 'human', p.may_invite, p.voice_allowed,
+	i.approved_by, i.request_id`
 
 func scanInvite(row interface{ Scan(...any) error }) (inviteRow, error) {
 	var r inviteRow
 	var kind, joinAs string
 	err := row.Scan(&r.id, &kind, &r.codeHash, &r.createdBy, &r.createdAt, &r.expiresAt, &r.maxUses, &r.uses,
 		&r.closedAt, &r.voice, &r.mayInvite, &r.lifetimeMs, &joinAs, &r.link,
-		&r.creatorName, &r.creatorOff, &r.creatorHuman, &r.creatorMay, &r.creatorVoice)
+		&r.creatorName, &r.creatorOff, &r.creatorHuman, &r.creatorMay, &r.creatorVoice,
+		&r.approvedBy, &r.requestID)
 	r.kind = schema.InviteKind(kind)
 	r.joinAs = schema.InviteJoinMode(joinAs)
 	return r, err
@@ -316,6 +334,17 @@ func (r inviteRow) makerStillAllowed() bool {
 	// hold nothing (principalHolds), so their links stay suspended.
 	if r.creatorOff {
 		return false
+	}
+	// A link minted from an approved member link request (issue #2949,
+	// permissions-v2 §3.2) stands on its approver's authority: the approver
+	// holds manage_members now, or is an owner, and its maker, the
+	// requester, is still a person. The requester's make_member_links,
+	// which they asked because they lacked, is not asked; their brake,
+	// disable or demotion closes the link as it closes any member link of
+	// theirs. An older binary reads no approved_by and asks the requester's
+	// make_member_links, which refuses the link (§9 B2: fail closed).
+	if r.link == linkMember && r.approvedBy.Valid {
+		return r.creatorHuman && r.approver.members
 	}
 	// A member link, like a personal invite, stands behind make_member_links:
 	// held by a member only with the may_invite brake on, and never by an

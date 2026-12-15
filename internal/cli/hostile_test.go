@@ -187,6 +187,9 @@ func walkCases(t *testing.T) []walkCase {
 		{key: "nets add", quietWhenOK: true, args: func(u, _ string) []string { return []string{"nets", "add", "--server", u, "general", "alpha", "9"} }},
 		{key: "nets remove", quietWhenOK: true, args: func(u, _ string) []string { return []string{"nets", "remove", "--server", u, "general", "alpha", "9"} }},
 		// The community model (ADR-013, issue #994).
+		{key: "invites request", ownWords: true, args: func(u, _ string) []string { return []string{"invites", "request", "--server", u} }},
+		{key: "invites requests", ownWords: true, args: func(u, _ string) []string { return []string{"invites", "requests", "--server", u} }},
+		{key: "invites claim", ownWords: true, args: func(u, _ string) []string { return []string{"invites", "claim", "--server", u, "9"} }},
 		{key: "channels list", ownWords: true, args: func(u, _ string) []string { return []string{"channels", "list", "--server", u} }},
 		{key: "channels list", ownWords: true, args: func(u, _ string) []string { return []string{"channels", "list", "--server", u, "--all"} }},
 		{key: "channels list", args: func(u, _ string) []string { return []string{"channels", "list", "--server", u, "--preview-as", "9"} }},
@@ -412,7 +415,7 @@ func usageCommands(t *testing.T) []string {
 		fields := strings.Fields(rest)
 		key := fields[0]
 		switch key {
-		case "nets", "voice", "audit", "approvals", "join", "account", "password", "device-link", "channels", "dm", "avatar":
+		case "nets", "voice", "audit", "approvals", "join", "account", "password", "device-link", "channels", "dm", "avatar", "invites":
 			key += " " + fields[1]
 		case "admin":
 			key += " " + fields[1]
@@ -748,6 +751,16 @@ func hostileServer(t *testing.T, ok, whoamiOK bool) *httptest.Server {
 				ID: 3, Kind: schema.InviteKindV2(hostile), CreatedBy: 42, CreatedByName: hostile, CreatedAt: ts, ExpiresAt: &ts,
 				LandingChannels: []schema.InviteChannelV1{{ID: 1, Name: hostile}}, Channels: []schema.InviteChannelV1{{ID: 2, Name: hostile}},
 			}}})
+		case "POST /v2/invites/requests":
+			write(w, http.StatusCreated, hostileLinkRequest(ts))
+		case "GET /v2/invites/requests":
+			write(w, http.StatusOK, schema.MemberLinkRequestListV1{RequestsOn: true, Requests: []schema.MemberLinkRequestV1{hostileLinkRequest(ts)}})
+		case "POST /v2/invites/requests/9/claim":
+			write(w, http.StatusOK, schema.ClaimMemberLinkRequestResponseV1{
+				Request: hostileLinkRequest(ts),
+				Invite:  schema.InviteV2{ID: 3, Kind: schema.InviteKindV2(hostile), CreatedBy: 42, CreatedByName: hostile, CreatedAt: ts, ExpiresAt: &ts},
+				Code:    schema.InviteCodePrefix + strings.Repeat("A", schema.InviteCodeLength-len(schema.InviteCodePrefix)),
+			})
 		case "GET /v2/invites/9/joiners":
 			write(w, http.StatusOK, schema.InviteJoinersResponseV1{Joiners: []schema.InviteJoinerV1{{ID: 5, Name: hostile, CreatedAt: ts}}})
 		default:
@@ -756,6 +769,12 @@ func hostileServer(t *testing.T, ok, whoamiOK bool) *httptest.Server {
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// hostileLinkRequest is a member link request whose every string is hostile.
+func hostileLinkRequest(ts schema.Timestamp) schema.MemberLinkRequestV1 {
+	return schema.MemberLinkRequestV1{ID: 9, ApprovalID: 3, RequesterID: 4, RequesterName: hostile, Note: hostile, MaxUses: 5, ExpiresInSeconds: 3600,
+		State: schema.MemberLinkRequestState(hostile), CreatedAt: ts, RequesterBraked: true, BrakedByName: hostile, BrakedAt: &ts}
 }
 
 // hostilePermissions is a permissions document whose every name is hostile:

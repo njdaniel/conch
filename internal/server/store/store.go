@@ -1532,6 +1532,16 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 			`UPDATE pending_logins SET keep_client = 'desktop' WHERE keep_device_name <> ''`,
 		},
 	},
+	// 75 (memberLinkRequestsMigration): member link requests (Permissions
+	// V2 B2b, issue #2949, docs/design/permissions-v2/03-design.md §3.2 and
+	// §9 row B2). A gate table linking each request's approval to the link
+	// its claim mints, registered in the approval gate registry
+	// (approval_gates.go), and the nullable approved_by and request_id on
+	// invites. Nothing is backfilled: no request exists before it, and the
+	// link-request channel is a server_settings row that is absent (requests
+	// off) until an owner names one. The statements are in
+	// member_link_requests.go.
+	{name: "member_link_requests", stmts: memberLinkRequestsMigration},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

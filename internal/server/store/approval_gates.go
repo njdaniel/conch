@@ -48,10 +48,11 @@ type approvalGate struct {
 
 // approvalGates is the registry. A phase that adds a kind of approval whose
 // resolution makes the server act adds its gate table here in the same
-// change (member link requests in B2b, agent scope requests in B5), and a
-// row for it in TestGatedApprovalSelfDecisionRefused.
+// change (member link requests in B2b, issue #2949; agent scope requests in
+// B5), and a row for it in TestGatedApprovalSelfDecisionRefused.
 var approvalGates = []approvalGate{
 	{table: "admin_actions", column: "approval_id", permission: adminActionGatePermission},
+	{table: "member_link_requests", column: "approval_id", permission: memberLinkRequestGatePermission},
 }
 
 // nonGatingApprovalLinks is the allowlist: tables that refer to an approval
