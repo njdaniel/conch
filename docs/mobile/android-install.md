@@ -148,6 +148,12 @@ A release published from a compromised GitHub account would be advertised.
 The notice's only action is opening the release page. You download, verify and
 install the APK by hand. [Download and verify](#download-and-verify)
 
+The check is not anonymous: GitHub still sees your phone's IP address, a fixed
+User-Agent and when each check happens, as for any page you open. It goes
+direct, ignoring an HTTP proxy set on your Wi-Fi (so it can never be handed a
+proxy login); a VPN still applies. On a network that allows only proxied
+traffic the check fails quietly and shows nothing.
+
 ## Uninstall
 
 **Settings → Apps → Conch Spike → Uninstall**, or `adb uninstall com.gankbears.conch`.

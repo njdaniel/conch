@@ -59,8 +59,10 @@ class ConchUpdatesModule(private val context: ReactApplicationContext) : ReactCo
   @ReactMethod
   fun fetchReleases(id: Double, maxBytes: Double, timeoutMs: Double, promise: Promise) {
     val token = positiveInt(id)
-    val limit = positiveInt(maxBytes)
-    val timeout = positiveInt(timeoutMs)
+    // JS asks for its limits, but the native side is the boundary: never
+    // more than MAX_BYTES or MAX_TIMEOUT_MS, whatever it asks.
+    val limit = positiveInt(maxBytes)?.let { minOf(it, MAX_BYTES) }
+    val timeout = positiveInt(timeoutMs)?.let { minOf(it, MAX_TIMEOUT_MS) }
     if (token == null || limit == null || timeout == null) {
       promise.reject(FETCH_ERROR, "Invalid release check limits or request ID")
       return
@@ -174,6 +176,8 @@ class ConchUpdatesModule(private val context: ReactApplicationContext) : ReactCo
     const val NAME = "ConchUpdates"
     private const val PREFERENCES = "conch_updates"
     private const val RELEASES_URL = "https://api.github.com/repos/njdaniel/conch/releases?per_page=20"
+    private const val MAX_BYTES = 256 * 1024
+    private const val MAX_TIMEOUT_MS = 15_000
     private const val FETCH_ERROR = "E_UPDATE_FETCH"
     private const val TIMED_OUT = "Release check timed out"
     private const val CANCELLED = "Release check cancelled"
