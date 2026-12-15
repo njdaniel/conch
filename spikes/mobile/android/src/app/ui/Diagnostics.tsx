@@ -7,7 +7,8 @@ import { ScrollView, Share, Text } from 'react-native';
 import { developmentNotice } from '../../logic/development';
 import { client, controller, diagnostics } from '../services';
 import { useVoiceState } from './useVoiceState';
-import { Button, Screen, styles } from './common';
+import { Button, styles } from './common';
+import { ScreenWithUpdates } from './Updates';
 
 export function Diagnostics(props: { onBack: () => void }) {
   const [text, setText] = useState(() => diagnostics.export());
@@ -24,7 +25,7 @@ export function Diagnostics(props: { onBack: () => void }) {
     .filter((line) => line !== null)
     .join('\n');
   return (
-    <Screen title="Diagnostics">
+    <ScreenWithUpdates title="Diagnostics">
       <Text style={styles.small}>Sign-in details, addresses, device IDs, room names and IDs, and participant IDs are redacted.</Text>
       <ScrollView style={{ flex: 1, marginTop: 8 }}>
         <Text selectable style={styles.mono}>
@@ -39,6 +40,6 @@ export function Diagnostics(props: { onBack: () => void }) {
         }}
       />
       <Button label="Back" onPress={props.onBack} />
-    </Screen>
+    </ScreenWithUpdates>
   );
 }

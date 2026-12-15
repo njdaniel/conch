@@ -4,7 +4,8 @@ import type { ChannelV0 } from '../../logic/schema/generated';
 import { developmentNotice } from '../../logic/development';
 import { client, principal } from '../services';
 import { push } from '../push';
-import { Button, Note, Screen, colours, styles } from './common';
+import { Button, Note, colours, styles } from './common';
+import { ScreenWithUpdates, UpdateSetting } from './Updates';
 
 // notice is a line from a notification tap (#2866): a channel no longer
 // reachable, or a direct message this app cannot open yet.
@@ -38,7 +39,7 @@ export function Channels(props: { onOpen: (channel: string) => void; onDiagnosti
   }, [load]);
 
   return (
-    <Screen title="Channels" right={<Text style={styles.small}>{principal().name}</Text>}>
+    <ScreenWithUpdates title="Channels" right={<Text style={styles.small}>{principal().name}</Text>}>
       <FlatList
         data={channels}
         keyExtractor={(c) => String(c.id)}
@@ -68,7 +69,8 @@ export function Channels(props: { onOpen: (channel: string) => void; onDiagnosti
         </View>
       </View>
       <Button label="Notifications" onPress={props.onNotifications} />
+      <UpdateSetting />
       <Button label="Sign out" onPress={props.onSignOut} />
-    </Screen>
+    </ScreenWithUpdates>
   );
 }
