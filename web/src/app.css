@@ -4764,11 +4764,16 @@ dd > .identity-agent {
    than the title and a row of buttons it had without a picture, at every
    window height (a watched share's 40vh pushed the page and the voice bar
    under the fold at 720 px tall). The picture is contained in its box, never
-   cropped. */
+   cropped. It follows the text size, but never takes more than two fifths of
+   its tile (the tile is its container, below): at 200% text on a 320 px phone
+   the title and controls keep the rest (#2864). */
 .share-view.self {
   grid-template-columns: auto minmax(0, 1fr);
   grid-template-rows: auto auto;
+  /* Safe: a tile shorter than its title and controls (large text on a phone)
+     overflows downwards, never up over the call's header (#2864). */
   align-content: center;
+  align-content: safe center;
   align-items: center;
   column-gap: var(--s2);
 }
@@ -4776,8 +4781,9 @@ dd > .identity-agent {
 .share-view.self .share-frame {
   grid-column: 1;
   grid-row: 1 / span 2;
-  width: 6rem;
-  height: 3.4rem;
+  width: min(6rem, 40cqi);
+  height: auto;
+  aspect-ratio: 6 / 3.4;
   max-height: none;
 }
 
@@ -4819,6 +4825,30 @@ dd > .identity-agent {
   white-space: nowrap;
 }
 
+/* In the desktop strip's streams (#2864), the sharer's tile is a flex item,
+   whose size containment would otherwise give it no width at all. */
+.voice-streams > .share-view.own {
+  flex: 1 1 18rem;
+  max-width: 30rem;
+}
+
+/* Hidden, the desktop tile is one row: the title, then its one control. */
+.voice-streams > .share-view.own:not(.self) {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.voice-streams > .share-view.own:not(.self) .share-title {
+  flex: 1 1 auto;
+  padding-bottom: 0;
+}
+
+.voice-streams > .share-view.own:not(.self) .share-controls {
+  flex: none;
+  padding-top: 0;
+}
+
 /* The sharer's tile is its own container: a narrow tile (a grid cell, the
    strip) shows the toggle as an icon alone, so the row never wraps and the
    tile is no taller than it was without the toggle. */
@@ -4855,6 +4885,19 @@ dd > .identity-agent {
 
 .share-view.own .share-controls button {
   white-space: nowrap;
+}
+
+/* With large text a narrow tile has less room than Stop sharing's words:
+   they wrap inside the button rather than spill over its edges (#2864). */
+@container (max-width: 23rem) {
+  .share-view.own .share-controls button {
+    white-space: normal;
+  }
+
+  /* The compact strip is one row whatever the text: never wrapped. */
+  .compact .share-view.own .share-controls button {
+    white-space: nowrap;
+  }
 }
 
 .share-frame .hint {
@@ -5533,6 +5576,8 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
 .compact .share-view .share-frame {
   grid-area: picture;
   width: auto;
+  /* Not the sharer's tile's 16:9 box (#2864): the strip's height decides. */
+  aspect-ratio: auto;
 }
 
 /* The compact row's preview is the same thumbnail as a watched stream's. */

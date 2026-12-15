@@ -16,7 +16,7 @@ import { companionEnv } from './companionEnv';
 // satisfies it in a test.
 export type CompanionClient = PreviewClient & Pick<
   VoiceClient,
-  'subscribe' | 'snapshot' | 'startCompanionShare' | 'watchCompanionStream' | 'stopShare' | 'restartShare' | 'watchStream' | 'focusShare' | 'setShareQuality' | 'presence' | 'attachStream' | 'readShareStats' | 'diagnosticsSources' | 'outOfVoice'
+  'subscribe' | 'snapshot' | 'startCompanionShare' | 'watchCompanionStream' | 'stopShare' | 'restartShare' | 'watchStream' | 'focusShare' | 'setShareQuality' | 'presence' | 'attachStream' | 'readShareStats' | 'diagnosticsSources' | 'outOfVoice' | 'attachShareSelf' | 'shareSurface'
 >;
 
 const realClock = {
