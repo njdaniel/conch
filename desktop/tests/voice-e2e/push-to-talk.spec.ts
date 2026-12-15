@@ -101,8 +101,16 @@ async function joinVoice(): Promise<void> {
 }
 
 async function leave(): Promise<void> {
-  await activateDesktopControl(voice(desktop).getByRole('button', { name: 'Leave voice' }));
-  await expect(voice(desktop).getByRole('button', { name: 'Join voice' })).toBeVisible({ timeout: 15_000 });
+  const panel = voice(desktop);
+  const self = desktop.locator('.voice-roster > li.me');
+  // Join can finish locally before the presence feed lists us. If that first
+  // roster update lands after Leave, the next Join can see it as another device.
+  await expect(panel.locator(self), 'voice presence has seen this session join').toBeVisible({ timeout: 15_000 });
+  await activateDesktopControl(panel.getByRole('button', { name: 'Leave voice' }));
+  // Join needs a presence snapshot to be enabled. During a reconnect without
+  // a snapshot the roster disappears and Join is disabled.
+  const join = panel.filter({ hasNot: self }).getByRole('button', { name: 'Join voice' });
+  await expect(join, 'voice presence has cleared the previous session').toBeEnabled({ timeout: 15_000 });
 }
 
 // Choose the key in the setup by pressing it in the window, as a person does.

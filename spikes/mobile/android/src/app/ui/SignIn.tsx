@@ -1,9 +1,11 @@
 // Sign-in: a password, or a one-use sign-in link. The bearer the server answers
-// with is held in the client's memory (client.ts) and nowhere else; the server
-// address is typed here and is not stored either.
+// with is held in the client's memory (client.ts); the server address is typed
+// here. Neither is stored unless the person turns notifications on (#2866).
 import { useState } from 'react';
 import { ScrollView, Text, TextInput, View } from 'react-native';
 import { client, signedIn } from '../services';
+import { keptIsOther } from '../notifications';
+import { push } from '../push';
 import { Button, Note, Screen, styles } from './common';
 
 const refusals: Readonly<Record<string, string>> = {
@@ -32,6 +34,10 @@ export function SignIn(props: { onDone: () => void }) {
       setProblem('Signed in, but the server did not say who you are.');
       return;
     }
+    // A sign-in kept for notifications by another server or account is ended
+    // before this one is used (#2866 security review).
+    const kept = await push.storedSession().catch(() => null);
+    if (keptIsOther(kept, client.server, me.value.id)) await push.disable().catch(() => undefined);
     signedIn(me.value.id, me.value.name);
     setPassword('');
     setLink('');
@@ -107,7 +113,7 @@ export function SignIn(props: { onDone: () => void }) {
         />
         <Button label="Use the link" disabled={busy || server.trim() === '' || link.trim() === ''} onPress={() => void withLink()} />
         <Note text={problem} kind="warn" />
-        <Note text="Your sign-in is kept in memory only. Closing the app signs you out." />
+        <Note text="Your sign-in is kept in memory only, and closing the app signs you out, unless you turn on notifications: then this phone keeps it, encrypted, until you sign out." />
       </ScrollView>
     </Screen>
   );

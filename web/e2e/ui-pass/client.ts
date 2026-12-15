@@ -22,7 +22,6 @@ export async function enrollPassword(world: World, member: Member, addSecret: (s
 
 export async function openDesktopSignIn(page: Page, world: Pick<World, 'appUrl'>): Promise<void> {
   await useDesktopLayout(page, world.appUrl);
-  await page.goto(world.appUrl);
 }
 
 export async function signInDesktop(page: Page, world: Pick<World, 'appUrl'>, member: Member, addSecret: (secret: string) => void): Promise<Member> {

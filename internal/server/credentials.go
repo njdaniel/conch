@@ -208,7 +208,7 @@ func (s *Server) handleRotateCredential(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusConflict, "credential_revoked", "credential is revoked")
 		return
 	case errors.Is(err, store.ErrKeptCredentialRotation):
-		writeError(w, http.StatusConflict, "credential_not_rotatable", "sign in again on the desktop to replace a kept operator sign-in")
+		writeError(w, http.StatusConflict, "credential_not_rotatable", "sign in again on that device to replace a kept operator sign-in")
 		return
 	case errors.Is(err, store.ErrCredentialExpired):
 		writeError(w, http.StatusBadRequest, "invalid_request", "credential has expired; create a new credential with a new expiry instead of rotating")

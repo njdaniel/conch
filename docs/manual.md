@@ -28,6 +28,7 @@ The complete operational guide: setup, the CLI and TUI, MCP and adapters, nets, 
   - [Known limitations](#known-limitations)
   - [Optional: push to phones (Web Push and UnifiedPush)](#optional-push-to-phones-web-push-and-unifiedpush)
   - [Optional: TLS and a reverse proxy](#optional-tls-and-a-reverse-proxy)
+- [Keyboard shortcuts in the browser and desktop app](#keyboard-shortcuts-in-the-browser-and-desktop-app)
 - [Invites](#invites)
   - [Joining and guests: no guests for now](#joining-and-guests-no-guests-for-now)
   - [Signing in with a password](#signing-in-with-a-password)
@@ -1166,6 +1167,14 @@ A browser opens `https://conch.lan/` and the page reaches `conchd` on `wss://con
 
 With Caddy and nginx absent from the machine that wrote this recipe, the two configurations above were not run. What was run: `conchd` behind a TLS reverse proxy of the same shape (a small Go program using `httputil.ReverseProxy` with a self-signed certificate) with `Host` preserved and with `Host` rewritten to the backend. `conch login`, `whoami`, `admin channel create`, `send` and `tail` worked over `https://` and `wss://` once the certificate was trusted through `SSL_CERT_FILE`, and failed with an unknown-authority error without it. A WebSocket upgrade carrying `Origin: https://<proxy>` got `101` with `Host` preserved and `403` with `Host` rewritten, which is why the nginx block sets it. `conch-adapter` and `conch-voice` were read, not run, over TLS. Treat the Caddy and nginx text as unrun until you have tried it on your host.
 
+## Keyboard shortcuts in the browser and desktop app
+
+**Ctrl+/** (**⌘/** on macOS) opens a sheet that lists every keyboard shortcut the client has, grouped as Navigation, Messages, Voice and Formatting, with the key names of your platform (⌘ ⌥ ⇧ on macOS, Ctrl Alt Shift elsewhere). The Voice row shows your talk key, or *not set*. Without a keyboard, or on a phone, open it from **Settings → Keyboard shortcuts**. Escape, Ctrl+/ again or **Close** shuts it, and focus goes back to where it was. In the desktop app the sheet also lists the server rail's keys (Ctrl+1…9, Ctrl+Shift+Up/Down).
+
+Ctrl+/ works by the same rule as Ctrl+K: in the message composer or outside any text field, not in another field (search, a form, editing a message), not while an input method is composing, and not while a dialog is open.
+
+**F6** moves focus to the next area of the page and **Shift+F6** to the previous one, in this order: the channel sidebar, the conversation, the composer, the members panel when it is open, and the voice area when it is shown. Areas that are hidden (a closed members panel, the views a phone is not showing) are skipped. F6 types nothing, so it also works from inside a text field. If you have set **F6 itself as your talk key**, F6 is the talk key and does not move focus.
+
 ## Invites
 
 A member link makes a human account with a name and password. It normally lands
@@ -1253,6 +1262,32 @@ sign-in proof, and so does deciding any approval: the client asks for the
 password and code, and the proof lasts 10 minutes. To revoke a kept session yourself, find **Kept on** followed
 by the device name under **Settings → Your sign-ins**, and choose **End
 this sign-in**. [Deployment settings](deploy.md#keeping-an-operator-signed-in-on-desktop).
+
+The server also keeps an operator sign-in for the Android app, under the
+same rules with shorter lifetimes (ADR-012, the phone amendment): it
+expires after **7 days without use or 14 days after issuance**, whichever
+comes first. The app's **Keep me signed in on this phone** is unchecked by
+default; until the app offers it, its operator sign-ins last as ordinary
+ones do. The same `CONCHD_OPERATOR_KEEP_SIGNIN` switch covers it, and
+turning it off, or changing the operator TOTP policy, revokes kept phone
+sign-ins with the desktop ones. It needs an enrolled authenticator, sends
+the same notice, is listed as **Kept on** followed by the phone's name
+(**Kept on Android** when the app sends none), and ends the same ways:
+**End this sign-in**, **Sign out everywhere** or revoke-all. A lost phone's
+sign-in can be ended from any other sign-in of the same operator, by
+another owner, or on the host.
+
+For a client: `POST /v1/login` or `POST /v1/login/totp` with `"keep": true`,
+a `"client"` of `"desktop"` or `"android"`, and an optional `"device_name"`
+(a display name of at most 100 characters; `"Desktop"` or `"Android"` when
+absent) asks for a kept sign-in; either step may ask, and the code step's
+request wins. Any other `client` gets an ordinary operator sign-in, as does
+a server that predates the client's value: the answer's `credential.kept`
+says which was issued, and `GET /v1/whoami` reports `auth.kept`. The
+lifetimes are stored on the credential when it is made and checked on every
+use. The audit row of the mint, `credential_created`, names the client and
+the device (`client=android device="Pixel 8"`); no other row names the
+device, and none carries the token or the password.
 
 ### Recovering an account
 

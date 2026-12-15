@@ -996,8 +996,8 @@ describe('a private call microphone', () => {
     const handle = await connectPrivateCall(grant(), abort.signal, () => undefined, { microphone: null, transmit: false });
     expect(state.calls).toEqual(['connect', 'capture', 'premute', 'publish']);
     state.calls.length = 0;
-    handle.setTransmitting(true);
-    handle.setTransmitting(false);
+    handle.setTalking(true);
+    handle.setTalking(false);
     expect(state.calls).toEqual(['track-unmute', 'premute']);
     abort.abort();
   });
@@ -1007,13 +1007,195 @@ describe('a private call microphone', () => {
     const handle = await connectPrivateCall(grant(), abort.signal, () => undefined);
     state.calls.length = 0;
     handle.setMuted(true);
-    handle.setTransmitting(true);
+    handle.setTalking(true);
     handle.setMuted(false);
     expect(state.calls).toEqual(['premute', 'premute', 'track-unmute']);
     abort.abort();
     state.calls.length = 0;
     handle.setMuted(true);
     expect(state.calls).toEqual([]);
+  });
+});
+
+// The room API unmuting a private call's microphone while it should be
+// silent (issue #2869 review): muted again, as channel voice does.
+it('mutes a private call microphone again after a remote unmute, and only while it should be silent', async () => {
+  const grant = { ...callSession, identity: 'p5', expires_at: new Date(Date.now() + 15_000).toISOString() } as PrivateCallSessionV1;
+  const abort = new AbortController();
+  const handle = await connectPrivateCall(grant, abort.signal, () => undefined);
+  const unmuted = state.handlers.get('tum');
+  const local = state.room?.localParticipant;
+  const pub = { source: 'microphone', mute: () => (state.calls.push('remote-unmute-mute'), Promise.resolve()) };
+  const count = () => state.calls.filter((c) => c === 'remote-unmute-mute').length;
+  // Live in open mic: the unmute is ours.
+  unmuted?.(pub, local);
+  expect(count()).toBe(0);
+  handle.setMuted(true);
+  unmuted?.(pub, local);
+  expect(count()).toBe(1);
+  // Someone else's track, and a track that is not the microphone, are left alone.
+  unmuted?.(pub, { identity: 'p8' });
+  unmuted?.({ ...pub, source: 'camera' }, local);
+  expect(count()).toBe(1);
+  // Push to talk with the key up is silent too.
+  handle.setMuted(false);
+  handle.setPushToTalk(true);
+  unmuted?.(pub, local);
+  expect(count()).toBe(2);
+  abort.abort();
+  unmuted?.(pub, local);
+  expect(count()).toBe(2);
+});
+
+// A phone page hidden in a private call (issue #2869): the microphone is
+// muted wherever it would send, and stays muted until the person unmutes.
+describe('a private call on a hidden phone page', () => {
+  const grant = () => ({ ...callSession, identity: 'p5', expires_at: new Date(Date.now() + 15_000).toISOString() }) as PrivateCallSessionV1;
+  function device(phone: boolean) {
+    vi.stubGlobal('matchMedia', vi.fn((query: string) => ({ matches: phone && query === '(pointer: coarse) and (hover: none)', addEventListener: () => undefined, removeEventListener: () => undefined })));
+  }
+  function visibility(value: 'visible' | 'hidden') {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }
+  // Whether the room hears this page: the track is published and its last
+  // switch, if any, unmuted it. The microphone is always loud here.
+  function sending(): boolean {
+    if (!state.calls.includes('publish')) return false;
+    const last = state.calls.filter((c) => c === 'premute' || c === 'track-unmute').at(-1);
+    return last === undefined || last === 'track-unmute';
+  }
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    Reflect.deleteProperty(document, 'visibilityState');
+  });
+
+  it('mutes a live call when the page is hidden, sends nothing while hidden, and says so', async () => {
+    device(true);
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined);
+    expect(sending()).toBe(true);
+    const heard = vi.fn();
+    handle.subscribe(heard);
+    visibility('hidden');
+    expect(sending()).toBe(false);
+    expect(handle.microphone().mutedOnHide).toBe(true);
+    expect(heard).toHaveBeenCalled();
+    // Push to talk with the key held, and open mic again: still nothing.
+    handle.setPushToTalk(true);
+    handle.setTalking(true);
+    handle.setPushToTalk(false);
+    expect(sending()).toBe(false);
+    abort.abort();
+  });
+
+  it('stays muted when the page shows again, until the person unmutes', async () => {
+    device(true);
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined);
+    visibility('hidden');
+    visibility('visible');
+    expect(sending()).toBe(false);
+    expect(handle.microphone().mutedOnHide).toBe(true);
+    handle.setMuted(false);
+    expect(sending()).toBe(true);
+    expect(handle.microphone().mutedOnHide).toBe(false);
+    abort.abort();
+  });
+
+  it('publishes muted when the call connects while the page is hidden', async () => {
+    device(true);
+    state.duringConnect = () => { visibility('hidden'); };
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined);
+    expect(state.calls).toEqual(['connect', 'capture', 'premute', 'publish']);
+    expect(sending()).toBe(false);
+    expect(handle.microphone().mutedOnHide).toBe(true);
+    abort.abort();
+  });
+
+  it('publishes muted when the call is answered from a hidden page', async () => {
+    device(true);
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined);
+    expect(sending()).toBe(false);
+    expect(handle.microphone().mutedOnHide).toBe(true);
+    abort.abort();
+  });
+
+  it('mutes a switch to open mic made while hidden, and nothing after the person unmutes', async () => {
+    device(true);
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined, { microphone: null, transmit: false });
+    visibility('hidden');
+    // Push to talk with the key up sends nothing: there is nothing to mute.
+    expect(handle.microphone().mutedOnHide).toBe(false);
+    handle.setPushToTalk(false);
+    expect(sending()).toBe(false);
+    expect(handle.microphone().mutedOnHide).toBe(true);
+    // The unmute proves the page is in sight: the latch is cleared with it.
+    handle.setMuted(false);
+    expect(sending()).toBe(true);
+    handle.setPushToTalk(true);
+    handle.setPushToTalk(false);
+    expect(sending()).toBe(true);
+    expect(handle.microphone().mutedOnHide).toBe(false);
+    abort.abort();
+  });
+
+  it('leaves the person\'s own mute alone, and shows no reason for it', async () => {
+    device(true);
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined);
+    handle.setMuted(true);
+    visibility('hidden');
+    expect(handle.microphone().mutedOnHide).toBe(false);
+    expect(sending()).toBe(false);
+    abort.abort();
+  });
+
+  it('changes nothing on a desktop', async () => {
+    device(false);
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined);
+    visibility('hidden');
+    expect(sending()).toBe(true);
+    expect(handle.microphone().mutedOnHide).toBe(false);
+    abort.abort();
+  });
+
+  it('holds the person\'s mute and the mode, and tells every listener of each change', async () => {
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined);
+    const heard = vi.fn();
+    handle.subscribe(heard);
+    const first = handle.microphone();
+    expect(first).toEqual({ muted: false, mutedOnHide: false, pushToTalk: false });
+    // The same object until something changes (useSyncExternalStore).
+    expect(handle.microphone()).toBe(first);
+    handle.setMuted(true);
+    expect(handle.microphone()).toEqual({ muted: true, mutedOnHide: false, pushToTalk: false });
+    handle.setPushToTalk(true);
+    expect(handle.microphone()).toEqual({ muted: true, mutedOnHide: false, pushToTalk: true });
+    handle.setMuted(false);
+    expect(heard).toHaveBeenCalledTimes(3);
+    // Holding the key changes no state the controls show.
+    handle.setTalking(true);
+    expect(heard).toHaveBeenCalledTimes(3);
+    expect(sending()).toBe(true);
+    abort.abort();
+  });
+
+  it('stops listening when the call ends', async () => {
+    device(true);
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined);
+    abort.abort();
+    state.calls.length = 0;
+    visibility('hidden');
+    expect(state.calls).toEqual([]);
+    expect(handle.microphone().mutedOnHide).toBe(false);
   });
 });
 

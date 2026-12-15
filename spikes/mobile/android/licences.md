@@ -115,7 +115,11 @@ Shipped in the APK. Licence read from the POM.
 | `com.facebook.yoga:proguard-annotations:1.19.0` | MIT License |
 | `com.github.davidliu:audioswitch:89582c47c9a04c62f90aa5e57251af4800a62c9a` | Apache 2.0 |
 | `com.google.code.findbugs:jsr305:3.0.2` | The Apache Software License, Version 2.0 |
+| `com.google.code.gson:gson:2.13.2` | Apache-2.0 |
+| `com.google.crypto.tink:tink:1.24.0` | Apache License, Version 2.0 |
+| `com.google.errorprone:error_prone_annotations:2.41.0` | Apache 2.0 |
 | `com.google.guava:listenablefuture:1.0` | The Apache Software License, Version 2.0 |
+| `com.google.protobuf:protobuf-java:4.33.6` | BSD-3-Clause |
 | `com.parse.bolts:bolts-tasks:1.4.0` | BSD License |
 | `com.squareup.okhttp3:okhttp-urlconnection:4.9.2` | The Apache Software License, Version 2.0 |
 | `com.squareup.okhttp3:okhttp:4.9.2` | The Apache Software License, Version 2.0 |
@@ -134,6 +138,7 @@ Shipped in the APK. Licence read from the POM.
 | `org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1` | The Apache Software License, Version 2.0 |
 | `org.jetbrains:annotations:23.0.0` | The Apache Software License, Version 2.0 |
 | `org.jspecify:jspecify:1.0.0` | The Apache License, Version 2.0 |
+| `org.unifiedpush.android:connector:3.3.6` | The Apache License, Version 2.0 |
 
 ## Gradle: build plugins (`android/buildscript-gradle.lockfile`)
 
