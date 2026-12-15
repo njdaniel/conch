@@ -243,10 +243,12 @@ export const permission = tolerant<KnownPermission>({
 // schema.WhoAmICapabilitiesV1
 export interface WhoAmICapabilitiesV1 {
   dm?: boolean;
+  translation?: boolean;
 }
 
 export const whoAmICapabilitiesV1 = object<WhoAmICapabilitiesV1>({
   dm: optional(bool),
+  translation: optional(bool),
 });
 
 // schema.WhoAmIResponseV1

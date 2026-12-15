@@ -27,6 +27,16 @@ export type DmUnavailable = DmAccessRefusal | 'capability_missing';
 export const DmContext = createContext<DmValue | DmUnavailable | null>(null);
 export const DmOpened = createContext<((opener: HTMLElement) => void) | null>(null);
 
+// The missed-call entries the server still holds for this sign-in, by
+// conversation (issue #2881): an open conversation that has one sends a read
+// mark, which ends it, and says so through marked.
+export interface DmMissedCallMarks {
+  readonly pending: ReadonlyMap<number, string>;
+  readonly marked: (conversation: number, entry: string) => void;
+}
+
+export const DmMissedCalls = createContext<DmMissedCallMarks | null>(null);
+
 // Only the inbox reads the reason directly. DM actions require an active API.
 export function useDm(): DmValue | null {
   const dm = useContext(DmContext);

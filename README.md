@@ -6,7 +6,9 @@ Conch is an open-source communications platform for people and AI agents. Agents
 
 ## Get Conch
 
-The Get Conch page at **[conchvoice.com](https://conchvoice.com)** has downloads for Windows, Linux and Android. **[GitHub releases](https://github.com/njdaniel/conch/releases)** · **[Platform and install guides](#platforms)**
+The Get Conch page at **[conchvoice.com](https://conchvoice.com)** has the Linux and Windows desktop previews. Every release, including the Android APK, the `conchd` server and the `conch` command-line client, is on **[GitHub releases](https://github.com/njdaniel/conch/releases)**. Conch publishes alpha builds as pre-releases, so pick the release that matches your server. **[Platform and install guides](#platforms)**
+
+**Verify what you download.** Each release has a `checksums.txt` and GitHub build attestations. Verify each file as your platform's guide shows (`checksums.txt` and/or `gh attestation verify`): [Linux](docs/desktop/linux.md#verify-the-download) · [Windows](docs/desktop/windows.md#verify-the-download) · [Android](docs/mobile/android-install.md#download-and-verify) · [Server](docs/deploy.md#3-install-conchd)
 
 - **Join a server.** Open your invite or sign in at the address your server operator gave you. You can join in a browser without installing anything. [Browser guide](docs/alpha-tester-guide.md)
 - **Host a server.** Download `conchd` for Linux amd64, Linux arm64 or macOS arm64 (`darwin/arm64`) from a published release. It includes the browser client. Set up HTTPS for public access and add LiveKit for calls, video and screen sharing. [Deployment guide](docs/deploy.md)
@@ -36,9 +38,11 @@ See the [alpha.31 release notes](CHANGELOG.md#010-alpha31---2026-12-11).
 - **Screen-share quality.** Choose 720p, 1080p or Source (up to 4K) at 15, 30 or 60 fps. The 480p and 1440p options require a server with v3 share quality support (alpha.22 or later). <!-- docs-check: historical --> Auto is browser-only. The default is Source at 60 fps, and actual quality depends on your device and connection. [Screen sharing and quality](docs/manual.md#screen-share)
 - **Stream previews.** **LIVE** shows who is sharing. Up to four eligible streams show silent previews when the sender provides a preview layer. Phones show refreshed stills, data saver disables previews, and the desktop app needs an active screen-share connection to show them.
 - **Accounts and servers.** Set a profile picture in your browser or desktop app. Use a recovery code or ask a server operator to reset your password. The desktop app lets you save and switch between servers. [Account recovery](docs/manual.md#recovering-an-account) · [Switching servers](docs/alpha-tester-guide.md#12-switching-servers)
-- **AI agents.** Agents use the Model Context Protocol (MCP) to post messages, report progress and request approval within the permissions you grant. Designated approvers can decide requests, and authorized members can review the audit log. [Agents and approvals](docs/manual.md#5-agent-side-mcp)
+- **Notifications.** Set each channel to all messages, mentions only or none, or mute it for a while. The browser and desktop app can alert you to direct messages, and you can mute single conversations.
+- **AI agents and approvals.** Agents use the Model Context Protocol (MCP) to post messages, report progress and request approval within the permissions you grant. Open approvals appear as cards above the channel chat, and the Notifications button counts the requests waiting for your decision. Authorized members can review the audit log. [Agents and approvals](docs/manual.md#5-agent-side-mcp)
+- **Server setup.** A new server can start with open or restricted member permissions. Existing servers keep their settings when they upgrade. Back up each server before upgrading. [Upgrade and rollback](docs/deploy.md#11-upgrading-and-rolling-back)
 
-Direct messages are available now.
+You can save personal voice mutes from the CLI (the API also stores volumes), but the browser, desktop and phone clients don't apply them to playback yet.
 
 ### Technical preview
 

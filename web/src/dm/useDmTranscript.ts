@@ -112,7 +112,10 @@ export interface Transcript {
   readonly reload: () => void;
 }
 
-export function useDmTranscript(api: DmApi, scope: string, conversation: number, viewing: boolean, enabled: boolean, blocked: ReadonlySet<number>, onRead?: (state: DMReadStateV1) => void, kept?: PendingSends, snapshotVersion = 0): Transcript {
+// missedCall names the conversation's pending missed-call entry (issue
+// #2881), or is null when it has none; onMissedCallRead is told the entry a
+// read mark has ended.
+export function useDmTranscript(api: DmApi, scope: string, conversation: number, viewing: boolean, enabled: boolean, blocked: ReadonlySet<number>, onRead?: (state: DMReadStateV1) => void, kept?: PendingSends, snapshotVersion = 0, missedCall: string | null = null, onMissedCallRead?: (entry: string) => void): Transcript {
   const key = `${scope}/${String(conversation)}`;
   const local = useMemo(() => pendingSends(), [key]);
   const sends = kept ?? local;
@@ -131,6 +134,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
   }), [api, key]);
   const [raw, dispatch] = useReducer(reduce, key, empty);
   const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden');
+  const [focused, setFocused] = useState(() => document.hasFocus());
   const [readPoll, setReadPoll] = useState(0);
   // Until the reset effect has run for a new key, show an empty state for it:
   // a render never shows the previous key's messages.
@@ -138,8 +142,12 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
   const live = useRef(state);
   live.current = state;
   const reading = useMemo(() => ({ id: 0, retry: false }), [api, key]);
+  // The missed-call entry this open has sent its mark for (issue #2881).
+  const missedMark = useMemo(() => ({ entry: null as string | null, retry: false }), [api, key]);
   const read = useRef(onRead);
   read.current = onRead;
+  const missed = useRef({ entry: missedCall, done: onMissedCallRead });
+  missed.current = { entry: missedCall, done: onMissedCallRead };
 
   const act = useCallback((action: Without<Action, 'key'>) => {
     if ('messages' in action) sends.update((held) => settle(held, action.messages));
@@ -183,7 +191,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     try {
       while (recovery.requested) {
         recovery.requested = false;
-        if (reading.retry) setReadPoll((poll) => poll + 1);
+        if (reading.retry || missedMark.retry) setReadPoll((poll) => poll + 1);
         const after: number = recovery.after;
         const contactRefusal = recovery.contactRefusal;
         const result = await api.changes(conversation, after);
@@ -212,7 +220,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     } finally {
       recovery.running = false;
     }
-  }, [api, conversation, act, fail, reading, recovery, retrySoon]);
+  }, [api, conversation, act, fail, reading, missedMark, recovery, retrySoon]);
 
   const load = useCallback(async () => {
     // Read the baseline before history so changes concurrent with history
@@ -287,8 +295,10 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     const onFocus = () => {
       const visibleNow = document.visibilityState !== 'hidden';
       setVisible(visibleNow);
+      setFocused(document.hasFocus());
       if (visibleNow) sync();
     };
+    const onBlur = () => { setFocused(document.hasFocus()); };
     // A credential replaced: a retry waiting on its timer was meant for the
     // old one; drop it and read again under the new.
     const stopReplacing = onCredentialReplacing((event) => {
@@ -299,6 +309,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     });
     document.addEventListener('visibilitychange', onFocus);
     window.addEventListener('focus', onFocus);
+    window.addEventListener('blur', onBlur);
     return () => {
       stopReplacing();
       recovery.active = false;
@@ -308,6 +319,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
       stop();
       document.removeEventListener('visibilitychange', onFocus);
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('blur', onBlur);
     };
   }, [api, key, conversation, load, catchUp, act, recovery]);
 
@@ -325,6 +337,8 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     if (reading.id >= newest && !reading.retry) return;
     reading.id = newest;
     reading.retry = false;
+    // The server ends a missed-call entry at any mark, this one included.
+    const entry = missed.current.entry;
     void api.markRead(conversation, newest).then((result) => {
       if (!recovery.active || recovery.revoked) return;
       if (!result.ok) {
@@ -335,8 +349,40 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
       }
       act({ type: 'read', lastRead: result.value.last_read_id });
       read.current?.(result.value);
+      if (entry !== null) {
+        missedMark.entry = entry;
+        missed.current.done?.(entry);
+      }
     });
-  }, [api, conversation, state.status, state.lastRead, newest, visible, viewing, act, fail, reading, readPoll, recovery, retrySoon]);
+  }, [api, conversation, state.status, state.lastRead, newest, visible, viewing, act, fail, reading, missedMark, readPoll, recovery, retrySoon]);
+
+  // A pending missed-call entry ends only at a read mark (issue #2881). With
+  // no newer message to mark, the person seeing the conversation sends one
+  // anyway, at the current mark (0 when the conversation is empty), once per
+  // open and only while it is shown, visible and focused. The mark moves
+  // nothing, so the unread counts stay as they are.
+  useEffect(() => {
+    if (missedCall === null || state.status !== 'ready' || !viewing || !visible || !focused || newest > state.lastRead) return;
+    if (missedMark.entry === missedCall) return;
+    missedMark.entry = missedCall;
+    missedMark.retry = false;
+    const at = state.lastRead;
+    void api.markRead(conversation, at).then((result) => {
+      if (!recovery.active || recovery.revoked) return;
+      if (!result.ok) {
+        if (missedMark.entry === missedCall && (result.failure === 'network' || result.failure === 'rate_limited')) {
+          missedMark.entry = null;
+          missedMark.retry = true;
+        }
+        fail(result.failure);
+        if (missedMark.retry) retrySoon();
+        return;
+      }
+      act({ type: 'read', lastRead: result.value.last_read_id });
+      read.current?.(result.value);
+      missed.current.done?.(missedCall);
+    });
+  }, [api, conversation, missedCall, state.status, state.lastRead, newest, visible, focused, viewing, act, fail, missedMark, readPoll, recovery, retrySoon]);
 
   const canWrite = enabled && state.status === 'ready' && state.access === 'ok' &&
     state.conversation !== null && !blocked.has(state.conversation.peer_id);
