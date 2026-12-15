@@ -9,7 +9,9 @@
 //   told 'whoami_401' or 'ticket_401' so the app tears media down before it
 //   shows signed out (logic/auth.ts). Session cleanup can finish after sign-out
 //   and does not signal the current login.
-// - Nothing here persists: no storage, no file. A relaunch is signed out.
+// - Nothing here persists: no storage, no file. With notifications on, the
+//   native side keeps the sign-in in Keystore-backed storage (#2866;
+//   push/PushStore.kt) and the app restores it at launch (restore below).
 import type { ApiFailure, CameraClaimResult, TransmitAnswer, VoiceSessionResult } from '../logic/api';
 import { afterAuthSignal } from '../logic/auth';
 import { isDevelopmentServer } from '../logic/development';
@@ -21,6 +23,9 @@ import type {
   ListChannelsResponse,
   LoginRequestV1,
   LoginResponseV1,
+  NotificationPreferencesV1,
+  PushConfigV1,
+  PutNotificationPreferencesRequestV1,
   RedeemSignInLinkRequestV1,
   RedeemSignInLinkResponseV1,
   SessionV1,
@@ -34,6 +39,8 @@ import {
   listChannelMembersResponseV1,
   listChannelsResponse,
   loginResponseV1,
+  notificationPreferencesV1,
+  pushConfigV1,
   redeemSignInLinkResponseV1,
   sessionV1,
   voiceCameraV1,
@@ -121,6 +128,34 @@ export class ApiClient {
   // signOut forgets the bearer. The caller has already torn media down.
   signOut(): void {
     this.bearer = null;
+  }
+
+  // restore takes back a sign-in the native side kept while notifications
+  // were on (#2866). The caller checks it with whoami before using it.
+  restore(origin: string, bearer: string): void {
+    this.setServer(origin);
+    this.bearer = bearer === '' ? null : bearer;
+  }
+
+  // logout revokes the credential on the server (DELETE
+  // /v1/credentials/current). Best effort: the caller forgets the bearer
+  // whatever the answer. A 401 here signals nothing: it is already gone.
+  async logout(): Promise<Result<null>> {
+    const reply = await this.send('logout', {}, {}, undefined, true, undefined, null);
+    return reply.ok ? { ok: true, value: null } : reply;
+  }
+
+  async pushConfig(): Promise<Result<PushConfigV1>> {
+    return this.getJson('pushConfig', {}, pushConfigV1, 'whoami_401');
+  }
+
+  async notificationPreferences(): Promise<Result<NotificationPreferencesV1>> {
+    return this.getJson('notificationPreferences', {}, notificationPreferencesV1, 'whoami_401');
+  }
+
+  async putNotificationPreferences(body: PutNotificationPreferencesRequestV1): Promise<Result<NotificationPreferencesV1>> {
+    const reply = await this.send('putNotificationPreferences', {}, {}, body, true, undefined, 'whoami_401');
+    return reply.ok ? this.read(reply.value, notificationPreferencesV1) : reply;
   }
 
   async login(name: string, password: string): Promise<Result<LoginResponseV1>> {
