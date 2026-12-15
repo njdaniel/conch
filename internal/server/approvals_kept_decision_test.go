@@ -98,6 +98,21 @@ func TestKeptSignInDecisionNeedsRecentAuthOverHTTP(t *testing.T) {
 	kept := func(t *testing.T, k *keptDecisionFixture) (string, int64) {
 		return keptSignInAs(t, k.operatorFixture, k.root.Name, rootPassword, k.secret).Token, k.root.ID
 	}
+	// The phone's kept sign-in (ADR-012 phone amendment, item 2): the same
+	// rule as the desktop's.
+	androidKept := func(t *testing.T, k *keptDecisionFixture) (string, int64) {
+		return keptSignInFrom(t, k.operatorFixture, schema.SignInClientAndroid, k.root.Name, rootPassword, k.secret).Token, k.root.ID
+	}
+	androidReauthed := func(t *testing.T, k *keptDecisionFixture) (string, int64) {
+		tok, id := androidKept(t, k)
+		k.reauth(t, tok)
+		return tok, id
+	}
+	androidLapsed := func(t *testing.T, k *keptDecisionFixture) (string, int64) {
+		tok, id := androidReauthed(t, k)
+		k.advance(schema.RecentAuthLifetimeSeconds * time.Second)
+		return tok, id
+	}
 	keptReauthed := func(t *testing.T, k *keptDecisionFixture) (string, int64) {
 		tok, id := kept(t, k)
 		k.reauth(t, tok)
@@ -136,6 +151,11 @@ func TestKeptSignInDecisionNeedsRecentAuthOverHTTP(t *testing.T) {
 		{"kept sign-in with a lapsed proof, admin approval", keptLapsed, true, http.StatusForbidden, schema.ErrorCodeReauthRequired},
 		{"kept sign-in with a proof, ordinary approval", keptReauthed, false, http.StatusOK, ""},
 		{"kept sign-in with a proof, admin approval", keptReauthed, true, http.StatusOK, ""},
+		{"android kept sign-in without a proof, ordinary approval", androidKept, false, http.StatusForbidden, schema.ErrorCodeReauthRequired},
+		{"android kept sign-in without a proof, admin approval", androidKept, true, http.StatusForbidden, schema.ErrorCodeReauthRequired},
+		{"android kept sign-in with a lapsed proof, ordinary approval", androidLapsed, false, http.StatusForbidden, schema.ErrorCodeReauthRequired},
+		{"android kept sign-in with a proof, ordinary approval", androidReauthed, false, http.StatusOK, ""},
+		{"android kept sign-in with a proof, admin approval", androidReauthed, true, http.StatusOK, ""},
 		{"operator session with its sign-in proof, ordinary approval", session, false, http.StatusOK, ""},
 		{"operator session with its sign-in proof, admin approval", session, true, http.StatusOK, ""},
 		{"operator session past its proof, ordinary approval", sessionLapsed, false, http.StatusOK, ""},

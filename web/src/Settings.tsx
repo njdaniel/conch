@@ -14,6 +14,7 @@
 // can reset an operator's password and authenticator together.
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
 import * as api from './api';
+import { ariaShortcut, navigationShortcuts } from './KeyboardShortcuts';
 import { RecoveryCodes } from './RecoveryCodes';
 import { passwordProblem } from './CreateAccount';
 import { serverLine, waitWords } from './Invite';
@@ -26,6 +27,13 @@ export const memberRecoveryLine =
   'If you forget your password, use a recovery code or ask an operator for a reset link.';
 export const operatorRecoveryLine =
   'An operator needs both a recovery code and their authenticator to reset a password here. For host recovery, use conchd operator recover.';
+
+// Settings → Help → Keyboard shortcuts (issue #2721): the shortcut sheet
+// without a keyboard. The lobby opens it and gives focus back to this button.
+export function KeyboardShortcutsEntry({ onOpen }: { readonly onOpen: (opener: HTMLButtonElement) => void }) {
+  const { label, shortcut } = navigationShortcuts.help;
+  return <button type="button" aria-haspopup="dialog" aria-keyshortcuts={ariaShortcut(shortcut)} onClick={(event) => { onOpen(event.currentTarget); }}>{label}</button>;
+}
 
 type Line = { readonly text: string; readonly refused: boolean };
 
