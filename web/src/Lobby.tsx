@@ -18,7 +18,7 @@ import { Avatar, Glyph } from './Icons';
 import { AndroidAppBanner, useAndroidAppBanner } from './AndroidAppBanner';
 import { desktopAppUrl } from './desktopApp';
 import { downloadPagePath } from './download';
-import { KeyboardShortcuts, matchesShortcut, navigationShortcuts, regionKeys } from './KeyboardShortcuts';
+import { KeyboardShortcuts, matchesShortcut, navigationShortcuts } from './KeyboardShortcuts';
 import { DmInbox } from './dm/DmInbox';
 import { DmOpened, useDm } from './dm/DmContext';
 import { DmRoute } from './dm/DmRoute';
@@ -478,11 +478,15 @@ export function Lobby({
     // The conversation contains the composer, so the closest stop to the
     // focus says where to start; DOM order is the cycle's order. A stop
     // marked "inside" (the dock) is focused at the first named landmark in
-    // it, and is skipped when it holds none.
+    // it, and is skipped when it holds none; one marked "field" (the
+    // composer) at its text field, or at itself while that is disabled.
     const shown = (el: HTMLElement) => el.closest('[hidden], [inert]') === null && el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible';
-    const landmark = (stop: HTMLElement) => stop.dataset.shortcutRegion === 'inside'
-      ? [...stop.querySelectorAll<HTMLElement>('section[aria-label], [role="region"][aria-label]')].find(shown)
-      : stop;
+    const landmark = (stop: HTMLElement) => {
+      const kind = stop.dataset.shortcutRegion;
+      if (kind === 'inside') return [...stop.querySelectorAll<HTMLElement>('section[aria-label], [role="region"][aria-label]')].find(shown);
+      if (kind === 'field') return stop.querySelector<HTMLElement>('[data-shortcut-focus]:not(:disabled)') ?? stop;
+      return stop;
+    };
     const regions = [...(lobbyEl.current?.querySelectorAll<HTMLElement>('[data-shortcut-region]') ?? [])].filter((el) => shown(el) && landmark(el) !== undefined);
     if (regions.length === 0) return;
     const current = document.activeElement?.closest<HTMLElement>('[data-shortcut-region]') ?? null;
@@ -493,7 +497,8 @@ export function Lobby({
     const destination = stop === undefined ? undefined : landmark(stop);
     if (destination === undefined) return;
     event.preventDefault();
-    focusLandmark(destination);
+    if (destination.matches('[data-shortcut-focus]')) destination.focus();
+    else focusLandmark(destination);
   }, { anyField: true });
 
   useLayoutEffect(() => {
@@ -898,7 +903,7 @@ export function Lobby({
             the page: every other part of them is inert then, one by one. */}
         <div className={panelOpen ? 'areas' : 'areas side-closed'} inert={settingsOpen || asking || voiceSheet}>
           {/* The switcher's entry is above the Channels navigation, not in it: that holds channel controls only. */}
-          <div className="channels" role="region" aria-label="Channel sidebar" aria-keyshortcuts={regionKeys} data-shortcut-region="" inert={membersOver || (directOpen !== null && phone && view !== 'channels')}>
+          <div className="channels" role="region" aria-label="Channel sidebar" data-shortcut-region="" inert={membersOver || (directOpen !== null && phone && view !== 'channels')}>
             {channels.loaded ? (
             <ChannelNav
               channels={inVisualOrder}
@@ -990,7 +995,7 @@ export function Lobby({
           </div>
           <main ref={centre} className="centre" inert={membersOver}>
             <div ref={setStage} className="stage" />
-            <section ref={conversationEl} aria-label="Conversation" aria-keyshortcuts={regionKeys} className="conversation" data-shortcut-region="" inert={directOpen !== null && phone && view !== 'chat'}>
+            <section ref={conversationEl} aria-label="Conversation" className="conversation" data-shortcut-region="" inert={directOpen !== null && phone && view !== 'chat'}>
               {temporary === true ? <TemporaryBanner /> : null}
               {banner}
               {channels.lost === undefined ? null : (
@@ -1019,7 +1024,6 @@ export function Lobby({
               hidden={!panelOpen}
               tabIndex={panelOpen ? 0 : undefined}
               aria-label="Members list"
-              aria-keyshortcuts={regionKeys}
               data-shortcut-region=""
               role="region"
               onKeyDown={membersOver ? onMembersKey : undefined}

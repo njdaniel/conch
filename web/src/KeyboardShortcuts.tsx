@@ -91,10 +91,6 @@ export function shortcutLabel({ key, primary, alt, shift }: Shortcut, mac: boole
     : [...(primary ? ['Ctrl'] : []), ...(alt ? ['Alt'] : []), ...(shift ? ['Shift'] : []), name].join('+');
 }
 
-// What F6 and Shift+F6 say on each region they move focus to.
-export const regionKeys = [navigationShortcuts.nextRegion, navigationShortcuts.previousRegion]
-  .map(({ shortcut }) => ariaShortcut(shortcut)).join(' ');
-
 export function KeyboardShortcuts({ formatting, talkKey, desktop = false, onClose }: {
   readonly formatting: readonly ShortcutRow[];
   // The talk key's name ("` (backtick)", "Mouse 4"), or undefined: not set.
@@ -112,8 +108,8 @@ export function KeyboardShortcuts({ formatting, talkKey, desktop = false, onClos
   }, []);
 
   const group = (label: string, rows: readonly { readonly label: string; readonly keys: string | undefined }[]) => (
-    <section aria-label={label}>
-      <h3>{label}</h3>
+    <section aria-labelledby={`${heading}-${label}`}>
+      <h3 id={`${heading}-${label}`}>{label}</h3>
       <dl>
         {rows.map(({ label, keys }) => keys === undefined ? null : (
           <div key={label}><dt>{label}</dt><dd><kbd>{keys}</kbd></dd></div>
@@ -157,8 +153,8 @@ export function KeyboardShortcuts({ formatting, talkKey, desktop = false, onClos
           {group('Navigation', named(Object.values(navigationShortcuts)))}
           {desktop ? group('Servers', servers) : null}
           {group('Messages', named(Object.values(messageShortcuts)))}
-          <section aria-label="Voice">
-            <h3>Voice</h3>
+          <section aria-labelledby={`${heading}-Voice`}>
+            <h3 id={`${heading}-Voice`}>Voice</h3>
             <dl><div><dt>Hold to talk</dt><dd>{talkKey === undefined ? 'not set' : <kbd>{talkKey}</kbd>}</dd></div></dl>
           </section>
           {group('Formatting', named(formatting))}

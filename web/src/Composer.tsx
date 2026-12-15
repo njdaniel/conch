@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, u
 import { EmojiPicker } from './EmojiPicker';
 import { closedShortcodeAt, completeShortcode, completionAt, emojiNow, exactEmoji, insertAt, loadEmoji, type Emoji, type EmojiIndex } from './emoji/emoji';
 import { Glyph } from './Icons';
-import { ariaShortcut, matchesShortcut, messageShortcuts, regionKeys, type ShortcutRow } from './KeyboardShortcuts';
+import { ariaShortcut, matchesShortcut, messageShortcuts, type ShortcutRow } from './KeyboardShortcuts';
 import { formatSize, isPreviewType } from './fileSize';
 import { formatText, type FormatKind } from './formatting';
 import { completeMention, mentionAt } from './mention';
@@ -428,8 +428,8 @@ export function Composer({
     <form
       className={value === channelValue ? 'composer' : 'composer narrowed'}
       aria-label="Message composer"
-      aria-keyshortcuts={regionKeys}
-      data-shortcut-region=""
+     
+      data-shortcut-region="field"
       onDragOver={(event) => {
         if (enabled && event.dataTransfer.types.includes('Files')) event.preventDefault();
       }}
@@ -563,6 +563,7 @@ export function Composer({
       </button>
       <textarea
         id="composer-text"
+        data-shortcut-focus=""
         ref={textarea}
         rows={2}
         value={draft}

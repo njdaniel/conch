@@ -144,7 +144,7 @@ describe('F6 region cycling', () => {
     // A field that is not the composer still lets F6 out.
     expect(fireEvent.keyDown(field, { key: 'F6', shiftKey: true })).toBe(false);
     expect(document.activeElement).toBe(sidebar);
-    expect(sidebar.getAttribute('aria-keyshortcuts')).toBe('F6 Shift+F6');
+    expect(sidebar.hasAttribute('aria-keyshortcuts')).toBe(false);
     fireEvent.keyDown(sidebar, { key: 'F6' });
     expect(document.activeElement).toBe(conversation);
     // Not while an input method is composing.

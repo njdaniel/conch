@@ -3020,7 +3020,9 @@ test('P2721 keyboard help restores focus and F6 cycles through visible regions',
 
   const sidebar = page.getByRole('region', { name: 'Channel sidebar' });
   const conversation = page.getByRole('region', { name: 'Conversation', exact: true });
-  const composer = page.getByRole('form', { name: 'Message composer' });
+  // F6 lands in the composer's text field, inside its form landmark.
+  const composer = draft;
+  await expect(page.getByRole('form', { name: 'Message composer' }).getByLabel('Message #general')).toHaveCount(1);
   const members = page.getByRole('region', { name: 'Members list' });
   const voice = page.getByRole('region', { name: 'Voice', exact: true });
   const membersButton = page.getByRole('button', { name: 'Members', exact: true });
@@ -3070,7 +3072,7 @@ test('P2721 the shortcut sheet fits at 390 px with 44 px rows', async ({ meet, w
   // Chat is the only visible view. F6 skips the Channels, Members and Voice areas.
   for (const region of [
     page.getByRole('region', { name: 'Conversation', exact: true }),
-    page.getByRole('form', { name: 'Message composer' }),
+    page.getByLabel('Message #general'),
     page.getByRole('region', { name: 'Conversation', exact: true }),
   ]) {
     await page.keyboard.press('F6');

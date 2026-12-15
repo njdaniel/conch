@@ -337,8 +337,12 @@ export function VoicePanel({
 
   useEffect(() => {
     if (!voice.capturing) return;
+    // Capture phase on the window, and no further: the key being chosen is
+    // not also a page shortcut (F6, Ctrl+/, Ctrl+K; issue #2721), as in the
+    // desktop app's TalkKeySetup.
     const onKey = (e: KeyboardEvent) => {
       e.preventDefault();
+      e.stopPropagation();
       if (e.code === 'Escape') voice.capture(false);
       else voice.setTalkKey(e.code);
     };
@@ -349,10 +353,10 @@ export function VoicePanel({
       e.stopPropagation();
       voice.setTalkKey(key);
     };
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
     window.addEventListener('mousedown', onMouse);
     return () => {
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('mousedown', onMouse);
     };
   }, [voice]);
