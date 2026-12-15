@@ -11,7 +11,7 @@ import type { Account } from '../../main/profiles/switch.ts';
 import type { GetResult } from '../../main/vault/vault.ts';
 import { fakeFactory, fakeVault, memoryFiles, ORIGIN_A, ORIGIN_B, type FakeActivation, type FakeVault } from './profiles-support.ts';
 
-async function setup(options: { vault?: FakeVault; probe?: ProbeResult; stepBoundMs?: number; files?: string; vaultBoundMs?: number; verify?: (origin: string, token: string) => StoredCheck | Promise<StoredCheck>; servers?: string[]; override?: boolean; health?: (origin: string) => Promise<HealthResult>; sweepHealth?: (origin: string) => Promise<HealthResult>; healthBoundMs?: number; revoke?: (origin: string, token: string) => Promise<'ended' | 'unconfirmed' | 'unsent'>; revokeBoundMs?: number; background?: boolean; onNoticeChange?: () => void } = {}) {
+async function setup(options: { vault?: FakeVault; probe?: ProbeResult; stepBoundMs?: number; files?: string; vaultBoundMs?: number; verify?: (origin: string, token: string) => StoredCheck | Promise<StoredCheck>; servers?: string[]; override?: boolean; health?: (origin: string) => Promise<HealthResult>; sweepHealth?: (origin: string) => Promise<HealthResult>; healthBoundMs?: number; revoke?: (origin: string, token: string) => Promise<'ended' | 'unconfirmed' | 'unsent'>; revokeBoundMs?: number; background?: boolean; onNoticeChange?: () => void; onCompatChange?: () => void } = {}) {
   const log: string[] = [];
   const files = memoryFiles(options.files);
   const store = new ProfileStore(files);
@@ -32,6 +32,7 @@ async function setup(options: { vault?: FakeVault; probe?: ProbeResult; stepBoun
     now: () => ++clock,
     log: (line) => log.push(`log: ${line}`),
     ...(options.onNoticeChange === undefined ? {} : { onNoticeChange: options.onNoticeChange }),
+    ...(options.onCompatChange === undefined ? {} : { onCompatChange: options.onCompatChange }),
     // By default the server says the stored credential is the member the
     // profile is bound to.
     // By default the server says it is a release on the list.
@@ -1229,6 +1230,25 @@ describe('keeping a sign-in across restarts', () => {
     expect(s.verified).toEqual([]);
     expect(window.token()).toBeNull();
     expect(s.service.view().notice).toBe('could-not-verify');
+  });
+
+  // Issue #2905: the update notice is derived again when the active server's
+  // version changes, so "matches your server" never lags a switch.
+  it('tells of every change of the active server’s verdict or version', async () => {
+    const seen: (string | null)[] = [];
+    const versions: Record<string, string> = { [ORIGIN_A]: 'v1.0.0', [ORIGIN_B]: 'v2.0.0' };
+    const s = await setup({
+      servers: ['v1.0.0', 'v2.0.0'],
+      health: (origin) => Promise.resolve<HealthResult>({ kind: 'answered', version: versions[origin] ?? null }),
+      onCompatChange: () => {
+        seen.push(s.service.view().compat.server);
+      },
+    });
+    await addAndSwitch(s, ORIGIN_A);
+    await addAndSwitch(s, ORIGIN_B);
+    // Each switch forgets the old verdict, then learns the new server's.
+    expect(seen).toEqual(['v1.0.0', null, 'v2.0.0']);
+    expect(s.service.view().compat.server).toBe('v2.0.0');
   });
 
   it('publishes a failed save with no renderer call and clears the notice after saving on Retry', async () => {

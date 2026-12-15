@@ -28,6 +28,10 @@ import {
   privateCallStateV1Schema,
   privateCallStopRingingV1,
   privateCallStopRingingV1Schema,
+  translationReadyV1,
+  translationReadyV1Schema,
+  translationResetV1,
+  translationResetV1Schema,
   type DMChangedV1,
   type DMMessageEditedV1,
   type DMMessageRemovedV1,
@@ -38,6 +42,8 @@ import {
   type PrivateCallSnapshotV1,
   type PrivateCallStateV1,
   type PrivateCallStopRingingV1,
+  type TranslationReadyV1,
+  type TranslationResetV1,
 } from '../schema/generated';
 import { fromServer, type Validator } from '../schema/validate';
 
@@ -53,7 +59,11 @@ export type PersonFrame =
   | { readonly kind: 'dm_message_edited'; readonly edited: DMMessageEditedV1 }
   | { readonly kind: 'dm_message_removed'; readonly removed: DMMessageRemovedV1 }
   | { readonly kind: 'dm_changed'; readonly changed: DMChangedV1 }
-  | { readonly kind: 'call'; readonly frame: PrivateCallFrame };
+  | { readonly kind: 'call'; readonly frame: PrivateCallFrame }
+  // Chat translation (issue #2837, design §4.5): a completion for one of this
+  // person's requests, and the reset that drops translations in a scope.
+  | { readonly kind: 'translation_ready'; readonly ready: TranslationReadyV1 }
+  | { readonly kind: 'translation_reset'; readonly reset: TranslationResetV1 };
 
 const callChecks: Readonly<Record<PrivateCallFrame['schema'], Validator<PrivateCallFrame>>> = {
   [privateCallRingingV1Schema]: privateCallRingingV1,
@@ -111,6 +121,14 @@ export function parsePersonFrame(data: unknown): PersonFrame | null {
       // An unavailable invite is private to the REST caller and never streamed.
       if (frame === null || ('call' in frame && frame.call?.state === 'unavailable')) return null;
       return { kind: 'call', frame };
+    }
+    case translationReadyV1Schema: {
+      const ready = checked<TranslationReadyV1>(translationReadyV1, body);
+      return ready === null ? null : { kind: 'translation_ready', ready };
+    }
+    case translationResetV1Schema: {
+      const reset = checked<TranslationResetV1>(translationResetV1, body);
+      return reset === null ? null : { kind: 'translation_reset', reset };
     }
     default: return null;
   }
