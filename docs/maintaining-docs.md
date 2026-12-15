@@ -42,8 +42,16 @@ the file in the first column of the README matrix. Start the second
 column with the status, spelling `technical-preview` as “technical preview”
 if preferred. Put `<!-- platforms-matrix -->` on a table row or on a line
 directly above the table. Each listed guide declares its status once, for
-example **Status: technical preview.** The checker reports when the README
-matrix marker is missing and still verifies the install guides.
+example **Status: technical preview.** The checker fails when the README
+has no matrix marker, and still verifies the install guides.
+
+The root README must also name the newest release. Its
+`### Available in alpha.N` heading, or a link to the `alpha.N release notes`,
+must name the first release heading in the changelog. A full tag such as
+`v0.1.0` works too. Older versions in those claims fail as stale, and a
+README that names no current release fails as well, so a release PR that adds
+a changelog section must update the README in the same PR. A claim on a
+historical line doesn't count.
 
 ## Historical references and exceptions
 
