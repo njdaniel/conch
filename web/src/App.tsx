@@ -36,6 +36,7 @@ import { SignIn, SignInComplete } from './SignIn';
 import { YourSignIns } from './SignIns';
 import { SignInLink } from './SignInLink';
 import { AccountNotices, useAccountNotices } from './AccountNotices';
+import { SetupChoiceCard } from './admin/SetupChoiceCard';
 import { AddDevice } from './AddDevice';
 import { AdminConsole } from './AdminConsole';
 import { canDo, memberLine } from './admin/permissions';
@@ -1982,6 +1983,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               {/* A member's own notices, such as a password set through a link
                   someone else made (issue #2042): on a sign-in of their own. */}
               <AccountNotices state={accountNotices} />
+              {/* The owner is asked once what members can do, while the
+                  server's setup choice is pending (Permissions V2 B1). */}
+              {visit === null ? <SetupChoiceCard who={auth.principal} refresh={permissionsTick} onUnauthorized={onUnauthorized} /> : null}
               {visit === null ? null : <GuestVisit guest={visit} insecure={needsHttps(origin)} onConvert={convert} onEnd={endVisit} onForget={forgetVisit} />}
               {missing.length === 0 || destination === null ? null : (
                 <div role="status" className="banner destination">

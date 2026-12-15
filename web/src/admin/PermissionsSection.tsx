@@ -21,7 +21,7 @@ import { isOwner } from '../memberActions';
 import { usePhone } from '../phone';
 import type { IssuedByOperatorV1, KnownPermission, KnownPermissionPreset, Permission, PermissionChangeV1, PermissionPreset, PermissionRowV1, PermissionsResponseV1, PermissionsWarning, PutPermissionsRequestV1 } from '../schema/permission';
 import type { WhoAmIResponseV1 } from '../schema/principal';
-import { canDo, reasonFor, refusalLine } from './permissions';
+import { canDo, reasonFor, refusalLine, shownPermissionsWarnings } from './permissions';
 import { presetChanges } from './ServerSection';
 import { dateTimeOf } from '../time';
 
@@ -112,6 +112,8 @@ function warningText(warning: PermissionsWarning): string {
       return 'Members cannot make member links, yet open sign-up is on, so the server’s address still admits anyone.';
     case 'default_channel_exposes_members':
       return 'Members cannot see the member directory, yet a default channel still shows them to each other.';
+    case 'member_links_while_invite_only':
+      return 'Open sign-up is off, but members can still make member links, so they can bring people in.';
     default:
       return String(warning);
   }
@@ -614,9 +616,9 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
       </div>
       {dirty ? <p className="hint">Save or discard your changes below before using a preset.</p> : null}
 
-      {doc.warnings.length === 0 ? null : (
+      {shownPermissionsWarnings(doc).length === 0 ? null : (
         <ul className="join-warnings" aria-label="Warnings about these permissions">
-          {doc.warnings.map((w) => (
+          {shownPermissionsWarnings(doc).map((w) => (
             <li key={w}>{warningText(w)}</li>
           ))}
         </ul>
