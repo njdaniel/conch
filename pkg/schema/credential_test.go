@@ -34,6 +34,7 @@ func TestCredentialGoldenFixtures(t *testing.T) {
 		{"list-credentials-response-v1-empty.json", func() any { return new(ListCredentialsResponseV1) }},
 		{"own-credential-v1.json", func() any { return new(OwnCredentialV1) }},
 		{"own-credential-v1-kept.json", func() any { return new(OwnCredentialV1) }},
+		{"own-credential-v1-kept-android.json", func() any { return new(OwnCredentialV1) }},
 		{"own-credential-v1-current.json", func() any { return new(OwnCredentialV1) }},
 		// A sign-in with an active push registration (issue #1712).
 		{"own-credential-v1-push.json", func() any { return new(OwnCredentialV1) }},

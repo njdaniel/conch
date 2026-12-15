@@ -78,9 +78,19 @@ const (
 	// an explicitly kept desktop operator sign-in (ADR-012 amendment).
 	KeptOperatorSignInHardSeconds = 30 * 24 * 60 * 60
 	KeptOperatorSignInIdleSeconds = 14 * 24 * 60 * 60
+	// KeptAndroidSignInHardSeconds and KeptAndroidSignInIdleSeconds bound an
+	// explicitly kept operator sign-in on a trusted phone: shorter than the
+	// desktop's, since a phone is lost more easily (ADR-012 phone amendment,
+	// decision A).
+	KeptAndroidSignInHardSeconds = 14 * 24 * 60 * 60
+	KeptAndroidSignInIdleSeconds = 7 * 24 * 60 * 60
 	// SignInClientDesktop is the desktop client's declaration. The client
 	// checks its OS vault before requesting keeping.
 	SignInClientDesktop = "desktop"
+	// SignInClientAndroid is the Android app's declaration. The app checks
+	// for a hardware-backed Keystore key and a secure screen lock before
+	// requesting keeping (ADR-012 phone amendment, items 4 and 5).
+	SignInClientAndroid = "android"
 	// RecentAuthLifetimeSeconds is how long a proof of the password (and,
 	// for an operator, the TOTP code) stands: ten minutes. It is bound to
 	// the credential that proved it, and any credential or authentication
@@ -324,7 +334,8 @@ func validateLoginName(name string) error {
 type LoginRequestV1 struct {
 	Name     string `json:"name"`
 	Password string `json:"password"`
-	// Keep and DeviceName apply only to an operator's desktop sign-in.
+	// Keep and DeviceName apply only to an operator's sign-in from a client
+	// KeptSignInLifetimes accepts: the desktop app or the Android app.
 	Client     string `json:"client,omitempty"`
 	Keep       bool   `json:"keep,omitempty"`
 	DeviceName string `json:"device_name,omitempty"`
@@ -347,7 +358,8 @@ func (r LoginRequestV1) Validate() error {
 // principal, the new credential and its plaintext token, shown only here;
 // a member's credential lives as an invite credential does, an operator's
 // for OperatorSessionAbsoluteSeconds with OperatorSessionIdleSeconds idle.
-// A kept desktop operator sign-in has its own bounds and metadata (ADR-012).
+// A kept operator sign-in, from the desktop or the Android app, has its own
+// bounds (KeptSignInLifetimes) and metadata (ADR-012).
 // With LoginNextTOTP it carries a challenge, which is the one thing a
 // correct operator password yields: no credential, no principal. The
 // challenge is bound to the account, the client address it was issued to
@@ -394,7 +406,8 @@ func (r LoginResponseV1) Validate() error {
 type TOTPLoginRequestV1 struct {
 	Challenge string `json:"challenge"`
 	Code      string `json:"code"`
-	// The desktop can request keeping here or in the password step.
+	// The desktop or Android app can request keeping here or in the
+	// password step.
 	Client     string `json:"client,omitempty"`
 	Keep       bool   `json:"keep,omitempty"`
 	DeviceName string `json:"device_name,omitempty"`
@@ -412,10 +425,26 @@ func (r TOTPLoginRequestV1) Validate() error {
 }
 
 func validateKeepDeviceName(client string, keep bool, name string) error {
-	if client == SignInClientDesktop && keep && name != "" {
+	if _, _, ok := KeptSignInLifetimes(client); ok && keep && name != "" {
 		return ValidateDisplayName("device name", name, MaxCredentialLabelLength)
 	}
 	return nil
+}
+
+// KeptSignInLifetimes reports the hard and idle bounds, in seconds, of a kept
+// operator sign-in made by client, and whether client may keep one at all:
+// SignInClientDesktop (30 days hard, 14 idle) and SignInClientAndroid (14
+// hard, 7 idle). Any other declaration, the browser's included, cannot keep a
+// sign-in; a server that predates a client's value treats it the same way and
+// answers an ordinary operator session with kept false.
+func KeptSignInLifetimes(client string) (hardSeconds, idleSeconds int64, ok bool) {
+	switch client {
+	case SignInClientDesktop:
+		return KeptOperatorSignInHardSeconds, KeptOperatorSignInIdleSeconds, true
+	case SignInClientAndroid:
+		return KeptAndroidSignInHardSeconds, KeptAndroidSignInIdleSeconds, true
+	}
+	return 0, 0, false
 }
 
 // SetPasswordRequestV1 is the body of POST /v1/password/mine: the caller's
@@ -557,7 +586,8 @@ type AuthStateV1 struct {
 	Scope        CredentialScope `json:"scope"`
 	PasswordSet  bool            `json:"password_set"`
 	TOTPEnrolled bool            `json:"totp_enrolled,omitempty"`
-	// Kept identifies the credential class when a desktop restores a sign-in.
+	// Kept identifies the credential class when the desktop or the Android
+	// app restores a sign-in.
 	Kept            bool       `json:"kept,omitempty"`
 	SetupComplete   bool       `json:"setup_complete"`
 	ExpiresAt       *Timestamp `json:"expires_at,omitempty"`

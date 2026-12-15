@@ -204,6 +204,7 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
 
   const hideButton = useRef<HTMLButtonElement>(null);
   const view = useRef<HTMLElement>(null);
+  const head = useRef<HTMLDivElement>(null);
   const mainFrame = useRef<HTMLElement>(null);
   const buttons = useRef(new Map<string, HTMLButtonElement>());
   const items = useRef(new Map<string, HTMLLIElement>());
@@ -408,6 +409,32 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
   const listClass = !open ? 'call-pass' : focus ? 'call-grid focus' : `call-grid cols-${String(grid.columns)} rows-${String(grid.rows)}`;
   const singleShare = !compact && shown.length === 1 && shown[0]?.kind === 'share' && shown[0].watched === true;
   const viewClass = [open ? 'call-view' : 'call-stage', compact ? 'compact' : '', singleShare ? 'call-single-share' : ''].filter(Boolean).join(' ');
+
+  // On portrait phones the controls can wrap to several rows at larger text
+  // sizes. Use the actual header height to reveal tiles below it, and let the
+  // header scroll with the tiles when it would take half of the call or more.
+  useLayoutEffect(() => {
+    const call = view.current;
+    const header = head.current;
+    if (!narrow || !open || compact || call === null || header === null) return;
+
+    const measureHeader = () => {
+      const height = header.getBoundingClientRect().height;
+      call.toggleAttribute('data-scroll-call-head', height * 2 >= call.clientHeight);
+      // Set through the CSSOM, which style-src 'self' allows.
+      call.style.setProperty('--call-head-height', `${String(height)}px`);
+    };
+    measureHeader();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measureHeader);
+    observer?.observe(call);
+    observer?.observe(header, { box: 'border-box' });
+    return () => {
+      observer?.disconnect();
+      call.removeAttribute('data-scroll-call-head');
+      call.style.removeProperty('--call-head-height');
+    };
+  }, [narrow, open, compact]);
+
   const revealShare = narrow && open && !compact && !singleShare && focusedStream !== null;
   useLayoutEffect(() => {
     const call = view.current;
@@ -510,7 +537,7 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
           Voice view's header. Only a closed stage outside the phone layout,
           which has no header, puts the toggle in the player. */}
       {open || (narrow && compact) ? (
-        <div className="call-head">
+        <div ref={head} className="call-head">
           <div className="call-heading">
             <p className="call-title">
               <Glyph name="camera" />

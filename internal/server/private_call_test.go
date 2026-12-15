@@ -482,6 +482,44 @@ func TestPrivateCallHTTPUnavailableIsAbsent(t *testing.T) {
 	}
 }
 
+func TestPrivateCallHTTPCurrentRateLimit(t *testing.T) {
+	f, _, bobTok, bobSecondTok := privateCallHTTPFixture(t)
+	now := time.Now()
+	f.srv.now = func() time.Time { return now }
+
+	for _, test := range []struct {
+		name           string
+		token          string
+		requests       int
+		advance        time.Duration
+		wantRetryAfter string
+	}{
+		{name: "initial burst", token: bobTok, requests: 30},
+		{name: "burst exhausted", token: bobTok, requests: 1, wantRetryAfter: "2"},
+		{name: "another credential for Bob", token: bobSecondTok, requests: 1},
+		{name: "another principal", token: f.aliceTok, requests: 1},
+		{name: "one token refilled", token: bobTok, requests: 1, advance: 2 * time.Second},
+		{name: "refilled token spent", token: bobTok, requests: 1, wantRetryAfter: "2"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			now = now.Add(test.advance)
+			for i := range test.requests {
+				rec := f.do(t, http.MethodGet, "/v1/calls/current", test.token, "")
+				if test.wantRetryAfter != "" {
+					assertErrorBody(t, rec, http.StatusTooManyRequests, schema.ErrorCodeRateLimited)
+					if got := rec.Header().Get("Retry-After"); got != test.wantRetryAfter {
+						t.Errorf("Retry-After = %q, want %q", got, test.wantRetryAfter)
+					}
+					continue
+				}
+				if rec.Code != http.StatusOK {
+					t.Fatalf("read %d = %d %s, want 200", i+1, rec.Code, rec.Body)
+				}
+			}
+		})
+	}
+}
+
 func TestPrivateCallHTTPRefusedActionsAreRateLimited(t *testing.T) {
 	f, _, bobTok, bobSecondTok := privateCallHTTPFixture(t)
 	now := time.Now()
