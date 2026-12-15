@@ -5,7 +5,7 @@
 // not covered, and the members and settings panels open, fit, take focus and
 // give it back on Escape. Media continuity through these panels is in
 // 12-screen-share, which has LiveKit.
-import type { BrowserContextOptions, Locator, Page, WebSocketRoute } from '@playwright/test';
+import type { BrowserContextOptions, Locator, Page, WebSocket, WebSocketRoute } from '@playwright/test';
 import { resolve } from 'node:path';
 import { build } from 'vite';
 import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
@@ -1025,11 +1025,13 @@ for (const [size, options, desktop] of [
 ] as const) {
   test(`P2717 settings controls have room at ${size}`, async ({ meet, world }) => {
     const { page } = await meet({ ...options, reducedMotion: 'reduce' });
-    if (desktop) await useDesktopLayout(page, world.appUrl);
-    await signIn(page, world, world.tokens.browser, 'browser-test');
+    const signInBrowser = () => signIn(page, world, world.tokens.browser, 'browser-test');
     if (desktop) {
+      await useDesktopLayout(page, world.appUrl, signInBrowser);
       await drawDesktopStrip(page, { origin: world.origin, account: 'browser-test' });
       await expect(page.locator('.desktop-bar')).toBeInViewport({ ratio: 1 });
+    } else {
+      await signInBrowser();
     }
     await page.getByRole('button', { name: /^Settings(?:, signed in as .+)?$/ }).click();
     const drawer = page.getByRole('dialog', { name: 'Settings' });
@@ -2180,11 +2182,19 @@ test('P2725 at the desktop-app size the server rail sits beside the client, clea
   const enrolled = await enrollPassword(world, created, addSecret);
   const { page } = await meet({ viewport: { width: 1215, height: 900 } });
   await servePresence(page, world, enrolled.token, channel, []);
+  // The lobby may open another channel at sign-in. Watch the selected
+  // channel's message sockets so even a drop that recovers is visible.
+  const channelSockets: WebSocket[] = [];
+  page.on('websocket', (socket) => {
+    const url = new URL(socket.url());
+    if (url.pathname === '/v2/ws' && url.searchParams.get('channel') === channel) channelSockets.push(socket);
+  });
   const me = await signInDesktop(page, world, enrolled, addSecret);
   await openChannel(page, channel);
-  // The channel's live socket may not connect in this capture-only build (the
-  // route-served document trips Chromium's local network checks), so the
-  // composer can be paused: the geometry is checked either way.
+  // Wait for the real channel socket so the layout is checked with a usable
+  // composer. A capture document that blocks loopback sockets fails here.
+  const field = page.getByLabel(`Message #${channel}`);
+  await expect(field, 'the desktop layout connects to the channel').toBeEnabled();
   const dock = page.locator('.dock');
   const join = dock.getByRole('button', { name: 'Join voice' });
   await expect(join).toBeVisible();
@@ -2204,7 +2214,7 @@ test('P2725 at the desktop-app size the server rail sits beside the client, clea
   const box = page.locator('.composer-box');
   const controls = [
     ['Attach', box.getByRole('button', { name: 'Attach', exact: true })],
-    ['the message field', page.getByLabel(`Message #${channel}`)],
+    ['the message field', field],
     ['Add emoji', box.getByRole('button', { name: 'Add emoji' })],
     ['Send', box.getByRole('button', { name: 'Send', exact: true })],
   ] as const;
@@ -2224,12 +2234,14 @@ test('P2725 at the desktop-app size the server rail sits beside the client, clea
   for (const [width, height, state] of cases) {
     await page.setViewportSize({ width, height });
     const roomy = width >= 1200;
+    // The rail updates on a media query change. Wait for that render before
+    // reading the class, which otherwise can still reflect the narrow window.
+    await expect(rail.locator('.desktop-rail-toggle'), `the toggle at ${String(width)}px`).toHaveCount(roomy ? 1 : 0);
     if (roomy) {
       const expanded = await rail.evaluate((el) => el.classList.contains('expanded'));
       if (expanded !== (state === 'expanded')) await rail.getByRole('button', { name: state === 'expanded' ? 'Show server names' : 'Hide server names' }).click();
     }
     await expect(rail).toHaveClass(state === 'expanded' && roomy ? /\bexpanded\b/ : /^desktop-rail$/);
-    await expect(rail.locator('.desktop-rail-toggle'), `the toggle at ${String(width)}px`).toHaveCount(roomy ? 1 : 0);
     const where = `the rail with the ${state} preference at ${String(width)}×${String(height)}`;
     await expect(async () => {
       const r = await boxOf(rail, `${where}: the rail`);
@@ -2263,8 +2275,8 @@ test('P2725 at the desktop-app size the server rail sits beside the client, clea
       expect(c.x + c.width, `${where}: ${name} ends at ${String(c.x + c.width)}, the box at ${String(b.x + b.width)}`).toBeLessThanOrEqual(b.x + b.width + 0.5);
       await expectUncovered(page, control, `${where}: ${name}`);
     }
-    const field = await boxOf(page.getByLabel(`Message #${channel}`), `${where}: the message field`);
-    expect(field.width, `${where}: the message field is ${String(field.width)} px wide`).toBeGreaterThanOrEqual(120);
+    const fieldBox = await boxOf(field, `${where}: the message field`);
+    expect(fieldBox.width, `${where}: the message field is ${String(fieldBox.width)} px wide`).toBeGreaterThanOrEqual(120);
   }
 
   // Collapsed, a hovered entry shows its account beside it (UX-01).
@@ -2275,6 +2287,10 @@ test('P2725 at the desktop-app size the server rail sits beside the client, clea
   const r = await boxOf(rail, 'the rail');
   expect(c.x, 'the card is beside the rail').toBeGreaterThanOrEqual(r.x + r.width);
   await expect(card).toBeInViewport({ ratio: 1 });
+  await expect(statusLine(page).locator('.conn'), 'the desktop layout finishes connected').toHaveText('Connected');
+  await expect(field, 'the composer is still usable').toBeEnabled();
+  expect(channelSockets.length, 'the selected channel opened a message socket').toBeGreaterThan(0);
+  expect(channelSockets.some((socket) => socket.isClosed()), 'the selected channel kept its message socket open').toBe(false);
 });
 
 test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', async ({ meet, secrets, world }) => {
