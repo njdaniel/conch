@@ -416,9 +416,13 @@ fenced command against the runner's output would refuse them.)
 --strict-mcp-config` with the model `sonnet`), which needs the `claude` CLI
 installed and signed in. That default gives the model no tools: it answers in
 text and cannot read, change or delete anything, and it uses your own quota.
+It does see the `CLAUDE.md` files, Claude Code memory and git details of the
+directory it runs in, and anyone in the channel can ask it to repeat them, so
+point `CONCH_ADAPTER_WORKDIR` at an empty directory that is not a git
+repository.
 (To walk through a tool-using agent, set `CONCH_ADAPTER_CMD` yourself; then
 anyone who can post in the channel steers it with your account's permissions.)
-Start it in a directory you are content to have it run in:
+Start it:
 
 ```sh
 set -a; . <root>/agent-a.env; set +a; <root>/bin/conch-adapter

@@ -572,8 +572,18 @@ servers in your user and project Claude Code config from loading, and
 permissions are not skipped. The model can only answer in text. Its prompt holds
 the messages it is answering, and any `message` intervention a person sent to the
 run (below), so anyone who can post where the adapter listens steers it; with no
-tools, that is all they can do. (Claude Code hooks in your own settings still
-run, as your configuration; they are not reachable from channel text.)
+tools, that is all they can do. Two things remain:
+
+- **What the model sees can be posted.** Even with no tools, `claude -p` puts
+  into the model's context the `CLAUDE.md` files for the directory it runs in
+  (and `~/.claude/CLAUDE.md`), Claude Code's auto-memory for that directory, and
+  git details (branch, recent commits). Anyone in the channel can ask the bot to
+  repeat its context, and the reply is posted there. Set
+  `CONCH_ADAPTER_WORKDIR` to an empty directory that is not a git repository,
+  and keep nothing private in `~/.claude/CLAUDE.md`.
+- **Your hooks see channel text.** Claude Code hooks in your own settings still
+  run, and they receive the prompt (and can read the transcript), so channel
+  text reaches them as input. Make sure none acts on prompt content.
 
 **A tool-using agent is your choice, and a risk.** To give the model tools, set
 `CONCH_ADAPTER_CMD` to a command you write, for example one with
