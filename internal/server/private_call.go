@@ -98,17 +98,26 @@ func (s *Server) privateCallAction(event string, limit *channelWriteLimiter) htt
 	})
 }
 
-func (s *Server) handleCurrentPrivateCall(w http.ResponseWriter, r *http.Request) {
-	actor, ok := privateCallActor(w, r)
-	if !ok {
-		return
-	}
-	out, err := s.store.CurrentPrivateCall(r.Context(), actor, s.now)
-	if err != nil {
-		writePrivateCallResult(w, r, store.PrivateCallResult{}, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, out)
+func (s *Server) privateCallCurrentHandler() http.Handler {
+	// Reconnects and push wakes get a burst of 30 per credential, with one
+	// token refilled every two seconds. The bucket is specific to this route.
+	limit := newChannelWriteLimiter(inviteLimit{"private_call_current", 30, time.Minute})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := privateCallActor(w, r)
+		if !ok {
+			return
+		}
+		if allowed, retry := limit.take(actor.CredentialID, 0, s.now()); !allowed {
+			writeRateLimited(w, &rateLimitedError{retryAfter: retry})
+			return
+		}
+		out, err := s.store.CurrentPrivateCall(r.Context(), actor, s.now)
+		if err != nil {
+			writePrivateCallResult(w, r, store.PrivateCallResult{}, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	})
 }
 
 func (s *Server) handleListPrivateCalls(w http.ResponseWriter, r *http.Request) {
