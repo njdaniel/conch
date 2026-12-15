@@ -13,10 +13,11 @@
 //
 // The bus socket lives in a short private directory under /tmp, because a
 // Unix socket path is limited to 108 bytes and a test's tmpdir may be long.
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export interface SecretBus {
   // The environment the app is launched with: the private bus, the throwaway
@@ -30,6 +31,7 @@ export interface SecretBus {
 const SERVICE = 'org.freedesktop.secrets';
 const COLLECTION = '/org/freedesktop/secrets/collection/login';
 const PASSPHRASE = 'conch-smoke-keyring';
+const KEYRING_STARTUP_MS = 30_000;
 
 function onPath(command: string): boolean {
   return spawnSync('sh', ['-c', `command -v ${command}`], { stdio: 'ignore' }).status === 0;
@@ -41,26 +43,37 @@ export function secretBusMissing(): string | null {
   return missing.length === 0 ? null : `an isolated Secret Service needs ${missing.join(', ')} on PATH`;
 }
 
-function waitFor(check: () => boolean, ms: number, what: string): Promise<void> {
-  const deadline = Date.now() + ms;
-  return new Promise((resolve, reject) => {
-    const tick = (): void => {
-      if (check()) {
-        resolve();
-        return;
-      }
-      if (Date.now() > deadline) {
-        reject(new Error(`${what} within ${String(ms)} ms`));
-        return;
-      }
-      setTimeout(tick, 100);
-    };
-    tick();
+// A check returns null when ready, or the latest observation for the timeout.
+async function waitFor(check: (remaining: number) => string | null | Promise<string | null>, ms: number, what: string): Promise<void> {
+  const deadline = performance.now() + ms;
+  let pending = '';
+  for (let remaining = ms; remaining > 0; remaining = deadline - performance.now()) {
+    const result = await check(remaining);
+    if (result === null) return;
+    pending = result;
+    await delay(Math.min(100, Math.max(0, deadline - performance.now())));
+  }
+  throw new Error(`${what} within ${String(ms)} ms\n${pending}`);
+}
+
+function watchDaemon(child: ChildProcess, name: string): () => string {
+  let spawnError: Error | undefined;
+  let stderr = '';
+  child.on('error', (error) => { spawnError = error; });
+  child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+    stderr = (stderr + chunk).slice(-2_000);
   });
+  return () => {
+    if (spawnError !== undefined) throw new Error(`could not run ${name}`, { cause: spawnError });
+    const status = child.signalCode ?? child.exitCode;
+    const output = stderr.trim() === '' ? '' : `\n${name} stderr:\n${stderr.trim()}`;
+    if (status !== null) throw new Error(`${name} exited during startup (${String(status)})${output}`);
+    return output;
+  };
 }
 
 function stopChild(child: ChildProcess | null): Promise<void> {
-  if (child === null || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  if (child?.pid === undefined || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise((resolve) => {
     const timer = setTimeout(() => child.kill('SIGKILL'), 3_000);
     child.once('exit', () => {
@@ -102,7 +115,8 @@ export async function startSecretBus(options: { readonly keyring: 'unlocked' | '
   // The bus daemon gets only the throwaway directories, never the caller's
   // own, so that nothing it could start reads the developer's keyring.
   const base = { PATH: process.env['PATH'] ?? '/usr/bin:/bin', HOME: home, ...xdg };
-  const bus = spawn('dbus-daemon', ['--config-file', config, '--nofork', '--print-address=1'], { env: base, stdio: ['ignore', 'pipe', 'ignore'] });
+  const bus = spawn('dbus-daemon', ['--config-file', config, '--nofork', '--print-address=1'], { env: base, stdio: ['ignore', 'pipe', 'pipe'] });
+  const busStatus = watchDaemon(bus, 'dbus-daemon');
   let address = '';
   bus.stdout.on('data', (chunk: Buffer) => {
     address += chunk.toString('utf8');
@@ -115,32 +129,54 @@ export async function startSecretBus(options: { readonly keyring: 'unlocked' | '
     rmSync(sock, { recursive: true, force: true });
   };
   try {
-    await waitFor(() => address.includes('\n'), 10_000, 'the private bus did not start');
+    await waitFor(() => {
+      const output = busStatus();
+      return address.includes('\n') ? null : `waiting for the private bus address${output}`;
+    }, 10_000, 'the private bus did not start');
     const busAddress = address.trim();
     const env = { ...base, DBUS_SESSION_BUS_ADDRESS: busAddress };
-    const waitForLock = (locked: boolean): Promise<void> => waitFor(
-      () => {
-        const result = spawnSync('busctl', ['--user', 'get-property', SERVICE, COLLECTION, 'org.freedesktop.Secret.Collection', 'Locked'], { env, encoding: 'utf8', timeout: 3_000 });
-        return result.status === 0 && result.stdout.trim() === `b ${String(locked)}`;
-      },
-      10_000,
-      locked ? 'the test keyring did not lock' : 'the test keyring did not unlock',
-    );
-    const startUnlockedKeyring = async (): Promise<void> => {
-      // --unlock reads the password on stdin and opens the login keyring,
-      // creating it on the first start.
-      keyring = spawn('gnome-keyring-daemon', ['--foreground', '--unlock', '--components=secrets', `--control-directory=${control}`], { env, stdio: ['pipe', 'ignore', 'ignore'] });
-      keyring.stdin?.end(PASSPHRASE);
-      await waitForLock(false);
-    };
-    const startLockedKeyring = async (): Promise<void> => {
+    const startKeyring = async (locked: boolean): Promise<void> => {
+      // --unlock reads the password on stdin. The daemon connects to D-Bus
+      // and opens or creates the login keyring before serving the collection.
       // Service.Lock may leave the collection waiting on a prompt, which cannot
-      // run on this bus. Starting the existing keyring without --unlock locks
-      // it during daemon initialization instead.
-      keyring = spawn('gnome-keyring-daemon', ['--foreground', '--components=secrets', `--control-directory=${control}`], { env, stdio: ['ignore', 'ignore', 'ignore'] });
-      await waitForLock(true);
+      // run on this bus. Start without --unlock to serve the collection locked.
+      const args = ['--foreground', '--components=secrets', `--control-directory=${control}`];
+      if (!locked) args.push('--unlock');
+      keyring = spawn('gnome-keyring-daemon', args, { env, stdio: [locked ? 'ignore' : 'pipe', 'ignore', 'pipe'] });
+      const keyringStatus = watchDaemon(keyring, 'gnome-keyring-daemon');
+      let stdinError: Error | undefined;
+      keyring.stdin?.on('error', (error) => { stdinError = error; });
+      keyring.stdin?.end(PASSPHRASE);
+
+      const expected = `b ${String(locked)}`;
+      let lastProbeError = '';
+      await waitFor(async (remaining) => {
+        busStatus();
+        const output = keyringStatus();
+        if (stdinError !== undefined) throw new Error('could not send the test keyring password', { cause: stdinError });
+        // A D-Bus reply with the expected value proves the login collection is
+        // usable. Bound each probe by the remaining startup budget and let the
+        // event loop collect daemon diagnostics while waiting for the reply.
+        const timeout = Math.min(3_000, Math.ceil(remaining));
+        const result = await new Promise<string | null>((resolve) => {
+          execFile('busctl', ['--user', 'get-property', SERVICE, COLLECTION, 'org.freedesktop.Secret.Collection', 'Locked'], {
+            env, encoding: 'utf8', timeout, killSignal: 'SIGKILL',
+          }, (error, stdout, stderr) => {
+            if (error === null && stdout.trim() === expected) {
+              resolve(null);
+            } else if (error?.killed === true) {
+              const previous = lastProbeError === '' ? '' : `\nprevious probe: ${lastProbeError}`;
+              resolve(`busctl sent no reply within ${String(timeout)} ms${previous}`);
+            } else {
+              lastProbeError = error === null ? `Locked returned ${stdout.trim()}, expected ${expected}` : stderr.trim() || error.message.trim();
+              resolve(lastProbeError);
+            }
+          });
+        });
+        return result === null ? null : `last busctl probe: ${result}${output}`;
+      }, KEYRING_STARTUP_MS, locked ? 'the test keyring did not lock' : 'the test keyring did not unlock');
     };
-    if (options.keyring === 'unlocked') await startUnlockedKeyring();
+    if (options.keyring === 'unlocked') await startKeyring(false);
 
     // GNOME: a desktop name Chromium maps to its libsecret backend, as it does
     // COSMIC (measured with Electron 44 for #2077).
@@ -148,13 +184,13 @@ export async function startSecretBus(options: { readonly keyring: 'unlocked' | '
       env: { ...env, XDG_CURRENT_DESKTOP: 'GNOME' },
       lock: async () => {
         await stopChild(keyring);
-        await startLockedKeyring();
+        await startKeyring(true);
       },
       unlock: async () => {
         // --unlock applies at daemon startup. Reopen the existing collection
         // from the same data directory and serve it on the same private bus.
         await stopChild(keyring);
-        await startUnlockedKeyring();
+        await startKeyring(false);
       },
       stop,
     };
