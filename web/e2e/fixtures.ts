@@ -259,7 +259,7 @@ let desktopLayout: ReturnType<typeof buildDesktopLayout> | undefined;
 // its CSP directly: a Playwright-fulfilled document can make Chromium block
 // its loopback WebSockets with ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS.
 // Public assets and API requests still go to the server.
-export async function useDesktopLayout(page: Page, appUrl: string): Promise<void> {
+export async function useDesktopLayout(page: Page, appUrl: string, openPage: () => Promise<unknown> = () => page.goto(appUrl)): Promise<void> {
   const app = new URL(appUrl);
   const assets = new URL('assets/', app);
   const files = await (desktopLayout ??= buildDesktopLayout());
@@ -277,13 +277,20 @@ export async function useDesktopLayout(page: Page, appUrl: string): Promise<void
     recovery: false, notice: null, platform: 'linux',
     compat: { state: 'none', server: null, desktop: '0.0.0', override: false, invalid: null },
   } satisfies ProfilesView);
+  const substituted = new Set<string>();
   await page.route((url) => url.origin === assets.origin && url.pathname.startsWith(assets.pathname), async (route) => {
     const path = new URL(route.request().url()).pathname.slice(app.pathname.length);
-    const file = files.get(layoutAssetKey(path));
+    const key = layoutAssetKey(path);
+    const file = files.get(key);
     if (file === undefined) return route.fallback();
     const body = typeof file === 'string' ? file : new TextDecoder().decode(file);
-    return route.fulfill({ contentType: path.endsWith('.css') ? 'text/css' : 'text/javascript', body });
+    await route.fulfill({ contentType: path.endsWith('.css') ? 'text/css' : 'text/javascript', body });
+    substituted.add(key);
   });
+  await openPage();
+  for (const entry of ['assets/index.js', 'assets/index.css']) {
+    expect(substituted.has(entry), `the desktop layout substituted ${entry}`).toBe(true);
+  }
 }
 
 export const statusLine = (page: Page) => page.getByRole('status', { name: 'Status' });
