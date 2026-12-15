@@ -323,6 +323,14 @@ var Vocabularies = map[string][]string{
 	),
 	"TranslationResetScope":  values(TranslationResetServer, TranslationResetChannel, TranslationResetDM),
 	"TranslationResetReason": values(TranslationResetProviderChanged, TranslationResetOff),
+
+	// Server chatbots (issue #2924, docs/design/server-chatbots.md §2.1,
+	// §2.5).
+	"BotProviderAdapter":  values(BotAdapterOllama, BotAdapterOpenAICompatible, BotAdapterAnthropic, BotAdapterGemini),
+	"BotProviderLocality": values(BotLocalitySelfHosted, BotLocalityHosted),
+	"BotTrigger":          values(BotTriggerMentionOrReply, BotTriggerAll),
+	"BotMemory":           values(BotMemoryNone),
+	"ChannelBotsPolicy":   values(ChannelBotsOff, ChannelBotsSelfHostedOnly, ChannelBotsAny),
 }
 
 // LanguageTagPattern is the BCP 47 subset Conch accepts as a language tag

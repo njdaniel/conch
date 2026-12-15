@@ -285,6 +285,13 @@ var validators = map[string]func(string) bool{
 	"TranslationPartKind":    validOf[TranslationPartKind](),
 	"TranslationResetScope":  validOf[TranslationResetScope](),
 	"TranslationResetReason": validOf[TranslationResetReason](),
+
+	// Server chatbots (issue #2924).
+	"BotProviderAdapter":  validOf[BotProviderAdapter](),
+	"BotProviderLocality": validOf[BotProviderLocality](),
+	"BotTrigger":          validOf[BotTrigger](),
+	"BotMemory":           validOf[BotMemory](),
+	"ChannelBotsPolicy":   validOf[ChannelBotsPolicy](),
 }
 
 // namers is every …Names() func, by the type it names. TestVocabularies fails

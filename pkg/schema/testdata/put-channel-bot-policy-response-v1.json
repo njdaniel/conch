@@ -1,0 +1,14 @@
+{
+  "policy": {
+    "schema": "conch.channel_bot_policy.v1",
+    "channel_id": 9,
+    "bots": "any",
+    "always_on": true,
+    "hosted_opt_ins": [
+      {
+        "bot_id": 13,
+        "provider_id": "bp-4d0f49a9c2a3db4ea98df3c6ae3cc3ce"
+      }
+    ]
+  }
+}

@@ -326,6 +326,15 @@ func TestReactionConstants(t *testing.T) {
 		"KEPT_OPERATOR_SIGN_IN_IDLE_SECONDS": KeptOperatorSignInIdleSeconds,
 		"KEPT_ANDROID_SIGN_IN_HARD_SECONDS":  KeptAndroidSignInHardSeconds,
 		"KEPT_ANDROID_SIGN_IN_IDLE_SECONDS":  KeptAndroidSignInIdleSeconds,
+		// Server chatbots (issue #2924).
+		"MAX_BOT_PERSONA_LENGTH":              MaxBotPersonaLength,
+		"MAX_BOT_RETENTION_LENGTH":            MaxBotRetentionLength,
+		"MAX_BOT_MODEL_LENGTH":                MaxBotModelLength,
+		"MAX_BOT_CONTEXT_MESSAGES":            MaxBotContextMessages,
+		"DEFAULT_BOT_CONTEXT_MESSAGES":        DefaultBotContextMessages,
+		"DEFAULT_BOT_CONTEXT_MAX_AGE_SECONDS": DefaultBotContextMaxAgeSeconds,
+		"MAX_BOT_CONTEXT_MAX_AGE_SECONDS":     MaxBotContextMaxAgeSeconds,
+		"MAX_CHANNEL_BOT_OPT_INS":             MaxChannelBotOptIns,
 	}
 	if len(TSConstants) != len(want) {
 		t.Errorf("TSConstants has %d entries, want %d", len(TSConstants), len(want))
