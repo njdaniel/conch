@@ -3,9 +3,12 @@ import { FlatList, Pressable, Text, View } from 'react-native';
 import type { ChannelV0 } from '../../logic/schema/generated';
 import { developmentNotice } from '../../logic/development';
 import { client, principal } from '../services';
+import { push } from '../push';
 import { Button, Note, Screen, colours, styles } from './common';
 
-export function Channels(props: { onOpen: (channel: string) => void; onDiagnostics: () => void; onSignOut: () => void }) {
+// notice is a line from a notification tap (#2866): a channel no longer
+// reachable, or a direct message this app cannot open yet.
+export function Channels(props: { onOpen: (channel: string) => void; onDiagnostics: () => void; onNotifications: () => void; onSignOut: () => void; notice?: string | null }) {
   const [channels, setChannels] = useState<readonly ChannelV0[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -14,6 +17,17 @@ export function Channels(props: { onOpen: (channel: string) => void; onDiagnosti
     if (result.ok) {
       setChannels(result.value.channels.filter((c) => c.archived_at === undefined));
       setProblem(null);
+      // Notifications of channels no longer listed are withdrawn (#2866).
+      const me = principal();
+      if (me.id > 0) {
+        void push
+          .reconcile(
+            client.server,
+            me.id,
+            result.value.channels.map((c) => c.id),
+          )
+          .catch(() => undefined);
+      }
     } else if (result.failure !== 'unauthorized') {
       setProblem('Could not load the channels.');
     }
@@ -42,6 +56,7 @@ export function Channels(props: { onOpen: (channel: string) => void; onDiagnosti
         )}
         ListEmptyComponent={<Text style={styles.small}>No channels.</Text>}
       />
+      <Note text={props.notice ?? null} kind="warn" />
       <Note text={developmentNotice(client.server, 'channels')} kind="warn" />
       <Note text={problem} kind="warn" />
       <View style={styles.row}>
@@ -52,6 +67,7 @@ export function Channels(props: { onOpen: (channel: string) => void; onDiagnosti
           <Button label="Diagnostics" onPress={props.onDiagnostics} />
         </View>
       </View>
+      <Button label="Notifications" onPress={props.onNotifications} />
       <Button label="Sign out" onPress={props.onSignOut} />
     </Screen>
   );
