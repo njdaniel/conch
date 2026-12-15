@@ -201,6 +201,12 @@ export async function drawDesktopRail(page: Page, servers: readonly RailServer[]
   if (view !== null) await expect(page.locator('#root > nav.desktop-rail')).toHaveCount(1);
 }
 
+// The browser and desktop layout builds use different hashes for the script
+// and stylesheet referenced by index.html. Match those two by name.
+function layoutAssetKey(path: string): string {
+  return path.replace(/^(assets\/index)-[\w-]+(\.(?:js|css))$/, '$1$2');
+}
+
 // Build the desktop presentation with the browser adapter's transport and
 // media support, so the capture can use a real server and LiveKit in Chromium.
 async function buildDesktopLayout() {
@@ -243,15 +249,19 @@ async function buildDesktopLayout() {
     build: { write: false },
   });
   if (Array.isArray(bundle) || !('output' in bundle)) throw new Error('Expected one desktop layout bundle');
-  return new Map(bundle.output.map((file) => [file.fileName, file.type === 'chunk' ? file.code : file.source]));
+  return new Map(bundle.output.filter((file) => file.fileName.startsWith('assets/'))
+    .map((file) => [layoutAssetKey(file.fileName), file.type === 'chunk' ? file.code : file.source]));
 }
 
 let desktopLayout: ReturnType<typeof buildDesktopLayout> | undefined;
 
-// Serve the capture-only build on this page's app origin, preserving conchd's
-// CSP on the document. Public assets and API requests still go to the server.
+// Substitute only the capture build's assets. conchd serves the document and
+// its CSP directly: a Playwright-fulfilled document can make Chromium block
+// its loopback WebSockets with ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS.
+// Public assets and API requests still go to the server.
 export async function useDesktopLayout(page: Page, appUrl: string): Promise<void> {
   const app = new URL(appUrl);
+  const assets = new URL('assets/', app);
   const files = await (desktopLayout ??= buildDesktopLayout());
   // Give the real sign-in controls a Linux profile with a working keyring.
   await page.addInitScript((initial: ProfilesView) => {
@@ -267,17 +277,11 @@ export async function useDesktopLayout(page: Page, appUrl: string): Promise<void
     recovery: false, notice: null, platform: 'linux',
     compat: { state: 'none', server: null, desktop: '0.0.0', override: false, invalid: null },
   } satisfies ProfilesView);
-  await page.route((url) => url.origin === app.origin && url.pathname.startsWith(app.pathname), async (route) => {
+  await page.route((url) => url.origin === assets.origin && url.pathname.startsWith(assets.pathname), async (route) => {
     const path = new URL(route.request().url()).pathname.slice(app.pathname.length);
-    const file = files.get(path || 'index.html');
+    const file = files.get(layoutAssetKey(path));
     if (file === undefined) return route.fallback();
     const body = typeof file === 'string' ? file : new TextDecoder().decode(file);
-    if (path === '' || path === 'index.html') {
-      const response = await route.fetch({ headers: { 'accept-encoding': 'identity' } });
-      const headers = response.headers();
-      delete headers['content-length'];
-      return route.fulfill({ response, headers, body });
-    }
     return route.fulfill({ contentType: path.endsWith('.css') ? 'text/css' : 'text/javascript', body });
   });
 }

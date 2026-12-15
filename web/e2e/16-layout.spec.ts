@@ -2142,9 +2142,10 @@ test('P2725 at the desktop-app size the server rail sits beside the client, clea
   await servePresence(page, world, enrolled.token, channel, []);
   const me = await signInDesktop(page, world, enrolled, addSecret);
   await openChannel(page, channel);
-  // The channel's live socket may not connect in this capture-only build (the
-  // route-served document trips Chromium's local network checks), so the
-  // composer can be paused: the geometry is checked either way.
+  // Wait for the real channel socket so the layout is checked with a usable
+  // composer. A capture document that blocks loopback sockets fails here.
+  const field = page.getByLabel(`Message #${channel}`);
+  await expect(field, 'the desktop layout connects to the channel').toBeEnabled();
   const dock = page.locator('.dock');
   const join = dock.getByRole('button', { name: 'Join voice' });
   await expect(join).toBeVisible();
@@ -2164,7 +2165,7 @@ test('P2725 at the desktop-app size the server rail sits beside the client, clea
   const box = page.locator('.composer-box');
   const controls = [
     ['Attach', box.getByRole('button', { name: 'Attach', exact: true })],
-    ['the message field', page.getByLabel(`Message #${channel}`)],
+    ['the message field', field],
     ['Add emoji', box.getByRole('button', { name: 'Add emoji' })],
     ['Send', box.getByRole('button', { name: 'Send', exact: true })],
   ] as const;
@@ -2184,12 +2185,14 @@ test('P2725 at the desktop-app size the server rail sits beside the client, clea
   for (const [width, height, state] of cases) {
     await page.setViewportSize({ width, height });
     const roomy = width >= 1200;
+    // The rail updates on a media query change. Wait for that render before
+    // reading the class, which otherwise can still reflect the narrow window.
+    await expect(rail.locator('.desktop-rail-toggle'), `the toggle at ${String(width)}px`).toHaveCount(roomy ? 1 : 0);
     if (roomy) {
       const expanded = await rail.evaluate((el) => el.classList.contains('expanded'));
       if (expanded !== (state === 'expanded')) await rail.getByRole('button', { name: state === 'expanded' ? 'Show server names' : 'Hide server names' }).click();
     }
     await expect(rail).toHaveClass(state === 'expanded' && roomy ? /\bexpanded\b/ : /^desktop-rail$/);
-    await expect(rail.locator('.desktop-rail-toggle'), `the toggle at ${String(width)}px`).toHaveCount(roomy ? 1 : 0);
     const where = `the rail with the ${state} preference at ${String(width)}×${String(height)}`;
     await expect(async () => {
       const r = await boxOf(rail, `${where}: the rail`);
