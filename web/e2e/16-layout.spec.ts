@@ -786,8 +786,8 @@ test('P2683 under the desktop app’s strip a stream preview leaves Watch and ch
 // Voice view's call, with the LIVE badge, beside its controls: at 100% and at
 // 200% text it covers neither them nor the dock's Leave voice, and the page
 // does not widen. Hidden, the tile keeps its title and controls. 200% text
-// is at 390 px: at 320 px the top bar alone takes over half the window, and
-// the call view scrolls its tiles under its own header (a separate issue).
+// uses 390 px here to check the initial tile and dock layout. P2873 checks
+// the narrower 320 px case after scrolling the call.
 let selfScript: string | undefined;
 for (const [size, options] of phoneSizes.filter(([, { viewport }]) => viewport.width === 320 || viewport.width === 390)) {
   for (const text of options.viewport.width === 320 ? ['100%'] as const : ['100%', '200%'] as const) {
@@ -849,6 +849,46 @@ for (const [size, options] of phoneSizes.filter(([, { viewport }]) => viewport.w
     });
   }
 }
+
+// Issue #2873: at 200% text a tall call header must let the tile scroll
+// clear of the controls inside the call, without moving the phone navigation.
+test('P2873 at 320×640 and 200% text the scrolled tile clears the call controls', async ({ meet, world }) => {
+  const { page } = await meet({ viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  selfScript ??= await buildPlayerFixture();
+  const script = selfScript;
+  await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: script }));
+  await page.route(new URL('assets/*.css', world.appUrl).href, async (route) => {
+    const response = await route.fetch();
+    // Use the stylesheet response so style-src 'self' still applies.
+    await route.fulfill({ response, body: `${await response.text()}\nhtml:root { font-size: 32px; }` });
+  });
+  const url = new URL(world.appUrl);
+  url.search = 'layout=voice-shell&self=1';
+  await page.goto(url.toString());
+  await showView(page, 'Voice');
+  const call = page.getByRole('region', { name: 'Video call' });
+  const tile = call.getByRole('region', { name: 'Your stream' });
+  const nav = mainNav(page);
+  await expect(page.locator('html')).toHaveCSS('font-size', '32px');
+  await expect(tile).toBeVisible();
+  const before = await boxOf(nav, 'the phone navigation before scrolling');
+
+  const scrolled = await call.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop;
+  });
+  expect(scrolled, 'the call scrolls to reveal the tile').toBeGreaterThan(0);
+  const header = await boxOf(call.locator('.call-head'), 'the scrolled call header');
+  const player = await boxOf(tile, 'the scrolled tile');
+  expect(player.y, 'the tile clears the call header').toBeGreaterThanOrEqual(header.y + header.height - 1);
+  await expect(tile).toBeInViewport({ ratio: 0.99 });
+  const stop = tile.getByRole('button', { name: 'Stop sharing' });
+  expect(await stop.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  }), 'a tap on Stop sharing reaches the tile').toBe(true);
+  expect((await boxOf(nav, 'the phone navigation after scrolling')).y).toBeCloseTo(before.y);
+});
 
 // Issue #2864: in the desktop strip the sharer's tile has a width of its own,
 // and hidden it is one row, the title beside its one control, no taller than
