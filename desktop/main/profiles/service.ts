@@ -128,6 +128,10 @@ export interface ProfilesDeps {
   // Refreshes the native tray when sign-in status changes, even if the
   // renderer is hidden.
   readonly onNoticeChange?: () => void;
+  // Told when the active server's verdict or version changes (a switch, a
+  // recheck), so the update notice can say again which release matches it
+  // (issue #2905). Nothing is fetched for it.
+  readonly onCompatChange?: () => void;
   readonly stepBoundMs?: number;
   readonly vaultBoundMs?: number;
   readonly revokeBoundMs?: number;
@@ -423,7 +427,7 @@ export class ProfilesService {
     this.#activationGeneration = generation;
     this.#declined = null;
     this.#requestedKeep = null;
-    this.#verdict = null;
+    this.#setVerdict(null);
     this.#invalid = null;
     this.#unreachable = null;
     if (profile === null) return null;
@@ -433,7 +437,7 @@ export class ProfilesService {
     // not handed over either.
     const verdict = await this.#compatible(profile);
     if (!this.#switcher.isCurrent(generation)) return null;
-    this.#verdict = verdict;
+    this.#setVerdict(verdict);
     if (!permits(verdict.state)) {
       // Unreachable, not refused: a sign-in that may be kept stays kept, and
       // the server is asked again in the background (issue #2724).
@@ -847,6 +851,12 @@ export class ProfilesService {
   #keepsSignIn(): boolean {
     const current = this.#switcher.current;
     return !this.#declinedNow() && (this.#defaultKeep || (current !== null && this.#requestedKeep === current));
+  }
+
+  #setVerdict(verdict: Verdict | null): void {
+    const before = this.#verdict;
+    this.#verdict = verdict;
+    if (before?.state !== verdict?.state || before?.server !== verdict?.server) this.#deps.onCompatChange?.();
   }
 
   #setNotice(notice: ProfileNotice | null): void {
@@ -1491,7 +1501,7 @@ export class ProfilesService {
       const verdict = await this.#compatible(profile);
       if (!stillCurrent()) return;
       const stateChanged = this.#verdict?.state !== verdict.state;
-      this.#verdict = verdict;
+      this.#setVerdict(verdict);
       if (stateChanged) this.#deps.onNoticeChange?.();
       if (!permits(verdict.state)) {
         this.#setNotice(null);

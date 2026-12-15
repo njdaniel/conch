@@ -8,6 +8,7 @@ import type {
   DesktopSettingsBridge,
   DesktopShareSoundBridge,
   DesktopUpdateBridge,
+  DesktopUpgradeBridge,
   DesktopDiagnosticsBridge,
   DesktopVoiceBridge,
   NativeVoiceView,
@@ -26,11 +27,13 @@ import {
   VOICE_FUNCTIONS,
   SETTINGS_FUNCTIONS,
   UPDATE_FUNCTIONS,
+  UPGRADE_FUNCTIONS,
   DIAGNOSTICS_FUNCTIONS,
   FEED_EVENTS,
   INVITE_EVENTS,
   NOTIFICATION_EVENTS,
   UPDATE_EVENTS,
+  UPGRADE_EVENTS,
   VOICE_EVENTS,
   INVOKED_FUNCTIONS,
 } from '../../shared/bridge-names.ts';
@@ -43,7 +46,7 @@ const noListen = (): void => undefined;
 // Checked by the compiler against the interface: a function added to the
 // bridge and not listed here, or listed and not declared, fails tsc.
 const named: Record<
-  keyof ConchDesktopBridge | keyof DesktopVoiceBridge | keyof DesktopInviteBridge | keyof DesktopSettingsBridge | keyof DesktopCompanionBridge | keyof DesktopUpdateBridge | keyof DesktopShareSoundBridge | keyof DesktopDiagnosticsBridge,
+  keyof ConchDesktopBridge | keyof DesktopVoiceBridge | keyof DesktopInviteBridge | keyof DesktopSettingsBridge | keyof DesktopCompanionBridge | keyof DesktopUpdateBridge | keyof DesktopUpgradeBridge | keyof DesktopShareSoundBridge | keyof DesktopDiagnosticsBridge,
   true
 > = {
   shareSoundStart: true,
@@ -129,6 +132,11 @@ const named: Record<
   updateState: true,
   updateRestart: true,
   onUpdateState: true,
+  upgradeState: true,
+  upgradeOpen: true,
+  upgradeOpenServer: true,
+  upgradeDismiss: true,
+  onUpgradeState: true,
   diagnosticsPreview: true,
   diagnosticsSave: true,
 };
@@ -141,12 +149,12 @@ describe('the preload', () => {
     expect(name).toBe('conchDesktop');
     expect(Object.isFrozen(api)).toBe(true);
     expect(Reflect.ownKeys(api).sort()).toEqual(Object.keys(named).sort());
-    expect([...BRIDGE_FUNCTIONS, ...PROFILE_FUNCTIONS, ...VOICE_FUNCTIONS, ...INVITE_FUNCTIONS, ...NOTIFY_FUNCTIONS, ...SETTINGS_FUNCTIONS, 'notificationSupported', 'onNotification', 'onVoiceState', 'onInviteArrived', ...COMPANION_FUNCTIONS, 'onCompanion', 'onCompanionStopCapture', ...UPDATE_FUNCTIONS, 'onUpdateState', ...SHARE_SOUND_FUNCTIONS, ...DIAGNOSTICS_FUNCTIONS].sort()).toEqual(Object.keys(named).sort());
+    expect([...BRIDGE_FUNCTIONS, ...PROFILE_FUNCTIONS, ...VOICE_FUNCTIONS, ...INVITE_FUNCTIONS, ...NOTIFY_FUNCTIONS, ...SETTINGS_FUNCTIONS, 'notificationSupported', 'onNotification', 'onVoiceState', 'onInviteArrived', ...COMPANION_FUNCTIONS, 'onCompanion', 'onCompanionStopCapture', ...UPDATE_FUNCTIONS, 'onUpdateState', ...UPGRADE_FUNCTIONS, 'onUpgradeState', ...SHARE_SOUND_FUNCTIONS, ...DIAGNOSTICS_FUNCTIONS].sort()).toEqual(Object.keys(named).sort());
     for (const key of Reflect.ownKeys(api)) expect(typeof api[key as string], String(key)).toBe('function');
     for (const forbidden of ['ipcRenderer', 'invoke', 'send', 'on', 'sendSync', 'electron', 'require', 'process']) expect(forbidden in api).toBe(false);
-    // It listens on the feed, voice, companion, notification, update and
-    // invite channels, and passes on the message, not the event.
-    expect((on.mock.calls as unknown[][]).map((call) => call[0])).toEqual([FEED_EVENTS, VOICE_EVENTS, COMPANION_EVENTS, NOTIFICATION_EVENTS, COMPANION_STOP_CAPTURE, UPDATE_EVENTS, INVITE_EVENTS]);
+    // It listens on the feed, voice, companion, notification, update, upgrade
+    // and invite channels, and passes on the message, not the event.
+    expect((on.mock.calls as unknown[][]).map((call) => call[0])).toEqual([FEED_EVENTS, VOICE_EVENTS, COMPANION_EVENTS, NOTIFICATION_EVENTS, COMPANION_STOP_CAPTURE, UPDATE_EVENTS, UPGRADE_EVENTS, INVITE_EVENTS]);
     // No exposed or invoked name says press, release, transmit, gate or ptt.
     for (const name of [...Reflect.ownKeys(api).map(String), ...INVOKED_FUNCTIONS]) expect(name).not.toMatch(/press|release|transmit|gate|ptt/i);
   });
@@ -202,7 +210,7 @@ describe('the preload', () => {
     expect(invoke).toHaveBeenLastCalledWith('conch:putAvatar', 7, 'AQI=');
     await bridge.deleteAvatar(7);
     expect(invoke).toHaveBeenLastCalledWith('conch:deleteAvatar', 7);
-    expect(INVOKED_FUNCTIONS).toHaveLength(80);
+    expect(INVOKED_FUNCTIONS).toHaveLength(84);
   });
 
   it('rejects with a bare "refused" when main refuses, or answers anything but an envelope', async () => {
@@ -551,6 +559,45 @@ describe('the update family (issue #1600)', () => {
     off();
     w.sendUpdate({ updated: true, version: '1.0.0' });
     expect(seen).toHaveLength(2);
+  });
+});
+
+describe('the upgrade family (issue #2905)', () => {
+  it('sends verbs only: every function on its own channel with no argument', async () => {
+    const w = wired((channel) => (channel === 'conch:upgradeState' ? { status: 'current' } : undefined));
+    await expect(w.bridge.upgradeState()).resolves.toEqual({ status: 'current' });
+    await w.bridge.upgradeOpen();
+    await w.bridge.upgradeOpenServer();
+    await w.bridge.upgradeDismiss();
+    expect(w.calls).toEqual([['conch:upgradeState', []], ['conch:upgradeOpen', []], ['conch:upgradeOpenServer', []], ['conch:upgradeDismiss', []]]);
+  });
+
+  it('hands the page each exact UpgradeView and drops anything else', () => {
+    let deliver: (message: unknown) => void = () => undefined;
+    const bridge = createBridge(() => Promise.resolve({ ok: true, value: true }), noListen, noListen, noListen, noListen, undefined, noListen, noListen, noListen, (callback) => {
+      deliver = callback;
+    });
+    const seen: unknown[] = [];
+    const off = bridge.onUpgradeState((v) => seen.push(v));
+    const good = [{ status: 'off' }, { status: 'unknown' }, { status: 'current' }, { status: 'available', newest: 'v0.1.0-alpha.32', server: null, show: true }, { status: 'available', newest: 'v0.2.0', server: 'v0.1.0-alpha.32', show: false }, { status: 'available', newest: null, server: 'v0.2.0-rc.1', show: true }];
+    for (const view of good) deliver(view);
+    for (const bad of [
+      null,
+      'current',
+      { status: 'up-to-date' },
+      { status: 'current', newest: 'v1.0.0' },
+      { status: 'available', newest: 'v1.0.0', server: null },
+      { status: 'available', newest: null, server: null, show: true },
+      { status: 'available', newest: 'v1.0.0', server: null, show: 'yes' },
+      { status: 'available', newest: 'https://evil.example/', server: null, show: true },
+      { status: 'available', newest: 'v1.0.0/../../x', server: null, show: true },
+      { status: 'available', newest: 'v1.0.0', server: 'v1.0.0?x', show: true },
+      { status: 'available', newest: 'v1.0.0', server: null, show: true, url: 'https://evil.example/' },
+    ]) deliver(bad);
+    expect(seen).toEqual(good);
+    off();
+    deliver({ status: 'current' });
+    expect(seen).toHaveLength(good.length);
   });
 });
 
