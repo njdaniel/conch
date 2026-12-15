@@ -36,6 +36,10 @@ export interface DmConversationViewProps {
   readonly enabled?: boolean;
   readonly snapshotVersion?: number;
   readonly viewing?: boolean;
+  // The conversation's pending missed-call entry, if any (issue #2881), and
+  // where to say that a read mark has ended it.
+  readonly missedCall?: string | null;
+  readonly onMissedCallRead?: (entry: string) => void;
   readonly renderHeader?: (conversation?: DMConversationV1, search?: ReactNode) => ReactNode;
 }
 
@@ -334,9 +338,9 @@ export function DmTranscript(props: DmConversationViewProps) {
   return <TranscriptView key={`${props.scope}/${String(props.viewer)}/${String(props.conversationId)}`} {...props} />;
 }
 
-function TranscriptView({ conversationId, api, scope, viewer, draft, onDraft, onRead, pendingSends, enabled = true, snapshotVersion = 0, viewing = true, renderHeader }: DmConversationViewProps) {
+function TranscriptView({ conversationId, api, scope, viewer, draft, onDraft, onRead, pendingSends, enabled = true, snapshotVersion = 0, viewing = true, missedCall = null, onMissedCallRead, renderHeader }: DmConversationViewProps) {
   const { blocked } = useBlocksContext();
-  const t = useDmTranscript(api, scope, conversationId, viewing, enabled, blocked, onRead, pendingSends, snapshotVersion);
+  const t = useDmTranscript(api, scope, conversationId, viewing, enabled, blocked, onRead, pendingSends, snapshotVersion, missedCall, onMissedCallRead);
   const { state, canWrite } = t;
   const [searching, setSearching] = useState(false);
   // The text being written is state here (the provider's drafts only keep it
