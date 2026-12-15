@@ -870,6 +870,19 @@ func coreMatrixRows() []row {
 				return post("/v2/invites", schema.CreateInviteRequestV2{Kind: schema.InviteKindMember, LandingChannels: []string{s.name}})
 			}},
 		own("GET /v2/invites", "lists her links", func(*world, subject) probe { return get("/v2/invites") }),
+		// Member link requests (issue #2949). The world names no
+		// link-request channel, so asking is refused alike for everyone
+		// before anything is read; the list is the caller's own; and a claim
+		// names a request that is not the prober's, which reads as none
+		// (internal/server/link_requests_test.go has a member claiming
+		// another's real request).
+		{route: "POST /v2/invites/requests", what: "asks for a member link", want: answer{http.StatusConflict, schema.ErrorCodeLinkRequestsOff},
+			probe: func(*world, subject) probe {
+				return post("/v2/invites/requests", schema.CreateMemberLinkRequestRequestV1{Note: "for a friend"})
+			}},
+		own("GET /v2/invites/requests", "lists her link requests", func(*world, subject) probe { return get("/v2/invites/requests") }),
+		{route: "POST /v2/invites/requests/{id}/claim", what: "claims a link request that is not hers", want: answer{http.StatusNotFound, schema.ErrorCodeLinkRequestNotFound},
+			probe: func(*world, subject) probe { return post("/v2/invites/requests/1/claim", nil) }},
 		// The joiners of a link are its maker's and the operators': B's member
 		// gets the answer of an id that never existed, for a member link, a
 		// legacy open link and a legacy personal invite alike.

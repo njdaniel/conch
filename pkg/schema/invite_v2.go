@@ -114,6 +114,14 @@ type InviteV2 struct {
 	OtherChannels             int64             `json:"other_channels,omitempty"`
 	CredentialLifetimeSeconds int64             `json:"credential_lifetime_seconds"`
 	Legacy                    bool              `json:"legacy,omitempty"`
+	// ApprovedBy and RequestID are present on a link minted from an approved
+	// member link request (issue #2949, permissions-v2 §3.2): RequestID names
+	// the request and ApprovedBy the holder of manage_members who approved
+	// it. CreatedBy is then the requester, whose allowance the link counts
+	// against, but the authority behind the link is the approver's: preview
+	// and redemption re-check that the approver still holds manage_members.
+	ApprovedBy *int64 `json:"approved_by,omitempty"`
+	RequestID  *int64 `json:"request_id,omitempty"`
 }
 
 // CreateInviteRequestV2 is the body of POST /v2/invites. Kind is required.

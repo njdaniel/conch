@@ -1,0 +1,14 @@
+{
+  "id": 3,
+  "approval_id": 41,
+  "requester_id": 5,
+  "requester_name": "bea",
+  "channel_id": 7,
+  "max_uses": 5,
+  "expires_in_seconds": 604800,
+  "state": "claimed",
+  "created_at": "2026-12-15T11:00:00.000Z",
+  "approved_by": 2,
+  "claimed_at": "2026-12-15T12:00:00.000Z",
+  "invite_id": 14
+}

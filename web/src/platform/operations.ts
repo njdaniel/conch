@@ -38,6 +38,10 @@ import {
   translateMessagesResponseV1,
   translationPreferencesV1,
   translationSettingsV1,
+  claimMemberLinkRequestResponseV1,
+  createMemberLinkRequestRequestV1,
+  memberLinkRequestListV1,
+  memberLinkRequestV1,
 } from '../schema/generated';
 import { reactionSummaryV1, reactionSummariesResponseV1, listReactorsResponseV1 } from '../schema/reaction';
 // The operation table: every request the client makes of conchd, keyed by a
@@ -399,6 +403,15 @@ export const operations = {
   memberLinkJoiners: op('GET', '/v2/invites/{id}/joiners', 'bearer', { response: reply(inviteJoinersResponseV1) }),
   // A member link's code is in the answer of its creation, as an invite's was.
   createMemberLink: op('POST', '/v2/invites', 'bearer', { request: check(createInviteRequestV2), response: reply(createInviteResponseV2), renderer: false, credentials: ['code'] }),
+  // Asking for a member link (Permissions V2 B2b): a member who may not make
+  // one asks, a holder of manage_members approves in the server's link-request
+  // channel, and the requester claims the link once. The claim's code is shown
+  // to the requester alone, as createMemberLink's is to its maker; it is left
+  // renderer: true because the desktop main has no bridge function for it yet
+  // (see claimMemberLink in api.ts).
+  createLinkRequest: op('POST', '/v2/invites/requests', 'bearer', { request: check(createMemberLinkRequestRequestV1), response: reply(memberLinkRequestV1) }),
+  listLinkRequests: op('GET', '/v2/invites/requests', 'bearer', { response: reply(memberLinkRequestListV1) }),
+  claimLinkRequest: op('POST', '/v2/invites/requests/{id}/claim', 'bearer', { response: reply(claimMemberLinkRequestResponseV1) }),
   previewMemberLink: op('POST', '/v2/invites/preview', 'none', { request: check(invitePreviewRequestV1), response: reply(invitePreviewV2) }),
   disableJoiners: op('POST', '/v1/invites/{id}/disable-joiners', 'bearer', { request: check(disableJoinersRequestV1), response: reply(disableJoinersResponseV1) }),
   getPermissions: op('GET', '/v1/permissions', 'bearer', { response: reply(permissionsResponseV1) }),

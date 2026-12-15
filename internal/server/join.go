@@ -642,7 +642,18 @@ func (s *Server) handlePutJoinSettings(w http.ResponseWriter, r *http.Request) {
 	st, err := s.store.PutJoinSettings(ctx, auditActor(ctx), caller.ID, req)
 	var refused *store.JoinSettingsError
 	var denied *store.PermissionError
+	var lacking *store.DeciderLacksManageMembersError
 	switch {
+	case errors.As(err, &lacking):
+		// The link-request channel (issue #2949) has a decider who could not
+		// make the link themselves: the #2307 check. The names are shown to
+		// the writer, who is in the channel or holds manage_channels.
+		names := make([]string, len(lacking.Principals))
+		for i, p := range lacking.Principals {
+			names[i] = p.Name
+		}
+		writeError(w, http.StatusConflict, "decider_lacks_manage_members",
+			"the link-request channel has deciders who do not hold manage_members: "+strings.Join(names, ", ")+"; remove their can_decide there or grant them the permission")
 	case errors.As(err, &refused) && errors.Is(err, store.ErrJoinPolicyConflict):
 		writeError(w, http.StatusConflict, schema.ErrorCodeJoinPolicyConflict, refused.Reason)
 	case errors.As(err, &refused):
