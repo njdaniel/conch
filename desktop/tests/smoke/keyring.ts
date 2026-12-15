@@ -44,14 +44,17 @@ export function secretBusMissing(): string | null {
 }
 
 // A check returns null when ready, or the latest observation for the timeout.
+// Readiness counts only if the check finishes before the monotonic deadline.
 async function waitFor(check: (remaining: number) => string | null | Promise<string | null>, ms: number, what: string): Promise<void> {
   const deadline = performance.now() + ms;
   let pending = '';
   for (let remaining = ms; remaining > 0; remaining = deadline - performance.now()) {
     const result = await check(remaining);
+    const timeLeft = deadline - performance.now();
+    if (result !== null) pending = result;
+    if (timeLeft <= 0) break;
     if (result === null) return;
-    pending = result;
-    await delay(Math.min(100, Math.max(0, deadline - performance.now())));
+    await delay(Math.min(100, timeLeft));
   }
   throw new Error(`${what} within ${String(ms)} ms\n${pending}`);
 }
@@ -152,7 +155,7 @@ export async function startSecretBus(options: { readonly keyring: 'unlocked' | '
       let lastProbeError = '';
       await waitFor(async (remaining) => {
         busStatus();
-        const output = keyringStatus();
+        keyringStatus();
         if (stdinError !== undefined) throw new Error('could not send the test keyring password', { cause: stdinError });
         // A D-Bus reply with the expected value proves the login collection is
         // usable. Bound each probe by the remaining startup budget and let the
@@ -173,6 +176,10 @@ export async function startSecretBus(options: { readonly keyring: 'unlocked' | '
             }
           });
         });
+        // Either daemon may have exited while busctl was running. Recheck
+        // before accepting the reply or passing the last probe to the timeout.
+        busStatus();
+        const output = keyringStatus();
         return result === null ? null : `last busctl probe: ${result}${output}`;
       }, KEYRING_STARTUP_MS, locked ? 'the test keyring did not lock' : 'the test keyring did not unlock');
     };
