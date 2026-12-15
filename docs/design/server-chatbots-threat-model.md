@@ -1,6 +1,6 @@
 # Threat model: LLM-powered server chatbots
 
-- **Status:** Draft for Nick, **revision 6**, with [server-chatbots.md](server-chatbots.md) and [ADR-023](../adr/drafts/ADR-023-server-chatbots.md). Epic [#2915](https://github.com/njdaniel/conch/issues/2915).
+- **Status:** Draft for Nick, **revision 6**, with [server-chatbots.md](server-chatbots.md) and [ADR-023](../adr/ADR-023-server-chatbots.md). Epic [#2915](https://github.com/njdaniel/conch/issues/2915).
 - **Scope:** Phases 1 to 3 in full; voice (phase 5) at its seams.
 - **Model:** Conch is server-trust, with no E2EE (ADR-000). The operator already sees plaintext. These threats come from what a bot adds:
   - a model that reads untrusted text;

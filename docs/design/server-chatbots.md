@@ -1,6 +1,6 @@
 # Design: LLM-powered server chatbots
 
-- **Status:** Draft for Nick, **revision 6**. It answers five rounds of security and architecture review (of 4abc5fbd, 17039764, 30c53752, 51512ce6 and af77a152); see §6. Nothing here is authorized until [ADR-023](../adr/drafts/ADR-023-server-chatbots.md) is accepted. Every child issue in [server-chatbots-issues.md](server-chatbots-issues.md) is blocked on that.
+- **Status:** Draft for Nick, **revision 6**. It answers five rounds of security and architecture review (of 4abc5fbd, 17039764, 30c53752, 51512ce6 and af77a152); see §6. Nothing here is authorized until [ADR-023](../adr/ADR-023-server-chatbots.md) is accepted. Every child issue in [server-chatbots-issues.md](server-chatbots-issues.md) is blocked on that.
 - **Epic:** [#2915](https://github.com/njdaniel/conch/issues/2915). **Threat model:** [server-chatbots-threat-model.md](server-chatbots-threat-model.md).
 - **Builds on:** ADR-000 D3, D4, D6 and D10; [ADR-001](../adr/ADR-001-mcp-native-architecture.md) (parity); [ADR-002](../adr/ADR-002-single-binary-sqlite.md) (deployment invariant); [ADR-021](../adr/ADR-021-optional-translation-providers.md) (remote-processing rule; Proposed); the Permissions v2 amendment draft ([ADR-014 amendment](../adr/drafts/ADR-014-amendment-permissions-v2.md), A4 for voice); [agent-manifest.md](agent-manifest.md); [ai-administrators.md](ai-administrators.md); [webhook-adapter.md](webhook-adapter.md).
 - **Distinct from:** [#2582](https://github.com/njdaniel/conch/pull/2582) and [#2583](https://github.com/njdaniel/conch/pull/2583) (ADR-020, personal assistant delegation). An assistant acts *as a person* through an `assistant` credential. A server bot acts *as itself*, as an agent principal with a manifest. It never holds a person's credential, never carries `via: assistant`, and uses none of the `assistant_*` names.
@@ -427,6 +427,8 @@ Run `conch-bots` as a separate Go binary in this module (`cmd/conch-bots`, `inte
 ## 5. Decisions for Nick
 
 Each decision has a recommendation (**R**).
+
+**Decided 2026-12-15:** Nick accepted every recommendation, N1–N17, as written ("accept the recommendations for N1–N17"). Where a decision names an option or an alternative, the recommendation stands and the option is not adopted.
 
 - **N1. Deployment.** **R:** (a), a separate `conch-bots` worker. Cloud gets one container per instance.
 - **N2. Identity and narrowing.** **R:** a bot is an `agent` principal plus `conch.bot_profile.v1`. A profiled bot gets the read contract (§2.2), and its manifest is restricted to chat capabilities: no `admin.act`, no `files.upload`, no catalog permissions. Confirm this is consistent with "agents are first-class": the restriction governs a model-driven component's data flow and authority, and an agent without a profile is untouched.

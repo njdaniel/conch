@@ -2,7 +2,7 @@
 
 These are drafts to the task template (Context / Files / Acceptance criteria / Required tests / Blocked by). This is **revision 6**, after five rounds of security and architecture review.
 
-**Every issue except SB15 is blocked on the acceptance of [ADR-023](../adr/drafts/ADR-023-server-chatbots.md)** and on Nick's answers in [server-chatbots.md §5](server-chatbots.md#5-decisions-for-nick). Update the drafts to match his answers before filing.
+**Every issue except SB15 is blocked on the acceptance of [ADR-023](../adr/ADR-023-server-chatbots.md)** and on Nick's answers in [server-chatbots.md §5](server-chatbots.md#5-decisions-for-nick). Nick accepted every recommendation on 2026-12-15, so the drafts already match his answers.
 
 Design sections are cited as "design §n" and threat-model sections as "TM Tn". [S] marks a rule `conchd` enforces; [W] marks one only the worker enforces.
 
