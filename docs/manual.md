@@ -1173,7 +1173,12 @@ the joiner in the default channels as they are when the link is used, with full
 history, voice on and the per-person member-link switch on. Role permissions still
 apply. With no default channels, the new member starts in no channel and can use
 **Browse channels**. A holder of `manage_channels` may name landing channels instead
-through the API or `--landing-channel` in the CLI.
+through the API or `--landing-channel` in the CLI. In the browser, they can open
+**Invite people** from a channel they are in and tick **Also add them to #channel**.
+The box is ticked by default for a private channel. The link then lands people in that channel
+and not in the default channels. **Your links** shows the channels each link adds
+people to. Without `manage_channels` (a channel manager or a member), the panel has
+no such option. It says how to add the person after they join.
 
 Members can make member links by default. Making one needs `make_member_links`
 and, for a member, the `may_invite` switch. Links are reusable until they expire,
