@@ -127,10 +127,10 @@ green() { checks "$1" check:completed:success gate:completed:success; }
 ap_green() { checks "$1" check:completed:success gate:completed:success dogfood-check:completed:success; }
 suites() { "${JQ:-jq}" -n --arg created "$2" '{check_suites:[{id:1,created_at:$created}]}' >"$GH_STUB/suites-$1.json"; }
 labeled() { echo "[{\"event\":\"labeled\",\"label\":{\"name\":\"merge-queue\"},\"created_at\":\"$2\"}]" >"$GH_STUB/timeline-$1"; }
-removed_ap() { # Append a timeline page recording both approval-path events.
-    cat >>"$1" <<'JSON'
-[{"event":"labeled","label":{"name":"approval-path"},"created_at":"2026-12-01T10:01:00Z"},
- {"event":"unlabeled","label":{"name":"approval-path"},"created_at":"2026-12-01T10:02:00Z"}]
+removed_label() { # Append a timeline page recording a label's addition and removal.
+    cat >>"$1" <<JSON
+[{"event":"labeled","label":{"name":"$2"},"created_at":"2026-12-01T10:01:00Z"},
+ {"event":"unlabeled","label":{"name":"$2"},"created_at":"2026-12-01T10:02:00Z"}]
 JSON
 }
 run() { rc=0; out=$(PATH="$tmp/bin:$PATH" MQ_POLL=0 MQ_READ_BACKOFF=0 CONCH_REPO=o/r timeout 20 "$mq" "$@" 2>&1) || rc=$?; }
@@ -197,7 +197,7 @@ expect "ap authorized: comment names it" called "--authorized 20@$S1"
 # Removing approval-path leaves a stale green label check and its timeline events.
 new_world; pr 20 $S1 ""; labeled 20 2026-12-01T10:00:00Z
 checks $S1 check:completed:success gate:completed:success approval-path-label:completed:success dogfood-check:completed:success
-removed_ap "$GH_STUB/timeline-20"
+removed_label "$GH_STUB/timeline-20" approval-path
 run
 expect "ap removed: exit 0" test "$rc" = 0
 expect "ap removed: reported ready" grep -q "#20 approval-path, READY FOR NICK" <<<"$out"
@@ -242,6 +242,32 @@ run --authorized "20@$S1"
 expect "ap dogfood on old head only: final head checked" called "api --paginate repos/o/r/commits/$S2/check-runs"
 expect "ap dogfood on old head only: not merged" not_called "pr merge 20"
 expect "ap dogfood on old head only: unlabeled" called "pr edit 20 --repo o/r --remove-label merge-queue"
+
+# 5d. merge/nick needs authorization for the reviewed head and only the usual checks.
+new_world; pr 20 $S1 "merge/nick"; green $S1; labeled 20 2026-12-01T10:00:00Z
+run
+expect "merge/nick: reported ready" grep -q "#20 merge/nick, READY FOR NICK" <<<"$out"
+expect "merge/nick: not merged" not_called "pr merge"
+expect "merge/nick: no label change" not_called "pr edit"
+expect "merge/nick: no comment" not_called "pr comment"
+expect "merge/nick: exit 0" test "$rc" = 0
+run --authorized "20@$S3"
+expect "merge/nick authorized at another head: not merged" not_called "pr merge"
+run --authorized "20@$S1"
+expect "merge/nick authorized: merged pinned without dogfood-check" called "pr merge 20 --repo o/r --merge --match-head-commit $S1"
+expect "merge/nick authorized: comment names it" called "This merge/nick PR was merged on Nick's explicit authorization of that head (\`--authorized 20@$S1\`"
+
+# The label still counts after removal, and authorization covers the queue's update.
+new_world; pr 20 $S1 ""; green $S1; green $S2; labeled 20 2026-12-01T10:00:00Z
+removed_label "$GH_STUB/timeline-20" merge/nick
+echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-20"
+child $S2 $S1 $MT
+run
+expect "merge/nick removed: reported ready" grep -q "#20 merge/nick, READY FOR NICK" <<<"$out"
+expect "merge/nick removed: no update or merge" not_called "update-branch"
+expect "merge/nick removed: not merged" not_called "pr merge"
+run --authorized "20@$S1"
+expect "merge/nick authorized head updated: child merged without dogfood-check" called "pr merge 20 --repo o/r --merge --match-head-commit $S2"
 
 # 6. Behind branch: updated from main first, then merged on the new head.
 new_world; pr 10 $S1 ""; green $S1; echo 3 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"
@@ -677,23 +703,39 @@ expect "approval-path mid-wait: not merged" not_called "pr merge"
 # A label added and removed during the wait may never appear in a PR view.
 new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
 cp "$GH_STUB/timeline-10" "$GH_STUB/timeline-10-next"
-removed_ap "$GH_STUB/timeline-10-next"
+removed_label "$GH_STUB/timeline-10-next" approval-path
 run
 expect "approval-path added and removed mid-wait: reported" grep -q "#10 left alone: the PR carries approval-path" <<<"$out"
 expect "approval-path added and removed mid-wait: not merged" not_called "pr merge"
 new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
 cp "$GH_STUB/timeline-10" "$GH_STUB/timeline-10-next"
-removed_ap "$GH_STUB/timeline-10-next"
+removed_label "$GH_STUB/timeline-10-next" approval-path
 run --authorized "10@$S1"
 expect "approval-path found at final read: still requires dogfood-check" called "has no GitHub Actions dogfood-check run with conclusion success"
 expect "approval-path found at final read without dogfood-check: not merged" not_called "pr merge"
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
 checks $S1 check:completed:success gate:completed:success dogfood-check:completed:success
 cp "$GH_STUB/timeline-10" "$GH_STUB/timeline-10-next"
-removed_ap "$GH_STUB/timeline-10-next"
+removed_label "$GH_STUB/timeline-10-next" approval-path
 run --authorized "10@$S1"
 expect "approval-path found at final read, authorized: merged pinned" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
 expect "approval-path found at final read, authorized: comment names it" called "explicit authorization of that head (\`--authorized 10@$S1\`"
+
+# merge/nick can also appear only in the final timeline re-read.
+new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
+cp "$GH_STUB/timeline-10" "$GH_STUB/timeline-10-next"
+removed_label "$GH_STUB/timeline-10-next" merge/nick
+run
+expect "merge/nick added and removed mid-wait: reported" grep -q "#10 left alone: the PR carries merge/nick" <<<"$out"
+expect "merge/nick added and removed mid-wait: not merged" not_called "pr merge"
+
+# A known merge/nick label does not mask a late approval-path label.
+new_world; pr 10 $S1 "merge/nick"; green $S1; labeled 10 2026-12-01T10:00:00Z
+cp "$GH_STUB/timeline-10" "$GH_STUB/timeline-10-next"
+removed_label "$GH_STUB/timeline-10-next" approval-path
+run --authorized "10@$S1"
+expect "merge/nick with approval-path: requires dogfood-check" called "has no GitHub Actions dogfood-check run with conclusion success"
+expect "merge/nick with approval-path without dogfood-check: not merged" not_called "pr merge"
 
 # 24. Reads retry three times; writes never retry.
 new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
