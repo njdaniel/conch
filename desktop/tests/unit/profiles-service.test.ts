@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { Client } from '../../main/api/client.ts';
 import { Service } from '../../main/api/service.ts';
@@ -11,7 +11,7 @@ import type { Account } from '../../main/profiles/switch.ts';
 import type { GetResult } from '../../main/vault/vault.ts';
 import { fakeFactory, fakeVault, memoryFiles, ORIGIN_A, ORIGIN_B, type FakeActivation, type FakeVault } from './profiles-support.ts';
 
-async function setup(options: { vault?: FakeVault; probe?: ProbeResult; stepBoundMs?: number; files?: string; vaultBoundMs?: number; verify?: (origin: string, token: string) => StoredCheck | Promise<StoredCheck>; servers?: string[]; override?: boolean; health?: (origin: string) => Promise<HealthResult>; sweepHealth?: (origin: string) => Promise<HealthResult>; healthBoundMs?: number; revoke?: (origin: string, token: string) => Promise<'ended' | 'unconfirmed' | 'unsent'>; revokeBoundMs?: number; background?: boolean; onNoticeChange?: () => void; onCompatChange?: () => void } = {}) {
+async function setup(options: { vault?: FakeVault; probe?: ProbeResult; stepBoundMs?: number; files?: string; vaultBoundMs?: number; verify?: (origin: string, token: string) => StoredCheck | Promise<StoredCheck>; servers?: string[]; desktopVersion?: string; override?: boolean; health?: (origin: string) => Promise<HealthResult>; sweepHealth?: (origin: string) => Promise<HealthResult>; healthBoundMs?: number; revoke?: (origin: string, token: string) => Promise<'ended' | 'unconfirmed' | 'unsent'>; revokeBoundMs?: number; background?: boolean; onNoticeChange?: () => void; onCompatChange?: () => void } = {}) {
   const log: string[] = [];
   const files = memoryFiles(options.files);
   const store = new ProfileStore(files);
@@ -37,7 +37,7 @@ async function setup(options: { vault?: FakeVault; probe?: ProbeResult; stepBoun
     // profile is bound to.
     // By default the server says it is a release on the list.
     compat: { servers: options.servers ?? ['v1.0.0'], override: options.override ?? false },
-    desktopVersion: '0.0.0',
+    desktopVersion: options.desktopVersion ?? '0.0.0',
     readHealth: (origin) => {
       asked.push(origin);
       return (options.health ?? (() => Promise.resolve<HealthResult>({ kind: 'answered', version: 'v1.0.0' })))(origin);
@@ -925,8 +925,8 @@ describe('start', () => {
 describe('server compatibility (issue #946)', () => {
   // A profile signed in once on a supported server, then left; the server's
   // answer to /healthz is whatever `server.health` says when it is switched to.
-  async function signedInProfile(options: { vault?: FakeVault; servers?: string[]; override?: boolean; healthBoundMs?: number } = {}) {
-    const server: { health: () => Promise<HealthResult> } = { health: () => Promise.resolve({ kind: 'answered', version: 'v1.0.0' }) };
+  async function signedInProfile(options: Parameters<typeof setup>[0] = {}) {
+    const server = { health: answers(options.servers?.[0] ?? 'v1.0.0') };
     const s = await setup({ ...options, health: () => server.health() });
     const id = await addAndSwitch(s, ORIGIN_A);
     s.active().held = 'tok-ada';
@@ -966,6 +966,76 @@ describe('server compatibility (issue #946)', () => {
     expect(s.revoked).toEqual([]);
     // No answer is not a refusal: the kept sign-in waits, and says so (#2724).
     expect(s.service.view().notice).toBe(state === 'unreachable' ? 'server-unreachable' : null);
+  });
+
+  it('polls an unsupported release every 60 s and restores the saved sign-in in the same window', async () => {
+    const desktopVersion = '0.1.0-alpha.32';
+    const supported = `v${desktopVersion}`;
+    const unsupported = 'v0.1.0-alpha.31';
+    const { s, id, server } = await signedInProfile({ servers: [supported], desktopVersion });
+    const health = vi.fn(answers(supported))
+      .mockImplementationOnce(answers(unsupported))
+      .mockImplementationOnce(answers(unsupported));
+    server.health = health;
+    vi.useFakeTimers();
+    try {
+      const vaultCalls = s.vault.calls.length;
+      await s.service.switchTo(id);
+      const window = s.active();
+      expect(s.service.view().compat).toMatchObject({ state: 'unsupported', server: unsupported, desktop: desktopVersion });
+      expect(window.token()).toBeNull();
+      expect(s.service.restoreRetrying).toBe(true);
+      expect(vi.getTimerCount()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(health).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(health).toHaveBeenCalledTimes(2);
+      expect(window.token()).toBeNull();
+      expect(s.vault.calls.slice(vaultCalls)).not.toContain(`get ${id}`);
+      expect(s.verified).toEqual([]);
+      expect(vi.getTimerCount()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(health).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(health).toHaveBeenCalledTimes(3);
+      expect(s.service.view().compat).toMatchObject({ state: 'supported', server: supported });
+      expect(s.active()).toBe(window);
+      expect(window.token()).toBe('tok-ada');
+      expect(s.verified).toEqual([[ORIGIN_A, 'tok-ada']]);
+      expect(s.service.restoreRetrying).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      await s.service.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['switch', 'sign-out', 'quit'] as const)('stops polling an unsupported release on %s', async (end) => {
+    const { s, id, server } = await signedInProfile();
+    const health = vi.fn(answers('v2.0.0'));
+    server.health = health;
+    vi.useFakeTimers();
+    try {
+      await s.service.switchTo(id);
+      const window = s.active();
+      expect(s.service.restoreRetrying).toBe(true);
+
+      if (end === 'switch') await s.service.switchTo(null);
+      else if (end === 'sign-out') await s.service.signOut();
+      else await s.service.close();
+      expect(s.service.restoreRetrying).toBe(false);
+
+      const calls = health.mock.calls.length;
+      health.mockImplementation(answers('v1.0.0'));
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(health).toHaveBeenCalledTimes(calls);
+      expect(window.token()).toBeNull();
+    } finally {
+      await s.service.close();
+      vi.useRealTimers();
+    }
   });
 
   it('does not hand a credential held in memory to an unsupported server either', async () => {

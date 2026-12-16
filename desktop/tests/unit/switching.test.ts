@@ -478,27 +478,61 @@ describe('restoring a kept sign-in when the server did not answer at the switch'
     expect(s.active().token()).toBeNull();
   });
 
-  it('does not start for a 401 or for a release that is not supported', async () => {
-    for (const change of [{ whoami: 'rejected' }, { health: 'unsupported' }] as const) {
-      const { s, a } = await kept();
-      Object.assign(s.server(ORIGIN_A), change);
-      await s.service.switchTo(a);
-      expect(s.service.restoreRetrying).toBe(false);
-      expect(s.service.view().notice).not.toBe('server-unreachable');
-    }
+  it('does not retry a 401 and starts polling an unsupported release', async () => {
+    const { s, a } = await kept();
+    s.server(ORIGIN_A).whoami = 'rejected';
+    await s.service.switchTo(a);
+    expect(s.service.restoreRetrying).toBe(false);
+    expect(s.service.view().notice).not.toBe('server-unreachable');
+
+    const { s: waiting, a: waitingId } = await kept({ backoff: RESTORE_BACKOFF_MS });
+    vi.useFakeTimers();
+    waiting.server(ORIGIN_A).health = 'unsupported';
+    await waiting.service.switchTo(waitingId);
+    expect(waiting.service.view().compat.state).toBe('unsupported');
+    expect(waiting.service.view().notice).toBeNull();
+    expect(waiting.active().token()).toBeNull();
+    expect(waiting.verified).toEqual([]);
+    expect(waiting.service.restoreRetrying).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+    await waiting.service.close();
   });
 
-  it('a server that comes back running a release that is not supported stops it, and shows that', async () => {
-    const { s, a } = await kept();
-    s.server(ORIGIN_A).health = 'down';
+  it('polls every 60 s when a server comes back unsupported and restores once it is supported', async () => {
+    const { s, a } = await kept({ backoff: RESTORE_BACKOFF_MS });
+    const health = vi.fn<() => Promise<HealthResult>>()
+      .mockResolvedValueOnce({ kind: 'unreachable' })
+      .mockResolvedValue({ kind: 'answered', version: 'v9.9.9' });
+    s.server(ORIGIN_A).health = health;
+    vi.useFakeTimers();
     await s.service.switchTo(a);
-    s.server(ORIGIN_A).health = 'unsupported';
-    await vi.waitFor(() => {
-      expect(s.service.restoreRetrying).toBe(false);
-    });
+    const window = s.active();
+    expect(s.service.view().notice).toBe('server-unreachable');
+
+    await vi.advanceTimersByTimeAsync(5_000);
     expect(s.service.view().compat.state).toBe('unsupported');
-    expect(s.active().token()).toBeNull();
-    expect(s.verified.filter((o) => o === ORIGIN_A)).toHaveLength(0);
+    expect(s.service.view().notice).toBeNull();
+    expect(s.service.restoreRetrying).toBe(true);
+    expect(health).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(health).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(health).toHaveBeenCalledTimes(3);
+    expect(window.token()).toBeNull();
+    expect(s.verified).toEqual([]);
+    expect(s.service.restoreRetrying).toBe(true);
+
+    health.mockResolvedValue({ kind: 'answered', version: 'v1.0.0' });
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(health).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.active()).toBe(window);
+    expect(window.token()).toBe('tok-a');
+    expect(s.service.view().compat.state).toBe('supported');
+    expect(s.verified).toEqual([ORIGIN_A]);
+    expect(s.service.restoreRetrying).toBe(false);
+    await s.service.close();
   });
 
   it('stops on sign-out and on quit', async () => {
