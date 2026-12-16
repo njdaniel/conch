@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -229,7 +230,9 @@ func (m BotMemory) Valid() bool {
 // identity is computed from and members are shown (design §2.1): a lower-case
 // http or https scheme and host, the port only when it is not the scheme's
 // default, and the path, "/" when empty. User information, a query or a
-// fragment is refused, so no key can ride in the URL.
+// fragment is refused, so no key can ride in the URL. So are an IPv6 zone
+// identifier and a port outside 1 to 65535, so that every endpoint accepted
+// normalizes to itself.
 //
 // These are the rules of internal/server/translate.NormalizeEndpoint,
 // reimplemented here because that package imports this one, with one
@@ -255,7 +258,19 @@ func NormalizeBotEndpoint(raw string) (string, error) {
 	if host == "" {
 		return "", errors.New("schema: bot provider_endpoint has no host")
 	}
+	// An IPv6 zone identifier ("[fe80::1%25eth0]") is refused: Hostname
+	// unescapes it, so the authority rebuilt below would not parse again,
+	// and a zone names an interface of one machine, not a destination
+	// members can be shown.
+	if strings.Contains(host, "%") {
+		return "", errors.New("schema: bot provider_endpoint must not carry an IPv6 zone identifier")
+	}
 	port := u.Port()
+	if port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return "", errors.New("schema: bot provider_endpoint port must be 1 to 65535")
+		}
+	}
 	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
 		port = ""
 	}

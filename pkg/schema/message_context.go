@@ -3,6 +3,7 @@ package schema
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 )
 
@@ -66,17 +67,46 @@ type MessageContextAuthorV1 struct {
 	Guest bool `json:"guest,omitempty"`
 }
 
-// Validate reports whether the context is well-formed: a valid trigger; at
-// most MaxBotContextMessages valid messages of the trigger's channel, in
-// ascending id order, none of them the trigger; and an author entry for
-// exactly the authors those messages name, each under its own id, with a
-// guest-only author projected as a guest (MessageContextAuthorV1).
+// Validate reports whether the context is well-formed: a valid trigger that
+// is neither removed nor net-scoped; at most MaxBotContextMessages valid
+// messages of the trigger's channel and scope (below), in ascending id
+// order, none of them the trigger; and an author entry for exactly the
+// authors those messages name, each under its own id, with a guest-only
+// author projected as a guest (MessageContextAuthorV1).
+//
+// The scope is the one design §2.2(4) selects candidates from, checked as far
+// as the document alone shows it:
+//
+//   - A removed trigger is refused: the route answers 404 for it instead.
+//   - A net message is never context, nor a trigger (net messages are never
+//     delivered to a profiled bot).
+//   - For a channel-wide trigger, every message is channel-wide and of the
+//     trigger's thread: if the trigger is a reply, the thread's root itself
+//     or a reply to that root; if it is not, a message that is not a reply
+//     (the main timeline).
+//   - For a whisper trigger, every message is a whisper to the identical
+//     recipient set (audiences read back normalized, so the lists are equal).
+//
+// What needs server state is not checked here and is the context route's
+// (SB3, issue #2926, store.BotContext): that the trigger passes the frame
+// gate now (the bot is enabled, admitted by the channel policy, and
+// mentioned, invoked by the thread's root, or always on; a whisper trigger
+// names the bot and no other agent); that the bot and the trigger's author
+// are current members, enabled, and can see the trigger; that each message
+// is visible to both under their history bounds; and the profile's
+// context_messages and context_max_age_seconds.
 func (c MessageContextV1) Validate() error {
 	if c.Schema != MessageContextSchemaV1 {
 		return fmt.Errorf("schema: message context schema must be %q, got %q", MessageContextSchemaV1, c.Schema)
 	}
 	if err := c.Trigger.Validate(); err != nil {
 		return fmt.Errorf("trigger: %w", err)
+	}
+	if c.Trigger.Removed {
+		return errors.New("schema: message context trigger is removed")
+	}
+	if c.Trigger.Audience != nil && c.Trigger.Audience.Kind == AudienceKindNet {
+		return errors.New("schema: message context trigger is a net message")
 	}
 	if c.Messages == nil {
 		return errors.New("schema: message context messages must be an array")
@@ -115,6 +145,9 @@ func (c MessageContextV1) Validate() error {
 		if m.ID == c.Trigger.ID {
 			return fmt.Errorf("schema: message context messages[%d] is the trigger", i)
 		}
+		if err := c.inScope(m); err != nil {
+			return fmt.Errorf("schema: message context messages[%d] %w", i, err)
+		}
 		if m.ID <= last {
 			return errors.New("schema: message context messages must be in ascending id order, each once")
 		}
@@ -146,6 +179,35 @@ func (c MessageContextV1) Validate() error {
 		case guestOnly && (a.Name != s.handle || a.Kind != PrincipalHuman):
 			return fmt.Errorf("schema: message context guest author %d must be named by its guest handle, kind human", a.ID)
 		}
+	}
+	return nil
+}
+
+// inScope reports whether m is in the trigger's scope as far as the document
+// shows it (Validate): the trigger's audience, and for a channel-wide
+// trigger its thread or the main timeline. The error completes a sentence
+// that names the message.
+func (c MessageContextV1) inScope(m MessageV2) error {
+	t := c.Trigger
+	if m.Audience != nil && m.Audience.Kind == AudienceKindNet {
+		return errors.New("is a net message")
+	}
+	if t.Audience != nil {
+		if m.Audience == nil || !slices.Equal(m.Audience.PrincipalIDs, t.Audience.PrincipalIDs) {
+			return errors.New("is not a whisper to the trigger's recipients")
+		}
+		return nil
+	}
+	if m.Audience != nil {
+		return errors.New("is a whisper, and the trigger is channel-wide")
+	}
+	switch {
+	case t.ThreadRootID == 0 && m.ThreadRootID != 0:
+		return errors.New("is a thread reply, and the trigger is in the main timeline")
+	case t.ThreadRootID != 0 && m.ID != t.ThreadRootID && m.ThreadRootID != t.ThreadRootID:
+		return errors.New("is not in the trigger's thread")
+	case t.ThreadRootID != 0 && m.ID == t.ThreadRootID && m.ThreadRootID != 0:
+		return errors.New("is the trigger's thread root and a reply")
 	}
 	return nil
 }

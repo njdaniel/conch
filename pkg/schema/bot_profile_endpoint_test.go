@@ -37,6 +37,17 @@ func TestNormalizeBotEndpointMatchesTranslate(t *testing.T) {
 		"http:///nohost",
 		"http://%zz/",
 		"http://h/" + strings.Repeat("a", schema.MaxBotEndpointBytes),
+		"http://[fe80::1%25eth0]:8080/",
+		"http://[fe80::1%25en0]/",
+		"http://[::1%25]/",
+		"http://bücher.example/",
+		"http://B%C3%9Ccher.example/",
+		"http://xn--bcher-kva.example/",
+		"http://h:0/",
+		"http://h:1/",
+		"http://h:65535/",
+		"http://h:65536/",
+		"http://h:/",
 	}
 	// Excluded from the comparison, where the two deliberately differ until
 	// issue #2962 fixes translate: an empty fragment (a bare "#"), which
@@ -52,5 +63,56 @@ func TestNormalizeBotEndpointMatchesTranslate(t *testing.T) {
 		if (wantErr == nil) != (gotErr == nil) || got != want {
 			t.Errorf("NormalizeBotEndpoint(%q) = %q, %v; translate.NormalizeEndpoint = %q, %v", raw, got, gotErr, want, wantErr)
 		}
+	}
+}
+
+// TestNormalizeBotEndpointRoundTrip pins that every endpoint
+// NormalizeBotEndpoint accepts normalizes to itself, so a request that
+// validates is never stored as a value the stored profile then refuses
+// (review of #2961: an IPv6 zone identifier lost its escaping). A zone
+// identifier and a port outside 1 to 65535 are refused instead.
+func TestNormalizeBotEndpointRoundTrip(t *testing.T) {
+	tests := []struct {
+		in, want, wantErr string
+	}{
+		{in: "http://10.0.0.5:11434", want: "http://10.0.0.5:11434/"},
+		{in: "http://10.0.0.5:80/", want: "http://10.0.0.5/"},
+		{in: "https://10.0.0.5:443/v1", want: "https://10.0.0.5/v1"},
+		{in: "http://[::1]:11434/", want: "http://[::1]:11434/"},
+		{in: "http://[FE80::1]/", want: "http://[fe80::1]/"},
+		{in: "http://[::ffff:10.0.0.5]:8080/", want: "http://[::ffff:10.0.0.5]:8080/"},
+		{in: "http://h:1/", want: "http://h:1/"},
+		{in: "http://h:65535/", want: "http://h:65535/"},
+		{in: "http://h:/", want: "http://h/"},
+		{in: "http://bücher.example/", want: "http://bücher.example/"},
+		{in: "http://B%C3%9Ccher.example/", want: "http://bücher.example/"},
+		{in: "http://xn--bcher-kva.example/api", want: "http://xn--bcher-kva.example/api"},
+		{in: "http://h/a%20b", want: "http://h/a%20b"},
+		{in: "http://[fe80::1%25eth0]:8080/", wantErr: "zone identifier"},
+		{in: "http://[fe80::1%25en0]/", wantErr: "zone identifier"},
+		{in: "http://[::1%25]/", wantErr: "zone identifier"},
+		{in: "http://h:0/", wantErr: "port must be 1 to 65535"},
+		{in: "http://h:65536/", wantErr: "port must be 1 to 65535"},
+		{in: "http://h:99999999999999999999/", wantErr: "port must be 1 to 65535"},
+		{in: "https://user@api.example/", wantErr: "scheme, host, port and path only"},
+		{in: "https://user:pass@[::1]:8080/", wantErr: "scheme, host, port and path only"}, //nolint:gosec // a refused endpoint, no credential
+	}
+	for _, tt := range tests {
+		t.Run(tt.in, func(t *testing.T) {
+			got, err := schema.NormalizeBotEndpoint(tt.in)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("NormalizeBotEndpoint(%q) = %q, %v; want error %q", tt.in, got, err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Fatalf("NormalizeBotEndpoint(%q) = %q, %v; want %q", tt.in, got, err, tt.want)
+			}
+			again, err := schema.NormalizeBotEndpoint(got)
+			if err != nil || again != got {
+				t.Fatalf("NormalizeBotEndpoint(%q) = %q, %v; not a fixed point of its own output %q", got, again, err, got)
+			}
+		})
 	}
 }

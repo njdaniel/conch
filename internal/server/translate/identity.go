@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/njdaniel/conch/pkg/schema"
@@ -21,7 +22,8 @@ const AdapterLibreTranslate = "libretranslate"
 // and host, the port only when it is not the scheme's default, and the path,
 // "/" when empty. User information, a query or a fragment is refused: none
 // of them may hide in an endpoint shown to every member, and a key belongs in
-// the key file.
+// the key file. An IPv6 zone identifier and a port outside 1 to 65535 are
+// refused too, so that every endpoint accepted normalizes to itself.
 func NormalizeEndpoint(raw string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
@@ -38,7 +40,19 @@ func NormalizeEndpoint(raw string) (string, error) {
 	if host == "" {
 		return "", errors.New("translate: endpoint has no host")
 	}
+	// An IPv6 zone identifier ("[fe80::1%25eth0]") is refused: Hostname
+	// unescapes it, so the authority rebuilt below would not parse again,
+	// and a zone names an interface of one machine, not a destination
+	// members can be shown.
+	if strings.Contains(host, "%") {
+		return "", errors.New("translate: endpoint must not carry an IPv6 zone identifier")
+	}
 	port := u.Port()
+	if port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return "", errors.New("translate: endpoint port must be 1 to 65535")
+		}
+	}
 	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
 		port = ""
 	}

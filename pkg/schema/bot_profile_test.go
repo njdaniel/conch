@@ -536,6 +536,9 @@ func TestMessageContextValidate(t *testing.T) {
 	author := func(id int64, kind PrincipalKind) MessageContextAuthorV1 {
 		return MessageContextAuthorV1{ID: id, Name: "p", Kind: kind}
 	}
+	whisper := func(ids ...int64) *Audience {
+		return &Audience{Kind: AudienceKindPrincipals, PrincipalIDs: ids}
+	}
 	valid := func() MessageContextV1 {
 		return MessageContextV1{
 			Schema:   MessageContextSchemaV1,
@@ -628,6 +631,75 @@ func TestMessageContextValidate(t *testing.T) {
 			c.Messages[1].GuestAuthor = &other
 			c.Authors["3"] = MessageContextAuthorV1{ID: 3, Name: pat.Handle, Kind: PrincipalHuman, Guest: true}
 		}, wantErr: "two guest handles"},
+
+		// The trigger's scope (design §2.2(4)), as far as the document
+		// shows it. Author 5 is a third recipient for whispers.
+		{name: "removed trigger", mutate: func(c *MessageContextV1) {
+			c.Trigger.Removed = true
+			c.Trigger.Body = MessageRemovedBody
+		}, wantErr: "trigger is removed"},
+		{name: "net trigger", mutate: func(c *MessageContextV1) {
+			c.Trigger.Audience = &Audience{Kind: AudienceKindNet, NetID: 2}
+		}, wantErr: "trigger is a net message"},
+		{name: "net message under a channel-wide trigger", mutate: func(c *MessageContextV1) {
+			c.Messages[0].Audience = &Audience{Kind: AudienceKindNet, NetID: 2}
+		}, wantErr: "messages[0] is a net message"},
+		{name: "net message under a whisper trigger", mutate: func(c *MessageContextV1) {
+			c.Trigger.Audience = whisper(3, 4)
+			c.Messages[0].Audience = &Audience{Kind: AudienceKindNet, NetID: 2}
+			c.Messages[1].Audience = whisper(3, 4)
+		}, wantErr: "messages[0] is a net message"},
+		{name: "whisper under a channel-wide trigger", mutate: func(c *MessageContextV1) {
+			c.Messages[0].Audience = whisper(3, 4)
+		}, wantErr: "messages[0] is a whisper, and the trigger is channel-wide"},
+		{name: "valid, whisper trigger with the same recipients", mutate: func(c *MessageContextV1) {
+			c.Trigger.Audience = whisper(3, 4)
+			c.Messages[0].Audience = whisper(3, 4)
+			c.Messages[1].Audience = whisper(3, 4)
+			c.Messages[1].ThreadRootID = 10
+		}},
+		{name: "channel-wide message under a whisper trigger", mutate: func(c *MessageContextV1) {
+			c.Trigger.Audience = whisper(3, 4)
+			c.Messages[1].Audience = whisper(3, 4)
+		}, wantErr: "messages[0] is not a whisper to the trigger's recipients"},
+		{name: "whisper to more recipients", mutate: func(c *MessageContextV1) {
+			c.Trigger.Audience = whisper(3, 4)
+			c.Messages[0].Audience = whisper(3, 4, 5)
+			c.Messages[1].Audience = whisper(3, 4)
+		}, wantErr: "messages[0] is not a whisper to the trigger's recipients"},
+		{name: "whisper to other recipients", mutate: func(c *MessageContextV1) {
+			c.Trigger.Audience = whisper(3, 5)
+			c.Messages[0].Audience = whisper(3, 4)
+			c.Messages[1].Audience = whisper(3, 5)
+		}, wantErr: "messages[0] is not a whisper to the trigger's recipients"},
+		{name: "valid, reply trigger with its root and thread", mutate: func(c *MessageContextV1) {
+			c.Trigger.ThreadRootID = 10
+			c.Messages[1].ThreadRootID = 10
+		}},
+		{name: "valid, reply trigger without its root", mutate: func(c *MessageContextV1) {
+			c.Trigger.ThreadRootID = 5
+			c.Messages[0].ThreadRootID = 5
+			c.Messages[1].ThreadRootID = 5
+		}},
+		{name: "reply trigger with a main-timeline message", mutate: func(c *MessageContextV1) {
+			c.Trigger.ThreadRootID = 10
+		}, wantErr: "messages[1] is not in the trigger's thread"},
+		{name: "reply trigger with another thread's reply", mutate: func(c *MessageContextV1) {
+			c.Trigger.ThreadRootID = 10
+			c.Messages[1].ThreadRootID = 9
+		}, wantErr: "messages[1] is not in the trigger's thread"},
+		{name: "reply trigger whose root is a reply", mutate: func(c *MessageContextV1) {
+			c.Trigger.ThreadRootID = 10
+			c.Messages[0].ThreadRootID = 9
+			c.Messages[1].ThreadRootID = 10
+		}, wantErr: "messages[0] is the trigger's thread root and a reply"},
+		{name: "main-timeline trigger with a thread reply", mutate: func(c *MessageContextV1) {
+			c.Messages[1].ThreadRootID = 10
+		}, wantErr: "messages[1] is a thread reply, and the trigger is in the main timeline"},
+		{name: "main-timeline trigger with a reply to itself", mutate: func(c *MessageContextV1) {
+			c.Messages[1] = msg(25, 3)
+			c.Messages[1].ThreadRootID = 20
+		}, wantErr: "messages[1] is a thread reply, and the trigger is in the main timeline"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
