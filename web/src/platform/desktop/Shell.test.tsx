@@ -193,7 +193,11 @@ describe('with a server active', () => {
     expect(bar.textContent).toContain('Conch couldn’t restore your saved sign-in. Quit Conch, unlock your keyring, and reopen Conch.');
     const form = within(screen.getByRole('form', { name: 'Sign in' }));
     const restart = await form.findByRole('button', { name: 'Quit Conch' });
-    expect(form.getByRole('status', { name: 'Staying signed in' }).textContent).toContain('This sign-in will last only until Conch closes, and you’ll be asked to sign in next time.');
+    expect(form.getByRole<HTMLInputElement>('checkbox', { name: 'Keep me signed in on this computer' }).checked).toBe(false);
+    const status = form.getByRole('status', { name: 'Staying signed in' });
+    expect(status.textContent).toContain('If you sign in now, your sign-in won’t be kept after Conch closes.');
+    expect(status.textContent).not.toContain('you’ll be asked to sign in next time');
+    expect(form.getByText('Quit Conch, unlock your keyring, and reopen Conch.')).toBeTruthy();
     expect(form.queryByRole('button', { name: 'Check again' })).toBeNull();
     expect(keyringQuit).not.toHaveBeenCalled();
     fireEvent.click(restart);

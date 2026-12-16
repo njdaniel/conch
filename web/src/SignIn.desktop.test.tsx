@@ -200,7 +200,32 @@ describe('Keep me signed in on this computer', () => {
       expect(box.disabled).toBe(false);
     });
     expect(box.checked).toBe(false);
-    expect((await status()).textContent).toContain('This sign-in will last only until Conch closes, and you’ll be asked to sign in next time.');
+    const said = (await status()).textContent;
+    expect(said).toContain('This sign-in will last only until Conch closes, and you’ll be asked to sign in next time.');
+    expect(said).not.toContain('If you sign in now, your sign-in won’t be kept after Conch closes.');
+  });
+
+  it('restores the keyring restart warning after re-ticking Keep', async () => {
+    const { profileKeep } = install(view({ storage: { kind: 'session-only', reason: 'no-keyring' }, notice: 'restart-for-keyring' }));
+    signIn();
+    const box = await keepBox();
+    fireEvent.click(box);
+    await waitFor(() => {
+      expect(box.checked).toBe(false);
+      expect(box.disabled).toBe(false);
+    });
+    expect((await status()).textContent).toContain('you’ll be asked to sign in next time');
+
+    fireEvent.click(box);
+    await waitFor(() => {
+      expect(profileKeep).toHaveBeenLastCalledWith(true);
+      expect(box.checked).toBe(true);
+      expect(box.disabled).toBe(false);
+    });
+    const said = (await status()).textContent;
+    expect(said).toContain('If you sign in now, your sign-in won’t be kept after Conch closes.');
+    expect(said).not.toContain('you’ll be asked to sign in next time');
+    expect(screen.getByText('Quit Conch, unlock your keyring, and reopen Conch.')).toBeTruthy();
   });
 
   it('offers Check again for a skipped saved sign-in while a keyring has not answered', async () => {

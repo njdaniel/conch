@@ -18,6 +18,8 @@ export function KeepSignIn({ operator = false, checking = false }: { readonly op
   // The person's click, shown at once until main's answer (its view) says
   // what the choice now is.
   const [clicked, setClicked] = useState<boolean | null>(null);
+  // A saved sign-in can outlast an unchecked storage default during a keyring outage.
+  const [declined, setDeclined] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -57,7 +59,7 @@ export function KeepSignIn({ operator = false, checking = false }: { readonly op
   const kept = view.storage.kind === 'protected';
   const keep = clicked ?? view.keep;
   const restartNeeded = view.notice === 'restart-for-keyring';
-  const memberStatus = restartNeeded && keep ? keepText.restartWarning : keepLine(view.storage, view.platform, keep);
+  const memberStatus = restartNeeded && !declined ? keepText.restartWarning : keepLine(view.storage, view.platform, keep);
   // Main names the help page (keepHelpFor in desktop/main/profiles/service.ts).
   const help = view.keepHelp;
   return (
@@ -75,6 +77,7 @@ export function KeepSignIn({ operator = false, checking = false }: { readonly op
               const b = bridge();
               if (b === undefined || busy) return;
               setClicked(keep);
+              setDeclined(!keep);
               void ask(() => b.profileKeep(keep));
             }}
           />
