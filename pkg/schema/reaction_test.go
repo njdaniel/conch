@@ -326,6 +326,17 @@ func TestReactionConstants(t *testing.T) {
 		"KEPT_OPERATOR_SIGN_IN_IDLE_SECONDS": KeptOperatorSignInIdleSeconds,
 		"KEPT_ANDROID_SIGN_IN_HARD_SECONDS":  KeptAndroidSignInHardSeconds,
 		"KEPT_ANDROID_SIGN_IN_IDLE_SECONDS":  KeptAndroidSignInIdleSeconds,
+		// Signed desktop updates (ADR-022, issue #2972).
+		"UPDATE_FEED_VERSION":              UpdateFeedVersion,
+		"UPDATE_FEED_MAX_BYTES":            UpdateFeedMaxBytes,
+		"UPDATE_FEED_MAX_RELEASES":         UpdateFeedMaxReleases,
+		"UPDATE_FEED_MAX_SERVERS":          UpdateFeedMaxServers,
+		"UPDATE_ASSET_MAX_BYTES":           UpdateAssetMaxBytes,
+		"UPDATE_FEED_SIGNING_DOMAIN":       UpdateFeedSigningDomain,
+		"UPDATE_FEED_SIGNATURES_VERSION":   UpdateFeedSignaturesVersion,
+		"UPDATE_FEED_SIGNATURES_MAX_BYTES": UpdateFeedSignaturesMaxBytes,
+		"UPDATE_FEED_MAX_SIGNATURES":       UpdateFeedMaxSignatures,
+		"UPDATE_KEY_ID_BYTES":              UpdateKeyIDBytes,
 	}
 	if len(TSConstants) != len(want) {
 		t.Errorf("TSConstants has %d entries, want %d", len(TSConstants), len(want))

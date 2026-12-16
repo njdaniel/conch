@@ -4,3 +4,7 @@ scripts/quarantine.sh text eol=lf
 # The Rust voice API compares serialized presence fixtures byte for byte.
 pkg/schema/testdata/voice-presence-*.json text eol=lf
 pkg/schema/testdata/error-voice-presence-state-stale.json text eol=lf
+
+# The desktop update fixtures are signed over their exact bytes (issue #2972):
+# never convert their line endings.
+pkg/schema/testdata/update-* -text

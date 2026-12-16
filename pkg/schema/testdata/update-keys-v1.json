@@ -1,0 +1,16 @@
+{
+  "type": "conch-update-keys",
+  "version": 1,
+  "keys": [
+    {
+      "key_id": "55d5756922a9b4eb",
+      "public_key": "555ffb032524b6c1b09c5f30c95b97f64c46bb9933c7fa96a1d3e8786e78ef24",
+      "name": "test-key-never-trusted"
+    },
+    {
+      "key_id": "21fe31dfa154a261",
+      "public_key": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+      "name": "rfc8032-test-1"
+    }
+  ]
+}

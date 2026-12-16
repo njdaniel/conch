@@ -104,6 +104,16 @@ export const MAX_TRANSLATION_REQUEST_ID_BYTES = 64;
 export const TRANSLATION_REQUEST_ID_PATTERN = '^[A-Za-z0-9_-]{1,64}$';
 export const MAX_TRANSLATION_NEVER_TRANSLATE = 64;
 export const LANGUAGE_TAG_PATTERN = '^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$';
+export const UPDATE_FEED_VERSION = 1;
+export const UPDATE_FEED_MAX_BYTES = 65536;
+export const UPDATE_FEED_MAX_RELEASES = 8;
+export const UPDATE_FEED_MAX_SERVERS = 64;
+export const UPDATE_ASSET_MAX_BYTES = 200;
+export const UPDATE_FEED_SIGNING_DOMAIN = 'conch-update-feed-v1';
+export const UPDATE_FEED_SIGNATURES_VERSION = 1;
+export const UPDATE_FEED_SIGNATURES_MAX_BYTES = 4096;
+export const UPDATE_FEED_MAX_SIGNATURES = 8;
+export const UPDATE_KEY_ID_BYTES = 8;
 
 // schema.PrincipalKind
 export type PrincipalKind = 'human' | 'agent';
@@ -7692,6 +7702,140 @@ export function translationResetV1(value: unknown, path = '$'): string[] {
   }
   return problems;
 }
+
+// schema.UpdateFeedType
+export type UpdateFeedType = 'conch-update-feed';
+
+export const updateFeedType = vocab<UpdateFeedType>({ 'conch-update-feed': true });
+
+// schema.UpdateComponent
+export type UpdateComponent = 'conch-desktop';
+
+export const updateComponent = vocab<UpdateComponent>({ 'conch-desktop': true });
+
+// schema.UpdateChannel
+export type UpdateChannel = 'alpha' | 'beta' | 'stable';
+
+export const updateChannel = vocab<UpdateChannel>({ alpha: true, beta: true, stable: true });
+
+// schema.UpdatePlatform
+export type UpdatePlatform = 'linux-x64' | 'windows-x64' | 'macos-arm64';
+
+export const updatePlatform = vocab<UpdatePlatform>({
+  'linux-x64': true,
+  'windows-x64': true,
+  'macos-arm64': true,
+});
+
+// schema.UpdateFeedReleaseV1
+export interface UpdateFeedReleaseV1 {
+  tag: string;
+  app_version: string;
+  helper_version: string;
+  debian_version?: string;
+  asset: string;
+  sha256: string;
+  size: number;
+  servers: string[];
+  release_evidence_sha256: string;
+}
+
+export const updateFeedReleaseV1 = object<UpdateFeedReleaseV1>({
+  tag: str,
+  app_version: str,
+  helper_version: str,
+  debian_version: optional(str),
+  asset: str,
+  sha256: str,
+  size: int,
+  servers: array(str),
+  release_evidence_sha256: str,
+});
+
+// schema.UpdateFeedV1
+export interface UpdateFeedV1 {
+  type: UpdateFeedType;
+  version: number;
+  component: UpdateComponent;
+  channel: UpdateChannel;
+  platform: UpdatePlatform;
+  issued_at: string;
+  expires_at: string;
+  releases: UpdateFeedReleaseV1[];
+}
+
+export const updateFeedV1 = object<UpdateFeedV1>({
+  type: updateFeedType,
+  version: int,
+  component: updateComponent,
+  channel: updateChannel,
+  platform: updatePlatform,
+  issued_at: str,
+  expires_at: str,
+  releases: array(updateFeedReleaseV1),
+});
+
+// schema.UpdateFeedSignaturesType
+export type UpdateFeedSignaturesType = 'conch-update-feed-signatures';
+
+export const updateFeedSignaturesType = vocab<UpdateFeedSignaturesType>({
+  'conch-update-feed-signatures': true,
+});
+
+// schema.UpdateFeedSignatureV1
+export interface UpdateFeedSignatureV1 {
+  key_id: string;
+  signature: string;
+}
+
+export const updateFeedSignatureV1 = object<UpdateFeedSignatureV1>({
+  key_id: str,
+  signature: str,
+});
+
+// schema.UpdateFeedSignaturesV1
+export interface UpdateFeedSignaturesV1 {
+  type: UpdateFeedSignaturesType;
+  version: number;
+  signatures: UpdateFeedSignatureV1[];
+}
+
+export const updateFeedSignaturesV1 = object<UpdateFeedSignaturesV1>({
+  type: updateFeedSignaturesType,
+  version: int,
+  signatures: array(updateFeedSignatureV1),
+});
+
+// schema.UpdateKeysType
+export type UpdateKeysType = 'conch-update-keys';
+
+export const updateKeysType = vocab<UpdateKeysType>({ 'conch-update-keys': true });
+
+// schema.UpdateKeyV1
+export interface UpdateKeyV1 {
+  key_id: string;
+  public_key: string;
+  name: string;
+}
+
+export const updateKeyV1 = object<UpdateKeyV1>({
+  key_id: str,
+  public_key: str,
+  name: str,
+});
+
+// schema.UpdateKeysV1
+export interface UpdateKeysV1 {
+  type: UpdateKeysType;
+  version: number;
+  keys: UpdateKeyV1[];
+}
+
+export const updateKeysV1 = object<UpdateKeysV1>({
+  type: updateKeysType,
+  version: int,
+  keys: array(updateKeyV1),
+});
 
 // schema.Error
 export interface ErrorV0 {
