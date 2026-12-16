@@ -1320,17 +1320,19 @@ export class ProfilesService {
           const ending = revoke;
           const unloaded = this.#revokeUnloaded(profile, id, held, !onHold);
           revoke = ending.then(() => unloaded, () => unloaded);
-        } else if (profile !== null) {
-          // A window with a credential of its own: the entry the purge below
-          // deletes may hold another one (an earlier run's sign-in this run
-          // could not read, #2996, or one replaced without being deleted,
-          // #2993). It is read once more and, unless it is a credential this
-          // sign-out ends anyway, revoked at its own origin. For an entry this
-          // run could not read, the outcome is part of the sign-out's: one
-          // that still cannot be read is deleted unsent and the person is
-          // told, never reported as ended. Any other entry's is only logged,
-          // so a slow keyring does not hold the sign-out of the window's own
-          // credential.
+        }
+        if (profile !== null && (token !== null || loaded !== null || held !== null)) {
+          // A credential of this run's own (the window's, or one held in
+          // main's memory) is ended above; the entry the purge below deletes
+          // may hold another (an earlier run's sign-in this run could not
+          // read, #2996, or one replaced without being deleted, #2993). It is
+          // read once more and, unless it is a credential this sign-out ends
+          // anyway, revoked at its own origin. For an entry this run could not
+          // read, the outcome is combined with the one above and the worse is
+          // reported: one that still cannot be read is deleted unsent and the
+          // person is told, never reported as ended. Any other entry's is only
+          // logged, so a slow keyring does not hold the sign-out of this
+          // run's own credential.
           const unread = this.#unread.has(id);
           const saved = this.#endSaved(profile, !onHold, [loaded, token, held]).then((end) => this.#reportSaved(end, unread, 'sign-out'));
           if (unread) {
