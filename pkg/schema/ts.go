@@ -622,6 +622,12 @@ var TSTypes = []TSType{
 	{Value: CreateInviteResponseV2{}, Family: "create-invite-response-v2"},
 	{Value: ListInvitesResponseV2{}, Family: "list-invites-response-v2"},
 	{Value: InvitePreviewV2{}, Family: "invite-preview-v2"},
+	// Member link requests (Permissions V2 B2b, issue #2949): the request
+	// form and the requester's status of a request.
+	{Value: CreateMemberLinkRequestRequestV1{}, Family: "create-member-link-request-request-v1"},
+	{Value: MemberLinkRequestV1{}, Family: "member-link-request-v1"},
+	{Value: MemberLinkRequestListV1{}, Family: "member-link-request-list-v1"},
+	{Value: ClaimMemberLinkRequestResponseV1{}, Family: "claim-member-link-request-response-v1"},
 	{Value: ServerMemberV1{}, Family: "server-member-v1"},
 	{Value: ServerMembersResponseV1{}, Family: "server-members-response-v1"},
 	{Value: DirectoryChangedV1{}, Family: "directory-changed-v1", Schema: DirectoryChangedSchemaV1},
@@ -871,6 +877,9 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	"JoinWarning":    TSTolerant,
 	"InviteKindV2":   TSTolerant,
 	"DirectoryScope": TSTolerant,
+	// Member link requests (member_link_request.go, issue #2949): a later
+	// state of a request, which the page shows by its value.
+	"MemberLinkRequestState": TSTolerant,
 	// AI administrators (admin_action.go, issue #1326): a later catalog row,
 	// and a later kind of thing one acts on, which the page shows by name.
 	"AdminAction":     TSTolerant,

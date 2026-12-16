@@ -598,6 +598,8 @@ var reauthDecisions = map[string]reauthDecision{
 	// Every write anyone authenticated may make: in the class only where an
 	// operator's use creates a principal or a link (rule: reauthOperators).
 	"POST /v1/invites":                     {reauthNone, "retired for everyone: answers 409 invite_kind_retired and makes nothing (issue #1134)"},
+	"POST /v2/invites/requests":            {reauthNone, "asks for a member link: makes an approval, no principal, credential or link (issue #2949)"},
+	"POST /v2/invites/requests/{id}/claim": {reauthOperators, "mints the link of an approved request (issue #2949): an operator's claim makes a link"},
 	"POST /v2/invites":                     {reauthOperatorsUnlessLimited, "an operator's member link makes principals, with no allowance, and may never expire; a limited one (30 days, 10 uses, no landing channels, within the member allowance) is bounded like a member's and needs no proof, decided by the handler on the body (issue #2830)"},
 	"DELETE /v1/invites/{id}":              {reauthNone, "closes an invite"},
 	"POST /v1/ws-tickets":                  {reauthNone, "a one-use socket ticket for the caller's own credential, no principal or link"},

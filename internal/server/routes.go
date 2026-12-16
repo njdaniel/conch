@@ -379,6 +379,14 @@ func (s *Server) routeTable() []route {
 		rt("GET /v2/invites", accessAuthenticated, s.membersOnly(hf(s.handleListMemberLinks))),
 		rt("POST /v2/invites/preview", accessExempt, hf(s.handlePreviewMemberLink)),
 		rt("GET /v2/invites/{id}/joiners", accessAuthenticated, hf(s.handleMemberLinkJoiners)),
+		// Member link requests (Permissions V2 B2b, issue #2949): a member
+		// who may not make member links asks for one, lists their requests
+		// (a holder of manage_members lists all), and claims an approved
+		// one's link, once. People who are members only; the store decides
+		// everything else. See link_requests.go.
+		rt("POST /v2/invites/requests", accessAuthenticated, s.membersOnly(hf(s.handleCreateLinkRequest))),
+		rt("GET /v2/invites/requests", accessAuthenticated, s.membersOnly(hf(s.handleListLinkRequests))),
+		rt("POST /v2/invites/requests/{id}/claim", accessAuthenticated, s.membersOnly(hf(s.handleClaimLinkRequest))),
 		rt("GET /v1/invites", accessAuthenticated, hf(s.handleListInvites)),
 		rt("DELETE /v1/invites/{id}", accessAuthenticated, hf(s.handleCloseInvite)),
 		rt("POST /v1/invites/preview", accessExempt, hf(s.handlePreviewInvite)),
@@ -590,6 +598,11 @@ var recentAuthRoutes = map[string]reauthRule{
 	// POST /v1/invites makes nothing for anyone (issue #1134), so it is not
 	// in the class.
 	"POST /v2/invites": reauthOperatorsUnlessLimited,
+	// Claiming a requested link (issue #2949) makes a link: an operator
+	// who asked for one (a restricted operator without make_member_links)
+	// proves themselves first, as for any link an operator makes. Asking
+	// makes only an approval, and is not in the class.
+	"POST /v2/invites/requests/{id}/claim": reauthOperators,
 	// The permissions document grants rights (ADR-014 design §7.2).
 	"PUT /v1/permissions": reauthAlways,
 	// The setup choice writes every cell of the document (Permissions V2

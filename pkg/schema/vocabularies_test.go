@@ -244,9 +244,10 @@ var validators = map[string]func(string) bool{
 	"PreviewSimulation": validOf[PreviewSimulation](),
 
 	// The community model (ADR-013, issue #978).
-	"ChannelVisibility": validOf[ChannelVisibility](),
-	"InviteKindV2":      validOf[InviteKindV2](),
-	"DirectoryScope":    validOf[DirectoryScope](),
+	"ChannelVisibility":      validOf[ChannelVisibility](),
+	"InviteKindV2":           validOf[InviteKindV2](),
+	"MemberLinkRequestState": validOf[MemberLinkRequestState](),
+	"DirectoryScope":         validOf[DirectoryScope](),
 
 	// Phone push and notification preferences (issue #1712).
 	"NotificationKind":          validOf[NotificationKind](),

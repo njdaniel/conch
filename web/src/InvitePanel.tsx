@@ -30,6 +30,7 @@ import { clock } from './Conversation';
 import { Glyph } from './Icons';
 import { waitWords } from './Invite';
 import { JoiningSettings } from './joiningSettings';
+import { MemberLinkRequests } from './MemberLinkRequests';
 import { DrawerOver } from './pageModal';
 import { platform } from './platform';
 import { inviteLink } from './route';
@@ -513,9 +514,13 @@ export function InvitePanel({
         }}
       >
         {!mayMake ? (
-          <p className="notice" role="status">
-            {brakeOffLine}
-          </p>
+          <>
+            <p className="notice" role="status">
+              {brakeOffLine}
+            </p>
+            {/* Read only once the panel is opened: a member whose right is off asks the server nothing until then. */}
+            {open ? <MemberLinkRequests origin={origin} onUnauthorized={onUnauthorized} /> : null}
+          </>
         ) : (
           <>
             {paused ? (
