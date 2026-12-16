@@ -1165,11 +1165,11 @@ describe('keeping a sign-in across restarts', () => {
   // entry's, and must not delete it.
   const ADA_OPERATOR = { ...ADA, lasting: false, operator: 'kept' } satisfies Account;
   it.each([
-    ['no keyring at start', { kind: 'sessionOnly', reason: 'no-keyring' }],
-    ['a keyring that did not answer', { kind: 'temporarilyUnavailable' }],
-  ] as const)('a sign-in without keep leaves a saved sign-in this run could not read (%s)', async (_name, classification) => {
+    ['no keyring at start', { kind: 'sessionOnly', reason: 'no-keyring' }, 'restart-for-keyring'],
+    ['a keyring that did not answer', { kind: 'temporarilyUnavailable' }, 'could-not-verify'],
+  ] as const)('a sign-in without keep leaves a saved sign-in this run could not read (%s)', async (_name, classification, notice) => {
     const { s, id } = await skippedAtStart({}, classification);
-    expect(s.service.view().notice).toBe('could-not-verify');
+    expect(s.service.view().notice).toBe(notice);
     const calls = s.vault.calls.length;
     // An operator, window-only: nothing kept, nothing held.
     s.active().held = 'tok-op';

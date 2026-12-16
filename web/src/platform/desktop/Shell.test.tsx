@@ -190,10 +190,10 @@ describe('with a server active', () => {
     render(<DesktopShell><form aria-label="Sign in"><KeepSignIn /></form></DesktopShell>);
 
     const bar = await screen.findByRole('banner', { name: 'Server' });
-    expect(bar.textContent).toContain('To use it, quit Conch, unlock your keyring, and reopen Conch.');
+    expect(bar.textContent).toContain('Conch couldn’t restore your saved sign-in. Quit Conch, unlock your keyring, and reopen Conch.');
     const form = within(screen.getByRole('form', { name: 'Sign in' }));
     const restart = await form.findByRole('button', { name: 'Quit Conch' });
-    expect(form.getByRole('status', { name: 'Staying signed in' }).textContent).toContain('If you sign in now, your sign-in won’t be kept after Conch closes.');
+    expect(form.getByRole('status', { name: 'Staying signed in' }).textContent).toContain('This sign-in will last only until Conch closes, and you’ll be asked to sign in next time.');
     expect(form.queryByRole('button', { name: 'Check again' })).toBeNull();
     expect(keyringQuit).not.toHaveBeenCalled();
     fireEvent.click(restart);

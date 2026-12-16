@@ -57,6 +57,7 @@ export function KeepSignIn({ operator = false, checking = false }: { readonly op
   const kept = view.storage.kind === 'protected';
   const keep = clicked ?? view.keep;
   const restartNeeded = view.notice === 'restart-for-keyring';
+  const memberStatus = restartNeeded && keep ? keepText.restartWarning : keepLine(view.storage, view.platform, keep);
   // Main names the help page (keepHelpFor in desktop/main/profiles/service.ts).
   const help = view.keepHelp;
   return (
@@ -83,7 +84,7 @@ export function KeepSignIn({ operator = false, checking = false }: { readonly op
       <p id="keep-signin-status" className="hint" role="status" aria-label="Staying signed in">
         {operator
           ? (kept ? keepText.operatorProtected : keepText.operatorUnavailable)
-          : `${keepText.member} ${restartNeeded ? keepText.restartWarning : keepLine(view.storage, view.platform, keep)} ${keepText.operator}`}
+          : `${keepText.member} ${memberStatus} ${keepText.operator}`}
       </p>
       {restartNeeded ? (
         <>
