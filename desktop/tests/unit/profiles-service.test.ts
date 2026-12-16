@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { Client } from '../../main/api/client.ts';
 import { Service } from '../../main/api/service.ts';
@@ -11,7 +11,7 @@ import type { Account } from '../../main/profiles/switch.ts';
 import type { GetResult } from '../../main/vault/vault.ts';
 import { fakeFactory, fakeVault, memoryFiles, ORIGIN_A, ORIGIN_B, type FakeActivation, type FakeVault } from './profiles-support.ts';
 
-async function setup(options: { vault?: FakeVault; probe?: ProbeResult; stepBoundMs?: number; files?: string; vaultBoundMs?: number; verify?: (origin: string, token: string) => StoredCheck | Promise<StoredCheck>; servers?: string[]; override?: boolean; health?: (origin: string) => Promise<HealthResult>; sweepHealth?: (origin: string) => Promise<HealthResult>; healthBoundMs?: number; revoke?: (origin: string, token: string) => Promise<'ended' | 'unconfirmed' | 'unsent'>; revokeBoundMs?: number; background?: boolean; onNoticeChange?: () => void; onCompatChange?: () => void } = {}) {
+async function setup(options: { vault?: FakeVault; probe?: ProbeResult; stepBoundMs?: number; files?: string; vaultBoundMs?: number; verify?: (origin: string, token: string) => StoredCheck | Promise<StoredCheck>; servers?: string[]; desktopVersion?: string; override?: boolean; health?: (origin: string) => Promise<HealthResult>; sweepHealth?: (origin: string) => Promise<HealthResult>; healthBoundMs?: number; revoke?: (origin: string, token: string) => Promise<'ended' | 'unconfirmed' | 'unsent'>; revokeBoundMs?: number; background?: boolean; onNoticeChange?: () => void; onCompatChange?: () => void } = {}) {
   const log: string[] = [];
   const files = memoryFiles(options.files);
   const store = new ProfileStore(files);
@@ -37,7 +37,7 @@ async function setup(options: { vault?: FakeVault; probe?: ProbeResult; stepBoun
     // profile is bound to.
     // By default the server says it is a release on the list.
     compat: { servers: options.servers ?? ['v1.0.0'], override: options.override ?? false },
-    desktopVersion: '0.0.0',
+    desktopVersion: options.desktopVersion ?? '0.0.0',
     readHealth: (origin) => {
       asked.push(origin);
       return (options.health ?? (() => Promise.resolve<HealthResult>({ kind: 'answered', version: 'v1.0.0' })))(origin);
@@ -925,8 +925,8 @@ describe('start', () => {
 describe('server compatibility (issue #946)', () => {
   // A profile signed in once on a supported server, then left; the server's
   // answer to /healthz is whatever `server.health` says when it is switched to.
-  async function signedInProfile(options: { vault?: FakeVault; servers?: string[]; override?: boolean; healthBoundMs?: number } = {}) {
-    const server: { health: () => Promise<HealthResult> } = { health: () => Promise.resolve({ kind: 'answered', version: 'v1.0.0' }) };
+  async function signedInProfile(options: Parameters<typeof setup>[0] = {}) {
+    const server = { health: answers(options.servers?.[0] ?? 'v1.0.0') };
     const s = await setup({ ...options, health: () => server.health() });
     const id = await addAndSwitch(s, ORIGIN_A);
     s.active().held = 'tok-ada';
@@ -966,6 +966,76 @@ describe('server compatibility (issue #946)', () => {
     expect(s.revoked).toEqual([]);
     // No answer is not a refusal: the kept sign-in waits, and says so (#2724).
     expect(s.service.view().notice).toBe(state === 'unreachable' ? 'server-unreachable' : null);
+  });
+
+  it('polls an unsupported release every 60 s and restores the saved sign-in in the same window', async () => {
+    const desktopVersion = '0.1.0-alpha.32';
+    const supported = `v${desktopVersion}`;
+    const unsupported = 'v0.1.0-alpha.31';
+    const { s, id, server } = await signedInProfile({ servers: [supported], desktopVersion });
+    const health = vi.fn(answers(supported))
+      .mockImplementationOnce(answers(unsupported))
+      .mockImplementationOnce(answers(unsupported));
+    server.health = health;
+    vi.useFakeTimers();
+    try {
+      const vaultCalls = s.vault.calls.length;
+      await s.service.switchTo(id);
+      const window = s.active();
+      expect(s.service.view().compat).toMatchObject({ state: 'unsupported', server: unsupported, desktop: desktopVersion });
+      expect(window.token()).toBeNull();
+      expect(s.service.restoreRetrying).toBe(true);
+      expect(vi.getTimerCount()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(health).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(health).toHaveBeenCalledTimes(2);
+      expect(window.token()).toBeNull();
+      expect(s.vault.calls.slice(vaultCalls)).not.toContain(`get ${id}`);
+      expect(s.verified).toEqual([]);
+      expect(vi.getTimerCount()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(health).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(health).toHaveBeenCalledTimes(3);
+      expect(s.service.view().compat).toMatchObject({ state: 'supported', server: supported });
+      expect(s.active()).toBe(window);
+      expect(window.token()).toBe('tok-ada');
+      expect(s.verified).toEqual([[ORIGIN_A, 'tok-ada']]);
+      expect(s.service.restoreRetrying).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      await s.service.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['switch', 'sign-out', 'quit'] as const)('stops polling an unsupported release on %s', async (end) => {
+    const { s, id, server } = await signedInProfile();
+    const health = vi.fn(answers('v2.0.0'));
+    server.health = health;
+    vi.useFakeTimers();
+    try {
+      await s.service.switchTo(id);
+      const window = s.active();
+      expect(s.service.restoreRetrying).toBe(true);
+
+      if (end === 'switch') await s.service.switchTo(null);
+      else if (end === 'sign-out') await s.service.signOut();
+      else await s.service.close();
+      expect(s.service.restoreRetrying).toBe(false);
+
+      const calls = health.mock.calls.length;
+      health.mockImplementation(answers('v1.0.0'));
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(health).toHaveBeenCalledTimes(calls);
+      expect(window.token()).toBeNull();
+    } finally {
+      await s.service.close();
+      vi.useRealTimers();
+    }
   });
 
   it('does not hand a credential held in memory to an unsupported server either', async () => {
@@ -1250,6 +1320,163 @@ describe('keeping a sign-in across restarts', () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(s.vault.calls.slice(calls)).toContain(`remove ${id}`);
     expect(s.vault.secrets.has(id)).toBe(false);
+  });
+
+  // Issue #2996: signing out of a window that holds its own credential, over
+  // a saved sign-in this run could not read. The sign-out deletes the entry
+  // (ADR-012's desktop amendment), and one it could not revoke is reported as
+  // not sent, never as ended.
+  it.each([
+    ['no keyring at start', { kind: 'sessionOnly', reason: 'no-keyring' }],
+    ['a keyring that did not answer', { kind: 'temporarilyUnavailable' }],
+  ] as const)('signing out over a saved sign-in this run could not read reports it unsent (%s)', async (_name, classification) => {
+    const { s, id } = await skippedAtStart({}, classification);
+    s.active().held = 'tok-op';
+    expect(await s.service.signedIn(ADA_OPERATOR)).toBe(true);
+    expect(s.vault.secrets.get(id)).toBe('tok-saved');
+    expect(await s.service.signOut()).toBe('unsent');
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    // The window's own credential was ended; the sealed one was not sent anywhere.
+    expect(s.active().signedOut).toBe(false);
+    expect(s.factory.made.at(-2)?.signedOut).toBe(true);
+    expect(s.revoked.map(([, token]) => token)).not.toContain('tok-saved');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.has(id)).toBe(false);
+    expect(s.log).toContain('log: conch-desktop: a saved sign-in this run could not read was deleted at sign-out without telling the server');
+    noToken(s.log, 'tok-saved');
+    noToken(s.log, 'tok-op');
+    // Never restored: the next start with protected storage starts signed out.
+    s.vault.classification = { kind: 'protected' };
+    const next = await restart(s);
+    expect(next.active().token()).toBeNull();
+    expect(next.revoked).toEqual([]);
+  });
+
+  it('signing out over a saved sign-in this run could not read revokes it at its own origin once the keyring answers', async () => {
+    const { s, id } = await skippedAtStart({}, { kind: 'temporarilyUnavailable' });
+    s.active().held = 'tok-op';
+    expect(await s.service.signedIn(ADA_OPERATOR)).toBe(true);
+    s.vault.classification = { kind: 'protected' };
+    expect(await s.service.signOut()).toBe('ended');
+    expect(s.service.view().notice).toBeNull();
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-saved']]);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.has(id)).toBe(false);
+    noToken(s.log, 'tok-saved');
+    noToken(s.log, 'tok-op');
+  });
+
+  // Issue #2996, the explicit decline: turning keeping off with a sign-in
+  // deletes a saved sign-in this run could not read (#2990), and ends it as
+  // sign-out does.
+  it.each([
+    ['an operator, turned off after the sign-in', ADA_OPERATOR, false],
+    ['a member, turned off after the sign-in', ADA, false],
+    ['an operator, turned off before the sign-in', ADA_OPERATOR, true],
+    ['a member, turned off before the sign-in', ADA, true],
+  ] as const)('turning keeping off over a saved sign-in this run could not read reports it unsent (%s)', async (_name, account, first) => {
+    const { s, id } = await skippedAtStart({}, { kind: 'sessionOnly', reason: 'no-keyring' });
+    if (first) await s.service.setKeep(false);
+    s.active().held = 'tok-new';
+    expect(await s.service.signedIn(account)).toBe(true);
+    if (!first) await s.service.setKeep(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.has(id)).toBe(false);
+    expect(s.revoked.map(([, token]) => token)).not.toContain('tok-saved');
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    expect(s.log).toContain('log: conch-desktop: a saved sign-in this run could not read was deleted when keeping was turned off, without telling the server');
+    noToken(s.log, 'tok-saved');
+    noToken(s.log, 'tok-new');
+  });
+
+  it('turning keeping off over a saved sign-in this run could not read revokes it at its own origin once the keyring answers', async () => {
+    const { s, id } = await skippedAtStart({}, { kind: 'temporarilyUnavailable' });
+    s.active().held = 'tok-op';
+    expect(await s.service.signedIn(ADA_OPERATOR)).toBe(true);
+    s.vault.classification = { kind: 'protected' };
+    await s.service.setKeep(false);
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-saved']]);
+    expect(s.vault.secrets.has(id)).toBe(false);
+    expect(s.service.view().notice).not.toBe('revocation-unsent');
+    expect(s.service.view().notice).not.toBe('revocation-unconfirmed');
+    noToken(s.log, 'tok-saved');
+  });
+
+  it('unticking keep on an empty form leaves a saved sign-in this run could not read', async () => {
+    // Deliberate: with no sign-in there is nothing to replace it, and an
+    // unreadable credential cannot be revoked, so it waits for a start that
+    // can read it.
+    const { s, id } = await skippedAtStart({}, { kind: 'sessionOnly', reason: 'no-keyring' });
+    const calls = s.vault.calls.length;
+    await s.service.setKeep(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.calls.slice(calls)).not.toContain(`remove ${id}`);
+    expect(s.vault.secrets.get(id)).toBe('tok-saved');
+    expect(s.revoked).toEqual([]);
+    s.vault.classification = { kind: 'protected' };
+    const next = await restart(s);
+    expect(next.active().token()).toBe('tok-saved');
+  });
+
+  it('signing out with a sign-in held in memory over a saved sign-in this run could not read reports it unsent', async () => {
+    const { s, id } = await skippedAtStart({}, { kind: 'sessionOnly', reason: 'no-keyring' });
+    // A member's sign-in, held in main's memory for this run; then its
+    // window lost it (a 401), so the window holds none.
+    s.active().held = 'tok-member';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    s.active().held = null;
+    expect(await s.service.signOut()).toBe('unsent');
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    // The held one was ended at its server; the sealed one was never sent.
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-member']]);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.has(id)).toBe(false);
+    noToken(s.log, 'tok-saved');
+    noToken(s.log, 'tok-member');
+  });
+
+  // Under a compatibility hold a saved credential is not decrypted, let alone
+  // sent (ADR-012): the entry still comes out, and the person is told.
+  async function heldOver() {
+    let version = 'v1.0.0';
+    const { s, id } = await skippedAtStart({ health: () => Promise.resolve({ kind: 'answered', version }) });
+    version = 'v2.0.0';
+    // Readable now: only the hold keeps it from being read and revoked.
+    s.vault.classification = { kind: 'protected' };
+    expect((await s.service.retry()).compat.state).toBe('unsupported');
+    s.active().held = 'tok-op';
+    return { s, id, calls: s.vault.calls.length };
+  }
+
+  it('turning keeping off under a hold reads and sends nothing, and reports the saved sign-in unsent', async () => {
+    const { s, id, calls } = await heldOver();
+    await s.service.setKeep(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.calls.slice(calls)).not.toContain(`get ${id}`);
+    expect(s.revoked).toEqual([]);
+    expect(s.vault.secrets.has(id)).toBe(false);
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    noToken(s.log, 'tok-saved');
+  });
+
+  it('signing out under a hold reads and sends nothing of the saved sign-in, and reports it unsent', async () => {
+    const { s, id, calls } = await heldOver();
+    expect(await s.service.signOut()).toBe('unsent');
+    expect(s.vault.calls.slice(calls)).not.toContain(`get ${id}`);
+    expect(s.revoked).toEqual([]);
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.has(id)).toBe(false);
+    noToken(s.log, 'tok-saved');
+  });
+
+  it('a revocation the server may not have heard is still reported when the saved sign-in is revoked at sign-out', async () => {
+    const { s } = await skippedAtStart({ revoke: () => Promise.resolve('unconfirmed') }, { kind: 'temporarilyUnavailable' });
+    s.active().held = 'tok-op';
+    expect(await s.service.signedIn(ADA_OPERATOR)).toBe(true);
+    s.vault.classification = { kind: 'protected' };
+    expect(await s.service.signOut()).toBe('unconfirmed');
+    expect(s.service.view().notice).toBe('revocation-unconfirmed');
   });
 
   it('still deletes a saved sign-in this run read when an operator then signs in without keep', async () => {
