@@ -1213,6 +1213,102 @@ describe('keeping a sign-in across restarts', () => {
     expect(s.vault.secrets.has(id)).toBe(false);
   });
 
+  // Issue #2993: a saved sign-in this run read and a new sign-in replaced is
+  // ended at its own server, not left live until its idle limit.
+  it('revokes a read saved sign-in once, at its own server, when an operator replaces it without keep', async () => {
+    const initial = await setup();
+    const a = await addAndSwitch(initial, ORIGIN_A);
+    initial.active().held = 'tok-a';
+    await initial.service.signedIn(ADA);
+    const b = await addAndSwitch(initial, ORIGIN_B);
+    initial.active().held = 'tok-b';
+    await initial.service.signedIn(GRACE);
+    // The next start reads both: A while it is active, then B on the switch.
+    const s = await restart(initial, { verify: (origin) => ({ kind: 'account', account: origin === ORIGIN_A ? ADA : GRACE }) });
+    await s.service.switchTo(a);
+    expect(s.active().token()).toBe('tok-a');
+    await s.service.switchTo(b);
+    expect(s.active().token()).toBe('tok-b');
+    s.active().held = 'tok-op';
+    expect(await s.service.signedIn({ ...GRACE, lasting: false, operator: 'kept' })).toBe(true);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.has(b)).toBe(false);
+    expect(s.revoked).toEqual([[ORIGIN_B, 'tok-b']]);
+    // The other profile's sign-in is untouched, at its server and in the vault.
+    expect(s.vault.secrets.get(a)).toBe('tok-a');
+    // Nothing more is revoked by a later unkept choice in the same window.
+    await s.service.setKeep(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.revoked).toEqual([[ORIGIN_B, 'tok-b']]);
+    noToken(s.log, 'tok-b');
+  });
+
+  it('revokes a read saved sign-in once when a member sign-in is held in memory in its place', async () => {
+    // Read, but the server could not be asked, so the window starts signed out.
+    const { s, id } = await skippedAtStart({ verify: () => ({ kind: 'unreachable' }) }, { kind: 'protected' });
+    expect(s.active().token()).toBeNull();
+    await s.service.setKeep(false);
+    s.active().held = 'tok-member';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.has(id)).toBe(false);
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-saved']]);
+    noToken(s.log, 'tok-saved');
+  });
+
+  it('revokes a read saved sign-in once when a kept member sign-in is stored over it', async () => {
+    const { s, id } = await skippedAtStart({ verify: () => ({ kind: 'unreachable' }) }, { kind: 'protected' });
+    expect(s.active().token()).toBeNull();
+    s.active().held = 'tok-member';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.get(id)).toBe('tok-member');
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-saved']]);
+    // Turning keep off afterwards deletes this run's own entry, and does not
+    // revoke the sign-in in force.
+    await s.service.setKeep(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.has(id)).toBe(false);
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-saved']]);
+  });
+
+  it('never revokes the restored sign-in in force when keep is turned off', async () => {
+    const { s, id } = await skippedAtStart({}, { kind: 'protected' });
+    expect(s.active().token()).toBe('tok-saved');
+    await s.service.setKeep(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.has(id)).toBe(false);
+    expect(s.revoked).toEqual([]);
+    expect(s.active().token()).toBe('tok-saved');
+  });
+
+  it('neither revokes nor deletes a saved sign-in this run could not read', async () => {
+    const { s, id } = await skippedAtStart({}, { kind: 'sessionOnly', reason: 'no-keyring' });
+    s.active().held = 'tok-op';
+    expect(await s.service.signedIn(ADA_OPERATOR)).toBe(true);
+    s.active().held = 'tok-member';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.get(id)).toBe('tok-saved');
+    expect(s.revoked.filter(([, token]) => token === 'tok-saved')).toEqual([]);
+  });
+
+  it.each([
+    ['fails', () => Promise.reject(new Error('offline')), 'unsent'],
+    ['does not answer in time', () => new Promise<never>(() => undefined), 'unconfirmed'],
+  ] as const)('completes the sign-in when revoking the replaced sign-in %s', async (_name, revoke, outcome) => {
+    const { s, id } = await skippedAtStart({ verify: () => ({ kind: 'unreachable' }), revoke, revokeBoundMs: 20 }, { kind: 'protected' });
+    await s.service.setKeep(false);
+    s.active().held = 'tok-member';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    expect(s.active().token()).toBe('tok-member');
+    await new Promise((r) => setTimeout(r, 60));
+    expect(s.vault.secrets.has(id)).toBe(false);
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-saved']]);
+    expect(s.log).toContain(`log: conch-desktop: a replaced saved sign-in was revoked at its server: ${outcome}`);
+    noToken(s.log, 'tok-saved');
+  });
+
   it('checks compatibility again before reading a skipped sign-in and leaves it sealed on a mismatch', async () => {
     let version = 'v1.0.0';
     const { s, id } = await skippedAtStart({ health: () => Promise.resolve({ kind: 'answered', version }) });

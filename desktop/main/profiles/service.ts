@@ -11,8 +11,10 @@
 // "Keep me signed in on this computer" (issue #2077) is the person's choice
 // for the activation in force, on by default with protected storage. It is never
 // stored. Unchecked, a member's sign-in lasts until the app closes, and any
-// older entry of that profile is deleted. An operator's is kept only with an
-// explicit choice, protected storage and server confirmation (ADR-012).
+// older entry of that profile is deleted; if this run read that entry, its
+// credential is also revoked at the profile's server (issue #2993). An
+// operator's is kept only with an explicit choice, protected storage and
+// server confirmation (ADR-012).
 //
 // The compatibility gate of #946 applies at activation and on a restore
 // retry: before the vault is read or the server is asked about a credential,
@@ -232,6 +234,15 @@ export class ProfilesService {
   // stored, or failed and may still land) and a delete take the profile off:
   // from then on an entry this run did not choose to keep comes out, as ever.
   readonly #unread = new Set<string>();
+  // The credential this run read from a profile's vault entry, and the origin
+  // of the profile it was read for, while that entry may still hold it
+  // (issue #2993). When a sign-in of this run replaces the entry (an unkept
+  // choice deletes it, or a write of another credential stores over it), that
+  // credential is revoked at this origin, and nowhere else, unless it is the
+  // one now in force. A delete, a write that stored, and a path that ends the
+  // credential itself (a sign-out, a remove, a refusal) take the profile off.
+  // Never logged, never in the view.
+  readonly #readSecret = new Map<string, { readonly origin: string; readonly token: string }>();
   // The activation whose sign-in is an operator's for that window only
   // (ADR-012): a switch away from it needs the person's confirmation, and
   // then ends it at the server (issue #2724).
@@ -482,7 +493,7 @@ export class ProfilesService {
       this.#deps.vault.get(profile.id).then((got) => {
         // Whether this run could read the entry: like cleanup below, this
         // belongs to the profile, whatever the activation did meanwhile.
-        this.#noteRead(profile.id, got);
+        this.#noteRead(profile, got);
         // Cleanup can finish after this activation has timed out or moved on.
         // Its outcome still belongs to the profile whose entry was handled.
         if (got.kind === 'legacyRemoved') {
@@ -550,23 +561,53 @@ export class ProfilesService {
 
   // noteRead records whether a get reached a profile's entry (#unread). The
   // kinds that leave it sealed (no keyring, no answer, a refused directory)
-  // mark it unread; any other answer read it, or found nothing there.
-  #noteRead(id: string, got: GetResult): void {
+  // mark it unread; any other answer read it, or found nothing there. A
+  // credential found is remembered with the profile's origin (#readSecret);
+  // any other answer forgets the one remembered.
+  #noteRead(profile: Profile, got: GetResult): void {
+    const { id } = profile;
     if (got.kind === 'sessionOnly' || got.kind === 'temporarilyUnavailable' || got.kind === 'unsafe-directory') this.#unread.add(id);
     else this.#unread.delete(id);
+    if (got.kind === 'found') this.#readSecret.set(id, { origin: profile.origin, token: got.secret });
+    else this.#readSecret.delete(id);
+  }
+
+  // revokeReplaced ends at the server the credential this run read from a
+  // profile's entry, now that a sign-in of this run replaced that entry
+  // (issue #2993): otherwise it stays live there until its idle limit. It is
+  // sent to the origin it was read for and nowhere else, and not at all when
+  // it is the credential in force or one held in memory (a sign-in that kept
+  // the restored one). Best effort, within the revoke bound, and never
+  // waited for: a revocation that fails or does not answer never holds up
+  // the sign-in. Its outcome is one fixed log line, without the credential.
+  #revokeReplaced(id: string): void {
+    const read = this.#readSecret.get(id);
+    if (read === undefined) return;
+    this.#readSecret.delete(id);
+    if (read.token === this.#switcher.current?.token()) return;
+    for (const held of this.#held.values()) if (held === read.token) return;
+    void within(this.#deps.revokeStored(read.origin, read.token).catch(() => 'unsent' as const), this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS).then((r) => {
+      const outcome: 'ended' | 'unconfirmed' | 'unsent' = r.done ? r.value : 'unconfirmed';
+      this.#deps.log(`conch-desktop: a replaced saved sign-in was revoked at its server: ${outcome}`, { ring: true });
+    });
   }
 
   // dropUnkept deletes the entry of a profile whose sign-in the person did not
   // keep, and keeps the profile from starting from it until it is gone. An
   // entry this run could not read (#unread) is not that sign-in's: it is
   // left in the vault and the profile is not marked signed out, so the next
-  // start with protected storage restores it (issue #2990). Resolves true
-  // when the entry is gone or was left alone.
+  // start with protected storage restores it (issue #2990), and is not
+  // revoked, since this run does not have its credential. An entry this run
+  // did read is replaced by the sign-in: its credential is revoked at its own
+  // server unless it is the one in force (revokeReplaced, issue #2993).
+  // Resolves true when the entry is gone or was left alone; the revocation
+  // is not waited for.
   #dropUnkept(id: string): Promise<boolean> {
     if (this.#unread.has(id)) {
       this.#deps.log('conch-desktop: a saved sign-in this run could not read was left for the next start', { ring: true });
       return Promise.resolve(true);
     }
+    this.#revokeReplaced(id);
     this.#signedOut.add(id);
     return this.#purge(id);
   }
@@ -736,6 +777,7 @@ export class ProfilesService {
       // last word, and the person is told so in plain words.
       this.#setNotice('sign-in-ended');
       this.#deps.log('conch-desktop: the server ended a saved sign-in; it was deleted', { ring: true });
+      this.#readSecret.delete(profile.id);
       this.#noneKept.add(profile.id);
       this.#signedOut.add(profile.id);
       void this.#purge(profile.id);
@@ -744,6 +786,7 @@ export class ProfilesService {
     if (matches && account.operator !== undefined && account.operator !== 'kept') {
       // A promoted member's bearer can still work at the server. End it
       // before treating this profile as signed out.
+      this.#readSecret.delete(profile.id);
       this.#noneKept.add(profile.id);
       this.#signedOut.add(profile.id);
       void this.#purge(profile.id);
@@ -762,6 +805,7 @@ export class ProfilesService {
     this.#deps.log('conch-desktop: a stored sign-in did not match the account it is bound to; refused', { ring: true });
     this.#deps.log(`conch-desktop: the stored sign-in of profile ${profile.id} is not the account it is bound to; refused`);
     this.#setNotice('account-mismatch');
+    this.#readSecret.delete(profile.id);
     this.#noneKept.add(profile.id);
     this.#signedOut.add(profile.id);
     void within(this.#deps.revokeStored(profile.origin, token), this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
@@ -781,6 +825,7 @@ export class ProfilesService {
     if (r.done && r.value.kind === 'removed') {
       this.#signedOut.delete(id);
       this.#unread.delete(id);
+      this.#readSecret.delete(id);
       this.#vaultMarks++;
       this.#inVault.set(id, false);
       return true;
@@ -796,6 +841,8 @@ export class ProfilesService {
     if (!this.#switcher.isCurrent(generation) || this.#deps.store.get(id)?.principal?.id !== principal) return;
     this.#held.delete(id);
     this.#unkept.delete(id);
+    // Revoked at the server already: nothing left to revoke as replaced.
+    this.#readSecret.delete(id);
     this.#noneKept.add(id);
     this.#signedOut.add(id);
     await this.#purge(id);
@@ -1085,6 +1132,7 @@ export class ProfilesService {
     this.#held.delete(id);
     this.#unkept.delete(id);
     this.#unended.delete(id);
+    this.#readSecret.delete(id);
     await within(revoke, this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
     this.#signedOut.add(id);
     if (!(await this.#purge(id))) return false;
@@ -1187,6 +1235,7 @@ export class ProfilesService {
         this.#held.delete(id);
         this.#unkept.delete(id);
         this.#unended.delete(id);
+        this.#readSecret.delete(id);
         this.#noneKept.add(id);
         // Until the entry is really gone, this profile does not start from it.
         this.#signedOut.add(id);
@@ -1481,6 +1530,11 @@ export class ProfilesService {
     if (r.done && r.value.kind === 'stored') {
       this.#vaultMarks++;
       this.#inVault.set(id, true);
+      // Stored over an entry this run read: that credential was replaced, and
+      // is revoked unless it is this one (issue #2993). The entry now holds
+      // this run's own write, which nothing revokes for being replaced.
+      if (this.#readSecret.get(id)?.token !== token) this.#revokeReplaced(id);
+      this.#readSecret.delete(id);
     }
     const result: PutResult | { readonly kind: 'failed' } = r.done ? r.value : { kind: 'failed' };
     // Stored, or failed and possibly still landing: the entry may now be
