@@ -1,9 +1,9 @@
 # Less sign-in friction for one person across their own servers
 
-- **Status:** Proposal for Nick (Tier-H). Nothing here is decided until he answers the questions in §9. Revised 2026-12-16 to the security review's findings F3 and F5–F9.
+- **Status:** Accepted design. Nick accepted every recommendation in §9 on 2026-12-16 (Q6: answer (a)). Revised 2026-12-16 to the security review's findings F3 and F5–F9. Items that change ADR-012 take effect when its amendment merges.
 - **Date:** 2026-12-15
 - **Author:** protocol designer (Claude), from Nick's report of 2026-12-15.
-- **ADR text:** [docs/adr/drafts/ADR-012-amendment-step-up.md](../adr/drafts/ADR-012-amendment-step-up.md), in its own commit and PR, which Nick merges.
+- **ADR text:** the amendment "Step-up on kept sign-ins, and desktop sign-ins that survive a server switch" in [ADR-012](../adr/ADR-012-optional-operator-totp.md), in its own PR (#2987), which Nick merges.
 - **Builds on:** [ADR-009](../adr/ADR-009-guests-and-open-joining.md) item 6, [ADR-010](../adr/ADR-010-delegated-administration.md) and its AI-administrator amendment, [ADR-012](../adr/ADR-012-optional-operator-totp.md) and its desktop and phone amendments, [ADR-018](../adr/ADR-018-account-recovery.md), the [permissions v2 design](permissions-v2/03-design.md) §3.8 and §5, and the [desktop design](linux-desktop.md) §4.
 
 ## 1. The problem, in Nick's words
@@ -260,6 +260,8 @@ Each is one issue, one branch, one PR (CLAUDE.md rule 5). Security-sensitive one
 | 5 | *(deferred)* **Security-key step-up (WebAuthn)** | ADR, server, web, desktop | Q7, a new ADR, dependency sign-off | |
 
 ## 9. Decisions for Nick
+
+**Decided 2026-12-16:** Nick accepted every recommendation below, Q1–Q12, and (a) for Q6.
 
 1. **Is the everyday account `loki` the main answer, with `nick` kept on desktop for administration?** Recommended: yes. `loki` (member, kept by default, no code) for chat and voice on all six servers; `nick` kept on desktop for admin and approvals, one code per server per 30 days plus step-up.
 2. **Run Phase 0 first and decide the rest after seeing what it fixes?** Recommended: yes. Kept sign-ins may already remove most of the codes.
