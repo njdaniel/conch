@@ -648,8 +648,9 @@ export class ProfilesService {
   // issued before this returns, so the caller can queue its delete or write
   // right after and the read still sees the entry. The credential goes to
   // revokeStored at the profile's own origin and nowhere else, and is never
-  // logged or kept. It is not sent when it is the credential in force or one
-  // in skip (the caller ends it itself, or is writing it), nor when permit
+  // logged or kept. It is not sent when it is the credential in force, the
+  // one held in memory for the profile, or one in skip (the caller ends it
+  // itself, or is writing it), nor when permit
   // says no: false decrypts nothing; a function is asked only once there is
   // something to send (a write passes one that waits for it to store).
   // Bounded throughout.
@@ -660,7 +661,10 @@ export class ProfilesService {
       const got: GetResult = r.done ? r.value : { kind: 'unusable' };
       if (got.kind === 'absent') return 'none';
       if (got.kind !== 'found') return 'sealed';
-      if (skip.includes(got.secret) || got.secret === this.#switcher.current?.token()) return 'none';
+      // Judged when the read answers, not when it was asked: a sign-in may
+      // have been put in force, or held in memory, meanwhile (a keep turned
+      // off while its write was on its way holds the credential it wrote).
+      if (skip.includes(got.secret) || got.secret === this.#switcher.current?.token() || got.secret === this.#held.get(profile.id)) return 'none';
       if (typeof permit === 'function' && !(await permit().catch(() => false))) return 'barred';
       const sent = await within(this.#deps.revokeStored(profile.origin, got.secret).catch(() => 'unsent' as const), this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
       return sent.done ? sent.value : 'unconfirmed';

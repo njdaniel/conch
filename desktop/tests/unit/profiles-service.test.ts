@@ -1411,6 +1411,14 @@ describe('keeping a sign-in across restarts', () => {
     noToken(s.log, 'tok-saved');
   });
 
+  it('removing a profile under a hold reads and sends nothing of the saved sign-in beside the window’s', async () => {
+    const { s, id, calls } = await heldOver();
+    expect(await s.service.remove(id)).toBe(true);
+    expect(s.vault.calls.slice(calls)).not.toContain(`get ${id}`);
+    expect(s.revoked).toEqual([]);
+    noToken(s.log, 'tok-saved');
+  });
+
   it('a revocation the server may not have heard is still reported when the saved sign-in is revoked at sign-out', async () => {
     const { s } = await skippedAtStart({ revoke: () => Promise.resolve('unconfirmed') }, { kind: 'temporarilyUnavailable' });
     s.active().held = 'tok-op';
@@ -1673,6 +1681,51 @@ describe('keeping a sign-in across restarts', () => {
     await new Promise((r) => setTimeout(r, 60));
     expect(s.vault.secrets.get(id)).toBe('tok-a1');
     expect(s.revoked).toEqual([]);
+  });
+
+  it('removing a profile that is not active asks its server first, and sends nothing off the allowlist', async () => {
+    let versionA = 'v1.0.0';
+    const health = (origin: string): Promise<HealthResult> => Promise.resolve({ kind: 'answered', version: origin === ORIGIN_A ? versionA : 'v1.0.0' });
+    const { s, a } = await heldOverKeptThenB({ health });
+    versionA = 'v2.0.0';
+    // The entry is readable again: only A's server decides.
+    s.vault.classification = { kind: 'protected' };
+    const asked = s.asked.length;
+    expect(await s.service.remove(a)).toBe(true);
+    expect(s.asked.slice(asked)).toContain(ORIGIN_A);
+    // The held credential is ended as before (#2279); the saved one, which
+    // would go to a server off the allowlist, is not sent.
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-a2']]);
+    noToken(s.log, 'tok-a1');
+  });
+
+  it('a keep turned off while its write was on its way never revokes the credential it holds', async () => {
+    const s = await setup();
+    const a = await addAndSwitch(s, ORIGIN_A);
+    let open = (): void => undefined;
+    s.vault.putGate = new Promise<void>((resolve) => { open = resolve; });
+    s.active().held = 'tok-x';
+    const signing = s.service.signedIn(ADA);
+    await new Promise((r) => setTimeout(r, 5));
+    // The re-read of turning keep off is answered only after the switch below.
+    const get = s.vault.get.bind(s.vault);
+    let answer = (): void => undefined;
+    s.vault.get = (gid) => {
+      s.vault.get = get;
+      const got = get(gid);
+      return new Promise<GetResult>((resolve) => { answer = () => { void got.then(resolve); }; });
+    };
+    const off = s.service.setKeep(false);
+    open();
+    expect(await signing).toBe(true);
+    await addAndSwitch(s, ORIGIN_B);
+    answer();
+    await off;
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.revoked).toEqual([]);
+    // A reopens with the credential it holds, still good at its server.
+    await s.service.switchTo(a);
+    expect(s.active().token()).toBe('tok-x');
   });
 
   it('a write that did not store revokes nothing', async () => {
