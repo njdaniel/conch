@@ -1190,6 +1190,68 @@ describe('keeping a sign-in across restarts', () => {
     expect(next.service.view().notice).toBeNull();
   });
 
+  it.each([
+    ['before the sign-in', true],
+    ['after the sign-in', false],
+  ] as const)('an explicit decline still deletes a saved sign-in this run could not read (turned off %s)', async (_name, first) => {
+    const { s, id } = await skippedAtStart({}, { kind: 'sessionOnly', reason: 'no-keyring' });
+    if (first) await s.service.setKeep(false);
+    s.active().held = 'tok-member';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    if (!first) await s.service.setKeep(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.calls).toContain(`remove ${id}`);
+    expect(s.vault.secrets.has(id)).toBe(false);
+    // "You'll be asked to sign in next time."
+    s.vault.classification = { kind: 'protected' };
+    const next = await restart(s);
+    expect(next.active().token()).toBeNull();
+  });
+
+  it('a read answered after a write does not mark the written entry unread', async () => {
+    const { s, id } = await skippedAtStart();
+    const window = s.active();
+    s.vault.classification = { kind: 'protected' };
+    // Check again's read is issued now and answered only after the write below.
+    let answer: (got: GetResult) => void = () => undefined;
+    let asked = (): void => undefined;
+    const reading = new Promise<void>((resolve) => { asked = resolve; });
+    s.vault.get = () => {
+      asked();
+      return new Promise<GetResult>((resolve) => { answer = resolve; });
+    };
+    const retrying = s.service.retry();
+    await reading;
+    // Meanwhile the person signs in and keeps it: the entry is now this run's.
+    await s.service.setKeep(true);
+    window.held = 'tok-new';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    expect(s.vault.secrets.get(id)).toBe('tok-new');
+    answer({ kind: 'temporarilyUnavailable' });
+    await retrying;
+    // An operator's window-only sign-in then replaces it: the entry it
+    // replaces was written this run, so it comes out.
+    window.held = 'tok-op';
+    expect(await s.service.signedIn(ADA_OPERATOR)).toBe(true);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.has(id)).toBe(false);
+  });
+
+  it('a sign-in without keep retries the delete of a sign-out that failed, even for an entry this run could not read', async () => {
+    const { s, id } = await skippedAtStart({}, { kind: 'sessionOnly', reason: 'no-keyring' });
+    s.vault.removeFails = true;
+    await s.service.signOut();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.get(id)).toBe('tok-saved');
+    s.vault.removeFails = false;
+    const calls = s.vault.calls.length;
+    s.active().held = 'tok-member';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.calls.slice(calls)).toContain(`remove ${id}`);
+    expect(s.vault.secrets.has(id)).toBe(false);
+  });
+
   it('still deletes a saved sign-in this run read when an operator then signs in without keep', async () => {
     const { s, id } = await skippedAtStart({}, { kind: 'protected' });
     expect(s.active().token()).toBe('tok-saved');
