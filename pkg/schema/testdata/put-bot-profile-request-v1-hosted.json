@@ -1,0 +1,14 @@
+{
+  "enabled": false,
+  "persona": "Summarizes long threads on request.",
+  "provider_adapter": "gemini",
+  "provider_endpoint": "https://generativelanguage.googleapis.com/v1beta",
+  "provider_locality": "hosted",
+  "provider_retention": "The provider keeps prompts for abuse monitoring for up to 55 days.",
+  "model": "gemini-flash",
+  "trigger": "all",
+  "reply_to_agents": true,
+  "context_messages": 0,
+  "context_max_age_seconds": 3600,
+  "memory": "none"
+}
