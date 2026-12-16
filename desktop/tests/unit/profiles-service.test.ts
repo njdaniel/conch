@@ -1348,6 +1348,58 @@ describe('keeping a sign-in across restarts', () => {
     expect(next.active().token()).toBe('tok-saved');
   });
 
+  it('signing out with a sign-in held in memory over a saved sign-in this run could not read reports it unsent', async () => {
+    const { s, id } = await skippedAtStart({}, { kind: 'sessionOnly', reason: 'no-keyring' });
+    // A member's sign-in, held in main's memory for this run; then its
+    // window lost it (a 401), so the window holds none.
+    s.active().held = 'tok-member';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    s.active().held = null;
+    expect(await s.service.signOut()).toBe('unsent');
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    // The held one was ended at its server; the sealed one was never sent.
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-member']]);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.has(id)).toBe(false);
+    noToken(s.log, 'tok-saved');
+    noToken(s.log, 'tok-member');
+  });
+
+  // Under a compatibility hold a saved credential is not decrypted, let alone
+  // sent (ADR-012): the entry still comes out, and the person is told.
+  async function heldOver() {
+    let version = 'v1.0.0';
+    const { s, id } = await skippedAtStart({ health: () => Promise.resolve({ kind: 'answered', version }) });
+    version = 'v2.0.0';
+    // Readable now: only the hold keeps it from being read and revoked.
+    s.vault.classification = { kind: 'protected' };
+    expect((await s.service.retry()).compat.state).toBe('unsupported');
+    s.active().held = 'tok-op';
+    return { s, id, calls: s.vault.calls.length };
+  }
+
+  it('turning keeping off under a hold reads and sends nothing, and reports the saved sign-in unsent', async () => {
+    const { s, id, calls } = await heldOver();
+    await s.service.setKeep(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.calls.slice(calls)).not.toContain(`get ${id}`);
+    expect(s.revoked).toEqual([]);
+    expect(s.vault.secrets.has(id)).toBe(false);
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    noToken(s.log, 'tok-saved');
+  });
+
+  it('signing out under a hold reads and sends nothing of the saved sign-in, and reports it unsent', async () => {
+    const { s, id, calls } = await heldOver();
+    expect(await s.service.signOut()).toBe('unsent');
+    expect(s.vault.calls.slice(calls)).not.toContain(`get ${id}`);
+    expect(s.revoked).toEqual([]);
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.has(id)).toBe(false);
+    noToken(s.log, 'tok-saved');
+  });
+
   it('a revocation the server may not have heard is still reported when the saved sign-in is revoked at sign-out', async () => {
     const { s } = await skippedAtStart({ revoke: () => Promise.resolve('unconfirmed') }, { kind: 'temporarilyUnavailable' });
     s.active().held = 'tok-op';

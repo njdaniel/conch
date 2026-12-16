@@ -1239,13 +1239,16 @@ export class ProfilesService {
           const ending = revoke;
           const unloaded = this.#revokeUnloaded(profile, id, held, !onHold);
           revoke = ending.then(() => unloaded, () => unloaded);
-        } else if (profile !== null && this.#unread.has(id)) {
-          // A window with a credential of its own, over an entry this run
-          // could not read (#unread, issue #2996): that entry is an earlier
-          // run's sign-in, not the window's, and the purge below deletes it.
-          // It is read once more (the keyring may answer now) and revoked at
-          // its own origin; if it still cannot be read, it is deleted unsent
-          // and the person is told, never reported as ended.
+        }
+        if (profile !== null && this.#unread.has(id) && (token !== null || loaded !== null || held !== null)) {
+          // A credential of this run's own (the window's, or one held in
+          // main's memory), over an entry this run could not read (#unread,
+          // issue #2996): that entry is an earlier run's sign-in, not this
+          // one, and the purge below deletes it. It is read once more (the
+          // keyring may answer now) and revoked at its own origin; if it
+          // still cannot be read, it is deleted unsent and the person is
+          // told, never reported as ended. Its outcome is combined with the
+          // one above, and the worse is reported.
           const ending = revoke.catch(() => 'unconfirmed' as const);
           const sealed = this.#revokeUnloaded(profile, id, null, !onHold).then((r) => {
             if (r === 'unsent') this.#deps.log('conch-desktop: a saved sign-in this run could not read was deleted at sign-out without telling the server', { ring: true });
