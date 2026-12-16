@@ -202,7 +202,7 @@ describe('the front door', () => {
     async ({ join }) => {
       serve({ 'GET /v1/join': () => json(frontDoor(join)) });
       render(<App origin={origin} />);
-      expect(await screen.findByText('This server is invite-only.')).toBeDefined();
+      expect(await screen.findByText('You need an invite link or an account to join.')).toBeDefined();
       expect(screen.queryByRole('region', { name: 'Join' })).toBeNull();
       expect(screen.queryByRole('button', { name: /create an account|guest/i })).toBeNull();
       expect(screen.queryByText(/guest/i)).toBeNull();
@@ -212,8 +212,8 @@ describe('the front door', () => {
 
   it.each([
     { join: { guest: false, account: false, paused: true }, line: 'Joining is paused on this server for now. If you have an account, sign in below.' },
-    { join: { guest: true, account: false, guests_full: true }, line: 'This server is invite-only.' },
-    { join: { guest: false, account: false }, line: 'This server is invite-only.' },
+    { join: { guest: true, account: false, guests_full: true }, line: 'You need an invite link or an account to join.' },
+    { join: { guest: false, account: false }, line: 'You need an invite link or an account to join.' },
   ])('says honestly why: $line', async ({ join, line }) => {
     serve({ 'GET /v1/join': () => json(frontDoor(join)) });
     render(<App origin={origin} />);

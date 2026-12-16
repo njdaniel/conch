@@ -802,6 +802,42 @@ describe('NativeVoicePanel', () => {
       await waitFor(() => { expect(fake.calls).toEqual(['join general muted=false deafened=false']); });
     });
 
+    it.each([
+      { device: 'this app', joinedAt: '2026-01-01T00:00:01Z', warns: false },
+      { device: 'another device', joinedAt: '2026-01-01T00:00:03Z', warns: true },
+    ])('checks the first roster entry after Leave when it belongs to $device', async ({ joinedAt, warns }) => {
+      const fake = new Fake();
+      strip(fake, 'general', undefined, 'nick');
+      await frame(presence());
+      vi.useFakeTimers();
+      const click = (name: string | RegExp) => act(async () => {
+        fireEvent.click(screen.getByRole('button', { name }));
+        await Promise.resolve();
+      });
+      const joinCall = 'join general muted=false deafened=false';
+
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+      await click(/Join voice/);
+      expect(fake.calls).toEqual([joinCall]);
+      vi.setSystemTime(new Date('2026-01-01T00:00:02Z'));
+      fake.set(running());
+
+      vi.setSystemTime(new Date('2026-01-01T00:00:04Z'));
+      await click('Leave voice');
+      fake.set(idle);
+      sendFrame(presence([1, joinedAt]));
+
+      expect(screen.getByText(warns ? 'nick (on another device)' : 'nick')).toBeTruthy();
+      await click(/Join voice/);
+      if (warns) {
+        expect(screen.getByText(duplicateWarning)).toBeTruthy();
+        expect(fake.calls).toEqual([joinCall, 'leave']);
+        await click(/Join voice/);
+      }
+      expect(screen.queryByText(duplicateWarning)).toBeNull();
+      expect(fake.calls).toEqual([joinCall, 'leave', joinCall]);
+    });
+
     it('warns when presence shows a different session than the one noted', async () => {
       const fake = new Fake(running());
       strip(fake);
@@ -847,6 +883,8 @@ describe('NativeVoicePanel', () => {
         readShareStats: () => Promise.resolve(null),
         diagnosticsSources: () => [],
         outOfVoice: () => { outs.push(outs.length + 1); },
+        attachShareSelf: () => undefined,
+        shareSurface: () => null,
       };
       const companion: Companion = { client, state };
       return { companion, calls, presences, outs };

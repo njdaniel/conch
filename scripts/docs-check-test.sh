@@ -91,6 +91,21 @@ sed -e 's/alpha\.15/alpha.30/g' -e 's/alpha\.20/alpha.30/g' \
 pass
 cp "$fixtures/base/README.md" "$repo/README.md"
 
+# The root README must name the newest CHANGELOG release, not merely avoid
+# naming an older one.
+grep -v 'latest release is' "$fixtures/base/README.md" > "$repo/README.md"
+reject "README.md:1: no current release claim for v0.1.0-alpha.30"
+printf '\n### Available in v0.1.0-alpha.30\n' >> "$repo/README.md"
+pass
+grep -v 'latest release is' "$fixtures/base/README.md" > "$repo/README.md"
+printf '\n### Available in v0.1.0-alpha.15\n' >> "$repo/README.md"
+reject "stale latest/current claim v0.1.0-alpha.15"
+contains "no current release claim for v0.1.0-alpha.30"
+grep -v 'latest release is' "$fixtures/base/README.md" > "$repo/README.md"
+printf '\n<!-- docs-check: historical -->\nAvailable in alpha.30.\n<!-- docs-check: end-historical -->\n' >> "$repo/README.md"
+reject "no current release claim for v0.1.0-alpha.30"
+cp "$fixtures/base/README.md" "$repo/README.md"
+
 cp "$fixtures/cases/historical.md" "$repo/docs/history.md"
 git -C "$repo" add -- docs/history.md
 pass
@@ -120,14 +135,16 @@ cp "$fixtures/cases/install-mismatch.md" "$repo/docs/guide.md"
 reject "docs/guide.md:3: Linux platform status mismatch; expected technical-preview"
 printf '# Conch\n' > "$repo/README.md"
 reject "docs/guide.md:3: Linux platform status mismatch; expected technical-preview"
-contains "skipping README matrix"
+contains "README.md:1: no <!-- platforms-matrix --> marker"
+contains "no current release claim for v0.1.0-alpha.30"
 cp "$fixtures/base/docs/guide.md" "$repo/docs/guide.md"
-pass
-contains "skipping README matrix"
+printf '# Conch\n\nThe latest release is v0.1.0-alpha.30.\n' > "$repo/README.md"
+reject "README.md:1: no <!-- platforms-matrix --> marker"
 
 # The dry-run candidate heading can advance independently of the worktree.
 cp "$fixtures/base/README.md" "$repo/README.md"
 printf '## [Unreleased]\n\n## [0.1.0-alpha.31] - 2026-12-10\n' > "$tmp/candidate.md"
 DOCS_CHECK_CHANGELOG="$tmp/candidate.md" reject "expected v0.1.0-alpha.31"
+contains "no current release claim for v0.1.0-alpha.31"
 pass
 echo "docs-check-test: OK"

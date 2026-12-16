@@ -835,11 +835,13 @@ describe('staying current', () => {
     serve(owner, {
       'GET /v1/permissions': () => {
         n++;
-        // The first two reads (Server and this section) answer at once. The
-        // next two, one for each section, are held back; the two after them
-        // (the second signal) answer at once, so they overtake.
-        if (n === 3 || n === 4) return new Promise<Response>((resolve) => releases.push(resolve));
-        return json(n >= 5 ? permissionsDoc(4, { member: ['use_voice'] }) : permissionsDoc(2));
+        // The first three reads (the owner's setup-choice card at sign-in,
+        // which reads no more on a server that reports no choice; then
+        // Server and this section) answer at once. The next two, one for
+        // each section, are held back; the two after them (the second
+        // signal) answer at once, so they overtake.
+        if (n === 4 || n === 5) return new Promise<Response>((resolve) => releases.push(resolve));
+        return json(n >= 6 ? permissionsDoc(4, { member: ['use_voice'] }) : permissionsDoc(2));
       },
     });
     const region = await open(ownerToken);

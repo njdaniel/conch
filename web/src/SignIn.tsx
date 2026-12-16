@@ -33,6 +33,10 @@ const pendingPasswordRefusal = Symbol('pending password refusal');
 
 type Info = { readonly state: 'loading' } | { readonly state: 'ready'; readonly info: JoinInfoV1 } | { readonly state: 'unknown' };
 
+// inviteOnlyLine is the front door's one line on a server whose address
+// admits no one: the same words on every such server.
+export const inviteOnlyLine = 'You need an invite link or an account to join.';
+
 // What the page says of a setup token pasted where a credential goes: it is
 // not one, and is not sent as one.
 export const setupTokenLine = 'That is a setup token, not a credential. Use it under Set up an operator account.';
@@ -285,8 +289,11 @@ export function SignIn({
         <p className="notice insecure">{insecureLine}</p>
       ) : join === undefined ? null : !join.paused && !join.account ? (
         // Invite-only (issue #990): Sign in alone, and the one line. No guest
-        // visit is ever offered, whatever the server says of guests.
-        <p className="hint front-door">This server is invite-only.</p>
+        // visit is ever offered, whatever the server says of guests. The line
+        // is static, true whatever the permission cells say (Permissions V2
+        // B1, design §4.3): GET /v1/join tells no cell-derived fact, such as
+        // whether members can invite, to someone not signed in.
+        <p className="hint front-door">{inviteOnlyLine}</p>
       ) : (
         <section aria-labelledby="join-heading" className="front-door">
           <h2 id="join-heading">Join</h2>

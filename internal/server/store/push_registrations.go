@@ -146,6 +146,17 @@ func pushDetail(id string, transport string, reason string) string {
 // credentials that are live now. The limits, the insert and the
 // push_registration_created audit row are one transaction under the write
 // lock, so two requests cannot both take the last place.
+//
+// An operator's credential is not refused here, and its registration is woken
+// like anyone's: the web client registers for Web Push on any account today,
+// and phones are ADR-016 A8 (PR #2871). What issue #2875 closes is a member's
+// bearer stored for push becoming operator-capable: a promotion revokes every
+// credential that has ever held a registration, active or ended
+// (endPromotedPushTx). A member-era credential that never registered survives
+// the promotion and may register afterwards; the server cannot tell it from
+// an operator's own sign-in. To close that gap the phone must store its
+// bearer only after the 201 and a whoami role check; that is #2866's to
+// build.
 func (s *Store) CreatePushRegistration(ctx context.Context, credentialID int64, t PushTarget, now time.Time) (schema.PushRegistrationV1, error) {
 	now = now.Truncate(time.Millisecond)
 	idRaw := make([]byte, schema.PushRegistrationIDBytes)
@@ -353,8 +364,8 @@ func (s *Store) TouchPushFetch(ctx context.Context, credentialID int64, now time
 
 // PushRegistrationLive reports whether registration id is still active and
 // its credential still live (liveCredentialWhere), by id and nothing else: it
-// is the small check made before a retry of a wake, which may be a minute
-// older than the decision to send it.
+// is the small check the sender makes before every attempt of a channel wake,
+// which may be a minute older than the decision to send it.
 func (s *Store) PushRegistrationLive(ctx context.Context, id string, now time.Time) (bool, error) {
 	var one int
 	err := s.db.QueryRowContext(ctx,
@@ -506,6 +517,35 @@ func endCredentialPushTx(ctx context.Context, tx execer, actor string, credentia
 	_, err := expirePushRegistrationsTx(ctx, tx, actor, "credential_id = ?", []any{credentialID},
 		schema.PushRegistrationEndCredentialRevoked, now)
 	return err
+}
+
+// endPromotedPushTx is a promotion's push step (issue #2875), in the
+// promotion's transaction: it revokes, as actor, every credential of
+// principalID that has ever held a registration, active or ended, with reason
+// "promoted to operator" (revoking ends the active registrations as
+// credential_revoked and the credential's sessions, each audited). An ended
+// registration counts: one ended as self, stale or provider_rejected leaves
+// its bearer stored on the device all the same. It then ends as
+// credential_revoked any
+// registration of principalID still active, which a live credential cannot
+// hold by then. It returns the ids of the credentials it revoked. The
+// principal's other credentials are not touched: a promotion leaves ordinary
+// sessions standing (setRoleTx).
+//
+// The bearer on the phone gets a 401 on its next use, and the app forgets it;
+// the person signs in again there. Nothing here is undone by a demotion.
+func endPromotedPushTx(ctx context.Context, tx execer, actor string, principalID int64, now time.Time, ended *[]EndedRun) ([]int64, error) {
+	ids, err := revokeCredentialsWhereTx(ctx, tx, actor, principalID, 0,
+		"id IN (SELECT credential_id FROM push_registrations)",
+		"promoted to operator", SessionEndedByRevocation, now, ended)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := expirePushRegistrationsTx(ctx, tx, actor, "principal_id = ?", []any{principalID},
+		schema.PushRegistrationEndCredentialRevoked, now); err != nil {
+		return nil, err
+	}
+	return ids, nil
 }
 
 // ReconcilePushVAPIDKey records fingerprint as the server's VAPID key and, if

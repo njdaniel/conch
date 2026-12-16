@@ -751,7 +751,7 @@ func TestRealAdapter(t *testing.T) {
 	}
 
 	out, errOut := run("--keep", "--real-adapter")
-	if !strings.Contains(errOut, "WARNING: --real-adapter") || !strings.Contains(errOut, "--dangerously-skip-permissions") {
+	if !strings.Contains(errOut, "WARNING: --real-adapter") || !strings.Contains(errOut, `--tools ""`) || strings.Contains(errOut, "--dangerously-skip-permissions") {
 		t.Errorf("the warning is missing from standard error:\n%s", runOutputTail(errOut))
 	}
 	a, err := os.ReadFile(filepath.Join(s.root, "agent-a.env")) // #nosec G304 -- a path in this test's scratch or the repository

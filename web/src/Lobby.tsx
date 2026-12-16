@@ -1,26 +1,30 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { PrivateCallBanner, PrivateCallProvider, type PrivateCallOptions } from './calls/PrivateCallControls';
 import { ChannelList, type ChannelNotificationControls } from './ChannelList';
-import { ChannelNav } from './ChannelNav';
+import { ChannelNav, usePageShortcuts } from './ChannelNav';
 import { GroupsPanel } from './ChannelGroups';
 import { visualOrder } from './arrangement';
+import { formattingControls } from './Composer';
 import { useArrangement } from './useArrangement';
-import { onCredentialReplacing, type CredentialMark } from './api';
+import { onCredentialReplacing, readTalkKeyLabel, type CredentialMark } from './api';
 import { passwordChangeWait, useCredentialReplacing } from './useCredentialReplacing';
 import type { SettingsChange } from './ChannelSettingsAsk';
-import { channelVoiceBusy, leaveVoiceForCall } from './voice/useVoice';
+import { channelVoiceBusy, leaveVoiceForCall, readKey } from './voice/useVoice';
+import { keyLabel } from './voice/keys';
 import type { InVoice } from './voice/useOccupancy';
 import { ChannelJoin, type ChannelJoinHandler } from './voice/channelJoin';
 import { headingId } from './Conversation';
 import { Avatar, Glyph } from './Icons';
+import { AndroidAppBanner, useAndroidAppBanner } from './AndroidAppBanner';
 import { desktopAppUrl } from './desktopApp';
 import { downloadPagePath } from './download';
+import { KeyboardShortcuts, matchesShortcut, navigationShortcuts } from './KeyboardShortcuts';
 import { DmInbox } from './dm/DmInbox';
 import { DmOpened, useDm } from './dm/DmContext';
 import { DmRoute } from './dm/DmRoute';
 import { ServerVersion, TemporaryBanner, useServerHealth } from './ServerVersion';
 import { AddPerson, JoiningSettings, SettingsOpen, type JoiningRequest } from './joiningSettings';
-import { DrawerOver, LeaveDrawer, OverlayReport, setPageModal } from './pageModal';
+import { DrawerOver, LeaveDrawer, OverlayReport, setPageModal, usePageModal } from './pageModal';
 import { ShowConversation } from './NotificationCenter';
 import { MicTestShown, phoneViews, phoneVoiceLabel, ShowChat, useAppHeight, usePhone, VoicePhase, VoiceSheet, VoiceStrip, type PhoneView } from './phone';
 import { platform } from './platform';
@@ -30,6 +34,7 @@ import { StageHost } from './stage';
 import type { ChannelsState } from './state/channels';
 import { connectionLabel, type ConnectionState } from './state/connection';
 import type { Phase } from './voice/connection';
+import { KeyboardShortcutsEntry } from './Settings';
 
 // At this width and wider the members panel is a column beside the
 // conversation; below it, a panel drawn over the page (issue #536). The same
@@ -40,6 +45,23 @@ const desktopAppDismissalKey = 'conch.web.voice.desktop-app-hint.v1';
 
 function isWide(): boolean {
   return typeof window.matchMedia !== 'function' || window.matchMedia(wide).matches;
+}
+
+// A landmark takes programmatic focus without becoming a regular tab stop
+// or gaining focus when someone clicks an empty part of it (issue #2196).
+function focusLandmark(target: HTMLElement, options?: FocusOptions): void {
+  const temporary = !target.hasAttribute('tabindex');
+  if (temporary) target.tabIndex = -1;
+  target.focus(options);
+  if (!temporary) return;
+  if (document.activeElement === target) target.addEventListener('blur', () => { target.removeAttribute('tabindex'); }, { once: true });
+  else target.removeAttribute('tabindex');
+}
+
+// The talk key as the person knows it: the browser's key for this tab, or the
+// desktop app's native one (undefined when none is set there).
+function talkKeyName(): string | undefined {
+  return platform.nativeVoice === undefined ? keyLabel(readKey()) : readTalkKeyLabel();
 }
 
 // useWide follows the window across the breakpoint. Only classes and focus
@@ -249,6 +271,8 @@ export function Lobby({
   const [desktopAppDismissed, setDesktopAppDismissed] = useState(
     () => browser && platform.credentials.readPreference(desktopAppDismissalKey) === 'dismissed',
   );
+  // Android's browser and PWA are offered the Android app instead (issue #2889).
+  const androidApp = useAndroidAppBanner(health);
   const joinVoice = useRef<ChannelJoinHandler | null>(null);
   const [channelPanelOpen, setPanelOpen] = useState(isWide);
   const wideNow = useWide();
@@ -344,6 +368,8 @@ export function Lobby({
     document.getElementById(headingId)?.focus();
   }, [view]);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const shortcutsOpener = useRef<HTMLElement | null>(null);
   // Settings with Joining expanded, asked for from the invite panel
   // (issue #909).
   const [joiningAsks, setJoiningAsks] = useState(0);
@@ -386,13 +412,15 @@ export function Lobby({
   const reportOverlay = useCallback((open: boolean) => {
     setOverlays((n) => Math.max(0, n + (open ? 1 : -1)));
   }, []);
-  // Settings, re-authentication or one of those is up over the sheet: told to
-  // it as behind, so it takes focus back when the modal over it goes.
-  const behind = settingsOpen || asking || membersOver || overlays > 0 || callConfirmation;
+  // Settings, keyboard shortcuts, re-authentication or one of those is up
+  // over the voice sheet: told to it as behind, so it takes focus back when
+  // the modal over it goes.
+  const behind = settingsOpen || shortcutsOpen || asking || membersOver || overlays > 0 || callConfirmation;
   const sheetLink = useMemo(() => ({ report: setSheetOpen, blocked: asking, behind }), [asking, behind]);
   // What the lobby does not draw but the page does (the desktop strip, the
   // update notices) is inert for the same modals: said here, once, to them.
-  const modalNow = settingsOpen || asking || voiceSheet || membersOver || callConfirmation;
+  const modalNow = settingsOpen || shortcutsOpen || asking || voiceSheet || membersOver || callConfirmation;
+  const pageModal = usePageModal();
   useEffect(() => {
     setPageModal(modalNow);
     return () => {
@@ -412,6 +440,67 @@ export function Lobby({
   const membersBody = useRef<HTMLDivElement>(null);
   const settingsButton = useRef<HTMLButtonElement>(null);
   const settingsHeading = useRef<HTMLHeadingElement>(null);
+
+  function openShortcuts(opener: HTMLElement | null) {
+    shortcutsOpener.current = opener ?? settingsButton.current;
+    setShortcutsOpen(true);
+  }
+
+  useLayoutEffect(() => {
+    // Wait for the lobby and any controls outside it to lose inert. If the
+    // Settings drawer is still open, its entry is ready after the first render.
+    if (shortcutsOpen || shortcutsOpener.current === null || (pageModal && !modalNow)) return;
+    const opener = shortcutsOpener.current;
+    shortcutsOpener.current = null;
+    // A region F6 focused has given up its tabindex since: it takes one again.
+    opener.focus({ preventScroll: true });
+    if (document.activeElement !== opener && opener.matches('[data-shortcut-region], section[aria-label], [role="region"]')) focusLandmark(opener, { preventScroll: true });
+    if (document.activeElement !== opener) settingsButton.current?.focus({ preventScroll: true });
+  }, [shortcutsOpen, modalNow, pageModal]);
+
+  // Ctrl+/ (Cmd+/ on macOS) opens the shortcut sheet, by the same rule as
+  // Ctrl+K: in the composer or outside any text field (issue #2721).
+  usePageShortcuts((event) => {
+    if (event.defaultPrevented || !matchesShortcut(event, navigationShortcuts.help.shortcut)) return;
+    event.preventDefault();
+    const at = document.activeElement;
+    openShortcuts(at instanceof HTMLElement && at !== document.body ? at : null);
+  });
+  // F6 / Shift+F6 move focus to the next or previous region shown: the
+  // sidebar, the conversation, the composer, the members panel, the voice
+  // area. F6 types nothing, so it works from any field. A talk key set to F6
+  // keeps F6: talking wins, and the event goes on to the talk key's listener.
+  usePageShortcuts((event) => {
+    if (event.defaultPrevented) return;
+    const next = matchesShortcut(event, navigationShortcuts.nextRegion.shortcut);
+    if (!next && !matchesShortcut(event, navigationShortcuts.previousRegion.shortcut)) return;
+    if (talkKeyName() === navigationShortcuts.nextRegion.shortcut.key) return;
+    // The conversation contains the composer, so the closest stop to the
+    // focus says where to start; DOM order is the cycle's order. A stop
+    // marked "inside" (the dock) is focused at the first named landmark in
+    // it, and is skipped when it holds none; one marked "field" (the
+    // composer) at its text field, or at itself while that is disabled.
+    const shown = (el: HTMLElement) => el.closest('[hidden], [inert]') === null && el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible';
+    const landmark = (stop: HTMLElement) => {
+      const kind = stop.dataset.shortcutRegion;
+      if (kind === 'inside') return [...stop.querySelectorAll<HTMLElement>('section[aria-label], [role="region"][aria-label]')].find(shown);
+      if (kind === 'field') return stop.querySelector<HTMLElement>('[data-shortcut-focus]:not(:disabled)') ?? stop;
+      return stop;
+    };
+    const regions = [...(lobbyEl.current?.querySelectorAll<HTMLElement>('[data-shortcut-region]') ?? [])].filter((el) => shown(el) && landmark(el) !== undefined);
+    if (regions.length === 0) return;
+    const current = document.activeElement?.closest<HTMLElement>('[data-shortcut-region]') ?? null;
+    const index = current === null ? -1 : regions.indexOf(current);
+    const stop = index === -1
+      ? (next ? regions[0] : regions.at(-1))
+      : regions[(index + (next ? 1 : -1) + regions.length) % regions.length];
+    const destination = stop === undefined ? undefined : landmark(stop);
+    if (destination === undefined) return;
+    event.preventDefault();
+    if (destination.matches('[data-shortcut-focus]')) destination.focus();
+    else focusLandmark(destination);
+  }, { anyField: true });
+
   useLayoutEffect(() => {
     if (modalNow || overlays > 0 || callOpener.current === null) return;
     const opener = callOpener.current;
@@ -675,11 +764,8 @@ export function Lobby({
     if (destination === null) return;
     // The centre takes no tabindex of its own (a press on it must not focus
     // it, issue #2196): it gets one only for this focus, and loses it on blur.
-    if (destination === centre.current && !destination.hasAttribute('tabindex')) {
-      destination.tabIndex = -1;
-      destination.addEventListener('blur', () => { destination.removeAttribute('tabindex'); }, { once: true });
-    }
-    destination.focus();
+    if (destination === centre.current) focusLandmark(destination);
+    else destination.focus();
   }, [phone, view, voiceSheet, behind]);
 
   function closeSettings() {
@@ -731,15 +817,18 @@ export function Lobby({
   };
 
   const showCalls = privateCalls !== undefined && me > 0 && visit === undefined;
-  const showDesktopAppBanner = browser && !phone && !live && !desktopAppDismissed;
-  const hasBand = band !== undefined || showCalls || showDesktopAppBanner;
+  const showDesktopAppBanner = browser && !phone && !live && !desktopAppDismissed && !androidApp.android;
+  // Like the desktop app's, gone while in voice: the strip and a call's
+  // controls keep the phone's room (issue #2889).
+  const showAndroidAppBanner = androidApp.show && !live;
+  const hasBand = band !== undefined || showCalls || showDesktopAppBanner || showAndroidAppBanner;
   const lobby = (
     <JoiningSettings.Provider value={joining}>
     <SettingsOpen.Provider value={settingsOpen}>
     <OverlayReport.Provider value={reportOverlay}>
     <DmOpened.Provider value={openDirect}>
     <AddPerson.Provider value={onAddPerson === undefined ? null : addPerson}>
-      <div ref={lobbyEl} inert={callConfirmation} className={`${phone ? `lobby phone view-${view}${live ? ' in-voice' : ''}` : 'lobby'}${hasBand ? ' has-band' : ''}`}>
+      <div ref={lobbyEl} inert={callConfirmation || shortcutsOpen} className={`${phone ? `lobby phone view-${view}${live ? ' in-voice' : ''}` : 'lobby'}${hasBand ? ' has-band' : ''}`}>
         {/* While Settings is open the rest of the page is inert: the panel is
             modal, and focus cannot wander behind its backdrop. */}
         <div className="top-group" inert={hasBand && (settingsOpen || asking || voiceSheet || membersOver)}>
@@ -753,6 +842,12 @@ export function Lobby({
               platform.credentials.writePreference(desktopAppDismissalKey, 'dismissed');
             }}>×</button>
           </section>
+        ) : null}
+        {showAndroidAppBanner ? (
+          <AndroidAppBanner onDismiss={(hadFocus) => {
+            if (hadFocus) settingsButton.current?.focus();
+            androidApp.dismiss();
+          }} />
         ) : null}
         <header className="topbar" inert={settingsOpen || asking || voiceSheet || membersOver}>
           <h1 className="brand">Conch</h1>
@@ -808,7 +903,7 @@ export function Lobby({
             the page: every other part of them is inert then, one by one. */}
         <div className={panelOpen ? 'areas' : 'areas side-closed'} inert={settingsOpen || asking || voiceSheet}>
           {/* The switcher's entry is above the Channels navigation, not in it: that holds channel controls only. */}
-          <div className="channels" inert={membersOver || (directOpen !== null && phone && view !== 'channels')}>
+          <div className="channels" role="region" aria-label="Channel sidebar" data-shortcut-region="" inert={membersOver || (directOpen !== null && phone && view !== 'channels')}>
             {channels.loaded ? (
             <ChannelNav
               channels={inVisualOrder}
@@ -900,7 +995,7 @@ export function Lobby({
           </div>
           <main ref={centre} className="centre" inert={membersOver}>
             <div ref={setStage} className="stage" />
-            <section ref={conversationEl} aria-label="Conversation" className="conversation" inert={directOpen !== null && phone && view !== 'chat'}>
+            <section ref={conversationEl} aria-label="Conversation" className="conversation" data-shortcut-region="" inert={directOpen !== null && phone && view !== 'chat'}>
               {temporary === true ? <TemporaryBanner /> : null}
               {banner}
               {channels.lost === undefined ? null : (
@@ -929,6 +1024,7 @@ export function Lobby({
               hidden={!panelOpen}
               tabIndex={panelOpen ? 0 : undefined}
               aria-label="Members list"
+              data-shortcut-region=""
               role="region"
               onKeyDown={membersOver ? onMembersKey : undefined}
               onBlur={membersOver ? (event) => {
@@ -946,7 +1042,9 @@ export function Lobby({
           </aside>
           {membersOver ? <div className="backdrop" onClick={closeMembers} /> : null}
         </div>
-        <div ref={dock} className="dock" inert={settingsOpen || asking || membersOver}>
+        {/* The dock is one stop for F6; what takes focus is the landmark
+            inside it, the Voice section (or a call's), which has its name. */}
+        <div ref={dock} className="dock" data-shortcut-region="inside" inert={settingsOpen || asking || membersOver}>
           <VoicePhase.Provider value={setVoicePhase}>
             <MicTestShown.Provider value={!phone || view === 'voice'}>
               <VoiceStrip.Provider value={phone && view !== 'voice' ? openVoice : null}>
@@ -1100,6 +1198,7 @@ export function Lobby({
             )}
           </section>
           <section aria-label="Help" className="drawer-section">
+            <KeyboardShortcutsEntry onOpen={openShortcuts} />
             {browser ? (
               <a href={desktopAppUrl} target="_blank" rel="noopener noreferrer">Get the desktop app</a>
             ) : null}
@@ -1109,6 +1208,14 @@ export function Lobby({
         </div>
         {overlay}
       </div>
+      {shortcutsOpen ? (
+        <KeyboardShortcuts
+          formatting={formattingControls}
+          talkKey={talkKeyName()}
+          desktop={desktop}
+          onClose={() => { setShortcutsOpen(false); }}
+        />
+      ) : null}
     </AddPerson.Provider>
     </DmOpened.Provider>
     </OverlayReport.Provider>

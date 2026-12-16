@@ -1,4 +1,5 @@
 import { disablePrincipalResponseV1, listChannelBansResponseV1, listBlocksResponseV1, blockV1, channelNotificationsV1, listChannelNotificationsResponseV1, type PatchChannelNotificationsRequestV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
+import { listPendingNotificationsResponseV2, type ListPendingNotificationsResponseV2 } from './schema/generated';
 import { listOwnPushRegistrationsResponseV1, notificationPreferencesV1, pushConfigV1, pushRegistrationV1, type CreatePushRegistrationRequestV1, type NotificationPreferencesV1, type PushConfigV1, type PushRegistrationV1, type PutNotificationPreferencesRequestV1 } from './schema/generated';
 import {
   listRecoveryRequestsResponseV1,
@@ -96,6 +97,7 @@ import {
   type InviteJoinerV1,
   type InviteV2,
   type PermissionsResponseV1,
+  type PermissionsSetupRequestV1,
   type PutPermissionsRequestV1,
 } from './schema/permission';
 import {
@@ -1310,6 +1312,15 @@ export function permissions(): Promise<ApiResult<PermissionsResponseV1>> {
 // carries the server's code, and for permission_denied the permission.
 export async function putPermissions(request: PutPermissionsRequestV1): Promise<InviteResult<PermissionsResponseV1>> {
   return readSent(await authedSend(call('putPermissions'), request), permissionsResponseV1);
+}
+
+// putPermissionsSetup records the owner's setup choice (PUT
+// /v1/permissions/setup, Permissions V2 B1): open or restricted, once, against
+// the revision that was read. Only an owner may, and only while the server's
+// choice is pending (409 setup_already_chosen after); it needs a recent proof
+// (reauth_required), as authedSend asks for. The answer is the document.
+export async function putPermissionsSetup(request: PermissionsSetupRequestV1): Promise<InviteResult<PermissionsResponseV1>> {
+  return readSent(await authedSend(call('putPermissionsSetup'), request), permissionsResponseV1);
 }
 
 // signOutPrincipalEverywhere revokes every credential of another person
@@ -2844,6 +2855,14 @@ export function serverNotificationPreferences(): Promise<ApiResult<NotificationP
   return authed(call('getNotificationPreferences'), notificationPreferencesV1);
 }
 
+// pendingNotificationsV2 reads one page of this credential's pending feed
+// from after, an opaque cursor the server gave ('' for the start). The page
+// carries the status of a refusal: a 400 is a cursor the server no longer
+// accepts (it restarted), and the walk starts again.
+export function pendingNotificationsV2(after: string): Promise<ApiResult<ListPendingNotificationsResponseV2>> {
+  return authed(call('listPendingNotificationsV2', undefined, after === '' ? undefined : queryOf({ after })), listPendingNotificationsResponseV2, true);
+}
+
 // mirrorNotificationPreferences writes the browser's policy and channel mutes
 // to the server's copy for this credential. Preserve the existing preview
 // and quiet switches. The worker shows no text regardless of their values.
@@ -3095,6 +3114,26 @@ export function readHideNonVideo(): boolean {
 export function writeHideNonVideo(hide: boolean): void {
   try {
     platform.credentials.writePreference(hideNonVideoKey, hide ? 'on' : 'off');
+  } catch {
+    // Storage can be unavailable; the choice lasts until the page reloads.
+  }
+}
+
+// Whether the sharer hid the preview of their own screen (#2197, #2864): a
+// non-secret preference, kept like Hide non-video participants.
+const sharePreviewHiddenKey = 'conch.web.voice.share-preview-hidden.v1';
+
+export function readSharePreviewHidden(): boolean {
+  try {
+    return platform.credentials.readPreference(sharePreviewHiddenKey) === 'on';
+  } catch {
+    return false;
+  }
+}
+
+export function writeSharePreviewHidden(hidden: boolean): void {
+  try {
+    platform.credentials.writePreference(sharePreviewHiddenKey, hidden ? 'on' : 'off');
   } catch {
     // Storage can be unavailable; the choice lasts until the page reloads.
   }

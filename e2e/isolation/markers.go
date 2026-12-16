@@ -306,7 +306,7 @@ var idKeys = map[string]string{
 	"approval_id": "approval", "invite_id": "invite", "report_id": "report", "net_id": "net",
 	"credential_id": "credential", "sign_in_link_id": "sign_in_link",
 	// DM message IDs are qualified by conversation in number.
-	"conversation_id": "conversation", "peer_id": "principal", "participant_ids": "principal",
+	"conversation_id": "conversation", "peer_id": "principal", "participant_ids": "principal", "caller_id": "principal",
 	"last_message_id": "dm_message",
 	"request_id":      "-",
 }

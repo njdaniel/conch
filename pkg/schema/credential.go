@@ -59,9 +59,10 @@ const (
 // socket, a ping, a ticket or the voice poller; security review F5). The
 // credential is live until the earlier of the two. Scope is the
 // credential's reach; absent means full, which every credential had before
-// setup tokens existed. Kept identifies a TOTP-backed operator desktop
-// sign-in, whose idle deadline moves on use within its hard ExpiresAt.
-// DeviceName is the name supplied for that desktop. Ordinary operator
+// setup tokens existed. Kept identifies a TOTP-backed operator sign-in kept
+// by the desktop or the Android app, whose idle deadline moves on use within
+// its hard ExpiresAt (KeptSignInLifetimes). DeviceName is the name supplied
+// for that device. Ordinary operator
 // password sign-in replies explicitly report kept=false.
 type CredentialV1 struct {
 	ID            int64           `json:"id"`

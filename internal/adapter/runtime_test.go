@@ -32,6 +32,10 @@ func withEnv(extra map[string]string) envLookup {
 	return envOf(values)
 }
 
+// defaultArgv is the default Claude Code command as arguments, spelled out so a
+// change to it is deliberate. The empty --tools argument is one argument.
+var defaultArgv = []string{"claude", "-p", "{prompt}", "--model", "{model}", "--tools", "", "--strict-mcp-config", "--output-format", "text"}
+
 func TestRuntimeProfileSelection(t *testing.T) {
 	codexDefault := strings.Fields(codexCommand)
 	tests := []struct {
@@ -44,8 +48,8 @@ func TestRuntimeProfileSelection(t *testing.T) {
 		wantArgs     []string
 		wantFirstArg string // when wantArgs is nil
 	}{
-		{"unset", nil, "claude-code", "sonnet", readerText, false, strings.Fields(defaultCommand), ""},
-		{"claude-code", map[string]string{"CONCH_ADAPTER_RUNTIME": "claude-code"}, "claude-code", "sonnet", readerText, false, strings.Fields(defaultCommand), ""},
+		{"unset", nil, "claude-code", "sonnet", readerText, false, defaultArgv, ""},
+		{"claude-code", map[string]string{"CONCH_ADAPTER_RUNTIME": "claude-code"}, "claude-code", "sonnet", readerText, false, defaultArgv, ""},
 		{"claude-code with CLAUDE_BIN", map[string]string{"CLAUDE_BIN": "/x/claude"}, "claude-code", "sonnet", readerText, false, nil, "/x/claude"},
 		{"claude-code with a command", map[string]string{"CONCH_ADAPTER_CMD": "/x/s.sh", "CLAUDE_BIN": "/x/claude"}, "claude-code", "sonnet", readerText, false, []string{"/x/s.sh"}, ""},
 		{"codex", map[string]string{"CONCH_ADAPTER_RUNTIME": "codex", "CONCH_ADAPTER_MODEL": "m1"}, "codex", "m1", readerCodexJSONL, true, codexDefault, ""},
