@@ -181,6 +181,15 @@ async function within<T>(promise: Promise<T>, ms: number): Promise<{ readonly do
   }
 }
 
+// worseRevocation is the outcome to report for a sign-out that ended two
+// credentials: one the server was not told of ('unsent') outranks one it may
+// not have heard ('unconfirmed'), which outranks 'ended'.
+function worseRevocation(a: 'ended' | 'unconfirmed' | 'unsent', b: 'ended' | 'unconfirmed' | 'unsent'): 'ended' | 'unconfirmed' | 'unsent' {
+  if (a === 'unsent' || b === 'unsent') return 'unsent';
+  if (a === 'unconfirmed' || b === 'unconfirmed') return 'unconfirmed';
+  return 'ended';
+}
+
 export class ProfilesService {
   readonly #deps: ProfilesDeps;
   readonly #switcher: Switcher;
@@ -585,14 +594,38 @@ export class ProfilesService {
   // vault and the profile is not marked signed out, so the next start with
   // protected storage restores it (issue #2990). An explicit decline, or a
   // profile already signed out whose delete has not landed, deletes it.
-  // Resolves true when the entry is gone or was left alone.
-  #dropUnkept(id: string, declined: boolean): Promise<boolean> {
+  // An explicit decline ends that unread entry as sign-out does (issue
+  // #2996): it is read once more before the delete (the keyring may answer
+  // now) and revoked at its own origin; one that still cannot be read is
+  // deleted unsent, and the person is told. Resolves true when the entry is
+  // gone or was left alone, after any such revocation has been noted.
+  async #dropUnkept(id: string, declined: boolean): Promise<boolean> {
     if (!declined && this.#unread.has(id) && !this.#signedOut.has(id)) {
       this.#deps.log('conch-desktop: a saved sign-in this run could not read was left for the next start', { ring: true });
-      return Promise.resolve(true);
+      return true;
     }
+    const profile = declined && this.#unread.has(id) && !this.#signedOut.has(id) ? this.#deps.store.get(id) : undefined;
+    // Issued before the purge below takes the profile's vault turn, so the
+    // read sees the entry.
+    const sealed = profile === undefined ? null : this.#revokeUnloaded(profile, id, null, this.#mayRevokeFor(id));
     this.#signedOut.add(id);
-    return this.#purge(id);
+    const purged = this.#purge(id);
+    if (sealed !== null) {
+      const r = await within(sealed, this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
+      const result = r.done ? r.value : 'unconfirmed';
+      if (result === 'unsent') this.#deps.log('conch-desktop: a saved sign-in this run could not read was deleted when keeping was turned off, without telling the server', { ring: true });
+      if (result !== 'ended' && this.#switcher.current?.profileId === id) {
+        this.#setNotice(result === 'unsent' ? 'revocation-unsent' : 'revocation-unconfirmed');
+      }
+    }
+    return purged;
+  }
+
+  // mayRevokeFor: whether a profile's saved credential may be sent to its
+  // server: only for the active profile, whose server is known compatible
+  // and on the allowlist (ADR-012's rule). Otherwise nothing is decrypted.
+  #mayRevokeFor(id: string): boolean {
+    return this.#switcher.current?.profileId === id && this.#verdict !== null && permits(this.#verdict.state);
   }
 
   // Whether the profile may have a kept or held sign-in: one held in memory,
@@ -1209,6 +1242,22 @@ export class ProfilesService {
           const unloaded = this.#revokeUnloaded(profile, id, held, !onHold);
           revoke = ending.then(() => unloaded, () => unloaded);
         }
+        if (profile !== null && this.#unread.has(id) && (token !== null || loaded !== null || held !== null)) {
+          // A credential of this run's own (the window's, or one held in
+          // main's memory), over an entry this run could not read (#unread,
+          // issue #2996): that entry is an earlier run's sign-in, not this
+          // one, and the purge below deletes it. It is read once more (the
+          // keyring may answer now) and revoked at its own origin; if it
+          // still cannot be read, it is deleted unsent and the person is
+          // told, never reported as ended. Its outcome is combined with the
+          // one above, and the worse is reported.
+          const ending = revoke.catch(() => 'unconfirmed' as const);
+          const sealed = this.#revokeUnloaded(profile, id, null, !onHold).then((r) => {
+            if (r === 'unsent') this.#deps.log('conch-desktop: a saved sign-in this run could not read was deleted at sign-out without telling the server', { ring: true });
+            return r;
+          });
+          revoke = Promise.all([ending, sealed]).then(([window, saved]) => worseRevocation(window, saved));
+        }
         this.#held.delete(id);
         this.#unkept.delete(id);
         this.#unended.delete(id);
@@ -1227,7 +1276,8 @@ export class ProfilesService {
   }
 
   // revokeUnloaded ends, at the server, the sign-in of a window that held no
-  // credential when it was ended. The saved one is read through the vault
+  // credential when it was ended, or the saved sign-in this run could not read
+  // under a window that held its own (issue #2996). The saved one is read through the vault
   // (the same checks as a restore) and goes to revokeStored and nowhere else:
   // it is never logged. 'ended' when nothing was saved; 'unsent' when the
   // entry could not be read (keyring locked, unusable, removed unread), so the
