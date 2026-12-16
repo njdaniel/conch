@@ -91,6 +91,9 @@ func TestNormalizeBotEndpointRoundTrip(t *testing.T) {
 		{in: "http://[fe80::1%25eth0]:8080/", wantErr: "zone identifier"},
 		{in: "http://[fe80::1%25en0]/", wantErr: "zone identifier"},
 		{in: "http://[::1%25]/", wantErr: "zone identifier"},
+		{in: "http://[::1%2525lo]:8080/", wantErr: "zone identifier"},
+		{in: "http://[[]/", wantErr: "malformed"},
+		{in: "http://[1.2.3.4]/", wantErr: "malformed IPv6 literal"},
 		{in: "http://h:0/", wantErr: "port must be 1 to 65535"},
 		{in: "http://h:65536/", wantErr: "port must be 1 to 65535"},
 		{in: "http://h:99999999999999999999/", wantErr: "port must be 1 to 65535"},
@@ -114,5 +117,40 @@ func TestNormalizeBotEndpointRoundTrip(t *testing.T) {
 				t.Fatalf("NormalizeBotEndpoint(%q) = %q, %v; not a fixed point of its own output %q", got, again, err, got)
 			}
 		})
+	}
+
+	// The fixed-point property over generated inputs: every table input and
+	// every malformed authority under each scheme, port and path. Whatever
+	// either normalizer accepts must normalize to itself, and the two must
+	// agree (translate shares the rules, design §2.1).
+	inputs := make([]string, 0, len(tests))
+	for _, tt := range tests {
+		inputs = append(inputs, tt.in)
+	}
+	hosts := []string{
+		"[[]", "[::1", "::1]", "[]", "[::1]]", "[[::1]]", "[::1]x", "[1.2.3.4]", "[::1%25lo]", "[::1%2525lo]",
+		"[fe80::1]", "[::ffff:1.2.3.4]", "::1", "1.2.3.4", "h", "bücher.example",
+	}
+	for _, scheme := range []string{"http://", "https://"} {
+		for _, host := range hosts {
+			for _, port := range []string{"", ":", ":80", ":443", ":8080", ":0", ":65536", ":x"} {
+				for _, path := range []string{"", "/", "/v1"} {
+					inputs = append(inputs, scheme+host+port+path)
+				}
+			}
+		}
+	}
+	for _, in := range inputs {
+		got, err := schema.NormalizeBotEndpoint(in)
+		want, wantErr := translate.NormalizeEndpoint(in)
+		if (err == nil) != (wantErr == nil) || got != want {
+			t.Errorf("NormalizeBotEndpoint(%q) = %q, %v; translate.NormalizeEndpoint = %q, %v", in, got, err, want, wantErr)
+		}
+		if err != nil {
+			continue
+		}
+		if again, err := schema.NormalizeBotEndpoint(got); err != nil || again != got {
+			t.Errorf("NormalizeBotEndpoint(%q) = %q, but NormalizeBotEndpoint(%q) = %q, %v", in, got, got, again, err)
+		}
 	}
 }

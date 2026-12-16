@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -231,8 +232,8 @@ func (m BotMemory) Valid() bool {
 // http or https scheme and host, the port only when it is not the scheme's
 // default, and the path, "/" when empty. User information, a query or a
 // fragment is refused, so no key can ride in the URL. So are an IPv6 zone
-// identifier and a port outside 1 to 65535, so that every endpoint accepted
-// normalizes to itself.
+// identifier, a malformed host and a port outside 1 to 65535, so that every
+// endpoint accepted normalizes to itself.
 //
 // These are the rules of internal/server/translate.NormalizeEndpoint,
 // reimplemented here because that package imports this one, with one
@@ -264,6 +265,17 @@ func NormalizeBotEndpoint(raw string) (string, error) {
 	// members can be shown.
 	if strings.Contains(host, "%") {
 		return "", errors.New("schema: bot provider_endpoint must not carry an IPv6 zone identifier")
+	}
+	// A bracketed host must be one well-formed IPv6 literal, and no bracket
+	// may survive into the host ("http://[[]/" has host "["): otherwise the
+	// authority rebuilt below would not parse again.
+	if strings.ContainsAny(host, "[]") {
+		return "", errors.New("schema: bot provider_endpoint host is malformed")
+	}
+	if strings.HasPrefix(u.Host, "[") || strings.Contains(host, ":") {
+		if a, err := netip.ParseAddr(host); err != nil || !a.Is6() {
+			return "", errors.New("schema: bot provider_endpoint has a malformed IPv6 literal")
+		}
 	}
 	port := u.Port()
 	if port != "" {
