@@ -195,6 +195,21 @@ var TSConstants = []TSConstant{
 	{Name: "TRANSLATION_REQUEST_ID_PATTERN", Value: TranslationRequestIDPattern},
 	{Name: "MAX_TRANSLATION_NEVER_TRANSLATE", Value: MaxTranslationNeverTranslate},
 	{Name: "LANGUAGE_TAG_PATTERN", Value: LanguageTagPattern},
+
+	// Signed desktop updates (ADR-022, issue #2972, design §3.2 and §3.4):
+	// the caps the desktop verifier (#2902) refuses at before it verifies or
+	// parses anything, and the signing domain. desktop/ imports them; the
+	// browser bundle does not.
+	{Name: "UPDATE_FEED_VERSION", Value: UpdateFeedVersion},
+	{Name: "UPDATE_FEED_MAX_BYTES", Value: UpdateFeedMaxBytes},
+	{Name: "UPDATE_FEED_MAX_RELEASES", Value: UpdateFeedMaxReleases},
+	{Name: "UPDATE_FEED_MAX_SERVERS", Value: UpdateFeedMaxServers},
+	{Name: "UPDATE_ASSET_MAX_BYTES", Value: UpdateAssetMaxBytes},
+	{Name: "UPDATE_FEED_SIGNING_DOMAIN", Value: UpdateFeedSigningDomain},
+	{Name: "UPDATE_FEED_SIGNATURES_VERSION", Value: UpdateFeedSignaturesVersion},
+	{Name: "UPDATE_FEED_SIGNATURES_MAX_BYTES", Value: UpdateFeedSignaturesMaxBytes},
+	{Name: "UPDATE_FEED_MAX_SIGNATURES", Value: UpdateFeedMaxSignatures},
+	{Name: "UPDATE_KEY_ID_BYTES", Value: UpdateKeyIDBytes},
 }
 
 // TSTypes is every struct the web client reads or sends, and the refusal
@@ -755,6 +770,21 @@ var TSTypes = []TSType{
 	{Value: TranslationReadyV1{}, Family: "translation-ready-v1", Schema: TranslationReadySchemaV1},
 	{Value: TranslationResetV1{}, Family: "translation-reset-v1", Schema: TranslationResetSchemaV1},
 
+	// Signed desktop updates (ADR-022, issue #2972): the feed and the
+	// signature list beside it, for the desktop verifier (#2902). The shape
+	// validators check keys and types only; the rules between fields are
+	// UpdateFeedV1.Validate's, which the verifier implements in TypeScript.
+	// update-feed-v1.json.sigs is not a .json file, so the list has no
+	// fixture family here. The key list is internal/updatekeys/keys.json,
+	// which the desktop build reads. The release manifest is read by Go and
+	// jq only.
+	{Value: UpdateFeedV1{}, Family: "update-feed-v1"},
+	{Value: UpdateFeedReleaseV1{}},
+	{Value: UpdateFeedSignaturesV1{}},
+	{Value: UpdateFeedSignatureV1{}},
+	{Value: UpdateKeysV1{}, Family: "update-keys-v1"},
+	{Value: UpdateKeyV1{}},
+
 	// The body of every refusal.
 	{Value: Error{}, Name: "ErrorV0", Family: "error"},
 }
@@ -1045,4 +1075,15 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	"TranslationResetScope":  TSStrict,
 	"TranslationReason":      TSTolerant,
 	"TranslationResetReason": TSTolerant,
+
+	// Signed desktop updates (ADR-022, issue #2972). Strict, every one: the
+	// update documents are decoded strictly (update_strict.go), and a value
+	// an app does not know is a feed it refuses, never one it half reads.
+	"UpdateFeedType":           TSStrict,
+	"UpdateFeedSignaturesType": TSStrict,
+	"UpdateManifestType":       TSStrict,
+	"UpdateKeysType":           TSStrict,
+	"UpdateComponent":          TSStrict,
+	"UpdateChannel":            TSStrict,
+	"UpdatePlatform":           TSStrict,
 }

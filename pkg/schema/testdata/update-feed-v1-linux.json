@@ -1,0 +1,26 @@
+{
+  "type": "conch-update-feed",
+  "version": 1,
+  "component": "conch-desktop",
+  "channel": "alpha",
+  "platform": "linux-x64",
+  "issued_at": "2026-12-20T10:00:00Z",
+  "expires_at": "2027-01-19T10:00:00Z",
+  "releases": [
+    {
+      "tag": "v0.1.0-alpha.33",
+      "app_version": "0.1.0-alpha.33",
+      "helper_version": "0.1.0-alpha.33",
+      "debian_version": "0.1.0~alpha.33",
+      "asset": "conch-desktop_0.1.0.alpha.33_amd64.deb",
+      "sha256": "b3b4bda6af9099828b8cf5fee7e8d1dac3c4cd363f2029121b1c050e7778616a",
+      "size": 102398765,
+      "servers": [
+        "v0.1.0-alpha.31",
+        "v0.1.0-alpha.32",
+        "v0.1.0-alpha.33"
+      ],
+      "release_evidence_sha256": "e3e4edf6ffc0c9d2dbdca5aeb7b8818a93949d666f7079424b4c555e2728313a"
+    }
+  ]
+}
