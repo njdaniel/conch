@@ -1,6 +1,6 @@
 # ADR-022: Desktop updates: an offline-signed channel feed, a signed APT repository, and in-app installs once signed
 
-- **Status:** Accepted by Nick on 2026-12-15: every recommendation of the design's questions Q1–Q15 ([PR #2907 comment](https://github.com/njdaniel/conch/pull/2907), decision sheet), including the clean-signing-environment custody of Decision 3. It takes effect when this PR merges. Drafted 2026-12-14 and revised after an independent security review, its re-review and a third pass.
+- **Status:** Accepted by Nick on 2026-12-15 ([PR #2907](https://github.com/njdaniel/conch/pull/2907)). He accepted every recommendation of the design's questions Q1–Q15, then asked for **a system that costs nothing first**. So this ADR starts at a **$0 phase A**: software keys on a dedicated USB stick, used only from the free live environment; free hosting; free Windows signing through SignPath Foundation. Hardware tokens and paid signing are **phase B**, an upgrade that users who keep updating do not notice. Phase A is a weaker custody than the Q2 Nick accepted, so it stands only with his written acceptance of its recorded residuals (Decision 3, "The weaker points"). It takes effect when this PR merges. Drafted 2026-12-14 and revised after an independent security review, its re-review and a third pass.
 - **Goes in its own PR,** separate from the design document, so Nick reviews the ADR text on its own.
 - **Decider:** Nick (Tier-H). Releases, keys, purchases, new dependencies and schema versions are his (ADR-000; CLAUDE.md).
 - **Proposal:** #2896, under the epic #2895 (Nick's request of 2026-12-14).
@@ -51,13 +51,23 @@ The PR that accepts this ADR adds a header note to each of those documents point
      - (b) each signature needs Nick's physical act at the moment of signing;
      - (c) the signing step runs code agents cannot modify and shows Nick what he signs.
 
-   - **How custody is met** (design Q2; Nick chose the clean signing environment on 2026-12-15). On his workstation the account agents run as has routes to root (`sudo`, `docker`, `libvirt`), so a separate software-key account there does **not** meet (a). Software keys are acceptable only where that account has no route to root: not in `sudo`, `docker`, `libvirt`, `lxd` or `disk`, and no root-capable password typed where it can observe.
+   - **How custody is met** (design Q2; Nick chose the clean signing environment on 2026-12-15). On his workstation the account agents run as has routes to root (`sudo`, `docker`, `libvirt`), so a separate software-key account there does **not** meet (a). Software keys in any account of the workstation's normal system are acceptable only where that account has no route to root: not in `sudo`, `docker`, `libvirt`, `lxd` or `disk`, and no root-capable password typed where it can observe. Phase A's software keys are not in any account of the normal system: they exist only on key sticks used under the live boot. Phase A replaces design §3.3's token requirement until phase B; the rest of §3.3 and §3.9 applies unchanged.
    - **Tokens on this workstation are not enough either.** Root controls both the screen and the bytes sent to a token, so it can show the real public digest and sign something else.
    - **Chosen: a clean signing environment for every ceremony.**
-     - Boot the workstation from trusted read-only media (a verified live USB; no purchase), or use a dedicated offline device.
-     - The keys are on hardware tokens: all four keys, on at least two tokens, one kept off-site. Touch policy "fixed" ("always" on PIV), the admin PIN changed, keys generated on the token, the tokens used for nothing else and plugged in only at ceremonies.
+     - Boot the workstation from trusted read-only media: a live USB whose image checksum and signature are verified, and which is written, on a machine agents do not run on, and never plugged in under the workstation's normal system afterwards. No purchase. **Residual, recorded:** a firmware-level implant placed from the normal system defeats a live boot on the same hardware. A dedicated offline device removes that, and is the phase-B alternative to the reboot.
+     - **Phase A ($0, Nick 2026-12-15): software keys on a key stick.**
+       - Two dedicated key sticks, used for nothing else. The everyday stick holds the feed primary key and the APT primary key. The off-site stick holds the feed backup key and the APT standby key. No stick holds all four, and each stick's keys have their own passphrase.
+       - Every key is generated inside the live environment. Each key file is passphrase-encrypted with a memory-hard KDF: for example `age`/scrypt for the feed keys, and for the OpenPGP keys gpg's export protection inside a LUKS2/argon2id volume, because gpg's default S2K is weak. Each passphrase is at least six diceware words. It is never typed, stored or pasted under the normal system, or in a password manager that system can reach.
+       - The off-site stick gets a read check once a year, because unpowered flash degrades.
+       - The live session runs with no swap (boot with `noswap`, and `swapon --show` is empty before a key stick goes in). It mounts no internal disk, has no persistence, keeps `GNUPGHOME` on tmpfs, and has networking off whenever a key stick is inserted.
+       - Three kinds of media are kept apart: the key sticks (never under the normal system); the live USB (never written to, or plugged in, under the normal system after it is made); and a transfer stick for bundles in and out, which is untrusted. The bundle is copied into RAM and the transfer stick removed before a key stick goes in.
+       - `update-sign` is fetched inside the live session at the commit hash Nick reads on his phone, and checked against that hash. It is never carried over from the normal system.
+       - A key stick is plugged in **only while the workstation is booted from the live USB**, never under its normal system.
+       - Under these conditions property (a) holds: the account agents run as never sees a key, its passphrase or its plaintext. Property (b) is the live boot, the key stick and the passphrase. In phase A it holds per session, not per signature: one passphrase entry covers every signature made in that boot.
+       - **The weaker points, recorded.** Unlike a token, a key file can be copied, so in phase A property (a) rests entirely on the live environment and on `update-sign` being intact at every ceremony. Any compromise of either can copy the decrypted keys out silently and for good, where a token would limit it to mis-signing at that ceremony. Examples: a tampered live image, a tampered `update-sign`, a firmware implant planted from the normal system, an exploit in whatever reads the incoming transfer stick. A key stick plugged in under the normal system, even once, is treated as exposed and its keys are rotated. Nick accepts these residuals in writing for phase A.
+     - **Phase B (paid, later): hardware tokens.** All four keys move to newly generated on-token keys, on at least two tokens, one off-site. Touch policy "fixed" ("always" on PIV), the admin PIN changed, the tokens used for nothing else and plugged in only at ceremonies. This is a planned two-release key rotation (§3.9, §4.3). One release adds the new public keys while feeds and `InRelease` are signed with both. A later release drops the phase-A keys, and signing with them stops only after an announced overlap window. Users who keep updating see nothing. An install that misses the window must be reinstalled manually and verified as at bootstrap, on every platform. Until an install takes the release that drops them, it still trusts the phase-A keys, so phase B's protection starts per install. After retirement both phase-A sticks are physically destroyed, not erased. #2897's container test must show that apt accepts a dual-signed `InRelease` with only one key in the keyring, with no warning (not yet checked). Cost: about USD 110 to 220, not checked.
      - `update-sign` and its ledger live in that environment.
-     - Nick compares the digest it shows with the public release page **on his phone** before touching. In this environment that check is meaningful, and properties (a)–(c) hold.
+     - Nick compares the digest it shows with the public release page **on his phone** before he enters the passphrase (phase B: before the touch). In this environment that check is meaningful, and properties (a)–(c) hold under the conditions above.
      - `update-sign --refresh` makes the 14-day APT re-sign a small offline step.
    - **Rejected alternative, tokens on the workstation** (recorded for a later revisit). No key can be copied, but property (c) is not met: a rooted workstation can swap what is signed, and that is unmitigated. It is paired with an independent monitor that compares published `Packages` and feeds against the attested release assets and alerts Nick's phone. The monitor detects; it does not prevent.
    - Agents running as their own account with no route to root is stronger for every option.
@@ -74,7 +84,7 @@ The PR that accepts this ADR adds a header note to each of those documents point
      - `update-publish`: no key; it deploys atomically.
    - **Signing is the channel promotion.** An unsigned release stays a manual download.
    - **The keys:**
-     - a primary and a co-equal backup feed key, on separate tokens, the backup proven once at the ceremony;
+     - a primary and a co-equal backup feed key, on separate key sticks (phase A) or tokens (phase B), the backup proven once at the ceremony;
      - two APT keys.
 
      All the public halves are compiled into the app or shipped in the package from the first release.
@@ -99,6 +109,9 @@ The PR that accepts this ADR adds a header note to each of those documents point
 
 6. **Linux: a signed APT repository.**
    - **Suites.** One suite per channel (`alpha` now; `beta` and `stable` when they exist). Metadata is published beside the feed, and pool entries redirect to the GitHub release assets.
+     - The redirect is required: Cloudflare Pages caps each file at 25 MiB, and the alpha.32 `.deb` is 97.7 MiB.
+     - On 2026-12-15 apt's downloader (`apt-helper download-file`) followed GitHub's own 302 for that `.deb` and accepted it against its SHA-256. The Pages `_redirects` hop in front of it, and so the full chain, is checked by #2897 before going live.
+     - The signed `Packages` file carries each `.deb`'s hash, so the redirect target is trusted no further than any mirror.
    - **Keys and validity.** Two OpenPGP (Ed25519) repository keys, both in the keyring from the first release, under Decision 3's custody. `Valid-Until` is 45 days, the suite is re-signed every 14 days, and a keyless expiry watch reminds Nick.
    - **Bootstrap.** **The only trust bootstrap is installing an attested `.deb`.** No key is fetched from the update host or any URL, and the guide pins the full fingerprints.
    - **What the `.deb` ships:**
@@ -130,11 +143,18 @@ The PR that accepts this ADR adds a header note to each of those documents point
 
 - Accepting this ADR, and the `UpdateFeed` schema type.
 - The namespace commitment (Decision 12).
-- The custody set-up (chosen: a clean signing environment, a verified read-only live USB or a dedicated offline device, with touch tokens for all four keys, about USD 110 to 220, not checked), and the key ceremony: two feed keys, two APT keys, the backup proven. If he chooses tokens on the workstation instead, his written acceptance of the unmitigated swap risk and the independent monitor.
+- The custody set-up: a verified read-only live USB and two dedicated key sticks (phase A, $0 with sticks he owns). Then the key ceremony: two feed keys, two APT keys, the backup proven. Phase B, hardware tokens at about USD 110 to 220 (not checked), is his call when he wants it. Nick's written acceptance of phase A's recorded residuals (Decision 3, "The weaker points") comes first.
 - The agent deny rules in settings.
-- The hosting account and its scoped credential. The recommendation is Cloudflare Pages at `updates.conchvoice.com`, preferably under a dedicated Cloudflare account because Pages tokens are account-wide (not checked).
-- Windows signing enrollment. The recommendation is Azure Artifact Signing Basic at USD 119.88 a year (`docs/design/windows-signing.md`, prices of 2026-11-12).
-- Apple Developer Program enrollment, USD 99 a year (`docs/design/macos-desktop.md` §12.2).
+- The hosting account and its scoped credential: Cloudflare Pages' free plan at `updates.conchvoice.com`, preferably under a dedicated Cloudflare account because Pages tokens are account-wide (not checked). The free plan allows 25 MiB per file and 20,000 files, enough for feeds and APT metadata; the `.deb` files stay on GitHub Releases.
+- Windows signing enrollment, phase A: **SignPath Foundation, free for open-source projects.**
+  - Conch qualifies on its face: AGPL-3.0, which is OSI-approved; a public repository; automated release builds; MFA on every maintainer's account.
+  - The certificate names SignPath Foundation as publisher, and releases carry its attribution line.
+  - Approval is case by case. Until it is live, Windows keeps the notice and the manual download.
+  - With SignPath Foundation the pinned Authenticode identity is SignPath Foundation's, which is shared with every project it signs. The Windows second signature then proves "signed through SignPath Foundation", not "built by Conch". While it is in use the feed key alone bounds a Windows install, and design §3.9's "also needing our platform signature" does not hold. The verifier pins the most specific identity SignPath's certificate offers (#2898 checks what that is; not checked here).
+  - Moving to another signer is a pin rotation: one release accepts both identities before builds signed by the new one ship, and SmartScreen reputation starts again.
+  - SignPath's GitHub Action and its API token are a new Action (a dependency line) and a credential in the tag-only `release` environment.
+  - Paid fallback: Azure Artifact Signing Basic at USD 119.88 a year (`docs/design/windows-signing.md`, prices of 2026-11-12).
+- Apple Developer Program enrollment, USD 99 a year (`docs/design/macos-desktop.md` §12.2), only once there is a macOS tester to ship to (Q8). Until then macOS costs nothing because it ships nothing.
 - Every `release.yml` change, and any new Action as a dependency line.
 - Running `update-sign` for each release he wants offered to installed apps, and every 14 days for the APT suites.
 
@@ -143,13 +163,13 @@ The PR that accepts this ADR adds a header note to each of those documents point
 - **Convenience.** On Linux, after one verified install, updates arrive through `apt` with the system's own updates. On Windows and macOS, after signing, through "Restart to update". After a server upgrade, testers are told which desktop matches it.
 - **Steps for Nick:**
   - one `update-sign` per release, plus a re-sign every 14 days for APT;
-  - booting the clean signing environment and a token touch each time;
+  - booting the clean signing environment, plugging in the key stick and typing its passphrase each time (phase B: a token touch instead);
   - comparing one digest on his phone with the release page.
 
   A release he does not sign is not offered to installed apps. A missed APT re-sign makes `apt update` report an error after 45 days; the expiry watch exists to prevent that.
 - **New things to keep:**
   - four keys, their backups and the rotation procedure;
-  - the tokens and the signing ledger;
+  - the key sticks (phase B: tokens) and the signing ledger;
   - a hosting project;
   - the `UpdateFeed` type;
   - the updater module;
