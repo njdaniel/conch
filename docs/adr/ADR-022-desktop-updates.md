@@ -1,6 +1,6 @@
-# Draft: ADR-022: Desktop updates: an offline-signed channel feed, a signed APT repository, and in-app installs once signed
+# ADR-022: Desktop updates: an offline-signed channel feed, a signed APT repository, and in-app installs once signed
 
-- **Status:** Draft for Nick, 2026-12-14. **Revised the same day** after the independent security review (verdict CHANGES; must-fix 1–10 addressed), **again** after its re-review (must-fix 1–3: custody, time fields, the derivation invariant), and after a third pass (custody: a clean signing environment). **Not accepted.** It takes effect only when Nick moves it to `docs/adr/ADR-022-desktop-updates.md` and merges that PR. Until then the manual-only policy below stands, and no key, account, hosting, workflow or release changes.
+- **Status:** Accepted by Nick on 2026-12-15: every recommendation of the design's questions Q1–Q15 ([PR #2907 comment](https://github.com/njdaniel/conch/pull/2907), decision sheet), including the clean-signing-environment custody of Decision 3. It takes effect when this PR merges. Drafted 2026-12-14 and revised after an independent security review, its re-review and a third pass.
 - **Goes in its own PR,** separate from the design document, so Nick reviews the ADR text on its own.
 - **Decider:** Nick (Tier-H). Releases, keys, purchases, new dependencies and schema versions are his (ADR-000; CLAUDE.md).
 - **Proposal:** #2896, under the epic #2895 (Nick's request of 2026-12-14).
@@ -51,15 +51,15 @@ The PR that accepts this ADR adds a header note to each of those documents point
      - (b) each signature needs Nick's physical act at the moment of signing;
      - (c) the signing step runs code agents cannot modify and shows Nick what he signs.
 
-   - **How custody is met is Nick's choice** (design Q2). On his workstation the account agents run as has routes to root (`sudo`, `docker`, `libvirt`), so a separate software-key account there does **not** meet (a). Software keys are acceptable only where that account has no route to root: not in `sudo`, `docker`, `libvirt`, `lxd` or `disk`, and no root-capable password typed where it can observe.
+   - **How custody is met** (design Q2; Nick chose the clean signing environment on 2026-12-15). On his workstation the account agents run as has routes to root (`sudo`, `docker`, `libvirt`), so a separate software-key account there does **not** meet (a). Software keys are acceptable only where that account has no route to root: not in `sudo`, `docker`, `libvirt`, `lxd` or `disk`, and no root-capable password typed where it can observe.
    - **Tokens on this workstation are not enough either.** Root controls both the screen and the bytes sent to a token, so it can show the real public digest and sign something else.
-   - **Recommended: a clean signing environment for every ceremony.**
+   - **Chosen: a clean signing environment for every ceremony.**
      - Boot the workstation from trusted read-only media (a verified live USB; no purchase), or use a dedicated offline device.
      - The keys are on hardware tokens: all four keys, on at least two tokens, one kept off-site. Touch policy "fixed" ("always" on PIV), the admin PIN changed, keys generated on the token, the tokens used for nothing else and plugged in only at ceremonies.
      - `update-sign` and its ledger live in that environment.
      - Nick compares the digest it shows with the public release page **on his phone** before touching. In this environment that check is meaningful, and properties (a)–(c) hold.
      - `update-sign --refresh` makes the 14-day APT re-sign a small offline step.
-   - **Alternative, an explicitly accepted risk: tokens on the workstation.** No key can be copied, but property (c) is not met: a rooted workstation can swap what is signed, and that is unmitigated. It is paired with an independent monitor that compares published `Packages` and feeds against the attested release assets and alerts Nick's phone. The monitor detects; it does not prevent.
+   - **Rejected alternative, tokens on the workstation** (recorded for a later revisit). No key can be copied, but property (c) is not met: a rooted workstation can swap what is signed, and that is unmitigated. It is paired with an independent monitor that compares published `Packages` and feeds against the attested release assets and alerts Nick's phone. The monitor detects; it does not prevent.
    - Agents running as their own account with no route to root is stronger for every option.
    - **Agent deny rules** cover the signing tool and its paths, as a second line only.
    - **`update-sign` is installed from the commit hash** Nick reads on the merged PR. Its changes are Nick's own merges.
@@ -130,7 +130,7 @@ The PR that accepts this ADR adds a header note to each of those documents point
 
 - Accepting this ADR, and the `UpdateFeed` schema type.
 - The namespace commitment (Decision 12).
-- The custody choice and set-up (recommended: a clean signing environment, a verified read-only live USB or a dedicated offline device, with touch tokens for all four keys, about USD 110 to 220, not checked), and the key ceremony: two feed keys, two APT keys, the backup proven. If he chooses tokens on the workstation instead, his written acceptance of the unmitigated swap risk and the independent monitor.
+- The custody set-up (chosen: a clean signing environment, a verified read-only live USB or a dedicated offline device, with touch tokens for all four keys, about USD 110 to 220, not checked), and the key ceremony: two feed keys, two APT keys, the backup proven. If he chooses tokens on the workstation instead, his written acceptance of the unmitigated swap risk and the independent monitor.
 - The agent deny rules in settings.
 - The hosting account and its scoped credential. The recommendation is Cloudflare Pages at `updates.conchvoice.com`, preferably under a dedicated Cloudflare account because Pages tokens are account-wide (not checked).
 - Windows signing enrollment. The recommendation is Azure Artifact Signing Basic at USD 119.88 a year (`docs/design/windows-signing.md`, prices of 2026-11-12).
