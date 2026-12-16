@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/njdaniel/conch/pkg/schema"
 )
 
 // Mistakes `conch admin join` and `conch admin guest` can see are refused
@@ -42,6 +45,69 @@ func TestAdminJoinAndGuestUsageErrors(t *testing.T) {
 			}
 			if stdout != "" || stderr != "" || requests.Load() != 0 {
 				t.Errorf("stdout %q, stderr %q, %d requests; want none", stdout, stderr, requests.Load())
+			}
+		})
+	}
+}
+
+func TestAdminJoinWhoCanInvite(t *testing.T) {
+	const settingsOutput = `server name: conch.example
+open joining: off
+guests: off
+joining paused: no
+voice for joiners: yes
+max guests: 10 (3 per address)
+a guest visit lasts: at most 24h, and ends after 1h unused
+live guests: 0
+open sign-up: off
+default channels: lobby
+`
+	tests := []struct {
+		name               string
+		members, operators bool
+		want               string
+	}{
+		{"members and operators", true, true, "The address doesn’t let anyone in. Who can invite: members and operators.\n"},
+		{"operators only", false, true, "The address doesn’t let anyone in. Who can invite: operators only.\n"},
+		{"owners only", false, false, "The address doesn’t let anyone in. Who can invite: owners only.\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateConfig(t)
+			openSignup := false
+			settings := schema.JoinSettingsResponseV1{
+				ServerName: "conch.example",
+				Settings: schema.JoinSettingsV1{
+					OpenJoining: schema.OpenJoiningOff, OpenSignup: &openSignup, JoinVoice: true,
+					MaxGuests: 10, MaxGuestsPerAddress: 3, GuestAbsoluteSeconds: 86400, GuestIdleSeconds: 3600,
+				},
+				DefaultChannels: []schema.InviteChannelV1{{ID: 1, Name: "lobby"}},
+				Warnings:        []schema.JoinWarning{},
+			}
+			if tt.members {
+				settings.Warnings = append(settings.Warnings, schema.JoinWarningMembersCanInvite)
+			}
+			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /v1/join/settings", "PUT /v1/join/settings":
+					_ = json.NewEncoder(w).Encode(settings)
+				case "GET /v1/permissions":
+					_ = json.NewEncoder(w).Encode(schema.PermissionsResponseV1{Rows: []schema.PermissionRowV1{{
+						Permission: schema.PermMakeMemberLinks, Member: tt.members, Operator: tt.operators,
+					}}})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer fake.Close()
+			for _, args := range [][]string{{"status"}, {"set", "--paused", "off"}} {
+				stdout, stderr, err := runCLI(t, "", append(append([]string{"admin", "join"}, args...), "--server", fake.URL)...)
+				if err != nil || stderr != "" {
+					t.Fatalf("%v: stderr = %q, err = %v", args, stderr, err)
+				}
+				if want := settingsOutput + tt.want; stdout != want {
+					t.Errorf("%v: stdout = %q, want %q", args, stdout, want)
+				}
 			}
 		})
 	}
