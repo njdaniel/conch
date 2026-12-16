@@ -57,7 +57,8 @@ export const HEALTH_BOUND_MS = 8_000;
 // How long main waits before each background try to restore a sign-in that was
 // skipped because its server did not answer (issue #2724): 5 s, 15 s, 30 s,
 // then every 60 s (the last repeats) while that profile stays active. Each try
-// keeps the health and whoami bounds above.
+// keeps the health and whoami bounds above. An unsupported release waits at
+// the last step (issue #2992).
 export const RESTORE_BACKOFF_MS: readonly number[] = [5_000, 15_000, 30_000, 60_000];
 
 // What the sweep of #2217 did with one entry, or with the whole sweep: the
@@ -263,9 +264,9 @@ export class ProfilesService {
   // then ends it at the server (issue #2724).
   #windowOnly: Activation | null = null;
   // The activation generation whose kept or held sign-in was skipped because
-  // its server (/healthz or whoami) did not answer in time, and the
-  // background restore that retries it.
+  // its server (/healthz or whoami) did not answer in time.
   #unreachable: number | null = null;
+  // The active window's background restore, waiting or in flight.
   #retrying: { readonly activation: Activation; readonly generation: number; attempt: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
   // The server rail's "kept" (issue #2725): the last answer of vault.has for
   // each profile, which never decrypts, and the check in flight, if any.
@@ -299,9 +300,10 @@ export class ProfilesService {
             onRevokeAll: (principal: number) => this.#purgeRevoked(profile.id, principal, generation),
           }),
         });
-        // A kept or held sign-in skipped only because the server did not
-        // answer is tried again in the background, in this window.
-        if (this.#unreachable === generation && this.#switcher.isCurrent(generation)) this.#startRestoreRetry(activation, generation);
+        // A kept or held sign-in skipped because the server did not answer
+        // or reported an unsupported release is tried again in this window.
+        const paused = profile !== null && this.#verdict?.state === 'unsupported' && this.#mayHaveKept(profile);
+        if ((paused || this.#unreachable === generation) && this.#switcher.isCurrent(generation)) this.#startRestoreRetry(activation, generation);
         return activation;
       },
     });
@@ -456,8 +458,8 @@ export class ProfilesService {
 
   // tokenFor is the credential a profile starts with: main's memory first (a
   // session-only credential of this run), then the vault. If restore fails,
-  // the notice says what happened and Check again can retry a skipped read
-  // or offer to restart with an unlocked keyring.
+  // the notice says what happened. Check again can retry a skipped read.
+  // When the process has no keyring, the notice offers a restart.
   async #tokenFor(profile: Profile | null, generation: number): Promise<string | null> {
     // Whatever was said of the last server is not said of this one.
     this.#activationGeneration = generation;
@@ -475,8 +477,8 @@ export class ProfilesService {
     if (!this.#switcher.isCurrent(generation)) return null;
     this.#setVerdict(verdict);
     if (!permits(verdict.state)) {
-      // Unreachable, not refused: a sign-in that may be kept stays kept, and
-      // the server is asked again in the background (issue #2724).
+      // A kept sign-in waits if the server is unreachable or unsupported.
+      // The unreachable case has its own notice (issue #2724).
       if (verdict.state === 'unreachable') this.#noteUnreachable(profile);
       return null;
     }
@@ -494,7 +496,7 @@ export class ProfilesService {
 
   // Shared by activation and Check again after the compatibility gate. A
   // retry also fences on the current signed-out identity inside that window.
-  async #readSaved(profile: Profile, stillCurrent: () => boolean, retrying = false): Promise<string | null> {
+  async #readSaved(profile: Profile, stillCurrent: () => boolean): Promise<string | null> {
     // The sweep of #2217 began before this activation and its search is local;
     // an entry it is ending is never a sign-in, and is not read here (its turn
     // in the vault may be waiting on the server).
@@ -562,9 +564,9 @@ export class ProfilesService {
       case 'sessionOnly':
         this.#storage = got;
         // On Linux, Electron chooses its safeStorage backend once per
-        // process. If the recheck still falls back to the built-in key, the
-        // saved sign-in stays sealed until a new process can use the keyring.
-        this.#setNotice(retrying && got.reason === 'no-keyring' ? 'restart-for-keyring' : 'could-not-verify');
+        // process. A fallback to the built-in key leaves the saved sign-in
+        // sealed until a new process can use the keyring.
+        this.#setNotice(got.reason === 'no-keyring' ? 'restart-for-keyring' : 'could-not-verify');
         this.#deps.log(`conch-desktop: saved sign-ins are not available here (${got.reason})`, { ring: true });
         return null;
       case 'temporarilyUnavailable':
@@ -714,12 +716,12 @@ export class ProfilesService {
 
   // startRestoreRetry tries the skipped restore again in the background,
   // in the window it was skipped for (issue #2724): after 5 s, 15 s, 30 s,
-  // then every 60 s, each try with the usual health and whoami bounds. It
-  // stops when the restore lands, when the server answers something other
-  // than "no answer" (a refused or ended sign-in, an unsupported release,
-  // nothing saved), and on a switch, sign-out, removal or quit. A try that
-  // finishes after the window was left applies nothing: the generation fence
-  // and the restore target's own fence both hold.
+  // then every 60 s, each try with the usual health and whoami bounds. An
+  // unsupported release is polled every 60 s. It stops when the restore
+  // lands, when a definitive result ends the attempt (a refused or ended
+  // sign-in, nothing saved), and on a switch, sign-out, removal or quit. A
+  // try that finishes after the window was left applies nothing: the
+  // generation fence and the restore target's own fence both hold.
   #startRestoreRetry(activation: Activation, generation: number): void {
     this.#stopRestoreRetry();
     const run = { activation, generation, attempt: 0, timer: null as ReturnType<typeof setTimeout> | null };
@@ -727,7 +729,8 @@ export class ProfilesService {
     const delays = this.#deps.restoreBackoffMs ?? RESTORE_BACKOFF_MS;
     const schedule = (): void => {
       if (this.#retrying !== run) return;
-      const ms = delays[Math.min(run.attempt, delays.length - 1)] ?? 60_000;
+      const step = this.#verdict?.state === 'unsupported' ? delays.length - 1 : Math.min(run.attempt, delays.length - 1);
+      const ms = delays[step] ?? 60_000;
       run.attempt++;
       run.timer = setTimeout(() => {
         run.timer = null;
@@ -756,14 +759,12 @@ export class ProfilesService {
     if (run?.timer != null) clearTimeout(run.timer);
   }
 
-  // One background try. true: the server still did not answer, so try again
-  // later.
+  // One background try. true: the sign-in is still waiting for the server
+  // to answer with a supported version or to confirm the credential.
   //
-  // The server being silent at any point keeps it going: only a definite
-  // answer (the notice is no longer server-unreachable), a sign-in in the
-  // window, or the person leaving ends it. A try that applied nothing because
-  // the window's document was between loads (a restore with no credential
-  // reloads it) is not an answer either.
+  // Silence and unsupported releases keep it going. A try that applied
+  // nothing because the window's document was between loads (a restore with
+  // no credential reloads it) is inconclusive too.
   async #restoreAgain(activation: Activation, generation: number): Promise<boolean> {
     if (!this.#stillWaiting(activation, generation)) return false;
     // A Check again is running: it does this try; ask again later.
@@ -778,9 +779,10 @@ export class ProfilesService {
   }
 
   // Whether the window is still the one in force, still signed out, and its
-  // notice still says Conch keeps trying.
+  // sign-in is still waiting on the server.
   #stillWaiting(activation: Activation, generation: number): boolean {
-    return this.#switcher.current === activation && this.#switcher.isCurrent(generation) && activation.token() === null && this.#notice === 'server-unreachable';
+    return this.#switcher.current === activation && this.#switcher.isCurrent(generation) && activation.token() === null
+      && (this.#notice === 'server-unreachable' || this.#verdict?.state === 'unsupported');
   }
 
   // The background restore ended without a definite answer about the server
@@ -1738,12 +1740,18 @@ export class ProfilesService {
         this.#setNotice(null);
         // Still no answer: a kept sign-in stays kept, and is asked for again.
         if (verdict.state === 'unreachable') this.#noteUnreachable(profile);
+        // Check again can discover an unsupported release while the retry is
+        // idle or waiting on a faster step. A running retry schedules itself.
+        if (verdict.state === 'unsupported' && this.#mayHaveKept(profile)
+          && (this.#retrying === null || (stateChanged && this.#retrying.timer !== null))) {
+          this.#startRestoreRetry(current, generation);
+        }
         if (!blocked) restore.apply(null);
         return;
       }
       let token = this.#held.get(id) ?? null;
       if (token === null && !this.#signedOut.has(id) && canReadSaved()) {
-        const saved = await this.#readSaved(profile, canReadSaved, true);
+        const saved = await this.#readSaved(profile, canReadSaved);
         if (canReadSaved()) token = saved;
       }
       if (stillCurrent() && (token !== null || blocked)) {
