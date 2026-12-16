@@ -1,0 +1,10 @@
+{
+  "interventions": [
+    {
+      "schema": "conch.bot_intervention.v1",
+      "id": 8,
+      "run_id": 41,
+      "kind": "cancel"
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "schema": "conch.message_context.v1",
+  "trigger": {
+    "schema": "conch.message.v2",
+    "id": 1300,
+    "channel_id": 7,
+    "author_id": 3,
+    "created_at": "2026-12-15T13:00:00.000Z",
+    "body": "@helper what is the rollback command?",
+    "audience": {
+      "kind": "principals",
+      "principal_ids": [
+        3,
+        12
+      ]
+    }
+  },
+  "messages": [],
+  "authors": {
+    "3": {
+      "id": 3,
+      "name": "alice",
+      "kind": "human"
+    }
+  }
+}

@@ -196,6 +196,18 @@ var TSConstants = []TSConstant{
 	{Name: "MAX_TRANSLATION_NEVER_TRANSLATE", Value: MaxTranslationNeverTranslate},
 	{Name: "LANGUAGE_TAG_PATTERN", Value: LanguageTagPattern},
 
+	// Server chatbots (issue #2924, docs/design/server-chatbots.md §2.1,
+	// §2.5): the profile form's bounds and defaults, and the channel
+	// policy's opt-in bound.
+	{Name: "MAX_BOT_PERSONA_LENGTH", Value: MaxBotPersonaLength},
+	{Name: "MAX_BOT_RETENTION_LENGTH", Value: MaxBotRetentionLength},
+	{Name: "MAX_BOT_MODEL_LENGTH", Value: MaxBotModelLength},
+	{Name: "MAX_BOT_CONTEXT_MESSAGES", Value: MaxBotContextMessages},
+	{Name: "DEFAULT_BOT_CONTEXT_MESSAGES", Value: DefaultBotContextMessages},
+	{Name: "DEFAULT_BOT_CONTEXT_MAX_AGE_SECONDS", Value: DefaultBotContextMaxAgeSeconds},
+	{Name: "MAX_BOT_CONTEXT_MAX_AGE_SECONDS", Value: MaxBotContextMaxAgeSeconds},
+	{Name: "MAX_CHANNEL_BOT_OPT_INS", Value: MaxChannelBotOptIns},
+
 	// Signed desktop updates (ADR-022, issue #2972, design §3.2 and §3.4):
 	// the caps the desktop verifier (#2902) refuses at before it verifies or
 	// parses anything, and the signing domain. desktop/ imports them; the
@@ -770,6 +782,18 @@ var TSTypes = []TSType{
 	{Value: TranslationReadyV1{}, Family: "translation-ready-v1", Schema: TranslationReadySchemaV1},
 	{Value: TranslationResetV1{}, Family: "translation-reset-v1", Schema: TranslationResetSchemaV1},
 
+	// Server chatbots (issue #2924, docs/design/server-chatbots.md §2.1,
+	// §2.5): the profile (the disclosure card and the admin form) and the
+	// channel bot policy with its PUT form and answer. The worker-only
+	// shapes (bots/me, the context route, the cancel-only intervention) are
+	// not read by any page.
+	{Value: BotProfileV1{}, Family: "bot-profile-v1", Schema: BotProfileSchemaV1},
+	{Value: PutBotProfileRequestV1{}, Family: "put-bot-profile-request-v1"},
+	{Value: ChannelBotPolicyV1{}, Family: "channel-bot-policy-v1", Schema: ChannelBotPolicySchemaV1},
+	{Value: BotHostedOptInV1{}},
+	{Value: PutChannelBotPolicyRequestV1{}, Family: "put-channel-bot-policy-request-v1"},
+	{Value: PutChannelBotPolicyResponseV1{}, Family: "put-channel-bot-policy-response-v1"},
+
 	// Signed desktop updates (ADR-022, issue #2972): the feed and the
 	// signature list beside it, for the desktop verifier (#2902). The shape
 	// validators check keys and types only; the rules between fields are
@@ -1075,6 +1099,17 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	"TranslationResetScope":  TSStrict,
 	"TranslationReason":      TSTolerant,
 	"TranslationResetReason": TSTolerant,
+
+	// Server chatbots (issue #2924, docs/design/server-chatbots.md §2.1,
+	// §2.5). Tolerant: the provider adapter, which the disclosure card shows
+	// by name, so a later adapter is an addition. Strict: the locality the
+	// card discloses (a page must not guess whether text leaves the server),
+	// and the trigger, memory and channel policy a settings page switches on.
+	"BotProviderAdapter":  TSTolerant,
+	"BotProviderLocality": TSStrict,
+	"BotTrigger":          TSStrict,
+	"BotMemory":           TSStrict,
+	"ChannelBotsPolicy":   TSStrict,
 
 	// Signed desktop updates (ADR-022, issue #2972). Strict, every one: the
 	// update documents are decoded strictly (update_strict.go), and a value

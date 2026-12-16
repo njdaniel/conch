@@ -1,0 +1,40 @@
+{
+  "schema": "conch.message_context.v1",
+  "trigger": {
+    "schema": "conch.message.v2",
+    "id": 1410,
+    "channel_id": 7,
+    "author_id": 3,
+    "created_at": "2026-12-15T14:05:00.000Z",
+    "body": "@helper can you sum up what Pat asked?",
+    "thread_root_id": 1400
+  },
+  "messages": [
+    {
+      "schema": "conch.message.v2",
+      "id": 1400,
+      "channel_id": 7,
+      "author_id": 30,
+      "created_at": "2026-12-15T14:00:00.000Z",
+      "body": "hello from a visit: does the API rate limit per key?",
+      "guest_author": {
+        "handle": "guest-a7k4m2q9x3h5t8wz",
+        "label": "Pat",
+        "tag": "a7k4"
+      }
+    }
+  ],
+  "authors": {
+    "3": {
+      "id": 3,
+      "name": "alice",
+      "kind": "human"
+    },
+    "30": {
+      "id": 30,
+      "name": "guest-a7k4m2q9x3h5t8wz",
+      "kind": "human",
+      "guest": true
+    }
+  }
+}
