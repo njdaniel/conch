@@ -1130,7 +1130,7 @@ describe('who can invite', () => {
     { choice: 'open', loud: false },
   ] as const)('with members able to invite, a $choice server’s line is loud: $loud', ({ choice, loud }) => {
     const open = vi.fn();
-    render(<WhoCanInvite warnings={['members_can_invite']} setupChoice={choice} onOpenRoles={open} />);
+    render(<WhoCanInvite memberLinks={{ member: true, operator: true }} setupChoice={choice} onOpenRoles={open} />);
     expect(line().textContent).toContain('The address doesn’t let anyone in. Who can invite: members and operators.');
     expect(line().classList.contains('notice')).toBe(loud);
     expect(line().classList.contains('hint')).toBe(!loud);
@@ -1143,20 +1143,34 @@ describe('who can invite', () => {
   });
 
   it('says operators only, neutrally, when members cannot invite', () => {
-    render(<WhoCanInvite warnings={[]} setupChoice="pending" />);
+    render(<WhoCanInvite memberLinks={{ member: false, operator: true }} setupChoice="pending" />);
     expect(line().textContent).toBe('The address doesn’t let anyone in. Who can invite: operators only.');
     expect(line().classList.contains('hint')).toBe(true);
   });
 
-  async function panelWith(choice: SetupChoice | undefined, settings: Partial<typeof joinSettings.settings>, warnings: string[]) {
+  async function panelWith(choice: SetupChoice | undefined, settings: Partial<typeof joinSettings.settings>, warnings: string[], operators = true) {
+    const members = warnings.includes('members_can_invite');
+    const doc = permissionsDoc(2, members ? memberRights : personalRights);
     serve(owner, {
       'GET /v1/permissions': () =>
-        json({ ...permissionsDoc(2), warnings: warnings.includes('members_can_invite') ? ['member_links_while_invite_only'] : [], ...(choice === undefined ? {} : { setup_choice: choice }) }),
+        json({
+          ...doc,
+          rows: doc.rows.map((row) => (row.permission === 'make_member_links' ? { ...row, operator: operators } : row)),
+          warnings: members ? ['member_links_while_invite_only'] : [],
+          ...(choice === undefined ? {} : { setup_choice: choice }),
+        }),
       'GET /v1/join/settings': () => json({ ...joinSettings, settings: { ...joinSettings.settings, ...settings }, warnings }),
     });
     await signedIn(ownerToken);
     return joining();
   }
+
+  it('says owners only when the operator member-link cell is off', async () => {
+    const region = await panelWith('existing', {}, [], false);
+    const shown = await within(region).findByTestId('who-can-invite');
+    expect(shown.textContent).toBe('The address doesn’t let anyone in. Who can invite: owners only.');
+    expect(shown.classList.contains('hint')).toBe(true);
+  });
 
   it('shows a pending server’s line as a warning in the Joining panel, not in the list', async () => {
     const region = await panelWith('pending', {}, ['members_can_invite']);
