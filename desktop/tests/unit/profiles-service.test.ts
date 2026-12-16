@@ -1252,6 +1252,111 @@ describe('keeping a sign-in across restarts', () => {
     expect(s.vault.secrets.has(id)).toBe(false);
   });
 
+  // Issue #2996: signing out of a window that holds its own credential, over
+  // a saved sign-in this run could not read. The sign-out deletes the entry
+  // (ADR-012's desktop amendment), and one it could not revoke is reported as
+  // not sent, never as ended.
+  it.each([
+    ['no keyring at start', { kind: 'sessionOnly', reason: 'no-keyring' }],
+    ['a keyring that did not answer', { kind: 'temporarilyUnavailable' }],
+  ] as const)('signing out over a saved sign-in this run could not read reports it unsent (%s)', async (_name, classification) => {
+    const { s, id } = await skippedAtStart({}, classification);
+    s.active().held = 'tok-op';
+    expect(await s.service.signedIn(ADA_OPERATOR)).toBe(true);
+    expect(s.vault.secrets.get(id)).toBe('tok-saved');
+    expect(await s.service.signOut()).toBe('unsent');
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    // The window's own credential was ended; the sealed one was not sent anywhere.
+    expect(s.active().signedOut).toBe(false);
+    expect(s.factory.made.at(-2)?.signedOut).toBe(true);
+    expect(s.revoked.map(([, token]) => token)).not.toContain('tok-saved');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.has(id)).toBe(false);
+    expect(s.log).toContain('log: conch-desktop: a saved sign-in this run could not read was deleted at sign-out without telling the server');
+    noToken(s.log, 'tok-saved');
+    noToken(s.log, 'tok-op');
+    // Never restored: the next start with protected storage starts signed out.
+    s.vault.classification = { kind: 'protected' };
+    const next = await restart(s);
+    expect(next.active().token()).toBeNull();
+    expect(next.revoked).toEqual([]);
+  });
+
+  it('signing out over a saved sign-in this run could not read revokes it at its own origin once the keyring answers', async () => {
+    const { s, id } = await skippedAtStart({}, { kind: 'temporarilyUnavailable' });
+    s.active().held = 'tok-op';
+    expect(await s.service.signedIn(ADA_OPERATOR)).toBe(true);
+    s.vault.classification = { kind: 'protected' };
+    expect(await s.service.signOut()).toBe('ended');
+    expect(s.service.view().notice).toBeNull();
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-saved']]);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.has(id)).toBe(false);
+    noToken(s.log, 'tok-saved');
+    noToken(s.log, 'tok-op');
+  });
+
+  // Issue #2996, the explicit decline: turning keeping off with a sign-in
+  // deletes a saved sign-in this run could not read (#2990), and ends it as
+  // sign-out does.
+  it.each([
+    ['an operator, turned off after the sign-in', ADA_OPERATOR, false],
+    ['a member, turned off after the sign-in', ADA, false],
+    ['an operator, turned off before the sign-in', ADA_OPERATOR, true],
+    ['a member, turned off before the sign-in', ADA, true],
+  ] as const)('turning keeping off over a saved sign-in this run could not read reports it unsent (%s)', async (_name, account, first) => {
+    const { s, id } = await skippedAtStart({}, { kind: 'sessionOnly', reason: 'no-keyring' });
+    if (first) await s.service.setKeep(false);
+    s.active().held = 'tok-new';
+    expect(await s.service.signedIn(account)).toBe(true);
+    if (!first) await s.service.setKeep(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.has(id)).toBe(false);
+    expect(s.revoked.map(([, token]) => token)).not.toContain('tok-saved');
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    expect(s.log).toContain('log: conch-desktop: a saved sign-in this run could not read was deleted when keeping was turned off, without telling the server');
+    noToken(s.log, 'tok-saved');
+    noToken(s.log, 'tok-new');
+  });
+
+  it('turning keeping off over a saved sign-in this run could not read revokes it at its own origin once the keyring answers', async () => {
+    const { s, id } = await skippedAtStart({}, { kind: 'temporarilyUnavailable' });
+    s.active().held = 'tok-op';
+    expect(await s.service.signedIn(ADA_OPERATOR)).toBe(true);
+    s.vault.classification = { kind: 'protected' };
+    await s.service.setKeep(false);
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-saved']]);
+    expect(s.vault.secrets.has(id)).toBe(false);
+    expect(s.service.view().notice).not.toBe('revocation-unsent');
+    expect(s.service.view().notice).not.toBe('revocation-unconfirmed');
+    noToken(s.log, 'tok-saved');
+  });
+
+  it('unticking keep on an empty form leaves a saved sign-in this run could not read', async () => {
+    // Deliberate: with no sign-in there is nothing to replace it, and an
+    // unreadable credential cannot be revoked, so it waits for a start that
+    // can read it.
+    const { s, id } = await skippedAtStart({}, { kind: 'sessionOnly', reason: 'no-keyring' });
+    const calls = s.vault.calls.length;
+    await s.service.setKeep(false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.calls.slice(calls)).not.toContain(`remove ${id}`);
+    expect(s.vault.secrets.get(id)).toBe('tok-saved');
+    expect(s.revoked).toEqual([]);
+    s.vault.classification = { kind: 'protected' };
+    const next = await restart(s);
+    expect(next.active().token()).toBe('tok-saved');
+  });
+
+  it('a revocation the server may not have heard is still reported when the saved sign-in is revoked at sign-out', async () => {
+    const { s } = await skippedAtStart({ revoke: () => Promise.resolve('unconfirmed') }, { kind: 'temporarilyUnavailable' });
+    s.active().held = 'tok-op';
+    expect(await s.service.signedIn(ADA_OPERATOR)).toBe(true);
+    s.vault.classification = { kind: 'protected' };
+    expect(await s.service.signOut()).toBe('unconfirmed');
+    expect(s.service.view().notice).toBe('revocation-unconfirmed');
+  });
+
   it('still deletes a saved sign-in this run read when an operator then signs in without keep', async () => {
     const { s, id } = await skippedAtStart({}, { kind: 'protected' });
     expect(s.active().token()).toBe('tok-saved');
