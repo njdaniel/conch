@@ -75,7 +75,7 @@ export function storageLine(storage: StorageStatus, platform: string): string {
 
 // The desktop sign-in form's "Keep me signed in on this computer" choice
 // (issue #2077): its label, the status beside it for each storage state, the
-// operator rule and the help link.
+// operator rule, the help link and the text for a keyring restart.
 export const keepText = {
   label: 'Keep me signed in on this computer',
   member: 'This choice applies to member sign-ins.',
@@ -86,6 +86,7 @@ export const keepText = {
   checking: 'Checking whether this computer can keep your sign-in…',
   retry: 'Check again',
   restart: 'Quit Conch',
+  restartWarning: 'If you sign in now, your sign-in won’t be kept after Conch closes.',
   restartHelp: 'Unlock your keyring, then open Conch again.',
 };
 
@@ -138,7 +139,7 @@ export const noticeLines: Readonly<Record<Exclude<ProfileNotice, 'legacy-not-end
   'not-kept': 'Conch couldn’t save this sign-in to protected storage. It lasts only until the app closes.',
   'could-not-verify':
     'Conch couldn’t restore your saved sign-in. If you’ve unlocked your keyring or reconnected to the server, choose Check again.',
-  'restart-for-keyring': 'Conch couldn’t restore your saved sign-in.',
+  'restart-for-keyring': 'Conch couldn’t restore your saved sign-in. To use it, quit Conch, unlock your keyring, and reopen Conch.',
   'account-mismatch':
     'That sign-in is for a different account than the one this saved server belongs to, so it was not kept. To use another account, add the server again as a new entry.',
   'revocation-unconfirmed': 'Signed out on this computer. The server did not confirm that it ended that sign-in.',

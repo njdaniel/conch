@@ -5,6 +5,7 @@ import { NotificationSettings } from '../../NotificationSettings';
 import { credentials } from './credentials';
 import { DesktopShell } from './Shell';
 import { SWAP_GUARD_MS } from './ui/InviteLink';
+import { KeepSignIn } from './ui/KeepSignIn';
 import { setPageModal } from '../../pageModal';
 import { serverOrigin, setServerOrigin } from './state';
 
@@ -181,6 +182,23 @@ describe('storage status', () => {
 
 describe('with a server active', () => {
   const active = view({ profiles: [profile(ID_A, 'chat.example.org', 'ada', true)], active: ID_A });
+
+  it('warns in the sign-in form and offers to quit when the saved sign-in needs a keyring restart', async () => {
+    const keyringQuit = vi.fn(() => Promise.resolve());
+    const skipped = { ...active, storage: { kind: 'session-only', reason: 'no-keyring' }, keep: false, notice: 'restart-for-keyring' } satisfies ProfilesView;
+    install({ profiles: () => Promise.resolve(skipped), keyringQuit });
+    render(<DesktopShell><form aria-label="Sign in"><KeepSignIn /></form></DesktopShell>);
+
+    const bar = await screen.findByRole('banner', { name: 'Server' });
+    expect(bar.textContent).toContain('To use it, quit Conch, unlock your keyring, and reopen Conch.');
+    const form = within(screen.getByRole('form', { name: 'Sign in' }));
+    const restart = await form.findByRole('button', { name: 'Quit Conch' });
+    expect(form.getByRole('status', { name: 'Staying signed in' }).textContent).toContain('If you sign in now, your sign-in won’t be kept after Conch closes.');
+    expect(form.queryByRole('button', { name: 'Check again' })).toBeNull();
+    expect(keyringQuit).not.toHaveBeenCalled();
+    fireEvent.click(restart);
+    expect(keyringQuit).toHaveBeenCalledOnce();
+  });
 
   it('shows a persistence failure when the tray brings the window back into focus', async () => {
     let current = active;

@@ -1,8 +1,8 @@
 // "Keep me signed in on this computer" on the desktop sign-in form (issue
 // #2077). The box shows main's choice for the window. With no protected
 // storage it starts off, and the reason appears when the person asks to keep
-// their sign-in. Check again retries a skipped saved sign-in and can offer
-// Quit Conch if it needs a new process to use the keyring.
+// their sign-in. Check again retries a skipped saved sign-in. A saved sign-in
+// that needs a new process to use the keyring brings a warning and Quit Conch.
 // The operator rule stays visible. The operator's choice appears on the code
 // step with protected storage and starts unchecked. No password passes
 // through here, and nothing is stored by the page.
@@ -56,6 +56,7 @@ export function KeepSignIn({ operator = false, checking = false }: { readonly op
   }
   const kept = view.storage.kind === 'protected';
   const keep = clicked ?? view.keep;
+  const restartNeeded = view.notice === 'restart-for-keyring';
   // Main names the help page (keepHelpFor in desktop/main/profiles/service.ts).
   const help = view.keepHelp;
   return (
@@ -82,9 +83,9 @@ export function KeepSignIn({ operator = false, checking = false }: { readonly op
       <p id="keep-signin-status" className="hint" role="status" aria-label="Staying signed in">
         {operator
           ? (kept ? keepText.operatorProtected : keepText.operatorUnavailable)
-          : `${keepText.member} ${keepLine(view.storage, view.platform, keep)} ${keepText.operator}`}
+          : `${keepText.member} ${restartNeeded ? keepText.restartWarning : keepLine(view.storage, view.platform, keep)} ${keepText.operator}`}
       </p>
-      {view.notice === 'restart-for-keyring' ? (
+      {restartNeeded ? (
         <>
           <p id="keep-signin-restart" className="hint">{keepText.restartHelp}</p>
           <button

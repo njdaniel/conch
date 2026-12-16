@@ -1144,15 +1144,15 @@ describe('keeping a sign-in across restarts', () => {
     noToken([...s.log, JSON.stringify(view)], 'tok-saved');
   });
 
-  it('offers a restart when Check again still has no keyring and leaves the saved sign-in sealed', async () => {
+  it('offers a restart on the first restore with no keyring and leaves the saved sign-in sealed', async () => {
     const { s, id } = await skippedAtStart({}, { kind: 'sessionOnly', reason: 'no-keyring' });
-    expect(s.service.view().notice).toBe('could-not-verify');
+    expect(s.service.view()).toMatchObject({ notice: 'restart-for-keyring', keep: false });
 
-    expect((await s.service.retry()).notice).toBe('restart-for-keyring');
     expect(s.service.traySignInStatus()).toBe('Saved sign-in could not be restored');
     expect(s.active().token()).toBeNull();
     expect(s.verified).toEqual([]);
     expect(s.vault.secrets.get(id)).toBe('tok-saved');
+    expect((await s.service.retry()).notice).toBe('restart-for-keyring');
 
     s.vault.classification = { kind: 'protected' };
     const next = await restart(s);
