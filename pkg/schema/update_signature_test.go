@@ -357,3 +357,74 @@ func TestSignUpdateFeed(t *testing.T) {
 		t.Error("a feed over the cap was signed")
 	}
 }
+
+// A validly signed feed is only accepted for the component, channel and
+// platform it was requested as: a beta feed or a Windows feed served at the
+// alpha Linux path is refused, though its signature verifies.
+func TestVerifyAndParseUpdateFeedV1(t *testing.T) {
+	key := updateTestKey(t)
+	keys := keySet(key)
+	signed := func(t *testing.T, f UpdateFeedV1) ([]byte, []byte) {
+		t.Helper()
+		data, err := json.MarshalIndent(f, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data, encodeSigs(t, sign(t, data, key))
+	}
+	windowsFeed := readUpdateFixture(t, "update-feed-v1.json")
+	windowsSigs := readUpdateFixture(t, "update-feed-v1.json.sigs")
+	linux, err := ParseUpdateFeedV1(readUpdateFixture(t, "update-feed-v1-linux.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	linuxFeed, linuxSigs := signed(t, linux)
+	beta := linux
+	beta.Channel = UpdateChannelBeta
+	beta.Releases = []UpdateFeedReleaseV1{linux.Releases[0]}
+	beta.Releases[0].Tag, beta.Releases[0].AppVersion, beta.Releases[0].HelperVersion = "v0.2.0-beta.1", "0.2.0-beta.1", "0.2.0-beta.1"
+	beta.Releases[0].DebianVersion = "0.2.0~beta.1"
+	betaFeed, betaSigs := signed(t, beta)
+
+	if got, err := VerifyAndParseUpdateFeedV1(linuxFeed, linuxSigs, keys, UpdateChannelAlpha, UpdatePlatformLinuxX64); err != nil || got.Platform != UpdatePlatformLinuxX64 {
+		t.Fatalf("the alpha Linux feed for alpha Linux: %v", err)
+	}
+	if _, err := VerifyAndParseUpdateFeedV1(windowsFeed, windowsSigs, keys, UpdateChannelAlpha, UpdatePlatformWindowsX64); err != nil {
+		t.Fatalf("the alpha Windows feed for alpha Windows: %v", err)
+	}
+	if _, err := VerifyAndParseUpdateFeedV1(betaFeed, betaSigs, keys, UpdateChannelBeta, UpdatePlatformLinuxX64); err != nil {
+		t.Fatalf("the beta Linux feed for beta Linux: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		feed, sigs []byte
+		channel    UpdateChannel
+		platform   UpdatePlatform
+	}{
+		{"a beta feed served for alpha", betaFeed, betaSigs, UpdateChannelAlpha, UpdatePlatformLinuxX64},
+		{"a Windows feed served for Linux", windowsFeed, windowsSigs, UpdateChannelAlpha, UpdatePlatformLinuxX64},
+		{"a Linux feed served for Windows", linuxFeed, linuxSigs, UpdateChannelAlpha, UpdatePlatformWindowsX64},
+		{"an alpha feed served for beta", linuxFeed, linuxSigs, UpdateChannelBeta, UpdatePlatformLinuxX64},
+		{"an alpha feed served for macOS", linuxFeed, linuxSigs, UpdateChannelAlpha, UpdatePlatformMacOSArm64},
+		{"an unknown requested channel", linuxFeed, linuxSigs, "nightly", UpdatePlatformLinuxX64},
+		{"an unknown requested platform", linuxFeed, linuxSigs, UpdateChannelAlpha, "linux-arm64"},
+		{"a signature from another feed", linuxFeed, windowsSigs, UpdateChannelAlpha, UpdatePlatformLinuxX64},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := VerifyAndParseUpdateFeedV1(tc.feed, tc.sigs, keys, tc.channel, tc.platform); err == nil {
+				t.Fatal("a feed for another channel or platform was accepted")
+			}
+		})
+	}
+	// The signature alone verifies: the refusal above is the binding, not
+	// the signature.
+	if err := VerifyUpdateFeed(betaFeed, betaSigs, keys); err != nil {
+		t.Fatal(err)
+	}
+	// A signed feed that fails strict parsing is refused after verifying.
+	bad := append(bytes.Clone(linuxFeed[:len(linuxFeed)-1]), []byte(`, "x": 1}`)...)
+	if _, err := VerifyAndParseUpdateFeedV1(bad, encodeSigs(t, sign(t, bad, key)), keys, UpdateChannelAlpha, UpdatePlatformLinuxX64); err == nil {
+		t.Fatal("a signed feed with an unknown field was accepted")
+	}
+}

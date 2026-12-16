@@ -94,3 +94,68 @@ func TestUpdateKeysRefusals(t *testing.T) {
 		}
 	}
 }
+
+func updateKeysWith(pub []byte) []byte {
+	return []byte(`{"type":"conch-update-keys","version":1,"keys":[{"key_id":"` + UpdateKeyID(pub) +
+		`","public_key":"` + hex.EncodeToString(pub) + `","name":"k"}]}`)
+}
+
+// Every encoding on libsodium's small-order blocklist, with either sign bit,
+// is refused by the key list and by VerifyUpdateFeed's key-set check.
+func TestUpdateKeysRefuseSmallOrder(t *testing.T) {
+	if len(updateSmallOrderKeys) != 7 {
+		t.Fatalf("%d small-order encodings, want libsodium's 7", len(updateSmallOrderKeys))
+	}
+	feed := readUpdateFixture(t, "update-feed-v1.json")
+	sigs := readUpdateFixture(t, "update-feed-v1.json.sigs")
+	for _, encoding := range updateSmallOrderKeys {
+		for _, sign := range []byte{0x00, 0x80} {
+			pub := ed25519.PublicKey(hexBytes(t, encoding))
+			pub[31] |= sign
+			t.Run(hex.EncodeToString(pub), func(t *testing.T) {
+				if !UpdateKeyHasSmallOrder(pub) {
+					t.Fatal("UpdateKeyHasSmallOrder = false")
+				}
+				if _, err := ParseUpdateKeysV1(updateKeysWith(pub)); err == nil {
+					t.Fatal("a small-order key was loadable")
+				}
+				keys := keySet(updateTestKey(t))
+				keys[UpdateKeyID(pub)] = pub
+				if err := VerifyUpdateFeed(feed, sigs, keys); err == nil {
+					t.Fatal("VerifyUpdateFeed accepted a key set holding a small-order key")
+				}
+			})
+		}
+	}
+	for _, pub := range []string{updateTestKeyPublic, rfc8032Vectors[0].public, rfc8032Vectors[1].public, rfc8032Vectors[2].public} {
+		if UpdateKeyHasSmallOrder(hexBytes(t, pub)) {
+			t.Errorf("full-order key %s reported as small-order", pub)
+		}
+	}
+	if !UpdateKeyHasSmallOrder(nil) || !UpdateKeyHasSmallOrder(make([]byte, 31)) {
+		t.Error("a key of the wrong length is not refused")
+	}
+}
+
+// Why: under the identity point (01 then 31 zero bytes), the signature
+// R = the base point, S = 1 passes crypto/ed25519.Verify for every message,
+// so anyone could sign any feed. It would have verified; it is now refused
+// at load and at verification.
+func TestUpdateKeysSmallOrderForgery(t *testing.T) {
+	identity := ed25519.PublicKey(hexBytes(t, "0100000000000000000000000000000000000000000000000000000000000000"))
+	const basePoint = "5866666666666666666666666666666666666666666666666666666666666666"
+	const forged = basePoint + "0100000000000000000000000000000000000000000000000000000000000000"
+	feed := readUpdateFixture(t, "update-feed-v1.json")
+	for _, msg := range [][]byte{nil, []byte("anything"), UpdateFeedSigningMessage(feed)} {
+		if !ed25519.Verify(identity, msg, hexBytes(t, forged)) {
+			t.Fatalf("the forged signature does not verify under crypto/ed25519 for %q; this test no longer shows the attack", msg)
+		}
+	}
+	sigs := encodeSigs(t, UpdateFeedSignatureV1{KeyID: UpdateKeyID(identity), Signature: forged})
+	if err := VerifyUpdateFeed(feed, sigs, map[string]ed25519.PublicKey{UpdateKeyID(identity): identity}); err == nil {
+		t.Fatal("a feed forged under the identity key verified")
+	}
+	if _, err := ParseUpdateKeysV1(updateKeysWith(identity)); err == nil {
+		t.Fatal("the identity key was loadable")
+	}
+}

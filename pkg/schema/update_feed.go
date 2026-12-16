@@ -1,6 +1,7 @@
 package schema
 
 import (
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"regexp"
@@ -197,8 +198,34 @@ func UpdateFeedPath(channel UpdateChannel, platform UpdatePlatform) (string, err
 	return "v1/desktop/" + string(channel) + "/" + string(platform) + ".json", nil
 }
 
-// ParseUpdateFeedV1 strictly decodes and validates a feed's exact bytes. Call
-// it only after VerifyUpdateFeed has accepted the same bytes.
+// VerifyAndParseUpdateFeedV1 is how a client reads a feed: it verifies the
+// exact bytes against the signature list and the trusted keys
+// (VerifyUpdateFeed), then parses them strictly (ParseUpdateFeedV1), then
+// refuses a feed for another component, channel or platform than the one
+// requested. Without the last step a validly signed beta feed, or a Windows
+// one, served at the alpha Linux path would be read as if it belonged there
+// (design §3.5). Clients use this, or its TypeScript mirror (#2902).
+func VerifyAndParseUpdateFeedV1(feedBytes, sigsBytes []byte, keys map[string]ed25519.PublicKey, channel UpdateChannel, platform UpdatePlatform) (UpdateFeedV1, error) {
+	if !channel.Valid() || !platform.Valid() {
+		return UpdateFeedV1{}, errors.New("update feed: unknown requested channel or platform")
+	}
+	if err := VerifyUpdateFeed(feedBytes, sigsBytes, keys); err != nil {
+		return UpdateFeedV1{}, err
+	}
+	feed, err := ParseUpdateFeedV1(feedBytes)
+	if err != nil {
+		return UpdateFeedV1{}, err
+	}
+	if feed.Component != UpdateComponentDesktop || feed.Channel != channel || feed.Platform != platform {
+		return UpdateFeedV1{}, fmt.Errorf("update feed: signed for %s %s %s, not the requested %s %s %s",
+			feed.Component, feed.Channel, feed.Platform, UpdateComponentDesktop, channel, platform)
+	}
+	return feed, nil
+}
+
+// ParseUpdateFeedV1 strictly decodes and validates a feed's exact bytes. A
+// client calls it only through VerifyAndParseUpdateFeedV1; update-sign calls
+// it on the exact bytes it is about to sign.
 func ParseUpdateFeedV1(data []byte) (UpdateFeedV1, error) {
 	var feed UpdateFeedV1
 	if err := decodeStrictUpdateJSON(data, UpdateFeedMaxBytes, "update feed", &feed); err != nil {
@@ -284,8 +311,8 @@ func validateUpdateAssetEntry(tag string, platform UpdatePlatform, e updateAsset
 	} else if e.debianVersion != "" {
 		return errors.New("debian_version is only for linux-x64")
 	}
-	if !ValidUpdateAsset(e.asset) {
-		return errors.New("asset is not a plain file name")
+	if !ValidUpdateAsset(platform, e.asset) {
+		return errors.New("asset is not a plain file name with the platform's extension")
 	}
 	if !updateSHA256.MatchString(e.sha256) {
 		return errors.New("sha256 is not 64 lowercase hex digits")
@@ -309,11 +336,35 @@ func validateUpdateAssetEntry(tag string, platform UpdatePlatform, e updateAsset
 	return nil
 }
 
-// ValidUpdateAsset reports whether name is a release asset's file name: a
-// letter or digit, then letters, digits, ".", "_" and "-", at most
-// UpdateAssetMaxBytes long, with no "..". It can never be a path or a URL.
-func ValidUpdateAsset(name string) bool {
-	return len(name) <= UpdateAssetMaxBytes && updateAsset.MatchString(name) && !strings.Contains(name, "..")
+// updateAssetExtension is the one file extension each platform's update
+// asset has: the per-user NSIS installer on Windows and the .deb on Linux
+// (design §1.1), and on macOS the zip that design §6.3 puts beside the DMG
+// for the updater.
+var updateAssetExtension = map[UpdatePlatform]string{
+	UpdatePlatformWindowsX64: ".exe",
+	UpdatePlatformLinuxX64:   ".deb",
+	UpdatePlatformMacOSArm64: ".zip",
+}
+
+// updateWindowsReserved matches a Windows reserved device name as a file's
+// base name (the part before its first "."), in any letter case: CON, PRN,
+// AUX, NUL, COM0 to COM9 and LPT0 to LPT9 (Microsoft's naming rules list the
+// 0 forms too). Windows opens the device, not a file, for CON, CON.exe and
+// con.tar.gz alike.
+var updateWindowsReserved = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)`)
+
+// ValidUpdateAsset reports whether name is a release asset's file name for
+// platform: a letter or digit, then letters, digits, ".", "_" and "-", at
+// most UpdateAssetMaxBytes long, with no "..", not ending in ".", not a
+// Windows reserved device name, and ending in the platform's extension
+// (.exe on windows-x64, .deb on linux-x64, .zip on macos-arm64). It can never
+// be a path or a URL.
+func ValidUpdateAsset(platform UpdatePlatform, name string) bool {
+	ext, ok := updateAssetExtension[platform]
+	return ok && len(name) <= UpdateAssetMaxBytes && updateAsset.MatchString(name) &&
+		!strings.Contains(name, "..") && !strings.HasSuffix(name, ".") &&
+		!updateWindowsReserved.MatchString(name) &&
+		len(name) > len(ext) && strings.HasSuffix(name, ext)
 }
 
 // UpdateDebianVersion is the Debian spelling of an app version, as

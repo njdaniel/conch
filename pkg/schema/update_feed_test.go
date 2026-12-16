@@ -174,9 +174,14 @@ func TestUpdateFeedValidate(t *testing.T) {
 			retag(f, 0, "v1.0.10")
 			retag(f, 1, "v1.0.9")
 		}},
-		{"a macOS feed", windows, func(f *UpdateFeedV1) { f.Platform = UpdatePlatformMacOSArm64 }},
+		{"a macOS feed", windows, func(f *UpdateFeedV1) {
+			f.Platform = UpdatePlatformMacOSArm64
+			f.Releases[0].Asset = "Conch-0.1.0-alpha.33-arm64.zip"
+			f.Releases[1].Asset = "Conch-0.1.0-alpha.32-arm64.zip"
+		}},
+		{"a name that only starts like a device", windows, func(f *UpdateFeedV1) { f.Releases[0].Asset = "CONsole-setup.exe" }},
 		{"a helper version of its own", windows, func(f *UpdateFeedV1) { f.Releases[0].HelperVersion = "0.2.0" }},
-		{"the longest asset name", windows, func(f *UpdateFeedV1) { f.Releases[0].Asset = strings.Repeat("a", UpdateAssetMaxBytes) }},
+		{"the longest asset name", windows, func(f *UpdateFeedV1) { f.Releases[0].Asset = strings.Repeat("a", UpdateAssetMaxBytes-4) + ".exe" }},
 		{"the server cap", windows, func(f *UpdateFeedV1) {
 			f.Releases[0].Servers = nil
 			for n := range UpdateFeedMaxServers {
@@ -268,7 +273,19 @@ func TestUpdateFeedValidate(t *testing.T) {
 		{"an asset with a space", windows, func(f *UpdateFeedV1) { f.Releases[0].Asset = "Conch setup.exe" }},
 		{"a non-ASCII asset", windows, func(f *UpdateFeedV1) { f.Releases[0].Asset = "Cönch-setup.exe" }},
 		{"an empty asset", windows, func(f *UpdateFeedV1) { f.Releases[0].Asset = "" }},
-		{"an asset over the cap", windows, func(f *UpdateFeedV1) { f.Releases[0].Asset = strings.Repeat("a", UpdateAssetMaxBytes+1) }},
+		{"an asset over the cap", windows, func(f *UpdateFeedV1) { f.Releases[0].Asset = strings.Repeat("a", UpdateAssetMaxBytes-3) + ".exe" }},
+		{"an asset ending in a dot", windows, func(f *UpdateFeedV1) { f.Releases[0].Asset = "Conch-setup.exe." }},
+		{"an asset that is only the extension", windows, func(f *UpdateFeedV1) { f.Releases[0].Asset = "exe" }},
+		{"a .deb on Windows", windows, func(f *UpdateFeedV1) { f.Releases[0].Asset = "conch-desktop_0.1.0.alpha.33_amd64.deb" }},
+		{"an .exe on Linux", linux, func(f *UpdateFeedV1) { f.Releases[0].Asset = "Conch-0.1.0-alpha.33-setup.exe" }},
+		{"a .dmg on macOS", windows, func(f *UpdateFeedV1) {
+			f.Platform = UpdatePlatformMacOSArm64
+			f.Releases[0].Asset = "Conch-0.1.0-alpha.33-arm64.dmg"
+			f.Releases[1].Asset = "Conch-0.1.0-alpha.32-arm64.zip"
+		}},
+		{"an .msi on Windows", windows, func(f *UpdateFeedV1) { f.Releases[0].Asset = "Conch-setup.msi" }},
+		{"an uppercase extension", windows, func(f *UpdateFeedV1) { f.Releases[0].Asset = "Conch-setup.EXE" }},
+		{"an extension hidden before another", windows, func(f *UpdateFeedV1) { f.Releases[0].Asset = "Conch-setup.exe.zip" }},
 
 		// Digests and sizes.
 		{"an uppercase sha256", windows, func(f *UpdateFeedV1) { f.Releases[0].SHA256 = strings.ToUpper(f.Releases[0].SHA256) }},
@@ -442,5 +459,35 @@ func TestUpdateDebianVersion(t *testing.T) {
 		if got := UpdateDebianVersion(in); got != want {
 			t.Errorf("UpdateDebianVersion(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// Every Windows reserved device name is refused as an asset, in any case,
+// bare (with the platform extension appended it has a "." after the name)
+// and with a further extension.
+func TestValidUpdateAssetWindowsReservedNames(t *testing.T) {
+	names := []string{"CON", "PRN", "AUX", "NUL"}
+	for n := 0; n <= 9; n++ {
+		names = append(names, "COM"+strconv.Itoa(n), "LPT"+strconv.Itoa(n))
+	}
+	for _, name := range names {
+		for _, spelling := range []string{name, strings.ToLower(name), strings.ToUpper(name[:1]) + strings.ToLower(name[1:])} {
+			for _, asset := range []string{spelling + ".exe", spelling + ".tar.exe"} {
+				if ValidUpdateAsset(UpdatePlatformWindowsX64, asset) {
+					t.Errorf("ValidUpdateAsset(windows-x64, %q) = true", asset)
+				}
+			}
+			if ValidUpdateAsset(UpdatePlatformLinuxX64, spelling+".deb") || ValidUpdateAsset(UpdatePlatformMacOSArm64, spelling+".zip") {
+				t.Errorf("%s accepted as an asset on another platform", spelling)
+			}
+		}
+	}
+	for _, ok := range []string{"CONch.exe", "nullsoft.exe", "COM10.exe", "LPT10.exe", "auxiliary-setup.exe", "my-con.exe"} {
+		if !ValidUpdateAsset(UpdatePlatformWindowsX64, ok) {
+			t.Errorf("ValidUpdateAsset(windows-x64, %q) = false, want true", ok)
+		}
+	}
+	if ValidUpdateAsset("", "Conch-setup.exe") || ValidUpdateAsset("windows-arm64", "Conch-setup.exe") {
+		t.Error("an asset was accepted for an unknown platform")
 	}
 }

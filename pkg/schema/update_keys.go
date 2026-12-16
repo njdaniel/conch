@@ -90,7 +90,8 @@ func ParseUpdateKeysV1(data []byte) (map[string]ed25519.PublicKey, error) {
 // Keyring validates the list and returns its keys by key_id. It refuses a
 // public key that is not 32 bytes of lowercase hex, a key_id that is not the
 // key's own UpdateKeyID, a name outside its pattern, any key_id, public key or
-// name listed twice, and more than UpdateKeysMax keys.
+// name listed twice, more than UpdateKeysMax keys, and a small-order key
+// (UpdateKeyHasSmallOrder).
 func (l UpdateKeysV1) Keyring() (map[string]ed25519.PublicKey, error) {
 	if l.Type != UpdateKeysTypeList || l.Version != UpdateKeysVersion {
 		return nil, errors.New("update keys: wrong type or version")
@@ -113,6 +114,9 @@ func (l UpdateKeysV1) Keyring() (map[string]ed25519.PublicKey, error) {
 			return nil, fmt.Errorf("update keys: key %d: public_key is not 32 bytes", i)
 		}
 		pub := ed25519.PublicKey(raw)
+		if UpdateKeyHasSmallOrder(pub) {
+			return nil, fmt.Errorf("update keys: key %d is a small-order point, under which signatures can be forged", i)
+		}
 		if k.KeyID != UpdateKeyID(pub) {
 			return nil, fmt.Errorf("update keys: key %d: key_id is not the key's own (want %s)", i, UpdateKeyID(pub))
 		}
@@ -127,4 +131,40 @@ func (l UpdateKeysV1) Keyring() (map[string]ed25519.PublicKey, error) {
 		names[k.Name] = true
 	}
 	return out, nil
+}
+
+// updateSmallOrderKeys is libsodium's ge25519_has_small_order blocklist: the
+// encodings, with the sign bit clear, of every Edwards25519 point of order 1,
+// 2, 4 or 8, canonical and non-canonical. crypto/ed25519.Verify, like
+// BoringSSL's, accepts such a public key, and under one a signature can be
+// forged without any private key: under the identity (01 then 31 zero bytes),
+// R = the base point and S = 1 verifies for every message.
+var updateSmallOrderKeys = [...]string{
+	"0000000000000000000000000000000000000000000000000000000000000000", // 0, order 4
+	"0100000000000000000000000000000000000000000000000000000000000000", // 1, order 1
+	"26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05", // order 8
+	"c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a", // order 8
+	"ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", // p-1, order 2
+	"edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", // p (0, non-canonical), order 4
+	"eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", // p+1 (1, non-canonical), order 1
+}
+
+// UpdateKeyHasSmallOrder reports whether key encodes a small-order point (or
+// is not 32 bytes): it clears the sign bit and compares the bytes with
+// updateSmallOrderKeys, as libsodium does, so both signs of every entry are
+// caught. The desktop verifier (#2902) carries the same list.
+func UpdateKeyHasSmallOrder(key ed25519.PublicKey) bool {
+	if len(key) != ed25519.PublicKeySize {
+		return true
+	}
+	cleared := make([]byte, ed25519.PublicKeySize)
+	copy(cleared, key)
+	cleared[31] &= 0x7f
+	encoded := hex.EncodeToString(cleared)
+	for _, blocked := range updateSmallOrderKeys {
+		if encoded == blocked {
+			return true
+		}
+	}
+	return false
 }

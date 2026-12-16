@@ -44,6 +44,8 @@ func TestUpdateManifestRefusals(t *testing.T) {
       "servers"`},
 		{"no debian_version on Linux", `"debian_version": "0.1.0~alpha.33",`, ``},
 		{"an asset path", `"asset": "Conch-0.1.0-alpha.33-setup.exe"`, `"asset": "../Conch-0.1.0-alpha.33-setup.exe"`},
+		{"a Linux asset that is not a .deb", `"asset": "conch-desktop_0.1.0.alpha.33_amd64.deb"`, `"asset": "conch-desktop_0.1.0.alpha.33_amd64.AppImage"`},
+		{"a Windows reserved asset name", `"asset": "Conch-0.1.0-alpha.33-setup.exe"`, `"asset": "NUL.exe"`},
 		{"an asset URL", `"asset": "Conch-0.1.0-alpha.33-setup.exe"`, `"asset": "https://example.com/x.exe"`},
 		{"an uppercase sha256", `"sha256": "a3a4`, `"sha256": "A3A4`},
 		{"a zero size", `"size": 130412345`, `"size": 0`},

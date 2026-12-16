@@ -174,7 +174,8 @@ func (l UpdateFeedSignaturesV1) Validate() error {
 // names, over UpdateFeedSigningMessage(feedBytes). It fails closed on:
 //
 //   - an empty key set, or a key set entry that is not a 32-byte key filed
-//     under its own UpdateKeyID;
+//     under its own UpdateKeyID, or is a small-order point
+//     (UpdateKeyHasSmallOrder), under which signatures can be forged;
 //   - a feed that is empty or over UpdateFeedMaxBytes;
 //   - a signature list that is not exactly the v1 format, is over 4 KiB,
 //     lists no signature or more than 8, or has a malformed entry (all
@@ -189,8 +190,8 @@ func VerifyUpdateFeed(feedBytes, sigsBytes []byte, keys map[string]ed25519.Publi
 		return errors.New("update feed: no trusted update keys")
 	}
 	for id, key := range keys {
-		if len(key) != ed25519.PublicKeySize || UpdateKeyID(key) != id {
-			return fmt.Errorf("update feed: trusted key %q is not a 32-byte Ed25519 key filed under its key_id", id)
+		if len(key) != ed25519.PublicKeySize || UpdateKeyID(key) != id || UpdateKeyHasSmallOrder(key) {
+			return fmt.Errorf("update feed: trusted key %q is not a 32-byte, full-order Ed25519 key filed under its key_id", id)
 		}
 	}
 	if len(feedBytes) == 0 || len(feedBytes) > UpdateFeedMaxBytes {
