@@ -207,6 +207,21 @@ var TSConstants = []TSConstant{
 	{Name: "DEFAULT_BOT_CONTEXT_MAX_AGE_SECONDS", Value: DefaultBotContextMaxAgeSeconds},
 	{Name: "MAX_BOT_CONTEXT_MAX_AGE_SECONDS", Value: MaxBotContextMaxAgeSeconds},
 	{Name: "MAX_CHANNEL_BOT_OPT_INS", Value: MaxChannelBotOptIns},
+
+	// Signed desktop updates (ADR-022, issue #2972, design §3.2 and §3.4):
+	// the caps the desktop verifier (#2902) refuses at before it verifies or
+	// parses anything, and the signing domain. desktop/ imports them; the
+	// browser bundle does not.
+	{Name: "UPDATE_FEED_VERSION", Value: UpdateFeedVersion},
+	{Name: "UPDATE_FEED_MAX_BYTES", Value: UpdateFeedMaxBytes},
+	{Name: "UPDATE_FEED_MAX_RELEASES", Value: UpdateFeedMaxReleases},
+	{Name: "UPDATE_FEED_MAX_SERVERS", Value: UpdateFeedMaxServers},
+	{Name: "UPDATE_ASSET_MAX_BYTES", Value: UpdateAssetMaxBytes},
+	{Name: "UPDATE_FEED_SIGNING_DOMAIN", Value: UpdateFeedSigningDomain},
+	{Name: "UPDATE_FEED_SIGNATURES_VERSION", Value: UpdateFeedSignaturesVersion},
+	{Name: "UPDATE_FEED_SIGNATURES_MAX_BYTES", Value: UpdateFeedSignaturesMaxBytes},
+	{Name: "UPDATE_FEED_MAX_SIGNATURES", Value: UpdateFeedMaxSignatures},
+	{Name: "UPDATE_KEY_ID_BYTES", Value: UpdateKeyIDBytes},
 }
 
 // TSTypes is every struct the web client reads or sends, and the refusal
@@ -634,6 +649,12 @@ var TSTypes = []TSType{
 	{Value: CreateInviteResponseV2{}, Family: "create-invite-response-v2"},
 	{Value: ListInvitesResponseV2{}, Family: "list-invites-response-v2"},
 	{Value: InvitePreviewV2{}, Family: "invite-preview-v2"},
+	// Member link requests (Permissions V2 B2b, issue #2949): the request
+	// form and the requester's status of a request.
+	{Value: CreateMemberLinkRequestRequestV1{}, Family: "create-member-link-request-request-v1"},
+	{Value: MemberLinkRequestV1{}, Family: "member-link-request-v1"},
+	{Value: MemberLinkRequestListV1{}, Family: "member-link-request-list-v1"},
+	{Value: ClaimMemberLinkRequestResponseV1{}, Family: "claim-member-link-request-response-v1"},
 	{Value: ServerMemberV1{}, Family: "server-member-v1"},
 	{Value: ServerMembersResponseV1{}, Family: "server-members-response-v1"},
 	{Value: DirectoryChangedV1{}, Family: "directory-changed-v1", Schema: DirectoryChangedSchemaV1},
@@ -773,6 +794,21 @@ var TSTypes = []TSType{
 	{Value: PutChannelBotPolicyRequestV1{}, Family: "put-channel-bot-policy-request-v1"},
 	{Value: PutChannelBotPolicyResponseV1{}, Family: "put-channel-bot-policy-response-v1"},
 
+	// Signed desktop updates (ADR-022, issue #2972): the feed and the
+	// signature list beside it, for the desktop verifier (#2902). The shape
+	// validators check keys and types only; the rules between fields are
+	// UpdateFeedV1.Validate's, which the verifier implements in TypeScript.
+	// update-feed-v1.json.sigs is not a .json file, so the list has no
+	// fixture family here. The key list is internal/updatekeys/keys.json,
+	// which the desktop build reads. The release manifest is read by Go and
+	// jq only.
+	{Value: UpdateFeedV1{}, Family: "update-feed-v1"},
+	{Value: UpdateFeedReleaseV1{}},
+	{Value: UpdateFeedSignaturesV1{}},
+	{Value: UpdateFeedSignatureV1{}},
+	{Value: UpdateKeysV1{}, Family: "update-keys-v1"},
+	{Value: UpdateKeyV1{}},
+
 	// The body of every refusal.
 	{Value: Error{}, Name: "ErrorV0", Family: "error"},
 }
@@ -895,6 +931,9 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	"JoinWarning":    TSTolerant,
 	"InviteKindV2":   TSTolerant,
 	"DirectoryScope": TSTolerant,
+	// Member link requests (member_link_request.go, issue #2949): a later
+	// state of a request, which the page shows by its value.
+	"MemberLinkRequestState": TSTolerant,
 	// AI administrators (admin_action.go, issue #1326): a later catalog row,
 	// and a later kind of thing one acts on, which the page shows by name.
 	"AdminAction":     TSTolerant,
@@ -1071,4 +1110,15 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	"BotTrigger":          TSStrict,
 	"BotMemory":           TSStrict,
 	"ChannelBotsPolicy":   TSStrict,
+
+	// Signed desktop updates (ADR-022, issue #2972). Strict, every one: the
+	// update documents are decoded strictly (update_strict.go), and a value
+	// an app does not know is a feed it refuses, never one it half reads.
+	"UpdateFeedType":           TSStrict,
+	"UpdateFeedSignaturesType": TSStrict,
+	"UpdateManifestType":       TSStrict,
+	"UpdateKeysType":           TSStrict,
+	"UpdateComponent":          TSStrict,
+	"UpdateChannel":            TSStrict,
+	"UpdatePlatform":           TSStrict,
 }

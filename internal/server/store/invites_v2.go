@@ -62,6 +62,14 @@ func (r inviteRow) wireV2(landing []schema.InviteChannelV1, joiners int64) schem
 		n := r.maxUses.Int64
 		inv.MaxUses = &n
 	}
+	if r.approvedBy.Valid {
+		by := r.approvedBy.Int64
+		inv.ApprovedBy = &by
+	}
+	if r.requestID.Valid {
+		id := r.requestID.Int64
+		inv.RequestID = &id
+	}
 	if len(landing) > 0 {
 		if r.link == linkMember {
 			inv.LandingChannels = landing

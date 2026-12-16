@@ -230,7 +230,11 @@ var Vocabularies = map[string][]string{
 	"ChannelVisibility": values(ChannelPublic, ChannelPrivate),
 	"ChannelPosting":    values(ChannelPostingEveryone, ChannelPostingManagers),
 	"InviteKindV2":      values(InviteKindMember),
-	"DirectoryScope":    values(DirectoryScopeEveryone, DirectoryScopeSharedChannels),
+	// Member link requests (Permissions V2 B2b, issue #2949): closed and
+	// client-tolerant.
+	"MemberLinkRequestState": values(MemberLinkRequestPending, MemberLinkRequestApproved, MemberLinkRequestRefused,
+		MemberLinkRequestExpired, MemberLinkRequestClaimed),
+	"DirectoryScope": values(DirectoryScopeEveryone, DirectoryScopeSharedChannels),
 
 	// AI administrators (issue #1326, docs/design/ai-administrators.md §3.3
 	// to §3.6). AdminAction is in catalog order, the order of AdminActions.
@@ -331,6 +335,16 @@ var Vocabularies = map[string][]string{
 	"BotTrigger":          values(BotTriggerMentionOrReply, BotTriggerAll),
 	"BotMemory":           values(BotMemoryNone),
 	"ChannelBotsPolicy":   values(ChannelBotsOff, ChannelBotsSelfHostedOnly, ChannelBotsAny),
+
+	// Signed desktop updates (ADR-022, issue #2972, design §3.2): what each
+	// update document says it is, and the feed's coordinates.
+	"UpdateFeedType":           values(UpdateFeedTypeFeed),
+	"UpdateFeedSignaturesType": values(UpdateFeedSignaturesTypeList),
+	"UpdateManifestType":       values(UpdateManifestTypeManifest),
+	"UpdateKeysType":           values(UpdateKeysTypeList),
+	"UpdateComponent":          values(UpdateComponentDesktop),
+	"UpdateChannel":            values(UpdateChannelAlpha, UpdateChannelBeta, UpdateChannelStable),
+	"UpdatePlatform":           values(UpdatePlatformLinuxX64, UpdatePlatformWindowsX64, UpdatePlatformMacOSArm64),
 }
 
 // LanguageTagPattern is the BCP 47 subset Conch accepts as a language tag

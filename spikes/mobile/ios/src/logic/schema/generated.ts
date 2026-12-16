@@ -112,6 +112,16 @@ export const DEFAULT_BOT_CONTEXT_MESSAGES = 20;
 export const DEFAULT_BOT_CONTEXT_MAX_AGE_SECONDS = 86400;
 export const MAX_BOT_CONTEXT_MAX_AGE_SECONDS = 2592000;
 export const MAX_CHANNEL_BOT_OPT_INS = 64;
+export const UPDATE_FEED_VERSION = 1;
+export const UPDATE_FEED_MAX_BYTES = 65536;
+export const UPDATE_FEED_MAX_RELEASES = 8;
+export const UPDATE_FEED_MAX_SERVERS = 64;
+export const UPDATE_ASSET_MAX_BYTES = 200;
+export const UPDATE_FEED_SIGNING_DOMAIN = 'conch-update-feed-v1';
+export const UPDATE_FEED_SIGNATURES_VERSION = 1;
+export const UPDATE_FEED_SIGNATURES_MAX_BYTES = 4096;
+export const UPDATE_FEED_MAX_SIGNATURES = 8;
+export const UPDATE_KEY_ID_BYTES = 8;
 
 // schema.PrincipalKind
 export type PrincipalKind = 'human' | 'agent';
@@ -4335,6 +4345,7 @@ export interface JoinSettingsV1 {
   other_open_channels?: number;
   open_signup?: boolean;
   member_link_default_expiry_seconds?: number;
+  link_request_channel_id?: number;
 }
 
 export const joinSettingsV1 = object<JoinSettingsV1>({
@@ -4350,6 +4361,7 @@ export const joinSettingsV1 = object<JoinSettingsV1>({
   other_open_channels: optional(int),
   open_signup: optional(bool),
   member_link_default_expiry_seconds: optional(int),
+  link_request_channel_id: optional(int),
 });
 
 // schema.PutJoinSettingsRequestV1
@@ -4365,6 +4377,7 @@ export interface PutJoinSettingsRequestV1 {
   open_channels?: string[];
   open_signup?: boolean;
   member_link_default_expiry_seconds?: number;
+  link_request_channel_id?: number;
 }
 
 export const putJoinSettingsRequestV1 = object<PutJoinSettingsRequestV1>({
@@ -4379,6 +4392,7 @@ export const putJoinSettingsRequestV1 = object<PutJoinSettingsRequestV1>({
   open_channels: optional(array(str)),
   open_signup: optional(bool),
   member_link_default_expiry_seconds: optional(int),
+  link_request_channel_id: optional(int),
 });
 
 // schema.JoinWarning: closed on the server and client-tolerant, so a value this
@@ -5580,6 +5594,8 @@ export interface InviteV2 {
   other_channels?: number;
   credential_lifetime_seconds: number;
   legacy?: boolean;
+  approved_by?: number;
+  request_id?: number;
 }
 
 export const inviteV2 = object<InviteV2>({
@@ -5598,6 +5614,8 @@ export const inviteV2 = object<InviteV2>({
   other_channels: optional(int),
   credential_lifetime_seconds: int,
   legacy: optional(bool),
+  approved_by: optional(int),
+  request_id: optional(int),
 });
 
 // schema.CreateInviteRequestV2
@@ -5656,6 +5674,104 @@ export const invitePreviewV2 = object<InvitePreviewV2>({
   channels: array(str),
   expires_at: optional(timestamp),
   join: joinOptionsV1,
+});
+
+// schema.CreateMemberLinkRequestRequestV1
+export interface CreateMemberLinkRequestRequestV1 {
+  note?: string;
+  max_uses?: number;
+  expires_in_seconds?: number;
+}
+
+export const createMemberLinkRequestRequestV1 = object<CreateMemberLinkRequestRequestV1>({
+  note: optional(str),
+  max_uses: optional(int),
+  expires_in_seconds: optional(int),
+});
+
+// schema.MemberLinkRequestState: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownMemberLinkRequestState is the known ones.
+export type KnownMemberLinkRequestState =
+  | 'pending'
+  | 'approved'
+  | 'refused'
+  | 'expired'
+  | 'claimed';
+export type MemberLinkRequestState = KnownMemberLinkRequestState | (string & {});
+
+export const memberLinkRequestState = tolerant<KnownMemberLinkRequestState>({
+  pending: true,
+  approved: true,
+  refused: true,
+  expired: true,
+  claimed: true,
+});
+
+// schema.MemberLinkRequestV1
+export interface MemberLinkRequestV1 {
+  id: number;
+  approval_id: number;
+  requester_id: number;
+  requester_name: string;
+  channel_id: number;
+  note?: string;
+  max_uses: number;
+  expires_in_seconds: number;
+  state: MemberLinkRequestState;
+  created_at: string;
+  approved_by?: number;
+  claim_by?: string;
+  claimed_at?: string;
+  invite_id?: number;
+  requester_braked?: boolean;
+  braked_by?: number;
+  braked_by_name?: string;
+  braked_at?: string;
+}
+
+export const memberLinkRequestV1 = object<MemberLinkRequestV1>({
+  id: int,
+  approval_id: int,
+  requester_id: int,
+  requester_name: str,
+  channel_id: int,
+  note: optional(str),
+  max_uses: int,
+  expires_in_seconds: int,
+  state: memberLinkRequestState,
+  created_at: timestamp,
+  approved_by: optional(int),
+  claim_by: optional(timestamp),
+  claimed_at: optional(timestamp),
+  invite_id: optional(int),
+  requester_braked: optional(bool),
+  braked_by: optional(int),
+  braked_by_name: optional(str),
+  braked_at: optional(timestamp),
+});
+
+// schema.MemberLinkRequestListV1
+export interface MemberLinkRequestListV1 {
+  requests: MemberLinkRequestV1[];
+  requests_on: boolean;
+}
+
+export const memberLinkRequestListV1 = object<MemberLinkRequestListV1>({
+  requests: array(memberLinkRequestV1),
+  requests_on: bool,
+});
+
+// schema.ClaimMemberLinkRequestResponseV1
+export interface ClaimMemberLinkRequestResponseV1 {
+  request: MemberLinkRequestV1;
+  invite: InviteV2;
+  code: string;
+}
+
+export const claimMemberLinkRequestResponseV1 = object<ClaimMemberLinkRequestResponseV1>({
+  request: memberLinkRequestV1,
+  invite: inviteV2,
+  code: str,
 });
 
 // schema.ServerMemberV1
@@ -7763,6 +7879,140 @@ export interface PutChannelBotPolicyResponseV1 {
 
 export const putChannelBotPolicyResponseV1 = object<PutChannelBotPolicyResponseV1>({
   policy: channelBotPolicyV1,
+});
+
+// schema.UpdateFeedType
+export type UpdateFeedType = 'conch-update-feed';
+
+export const updateFeedType = vocab<UpdateFeedType>({ 'conch-update-feed': true });
+
+// schema.UpdateComponent
+export type UpdateComponent = 'conch-desktop';
+
+export const updateComponent = vocab<UpdateComponent>({ 'conch-desktop': true });
+
+// schema.UpdateChannel
+export type UpdateChannel = 'alpha' | 'beta' | 'stable';
+
+export const updateChannel = vocab<UpdateChannel>({ alpha: true, beta: true, stable: true });
+
+// schema.UpdatePlatform
+export type UpdatePlatform = 'linux-x64' | 'windows-x64' | 'macos-arm64';
+
+export const updatePlatform = vocab<UpdatePlatform>({
+  'linux-x64': true,
+  'windows-x64': true,
+  'macos-arm64': true,
+});
+
+// schema.UpdateFeedReleaseV1
+export interface UpdateFeedReleaseV1 {
+  tag: string;
+  app_version: string;
+  helper_version: string;
+  debian_version?: string;
+  asset: string;
+  sha256: string;
+  size: number;
+  servers: string[];
+  release_evidence_sha256: string;
+}
+
+export const updateFeedReleaseV1 = object<UpdateFeedReleaseV1>({
+  tag: str,
+  app_version: str,
+  helper_version: str,
+  debian_version: optional(str),
+  asset: str,
+  sha256: str,
+  size: int,
+  servers: array(str),
+  release_evidence_sha256: str,
+});
+
+// schema.UpdateFeedV1
+export interface UpdateFeedV1 {
+  type: UpdateFeedType;
+  version: number;
+  component: UpdateComponent;
+  channel: UpdateChannel;
+  platform: UpdatePlatform;
+  issued_at: string;
+  expires_at: string;
+  releases: UpdateFeedReleaseV1[];
+}
+
+export const updateFeedV1 = object<UpdateFeedV1>({
+  type: updateFeedType,
+  version: int,
+  component: updateComponent,
+  channel: updateChannel,
+  platform: updatePlatform,
+  issued_at: str,
+  expires_at: str,
+  releases: array(updateFeedReleaseV1),
+});
+
+// schema.UpdateFeedSignaturesType
+export type UpdateFeedSignaturesType = 'conch-update-feed-signatures';
+
+export const updateFeedSignaturesType = vocab<UpdateFeedSignaturesType>({
+  'conch-update-feed-signatures': true,
+});
+
+// schema.UpdateFeedSignatureV1
+export interface UpdateFeedSignatureV1 {
+  key_id: string;
+  signature: string;
+}
+
+export const updateFeedSignatureV1 = object<UpdateFeedSignatureV1>({
+  key_id: str,
+  signature: str,
+});
+
+// schema.UpdateFeedSignaturesV1
+export interface UpdateFeedSignaturesV1 {
+  type: UpdateFeedSignaturesType;
+  version: number;
+  signatures: UpdateFeedSignatureV1[];
+}
+
+export const updateFeedSignaturesV1 = object<UpdateFeedSignaturesV1>({
+  type: updateFeedSignaturesType,
+  version: int,
+  signatures: array(updateFeedSignatureV1),
+});
+
+// schema.UpdateKeysType
+export type UpdateKeysType = 'conch-update-keys';
+
+export const updateKeysType = vocab<UpdateKeysType>({ 'conch-update-keys': true });
+
+// schema.UpdateKeyV1
+export interface UpdateKeyV1 {
+  key_id: string;
+  public_key: string;
+  name: string;
+}
+
+export const updateKeyV1 = object<UpdateKeyV1>({
+  key_id: str,
+  public_key: str,
+  name: str,
+});
+
+// schema.UpdateKeysV1
+export interface UpdateKeysV1 {
+  type: UpdateKeysType;
+  version: number;
+  keys: UpdateKeyV1[];
+}
+
+export const updateKeysV1 = object<UpdateKeysV1>({
+  type: updateKeysType,
+  version: int,
+  keys: array(updateKeyV1),
 });
 
 // schema.Error

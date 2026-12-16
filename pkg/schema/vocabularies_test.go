@@ -244,9 +244,10 @@ var validators = map[string]func(string) bool{
 	"PreviewSimulation": validOf[PreviewSimulation](),
 
 	// The community model (ADR-013, issue #978).
-	"ChannelVisibility": validOf[ChannelVisibility](),
-	"InviteKindV2":      validOf[InviteKindV2](),
-	"DirectoryScope":    validOf[DirectoryScope](),
+	"ChannelVisibility":      validOf[ChannelVisibility](),
+	"InviteKindV2":           validOf[InviteKindV2](),
+	"MemberLinkRequestState": validOf[MemberLinkRequestState](),
+	"DirectoryScope":         validOf[DirectoryScope](),
 
 	// Phone push and notification preferences (issue #1712).
 	"NotificationKind":          validOf[NotificationKind](),
@@ -292,6 +293,15 @@ var validators = map[string]func(string) bool{
 	"BotTrigger":          validOf[BotTrigger](),
 	"BotMemory":           validOf[BotMemory](),
 	"ChannelBotsPolicy":   validOf[ChannelBotsPolicy](),
+
+	// Signed desktop updates (issue #2972).
+	"UpdateFeedType":           validOf[UpdateFeedType](),
+	"UpdateFeedSignaturesType": validOf[UpdateFeedSignaturesType](),
+	"UpdateManifestType":       validOf[UpdateManifestType](),
+	"UpdateKeysType":           validOf[UpdateKeysType](),
+	"UpdateComponent":          validOf[UpdateComponent](),
+	"UpdateChannel":            validOf[UpdateChannel](),
+	"UpdatePlatform":           validOf[UpdatePlatform](),
 }
 
 // namers is every …Names() func, by the type it names. TestVocabularies fails

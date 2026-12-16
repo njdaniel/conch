@@ -565,15 +565,33 @@ CONCH_ADAPTER_CHANNEL=ops \
 bin/conch-adapter
 ```
 
-**Run with permissions skipped.** The default command is
-`claude -p {prompt} --model {model} --dangerously-skip-permissions --output-format text`.
-The Claude Code subprocess runs with permissions skipped: it can read and write
-files and run commands as the user who started the adapter, on the strength of
-whatever is in its prompt. That prompt holds the messages it is answering, and
-any `message` intervention a person sent to the run (below). Only people who can
-see a run can send it an intervention (the server's rule), and the text still
-goes straight to that subprocess. Run the adapter as a user, in a directory and
-on a host where that is acceptable, and give its agent a manifest for the one
+**The default command has no tools.** The default command is
+`claude -p {prompt} --model {model} --tools "" --strict-mcp-config --output-format text`.
+`--tools ""` removes every built-in tool, `--strict-mcp-config` keeps the MCP
+servers in your user and project Claude Code config from loading, and
+permissions are not skipped. The model can only answer in text. Its prompt holds
+the messages it is answering, and any `message` intervention a person sent to the
+run (below), so anyone who can post where the adapter listens steers it; with no
+tools, that is all they can do. Two things remain:
+
+- **What the model sees can be posted.** Even with no tools, `claude -p` puts
+  into the model's context the `CLAUDE.md` files for the directory it runs in
+  (and `~/.claude/CLAUDE.md`), Claude Code's auto-memory for that directory, and
+  git details (branch, recent commits). Anyone in the channel can ask the bot to
+  repeat its context, and the reply is posted there. Set
+  `CONCH_ADAPTER_WORKDIR` to an empty directory that is not a git repository,
+  and keep nothing private in `~/.claude/CLAUDE.md`.
+- **Your hooks see channel text.** Claude Code hooks in your own settings still
+  run, and they receive the prompt (and can read the transcript), so channel
+  text reaches them as input. Make sure none acts on prompt content.
+
+**A tool-using agent is your choice, and a risk.** To give the model tools, set
+`CONCH_ADAPTER_CMD` to a command you write, for example one with
+`--dangerously-skip-permissions`. That subprocess then reads and writes files and
+runs commands as the user who started the adapter, on the strength of whatever
+is in its prompt, which any person who can post in the channel (or send a
+`message` intervention) influences. Do that only as a user, in a directory and on
+a host where that is acceptable, and give its agent a manifest for the one
 channel it serves.
 
 The subprocess does not receive the agent's Conch credentials: the adapter
@@ -1205,8 +1223,26 @@ The maker can see and close their own links and see their joiners. A holder of
 | `POST /v2/invites/redeem` | Use the code with a name and password to make an account. Needs HTTPS or loopback. |
 | `GET /v2/invites/{id}/joiners` | List who joined through a link you made, or any link with `manage_members`. |
 | `DELETE /v1/invites/{id}` | Close your link, or any link with `manage_members`. Existing accounts stay. |
+| `POST /v2/invites/requests` | Ask for a member link you may not make yourself (`note`, `max_uses` 1–5, `expires_in_seconds` 1 hour to 7 days). |
+| `GET /v2/invites/requests` | List your link requests, or all of them with `manage_members`; `requests_on` says whether requests are taken. |
+| `POST /v2/invites/requests/{id}/claim` | Claim the link of your approved request, once; returns its code once. |
 
 Use `conch admin invite create --expires 24h --uses 5` to make a link.
+
+**Asking for a link.** A member who may not make member links (the member cell
+is off, or their invite permission is) can ask for one when an operator has
+named a **link-request channel** (`link_request_channel_id` in
+`PUT /v1/join/settings`; `0` turns requests off). The request is an approval in
+that channel, decided by someone holding `manage_members` other than the
+requester; a braked requester's card says who turned their permission off and
+when. One request may be open at a time, and five may be made a day. After it
+is approved the requester claims the link once within seven days: at most five
+uses, lasting at most seven days from the claim, no landing channels. The link
+works only while its approver still holds `manage_members`, and closes if the
+requester is braked. From the command line: `conch invites request [--note]
+[--uses N] [--expires 3d]`, `conch invites requests` and
+`conch invites claim <id>`, which prints the link once. The browser's **Invite
+someone** panel asks and claims the same way.
 The browser's **Invite someone** panel also makes member links. Keep the link
 private: anyone holding it can use it. See [member links and the invite brake](deploy.md#member-links-and-the-invite-brake)
 for closing links and pausing invites.
@@ -1245,6 +1281,26 @@ When on, the address offers account creation into the default channels, with ful
 history and voice. `GET /v1/join/settings` reads the settings.
 The settings stay on v1; `member_link_default_expiry_seconds` sets the default link
 lifetime. `conch admin join set --link-expiry 7d` sets it from the CLI.
+
+With open sign-up off, the sign-in page says only "You need an invite link or an
+account to join.", the same on every such server: `GET /v1/join` tells someone
+not signed in nothing about who can invite. The admin panel's Joining section
+says it instead, as the **Who can invite** line ("members and operators" or
+"operators only"). It is a plain line on a server whose setup choice is open,
+and a warning, with a link to the *Make member links* cell, on a server whose
+choice is pending, restricted or existing. The same fact is the
+`members_can_invite` warning of `GET /v1/join/settings` and the
+`member_links_while_invite_only` warning of `GET /v1/permissions`. Neither
+refuses anything.
+
+On a new server whose owner hasn't chosen yet, the web client asks the owner
+"What can members do?" on sign-in, with the two setup choices: **Open** (anyone
+can start channels and invite people) and **Restricted** (only the owner and
+operators create channels and invite people, and members won't see a list of
+everyone on the server). The card writes through `PUT /v1/permissions/setup`,
+once; it never shows on a server that has chosen, or on one that existed before
+the choice was added. **Decide later** hides it until the page is opened again;
+meanwhile the server runs open, today's defaults.
 
 ### Signing in with a password
 

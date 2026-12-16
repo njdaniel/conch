@@ -7,7 +7,7 @@
 // names is shown by its name and never sent anywhere.
 import type { ApiFailure } from '../api';
 import { DESKTOP_UNAVAILABLE, desktopUnavailableLine } from '../appLimit';
-import type { Permission } from '../schema/permission';
+import type { Permission, PermissionsResponseV1, PermissionsWarning } from '../schema/permission';
 import type { WhoAmIResponseV1 } from '../schema/principal';
 
 // canDo reports whether whoami says the caller holds permission. The owner
@@ -99,6 +99,8 @@ export function refusalLine(result: Refusal, nothing: string): string {
       return `The permissions changed since this page read them. ${nothing}`;
     case 'permissions_conflict':
       return `That change would break a rule of the permissions. ${nothing}`;
+    case 'setup_already_chosen':
+      return `What members can do was already chosen for this server. ${nothing}`;
     case 'join_policy_conflict':
       return `Those joining settings cannot stand together. ${nothing}`;
     case 'invalid_request':
@@ -111,4 +113,12 @@ export function refusalLine(result: Refusal, nothing: string): string {
 // reasonFor is why a control is disabled when the caller lacks permission.
 export function reasonFor(permission: Permission): string {
   return `Needs the permission to ${permissionName(permission)}.`;
+}
+
+// shownPermissionsWarnings are the document's warnings the console lists.
+// member_links_while_invite_only is left out on a server whose setup choice
+// is open, where members inviting is intended (Permissions V2 B1, design
+// §4.3): the Joining panel's "Who can invite" line says it neutrally there.
+export function shownPermissionsWarnings(doc: Pick<PermissionsResponseV1, 'warnings' | 'setup_choice'>): readonly PermissionsWarning[] {
+  return doc.warnings.filter((w) => !(w === 'member_links_while_invite_only' && doc.setup_choice === 'open'));
 }

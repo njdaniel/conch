@@ -578,6 +578,19 @@ func (s *Server) joinSettingsResponse(ctx context.Context, caller store.Principa
 	if st.ServerNameHolders > 0 {
 		out.Warnings = append(out.Warnings, schema.JoinWarningServerNameInUse)
 	}
+	if !openSignupOn(st.Settings) {
+		// Invite-only, but members can still make member links (Permissions
+		// V2 B1, design §4.3). Told here, to the authenticated reader of the
+		// settings, and never in GET /v1/join (handleJoinInfo): no fact
+		// derived from a cell reaches an unauthenticated reader.
+		doc, err := s.store.Permissions(ctx)
+		if err != nil {
+			return schema.JoinSettingsResponseV1{}, err
+		}
+		if memberCell(doc.Rows, schema.PermMakeMemberLinks) {
+			out.Warnings = append(out.Warnings, schema.JoinWarningMembersCanInvite)
+		}
+	}
 	return out, nil
 }
 
@@ -585,7 +598,7 @@ func (s *Server) joinSettingsResponse(ctx context.Context, caller store.Principa
 func (s *Server) writeJoinSettings(w http.ResponseWriter, r *http.Request, caller store.Principal, st store.JoinState) {
 	out, err := s.joinSettingsResponse(r.Context(), caller, st)
 	if err != nil {
-		slog.ErrorContext(r.Context(), "join: read channel sight failed", "principal", caller.ID, "error", err)
+		slog.ErrorContext(r.Context(), "join: build the settings answer failed", "principal", caller.ID, "error", err)
 		writeInternalError(w)
 		return
 	}
@@ -629,7 +642,18 @@ func (s *Server) handlePutJoinSettings(w http.ResponseWriter, r *http.Request) {
 	st, err := s.store.PutJoinSettings(ctx, auditActor(ctx), caller.ID, req)
 	var refused *store.JoinSettingsError
 	var denied *store.PermissionError
+	var lacking *store.DeciderLacksManageMembersError
 	switch {
+	case errors.As(err, &lacking):
+		// The link-request channel (issue #2949) has a decider who could not
+		// make the link themselves: the #2307 check. The names are shown to
+		// the writer, who is in the channel or holds manage_channels.
+		names := make([]string, len(lacking.Principals))
+		for i, p := range lacking.Principals {
+			names[i] = p.Name
+		}
+		writeError(w, http.StatusConflict, "decider_lacks_manage_members",
+			"the link-request channel has deciders who do not hold manage_members: "+strings.Join(names, ", ")+"; remove their can_decide there or grant them the permission")
 	case errors.As(err, &refused) && errors.Is(err, store.ErrJoinPolicyConflict):
 		writeError(w, http.StatusConflict, schema.ErrorCodeJoinPolicyConflict, refused.Reason)
 	case errors.As(err, &refused):

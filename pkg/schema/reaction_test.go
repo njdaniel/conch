@@ -335,6 +335,18 @@ func TestReactionConstants(t *testing.T) {
 		"DEFAULT_BOT_CONTEXT_MAX_AGE_SECONDS": DefaultBotContextMaxAgeSeconds,
 		"MAX_BOT_CONTEXT_MAX_AGE_SECONDS":     MaxBotContextMaxAgeSeconds,
 		"MAX_CHANNEL_BOT_OPT_INS":             MaxChannelBotOptIns,
+
+		// Signed desktop updates (ADR-022, issue #2972).
+		"UPDATE_FEED_VERSION":              UpdateFeedVersion,
+		"UPDATE_FEED_MAX_BYTES":            UpdateFeedMaxBytes,
+		"UPDATE_FEED_MAX_RELEASES":         UpdateFeedMaxReleases,
+		"UPDATE_FEED_MAX_SERVERS":          UpdateFeedMaxServers,
+		"UPDATE_ASSET_MAX_BYTES":           UpdateAssetMaxBytes,
+		"UPDATE_FEED_SIGNING_DOMAIN":       UpdateFeedSigningDomain,
+		"UPDATE_FEED_SIGNATURES_VERSION":   UpdateFeedSignaturesVersion,
+		"UPDATE_FEED_SIGNATURES_MAX_BYTES": UpdateFeedSignaturesMaxBytes,
+		"UPDATE_FEED_MAX_SIGNATURES":       UpdateFeedMaxSignatures,
+		"UPDATE_KEY_ID_BYTES":              UpdateKeyIDBytes,
 	}
 	if len(TSConstants) != len(want) {
 		t.Errorf("TSConstants has %d entries, want %d", len(TSConstants), len(want))

@@ -899,12 +899,12 @@ func (r *runner) showServerLog() {
 }
 
 const realAdapterWarning = `WARNING: --real-adapter. agent-a will run the default Claude Code command
-(claude -p ... --dangerously-skip-permissions) with no fixture mode. It runs
-as you, on this machine, in the directory you start it from, with every
-permission check off: it can read, change and delete what your account can,
-and it spends your own model quota. Nothing in this setup limits it. Start it
-only in a directory you would let it change. Nothing is started for you, and
-agent-b stays a fixture.`
+(claude -p ... --tools "") with no fixture mode. That default gives the model
+no tools: it cannot read files, run commands or call MCP servers, and it only
+answers in text. It still runs as you, on this machine, and spends your own
+model quota. If you set CONCH_ADAPTER_CMD to a command that gives the model
+tools, anyone who can post in the channel steers it with your account's
+permissions. Nothing is started for you, and agent-b stays a fixture.`
 
 const realCodexWarning = `WARNING: --real-adapter --runtime codex. agent-a will run the default Codex
 command (codex exec --json ... --sandbox read-only) with no fixture mode. It

@@ -91,11 +91,12 @@ func TestEveryApprovalLinkIsAGate(t *testing.T) {
 				t.Errorf("uncovered approval links = %v, want %v", got, tc.want)
 			}
 			if tc.ddl == nil {
-				// Today's schema has exactly the three known links.
+				// Today's schema has exactly the four known links.
 				wantLinks := []approvalLink{
 					{Table: "admin_actions", Column: "approval_id"},
 					{Table: "approval_decisions", Column: "approval_id"},
 					{Table: "approval_resolutions", Column: "approval_id"},
+					{Table: "member_link_requests", Column: "approval_id"},
 				}
 				if !slices.Equal(links, wantLinks) {
 					t.Errorf("approval links of today's schema = %v, want %v", links, wantLinks)

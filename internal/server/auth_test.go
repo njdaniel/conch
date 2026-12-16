@@ -510,6 +510,14 @@ var routeExpectations = map[string]routeExpectation{
 	"GET /v2/invites":              {classAuth, "/v2/invites", "", 200},
 	"POST /v2/invites/preview":     {classExempt, "/v2/invites/preview", `{}`, 404},
 	"GET /v2/invites/{id}/joiners": {classAuth, "/v2/invites/9999/joiners", "", 404},
+	// Member link requests (issue #2949): this fixture names no
+	// link-request channel, so a request is 409 link_requests_off before
+	// anything is written; the list is the caller's own; a claim of a
+	// request that does not exist is 404. People only, as the other invite
+	// routes (isInviteRoute).
+	"POST /v2/invites/requests":            {classAuth, "/v2/invites/requests", `{}`, 409},
+	"GET /v2/invites/requests":             {classAuth, "/v2/invites/requests", "", 200},
+	"POST /v2/invites/requests/{id}/claim": {classAuth, "/v2/invites/requests/9999/claim", "", 404},
 	// Guest entry (issue #710). The front door is open to anyone. Join as
 	// guest and the guest redemption answer a bearer token, so they are 403
 	// https_required to this fixture's plain HTTP from a test address before
@@ -659,6 +667,7 @@ func isInviteRoute(pattern string) bool {
 	switch pattern {
 	case "POST /v1/invites", "GET /v1/invites", "DELETE /v1/invites/{id}",
 		"POST /v2/invites", "GET /v2/invites",
+		"POST /v2/invites/requests", "GET /v2/invites/requests", "POST /v2/invites/requests/{id}/claim",
 		"GET /v1/invites/{id}/principals", "POST /v1/invites/{id}/disable-joiners",
 		"POST /v1/principals/{id}/disable-invitees", "PUT /v1/principals/{id}/invite-permission",
 		"GET /v1/invites/settings", "PUT /v1/invites/settings",

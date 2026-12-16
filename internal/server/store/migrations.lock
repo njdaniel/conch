@@ -69,6 +69,7 @@
 69 setup_choice v0.1.0-alpha.31
 70 channel_notification_settings v0.1.0-alpha.31
 71 voice_volumes v0.1.0-alpha.31
-72 chat_translation unreleased
-73 dm_read_marks_read_at unreleased
-74 kept_sign_in_client unreleased
+72 chat_translation v0.1.0-alpha.32
+73 dm_read_marks_read_at v0.1.0-alpha.32
+74 kept_sign_in_client v0.1.0-alpha.32
+75 member_link_requests unreleased

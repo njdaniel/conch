@@ -1,4 +1,5 @@
 import { disablePrincipalResponseV1, listChannelBansResponseV1, listBlocksResponseV1, blockV1, channelNotificationsV1, listChannelNotificationsResponseV1, type PatchChannelNotificationsRequestV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
+import { claimMemberLinkRequestResponseV1, memberLinkRequestListV1, memberLinkRequestV1, type ClaimMemberLinkRequestResponseV1, type CreateMemberLinkRequestRequestV1, type MemberLinkRequestListV1, type MemberLinkRequestV1 } from './schema/generated';
 import { listPendingNotificationsResponseV2, type ListPendingNotificationsResponseV2 } from './schema/generated';
 import { listOwnPushRegistrationsResponseV1, notificationPreferencesV1, pushConfigV1, pushRegistrationV1, type CreatePushRegistrationRequestV1, type NotificationPreferencesV1, type PushConfigV1, type PushRegistrationV1, type PutNotificationPreferencesRequestV1 } from './schema/generated';
 import {
@@ -97,6 +98,7 @@ import {
   type InviteJoinerV1,
   type InviteV2,
   type PermissionsResponseV1,
+  type PermissionsSetupRequestV1,
   type PutPermissionsRequestV1,
 } from './schema/permission';
 import {
@@ -1313,6 +1315,15 @@ export async function putPermissions(request: PutPermissionsRequestV1): Promise<
   return readSent(await authedSend(call('putPermissions'), request), permissionsResponseV1);
 }
 
+// putPermissionsSetup records the owner's setup choice (PUT
+// /v1/permissions/setup, Permissions V2 B1): open or restricted, once, against
+// the revision that was read. Only an owner may, and only while the server's
+// choice is pending (409 setup_already_chosen after); it needs a recent proof
+// (reauth_required), as authedSend asks for. The answer is the document.
+export async function putPermissionsSetup(request: PermissionsSetupRequestV1): Promise<InviteResult<PermissionsResponseV1>> {
+  return readSent(await authedSend(call('putPermissionsSetup'), request), permissionsResponseV1);
+}
+
 // signOutPrincipalEverywhere revokes every credential of another person
 // (POST /v1/principals/{id}/credentials/revoke-all), as the permissions
 // console's issued_to_others list offers it. Unlike signOutEverywhere it does
@@ -2045,6 +2056,42 @@ export async function createMemberLink(request: CreateInviteRequestV2): Promise<
   if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
   if (!reply.res.ok) return inviteRefused(reply.res);
   return readBody(reply.res, createInviteResponseV2);
+}
+
+// Asking for a member link (Permissions V2 B2b). A member who may not make
+// one (the right is off, or an operator turned their invites off) asks; a
+// holder of manage_members decides in the server's link-request channel; the
+// requester then claims the link once. The server decides who may ask, how
+// often and what is allowed, and the page shows its refusals by code.
+
+// askForMemberLink asks for a member link (POST /v2/invites/requests). The
+// answer is the request, which holds no code: that comes only from the claim.
+export async function askForMemberLink(request: CreateMemberLinkRequestRequestV1): Promise<InviteResult<MemberLinkRequestV1>> {
+  const reply = await authedPost(call('createLinkRequest'), request);
+  if (reply.kind === 'none') return { ok: false, failure: 'network' };
+  if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
+  if (!reply.res.ok) return inviteRefused(reply.res);
+  return readBody(reply.res, memberLinkRequestV1);
+}
+
+// memberLinkRequests reads the caller's own link requests, newest first (every
+// one for a holder of manage_members), and whether this server takes requests
+// at all (GET /v2/invites/requests).
+export async function memberLinkRequests(): Promise<ApiResult<MemberLinkRequestListV1>> {
+  return authed(call('listLinkRequests'), memberLinkRequestListV1);
+}
+
+// claimMemberLink claims the link of an approved request, once (POST
+// /v2/invites/requests/{id}/claim). The answer carries the invite's code, shown
+// once to the requester and nowhere else; the server sends it no-store. On the
+// desktop the operation is not yet one the main process holds the code of (it
+// is not a displayed operation as createMemberLink is), so the renderer sees it.
+export async function claimMemberLink(id: number): Promise<InviteResult<ClaimMemberLinkRequestResponseV1>> {
+  const reply = await authedSend(call('claimLinkRequest', { id }));
+  if (reply.kind === 'none') return { ok: false, failure: 'network' };
+  if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
+  if (!reply.res.ok) return inviteRefused(reply.res);
+  return readBody(reply.res, claimMemberLinkRequestResponseV1);
 }
 
 // previewMemberLink asks what a member link would offer, without using it

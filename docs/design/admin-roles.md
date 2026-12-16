@@ -238,8 +238,9 @@ A preset is a named value of the member column. Applying one writes that column 
 
 - `default_channel_exposes_members`: the member directory is off and at least one default channel exists. Everyone in a default channel sees everyone else in it (community-model §13.7), so on a personal server a default channel defeats the purpose.
 - `open_signup_on`: member links are off, but open sign-up is on, so the address still lets anyone in.
+- `member_links_while_invite_only` (Permissions V2 B1, #2676; `permissions-v2/03-design.md` §4.3): the other direction. Open sign-up is off, but the member cell of `make_member_links` is on, so members can still bring people in. The authenticated join-settings answer (`GET` and `PUT /v1/join/settings`) carries the same fact as `JoinWarning` `members_can_invite`. Both are raised exactly when open sign-up is off (or joining is paused) and the member cell is on, whatever the setup choice; `GET /v1/join`, which anyone can read, carries neither and is unchanged. The web admin panel and the CLI show them as the "Who can invite" line: neutral on a server whose setup choice is `open` (members inviting is intended there), a visible warning with a link to the cell on a `pending`, `restricted` or `existing` server.
 
-Nick may want either of these on purpose, so neither is refused.
+Nick may want any of these on purpose, so none is refused.
 
 **One gap.** A member link lands its joiner in the default channels (ADR-013 decision 5). On a personal server there are none, so a newcomer lands in nothing and waits until the owner adds them. O5 proposes that an **operator's** member link may name the channels it lands in. That is a change to ADR-013's link shape, so it is listed in §13 and not decided here.
 
@@ -770,7 +771,7 @@ The console replaces the `admin` slot of Settings, today `GuestSettings.tsx`, wi
 | Control | Route | Notes |
 | --- | --- | --- |
 | Server name | — | Read-only, with the line "Set on the server's host (`--server-name`)" (O7) |
-| Open sign-up; joining paused | `PUT /v1/join/settings` (ADR-013 Option B fields) | Shows `no_default_channel`, and `open_signup_on` when member links are off |
+| Open sign-up; joining paused | `PUT /v1/join/settings` (ADR-013 Option B fields) | Shows `no_default_channel`, `open_signup_on` when member links are off, and `members_can_invite` (the "Who can invite" line) when open sign-up is off and member links are on |
 | Default link expiry | the same route | |
 | Invites: every link, its maker, joiners, close; pause | `GET /v2/invites`, `DELETE /v1/invites/{id}`, `PUT /v1/invites/settings` | The brakes need `manage_members` |
 | Setup card | — | Shown while `revision == 1`: "How will this server be used? Personal server / Group server / Decide later". It applies the preset through Roles and permissions. |
