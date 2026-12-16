@@ -447,8 +447,8 @@ export class ProfilesService {
 
   // tokenFor is the credential a profile starts with: main's memory first (a
   // session-only credential of this run), then the vault. If restore fails,
-  // the notice says what happened and Check again can retry a skipped read
-  // or offer to restart with an unlocked keyring.
+  // the notice says what happened. Check again can retry a skipped read.
+  // When the process has no keyring, the notice offers a restart.
   async #tokenFor(profile: Profile | null, generation: number): Promise<string | null> {
     // Whatever was said of the last server is not said of this one.
     this.#activationGeneration = generation;
@@ -485,7 +485,7 @@ export class ProfilesService {
 
   // Shared by activation and Check again after the compatibility gate. A
   // retry also fences on the current signed-out identity inside that window.
-  async #readSaved(profile: Profile, stillCurrent: () => boolean, retrying = false): Promise<string | null> {
+  async #readSaved(profile: Profile, stillCurrent: () => boolean): Promise<string | null> {
     // The sweep of #2217 began before this activation and its search is local;
     // an entry it is ending is never a sign-in, and is not read here (its turn
     // in the vault may be waiting on the server).
@@ -553,9 +553,9 @@ export class ProfilesService {
       case 'sessionOnly':
         this.#storage = got;
         // On Linux, Electron chooses its safeStorage backend once per
-        // process. If the recheck still falls back to the built-in key, the
-        // saved sign-in stays sealed until a new process can use the keyring.
-        this.#setNotice(retrying && got.reason === 'no-keyring' ? 'restart-for-keyring' : 'could-not-verify');
+        // process. A fallback to the built-in key leaves the saved sign-in
+        // sealed until a new process can use the keyring.
+        this.#setNotice(got.reason === 'no-keyring' ? 'restart-for-keyring' : 'could-not-verify');
         this.#deps.log(`conch-desktop: saved sign-ins are not available here (${got.reason})`, { ring: true });
         return null;
       case 'temporarilyUnavailable':
@@ -1643,7 +1643,7 @@ export class ProfilesService {
       }
       let token = this.#held.get(id) ?? null;
       if (token === null && !this.#signedOut.has(id) && canReadSaved()) {
-        const saved = await this.#readSaved(profile, canReadSaved, true);
+        const saved = await this.#readSaved(profile, canReadSaved);
         if (canReadSaved()) token = saved;
       }
       if (stillCurrent() && (token !== null || blocked)) {

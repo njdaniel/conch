@@ -156,7 +156,7 @@ The line beside the box says when the sign-in can't be kept:
 
 | The app says | What it means | What to do |
 | --- | --- | --- |
-| No system keyring is unlocked | Your desktop names a keyring, but none answered: there is none, it is locked, or it refused. | Unlock your login keyring (Passwords and Keys, or Seahorse), or set one up, then choose **Check again**. |
+| No system keyring is unlocked | Your desktop names a keyring, but none answered: there is none, it is locked, or it refused. | Quit Conch, unlock your login keyring (Passwords and Keys, or Seahorse), and reopen Conch. If you have no keyring, set one up before reopening Conch. |
 | This desktop gives Conch no keyring that protects anything | Your desktop is one Chromium does not pair with a keyring (for example sway), so it would use a built-in password. | Sign in each time, or use a desktop with GNOME Keyring or KWallet. |
 | The system keyring has not answered | The keyring is slow or waiting for you to unlock it. | Unlock it, then choose **Check again**. |
 | Conch's data folder is not private to you | `~/.config/conch-desktop` can be changed by other users. | `chmod 700 ~/.config/conch-desktop`, then start Conch again. |

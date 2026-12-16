@@ -1214,15 +1214,15 @@ describe('keeping a sign-in across restarts', () => {
     noToken([...s.log, JSON.stringify(view)], 'tok-saved');
   });
 
-  it('offers a restart when Check again still has no keyring and leaves the saved sign-in sealed', async () => {
+  it('offers a restart on the first restore with no keyring and leaves the saved sign-in sealed', async () => {
     const { s, id } = await skippedAtStart({}, { kind: 'sessionOnly', reason: 'no-keyring' });
-    expect(s.service.view().notice).toBe('could-not-verify');
+    expect(s.service.view()).toMatchObject({ notice: 'restart-for-keyring', keep: false });
 
-    expect((await s.service.retry()).notice).toBe('restart-for-keyring');
     expect(s.service.traySignInStatus()).toBe('Saved sign-in could not be restored');
     expect(s.active().token()).toBeNull();
     expect(s.verified).toEqual([]);
     expect(s.vault.secrets.get(id)).toBe('tok-saved');
+    expect((await s.service.retry()).notice).toBe('restart-for-keyring');
 
     s.vault.classification = { kind: 'protected' };
     const next = await restart(s);
@@ -1235,11 +1235,11 @@ describe('keeping a sign-in across restarts', () => {
   // entry's, and must not delete it.
   const ADA_OPERATOR = { ...ADA, lasting: false, operator: 'kept' } satisfies Account;
   it.each([
-    ['no keyring at start', { kind: 'sessionOnly', reason: 'no-keyring' }],
-    ['a keyring that did not answer', { kind: 'temporarilyUnavailable' }],
-  ] as const)('a sign-in without keep leaves a saved sign-in this run could not read (%s)', async (_name, classification) => {
+    ['no keyring at start', { kind: 'sessionOnly', reason: 'no-keyring' }, 'restart-for-keyring'],
+    ['a keyring that did not answer', { kind: 'temporarilyUnavailable' }, 'could-not-verify'],
+  ] as const)('a sign-in without keep leaves a saved sign-in this run could not read (%s)', async (_name, classification, notice) => {
     const { s, id } = await skippedAtStart({}, classification);
-    expect(s.service.view().notice).toBe('could-not-verify');
+    expect(s.service.view().notice).toBe(notice);
     const calls = s.vault.calls.length;
     // An operator, window-only: nothing kept, nothing held.
     s.active().held = 'tok-op';
