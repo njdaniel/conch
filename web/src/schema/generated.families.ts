@@ -250,6 +250,8 @@ import {
   translationReadyV1,
   translationResetV1,
   translationSettingsV1,
+  updateFeedV1,
+  updateKeysV1,
   updateProblemReportRequestV1,
   updatePushRegistrationRequestV1,
   voiceCameraV1,
@@ -551,5 +553,7 @@ export const families: [string, Validator<unknown>][] = [
   ['put-translation-settings-request-v1', putTranslationSettingsRequestV1],
   ['translation-ready-v1', translationReadyV1],
   ['translation-reset-v1', translationResetV1],
+  ['update-feed-v1', updateFeedV1],
+  ['update-keys-v1', updateKeysV1],
   ['error', errorV0],
 ];

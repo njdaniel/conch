@@ -1,0 +1,10 @@
+{
+  "type": "conch-update-feed",
+  "version": 1,
+  "component": "conch-desktop",
+  "channel": "alpha",
+  "platform": "linux-x64",
+  "issued_at": "2026-12-16T12:00:00Z",
+  "expires_at": "2026-12-16T12:00:01Z",
+  "releases": []
+}

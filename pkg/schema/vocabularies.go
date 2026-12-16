@@ -327,6 +327,16 @@ var Vocabularies = map[string][]string{
 	),
 	"TranslationResetScope":  values(TranslationResetServer, TranslationResetChannel, TranslationResetDM),
 	"TranslationResetReason": values(TranslationResetProviderChanged, TranslationResetOff),
+
+	// Signed desktop updates (ADR-022, issue #2972, design §3.2): what each
+	// update document says it is, and the feed's coordinates.
+	"UpdateFeedType":           values(UpdateFeedTypeFeed),
+	"UpdateFeedSignaturesType": values(UpdateFeedSignaturesTypeList),
+	"UpdateManifestType":       values(UpdateManifestTypeManifest),
+	"UpdateKeysType":           values(UpdateKeysTypeList),
+	"UpdateComponent":          values(UpdateComponentDesktop),
+	"UpdateChannel":            values(UpdateChannelAlpha, UpdateChannelBeta, UpdateChannelStable),
+	"UpdatePlatform":           values(UpdatePlatformLinuxX64, UpdatePlatformWindowsX64, UpdatePlatformMacOSArm64),
 }
 
 // LanguageTagPattern is the BCP 47 subset Conch accepts as a language tag
