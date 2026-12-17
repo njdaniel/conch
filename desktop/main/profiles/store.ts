@@ -33,7 +33,27 @@ export interface Profile {
   // secret, preselected at the next share while it plays. Only a person's
   // choice writes it (setShareSoundApp).
   readonly shareAudioApp?: string;
+  // The kind of the last sign-in main verified for this profile (issue
+  // #3041): member or operator, from a whoami at this profile's own origin
+  // (a restore, a sign-in in its window, or a badge poll's gate). Absent is
+  // unknown: a file older than this field, or a sign-in that ended. It holds
+  // no credential and no account id, nothing secret; only the badge poll
+  // reads it, to ask a member's server from app start. Only
+  // setSignInKind writes it.
+  readonly signInKind?: SignInKind;
 }
+
+export type SignInKind = 'member' | 'operator';
+
+// withSignInKind is the profile with that kind recorded, or with none.
+function withSignInKind(p: Profile, kind: SignInKind | null): Profile {
+  const next: { -readonly [K in keyof Profile]: Profile[K] } = { ...p };
+  if (kind === null) delete next.signInKind;
+  else next.signInKind = kind;
+  return next;
+}
+
+const isSignInKind = (value: unknown): value is SignInKind => value === 'member' || value === 'operator';
 
 export const DEFAULT_SHARE_SOUND: ShareSoundChoice = 'system_excluding_call';
 
@@ -73,15 +93,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function parseProfile(value: unknown): Profile | null {
   if (!isRecord(value)) return null;
-  const { id, label, origin, principal, shareAudio, shareAudioApp } = value;
-  if (Object.keys(value).some((k) => !['id', 'label', 'origin', 'principal', 'shareAudio', 'shareAudioApp'].includes(k))) return null;
+  const { id, label, origin, principal, shareAudio, shareAudioApp, signInKind } = value;
+  if (Object.keys(value).some((k) => !['id', 'label', 'origin', 'principal', 'shareAudio', 'shareAudioApp', 'signInKind'].includes(k))) return null;
   if (!isProfileId(id) || typeof label !== 'string' || cleanLabel(label) !== label || typeof origin !== 'string') return null;
   if (shareAudio !== undefined && !isShareSoundChoice(shareAudio)) return null;
   if (shareAudioApp !== undefined && !isShareAudioAppKey(shareAudioApp)) return null;
+  if (signInKind !== undefined && !isSignInKind(signInKind)) return null;
   const parsed = parseServerAddress(origin);
   if (!parsed.ok || parsed.origin !== origin) return null;
-  const choice = { ...(shareAudio === undefined ? {} : { shareAudio }), ...(shareAudioApp === undefined ? {} : { shareAudioApp }) };
-  if (principal === null) return { id, label, origin, principal: null, ...choice };
+  const choice = {
+    ...(shareAudio === undefined ? {} : { shareAudio }),
+    ...(shareAudioApp === undefined ? {} : { shareAudioApp }),
+    ...(signInKind === undefined ? {} : { signInKind }),
+  };
+  // A kind of sign-in is only ever recorded for a bound profile.
+  if (principal === null) return signInKind === undefined ? { id, label, origin, principal: null, ...choice } : null;
   if (!isRecord(principal) || Object.keys(principal).length !== 2) return null;
   const { id: pid, name } = principal;
   if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0 || typeof name !== 'string' || name.length === 0 || name.length > 256) return null;
@@ -284,6 +310,27 @@ export class ProfileStore {
       return { ...state, profiles: state.profiles.map((p) => (p.id === id ? { ...p, shareAudioApp: key } : p)) };
     });
     return kept;
+  }
+
+  // signInKind is the kind of the profile's last verified sign-in, or null
+  // when it is unknown (issue #3041).
+  signInKind(id: string): SignInKind | null {
+    return this.get(id)?.signInKind ?? null;
+  }
+
+  // setSignInKind records it, in the same write turn as every other change;
+  // null removes it. Only a bound profile takes one. Writes nothing (false)
+  // when the profile is gone, unbound, or already says so, so a file is not
+  // rewritten for nothing.
+  async setSignInKind(id: string, kind: SignInKind | null): Promise<boolean> {
+    return this.#commit((state) => {
+      const profile = state.profiles.find((p) => p.id === id);
+      if (profile === undefined || profile.principal === null || (profile.signInKind ?? null) === kind) return null;
+      return {
+        ...state,
+        profiles: state.profiles.map((p) => (p.id === id ? withSignInKind(p, kind) : p)),
+      };
+    });
   }
 
   async setActive(id: string | null): Promise<void> {
