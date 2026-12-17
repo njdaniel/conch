@@ -3040,3 +3040,158 @@ describe('the start sweep of sign-ins an older build saved with the built-in key
     expect(s.service.view().notice).toBeNull();
   });
 });
+
+// Issue #3019: a sign-in kept nowhere ends with the app. Quit revokes it at
+// its own profile's origin, bounded; a kept one is never revoked.
+describe('quit ends a sign-in kept nowhere (issue #3019)', () => {
+  type Setup = Awaited<ReturnType<typeof setup>>;
+  const quitLines = (s: Setup): string[] => s.log.filter((line) => line.includes('ended at quit'));
+  const OPERATOR = { id: 1, name: 'op', lasting: false, guest: false } satisfies Account;
+  const hang = (): Promise<'ended' | 'unconfirmed' | 'unsent'> => new Promise(() => undefined);
+
+  const inForce: readonly (readonly [string, Parameters<typeof setup>[0], (s: Setup) => Promise<void>])[] = [
+    ['an operator’s sign-in for this window only', {}, async (s) => {
+      s.active().held = 'tok-op';
+      await s.service.signedIn(OPERATOR);
+      expect(s.service.windowOnlyOperator()).toBe(true);
+    }],
+    ['a member’s sign-in the person chose not to keep', {}, async (s) => {
+      await s.service.setKeep(false);
+      s.active().held = 'tok-ada';
+      await s.service.signedIn(ADA);
+    }],
+    ['a member’s sign-in kept, then kept off', {}, async (s) => {
+      s.active().held = 'tok-ada';
+      await s.service.signedIn(ADA);
+      expect(s.vault.secrets.size).toBe(1);
+      await s.service.setKeep(false);
+      expect(s.vault.secrets.size).toBe(0);
+    }],
+    ['a member’s sign-in while the keyring is unavailable', { vault: fakeVault({ kind: 'temporarilyUnavailable' }) }, async (s) => {
+      await s.service.setKeep(true);
+      s.active().held = 'tok-ada';
+      await s.service.signedIn(ADA);
+      expect(s.service.view().notice).toBe('not-kept');
+    }],
+  ];
+
+  it.each(inForce)('revokes %s, in force, after the sockets close and before the requests end', async (_name, options, signIn) => {
+    const s = await setup(options);
+    await addAndSwitch(s, ORIGIN_A);
+    const window = s.active();
+    await signIn(s);
+    const before = s.log.length;
+    await s.service.close();
+    expect(window.signedOut).toBe(true);
+    const order = s.log.slice(before).filter((line) => /^\d+:(sockets|sign-out|requests)$/.test(line));
+    expect(order).toEqual(['1:sockets', '1:sign-out', '1:requests']);
+    expect(quitLines(s)).toEqual(['log: conch-desktop: a sign-in not kept was ended at quit: ended']);
+    // Ended by the window's own sign-out, not a second request.
+    expect(s.revoked).toEqual([]);
+    expect(s.vault.secrets.size).toBe(0);
+  });
+
+  it('revokes a sign-in held in memory for a profile not in force, at that profile’s own origin', async () => {
+    const s = await setup({ vault: fakeVault({ kind: 'sessionOnly', reason: 'insecure-backend' }) });
+    await addAndSwitch(s, ORIGIN_A);
+    await s.service.setKeep(true);
+    s.active().held = 'tok-ada';
+    await s.service.signedIn(ADA);
+    await addAndSwitch(s, ORIGIN_B);
+    await s.service.setKeep(true);
+    s.active().held = 'tok-grace';
+    await s.service.signedIn(GRACE);
+    await s.service.close();
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-ada']]);
+    expect(s.active().signedOut).toBe(true);
+    expect(quitLines(s)).toHaveLength(2);
+  });
+
+  it('never revokes a kept sign-in written this run, in force or held for another profile', async () => {
+    const s = await setup();
+    const id = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-ada';
+    await s.service.signedIn(ADA);
+    expect(s.vault.secrets.get(id)).toBe('tok-ada');
+    await addAndSwitch(s, ORIGIN_B);
+    s.active().held = 'tok-grace';
+    await s.service.signedIn(GRACE);
+    await s.service.close();
+    expect(s.revoked).toEqual([]);
+    expect(s.factory.made.some((a) => a.signedOut)).toBe(false);
+    expect(quitLines(s)).toEqual([]);
+    expect(s.vault.secrets.size).toBe(2);
+  });
+
+  it('never revokes a kept sign-in restored from the vault', async () => {
+    const s = await setup();
+    const id = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-ada';
+    await s.service.signedIn(ADA);
+    await s.service.close();
+    const t = await setup({ vault: s.vault, files: s.files.text ?? undefined });
+    expect(t.active().token()).toBe('tok-ada');
+    await t.service.close();
+    expect(t.revoked).toEqual([]);
+    expect(t.active().signedOut).toBe(false);
+    expect(s.vault.secrets.get(id)).toBe('tok-ada');
+  });
+
+  it('never revokes a sign-in whose write has not answered at quit: it may still be kept', async () => {
+    const s = await setup();
+    await addAndSwitch(s, ORIGIN_A);
+    let release = (): void => undefined;
+    s.vault.putGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    s.active().held = 'tok-ada';
+    const signing = s.service.signedIn(ADA);
+    await vi.waitFor(() => {
+      expect(s.vault.calls.some((call) => call.startsWith('put '))).toBe(true);
+    });
+    await s.service.close();
+    expect(s.active().signedOut).toBe(false);
+    expect(quitLines(s)).toEqual([]);
+    release();
+    await signing;
+  });
+
+  it('an unreachable server holds the quit one revoke bound at most, and the credential is never logged or written', async () => {
+    const s = await setup({ vault: fakeVault({ kind: 'temporarilyUnavailable' }), revoke: hang, revokeBoundMs: 50 });
+    await addAndSwitch(s, ORIGIN_A);
+    await s.service.setKeep(true);
+    s.active().held = 'tok-ada';
+    await s.service.signedIn(ADA);
+    await addAndSwitch(s, ORIGIN_B);
+    s.active().held = 'tok-op';
+    await s.service.signedIn(OPERATOR);
+    s.active().signOut = hang;
+    const started = Date.now();
+    await s.service.close();
+    // One bound for both, not one each, and never an unbounded wait.
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-ada']]);
+    expect(quitLines(s)).toEqual([
+      'log: conch-desktop: a sign-in not kept was ended at quit: unconfirmed',
+      'log: conch-desktop: a sign-in not kept was ended at quit: unconfirmed',
+    ]);
+    expect(s.log.join('\n')).not.toMatch(/tok-/);
+    expect(s.vault.secrets.size).toBe(0);
+    expect(s.files.text ?? '').not.toMatch(/tok-/);
+  });
+
+  it('a revocation that fails is reported unsent, and leaves nothing behind', async () => {
+    const s = await setup({ revoke: () => Promise.reject(new Error('down')) });
+    await addAndSwitch(s, ORIGIN_A);
+    await s.service.setKeep(false);
+    s.active().held = 'tok-ada';
+    await s.service.signedIn(ADA);
+    await addAndSwitch(s, ORIGIN_B);
+    await s.service.close();
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-ada']]);
+    expect(quitLines(s)).toEqual(['log: conch-desktop: a sign-in not kept was ended at quit: unsent']);
+    expect(s.log.join('\n')).not.toMatch(/tok-/);
+    expect(s.vault.secrets.size).toBe(0);
+    expect(s.files.text ?? '').not.toMatch(/tok-/);
+  });
+});
