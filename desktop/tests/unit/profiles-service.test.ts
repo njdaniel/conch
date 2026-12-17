@@ -3570,3 +3570,209 @@ describe('removing a profile reports what was sent (issue #3012)', () => {
     expect(lines(s)).toEqual([NONE]);
   });
 });
+
+// Issue #3033: the vault residuals after #3002, #3012 and #3019.
+describe('vault residuals (issue #3033)', () => {
+  type Setup = Awaited<ReturnType<typeof setup>>;
+  const tick = (ms = 10): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+  const quitLines = (s: Setup): string[] => s.log.filter((line) => line.includes('ended at quit'));
+  const OPERATOR = { id: 1, name: 'op', lasting: false, guest: false } satisfies Account;
+  const noToken = (lines: readonly string[], token: string): void => {
+    for (const line of lines) expect(line).not.toContain(token);
+  };
+
+  // A kept sign-in, then another written over it whose revocation the server
+  // does not confirm.
+  async function unconfirmedOver(): Promise<{ readonly s: Setup; readonly a: string }> {
+    const s = await setup({ revoke: () => Promise.resolve('unconfirmed') });
+    const a = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-a1';
+    await s.service.signedIn(ADA);
+    s.active().held = 'tok-a2';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    await tick();
+    expect(s.vault.secrets.get(a)).toBe('tok-a2');
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-a1']]);
+    return { s, a };
+  }
+
+  // Item 2: an unconfirmed outcome that is written over is shown, now and
+  // whenever the profile is back in force.
+  it('a write over a sign-in whose revocation is not confirmed shows revocation-unconfirmed, and owes it', async () => {
+    const { s, a } = await unconfirmedOver();
+    expect(s.service.view().notice).toBe('revocation-unconfirmed');
+    expect(await s.service.switchTo(null)).toBe(true);
+    expect(await s.service.switchTo(a)).toBe(true);
+    expect(s.active().token()).toBe('tok-a2');
+    expect(s.service.view().notice).toBe('revocation-unconfirmed');
+    noToken(s.log, 'tok-a1');
+    noToken(s.log, 'tok-a2');
+  });
+
+  // Item 3: once the server confirms every sign-in of the profile's account
+  // is over (revoke-all of that account), the notice, shown or owed, goes.
+  it('an owed revocation notice ends when the server confirms the account’s sign-ins are all ended', async () => {
+    const { s, a } = await unconfirmedOver();
+    const revokeAll = s.active().spec.onRevokeAll;
+    if (revokeAll === undefined) throw new Error('expected revoke-all');
+    // Another account's revoke-all (an operator action) says nothing of it.
+    await revokeAll(GRACE.id);
+    expect(s.service.view().notice).toBe('revocation-unconfirmed');
+    await revokeAll(ADA.id);
+    expect(s.service.view().notice).toBeNull();
+    expect(await s.service.switchTo(null)).toBe(true);
+    expect(await s.service.switchTo(a)).toBe(true);
+    expect(s.service.view().notice).toBeNull();
+  });
+
+  // Item 5: a removal whose delete fails keeps the profile, and the notice it
+  // owes with it.
+  it('a removal that fails to delete the entry keeps the owed notice', async () => {
+    const { s, a } = await unconfirmedOver();
+    s.vault.removeFails = true;
+    expect(await s.service.remove(a)).toBe(false);
+    expect(s.store.get(a)).toBeDefined();
+    s.vault.removeFails = false;
+    expect(await s.service.switchTo(a)).toBe(true);
+    expect(s.service.view().notice).toBe('revocation-unconfirmed');
+    // A removal that succeeds drops it with the profile.
+    expect(await s.service.remove(a)).toBe(true);
+    expect(s.service.view().notice).toBeNull();
+  });
+
+  // Item 6: a write the vault refused for want of protection wrote nothing,
+  // so a later write under a hold over the same (empty) entry replaced no
+  // sign-in, and none is reported.
+  it('a write under a hold after one refused for want of protection reports no replaced sign-in', async () => {
+    let health: HealthResult = { kind: 'answered', version: 'v1.0.0' };
+    const s = await setup({ health: () => Promise.resolve(health) });
+    const a = await addAndSwitch(s, ORIGIN_A);
+    s.vault.classification = { kind: 'sessionOnly', reason: 'insecure-backend' };
+    s.active().held = 'tok-a1';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    expect(s.service.view().notice).toBe('not-kept');
+    expect(s.vault.secrets.has(a)).toBe(false);
+    // Back to A under a hold; Check again writes the held sign-in.
+    health = { kind: 'answered', version: 'v2.0.0' };
+    await s.service.switchTo(null);
+    await s.service.switchTo(a);
+    expect(s.active().token()).toBeNull();
+    s.vault.classification = { kind: 'protected' };
+    await s.service.retry();
+    await tick();
+    expect(s.vault.secrets.get(a)).toBe('tok-a1');
+    expect(s.service.view().notice).not.toBe('revocation-unsent');
+    health = { kind: 'answered', version: 'v1.0.0' };
+    await s.service.switchTo(null);
+    await s.service.switchTo(a);
+    expect(s.active().token()).toBe('tok-a1');
+    expect(s.service.view().notice).toBeNull();
+    expect(s.revoked).toEqual([]);
+  });
+
+  // The #3046 follow-up review, 1: quit lands while a pasted operator-role
+  // credential's first binding is written. It is not revoked by the left
+  // window's end, as quit itself leaves it.
+  it('a pasted operator credential whose binding is written at quit is not revoked', async () => {
+    const log: string[] = [];
+    const files = memoryFiles();
+    let gated = false;
+    let openWrite = (): void => undefined;
+    const gate = new Promise<void>((resolve) => { openWrite = resolve; });
+    const write = files.write.bind(files);
+    files.write = (text) => (gated ? gate.then(() => write(text)) : write(text));
+    const store = new ProfileStore(files);
+    const factory = fakeFactory(log);
+    const revoked: [string, string][] = [];
+    let clock = 0;
+    const service = new ProfilesService({
+      store, vault: fakeVault(), hooks: new TeardownHooks(),
+      createActivation: factory.create,
+      probe: () => Promise.resolve('ok'),
+      platform: 'linux',
+      now: () => ++clock,
+      log: (line) => log.push(`log: ${line}`),
+      compat: { servers: ['v1.0.0'], override: false },
+      desktopVersion: '0.0.0',
+      readHealth: () => Promise.resolve<HealthResult>({ kind: 'answered', version: 'v1.0.0' }),
+      readSweepHealth: () => Promise.resolve<HealthResult>({ kind: 'answered', version: 'v1.0.0' }),
+      verifyStored: () => Promise.resolve({ kind: 'rejected' }),
+      revokeStored: (origin, token) => { revoked.push([origin, token]); return Promise.resolve('ended'); },
+    });
+    await service.start();
+    await service.swept;
+    const added = await service.add(ORIGIN_A);
+    if (!added.ok) throw new Error('add failed');
+    expect(await service.switchTo(added.id)).toBe(true);
+    const window = factory.made.at(-1);
+    if (window === undefined) throw new Error('no activation');
+    window.held = 'tok-script';
+    window.account = OPERATOR;
+    // The profile's first binding is a profiles.json write.
+    gated = true;
+    const pasting = service.keptCredential();
+    await tick();
+    const closing = service.close();
+    await tick();
+    openWrite();
+    await Promise.all([pasting, closing]);
+    await tick(20);
+    expect(window.signedOut).toBe(false);
+    expect(revoked).toEqual([]);
+    expect(log.filter((line) => line.includes('ended at quit'))).toEqual([]);
+  });
+
+  // The #3046 follow-up review, 2: a credential restored from the vault was
+  // made by an earlier run. Kept off in this one, it is not revoked at quit,
+  // whether it came in pasted or from a sign-in.
+  it.each([
+    ['pasted in the earlier run', true],
+    ['signed in in the earlier run', false],
+  ] as const)('a credential restored from the vault and then kept off is not revoked at quit (%s)', async (_name, pasted) => {
+    const first = await setup();
+    const id = await addAndSwitch(first, ORIGIN_A);
+    first.active().held = 'tok-kept';
+    first.active().account = ADA;
+    if (pasted) expect(await first.service.keptCredential()).toBe(true);
+    else expect(await first.service.signedIn(ADA)).toBe(true);
+    expect(first.vault.secrets.get(id)).toBe('tok-kept');
+    await first.service.close();
+    const s = await setup({ vault: first.vault, files: first.files.text ?? undefined });
+    const window = s.active();
+    expect(window.token()).toBe('tok-kept');
+    await s.service.setKeep(false);
+    expect(s.vault.secrets.has(id)).toBe(false);
+    await s.service.close();
+    expect(window.signedOut).toBe(false);
+    expect(s.revoked).toEqual([]);
+    expect(quitLines(s)).toEqual([]);
+  });
+
+  // The #3046 follow-up review, also: Keep ticked with its write pending at
+  // quit. Quit judged it kept and did not revoke it, so what the write
+  // stores stays for the next start rather than being deleted.
+  it('Keep ticked with its write pending at quit: the sign-in stays kept and is not revoked', async () => {
+    const s = await setup({ vault: fakeVault({ kind: 'temporarilyUnavailable' }) });
+    const id = await addAndSwitch(s, ORIGIN_A);
+    await s.service.setKeep(false);
+    const window = s.active();
+    window.held = 'tok-ada';
+    await s.service.signedIn(ADA);
+    s.vault.classification = { kind: 'protected' };
+    let openPut = (): void => undefined;
+    s.vault.putGate = new Promise<void>((resolve) => { openPut = resolve; });
+    const keeping = s.service.setKeep(true);
+    await tick();
+    const closing = s.service.close();
+    await tick();
+    openPut();
+    await Promise.all([keeping, closing]);
+    await tick();
+    expect(window.signedOut).toBe(false);
+    expect(s.revoked).toEqual([]);
+    expect(s.vault.secrets.get(id)).toBe('tok-ada');
+    // The next start restores it.
+    const next = await setup({ vault: s.vault, files: s.files.text ?? undefined });
+    expect(next.active().token()).toBe('tok-ada');
+  });
+});
