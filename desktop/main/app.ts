@@ -748,7 +748,7 @@ export async function start(): Promise<void> {
   const settingsNow = settings;
   const poller = new BadgePoller({
     targets: () => profiles.badgeTargets(),
-    poll: (id) => profiles.badgePoll(id),
+    poll: (id, signal) => profiles.badgePoll(id, signal),
     enabled: () => settingsNow.current.checkOtherServers,
     visible: () => {
       const window = live.window;

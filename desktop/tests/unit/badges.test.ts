@@ -407,12 +407,56 @@ describe('ProfilesService: who is polled (issue #2727)', () => {
   it.each(rows)('%s', async (_name, arrange, options, polled) => {
     const s = await service(options);
     const id = await arrange(s);
+    const whoamiBefore = s.verified.length;
+    const vaultBefore = s.vault.calls.length;
     expect(s.svc.badgeTargets().includes(id)).toBe(polled);
     const result = await s.svc.badgePoll(id);
     expect(result.kind).toBe(polled ? 'counts' : 'ineligible');
     expect(s.reads.some(([origin]) => origin === ORIGIN_A)).toBe(polled);
-    // A non-member's credential is never asked anything in the background.
-    if (!polled) expect(s.verified.filter(([origin]) => origin === ORIGIN_A).length).toBeLessThanOrEqual(1);
+    // A non-member's credential is never asked anything in the background:
+    // no vault read, no whoami, no read.
+    if (!polled) {
+      expect(s.verified.length).toBe(whoamiBefore);
+      expect(s.vault.calls.slice(vaultBefore).filter((c) => c.startsWith('get '))).toEqual([]);
+    }
+  });
+
+  it('never asks anything of a kept operator restored through whoami and then left', async () => {
+    let who: Account = KEPT_OPERATOR;
+    const s = await service({ verify: () => ({ kind: 'account', account: who }) });
+    const { a, b } = await signInOnAThenLeave(s, KEPT_OPERATOR, 'tok-op', 'requested');
+    expect(s.vault.secrets.get(a)).toBe('tok-op');
+    // Back to A: the kept operator is restored through #verified's whoami.
+    await s.switchTo(a);
+    expect(s.active().spec.token).toBe('tok-op');
+    await s.switchTo(b);
+    who = ADA;
+    const whoamiBefore = s.verified.length;
+    const vaultBefore = s.vault.calls.length;
+    expect(s.svc.badgeTargets()).toEqual([]);
+    expect(await s.svc.badgePoll(a)).toEqual({ kind: 'ineligible' });
+    expect(s.verified.length).toBe(whoamiBefore);
+    expect(s.vault.calls.slice(vaultBefore).filter((c) => c.startsWith('get '))).toEqual([]);
+    expect(s.reads).toEqual([]);
+  });
+
+  it('asks whoami before every poll, and stops at once when a member is promoted to operator', async () => {
+    let who: Account = ADA;
+    const s = await service({ verify: () => ({ kind: 'account', account: who }) });
+    const { a } = await signInOnAThenLeave(s, ADA, 'tok-ada');
+    const before = s.verified.length;
+    expect((await s.svc.badgePoll(a)).kind).toBe('counts');
+    expect((await s.svc.badgePoll(a)).kind).toBe('counts');
+    expect(s.verified.length).toBe(before + 2);
+    expect(s.reads).toHaveLength(2);
+    // Promoted at the server; the session it keeps is now an operator's.
+    who = { id: 7, name: 'ada', lasting: false, guest: false, operator: 'password' };
+    expect(await s.svc.badgePoll(a)).toEqual({ kind: 'ineligible' });
+    expect(s.svc.badgeTargets()).toEqual([]);
+    for (let i = 0; i < 3; i++) expect(await s.svc.badgePoll(a)).toEqual({ kind: 'ineligible' });
+    // No read after the flip, and no further whoami either.
+    expect(s.reads).toHaveLength(2);
+    expect(s.verified.length).toBe(before + 3);
   });
 
   it('never polls the profile in force', async () => {
@@ -426,14 +470,22 @@ describe('ProfilesService: who is polled (issue #2727)', () => {
     expect(s.reads).toEqual([]);
   });
 
-  it('checks the release and whoami before the first poll only, at the profile’s own origin', async () => {
-    const s = await service();
+  it('checks the release before the first poll only and whoami before every poll, at the profile’s own origin', async () => {
+    const health: string[] = [];
+    const s = await service({
+      health: (origin) => {
+        health.push(origin);
+        return Promise.resolve({ kind: 'answered', version: 'v1.0.0' });
+      },
+    });
     const { a } = await signInOnAThenLeave(s, ADA, 'tok-ada');
     const before = s.verified.length;
+    const healthBefore = health.length;
     expect(await s.svc.badgePoll(a)).toEqual({ kind: 'counts', counts: { unread: true, decisions: 3 } });
     expect(s.verified.slice(before)).toEqual([[ORIGIN_A, 'tok-ada']]);
     await s.svc.badgePoll(a);
-    expect(s.verified.length).toBe(before + 1);
+    expect(s.verified.slice(before)).toEqual([[ORIGIN_A, 'tok-ada'], [ORIGIN_A, 'tok-ada']]);
+    expect(health.slice(healthBefore)).toEqual([ORIGIN_A]);
     expect(s.reads).toEqual([[ORIGIN_A, 'tok-ada', 7], [ORIGIN_A, 'tok-ada', 7]]);
   });
 
@@ -496,6 +548,131 @@ describe('ProfilesService: who is polled (issue #2727)', () => {
     expect(await poll).toEqual({ kind: 'ineligible' });
     expect(s.vault.secrets.get(a)).toBe('tok-ada');
     expect(s.activated).toContain(a);
+  });
+});
+
+// The poller over the real service: turning the setting off stops a poll
+// already out, before it asks anything more (#3040's review).
+describe('the setting off stops a poll in flight', () => {
+  function wire(s: S, state: { enabled: boolean }) {
+    const clock = fakeClock();
+    const p = new BadgePoller({
+      targets: () => s.svc.badgeTargets(),
+      poll: (id, signal) => s.svc.badgePoll(id, signal),
+      enabled: () => state.enabled,
+      visible: () => true,
+      now: clock.now,
+      random: () => 0.5,
+      after: clock.after,
+    });
+    return { p, clock };
+  }
+
+  it('asks no vault, whoami or read after the setting goes off while /healthz is pending', async () => {
+    let gate: ((r: HealthResult) => void) | null = null;
+    const state = { enabled: true, hold: false };
+    const s = await service({
+      health: () => (state.hold ? new Promise<HealthResult>((resolve) => { gate = resolve; }) : Promise.resolve({ kind: 'answered', version: 'v1.0.0' })),
+    });
+    await signInOnAThenLeave(s, ADA, 'tok-ada');
+    state.hold = true;
+    const { p, clock } = wire(s, state);
+    p.start();
+    await clock.advance(0);
+    expect(gate).not.toBeNull();
+    const whoamiBefore = s.verified.length;
+    const vaultBefore = s.vault.calls.length;
+    state.enabled = false;
+    p.settingsChanged();
+    (gate as ((r: HealthResult) => void) | null)?.({ kind: 'answered', version: 'v1.0.0' });
+    await clock.advance(5 * 60_000);
+    expect(s.verified.length).toBe(whoamiBefore);
+    expect(s.vault.calls.slice(vaultBefore).filter((c) => c.startsWith('get '))).toEqual([]);
+    expect(s.reads).toEqual([]);
+    expect(p.inFlight).toBe(0);
+    p.stop();
+  });
+
+  it('a 401 that lands after the setting went off purges nothing', async () => {
+    let release: (answer: CountsAnswer) => void = () => undefined;
+    const state = { enabled: true };
+    const s = await service({ counts: () => new Promise<CountsAnswer>((resolve) => { release = resolve; }) });
+    const { a } = await signInOnAThenLeave(s, ADA, 'tok-ada');
+    const { p, clock } = wire(s, state);
+    p.start();
+    for (let i = 0; i < 20 && s.reads.length === 0; i++) await clock.advance(0);
+    expect(s.reads).toHaveLength(1);
+    state.enabled = false;
+    p.settingsChanged();
+    release({ kind: 'unauthorized' });
+    await clock.advance(0);
+    expect(s.vault.secrets.get(a)).toBe('tok-ada');
+    expect(s.svc.view().profiles.find((x) => x.id === a)?.signIn).not.toBe('ended');
+    p.stop();
+  });
+
+  it('turning the setting off and on keeps at most two polls out', async () => {
+    const pending: (() => void)[] = [];
+    const clock = fakeClock();
+    const state = { enabled: true };
+    let most = 0;
+    const p = new BadgePoller({
+      targets: () => ['a', 'b', 'c', 'd'],
+      poll: () =>
+        new Promise<BadgePoll>((resolve) => {
+          pending.push(() => {
+            resolve({ kind: 'counts', counts: { unread: false, decisions: 0 } });
+          });
+        }),
+      enabled: () => state.enabled,
+      visible: () => true,
+      now: clock.now,
+      random: () => 0.5,
+      after: (fn, ms) =>
+        clock.after(() => {
+          fn();
+          most = Math.max(most, p.inFlight);
+        }, ms),
+    });
+    p.start();
+    await clock.advance(0);
+    for (let i = 0; i < 3; i++) {
+      state.enabled = false;
+      p.settingsChanged();
+      state.enabled = true;
+      p.settingsChanged();
+      await clock.advance(0);
+    }
+    expect(p.inFlight).toBe(2);
+    expect(pending).toHaveLength(2);
+    expect(most).toBeLessThanOrEqual(2);
+    // The aborted ones settle and free their slots for the next.
+    for (const done of pending.splice(0)) done();
+    await clock.advance(0);
+    expect(p.inFlight).toBeLessThanOrEqual(2);
+    expect(pending.length).toBeGreaterThan(0);
+  });
+
+  it('aborts the reads themselves', async () => {
+    const seen: (AbortSignal | null | undefined)[] = [];
+    const fetch: typeof globalThis.fetch = (_input, init) => {
+      seen.push(init?.signal);
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('aborted', 'AbortError'));
+        });
+      });
+    };
+    const controller = new AbortController();
+    const answer = countsReader({ fetch })(ORIGIN_A, 'tok', 7, controller.signal);
+    await flush();
+    expect(seen).toHaveLength(3);
+    controller.abort();
+    expect(await answer).toEqual({ kind: 'unreachable' });
+    // Aborted before it starts: nothing is sent.
+    const before = seen.length;
+    expect(await countsReader({ fetch })(ORIGIN_A, 'tok', 7, controller.signal)).toEqual({ kind: 'unreachable' });
+    expect(seen).toHaveLength(before);
   });
 });
 

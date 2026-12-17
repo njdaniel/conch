@@ -82,15 +82,26 @@ function answered(exchange: Exchange): exchange is Extract<Exchange, { kind: 'an
 // that is forgotten after (as verifier and revoker do). Each request goes to
 // that origin and nowhere else, through main's one client (no redirect, TLS
 // never relaxed, the answer validated and read up to the byte cap), bounded
-// at REQUEST_BOUND_MS. It never raises and never logs the credential.
-export function countsReader(options: { readonly fetch?: typeof globalThis.fetch; readonly timeoutMs?: number } = {}): (origin: string, token: string, viewer: number) => Promise<CountsAnswer> {
-  return async (origin, token, viewer) => {
+// at REQUEST_BOUND_MS. It never raises and never logs the credential. An
+// aborted signal (the poll is no longer wanted) sends nothing, aborts the
+// reads out, and answers unreachable whatever came back, never unauthorized.
+export function countsReader(options: { readonly fetch?: typeof globalThis.fetch; readonly timeoutMs?: number } = {}): (origin: string, token: string, viewer: number, signal?: AbortSignal) => Promise<CountsAnswer> {
+  return async (origin, token, viewer, signal) => {
+    // Asked again after each await: the signal may be aborted meanwhile.
+    const unwanted = (): boolean => signal?.aborted === true;
+    if (unwanted()) return { kind: 'unreachable' };
     const session = new Session();
     session.setOrigin(origin);
     session.adopt(token);
     const client = new Client({ fetch: options.fetch ?? globalThis.fetch, session, timeoutMs: options.timeoutMs ?? REQUEST_BOUND_MS });
+    const bounded = signal === undefined ? {} : { signal };
     try {
-      const [readState, dms, approvals] = await Promise.all([client.send({ op: 'listReadState' }), client.send({ op: 'listDms' }), client.send({ op: 'listApprovals' })]);
+      const [readState, dms, approvals] = await Promise.all([
+        client.send({ op: 'listReadState', ...bounded }),
+        client.send({ op: 'listDms', ...bounded }),
+        client.send({ op: 'listApprovals', ...bounded }),
+      ]);
+      if (unwanted()) return { kind: 'unreachable' };
       // A 401 on any of them ends the sign-in (the client forgets the
       // session at the first, so the others may answer stale).
       if ([readState, dms, approvals].some((e) => e.kind === 'unauthorized')) return { kind: 'unauthorized' };
@@ -113,8 +124,10 @@ export function countsReader(options: { readonly fetch?: typeof globalThis.fetch
 export interface BadgePollerDeps {
   // The inactive profiles that may be polled now (ProfilesService.badgeTargets).
   readonly targets: () => readonly string[];
-  // One poll (ProfilesService.badgePoll): the gate, the reads and the 401 rule.
-  readonly poll: (id: string) => Promise<BadgePoll>;
+  // One poll (ProfilesService.badgePoll): the gate, the reads and the 401
+  // rule. The signal is aborted when the poll is no longer wanted (the
+  // setting off, a switch to the profile, a stop): it then asks nothing more.
+  readonly poll: (id: string, signal: AbortSignal) => Promise<BadgePoll>;
   // The setting "Check my other servers for new messages".
   readonly enabled: () => boolean;
   // Whether a Conch window is visible (not hidden, in the tray or minimised).
@@ -146,9 +159,13 @@ interface Entry {
 export class BadgePoller {
   readonly #deps: BadgePollerDeps;
   readonly #entries = new Map<string, Entry>();
-  // The entries with a poll out. A poll whose entry is no longer here (a
-  // switch to it, the setting off, a stop) applies nothing when it lands.
-  #flying = new Set<Entry>();
+  // The entries with a poll out, each with the controller that aborts it. A
+  // poll dropped meanwhile (a switch to it, the setting off, a stop, the
+  // profile no longer a target) is aborted and moved to draining: it applies
+  // nothing when it lands, and still counts against the cap until it has, so
+  // that turning the setting off and on cannot put more than the cap out.
+  readonly #flying = new Map<Entry, AbortController>();
+  readonly #draining = new Set<Entry>();
   #cancel: (() => void) | null = null;
   #started = false;
   // The first scan polls at once; a profile that becomes pollable later
@@ -203,7 +220,7 @@ export class BadgePoller {
     const entry = this.#entries.get(id);
     if (entry === undefined) return;
     this.#entries.delete(id);
-    this.#flying.delete(entry);
+    this.#drop(entry);
     this.#deps.changed?.();
   }
 
@@ -237,9 +254,23 @@ export class BadgePoller {
     this.#arm(0);
   }
 
-  // How many polls are out (tests).
+  // How many polls are out, wanted or not yet settled after an abort (tests).
   get inFlight(): number {
-    return this.#flying.size;
+    return this.#busy();
+  }
+
+  #busy(): number {
+    return this.#flying.size + this.#draining.size;
+  }
+
+  // drop aborts an entry's poll, if one is out: it asks nothing more and
+  // applies nothing, and holds its slot until it settles.
+  #drop(entry: Entry): void {
+    const controller = this.#flying.get(entry);
+    if (controller === undefined) return;
+    this.#flying.delete(entry);
+    this.#draining.add(entry);
+    controller.abort();
   }
 
   #paused(): boolean {
@@ -258,8 +289,8 @@ export class BadgePoller {
 
   #clear(): void {
     const had = [...this.#entries.values()].some((e) => e.counts !== null || e.unreachable);
+    for (const entry of [...this.#flying.keys()]) this.#drop(entry);
     this.#entries.clear();
-    this.#flying = new Set();
     this.#first = true;
     if (had) this.#deps.changed?.();
   }
@@ -294,7 +325,7 @@ export class BadgePoller {
     this.#sync(now);
     const max = this.#deps.maxInFlight ?? MAX_IN_FLIGHT;
     for (const [id, entry] of this.#entries) {
-      if (this.#flying.size >= max) break;
+      if (this.#busy() >= max) break;
       if (!this.#flying.has(entry) && entry.due <= now) this.#poll(id, entry);
     }
     this.#arm(this.#nextDelay(now));
@@ -309,7 +340,7 @@ export class BadgePoller {
     for (const [id, entry] of this.#entries) {
       if (targets.has(id)) continue;
       this.#entries.delete(id);
-      this.#flying.delete(entry);
+      this.#drop(entry);
       if (entry.counts !== null || entry.unreachable) dropped = true;
     }
     for (const id of targets) {
@@ -325,7 +356,7 @@ export class BadgePoller {
   // cap reached, a poll that lands arms the next tick itself.
   #nextDelay(now: number): number {
     let next = this.#interval();
-    if (this.#flying.size >= (this.#deps.maxInFlight ?? MAX_IN_FLIGHT)) return next;
+    if (this.#busy() >= (this.#deps.maxInFlight ?? MAX_IN_FLIGHT)) return next;
     for (const entry of this.#entries.values()) {
       if (!this.#flying.has(entry)) next = Math.min(next, entry.due - now);
     }
@@ -333,14 +364,20 @@ export class BadgePoller {
   }
 
   #poll(id: string, entry: Entry): void {
-    this.#flying.add(entry);
+    const controller = new AbortController();
+    this.#flying.set(entry, controller);
     const settle = (result: BadgePoll): void => {
-      // Dropped meanwhile (a switch to it, the setting off): nothing applies.
+      // Dropped meanwhile (a switch to it, the setting off): nothing
+      // applies, and its slot is free again.
+      if (this.#draining.delete(entry)) {
+        this.#arm(0);
+        return;
+      }
       if (!this.#flying.delete(entry) || this.#entries.get(id) !== entry) return;
       this.#apply(id, entry, result);
       this.#arm(0);
     };
-    void this.#deps.poll(id).then(settle, () => {
+    void this.#deps.poll(id, controller.signal).then(settle, () => {
       settle({ kind: 'unreachable' });
     });
   }

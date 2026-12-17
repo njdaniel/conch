@@ -143,8 +143,9 @@ export interface ProfilesDeps {
   // of one poll, with the credential this service hands it for that call
   // only; the poller's state for a profile, for the view; and the profile
   // that became the one in force, whose badge goes at once. Absent: no
-  // badges.
-  readonly readCounts?: (origin: string, token: string, viewer: number) => Promise<CountsAnswer>;
+  // badges. The signal, when given, aborts the reads of a poll no longer
+  // wanted.
+  readonly readCounts?: (origin: string, token: string, viewer: number, signal?: AbortSignal) => Promise<CountsAnswer>;
   readonly badgeOf?: (id: string) => BadgeView | null;
   readonly onActivated?: (id: string | null) => void;
   readonly stepBoundMs?: number;
@@ -290,9 +291,10 @@ export class ProfilesService {
   // to (whoami at a restore, or a member's sign-in in its window). Only these
   // may be polled: a kept operator's sign-in is never asked anything in the
   // background, not even whoami, which would renew its idle bound (ADR-012).
-  // badgeChecked: those that passed the poll's own compatibility and whoami
-  // check since they were last in force. badgeBarred: those the check
-  // refused (not polled again until they are in force once more).
+  // badgeChecked: those whose release passed the poll's own compatibility
+  // check since they were last in force (whoami is asked at every poll).
+  // badgeBarred: those the release check refused (not polled again until
+  // they are in force once more).
   // badgeEnded: those whose server ended the sign-in at a poll (401): purged,
   // and the rail says Signed out. badgeEpoch counts each profile's
   // activations, so that a poll that began before one applies nothing.
@@ -1067,24 +1069,29 @@ export class ProfilesService {
   }
 
   // badgePoll is one poll of an inactive profile (issue #2727). Before its
-  // first poll since it was last in force, the profile passes the same gates
-  // as an activation: the server's release (/healthz, with no credential,
-  // the allowlist of #946), then whoami with the stored credential, which
-  // must be a member's (not a guest's or an operator's) of the account the
-  // profile is bound to. The credential is the one held for this run, or the
-  // vault's, read in the profile's turn; it goes to readCounts at the
-  // profile's own origin and nowhere else, and is never kept, logged or put
-  // in a view. A 401 (from whoami or the reads) is the server ending the
-  // sign-in, as sign-in-ended at a restore: the entry is purged and the
-  // profile is signed out. A poll that a switch to the profile overtook
-  // applies nothing.
-  async badgePoll(id: string): Promise<BadgePoll> {
+  // first poll since it was last in force, the profile passes the same
+  // release gate as an activation (/healthz, with no credential, the
+  // allowlist of #946). Before every poll, whoami is asked with the stored
+  // credential, which must be a member's (not a guest's or an operator's) of
+  // the account the profile is bound to: a member promoted to operator
+  // keeps their sessions at the server (#3040's review), so "never an
+  // operator" is checked per poll, not once. The credential is the one held
+  // for this run, or the vault's, read in the profile's turn; it goes to
+  // verifyStored and readCounts at the profile's own origin and nowhere
+  // else, and is never kept, logged or put in a view. A 401 (from whoami or
+  // the reads) is the server ending the sign-in, as sign-in-ended at a
+  // restore: the entry is purged and the profile is signed out. A poll that
+  // a switch to the profile overtook applies nothing, and so does one whose
+  // signal was aborted (the setting turned off, the poller stopped): it
+  // stops before the vault read, before whoami and before the reads, the
+  // reads themselves are aborted, and a 401 that lands after purges nothing.
+  async badgePoll(id: string, signal?: AbortSignal): Promise<BadgePoll> {
     const read = this.#deps.readCounts;
     const profile = this.#deps.store.get(id);
-    if (read === undefined || profile === undefined || profile.principal === null || !this.#badgeEligible(id)) return { kind: 'ineligible' };
+    if (read === undefined || profile === undefined || profile.principal === null || signal?.aborted === true || !this.#badgeEligible(id)) return { kind: 'ineligible' };
     const viewer = profile.principal.id;
     const epoch = this.#badgeEpoch.get(id) ?? 0;
-    const still = (): boolean => (this.#badgeEpoch.get(id) ?? 0) === epoch && this.#badgeEligible(id);
+    const still = (): boolean => signal?.aborted !== true && (this.#badgeEpoch.get(id) ?? 0) === epoch && this.#badgeEligible(id);
     const checked = this.#badgeChecked.has(id);
     if (!checked) {
       const verdict = await this.#compatible(profile);
@@ -1097,22 +1104,21 @@ export class ProfilesService {
     }
     const token = await this.#badgeToken(profile, still);
     if (token === null || !still()) return { kind: 'ineligible' };
-    if (!checked) {
-      const who = await within(this.#deps.verifyStored(profile.origin, token), this.#deps.verifyBoundMs ?? VERIFY_BOUND_MS);
-      if (!still()) return { kind: 'ineligible' };
-      if (!who.done || who.value.kind === 'unreachable') return { kind: 'unreachable' };
-      if (who.value.kind === 'rejected') return this.#badgeSignInEnded(id);
-      const account = who.value.account;
-      if (account.id !== viewer || account.guest || !account.lasting || account.operator !== undefined) {
-        // Not a member's sign-in of this account (any more): never polled.
-        // What it is, is for its next activation to settle.
-        this.#members.delete(id);
-        this.#deps.log('conch-desktop: a saved sign-in is not a member\'s, so its server is not checked for new messages', { ring: true });
-        return { kind: 'ineligible' };
-      }
-      this.#badgeChecked.add(id);
+    const who = await within(this.#deps.verifyStored(profile.origin, token), this.#deps.verifyBoundMs ?? VERIFY_BOUND_MS);
+    if (!still()) return { kind: 'ineligible' };
+    if (!who.done || who.value.kind === 'unreachable') return { kind: 'unreachable' };
+    if (who.value.kind === 'rejected') return this.#badgeSignInEnded(id);
+    const account = who.value.account;
+    if (account.id !== viewer || account.guest || !account.lasting || account.operator !== undefined) {
+      // Not a member's sign-in of this account (any more): never polled.
+      // What it is, is for its next activation to settle.
+      this.#members.delete(id);
+      this.#deps.log('conch-desktop: a saved sign-in is not a member\'s, so its server is not checked for new messages', { ring: true });
+      return { kind: 'ineligible' };
     }
-    const answer = await read(profile.origin, token, viewer).catch((): CountsAnswer => ({ kind: 'unreachable' }));
+    this.#badgeChecked.add(id);
+    if (!still()) return { kind: 'ineligible' };
+    const answer = await read(profile.origin, token, viewer, signal).catch((): CountsAnswer => ({ kind: 'unreachable' }));
     if (!still()) return { kind: 'ineligible' };
     if (answer.kind === 'unauthorized') return this.#badgeSignInEnded(id);
     if (answer.kind === 'unreachable') return { kind: 'unreachable' };
