@@ -3,7 +3,7 @@
 # conditions for both products), alternating variant order between repetitions.
 # Host load (uptime, nproc) is logged every 10 s for joining to every sample.
 set -u
-B=/home/nick/tmp/claude-1000/s/249218468025/scratchpad/bench3013
+B=${BENCH_DIR:?set BENCH_DIR to a scratch directory for the run}
 RAW=$B/raw/b1
 mkdir -p "$RAW"
 (
