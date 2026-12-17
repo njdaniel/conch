@@ -1,0 +1,21 @@
+2026-12-17T02:26:29Z rep=1 variant=min start
+2026-12-17T02:37:55Z rep=1 variant=min done conch=0 fluxer=0
+2026-12-17T02:37:55Z rep=1 variant=full start
+2026-12-17T02:48:11Z rep=1 variant=full done conch=0 fluxer=0
+2026-12-17T02:48:11Z rep=2 variant=full start
+2026-12-17T02:58:32Z rep=2 variant=full done conch=0 fluxer=0
+2026-12-17T02:58:32Z rep=2 variant=min start
+2026-12-17T03:08:47Z rep=2 variant=min done conch=0 fluxer=0
+2026-12-17T03:08:47Z rep=3 variant=min start
+2026-12-17T03:19:04Z rep=3 variant=min done conch=0 fluxer=0
+2026-12-17T03:19:04Z rep=3 variant=full start
+2026-12-17T03:29:33Z rep=3 variant=full done conch=0 fluxer=0
+2026-12-17T03:29:33Z rep=4 variant=full start
+2026-12-17T03:39:58Z rep=4 variant=full done conch=0 fluxer=0
+2026-12-17T03:39:58Z rep=4 variant=min start
+2026-12-17T03:54:11Z rep=4 variant=min done conch=0 fluxer=0
+2026-12-17T03:54:11Z rep=5 variant=min start
+2026-12-17T04:04:32Z rep=5 variant=min done conch=0 fluxer=0
+2026-12-17T04:04:32Z rep=5 variant=full start
+2026-12-17T04:14:47Z rep=5 variant=full done conch=0 fluxer=0
+2026-12-17T04:14:50Z CAMPAIGN-DONE

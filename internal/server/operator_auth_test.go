@@ -1340,11 +1340,14 @@ func TestSoleOperatorWithBothFactorsCanSignOut(t *testing.T) {
 	}
 }
 
-// A role change drops the principal's recent-auth proofs (issue #1054): a
-// member's password-only proof must not satisfy an operator route, which
-// needs password and code, and a demoted operator's proof ends with the
-// role. Sessions are not ended: they carry no role, and the route's own
-// check asks for the fresh proof.
+// A role change drops the principal's recent-auth proofs (issue #1054), and
+// a promotion revokes the member's renewable sign-in, which was minted with
+// the password alone (issue #3025): the old token is refused on an operator
+// route, and on every other route, under every CONCHD_OPERATOR_TOTP setting.
+// The promoting owner's credential is untouched. The promoted operator then
+// signs in as an operator (password and code under required, the password
+// alone under optional, never a renewable credential), and a demotion
+// clears that session's proof but leaves the session standing.
 func TestRoleChangeClearsRecentAuthProof(t *testing.T) {
 	setRole := func(t *testing.T, f *operatorFixture, role string) {
 		t.Helper()
@@ -1353,49 +1356,116 @@ func TestRoleChangeClearsRecentAuthProof(t *testing.T) {
 			t.Fatalf("set role %s = %d %s", role, rec.Code, rec.Body)
 		}
 	}
-	login := func(t *testing.T, f *operatorFixture) string {
+	passwordOnlyLogin := func(t *testing.T, f *operatorFixture) string {
 		t.Helper()
 		rec := f.login(t, "alice", alicePassword, "")
 		if rec.Code != http.StatusOK {
 			t.Fatalf("login alice = %d %s", rec.Code, rec.Body)
 		}
-		return decodeBody[schema.LoginResponseV1](t, rec).Token
-	}
-	t.Run("promotion then fresh operator proof then demotion", func(t *testing.T) {
-		f := newOperatorFixture(t)
-		session := login(t, f)
+		resp := decodeBody[schema.LoginResponseV1](t, rec)
+		if resp.Next != schema.LoginNextSignedIn || resp.Token == "" {
+			t.Fatalf("login alice answered %+v, want a session", resp)
+		}
+		// The fresh session's own proof, the password alone on this server.
 		f.nextStep()
-		if rec := f.reauthOp(t, session, alicePassword, ""); rec.Code != http.StatusOK {
-			t.Fatalf("member reauth = %d %s", rec.Code, rec.Body)
-		}
-		if f.whoamiAuth(t, session).RecentAuthUntil == nil {
-			t.Fatal("the member's re-authentication made no proof")
-		}
-		setRole(t, f, "operator")
-		if got := f.whoamiAuth(t, session).RecentAuthUntil; got != nil {
-			t.Errorf("the promoted operator still holds a proof to %v", got)
-		}
-		assertErrorBody(t, f.inviteNow(t, session), http.StatusForbidden, schema.ErrorCodeReauthRequired)
-
-		// A fresh operator re-authentication, password and code, works.
-		secret := f.enrolOperator(t, f.alice.ID)
-		if got := f.status(t, session); got != http.StatusOK {
-			t.Fatalf("the member's session = %d after promotion and enrolment, want 200 (sessions stand)", got)
-		}
-		assertErrorBody(t, f.inviteNow(t, session), http.StatusForbidden, schema.ErrorCodeReauthRequired)
-		if rec := f.reauthOp(t, session, alicePassword, f.code(secret)); rec.Code != http.StatusOK {
+		if rec := f.reauthOp(t, resp.Token, alicePassword, ""); rec.Code != http.StatusOK {
 			t.Fatalf("operator reauth = %d %s", rec.Code, rec.Body)
 		}
-		if rec := f.inviteNow(t, session); rec.Code >= 300 {
-			t.Errorf("operator route after a fresh re-authentication = %d %s", rec.Code, rec.Body)
-		}
+		return resp.Token
+	}
+	tests := []struct {
+		name     string
+		settings serverSettings
+		// operatorLogin signs the promoted alice in as an operator and
+		// returns the session's token.
+		operatorLogin func(t *testing.T, f *operatorFixture) string
+	}{
+		{
+			name:     "required",
+			settings: normalRequired,
+			operatorLogin: func(t *testing.T, f *operatorFixture) string {
+				t.Helper()
+				secret := f.enrolOperator(t, f.alice.ID)
+				rec := f.login(t, "alice", alicePassword, "")
+				if rec.Code != http.StatusOK {
+					t.Fatalf("login alice = %d %s", rec.Code, rec.Body)
+				}
+				ch := decodeBody[schema.LoginResponseV1](t, rec)
+				if ch.Next != schema.LoginNextTOTP {
+					t.Fatalf("login alice answered %+v, want a challenge", ch)
+				}
+				rec = f.completeLogin(t, ch.Challenge, f.code(secret), "")
+				if rec.Code != http.StatusOK {
+					t.Fatalf("login/totp alice = %d %s", rec.Code, rec.Body)
+				}
+				f.nextStep()
+				return decodeBody[schema.LoginResponseV1](t, rec).Token
+			},
+		},
+		{name: "optional", settings: normalOptional, operatorLogin: passwordOnlyLogin},
+		{name: "temporary", settings: temporary, operatorLogin: passwordOnlyLogin},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newModeFixture(t, tt.settings)
+			rec := f.login(t, "alice", alicePassword, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("login alice = %d %s", rec.Code, rec.Body)
+			}
+			member := decodeBody[schema.LoginResponseV1](t, rec)
+			if member.Credential == nil {
+				t.Fatalf("the member's sign-in carries no credential: %+v", member)
+			}
+			session := member.Token
+			f.nextStep()
+			if rec := f.reauthOp(t, session, alicePassword, ""); rec.Code != http.StatusOK {
+				t.Fatalf("member reauth = %d %s", rec.Code, rec.Body)
+			}
+			if f.whoamiAuth(t, session).RecentAuthUntil == nil {
+				t.Fatal("the member's re-authentication made no proof")
+			}
 
-		// Demotion clears that proof too.
-		setRole(t, f, "member")
-		if got := f.whoamiAuth(t, session).RecentAuthUntil; got != nil {
-			t.Errorf("the demoted member still holds a proof to %v", got)
-		}
-	})
+			setRole(t, f, "operator")
+			// The renewable member sign-in is gone: refused on an operator
+			// route and everywhere else.
+			if got := f.status(t, session); got != http.StatusUnauthorized {
+				t.Errorf("the member's sign-in = %d after promotion, want 401", got)
+			}
+			assertErrorBody(t, f.inviteNow(t, session), http.StatusUnauthorized, "unauthenticated")
+			// The promoting owner's credential stands.
+			if got := f.status(t, f.rootTok); got != http.StatusOK {
+				t.Errorf("the promoting owner's credential = %d, want 200", got)
+			}
+			var found int
+			for _, e := range auditRows(t, f.authFixture, "credential_revoked") {
+				if strings.Contains(e.Detail, fmt.Sprintf("credential=%d ", member.Credential.ID)) &&
+					strings.HasSuffix(e.Detail, "reason=promoted_single_factor_sign_in") {
+					found++
+				}
+			}
+			if found != 1 {
+				t.Errorf("credential_revoked rows for the member's sign-in with the promotion reason = %d, want 1", found)
+			}
+
+			// Signed in again as an operator: not renewable, and a fresh
+			// proof opens the operator route.
+			opSession := tt.operatorLogin(t, f)
+			if rec := f.inviteNow(t, opSession); rec.Code >= 300 {
+				t.Errorf("operator route from the operator's own sign-in = %d %s", rec.Code, rec.Body)
+			}
+			for _, c := range f.listMine(t, opSession) {
+				if c.Current && c.Renews {
+					t.Errorf("the operator's sign-in is renewable: %+v", c)
+				}
+			}
+
+			// Demotion clears that proof; the ordinary session stands.
+			setRole(t, f, "member")
+			if got := f.whoamiAuth(t, opSession).RecentAuthUntil; got != nil {
+				t.Errorf("the demoted member still holds a proof to %v", got)
+			}
+		})
+	}
 }
 
 // A setup credential whose principal is no longer an operator is refused

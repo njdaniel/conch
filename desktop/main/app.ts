@@ -973,7 +973,8 @@ export async function start(): Promise<void> {
     poller.stop();
     // Stop power listeners and, on Linux, the monitor child by its own handle.
     watcher?.stop();
-    // Media stops before the process goes.
+    // Media stops before the process goes, and a sign-in kept nowhere is
+    // revoked at its server, waited for one revoke bound at most (issue #3019).
     void profiles.close().finally(async () => {
       await maximized?.flush();
       app.quit();
