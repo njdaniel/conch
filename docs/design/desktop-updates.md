@@ -220,8 +220,9 @@ Nick's daily account fails that precondition. **Tokens on this workstation are n
 **The derivation invariant** (re-review 3). Every byte `update-sign` signs is derived by `update-sign` itself, from exactly three sources:
 1. **Release files whose hashes are in the `checksums.txt` Nick compared:**
    - the `.deb` itself, for every `Packages` control field (`Package`, `Version`, `Depends`, `Installed-Size` and the rest are read from the package's own control file);
-   - `update-manifest.json`, for app and helper versions and server lists;
-   - the asset files, for sizes and hashes.
+   - `update-manifest.json`, for app and helper versions, server lists and asset **sizes** (#2975, decided 2026-12-16). Its own line in `checksums.txt` is checked before it is read, so it is bound to the same attestation as the assets. The asset files are not carried, and the transfer stick holds three small files: `checksums.txt`, `update-manifest.json` and `release-evidence.json`;
+   - `checksums.txt` itself, for the asset **hashes**, which must equal the manifest's;
+   - `release-evidence.json`, whose SHA-256 the feed records. release.yml writes it after `checksums.txt` and over it, so it is not listed there. It is bound the other way: it must be the tag's base record, its `candidate_sha256` must be the SHA-256 of this `checksums.txt`, and its asset list must equal that file's.
 2. **Its own ledger** of earlier signed content, for the older entries a feed or `Packages` keeps listing.
 3. **Its own clock and policy**, for every time field.
 
@@ -239,6 +240,30 @@ Further rules:
   Each must change nothing that is signed, or refuse.
 
 **Time fields and the ledger** (re-review 2). `update-sign` sets `issued_at`, `expires_at`, `Date` and `Valid-Until` from its own clock and its policy (§4.3, Q9), ignoring any value in the bundle. It keeps a **per-feed and per-suite ledger**: the last *signed outputs* themselves (feeds, `InRelease`), which it **verifies by signature against the public keys before use**. A tampered ledger fails that check, so the ledger's storage location stops mattering. It always signs a strictly greater `issued_at` and `Date` than the ledger's. If its clock is behind the ledger (a clock set back), it uses the ledger value plus one second and warns.
+
+- **The ledger's layout** (#2975). A directory passed as `--ledger`, holding the last signed pair of each feed at its published path: `v1/desktop/<channel>/<platform>.json` and `.json.sigs`. A feed that does not verify under the committed keys, one file without the other, or a symlink is refused. After signing, the pair is written to the signed bundle first, then into the ledger: the signatures and then the feed, each by rename. A run stopped between the two renames leaves a pair that no longer verifies, which the next run refuses. To recover, copy the signed bundle's `v1/` tree into the ledger.
+
+**The feed key file** (#2975, decision (b), 2026-12-16). This is used when the feed keys are software keys (Q2's "software keys on a dedicated signing device"). It is a format of `update-sign`'s own, built from `golang.org/x/crypto/scrypt` and `chacha20poly1305`, already in go.mod. No `age` CLI and no new module are needed, and #2978 installs nothing extra for it. The package doc in `scripts/update-sign/main.go` is the normative description. It is 145 bytes:
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 16 | magic, ASCII `conch-update-key` |
+| 16 | 1 | format version, `1` |
+| 17 | 1 | key derivation, `1` = scrypt |
+| 18 | 1 | scrypt log2(N): `20` written, 20 to 22 accepted |
+| 19 | 1 | scrypt r: `8` |
+| 20 | 1 | scrypt p: `1` |
+| 21 | 32 | scrypt salt, random |
+| 53 | 12 | ChaCha20-Poly1305 nonce, random |
+| 65 | 32 | the raw Ed25519 public key |
+| 97 | 48 | ChaCha20-Poly1305 ciphertext of the 32-byte Ed25519 seed, then its 16-byte tag |
+
+- The AEAD key is scrypt over the passphrase and salt, with a 32-byte output. The whole 97-byte header is the associated data, so a changed parameter, salt, nonce or public key fails like a wrong passphrase.
+- Parameters below the fixed minimum (log2(N) 20, r 8, p 1, which is 1 GiB and about 2 s per attempt) are refused before any key derivation. So is a log2(N) above 22, which bounds the memory a damaged header can demand at 4 GiB.
+- After decryption, the seed's public key must equal the header's.
+- `keygen` asks for the passphrase twice and requires at least 16 bytes. It writes `NAME.key` (0600) and `NAME.public.json` (the `keys.json` entry), and it opens the written file again before it reports success.
+- Passphrases come from the terminal (echo off) or, when standard input is not a terminal, from one line of standard input each. They never come from argv or the environment.
+- Decrypted keys and passphrases stay in memory and are wiped after use (best effort in Go). Nothing decrypted is written to disk.
 
 - **Signing is the promotion.** After a release publishes through the existing gates and Nick's one approval on `android-sign`, signing the release into a channel is the act that offers it to installed apps. A release that is never signed into a channel stays a manual download.
 - **Agent deny rules** (a recommendation; settings are Nick's): add permission deny rules, like the one for `scripts/voice-pins.sh`, for running or editing the installed `update-sign`, for its ledger and any signing-account path, and for `su`/`sudo` to a signing account. These are a second line only: with a route to root they cannot be the control, and the tokens are. Agents may run `update-prepare` and `update-publish`.
