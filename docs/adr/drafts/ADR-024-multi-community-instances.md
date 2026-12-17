@@ -1,8 +1,9 @@
 # ADR-024: Optional multi-community instances
 
-- **Status:** **Proposed, revision 2 (2026-12-16).** Not accepted.
+- **Status:** **Proposed, revision 3 (2026-12-16).** Not accepted.
   - Revised for the independent technical review (CHANGES REQUESTED) and security review
-    (ACCEPTABLE WITH CHANGES) on PR #3022.
+    (ACCEPTABLE WITH CHANGES) on PR #3022, and again for both rev-2 re-reviews (design
+    §6.1).
   - It takes effect only when Nick accepts it, after both reviewers re-review.
   - Until then ADR-013 and ADR-000's single-tenancy decisions stand, and no child issue of
     #3017 starts.
@@ -79,7 +80,8 @@ branch on role. Any multi-community design must handle that explicitly.
    - `conchd communities enable` is an explicit, offline host command, added to ADR-001's
      exception list.
    - `communities disable` writes current secrets back and bumps generations, so no
-     superseded secret returns. It refuses while accounts exist that only the instance knows.
+     superseded secret returns. It refuses while accounts exist that only the instance knows,
+     unless the host passes `--drop-unlinked-accounts`, which deletes them, audited.
 4. **Storage** (D2, D2b, D20).
    - **One SQLite database and file store per community,** with today's schema plus small
      identity side tables (links, shadow credentials, authority epochs).
@@ -99,6 +101,10 @@ branch on role. Any multi-community design must handle that explicitly.
    - Each community keeps a **shadow credential row** per instance credential used in it, so
      existing foreign keys and queries hold. If the spike shows rewriting those paths is
      cheaper, Nick decides D2b.
+   - **A revoked shadow is terminal** for its (instance credential, community) pair. It is
+     never re-minted by the router or the repair pass, and re-entry needs a new sign-in.
+   - Signing out of the current credential under `/c/X/` revokes only X's shadow. The
+     instance route revokes the credential everywhere.
    - Accounts link to community principals by a **pairwise random reference** stored on both
      sides and checked in both directions on every request. A link is never rebound from
      community data. `principals.external_ref` keeps its integration meaning.
@@ -110,10 +116,19 @@ branch on role. Any multi-community design must handle that explicitly.
    - Community-audience credentials are refused on every instance route.
    - Once a second community exists, community operators' reset and enrollment requests are
      forwarded to instance admins, with a uniform answer.
+   - Creating the second community closes every open community-issued reset and enrollment
+     link, and redemption refuses them while two or more communities exist.
+   - A community-issued reset or enrollment of an instance-admin account is always
+     forwarded.
    - A session's class follows the highest authority across its account's links.
    - Operator or owner authority in a community needs an operator-class credential meeting
      that community's policy, plus a fresh proof bound to (credential, community) made
      after the community's authority epoch.
+   - Stepping up into the operator class is allowed only for a credential that already meets
+     operator rules: not kept without TOTP and protected storage, and never a phone or
+     push-holding bearer (#2875). Otherwise the person signs in again.
+   - Every restore or import of a community voids every proof for it. Proofs are keyed to a
+     restore generation held in the instance database, not to counters in the restored file.
    - No community revokes an instance credential.
    - The gates of #2989, ADR-009 and ADR-012 are unchanged in effect.
    - The instance sets the MFA floor, and a community may require more.
@@ -123,8 +138,8 @@ branch on role. Any multi-community design must handle that explicitly.
    - Resetting or disabling an account that holds authority anywhere, and disabling a
      community's last owner, follow break-glass rules: fresh MFA, a reason, both audits,
      owners and the account notified.
-   - Break-glass is a restricted, one-hour principal. It may read, moderate and transfer
-     ownership once. It cannot mint credentials, links or invites, grant roles, change
+   - Break-glass is a restricted, one-hour principal. It may read, moderate (but not remove
+     or ban an owner who can still sign in) and transfer ownership once. It cannot mint credentials, links or invites, grant roles, change
      policy or decide approvals. Expiry revokes anything it created.
    - Deletion has a 7-day hold. Only instance admins create communities by default.
    - The instance setting `account_creation` (D18) decides whether community links and open
@@ -136,8 +151,13 @@ branch on role. Any multi-community design must handle that explicitly.
    - Unknown, suspended and non-member communities answer identically, as do unauthenticated
      probes. Exempt routes are off under `/c/` unless a community opts in to a public join
      page.
+   - Codes (invites, sign-in links, setup) are redeemed through `/v1/instance/codes/{code}`.
+     Webhook ingest for non-default communities goes through `/v1/instance/hooks/{token}`.
+     Root code and hook routes stay default-only.
    - Approval decisions and door runs name their community. The server refuses a mismatch
-     before any write.
+     before any write. Once two communities exist, a root decision or door run that names
+     none gets `409 community_required`, so an old client never falls through to the
+     default community.
    - Every response carries `Conch-Community`.
 10. **Consistency.** Every operation that writes both databases follows the design's
     write-order table (§4.5): access is removed on the instance first and granted there
@@ -164,7 +184,7 @@ branch on role. Any multi-community design must handle that explicitly.
       It holds claim proofs only in the instance claim store, wiped at claim or after 30
       days.
     - **Linking** is only by proof: the old password (and TOTP), an owner code, or a recovery
-      code. Claims are rate-limited. Owner and operator principals need their TOTP or an
+      code. Claims are rate-limited, with lockout per (principal, account). Owner and operator principals need their TOTP or an
       owner code confirmed by an instance admin. A stronger proof supersedes an owner-code
       claim. Every claim is audited to the owners.
     - Agent tokens are rotated, and pending approvals are expired at import.
@@ -208,11 +228,12 @@ and the locked row it relies on, change scope from server to community.
   - Slices that move the approvals manager, put the router in front of decide routes,
     change notification delivery, or write membership are `approval-path`. They run the full
     request → notify → resolve → audit E2E and are merged by Nick.
-- **The `e2e/communities` isolation suite** (design §4.4, I-1 to I-45) becomes required, with
+- **The `e2e/communities` isolation suite** (design §4.4, I-1 to I-51) becomes required, with
   route coverage under root, `/c/` and `/v1/instance/`. Existing suites stay green against
   the default community, with the clients on the current compatibility list.
 - **Cost:** about 43–73 worker-PR-weeks after the spike, re-baselined by it. Client
-  aggregation, about 6–10, comes first.
+  aggregation, about 6–10, comes first. Because aggregation is built under either outcome,
+  the real marginal choice at Decision 1 is C's remaining ~40–68 against #24's 6–10.
 - **Rollback:** within one instance, rollback is all-or-nothing, with no per-community
   canary.
 - **New features** must say whether they are instance-level or community-level. Unclassified
