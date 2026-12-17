@@ -1,0 +1,8 @@
+
+Running 1 test using 1 worker
+
+  ✓  1 tests/smoke/bench3013.spec.ts:88:1 › B9 and B10: ten servers and keyring outage (Conch desktop) (5.3m)
+
+  Slow test file: tests/smoke/bench3013.spec.ts (5.3m)
+  Consider running tests from slow files in parallel. See: https://playwright.dev/docs/test-parallel
+  1 passed (5.3m)
