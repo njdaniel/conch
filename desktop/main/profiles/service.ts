@@ -1276,7 +1276,11 @@ export class ProfilesService {
   // remove deletes the profile: its credential is revoked at the server first
   // (best effort, bounded), the sign-in is ended if it is the active one, then
   // the vault entry goes (a failure there keeps the profile, so that it can be
-  // tried again), then the profile and its directory.
+  // tried again), then the profile and its directory. An inactive profile's
+  // server is asked /healthz once, before anything is sent to it: neither the
+  // credential held in memory nor the saved one goes to a server off the
+  // allowlist (ADR-012's rule, issue #3012). What happened is one fixed log
+  // line, never "ended" when nothing was sent.
   async remove(id: string): Promise<boolean> {
     const { store, vault } = this.#deps;
     const profile = store.get(id);
@@ -1296,6 +1300,13 @@ export class ProfilesService {
     // it anyway, and might give up at their bound).
     const sweeping = this.#sweeping.get(id);
     if (sweeping !== undefined) await within(sweeping, this.#legacyBound());
+    // One /healthz answer serves the held and the saved credential, asked
+    // only when there is something to send. started: a credential was sent
+    // to the server. Without it the outcome is never "ended": nothing was
+    // left to end, or something may still be live there.
+    let asking: Promise<boolean> | null = null;
+    const allowed = (): Promise<boolean> => (asking ??= this.#compatible(profile).then((v) => permits(v.state), () => false));
+    const progress = { started: false };
     const run = { ended: false };
     if (target !== null) {
       this.#stopRestoreRetry();
@@ -1305,6 +1316,7 @@ export class ProfilesService {
         afterSockets: (old) => {
           if (old === target) {
             run.ended = true;
+            if (old.token() !== null) progress.started = true;
             revoke = old.signOut();
           }
         },
@@ -1331,11 +1343,27 @@ export class ProfilesService {
         readSaved = true;
         const got = await within(vault.get(id).catch((): GetResult => ({ kind: 'unusable' })), bound);
         if (got.done && got.value.kind === 'found') token = got.value.secret;
+        else {
+          // Nothing to send: an empty entry leaves nothing live, while one
+          // that could not be read may hold a live sign-in.
+          const left = got.done && got.value.kind === 'absent' ? 'ended' : 'unsent';
+          revoke = ending.then(() => left, () => left);
+        }
       }
       if (token !== null) {
         const stored = token;
         sent = stored;
-        revoke = ending.then(() => this.#deps.revokeStored(profile.origin, stored), () => this.#deps.revokeStored(profile.origin, stored));
+        // An inactive profile's server is asked first (issue #3012); a
+        // superseded remove is judged by the hold above, as before.
+        const send = async (): Promise<'ended' | 'unconfirmed' | 'unsent'> => {
+          if (target === null && !(await allowed())) {
+            this.#deps.log('conch-desktop: the sign-in of a removed profile was not sent, as its server was not confirmed on the allowlist', { ring: true });
+            return 'unsent';
+          }
+          progress.started = true;
+          return this.#deps.revokeStored(profile.origin, stored).catch(() => 'unsent' as const);
+        };
+        revoke = ending.then(send, send);
       }
     }
     // The credential ended above was the window's or the one held in memory:
@@ -1344,7 +1372,10 @@ export class ProfilesService {
     // same one; under a hold on the window's server nothing is decrypted,
     // and an inactive profile's server is asked /healthz first.
     if (!readSaved) {
-      const permit = target !== null ? !onHold : (): Promise<boolean> => this.#compatible(profile).then((v) => permits(v.state));
+      const permit = target !== null && onHold ? false : (): Promise<boolean> => (target !== null ? Promise.resolve(true) : allowed()).then((ok) => {
+        if (ok) progress.started = true;
+        return ok;
+      });
       const saved = this.#endSaved(profile, permit, [sent, known, held]).then((end) => this.#reportSaved(end, false, 'remove'));
       const ending = revoke;
       revoke = Promise.all([ending.catch(() => 'unconfirmed' as const), saved]).then(([a, b]) => worseRevocation(a, b));
@@ -1353,7 +1384,23 @@ export class ProfilesService {
     this.#unkept.delete(id);
     this.#unended.delete(id);
     this.#owed.delete(id);
-    await within(revoke, this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
+    const r = await within(revoke, this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
+    const result = r.done ? r.value : 'unconfirmed';
+    const revoked = progress.started ? result : result === 'ended' ? 'none' : 'unsent';
+    switch (revoked) {
+      case 'none':
+        this.#deps.log('conch-desktop: a removed profile held no sign-in to end', { ring: true });
+        break;
+      case 'ended':
+        this.#deps.log('conch-desktop: the sign-in of a removed profile was ended at its server', { ring: true });
+        break;
+      case 'unconfirmed':
+        this.#deps.log('conch-desktop: the sign-in of a removed profile was not confirmed ended at its server', { ring: true });
+        break;
+      case 'unsent':
+        this.#deps.log('conch-desktop: the sign-in of a removed profile was not sent to its server, so it may still be active there', { ring: true });
+        break;
+    }
     this.#signedOut.add(id);
     if (!(await this.#purge(id))) return false;
     this.#signedOut.delete(id);
