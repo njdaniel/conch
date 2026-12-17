@@ -291,6 +291,9 @@ func (f *fakePages) create(w http.ResponseWriter, r *http.Request) {
 		fakeResult(w, testDeployment(newID, "active"))
 	case "failed deployment":
 		fakeResult(w, testDeployment(newID, "failure"))
+	case "invalid create response":
+		f.activate()
+		_, _ = io.WriteString(w, "invalid JSON")
 	default:
 		f.activate()
 		fakeResult(w, testDeployment(newID, "success"))

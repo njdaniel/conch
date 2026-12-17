@@ -20,6 +20,12 @@ const (
 	signatureSuffix = ".sigs"
 )
 
+// Feed freshness limits from docs/design/desktop-updates.md §3.4 step 4 and §3.5.
+const (
+	maxFeedFutureSkew = 5 * time.Minute
+	maxFeedLifetime   = 45 * 24 * time.Hour
+)
+
 type signedFeed struct {
 	data, sigs []byte
 	issuedAt   string
@@ -109,12 +115,22 @@ func readBundle(dir string, keys map[string]ed25519.PublicKey, now time.Time) (m
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		// The schema has already checked the exact timestamp format.
+		issued, err := time.Parse(time.RFC3339, feed.IssuedAt)
+		if err != nil {
+			return nil, err
+		}
 		expires, err := time.Parse(time.RFC3339, feed.ExpiresAt)
 		if err != nil {
 			return nil, err
 		}
 		if !now.Before(expires) {
 			return nil, fmt.Errorf("%s: feed is expired", name)
+		}
+		if issued.After(now.Add(maxFeedFutureSkew)) {
+			return nil, fmt.Errorf("%s: feed issued_at is more than %d minutes ahead of the current time", name, maxFeedFutureSkew/time.Minute)
+		}
+		if expires.Sub(issued) > maxFeedLifetime {
+			return nil, fmt.Errorf("%s: feed lifetime exceeds %d days", name, maxFeedLifetime/(24*time.Hour))
 		}
 		feeds[name] = signedFeed{data: data, sigs: sigs, issuedAt: feed.IssuedAt, expiresAt: expires}
 	}

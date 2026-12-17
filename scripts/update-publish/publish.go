@@ -24,7 +24,7 @@ func publish(ctx context.Context, pages *pagesClient, host, dir string, keys map
 	if err != nil {
 		return err
 	}
-	if err := verifyLiveTree(ctx, &pages.http, host, feeds, keys, previous.previous != ""); err != nil {
+	if err := verifyLiveTree(ctx, &pages.http, host, feeds, keys, previous.previous != "", now); err != nil {
 		return err
 	}
 	manifest, headers, err := pages.stageAssets(ctx, feeds)
@@ -49,12 +49,12 @@ func publish(ctx context.Context, pages *pagesClient, host, dir string, keys map
 	if previousID == "" {
 		previousID = "none"
 	}
-	if err := report(out, pages, "Previous deployment: %s\n", previousID); err != nil {
+	if err := report(out, pages, "Previous deployment (audit only): %s\n", previousID); err != nil {
 		return err
 	}
 	created, err := pages.create(ctx, current.branch, manifest, headers)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w. Deployment state is unknown. Check the live feeds. Re-running with the same bundle is safe", err)
 	}
 	if err := report(out, pages, "Created deployment: %s\n", created.ID); err != nil {
 		return err
@@ -80,7 +80,7 @@ func report(out io.Writer, pages *pagesClient, format string, args ...any) error
 	return err
 }
 
-func verifyLiveTree(ctx context.Context, client *http.Client, host string, feeds map[string]signedFeed, keys map[string]ed25519.PublicKey, hasPrevious bool) error {
+func verifyLiveTree(ctx context.Context, client *http.Client, host string, feeds map[string]signedFeed, keys map[string]ed25519.PublicKey, hasPrevious bool, now func() time.Time) error {
 	// A deployment replaces the entire site. Check the absent paths too so
 	// publishing a partial bundle cannot erase the live timestamp baseline.
 	haveLiveFeed := false
@@ -103,13 +103,16 @@ func verifyLiveTree(ctx context.Context, client *http.Client, host string, feeds
 		if err != nil {
 			return fmt.Errorf("%s: invalid live feed: %w", name, err)
 		}
+		// The canonical UTC timestamps sort chronologically.
+		if verified.IssuedAt > now().Add(maxFeedFutureSkew).UTC().Format(time.RFC3339) {
+			return fmt.Errorf("%s: live feed issued_at is more than %d minutes in the future", name, maxFeedFutureSkew/time.Minute)
+		}
 		haveLiveFeed = true
 		candidate, ok := feeds[name]
 		if !ok {
 			return fmt.Errorf("%s: live feed is missing from the bundle", name)
 		}
-		// The canonical UTC timestamps sort chronologically. An expired live
-		// feed still provides the baseline for publishing its replacement.
+		// An expired live feed still provides the baseline for its replacement.
 		if candidate.issuedAt < verified.IssuedAt {
 			return fmt.Errorf("%s: bundle issued_at is older than the live feed", name)
 		}

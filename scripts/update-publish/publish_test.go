@@ -142,12 +142,37 @@ func TestPublishRefusesBeforeStaging(t *testing.T) {
 			data := bytes.Replace(f.live[linuxFeed], []byte("2027-01-17"), []byte("2026-12-18"), 1)
 			f.setBundle(t, linuxFeed, data, f.key)
 		}},
+		{"future bundle feed", "issued_at is more than 5 minutes ahead", func(t *testing.T, f *fixture) {
+			data := bytes.Replace(f.bundle[linuxFeed], []byte("2026-12-18T12:00:00Z"), []byte("2026-12-18T12:05:01Z"), 1)
+			f.setBundle(t, linuxFeed, data, f.key)
+		}},
+		{"overlong bundle feed", "lifetime exceeds 45 days", func(t *testing.T, f *fixture) {
+			data := bytes.Replace(f.bundle[linuxFeed], []byte("2027-01-17T12:00:00Z"), []byte("2027-02-01T12:00:01Z"), 1)
+			f.setBundle(t, linuxFeed, data, f.key)
+		}},
 		{"older than live", "older than the live feed", func(t *testing.T, f *fixture) {
 			data := bytes.Replace(f.bundle[linuxFeed], []byte("2026-12-18"), []byte("2026-12-16"), 1)
 			f.setBundle(t, linuxFeed, data, f.key)
 		}},
 		{"same time different bytes", "differ at the same issued_at", func(t *testing.T, f *fixture) {
 			f.setLive(t, linuxFeed, append(slices.Clone(f.bundle[linuxFeed]), '\n'))
+		}},
+		{"future live feed", "live feed issued_at is more than 5 minutes in the future", func(t *testing.T, f *fixture) {
+			// Sign a live feed dated past the 5-minute skew, then restore the
+			// bundle so only the live check can refuse.
+			original := slices.Clone(f.bundle[linuxFeed])
+			data := bytes.Replace(original, []byte("2026-12-18T12:00:00Z"), []byte("2026-12-18T12:05:01Z"), 1)
+			f.setBundle(t, linuxFeed, data, f.key)
+			f.setLive(t, linuxFeed, data)
+			f.setBundle(t, linuxFeed, original, f.key)
+		}},
+		{"live feed within the clock skew", "bundle issued_at is older than the live feed", func(t *testing.T, f *fixture) {
+			// A live feed up to 5 minutes ahead is accepted as the baseline.
+			original := slices.Clone(f.bundle[linuxFeed])
+			data := bytes.Replace(original, []byte("2026-12-18T12:00:00Z"), []byte("2026-12-18T12:04:00Z"), 1)
+			f.setBundle(t, linuxFeed, data, f.key)
+			f.setLive(t, linuxFeed, data)
+			f.setBundle(t, linuxFeed, original, f.key)
 		}},
 		{"invalid live signature", "invalid live feed", func(_ *testing.T, f *fixture) {
 			f.live[linuxFeed+signatureSuffix] = f.bundle[linuxFeed+signatureSuffix]
@@ -247,7 +272,7 @@ func TestPublishSuccess(t *testing.T) {
 			if got := fake.apiCalls(); !slices.Equal(got, calls) {
 				t.Errorf("API calls = %v, want %v", got, calls)
 			}
-			for _, want := range []string{"Previous deployment: " + previous, "Created deployment: " + newID,
+			for _, want := range []string{"Previous deployment (audit only): " + previous, "Created deployment: " + newID,
 				linuxFeed + " issued_at=2026-12-18T12:00:00Z", windowsFeed + " issued_at=2026-12-18T12:00:00Z"} {
 				if !strings.Contains(out.String(), want+"\n") {
 					t.Errorf("output missing %q", want)
@@ -274,6 +299,7 @@ func TestPublishFailure(t *testing.T) {
 		{"stale bytes", "live bytes differ", true},
 		{"missing headers", "lacks application/json or nosniff", true},
 		{"failed deployment", "did not finish successfully", true},
+		{"invalid create response", "Deployment state is unknown. Check the live feeds. Re-running with the same bundle is safe", true},
 		{"API error", "Pages API returned HTTP 400", false},
 		{"API error envelope", "Pages API reported failure", false},
 		{"API redirect", "Pages API returned HTTP 307", false},
