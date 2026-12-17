@@ -336,7 +336,7 @@ describe('with a server active', () => {
   it('says when the server could not confirm a sign-out', async () => {
     install({ profiles: () => Promise.resolve(view({ ...active, notice: 'revocation-unsent' })) });
     render(<DesktopShell>{child}</DesktopShell>);
-    expect((await screen.findByRole('banner', { name: 'Server' })).textContent).toMatch(/cannot prove the sign-in was ended there/);
+    expect((await screen.findByRole('banner', { name: 'Server' })).textContent).toMatch(/may still be active there\. To end it, .*Settings → Your sign-ins and choose End this sign-in/);
   });
 
   it('names the server and tells users how to end a saved sign-in', async () => {

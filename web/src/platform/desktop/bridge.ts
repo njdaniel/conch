@@ -175,6 +175,10 @@ export interface ProfilesView {
   // force (issue #2077): true unless they turned it off. It is kept only where
   // storage is protected, and never for an operator.
   readonly keep: boolean;
+  // Whether the person turned that choice off, for this window or earlier
+  // for its profile this run (issue #3002): the form reads it from here, so
+  // it outlasts the form. Absent from a main older than that: not declined.
+  readonly declined?: boolean;
   // Where the help for staying signed in is, for this platform; null where
   // there is none yet. Main names it; the page only links it.
   readonly keepHelp: string | null;

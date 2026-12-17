@@ -145,7 +145,10 @@ export const noticeLines: Readonly<Record<Exclude<ProfileNotice, 'legacy-not-end
   'account-mismatch':
     'That sign-in is for a different account than the one this saved server belongs to, so it was not kept. To use another account, add the server again as a new entry.',
   'revocation-unconfirmed': 'Signed out on this computer. The server did not confirm that it ended that sign-in.',
-  'revocation-unsent': 'Signed out on this computer. The server could not be reached, so the app cannot prove the sign-in was ended there; it was forgotten here.',
+  // Also shown when a saved sign-in was written over or deleted without the
+  // server being told (issue #3002), so it says how to end it there.
+  'revocation-unsent':
+    'A sign-in was forgotten on this computer, but the server could not be told, so it may still be active there. To end it, sign in to this server with the same account, open Settings → Your sign-ins and choose End this sign-in.',
   'teardown-slow': 'Something that was using the old sign-in did not stop in time. It was left behind, and the new server was started without it.',
 };
 
