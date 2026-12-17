@@ -14,27 +14,43 @@
 | Report | Issue | State at synthesis time | Snapshot (SHA-256 prefix of the file read) |
 | --- | --- | --- | --- |
 | [Fluxer](fluxer-competitive-analysis.md) | #3013 | Merged on `main` | `b159c2e4f605` |
-| [Stoat](stoat-competitive-analysis.md) | #2140 | Not merged or pushed; read from its working copy | `a077118b0450` |
-| [Sharkord](sharkord-competitive-analysis.md) | #3015 | Not merged or pushed; read from its working copy | `c487874b438a` |
-| [Backspace](backspace-competitive-analysis.md) | #3014 | Not merged or pushed; read from its working copy | `5269fb80e638` |
-| [Discord](discord-competitive-analysis.md) | #2142 | Not merged or pushed; read from its working copy | `5ba5a07071d1` |
-| [TeamSpeak](teamspeak-competitive-analysis.md) | #2143 | Not merged or pushed; read from its working copy | `1304a6b724d9` |
-| [Mumble](mumble-competitive-analysis.md) | #2144 | Not merged or pushed; read from its working copy | `c253245ecee5` |
-| [Matrix and Element](matrix-competitive-analysis.md) | #2145 | Not merged or pushed; read from its working copy | `c32b3a30e8b5` |
+| [Stoat](stoat-competitive-analysis.md) | #2140 | Open PR #3061; file matches its head | `a077118b0450` |
+| [Sharkord](sharkord-competitive-analysis.md) | #3015 | Open PR #3069; file matches its head | `c487874b438a` |
+| [Backspace](backspace-competitive-analysis.md) | #3014 | Open PR #3067; file matches its head | `5269fb80e638` |
+| [Discord](discord-competitive-analysis.md) | #2142 | Open PR #3059; file matches its head | `5ba5a07071d1` |
+| [TeamSpeak](teamspeak-competitive-analysis.md) | #2143 | Open PR #3063; file matches its head | `1304a6b724d9` |
+| [Mumble](mumble-competitive-analysis.md) | #2144 | Open PR #3060; file matches its head | `c253245ecee5` |
+| [Matrix and Element](matrix-competitive-analysis.md) | #2145 | Open PR #3065 (head `1d8a64dc`) | `409935939b18` |
 
-The seven unmerged reports were read on 2026-12-17 at about 16:40 UTC. Their links below
-resolve once each branch merges. If a report changes before it merges, re-check the cells
-that cite it against the new text; the hash above identifies the version used here.
+The seven unmerged reports were first read on 2026-12-17 at about 16:40 UTC; all seven are
+now open PRs, and the hashes above are the files at those PR heads. Only Matrix changed since
+the first read (four MSC lines that no cell here cites). Their links below resolve once each PR
+merges. If a report changes again before it merges, re-check the cells that cite it; the hash
+identifies the version used here.
 
 **Conch baseline.** Released: `v0.1.0-alpha.32` (`b1084dd6`, [changelog](../../CHANGELOG.md#010-alpha32---2026-12-15),
 [README](../../README.md#what-you-can-use)). Main: `7fff976c` (2026-12-17), the pin used by
 seven of the eight reports. The Fluxer report pins main `8019e687` for desk research, and its
 run 1 measured a `main` build at `76d302e5` stamped for the benchmark, not a tagged release.
-Conch cells below use the released state unless they say "main" or "planned".
+Conch cells below use the released state unless they say "main" or "planned". Every Conch
+**meas** cell comes from that `main` build.
 
 **Independent verification: none yet.** No technical claim in the eight reports or in this
 synthesis has had the independent (Codex or equivalent) verification #3016 requires. Cells
 carry each report's own claim and evidence type.
+
+**What the report reviews could not verify.** Each report PR has had a spot-check review. These
+sources could not be fetched or rendered, so the figures from them stay **unverified** here
+until someone re-reads them by hand:
+
+- *Discord (#3059):* the support.discord.com pages (Go Live help, Nitro FAQ, Boost FAQ, file
+  limits): the 720p30 base, boost thresholds and voice caps, file tiers and the Classic ceiling.
+  They feed the area 1 Discord note and conflicts 5 and 9.
+- *TeamSpeak (#3063):* the support pages behind the TS3 licence and Communities prices and the
+  free 32-slot TS3 tier (the report's T9a, T10, T11). They feed the area 8 TeamSpeak cell. The
+  TS6 beta's 32-slot licence was verified and is a different figure.
+- *Matrix (#3065):* element.io pricing (S47) and the 40,000-staff case study (S58), which both
+  render client-side. They feed the area 8 Matrix cell and note.
 
 ## Workstream 1: evidence schema
 
@@ -132,13 +148,13 @@ area notes below the table.
 | Area | Conch | Fluxer | Stoat | Sharkord | Backspace | Discord | TeamSpeak | Mumble | Matrix/Element |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 1 Voice & streaming | S doc / Pv doc / Pv doc [§][c-use] | S doc / S doc / S doc [§][fx-m] | S doc / S doc / ? doc [§][st-v] | S doc / S doc / S doc [§][sh-m] | S doc / S doc / S doc [§][bs-m] | S doc / S doc / S doc † [§][dc-m] | S doc (TS3) / Pv doc (TS6) / Pv doc (TS6) [§][ts-m] | S doc / ? doc / Un doc [§][mu-m] | S doc / ? doc / S doc (some platforms) [§][mx-m] |
-| 2 Auth & sessions | S doc (operator) / Un doc / S doc + meas [§][fx-b9] | S doc / S doc / S doc + obs [§][fx-a] | S doc / ? / Pl doc [§][st-m] | n/c / n/c / S doc [§][sh-id] | ? / ? / S doc [§][bs-m] | S doc / S doc / S doc [§][dc-m] | Pv doc (TS6) / ? / S doc [§][ts-m] | ? / ? / S doc [§][mu-m] | S doc (via IdP) / ? / S doc (Android) [§][mx-m] |
+| 2 Auth & sessions | S doc (operator) / Pl doc (#3035) / S doc + meas (main build) [§][fx-b9] | S doc / S doc / S doc + obs (B10, one instance) [§][fx-a] | S doc / ? / S doc (same-origin); cross-instance Pl doc [§][st-m] | n/c / n/c / S doc [§][sh-id] | ? / ? / S doc [§][bs-m] | S doc / S doc / S doc [§][dc-m] | Pv doc (TS6) / ? / S doc [§][ts-m] | ? / ? / S doc [§][mu-m] | S doc (via IdP) / ? / S doc (Android) [§][mx-m] |
 | 3 Mobile & background | Pv doc / S doc (browser) / Pv doc [§][c-use] | S doc / ? / S doc [§][fx-sr] | Pv doc / ? / S doc [§][st-m] | Pl doc / ? / ? [§][sh-m] | Pl doc / ? / ? [§][bs-m] | S doc / ? / S doc [§][dc-m] | S doc (TS3 only) / ? / ? [§][ts-m] | S doc (third-party) / ? / ? [§][mu-m] | S doc / ? / S doc [§][mx-m] |
 | 4 Permissions & moderation | S doc / S doc / S doc [§][c-use] | S doc / S doc / n/c [§][fx-a] | S doc / S doc / S doc [§][st-m] | S doc / S doc / ? [§][sh-m] | S doc / S doc / n/c [§][bs-m] | S doc / S doc / S doc [§][dc-m] | S doc / S doc / ? [§][ts-m] | S doc / S doc / ? [§][mu-m] | S doc / S doc / S doc (Pro) [§][mx-m] |
-| 5 Federation & privacy | Un doc / Un doc / operator doc [§][c-trust] | Pl doc / Pl doc / operator (inf) [§][fx-sr] | Un doc / ? / operator doc [§][st-m] | ? / Un doc / operator doc [§][sh-m] | S doc / ? / receiving servers doc [§][bs-fed] | N/A / S doc (media) / vendor doc [§][dc-arch] | ? / Pv doc (TS6 chat) / ? [§][ts-m] | ? / Un doc / operator doc [§][mu-m] | S doc / S doc / servers see metadata doc [§][mx-e2ee] |
+| 5 Federation & privacy | Un doc ([charter][c-charter]) / Un doc / operator doc [§][c-trust] | Pl doc / Pl doc / operator (inf) [§][fx-sr] | Un doc / ? / operator doc [§][st-m] | ? / Un doc / operator doc [§][sh-m] | S doc / ? / receiving servers doc [§][bs-fed] | N/A / S doc (media) / vendor doc [§][dc-arch] | ? / Pv doc (TS6 chat) / ? [§][ts-m] | ? / Un doc / operator doc [§][mu-m] | S doc / S doc / servers see metadata doc [§][mx-e2ee] |
 | 6 Bots, AI & MCP | S doc / S doc / S doc [§][c-use] | S doc / ? doc / Un doc [§][fx-a] | S doc / ? / ? [§][st-m] | S doc / ? / ? [§][sh-plug] | ? / ? / ? [§][bs-m] | S doc / ? / Pv doc [§][dc-m] | S doc / ? / ? [§][ts-m] | S doc / ? † / ? [§][mu-biz] | S doc / ? / ? [§][mx-m] |
-| 7 Hosting & ops | 1 process doc / S doc / Pl doc / meas [§][fx-b1] | supervisor bundle doc / S doc / S doc / meas [§][fx-b1] | multi-service doc / ? / ? / not run [§][st-ops] | 1 binary + worker doc / S doc / S doc / not run [§][sh-ops] | 1 process + opt. SFU doc / S doc / S doc / not run [§][bs-ops] | N/A / N/A / S doc / N/A [§][dc-m] | 1 binary doc / S doc / ? / not run [§][ts-arch] | 1 process doc / S doc / S doc / not run [§][mu-arch] | multi-service doc / S doc / S doc / not run [§][mx-rtc] |
-| 8 Business model (all doc) | AGPL-3.0 / none (Cloud undecided) / none [§][c-use] | AGPL / per-user hosted tier / registrations (doc) [§][fx-sum] | AGPL / donations, ? / ? [§][st-ops] | MIT / ? / ? [§][sh-m] | AGPL + commercial licence / negotiated / opt-in instance count (doc) [§][bs-adopt] | proprietary / subscriptions, boosts / DAU (doc) [§][dc-biz] | proprietary / slot licences, hosted plans / store install band (doc) [§][ts-price] | BSD-3 / none upstream / ? [§][mu-biz] | AGPL or commercial / enterprise tiers, no public price / case study (doc) [§][mx-biz] |
+| 7 Hosting & ops | 1 process + opt. LiveKit doc / S doc / Pl doc / meas (main build) [§][fx-b1] | supervisor bundle doc / S doc / S doc / meas [§][fx-b1] | multi-service doc / ? / ? / not run [§][st-ops] | 1 binary + worker doc / S doc / S doc / not run [§][sh-ops] | 1 process + opt. SFU doc / S doc / S doc / not run [§][bs-ops] | N/A / N/A / S doc / N/A [§][dc-m] | 1 binary doc / S doc / ? / not run [§][ts-arch] | 1 process doc / S doc / S doc / not run [§][mu-arch] | multi-service doc / S doc / S doc / not run [§][mx-rtc] |
+| 8 Business model (all doc) | AGPL-3.0 / none (Cloud undecided) / none [§][c-use] | AGPL / per-user hosted tier / registrations (doc) [§][fx-sum] | AGPL / donations, ? / ? [§][st-ops] | MIT / ? / ? [§][sh-m] | AGPL + commercial licence / negotiated / opt-in instance count (doc) [§][bs-adopt] | proprietary / subscriptions, boosts / DAU (doc) [§][dc-biz] | proprietary / slot licences, hosted plans (doc, unverified) / store install band (doc) [§][ts-price] | BSD-3 / none upstream / ? [§][mu-biz] | AGPL or commercial / enterprise tiers, no public price (doc, unverified) / case study (doc, unverified) [§][mx-biz] |
 
 † marks a cell whose report records conflicting or scope-changing evidence; see the notes.
 
@@ -177,18 +193,23 @@ area notes below the table.
 **2 Authentication and session persistence.**
 
 - *Conch:* operator TOTP and kept desktop sign-ins with step-up are released; optional member
-  MFA is planned (#2989); OIDC is planned (#24); passkeys are deferred in the onboarding
-  decision (ADR-009, per the Discord report) and have no issue. Run 1 measured a `main` build:
+  MFA is planned (#2989); OIDC is planned (#24); passkeys were deferred in the onboarding
+  decision (ADR-009, per the Discord report) and are now planned in #3035, with its design
+  (#3057) and ADR-025 (Proposed, #3058) open as PRs. Run 1 measured a `main` build:
   10 of 10 servers restored without a password in five restarts, switch latency median
   1,232 ms (p95 1,315 ms), no cross-server leak, and B10 passed 20/20
   ([B9][fx-b9], [B10][fx-b10]). Packaged desktop accepts only its matching server release.
 - *Fluxer:* TOTP, WebAuthn, backup codes and OIDC are in source; the desktop keeps up to 1,024
-  accounts on independent instances. B10 observed: the sign-in survived every keyring
-  scenario, which shows it does not depend on the keyring; whether tokens are encrypted at
+  accounts on independent instances (doc; Fluxer's B9 was not run). B10 observed with **one
+  instance**: the sign-in survived every keyring scenario, which shows it does not depend on the keyring; whether tokens are encrypted at
   rest is **not verified**.
-- *Stoat:* multiple accounts are same-origin; cross-instance switching is an open PR.
+- *Stoat:* same-origin multiple accounts shipped in web v0.17.0; cross-instance switching is
+  an open PR.
 - *Sharkord:* per-server Electron partitions, auto-login on by default, optional OIDC; MFA is
-  not covered by the report; OS-vault protection is unknown ([identity][sh-id]).
+  not covered by the report; OS-vault protection is unknown ([identity][sh-id]). One install
+  hosts one community: several communities per install is **Un doc** (Sharkord FAQ, "One
+  instance is one server", per the #3069 review; the report at its current head still says
+  unknown). The desktop aggregates separate installs.
 - *Backspace:* sessions are 30-day JWTs; remote accounts are origin-bound tokens in client
   local storage; MFA, WebAuthn and SSO are unknown.
 - *Discord:* up to five accounts in the desktop switcher; ten independent instances is N/A.
@@ -244,7 +265,9 @@ must include Conch's LiveKit process for voice.
 **8 Business model.** Figures are vendor statements of different kinds and are not
 comparable: Fluxer "over one million cumulative registrations"; Discord "more than 90 million
 daily active users as of Q2 2026"; TeamSpeak's TS3 Android "1M+ installs" store band; Backspace
-84 opt-in reporting instances and 5,587 cumulative downloads; Matrix a 40,000-staff case study.
+84 opt-in reporting instances and 5,587 cumulative downloads; Matrix a 40,000-staff case study
+(**unverified**: the #3065 review could not render S58, nor the S47 pricing page behind the
+Matrix tier cell). TeamSpeak's TS3 and Communities prices are likewise unverified (#3063).
 No report found revenue, retention or profitability for any product. Conch Core is free
 AGPL with no per-user paywall (#1817); Conch Cloud is an undecided optional direction.
 
@@ -277,9 +300,10 @@ These are kept visible rather than reconciled.
    seed of 256 bytes and a 64 KiB attachment a minute; Stoat seeds 1,000 messages in each of
    ten channels and a 1 MiB attachment; TeamSpeak adds 25-user and 10-user rows because the
    TS6 beta licence caps at 32 slots and uses a 10 MiB attachment; Mumble uses 1/10/49 fan-outs.
-7. **Passkeys: two recommendations disagree.** Fluxer R6 proposes a new issue for native
-   passkeys after #2989. Matrix R9 recommends delegating MFA and passkeys to an identity
-   provider through OIDC (#24) before any native mechanism.
+7. **Passkeys: a design question for #3035.** The issue Fluxer R6 asked for exists (#3035,
+   design #3057, ADR-025 Proposed #3058). Matrix R9 recommends delegating MFA and passkeys to an
+   identity provider through OIDC (#24) before any native mechanism. Which comes first is for
+   #3035's design review to settle.
 8. **Webhooks.** Fluxer R11 proposes a new issue for Discord/Slack-style incoming webhooks;
    #3036 already covers it (Sharkord and Discord reports cite it). No new issue is needed.
 9. **Discord's own sources conflict** on Linux share audio (June help vs November engineering)
@@ -289,8 +313,9 @@ These are kept visible rather than reconciled.
     (about 50 Community / 200 Pro in 2026; 500 on one VPS in 2025) are inconsistent with each
     other and are not used.
 11. **Conch's released share settings are described differently.** Backspace says selectable
-    through 1440p; the README says 1440p needs a server with v3 share quality and lists 720p,
-    1080p and Source up to 4K. Use the README.
+    through 1440p; the README lists 720p, 1080p and Source (up to 4K) at 15, 30 or 60 fps, with
+    480p and 1440p only on a server with v3 share quality, and a default of Source at 60 fps.
+    Use the README.
 12. **Cited issues that are now closed.** Stoat cites #2632, #2557 and #1498 as live
     dependencies, Mumble cites #2638 and Discord #2910; all are closed. Their acceptance may
     be met or folded elsewhere; check before reusing them as dependencies.
@@ -314,8 +339,10 @@ COSMIC and KDE Wayland machines for B8.
 
 **Placeholder: #2141 benchmark run.** A cross-competitor run under #2141 was in progress at
 synthesis time (claimed on 2026-12-17, evidence folders reserved for Stoat, Sharkord, Mumble,
-Matrix and Backspace). **No result from it is included here.** Cells marked "#2141 pending"
-are to be filled from that run's committed evidence only.
+Matrix and Backspace). **No result from it is included here.** Its claim does not list which
+cases it covers, so no cell is pre-marked: any "not run" cell in the Stoat, Sharkord, Backspace,
+Mumble and Matrix columns (and the matching Conch control cells) may be replaced, from that
+run's committed evidence only, once its case list is confirmed.
 
 ### Cases by product
 
@@ -324,7 +351,7 @@ are to be filled from that run's committed evidence only.
 
 | Case | Conch | Fluxer | Stoat | Sharkord | Backspace | Discord | TeamSpeak | Mumble | Matrix |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| B1 cold start, idle | run 1 (main build) | run 1 | not run; #2141 pending; + chat-only and release-skew lanes | not run; #2141 pending; + no-call row still contains the worker | not run; #2141 pending | server N/A (SaaS); client only | not run; voice intrinsic, no chat-only variant | not run; #2141 pending | not run; #2141 pending; + variants a–d (RTC, MAS, workers) |
+| B1 cold start, idle | run 1 (main build) | run 1 | not run; + chat-only and release-skew lanes | not run; + no-call row still contains the worker | not run | server N/A (SaaS); client only | not run; voice intrinsic, no chat-only variant | not run | not run; + variants a–d (RTC, MAS, workers) |
 | B2 chat load | not run | not run | not run; + no-access subscriber | not run | not run | 50-user load N/A (provider terms); manual low-rate lane | not run; 50-user row N/A on 32-slot licence; + 25/5 and 10/2 rows | not run; history/search/files N/A upstream | not run |
 | B3 disk, egress | not run | not run | not run | not run | not run | server N/A; client bytes only | not run | not run | not run |
 | B4 restart, upgrade | not run | not run | not run; + restore from snapshot | not run; + v0.0.33 → v0.0.34 | not run; + v1.11.0 → v1.12.0 | server N/A | not run; no TS3 → TS6 path (excluded by vendor) | not run; 1.6 RC schema separate | not run |
@@ -396,7 +423,7 @@ roadmap: that needs the benchmarks and Nick's approval.
 | O13 | Translation and captions with disclosure and consent; spoken translation later | differentiator | 4 of 8 (DC 13, TS 14, MU 14, MX R15) | #2501, #784, #785, #786, #2502 |
 | O14 | Community export, restore and migration as one portability acceptance | gap | 4 of 8 (ST 13, DC 12, TS 11, MX R6) | #3017 |
 | O15 | Cost optional Cloud from measured COGS; keep Core free of per-user paywalls; supporter pass idea | intentional difference and owner decision | 8 of 8 (FX R12, ST 15, SH commercial, BS 6, DC 14, TS 12, MU 13, MX R14) | #1817 |
-| O16 | MFA and passkeys: native WebAuthn (Fluxer) or through an OIDC provider first (Matrix) — conflicting | gap, approach disputed | 2 of 8 (FX R6, MX R9) | #2989, #24; passkeys: no issue |
+| O16 | MFA and passkeys: native WebAuthn (Fluxer) or through an OIDC provider first (Matrix) — a design question for #3035 | gap, approach disputed | 2 of 8 (FX R6, MX R9) | #2989, #24, #3035 (design #3057, ADR-025 #3058) |
 | O17 | Audit attachment authorisation on every read and cache path, including DMs, nets, whispers and removals | gap (security) | 1 of 8 (MX R3) | #2265, #2013 |
 | O18 | Verified-device onboarding: session names, device trust and revocation | gap | 1 of 8 (MX R7) | #2257, #2989, #2888, #24 |
 | O19 | Diagnostics that separate write acknowledgement, delivery, search indexing and media return | benchmark deficit | 1 of 8 (DC 10) | #3016 |
@@ -409,39 +436,44 @@ roadmap: that needs the benchmarks and Nick's approval.
 
 Report abbreviations: FX Fluxer, ST Stoat, SH Sharkord, BS Backspace, DC Discord, TS TeamSpeak,
 MU Mumble, MX Matrix. Numbers are each report's own rank or R-number ([FX][fx-o], [ST][st-o],
-[SH][sh-o], [BS][bs-o], [DC][dc-o], [TS][ts-o], [MU][mu-o], [MX][mx-o]).
+[SH][sh-o], [BS][bs-o], [DC][dc-o], [TS][ts-o], [MU][mu-o], [MX][mx-o]). Four counts include a
+loose mapping: MX R8 in O7, DC 10 in O8 (also counted in O19), BS 8 in O10 and ST 13 in O14.
+Without them the counts are 6, 6, 3 and 3 of 8; no class changes.
 
 **What the register shows (inferred).** O1–O6 are named by all eight reports and all map to
 existing alpha.33-path issues; none is a new feature track. No report recommends a media-stack
-replacement, native federation or native E2EE now. The only proposed new issues are passkeys
-(disputed, O16) and an E2EE research issue (O23); the webhook proposal is already #3036.
+replacement, native federation or native E2EE now. The only proposed new issue is an E2EE
+research issue (O23); the passkey proposal is already #3035 and the webhook proposal #3036.
 
 ## What's missing before the final synthesis
 
 1. **Seven reports are not merged.** Merge or update Stoat, Sharkord, Backspace, Discord,
    TeamSpeak, Mumble and Matrix, then re-check every cell against the merged text and hash.
-2. **Independent verification.** None yet. #3016 requires Codex or equivalent verification of
+2. **Unverified sources.** Re-read by hand the Discord support pages, the TeamSpeak price pages
+   and Matrix S47 and S58 (see [Inputs and pins](#inputs-and-pins)).
+3. **Independent verification.** None yet. #3016 requires Codex or equivalent verification of
    technical claims and comparable metrics before anything is final.
-3. **Benchmarks.** Only run 1 (Fluxer and Conch: B1, B9 partly, B10) exists, on one contended
+4. **Benchmarks.** Only run 1 (Fluxer and Conch: B1, B9 partly, B10) exists, on one contended
    host and a `main` build. The #2141 run is pending. B2–B8, B11 and B12 are not run for any
    product; Conch's inactive-server notification (B9) and Fluxer's B9 are not run.
-4. **A release-pinned Conch re-run** (alpha.32 or alpha.33), so Conch numbers describe a release.
-5. **Protocol harmonisation approval:** extension IDs, B8 metric definition, impairment
+5. **A release-pinned Conch re-run** (alpha.32 or alpha.33), so Conch numbers describe a release.
+6. **Protocol harmonisation approval:** extension IDs, B8 metric definition, impairment
    placement, B7 first cell and B2 fixture, with owner sign-off before pooling results.
-6. **Hardware and access:** physical COSMIC and KDE Plasma Wayland machines, Windows 11,
+7. **Hardware and access:** physical COSMIC and KDE Plasma Wayland machines, Windows 11,
    an RTX 4090 and an AMD/Intel VA-API system, Android phones with and without Google services,
    and an iPhone through testers. Provider-terms clearance for any Discord or TeamSpeak lane.
-7. **Unknowns that could change the ranking:** Fluxer token protection at rest; current Element
+8. **Unknowns that could change the ranking:** Fluxer token protection at rest; current Element
    PTT; Wayland PTT on COSMIC for every competitor; delivered (not advertised) share quality;
    lock-screen mic behaviour on every mobile client; TS6 effective permission precedence.
-8. **Issue hygiene:** confirm the closed issues cited as dependencies (conflict 12) and decide
-   whether passkeys and the E2EE study become issues (owner decisions).
-9. **Workstreams 4–6:** positioning and go-to-market, the phased roadmap proposal and the owner
+9. **Issue hygiene:** confirm the closed issues cited as dependencies (conflict 12) and decide
+   whether the E2EE study (O23) becomes an issue (owner decision).
+10. **Workstreams 4–6:** positioning and go-to-market, the phased roadmap proposal and the owner
    decision register are not started, by design.
-10. **Licence reviews** for any reuse idea, per each report's licence section.
+11. **Licence reviews** for any reuse idea, per each report's licence section.
 
 [c-use]: ../../README.md#what-you-can-use
 [c-trust]: ../../README.md#trust-and-security
+[c-charter]: ../adr/ADR-000-charter.md
 [fx-a]: fluxer-competitive-analysis.md#architecture-map
 [fx-sr]: fluxer-competitive-analysis.md#shipped-versus-roadmap
 [fx-m]: fluxer-competitive-analysis.md#workstream-2-product-matrix
