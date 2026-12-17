@@ -145,7 +145,9 @@ func sealKeyFile(priv ed25519.PrivateKey, passphrase []byte) ([]byte, error) {
 		return nil, errors.New("key file: cipher setup failed")
 	}
 	header := out[:keyFileHeaderLen]
-	return aead.Seal(out, out[offNonce:offPublic], priv.Seed(), header), nil
+	seed := priv.Seed() // a copy, wiped below
+	defer clear(seed)
+	return aead.Seal(out, out[offNonce:offPublic], seed, header), nil
 }
 
 // openKeyFile decrypts a key file. On success the caller owns the returned

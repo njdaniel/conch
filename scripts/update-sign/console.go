@@ -25,7 +25,9 @@ type console struct {
 // newline is buffered away from the next read. The caller wipes the result
 // when it is a secret.
 func (c console) readLine() ([]byte, error) {
-	var line []byte
+	// Preallocated to the cap, so growing never leaves a partial copy of a
+	// passphrase behind in an abandoned array.
+	line := make([]byte, 0, consoleMaxLine)
 	b := make([]byte, 1)
 	for {
 		n, err := c.in.Read(b)

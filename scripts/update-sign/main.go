@@ -17,7 +17,7 @@
 //
 // # Usage
 //
-//	update-sign sign --ledger DIR --key FILE [--key FILE] --out DIR BUNDLE
+//	update-sign sign --ledger DIR --key FILE [--key FILE] --out DIR [--new-feed] BUNDLE
 //	update-sign sign --ledger DIR --key FILE [--key FILE] --out DIR --refresh CHANNEL
 //	update-sign --refresh CHANNEL --ledger DIR --key FILE --out DIR
 //	update-sign keygen --name NAME --out DIR
@@ -58,21 +58,31 @@
 //
 // The ledger directory (--ledger) holds, per feed, the last signed outputs
 // themselves at their published paths: v1/desktop/<channel>/<platform>.json
-// and .json.sigs. Each is verified with schema.VerifyAndParseUpdateFeedV1
-// against the committed keys before use; a feed that fails, one file without
-// the other, or a symlink is refused, so where the ledger is stored does not
-// matter. issued_at is the clock's time, whole seconds, strictly after the
-// ledger's; if the clock is not ahead of the ledger, the ledger's plus one
-// second, with a warning. expires_at is issued_at plus 30 days (the clients'
-// maximum is 45). A new release's tag must be in the channel's grammar and
-// newer than the ledger's newest; it goes first and the ledger's releases
-// follow, at most 8 in all. --refresh re-signs every ledger feed of a
-// channel with the same releases and fresh times.
+// and .json.sigs, and beside them <platform>.json.tag, the newest tag the
+// feed has ever listed. Each feed is verified with
+// schema.VerifyAndParseUpdateFeedV1 against the committed keys before use;
+// a feed that fails, one file without the other, a malformed tag file or a
+// symlink is refused. So a forged ledger is refused, but a rolled-back or
+// deleted one is not: an older, validly signed pair lowers the tag and
+// issued_at floors. A feed with no ledger floor (no entry, or no release
+// and no tag file) is started only with --new-feed.
 //
-// Before any passphrase is asked, it shows the tag, channel, app, helper
-// and Debian versions, every asset's name, SHA-256 and size, the times it
-// chose, and the SHA-256 of checksums.txt, then waits for the tag (or
-// "refresh CHANNEL") to be typed. Anything else signs nothing.
+// issued_at is the clock's time, whole seconds, strictly after the
+// ledger's; if the clock is not ahead of the ledger, the ledger's plus one
+// second, with a warning, and a refusal if that is more than 5 minutes ahead
+// of the clock (clients and update-publish refuse such a feed, and signing
+// it would freeze the channel). expires_at is issued_at plus 30 days (the
+// clients' maximum is 45). A new release's tag must be in the channel's
+// grammar and newer than the ledger's floor; it goes first and the ledger's
+// releases follow, at most 8 in all. --refresh re-signs every ledger feed of
+// a channel with the same releases and fresh times.
+//
+// Before any passphrase is asked, it shows this computer's clock, the tag,
+// channel, app, helper and Debian versions, every asset's name, SHA-256 and
+// size, the times it chose, and the SHA-256s of checksums.txt and
+// release-evidence.json (both compared on the phone with the release page),
+// then waits for the tag (or "refresh CHANNEL") to be typed. Anything else
+// signs nothing.
 //
 // # The key file (format version 1)
 //
@@ -155,7 +165,7 @@ func main() {
 }
 
 const usage = `usage:
-  update-sign sign --ledger DIR --key FILE [--key FILE] --out DIR (BUNDLE | --refresh CHANNEL)
+  update-sign sign --ledger DIR --key FILE [--key FILE] --out DIR [--new-feed] (BUNDLE | --refresh CHANNEL)
   update-sign keygen --name NAME --out DIR
   update-sign prove --key FILE [--out DIR]`
 

@@ -151,7 +151,11 @@ func seedLedger(t *testing.T, ledgerDir string, platform schema.UpdatePlatform, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := (ledger{root: ledgerDir}).write(schema.UpdateChannelAlpha, platform, data, sigs); err != nil {
+	highWater := ""
+	if len(tags) > 0 {
+		highWater = tags[0]
+	}
+	if err := (ledger{root: ledgerDir}).write(schema.UpdateChannelAlpha, platform, data, sigs, highWater); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -179,6 +183,7 @@ type fixture struct {
 	root, bundle, ledger, out string
 	keysDir, work             string
 	tag                       string
+	newFeed                   bool // pass --new-feed
 	manifest                  schema.UpdateManifestV1
 	checksums                 []byte
 	evidence                  []byte
@@ -310,6 +315,9 @@ func (f *fixture) env(out *bytes.Buffer, input string, trusted map[string]ed2551
 func (f *fixture) sign(keys ...ed25519.PrivateKey) (string, error) {
 	f.t.Helper()
 	args := []string{"sign", "--ledger", f.ledger, "--out", f.out}
+	if f.newFeed {
+		args = append(args, "--new-feed")
+	}
 	input := f.tag + "\n"
 	for _, k := range keys {
 		args = append(args, "--key", writeKeyFile(f.t, f.keysDir, k))
@@ -319,6 +327,19 @@ func (f *fixture) sign(keys ...ed25519.PrivateKey) (string, error) {
 	var out bytes.Buffer
 	err := run(args, f.env(&out, input, trustedOf(keyA, keyB)))
 	return out.String(), err
+}
+
+// feedFiles is tree without the ledger's high-water tag files: what the
+// signed output and the ledger hold in common.
+func feedFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := tree(t, dir)
+	for name := range files {
+		if strings.HasSuffix(name, ".tag") {
+			delete(files, name)
+		}
+	}
+	return files
 }
 
 // tree returns every regular file under dir, by relative path.

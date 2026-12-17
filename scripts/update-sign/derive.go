@@ -33,12 +33,18 @@ type plan struct {
 	bytes    []byte
 	dropped  []string // older tags the cap removed
 	warnings []string
+	// highWater is the newest tag ever signed into this feed, which the
+	// ledger keeps beside it ("" when the feed has never listed a release).
+	highWater string
 }
 
 // chooseTimes sets issued_at from update-sign's own clock, ignoring any
 // bundle: strictly after the ledger's issued_at, or, when the clock is not
-// ahead of the ledger, the ledger's plus one second with a warning.
-// expires_at is issued_at plus feedLifetime.
+// ahead of the ledger, the ledger's plus one second with a warning. It
+// refuses when that would put issued_at more than clientFutureSkew ahead of
+// the clock: clients and update-publish refuse such a feed, and signing it
+// would raise the ledger's floor and freeze the channel until real time
+// catches up. expires_at is issued_at plus feedLifetime.
 func chooseTimes(now time.Time, prior *schema.UpdateFeedV1) (issued, expires string, warnings []string, err error) {
 	at := now.UTC().Truncate(time.Second)
 	if prior != nil {
@@ -48,12 +54,12 @@ func chooseTimes(now time.Time, prior *schema.UpdateFeedV1) (issued, expires str
 		}
 		if !at.After(last) {
 			next := last.Add(time.Second)
+			if next.Sub(at) > clientFutureSkew {
+				return "", "", nil, fmt.Errorf("this computer's clock (%s) is more than %s behind the ledger's issued_at (%s): the clock or the ledger is wrong. Nothing was signed; a feed issued at %s would be refused by clients and update-publish",
+					at.Format(timeLayout), clientFutureSkew, prior.IssuedAt, next.Format(timeLayout))
+			}
 			warnings = append(warnings, fmt.Sprintf("WARNING: this computer's clock (%s) is not after the ledger's issued_at (%s); using %s instead",
 				at.Format(timeLayout), prior.IssuedAt, next.Format(timeLayout)))
-			if next.Sub(at) > clientFutureSkew {
-				warnings = append(warnings, fmt.Sprintf("WARNING: that is more than %s ahead of this clock: clients refuse the feed until their clocks reach %s. Check the clock before signing",
-					clientFutureSkew, next.Add(-clientFutureSkew).Format(timeLayout)))
-			}
 			at = next
 		}
 	}
@@ -68,9 +74,24 @@ func chooseTimes(now time.Time, prior *schema.UpdateFeedV1) (issued, expires str
 // release first, from the manifest (versions, servers, size), checksums.txt
 // (the asset's SHA-256) and release-evidence.json's own SHA-256; then the
 // ledger's releases, capped at schema.UpdateFeedMaxReleases. The tag must
-// be newer than the ledger's newest.
-func deriveReleaseFeed(rel release, p schema.UpdateManifestPlatformV1, prior *schema.UpdateFeedV1, now time.Time) (plan, error) {
-	pl := plan{platform: p.Platform, prior: prior}
+// be newer than the newest the feed has ever listed (the ledger entry's
+// high-water tag), even when the ledger's feed now lists no release. A feed
+// with no ledger entry, or one with no release and no high-water tag (so no
+// floor), is started only with --new-feed.
+func deriveReleaseFeed(rel release, p schema.UpdateManifestPlatformV1, prior ledgerEntry, newFeed bool, now time.Time) (plan, error) {
+	pl := plan{platform: p.Platform, prior: prior.feed, highWater: rel.tag}
+	floor := prior.floor()
+	switch {
+	case floor != "":
+		if schema.CompareUpdateTags(rel.tag, floor) <= 0 {
+			return pl, fmt.Errorf("%s: tag %s is not newer than the newest the ledger has signed, %s", p.Platform, rel.tag, floor)
+		}
+	case !newFeed:
+		return pl, fmt.Errorf("%s: the ledger has no %s %s feed, or none with a release: it gives no floor for the tag. If this really starts the feed, pass --new-feed; if the ledger was lost, restore it first", p.Platform, rel.channel, p.Platform)
+	default:
+		pl.warnings = append(pl.warnings, fmt.Sprintf("NOTE: --new-feed: the ledger has no earlier %s %s release; this starts the feed", rel.channel, p.Platform))
+	}
+	priorFeed := prior.feed
 	entry := schema.UpdateFeedReleaseV1{
 		Tag:                   rel.tag,
 		AppVersion:            p.AppVersion,
@@ -83,13 +104,8 @@ func deriveReleaseFeed(rel release, p schema.UpdateManifestPlatformV1, prior *sc
 		ReleaseEvidenceSHA256: rel.evidenceSHA256,
 	}
 	releases := []schema.UpdateFeedReleaseV1{entry}
-	if prior == nil {
-		pl.warnings = append(pl.warnings, fmt.Sprintf("NOTE: the ledger has no %s %s feed: this starts it", rel.channel, p.Platform))
-	} else {
-		if len(prior.Releases) > 0 && schema.CompareUpdateTags(rel.tag, prior.Releases[0].Tag) <= 0 {
-			return pl, fmt.Errorf("%s: tag %s is not newer than the ledger's newest, %s", p.Platform, rel.tag, prior.Releases[0].Tag)
-		}
-		releases = append(releases, prior.Releases...)
+	if priorFeed != nil {
+		releases = append(releases, priorFeed.Releases...)
 	}
 	if len(releases) > schema.UpdateFeedMaxReleases {
 		for _, r := range releases[schema.UpdateFeedMaxReleases:] {
@@ -101,8 +117,9 @@ func deriveReleaseFeed(rel release, p schema.UpdateManifestPlatformV1, prior *sc
 }
 
 // deriveRefreshFeed re-signs a ledger feed unchanged but for fresh times.
-func deriveRefreshFeed(channel schema.UpdateChannel, platform schema.UpdatePlatform, prior *schema.UpdateFeedV1, now time.Time) (plan, error) {
-	return finishPlan(plan{platform: platform, prior: prior}, channel, prior.Releases, now)
+// Its high-water tag is kept.
+func deriveRefreshFeed(channel schema.UpdateChannel, platform schema.UpdatePlatform, prior ledgerEntry, now time.Time) (plan, error) {
+	return finishPlan(plan{platform: platform, prior: prior.feed, highWater: prior.floor()}, channel, prior.feed.Releases, now)
 }
 
 func finishPlan(pl plan, channel schema.UpdateChannel, releases []schema.UpdateFeedReleaseV1, now time.Time) (plan, error) {

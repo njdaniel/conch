@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -99,6 +100,7 @@ func cmdSign(args []string, e env) error {
 	ledgerDir := flags.String("ledger", "", "the ledger directory (required)")
 	outDir := flags.String("out", "", "the signed bundle directory to create; must not exist (required)")
 	refresh := flags.String("refresh", "", "re-sign every ledger feed of this channel with fresh times; no bundle")
+	newFeed := flags.Bool("new-feed", false, "allow starting a feed the ledger has no release for (the first signing into a channel)")
 	var keyPaths stringList
 	flags.Var(&keyPaths, "key", "an encrypted update key file; repeat to sign with several (rotation)")
 	pos, err := parseInterleaved(flags, args)
@@ -106,7 +108,7 @@ func cmdSign(args []string, e env) error {
 		return err
 	}
 	if *ledgerDir == "" || *outDir == "" || (*refresh == "") == (len(pos) == 0) || len(pos) > 1 {
-		return errors.New("usage: update-sign sign --ledger DIR --key FILE [--key FILE] --out DIR (BUNDLE | --refresh CHANNEL)")
+		return errors.New("usage: update-sign sign --ledger DIR --key FILE [--key FILE] --out DIR [--new-feed] (BUNDLE | --refresh CHANNEL)")
 	}
 
 	trusted, err := e.trusted()
@@ -127,6 +129,7 @@ func cmdSign(args []string, e env) error {
 		return err
 	}
 	led := ledger{root: *ledgerDir, trusted: trusted}
+	now := e.now()
 
 	var (
 		channel schema.UpdateChannel
@@ -144,10 +147,10 @@ func cmdSign(args []string, e env) error {
 			if err != nil {
 				return err
 			}
-			if prior == nil {
+			if prior.feed == nil {
 				continue
 			}
-			pl, err := deriveRefreshFeed(channel, p, prior, e.now())
+			pl, err := deriveRefreshFeed(channel, p, prior, now)
 			if err != nil {
 				return err
 			}
@@ -156,7 +159,7 @@ func cmdSign(args []string, e env) error {
 		if len(plans) == 0 {
 			return fmt.Errorf("the ledger has no %s feed to refresh", channel)
 		}
-		screen = refreshScreen(channel, plans)
+		screen = refreshScreen(channel, plans, now)
 		want = "refresh " + string(channel)
 	} else {
 		priv, err := newPrivateDir(e.tempDir)
@@ -178,7 +181,7 @@ func cmdSign(args []string, e env) error {
 			if err != nil {
 				return err
 			}
-			pl, err := deriveReleaseFeed(rel, p, prior, e.now())
+			pl, err := deriveReleaseFeed(rel, p, prior, *newFeed, now)
 			if err != nil {
 				return err
 			}
@@ -188,7 +191,7 @@ func cmdSign(args []string, e env) error {
 		if err != nil {
 			return err
 		}
-		screen = releaseScreen(rel, plans, preview)
+		screen = releaseScreen(rel, plans, preview, now)
 		want = rel.tag
 	}
 	screen = append(screen, keysScreen(files)...)
@@ -222,7 +225,7 @@ func cmdSign(args []string, e env) error {
 		return err
 	}
 	for i, pl := range plans {
-		if err := led.write(channel, pl.platform, pl.bytes, sigs[i]); err != nil {
+		if err := led.write(channel, pl.platform, pl.bytes, sigs[i], pl.highWater); err != nil {
 			return fmt.Errorf("signed into %s, but the ledger update failed (copy %s's v1/ tree into the ledger before the next run): %w", *outDir, *outDir, err)
 		}
 	}
@@ -263,9 +266,11 @@ func platforms() []schema.UpdatePlatform {
 // releaseScreen is what Nick reads before he types the confirmation and the
 // passphrase: the tag, channel, every version, asset, SHA-256 and size, the
 // times update-sign chose, and the SHA-256 of checksums.txt.
-func releaseScreen(rel release, plans []plan, preview []string) []string {
+func releaseScreen(rel release, plans []plan, preview []string, now time.Time) []string {
 	s := []string{
 		"update-sign: sign a release into a channel (this is the promotion)",
+		"",
+		clockLine(now),
 		"",
 		"  Tag:      " + rel.tag,
 		"  Channel:  " + string(rel.channel),
@@ -273,7 +278,9 @@ func releaseScreen(rel release, plans []plan, preview []string) []string {
 		"  SHA-256 of checksums.txt:",
 		"    " + rel.checksumsSHA256,
 		"    Compare it, on your phone, with candidate_sha256 on the release page.",
-		"  SHA-256 of release-evidence.json: " + rel.evidenceSHA256,
+		"  SHA-256 of release-evidence.json:",
+		"    " + rel.evidenceSHA256,
+		"    Compare it too, with release-evidence.json's digest on the release page.",
 	}
 	for _, pl := range plans {
 		r := pl.feed.Releases[0]
@@ -300,9 +307,11 @@ func releaseScreen(rel release, plans []plan, preview []string) []string {
 	return s
 }
 
-func refreshScreen(channel schema.UpdateChannel, plans []plan) []string {
+func refreshScreen(channel schema.UpdateChannel, plans []plan, now time.Time) []string {
 	s := []string{
 		"update-sign: re-sign the " + string(channel) + " feeds unchanged, with fresh times (--refresh)",
+		"",
+		clockLine(now),
 	}
 	for _, pl := range plans {
 		s = append(s, "", "  Feed "+feedName(pl))
@@ -310,6 +319,13 @@ func refreshScreen(channel schema.UpdateChannel, plans []plan) []string {
 		s = append(s, timeLines(pl)...)
 	}
 	return s
+}
+
+// clockLine shows the clock every time field comes from. update-sign cannot
+// tell a clock that runs ahead when the ledger gives no floor, so Nick checks
+// it against his phone.
+func clockLine(now time.Time) string {
+	return "  This computer's clock: " + now.UTC().Truncate(time.Second).Format(timeLayout) + "   (check it against your phone)"
 }
 
 func feedName(pl plan) string {

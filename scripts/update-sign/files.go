@@ -63,7 +63,7 @@ func readRegular(root string, rel []string, max int) ([]byte, error) {
 	if info.Size() > int64(max) {
 		return nil, fmt.Errorf("%s is larger than %d bytes", path, max)
 	}
-	f, err := os.Open(path) // #nosec G304 -- Lstat above refused anything but a regular file; SameFile below refuses a swap.
+	f, err := openInput(path) // Lstat above refused anything but a regular file; SameFile below refuses a swap.
 	if err != nil {
 		return nil, err
 	}

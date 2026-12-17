@@ -22,6 +22,7 @@ const linux, windows = schema.UpdatePlatformLinuxX64, schema.UpdatePlatformWindo
 func TestSignRelease(t *testing.T) {
 	heavy(t)
 	f := newFixture(t, bundleSpec{})
+	f.newFeed = true // windows-x64 has no ledger entry
 	seedLedger(t, f.ledger, linux, alphaTags(31, 32), "2026-12-01T00:00:00Z", keyA)
 	screen, err := f.sign(keyA)
 	if err != nil {
@@ -63,7 +64,8 @@ func TestSignRelease(t *testing.T) {
 	for _, want := range []string{
 		"Tag:      " + f.tag, "Channel:  alpha", sha256Hex(f.checksums), "candidate_sha256",
 		"2026-12-20T10:00:00Z", "2027-01-19T10:00:00Z", "123456798 bytes", "0.1.0~alpha.33",
-		"this starts it", "preview: none",
+		"--new-feed: the ledger has no earlier alpha windows-x64 release", "preview: none",
+		"This computer's clock: 2026-12-20T10:00:00Z", sha256Hex(f.evidence), "release-evidence.json's digest on the release page",
 	} {
 		if !strings.Contains(screen, want) {
 			t.Errorf("confirmation screen lacks %q:\n%s", want, screen)
@@ -72,10 +74,16 @@ func TestSignRelease(t *testing.T) {
 	if strings.Contains(screen, testPassphrase) {
 		t.Error("the screen shows the passphrase")
 	}
-	// The ledger now holds exactly the signed output.
-	out, led := tree(t, f.out), tree(t, f.ledger)
+	// The ledger now holds exactly the signed output, and the new tag as
+	// each feed's high-water tag.
+	out, led := tree(t, f.out), feedFiles(t, f.ledger)
 	if !maps.Equal(out, led) || len(out) != 4 {
 		t.Errorf("ledger %v != output %v", keysOf(led), keysOf(out))
+	}
+	for _, p := range []string{"linux-x64", "windows-x64"} {
+		if got := tree(t, f.ledger)[filepath.Join("v1", "desktop", "alpha", p+".json.tag")]; got != f.tag+"\n" {
+			t.Errorf("%s high-water tag = %q", p, got)
+		}
 	}
 	// The private working directory is gone.
 	if entries, _ := os.ReadDir(f.work); len(entries) != 0 {
@@ -324,14 +332,15 @@ func TestDerivationRefused(t *testing.T) {
 		}, "BUNDLE is not one line"},
 		{"tag not newer than the ledger's newest", func(f *fixture) {
 			seedLedger(t, f.ledger, linux, alphaTags(33, 33), "2026-12-01T00:00:00Z", keyA)
-		}, "is not newer than the ledger's newest"},
+		}, "is not newer than the newest the ledger has signed"},
 		{"tag older than the ledger's newest", func(f *fixture) {
 			seedLedger(t, f.ledger, windows, alphaTags(34, 34), "2026-12-01T00:00:00Z", keyA)
-		}, "is not newer than the ledger's newest"},
+		}, "is not newer than the newest the ledger has signed"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t, bundleSpec{})
+			f.newFeed = true // windows-x64 has no ledger entry
 			seedLedger(t, f.ledger, linux, alphaTags(32, 32), "2026-12-01T00:00:00Z", keyA)
 			tc.mutate(f)
 			ledgerBefore := tree(t, f.ledger)
@@ -422,17 +431,22 @@ func TestLedgerRefused(t *testing.T) {
 }
 
 // TestChooseTimes: issued_at is strictly after the ledger's; a clock at or
-// behind it gives the ledger's plus one second and a warning.
+// up to 5 minutes behind it gives the ledger's plus one second and a
+// warning; further behind is refused, since clients and update-publish
+// refuse an issued_at more than 5 minutes ahead of their clocks.
 func TestChooseTimes(t *testing.T) {
 	cases := []struct {
 		name, ledger, issued, expires string
 		warnings                      int
+		wantErr                       string
 	}{
-		{"no ledger", "", "2026-12-20T10:00:00Z", "2027-01-19T10:00:00Z", 0},
-		{"clock ahead", "2026-12-20T09:59:59Z", "2026-12-20T10:00:00Z", "2027-01-19T10:00:00Z", 0},
-		{"clock equal", "2026-12-20T10:00:00Z", "2026-12-20T10:00:01Z", "2027-01-19T10:00:01Z", 1},
-		{"clock behind", "2026-12-20T10:03:00Z", "2026-12-20T10:03:01Z", "2027-01-19T10:03:01Z", 1},
-		{"clock far behind", "2027-03-01T00:00:00Z", "2027-03-01T00:00:01Z", "2027-03-31T00:00:01Z", 2},
+		{"no ledger", "", "2026-12-20T10:00:00Z", "2027-01-19T10:00:00Z", 0, ""},
+		{"clock ahead", "2026-12-20T09:59:59Z", "2026-12-20T10:00:00Z", "2027-01-19T10:00:00Z", 0, ""},
+		{"clock equal", "2026-12-20T10:00:00Z", "2026-12-20T10:00:01Z", "2027-01-19T10:00:01Z", 1, ""},
+		{"clock behind", "2026-12-20T10:03:00Z", "2026-12-20T10:03:01Z", "2027-01-19T10:03:01Z", 1, ""},
+		{"clock exactly 5 minutes behind", "2026-12-20T10:04:59Z", "2026-12-20T10:05:00Z", "2027-01-19T10:05:00Z", 1, ""},
+		{"clock just over 5 minutes behind", "2026-12-20T10:05:00Z", "", "", 0, "the clock or the ledger is wrong"},
+		{"clock far behind", "2027-03-01T00:00:00Z", "", "", 0, "the clock or the ledger is wrong"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -441,6 +455,12 @@ func TestChooseTimes(t *testing.T) {
 				prior = &schema.UpdateFeedV1{IssuedAt: tc.ledger}
 			}
 			issued, expires, warnings, err := chooseTimes(testNow.Add(400_000_000), prior) // sub-second part is dropped
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || issued != "" {
+					t.Errorf("= %s %v; want a refusal %q", issued, err, tc.wantErr)
+				}
+				return
+			}
 			if err != nil || issued != tc.issued || expires != tc.expires || len(warnings) != tc.warnings {
 				t.Errorf("= %s %s %q %v; want %s %s, %d warnings", issued, expires, warnings, err, tc.issued, tc.expires, tc.warnings)
 			}
@@ -449,20 +469,40 @@ func TestChooseTimes(t *testing.T) {
 }
 
 // TestSignClockBehindLedger runs the whole command with a clock behind the
-// ledger.
+// ledger: a little behind signs at the ledger's plus one second with a
+// warning; more than 5 minutes behind signs nothing and leaves the ledger
+// as it was, so one run with a wrong clock cannot freeze the channel.
 func TestSignClockBehindLedger(t *testing.T) {
-	heavy(t)
-	f := newFixture(t, bundleSpec{platforms: []schema.UpdatePlatform{linux}})
-	seedLedger(t, f.ledger, linux, alphaTags(32, 32), "2026-12-20T11:00:00Z", keyA)
-	screen, err := f.sign(keyA)
-	if err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		name, ledger, issued, want string
+	}{
+		{"2 minutes behind", "2026-12-20T10:02:00Z", "2026-12-20T10:02:01Z", "WARNING: this computer's clock"},
+		{"an hour behind", "2026-12-20T11:00:00Z", "", "the clock or the ledger is wrong"},
 	}
-	if feed := readFeed(t, f.out, linux, trustedOf(keyA)); feed.IssuedAt != "2026-12-20T11:00:01Z" {
-		t.Errorf("issued_at = %s, want the ledger's plus 1 s", feed.IssuedAt)
-	}
-	if !strings.Contains(screen, "WARNING: this computer's clock") || !strings.Contains(screen, "clients refuse the feed") {
-		t.Errorf("no clock warning:\n%s", screen)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			heavy(t)
+			f := newFixture(t, bundleSpec{platforms: []schema.UpdatePlatform{linux}})
+			seedLedger(t, f.ledger, linux, alphaTags(32, 32), tc.ledger, keyA)
+			ledgerBefore := tree(t, f.ledger)
+			screen, err := f.sign(keyA)
+			if tc.issued == "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "Nothing was signed") {
+					t.Fatalf("err = %v, want %q", err, tc.want)
+				}
+				assertNothingSigned(t, f, ledgerBefore)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if feed := readFeed(t, f.out, linux, trustedOf(keyA)); feed.IssuedAt != tc.issued {
+				t.Errorf("issued_at = %s, want the ledger's plus 1 s", feed.IssuedAt)
+			}
+			if !strings.Contains(screen, tc.want) {
+				t.Errorf("no clock warning:\n%s", screen)
+			}
+		})
 	}
 }
 
@@ -521,8 +561,14 @@ func TestRefresh(t *testing.T) {
 					t.Errorf("%s issued_at = %s, was %s", p, feed.IssuedAt, old.IssuedAt)
 				}
 			}
-			if !maps.Equal(tree(t, f.out), tree(t, f.ledger)) {
+			if !maps.Equal(tree(t, f.out), feedFiles(t, f.ledger)) {
 				t.Error("the ledger does not hold the refreshed feeds")
+			}
+			if got := tree(t, f.ledger)[filepath.Join("v1", "desktop", "alpha", "linux-x64.json.tag")]; got != "v0.1.0-alpha.32\n" {
+				t.Errorf("refresh changed the high-water tag to %q", got)
+			}
+			if !strings.Contains(out.String(), "This computer's clock: 2026-12-20T10:00:00Z") {
+				t.Errorf("refresh screen lacks the clock:\n%s", out.String())
 			}
 		})
 	}
@@ -589,7 +635,7 @@ func TestDeclineOrFail(t *testing.T) {
 				trusted = trustedOf()
 			}
 			var out bytes.Buffer
-			err := run([]string{"sign", "--ledger", f.ledger, "--key", key, "--out", f.out, f.bundle}, f.env(&out, tc.input, trusted))
+			err := run([]string{"sign", "--ledger", f.ledger, "--key", key, "--out", f.out, "--new-feed", f.bundle}, f.env(&out, tc.input, trusted))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
