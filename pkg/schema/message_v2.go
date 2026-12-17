@@ -366,10 +366,21 @@ type PostMessageRequestV2 struct {
 	// posts a top-level message. A reply takes its root's audience, so a request
 	// that names both is refused by the server (issue #25).
 	ThreadRootID int64 `json:"thread_root_id,omitempty"`
+	// InReplyTo is the id of the message a profiled bot's post answers, its
+	// trigger (issue #2924, docs/design/server-chatbots.md §2.2(5)); zero
+	// (omitted) on every other post. The server binds the reply to the
+	// trigger's thread and audience and allows one per (bot, trigger).
+	// Additive: it is given together with BotRevision or not at all.
+	InReplyTo int64 `json:"in_reply_to,omitempty"`
+	// BotRevision is the bot profile revision the bot's worker validated its
+	// configuration against (BotProfileV1.Revision); a stale one is refused
+	// with bot_profile_changed. Zero (omitted) exactly when InReplyTo is.
+	BotRevision int64 `json:"bot_revision,omitempty"`
 }
 
 // Validate reports whether the request is structurally well-formed. Its
-// payload rules mirror MessageV2's. A present audience must satisfy
+// payload rules mirror MessageV2's. in_reply_to and bot_revision are
+// non-negative and come together or not at all. A present audience must satisfy
 // Audience.Validate: a known kind, a positive net_id, or 1 to
 // MaxAudiencePrincipals positive, distinct principal_ids in any order. A
 // request that names its author must also list someone else.
@@ -379,6 +390,9 @@ func (r PostMessageRequestV2) Validate() error {
 	}
 	if r.ThreadRootID < 0 {
 		return fmt.Errorf("schema: post message thread_root_id must not be negative, got %d", r.ThreadRootID)
+	}
+	if err := validateBotBinding("post message", r.InReplyTo, "in_reply_to", r.BotRevision); err != nil {
+		return err
 	}
 	if r.Body == "" {
 		return errors.New("schema: post message body is required")

@@ -37,7 +37,7 @@
 #      as web-e2e are outside the gate until
 #      P1.3 (#2369). Runs for other SHAs are never looked at.
 #   3. Right before merging, re-read the PR (open, base main, still labeled,
-#      approval-path authorization if needed, head unchanged) and main's tip
+#      Nick's authorization if needed, head unchanged) and main's tip
 #      (the head must still contain it; if main moved, update and wait again,
 #      at most 3 rounds). Only then run `gh pr merge --merge --match-head-commit SHA`.
 #      A PR merges only on an explicit "ok" verdict; an exhausted gh read
@@ -48,22 +48,23 @@
 # It never re-runs a job, workflow or check, anywhere.
 #
 # A PR that has ever carried `approval-path` is an approval-path PR.
-# Approval-path PRs are only reported as ready for Nick, nothing else done to
-# them, unless the PR number is given as
+# PRs that have ever carried `approval-path` or `merge/nick` are only reported
+# as ready for Nick, nothing else done to them, unless the PR number is given as
 # `--authorized N@SHA` (repeatable), N the PR and SHA the full 40-hex head
 # commit Nick reviewed. That records his explicit authorization of that head
 # (ADR-019 Decision 5): it holds for that head and for the update-branch merge
 # commit built on it, and for no other; the merge comment names it. Run the
-# script with --authorized only when he has said so. Immediately before such a
-# merge, the exact head must have a successful GitHub Actions dogfood-check;
-# missing, skipped, from another app or any other outcome refuses and unlabels
-# the PR, with a comment asking Nick to push a commit or re-run CI with the
-# approval-path label present.
+# script with --authorized only when he has said so. Immediately before an
+# approval-path merge, the exact head must have a successful GitHub Actions
+# dogfood-check. A missing, skipped, or otherwise unsuccessful run, or a run
+# from another app, refuses and unlabels the PR, with a comment asking Nick to
+# push a commit or re-run CI with the approval-path label present. PRs marked
+# only merge/nick use the regular queue checks.
 #
 # Options:
 #   --dry-run          print the plan; make no change (read-only gh calls only)
 #   --once             handle one PR (merged or failed), then exit; reported
-#                      approval-path PRs do not count
+#                      PRs awaiting Nick's authorization do not count
 #   --authorized N@SHA see above
 #   --timeout SECONDS  per-PR wait for checks (default 5400)
 #   CONCH_REPO         OWNER/REPO; default from `gh repo view`
@@ -79,6 +80,7 @@ set -euo pipefail
 
 LABEL=merge-queue
 AP_LABEL=approval-path
+NICK_LABEL=merge/nick
 # Keep GATE_EXCLUDED in sync with the constant in scripts/ci-gate-verdict-test.sh.
 # linux-voice-e2e reports without gating until it has run green ten
 # consecutive times on main (#2639); a follow-up PR moves it into the gate.
@@ -162,12 +164,12 @@ prs=$(gh_read pr list --repo "$repo" --base "$BASE" --label "$LABEL" --state ope
 "${JQ:-jq}" -e 'type == "array" and all(.[]; (.number | type == "number") and (.headRefOid | type == "string"))' <<<"$prs" >/dev/null || die "unexpected pr list output"
 
 # read_timeline N: sets the queue label time, latest push time, and whether
-# the PR ever carried approval-path from the same paginated read.
-timeline_label_time="" timeline_push_time="" timeline_ap=""
+# the PR ever carried approval-path or merge/nick from the same paginated read.
+timeline_label_time="" timeline_push_time="" timeline_ap="" timeline_nick=""
 read_timeline() {
     local n=$1 tl line
     tl=$(gh_read api --paginate "repos/$repo/issues/$n/timeline") || die "cannot read the timeline of #$n"
-    line=$("${JQ:-jq}" -ers --arg l "$LABEL" --arg ap "$AP_LABEL" '
+    line=$("${JQ:-jq}" -ers --arg l "$LABEL" --arg ap "$AP_LABEL" --arg nick "$NICK_LABEL" '
         if length == 0 then error("no timeline pages") else . end
         | [.[] | if type == "array" then .[] else error("bad timeline page") end
            | if (.event | type) != "string" then error("bad timeline event")
@@ -178,16 +180,18 @@ read_timeline() {
                      elif .event == "head_ref_force_pushed" then .created_at
                      else empty end] | max // "") as $pt
         | any($ev[]; .event == "labeled" and .label.name == $ap) as $ap_seen
-        | "\($lt)|\($pt)|\($ap_seen)"' <<<"$tl") || die "cannot parse the timeline of #$n"
-    IFS='|' read -r timeline_label_time timeline_push_time timeline_ap <<<"$line"
+        | any($ev[]; (.event | IN("labeled", "unlabeled")) and .label.name == $nick) as $nick_seen
+        | "\($lt)|\($pt)|\($ap_seen)|\($nick_seen)"' <<<"$tl") || die "cannot parse the timeline of #$n"
+    IFS='|' read -r timeline_label_time timeline_push_time timeline_ap timeline_nick <<<"$line"
     [[ -z $timeline_label_time ]] || is_time "$timeline_label_time" || die "unexpected label time for #$n: $timeline_label_time"
     [[ -z $timeline_push_time ]] || is_time "$timeline_push_time" || die "unexpected push time for #$n: $timeline_push_time"
     [[ $timeline_ap == true || $timeline_ap == false ]] || die "bad timeline approval-path flag for #$n"
+    [[ $timeline_nick == true || $timeline_nick == false ]] || die "bad timeline merge/nick flag for #$n"
 }
 
 # Per PR: when the label was last added and when the newest push happened (the
 # latest commit or force-push event). Queue order: oldest label first.
-declare -A label_time=() push_time=() list_head=() ap_seen=()
+declare -A label_time=() push_time=() list_head=() ap_seen=() nick_seen=()
 order=""
 for n in $("${JQ:-jq}" -r '.[].number' <<<"$prs"); do
     is_num "$n" || die "bad PR number in the list: $n"
@@ -198,6 +202,7 @@ for n in $("${JQ:-jq}" -r '.[].number' <<<"$prs"); do
     label_time[$n]=$timeline_label_time
     push_time[$n]=$timeline_push_time
     ap_seen[$n]=$timeline_ap
+    nick_seen[$n]=$timeline_nick
     order+="${timeline_label_time:-9999-12-31T00:00:00Z} $n"$'\n'
 done
 queue=$(printf '%s' "$order" | sort -k1,1 -k2,2n | cut -d' ' -f2) || die "cannot order the queue"
@@ -207,24 +212,31 @@ if [[ -z $queue ]]; then
     exit 0
 fi
 
-# view_pr N: sets v_state v_base v_head v_mq from the live PR and v_ap from
-# both the live label and the PR's history.
-v_state="" v_base="" v_head="" v_mq="" v_ap=""
+# view_pr N: sets v_state v_base v_head v_mq from the live PR and v_ap and
+# v_nick from both the live labels and the PR's history.
+v_state="" v_base="" v_head="" v_mq="" v_ap="" v_nick=""
 view_pr() {
     local raw line
     raw=$(gh_read pr view "$1" --repo "$repo" --json state,baseRefName,headRefOid,labels) || die "cannot read #$1"
-    line=$("${JQ:-jq}" -er --arg m "$LABEL" --arg a "$AP_LABEL" '
+    line=$("${JQ:-jq}" -er --arg m "$LABEL" --arg a "$AP_LABEL" --arg nick "$NICK_LABEL" '
         (.labels | if type == "array" then map(.name) else error("labels") end) as $l
-        | [.state, .baseRefName, .headRefOid, ($l | index($m) != null), ($l | index($a) != null)] | map(tostring) | join(" ")' <<<"$raw") || die "unexpected pr view output for #$1"
-    read -r v_state v_base v_head v_mq v_ap <<<"$line"
+        | [.state, .baseRefName, .headRefOid,
+           ($l | index($m) != null), ($l | index($a) != null), ($l | index($nick) != null)]
+        | map(tostring) | join(" ")' <<<"$raw") || die "unexpected pr view output for #$1"
+    read -r v_state v_base v_head v_mq v_ap v_nick <<<"$line"
     [[ $v_state =~ ^[A-Z]+$ ]] || die "bad state for #$1: $v_state"
     [[ $v_base =~ ^[A-Za-z0-9._/-]+$ ]] || die "bad base for #$1: $v_base"
     is_sha "$v_head" || die "bad head for #$1: $v_head"
     [[ $v_mq == true || $v_mq == false ]] || die "bad label flag for #$1"
     [[ $v_ap == true || $v_ap == false ]] || die "bad label flag for #$1"
+    [[ $v_nick == true || $v_nick == false ]] || die "bad label flag for #$1"
     if [[ $v_ap == true || ${ap_seen[$1]} == true ]]; then
         v_ap=true
         ap_seen[$1]=true
+    fi
+    if [[ $v_nick == true || ${nick_seen[$1]} == true ]]; then
+        v_nick=true
+        nick_seen[$1]=true
     fi
 }
 
@@ -307,7 +319,7 @@ check_verdict() {
 }
 
 # The verdict of a step: ok (go on), skip (leave the PR alone, quietly), fail
-# (comment, drop the label), report (approval-path PR for Nick). Functions
+# (comment, drop the label), report (PR needing Nick's authorization). Functions
 # below only ever set it; none returns a status the caller must remember to
 # test, so errexit stays on everywhere and a PR merges only when it is "ok".
 verdict="skip" reason=""
@@ -352,24 +364,36 @@ conclude() { # conclude N: act on a non-ok verdict
 }
 
 # recheck N SHA ORIGIN [final]: the live PR is still the one that was approved.
+# auth_label names the label requiring Nick's authorization, if any.
+auth_label=""
 recheck() {
     local n=$1 sha=$2 origin=$3
     verdict=skip
     view_pr "$n"
-    # If approval-path has not been seen, look for labels added and removed
-    # since the initial timeline read before allowing a merge.
+    # Look for either label added and removed since the initial timeline read.
+    # Once approval-path is known, its authorization and dogfood rules apply.
     if [[ ${4:-} == final && $v_ap == false ]]; then
         read_timeline "$n"
         v_ap=$timeline_ap
         ap_seen[$n]=$v_ap
+        if [[ $timeline_nick == true ]]; then
+            v_nick=true
+            nick_seen[$n]=true
+        fi
+    fi
+    auth_label=""
+    if [[ $v_ap == true ]]; then
+        auth_label=$AP_LABEL
+    elif [[ $v_nick == true ]]; then
+        auth_label=$NICK_LABEL
     fi
     if [[ $v_state != OPEN || $v_base != "$BASE" ]]; then
         reason="the PR is $v_state against $v_base, not open against $BASE."
     elif [[ $v_mq != true ]]; then
         reason="the $LABEL label is gone."
-    elif [[ $v_ap == true ]] && ! is_authorized "$n" "$origin"; then
+    elif [[ -n $auth_label ]] && ! is_authorized "$n" "$origin"; then
         verdict=report
-        reason="the PR carries $AP_LABEL or has carried it before and needs Nick's authorization at the reviewed head."
+        reason="the PR carries $auth_label or has carried it before and needs Nick's authorization at the reviewed head."
     elif [[ $v_head != "$sha" ]]; then
         verdict=fail
         reason="The head moved from ${sha:0:12} to ${v_head:0:12}; the tested commit is no longer the head."
@@ -482,18 +506,18 @@ fresh() {
     fi
 }
 
-report_ap() { # report_ap N SHA
+report_for_nick() { # report_for_nick N SHA
     local n=$1 sha=$2
     if ((dry)); then
-        say "#$n [dry-run] approval-path: would report only (needs Nick): $reason"
+        say "#$n [dry-run] $auth_label: would report only (needs Nick): $reason"
         return 0
     fi
     check_verdict "$sha" "$n"
     if [[ $cv == ok ]]; then
         get_behind "$n" "$sha"
-        say "#$n approval-path, READY FOR NICK: head ${sha:0:12}, all checks green, behind $BASE by $behind. Not merged. $reason"
+        say "#$n $auth_label, READY FOR NICK: head ${sha:0:12}, all checks green, behind $BASE by $behind. Not merged. $reason"
     else
-        say "#$n approval-path, NOT ready for Nick ($cv: $cv_detail). $reason"
+        say "#$n $auth_label, NOT ready for Nick ($cv: $cv_detail). $reason"
     fi
 }
 
@@ -506,19 +530,19 @@ process() {
     origin=$sha
     recheck "$n" "$sha" "$origin"
     if [[ $verdict == report ]]; then
-        report_ap "$n" "$v_head"
+        report_for_nick "$n" "$v_head"
         outcome=reported
         return 0
     fi
     if [[ $verdict != ok ]]; then conclude "$n"; outcome=failed; return 0; fi
-    if [[ $v_ap == false ]]; then
+    if [[ -z $auth_label ]]; then
         fresh "$n" "$sha"
         if [[ $verdict != ok ]]; then conclude "$n"; outcome=failed; return 0; fi
     fi
 
     if ((dry)); then
         get_behind "$n" "$sha"
-        say "#$n [dry-run] head ${sha:0:12}: $( ((behind > 0)) && echo "update from $BASE (behind $behind), then ")wait for all checks, then merge --match-head-commit$( [[ $v_ap == true ]] && echo " (approval-path, authorized by Nick at this head)")"
+        say "#$n [dry-run] head ${sha:0:12}: $( ((behind > 0)) && echo "update from $BASE (behind $behind), then ")wait for all checks, then merge --match-head-commit$( [[ -n $auth_label ]] && echo " ($auth_label, authorized by Nick at this head)")"
         outcome=merged
         return 0
     fi
@@ -563,8 +587,8 @@ process() {
     fi
     say "#$n merged at ${sha:0:12}"
     outcome=merged
-    if [[ $v_ap == true ]]; then
-        gh pr comment "$n" --repo "$repo" --body "merge-queue: merged ${sha:0:12} on green checks. This approval-path PR was merged on Nick's explicit authorization of that head (\`--authorized $n@$origin\`, ADR-019 Decision 5)." >/dev/null || die "merged #$n but cannot comment on it"
+    if [[ -n $auth_label ]]; then
+        gh pr comment "$n" --repo "$repo" --body "merge-queue: merged ${sha:0:12} on green checks. This $auth_label PR was merged on Nick's explicit authorization of that head (\`--authorized $n@$origin\`, ADR-019 Decision 5)." >/dev/null || die "merged #$n but cannot comment on it"
     fi
 }
 

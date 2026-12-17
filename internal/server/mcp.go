@@ -51,6 +51,12 @@ type mcpPostMessageInput struct {
 	// Attachments are images the message carries (issue #1798). The server
 	// uploads them and posts one message that attaches them, or does neither.
 	Attachments []mcpAttachmentInput `json:"attachments,omitempty" jsonschema:"optional images to post with the message, at most 4. Needs the manifest capability files.upload and the channel permission attach in this channel, besides what the post itself needs; without them the call is refused. Only image/png, image/jpeg and image/webp, each checked against its first bytes. The decoded sizes of all the items together may be at most the server's upload limit (10 MiB unless the operator changed it). All or nothing: if any item is refused, nothing is uploaded and nothing is posted. Cannot be combined with payload. Each file counts against the agent's upload budget (20 an hour unless the operator changed it)"`
+	// InReplyTo and BotRevision pin a server bot's reply to its trigger
+	// (issue #2924, docs/design/server-chatbots.md §2.2(5)); they are
+	// schema.PostMessageRequestV2's fields of the same names, as on the REST
+	// post.
+	InReplyTo   int64 `json:"in_reply_to,omitempty" jsonschema:"server bots only (an agent with a bot profile): the id of the message this post answers, its trigger. Give it together with bot_revision or not at all; other agents leave both out"`
+	BotRevision int64 `json:"bot_revision,omitempty" jsonschema:"server bots only: the bot profile revision the bot's configuration was checked against, from GET /v1/bots/me. Give it together with in_reply_to or not at all"`
 }
 
 type mcpReadChannelInput struct {
@@ -376,7 +382,10 @@ func (s *Server) postMessageMCP(ctx context.Context, scope *agentScope, in mcpPo
 			return schema.PostMessageResponseV2{}, &schema.Error{Code: "invalid_audience", Message: "a whisper needs at least one recipient other than the author"}
 		}
 	}
-	req := schema.PostMessageRequestV2{AuthorID: authorID, Body: in.Body, Payload: schemaPayload, Audience: audience, ThreadRootID: in.ThreadRootID}
+	req := schema.PostMessageRequestV2{
+		AuthorID: authorID, Body: in.Body, Payload: schemaPayload, Audience: audience, ThreadRootID: in.ThreadRootID,
+		InReplyTo: in.InReplyTo, BotRevision: in.BotRevision,
+	}
 	if err := req.Validate(); err != nil {
 		return schema.PostMessageResponseV2{}, &schema.Error{Code: "invalid_request", Message: err.Error()}
 	}
@@ -839,7 +848,7 @@ func (s *Server) addSessionTools(server *mcp.Server, identity mcpIdentity) {
 			}
 			return mcpText("ended session %d", in.SessionID), nil, nil
 		})
-	addAgentTool(s, server, identity, &mcp.Tool{Name: "start_run", Description: "Start a run: one piece of work in a channel, on one of the agent's own sessions, optionally answering one message there (message_id), with a one-line task and optionally a link (an https URL) to where the work can be followed. The people who can see that message, or the whole channel if there is none, see the run. Returns a conch.run.v1 document, in state queued."},
+	addAgentTool(s, server, identity, &mcp.Tool{Name: "start_run", Description: "Start a run: one piece of work in a channel, on one of the agent's own sessions, optionally answering one message there (message_id), with a one-line task and optionally a link (an https URL) to where the work can be followed. The people who can see that message, or the whole channel if there is none, see the run. A server bot (an agent with a bot profile) also gives bot_revision, its profile revision from GET /v1/bots/me, with message_id set to its trigger; other agents leave bot_revision out. Returns a conch.run.v1 document, in state queued."},
 		func(ctx context.Context, scope *agentScope, in mcpStartRunInput) (*mcp.CallToolResult, any, error) {
 			call, serr := scope.sessionCall(ctx)
 			if serr != nil {

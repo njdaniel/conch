@@ -104,6 +104,14 @@ export const MAX_TRANSLATION_REQUEST_ID_BYTES = 64;
 export const TRANSLATION_REQUEST_ID_PATTERN = '^[A-Za-z0-9_-]{1,64}$';
 export const MAX_TRANSLATION_NEVER_TRANSLATE = 64;
 export const LANGUAGE_TAG_PATTERN = '^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$';
+export const MAX_BOT_PERSONA_LENGTH = 500;
+export const MAX_BOT_RETENTION_LENGTH = 1000;
+export const MAX_BOT_MODEL_LENGTH = 128;
+export const MAX_BOT_CONTEXT_MESSAGES = 50;
+export const DEFAULT_BOT_CONTEXT_MESSAGES = 20;
+export const DEFAULT_BOT_CONTEXT_MAX_AGE_SECONDS = 86400;
+export const MAX_BOT_CONTEXT_MAX_AGE_SECONDS = 2592000;
+export const MAX_CHANNEL_BOT_OPT_INS = 64;
 export const UPDATE_FEED_VERSION = 1;
 export const UPDATE_FEED_MAX_BYTES = 65536;
 export const UPDATE_FEED_MAX_RELEASES = 8;
@@ -625,6 +633,8 @@ export interface PostMessageRequestV2 {
   payload?: Payload;
   audience?: Audience;
   thread_root_id?: number;
+  in_reply_to?: number;
+  bot_revision?: number;
 }
 
 export const postMessageRequestV2 = object<PostMessageRequestV2>({
@@ -633,6 +643,8 @@ export const postMessageRequestV2 = object<PostMessageRequestV2>({
   payload: optional(payload),
   audience: optional(audience),
   thread_root_id: optional(int),
+  in_reply_to: optional(int),
+  bot_revision: optional(int),
 });
 
 // schema.PostMessageResponseV2
@@ -7702,6 +7714,172 @@ export function translationResetV1(value: unknown, path = '$'): string[] {
   }
   return problems;
 }
+
+// schema.BotProviderAdapter: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownBotProviderAdapter is the known ones.
+export type KnownBotProviderAdapter = 'ollama' | 'openai_compatible' | 'anthropic' | 'gemini';
+export type BotProviderAdapter = KnownBotProviderAdapter | (string & {});
+
+export const botProviderAdapter = tolerant<KnownBotProviderAdapter>({
+  ollama: true,
+  openai_compatible: true,
+  anthropic: true,
+  gemini: true,
+});
+
+// schema.BotProviderLocality
+export type BotProviderLocality = 'self_hosted' | 'hosted';
+
+export const botProviderLocality = vocab<BotProviderLocality>({ self_hosted: true, hosted: true });
+
+// schema.BotTrigger
+export type BotTrigger = 'mention_or_reply' | 'all';
+
+export const botTrigger = vocab<BotTrigger>({ mention_or_reply: true, all: true });
+
+// schema.BotMemory
+export type BotMemory = 'none';
+
+export const botMemory = vocab<BotMemory>({ none: true });
+
+// schema.BotProfileV1
+export const botProfileV1Schema = 'conch.bot_profile.v1';
+
+export interface BotProfileV1 {
+  schema: typeof botProfileV1Schema;
+  principal_id: number;
+  enabled: boolean;
+  persona: string;
+  provider_adapter: BotProviderAdapter;
+  provider_endpoint: string;
+  provider_locality: BotProviderLocality;
+  provider_retention?: string;
+  model: string;
+  provider_id: string;
+  disclosure_version: number;
+  revision: number;
+  trigger: BotTrigger;
+  reply_to_agents: boolean;
+  context_messages: number;
+  context_max_age_seconds: number;
+  memory: BotMemory;
+  created_at: string;
+  updated_at: string;
+}
+
+export const botProfileV1 = object<BotProfileV1>({
+  schema: vocab<typeof botProfileV1Schema>({ [botProfileV1Schema]: true }),
+  principal_id: int,
+  enabled: bool,
+  persona: str,
+  provider_adapter: botProviderAdapter,
+  provider_endpoint: str,
+  provider_locality: botProviderLocality,
+  provider_retention: optional(str),
+  model: str,
+  provider_id: str,
+  disclosure_version: int,
+  revision: int,
+  trigger: botTrigger,
+  reply_to_agents: bool,
+  context_messages: int,
+  context_max_age_seconds: int,
+  memory: botMemory,
+  created_at: timestamp,
+  updated_at: timestamp,
+});
+
+// schema.PutBotProfileRequestV1
+export interface PutBotProfileRequestV1 {
+  enabled: boolean;
+  persona?: string;
+  provider_adapter: BotProviderAdapter;
+  provider_endpoint: string;
+  provider_locality: BotProviderLocality;
+  provider_retention?: string;
+  model: string;
+  trigger?: BotTrigger;
+  reply_to_agents?: boolean;
+  context_messages?: number;
+  context_max_age_seconds?: number;
+  memory?: BotMemory;
+}
+
+export const putBotProfileRequestV1 = object<PutBotProfileRequestV1>({
+  enabled: bool,
+  persona: optional(str),
+  provider_adapter: botProviderAdapter,
+  provider_endpoint: str,
+  provider_locality: botProviderLocality,
+  provider_retention: optional(str),
+  model: str,
+  trigger: optional(botTrigger),
+  reply_to_agents: optional(bool),
+  context_messages: optional(int),
+  context_max_age_seconds: optional(int),
+  memory: optional(botMemory),
+});
+
+// schema.ChannelBotsPolicy
+export type ChannelBotsPolicy = 'off' | 'self_hosted_only' | 'any';
+
+export const channelBotsPolicy = vocab<ChannelBotsPolicy>({
+  off: true,
+  self_hosted_only: true,
+  any: true,
+});
+
+// schema.BotHostedOptInV1
+export interface BotHostedOptInV1 {
+  bot_id: number;
+  provider_id: string;
+}
+
+export const botHostedOptInV1 = object<BotHostedOptInV1>({
+  bot_id: int,
+  provider_id: str,
+});
+
+// schema.ChannelBotPolicyV1
+export const channelBotPolicyV1Schema = 'conch.channel_bot_policy.v1';
+
+export interface ChannelBotPolicyV1 {
+  schema: typeof channelBotPolicyV1Schema;
+  channel_id: number;
+  bots: ChannelBotsPolicy;
+  always_on: boolean;
+  hosted_opt_ins?: BotHostedOptInV1[];
+}
+
+export const channelBotPolicyV1 = object<ChannelBotPolicyV1>({
+  schema: vocab<typeof channelBotPolicyV1Schema>({ [channelBotPolicyV1Schema]: true }),
+  channel_id: int,
+  bots: channelBotsPolicy,
+  always_on: bool,
+  hosted_opt_ins: optional(array(botHostedOptInV1)),
+});
+
+// schema.PutChannelBotPolicyRequestV1
+export interface PutChannelBotPolicyRequestV1 {
+  bots: ChannelBotsPolicy;
+  always_on?: boolean;
+  hosted_opt_ins?: BotHostedOptInV1[];
+}
+
+export const putChannelBotPolicyRequestV1 = object<PutChannelBotPolicyRequestV1>({
+  bots: channelBotsPolicy,
+  always_on: optional(bool),
+  hosted_opt_ins: optional(array(botHostedOptInV1)),
+});
+
+// schema.PutChannelBotPolicyResponseV1
+export interface PutChannelBotPolicyResponseV1 {
+  policy: ChannelBotPolicyV1;
+}
+
+export const putChannelBotPolicyResponseV1 = object<PutChannelBotPolicyResponseV1>({
+  policy: channelBotPolicyV1,
+});
 
 // schema.UpdateFeedType
 export type UpdateFeedType = 'conch-update-feed';

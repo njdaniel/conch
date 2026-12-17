@@ -289,15 +289,28 @@ type CreateRunRequestV1 struct {
 	Task string `json:"task"`
 	// Link is an optional https URL to the work.
 	Link string `json:"link,omitempty"`
+	// BotRevision is the bot profile revision a profiled bot's worker
+	// validated its configuration against (BotProfileV1.Revision; issue
+	// #2924, docs/design/server-chatbots.md §2.2(5)); a stale one is refused
+	// with bot_profile_changed. MessageID is then the bot's trigger, so it
+	// needs one. Zero (omitted) for every other run. Additive.
+	BotRevision int64 `json:"bot_revision,omitempty"`
 }
 
 // Validate reports whether the request is structurally well-formed: a
-// non-blank channel name, and exactly RunV1's rules for the message, task and
-// link. The name is not held to the display-name rule because names stored
-// before that rule existed keep working.
+// non-blank channel name, exactly RunV1's rules for the message, task and
+// link, and a bot_revision that is non-negative and given only with a
+// message_id. The name is not held to the display-name rule because names
+// stored before that rule existed keep working.
 func (r CreateRunRequestV1) Validate() error {
 	if strings.TrimSpace(r.Channel) == "" {
 		return errors.New("schema: run channel is required")
+	}
+	if r.BotRevision < 0 {
+		return fmt.Errorf("schema: run bot_revision must not be negative, got %d", r.BotRevision)
+	}
+	if r.BotRevision > 0 && r.MessageID <= 0 {
+		return errors.New("schema: run bot_revision needs the message_id of the bot's trigger")
 	}
 	return validateRunWork(r.MessageID, r.Task, r.Link)
 }

@@ -47,6 +47,8 @@ export const inviteAcceptLines: Readonly<Record<Extract<InviteAccept, { ok: fals
   'operator-window-only': 'Opening this invite on another server signs you out of your operator sign-in here. Choose again to confirm.',
 };
 
+const keyringRestartHelp = 'Quit Conch, unlock your keyring, and reopen Conch.';
+
 export function storageLine(storage: StorageStatus, platform: string): string {
   switch (storage.kind) {
     case 'protected':
@@ -64,7 +66,7 @@ export function storageLine(storage: StorageStatus, platform: string): string {
         case 'insecure-backend':
           return 'The system’s secret store here protects nothing (it uses a built-in password), so sign-ins are kept only until the app closes. You will sign in again next time.';
         case 'no-keyring':
-          return 'No system keyring is unlocked, so sign-ins are kept only until the app closes and you will sign in again each time Conch starts. Unlock or set up your keyring, then Retry.';
+          return `No system keyring is unlocked, so this run can keep sign-ins only until the app closes. ${keyringRestartHelp}`;
         case 'unknown-backend':
           return 'The app cannot tell that this computer’s secret store is a safe one, so sign-ins are kept only until the app closes. You will sign in again next time.';
         case 'unsafe-root':
@@ -75,7 +77,7 @@ export function storageLine(storage: StorageStatus, platform: string): string {
 
 // The desktop sign-in form's "Keep me signed in on this computer" choice
 // (issue #2077): its label, the status beside it for each storage state, the
-// operator rule and the help link.
+// operator rule, the help link and the text for a keyring restart.
 export const keepText = {
   label: 'Keep me signed in on this computer',
   member: 'This choice applies to member sign-ins.',
@@ -86,7 +88,8 @@ export const keepText = {
   checking: 'Checking whether this computer can keep your sign-in…',
   retry: 'Check again',
   restart: 'Quit Conch',
-  restartHelp: 'Unlock your keyring, then open Conch again.',
+  restartWarning: 'If you sign in now, your sign-in won’t be kept after Conch closes.',
+  restartHelp: keyringRestartHelp,
 };
 
 // keepLine is the status beside the choice, and says what will happen, never
@@ -138,11 +141,14 @@ export const noticeLines: Readonly<Record<Exclude<ProfileNotice, 'legacy-not-end
   'not-kept': 'Conch couldn’t save this sign-in to protected storage. It lasts only until the app closes.',
   'could-not-verify':
     'Conch couldn’t restore your saved sign-in. If you’ve unlocked your keyring or reconnected to the server, choose Check again.',
-  'restart-for-keyring': 'Conch couldn’t restore your saved sign-in.',
+  'restart-for-keyring': `Conch couldn’t restore your saved sign-in. ${keyringRestartHelp}`,
   'account-mismatch':
     'That sign-in is for a different account than the one this saved server belongs to, so it was not kept. To use another account, add the server again as a new entry.',
   'revocation-unconfirmed': 'Signed out on this computer. The server did not confirm that it ended that sign-in.',
-  'revocation-unsent': 'Signed out on this computer. The server could not be reached, so the app cannot prove the sign-in was ended there; it was forgotten here.',
+  // Also shown when a saved sign-in was written over or deleted without the
+  // server being told (issue #3002), so it says how to end it there.
+  'revocation-unsent':
+    'A sign-in was forgotten on this computer, but the server could not be told, so it may still be active there. To end it, sign in to this server with the same account, open Settings → Your sign-ins and choose End this sign-in.',
   'teardown-slow': 'Something that was using the old sign-in did not stop in time. It was left behind, and the new server was started without it.',
 };
 

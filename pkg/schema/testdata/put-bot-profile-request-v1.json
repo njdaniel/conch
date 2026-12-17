@@ -1,0 +1,7 @@
+{
+  "enabled": true,
+  "provider_adapter": "ollama",
+  "provider_endpoint": "HTTP://Ollama.Internal:11434",
+  "provider_locality": "self_hosted",
+  "model": "llama3.1:8b"
+}

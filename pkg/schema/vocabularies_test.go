@@ -287,6 +287,13 @@ var validators = map[string]func(string) bool{
 	"TranslationResetScope":  validOf[TranslationResetScope](),
 	"TranslationResetReason": validOf[TranslationResetReason](),
 
+	// Server chatbots (issue #2924).
+	"BotProviderAdapter":  validOf[BotProviderAdapter](),
+	"BotProviderLocality": validOf[BotProviderLocality](),
+	"BotTrigger":          validOf[BotTrigger](),
+	"BotMemory":           validOf[BotMemory](),
+	"ChannelBotsPolicy":   validOf[ChannelBotsPolicy](),
+
 	// Signed desktop updates (issue #2972).
 	"UpdateFeedType":           validOf[UpdateFeedType](),
 	"UpdateFeedSignaturesType": validOf[UpdateFeedSignaturesType](),

@@ -412,7 +412,8 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
     run = await start(userData, bus);
     const first = await addServer(run, server.origin);
     await signIn(first, server.member.name, server.member.password);
-    expect(vaultFiles(userData)).toHaveLength(1);
+    const sealed = vaultFiles(userData);
+    expect(sealed).toHaveLength(1);
     await quit(run);
     run = null;
 
@@ -421,13 +422,11 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
     const page = run.page;
     await expect(signInForm(page)).toBeVisible();
     await expect(keep(page)).not.toBeChecked();
-    await expect(bar(page)).toContainText(/couldn’t restore your saved sign-in|saved sign-in for this server could not be read/);
-    expect(vaultFiles(userData)).toHaveLength(1);
-
-    await page.getByRole('button', { name: 'Check again', exact: true }).click();
+    await expect(bar(page)).toContainText('Conch couldn’t restore your saved sign-in. Quit Conch, unlock your keyring, and reopen Conch.');
     const quitButton = page.getByRole('button', { name: 'Quit Conch', exact: true });
     await expect(quitButton).toBeVisible();
-    await expect(page.getByText('Unlock your keyring, then open Conch again.')).toBeVisible();
+    await expect(page.getByText('Quit Conch, unlock your keyring, and reopen Conch.', { exact: true })).toBeVisible();
+    expect(vaultFiles(userData)).toEqual(sealed);
     const previous = run.app;
     // For debugging a quit that does not finish: what is left of the profile.
     const evidence = (): string => {
