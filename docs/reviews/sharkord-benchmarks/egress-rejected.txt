@@ -1,0 +1,9 @@
+# New connections to public addresses rejected by egress-lock.sh during the whole B1 campaign (issue #2141)
+[bench3013-conch]
+vm and host-network containers, rejected new connections: 28
+bridged containers, rejected new connections: 0
+vm ipv6, rejected new connections: 21
+[bench3013-sharkord]
+vm and host-network containers, rejected new connections: 149
+bridged containers, rejected new connections: 0
+vm ipv6, rejected new connections: 61
