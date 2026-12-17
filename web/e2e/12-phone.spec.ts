@@ -702,7 +702,7 @@ for (const [size, options] of phoneSizes) {
       await expectFits(page, 'the lobby with the server host and voice state');
       if (narrow) {
         await page.getByRole('button', { name: `Settings, signed in as ${name}` }).click();
-        await expect(page.getByRole('dialog', { name: 'Settings' }).getByText(new URL(world.origin).origin, { exact: true })).toBeVisible();
+        await expect(page.getByRole('dialog', { name: 'Settings' }).getByLabel('Account', { exact: true }).getByText(new URL(world.origin).origin, { exact: true })).toBeVisible();
       }
     });
   }
@@ -724,7 +724,7 @@ test('P2704 at 360×740 a long server address leaves the signed-in name readable
   await expectFits(page, 'the lobby with a long server address');
 
   await page.getByRole('button', { name: `Settings, signed in as ${name}` }).tap();
-  const address = page.getByRole('dialog', { name: 'Settings' }).getByText(url.origin, { exact: true });
+  const address = page.getByRole('dialog', { name: 'Settings' }).getByLabel('Account', { exact: true }).getByText(url.origin, { exact: true });
   await expect(address).toBeInViewport({ ratio: 1 });
   expect(await address.evaluate((el) => el.getClientRects().length), 'the full address wraps in Settings').toBeGreaterThan(1);
   await expectFits(page, 'Settings with the full server address');
