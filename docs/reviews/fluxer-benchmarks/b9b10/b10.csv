@@ -1,0 +1,41 @@
+product,rep,scenario,saved_before,saved_during,saved_after_relaunch,signed_in_during_outage,restored_after_relaunch,of,pass
+conch,1,locked-at-start,10,10,10,"127.0.0.1:8110 bench9 sign-in kept until the app closes Conch couldn’t restore your saved sign-in. Quit Conch, unlock yo",10,10,True
+conch,1,absent-at-start,10,10,10,"127.0.0.1:8110 bench9 sign-in kept until the app closes Conch couldn’t restore your saved sign-in. Quit Conch, unlock yo",10,10,True
+conch,1,locked-mid-session,10,10,10,127.0.0.1:8104 bench3 Desktop app,10,10,True
+conch,1,restarted-mid-session,10,10,10,127.0.0.1:8109 bench8 Desktop app,10,10,True
+conch,2,locked-at-start,10,10,10,"127.0.0.1:8110 bench9 sign-in kept until the app closes Conch couldn’t restore your saved sign-in. Quit Conch, unlock yo",10,10,True
+conch,2,absent-at-start,10,10,10,"127.0.0.1:8110 bench9 sign-in kept until the app closes Conch couldn’t restore your saved sign-in. Quit Conch, unlock yo",10,10,True
+conch,2,locked-mid-session,10,10,10,127.0.0.1:8104 bench3 Desktop app,10,10,True
+conch,2,restarted-mid-session,10,10,10,127.0.0.1:8109 bench8 Desktop app,10,10,True
+conch,3,locked-at-start,10,10,10,"127.0.0.1:8110 bench9 sign-in kept until the app closes Conch couldn’t restore your saved sign-in. Quit Conch, unlock yo",10,10,True
+conch,3,absent-at-start,10,10,10,"127.0.0.1:8110 bench9 sign-in kept until the app closes Conch couldn’t restore your saved sign-in. Quit Conch, unlock yo",10,10,True
+conch,3,locked-mid-session,10,10,10,127.0.0.1:8104 bench3 Desktop app,10,10,True
+conch,3,restarted-mid-session,10,10,10,127.0.0.1:8109 bench8 Desktop app,10,10,True
+conch,4,locked-at-start,10,10,10,"127.0.0.1:8110 bench9 sign-in kept until the app closes Conch couldn’t restore your saved sign-in. Quit Conch, unlock yo",10,10,True
+conch,4,absent-at-start,10,10,10,"127.0.0.1:8109 bench8 sign-in kept until the app closes Conch couldn’t restore your saved sign-in. Quit Conch, unlock yo",10,10,True
+conch,4,locked-mid-session,10,10,10,127.0.0.1:8104 bench3 Desktop app,10,10,True
+conch,4,restarted-mid-session,10,10,10,127.0.0.1:8109 bench8 Desktop app,10,10,True
+conch,5,locked-at-start,10,10,10,"127.0.0.1:8110 bench9 sign-in kept until the app closes Conch couldn’t restore your saved sign-in. Quit Conch, unlock yo",10,10,True
+conch,5,absent-at-start,10,10,10,"127.0.0.1:8110 bench9 sign-in kept until the app closes Conch couldn’t restore your saved sign-in. Quit Conch, unlock yo",10,10,True
+conch,5,locked-mid-session,10,10,10,127.0.0.1:8104 bench3 Desktop app,10,10,True
+conch,5,restarted-mid-session,10,10,10,127.0.0.1:8109 bench8 Desktop app,10,10,True
+fluxer,1,locked-at-start,1,1,1,True,1,1,True
+fluxer,1,absent-at-start,1,1,1,True,1,1,True
+fluxer,1,locked-mid-session,1,1,1,True,1,1,True
+fluxer,1,restarted-mid-session,1,1,1,True,1,1,True
+fluxer,2,locked-at-start,1,1,1,True,1,1,True
+fluxer,2,absent-at-start,1,1,1,True,1,1,True
+fluxer,2,locked-mid-session,1,1,1,True,1,1,True
+fluxer,2,restarted-mid-session,1,1,1,True,1,1,True
+fluxer,3,locked-at-start,1,1,1,True,1,1,True
+fluxer,3,absent-at-start,1,1,1,True,1,1,True
+fluxer,3,locked-mid-session,1,1,1,True,1,1,True
+fluxer,3,restarted-mid-session,1,1,1,True,1,1,True
+fluxer,4,locked-at-start,1,1,1,True,1,1,True
+fluxer,4,absent-at-start,1,1,1,True,1,1,True
+fluxer,4,locked-mid-session,1,1,1,True,1,1,True
+fluxer,4,restarted-mid-session,1,1,1,True,1,1,True
+fluxer,5,locked-at-start,1,1,1,True,1,1,True
+fluxer,5,absent-at-start,1,1,1,True,1,1,True
+fluxer,5,locked-mid-session,1,1,1,True,1,1,True
+fluxer,5,restarted-mid-session,1,1,1,True,1,1,True
