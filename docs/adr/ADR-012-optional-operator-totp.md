@@ -276,7 +276,7 @@ Separately, an ordinary (not kept) operator sign-in on desktop lasts only for it
 
 ## Amendment: A kept password-only operator sign-in, on servers whose host opts in
 
-- **Status:** Proposed, pending Nick's acceptance and a security review. It ships in the same PR as the step-up amendment above, so Nick reviews one ADR-012 text. Q13–Q21 below are his. Revised 2026-12-16 for the security review's findings M1–M6 on #2987.
+- **Status:** Proposed. Nick signs off on the PR and accepts the amendment, with the recommended answers to Q13–Q21, by merging it. It ships in the same PR as the step-up amendment above, so Nick reviews one ADR-012 text. Security review: approved on #2987 (revision 2). Q13–Q21 below are his. Revised 2026-12-16 for the security review's findings M1–M6 on #2987.
 - **Date:** 2026-12-16
 - **Decider:** Nick (Tier-H)
 - **Proposal:** [#2989](https://github.com/njdaniel/conch/issues/2989), child P1. The server, desktop and browser work are P2, P3 and P4 (P4 is folded into [#2888](https://github.com/njdaniel/conch/issues/2888)).
