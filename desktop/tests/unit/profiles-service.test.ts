@@ -3775,4 +3775,39 @@ describe('vault residuals (issue #3033)', () => {
     const next = await setup({ vault: s.vault, files: s.files.text ?? undefined });
     expect(next.active().token()).toBe('tok-ada');
   });
+
+  // PR #3070's security review, note 1: a sign-in of this run, kept, then
+  // read back from the vault after a switch away and back, is still this
+  // run's. Kept off, quit revokes it.
+  it('a sign-in of this run read back from the vault, then kept off, is revoked at quit', async () => {
+    const s = await setup();
+    const a = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-ada';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    expect(s.vault.secrets.get(a)).toBe('tok-ada');
+    await s.service.switchTo(null);
+    await s.service.switchTo(a);
+    const window = s.active();
+    expect(window.token()).toBe('tok-ada');
+    await s.service.setKeep(false);
+    expect(s.vault.secrets.has(a)).toBe(false);
+    await s.service.close();
+    expect(window.signedOut).toBe(true);
+    expect(quitLines(s)).toEqual(['log: conch-desktop: a sign-in not kept was ended at quit: ended']);
+  });
+
+  // PR #3070's security review, note 3: the vault delete succeeds and the
+  // profiles.json write then fails, so the profile stays, and so does the
+  // notice it owes.
+  it('a removal whose profiles.json write fails keeps the owed notice', async () => {
+    const { s, a } = await unconfirmedOver();
+    await s.service.switchTo(null);
+    s.files.failWrite = true;
+    expect(await s.service.remove(a)).toBe(false);
+    s.files.failWrite = false;
+    expect(s.store.get(a)).toBeDefined();
+    expect(s.vault.secrets.has(a)).toBe(false);
+    expect(await s.service.switchTo(a)).toBe(true);
+    expect(s.service.view().notice).toBe('revocation-unconfirmed');
+  });
 });

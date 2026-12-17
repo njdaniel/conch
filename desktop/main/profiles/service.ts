@@ -296,6 +296,12 @@ export class ProfilesService {
   // the person's own sign-out or a confirmed switch does. Memory only, never
   // persisted.
   readonly #notMinted = new Set<string>();
+  // Credentials (by digest) a sign-in step of this run minted: signedIn
+  // with no expected credential (a pasted one passes the one whoami was
+  // asked about). Read back from the vault later in the run, one of these is
+  // still this run's, so #verified does not put it in #notMinted (PR #3070's
+  // security review). Memory only, never persisted.
+  readonly #minted = new Set<string>();
   // Set once close() begins (PR #3046's security review): no vault write is
   // issued after it, so nothing quit judges kept nowhere is kept after all.
   #closing = false;
@@ -1006,8 +1012,10 @@ export class ProfilesService {
       // A revocation notice stays, as on an empty read.
       if (this.#notice !== 'revocation-unsent' && this.#notice !== 'revocation-unconfirmed') this.#setNotice(null);
       this.#deps.log('conch-desktop: a saved sign-in was restored', { ring: true });
-      // An earlier run made it: quit never revokes it (issue #3033).
-      this.#notMinted.add(digestOf(token));
+      // An earlier run made it: quit never revokes it (issue #3033). One a
+      // sign-in of this run minted stays this run's.
+      const digest = digestOf(token);
+      if (!this.#minted.has(digest)) this.#notMinted.add(digest);
       return token;
     }
     this.#deps.log('conch-desktop: a stored sign-in did not match the account it is bound to; refused', { ring: true });
@@ -1428,13 +1436,17 @@ export class ProfilesService {
     }
     this.#signedOut.add(id);
     // A removal whose delete fails keeps the profile, and with it the notices
-    // it owes (issue #3033): they go only once the entry is gone.
+    // it owes (issue #3033): they go only once the entry and the profile are
+    // gone (a profiles.json write that fails keeps the profile too).
     if (!(await this.#purge(id))) return false;
-    this.#unended.delete(id);
-    this.#owed.delete(id);
     this.#signedOut.delete(id);
     this.#inVault.delete(id);
-    return store.remove(id).catch(() => false);
+    const removed = await store.remove(id).catch(() => false);
+    if (removed) {
+      this.#unended.delete(id);
+      this.#owed.delete(id);
+    }
+    return removed;
   }
 
   // windowOnlyOperator: whether the sign-in in force is an operator's for this
@@ -1615,6 +1627,8 @@ export class ProfilesService {
     if (current === null || current.profileId === null) return false;
     const id = current.profileId;
     const signedInWith = expected === undefined ? current.token() : expected;
+    // A sign-in step of this run minted it (a pasted one comes with expected).
+    if (expected === undefined && signedInWith !== null) this.#minted.add(digestOf(signedInWith));
     // A sign-in in this window replaces whatever was in force: what it is
     // decides below. A background restore has nothing left to do.
     if (this.#windowOnly === current) this.#windowOnly = null;
