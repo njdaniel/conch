@@ -46,8 +46,10 @@ func trustedOf(keys ...ed25519.PrivateKey) map[string]ed25519.PublicKey {
 
 // scryptSlots bounds the tests' concurrent key derivations: each is scrypt
 // at the real minimum, 1 GiB and about 2 s. Tests that open a key file run
-// in parallel, holding a slot.
-var scryptSlots = make(chan struct{}, 4)
+// in parallel, holding a slot. scryptSlotCount reduces concurrency under
+// the race detector, whose memory overhead would otherwise multiply the
+// 1 GiB cost of simultaneous derivations.
+var scryptSlots = make(chan struct{}, scryptSlotCount)
 
 // heavy marks a leaf test that opens a key file: parallel, within a slot.
 func heavy(t *testing.T) {
