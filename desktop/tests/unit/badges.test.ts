@@ -314,7 +314,7 @@ describe('BadgePoller: results', () => {
 const ADA: Account = { id: 7, name: 'ada', lasting: true, guest: false };
 const KEPT_OPERATOR: Account = { id: 1, name: 'op', lasting: false, guest: false, operator: 'kept' };
 
-async function service(options: { files?: MemoryFiles; vault?: FakeVault; health?: (origin: string) => Promise<HealthResult>; verify?: (origin: string, token: string) => StoredCheck; counts?: (origin: string, token: string) => CountsAnswer | Promise<CountsAnswer> } = {}) {
+async function service(options: { files?: MemoryFiles; vault?: FakeVault; health?: (origin: string) => Promise<HealthResult>; verify?: (origin: string, token: string) => StoredCheck | Promise<StoredCheck>; counts?: (origin: string, token: string) => CountsAnswer | Promise<CountsAnswer> } = {}) {
   const log: string[] = [];
   const files = options.files ?? memoryFiles();
   const store = new ProfileStore(files);
@@ -894,5 +894,163 @@ describe('ProfilesService: the member marker (issue #3041)', () => {
     expect(next.svc.badgeTargets()).toEqual([a]);
     expect((await next.svc.badgePoll(a)).kind).toBe('counts');
     expect(next.reads).toEqual([[ORIGIN_A, 'tok-ada', 7]]);
+  });
+});
+
+// A kept operator's credential is put only after its marker is written, and
+// only if nothing overtook the sign-in while it was (#3077's review): a
+// sign-out, a removal or keep turned off during a stalled write keeps
+// nothing, and a write that fails keeps nothing.
+describe('ProfilesService: the operator put waits for its marker (#3077)', () => {
+  const OP: Account = { id: 7, name: 'ada', lasting: false, guest: false, operator: 'kept' };
+  const drain = async (): Promise<void> => {
+    for (let i = 0; i < 30; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+  // profiles.json whose writes wait while a gate is shut.
+  function stallingFiles() {
+    const inner = memoryFiles();
+    const state: { gate: Promise<void> | null } = { gate: null };
+    const files = Object.create(inner) as MemoryFiles;
+    Object.defineProperty(files, 'text', { get: () => inner.text });
+    files.read = () => inner.read();
+    files.write = async (text: string) => {
+      if (state.gate !== null) await state.gate;
+      return inner.write(text);
+    };
+    files.ensureProfileDir = (id) => inner.ensureProfileDir(id);
+    files.removeProfileDir = (id) => inner.removeProfileDir(id);
+    files.quarantine = () => inner.quarantine();
+    let open: () => void = () => undefined;
+    return {
+      files,
+      shut: () => {
+        state.gate = new Promise<void>((resolve) => {
+          open = resolve;
+        });
+      },
+      open: () => {
+        state.gate = null;
+        open();
+      },
+    };
+  }
+  // A member's sign-in on A (marked member), then the same account's kept
+  // operator sign-in in A's window, with the marker write stalled.
+  async function operatorSignInStalled() {
+    const stall = stallingFiles();
+    const s = await service({ files: stall.files, verify: (_o, t) => ({ kind: 'account', account: t === 'tok-op' ? OP : ADA }) });
+    const a = await s.add(ORIGIN_A);
+    await s.switchTo(a);
+    s.active().held = 'tok-ada';
+    await s.svc.signedIn(ADA);
+    await drain();
+    expect(s.store.signInKind(a)).toBe('member');
+    stall.shut();
+    s.active().held = 'tok-op';
+    const window = s.active();
+    const signingIn = s.svc.signedIn(OP, undefined, 'requested');
+    await drain();
+    // Nothing is put while the marker write waits.
+    expect(s.vault.secrets.get(a)).toBe('tok-ada');
+    return { s, a, stall, signingIn, window };
+  }
+
+  const rows: readonly [string, (s: S, a: string) => Promise<unknown> | null, { kept: boolean; windowKeeps: boolean }][] = [
+    ['nothing overtakes it: kept', () => null, { kept: true, windowKeeps: true }],
+    ['a sign-out during the write: nothing kept', (s) => s.svc.signOut(), { kept: false, windowKeeps: false }],
+    ['a removal during the write: nothing kept', (s, a) => s.svc.remove(a), { kept: false, windowKeeps: false }],
+    ['keep turned off during the write: nothing kept, the window keeps its sign-in', (s) => s.svc.setKeep(false), { kept: false, windowKeeps: true }],
+  ];
+  it.each(rows)('%s', async (_name, during, want) => {
+    const { s, a, stall, signingIn, window } = await operatorSignInStalled();
+    const meanwhile = during(s, a);
+    await drain();
+    stall.open();
+    await meanwhile;
+    const result = await signingIn;
+    await drain();
+    expect(s.vault.secrets.get(a) === 'tok-op').toBe(want.kept);
+    if (!want.kept) expect(s.vault.secrets.has(a)).toBe(false);
+    expect(window.held === 'tok-op').toBe(want.windowKeeps);
+    if (want.kept || want.windowKeeps) expect(result).toBe(true);
+  });
+
+  it('a marker write that fails keeps nothing and ends the sign-in as a failed seal', async () => {
+    const s = await service({ verify: (_o, t) => ({ kind: 'account', account: t === 'tok-op' ? OP : ADA }) });
+    const a = await s.add(ORIGIN_A);
+    await s.switchTo(a);
+    s.active().held = 'tok-ada';
+    await s.svc.signedIn(ADA);
+    await drain();
+    s.files.failWrite = true;
+    s.active().held = 'tok-op';
+    const window = s.active();
+    const puts = s.vault.calls.filter((c) => c.startsWith('put ')).length;
+    const result = await s.svc.signedIn(OP, undefined, 'requested');
+    await drain();
+    expect(result).toEqual({ keepFailure: 'ended' });
+    expect(s.vault.calls.filter((c) => c.startsWith('put ')).length).toBe(puts);
+    expect(s.vault.secrets.get(a)).not.toBe('tok-op');
+    expect(window.held).toBeNull();
+    expect(s.store.signInKind(a)).toBe('member');
+  });
+});
+
+// A profile badged only by its marker from an earlier run gets at most three
+// gate whoami calls a run that settle nothing, and a non-member's answer is
+// kept even when its poll was aborted (#3077's review, should-fix 2).
+describe('ProfilesService: the marker gate is bounded (#3077)', () => {
+  const A = 'a'.repeat(32);
+  const B = 'b'.repeat(32);
+  const OP: Account = { id: 7, name: 'ada', lasting: false, guest: false, operator: 'kept' };
+  const FILE = JSON.stringify({
+    version: 1,
+    profiles: [
+      { id: A, label: 'a', origin: ORIGIN_A, principal: { id: 7, name: 'ada' }, signInKind: 'member' },
+      { id: B, label: 'b', origin: ORIGIN_B, principal: null },
+    ],
+    active: B,
+  });
+  async function started(verify: (origin: string, token: string) => StoredCheck | Promise<StoredCheck>) {
+    const vault = fakeVault();
+    vault.secrets.set(A, 'tok-a');
+    return service({ files: memoryFiles(FILE), vault, verify });
+  }
+
+  const rows: readonly [string, readonly StoredCheck[], number, boolean][] = [
+    ['never answered: three whoami, then it waits to be opened', [{ kind: 'unreachable' }], 3, false],
+    ['answered member after two misses: polled from then on', [{ kind: 'unreachable' }, { kind: 'unreachable' }, { kind: 'account', account: ADA }], 6, true],
+  ];
+  it.each(rows)('%s', async (_name, answers, whoami, target) => {
+    let n = 0;
+    const s = await started(() => answers[Math.min(n++, answers.length - 1)] ?? { kind: 'unreachable' });
+    const before = s.verified.length;
+    for (let i = 0; i < 6; i++) await s.svc.badgePoll(A);
+    expect(s.verified.length - before).toBe(whoami);
+    expect(s.svc.badgeTargets()).toEqual(target ? [A] : []);
+  });
+
+  const aborted: readonly [string, Account, 'operator' | 'member', boolean][] = [
+    ['an operator’s answer is kept: the marker flips and no whoami follows', OP, 'operator', false],
+    ['a member’s answer is not taken from an aborted poll', ADA, 'member', true],
+  ];
+  it.each(aborted)('%s', async (_name, who, marker, askedAgain) => {
+    let release: (answer: StoredCheck) => void = () => undefined;
+    let gated = true;
+    const s = await started(() => (gated ? new Promise<StoredCheck>((resolve) => { release = resolve; }) : { kind: 'account', account: who }));
+    const before = s.verified.length;
+    const c = new AbortController();
+    const first = s.svc.badgePoll(A, c.signal);
+    for (let i = 0; i < 20 && s.verified.length === before; i++) await flush();
+    expect(s.verified.length).toBe(before + 1);
+    c.abort();
+    release({ kind: 'account', account: who });
+    expect(await first).toEqual({ kind: 'ineligible' });
+    for (let i = 0; i < 10; i++) await flush();
+    expect(s.store.signInKind(A)).toBe(marker);
+    gated = false;
+    await s.svc.badgePoll(A);
+    expect(s.verified.length).toBe(before + (askedAgain ? 2 : 1));
+    expect(s.reads.length).toBe(askedAgain ? 1 : 0);
   });
 });
