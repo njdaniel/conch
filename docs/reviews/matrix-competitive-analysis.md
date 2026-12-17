@@ -61,7 +61,7 @@ not a supply-chain audit.
 
 - **Protocol, E2EE and identity:** [S3 E2EE](https://raw.githubusercontent.com/matrix-org/matrix-spec/v1.19/content/client-server-api/modules/end_to_end_encryption.md),
   [S4 secure secret storage and sharing](https://raw.githubusercontent.com/matrix-org/matrix-spec/v1.19/content/client-server-api/modules/secrets.md),
-  [S5 MSC4143, merged 2026-12-09](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+  [S5 MSC4143, merged 2026-10-21](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
   [S30 encrypted history announcement](https://element.io/blog/seamless-encrypted-history-sharing-arrives-in-element/),
   [S31 mandatory device verification](https://element.io/blog/element-web-device-verification-becomes-mandatory-by-default/),
   [S32 server installation and server-name rule](https://element-hq.github.io/synapse/latest/setup/installation.html),
@@ -71,7 +71,7 @@ not a supply-chain audit.
   [S36 push-gateway API](https://spec.matrix.org/v1.19/push-gateway-api/).
 - **MatrixRTC and media:** [S37 Element Call self-hosting](https://raw.githubusercontent.com/element-hq/element-call/v0.30.2/docs/self_hosting.md),
   [S38 MSC4195](https://github.com/matrix-org/matrix-spec-proposals/pull/4195),
-  [S39 MSC4519](https://github.com/matrix-org/matrix-spec-proposals/pull/4519),
+  [S39 MSC4519, open proposal](https://github.com/matrix-org/matrix-spec-proposals/pull/4519),
   [S40 2026 MatrixRTC launch](https://element.io/blog/operator-i-need-an-exit-from-big-tech-calls/),
   [S41 2025 capacity/architecture review](https://element.io/blog/element-call-redefining-conferencing-for-privacy-scale-and-sovereignty/),
   [S42 2022 PTT beta](https://element.io/blog/element-call-beta-2-encryption-spatial-audio-walkie-talkie-mode-and-more/), and
@@ -117,7 +117,7 @@ response. E2EE is a separate, equally large decision and must not be bundled int
    invisible [I from D:S2, S3, S34]. Conch explicitly has no E2EE and trusts its operator [C:
    [README trust model](../../README.md#trust-and-security)].
 3. **MatrixRTC is deployed, but its specification and implementation are moving.** MSC4143
-   merged on 2026-12-09 after spec v1.19 [D:S1, S5]. Current Element Call uses LiveKit and
+   merged on 2026-10-21, after spec v1.19 [D:S1, S5]. Current Element Call uses LiveKit and
    MatrixRTC; MSC4195 gives stable client/federation LiveKit endpoints, while the pinned
    self-hosting guide still includes unstable transport and delayed-event configuration
    [D:S21, S37, S38]. Current self-hosting therefore requires version-pinned compatibility
@@ -475,7 +475,7 @@ the same hosts, workload and repetitions are used across competitor studies.
 
 | Item | Baseline to record at execution |
 | --- | --- |
-| Matrix | Spec v1.19 `b9c3d5ed`; MSC4143/4195/4519 merged revisions; Synapse v1.167.1 `9a0ba174`; Element Web/Desktop v1.12.38 `61a61fea`; Element X Android v26.12.2 `20a86a60`; iOS 26.12.0 `d72b2867`; Element Call v0.30.2 `5e2d40a0`; MAS v1.31.1 `bcdfe61f`; `lk-jwt-service` v0.10.0 `66d66859`; ESS 26.12.4 `3363cb8c`; LiveKit v1.14.1 `8a74bad9`. Apply security patches deliberately and record new commits/image digests. |
+| Matrix | Spec v1.19 `b9c3d5ed`; MSC4143 and MSC4195 merged revisions; MSC4519 an open, unmerged proposal; Synapse v1.167.1 `9a0ba174`; Element Web/Desktop v1.12.38 `61a61fea`; Element X Android v26.12.2 `20a86a60`; iOS 26.12.0 `d72b2867`; Element Call v0.30.2 `5e2d40a0`; MAS v1.31.1 `bcdfe61f`; `lk-jwt-service` v0.10.0 `66d66859`; ESS 26.12.4 `3363cb8c`; LiveKit v1.14.1 `8a74bad9`. Apply security patches deliberately and record new commits/image digests. |
 | Conch | Released tag/commit and main candidate; desktop/helper and Android build; LiveKit image digest. Do not mix a benchmark-stamped main build with a release claim. |
 | Server | Per site: disposable 2 vCPU / 4 GB RAM / 40 GB SSD, Ubuntu 24.04 and recorded kernel. One site per VM for all reported capacity figures. |
 | Client workstation | RTX 4090 with driver/GPU utilisation captured; Pop!_OS COSMIC Wayland and Fedora KDE Plasma Wayland; Windows 11; supported macOS; current Chrome and Firefox. |
