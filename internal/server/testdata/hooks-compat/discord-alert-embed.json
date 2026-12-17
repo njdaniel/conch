@@ -1,0 +1,36 @@
+{
+  "username": "Grafana",
+  "avatar_url": "https://grafana.example.test/public/img/logo.png",
+  "content": "",
+  "embeds": [
+    {
+      "title": "[FIRING:1] HighCPU",
+      "url": "https://grafana.example.test/alerting/list",
+      "description": "CPU above 90% for 5 minutes",
+      "color": 15158332,
+      "timestamp": "2026-12-17T08:30:00.000Z",
+      "footer": {
+        "text": "Grafana v11",
+        "icon_url": "https://grafana.example.test/public/img/fav32.png"
+      },
+      "thumbnail": {
+        "url": "https://grafana.example.test/render/panel.png"
+      },
+      "author": {
+        "name": "alertmanager"
+      },
+      "fields": [
+        {
+          "name": "instance",
+          "value": "web-3",
+          "inline": true
+        },
+        {
+          "name": "severity",
+          "value": "critical",
+          "inline": true
+        }
+      ]
+    }
+  ]
+}

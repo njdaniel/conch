@@ -1542,6 +1542,12 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// off) until an owner names one. The statements are in
 	// member_link_requests.go.
 	{name: "member_link_requests", stmts: memberLinkRequestsMigration},
+	// 76: a hook's body format (issue #3036, webhook-adapter.md §13):
+	// conch, discord or slack, set once at creation. Every existing hook
+	// reads Conch's own shape, so it is 'conch'.
+	{name: "hook_format", stmts: []string{
+		`ALTER TABLE hooks ADD COLUMN format TEXT NOT NULL DEFAULT 'conch'`,
+	}},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

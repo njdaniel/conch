@@ -1,0 +1,10 @@
+{
+  "content": "Release v1.4.2 is out",
+  "username": "alice",
+  "avatar_url": "https://cdn.example.test/avatars/alice.png",
+  "tts": false,
+  "allowed_mentions": {
+    "parse": []
+  },
+  "flags": 4
+}

@@ -103,7 +103,7 @@ Things deliberately not added. Each would change a published request type, so it
 - **An idempotency key.** Retries are the sender's problem. A retried start creates a second run, and a retried activity is a second entry. A retried state change after a lost response gets 409 `invalid_transition`, which the sender reads as already done. Senders must not retry a start blindly.
 - **An external id or correlation key.** The sender keeps the run id `conchd` returned. A sender that cannot is the relay's case, or §12's.
 - **A per-session heartbeat lease.** Liveness stays as D1 has it: a heartbeat or an open events socket, against the server-wide thresholds (30 s stale, 90 s offline by default). A report on a run does **not** keep its session alive. A sparse sender that does not heartbeat shows `stale` and then `offline`, and its open run reads `outcome_unknown` (P3-07). That is accurate: Conch has heard nothing. The documented recipe runs a heartbeat loop in the background. The relay heartbeats for the life of its process.
-- **Vendor payloads.** No shape of a third party's becomes a `pkg/schema` type.
+- **Vendor payloads.** No shape of a third party's becomes a `pkg/schema` type of the run and session contract. (§13 records two decode-only subsets, Discord's and Slack's incoming-webhook bodies, for the message hook. They post a message and touch no run or session.)
 
 ## 7. The relay mode of `conch-adapter`
 
@@ -210,9 +210,97 @@ Taken here under the delegation, recorded so they can be reopened:
 
 ## 12. Out of scope
 
-- **Vendors' webhooks.** No translation of GitHub, GitLab or Buildkite payloads, no HMAC verification, no mapping or template language from someone else's JSON to the neutral contract. A vendor translator would be a profile of the relay with its own design, an internet-facing listener, and its own security review.
+- **Vendors' webhooks.** No translation of GitHub, GitLab or Buildkite payloads, no HMAC verification, no mapping or template language from someone else's JSON to the neutral contract. A vendor translator would be a profile of the relay with its own design, an internet-facing listener, and its own security review. §13 is a different, narrower thing: it lets the existing message hook read Discord- and Slack-style bodies and post one message.
 - **Anything new on `conchd`.** No route, no authentication class, and no URL token for runs or sessions.
 - **Conch calling out.** No outbound webhook to the runtime and no delivery of an intervention by callback.
 - **Pause and resume semantics** (#345, #346). The relay passes on whatever kinds it declares; it acts on none.
 - **Running without authentication.** With `--auth off`, sessions and runs are unavailable, and so is all of this.
 - **Messages from an external runtime.** A reporter that also posts uses the existing hook or `messages.post`, under the rules it has today.
+
+## 13. Discord- and Slack-compatible message hooks (#3036)
+
+- **Status:** Decided 2026-12-17 under Nick's delegation for #3036 (Fluxer analysis R11, #3013). Each decision below is his to overrule.
+- **Scope:** the message hook of §1 (`POST /v1/hooks/{token}`) only. One-way posts of one message. No run, session, intervention or approval is touched.
+
+Many tools (CI, monitoring, home automation) can post to a Discord or Slack incoming-webhook URL and to nothing else. This section lets a Conch hook URL be pasted where such a tool asks for one, so that a plain message is posted.
+
+### 13.1 Routing: an explicit format per hook
+
+**Decision: each hook has a `format`, set once when it is created and never sniffed: `conch` (the default, and every existing hook), `discord` or `slack`.** `CreateHookRequest.format` sets it and `HookV1.format` lists it (omitted for `conch`). The ingest route stays `POST /v1/hooks/{token}`: the hook the token resolves to decides how the body is read.
+
+Rejected alternatives:
+
+- **Sniffing the body.** `username` and `attachments` are in both vendors' shapes, and a sniffer would turn a malformed body of one format into a different message in another. An explicit format fails clearly instead (§13.5).
+- **A path suffix** (`/v1/hooks/{token}/discord`). It would put format-specific routes beside every hook, and the same token would accept all three formats. The format belongs to the hook, as its channel and principal do.
+
+The body is still examined on a **failed** request, only to choose the error: a Slack body sent to a Discord hook is answered `400 hook_format_mismatch`, naming the hook's format and the one the body looks like, instead of a bare `invalid_request`. A `conch` hook answers a Discord or Slack body the same way; it answered `invalid_request` before.
+
+### 13.2 The supported subset
+
+Vendor bodies are decoded **leniently**: unknown fields are ignored, unlike every Conch shape, because senders fill in fields Conch has no use for. A known field of the wrong JSON type is still refused `400 invalid_request`. The decode-only shapes live in `pkg/schema/hook_compat.go` (schema-first: no handler declares one). They are a subset of the vendors' shapes and are never sent anywhere.
+
+The message body is text with Conch's markdown, built in this order and joined by blank lines:
+
+| Format | Read | Rendered as |
+|---|---|---|
+| `discord` | `content` | as sent |
+| | `embeds[]` (at most 10): `title`, `url`, `description`, `fields[]` (at most 25 each: `name`, `value`) | `**[title](url)**` (or `**title**`, or the bare `url`), then `description`, then each field as `**name**` with `value` on the next line |
+| `slack` | `blocks[]` (at most 50): `header`, `section` (`text`, `fields[]` up to 10), `context` (text elements), `divider` | `header` as `**text**`; section text and each field on its own line; context elements joined by ` · `; `divider` as `---` |
+| | `text` | as sent, when there are no blocks or they render nothing (Slack shows `text` only as the notification fallback when blocks are present) |
+| | `attachments[]` (at most 100): `pretext`, `title`, `title_link`, `text`, `fields[]` (`title`, `value`); `fallback` when none of those is set | as a Discord embed, with `pretext` first |
+
+Slack's escapes are translated in every Slack text: `<url|label>` becomes `[label](url)`, `<url>` becomes `url`, `<#C123|name>` becomes `#name`, `<!here>`, `<!channel>` and `<!everyone>` become `@here`, `@channel` and `@everyone`, `<@U123>` becomes `@U123`, and `&amp;`, `&lt;` and `&gt;` become `&`, `<` and `>`. Slack's `*bold*` and Discord's markdown are not rewritten. A mention in the text has exactly the effect it would have in a `conch` hook body, which can already contain the same words: this adds no notification power.
+
+**Ignored, and listed in the user docs:** Discord `username`, `avatar_url`, `tts`, `allowed_mentions`, `components`, `attachments`, `flags`, `thread_name`, `applied_tags`, `poll`, the `thread_id` and `with_components` query parameters, and in embeds `color`, `timestamp`, `footer`, `image`, `thumbnail`, `video`, `provider`, `author` and a field's `inline`. Slack `username`, `icon_emoji`, `icon_url`, `channel`, `thread_ts`, `mrkdwn`, `unfurl_links`, `unfurl_media`, `reply_broadcast`, the `rich_text`, `image`, `actions`, `input`, `file` and `video` blocks, non-text elements in `context`, and in attachments `color`, `author_*`, `footer`, `footer_icon`, `ts`, `image_url`, `thumb_url`, `actions`, `callback_id`, `mrkdwn_in` and `blocks`. A body that renders to nothing is refused (§13.5).
+
+A Slack body may also arrive form-encoded as `payload=<json>` (`application/x-www-form-urlencoded`), the legacy form some tools still use; it is read the same way. Neither vendor format reads `text/plain` as the message: the body must be JSON. Multipart (Discord's file uploads and `payload_json`) is refused `400 invalid_request`, because a hook may not attach files (issue #23).
+
+### 13.3 Display name and avatar overrides
+
+**Decision: never applied.** Discord's `username` and `avatar_url` and Slack's `username`, `icon_emoji` and `icon_url` are ignored, and they are not copied into the body either. The author is the hook's principal, exactly as for a `conch` hook, so a hook can never post under another member's name or picture, and its messages show as that principal's (an agent principal is marked as an agent by every client). Conch never fetches an `avatar_url`, so a sender cannot make the server or a reader's client request a URL of its choosing. The hook's label, set by whoever created it, names the source in the hook list.
+
+Rejected: prefixing the override to the body (`**Grafana**: …`). It prints any chosen name, a member's included, in bold at the top of a message that is not from them. An operator who wants a separate name per tool creates a separate agent principal and hook for it, which also makes the hooks separately revocable and rate limited.
+
+A per-message hook marker in the envelope (for example a hook id on `MessageV2`) would let clients badge a human-bound hook's posts. That is an envelope change for every hook format, not this issue's, and is left to its own schema-change issue.
+
+### 13.4 Limits
+
+Unchanged from every hook. The token in the URL is the only credential. The body is at most `schema.MaxPostRequestBytes` (1 MiB) as sent, `413 request_too_large` over it. Membership, the agent's manifest and its `messages.post` rate limit apply exactly as for a `conch` hook (429 with `Retry-After`), and so do #2915's chatbot refusal and the announcement-channel refusal. The format is read after the token, principal, membership, manifest and rate-limit checks, so those refusals look the same whatever the format. The counts in §13.2 are Discord's and Slack's own limits; over one is `400 invalid_request`. The rendered text is held to 1 MiB as well (`413`). Nothing is fetched, unfurled or stored besides the message.
+
+### 13.5 Responses
+
+| Hook format | Success | Refusal |
+|---|---|---|
+| `conch` | `201`, `PostMessageResponseV1` (unchanged) | Conch `Error` JSON |
+| `discord` | `204` with no body, as Discord answers; with `?wait=true`, `200` and a `DiscordWebhookMessageV1` | Conch `Error` JSON |
+| `slack` | `200`, `text/plain` body `ok`, as Slack answers | Conch `Error` JSON |
+
+`DiscordWebhookMessageV1` is the part of Discord's message object that tools read back: `id` (the Conch message id as a decimal string, as Discord's snowflakes are strings), `type` 0, `channel_id`, `webhook_id` (the hook's id), `content` and `embeds` as accepted, `timestamp`, and an `author` that is the hook (`id` the hook id, `username` its label or `Conch hook`, `bot` true). Editing or deleting through `…/messages/{id}` is not offered (404).
+
+Senders read the status code, not the vendors' error bodies (`{"code":50006,…}`, Slack's `no_text`), so a refusal keeps Conch's `Error` body, whose code says what to fix:
+
+- `hook_format_mismatch` (400, new): the body is not this hook's format and looks like another's. The message names both.
+- `invalid_request` (400): not JSON, a known field of the wrong type, over a count, multipart, or nothing to post.
+
+### 13.6 Chatbots (#2915) and multi-community (#3017)
+
+- **Chatbots are not hooks.** A chatbot is an interactive participant with a profile, revisions and approval gates; a hook is a one-way URL. The chatbot design's rule that ingest through a hook bound to a profiled bot answers `hook_not_found` runs before the format is read, so a compatible hook is no way to post as a chatbot. A tool that wants to answer people is a chatbot or an agent over MCP, not a hook.
+- **Multi-community.** Under #3017 the root `/v1/hooks/{token}` serves the default community only, and a non-default community's hooks are ingested at `/v1/instance/hooks/{token}`. The format is a property of the stored hook, not of the URL, so the three formats work on both routes with no change here; a tool is given whichever URL the hook's community uses. The format is never read before the token resolves, so `/v1/instance/hooks/{token}` keeps its one identical answer for an unknown token, a revoked hook and a suspended community.
+
+### 13.7 Threat model delta
+
+- **No new authentication surface.** Same route, same token, same checks in the same order. The format changes only how an accepted body is read and what a success looks like.
+- **Parser surface.** Lenient decoding of two more shapes, bounded at 1 MiB and by the counts above; fixed nesting, a linear scan for Slack's escapes, nothing fetched.
+- **Impersonation.** None: overrides are never applied (§13.3).
+- **Error-message oracle.** The mismatch message is reached only with a working token, as `invalid_request` already is.
+- **Tools that check the URL.** Some tools accept only a `discord.com` or `hooks.slack.com` URL. They cannot be pointed at Conch; their generic-webhook option can, with a `conch` hook.
+
+### 13.8 What changed where
+
+- `pkg/schema/hook.go`: `HookFormat` and its three values, `CreateHookRequest.Format`, `HookV1.Format`, `ErrorCodeHookFormatMismatch`. Additive and optional: **no schema version bump**, and existing fixtures are unchanged. A server that predates it refuses a create request carrying `format` (strict decode), which is the right answer.
+- `pkg/schema/hook_compat.go`: the decode-only vendor subsets and `DiscordWebhookMessageV1`.
+- Store migration 76, `hook_format`: `hooks.format`, `'conch'` for every existing hook.
+- `internal/server/hooks.go` and `hooks_compat.go`: the format branch of the ingest.
+- User docs: [docs/user/incoming-webhooks.md](../user/incoming-webhooks.md).
+
+Taken under the delegation, recorded so they can be reopened: a per-hook format rather than sniffing or a suffix; overrides ignored rather than shown; Conch `Error` bodies on refusal; `?wait=true` supported; no per-message hook marker in this issue.

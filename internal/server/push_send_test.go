@@ -47,7 +47,10 @@ func TestNewMessagesReachPushThroughOneHelper(t *testing.T) {
 	}
 	fset := token.NewFileSet()
 	postPaths := map[string]bool{
-		"Server.postMessage": true, "Server.storeScopedPost": true, "Server.postReply": true,
+		// storeAndBroadcastMessage is postMessage's storing half, split out
+		// so a Discord- or Slack-format hook answers in its vendor's shape
+		// (issue #3036).
+		"Server.storeAndBroadcastMessage": true, "Server.storeScopedPost": true, "Server.postReply": true,
 		"grantedChannel.insertMessage": true, "Server.postReplyMCP": true,
 	}
 	callers := map[string]int{}
