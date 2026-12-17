@@ -3,139 +3,151 @@
 Part of [multi-community-instances.md](../multi-community-instances.md). The client baseline
 is §1.12. The UI lives in the shared frontend (#3003).
 
+Revision 2 changes:
+- instance routes move under `/v1/instance/` (T-M5, S-M8);
+- the auth wire family is listed for decision D12 (T-M4);
+- community-qualified approvals (S-M1);
+- the live-update design for background communities (T-S2);
+- the echo header (T-F3);
+- the desktop compat correction (T-S5);
+- invites and exempt routes (S-M7).
+
 ## 6.1 API shape
 
-| Choice | For | Against | Verdict |
-| --- | --- | --- | --- |
-| **Path prefix `/c/<slug>/v1/…`** | Visible in links and logs. Works with same-origin CSP. The CLI already keys credentials by path (`internal/cli/credentials.go:47-50`). The Rust client handles base paths. Old clients cannot reach a non-default community by accident | Desktop refuses paths (`desktop/main/api/origin.ts:43`). Needs a router | **Recommended** |
-| Header `Conch-Community` | No URL change | Invisible in links. Easy to omit, which leaves the default ambiguous. Proxies and caches ignore it | Rejected |
-| Subdomain per community | Browser storage separated per origin | Wildcard DNS and TLS. Breaks the "one session per instance" goal, since each origin needs its own sign-in | Optional later mode (D12) |
+| Choice | Verdict |
+| --- | --- |
+| **Path prefix `/c/<slug>/v1/…`** for community routes | **Recommended.** Visible in links and logs; same-origin CSP; the CLI already keys credentials by path; the Rust client handles base paths. Desktop must accept the suffix (§6.2). |
+| Header `Conch-Community` as the *request* scope | Rejected: invisible and easy to omit. It is used as a **response** echo (below). |
+| Subdomain per community | Deferred (D3): needs wildcard DNS and TLS, and a sign-in per origin. |
 
-Rules:
-- **Root paths serve the default community only** (§6.4). An instance with no default
-  answers `409 community_required` on community routes at the root.
-- **Instance routes** live at the root and never take a community:
-  - `/v1/login`, `/v1/logout`, `/v1/reauth`, recovery;
-  - `/v1/me/communities`;
-  - `/v1/instance` (capabilities);
-  - `/v1/instance/admin/*`;
-  - `/v1/push/*`;
-  - an aggregated `/v1/notifications/pending`, which returns items tagged with the
-    community id, for the account's own communities only.
-- **Schema.** Additive fields:
-  - `community` (id, slug, name) in `whoami` and in the instance document;
-  - new `Community*` shapes.
+**Route families:**
 
-  Per CLAUDE.md rule 2 this goes through the `schema-change` skill. A version bump is needed
-  only where a v1 shape cannot express the change (for example `JoinInfoV1.server_name`
-  doubling as a community name is acceptable as-is). Nick signs off any bump.
-- **Capability discovery:**
-  - `GET /v1/instance` (public, minimal): `multi_community: bool`, `version`, `default_slug`
-    only if the host chooses to publish it.
-  - `whoami.capabilities.communities` (authenticated).
+| Family | Paths | Scope |
+| --- | --- | --- |
+| Root (existing) | every route in today's table, unchanged | **default community only.** Every existing route, `/v1/notifications/pending`, `/v1/push/*`, `/v1/login*` and `/v1/reauth` included, keeps its meaning (T-M5, S-M8) |
+| Community | `/c/<slug>/v1/…`, `/c/<slug>/v2/…`, `/c/<slug>/mcp` | that community. Exempt routes off unless opted in (§3.4) |
+| Instance (new) | `/v1/instance/login`, `/login/totp`, `/reauth`, `/logout`, `/me`, `/me/communities`, `/me/sessions`, `/me/password`, `/me/recovery-codes`, `/push/*`, `/notifications/pending`, `/ws` (summary stream), `/codes/{code}` (preview and redeem for invites, sign-in links and setup through `CODE_INDEX`), `/admin/*`, and `GET /v1/instance` (capabilities) | instance. Refuses every community-audience credential (§3.5) |
 
-  Clients use these, never server version strings (consistent with #2147).
-- **MCP:** `/c/<slug>/mcp`. Root `/mcp` serves the default community. Agent credentials are
-  community-bound (§3.5), so an MCP client cannot name the wrong community.
+- **Aggregated pending feed:** `/v1/instance/notifications/pending`. Items are tagged with
+  the community. A wake read does not renew the credential, like
+  `ResolveRequestCredentialWithoutRenewal` (S-M8).
+- **Echo header (T-F3):** every response under `/c/` and the root carries
+  `Conch-Community: <id>`, files and avatars included. JSON community documents also carry
+  the id.
+
+### 6.1.1 Wire shapes that embed a principal at instance level (T-M4, decision D12)
+
+The v1 auth family cannot describe an account without exposing an id or inventing a
+principal. Revision 1's "additive" claim was wrong for this family.
+
+| Shape today | Problem | Proposal |
+| --- | --- | --- |
+| `LoginResponseV1.principal` required for `signed_in` (`pkg/schema/auth.go:371-384`) | an account has no single principal | root `/v1/login` answers v1 only for accounts linked to the default community, as that principal; others get `409 community_required`. New `InstanceLoginResponseV1` with an `AccountV1` (no numeric account id; an opaque handle) under `/v1/instance/login` |
+| `CredentialV1.principal_id` required (`credential.go:69`) | instance credentials belong to an account | new `InstanceCredentialV1` (account handle, audience, session class). Community credential lists keep `CredentialV1` (with shadow and community-bound ids) |
+| Session lists (`/v1/sessions` family) | the same | `InstanceSessionV1` under `/v1/instance/me/sessions` |
+| Recovery responses (ADR-018) | name a principal | the instance family returns `AccountV1` |
+| Push registration responses | carry the credential | the instance family returns `InstanceCredentialV1` refs |
+| `WhoAmIV1` at root | one role, one owner mark | unchanged at root (default-community principal). New `InstanceMeV1` lists communities and roles for the account only |
+
+These are **new shapes in a new route family**, not mutations of v1 shapes. Under rule 2
+they still go through the `schema-change` skill, and Nick signs off the family as a whole
+**before acceptance** (D12), not afterwards. The decision-request and door-run `community`
+fields (S-M1) are additive optional fields on existing requests. The server requires them
+under `/c/` and for any client that advertises multi support.
+
+- **Capabilities:**
+  - `GET /v1/instance` is public and minimal: `multi_community`, `version`.
+  - Authenticated: `InstanceMeV1.capabilities`.
+- **MCP:** `/c/<slug>/mcp`, plus root `/mcp` for the default community. Static
+  `--mcp-token` maps are honoured only in the default community (S-F3).
 
 ## 6.2 Client UX
 
-**Concepts:** a *server* is a place you sign in (one session per instance). A *community*
-is a place you belong. The desktop's server rail exists (`ServerRail.tsx`) and stays the
-server concept.
+**Concepts:** a *server* is where you sign in (one session per instance per device). A
+*community* is where you belong.
 
-- **The switcher.** The rail lists **communities**, grouped under their server:
-  - A server with one community shows one entry, exactly as today. Single-community installs
-    look unchanged.
-  - A server with several shows a group header (server name and account; sign-out and
-    sessions live there) and one entry per community.
-  - Switching between communities of the same server is instant and keeps the session,
-    sockets to the instance and voice.
-  - Switching servers keeps today's teardown.
+- **The switcher.** The rail lists communities grouped under their server. A one-community
+  server looks exactly as today. A community switch within a server keeps the session, the
+  instance stream and voice. A server switch keeps today's teardown.
+- **Live updates for background communities (T-S2).** One **instance summary stream**,
+  `/v1/instance/ws`, carries for the account's own communities only:
+  - unread and mention counters per community;
+  - community-list changes;
+  - session events;
+  - content-free wake hints.
+
+  Full message, events and person sockets are opened **only for the active community**,
+  plus the voice community if different. Connection count per device: about 1 + 3 (+3 for
+  voice). It is not 3 × N. The benchmark measures it (B-7).
 - **Unread and notifications:**
-  - Per-community badges (the slot already reserved at `ServerRail.tsx:281`) and a server
-    roll-up.
-  - Notification preferences gain a community dimension (`conch.web.notifications.v2.<origin>.<account>.<community>`).
-  - Push: one registration per device per instance. The wake is content-free. The client
-    fetches the aggregated pending feed and routes each item to its community.
-  - A notification click opens `/app/#/k/<slug>/c/<channel>`. The old `#/c/<channel>`
-    route means the default community.
-- **Stale UI on switch** (§1.12 lists the module-level caches):
-  - Every cache key, store and draft key gains the community id.
-  - A switch inside one server remounts the community scope (a React key on the community
-    id), so no module singleton survives.
-  - A lint or unit test fails if a module-level `Map` in `web/src` is not keyed through the
-    scope helper.
-  - I-22 tests the behaviour end to end.
+  - per-community badges and a server roll-up;
+  - preferences keyed by (origin, account, community);
+  - push: one registration per device per instance, a content-free wake, then a fetch of the
+    aggregated feed;
+  - wake budget per (registration, community) (S-F5);
+  - a click opens `/app/#/k/<slug>/c/<channel>`. The old `#/c/<channel>` route means the
+    default community.
+- **Approvals (S-M1):**
+  - Approval UIs, ntfy bodies and pending items show the community name and slug.
+  - Decide buttons send the community in the request.
+  - The CLI and TUI `approve`, `reject` and `admin run` **require** `--community` (or a
+    community-qualified id `<slug>:<id>`). They never use an environment or configured
+    default, even in single mode once a second community exists.
+- **Stale UI on switch:**
+  - Every cache, store and draft key gains the community id.
+  - A switch remounts the community scope.
+  - A lint fails on unkeyed module-level maps in `web/src`.
+  - Responses whose `Conch-Community` differs from the request are discarded and logged.
+    This is defence in depth; writes are refused server-side.
 - **Administration:**
-  - Community settings sit where server settings are today, retitled "Community settings".
-  - Instance administration is a separate page, visible only to instance admins:
-    communities, quotas, accounts, break-glass and instance audit.
-  - The page never shows community content.
+  - Community settings stay where server settings are.
+  - A separate instance-admin page, step-up for every action, never shows community content.
 - **Invites and onboarding:**
-  - A link opens the invite preview: community name, server name and inviter.
-  - A signed-in user joins with one tap. Nothing re-signs in, and they get a new community
-    principal with the default name.
-  - A new user signs up at the instance and joins in one flow.
-  - The desktop must not offer "Add a server" for an invite to a server it already holds a
-    profile for. It offers "Join community" instead.
+  - A link opens the preview: community name, **slug**, server and inviter. Confusable
+    community names are refused at creation (S-F8).
+  - Signed-in users join with one tap and are **asked for a member name** (F6).
+  - New users sign up at the instance (under `account_creation`, D18) and join in one flow.
 - **Platforms:**
-  - Web/PWA: one origin, one service worker and one manifest, all unchanged (scope and
-    `start_url` stay `/app/`). The community is chosen inside the app and appears in the
-    hash route (`#/k/<slug>/c/<channel>`). API calls go to `/c/<slug>/v1/…` on the same
-    origin.
-  - Desktop: `parseServerAddress` accepts a `/c/<slug>` suffix by turning it into
-    (origin, community), so profiles stay keyed by origin.
-  - Android/iOS: the same shared UI (#3003). Push wake per instance. There is no production
-    app yet, so nothing needs migrating.
+  - Web/PWA: service worker, scope and manifest unchanged; the community lives in the hash
+    route.
+  - Desktop: `parseServerAddress` turns `/c/<slug>` into (origin, community).
+  - Android/iOS: the shared UI (#3003); no production app yet.
 - **CLI and TUI:**
-  - New `--community` flag, plus `CONCH_COMMUNITY` and a `community` key per stored server.
-  - With several communities and none given, a command **fails** and lists them (no
-    ambiguous default). The default community is used only when the instance is in single
-    mode or the user set it.
-  - The TUI gains a community picker.
-  - Credentials are stored per origin. A legacy `/c/<slug>` server URL entry still works.
-- **Explicit scope in MCP:** each MCP config entry names one community (`conch-<server>-<slug>`).
+  - `--community`, `CONCH_COMMUNITY`, and a `community` per stored server for read and post
+    commands.
+  - Ambiguous scope is refused.
+  - Decisions always need an explicit community (above).
+  - The TUI gets a picker.
+  - Credentials are stored per origin.
+- **MCP:** each MCP config entry names one community (`conch-<server>-<slug>`).
 
 ## 6.3 Client-side identity rules
 
-- Every object reference a client holds is (instance, community, id). Generated TypeScript
-  gets a branded `CommunityId`, and a `Scoped<T>` wrapper for ids.
-- A response whose echoed `community` differs from the request's is discarded and logged.
-- Drafts, the last channel, voice preferences and the avatar cache are keyed by community.
+- Every object reference a client holds is (instance, community, id). TypeScript gets a
+  branded `CommunityId` and a `Scoped<T>`.
+- A mismatched `Conch-Community` echo means the response is discarded.
 
-## 6.4 Compatibility
+## 6.4 Compatibility (revision 2)
 
-| Client | Against a single-mode server | Against a multi-mode server |
+| Client | Single-mode server | Multi-mode server |
 | --- | --- | --- |
-| Old (pre-multi) | unchanged | sees only the default community via root paths. Its existing credentials keep working (§7.1). It cannot name another community. If the instance has no default, a clear `409 community_required` message ("update your client") |
-| New | identical to old. No community UI when `multi_community` is false | full |
-| Old CLI with a `/c/<slug>` URL as its server | — | works as a server-per-community: separate sign-in per URL (its key includes the path). Acceptable fallback |
-| Desktop exact-version compat list (`desktop/main/compat.ts`) | unchanged | multi needs a desktop that knows `multi_community`. Older desktops see only the default community |
+| Clients on the current compatibility list | unchanged | default community only, through root routes. Existing credentials keep working (moved to the single resolver as shadows, §3.5). Root `/v1/login` works for default-linked accounts. Others get `409 community_required` with "update your client" |
+| **Desktop** | as today | `desktop/main/compat.ts` is an **exact allowlist of server releases**. A desktop refuses any server release not on its list, whatever the mode (T-S5). "Old desktop sees the default community" holds only for desktops whose list includes the multi-capable release. Others refuse the server outright, which is the existing, safe behaviour |
+| New clients | identical; no community UI when `multi_community` is false | full |
+| Old CLI with a `/c/<slug>` URL as its server | — | a server per community: a separate sign-in per URL. Acceptable fallback |
 
-There is no version header today (§1.12). The capability fields are additive. Whether every
-existing client and SDK ignores unknown response fields, rather than decoding strictly, is
-**not verified here**. The compatibility issue checks it for each client before any field
-ships (with #2147).
+Not verified here: whether every client and SDK ignores unknown response fields. The
+compatibility issue checks each client with #2147 before any field ships.
 
 ## 6.5 Invite and deep links
 
-- **Formats are unchanged:** `<origin>/app/#/invite/<code>` and
-  `conch://invite?server=<origin>&code=<code>`. The scheme link is a public contract that is
-  Nick's to change (`docs/design/linux-desktop.md:326`), so the community is **not** added
-  to it.
-- **The code alone picks the community.**
-  - Codes are `conch_inv_` plus 32 random bytes, stored hashed (`store/invites.go:166-178`).
-  - The instance keeps `INVITE_INDEX(code_hash → community)` (§4.1), written in the same
-    request as the invite row: index first, invite second. A dangling index row is harmless
-    and is repaired at startup.
-  - Redemption resolves the community from the index, then runs the cell's existing
-    redemption.
-- **Old clients:**
-  - An old client redeeming a code for a non-default community gets an "update your client"
-    answer.
-  - The old client cannot represent the community, so it is never silently joined to one it
-    cannot show.
-- **Preview** (`InvitePreviewV2.server_name`, `pkg/schema/invite_v2.go:254`) shows the
-  community name. Whether that needs an additive `community_name` field or reuses
-  `server_name` is a schema-change question for the issue.
+- **Formats unchanged:** `<origin>/app/#/invite/<code>` and
+  `conch://invite?server=<origin>&code=<code>`. The scheme link is Nick's public contract
+  (`docs/design/linux-desktop.md:326`).
+- **The code alone picks the community** through `CODE_INDEX` (§4.1), at
+  `/v1/instance/codes/{code}`. Root `/v1/invites/…` routes keep serving default-community
+  codes only.
+- **Index first, then the code row.** The index is rebuilt from the cells at start (§4.5).
+- **Old clients redeeming a non-default code** get "update your client". That reveals the
+  code's validity only to its holder, which is accepted.
+- **Preview:** the community name and slug. Field shape as decided under D12.

@@ -2,156 +2,197 @@
 
 Part of [multi-community-instances.md](../multi-community-instances.md). Nothing here is
 authorized to run. No live server is upgraded, consolidated or copied until Nick approves
-it, in a separate approved environment first (#3017 workstream 7).
+it, in a separate approved environment first.
+
+Revision 2 changes:
+- the directory layout and the ops scripts (T-M6);
+- one resolver at enable (S-M5);
+- `external_ref` untouched (T-M3, S-M11);
+- secrets on disable (T-M7, S-M13);
+- binary rollback granularity (T-M6);
+- claims (S-M12);
+- the claim store and exports (S-M10);
+- pending approvals at import (T-S4);
+- untrusted import input (S-F2).
 
 ## 7.1 (a) Upgrading one instance in place
 
-**Step 0: the binary upgrade.** It changes nothing visible. New binaries run single mode
-with today's `<data>/conch.db`, paths and behaviour. Regression gate: I-25.
+**Step 0: binary upgrade.** Nothing changes. Single mode keeps `<data>/conch.db` and today's
+layout byte for byte. Gate: I-25.
 
-**Step 1: `conchd communities enable`** (offline host command, like `restore`; ADR-001's
-exception list grows by one, in the ADR).
-1. It refuses unless a fresh backup marker exists (the `conch-backup.sh` output, or a
-   `--backup-taken` acknowledgement).
-2. It creates `<data>/instance.db`.
-3. It registers community `default`:
-   - a random id and a slug chosen by the host;
-   - `is_default = 1`;
-   - `path = <data>/` (the existing file stays where it is; it is not moved);
-   - the name taken from `CONCHD_SERVER_NAME`.
-4. **For each human principal:**
-   - It creates an account with the same username.
-   - It **copies** the Argon2id hash (the same host, so no secret leaves the trust domain).
-   - It re-seals any TOTP secret under the account id (`totp.go:82`, same host key).
-   - It copies the recovery code hashes.
-   - It creates a link to the principal and records the account id in `principals.external_ref`.
-   - It does not change the community DB's own secret rows (rollback below).
-5. **For each agent principal:** it creates an agent account and a link.
-6. **Credentials:**
-   - Existing bearer tokens stay valid, read from the community DB as legacy credentials
-     with audience = default community.
-   - Kept sign-ins keep working until their own expiry.
-   - New sign-ins mint instance credentials.
-   - Result: nobody is signed out by the upgrade.
-7. Instance admins = the community's current owners (D4).
-8. One `communities_enabled` row is written in both audits.
+**Step 1: `conchd communities enable`**, an offline host command (an ADR-001 exception).
 
-**Behaviour after step 1, with one community:**
-- Root paths behave identically.
-- The default community also answers at `/c/<slug>/`.
-- New clients show no switcher until a second community exists.
+1. It refuses without a fresh, checked backup: the `conch-backup.sh` output for this
+   instance.
+2. **Layout.** It moves the community into the same structure every later community uses,
+   so that "a community is a directory" holds for the default too:
+   ```
+   <data>/
+     conch.db            ← guard stub (see below)
+     instance/instance.db
+     communities/<default id>/conch.db (+ -wal, -shm)
+     communities/<default id>/files/
+   ```
+   - The move is a same-filesystem `rename(2)` of `conch.db` and `files/`, after a WAL
+     checkpoint.
+   - **Guard stub:** a tiny SQLite file left at `<data>/conch.db` with `user_version =
+     2^30`. An older binary started on this directory refuses it with "database schema
+     version … is newer than this binary" (`store.go:1792`). It does **not** create a
+     fresh, empty `conch.db` and serve it.
+3. **Accounts.** For each human principal, `enable` creates an account with the same
+   username. It **moves** the Argon2id hash, the TOTP secret (re-sealed under the account
+   id, same host key) and the recovery code hashes into `instance.db`. It is the same
+   host and trust domain, so nothing leaves. The community copies are **wiped**, so
+   `conch.db` holds no live secret afterwards. It writes the pairwise link (§4.2).
+   `principals.external_ref` is not touched.
+4. For each agent principal, it creates an agent account and link. Agent credentials stay
+   community-bound.
+5. **Credentials** (S-M5):
+   - every credential's resolver data moves to `instance.db` with audience = default;
+   - the `conch.db` rows become their shadows, with the same ids, so every foreign key holds;
+   - kept sign-ins and agent tokens keep working; nobody is signed out;
+   - `auth_generation` moves to the account.
+6. The current owners become instance admins (D4). Each must have TOTP enrolled before using
+   instance-admin routes (§3.2).
+7. A `communities_enabled` row is written in both audits.
 
-**Rollback of step 1** (only while there is one community): `conchd communities disable`.
-- It removes `instance.db` after checking that no second community and no instance-only
-  state exists.
-- `conch.db` was never schema-changed by step 1 except `external_ref`, which is cleared.
-- **Lost on rollback:**
-  - password, TOTP or recovery changes made after enable: the community DB still holds the
-    old secrets, and the CLI prints that;
-  - instance credentials: holders sign in again.
+**Rollback of step 1: `conchd communities disable`** (T-M7, S-M13). It is allowed only
+while there is exactly one community.
+- It **writes the current secrets back** into the community DB: password hash, TOTP
+  re-sealed under the principal id, recovery codes. It is the same host and key.
+- It bumps every generation.
+- It moves resolver data back, and the shadows become real credentials again.
+- Superseded secrets therefore never return: a password changed after a leak stays changed.
+- **Accounts created after enable:**
+  - those linked to the default community have a principal there, so their secrets are
+    written back;
+  - those with no default link are listed, and `disable` refuses unless the host passes
+    `--drop-unlinked-accounts`, which deletes them, audited.
+- Then it moves the directory back to `<data>/`, removes the guard stub and archives
+  `instance/`.
+- Rehearsed in §8.6.
 
-  This is the rehearsed path (§8.6).
+**Binary rollback in multi mode (T-M6).** It is **all-or-nothing** across the instance:
+- one binary serves every cell;
+- a community whose migration succeeded cannot run on the older binary;
+- a quarantined community may not have migrated at all.
 
-**Binary rollback:** today's rule (the previous binary plus the pre-upgrade backup, ADR-013
-Consequences). An older binary refuses a newer `conch.db`. It ignores `instance.db` but
-cannot serve communities beyond the default; that is safe, because they are not reachable.
+The procedure (I-41):
+1. Stop.
+2. Restore the pre-upgrade backup of `instance/` and of **every** community whose schema
+   changed.
+3. Repoint.
+4. Start.
+
+Writes since the upgrade are lost for those communities, exactly as `conch-upgrade.sh
+--rollback` does per instance today (§1.16). **There is no per-community canary** inside one
+instance. The workaround is to export a copy of one community to a separate canary instance
+(A-mode) and upgrade that first. This is a real cost of C (§2.4).
+
+**Ops scripts in multi mode** (T-M6; a new child issue):
+
+| Script | Change |
+| --- | --- |
+| `conch-backup.sh` / `conch-backup@` | one archive for `instance/` (with the TOTP and VAPID keys' paths noted) plus one per community, made consistently: `instance.db` first, then the cells. The repair pass tolerates skew |
+| `conch-restore.sh` | two modes: `--community <id>` (that directory only, §7.3) and whole instance |
+| `conch-upgrade.sh` | the pre-upgrade backup covers `instance/` and every community; `--rollback` follows the all-or-nothing procedure above; per-cell migration status is printed |
+| `add-instance.sh`, `list-instances.sh`, `remove-instance.sh` | unchanged (instances). New `conchd community create/list/suspend` for communities |
+| Litestream (optional) | one entry per community DB plus `instance.db` (T-S8) |
 
 ## 7.2 (b) Consolidating independent instances
 
-The goal is to make Nick's six instances one instance. Each import is one command plus
-per-person linking. Nothing is merged silently.
+**Import:** `conchd community import --from <archive> --slug den` (offline).
 
-**Import:** `conchd community import --from <backup archive> --slug den` (offline, or with
-the target online and the source offline).
-1. **Verify the source.** Run `PRAGMA integrity_check`, check the schema version (older
-   sources are migrated forward in a copy), and check `files/` against the hashes in the
-   `files` rows.
-2. **Copy, not move.** Write `<data>/communities/<id>/conch.db` and `files/`. The source
-   stays untouched and is the rollback.
-3. **IDs:**
-   - No renumbering. Every local id stays valid because the file is the scope.
-   - FTS, room rows and audit subjects all stay intact.
-   - The source's `principals.external_ref` values are cleared (they named nothing here).
-4. **Secrets are neutralized, not migrated:**
-   - Every credential, sign-in link, setup token, pending login and recovery request in the
-     copy is invalidated (as `InvalidateRestored` does, `restore.go:23-27`).
-   - Password hashes, TOTP secrets and recovery codes in the copy are **never read into
-     `instance.db`**. They stay only as proof material for linking (below), then are wiped
-     when a link is made or the claim window closes.
-   - The source host's `CONCHD_TOTP_KEY` is needed only if TOTP is used as a linking proof
-     (D10).
-5. **Principals become unlinked.**
-   - They keep their names, roles, owner marks, memberships, manifests, history and
-     authorship.
-   - An unlinked principal cannot sign in or act. It is shown to the community's members as
-     before.
-6. **LiveKit rooms:**
-   - Room names are rewritten to the cell's prefix.
-   - Live rooms on the source's LiveKit are not carried over (the source is offline).
-7. **Settings** come over as community settings:
-   - join, DMs, permissions document, translation;
-   - ntfy topic, which the admin must re-confirm because it was instance config;
-   - server name, which becomes the community name.
-8. **Audit:** the source's audit log comes over unchanged. An `imported_from` row records
-   the source's last audit id and the archive's SHA-256.
-9. **State:** the community starts `importing`, and becomes `active` when the host says so.
+1. **Treat input as untrusted (S-F2):**
+   - extraction refuses absolute paths, `..` and symlinks;
+   - the DB is opened with `trusted_schema=OFF` and defensive mode;
+   - `PRAGMA integrity_check`;
+   - `sqlite_master` is compared with the expected schema for its version, and extra
+     triggers or views are refused;
+   - older sources are migrated forward in a copy;
+   - files are checked against their hashes.
+2. **Copy, not move.** The source stays untouched as the rollback.
+3. **IDs:** no renumbering, since every id is local to the file. `external_ref` is kept as
+   the source had it.
+4. **Secrets:**
+   - Every credential, sign-in link, setup token, pending login, push registration and hook
+     in the copy is revoked or dropped (hooks revoked, not just counted, `restore.go:223`).
+   - Invite codes are dropped and **not indexed**.
+   - Before the copy is neutralized, each principal's password hash, sealed TOTP and recovery
+     code hashes are **moved into the instance claim store** (`CLAIM_MATERIAL`, §4.1). They
+     never sit in the community directory, so community backups and exports never carry
+     them (S-M10).
+   - The source's `CONCHD_TOTP_KEY` is held **only** in the claim store, for as long as any
+     material needs it.
+   - The `InvalidateRestored` step runs after this move, which is why recovery codes are
+     still available as a proof (S-M12).
+   - Everything is wiped at claim or at window close.
+5. **Principals become unlinked:** names, roles, owner marks, memberships, manifests and
+   history are kept. Unlinked principals cannot sign in.
+6. **Pending approvals (T-S4):** every approval still pending is **expired at import** with
+   a reason `imported`. It is written to the community audit, and its requester and channel
+   are notified when they next appear. Their deadlines passed during the downtime, and their
+   agents' tokens are dead. Nothing is carried over half-alive. Break-glass principals never
+   decide.
+7. **Rooms:** names rewritten to the cell's prefix. Live rooms are not carried over.
+8. **Settings:**
+   - Join, DMs, the permissions document and translation enablement come over.
+   - **ntfy:** only topics, and only after an instance admin maps them to an allowlisted
+     server. Until then nothing is sent (S-M9).
+   - The server name becomes the community name, after a confusable check.
+9. **Audit:** the source log comes over unchanged, with an `imported_from` row (source last
+   id and archive SHA-256).
+10. **State:** `importing` until an owner is linked and the host activates it.
 
-**Linking (per person, no silent merges):**
+**Linking: claims (S-M12, D10).**
 
 | Case | Flow |
 | --- | --- |
-| Person already has an account on the target | Signed in (fresh auth), they open the link-claim invitation for "den" and prove control of the old principal by **one** of: (1) the old password, checked against the copied hash, and TOTP if the old principal had it; (2) a one-time **link code** the community's owner issues for that principal (`act_as_members` in that community, audited); (3) an old recovery code. Success links the account to the old principal |
-| Person has no account | Signs up at the instance (or the owner provisions one, sign-in-friction C2) and then claims as above |
-| Two old principals, same name, different people (`sam` on den and on bunker) | Nothing links by name. Each claim needs proof. Both can link to different accounts. Names inside communities are per community, so there is no collision |
-| One person, different names on different instances | They link each to the same account. Member names stay as they were in each community |
-| Owner of the imported instance | Must claim first. Until an owner is linked, the community stays `importing`. The host can link the owner by break-glass (audited) |
-| Agents | The instance admin, or the community owner after linking, re-admits each agent principal by issuing a **new community-bound credential** (D10: rotate; old agent tokens are dead). Manifests, approvals history and sessions history stay |
-| Unclaimed after the window (for example 30 days) | Stays an unlinked principal: history kept, cannot sign in. The owner may disable it |
+| Person with an account | Signed in with fresh auth, they open the claim for "den" and prove control of the old principal by **one** of: (1) the old password, and the old TOTP if it had one, checked against the claim store; (2) an owner-issued one-time link code; (3) an old recovery code from the claim store |
+| No account yet | Sign up (D18), or have an account provisioned, then claim |
+| Same name, different people | Nothing links by name. Each claim needs proof |
+| **Owner or operator principals** | Need their old TOTP if they had one. Otherwise an owner code **confirmed by an instance admin**. Until an owner is linked the community stays `importing`; the host may link the owner only through break-glass rules |
+| **Agents** | Re-admitted by the community's owner with a new community-bound credential (old tokens are dead). The agent's human operator may link the agent principal to an existing agent account through a claim (§3.7) |
+| Unclaimed after the window (30 days) | Stays unlinked; history kept; claim material wiped |
 
-Email is never a linking proof (#24). A matching username or email never authorizes
-anything.
+**Claim safeguards:**
+- **Rate limits** per principal and per account use ADR-018's budgets, so online guessing of
+  copied hashes is bounded. Five failures lock that principal's password proof until the
+  owner issues a code.
+- **Every claim and every failure** writes a community audit row visible to its owners.
+- **Strength:** a claim made with an owner code is **superseded** within the window by a
+  later password-plus-TOTP or recovery-code proof from another account. The superseded link
+  is suspended, both accounts are notified, and the owners decide.
+- Email and username are never proofs.
 
-**Moving files and history:** they come over byte for byte with the DB copy. Private-channel
-membership and history bounds are as they were. No content is re-audienced.
-
-**Backups:** the source's own backups remain valid backups of the source instance. New
-backups of the imported community are per community (§7.3).
-
-**Cutover per source instance:**
-1. Announce downtime.
-2. Freeze the source: `conchd` stop, final backup.
-3. Import with the community in `importing` state.
+**Cutover per source:**
+1. Announce.
+2. Freeze and take a final backup.
+3. Import.
 4. The owner claims.
-5. Spot-check: counts of messages, files and members; a few private-channel reads by
-   members after they claim; voice in a fresh room.
-6. Set the community `active`.
-7. Point the old DNS name to a redirect page with "this community moved"; agents are
-   re-configured.
+5. Spot-check counts and private reads after claims.
+6. Activate.
+7. The old origin serves a "moved" page and a machine-readable pointer (D12).
+8. Agents are re-configured.
 
-**Rollback:** until the source host is decommissioned, set the imported community
-`suspended`, restart the source from its untouched data, and restore its DNS. Messages
-written in the imported community after cutover are lost to the source unless exported
-back with §7.3 (which produces a standalone data dir). Keep the source for at least the
-claim window.
+**Rollback:** suspend the imported community, restart the untouched source, and restore DNS.
+Writes after cutover come back only through an export (§7.3). Keep the source until the
+window closes.
 
 ## 7.3 Per-community backup, restore, export and deletion
 
-| Operation | What it does | Peers affected |
+| Operation | Behaviour | Peers |
 | --- | --- | --- |
-| **Backup** | `sqlite3 .backup` of that community's DB plus its `files/` (today's script, per directory); `instance.db` backed up separately with the TOTP key | none |
-| **Restore** | `conchd community restore <id> <archive>`: sets the community `restoring`; swaps its directory; invalidates its legacy credentials and links-in-flight; ends its live rooms (prefix sweep); re-checks `MEMBERSHIP_LINK` rows against principals (a link to a principal absent from the restored file is set `removed` and logged); then `active` | none. Instance accounts untouched; other cells keep running |
-| **Restore into a populated instance** | As import, with the old id kept if the community still exists, else a new id | none (I-20) |
-| **Export** | Produces a standalone data dir: the community DB with secrets of **linked** accounts written back only if the host passes `--with-account-secrets` (moving to a host the person trusts equally), otherwise accounts must reset on the standalone (recovery links issued by the owner); files; a manifest | none |
-| **Deletion** | `deleting` state with a hold (D5); after the hold, the directory is removed, links set `removed`, invite index rows dropped, instance audit row kept | none |
-| **Instance-wide DR** | Back up `instance.db`, the TOTP key, the VAPID key and every community directory in one run (script loops; consistency per file, plus the repair pass at start for cross-file links) | — |
-
-A restored or rolled-back community is consistent with itself. The instance and the
-community are reconciled by the repair pass, which fails closed: a link whose principal
-is missing gives no access.
+| **Backup** | the community directory (DB + files), which holds no account secrets; `instance/` separately | none |
+| **Restore** | `restoring` → swap the directory → bump every authority epoch → revoke all shadows → verify every link both ways (mismatches `suspended`, §4.2) → `active`. Instance accounts untouched | none |
+| **Restore into a populated instance** | as import, keeping the id if the community still exists | none |
+| **Export, owner-started** | a standalone data dir with **every secret table stripped**. On a standalone instance, accounts are recovered through owner-issued reset links. Plus files and a manifest | none |
+| **Export, instance-admin-started** | as above. With `--with-account-secrets`, it includes the secrets **only of accounts whose only live link is this community** (S-M10). Never those of multi-community accounts | none |
+| **Deletion** | hold (D5) → directory removed → links `removed` → code index rows dropped → instance audit kept | none |
+| **Instance-wide DR** | `instance/`, the TOTP and VAPID keys, every community directory. The repair pass reconciles skew without rebinding (§4.5) | — |
 
 ## 7.4 Compatibility during migration
 
-- Old clients keep working against the default community throughout (§6.4).
-- During consolidation, old clients pointed at a decommissioned origin see the redirect
-  page. The desktop shows the profile as unreachable. A new client follows a
-  machine-readable "moved to `<origin>/c/<slug>`" document, if Nick wants that (D12).
+- Clients on the compat list keep working against the default community (§6.4).
+- Consolidated origins serve a "moved" page. A new client follows the machine-readable
+  pointer.

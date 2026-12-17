@@ -75,10 +75,30 @@ It writes no new tool dependency, and it is scripted so that it can be rerun.
 | B-7 | Reconnect storm: restart conchd with N × 20 clients | time until all are reconnected; no cross-community frames (I-6 markers) |
 | B-8 | Voice in all 10 communities at once (one room each) | LiveKit CPU and egress recorded; conchd share separated |
 | B-9 | 24 h soak, Mixed | RSS stable; no growth per cell |
+| B-10 | **Identity plane on the auth hot path** (T-S3): all communities under Mixed, with credential renewal and session writes landing on `instance.db`; plus per-request router and identity overhead against a single-mode baseline | `instance.db` write p99 and the added per-request latency recorded against the provisional margin |
+| B-11 | **A versus C at N = 10, under the real limits** (T-S7): 10 × `conchd@` with today's unit settings, both production class (no cgroup limits) and staging class (`MemoryMax=512M`, `CPUQuota=50%`), against one C process with and without one `MemoryMax`. LiveKit and conchd in one cgroup versus separate ones | idle and Mixed CPU, RSS, p95 and failure behaviour side by side. **This is the measurement that can change D0** |
+| B-12 | **Upgrade downtime** (T-S7): per-cell startup and migration time at N = 10 with one 1M-message cell, and with one cell failing its migration | total time to ready; peers serve while the failed cell is quarantined |
 
-Margins and quotas are proposed after the first runs, never before. Cloud economics
-(packing many idle cells, hibernation, pricing) is a separate question for Cloud #16 and
-#78. They can reuse B-1, B-5 and B-7 at their scales.
+**Provisional margins are set before any run** (revision 2; T-S7 noted that revision 1
+contradicted itself on this). They are:
+- **B-2, B-3, B-6:** a community's p95 post-to-fan-out latency under C may exceed its
+  single-instance p95 by at most 25 % or 50 ms, whichever is larger;
+- **B-10:** the identity plane adds at most 2 ms p95 per request;
+- **B-12:** with 10 small cells and one 1M-message cell, the instance is ready within
+  5 minutes.
+
+The margins are revised only by a recorded decision, never quietly after the fact.
+Quotas, unlike margins, are derived from the results. Cloud economics (packing, hibernation,
+pricing) is Cloud's question (Cloud #16, #78), and Cloud can reuse B-1, B-5, B-7 and B-11.
+
+**SQLite resources per cell (T-S3).** Revision 1 left these unbounded. The P2 cells issue
+sets:
+- a per-cell connection-pool cap (`SetMaxOpenConns`, none today, `store.go:1664-1670`);
+- an explicit `cache_size`;
+- a reviewed `secure_delete` and WAL checkpoint policy, so N checkpoints do not compete
+  unboundedly on one disk.
+
+The benchmarks record the values used.
 
 ## 8.6 Operational validation (before any real migration)
 

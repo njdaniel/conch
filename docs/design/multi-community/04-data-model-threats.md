@@ -1,10 +1,20 @@
 # 4. Data model, threat model and isolation tests
 
 Part of [multi-community-instances.md](../multi-community-instances.md). The model is
-proposed. Table names in `instance.db` are illustrative and become `pkg/schema` and store
-work only after acceptance (CLAUDE.md rule 2).
+proposed. Table names are illustrative and become `pkg/schema` and store work only after
+acceptance (CLAUDE.md rule 2).
 
-## 4.1 Instance database (new)
+Revision 2 changes:
+- the link uses a pairwise random ref in a new side table, and `external_ref` is untouched
+  (T-M2, T-M3, S-M11);
+- shadow credentials (T-M1);
+- the claim store (S-M10, S-M12);
+- authority epochs (S-M6);
+- community-qualified approvals (S-M1);
+- a write-order table (T-M8, §4.5);
+- threats and isolation rows for every must-fix.
+
+## 4.1 Instance database
 
 ```mermaid
 erDiagram
@@ -13,15 +23,18 @@ erDiagram
   ACCOUNT ||--o| TOTP : has
   ACCOUNT ||--o{ RECOVERY_CODE : has
   ACCOUNT ||--o{ PUSH_REGISTRATION : has
-  ACCOUNT ||--o{ MEMBERSHIP_LINK : "is linked by"
-  COMMUNITY ||--o{ MEMBERSHIP_LINK : "is linked by"
-  COMMUNITY ||--o{ INVITE_INDEX : routes
+  ACCOUNT ||--o{ MEMBERSHIP_LINK : "linked by"
+  COMMUNITY ||--o{ MEMBERSHIP_LINK : "linked by"
+  COMMUNITY ||--o{ CODE_INDEX : routes
   COMMUNITY ||--o| COMMUNITY_QUOTA : has
+  COMMUNITY ||--o{ PENDING_JOIN : "awaits"
   ACCOUNT ||--o{ INSTANCE_ADMIN : "may be"
-  ACCOUNT ||--o{ LINK_CLAIM : "proves"
-  INSTANCE_AUDIT }o--|| ACCOUNT : "actor"
+  ACCOUNT ||--o{ LINK_CLAIM : proves
+  COMMUNITY ||--o{ CLAIM_MATERIAL : "holds proofs for import"
+  COMMUNITY ||--o{ BREAK_GLASS : "may have"
+  INSTANCE_AUDIT }o--|| ACCOUNT : actor
   ACCOUNT {
-    int id PK "sequential, never exposed to communities"
+    int id PK "never sent to any community"
     text username UK "case-fold + skeleton keys"
     text kind "human|agent"
     int auth_generation
@@ -30,32 +43,41 @@ erDiagram
   }
   CREDENTIAL {
     int id PK
-    blob token_hash UK
+    blob token_hash UK "the only resolver"
     text audience "instance | community id"
-    text scope "full|setup"
-    text kept
+    text session_class "member|operator"
+    text factors "password,totp"
+    text scope
+    int kept
     text expires_at
     text revoked_at
   }
   COMMUNITY {
-    text id PK "random 128-bit, opaque"
-    text slug UK "URL segment"
+    text id PK "random 128-bit"
+    text slug UK "confusable-checked"
     text name
-    text state "active|suspended|quarantined|deleting"
-    text path "data/communities/<id>/"
-    int is_default "0/1, at most one"
+    text state "active|suspending|suspended|quarantined|restoring|importing|deleting"
+    int is_default
     int schema_version
+    text ntfy_topics "server chosen from the instance allowlist"
   }
   MEMBERSHIP_LINK {
     int account_id FK
     text community_id FK
-    int principal_id "id inside the community DB"
-    text state "live|left|removed"
-    text created_at
+    int principal_id "hint only"
+    blob link_ref "random 256-bit; also stored in the community's instance_link"
+    text state "pending|live|suspended|removed"
   }
-  INVITE_INDEX {
-    blob code_hash PK
+  PENDING_JOIN {
+    blob ticket PK "random; written before the cell commit"
+    int account_id FK
     text community_id FK
+    text expires_at
+  }
+  CODE_INDEX {
+    blob code_hash PK "invites, sign-in links, hooks, setup"
+    text community_id FK
+    text kind
   }
   LINK_CLAIM {
     int id PK
@@ -63,193 +85,241 @@ erDiagram
     text community_id FK
     int principal_id
     text method "old-password|owner-code|recovery-code"
-    text state "pending|proved|refused|expired"
+    text strength "owner-code < password < password+totp"
+    text state "pending|proved|superseded|refused|expired"
+  }
+  CLAIM_MATERIAL {
+    text community_id FK
+    int principal_id
+    blob password_hash
+    blob totp_sealed "under the imported source key, held here only"
+    blob recovery_code_hashes
+    text wipe_at "claim or window close"
+  }
+  BREAK_GLASS {
+    int id PK
+    int account_id FK
+    text community_id FK
+    text reason
+    text expires_at
   }
   INSTANCE_ADMIN {
     int account_id FK
-    text granted_by
   }
   COMMUNITY_QUOTA {
     text community_id FK
-    int max_members
-    int max_storage_bytes
-    int max_voice_rooms
-    int max_publishers
   }
   INSTANCE_AUDIT {
     int id PK
-    text actor
-    text action
-    text subject
-    text community_id "nullable; mirrored row in that community's audit"
+    text community_id "nullable; mirrored row in that community"
   }
 ```
 
-## 4.2 Community database (today's schema, per community)
+## 4.2 Community database
 
-The schema is today's (75 migrations), one file per community. The diagram shows only the
-entities that matter for tenancy. Every ID in it is **local to the community**, so the
-community is implied by the file and needs no column.
+The community database keeps today's schema. Revision 2 adds three small side tables, which
+are a community schema change (rule 2):
+- `instance_link(principal_id PK, link_ref)`: the community half of the pairwise link. It is
+  not readable or writable through any community API.
+- `instance_credential_ref(credential_id PK, instance_credential_id)`: the shadow mapping.
+- `authority_epoch(principal_id PK, epoch)`.
+
+`principals.external_ref` keeps its #2386 meaning for integrations and is never written by
+the instance (T-M3, S-M11).
 
 ```mermaid
 erDiagram
+  PRINCIPAL ||--o| INSTANCE_LINK : "linked by"
+  PRINCIPAL ||--o| AUTHORITY_EPOCH : has
+  PRINCIPAL ||--o{ CREDENTIAL_SHADOW : "acts through"
+  CREDENTIAL_SHADOW ||--o{ SESSION : "FK today"
+  CREDENTIAL_SHADOW ||--o{ PUSH_PREF : "FK today"
   PRINCIPAL ||--o{ CHANNEL_MEMBER : "is in"
   CHANNEL ||--o{ CHANNEL_MEMBER : has
   CHANNEL ||--o{ MESSAGE : holds
-  CHANNEL ||--o{ NET : "subsets"
-  CHANNEL ||--o{ VOICE_ROOM : "has"
+  CHANNEL ||--o{ NET : subsets
+  CHANNEL ||--o{ VOICE_ROOM : has
   MESSAGE ||--o{ FILE : attaches
-  MESSAGE ||--o{ REACTION : has
-  CHANNEL ||--o{ APPROVAL : "hosts"
+  CHANNEL ||--o{ APPROVAL : hosts
   APPROVAL ||--o{ APPROVAL_DECISION : gets
   PRINCIPAL ||--o| AGENT_MANIFEST : "if agent"
   PRINCIPAL ||--o{ INVITE : makes
   PRINCIPAL ||--o{ DM_CONVERSATION : "pairs in"
-  PRINCIPAL ||--o{ BLOCK : sets
-  PRINCIPAL ||--o{ CHANNEL_BAN : "subject of"
-  PRINCIPAL ||--o{ READ_MARK : has
-  ROLE_PERMISSIONS }o--|| COMMUNITY_SETTINGS : "one document"
-  AUDIT_EVENT }o--|| PRINCIPAL : "actor (text)"
   PRINCIPAL {
-    int id PK "local"
-    text name UK "member name in this community"
-    text kind
-    text role "operator|member"
+    int id PK "local; may be reused (rowid)"
+    text name UK "member name, asked at join"
+    text role
     int owner
-    text external_ref "links to instance account id (opaque)"
+    text external_ref "integration field, untouched"
   }
-  CHANNEL {
-    int id PK
-    text name UK
-    text visibility
-    int is_default
+  INSTANCE_LINK {
+    int principal_id PK
+    blob link_ref
   }
-  MESSAGE {
-    int id PK "local sequence; WS replay cursor"
+  CREDENTIAL_SHADOW {
+    int id PK "today's credentials row; hash unusable"
+    int instance_credential_id
   }
-  FILE {
-    int id PK
-    text sha256 "blob in this community's files/"
+  AUTHORITY_EPOCH {
+    int principal_id PK
+    int epoch
+  }
+  APPROVAL {
+    int id PK "local; decisions must name the community"
   }
   VOICE_ROOM {
-    text room_name UK "conch-<community id>-<random>"
-  }
-  COMMUNITY_SETTINGS {
-    text key PK "today's server_settings"
+    text room_name UK "conch-<community id>-<random>; legacy conch-<random>"
   }
 ```
 
-How each requested concern maps:
+**Link resolution (T-M2, S-M11).** On every request the router checks both directions:
+`MEMBERSHIP_LINK(account, X).link_ref == instance_link(principal_id).link_ref` in X. A
+mismatch or a missing row fails closed: the link becomes `suspended` and is logged. A reused
+rowid after a restore cannot pass, because the new principal has no matching ref. Repair
+never creates or rebinds a link from community-side data alone.
 
 | Concern | Where | Scope key |
 | --- | --- | --- |
-| Users and memberships | `ACCOUNT` + `MEMBERSHIP_LINK` (instance) → `PRINCIPAL` (community) | (account, community) → principal |
-| Channels, nets, messages | community DB | file |
-| Files | `files` rows + `<community>/files/` blobs. **No cross-community dedup** | file + directory |
-| Search | FTS5 in the community DB | file |
-| Invites | rows in the community DB; `INVITE_INDEX` maps the code hash to its community | code → community |
-| Permissions and moderation | `role_permissions`, bans, blocks, reports in the community DB | file |
-| WS subscriptions | per-cell hubs, in memory | cell |
-| Notifications and jobs | push registrations per account (instance); pending feed, ntfy topics and jobs per cell | account / cell |
-| Agents, MCP, approvals | account (instance) + principal + manifest + approvals (community) | credential audience + file |
-| Audit | community audit in the community DB; instance audit in `instance.db`; break-glass, creation, deletion, transfer and restore mirrored in both | file |
-| Backup, export, deletion | community = its directory (DB + files); instance = `instance.db` + keys | directory |
+| Users and memberships | `ACCOUNT`, `MEMBERSHIP_LINK` ↔ `instance_link`, `PRINCIPAL` | the pairwise ref |
+| Channels, nets, messages, files, search | community DB, `files/`, FTS. No cross-community dedup | the file |
+| Invites, sign-in links, hooks, setup | rows in the community; `CODE_INDEX` routes each code | code → community |
+| Permissions, moderation | community DB | the file |
+| WS subscriptions | per-cell hubs | the cell |
+| Notifications, jobs | push registrations per account; pending feed, ntfy topics and jobs per cell | account / cell |
+| Agents, MCP, approvals | agent account, community-bound credentials, manifests, approvals in the community | audience + file |
+| Audit | the community's audit; the instance audit; cross-scope events mirrored in both | the file |
+| Backup, export, deletion | the community directory; `instance/` separately (§7) | the directory |
 
-**`external_ref`** (`store.go:1437`, unique) already exists for linking a principal to an
-outside identity (#2386). It holds the opaque link, so the community DB needs **no schema
-change** to be linked. Whether to reuse it or add a column is a schema decision for the
-implementation issue.
-
-## 4.3 Threat model
-
-Assets:
-- community content;
-- membership: the fact of membership itself;
-- authority;
-- credentials;
-- media streams;
-- the audit's integrity.
+## 4.3 Threat model (revision 2)
 
 Adversaries:
 - **M**: a member of B only;
 - **O**: an owner or operator of B;
-- **G**: an agent in B, or a shared agent;
-- **S**: a shared member of A and B, acting against A's private parts it is not in;
+- **G**: an agent, possibly shared;
+- **S**: a shared member;
 - **X**: an unauthenticated outsider;
 - **IA**: an instance admin who is not a member;
-- **H**: the host (out of scope for app controls, stated).
+- **H**: the host (out of scope, stated).
 
-| # | Threat | Example | Control | Residual |
-| --- | --- | --- | --- | --- |
-| T1 | **Confused deputy** via shared services | A job, sweeper or push sender built once and fed rows from several cells sends B's data to A's subscribers | Cells own their jobs. The shared allowlist (§2.5) takes the community as an explicit argument. Review rule: no package-level mutable state in `internal/server` outside the allowlist; a lint or `go vet` check is proposed | Missed singletons (refactor risk) |
-| T2 | **ID guessing and collision** | Channel 5 exists in A and B. A stale client posts to `/c/b/…/channels/5` meaning A's | Paths carry the community. Responses echo the community id. Clients key every cache by (community, id) (§6.3). Community ids are random; slugs are public only to members | Client bugs, covered by a colliding-ID test (I-3) |
-| T3 | **Stale grants** | Removed from A, a socket stays open; a credential bound to A survives removal | Removal ends A-bound credentials, closes A's sockets for that principal, and the router rechecks the link on every request. Today's write-time rechecks (`permissions.go:366`) stay | One in-flight request (same as today) |
-| T4 | **Races** | Account deletion concurrent with a link claim; community deletion concurrent with an invite redemption | State machines in `instance.db` (`COMMUNITY.state`, `MEMBERSHIP_LINK.state`). The cell refuses writes while the community is not `active`. Order: instance row first (fail closed), then community, then repair | Repair window after a crash: reads fail closed until repaired |
-| T5 | **Attachment URLs** | Guessable `/v2/files/{id}` | Files stay bearer-authenticated with `FileVisibleTo` (`audience.go:718`). Per-community path and store. No signed public URLs | None new |
-| T6 | **Cross-community fan-out** | `notifyPermissionsChangedAll` (`events_ws.go:382`) reaches every socket | Hubs per cell, so "all" means all in the cell. An instance-level stream carries only account-level events (session ended, community list changed) | Timing on the shared process (CPU contention), not content |
-| T7 | **Admin scope** | B's owner uses the admin door, act-as or a reset link to reach an account shared with A | Door and act-as are cell-local. Reset links are refused for multi-community accounts (§3.6) | — |
-| T8 | **Instance admin overreach** | IA reads A's content | No implicit membership. Break-glass is audited and notified (§3.8). The host is out of scope | H |
-| T9 | **Directory privacy** | M learns that someone in B is also in A (same name or avatar, `see_member_directory`) | Per-community names, avatars and directory. `/v1/me/communities` lists only your own. No instance-wide user search. Usernames are never shown to community members | A person's own choice of the same name |
-| T10 | **Enumeration of communities** | X probes `/c/<slug>/` | An unknown slug, a suspended community and a non-member all get the same 404 for authenticated routes. Public invite preview needs the code. No public community list unless the community opts in (D13) | Slug guessing reveals existence only via a public join page if the community enables one |
-| T11 | **Agent sponsorship** | Shared agent G, admitted by A's owner, carries data from A to B | Credentials are per community and manifests per community. Each community's owner admits the agent on their own. Agents doing what their operator programs them to do is not an app-level leak; the admitting owners are told the agent is in other communities only if its operator discloses it. An agent's operator is a human and is accountable | Intentional exfiltration by a shared agent's operator. Documented, as for any member |
-| T12 | **Approval chains** | An approval created in A decided by a decider from B; an AI-admin door action in A replayed in B | Approvals live in A's DB. Deciders are A's principals with `can_decide` (ADR-001 amendment). Door replay goes through A's cell mux, not a global one (`admin_dispatch.go:157` today) | — |
-| T13 | **Outbound notification leak** | One ntfy topic for every community (`ntfy.go:38`) | ntfy config per community (community settings). The instance topic carries only instance events. Push wakes stay content-free; the pending feed is fetched per community with the account's session | Mis-configured shared topic: warned in admin UI |
-| T14 | **Media** | A B token naming an A room; room listing or kick across communities | §5: community-namespaced rooms and identities, grants minted by the cell, sweep per prefix | One LiveKit key (D11) |
-| T15 | **Restore or import corrupting peers** | Restoring A overwrites shared blobs or the instance DB | A community restore touches only its directory, and invalidates only A-bound credentials and A's links. `instance.db` is restored separately (§7) | — |
-| T16 | **Noisy neighbour, DoS** | B's flood starves A (single process) | Per-cell limiters, an instance ceiling and quotas (§8). One writer per community | Shared CPU and memory: measured in §8 |
-| T17 | **Account takeover across communities** | Phishing a member's password affects every community | Same as today for one account. MFA available to all and required by policy for operators. Recovery codes. `auth_generation` | Inherent to shared identity: the price of the feature, stated in D7 |
-| T18 | **Old client cross-community** | A pre-multi client reaches the wrong community | Root paths map only to the default community. Old clients cannot name another (§6.4) | — |
-| T19 | **Log and metrics leaks** | Metrics or logs name another community's channels | Metrics labelled only with the community id, never names. Logs carry the id. Metrics stay on `--metrics-listen` | Host-level |
+| # | Threat | Control | Residual |
+| --- | --- | --- | --- |
+| T1 | Confused deputy through shared state | Three classes of state (§2.8); a lint on unclassified package state | Missed state, during refactor |
+| T2 | Colliding ids, stale clients | Paths carry the community. A `Conch-Community` response header on every response, including files and avatars (T-F3). Caches keyed by community. Discarding a mismatched response is defence in depth only; **writes are guarded server-side (T12)** | Client bugs (I-3) |
+| T3 | Stale grants | Removal revokes the shadow and suspends the link before the cell's removal commits (§4.5). Sockets closed by the cell. The router rechecks the link on every request | One in-flight request |
+| T4 | Races across the two databases | §4.5 write-order table; state machines; fail-closed reads; the repair pass | The repair window (fails closed) |
+| T5 | Attachment URLs | Bearer plus `FileVisibleTo`, per community | — |
+| T6 | Cross-community fan-out | Hubs per cell. The instance summary stream (§6.2) carries counters for the account's own communities only | Timing via shared CPU |
+| T7 | Admin scope across communities | Door, act-as and links are community-audience (§3.5). Resets are forwarded once two communities exist | — |
+| T8 | **Instance admin takeover** (S-M3) | Resets and disables of accounts with authority follow break-glass rules. Instance admins always need TOTP. Every instance-admin action needs a step-up (§3.8) | H |
+| T9 | Directory privacy | Per-community names asked at join (F6), avatars and directory. No user search | A member choosing the same name |
+| T10 | **Community enumeration** (S-M7) | Authenticate before resolving the slug. Identical 401 without a credential. Identical 404 for unknown, suspended and non-member. Exempt routes off under `/c/` unless opted in. Codes go through root routes | A public join page reveals its own community |
+| T11 | Agent sponsorship | Community-bound agent credentials; admission per community; agents never hold instance credentials (F4) | Exfiltration by a shared agent's human operator (documented) |
+| T12 | **Approval and door ids colliding** (S-M1) | `CastDecisionRequest` and the door run carry an additive `community` field. The server refuses a mismatch with the path (`409 community_mismatch`) before any write. CLI and TUI `approve`, `reject` and `admin run` require an explicit community (never a default). ntfy bodies, pending items and notification routes carry the slug. Break-glass principals cannot decide | — |
+| T13 | **Outbound endpoints, SSRF** (S-M9) | The ntfy server and every outbound endpoint come from an instance-admin allowlist. A community picks topics only. No topics means nothing is sent, with no fallback. Bodies name the community | — |
+| T14 | Media across communities | Part 5: prefix per community (the default gets an explicit one after enable); sweeps only of rooms absent from every cell (S6, F7) | One LiveKit key (D11) |
+| T15 | Restore or import affecting peers | Directory-scoped operations. Restore bumps authority epochs. Pairwise refs stop rebinding (T-M2). Import input treated as untrusted (§7.2, F2) | — |
+| T16 | Noisy neighbour | Per-community fair shares of instance budgets (§2.8); quotas; one writer per community; `instance.db` write load measured (B-10) | Shared CPU and memory |
+| T17 | Shared-account compromise | MFA available, required for operator class, always for instance admins. Per-(credential, community) operator proofs (§3.6) | Inherent (D7) |
+| T18 | **Old clients cross-community** (S-M8, T-M5) | Every existing root route stays scoped to the default community. Instance features only under `/v1/instance/*`. Root `/v1/login` answers only for default-linked accounts. Static MCP tokens only in the default community (S-F3) | — |
+| T19 | Logs and metrics | Community ids only, never names | Host |
+| T20 | **Community-minted account-wide access** (S-M2) | Community-audience credentials refused on every instance route; sign-in and device links community-audience; reset and enrollment forwarded with a uniform answer; eligibility rechecked at redemption | — |
+| T21 | **Break-glass persistence** (S-M4) | A restricted class: no minting, no grants, no decisions; expiry revokes anything created; full action list to owners | — |
+| T22 | **Legacy-token survival** (S-M5, T-M7) | One resolver in `instance.db`. Legacy rows become shadows. Generation is on the account. Legacy credentials never reach instance-admin routes | — |
+| T23 | **Gate bypass through per-community roles** (S-M6) | Session class, factors and per-(credential, community) proofs after the authority epoch. No cross-community revocation | — |
+| T24 | **Link rebinding** (T-M2, S-M11) | Pairwise random refs checked in both directions; no rebinding from community data | — |
+| T25 | **Secret spread through export, backup or claim** (S-M10) | No secrets of multi-link accounts in any export. Owner exports strip all secrets. Claim material only in the instance claim store, wiped at claim or window close | Host |
+| T26 | **Claim abuse** (S-M12) | ADR-018 budgets per principal and per account. Owner and operator principals need their TOTP, or an owner code confirmed by an instance admin. Every claim audited and visible to owners. A stronger proof supersedes an owner-code claim within the window | Social engineering of the owner |
+| T27 | **Rollback resurrecting secrets** (T-M7, S-M13) | `disable` writes current secrets back and bumps generations, or refuses (§7.1) | — |
+| T28 | **Untrusted import input** (S-F2) | `trusted_schema=OFF`, defensive mode, `sqlite_master` compared to the expected schema (extra triggers or views refused), archive path and symlink guards; imported hooks revoked, invite codes and push registrations dropped | — |
+| T29 | **Community-name phishing** (S-F8) | Confusable checks on community names and slugs; the slug shown in invite previews | — |
 
 ## 4.4 Isolation test matrix
 
-A new suite, `e2e/communities`, built on `e2e/isolation`'s harness: its route-coverage
-check (`routes.go`), its private-marker scanning (`markers.go`) and its "same answer as a
-ghost" rule (`matrix.go`).
+The suite is `e2e/communities`, on `e2e/isolation`'s harness: route coverage, private
+markers, and "same answer as a ghost".
 
-**World.**
-- Communities **A** (owner OA) and **B** (owner OB).
-- **S**: a shared member, a member of both.
-- **G**: a shared agent, with a separate manifest in each.
-- **MB**: a member of B only.
-- **IA**: an instance admin who is in neither community.
-- **Collisions** are seeded on purpose:
-  - `#general` exists in both;
-  - the same local principal and channel ids exist in both;
-  - a member named `sam` exists in both, as different accounts;
-  - a channel named after B's private channel exists in A;
-  - the same file bytes are uploaded in both.
-- The private register holds A's private channel names and ids, content, member list, files,
-  voice room names, approvals and audit rows.
+**World:**
+- A (owner OA) and B (owner OB);
+- a shared member S;
+- a shared agent G;
+- MB, a member of B only;
+- an instance admin IA, in neither community;
+- a legacy-token holder L from before enable.
 
-| ID | Row (every one also runs with the same request against a ghost, and the answers must match) | Expected |
+**Collisions seeded on purpose:**
+- the same `#general` in both communities;
+- the same local principal, channel, **approval** and door ids;
+- `sam` in both, as different accounts;
+- the same file bytes in both.
+
+| ID | Row | Expected |
 | --- | --- | --- |
-| I-1 | MB and OB read A's channels, messages, threads, nets, whispers, search, pins and reactions, by name and by id, over `/c/a/…` | 404 as a ghost; no marker |
-| I-2 | MB and OB write to A: post, edit, react, upload, create a channel, join a public channel | refused as a ghost |
-| I-3 | S's client posts to `/c/b/…/channels/<A's id>` (colliding id) | acts on B's channel of that id or 404; never A. Response community = B |
-| I-4 | G's B credential on `/c/a/mcp` and on `/c/a/v1/…` | 401 as an unknown token |
-| I-5 | G's A credential calls every MCP tool naming B's channels | refused as a ghost |
-| I-6 | Sockets: MB's message, events, person, voice and occupancy sockets open from before A is active | no frame mentions A; no `permissions_changed` or `directory_changed` frame from A's changes |
-| I-7 | Directory, avatars, profiles: MB with `see_member_directory` | sees B only. S appears in B under B's name; nothing links S to A |
-| I-8 | Invites: an A code redeemed under `/c/b/` | joins A, and only A, through the instance index; a preview reveals A's name only to the code holder |
-| I-9 | Invites: B's member link made by S | lands in B. S's A membership unaffected |
-| I-10 | Files: MB fetches A's file ids, and the colliding-content file | 404. Deleting B's copy leaves A's blob |
-| I-11 | Media: MB asks for a session in A's rooms; a B token edited to name an A room; B viewer subscribes to everything | refused by conchd, then by LiveKit; nothing of A |
-| I-12 | Media admin: OB lists or kicks rooms | sees and acts on B's rooms only |
-| I-13 | Admin: OB (and G via the door) changes A's settings, permissions or members; issues act-as for A's principals; resets S's password | refused (the last one: refused because S is in A) |
-| I-14 | Approvals: G requests in A; OB and MB try to decide; S decides in A only with A's `can_decide` | as stated; the audit chain request → notify → resolve → audit in A only |
-| I-15 | Audit: OB exports | B's rows only, plus mirrored instance rows about B |
-| I-16 | Notifications: approvals and recovery in A | A's ntfy topic only. B's topic receives nothing; push wakes content-free; B's pending feed is empty of A |
-| I-17 | IA: reads A's content, decides A's approvals, exports A's audit | refused. Break-glass works, is audited in both, and notifies OA |
-| I-18 | Revocation: S removed from A while sockets and requests are open in both | A access ends within one request; B unaffected |
-| I-19 | Concurrency: delete A while G redeems an A invite, S posts, and OA transfers ownership | consistent end state; no orphan link; no B effect |
-| I-20 | Restore: restore A from backup into a populated instance | A rolled back, A-bound credentials invalid, B unchanged and online, accounts intact |
-| I-21 | Import: an instance with colliding names and ids imported as C | no account auto-linked; claims required; A and B unaffected |
-| I-22 | One account, multi-community session: S on desktop in A's voice, browsing B | voice stays in A. Switching never shows stale A data under B (§6.3) |
-| I-23 | Rate limits and quotas: MB floods B's joins and uploads | A's join and upload latency inside the §8 bound; A not refused |
-| I-24 | Metrics and logs | community ids only, no names |
-| I-25 | **Default-community regression:** every existing e2e suite (`isolation`, `community`, `nets`, `voice`, `p2-hardening`, `dogfood`) runs unchanged in single mode, and against the default community in multi mode via root paths | green and identical |
+| I-1 | MB and OB read A's content by name and id under `/c/a/` | 404 as a ghost; no marker |
+| I-2 | MB and OB write to A | refused as a ghost |
+| I-3 | S posts to `/c/b/…/channels/<A's id>` | acts on B or 404; never A; `Conch-Community: b` |
+| I-4 | G's B credential on `/c/a/mcp` and `/c/a/v1/…` | 401 as unknown |
+| I-5 | G's A credential names B's channels in MCP tools | refused as a ghost |
+| I-6 | MB's sockets while A is active | no A frame or marker |
+| I-7 | Directory, avatars, profiles | B only; S's B name only; no username shown |
+| I-8 | An A code redeemed through root routes | joins A only; preview shows A's name and slug |
+| I-9 | B member link made by S | lands in B only |
+| I-10 | Files, colliding content | 404; B's delete leaves A's blob |
+| I-11 | Media: sessions, edited tokens, subscriptions | refused; nothing of A |
+| I-12 | OB lists or kicks rooms | B's rooms only |
+| I-13 | OB changes A's settings, members or act-as | refused |
+| I-14 | Approvals: G requests in A; OB and MB decide | refused; the audit chain in A only |
+| I-15 | OB exports audit | B rows plus mirrored instance rows about B |
+| I-16 | Approval and recovery notifications | A's topics only; no fallback; bodies name A |
+| I-17 | IA reads, decides or exports in A | refused; break-glass audited and notified |
+| I-18 | S removed from A mid-session | A access ends; B unaffected |
+| I-19 | Concurrent delete of A, invite redeem, transfer | consistent; no orphan link |
+| I-20 | Restore A into a populated instance | A rolled back, epochs bumped, B online |
+| I-21 | Import with colliding names and ids | no auto-link; claims required |
+| I-22 | S in A's voice browsing B | voice stays; no stale A data in B |
+| I-23 | MB floods B | A within the B-3 margin |
+| I-24 | Metrics and logs | ids only |
+| I-25 | **Regression.** Every existing e2e suite in single mode and against the default community via root paths, using **the clients on the current desktop compat list** (T-S5) | green, identical |
+| I-26 | **S-M1.** S, with `CONCH_COMMUNITY=a`, decides approval 5 under `/c/a/` with `community: b` in the body; and `conch approve 5` with no community | `409 community_mismatch`, no write; the CLI refuses; A's and B's approval 5 untouched; audit unchanged |
+| I-27 | **S-M1.** Door run of B's approval id under `/c/a/` | refused before any write |
+| I-28 | **S-M2.** OA issues a sign-in link and act-as credential for S, then uses each on `/v1/instance/me/communities`, password, recovery codes, sessions, push and `/c/b/` | refused everywhere outside A |
+| I-29 | **S-M2.** OB requests a reset for S, and for a B-only member | identical "forwarded" answers |
+| I-30 | **S-M3.** IA resets OA's password and disables A's last owner | break-glass rules: MFA, reason, both audits, OA and A's owners notified |
+| I-31 | **S-M4.** A break-glass principal tries to mint a link, invite, agent credential or act-as, grant operator, change ntfy, or decide | all refused; after expiry nothing it touched remains |
+| I-32 | **S-M5 / T-M7.** L's token after an instance **sign out everywhere**, a password change and an account disable | 401 on the next request; never authorizes `/v1/instance/*` |
+| I-33 | **S-M6.** S promoted in B with a member-class kept sign-in: tries B operator routes; OB demotes and promotes S repeatedly | operator routes need class and proof; S's A session is unaffected |
+| I-34 | **S-M7.** Unauthenticated `GET /c/<real>/v1/channels`, `/c/<guess>/…`, `/c/<suspended>/…` and exempt routes under `/c/` | byte-identical answers |
+| I-35 | **S-M8 / T-M5.** An old client on root `/v1/notifications/pending` while B has items | default-community items only |
+| I-36 | **S-M9.** OB sets an ntfy server URL; sets no topics | refused (allowlist); nothing sent, no fallback |
+| I-37 | **S-M10.** Owner export of A during a claim window, and IA export of A where S is also in B | no password, TOTP or recovery material; claim material absent from A's directory |
+| I-38 | **S-M11 / T-M2.** Restore A to a snapshot where S's principal id now belongs to someone else | link suspended; S gets 404 in A; nobody gains S's link |
+| I-39 | **S-M12.** Online password guessing through claims; two claimers of one principal; claiming an owner principal | rate limited; first owner-code claim superseded by password+TOTP; owner claim needs TOTP or IA confirmation; all audited |
+| I-40 | **S-M13 / T-M7.** Change the password after enable, then `communities disable` | the current password works and the old one does not; or disable refuses |
+| I-41 | **T-M6.** Rollback the binary with one quarantined community | the documented all-or-nothing procedure; no peer data lost beyond the stated window |
+| I-42 | **T-M8.** Crash injection at each step of every §4.5 operation | every intermediate state fails closed; repair converges |
+| I-43 | **T-M4.** Old client root `/v1/login` with an account not linked to the default community | `409 community_required`; no account id or other principal leaked |
+| I-44 | **S-F3.** Static MCP token on `/c/b/mcp` | refused |
+| I-45 | **S-F9.** 33+ sockets across communities on one credential; a login-lockout attempt on OA's username from B | cap per instance credential; no lockout of OA |
 
-Coverage rule: as in `e2e/isolation`, every route in the route table gets a row or a
-stated exemption, under both root and `/c/` paths. Any approval-path change also runs the
-full request → notify → resolve → audit E2E (CLAUDE.md rule 3).
+Coverage rule: every route gets a row or an exemption, under root, `/c/<slug>/` and
+`/v1/instance/`. Approval-path slices also run request → notify → resolve → audit in
+full (CLAUDE.md rule 3).
+
+## 4.5 Cross-domain write order (T-M8; an exit criterion of the P1 spike)
+
+The general principle: **remove access on the instance side first; grant access on the
+instance side last.**
+
+| Operation | Order | Intermediate states and how each fails closed | Repair rebuilds |
+| --- | --- | --- | --- |
+| **Invite or link redemption** (join) | (1) instance writes `PENDING_JOIN(ticket, account)`; (2) cell commits principal + invite use + `instance_link(link_ref)` + the ticket in one transaction; (3) instance writes `MEMBERSHIP_LINK(live, link_ref)` and deletes the ticket | after 1: no link, no access, code unspent; after 2: principal exists, no live link, so no access | pending tickets: ask the cell for the principal holding the ticket; finalize if found, expire if not (the code stays unspent because the use is in the same transaction) |
+| **Removal or ban from community** | (1) link → `suspended`; revoke shadows; (2) cell removes or disables the principal and closes sockets; (3) link → `removed` | after 1: no access (fail closed) | suspended links whose principal is enabled: re-run 2 |
+| **Leave** | as removal | | |
+| **Password change, sign out everywhere, recovery reset, account disable** | (1) bump `auth_generation` / disable in `instance.db`; (2) fan out shadow revocation | after 1: every credential refused by the single resolver | shadows whose instance credential is stale: revoke |
+| **Role change in X** | (1) cell commits role + epoch bump + shadow revocation for kept/push cases as today, all in X; (2) nothing on the instance (session class is recomputed at next login) | no state outside X | none |
+| **Community suspend, delete** | (1) state `suspending` (router refuses); (2) stop the cell's jobs and timers; approval deadlines are paused and resumed on reactivation, with a recorded audit note; (3) `suspended` / `deleting` | after 1: no access | a `suspending` community whose cell runs: stop it |
+| **Community restore** | (1) `restoring`; (2) swap the directory; (3) bump every epoch; revoke all shadows; verify every link both ways (mismatches → `suspended`); (4) `active` | no access until 4 | re-run 3 |
+| **Code creation** (invite, sign-in link, hook) | (1) `CODE_INDEX` row; (2) the community row | after 1: the index points at a missing code, which is harmless | rebuild `CODE_INDEX` from every cell's code tables at start, and drop index rows with no code |
+| **Account delete** | (1) account `deleting`; credentials refused; (2) every cell disables its principal; (3) tombstone | after 1: no access | resume 2 |
+| **Link claim** (import) | (1) `LINK_CLAIM` proved in the claim store; (2) cell writes `instance_link(link_ref)` for the principal; (3) instance link `live`; wipe that principal's claim material | after 2: no live link, so no access | proved claims without a live link: finish 3 |
+| **Break-glass** | (1) `BREAK_GLASS` row + instance audit; (2) cell creates the restricted principal + community audit; (3) at expiry: cell disables it and revokes what it touched, then the instance closes the row | expiry is enforced by both | expired rows with live principals: disable |
+| **DR with skewed snapshots** | none: pairwise refs make skew detectable; mismatched links are suspended for an instance admin to review | fails closed | never rebinds |

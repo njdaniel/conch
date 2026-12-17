@@ -1,136 +1,224 @@
 # Multi-community Conch instances
 
-- **Status:** Proposed design, 2026-12-16. Architecture research only, for epic
-  [#3017](https://github.com/njdaniel/conch/issues/3017). **Not accepted. Nothing here is
-  implemented or authorized.**
-  - It needs, in order: an independent security review, an independent technical review,
-    Nick's decisions (§5), and Nick's acceptance of the ADR.
-  - Until then ADR-013's "one server is one community" stands, and no schema, protocol,
-    dependency or code change follows from this document.
+- **Status:** Proposed design, **revision 2** (2026-12-16), answering the technical review
+  (CHANGES REQUESTED, T-M1–M10, T-S1–S8, T-F1–F5) and the security review (ACCEPTABLE WITH
+  CHANGES, S-M1–M13, S-F1–F12) on PR #3022.
+  - Architecture research for epic [#3017](https://github.com/njdaniel/conch/issues/3017).
+  - **Not accepted. Nothing here is implemented or authorized.** It needs re-review by both
+    reviewers, Nick's decisions (§5) and Nick's acceptance of the ADR.
+  - Until then ADR-013's "one server is one community" stands.
 - **ADR text:** [ADR-024 (Proposed)](../adr/drafts/ADR-024-multi-community-instances.md),
-  in its own commit, for Nick to review on its own.
+  in its own PR (#3021).
 - **Facts as of:** `main` at `8019e687`.
 - **Author:** Fable's architect session (Claude Opus 5.5).
 
 ## 1. The ask
 
 Nick runs six separate Conch instances and expects about ten communities. He wants:
-- one instance to host several **independently administered** communities;
-- **one account and one sign-in**;
+- one instance hosting several independently administered communities;
+- one account and one sign-in;
 - shared infrastructure;
-- every community keeps its own members, owners, permissions, channels, media and data.
+- every community keeping its own members, owners, permissions, channels, media and data.
 
-A plain single-community install must stay as simple as it is today. Self-hosters get the
-feature without Conch Cloud.
+A plain single-community install must stay as simple as today. Self-hosters get the feature
+without Conch Cloud.
 
-## 2. Summary of the recommendation
+## 2. Summary of the recommendation (revision 2)
 
-**Option E, built as C** (§2.5 of the alternatives part). In short:
+**What changed:**
+- The *architecture* recommendation holds: if Conch builds multi-community instances, it
+  builds **E as C**.
+- The *build* recommendation is now **staged**, because a fair costing of option A (the
+  technical review, T-M10) narrows the gap:
+  - Separate instances are already well automated: upgrade-all, per-instance rollback,
+    backup timers, a shared LiveKit (§1.16).
+  - A + client aggregation + optional OIDC (#24) costs about **12–20 worker-PR-weeks**.
+  - C costs about **43–73**, up from revision 1's 27–47, which was low.
 
-1. **Single mode stays the default and stays byte-identical.** Multi mode is an explicit,
-   reversible host command, `conchd communities enable`.
-2. **One process, one SQLite database per community.** Each community runs as an
-   in-process *cell* that reuses today's store and schema unchanged. Community content is
-   isolated by **which file it is in**, not by remembering a `WHERE community_id = ?` in
-   every query.
-3. **An instance database** holds accounts, sessions, MFA, the community registry,
-   account↔member links, the invite index and the instance audit. The instance
-   authenticates; the community authorizes, with today's code.
+**The recommendation:**
+1. **Build A-agg now** (6–10): background unread counts and notifications for every saved
+   server. It helps under any outcome, and about half of it is reused by C.
+2. **Approve only C's P1 spike** (3–5). Its exit criteria:
+   - the credential approach (T-M1);
+   - the cross-database write-order table, proven by crash injection (T-M8);
+   - a measured A-vs-C comparison at ten communities under the real unit limits (B-11);
+   - a re-baselined estimate.
+3. **Decide D0 after the spike:** is one account inside one trust domain worth 43–73 weeks
+   against A + #24's 12–20 plus running an IdP?
+   - My leaning is still C, for Nick's explicit ask.
+   - A + #24 gives one *IdP* sign-in, but every device still holds N Conch credentials and
+     passes N operator step-ups. That per-instance credential and code burden is the pain
+     recorded in #2989 and PR #2986.
+   - #24 also adds an IdP whose compromise reaches every instance.
+   - I would not commit the full cost without the spike.
+
+**C, as revised:**
+1. **Single mode is the default and byte-identical.** `conchd communities enable` is
+   explicit. `disable` writes current secrets back.
+2. **One process, one SQLite per community**, run as an in-process cell. The store is not
+   identity-free, because ten tables have foreign keys to `credentials` (§1.15). So each
+   community keeps **shadow credential rows**, and `instance.db` is the **single resolver**.
+3. **Accounts link to community principals by a pairwise random ref,** checked in both
+   directions on every request. `external_ref` is untouched.
 4. **Credentials carry an audience.**
-   - Human sessions belong to the instance.
-   - Agent, act-as, hook and setup credentials are bound to one community.
-   - Nothing is valid on another instance.
-5. **Instance admins have no implicit community power.** Break-glass is time-limited,
-   needs fresh MFA, is written to both audit logs and is announced to the community's
-   owners. The host's control over stored data is stated, not hidden.
-6. **Paths carry the community:** `/c/<slug>/v1/…`, with `/c/<slug>/mcp` for MCP.
-   - Root paths serve only the default community, so old clients keep working and cannot
-     reach any other.
-   - Invite links keep their format; the code picks the community.
-7. **Media:** one LiveKit per instance by default.
-   - Each community gets its own room prefix and its own sweeps.
-   - A per-community LiveKit is optional.
-   - One active voice connection per device; switching community never drops voice.
-8. **Portability.** A community is a directory. The same directory can be exported,
-   restored, imported or moved between a standalone instance, a multi-community instance
-   and a Cloud cell.
-   - Consolidating today's instances is an import plus **verified** account linking.
-   - No silent merges, no migrated passwords or TOTP secrets, and agent tokens are rotated.
-
-**Why not the others, in one line each:**
-- **A (separate instances)** stays supported but leaves Nick with ten upgrades, ten backups
-  and ten sign-ins. Sharing identity across instances contradicts "servers never trust each
-  other", the accepted constraint of the 2026-12-16 sign-in-friction design.
-- **B (one shared tenant-aware SQLite)** rescopes every query, name, sequence and fan-out
-  the audit found server-wide. A single missed predicate is a leak.
-- **D (PostgreSQL)** breaks the deployment invariant for a scale Conch does not have.
+   - Anything a community mints stays in that community.
+   - Community-audience credentials are refused on every instance route.
+   - Resets are forwarded to instance admins once a second community exists.
+5. **Session class plus a per-(credential, community) proof** after each community's
+   authority epoch. This keeps the #2989 and ADR-012 gates, and no community can revoke
+   another's sessions.
+6. **Instance admins:**
+   - TOTP is always required, and every action needs a step-up.
+   - Resetting or disabling an authority holder follows break-glass rules.
+   - Break-glass is a restricted class that cannot mint, grant or decide.
+7. **Routing:**
+   - The router authenticates before it resolves the slug.
+   - Community routes are `/c/<slug>/…`; instance routes are `/v1/instance/…`.
+   - **Every existing root route stays scoped to the default community.**
+   - Approval decisions and door runs carry the community, and a mismatch is refused before
+     any write.
+8. **Write order across the two databases** is specified operation by operation (§4.5), and
+   every intermediate state fails closed.
+9. **Media:** one LiveKit, a prefix per community (the default included after enable), and
+   sweeps only of rooms that no cell knows.
+10. **Portability:**
+    - A community is a directory (the default moves into the layout at enable, with a guard
+      stub for old binaries).
+    - Imports are untrusted input.
+    - Claim proofs live outside the community directory.
+    - Exports never carry multi-community account secrets.
+    - Binary rollback is all-or-nothing across the instance.
 
 ## 3. Parts
 
 | Part | Contents |
 | --- | --- |
-| [1. Current-state audit](multi-community/01-audit.md) | Every one-server-one-community assumption, with `file:line`, across store, authz, REST/WS, MCP, media, notifications, files, search, audit, jobs, backup, config and all clients; related ADRs and issues; what could not be accessed |
-| [2. Alternatives and recommendation](multi-community/02-alternatives.md) | A–E, comparison matrix, critique of each (including the recommended one), system diagrams, minimum viable design, path to Cloud |
-| [3. Identity and permissions](multi-community/03-identity-authz.md) | Trust boundaries, roles, global vs per-community, sessions and audience-bound credentials, MFA, recovery, deletion, **trust matrix**, break-glass |
-| [4. Data model and threats](multi-community/04-data-model-threats.md) | ER diagrams (instance and community), threat model T1–T19, **isolation test matrix** I-1–I-25 |
-| [5. Voice and streaming](multi-community/05-media.md) | LiveKit topology, room identity and tokens, quotas, cross-community voice, native media ownership |
-| [6. Clients and API](multi-community/06-clients-api.md) | API shape, switcher UX, notifications, cache keying, CLI/MCP scope, compatibility, invite links |
-| [7. Migration](multi-community/07-migration.md) | In-place upgrade and rollback, consolidation with verified linking, per-community backup, restore, export and deletion |
-| [8. Benchmarks and operations](multi-community/08-benchmarks-ops.md) | 1/2/6/10 communities, independent vs consolidated, on 2 vCPU / 4 GB; failure and noisy-neighbour tests; quotas and monitoring |
-| [9. Roadmap and child issues](multi-community/09-roadmap.md) | Phases P0–P9 with effort ranges; 17 proposed issues, **not filed** |
+| [1. Audit](multi-community/01-audit.md) | Every one-server assumption with `file:line`. Revision 2 adds §1.15 (identity interleaved with the store) and §1.16 (fleet tooling for separate instances). |
+| [2. Alternatives](multi-community/02-alternatives.md) | A–E, cost estimates (§2.3), revised comparison (§2.4), the staged recommendation (§2.5), the C architecture with three classes of process state (§2.8) |
+| [3. Identity and permissions](multi-community/03-identity-authz.md) | Shadow credentials and the single resolver, audience rules, session class and authority epoch, instance-admin rules, the break-glass class, the trust matrix |
+| [4. Data model and threats](multi-community/04-data-model-threats.md) | ER diagrams; threats T1–T29; isolation rows I-1–I-45; the write-order table (§4.5) |
+| [5. Voice and streaming](multi-community/05-media.md) | LiveKit topology, namespaces, safe sweeps, cross-community voice |
+| [6. Clients and API](multi-community/06-clients-api.md) | Three route families, the auth wire family for D12, the summary stream, qualified approvals, compatibility |
+| [7. Migration](multi-community/07-migration.md) | Layout and guard stub, enable and disable, all-or-nothing rollback, ops scripts, hardened import and claims, exports |
+| [8. Benchmarks and operations](multi-community/08-benchmarks-ops.md) | B-1–B-12 with provisional margins; SQLite caps |
+| [9. Roadmap and child issues](multi-community/09-roadmap.md) | A-agg; P1 with exit criteria; P2–P8 at 43–73; 30 proposed issues, not filed |
 
 ## 4. What is verified and what is inferred
 
-**Verified in code** (cited `path:line`, read on `main`):
-- every statement in part 1;
-- the "today" columns of parts 5 and 6.
+- **Verified in code:** part 1, the "today" columns of parts 5 and 6, and every citation
+  added in revision 2 (marked † where re-read).
+- **Inferred or proposed:** every design statement, rating and estimate.
+- **Not measured:** all capacity statements.
+- **Not accessed:**
+  - Cloud issues #56, #58, #59, #61 and #72;
+  - one Cloud planning branch;
+  - the PR #2288 thread.
 
-**Inferred or proposed:**
-- every design statement;
-- every rating in the comparison matrix;
-- every effort range.
+Cloud's documents are not public. This document cites them only by issue number and by
+what #3017 says.
 
-**Not measured:** all resource and capacity statements. Part 8 is the plan to measure them.
-No density or cost claim is made.
+## 5. Owner decision list (revision 2)
 
-**Not accessed** (part 1 §1.13):
-- Cloud issues #56, #58, #59, #61 and #72;
-- one Cloud planning branch;
-- the PR #2288 review thread.
-
-Conch Cloud's documents are not public. This document refers to them only by issue number
-and by what #3017 already says.
-
-## 5. Owner decision list
-
-Each item gives a recommendation. Items marked † reopen a locked or accepted decision.
+† marks a decision that reopens a locked or accepted one. "Changed" or "new" marks a
+revision 2 change.
 
 | # | Decision | Recommendation |
 | --- | --- | --- |
-| D1 | **Deployment default** | Single mode by default, unchanged. Multi mode only by `conchd communities enable`, reversible while there is one community. |
-| D2 † | **Database architecture** | One SQLite per community plus `instance.db` (C/E). No shared tenant-aware DB (B). No PostgreSQL, broker or actor runtime in Core (D). Reopens ADR-000's "No multi-tenancy" non-goal and D12 "Single-tenant". |
-| D3 | **Addressing** | Path prefix `/c/<slug>/`. Root paths serve the default community. No header scoping. Subdomain mode deferred. |
-| D4 | **Instance admin power** | On enable, the default community's owners become instance admins. Instance admins create, suspend, delete and restore communities, set quotas and disable accounts. They read and decide **nothing** inside a community unless they are members. Break-glass: 1 hour, fresh MFA, reason, both audits, owners notified, not via MCP. |
-| D5 | **Community deletion and transfer** | Deletion on the owner's request or by break-glass, after a **7-day hold**, cancellable. Transfer only by the owner, or by break-glass when no owner can sign in. |
-| D6 | **Who creates communities** | Instance admins only, by default. An instance setting can let any account create one. |
-| D7 | **Identity** | One instance account per person or agent. Per-community member name, avatar and profile. Usernames are never shown to community members. No instance-wide user directory or search. Accept the stated cost: one stolen password reaches every community the account is in; MFA and step-up mitigate it. |
-| D8 | **DMs, friends, blocks** | DMs and DM calls stay **per community** (ADR-017 unchanged inside it). No friends. Blocks per community. Instance-wide DMs: a later, separate decision. |
-| D9 | **MFA, recovery, resets** | The instance sets the floor (today's `CONCHD_OPERATOR_TOTP`). A community may require more for its operators, never less. An account in more than one community can be reset only by itself or an instance admin, never by one community's operators. #2989's gates unchanged. |
-| D10 | **Consolidation** | Import whole instances as communities. Link only by proof: the old password (plus TOTP if it had it), an owner-issued link code, or an old recovery code. Never by username or email. No password or TOTP secret moves into the instance. Agent tokens are rotated. 30-day claim window. The source stays untouched until the window closes. |
-| D11 | **Media** | One LiveKit per instance, rooms prefixed per community, sweeps per prefix. A per-community LiveKit is optional. One active voice connection per device; a community switch never drops voice. Quotas unset until measured. |
-| D12 | **Compatibility** | Additive API (`schema-change` skill; a bump only where a v1 shape cannot express it, with sign-off). Old clients see only the default community. Invite and `conch://` link formats unchanged. A machine-readable "moved" document for consolidated origins. |
-| D13 | **Discovery and privacy** | No public list of communities. Unknown, suspended and not-a-member answer identically. A community may later opt in to a public join page. |
-| D14 | **Step-up scope** | A step-up proof stays bound to the credential, so it covers every community where the account holds the authority. Each use is audited in that community. Alternative: a proof per community, which costs more codes for multi-community admins. |
-| D15 | **Cloud coupling** | None required. Core offers a tenancy contract: a portable community directory, community-bound credentials, namespaced rooms, community-labelled metrics and a capability document. Cloud (#54, #60, #78, #79) decides its own placement. OIDC (#24) is the only identity bridge between separate instances. Federation (#758) is untouched. |
-| D16 † | **ADR form** | ADR-024 **amends** ADR-013 rather than superseding it: ADR-013's model holds verbatim inside each community. It also amends ADR-000's non-goal and D12, and carries one-line amendments to ADR-001, -002, -009, -010, -012, -014, -017, -018 and -023. Roadmap line 371 changes with it. |
-| D17 | **Sequencing** | Nothing before alpha.33's reliability work. The next step after acceptance is the P1 spike plus benchmark runs on an approved, isolated environment. Production consolidation only after P8. |
+| D0 *(new)* | **Build C at all?** | Not yet. Build A-agg now and approve only C's P1 spike. Decide after the spike, using its re-baselined estimate and B-11, on this criterion: is one account inside one trust domain worth about 43–73 worker-PR-weeks against about 12–20 for A + A-agg + #24 plus an IdP? Leaning: yes, for the stated ask. |
+| D1 | **Deployment default** | Single mode by default, byte-identical. Multi only by `communities enable`. `disable` writes current secrets back, bumps generations, and refuses while accounts with no default-community link exist (unless explicitly dropped). *(Changed.)* |
+| D2 † | **Database architecture** | One SQLite per community plus `instance.db` (C/E). No B, no PostgreSQL in Core. |
+| D2b *(new)* | **Credentials in the cells** | Per-community shadow credential rows, with `instance.db` as the single resolver. Fall back to rewriting the store paths if P1 shows that shadows cost more. Decided at P1's exit. |
+| D3 | **Addressing** | `/c/<slug>/` for community routes; `/v1/instance/…` for instance routes; every existing root route default-only; authenticate before resolving the slug. Subdomains deferred. *(Changed.)* |
+| D4 | **Instance admin power** | Create, suspend, delete, restore, quotas, account disable. TOTP always; a step-up for every action; nothing over MCP. No community content or decisions. Resets and disables of authority holders, and disabling a community's last owner, follow break-glass rules. *(Changed.)* |
+| D4b *(new)* | **Break-glass** | A restricted principal, for 1 hour: reads, moderates, and one ownership transfer. No minting, granting or deciding. Expiry revokes anything it created. Both audits; owners notified. |
+| D5 | **Deletion and transfer** | Deletion with a 7-day hold. Transfer by the owner, or by break-glass's single action. |
+| D6 | **Who creates communities** | Instance admins only by default. |
+| D7 | **Identity** | One account. Per-community name **asked at join**, avatar and profile. No instance directory. Accept the shared-account risk. *(Changed: no username default.)* |
+| D8 | **DMs, friends, blocks** | Per community; no friends; instance-wide DMs later. |
+| D9 | **MFA, sessions, resets** | Session class from the highest authority across links. Operator authority in X needs an operator-class credential meeting X's policy and a fresh per-(credential, X) proof after X's authority epoch. No cross-community revocation. Resets and enrollments by community operators are forwarded, with a uniform answer, once two communities exist. #2989 gates unchanged. *(Changed.)* |
+| D10 | **Consolidation** | Import as untrusted input. Claim proofs live in an instance claim store, wiped at claim or after 30 days. Proofs: old password (+TOTP), owner code, recovery code. Rate-limited. Owner and operator principals need TOTP or an owner code confirmed by an instance admin. A stronger proof supersedes an owner-code claim. Every claim audited to the owners. No secret migration; agent tokens rotated; pending approvals expired at import. *(Changed.)* |
+| D11 | **Media** | Shared LiveKit; a prefix per community including the default after enable; sweep only rooms absent from every cell, paused while any cell is not loaded; one voice connection per device. *(Changed.)* |
+| D12 † | **Compatibility and schema** | Sign off now on a **new instance auth family**: `InstanceLoginResponseV1`, `AccountV1`, `InstanceCredentialV1`, `InstanceSessionV1`, `InstanceMeV1`. Root v1 login answers only for accounts linked to the default community. Add an additive `community` on decision and door-run requests. Link formats unchanged. Older desktops behave per the exact compat list. *(Changed: no longer "purely additive".)* |
+| D13 | **Discovery and privacy** | No public community list. Unauthenticated probes give identical answers. Exempt routes are off under `/c/` unless the community opts in to a public join page. *(Changed.)* |
+| D14 | **Step-up scope** | **Per (credential, community)**, tied to the authority epoch. Costs multi-community admins one proof per community. *(Changed from per credential.)* |
+| D15 | **Cloud coupling** | None required; a tenancy contract only; #24 is the only bridge between instances. |
+| D16 † | **ADR form** | ADR-024 amends ADR-013 and ADR-000 (it does not supersede), plus one-liners to ADR-001, -002, -009, -010, -011, -012, -014, -017, -018, -021 and -023. *(Changed: adds ADR-011 and ADR-021.)* |
+| D17 | **Sequencing** | After alpha.33's reliability work: A-agg, then the P1 spike on an approved environment, then D0. |
+| D18 *(new)* | **Account creation** | `account_creation = via_community` by default: member links and community open sign-up may create accounts, under an instance-wide rate limit. `admins_only` is available. |
+| D19 *(new)* | **Outbound endpoints** | ntfy servers and any future outbound URL come from an instance-admin allowlist. Communities choose topics only. No topics means nothing is sent, with no fallback. |
+| D20 *(new)* | **Rollback granularity** | Accept that binary rollback is all-or-nothing within one instance, with no per-community canary. Canary by exporting a copy to a separate instance. |
 
-## 6. Review asks
+## 6. Review response
 
-- **Security reviewer:**
-  - parts 3 and 4: audience binding, the reset rule, break-glass, invite index, T1–T19;
-  - part 7: secret neutralization on import, the link-claim proofs, restore invalidation.
-- **Technical reviewer:**
-  - part 2's critique of C: cross-file consistency, the singleton audit, migrations per cell;
-  - part 6's cache-keying plan;
-  - part 9's effort ranges.
+**Technical review (T-).**
+
+| ID | Finding | Where addressed |
+| --- | --- | --- |
+| T-M1 | The store is not identity-free | §1.15; shadow credentials and the single resolver in 03 §3.5; D2b; P1 exit criterion (09) |
+| T-M2 | Rowid link keys | Pairwise refs checked both ways (04 §4.2); I-38 |
+| T-M3 | `external_ref` | Untouched; new `instance_link` table (04 §4.2, 07 §7.1) |
+| T-M4 | Auth wire shapes | 06 §6.1.1; D12 asks for sign-off on the new family now; I-43 |
+| T-M5 | Root-path collisions | Instance routes under `/v1/instance/`; root stays default (06 §6.1); I-35 |
+| T-M6 | Restore, rollback, layout | Layout with guard stub; all-or-nothing rollback; ops-script table (07 §7.1); D20; I-41; issue 26 |
+| T-M7 | `disable` resurrects secrets; legacy tokens | Write-back and refusal (07 §7.1); single resolver (03 §3.5); I-32, I-40 |
+| T-M8 | Write order across two databases | 04 §4.5 table; P1 exit criterion; I-42 |
+| T-M9 | Estimate low | 43–73 (09); A + #24 costed (02 §2.3); re-baselined after P1 |
+| T-M10 | A is a straw man | §1.16; 02 §2.2–2.6 rewritten; staged recommendation; D0; B-11 |
+| T-S1 | Shared vs per cell | Three classes of state (02 §2.8); issue 5 |
+| T-S2 | Background live updates | Instance summary stream (06 §6.2); issue 19; B-7 |
+| T-S3 | SQLite resources; `instance.db` writer | Per-cell caps (08); B-10 |
+| T-S4 | Approval path | P2, P3, issues 13, 15, 23, 25 labelled approval-path; pending approvals expired at import (07 §7.2) |
+| T-S5 | Desktop compat claim | Corrected (06 §6.4); I-25 uses the compat-list clients |
+| T-S6 | Default room sweep | Explicit default prefix; sweep only unknown rooms; paused during quarantine (05 §5.1) |
+| T-S7 | Benchmark plan | Provisional margins up front; B-10, B-11, B-12 (08 §8.5) |
+| T-S8 | ADR gaps | ADR-011, ADR-021, static MCP tokens, Litestream, name reservation in the ADR's amendments table and 02 §2.8 / 07 §7.1 |
+| T-F1 | Issues executable cold; missing issues | 09 §9.3: template required on filing; issues 5–7, 26, 30 added |
+| T-F2 | P1 exit criteria | 09 P1 |
+| T-F3 | Echo header | `Conch-Community` on every response (06 §6.1) |
+| T-F4 | Reference style | The ADR uses "Decision N" and "O#" consistently |
+| T-F5 | ADR form fine | No change |
+
+**Security review (S-).**
+
+| ID | Finding | Where addressed |
+| --- | --- | --- |
+| S-M1 | Colliding approval and door ids | T12 (04); `community` field and `409 community_mismatch` (06 §6.1.1, §6.2); the CLI requires a community; I-26, I-27; issue 15 |
+| S-M2 | Community-minted account-wide access; reset oracle | Audience rules (03 §3.5); forwarded resets with a uniform answer; I-28, I-29; issue 14 |
+| S-M3 | IA silent takeover | 03 §3.8; TOTP for instance admins; I-30 |
+| S-M4 | Break-glass persistence | Restricted class (03 §3.9); D4b; I-31 |
+| S-M5 | Legacy tokens escape revocation | Single resolver; legacy rows become shadows (03 §3.5, 07 §7.1); I-32 |
+| S-M6 | Gates with per-community roles | Session class, epoch, per-(credential, community) proofs (03 §3.6); D9, D14; I-33 |
+| S-M7 | Existence probe | Authenticate first; identical answers; exempt routes off (03 §3.4); I-34 |
+| S-M8 | Root `pending` meaning | Root stays default; aggregated feed under `/v1/instance`, no renewal (06 §6.1); I-35 |
+| S-M9 | ntfy SSRF | Instance allowlist; topics only; no fallback (T13); D19; I-36 |
+| S-M10 | Hashes in exports and claims | Claim store; owner exports stripped; multi-link secrets never exported (07); I-37 |
+| S-M11 | `external_ref` and one-way links | As T-M2 and T-M3; I-38 |
+| S-M12 | Claim abuse | Rate limits, owner and operator rules, supersession, audit; recovery codes kept in the claim store before invalidation (07 §7.2); I-39 |
+| S-M13 | `disable` resurrects secrets | As T-M7; I-40 |
+| S-F1 | Guests, open joining | Guests community-only (03 §3.2, §3.5); D18 |
+| S-F2 | Untrusted import | 07 §7.2 step 1; T28 |
+| S-F3 | Static MCP tokens | Default community only (02 §2.8, 06 §6.1); I-44 |
+| S-F4 | Agent accounts | No instance credentials; admission per community (03 §3.7) |
+| S-F5 | Push wake budget | Per (registration, community) (02 §2.8, 06 §6.2) |
+| S-F6 | Default name leaks the username | Asked at join (03 §3.3); D7 |
+| S-F7 | Default sweep | As T-S6 |
+| S-F8 | Name phishing | Confusable checks; slug in previews (06 §6.2); T29 |
+| S-F9 | Per-cell limits multiply; lockout | Instance budgets with fair share; lockout per account and address (02 §2.8); I-45 |
+| S-F10 | IA step-up | Every action (03 §3.2); D4 |
+| S-F11 | Account deletion by the last owner | Refused (03 §3.7) |
+| S-F12 | Isolation rows | I-26–I-45 |
+
+**Where I differ from the reviews:**
+1. **S-M2, resets.** The fix asks that community operators never issue reset or enrollment
+   links in multi mode. I keep today's behaviour while the instance has exactly one
+   community. Otherwise `communities enable` alone would change operator powers, which
+   breaks D1's "preserve behaviour". The uniform "forwarded" answer applies from the second
+   community on, so the membership oracle is still closed.
+2. **T-M10, one factual point.** Per-instance cgroup limits exist, but `add-instance.sh`
+   applies them to **staging-class instances only** (`:545-546`). Production instances get a
+   backup timer and no limits by default. A's OS-level noisy-neighbour isolation is
+   therefore available rather than in force today. This does not change the conclusion that
+   A was understated, and B-11 measures both configurations.
+
+**Accepted in direction, but not fully closed by this text:**
+- **T-M1:** the credential approach is decided by the P1 spike (D2b), not by this document.

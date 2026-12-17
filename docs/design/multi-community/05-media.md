@@ -16,9 +16,9 @@ The audit's leaks are fixed in Core whatever the topology:
 
 | Today | Change |
 | --- | --- |
-| Room prefix per process, default `conch-` (`store/voice.go:156`) | Prefix per cell: `conch-<community id>-` (the random id, not the slug, so a rename never orphans a room). The default community keeps `conch-` so live rooms survive the upgrade |
+| Room prefix per process, default `conch-` (`store/voice.go:156`) | Prefix per cell: `conch-<community id>-`. It uses the random id, not the slug, so a rename never orphans a room. **The default community gets its own explicit prefix for every room created after enable.** Its rooms from before enable keep their legacy `conch-<random>` names until they rotate (revision 2, T-S6, S-F7) |
 | Identity `p<principalID>` (`voice.go:33`) | Unchanged *inside* a room. Rooms are per community, so identities cannot collide in a room. Tokens and metadata gain a `community` claim for logging and for Cloud |
-| Poller lists every room and keeps "own" by prefix; sweep and restore delete by prefix (`voice_presence.go:861-894`, `restore.go:26-43`) | One poller lists once. Each cell gets only rooms with its exact prefix. Sweep and restore match the exact community prefix; the default community's bare `conch-` prefix is matched as "`conch-` not followed by a known community id" |
+| Poller lists every room and keeps "own" by prefix; sweep and restore delete by prefix (`voice_presence.go:861-894`, `restore.go:26-43`) | One poller lists once. Each cell gets only rooms with its exact prefix. Legacy rooms are matched by the exact legacy name shape (`IsOwnVoiceRoomName`, `store/voice.go:246-261`), not by "no known id". The orphan sweep deletes a room only if **no cell's `voice_rooms` table holds it**, and it is **skipped entirely while any cell is quarantined, restoring, importing or not loaded**, so a lagging registry never deletes a live room |
 | Admin tokens server-side, 1 min | Unchanged. Minted by the cell for its own rooms only |
 
 ## 5.2 Tokens and controls

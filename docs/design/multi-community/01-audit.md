@@ -5,9 +5,11 @@ Part of [multi-community-instances.md](../multi-community-instances.md). Facts a
 
 **Method.** Four read-only sweeps of `main` covered the store, authorization, transport,
 media, files and clients, and the ADRs and issues listed in §1.13. Every `path:line`
-below was read by a sweep. Fifteen of them were re-read by hand (marked †). A citation
-is a fact about the code. Anything written as "inferred" is a reading, not a fact.
-Nothing here was run.
+below was read by a sweep. Fifteen of them were re-read by hand (marked †). The
+independent technical review of PR #3022 re-checked 34 citations and found them accurate.
+It also found gaps in identity coupling and fleet tooling; revision 2 adds them in §1.15
+and §1.16. A citation is a fact about the code. Anything written as "inferred" is a
+reading, not a fact. Nothing here was run.
 
 **Summary.** No table, route, token, socket, room name or client key carries a community.
 "Community" in the code today means "every member row in the one database", which is
@@ -15,6 +17,15 @@ exactly the model ADR-013 decided. A few things are already safe for more than o
 community: content-addressed blobs, random IDs for DMs, calls and push registrations,
 high-entropy hashed secrets, and per-channel authorization. Everything else is
 server-scoped.
+
+**The store is not a clean one-community unit** (§1.15). Community data and identity are
+interleaved:
+- credentials are referenced by foreign key from ten community tables;
+- owner protection counts live credentials;
+- sign-in gates branch on the principal's role.
+
+Any multi-community design must either rewrite those paths or keep a credential row per
+community.
 
 ## 1.1 Decisions that pin single tenancy
 
@@ -207,3 +218,52 @@ Ranked by how directly they leak:
 6. **Media.** One LiveKit key and room prefix. Sweeps and restore act on every room.
 7. **Sequences and limits.** Global message, file and principal sequences reveal volume.
    One redeem limiter lets one community starve another.
+
+## 1.15 Identity is interleaved with community data (added in revision 2)
+
+Found by the technical review (T-M1, T-M3, T-M4) and the security review (S-M5, S-M6, S-M8,
+S-M11, S-M12). Lines marked † were re-read for this revision.
+
+| Finding | Evidence |
+| --- | --- |
+| Ten community tables have `REFERENCES credentials(id)`: voice room holders, sessions, notification preferences, push registrations, channel notification settings, private-call caller, callee and holders, and call media | `store.go:377` †, `:460` †, `:769` †, `:1256` †, `:1282` †, `:1469` †; `private_call_migration.go:15-16` †, `:43` †; `private_call_media.go:27` † |
+| 21 non-test store files query `credentials` (notifications, sessions, voice, private calls, approvals, audience, roles, guests, push, disable, act-as) | technical review count; not recounted |
+| A credential is live only if its generation equals the principal's | `store/resolve.go:23` † (`currentAuthSQL`) |
+| Owner protection counts owners' **live credentials** | `store/disable.go:45-53` |
+| Sign-in gates branch on the principal's role: TOTP required, operator session class, password-only | `internal/server/login.go:486` † and `:502-546` |
+| Role changes revoke credentials: the owner mark revokes all; promotion revokes those with a push registration; demotion revokes kept ones | `store/roles.go:363-373` |
+| Restore deletes every recovery code | `store/restore.go:178` † |
+| `external_ref` is an operator-facing field: settable at create, filterable, conflict-checked | `internal/server/principals.go:38-48` †, `principals_admin.go:88` † |
+| `LoginResponseV1.principal` is required for `signed_in`; `CredentialV1.principal_id` is required | `pkg/schema/auth.go:371-384` †, `pkg/schema/credential.go:69` † |
+| These root routes already exist and are default-scoped: `/v1/notifications/pending` (and v2), `/v1/push/*`, `/v1/login*`, `/v1/reauth` | `routes.go:239-240` †, `:286-290` †, `:429` †, `:448` †, `:508` † |
+| A database newer than the binary is refused at open | `store.go:1792` † |
+| `conch approve <id>` takes a bare integer; ntfy bodies say only `Approval %d` | `internal/cli/command.go:215-216`, `approvals/ntfy.go:113` † |
+| Decision and door-run routes take community-local integer ids | `routes.go:356`, `:488` |
+| Process budgets: `avatarDecodeSlots = 1`, `mcpLargeRequestSlots = 2`; push limiter keyed by principal id plus one global bucket | `avatars.go:45`, `mcp_auth.go:110`, `push/limiter.go:42-45` |
+| `store.Open` sets no connection-pool cap | `store.go:1664-1670` |
+| Static MCP tokens map to community-local principal ids | `cmd/conchd/main.go:185`, `mcp_auth.go:621` |
+
+## 1.16 Fleet tooling for separate instances (added in revision 2)
+
+The first revision did not cite this, and so understated option A (technical review
+T-M10). Today one droplet already runs several instances with:
+
+| Capability | Evidence |
+| --- | --- |
+| A systemd template unit per instance | `ops/deploy/conchd@.service` |
+| One command to add an instance: name, port, env, a LiveKit key pair and room prefix `<name>-` on the **shared** LiveKit, a TOTP key, Caddy block, operator bootstrap | `ops/deploy/add-instance.sh:258-260`, `:538` † |
+| List and remove instances | `ops/deploy/list-instances.sh`, `remove-instance.sh` |
+| One command that upgrades every selected instance: a checked pre-upgrade backup each, then repoint, restart and health-check each | `ops/deploy/conch-upgrade.sh:2-16` † |
+| **Per-instance rollback** (`--rollback <instance>`), replacing that instance's data with its pre-upgrade backup only if its schema changed | `conch-upgrade.sh:3`, `:18-26` † |
+| A nightly backup timer per instance | `ops/deploy/conch-backup@.timer:5` †, `add-instance.sh:548` |
+| Per-instance cgroup limits (`MemoryMax=512M`, `CPUQuota=50%`, …), **staging-class instances only**; production instances get none by default | `add-instance.sh:545-546` †, `conchd-staging.conf:3-6` † |
+| Per-instance restore | `ops/deploy/conch-restore.sh`, `cmd/conchd/restore.go` |
+
+What separate instances still cost:
+- a sign-in, an MFA enrolment and a kept sign-in per instance on every device;
+- client-side aggregation, since there are no background unread counts for other profiles
+  yet (`ServerRail.tsx:281`);
+- one idle `conchd` per community (unmeasured);
+- a DNS name and Caddy block per instance.
+
+Upgrades, backups and LiveKit sharing are already automated.

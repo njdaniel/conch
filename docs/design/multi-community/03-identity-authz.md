@@ -1,183 +1,289 @@
 # 3. Identity, sessions and permissions
 
 Part of [multi-community-instances.md](../multi-community-instances.md). Everything here is
-proposed; nothing is implemented.
+proposed; nothing is implemented. Revision 2 adds the security review's must-fixes S-M2 to
+S-M6, S-M11 and follow-ups F1, F4, F6, F10 and F11, and the technical review's T-M1, T-M2,
+T-M3 and T-M7.
 
 ## 3.1 Trust boundaries
 
 | Boundary | Protects | Does not protect |
 | --- | --- | --- |
-| **Host** | Nothing. The host can read every database, file, key and memory page. | Communities from a malicious or compromised host. This is stated to every community owner (§3.9). |
-| **Instance** (one process, one origin) | One trust domain. Accounts and sessions are valid only here. No bearer is accepted by any other instance (#2989 "no cross-origin credential reuse"; sign-in-friction §3). | Communities from a bug in the shared process or identity layer. |
-| **Community** | Content, membership, roles, permissions, settings, audit, files and media rooms. One community's owner, operators and agents get nothing in another. | A member's own choice to show the same name or avatar in two communities. |
-| **Channel / DM / net** | Today's audiences, unchanged (ADR-013, ADR-017, ADR-005). | — |
+| **Host** | Nothing. The host can read every database, file, key and memory page. | Communities from a malicious or compromised host. Owners are told (§3.10). |
+| **Instance** (one process, one origin) | One trust domain. Accounts and sessions are valid only here. No bearer is accepted by another instance (#2989; sign-in-friction §3). | Communities from a bug in the shared process or the identity plane. |
+| **Community** | Content, membership, roles, permissions, settings, audit, files and media rooms. No authority of one community reaches another or the account (§3.5, §3.6). | A member's own choice to show the same name in two communities. |
+| **Channel / DM / net** | Today's audiences, unchanged. | — |
 
-App-level isolation means the software never lets a principal of one community read,
-write, observe or infer another community's data. The host's ultimate control is a separate
-matter, and isolation does not limit it. Neither does any setting.
+App-level isolation means the software never lets a principal of one community read, write,
+observe or infer another community's data. It also means no **instance admin** acts inside
+a community without break-glass. The host's control is separate and is unaffected.
 
 ## 3.2 Roles
 
 | Role | Lives in | Holds | Never holds |
 | --- | --- | --- | --- |
-| **Host operator** | the OS | everything on disk | — (outside the app) |
-| **Instance admin** | `instance.db` | create, suspend, delete and transfer communities; quotas; instance settings (sign-up, MFA policy, LiveKit, push); list accounts and disable an account instance-wide; instance audit; break-glass (§3.8) | any community's content, members, settings or approvals, unless also a member there; acting as a member |
-| **Community owner** | community DB (`owner` mark, today's semantics) | everything ADR-010/014 gives an owner, inside that community | anything instance-level; any other community |
-| **Community operator** | community DB (`role = operator`) | the operator cells of that community's permissions document | as above |
-| **Member** | community DB | the member cells | as above |
-| **Channel manager** | `channel_members.manages` | today's channel rights | as above |
-| **AI agent** | account in `instance.db`; principal + manifest per community | its manifest in that community; AI-admin door actions there, approval-gated | instance admin; anything in a community whose owner did not admit it |
-| **Instance-level agent** (later) | `instance.db` | instance admin door actions, approval-gated by an instance admin | community content |
+| **Host operator** | the OS | everything on disk | (outside the app) |
+| **Instance admin** | `instance.db`; **TOTP always required**, whatever the floor (S-M3) | create, suspend, delete, restore, quotas, instance settings (sign-up policy, MFA floor, outbound allowlist, LiveKit, push), list accounts, instance audit, break-glass. Every action needs a step-up and none is available through MCP in phase 1 (F10) | any community's content, members, settings, approvals or credentials without break-glass; resets or disables of accounts with community authority without break-glass rules (§3.8) |
+| **Community owner / operator / member / channel manager** | community DB | ADR-010/014 semantics, evaluated per community | anything instance-level or in another community; any credential or link valid outside the community (§3.5) |
+| **AI agent** | agent account in `instance.db` with **no instance-audience credential ever** (F4); a principal and manifest per community | its manifest in that community; door actions there, approval-gated | instance routes; any community that did not admit it |
+| **Break-glass principal** | a temporary principal in one community | the restricted class of §3.9 | credential, link or invite minting; role or owner grants; approval decisions |
+| **Guest** | community DB only | ADR-009 guest visits, if guests return. **Never** an instance account (F1) | anything outside the visit |
 
-**Owner protection** (ADR-010 D5) is evaluated per community: each community always keeps
-a signed-in owner. An instance admin can **transfer** ownership only through break-glass
-(§3.8) or with the outgoing owner's consent recorded in both audits. **Deleting** a community
-needs the owner's request or an instance admin's break-glass, and a hold period (decision
-D5 in the owner list).
+Owner protection (ADR-010 D5) is per community and becomes "**an owner whose account is
+enabled and has a live link and a live instance credential**". It is no longer "has a live
+row in `credentials`", because credentials move (§3.5).
 
 ## 3.3 Global versus per-community
 
-| Item | Scope | Why |
+| Item | Scope | Note |
 | --- | --- | --- |
-| Account username (sign-in name) | instance, unique | sign-in. It is shown only to its holder and to instance admins. |
-| Member name | per community, unique in it, defaults to the username | today's `principals.name`. A member may pick different names, so communities cannot correlate them. |
-| Avatar | per community. The client offers "use my account avatar" when joining | today's `principal_avatars`. No cross-community oracle. |
-| Profile and bio | per community (Permissions V2 B6 profiles come later) | as above |
-| Password, TOTP, recovery codes, recovery email | instance (account) | one person, one secret |
-| Sessions and credentials | instance (humans). Community-bound for agents, act-as, hooks and setup | §3.5 |
-| Presence | per community. It is reported only to that community's audiences | today's sessions table, read per cell |
-| DMs and DM calls | **per community** in phase 1 (ADR-017 unchanged inside it). Instance-wide DMs are an owner decision (D8) | contact rules (`shared_channel`, directory) are community concepts. A global DM would reveal shared membership |
-| Friends | none today. Instance-level later, if ever | — |
-| Blocks | per community at first. An instance-level "block everywhere" is optional later | a block set in one community must not reveal the person's presence in another |
-| Bans | channel bans and community removal per community. Instance-wide account disable by an instance admin | — |
-| Notifications preferences | per community and channel. Device-level mute is instance-wide | — |
-| Moderation reports | per community. Reports about the instance go to instance admins | — |
+| Account username | instance, unique | sign-in only. Shown only to its holder and to instance admins. |
+| Member name | per community | **asked at join, not defaulted to the username** (F6), so the sign-in name never leaks and communities cannot match it |
+| Avatar, profile | per community | the client offers "use my account avatar" |
+| Password, TOTP, recovery codes, recovery email | instance account | |
+| Sessions | instance credentials plus per-community shadow rows (§3.5) | |
+| Presence | per community | |
+| DMs and calls | per community in phase 1 (D8) | |
+| Friends | none | |
+| Blocks | per community | |
+| Bans, removal | per community. Instance account disable is break-glass-ruled when the account holds authority (§3.8) | |
+| Notification preferences | per community and channel; device mute is instance-wide | |
 
-## 3.4 Authentication flow
+## 3.4 Authentication and routing
 
-1. **Sign-in is at the instance:** `POST /v1/login` (unchanged route) with username,
-   password and TOTP as policy says. It mints an **instance-audience** credential. Kept
-   sign-ins, idle and hard limits, step-up, `auth_generation` and recovery all work exactly
-   as in ADR-009/012/018. They move from the community DB to `instance.db` with no change in
-   rules.
-2. **Each request names its community** in the path. The router resolves the account, then
-   the account's link to a principal in that community. No link gives the same 404 as a
-   community that does not exist.
-3. **`GET /v1/me/communities`** (instance level) lists only the account's own communities.
-   It is the only enumeration.
-4. **Old clients and root paths** reach only the default community (§6.4).
+1. **Sign-in is at the instance,** under the new instance auth family
+   (`/v1/instance/login`, …; §6.1, D12).
+   - Root `/v1/login` stays for old clients. It answers in v1 shapes **as the default
+     community's principal** and only for accounts linked there. Any other account gets
+     `409 community_required` ("update your client"). This keeps the v1 shapes truthful
+     (T-M4).
+2. **The router authenticates first, then resolves the slug** (S-M7). Without a valid
+   credential every `/c/<anything>/…` path gives the same 401. With one, an unknown,
+   suspended or non-member community gives the same 404.
+3. **Instance routes** live under `/v1/instance/…`, never at an existing root path (T-M5,
+   S-M8). Every existing root route stays scoped to the default community.
+4. **Per-community exempt routes** (`/v1/join*`, recovery instructions, hooks, `/mcp`) are
+   **off** under `/c/<slug>/` unless:
+   - the community opts in to a public join page (D13); or
+   - the route is code-routed: hook tokens, invite codes, sign-in links and setup are
+     reached only through root routes that look the code up in an instance index.
 
-## 3.5 Credentials: audience binding
+## 3.5 Credentials: shadow rows, one resolver, audience
 
-New `credentials.audience` column in `instance.db`: `instance` or a community id.
+**Decision for the P1 spike to confirm (T-M1, S-M5): per-community shadow credentials.**
 
-| Credential | Audience | Notes |
+- **One resolver.** Every bearer is resolved in `instance.db`. Its row holds the hash, scope,
+  kept flag, expiry, idle limit, `auth_generation`, the **audience** (`instance` or one
+  community id) and the **session class** (§3.6).
+- **Shadow rows.** The first time an instance credential is used in community X, the router
+  asks X's cell to create a **shadow row** in X's own `credentials` table.
+  - The shadow carries no usable token: its hash column holds a random value that is never
+    given to anyone.
+  - It is tied to the instance credential through an `instance_credential_ref` side table in
+    X.
+  - The cell receives the shadow id with each request. Every existing foreign key, join and
+    `currentAuthSQL` query keeps working against the shadow (§1.15).
+- **Revocation fans out from the instance:**
+  1. The instance row is revoked first, so the router refuses at once (fail closed).
+  2. Then each cell's shadow is revoked.
+  3. The repair pass (§4.5) revokes any shadow whose instance row is revoked or missing.
+- **Legacy credentials at enable (S-M5).**
+  - Enable moves every existing credential's resolver data (hash, kept, expiry, idle,
+    generation) from `conch.db` into `instance.db` with audience = default community.
+  - The `conch.db` row becomes that credential's shadow, keeping the same id, so every
+    foreign key still holds.
+  - `conch.db` keeps no resolvable hash.
+  - Legacy credentials never authorize `/v1/instance/*`, whoever holds them.
+- **Generation.** `auth_generation` lives on the account. Password change, sign out
+  everywhere, a recovery reset and account disable bump it in `instance.db` (one write) and
+  fan out to the shadows.
+- **Fallback (option a).** If the spike shows shadow rows cost more than rewriting the 21
+  store files that query credentials to take a credential context, the spike's report says
+  so and D2b decides.
+
+**Audience rules (S-M2), all fail-closed:**
+1. **A community-audience credential is refused on every instance route.** That includes
+   `/v1/instance/*`, account settings, password, recovery codes, sessions, sign out
+   everywhere, push registration, `/v1/instance/me/communities` and the aggregated feed.
+2. **Every credential or link minted by community authority** has that community as its
+   audience:
+   - `sign_in` and `device` links (`routes.go:466`);
+   - act-as;
+   - agent credentials;
+   - hooks;
+   - setup.
+
+   An A operator's sign-in link for S signs in only to A, as S's A principal.
+3. **Reset and enrollment links are instance-only once a second community exists.**
+   - With exactly one community, today's operator behaviour is preserved.
+   - Once a second community exists, community operators cannot issue `reset` or
+     `enrollment` links. The route files a recovery request to the instance admins and
+     always answers the same "forwarded" result, so there is no membership oracle.
+   - Eligibility is rechecked at redemption.
+4. A community-bound token under another community's path is refused as unknown.
+5. Guest credentials are community-audience only (F1).
+
+| Credential | Audience | Minted by |
 | --- | --- | --- |
-| Human session (browser, desktop, phone, CLI) | instance | resolves to the account. A community is chosen per request |
-| Agent credential | **one community** | a shared agent holds one per community. A leak exposes one community. MCP is served at `/c/<slug>/mcp`, with root `/mcp` = the default community |
-| Act-as (ADR-010 `act_as_members`) | the issuing community | the subset rule (`act_as_subset.go`) stays per community |
-| Webhook (hook) tokens | the community | unchanged otherwise |
-| Setup, sign-in-link, reset and recovery links | instance (account-level) or community (member links) by purpose | invite codes are community-bound through the instance invite index (§6.5) |
-| WS tickets | the community they were minted for | the ticket store is per cell |
+| Human session | instance | instance login, recovery redemption, instance-admin-issued links |
+| Kept sign-in (ADR-012 amendment) | instance, operator class only with TOTP and protected storage | instance login |
+| Community sign-in / device link result | that community | community operators (`act_as_members`) |
+| Agent | one community | that community's owner or operator, through admission (§3.7) |
+| Act-as, hook, setup | the community | the community |
+| WS ticket | the community | the cell |
 
-Rules (all fail closed):
-- A community-bound token under another community's path answers like an unknown token.
-- No credential is valid on another instance. Tokens keep the `conch_` format, and
-  `instance.db` is the only resolver.
-- Revocation:
-  - `auth_generation` is per account and ends every session on every community at once.
-  - Removing a member ends that account's community-bound credentials in that community,
-    and the router refuses its instance sessions there from the next request. Live
-    sockets are closed by the cell.
-  - A step-up proof is bound to the credential, as today. Decision D14 is whether a proof
-    covers one community or all.
+## 3.6 Session class, per-community authority and MFA
 
-## 3.6 MFA, recovery, deletion
+This answers S-M6: the #2989 and ADR-012 gates once roles are per community.
 
-- **MFA policy:** the instance sets the floor, today's `CONCHD_OPERATOR_TOTP`. A community
-  can require more for *its* operators and owners: TOTP even where the instance allows
-  password-only. It can never require less.
-  - An account that is an operator in any requiring community must enrol before it can use
-    operator authority there. Its member authority in other communities is not affected.
-- **#2989's gates are not weakened:**
-  - Operators still use kept sign-ins only with TOTP and protected storage (ADR-012
-    amendment).
-  - Step-up routes are unchanged.
-  - Nothing leaves the instance.
-- **Recovery** (ADR-018) is account-level. The recovery request goes to the instance admins'
-  notification topic, not to any community's. Operators of a community can only issue
-  member-level reset links for accounts whose only memberships are in communities where
-  they hold `act_as_members`.
-  - **An account in several communities can be reset only by an instance admin or by
-    itself.** Otherwise the operator of community A could take over the account's identity
-    in B. This is the single most important new rule.
-- **Deletion and departure:**
-  - Leaving a community removes the link. The community principal is disabled per today's
-    rules, and history stays attributed by name.
-  - Deleting an account removes every link and disables every principal, and the account
-    row is tombstoned.
-  - A community can export its own records of the account. No community learns of the
-    account's other memberships.
+- **Session class** is computed at login from the **highest authority across the account's
+  live links** plus instance admin. It is recorded on the instance credential with the
+  factors used: password, TOTP, kept or not.
+  - **Member class:** today's member session rules.
+  - **Operator class:** today's operator rules: TOTP per the floor, idle-bounded, kept only
+    with TOTP and protected storage.
+- **Exercising owner or operator authority in community X** requires all three:
+  1. the credential's class is operator and its recorded factors meet X's policy (the
+     instance floor, or X's stricter `require_totp_for_operators`);
+  2. a step-up proof bound to (credential, X), made after the grant and after X's current
+     **authority epoch** for that principal;
+  3. otherwise operator routes in X answer `reauth_required` with a reason, and member routes
+     keep working.
+- **The authority epoch** is a per-principal counter in X's database. It is bumped by any
+  role grant or demotion in X, the owner mark, and a restore of X. It replaces today's
+  role-change revocations (`store/roles.go:363-373`): **no community ever revokes an
+  instance credential**. X revokes only its own shadow. A role change in B therefore has no
+  effect in A (no cross-community DoS).
+- **Session class is recomputed lazily.** When a principal's role rises in X, its existing
+  member-class sessions cannot use the new authority until the person signs in at operator
+  class or steps up into it. When the role falls, the epoch bump ends standing proofs.
+- **Restore of X** bumps every X principal's epoch. Sessions demoted after the backup cannot
+  regain operator power without a fresh proof.
+- **D14 (revised): a proof is per (credential, community),** because of the epoch. A proof
+  made for A does not unlock B. This costs a multi-community admin one step-up per
+  community per proof window. That is accepted for the security property.
+- **Instance admin actions** need an instance-scoped proof on an operator-class credential,
+  plus TOTP.
 
-## 3.7 Trust matrix (principal × operation)
+## 3.7 Recovery, deletion, agents, guests, account creation
+
+- **Recovery** (ADR-018) is account-level. Requests go to the instance admins' topic. Resets
+  follow §3.5 rule 3 and §3.8.
+- **Account deletion and leaving.**
+  - Leaving removes the link and disables the principal.
+  - Deletion removes every link and tombstones the account.
+  - **Deletion is refused while the account is the last signed-in owner of any community**
+    (F11). The reason is shown only to the account holder.
+- **Agent admission** (F4). Community X's owner or operator creates or admits an agent
+  principal in X, which mints an X-bound credential. Nobody in X ever names or sees an
+  instance agent account.
+  - If the agent's human operator wants one agent account across A and B, they link the two
+    community principals to one agent account with the claim flow (§7.2), proving control of
+    both community credentials.
+  - Agents never hold an instance-audience credential.
+- **Guests** (F1): community-only principals with community-bound credentials, if guests
+  return. No instance account.
+- **Account creation (new D18).** ADR-009 open sign-up (`/v1/join/account`) and member-link
+  redemption create **instance** accounts, so a community owner turning on open sign-up
+  would override the instance's policy. The instance setting `account_creation` resolves
+  this:
+  - `via_community` (default): community member links and community open sign-up may create
+    accounts, under an instance-wide rate limit;
+  - `admins_only`: only instance admins create accounts, and community joins need an
+    existing account.
+
+## 3.8 Instance-admin actions on accounts (S-M3)
+
+The following follow **break-glass rules**: fresh MFA, a reason, a row in the instance audit
+and in each affected community's audit, and a notice to that community's owners and to the
+account.
+- An instance admin's **reset** of an account that holds owner or operator authority in any
+  community.
+- Its **disable** of such an account.
+- **Disabling the last signed-in owner of a community** is break-glass *for that community*.
+
+A reset or disable of a member-only account is audited in the instance audit and notifies
+the account.
+
+## 3.9 Break-glass (revised, S-M4)
+
+**Purpose:** the last owner is gone, abuse, or a legal request.
+
+**Rules:**
+- The admin enters as a **break-glass principal**: a separate class in that community.
+- Entry needs fresh MFA and a reason.
+- It lasts 1 hour, extendable once, with a second reason.
+- It is not available through MCP.
+
+| May | May not |
+| --- | --- |
+| read the community's channels, members and audit | mint any credential, sign-in link, member link, invite or hook |
+| moderate: remove messages, ban, remove members | grant `operator` or the owner mark to anyone |
+| **one** explicit action: transfer ownership to an existing, linked, enabled member with a live credential, who is notified | change the permissions document, ntfy topics, outbound settings or MFA policy |
+| | decide approvals or run admin-door actions |
+
+**Enforcement:**
+- Anything the break-glass principal causes to be created is revoked at expiry. By the
+  rules above there should be nothing, and the expiry check asserts it.
+- Its full action list goes to both audits and to every owner and operator of the community.
+- The community's admin pages show a banner while it is active.
+
+## 3.10 What each community owner is told
+
+The community settings page says:
+- "This community is hosted by <instance>. Its administrators cannot read your content or
+  act in it through Conch without an announced, audited emergency access.
+- They can suspend, export, restore or delete the community, and reset accounts with notice
+  to you.
+- The people who run the machine can read everything stored on it."
+
+With §3.8 and §3.9 in place, the first sentence is true (security review, question 3).
+
+## 3.11 Trust matrix (principal × operation), revision 2
 
 Legend:
 - ✔ allowed
-- ◐ allowed with a condition, shown as a footnote letter
+- ◐ conditional (footnote)
 - ✖ refused, with the same answer as for a non-existent object
 - — not applicable
 
-Communities A and B. The subject is in A unless the column says otherwise.
+Communities A and B.
 
-| Operation | Host op | Instance admin (not a member) | Owner of A | Operator of A | Member of A | Member of A and B | Agent in A | Agent in A and B | Anyone, about B (not a member of B) |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Read A's public channels | ✔ disk | ✖ | ✔ | ✔ | ✔ joined/listed | ✔ | ◐ manifest | ◐ A-credential only | ✖ |
-| Read A's private channel | ✔ disk | ✖ | ◐ ADR-013 | ◐ ADR-013 | ◐ member | ◐ member | ◐ manifest | ◐ A-credential | ✖ |
-| Post to A | — | ✖ | ✔ | ✔ | ✔ | ✔ under the A path | ◐ | ◐ | ✖ |
-| See A's member directory | ✔ disk | ✖ (count only, §8 quota view) | ✔ | ✔ | ◐ `see_member_directory` in A | ◐ in A only | ◐ | ◐ | ✖ |
-| Learn that an account is also in B | ✔ disk | ✔ (instance account view) | ✖ | ✖ | ✖ | self only | ✖ | self only | ✖ |
-| Create a community | — | ✔ | ◐ a | ◐ a | ◐ a | ◐ a | ✖ | ✖ | — |
-| Delete / suspend A | ✔ disk | ◐ b | ◐ request (b) | ✖ | ✖ | ✖ | ✖ | ✖ | — |
-| Change A's permissions or settings | — | ✖ | ✔ | ◐ cells | ✖ | ✖ | ◐ door (gated) | ◐ A only | ✖ |
-| Invite to A | — | ✖ | ✔ | ✔ | ◐ `make_member_links` | ◐ | ◐ door | ◐ | ✖ |
-| Remove or ban in A | — | ✖ (instance disable only) | ✔ | ✔ | ✖ | ✖ | ◐ door | ◐ | ✖ |
-| Decide an approval in A | — | ✖ | ◐ `can_decide` | ◐ | ◐ | ◐ in A only | ✖ (ADR-001) | ✖ | ✖ |
-| Read A's audit | ✔ disk | ✖ (instance audit only) | ✔ | ◐ `read_audit_log` | ✖ | ✖ | ✖ | ✖ | ✖ |
-| Download A's file | ✔ disk | ✖ | ◐ audience | ◐ | ◐ | ◐ | ◐ | ◐ | ✖ |
-| Join A's voice | — | ✖ | ✔ | ✔ | ◐ `use_voice` | ◐ | ◐ A4 | ◐ | ✖ |
-| Act as a member of A | — | ✖ | ◐ ADR-010 | ◐ | ✖ | ✖ | ✖ | ✖ | ✖ |
-| Reset an account's password | — | ✔ | ◐ c | ◐ c | ✖ | self | ✖ | ✖ | ✖ |
-| Export or restore A | ✔ | ◐ d | ◐ export (d) | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ |
-| Break-glass into A | ✔ | ◐ e | — | — | — | — | ✖ | ✖ | — |
-| Disable an account instance-wide | ✔ | ✔ audited | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ | — |
+| Operation | Host | Instance admin (not a member) | Owner of A | Operator of A | Member of A | Member of A and B (S) | Agent in A | Agent in A and B | Break-glass in A | Anyone about B, not in B |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Read A's public channels | ✔ disk | ✖ | ✔ | ✔ | ✔ | ✔ | ◐ manifest | ◐ A credential | ✔ | ✖ |
+| Read A's private channel | ✔ disk | ✖ | ◐ ADR-013 | ◐ | ◐ member | ◐ | ◐ | ◐ | ✔ (audited) | ✖ |
+| Post in A | — | ✖ | ✔ | ✔ | ✔ | ✔ under /c/a | ◐ | ◐ | ✖ | ✖ |
+| A's member directory | ✔ | ✖ (counts only) | ✔ | ✔ | ◐ | ◐ A only | ◐ | ◐ | ✔ | ✖ |
+| Learn that an account is also in B | ✔ | ✔ | ✖ | ✖ | ✖ | self | ✖ | self | ✖ | ✖ |
+| Exercise operator authority in A | — | ✖ | ◐ f | ◐ f | ✖ | ◐ f, A only | ◐ door | ◐ | ✖ | ✖ |
+| Create a community | — | ✔ | ◐ a | ◐ a | ◐ a | ◐ a | ✖ | ✖ | ✖ | — |
+| Delete or suspend A | ✔ | ◐ b | ◐ request | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ | — |
+| Change A's permissions or settings | — | ✖ | ✔ (f) | ◐ cells (f) | ✖ | ✖ | ◐ door | ◐ | ✖ | ✖ |
+| Invite to A, mint member links | — | ✖ | ✔ | ✔ | ◐ | ◐ | ◐ door | ◐ | ✖ | ✖ |
+| Issue a sign-in or device link for S | — | ✖ | ◐ A-audience only | ◐ A-audience only | ✖ | — | ✖ | ✖ | ✖ | ✖ |
+| Issue a reset or enrollment link for S | — | ◐ c | ◐ forwarded (g) | ◐ forwarded (g) | ✖ | self | ✖ | ✖ | ✖ | ✖ |
+| Remove or ban in A | — | ✖ | ✔ | ✔ | ✖ | ✖ | ◐ door | ◐ | ✔ | ✖ |
+| Decide an approval in A | — | ✖ | ◐ `can_decide` + f | ◐ | ◐ | ◐ A only, community-qualified (§4.3 T12) | ✖ | ✖ | ✖ | ✖ |
+| Read A's audit | ✔ | ✖ | ✔ | ◐ | ✖ | ✖ | ✖ | ✖ | ✔ | ✖ |
+| Download A's file | ✔ | ✖ | ◐ | ◐ | ◐ | ◐ | ◐ | ◐ | ✔ | ✖ |
+| Join A's voice | — | ✖ | ✔ | ✔ | ◐ | ◐ | ◐ | ◐ | ✖ | ✖ |
+| Use an instance route with an A-audience credential | — | — | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ |
+| Export A | ✔ | ◐ d | ◐ secrets stripped (d) | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ |
+| Restore A | ✔ | ◐ step-up, audited, owners notified | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ |
+| Break-glass into A | ✔ | ◐ e | — | — | — | — | ✖ | ✖ | — | — |
+| Reset or disable an account with authority anywhere | ✔ | ◐ c | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ | ✖ | — |
+| Delete own account while last signed-in owner of A | — | — | ✖ | — | — | — | — | — | — | — |
 
 Footnotes:
-- a. Instance setting `community_creation`: `admins` (the default) or `accounts`. D6.
-- b. Owner request plus a hold period, or an instance admin's break-glass. Both audits get a
-  row and owners are notified.
-- c. Only for an account whose every membership is in communities where the actor holds
-  `act_as_members` (§3.6).
-- d. Owners export their own community (content they can already see, plus the community
-  audit). Restore is an instance-admin operation on that community only.
-- e. §3.8.
-
-## 3.8 Break-glass
-
-An instance admin may need to act in a community: the last owner is gone, there is abuse,
-or there is a legal request. Break-glass:
-- grants the admin a time-limited owner principal in that community (for example 1 hour);
-- requires fresh MFA and a stated reason;
-- writes a row to both the instance and the community audit;
-- notifies every remaining owner and operator in that community;
-- shows a banner on the community's admin pages until it expires.
-
-It never runs silently, and it cannot be done through MCP in phase 1. The host operator
-can always bypass the app. That is stated, not hidden.
-
-## 3.9 What each community owner is told
-
-The community settings page carries one plain statement:
-- "This community is hosted by <instance>. Its administrators cannot read your content
-  through Conch. They can suspend, export, restore or delete the community, and the people
-  who run the machine can read everything stored on it."
-- This matches community-model §13.8: the setting promises no isolation from the host.
+- a. The instance setting `community_creation` (D6).
+- b. An owner request plus a hold, or break-glass. Both audits; owners notified.
+- c. Break-glass rules (§3.8) when the account holds authority anywhere. Otherwise audited
+  and the account is notified.
+- d. Owner-started exports strip every secret table. An instance-admin export never carries
+  the secrets of an account with any other live link (§7.3).
+- e. §3.9.
+- f. An operator-class credential whose factors meet A's policy, plus a fresh per-(credential,
+  A) proof after A's authority epoch (§3.6).
+- g. Once a second community exists, this files a recovery request to the instance admins and
+  always answers "forwarded" (§3.5 rule 3).
