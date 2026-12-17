@@ -12,14 +12,16 @@ yq_version=$(yq --version)
 # workflow-level and every job's permissions, and the whole attest and publish
 # jobs. Any change to them needs a security review, and this hash is updated in
 # the same PR. The contract and the allowlist lexer below are a second layer
-# that says why an edit is unsafe; with the pin they are not the only barrier.
+# that says why an edit is unsafe; they are best effort, and the pin is the
+# control.
 release_evidence_pin=db690df1b7496aebcb903ba36eb0220ea74384a705f2ee70e241eea6f5514f95
 
 # Lint the shell subset used by attest and publish. Check literal command names
 # (including inside $() and compound commands) and options that load programs.
 # Refuse arithmetic on anything but a file size, upper-case parameters other
-# than the six the jobs read, writes outside dist and checksums.txt, and paths
-# that leave the workspace (#3039).
+# than the six the jobs read, writes outside dist and checksums.txt, and literal
+# paths that leave the workspace (#3039, #3044). The path rule is best effort:
+# it reads words, not values made at run time, so the pin above is the control.
 # Review runtime values, command and path resolution, and how allowed commands
 # handle untrusted arguments and files when changing either job.
 no_repository_code() {
@@ -84,7 +86,9 @@ function quoted(quote,    ch) {
 
 # Keep quotes in the raw word so a command or option cannot be assembled
 # by expansion, escaping, or concatenation and still match a literal.
-function advance(    start, ch, tail) {
+# Refuse an unquoted { or } in any word but a lone { or }, so brace expansion
+# cannot build a path such as --dir={/,/}home or .{,.}/ (#3044).
+function advance(    start, ch, tail, braces) {
     while (pos <= length(source)) {
         tail = substr(source, pos)
         if (match(tail, /^[ \t]+|^\\\n/)) pos += RLENGTH
@@ -116,8 +120,12 @@ function advance(    start, ch, tail) {
         else if (ch == "$") expansion()
         else if (ch == "`") refuse("backtick substitution")
         else if (ch == "~") refuse("tilde expansion")
-        else pos++
+        else {
+            if (ch == "{" || ch == "}") braces = 1
+            pos++
+        }
     }
+    if (braces && pos - start > 1) refuse("brace expansion")
     value = substr(source, start, pos - start)
     token = "word"
 }
@@ -137,11 +145,14 @@ function literal_path(word) {
 
 # A script must not reach outside the workspace, where the runner keeps its
 # environment and path files (../../_temp/_runner_file_commands) and HOME.
+# Test the word with its quotes and backslashes removed, so .\./, .'.'/ and
+# \/home are read as bash reads them (#3044). Best effort: a value made at run
+# time, such as "$(printf '\057home')", still passes; the pin is the control.
 function path_word(word,    bare) {
     if (word == "../checksums.txt") return
-    if (index(word, "..")) refuse("parent directory in a shell word")
     bare = word
-    gsub(/["']/, "", bare)
+    gsub(/["'\\]/, "", bare)
+    if (index(bare, "..")) refuse("parent directory in a shell word")
     if (bare ~ /^\/|=\//) refuse("absolute path in a shell word")
 }
 
@@ -550,6 +561,31 @@ mv -- dist/x ../../_temp/_runner_file_commands/set_env_*
 ----
 publish
 mv -- dist/x ~/work/_temp/_runner_file_commands/set_env_*
+----
+publish
+mv -- dist/x .\./.\./_temp/_runner_file_commands/set_env_*
+----
+publish
+mv -- dist/x .'.'/.'.'/_temp/_runner_file_commands/set_env_*
+----
+publish
+mv -- dist/x ".""."/"."./_temp/_runner_file_commands/set_env_*
+----
+publish
+mv -- dist/x \/home/runner/work/_temp/_runner_file_commands/set_env_*
+----
+publish
+p=\/home/runner/work/_temp/_runner_file_commands
+mv -- dist/x "$p"/set_env_*
+----
+publish
+cat < \/etc/hostname
+----
+attest
+gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name go-dist --dir={/,/}home/runner/.local/bin
+----
+attest
+mkdir -p .{,.}/.{,.}/outside
 ----
 publish
 cd
