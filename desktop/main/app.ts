@@ -16,6 +16,7 @@ import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, Notificatio
 
 import { allowUnlisted, OVERRIDE_FLAG, parseCompat } from './compat.ts';
 import { activationFactory, healthReader, Live, prober, revoker, verifier } from './profiles/activation.ts';
+import { BadgePoller, countsReader } from './profiles/badges.ts';
 import { deliverInvite, Invites, registerInviteProtocol } from './invites.ts';
 import { createProfileFiles, snapshotVoiceKeys } from './profiles/files.ts';
 import { TeardownHooks } from './profiles/hooks.ts';
@@ -305,6 +306,9 @@ export async function start(): Promise<void> {
   // always quits.
   // The release notice (below) follows the settings switch once it exists.
   let releaseNotice: UpdateNotice | null = null;
+  // The rail's badges for servers not in force (issue #2727): made once the
+  // profiles and the lock rules exist, below.
+  let badges: BadgePoller | null = null;
   settings = new SettingsService({
     files: checked.ok ? createSettingsFiles(root) : memorySettingsFiles(),
     autostart: new Autostart({ packaged: app.isPackaged, execPath: process.execPath, env: process.env, home: app.getPath('home'), log }),
@@ -316,6 +320,7 @@ export async function start(): Promise<void> {
         log('tray: could not follow the setting');
       });
       releaseNotice?.settingsChanged();
+      badges?.settingsChanged();
     },
     log,
   });
@@ -405,6 +410,14 @@ export async function start(): Promise<void> {
     // (issue #2905): the notice is derived again, with no new request.
     onCompatChange: () => {
       releaseNotice?.refresh();
+    },
+    // The badge poll (issue #2727): the reads, with a credential this
+    // service hands over for one call; the poller's state for the view; and
+    // the profile now in force, whose badge goes at once.
+    readCounts: countsReader(),
+    badgeOf: (id) => badges?.view(id) ?? null,
+    onActivated: (id) => {
+      badges?.activated(id);
     },
     platform: process.platform,
     now: Date.now,
@@ -728,6 +741,46 @@ export async function start(): Promise<void> {
     watcher = new WindowsLifecycle({ rules: lifecycle, powerMonitor });
     watcher.start();
   }
+  // The rail's badges for servers not in force (issue #2727): polled in main,
+  // members only, never while the machine sleeps or the screen is locked
+  // (the lifecycle rules, and powerMonitor's own signals where they fire),
+  // every 60 s while a Conch window is visible and every 5 min while not.
+  const settingsNow = settings;
+  const poller = new BadgePoller({
+    targets: () => profiles.badgeTargets(),
+    poll: (id) => profiles.badgePoll(id),
+    enabled: () => settingsNow.current.checkOtherServers,
+    visible: () => {
+      const window = live.window;
+      return window !== null && !window.isDestroyed() && window.isVisible() && !window.isMinimized();
+    },
+    paused: () => lifecycle.locked || lifecycle.sleeping,
+    now: Date.now,
+    random: Math.random,
+    after: (fn, ms) => {
+      const timer = setTimeout(fn, ms);
+      timer.unref();
+      return () => {
+        clearTimeout(timer);
+      };
+    },
+  });
+  badges = poller;
+  powerMonitor.on('suspend', () => {
+    poller.suspend();
+  });
+  powerMonitor.on('resume', () => {
+    poller.resume();
+  });
+  powerMonitor.on('lock-screen', () => {
+    poller.lock();
+  });
+  powerMonitor.on('unlock-screen', () => {
+    poller.unlock();
+  });
+  app.on('browser-window-focus', () => {
+    poller.visibilityChanged();
+  });
   // Every change of the helper's confirmed state goes to the owned window.
   voice.subscribe((view) => {
     privateCalls.helperState(view);
@@ -917,6 +970,7 @@ export async function start(): Promise<void> {
     event.preventDefault();
     installed.stop();
     notice.stop();
+    poller.stop();
     // Stop power listeners and, on Linux, the monitor child by its own handle.
     watcher?.stop();
     // Media stops before the process goes.
@@ -928,4 +982,5 @@ export async function start(): Promise<void> {
 
   notice.start();
   await profiles.start();
+  poller.start();
 }

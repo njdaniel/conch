@@ -357,7 +357,7 @@ async function integrationList(): Promise<HTMLElement> {
 
 describe('the desktop app settings (issue #1587)', () => {
   const active = view({ profiles: [profile(ID_A, 'chat.example.org', 'ada', true)], active: ID_A });
-  const settings = (over: Partial<DesktopSettingsView> = {}): DesktopSettingsView => ({ closeToTray: false, launchAtLogin: false, trayWorking: false, trayDetected: false, trayConfirmed: false, launchAvailable: true, serverRailExpanded: false, checkForUpdates: true, ...over });
+  const settings = (over: Partial<DesktopSettingsView> = {}): DesktopSettingsView => ({ closeToTray: false, launchAtLogin: false, trayWorking: false, trayDetected: false, trayConfirmed: false, launchAvailable: true, serverRailExpanded: false, checkForUpdates: true, checkOtherServers: true, ...over });
 
   function installSettings(first: DesktopSettingsView, settingsSet: DesktopSettingsBridge['settingsSet'], platform = 'linux'): void {
     install({ profiles: () => Promise.resolve({ ...active, platform }) });
@@ -394,6 +394,22 @@ describe('the desktop app settings (issue #1587)', () => {
     });
     await waitFor(() => {
       expect(screen.getByRole('checkbox', { name: 'Check for updates automatically' })).toHaveProperty('checked', false);
+    });
+  });
+
+  // Issue #2727: the rail's badge poll is on by default and the person can turn it off.
+  it('turns "Check my other servers for new messages" off through main', async () => {
+    const settingsSet = vi.fn((): Promise<SettingsResult> => Promise.resolve({ ok: true, view: settings({ checkOtherServers: false }) }));
+    installSettings(settings(), settingsSet);
+    await open();
+    const box = screen.getByRole('checkbox', { name: 'Check my other servers for new messages' });
+    expect(box).toHaveProperty('checked', true);
+    fireEvent.click(box);
+    await waitFor(() => {
+      expect(settingsSet).toHaveBeenCalledWith({ checkOtherServers: false });
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('checkbox', { name: 'Check my other servers for new messages' })).toHaveProperty('checked', false);
     });
   });
 

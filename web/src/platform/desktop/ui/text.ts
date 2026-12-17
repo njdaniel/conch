@@ -265,6 +265,9 @@ export const settingsText = {
   launch: 'Open Conch when I log in',
   checkUpdates: 'Check for updates automatically',
   checkUpdatesNote: 'Asks GitHub for the list of Conch releases every few hours. Nothing about you or your servers is sent.',
+  checkServers: 'Check my other servers for new messages',
+  checkServersNote:
+    'Asks each server you are signed in to as a member, about once a minute while Conch is open, whether anything is unread or waits for your decision. Only those two answers reach the window; each server hears only from its own sign-in.',
   failed: 'The desktop app could not change that.',
 } as const;
 
@@ -433,6 +436,7 @@ export const signInWords: Readonly<Record<ProfileSignIn, string>> = {
   'signed-out': 'Not signed in',
   unreachable: 'Server unreachable; sign-in waits for it',
   paused: 'Sign-in paused for this server version',
+  ended: 'Signed out',
 };
 
 export const rail = {
@@ -442,7 +446,22 @@ export const rail = {
   expand: 'Show server names',
   collapse: 'Hide server names',
   switching: 'Switching…',
+  // A server not in force that its badge poll could not reach (issue #2727):
+  // the sign-in is kept, and main asks again later.
+  unreachable: 'Can’t reach server',
+  newMessages: 'New messages',
 } as const;
+
+// The rail's count of approvals waiting for the person's decision on a
+// server not in force (issue #2727): the words, with the full number.
+export function decisionsWaiting(count: number): string {
+  return count === 1 ? '1 decision waiting' : `${String(count)} decisions waiting`;
+}
+
+// The count as drawn on the badge: at most two characters.
+export function decisionsBadge(count: number): string {
+  return count > 9 ? '9+' : String(count);
+}
 
 // The privacy line of the Manage servers panel.
 export const switchingPrivacy = 'Switching is private: neither server is told about the other.';
