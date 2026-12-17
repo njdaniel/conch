@@ -1598,7 +1598,9 @@ export class ProfilesService {
           this.#noneKept.delete(id);
           if (this.#switcher.current === current && current.token() === token) {
             this.#signedOut.delete(id);
-            this.#setNotice(null);
+            // The entry this write replaced may already have raised a
+            // revocation notice (issue #3002): it stays.
+            if (this.#notice !== 'revocation-unsent' && this.#notice !== 'revocation-unconfirmed') this.#setNotice(null);
           }
           this.#deps.log('conch-desktop: a sign-in was kept in the keyring', { ring: true });
           return true;
@@ -1858,7 +1860,9 @@ export class ProfilesService {
       this.#setVerdict(verdict);
       if (stateChanged) this.#deps.onNoticeChange?.();
       if (!permits(verdict.state)) {
-        this.#setNotice(null);
+        // A revocation notice raised by this retry's own writes stays
+        // (issue #3002): one under a hold replaced a sign-in unsent.
+        if (this.#notice !== 'revocation-unsent' && this.#notice !== 'revocation-unconfirmed') this.#setNotice(null);
         // Still no answer: a kept sign-in stays kept, and is asked for again.
         if (verdict.state === 'unreachable') this.#noteUnreachable(profile);
         // Check again can discover an unsupported release while the retry is

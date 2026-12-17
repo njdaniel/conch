@@ -1938,6 +1938,60 @@ describe('keeping a sign-in across restarts', () => {
     noToken(s.log, 'tok-a2');
   });
 
+  // Issue #3002, case 2 for a kept operator (PR #3020's review): the real
+  // vault answers the unreadable entry's read before the slower write, and
+  // keeping the operator's sign-in must not then clear the notice.
+  it('a kept operator sign-in written over an unreadable entry keeps revocation-unsent when the write answers after the read', async () => {
+    const { s, id } = await skippedAtStart({}, { kind: 'temporarilyUnavailable' });
+    s.vault.classification = { kind: 'protected' };
+    s.vault.unusable.add(id);
+    // Check again: storage is protected now, and the entry still cannot be read.
+    expect((await s.service.retry()).notice).toBe('sign-in-again');
+    let open = (): void => undefined;
+    s.vault.putGate = new Promise<void>((resolve) => { open = resolve; });
+    s.active().held = 'tok-op';
+    const signing = s.service.signedIn(ADA_OPERATOR, undefined, 'requested');
+    await new Promise((r) => setTimeout(r, 5));
+    expect(s.service.view().notice).not.toBe('revocation-unsent');
+    open();
+    expect(await signing).toBe(true);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.get(id)).toBe('tok-op');
+    expect(s.revoked).toEqual([]);
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    noToken(s.log, 'tok-saved');
+    noToken(s.log, 'tok-op');
+  });
+
+  // PR #3020's review: Check again writes a held sign-in over a kept one
+  // while its server is on hold. Nothing is decrypted or sent, and the
+  // notice it raises outlasts the same retry's compatibility recheck.
+  it('Check again under a hold writing over a kept sign-in keeps revocation-unsent', async () => {
+    let version = 'v1.0.0';
+    const s = await setup({ health: () => Promise.resolve({ kind: 'answered', version }) });
+    const a = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-a1';
+    await s.service.signedIn(ADA);
+    s.vault.classification = { kind: 'sessionOnly', reason: 'insecure-backend' };
+    s.active().held = 'tok-a2';
+    await s.service.signedIn(ADA);
+    expect(s.vault.secrets.get(a)).toBe('tok-a1');
+    // Back to A under a hold: the held sign-in is not handed to the window.
+    version = 'v2.0.0';
+    await s.service.switchTo(null);
+    await s.service.switchTo(a);
+    expect(s.active().token()).toBeNull();
+    s.vault.classification = { kind: 'protected' };
+    const view = await s.service.retry();
+    expect(view.compat.state).toBe('unsupported');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.get(a)).toBe('tok-a2');
+    expect(s.revoked).toEqual([]);
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    noToken(s.log, 'tok-a1');
+    noToken(s.log, 'tok-a2');
+  });
+
   // Issue #3002, the keep form: main reports an explicit decline in the view,
   // so a form shown again reads it rather than forgetting it.
   it('reports an explicit decline in the view until keeping is turned back on', async () => {
