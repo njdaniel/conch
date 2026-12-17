@@ -36,6 +36,7 @@ jobs:
         run: go build -mod=readonly -o "$RUNNER_TEMP/update-watch" ./scripts/update-watch
       - name: Check public update metadata
         id: watch
+        # Explicit bash is required for pipefail, so tee cannot hide an update-watch failure.
         shell: bash
         run: '"$RUNNER_TEMP/update-watch" 2>&1 | tee "$RUNNER_TEMP/update-watch-report.txt"'
       - name: Report alert on the tracking issue

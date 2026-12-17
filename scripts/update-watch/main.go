@@ -14,22 +14,24 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/njdaniel/conch/internal/updatekeys"
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
 const (
-	updateOrigin = "https://updates.conchvoice.com"
-	requestLimit = 15 * time.Second
-	day          = 24 * time.Hour
+	updateOrigin  = "https://updates.conchvoice.com"
+	requestLimit  = 15 * time.Second
+	day           = 24 * time.Hour
+	maxErrorBytes = 512
 )
 
 var errNotFound = errors.New("HTTP 404")
 
 func main() {
 	if err := run(context.Background(), os.Args[1:], os.Stdout); err != nil {
-		fmt.Fprintf(os.Stderr, "update-watch: %v\n", err)
+		fmt.Fprintf(os.Stderr, "update-watch: %s\n", boundedError(err))
 		os.Exit(1)
 	}
 }
@@ -78,7 +80,7 @@ func (w watch) check(ctx context.Context, now time.Time) (string, bool) {
 	for _, platform := range []schema.UpdatePlatform{schema.UpdatePlatformLinuxX64, schema.UpdatePlatformWindowsX64} {
 		path, err := schema.UpdateFeedPath(channel, platform)
 		if err != nil {
-			_, _ = fmt.Fprintf(&out, "%s/%s: ALERT %v\n", channel, platform, err)
+			_, _ = fmt.Fprintf(&out, "%s/%s: ALERT %q\n", channel, platform, boundedError(err))
 			alert = true
 			continue
 		}
@@ -144,17 +146,17 @@ func (w watch) fetch(ctx context.Context, path string, limit int64) ([]byte, err
 func reportExpiry(out *strings.Builder, path string, now, expires time.Time, err error) bool {
 	if err != nil {
 		// Quote untrusted diagnostics so each target occupies one log line.
-		_, _ = fmt.Fprintf(out, "%s: ALERT %q\n", path, err.Error())
+		_, _ = fmt.Fprintf(out, "%s: ALERT %q\n", path, boundedError(err))
 		return true
 	}
 	remaining := expires.Sub(now)
-	// Use 24-hour bands rounded up so a daily run covers the whole 21st day.
+	// Round up to whole days and give the early warning on two days in case a run is skipped.
 	days := int(math.Ceil(remaining.Hours() / day.Hours()))
 	status := "OK"
 	switch {
 	case remaining <= 0:
 		status = "ALERT expired"
-	case days == 21 || days <= 10:
+	case days == 21 || days == 20 || days <= 10:
 		status = "ALERT expiring"
 	}
 	unit := "days"
@@ -163,4 +165,17 @@ func reportExpiry(out *strings.Builder, path string, now, expires time.Time, err
 	}
 	_, _ = fmt.Fprintf(out, "%s: %s, %d %s left (expires %s)\n", path, status, days, unit, expires.UTC().Format(time.RFC3339))
 	return status != "OK"
+}
+
+func boundedError(err error) string {
+	const marker = " [truncated]"
+	message := err.Error()
+	if len(message) <= maxErrorBytes {
+		return message
+	}
+	end := maxErrorBytes - len(marker)
+	for end > 0 && !utf8.RuneStart(message[end]) {
+		end--
+	}
+	return message[:end] + marker
 }

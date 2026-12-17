@@ -42,17 +42,20 @@ func TestWatch(t *testing.T) {
 	windows := signedFeed(t, key, schema.UpdatePlatformWindowsX64, now.Add(30*day))
 
 	for _, tc := range []struct {
-		name      string
-		remaining time.Duration
-		edit      func(*testing.T, map[string]response)
-		alert     bool
-		want      string
+		name           string
+		remaining      time.Duration
+		edit           func(*testing.T, map[string]response)
+		alert          bool
+		want           string
+		maxReportBytes int
 	}{
 		{name: "30 days", remaining: 30 * day, want: "OK, 30 days left"},
 		{name: "just over 21 days", remaining: 21*day + time.Second, want: "OK, 22 days left"},
 		{name: "21 days", remaining: 21 * day, alert: true, want: "ALERT expiring, 21 days left"},
 		{name: "21st day after cron offset", remaining: 20*day + time.Hour, alert: true, want: "ALERT expiring, 21 days left"},
-		{name: "20 days", remaining: 20 * day, want: "OK, 20 days left"},
+		{name: "20 days", remaining: 20 * day, alert: true, want: "ALERT expiring, 20 days left"},
+		{name: "20th day after a skipped run", remaining: 19*day + time.Hour, alert: true, want: "ALERT expiring, 20 days left"},
+		{name: "19 days", remaining: 19 * day, want: "OK, 19 days left"},
 		{name: "just over 10 days", remaining: 10*day + time.Second, want: "OK, 11 days left"},
 		{name: "10 days", remaining: 10 * day, alert: true, want: "ALERT expiring, 10 days left"},
 		{name: "one second left", remaining: time.Second, alert: true, want: "ALERT expiring, 1 day left"},
@@ -96,6 +99,9 @@ func TestWatch(t *testing.T) {
 		}},
 		{name: "APT malformed date", remaining: 30 * day, alert: true, want: "malformed InRelease Valid-Until", edit: func(t *testing.T, paths map[string]response) {
 			paths[suitePath] = signedRelease(t, aptKey, "Valid-Until: tomorrow")
+		}},
+		{name: "APT oversized malformed date", remaining: 30 * day, alert: true, want: ` [truncated]"`, maxReportBytes: 800, edit: func(t *testing.T, paths map[string]response) {
+			paths[suitePath] = signedRelease(t, aptKey, "Valid-Until: "+strings.Repeat("x", aptReleaseMaxBytes-1024))
 		}},
 		{name: "APT missing date", remaining: 30 * day, alert: true, want: "missing InRelease Valid-Until", edit: func(t *testing.T, paths map[string]response) {
 			paths[suitePath] = signedRelease(t, aptKey, "Acquire-By-Hash: yes")
@@ -141,6 +147,9 @@ func TestWatch(t *testing.T) {
 			got, alert := w.check(t.Context(), now)
 			if alert != tc.alert {
 				t.Errorf("alert = %t, want %t", alert, tc.alert)
+			}
+			if tc.maxReportBytes > 0 && len(got) > tc.maxReportBytes {
+				t.Fatalf("report is %d bytes, want at most %d", len(got), tc.maxReportBytes)
 			}
 			if !strings.Contains(got, tc.want) {
 				t.Errorf("report missing %q:\n%s", tc.want, got)
