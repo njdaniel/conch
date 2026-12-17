@@ -288,6 +288,14 @@ export class ProfilesService {
   // delete that removed the entry clears stored, while no other write or
   // delete was issued since. Quit never revokes one of these: it is kept.
   readonly #mayHold = new Map<string, Map<string, { pending: number; stored: boolean }>>();
+  // Credentials (by digest, as #mayHold) that came in pasted, through
+  // keptCredential (Operators and scripts), not minted by a sign-in step of
+  // this run: whoever issued them still holds them, so quit never revokes
+  // one (PR #3046's security review). Memory only, never persisted.
+  readonly #pasted = new Set<string>();
+  // Set once close() begins (PR #3046's security review): no vault write is
+  // issued after it, so nothing quit judges kept nowhere is kept after all.
+  #closing = false;
   // A revocation notice owed to a profile that was not the one in force when
   // the outcome came (issue #3002): it shows while that profile is active and
   // no other notice is up, for the rest of the run, as legacy-not-ended does.
@@ -1760,6 +1768,8 @@ export class ProfilesService {
     const current = this.#switcher.current;
     // The credential whoami is asked about is the one that may be kept.
     const asked = current?.token() ?? null;
+    // A pasted credential: quit leaves it alone, whatever its role.
+    if (asked !== null) this.#pasted.add(digestOf(asked));
     const account = current === null ? null : await current.whoami();
     if (account !== null) return (await this.signedIn(account, asked)) === true;
     // Who it is could not be checked (a timeout, a 5xx): it is not left in
@@ -1781,6 +1791,9 @@ export class ProfilesService {
   // had. Either way the replaced sign-in may still be live and cannot be
   // ended from here, so the profile shows revocation-unsent.
   async #put(id: string, token: string): Promise<PutResult | { readonly kind: 'failed' }> {
+    // The app is ending: nothing more is written (a Retry in flight would
+    // otherwise keep a credential quit has revoked).
+    if (this.#closing) return { kind: 'failed' };
     const profile = this.#deps.store.get(id);
     const bound = this.#deps.vaultBoundMs ?? VAULT_BOUND_MS;
     let settle: (didStore: boolean) => void = () => undefined;
@@ -1955,11 +1968,16 @@ export class ProfilesService {
   // close runs the teardown for the app's end. A sign-in this run holds that
   // is kept nowhere (an operator's for this window only, or a member's not
   // kept, by choice or because storage could not keep it) ends with the app:
-  // no client can use it again, so it is revoked at its own profile's origin
+  // minted in this run, its token never left main, so no client can use it
+  // again, and it is revoked at its own profile's origin
   // (issue #3019). The one in force goes as sign-out's does, after the
   // sockets close and before the requests are aborted; one held in memory for
-  // another profile, through revokeStored. A credential the profile's entry
-  // may hold (#mayHold) is kept, and never revoked here. Best effort, and the
+  // another profile, through revokeStored, once the window is gone. A
+  // credential the profile's entry may hold (#mayHold) is kept, and never
+  // revoked here; nor is one that came in pasted (#pasted): another holds
+  // it. From the start of close() no vault write is issued (#closing), so a
+  // Retry in flight cannot keep what is revoked here; a write issued before
+  // it still counts as pending, and its credential as kept. Best effort, and the
   // wait is one revoke bound however many there are, so an unreachable or
   // unsupported server does not hold the quit. One fixed log line each,
   // never the credential.
@@ -1968,15 +1986,11 @@ export class ProfilesService {
     const ending: Promise<'ended' | 'unconfirmed' | 'unsent'>[] = [];
     const ended = new Set<string>();
     const end = (id: string, token: string, revoke: () => Promise<'ended' | 'unconfirmed' | 'unsent'>): void => {
-      if (ended.has(token) || this.#mayHoldNow(id, token)) return;
+      if (ended.has(token) || this.#mayHoldNow(id, token) || this.#pasted.has(digestOf(token))) return;
       ended.add(token);
       ending.push(Promise.resolve().then(revoke).catch(() => 'unsent' as const));
     };
-    const inForce = this.#switcher.current?.token() ?? null;
-    for (const [id, token] of this.#held) {
-      const origin = this.#deps.store.get(id)?.origin;
-      if (origin !== undefined && token !== inForce) end(id, token, () => this.#deps.revokeStored(origin, token));
-    }
+    this.#closing = true;
     await this.#switcher.close({
       reason: 'quit',
       afterSockets: (old) => {
@@ -1985,6 +1999,12 @@ export class ProfilesService {
         if (this.#windowOnly === old) this.#windowOnly = null;
       },
     });
+    // Judged after the window is gone: the one in force is in ended, and a
+    // switch in flight at quit has left its profile's held sign-in here.
+    for (const [id, token] of this.#held) {
+      const origin = this.#deps.store.get(id)?.origin;
+      if (origin !== undefined) end(id, token, () => this.#deps.revokeStored(origin, token));
+    }
     this.#held.clear();
     const bound = this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS;
     const outcomes = await Promise.all(ending.map(async (revoke) => {

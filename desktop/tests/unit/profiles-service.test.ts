@@ -3194,4 +3194,194 @@ describe('quit ends a sign-in kept nowhere (issue #3019)', () => {
     expect(s.vault.secrets.size).toBe(0);
     expect(s.files.text ?? '').not.toMatch(/tok-/);
   });
+
+  // PR #3046's security review: a Retry in flight at quit must not keep a
+  // credential quit revoked. Nothing ends both kept and revoked.
+  const tick = (ms = 10): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+  // Every credential the vault holds that quit also revoked: by revokeStored,
+  // or by the sign-out of a window that held it (windows maps each window to
+  // the credential it held before quit).
+  const keptAndRevoked = (s: Setup, windows: ReadonlyMap<FakeActivation, string>): string[] =>
+    [...s.vault.secrets.values()].filter((t) => s.revoked.some(([, r]) => r === t) || [...windows].some(([w, held]) => w.signedOut && held === t));
+  // Two member sign-ins made while storage could not keep them: both held.
+  const twoHeld = async () => {
+    const s = await setup({ vault: fakeVault({ kind: 'sessionOnly', reason: 'insecure-backend' }) });
+    const one = await addAndSwitch(s, ORIGIN_A);
+    await s.service.setKeep(true);
+    s.active().held = 'tok-1';
+    await s.service.signedIn(ADA);
+    const two = await addAndSwitch(s, ORIGIN_B);
+    await s.service.setKeep(true);
+    s.active().held = 'tok-2';
+    await s.service.signedIn(GRACE);
+    return { s, one, two };
+  };
+
+  it('a Retry waiting on the keyring at quit writes nothing: the held sign-in is revoked, not kept', async () => {
+    const s = await setup({ vault: fakeVault({ kind: 'temporarilyUnavailable' }) });
+    await addAndSwitch(s, ORIGIN_A);
+    await s.service.setKeep(true);
+    const window = s.active();
+    window.held = 'tok-ada';
+    await s.service.signedIn(ADA);
+    expect(s.service.view().notice).toBe('not-kept');
+    let answer = (): void => undefined;
+    const asked = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    s.vault.classification = { kind: 'protected' };
+    const classify = s.vault.classify.bind(s.vault);
+    s.vault.classify = () => asked.then(() => classify());
+    let release = (): void => undefined;
+    s.hooks.helper('slow', () => new Promise<void>((resolve) => {
+      release = resolve;
+    }));
+    const retrying = s.service.retry();
+    await tick();
+    const closing = s.service.close();
+    await tick();
+    answer();
+    await tick();
+    release();
+    await Promise.all([retrying, closing]);
+    expect(window.signedOut).toBe(true);
+    expect(s.vault.secrets.size).toBe(0);
+    expect(keptAndRevoked(s, new Map([[window, 'tok-ada']]))).toEqual([]);
+  });
+
+  it('a Retry with a write pending at quit keeps that one and writes no other: the inactive one is revoked', async () => {
+    const { s, one, two } = await twoHeld();
+    expect(await s.service.switchTo(one)).toBe(true);
+    const window = s.active();
+    expect(window.token()).toBe('tok-1');
+    s.vault.classification = { kind: 'protected' };
+    let openPut = (): void => undefined;
+    s.vault.putGate = new Promise<void>((resolve) => {
+      openPut = resolve;
+    });
+    let release = (): void => undefined;
+    s.hooks.media('slow', () => new Promise<void>((resolve) => {
+      release = resolve;
+    }));
+    const before = s.vault.calls.length;
+    const retrying = s.service.retry();
+    await tick();
+    expect(s.vault.calls.slice(before).filter((call) => call.startsWith('put '))).toEqual([`put ${one}`]);
+    const closing = s.service.close();
+    await tick();
+    openPut();
+    s.vault.putGate = null;
+    await tick();
+    release();
+    await Promise.all([retrying, closing]);
+    expect(s.vault.secrets.get(one)).toBe('tok-1');
+    expect(s.vault.secrets.has(two)).toBe(false);
+    expect(window.signedOut).toBe(false);
+    expect(s.revoked).toEqual([[ORIGIN_B, 'tok-2']]);
+    expect(keptAndRevoked(s, new Map([[window, 'tok-1']]))).toEqual([]);
+  });
+
+  it('a Retry with a write pending at quit keeps that one and writes no other: the active one is revoked', async () => {
+    const { s, one, two } = await twoHeld();
+    const window = s.active();
+    expect(window.token()).toBe('tok-2');
+    s.vault.classification = { kind: 'protected' };
+    let openPut = (): void => undefined;
+    s.vault.putGate = new Promise<void>((resolve) => {
+      openPut = resolve;
+    });
+    let release = (): void => undefined;
+    s.hooks.helper('slow', () => new Promise<void>((resolve) => {
+      release = resolve;
+    }));
+    const before = s.vault.calls.length;
+    const retrying = s.service.retry();
+    await tick();
+    expect(s.vault.calls.slice(before).filter((call) => call.startsWith('put '))).toEqual([`put ${one}`]);
+    const closing = s.service.close();
+    await tick();
+    openPut();
+    s.vault.putGate = null;
+    await tick();
+    release();
+    await Promise.all([retrying, closing]);
+    expect(s.vault.secrets.get(one)).toBe('tok-1');
+    expect(s.vault.secrets.has(two)).toBe(false);
+    expect(window.signedOut).toBe(true);
+    expect(s.revoked).toEqual([]);
+    expect(keptAndRevoked(s, new Map([[window, 'tok-2']]))).toEqual([]);
+  });
+
+  it('a switch in flight at quit: the held sign-in of the profile being left is revoked', async () => {
+    const s = await setup({ vault: fakeVault({ kind: 'sessionOnly', reason: 'insecure-backend' }) });
+    await addAndSwitch(s, ORIGIN_A);
+    await s.service.setKeep(true);
+    s.active().held = 'tok-ada';
+    await s.service.signedIn(ADA);
+    const added = await s.service.add(ORIGIN_B);
+    if (!added.ok) throw new Error('add failed');
+    let release = (): void => undefined;
+    let runs = 0;
+    s.hooks.media('slow', () => {
+      runs++;
+      return runs === 1 ? new Promise<void>((resolve) => {
+        release = resolve;
+      }) : Promise.resolve();
+    });
+    const switching = s.service.switchTo(added.id);
+    await tick();
+    const closing = s.service.close();
+    await tick();
+    release();
+    await Promise.all([switching, closing]);
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-ada']]);
+    expect(quitLines(s)).toEqual(['log: conch-desktop: a sign-in not kept was ended at quit: ended']);
+  });
+
+  // PR #3046's security review: a credential pasted under Operators and
+  // scripts is someone else's too. Quit never revokes it, whatever its role
+  // and whether it is kept; an explicit sign-out still does.
+  const pasted: readonly (readonly [string, Parameters<typeof setup>[0], Account, boolean])[] = [
+    ['an operator-role credential, kept for this window only', {}, OPERATOR, false],
+    ['a member-role credential, kept', {}, ADA, false],
+    ['a member-role credential, not kept: the keyring is unavailable', { vault: fakeVault({ kind: 'temporarilyUnavailable' }) }, ADA, false],
+    ['a member-role credential, not kept: keeping turned off', {}, ADA, true],
+  ];
+
+  it.each(pasted)('never revokes a pasted credential at quit: %s, in force or held for another profile', async (_name, options, account, declined) => {
+    for (const leave of [false, true]) {
+      const s = await setup(options);
+      const id = await addAndSwitch(s, ORIGIN_A);
+      if (declined) await s.service.setKeep(false);
+      const window = s.active();
+      window.held = 'tok-script';
+      window.account = account;
+      expect(await s.service.keptCredential()).toBe(true);
+      if (leave) {
+        if (s.service.windowOnlyOperator()) {
+          // A confirmed switch ends it, as before: that is the person's act.
+          expect(await s.service.switchTo(null, { endOperatorSignIn: true })).toBe(true);
+          expect(window.signedOut).toBe(true);
+          continue;
+        }
+        await addAndSwitch(s, ORIGIN_B);
+      }
+      await s.service.close();
+      expect(window.signedOut).toBe(false);
+      expect(s.revoked).toEqual([]);
+      expect(quitLines(s)).toEqual([]);
+      expect(s.store.get(id)).toBeDefined();
+    }
+  });
+
+  it('an explicit sign-out still revokes a pasted credential', async () => {
+    const s = await setup({ vault: fakeVault({ kind: 'temporarilyUnavailable' }) });
+    await addAndSwitch(s, ORIGIN_A);
+    const window = s.active();
+    window.held = 'tok-script';
+    window.account = ADA;
+    expect(await s.service.keptCredential()).toBe(true);
+    await s.service.signOut();
+    expect(window.signedOut).toBe(true);
+  });
 });
