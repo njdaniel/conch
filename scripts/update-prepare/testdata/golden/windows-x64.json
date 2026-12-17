@@ -1,0 +1,49 @@
+{
+  "type": "conch-update-feed",
+  "version": 1,
+  "component": "conch-desktop",
+  "channel": "alpha",
+  "platform": "windows-x64",
+  "issued_at": "2026-12-20T10:00:00Z",
+  "expires_at": "2027-01-19T10:00:00Z",
+  "releases": [
+    {
+      "tag": "v0.1.0-alpha.33",
+      "app_version": "0.1.0-alpha.33",
+      "helper_version": "0.1.0-alpha.33",
+      "asset": "Conch-0.1.0-alpha.33-setup.exe",
+      "sha256": "a3a4adb6bf8089929b9ce5eef7f8c1cad3d4dd262f3039020b0c151e6768717a",
+      "size": 130412345,
+      "servers": [
+        "v0.1.0-alpha.31",
+        "v0.1.0-alpha.32",
+        "v0.1.0-alpha.33"
+      ],
+      "release_evidence_sha256": "c5aecb0d413a191af3cfb8ebeb6cd9492e9e5c91f23b02dd381129f5f985de58"
+    },
+    {
+      "tag": "v0.1.0-alpha.32",
+      "app_version": "0.1.0-alpha.32",
+      "helper_version": "0.1.0-alpha.32",
+      "asset": "Conch-0.1.0-alpha.32-setup.exe",
+      "sha256": "abababababababababababababababababababababababababababababababab",
+      "size": 1000,
+      "servers": [
+        "v0.1.0-alpha.32"
+      ],
+      "release_evidence_sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    {
+      "tag": "v0.1.0-alpha.31",
+      "app_version": "0.1.0-alpha.31",
+      "helper_version": "0.1.0-alpha.31",
+      "asset": "Conch-0.1.0-alpha.31-setup.exe",
+      "sha256": "abababababababababababababababababababababababababababababababab",
+      "size": 1000,
+      "servers": [
+        "v0.1.0-alpha.31"
+      ],
+      "release_evidence_sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    }
+  ]
+}

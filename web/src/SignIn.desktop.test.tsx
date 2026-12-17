@@ -39,7 +39,8 @@ function view(over: Partial<ProfilesView> = {}): ProfilesView {
 }
 
 function install(first: ProfilesView, more: Partial<ConchDesktopBridge> = {}): { profileKeep: ReturnType<typeof vi.fn>; storageRetry: ReturnType<typeof vi.fn> } {
-  const profileKeep = vi.fn((keep: boolean) => Promise.resolve({ ...first, keep }));
+  // As main does, the answer reports an explicit decline (issue #3002).
+  const profileKeep = vi.fn((keep: boolean) => Promise.resolve({ ...first, keep, declined: !keep }));
   const storageRetry = vi.fn(() => Promise.resolve(first));
   const bridge = { profiles: () => Promise.resolve(first), profileKeep, storageRetry, ...more };
   Object.defineProperty(window, 'conchDesktop', { value: bridge, configurable: true, writable: true });
@@ -202,6 +203,18 @@ describe('Keep me signed in on this computer', () => {
     expect(box.checked).toBe(false);
     const said = (await status()).textContent;
     expect(said).toContain('This sign-in will last only until Conch closes, and you’ll be asked to sign in next time.');
+    expect(said).not.toContain('If you sign in now, your sign-in won’t be kept after Conch closes.');
+  });
+
+  // Issue #3002: the decline is main's, so a form shown again (tick, untick,
+  // leave and return) still says the person will be asked next time.
+  it('keeps an explicit decline during a keyring outage when the form is shown again', async () => {
+    install(view({ storage: { kind: 'session-only', reason: 'no-keyring' }, notice: 'restart-for-keyring', keep: false, declined: true }));
+    signIn();
+    const box = await keepBox();
+    expect(box.checked).toBe(false);
+    const said = (await status()).textContent;
+    expect(said).toContain('you’ll be asked to sign in next time');
     expect(said).not.toContain('If you sign in now, your sign-in won’t be kept after Conch closes.');
   });
 
