@@ -10,6 +10,13 @@
 // focus. Each entry says its sign-in state in words (ProfileView.signIn, UX-22)
 // and the active one the lobby's connection (UX-05).
 //
+// A server not in force can carry badges (issue #2727), from main's poll:
+// a dot for new messages and, apart from it and shaped unlike it, a count of
+// the decisions waiting (drawn up to 9+). Each has its words as its name and
+// tooltip, and the entry's description says them too, so neither relies on
+// colour (UX-22, WCAG 1.4.1). The entry in force has none: its own client
+// shows its counts. There is no mention count.
+//
 // Keys (UX-21): Ctrl+1 … Ctrl+9 (Cmd on macOS) switch to entries 1–9,
 // Ctrl+Shift+↑/↓ to the previous or next one; inside the rail ↑/↓, Home and
 // End move focus and Enter switches. None of them fire in a text field, while
@@ -26,7 +33,7 @@ import { connectionLabel, usePublishedConnection, type ConnectionState } from '.
 import { isTyping } from '../../../voice/keys';
 import { bridge, settingsBridge } from '../access';
 import type { ProfileView, ProfilesView } from '../bridge';
-import { rail, railInitial, railName, signInWords } from './text';
+import { decisionsBadge, decisionsWaiting, rail, railInitial, railName, signInWords } from './text';
 import './rail.css';
 
 interface Props {
@@ -60,11 +67,27 @@ function dialogOpen(): boolean {
 export function railState(profile: ProfileView, connection: ConnectionState | null, switching: boolean): string {
   if (switching) return rail.switching;
   const words = signInWords[profile.signIn];
-  if (!profile.active || connection === null) return words;
+  if (!profile.active) {
+    // A server not in force: what its badge poll found, then its sign-in.
+    if (profile.signIn === 'unreachable') return rail.unreachable;
+    const badges = railBadgeWords(profile);
+    return badges.length === 0 ? words : `${badges.join(' · ')} · ${words}`;
+  }
+  if (connection === null) return words;
   if (connection === 'signedOut') {
     return profile.signIn === 'paused' || profile.signIn === 'unreachable' ? `${connectionLabel(connection)} · ${words}` : connectionLabel(connection);
   }
   return `${connectionLabel(connection)} · ${words}`;
+}
+
+// The words of an inactive entry's badges, in the order they are drawn.
+export function railBadgeWords(profile: ProfileView): string[] {
+  const badges = profile.active ? undefined : profile.badges;
+  if (badges === undefined) return [];
+  const words: string[] = [];
+  if (badges.unread) words.push(rail.newMessages);
+  if (badges.decisions > 0) words.push(decisionsWaiting(badges.decisions));
+  return words;
 }
 
 // Names are shown only in a window at least this wide; narrower, the rail is
@@ -278,10 +301,19 @@ export function ServerRail({ view, manageOpen, onAdd, onManage, onRefused }: Pro
                 }}
                 onMouseLeave={leave(profile.id)}
               >
-                {/* Room for an unread badge at the square's corner (the
-                    epic's next slice). */}
-                <span className="desktop-rail-mark" aria-hidden="true">
-                  {railInitial(profile.label)}
+                {/* The badges sit at the square's corners: the dot at the
+                    top right, the count at the bottom right. The entry's
+                    description says them in words. */}
+                <span className="desktop-rail-mark">
+                  <span aria-hidden="true">{railInitial(profile.label)}</span>
+                  {!profile.active && profile.badges?.unread === true ? (
+                    <span className="desktop-rail-unread" role="img" aria-label={rail.newMessages} title={rail.newMessages} />
+                  ) : null}
+                  {!profile.active && profile.badges !== undefined && profile.badges.decisions > 0 ? (
+                    <span className="desktop-rail-decisions" role="img" aria-label={decisionsWaiting(profile.badges.decisions)} title={decisionsWaiting(profile.badges.decisions)}>
+                      <span aria-hidden="true">{decisionsBadge(profile.badges.decisions)}</span>
+                    </span>
+                  ) : null}
                 </span>
                 {expanded ? (
                   <span className="desktop-rail-text" aria-hidden="true">
