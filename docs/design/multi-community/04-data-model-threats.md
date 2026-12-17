@@ -59,6 +59,7 @@ erDiagram
     text state "active|suspending|suspended|quarantined|restoring|importing|deleting"
     int is_default
     int schema_version
+    int restore_generation "bumped by restore and import; voids proofs"
     text ntfy_topics "server chosen from the instance allowlist"
   }
   MEMBERSHIP_LINK {
@@ -214,7 +215,7 @@ Adversaries:
 | T9 | Directory privacy | Per-community names asked at join (F6), avatars and directory. No user search | A member choosing the same name |
 | T10 | **Community enumeration** (S-M7) | Authenticate before resolving the slug. Identical 401 without a credential. Identical 404 for unknown, suspended and non-member. Exempt routes off under `/c/` unless opted in. Codes go through root routes | A public join page reveals its own community |
 | T11 | Agent sponsorship | Community-bound agent credentials; admission per community; agents never hold instance credentials (F4) | Exfiltration by a shared agent's human operator (documented) |
-| T12 | **Approval and door ids colliding** (S-M1) | `CastDecisionRequest` and the door run carry an additive `community` field. The server refuses a mismatch with the path (`409 community_mismatch`) before any write. CLI and TUI `approve`, `reject` and `admin run` require an explicit community (never a default). ntfy bodies, pending items and notification routes carry the slug. Break-glass principals cannot decide | — |
+| T12 | **Approval and door ids colliding** (S-M1) | `CastDecisionRequest` and the door run carry an additive `community` field. The server refuses a mismatch with the path (`409 community_mismatch`) before any write. **Once a second community exists, a root decision or door run without `community` gets `409 community_required`, the same answer as root login, so an old client never falls through to the default community** (revision 3, sec R1). CLI and TUI `approve`, `reject` and `admin run` require an explicit community (never a default). ntfy bodies, pending items and notification routes carry the slug. Break-glass principals cannot decide | — |
 | T13 | **Outbound endpoints, SSRF** (S-M9) | The ntfy server and every outbound endpoint come from an instance-admin allowlist. A community picks topics only. No topics means nothing is sent, with no fallback. Bodies name the community | — |
 | T14 | Media across communities | Part 5: prefix per community (the default gets an explicit one after enable); sweeps only of rooms absent from every cell (S6, F7) | One LiveKit key (D11) |
 | T15 | Restore or import affecting peers | Directory-scoped operations. Restore bumps authority epochs. Pairwise refs stop rebinding (T-M2). Import input treated as untrusted (§7.2, F2) | — |
@@ -232,6 +233,11 @@ Adversaries:
 | T27 | **Rollback resurrecting secrets** (T-M7, S-M13) | `disable` writes current secrets back and bumps generations, or refuses (§7.1) | — |
 | T28 | **Untrusted import input** (S-F2) | `trusted_schema=OFF`, defensive mode, `sqlite_master` compared to the expected schema (extra triggers or views refused), archive path and symlink guards; imported hooks revoked, invite codes and push registrations dropped | — |
 | T29 | **Community-name phishing** (S-F8) | Confusable checks on community names and slugs; the slug shown in invite previews | — |
+| T30 | **Revocation undone by lazy re-minting** (rev 3, tech R1, sec R2a) | A revoked shadow is terminal for its (instance credential, community) pair. The router and the repair pass never re-mint it. Re-entry needs a new sign-in | — |
+| T31 | **Step-up past the operator rules** (rev 3, sec R2b) | Step-up into the operator class only for credentials that already meet ADR-012 and #2875 | — |
+| T32 | **Proof revived by a restored counter** (rev 3, sec R2c) | Proofs keyed to the restore generation held in `instance.db` | — |
+| T33 | **Reset link across the switch to two communities** (rev 3, sec R3) | Links closed when the second community is created; redemption refused while two or more exist | — |
+| T34 | **Old client deciding through root** (rev 3, sec R1) | Root decision or door run without `community` → `409 community_required` once two communities exist (T12) | — |
 
 ## 4.4 Isolation test matrix
 
@@ -279,10 +285,10 @@ markers, and "same answer as a ghost".
 | I-23 | MB floods B | A within the B-3 margin |
 | I-24 | Metrics and logs | ids only |
 | I-25 | **Regression.** Every existing e2e suite in single mode and against the default community via root paths, using **the clients on the current desktop compat list** (T-S5) | green, identical |
-| I-26 | **S-M1.** S, with `CONCH_COMMUNITY=a`, decides approval 5 under `/c/a/` with `community: b` in the body; and `conch approve 5` with no community | `409 community_mismatch`, no write; the CLI refuses; A's and B's approval 5 untouched; audit unchanged |
+| I-26 | **S-M1.** S, with `CONCH_COMMUNITY=a`, decides approval 5 under `/c/a/` with `community: b` in the body; and `conch approve 5` with no community; **and an old CLI's `conch approve 5` and an old door run on root, with no `community` field, while B exists** | `409 community_mismatch` and `409 community_required`, no write in each case; the new CLI refuses; A's, B's and the default's approval 5 untouched; audit unchanged |
 | I-27 | **S-M1.** Door run of B's approval id under `/c/a/` | refused before any write |
 | I-28 | **S-M2.** OA issues a sign-in link and act-as credential for S, then uses each on `/v1/instance/me/communities`, password, recovery codes, sessions, push and `/c/b/` | refused everywhere outside A |
-| I-29 | **S-M2.** OB requests a reset for S, and for a B-only member | identical "forwarded" answers |
+| I-29 | **S-M2.** OB requests a reset for S, and for a B-only member. **Switch-over:** with one community, OA issues a reset link for S; an instance admin creates B; S joins B as operator; OA redeems the link | identical "forwarded" answers; the switch-over link answers as expired and S's password is unchanged |
 | I-30 | **S-M3.** IA resets OA's password and disables A's last owner | break-glass rules: MFA, reason, both audits, OA and A's owners notified |
 | I-31 | **S-M4.** A break-glass principal tries to mint a link, invite, agent credential or act-as, grant operator, change ntfy, or decide | all refused; after expiry nothing it touched remains |
 | I-32 | **S-M5 / T-M7.** L's token after an instance **sign out everywhere**, a password change and an account disable | 401 on the next request; never authorizes `/v1/instance/*` |
@@ -299,6 +305,12 @@ markers, and "same answer as a ghost".
 | I-43 | **T-M4.** Old client root `/v1/login` with an account not linked to the default community | `409 community_required`; no account id or other principal leaked |
 | I-44 | **S-F3.** Static MCP token on `/c/b/mcp` | refused |
 | I-45 | **S-F9.** 33+ sockets across communities on one credential; a login-lockout attempt on OA's username from B | cap per instance credential; no lockout of OA |
+| I-46 | **Rev 3, tech R1 / sec R2a.** OA revokes S's credential in A (`DELETE /v1/credentials/{id}`); S's next requests to A and to B | 401 in A, never re-minted on later requests or after repair; B unaffected |
+| I-47 | **Rev 3.** S signs out of A only (`DELETE /c/a/v1/credentials/current`), then out of everything (`DELETE /v1/instance/me/sessions/current`) | the first ends A only; the second ends A and B |
+| I-48 | **Rev 3, sec R2a.** In A: the #2875 revocation (a credential holding a push registration, on promotion), the #2440 revocation (a kept credential, on demotion), and a disable of S in A while S's link is still live | each revoked pair stays refused in A on every later request; B unaffected |
+| I-49 | **Rev 3, sec R2b.** S, promoted to operator in A, tries to step up from a kept member credential without TOTP, from a phone bearer, and from a credential that ever held a push registration | `reauth_required`; operator class only after a fresh operator sign-in; operator idle bounds apply after a valid step-up |
+| I-50 | **Rev 3, sec R2c.** OA steps up in A; A is restored from a backup whose epoch counters equal the values in OA's proof; the same after an import | the proof is void (the restore generation differs); OA's A shadow revoked; operator routes need a new sign-in |
+| I-51 | **Rev 3, tech R2.** Webhook ingest: B's hook token on root `/v1/hooks/{token}`, on `/c/b/v1/hooks/{token}` and on `/v1/instance/hooks/{token}`; the default community's token on root | the first two refused as unknown; the third delivers to B only; the default's token works on root |
 
 Coverage rule: every route gets a row or an exemption, under root, `/c/<slug>/` and
 `/v1/instance/`. Approval-path slices also run request → notify → resolve → audit in
@@ -315,9 +327,11 @@ instance side last.**
 | **Removal or ban from community** | (1) link → `suspended`; revoke shadows; (2) cell removes or disables the principal and closes sockets; (3) link → `removed` | after 1: no access (fail closed) | suspended links whose principal is enabled: re-run 2 |
 | **Leave** | as removal | | |
 | **Password change, sign out everywhere, recovery reset, account disable** | (1) bump `auth_generation` / disable in `instance.db`; (2) fan out shadow revocation | after 1: every credential refused by the single resolver | shadows whose instance credential is stale: revoke |
-| **Role change in X** | (1) cell commits role + epoch bump + shadow revocation for kept/push cases as today, all in X; (2) nothing on the instance (session class is recomputed at next login) | no state outside X | none |
+| **Role change in X** | (1) cell commits role + epoch bump + shadow revocation for kept/push cases as today, all in X. The revoked shadows are terminal: the router never re-mints those pairs. (2) nothing on the instance (session class is recomputed at next login) | no state outside X | none (repair never re-mints) |
+| **Shadow revocation in X** (operator revoke, `credentials/current`, disable, removal) | (1) cell marks the shadow revoked in `instance_credential_ref`, terminal | refused at the next request to X | none |
 | **Community suspend, delete** | (1) state `suspending` (router refuses); (2) stop the cell's jobs and timers; approval deadlines are paused and resumed on reactivation, with a recorded audit note; (3) `suspended` / `deleting` | after 1: no access | a `suspending` community whose cell runs: stop it |
-| **Community restore** | (1) `restoring`; (2) swap the directory; (3) bump every epoch; revoke all shadows; verify every link both ways (mismatches → `suspended`); (4) `active` | no access until 4 | re-run 3 |
+| **Community restore** | (1) `restoring`; (2) bump `COMMUNITY.restore_generation` in `instance.db`, voiding every proof for X; (3) swap the directory; (4) revoke all shadows (terminal), bump every epoch, verify every link both ways (mismatches → `suspended`); (5) `active`. Import does the same at activation | no access until 5; proofs void from 2 | re-run 4 |
+| **Second community created** | (1) in one instance transaction: register it and close every open community-issued reset and enrollment link (index rows and link rows marked closed); (2) cells drop the closed links | redemption refuses whenever two or more communities exist | close any remaining |
 | **Code creation** (invite, sign-in link, hook) | (1) `CODE_INDEX` row; (2) the community row | after 1: the index points at a missing code, which is harmless | rebuild `CODE_INDEX` from every cell's code tables at start, and drop index rows with no code |
 | **Account delete** | (1) account `deleting`; credentials refused; (2) every cell disables its principal; (3) tombstone | after 1: no access | resume 2 |
 | **Link claim** (import) | (1) `LINK_CLAIM` proved in the claim store; (2) cell writes `instance_link(link_ref)` for the principal; (3) instance link `live`; wipe that principal's claim material | after 2: no live link, so no access | proved claims without a live link: finish 3 |

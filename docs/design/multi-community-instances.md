@@ -1,6 +1,8 @@
 # Multi-community Conch instances
 
-- **Status:** Proposed design, **revision 2** (2026-12-16), answering the technical review
+- **Status:** Proposed design, **revision 3** (2026-12-16). Revision 3 answers both rev-2
+  re-reviews: technical R1–R2 plus non-blocking items, and security R1–R3 plus non-blocking
+  items (§6.1). Revision 2 answered the technical review
   (CHANGES REQUESTED, T-M1–M10, T-S1–S8, T-F1–F5) and the security review (ACCEPTABLE WITH
   CHANGES, S-M1–M13, S-F1–F12) on PR #3022.
   - Architecture research for epic [#3017](https://github.com/njdaniel/conch/issues/3017).
@@ -96,7 +98,7 @@ without Conch Cloud.
 | [1. Audit](multi-community/01-audit.md) | Every one-server assumption with `file:line`. Revision 2 adds §1.15 (identity interleaved with the store) and §1.16 (fleet tooling for separate instances). |
 | [2. Alternatives](multi-community/02-alternatives.md) | A–E, cost estimates (§2.3), revised comparison (§2.4), the staged recommendation (§2.5), the C architecture with three classes of process state (§2.8) |
 | [3. Identity and permissions](multi-community/03-identity-authz.md) | Shadow credentials and the single resolver, audience rules, session class and authority epoch, instance-admin rules, the break-glass class, the trust matrix |
-| [4. Data model and threats](multi-community/04-data-model-threats.md) | ER diagrams; threats T1–T29; isolation rows I-1–I-45; the write-order table (§4.5) |
+| [4. Data model and threats](multi-community/04-data-model-threats.md) | ER diagrams; threats T1–T34; isolation rows I-1–I-51; the write-order table (§4.5) |
 | [5. Voice and streaming](multi-community/05-media.md) | LiveKit topology, namespaces, safe sweeps, cross-community voice |
 | [6. Clients and API](multi-community/06-clients-api.md) | Three route families, the auth wire family for D12, the summary stream, qualified approvals, compatibility |
 | [7. Migration](multi-community/07-migration.md) | Layout and guard stub, enable and disable, all-or-nothing rollback, ops scripts, hardened import and claims, exports |
@@ -124,21 +126,21 @@ revision 2 change.
 
 | # | Decision | Recommendation |
 | --- | --- | --- |
-| D0 *(new)* | **Build C at all?** | Not yet. Build A-agg now and approve only C's P1 spike. Decide after the spike, using its re-baselined estimate and B-11, on this criterion: is one account inside one trust domain worth about 43–73 worker-PR-weeks against about 12–20 for A + A-agg + #24 plus an IdP? Leaning: yes, for the stated ask. |
+| D0 *(new)* | **Build C at all?** | Not yet. Build A-agg now and approve only C's P1 spike. Decide after the spike, using its re-baselined estimate and B-11, on this criterion: is one account inside one trust domain worth about 43–73 worker-PR-weeks against about 12–20 for A + A-agg + #24 plus an IdP? A-agg is built either way and about half of it is reused by C, so the real marginal choice is C's remaining ~40–68 against #24's 6–10 (the latter optimistic). Leaning: yes, for the stated ask. |
 | D1 | **Deployment default** | Single mode by default, byte-identical. Multi only by `communities enable`. `disable` writes current secrets back, bumps generations, and refuses while accounts with no default-community link exist (unless explicitly dropped). *(Changed.)* |
 | D2 † | **Database architecture** | One SQLite per community plus `instance.db` (C/E). No B, no PostgreSQL in Core. |
 | D2b *(new)* | **Credentials in the cells** | Per-community shadow credential rows, with `instance.db` as the single resolver. Fall back to rewriting the store paths if P1 shows that shadows cost more. Decided at P1's exit. |
-| D3 | **Addressing** | `/c/<slug>/` for community routes; `/v1/instance/…` for instance routes; every existing root route default-only; authenticate before resolving the slug. Subdomains deferred. *(Changed.)* |
+| D3 | **Addressing** | `/c/<slug>/` for community routes; `/v1/instance/…` for instance routes; every existing root route default-only; authenticate before resolving the slug. Codes through `/v1/instance/codes/{code}`; non-default webhook ingest through `/v1/instance/hooks/{token}`; root hooks default-only. Subdomains deferred. *(Changed.)* |
 | D4 | **Instance admin power** | Create, suspend, delete, restore, quotas, account disable. TOTP always; a step-up for every action; nothing over MCP. No community content or decisions. Resets and disables of authority holders, and disabling a community's last owner, follow break-glass rules. *(Changed.)* |
-| D4b *(new)* | **Break-glass** | A restricted principal, for 1 hour: reads, moderates, and one ownership transfer. No minting, granting or deciding. Expiry revokes anything it created. Both audits; owners notified. |
+| D4b *(new)* | **Break-glass** | A restricted principal, for 1 hour: reads, moderates, and one ownership transfer. Cannot remove or ban an owner who can still sign in. No minting, granting or deciding. Expiry revokes anything it created. Both audits; owners notified. |
 | D5 | **Deletion and transfer** | Deletion with a 7-day hold. Transfer by the owner, or by break-glass's single action. |
 | D6 | **Who creates communities** | Instance admins only by default. |
 | D7 | **Identity** | One account. Per-community name **asked at join**, avatar and profile. No instance directory. Accept the shared-account risk. *(Changed: no username default.)* |
 | D8 | **DMs, friends, blocks** | Per community; no friends; instance-wide DMs later. |
-| D9 | **MFA, sessions, resets** | Session class from the highest authority across links. Operator authority in X needs an operator-class credential meeting X's policy and a fresh per-(credential, X) proof after X's authority epoch. No cross-community revocation. Resets and enrollments by community operators are forwarded, with a uniform answer, once two communities exist. #2989 gates unchanged. *(Changed.)* |
-| D10 | **Consolidation** | Import as untrusted input. Claim proofs live in an instance claim store, wiped at claim or after 30 days. Proofs: old password (+TOTP), owner code, recovery code. Rate-limited. Owner and operator principals need TOTP or an owner code confirmed by an instance admin. A stronger proof supersedes an owner-code claim. Every claim audited to the owners. No secret migration; agent tokens rotated; pending approvals expired at import. *(Changed.)* |
+| D9 | **MFA, sessions, resets** | Session class from the highest authority across links. Operator authority in X needs an operator-class credential meeting X's policy and a fresh per-(credential, X) proof after X's authority epoch. No cross-community revocation. Resets and enrollments by community operators are forwarded, with a uniform answer, once two communities exist. Creating the second community closes open community-issued reset and enrollment links. Step-up into the operator class only for credentials already meeting ADR-012 and #2875. A revoked shadow is terminal. Restore and import void every proof (restore generation). #2989 gates unchanged. *(Changed.)* |
+| D10 | **Consolidation** | Import as untrusted input. Claim proofs live in an instance claim store, wiped at claim or after 30 days. Proofs: old password (+TOTP), owner code, recovery code. Rate-limited, with lockout per (principal, account). Owner and operator principals need TOTP or an owner code confirmed by an instance admin. A stronger proof supersedes an owner-code claim. Every claim audited to the owners. No secret migration; agent tokens rotated; pending approvals expired at import. *(Changed.)* |
 | D11 | **Media** | Shared LiveKit; a prefix per community including the default after enable; sweep only rooms absent from every cell, paused while any cell is not loaded; one voice connection per device. *(Changed.)* |
-| D12 † | **Compatibility and schema** | Sign off now on a **new instance auth family**: `InstanceLoginResponseV1`, `AccountV1`, `InstanceCredentialV1`, `InstanceSessionV1`, `InstanceMeV1`. Root v1 login answers only for accounts linked to the default community. Add an additive `community` on decision and door-run requests. Link formats unchanged. Older desktops behave per the exact compat list. *(Changed: no longer "purely additive".)* |
+| D12 † | **Compatibility and schema** | Sign off now on a **new instance auth family**: `InstanceLoginResponseV1`, `AccountV1`, `InstanceCredentialV1`, `InstanceSessionV1`, `InstanceMeV1`. Root v1 login answers only for accounts linked to the default community. Add an additive `community` on decision and door-run requests. Once two communities exist, a root decision or door run without it gets `409 community_required`. Link formats unchanged. Older desktops behave per the exact compat list. *(Changed: no longer "purely additive".)* |
 | D13 | **Discovery and privacy** | No public community list. Unauthenticated probes give identical answers. Exempt routes are off under `/c/` unless the community opts in to a public join page. *(Changed.)* |
 | D14 | **Step-up scope** | **Per (credential, community)**, tied to the authority epoch. Costs multi-community admins one proof per community. *(Changed from per credential.)* |
 | D15 | **Cloud coupling** | None required; a tenancy contract only; #24 is the only bridge between instances. |
@@ -206,7 +208,7 @@ revision 2 change.
 | S-F9 | Per-cell limits multiply; lockout | Instance budgets with fair share; lockout per account and address (02 §2.8); I-45 |
 | S-F10 | IA step-up | Every action (03 §3.2); D4 |
 | S-F11 | Account deletion by the last owner | Refused (03 §3.7) |
-| S-F12 | Isolation rows | I-26–I-45 |
+| S-F12 | Isolation rows | I-26–I-45 (extended in revision 3 to I-51) |
 
 **Where I differ from the reviews:**
 1. **S-M2, resets.** The fix asks that community operators never issue reset or enrollment
@@ -222,3 +224,26 @@ revision 2 change.
 
 **Accepted in direction, but not fully closed by this text:**
 - **T-M1:** the credential approach is decided by the P1 spike (D2b), not by this document.
+
+### 6.1 Revision 3: response to the rev-2 re-reviews
+
+| ID | Finding | Where addressed |
+| --- | --- | --- |
+| tech R1 = sec R2a | Revoking a shadow is undefined; lazy re-minting fails open | A revoked shadow is terminal for its (instance credential, community) pair and is never re-minted; `DELETE /c/X/v1/credentials/current` revokes only X's shadow; the instance route revokes everything (03 §3.5); §4.5 rows; T30; I-46, I-47, I-48 (operator revoke, #2875 and #2440 revocations, a disable in one community) |
+| tech R2 | Code routes: 03 and 06 disagree; no URL for non-default hooks | One scheme: codes through `/v1/instance/codes/{code}`, non-default webhook ingest through `POST /v1/instance/hooks/{token}`, root code and hook routes default-only (03 §3.4, 06 §6.1, D3, ADR Decision 9); I-51 |
+| sec R1 | Old clients decide colliding approvals through root | Once two communities exist, a root decision or door run without `community` gets `409 community_required` (06 §6.1.1, T12, T34, D12, ADR Decision 9); I-26 extended to the old client |
+| sec R2b | Step-up into the operator class bypasses ADR-012 and #2875 | Only for credentials already meeting operator rules (not kept unless TOTP and protected storage; never a phone or push-holding bearer); otherwise sign in again; idle bounds from the step-up (03 §3.6); T31; I-49 |
+| sec R2c | A restored epoch counter revives proofs | Proofs keyed to `COMMUNITY.restore_generation` in `instance.db`, bumped by every restore and import (03 §3.6, 04 §4.1, §4.5); T32; I-50 |
+| sec R3 | Reset links across the switch to two communities | Creating the second community closes every open community-issued reset and enrollment link, and redemption refuses them while two or more exist (03 §3.5 rule 3, §4.5 row); T33; I-29 extended |
+| sec (rec.) | Community-issued reset of an instance-admin account | Forwarded even with one community (03 §3.5 rule 3) |
+| sec (non-blocking) | Break-glass bans the owners, then transfers | Break-glass cannot remove or ban an owner who can still sign in (03 §3.9, D4b) |
+| sec (non-blocking) | The claim lockout locks an owner's proof | Lockout per (principal, account); the per-account budget bounds guessing (07 §7.2, D10) |
+| tech (non-blocking) | 09 P0 "D1–D18" | Now "D0–D20 (with D2b and D4b)" |
+| tech (non-blocking) | D0 framing | The marginal choice is C's remaining ~40–68 against #24's 6–10, flagged optimistic (02 §2.5, D0) |
+| tech (non-blocking) | ADR Decision 3 and `--drop-unlinked-accounts` | Aligned in the ADR |
+| tech (non-blocking) | Issue 12 not approval-path | Marked approval-path (09 §9.3) |
+| tech (non-blocking) | Cite `add-instance.sh:865-873` | Added (01 §1.16) |
+
+No disagreements in revision 3. Both reviewers accepted revision 2's two differences:
+- the one-community carve-out for resets;
+- the cgroup correction.

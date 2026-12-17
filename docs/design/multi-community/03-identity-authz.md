@@ -65,8 +65,15 @@ row in `credentials`", because credentials move (§3.5).
 4. **Per-community exempt routes** (`/v1/join*`, recovery instructions, hooks, `/mcp`) are
    **off** under `/c/<slug>/` unless:
    - the community opts in to a public join page (D13); or
-   - the route is code-routed: hook tokens, invite codes, sign-in links and setup are
-     reached only through root routes that look the code up in an instance index.
+   - the route is code-routed through the instance (revision 3, tech R2):
+     - invite codes, sign-in links and setup go through `/v1/instance/codes/{code}`;
+     - webhook ingest for non-default communities goes through
+       `POST /v1/instance/hooks/{token}`;
+     - both look the code up in `CODE_INDEX`.
+
+   Root `/v1/hooks/{token}`, root invite routes and the other root code routes stay
+   **default-community-only**, like every root route (D3). Webhook ingest is a security
+   surface, so this is its one URL scheme in 03, 06 and the ADR.
 
 ## 3.5 Credentials: shadow rows, one resolver, audience
 
@@ -87,6 +94,26 @@ row in `credentials`", because credentials move (§3.5).
   1. The instance row is revoked first, so the router refuses at once (fail closed).
   2. Then each cell's shadow is revoked.
   3. The repair pass (§4.5) revokes any shadow whose instance row is revoked or missing.
+- **A revoked shadow is terminal** (revision 3, tech R1, sec R2a).
+  - Revoking X's shadow ends that (instance credential, X) pair for good. The router refuses
+    the pair in X with 401 and **never mints a new shadow for it**: `instance_credential_ref`
+    keeps revoked rows, and the repair pass never re-mints.
+  - This covers every revocation inside X:
+    - an operator's `DELETE /v1/credentials/{id}` (`routes.go:299`);
+    - the role-change revocations kept from today (#2875 push-holding credentials, #2440 kept
+      credentials);
+    - a disable or removal in X;
+    - a restore of X.
+  - To return to X, the person signs in again, which makes a new instance credential and so
+    a new pair. This matches today's per-credential revocation and restore re-auth inside X.
+  - The same credential keeps working in other communities.
+- **What "current credential" means.**
+  - `DELETE /c/X/v1/credentials/current` revokes **only the X shadow**: sign out of X on
+    this device.
+  - `DELETE /v1/instance/me/sessions/current` revokes the instance credential and, through
+    fan-out, every shadow.
+  - Root `DELETE /v1/credentials/current` acts on the default community's shadow, as for any
+    root route.
 - **Legacy credentials at enable (S-M5).**
   - Enable moves every existing credential's resolver data (hash, kept, expiry, idle,
     generation) from `conch.db` into `instance.db` with audience = default community.
@@ -120,6 +147,13 @@ row in `credentials`", because credentials move (§3.5).
      `enrollment` links. The route files a recovery request to the instance admins and
      always answers the same "forwarded" result, so there is no membership oracle.
    - Eligibility is rechecked at redemption.
+   - **Switch-over** (revision 3, sec R3):
+     - Creating the second community closes every open community-issued reset and
+       enrollment link, in the same instance transaction that registers it.
+     - Redemption refuses any community-issued reset or enrollment link while two or more
+       communities exist, with the same answer as an expired link.
+   - Even with one community, a community-issued reset or enrollment for an **instance-admin**
+     account is forwarded (sec rev-2 recommendation).
 4. A community-bound token under another community's path is refused as unknown.
 5. Guest credentials are community-audience only (F1).
 
@@ -157,8 +191,22 @@ This answers S-M6: the #2989 and ADR-012 gates once roles are per community.
 - **Session class is recomputed lazily.** When a principal's role rises in X, its existing
   member-class sessions cannot use the new authority until the person signs in at operator
   class or steps up into it. When the role falls, the epoch bump ends standing proofs.
-- **Restore of X** bumps every X principal's epoch. Sessions demoted after the backup cannot
-  regain operator power without a fresh proof.
+- **Stepping up into the operator class is narrow** (revision 3, sec R2b). It is allowed only
+  for a credential that already meets operator rules:
+  - not kept, unless it was made with TOTP and protected storage (ADR-012);
+  - never a phone bearer and never one that has held a push registration (#2875).
+
+  Any other credential gets `reauth_required`, and the person signs in again at operator
+  class. Operator idle bounds apply from the step-up onward.
+- **Restore or import of X invalidates every recorded proof for X** (revision 3, sec R2c),
+  whatever the restored file's epoch counters say.
+  - Proofs are keyed to `COMMUNITY.restore_generation` in `instance.db`, which every restore
+    or import of X bumps.
+  - A proof records (credential, X, restore generation, epoch). It is void if either value
+    differs.
+  - A counter that the restored file rolls back to an old value therefore cannot revive an
+    old proof.
+  - Restore also revokes every shadow in X (terminal, §3.5).
 - **D14 (revised): a proof is per (credential, community),** because of the epoch. A proof
   made for A does not unlock B. This costs a multi-community admin one step-up per
   community per proof window. That is accepted for the security property.
@@ -218,7 +266,7 @@ the account.
 | May | May not |
 | --- | --- |
 | read the community's channels, members and audit | mint any credential, sign-in link, member link, invite or hook |
-| moderate: remove messages, ban, remove members | grant `operator` or the owner mark to anyone |
+| moderate: remove messages, ban, remove members | grant `operator` or the owner mark to anyone; **remove or ban an owner who can still sign in** (revision 3) |
 | **one** explicit action: transfer ownership to an existing, linked, enabled member with a live credential, who is notified | change the permissions document, ntfy topics, outbound settings or MFA policy |
 | | decide approvals or run admin-door actions |
 

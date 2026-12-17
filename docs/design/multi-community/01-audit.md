@@ -256,7 +256,7 @@ T-M10). Today one droplet already runs several instances with:
 | One command that upgrades every selected instance: a checked pre-upgrade backup each, then repoint, restart and health-check each | `ops/deploy/conch-upgrade.sh:2-16` † |
 | **Per-instance rollback** (`--rollback <instance>`), replacing that instance's data with its pre-upgrade backup only if its schema changed | `conch-upgrade.sh:3`, `:18-26` † |
 | A nightly backup timer per instance | `ops/deploy/conch-backup@.timer:5` †, `add-instance.sh:548` |
-| Per-instance cgroup limits (`MemoryMax=512M`, `CPUQuota=50%`, …), **staging-class instances only**; production instances get none by default | `add-instance.sh:545-546` †, `conchd-staging.conf:3-6` † |
+| Per-instance cgroup limits (`MemoryMax=512M`, `CPUQuota=50%`, …), **staging-class instances only**; production instances get none by default | `add-instance.sh:545-546` † (the plan message), `:865-873` † (the drop-in installed only for `--instance-class staging`), `conchd-staging.conf:3-6` † |
 | Per-instance restore | `ops/deploy/conch-restore.sh`, `cmd/conchd/restore.go` |
 
 What separate instances still cost:

@@ -25,7 +25,7 @@ Revision 2 changes:
 | Phase | Goal | Contents | Effort | Gate |
 | --- | --- | --- | --- | --- |
 | **A-agg** | Multi-server aggregation (independent of D0) | Desktop background unread and notifications for every saved profile; rail badges; one inbox across profiles; a web "my servers" page | 6–10 | `ui-pass`; useful under any D0 |
-| **P0** | Decision on the *architecture* | This design (revision 2), ADR-024, security and technical re-review, decisions D1–D18 | — | Nick + reviewers |
+| **P0** | Decision on the *architecture* | This design (revision 3), ADR-024, security and technical re-review, decisions D0–D20 (with D2b and D4b) | — | Nick + reviewers |
 | **P1** | Spike (branch only) | Two in-process cells behind the router; colliding ids; shadow credentials **and** the rewrite alternative, compared on a slice (sessions, push, voice holders, owner protection); the §4.5 table implemented with crash injection (I-42); root versus `/v1/instance` routing; B-1, B-3, B-10, B-11 on the approved environment | 3–5 | **Exit criteria:** (1) the credential approach chosen, with a measured count of store paths touched (T-M1); (2) every §4.5 row passes crash injection (T-M8); (3) B-11 results for A vs C; (4) a re-baselined estimate for P2–P8. **Then Nick decides D0** |
 | **P2** | Cells | Server instantiable N times; state classified into three classes with the lint (§2.8); per-cell jobs, hubs, limiters and the approvals manager; quarantine and per-cell startup; metrics labels; SQLite caps; room prefixes | 6–10 | security review; **approval-path** (approvals manager and timer rehydration move into cells), full request → notify → resolve → audit E2E |
 | **P3** | Identity plane | `instance.db`; single resolver and shadows; pairwise links; router (auth before slug; root default; `/v1/instance/*`); session class, authority epoch and per-(credential, community) proofs; the instance auth wire family; MFA floor and community policy; audience rules for links and resets; `enable`/`disable` | 8–14 | **schema-change** (auth family signed off under D12); security review; **approval-path** (router and identity in front of every decide route) |
@@ -33,7 +33,7 @@ Revision 2 changes:
 | **P5** | Clients | Web scope, switcher, cache keys, echo handling; summary stream; desktop grouping, voice across switches, path suffix, compat list; CLI/TUI `--community` and qualified approvals; MCP per community; conch-voice base path | 9–15 | `ui-pass`; compat list |
 | **P6** | Media | Per-cell namespaces; safe sweeps; quotas; optional per-community LiveKit; negative E2E | 2–4 | security review |
 | **P7** | Portability and ops | Per-community backup, restore, export; import hardening; claim store and claims; pending approvals at import; multi-mode ops scripts; runbook; rehearsals | 6–10 | security review; **approval-path** (membership writes; approvals expired at import) |
-| **P8** | Validation | `e2e/communities` (I-1…I-45) under root, `/c/` and `/v1/instance/` for every route (285 today); benchmarks B-1…B-12; report | 5–8 | Nick reviews before any production use |
+| **P8** | Validation | `e2e/communities` (I-1…I-51) under root, `/c/` and `/v1/instance/` for every route (285 today); benchmarks B-1…B-12; report | 5–8 | Nick reviews before any production use |
 | **P9** | Consolidation | One instance at a time | ops time | Nick, per instance |
 
 **C total (P1–P8): 43–73 worker-PR-weeks**, re-baselined after P1. **A-agg: 6–10.**
@@ -79,13 +79,19 @@ Blocked-by** (CLAUDE.md rule 7, `issue-writer`). The sketches below are scope on
     `community` on decision and door-run requests. Through `schema-change`; Nick's sign-off
     under D12.
 12. **Server: router (P3).** Authenticate before the slug; identical answers; root =
-    default; `/v1/instance/*`; exempt routes off under `/c/`; code-routed root routes;
-    `Conch-Community` header. Security review.
+    default only; `/v1/instance/*`; exempt routes off under `/c/`; codes through
+    `/v1/instance/codes/{code}` and non-default webhook ingest through
+    `/v1/instance/hooks/{token}` (I-51); `Conch-Community` header; root decision and door
+    run without `community` → `409 community_required` once two communities exist (I-26).
+    Terminal shadows, never re-minted (I-46–I-48). Security review. **Approval-path**: it
+    sits in front of every decide route.
 13. **Server: session class, authority epoch, per-community proofs (P3).** Replaces
-    role-change revocation. #2989 and ADR-012 gates preserved and tested (I-33).
-    **Approval-path.**
+    role-change revocation. Step-up into the operator class only for credentials meeting
+    ADR-012 and #2875. Proofs keyed to the restore generation. #2989 and ADR-012 gates
+    preserved and tested (I-33, I-49, I-50). **Approval-path.**
 14. **Server: audience rules for community-minted credentials and links (P3).** Refusal on
-    instance routes; forwarded resets with a uniform answer; recheck at redemption
+    instance routes; forwarded resets with a uniform answer; recheck at redemption; links
+    closed when the second community is created and refused while two or more exist
     (I-28, I-29).
 15. **Server: community-qualified decisions and door runs (P3).** `409 community_mismatch`
     before any write; ntfy bodies and pending items with slugs; CLI requires a community
@@ -114,7 +120,7 @@ Blocked-by** (CLAUDE.md rule 7, `issue-writer`). The sketches below are scope on
     (I-21, I-39). **Approval-path.**
 26. **Ops: scripts in multi mode (P7).** `conch-backup@`, `conch-restore.sh`,
     `conch-upgrade.sh` (all-or-nothing rollback), Litestream entries, runbook (I-41).
-27. **E2E: `e2e/communities` (P8).** I-1…I-45 under three route families; I-25 regression
+27. **E2E: `e2e/communities` (P8).** I-1…I-51 under three route families; I-25 regression
     with the clients on the compat list.
 28. **Docs: operator guide and owner disclosure (P8).** §3.10 text; enabling, importing,
     restoring, quotas.

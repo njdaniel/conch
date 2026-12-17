@@ -91,6 +91,11 @@ measurements.
 2. **Whether to build it is now an explicit owner decision (D0), with the criterion stated
    plainly.** Is one account inside one trust domain worth about **43–73 worker-PR-weeks**,
    against about **12–20 for A + A-agg + #24** plus running an IdP?
+   - **The marginal choice is narrower** (revision 3). A-agg is built under either outcome,
+     and about half of it is reused by C. So D0 really weighs C's remaining **~40–68** against
+     #24's **6–10**.
+   - #24's 6–10 is optimistic once sign-in flows on all five clients are counted. It is
+     still within the ±50 % band.
    - **What C buys over that:**
      - one credential and one kept sign-in per device instead of N;
      - one MFA enrolment and step-up domain, with no IdP to run, secure or keep available;

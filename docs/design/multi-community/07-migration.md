@@ -157,8 +157,9 @@ instance. The workaround is to export a copy of one community to a separate cana
 
 **Claim safeguards:**
 - **Rate limits** per principal and per account use ADR-018's budgets, so online guessing of
-  copied hashes is bounded. Five failures lock that principal's password proof until the
-  owner issues a code.
+  copied hashes is bounded. Five failures lock the password proof **for that (principal,
+  account) pair only**, so no account can lock anyone else's proof, an owner's included
+  (revision 3). Each account's overall budget still bounds guessing across principals.
 - **Every claim and every failure** writes a community audit row visible to its owners.
 - **Strength:** a claim made with an owner code is **superseded** within the window by a
   later password-plus-TOTP or recovery-code proof from another account. The superseded link

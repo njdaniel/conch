@@ -26,7 +26,7 @@ Revision 2 changes:
 | --- | --- | --- |
 | Root (existing) | every route in today's table, unchanged | **default community only.** Every existing route, `/v1/notifications/pending`, `/v1/push/*`, `/v1/login*` and `/v1/reauth` included, keeps its meaning (T-M5, S-M8) |
 | Community | `/c/<slug>/v1/…`, `/c/<slug>/v2/…`, `/c/<slug>/mcp` | that community. Exempt routes off unless opted in (§3.4) |
-| Instance (new) | `/v1/instance/login`, `/login/totp`, `/reauth`, `/logout`, `/me`, `/me/communities`, `/me/sessions`, `/me/password`, `/me/recovery-codes`, `/push/*`, `/notifications/pending`, `/ws` (summary stream), `/codes/{code}` (preview and redeem for invites, sign-in links and setup through `CODE_INDEX`), `/admin/*`, and `GET /v1/instance` (capabilities) | instance. Refuses every community-audience credential (§3.5) |
+| Instance (new) | `/v1/instance/login`, `/login/totp`, `/reauth`, `/logout`, `/me`, `/me/communities`, `/me/sessions`, `/me/password`, `/me/recovery-codes`, `/push/*`, `/notifications/pending`, `/ws` (summary stream), `/codes/{code}` (preview and redeem for invites, sign-in links and setup through `CODE_INDEX`), `POST /hooks/{token}` (webhook ingest for non-default communities through `CODE_INDEX`; root `/v1/hooks/{token}` stays default-only, revision 3), `/admin/*`, and `GET /v1/instance` (capabilities) | instance. Refuses every community-audience credential (§3.5) |
 
 - **Aggregated pending feed:** `/v1/instance/notifications/pending`. Items are tagged with
   the community. A wake read does not renew the credential, like
@@ -53,7 +53,10 @@ These are **new shapes in a new route family**, not mutations of v1 shapes. Unde
 they still go through the `schema-change` skill, and Nick signs off the family as a whole
 **before acceptance** (D12), not afterwards. The decision-request and door-run `community`
 fields (S-M1) are additive optional fields on existing requests. The server requires them
-under `/c/` and for any client that advertises multi support.
+under `/c/` and for any client that advertises multi support. **Once a second community
+exists, a root decision or door run without `community` gets `409 community_required`**,
+the same answer root login gives. An old client therefore never falls through to the
+default community's colliding id (revision 3, sec R1; I-26).
 
 - **Capabilities:**
   - `GET /v1/instance` is public and minimal: `multi_community`, `version`.
