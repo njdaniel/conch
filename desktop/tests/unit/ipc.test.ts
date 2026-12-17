@@ -1491,6 +1491,13 @@ describe('the upgrade family (issue #2905)', () => {
     expect(await f.ipc.invoke(f.event(), 'settingsSet', [{ checkForUpdates: false }])).toEqual({ ok: true, value: { ran: 'settings.set' } });
     expect(await f.ipc.invoke(f.event(), 'settingsSet', [{ checkForUpdates: 'no' }])).toEqual({ ok: false, kind: 'refused' });
   });
+
+  it('takes the "Check my other servers" setting as a boolean only (issue #2727)', async () => {
+    const f = fixture();
+    f.input.recent = true;
+    expect(await f.ipc.invoke(f.event(), 'settingsSet', [{ checkOtherServers: false }])).toEqual({ ok: true, value: { ran: 'settings.set' } });
+    expect(await f.ipc.invoke(f.event(), 'settingsSet', [{ checkOtherServers: 'off' }])).toEqual({ ok: false, kind: 'refused' });
+  });
 });
 
 describe('the share allowance through the companion family (issue #1580)', () => {
