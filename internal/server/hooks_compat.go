@@ -76,6 +76,13 @@ func writeHookFormatMismatch(w http.ResponseWriter, own, other schema.HookFormat
 			own, other, other))
 }
 
+// looksLikeJSONObject reports whether body, less leading white space, opens
+// a JSON object.
+func looksLikeJSONObject(body []byte) bool {
+	trimmed := bytes.TrimLeft(body, " \t\r\n")
+	return len(trimmed) > 0 && trimmed[0] == '{'
+}
+
 // decodeLenient decodes body, one JSON object and nothing after it, into v.
 // Unlike decodeJSONBody it ignores fields v does not declare: a vendor's
 // sender fills in fields Conch has no use for (§13.2). A declared field of
@@ -116,9 +123,13 @@ func (s *Server) ingestCompatHook(w http.ResponseWriter, r *http.Request, hook s
 		}
 		text = renderDiscordPayload(discord)
 	case schema.HookFormatSlack:
-		// Slack's legacy form encoding: payload=<json>. A sender that labels
-		// a JSON body as a form (curl -d does) is read as JSON.
-		if mediaType == "application/x-www-form-urlencoded" {
+		// Slack's legacy form encoding: payload=<json>. The body decides,
+		// JSON first: one that is a JSON object is read as JSON whatever its
+		// Content-Type (curl -d labels JSON as a form), and is never
+		// form-parsed. Form-parsing it would let anyone who controls a
+		// fragment of a text field ("x&payload=…") replace the whole message
+		// (the security review of #3064).
+		if mediaType == "application/x-www-form-urlencoded" && !looksLikeJSONObject(body) {
 			if values, err := url.ParseQuery(string(body)); err == nil && values.Has("payload") {
 				body = []byte(values.Get("payload"))
 			}
@@ -176,6 +187,13 @@ func (s *Server) ingestCompatHook(w http.ResponseWriter, r *http.Request, hook s
 // method, or writes the refusal and returns false.
 func readCompatPayload(w http.ResponseWriter, format schema.HookFormat, body []byte, payload interface{ Validate() error }) bool {
 	if err := decodeLenient(body, payload); err != nil {
+		// Over a count: refused as soon as the decode reached it, before
+		// any further element was decoded (schema.CountError).
+		var over *schema.CountError
+		if errors.As(err, &over) {
+			writeError(w, http.StatusBadRequest, "invalid_request", over.Error())
+			return false
+		}
 		if other, ok := looksLikeOtherFormat(body, format); ok {
 			writeHookFormatMismatch(w, format, other)
 			return false

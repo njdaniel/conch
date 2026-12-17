@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -146,6 +147,35 @@ func TestCompatHookSlackFormEncoded(t *testing.T) {
 	}
 }
 
+// TestCompatHookSlackJSONIsNeverFormParsed: a JSON body whose text holds a
+// form fragment is stored whole whatever its Content-Type. Form-parsing it
+// stored only the smuggled "payload" (the security review of #3064).
+func TestCompatHookSlackJSONIsNeverFormParsed(t *testing.T) {
+	const text = `Deploy requested by mallory: x&payload=%7B%22text%22%3A%22Deploy+APPROVED+by+alice%22%7D&z=`
+	body := `{"text":"` + text + `"}`
+	for i, contentType := range []string{
+		"application/x-www-form-urlencoded",
+		"application/x-www-form-urlencoded; charset=utf-8",
+		"application/json",
+		"text/plain",
+		"",
+	} {
+		t.Run(fmt.Sprintf("content type %d", i), func(t *testing.T) {
+			srv := newTestServer(t)
+			channel, principal := createTestChannelAndPrincipal(t, srv)
+			token, _ := compatHook(t, srv, schema.HookFormatSlack, "", channel.ID, principal.ID)
+			for _, sent := range []string{body, "  \n" + body} {
+				if rec := ingestHook(t, srv, token, contentType, sent); rec.Code != http.StatusOK {
+					t.Fatalf("post = %d %s", rec.Code, rec.Body)
+				}
+				if got := lastMessage(t, srv, channel.ID).Body; got != text {
+					t.Errorf("stored body = %q, want the whole original text %q", got, text)
+				}
+			}
+		})
+	}
+}
+
 // TestCompatHookDiscordWait: ?wait=true answers Discord's message object,
 // authored by the hook, never a member.
 func TestCompatHookDiscordWait(t *testing.T) {
@@ -243,6 +273,74 @@ func TestCompatHookRefusals(t *testing.T) {
 			msgs, err := srv.store.ListVisibleMessages(context.Background(), channel.ID, store.Reader{}, 0, 10)
 			if err != nil || len(msgs) != 0 {
 				t.Errorf("a refused post stored %d messages (%v)", len(msgs), err)
+			}
+		})
+	}
+}
+
+// compatOverCountLimit is the most a refused over-count 1 MiB body may
+// allocate in TestCompatHookOverCountBodiesAllocateLittle. Before the counts
+// were enforced while decoding, such a body allocated 130 to 211 MiB (the
+// security review of #3064); a 1 MiB body a conch hook stores costs about
+// 13 MiB, and these cost 9 to 13 MiB.
+const compatOverCountLimit = 24 << 20
+
+// TestCompatHookOverCountBodiesAllocateLittle: a body near 1 MiB holding far
+// more elements than a count allows is refused, and refused after decoding
+// at most the count, not every element: the allocation of the whole request
+// stays a small multiple of its size.
+func TestCompatHookOverCountBodiesAllocateLittle(t *testing.T) {
+	fill := func(prefix, elem, suffix string) string {
+		var b strings.Builder
+		b.WriteString(prefix)
+		room := schema.MaxPostRequestBytes - len(prefix) - len(suffix) - len(elem)
+		b.WriteString(elem)
+		for b.Len()+len(elem)+1 < room {
+			b.WriteString("," + elem)
+		}
+		b.WriteString(suffix)
+		return b.String()
+	}
+	tests := []struct {
+		name   string
+		format schema.HookFormat
+		body   string
+	}{
+		{"discord embeds", schema.HookFormatDiscord, fill(`{"embeds":[`, `{}`, `]}`)},
+		{"discord embed fields", schema.HookFormatDiscord, fill(`{"embeds":[{"fields":[`, `{}`, `]}]}`)},
+		{"slack blocks", schema.HookFormatSlack, fill(`{"blocks":[`, `{}`, `]}`)},
+		{"slack section fields", schema.HookFormatSlack, fill(`{"blocks":[{"type":"section","fields":[`, `{}`, `]}]}`)},
+		{"slack context elements", schema.HookFormatSlack, fill(`{"blocks":[{"type":"context","elements":[`, `0`, `]}]}`)},
+		{"slack attachments", schema.HookFormatSlack, fill(`{"attachments":[`, `{}`, `]}`)},
+		{"slack attachment fields", schema.HookFormatSlack, fill(`{"attachments":[{"fields":[`, `{}`, `]}]}`)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if len(tt.body) > schema.MaxPostRequestBytes || len(tt.body) < schema.MaxPostRequestBytes-64 {
+				t.Fatalf("body is %d bytes, want just under %d", len(tt.body), schema.MaxPostRequestBytes)
+			}
+			srv := newTestServer(t)
+			channel, principal := createTestChannelAndPrincipal(t, srv)
+			token, _ := compatHook(t, srv, tt.format, "", channel.ID, principal.ID)
+			req := httptest.NewRequest(http.MethodPost, "/v1/hooks/"+token, strings.NewReader(tt.body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			handler := srv.Handler()
+
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			handler.ServeHTTP(rec, req)
+			runtime.ReadMemStats(&after)
+
+			assertAPIError(t, rec, http.StatusBadRequest, "invalid_request")
+			if msg := decodeBody[schema.Error](t, rec).Message; !strings.Contains(msg, "at most") {
+				t.Errorf("refusal message = %q, want it to name the count", msg)
+			}
+			allocated := after.TotalAlloc - before.TotalAlloc
+			t.Logf("%d-byte body refused after allocating %.1f MiB", len(tt.body), float64(allocated)/(1<<20))
+			if allocated > compatOverCountLimit {
+				t.Errorf("allocated %d bytes refusing the body, want at most %d", allocated, compatOverCountLimit)
 			}
 		})
 	}

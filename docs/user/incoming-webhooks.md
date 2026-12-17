@@ -59,7 +59,7 @@ Each request posts one message, by the hook's principal, in the hook's channel.
 
 **Discord format.** `content`, then each embed (at most 10): its `title` in bold, as a link when it has a `url`; its `description`; and each of its `fields` (at most 25) as the name in bold with the value on the next line.
 
-**Slack format.** The `blocks` (at most 50): `header` in bold, `section` text and fields (at most 10 fields), `context` text joined by ` · `, and `divider` as a rule. When there are no blocks, or they show nothing, `text` is posted instead. Then each legacy attachment (at most 100): `pretext`, the `title` (a link with `title_link`), `text` and `fields`, or its `fallback` when it has none of those. Slack's links (`<https://…|label>`), channel and user references and `&amp;`, `&lt;` and `&gt;` are turned into plain text and markdown links. A Slack body may also be sent form-encoded as `payload=<json>`.
+**Slack format.** The `blocks` (at most 50): `header` in bold, `section` text and fields (at most 10 fields), `context` text joined by ` · `, and `divider` as a rule; a block has at most 25 `elements`. When there are no blocks, or they show nothing, `text` is posted instead. Then each legacy attachment (at most 100): `pretext`, the `title` (a link with `title_link`), `text` and `fields` (at most 25), or its `fallback` when it has none of those. Slack's links (`<https://…|label>`), channel and user references and `&amp;`, `&lt;` and `&gt;` are turned into plain text and markdown links. A Slack body may also be sent form-encoded as `payload=<json>`. A body that is a JSON object is always read as JSON, whatever its Content-Type.
 
 **Ignored.** Everything else in the body is ignored, not refused. In particular:
 
@@ -79,7 +79,7 @@ Refusals use Conch's error body, `{"code":"…","message":"…"}`:
 | Status and code | Meaning |
 |---|---|
 | `400 hook_format_mismatch` | The body is another format's, for example a Slack body sent to a `discord` hook. The message names both formats. Create a hook with the right format. |
-| `400 invalid_request` | Not a JSON object, a field of the wrong type, too many embeds, fields or blocks, a file upload, or nothing to post. |
+| `400 invalid_request` | Not a JSON object, a field of the wrong type, too many embeds, blocks, elements, attachments or fields, a file upload, or nothing to post. |
 | `404 hook_not_found` | Unknown, revoked or switched-off hook. |
 | `413 request_too_large` | Over 1 MiB. |
 | `429 rate_limited` | Over the agent's `messages.post` limit; wait `Retry-After` seconds. |

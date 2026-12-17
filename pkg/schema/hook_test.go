@@ -1,6 +1,8 @@
 package schema
 
 import (
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -64,6 +66,49 @@ func TestCreateHookRequestValidate(t *testing.T) {
 	}
 }
 
+// TestHookCompatDecodeCounts: every list in a vendor body is refused while
+// decoding, at the first element over its count, with a CountError; at the
+// count, null and absent it decodes.
+func TestHookCompatDecodeCounts(t *testing.T) {
+	array := func(elem string, n int) string {
+		return "[" + strings.TrimSuffix(strings.Repeat(elem+",", n), ",") + "]"
+	}
+	tests := []struct {
+		name    string
+		body    string
+		new     func() any
+		wantErr bool
+	}{
+		{"embeds at the count", `{"embeds":` + array(`{}`, MaxDiscordWebhookEmbeds) + `}`, func() any { return &DiscordWebhookPayloadV1{} }, false},
+		{"embeds over", `{"embeds":` + array(`{}`, MaxDiscordWebhookEmbeds+1) + `}`, func() any { return &DiscordWebhookPayloadV1{} }, true},
+		{"embed fields over", `{"embeds":[{"fields":` + array(`{}`, MaxDiscordWebhookEmbedFields+1) + `}]}`, func() any { return &DiscordWebhookPayloadV1{} }, true},
+		{"blocks at the count", `{"blocks":` + array(`{"type":"divider"}`, MaxSlackWebhookBlocks) + `}`, func() any { return &SlackWebhookPayloadV1{} }, false},
+		{"blocks over", `{"blocks":` + array(`{}`, MaxSlackWebhookBlocks+1) + `}`, func() any { return &SlackWebhookPayloadV1{} }, true},
+		{"section fields over", `{"blocks":[{"fields":` + array(`{}`, MaxSlackWebhookSectionFields+1) + `}]}`, func() any { return &SlackWebhookPayloadV1{} }, true},
+		{"elements at the count", `{"blocks":[{"elements":` + array(`0`, MaxSlackWebhookBlockElements) + `}]}`, func() any { return &SlackWebhookPayloadV1{} }, false},
+		{"elements over", `{"blocks":[{"elements":` + array(`0`, MaxSlackWebhookBlockElements+1) + `}]}`, func() any { return &SlackWebhookPayloadV1{} }, true},
+		{"attachments over", `{"attachments":` + array(`{}`, MaxSlackWebhookAttachments+1) + `}`, func() any { return &SlackWebhookPayloadV1{} }, true},
+		{"attachment fields over", `{"attachments":[{"fields":` + array(`{}`, MaxSlackWebhookAttachmentFields+1) + `}]}`, func() any { return &SlackWebhookPayloadV1{} }, true},
+		{"null lists", `{"embeds":null}`, func() any { return &DiscordWebhookPayloadV1{} }, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := json.Unmarshal([]byte(tt.body), tt.new())
+			var over *CountError
+			if tt.wantErr != errors.As(err, &over) {
+				t.Errorf("Unmarshal = %v, want a CountError %v", err, tt.wantErr)
+			}
+			if !tt.wantErr && err != nil {
+				t.Errorf("Unmarshal = %v, want nil", err)
+			}
+		})
+	}
+	// A list that is not an array is an error, not a CountError.
+	if err := json.Unmarshal([]byte(`{"embeds":{}}`), &DiscordWebhookPayloadV1{}); err == nil {
+		t.Error("embeds as an object decoded, want an error")
+	}
+}
+
 func TestHookFormatValidate(t *testing.T) {
 	tests := []struct {
 		format  HookFormat
@@ -120,6 +165,8 @@ func TestHookCompatPayloadCounts(t *testing.T) {
 		{"slack too many blocks", SlackWebhookPayloadV1{Blocks: blocks(MaxSlackWebhookBlocks+1, 0)}, true},
 		{"slack too many section fields", SlackWebhookPayloadV1{Blocks: blocks(1, MaxSlackWebhookSectionFields+1)}, true},
 		{"slack too many attachments", SlackWebhookPayloadV1{Attachments: make([]SlackAttachmentV1, MaxSlackWebhookAttachments+1)}, true},
+		{"slack too many block elements", SlackWebhookPayloadV1{Blocks: []SlackBlockV1{{Type: "context", Elements: make([]json.RawMessage, MaxSlackWebhookBlockElements+1)}}}, true},
+		{"slack too many attachment fields", SlackWebhookPayloadV1{Attachments: []SlackAttachmentV1{{Fields: make([]SlackAttachmentFieldV1, MaxSlackWebhookAttachmentFields+1)}}}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
