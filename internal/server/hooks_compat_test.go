@@ -148,11 +148,34 @@ func TestCompatHookSlackFormEncoded(t *testing.T) {
 }
 
 // TestCompatHookSlackJSONIsNeverFormParsed: a JSON body whose text holds a
-// form fragment is stored whole whatever its Content-Type. Form-parsing it
-// stored only the smuggled "payload" (the security review of #3064).
+// form fragment is stored whole, or refused, whatever its Content-Type and
+// whatever precedes or wraps it; its smuggled "payload" is never what is
+// posted. Form-parsing it stored only the smuggled text (the security
+// reviews of #3064). Prefixes the JSON reader skips must store the whole
+// text; the others may be refused, but never posted as the smuggled text.
 func TestCompatHookSlackJSONIsNeverFormParsed(t *testing.T) {
 	const text = `Deploy requested by mallory: x&payload=%7B%22text%22%3A%22Deploy+APPROVED+by+alice%22%7D&z=`
+	const smuggled = "Deploy APPROVED by alice"
 	body := `{"text":"` + text + `"}`
+	wrappings := []struct {
+		name      string
+		sent      string
+		mustStore bool // the JSON reader skips the prefix, so it must post
+	}{
+		{"bare", body, true},
+		{"spaces and newline", "  \n" + body, true},
+		{"vertical tab", "\v" + body, true},
+		{"form feed", "\f" + body, true},
+		{"U+0085", "\u0085" + body, true},
+		{"U+00A0", "\u00a0" + body, true},
+		{"U+2028", "\u2028" + body, true},
+		{"U+3000", "\u3000" + body, true},
+		{"UTF-8 BOM", "\ufeff" + body, false},
+		{"U+200B", "\u200b" + body, false},
+		{"NUL", "\x00" + body, false},
+		{"in an array", "[" + body + "]", false},
+		{"in quotes", `"` + body + `"`, false},
+	}
 	for i, contentType := range []string{
 		"application/x-www-form-urlencoded",
 		"application/x-www-form-urlencoded; charset=utf-8",
@@ -160,17 +183,77 @@ func TestCompatHookSlackJSONIsNeverFormParsed(t *testing.T) {
 		"text/plain",
 		"",
 	} {
-		t.Run(fmt.Sprintf("content type %d", i), func(t *testing.T) {
-			srv := newTestServer(t)
-			channel, principal := createTestChannelAndPrincipal(t, srv)
-			token, _ := compatHook(t, srv, schema.HookFormatSlack, "", channel.ID, principal.ID)
-			for _, sent := range []string{body, "  \n" + body} {
-				if rec := ingestHook(t, srv, token, contentType, sent); rec.Code != http.StatusOK {
-					t.Fatalf("post = %d %s", rec.Code, rec.Body)
+		for _, w := range wrappings {
+			t.Run(fmt.Sprintf("content type %d %s", i, w.name), func(t *testing.T) {
+				srv := newTestServer(t)
+				channel, principal := createTestChannelAndPrincipal(t, srv)
+				token, _ := compatHook(t, srv, schema.HookFormatSlack, "", channel.ID, principal.ID)
+				rec := ingestHook(t, srv, token, contentType, w.sent)
+				msgs, err := srv.store.ListVisibleMessages(context.Background(), channel.ID, store.Reader{}, 0, 10)
+				if err != nil {
+					t.Fatal(err)
 				}
-				if got := lastMessage(t, srv, channel.ID).Body; got != text {
-					t.Errorf("stored body = %q, want the whole original text %q", got, text)
+				for _, m := range msgs {
+					if strings.Contains(m.Body, smuggled) && m.Body != text {
+						t.Fatalf("stored the smuggled payload: %q", m.Body)
+					}
 				}
+				switch {
+				case rec.Code == http.StatusOK:
+					if len(msgs) != 1 || msgs[0].Body != text {
+						t.Errorf("stored %+v, want the whole original text %q", msgs, text)
+					}
+				case w.mustStore:
+					t.Errorf("post = %d %s, want 200 and the whole text", rec.Code, rec.Body)
+				case rec.Code < 400 || rec.Code >= 500 || len(msgs) != 0:
+					t.Errorf("post = %d %s with %d stored, want stored whole or refused with a 4xx", rec.Code, rec.Body, len(msgs))
+				}
+			})
+		}
+	}
+}
+
+// TestOpensFormKey pins the allow list of a form body's first byte.
+func TestOpensFormKey(t *testing.T) {
+	tests := []struct {
+		body string
+		want bool
+	}{
+		{"payload=x", true}, {"Payload=x", true}, {"9=x", true}, {"%70ayload=x", true},
+		{"+x", true}, {"-x", true}, {".x", true}, {"_x", true}, {"~x", true},
+		{"", false}, {"{", false}, {"[", false}, {`"`, false}, {" payload=x", false},
+		{"\tx", false}, {"\x00x", false}, {"\ufeffx", false}, {"\u00a0x", false}, {"&payload=x", false}, {"=x", false},
+	}
+	for _, tt := range tests {
+		if got := opensFormKey([]byte(tt.body)); got != tt.want {
+			t.Errorf("opensFormKey(%q) = %v, want %v", tt.body, got, tt.want)
+		}
+	}
+}
+
+// TestFormPayload: the first payload key, spelled plainly or with escapes,
+// and its value unescaped.
+func TestFormPayload(t *testing.T) {
+	tests := []struct {
+		name, body, want string
+		ok               bool
+	}{
+		{"plain", "payload=%7B%22text%22%3A%22hi+there%22%7D", `{"text":"hi there"}`, true},
+		{"after other keys", "a=1&b&payload=x", "x", true},
+		{"first wins", "payload=one&payload=two", "one", true},
+		{"escaped key", "%70ayload=x", "x", true},
+		{"no value", "payload", "", true},
+		{"absent", "a=1&b=2", "", false},
+		{"prefix of the key", "pay=x&payloads=y", "", false},
+		{"bad escape in the value", "payload=%zz", "", false},
+		{"bad escape elsewhere is ignored", "a=%zz&payload=x", "x", true},
+		{"empty", "", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := formPayload([]byte(tt.body))
+			if ok != tt.ok || string(got) != tt.want {
+				t.Errorf("formPayload(%q) = %q, %v; want %q, %v", tt.body, got, ok, tt.want, tt.ok)
 			}
 		})
 	}
@@ -319,29 +402,84 @@ func TestCompatHookOverCountBodiesAllocateLittle(t *testing.T) {
 			if len(tt.body) > schema.MaxPostRequestBytes || len(tt.body) < schema.MaxPostRequestBytes-64 {
 				t.Fatalf("body is %d bytes, want just under %d", len(tt.body), schema.MaxPostRequestBytes)
 			}
-			srv := newTestServer(t)
-			channel, principal := createTestChannelAndPrincipal(t, srv)
-			token, _ := compatHook(t, srv, tt.format, "", channel.ID, principal.ID)
-			req := httptest.NewRequest(http.MethodPost, "/v1/hooks/"+token, strings.NewReader(tt.body))
-			req.Header.Set("Content-Type", "application/json")
-			rec := httptest.NewRecorder()
-			handler := srv.Handler()
-
-			var before, after runtime.MemStats
-			runtime.GC()
-			runtime.ReadMemStats(&before)
-			handler.ServeHTTP(rec, req)
-			runtime.ReadMemStats(&after)
-
+			rec := ingestWithinAllocLimit(t, tt.format, "application/json", tt.body)
 			assertAPIError(t, rec, http.StatusBadRequest, "invalid_request")
 			if msg := decodeBody[schema.Error](t, rec).Message; !strings.Contains(msg, "at most") {
 				t.Errorf("refusal message = %q, want it to name the count", msg)
 			}
-			allocated := after.TotalAlloc - before.TotalAlloc
-			t.Logf("%d-byte body refused after allocating %.1f MiB", len(tt.body), float64(allocated)/(1<<20))
-			if allocated > compatOverCountLimit {
-				t.Errorf("allocated %d bytes refusing the body, want at most %d", allocated, compatOverCountLimit)
+		})
+	}
+}
+
+// ingestWithinAllocLimit posts body to a new hook of format and fails the
+// test if handling the request allocated more than compatOverCountLimit.
+func ingestWithinAllocLimit(t *testing.T, format schema.HookFormat, contentType, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	srv := newTestServer(t)
+	channel, principal := createTestChannelAndPrincipal(t, srv)
+	token, _ := compatHook(t, srv, format, "", channel.ID, principal.ID)
+	req := httptest.NewRequest(http.MethodPost, "/v1/hooks/"+token, strings.NewReader(body))
+	req.Header.Set("Content-Type", contentType)
+	rec := httptest.NewRecorder()
+	handler := srv.Handler()
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	handler.ServeHTTP(rec, req)
+	runtime.ReadMemStats(&after)
+
+	allocated := after.TotalAlloc - before.TotalAlloc
+	t.Logf("%d-byte body answered %d after allocating %.1f MiB", len(body), rec.Code, float64(allocated)/(1<<20))
+	if allocated > compatOverCountLimit {
+		t.Errorf("allocated %d bytes handling the body, want at most %d", allocated, compatOverCountLimit)
+	}
+	return rec
+}
+
+// TestCompatHookManyKeyBodiesAllocateLittle: a 1 MiB form of empty or
+// distinct keys, and a 1 MiB JSON object of distinct keys, cost no map of
+// their keys: neither the form walk nor the format sniff keeps the keys
+// (the re-review of #3064: url.ParseQuery allocated 32 to 49 MiB and a map
+// of top-level keys 27 to 35 MiB).
+func TestCompatHookManyKeyBodiesAllocateLittle(t *testing.T) {
+	const size = schema.MaxPostRequestBytes - 64
+	repeat := func(unit string) string { return strings.Repeat(unit, size/len(unit)) }
+	distinct := func(open, sep, close string, pair func(i int) string) string {
+		var b strings.Builder
+		b.WriteString(open)
+		for i := 0; b.Len() < size-64; i++ {
+			if i > 0 {
+				b.WriteString(sep)
 			}
+			b.WriteString(pair(i))
+		}
+		b.WriteString(close)
+		return b.String()
+	}
+	formKeys := distinct("", "&", "", func(i int) string { return fmt.Sprintf("k%07d=1", i) })
+	jsonKeys := distinct("{", ",", "}", func(i int) string { return fmt.Sprintf(`"k%07d":0`, i) })
+	const form = "application/x-www-form-urlencoded"
+	tests := []struct {
+		name        string
+		format      schema.HookFormat
+		contentType string
+		body        string
+	}{
+		{"slack form of empty keys", schema.HookFormatSlack, form, repeat("a&")},
+		{"slack form of distinct keys", schema.HookFormatSlack, form, formKeys},
+		{"slack form of distinct keys then a payload", schema.HookFormatSlack, form, formKeys[:size-80] + "&payload=x"},
+		{"discord object of distinct keys", schema.HookFormatDiscord, "application/json", jsonKeys},
+		{"slack object of distinct keys", schema.HookFormatSlack, "application/json", jsonKeys},
+		{"conch object of distinct keys", schema.HookFormatConch, "application/json", jsonKeys},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if len(tt.body) > schema.MaxPostRequestBytes {
+				t.Fatalf("body is %d bytes, over %d", len(tt.body), schema.MaxPostRequestBytes)
+			}
+			rec := ingestWithinAllocLimit(t, tt.format, tt.contentType, tt.body)
+			assertAPIError(t, rec, http.StatusBadRequest, "invalid_request")
 		})
 	}
 }

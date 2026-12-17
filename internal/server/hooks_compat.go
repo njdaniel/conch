@@ -28,42 +28,64 @@ import (
 // timestamps are written.
 const discordTimestampLayout = "2006-01-02T15:04:05.000Z07:00"
 
-// hookFormatKeys are the top-level keys that mark a body as one format's.
+// keyPresent records that a top-level key was in a body, and nothing of its
+// value: decoding one keeps no copy of the value.
+type keyPresent bool
+
+// UnmarshalJSON marks the key present; the value is skipped.
+func (k *keyPresent) UnmarshalJSON([]byte) error {
+	*k = true
+	return nil
+}
+
+// hookFormatMarkers are the top-level keys that mark a body as one format's.
 // Keys two formats share (Discord's and Slack's username and attachments)
-// are in neither, so they never decide a mismatch.
-var hookFormatKeys = []struct {
-	format schema.HookFormat
-	keys   []string
-}{
-	{schema.HookFormatConch, []string{"body", "author_id", "payload"}},
-	{schema.HookFormatDiscord, []string{"content", "embeds", "avatar_url", "tts"}},
-	{schema.HookFormatSlack, []string{"text", "blocks", "icon_emoji", "icon_url", "mrkdwn"}},
+// are in neither, so they never decide a mismatch. Decoding a body into it
+// keeps nothing of the body's other keys, so a 1 MiB object of distinct keys
+// costs no map of them (the re-review of #3064). Like every struct decode in
+// encoding/json, a key matches case-insensitively.
+type hookFormatMarkers struct {
+	Body      keyPresent `json:"body"`
+	AuthorID  keyPresent `json:"author_id"`
+	Payload   keyPresent `json:"payload"`
+	Content   keyPresent `json:"content"`
+	Embeds    keyPresent `json:"embeds"`
+	AvatarURL keyPresent `json:"avatar_url"`
+	TTS       keyPresent `json:"tts"`
+	Text      keyPresent `json:"text"`
+	Blocks    keyPresent `json:"blocks"`
+	IconEmoji keyPresent `json:"icon_emoji"`
+	IconURL   keyPresent `json:"icon_url"`
+	Mrkdwn    keyPresent `json:"mrkdwn"`
+}
+
+// has reports whether the body carried any of format's marker keys.
+func (m hookFormatMarkers) has(format schema.HookFormat) bool {
+	switch format {
+	case schema.HookFormatConch:
+		return bool(m.Body || m.AuthorID || m.Payload)
+	case schema.HookFormatDiscord:
+		return bool(m.Content || m.Embeds || m.AvatarURL || m.TTS)
+	case schema.HookFormatSlack:
+		return bool(m.Text || m.Blocks || m.IconEmoji || m.IconURL || m.Mrkdwn)
+	}
+	return false
 }
 
 // looksLikeOtherFormat reports the format, other than own, whose keys the
 // body's top-level object carries, when it carries none of own's. It is used
 // only to word a refusal.
 func looksLikeOtherFormat(body []byte, own schema.HookFormat) (schema.HookFormat, bool) {
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(body, &top); err != nil {
+	var m hookFormatMarkers
+	if err := json.Unmarshal(body, &m); err != nil {
 		return "", false
 	}
-	has := func(keys []string) bool {
-		for _, k := range keys {
-			if _, ok := top[k]; ok {
-				return true
-			}
-		}
-		return false
+	if m.has(own) {
+		return "", false
 	}
-	for _, f := range hookFormatKeys {
-		if f.format == own && has(f.keys) {
-			return "", false
-		}
-	}
-	for _, f := range hookFormatKeys {
-		if f.format != own && has(f.keys) {
-			return f.format, true
+	for _, f := range []schema.HookFormat{schema.HookFormatConch, schema.HookFormatDiscord, schema.HookFormatSlack} {
+		if f != own && m.has(f) {
+			return f, true
 		}
 	}
 	return "", false
@@ -76,11 +98,56 @@ func writeHookFormatMismatch(w http.ResponseWriter, own, other schema.HookFormat
 			own, other, other))
 }
 
-// looksLikeJSONObject reports whether body, less leading white space, opens
-// a JSON object.
-func looksLikeJSONObject(body []byte) bool {
-	trimmed := bytes.TrimLeft(body, " \t\r\n")
-	return len(trimmed) > 0 && trimmed[0] == '{'
+// opensFormKey reports whether body starts with a byte a form key can start
+// with: an ASCII letter or digit, or one of % + - . _ ~. Only such a body is
+// form-parsed; every other body goes to the JSON reader. This is an allow
+// list, not "is it JSON?": a deny list has to agree with the JSON reader on
+// every leading byte (white space, a BOM, a NUL, an array, a string), and
+// any byte on which they disagree lets a text field smuggle a payload= (the
+// re-review of #3064).
+func opensFormKey(body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	switch c := body[0]; {
+	case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9':
+		return true
+	case c == '%', c == '+', c == '-', c == '.', c == '_', c == '~':
+		return true
+	}
+	return false
+}
+
+// formPayloadKey is the form key of Slack's legacy encoding.
+const formPayloadKey = "payload"
+
+// formPayload returns the value of the first payload key in body, a form
+// (a=b&c=d), unescaped. It walks the pairs in place: only a key that may be
+// "payload" spelled with escapes is unescaped, and only the payload's value,
+// so a 1 MiB form of other keys costs no copy of them (url.ParseQuery built
+// a map of every key; the re-review of #3064).
+func formPayload(body []byte) ([]byte, bool) {
+	// The longest escaped spelling of "payload": every byte as %XX.
+	const maxEscapedKey = 3 * len(formPayloadKey)
+	for len(body) > 0 {
+		var pair []byte
+		pair, body, _ = bytes.Cut(body, []byte("&"))
+		key, value, _ := bytes.Cut(pair, []byte("="))
+		match := string(key) == formPayloadKey
+		if !match && len(key) <= maxEscapedKey && bytes.ContainsAny(key, "%+") {
+			unescaped, err := url.QueryUnescape(string(key))
+			match = err == nil && unescaped == formPayloadKey
+		}
+		if !match {
+			continue
+		}
+		v, err := url.QueryUnescape(string(value))
+		if err != nil {
+			return nil, false
+		}
+		return []byte(v), true
+	}
+	return nil, false
 }
 
 // decodeLenient decodes body, one JSON object and nothing after it, into v.
@@ -123,15 +190,15 @@ func (s *Server) ingestCompatHook(w http.ResponseWriter, r *http.Request, hook s
 		}
 		text = renderDiscordPayload(discord)
 	case schema.HookFormatSlack:
-		// Slack's legacy form encoding: payload=<json>. The body decides,
-		// JSON first: one that is a JSON object is read as JSON whatever its
-		// Content-Type (curl -d labels JSON as a form), and is never
-		// form-parsed. Form-parsing it would let anyone who controls a
-		// fragment of a text field ("x&payload=…") replace the whole message
-		// (the security review of #3064).
-		if mediaType == "application/x-www-form-urlencoded" && !looksLikeJSONObject(body) {
-			if values, err := url.ParseQuery(string(body)); err == nil && values.Has("payload") {
-				body = []byte(values.Get("payload"))
+		// Slack's legacy form encoding: payload=<json>. Only a body labelled
+		// as a form that starts like a form key is form-parsed (opensFormKey);
+		// every other body, JSON labelled as a form included (curl -d does
+		// that), goes to the JSON reader. Form-parsing a JSON body would let
+		// anyone who controls a fragment of a text field ("x&payload=…")
+		// replace the whole message (the security reviews of #3064).
+		if mediaType == "application/x-www-form-urlencoded" && opensFormKey(body) {
+			if payload, ok := formPayload(body); ok {
+				body = payload
 			}
 		}
 		var slack schema.SlackWebhookPayloadV1
