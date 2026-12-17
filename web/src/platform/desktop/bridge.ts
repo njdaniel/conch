@@ -73,11 +73,25 @@ export type ServerAddressRefusal = 'malformed' | 'scheme' | 'userinfo' | 'path' 
 //    operator's, ADR-012, or a guest's);
 //  signed-out: none is known;
 //  unreachable: the active server did not answer, so a kept sign-in waits;
+//    or, for a server not in force, its badge poll (issue #2727) could not
+//    reach it, and the sign-in is kept;
 //  paused: the active server's release is not one this app was tested with
-//    (issue #946), so sign-in is paused.
-// unreachable and paused are said of the active server only: main knows them
-// only for the window in force.
-export type ProfileSignIn = 'kept' | 'this-run' | 'window-only' | 'signed-out' | 'unreachable' | 'paused';
+//    (issue #946), so sign-in is paused;
+//  ended: a server not in force refused the sign-in at its badge poll (it
+//    was signed out elsewhere, revoked or expired), so it was deleted
+//    (issue #2727).
+// paused is said of the active server only, and ended of the others: main
+// knows the verdict only for the window in force, and polls only the rest.
+export type ProfileSignIn = 'kept' | 'this-run' | 'window-only' | 'signed-out' | 'unreachable' | 'paused' | 'ended';
+
+// What the server rail may know of a server not in force (issue #2727): only
+// whether anything is unread there and how many approvals wait for the
+// person's decision. Main reduces the server's documents to these two in its
+// own process; no channel name, message or approval text crosses.
+export interface ProfileBadges {
+  readonly unread: boolean;
+  readonly decisions: number;
+}
 
 // A saved server, as the page may see it: display metadata only. account is
 // the name of the principal the profile is bound to (null before the first
@@ -90,6 +104,10 @@ export interface ProfileView {
   readonly account: string | null;
   readonly active: boolean;
   readonly signIn: ProfileSignIn;
+  // A server not in force whose badge poll has answered (issue #2727).
+  // Absent for the one in force, for one not polled (the setting is off, or
+  // its sign-in is not a member's), and while its server cannot be reached.
+  readonly badges?: ProfileBadges;
 }
 
 // Whether credentials are kept across restarts. session-only: they are not,
@@ -780,6 +798,10 @@ export interface DesktopSettingsView {
   readonly serverRailExpanded: boolean;
   // Check GitHub for a newer desktop release (issue #2905): on by default.
   readonly checkForUpdates: boolean;
+  // Check the other saved servers for new messages and decisions, for the
+  // server rail's badges (issue #2727): on by default. Off, main asks them
+  // nothing in the background and the badges go.
+  readonly checkOtherServers: boolean;
 }
 
 export type LaunchUnavailable = 'unpackaged' | 'unsafe-location' | 'launch-unsupported';
@@ -791,6 +813,7 @@ export interface SettingsChange {
   readonly trayConfirmed?: boolean;
   readonly serverRailExpanded?: boolean;
   readonly checkForUpdates?: boolean;
+  readonly checkOtherServers?: boolean;
 }
 
 export type SettingsResult =
