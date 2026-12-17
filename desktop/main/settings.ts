@@ -34,9 +34,13 @@ export interface AppSettings {
   // Check GitHub for a newer desktop release (issue #2905; on by default,
   // desktop-updates.md Q5). Off, the app makes no such request.
   readonly checkForUpdates: boolean;
+  // Check the other saved servers for new messages and decisions waiting
+  // (issue #2727; on by default). Off, the badge poll asks no server
+  // anything and the rail's badges go at once.
+  readonly checkOtherServers: boolean;
 }
 
-export const DEFAULT_SETTINGS: AppSettings = { closeToTray: false, launchAtLogin: false, serverRailExpanded: false, checkForUpdates: true };
+export const DEFAULT_SETTINGS: AppSettings = { closeToTray: false, launchAtLogin: false, serverRailExpanded: false, checkForUpdates: true, checkOtherServers: true };
 
 // parseSettings reads the file's text: a JSON object whose known keys are
 // booleans. A key that is absent or not a boolean takes its default; unknown
@@ -51,11 +55,11 @@ export function parseSettings(text: string): AppSettings | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   const pick = (key: keyof AppSettings): boolean => (typeof record[key] === 'boolean' ? record[key] : DEFAULT_SETTINGS[key]);
-  return { closeToTray: pick('closeToTray'), launchAtLogin: pick('launchAtLogin'), serverRailExpanded: pick('serverRailExpanded'), checkForUpdates: pick('checkForUpdates') };
+  return { closeToTray: pick('closeToTray'), launchAtLogin: pick('launchAtLogin'), serverRailExpanded: pick('serverRailExpanded'), checkForUpdates: pick('checkForUpdates'), checkOtherServers: pick('checkOtherServers') };
 }
 
 export function serializeSettings(settings: AppSettings): string {
-  return `${JSON.stringify({ closeToTray: settings.closeToTray, launchAtLogin: settings.launchAtLogin, serverRailExpanded: settings.serverRailExpanded, checkForUpdates: settings.checkForUpdates }, null, 2)}\n`;
+  return `${JSON.stringify({ closeToTray: settings.closeToTray, launchAtLogin: settings.launchAtLogin, serverRailExpanded: settings.serverRailExpanded, checkForUpdates: settings.checkForUpdates, checkOtherServers: settings.checkOtherServers }, null, 2)}\n`;
 }
 
 // What closing the last window does. The app keeps running only when the
