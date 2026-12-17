@@ -379,7 +379,7 @@ A hostile server can therefore add a misleading line, but it cannot hide a signe
 
 | Option | Feed | APT with redirects | New account or credential | Notes |
 | --- | --- | --- | --- | --- |
-| **A. Cloudflare Pages project `conch-updates` at `updates.conchvoice.com`** (recommended) | yes | yes (`_redirects`, absolute targets: **not checked**) | a Pages project and an API token for `update-publish` | Deployments are atomic (**not checked**), metadata only, and independent of any Conch server |
+| **A. Cloudflare Pages project `conch-updates` at `updates.conchvoice.com`** (chosen in ADR-022) | yes | yes (`_redirects`, absolute targets: **not checked**) | a Pages project and an API token for `update-publish` | Metadata hosting is independent of Conch servers. The atomic switch is modeled in the fake and awaits live confirmation (§4.5). |
 | B. A directory on the droplet behind Caddy | yes | yes | none new (deploys are already workstation-run, decision 16) | Couples update availability to a production chat host. Acceptable as a mirror, not as the primary |
 | C. GitHub Pages on `njdaniel/conch` | yes | **no** (no redirects; the pool is too large to commit) | enable Pages, plus a `update-feed` branch | Feed only. APT would still need A or B |
 | D. GitHub release assets only | no | no | n/a | Releases are immutable, and feeds must change |
@@ -393,9 +393,9 @@ What host compromise gives, after §4.4 (review 19):
 
 Every credential that can deploy to the project or edit the zone's DNS controls the host:
 
-- A Cloudflare Pages edit token is account-wide, not per-project (**memory, not checked**). Either use a dedicated Cloudflare account for `conch-updates`, or accept that the conchvoice.com site's deploy credential can also change update metadata.
+- #2976 decision (b), 2026-12-16, uses the Cloudflare Pages Direct Upload API through Go's `net/http`. The command reads `CLOUDFLARE_ACCOUNT_ID` and takes its Pages Edit token from `CLOUDFLARE_API_TOKEN` or the file at `--token-file PATH`. Cloudflare documents Pages Edit on an account API token. The narrowest available scope and actual permissions await the scratch-project check. ADR-022 prefers a dedicated account. [Cloudflare Pages API](https://developers.cloudflare.com/pages/configuration/api/)
 - #2897 lists every such credential before going live.
-- The subdomain serves **no HTML**, only the metadata files, so it is never a phishing surface.
+- The allowed deployment tree contains only feed metadata. `update-publish` refuses HTML and generates `_headers` to serve the feed and signature list as JSON with `X-Content-Type-Options: nosniff`. Live behavior on missing routes and provider error pages awaits the scratch-project check.
 
 The base URL is compiled into the app and written into the package's sources file. Changing the host later works like a key rotation: the app carries both bases for one release.
 
@@ -457,9 +457,11 @@ Installing the `.deb` is already a root action the person chose. Shipping the so
 
 ### 4.5 Atomic publication
 
-- Order inside one deployment: the pool redirects, then `by-hash` files and `Packages`, and `InRelease` last. On Cloudflare Pages the whole deployment switches at once (**not checked**). `Acquire-By-Hash` keeps clients that hold an older `InRelease` consistent during CDN propagation.
-- The feed files are published in the **same deployment**, so the app and apt see a release at the same moment.
-- `update-publish` keeps the previous deployment's id. A metadata rollback is a *new* signed bundle (`update-prepare` then `update-sign`), never a re-deploy of old signed files, because a newer `issued_at` has already been accepted. A bad release is withdrawn (§3.5) and fixed forward.
+- The publisher reads the project's canonical production deployment and verifies live feed/signature pairs over HTTPS before staging assets. The first upload assumes an empty project and no live feeds. An existing production deployment must have a verifiable live baseline. An expired live feed still provides its signed `issued_at` for comparison. A complete replacement keeps each live feed path, and an equal `issued_at` requires identical feed bytes.
+- The fake models an account-authenticated upload-token request followed by upload-JWT-authenticated asset calls. It checks missing hashes, accepts base64 data for missing assets, and registers the hashes. It treats asset keys as opaque 32-digit lowercase hex. The publisher uses the first 128 bits of SHA-256 over the extension, a separator byte, and the asset bytes. [Cloudflare Direct Upload API](https://developers.cloudflare.com/pages/configuration/api/#direct-upload-via-api)
+- Asset staging leaves production intact in the fake. A single production-branch deployment sends the whole manifest as a multipart text field with leading slashes on its paths and `_headers` as a file part. The fake switches the complete manifest when the deployment succeeds. #2897 will add APT metadata and pool redirects to the same deployment, with `Acquire-By-Hash` for clients holding an earlier `InRelease`.
+- The command prints the previous deployment ID before creation, waits for deployment success, and byte-compares the live feeds and signatures before reporting their `issued_at`. It rechecks the canonical deployment before creation. Publishers must run one at a time because the API call has no compare-and-swap guard. A metadata rollback uses a *new* signed bundle (`update-prepare` then `update-sign`). A bad release is withdrawn (§3.5) and fixed forward.
+- The fake tests the request sequence and the switch it models. Live activation, CDN propagation, custom-domain routing, and token scope remain unconfirmed. #2979 can record scratch-project evidence after Nick's setup. The Wrangler fallback requires Nick's sign-off for a new dependency.
 
 ### 4.6 The in-app notice and the hand-off
 
