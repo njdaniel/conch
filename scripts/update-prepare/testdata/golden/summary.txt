@@ -1,0 +1,36 @@
+Conch desktop update bundle (unsigned; update-sign derives and signs its own feeds)
+
+tag:                          v0.1.0-alpha.33
+channel:                      alpha
+SHA-256 of checksums.txt:     5b7a5f5c90349e5aa8d6c00fd97e731154caf5f45787017ad210126d6431d478
+SHA-256 of release-evidence:  c5aecb0d413a191af3cfb8ebeb6cd9492e9e5c91f23b02dd381129f5f985de58
+SHA-256 of update-manifest:   913ea4302f397a9e3c2ea024384e0f8a55f43e9cdeb02540528563db30c70b0e
+release run:                  100 attempt 1, commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+required CI results:          8 of 8 passed
+
+platform linux-x64
+  asset:          conch-desktop_0.1.0.alpha.33_amd64.deb
+  sha256:         b3b4bda6af9099828b8cf5fee7e8d1dac3c4cd363f2029121b1c050e7778616a
+  size:           102398765
+  app_version:    0.1.0-alpha.33
+  helper_version: 0.1.0-alpha.33
+  debian_version: 0.1.0~alpha.33
+  servers:        v0.1.0-alpha.31 v0.1.0-alpha.32 v0.1.0-alpha.33
+  live feed:      newest v0.1.0-alpha.32, issued 2026-12-10T00:00:00Z, sha256 0bc08c3bba3f2187ac48f06530e25351f5534bbcf314689e44df7cafe4eccc15
+  preview:        preview/v1/desktop/alpha/linux-x64.json (sha256 85095eeb8ff40b89aa9bff8951e64c6566e86ae648b0c2be35aef4e1d3d505f1)
+
+platform windows-x64
+  asset:          Conch-0.1.0-alpha.33-setup.exe
+  sha256:         a3a4adb6bf8089929b9ce5eef7f8c1cad3d4dd262f3039020b0c151e6768717a
+  size:           130412345
+  app_version:    0.1.0-alpha.33
+  helper_version: 0.1.0-alpha.33
+  servers:        v0.1.0-alpha.31 v0.1.0-alpha.32 v0.1.0-alpha.33
+  live feed:      newest v0.1.0-alpha.32, issued 2026-12-10T00:00:00Z, sha256 36cd7ac56562bd2483925ec11f4ef0a09c92b38d1b6160fe51504ac2709db600
+  preview:        preview/v1/desktop/alpha/windows-x64.json (sha256 8a35a35cadddb3202713bbdbade7af0dc7e9dea6dfa05396c2a781d0503c6fa8)
+
+every file in checksums.txt:
+  a3a4adb6bf8089929b9ce5eef7f8c1cad3d4dd262f3039020b0c151e6768717a  Conch-0.1.0-alpha.33-setup.exe
+  b3b4bda6af9099828b8cf5fee7e8d1dac3c4cd363f2029121b1c050e7778616a  conch-desktop_0.1.0.alpha.33_amd64.deb
+  4444444444444444444444444444444444444444444444444444444444444444  conchd_v0.1.0-alpha.33_linux_amd64
+  913ea4302f397a9e3c2ea024384e0f8a55f43e9cdeb02540528563db30c70b0e  update-manifest.json
