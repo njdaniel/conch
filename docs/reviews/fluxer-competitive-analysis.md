@@ -5,8 +5,10 @@ review before any feature dispatch.
 
 **Disposition: desk research only.** The repository teardown, the product matrix and the
 recommendations below come from Fluxer's public source and official pages and from Conch's
-own repository. No benchmark was run, nothing was provisioned and no server was touched.
-Every benchmark result in [Appendix A](#appendix-a-benchmark-procedure) is **not run**.
+own repository. No benchmark was run for that desk research. Nick then approved two local
+disposable VMs and B1, B9 and B10 (2026-12-17). Those results are in
+[Results (run 1)](#results-run-1); every other case in
+[Appendix A](#appendix-a-benchmark-procedure) is still **not run**. No real server was touched.
 Recommendations are proposals for Nick; none is an approved roadmap change.
 
 ## Evidence labels
@@ -206,12 +208,14 @@ a separate ADR.
 
 ## Not run, blocked and owner decisions
 
-Not run (all of [Appendix A](#appendix-a-benchmark-procedure)): B1 to B12. No measurement of
-either product exists in this report.
+Run: B1, B9 (Conch only, partly) and B10, in [Results (run 1)](#results-run-1). Not run: B2
+to B8, B11 and B12, and the parts of B9 listed there.
 
 Blocked or missing:
 
-- Isolated benchmark hosts: two disposable 2 vCPU / 4 GB VMs, owner approval required.
+- Isolated benchmark hosts: two disposable 2 vCPU / 4 GB VMs, approved by Nick 2026-12-17 for
+  B1, B9 and B10 only, used once and destroyed. B9's ten Fluxer instances do not fit in one
+  of them (see run 1).
 - Hardware: an NVIDIA and an AMD/Intel Linux GPU for B7; a KDE Plasma Wayland machine; a
   Windows machine; Android phones (one with Google services, one without); an iPhone (Nick has
   none; testers do).
@@ -219,7 +223,9 @@ Blocked or missing:
 - Fluxer bug history: GitHub issues closed; feedback.fluxer.com not reviewed.
 - Pages not read: docs.fluxer.com voice-servers, backups, settings reference; Fluxer's
   contributing AI policy.
-- Unverified: whether Fluxer desktop account tokens are keyring-protected; whether fluxer.com
+- Unverified: whether Fluxer desktop account tokens are keyring-protected (B10 shows that a
+  Fluxer sign-in survives with the keyring locked or gone, which suggests they are not, but
+  the store's contents were not read); whether fluxer.com
   runs Cassandra or Elasticsearch; the Plutonium limit applied to self-host voice by default
   beyond the vendor statement.
 
@@ -235,9 +241,160 @@ Owner decisions for Nick:
   B5 to B7 results.
 - **D6:** any reuse of Fluxer material needs an AGPL / CC BY-SA licence review first.
 
+## Results (run 1)
+
+Run id **run 1**, 2026-12-17 02:26–05:12 UTC, approved by Nick the same day for B1, B9 and B10
+only. Everything below was observed in this run unless it is labelled [Vendor]. Raw samples,
+logs, scripts and pins are in [fluxer-benchmarks/](fluxer-benchmarks/)
+([pins.json](fluxer-benchmarks/pins.json)).
+
+**Setup.** Two local disposable VMs (libvirt user session, KVM) on one shared developer host:
+`bench3013-conch` and `bench3013-fluxer`, each 2 vCPU (pinned to host CPUs 12–13 and 14–15),
+4 GiB, a 40 GB qcow2 disk over the same Ubuntu 24.04 cloud image (release-20261213, signature
+and SHA-256 verified), the same packages and the same background services turned off.
+Conch is conchd from `main` at `76d302e5`, built as release.yml builds it, stamped
+`v0.1.0-bench.3013`, and installed as [deploy.md](../deploy.md) steps 3–7 describe (systemd
+unit, its own user, Caddy). Fluxer is release `fluxer-release@2026.1217.10828` (image digest
+`sha256:d9d3f952…`), installed with the release's own `compose.yaml` and `fluxer.env` per
+docs.fluxer.com/operator/docker. Synthetic users only; no email, push or real account.
+
+**Host contention, a limitation of every number here.** The host (16 CPUs) ran other agents
+throughout: 1-minute load 5.4–47.0 (median 19.2) during B1, and 8.0–23.5 (median 11.8) during
+the logged part of B9/B10. Load is recorded beside every B1 sample
+([b1-samples.csv](fluxer-benchmarks/b1/b1-samples.csv)). The two products ran at the same
+time in their own VMs, so both saw the same host conditions, but timings carry that noise.
+
+**Choices made where the procedure is vague** (kept equal on both sides):
+
+- *Health.* Each product's own documented check, polled once a second: Conch `GET /healthz`
+  through Caddy answering `status ok, db ok` (with voice, also LiveKit answering on 7880);
+  Fluxer `fluxerd health` in the container (what its image's HEALTHCHECK runs). Time is from
+  the start command, on a fresh data directory or volume, with page caches dropped. The image
+  and Conch's LiveKit image were pulled beforehand; pull time is not counted.
+- *Variants.* "Without voice and search": Conch with no LiveKit (its search is built into
+  SQLite and cannot be turned off); Fluxer with `FLUXER_SEARCH_ENGINE=none` and
+  `FLUXER_LIVEKIT_ENABLED=false`. "With voice and search": Conch plus LiveKit (TURN off, as
+  Fluxer's bundled LiveKit gives clients no TURN server by default); Fluxer with its defaults.
+- *Footprint.* Conch counts conchd, Caddy and (with voice) the LiveKit container, because
+  deploy.md needs all three; Fluxer counts its one container, which holds its own Caddy,
+  PostgreSQL, NATS, Meilisearch and LiveKit. dockerd and containerd are reported separately:
+  Conch without voice does not need Docker at all, but Docker was installed and running in both
+  VMs.
+- *Edge.* Both serve TLS from their Caddy's internal authority on the VM's private address
+  (Conch `tls internal`; Fluxer does this by itself on a private IP).
+
+### B1: cold start and idle
+
+Five repetitions per variant, each 10 minutes idle with a sample every 10 s (61 samples), the
+two variants alternating. Median over repetitions, with min–max. With five repetitions the p95
+is the maximum.
+
+| Product, variant | Time to healthy (s) | Idle RSS (MiB) | Idle PSS (MiB) | cgroup memory incl. page cache (MiB) | Anonymous (MiB) | Idle CPU, % of one core | Whole VM used (MiB) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Conch, no voice (conchd + Caddy) | 0.87 (0.46–7.17) | 74.0 (73.7–74.5) | 74.0 | 88.1 | 17.4 | 0.12 (0.10–0.19) | 420 |
+| Conch, with voice (+ LiveKit) | 8.76 (8.68–10.42) | 122.7 (122.5–124.0) | 122.7 | 143.7 | 32.2 | 0.24 (0.22–0.32) | 460 |
+| Fluxer, no voice or search | 12.23 (7.70–172.68) | 607.0 (602.5–608.1) | 454.7 | 653.7 | 242.3 | 2.96 (2.27–3.62) | 769 |
+| Fluxer, defaults (voice and search) | 12.95 (7.51–15.53) | 698.6 (691.8–706.6) | 540.3 | 754.7 | 274.0 | 3.15 (2.29–3.91) | 802 |
+
+- By component (median PSS): conchd 27–28 MiB, Caddy 46 MiB, LiveKit 48 MiB. dockerd and
+  containerd: 130–142 MiB in the Conch VM, 161 MiB in the Fluxer VM.
+- Variance: Conch without voice was healthy in under 1 s three times and in 6.5 s and 7.2 s
+  twice. Two Fluxer cold starts without voice were slow (81 s and 173 s), because
+  `docker compose up -d` itself took 43 s and 53 s to return. Both are kept in the raw data
+  ([b1-runs.csv](fluxer-benchmarks/b1/b1-runs.csv)); the cause was not isolated (host load
+  is the likely one).
+- Against the vendor figure: Fluxer says about 550 MiB idle with voice and search [Vendor,
+  operator/requirements]. Observed: 540 MiB PSS, 699 MiB RSS, 755 MiB cgroup memory. The figure
+  holds for PSS, which shares library pages, and is low for RSS and cgroup memory.
+- Not a pass/fail case. With voice and search, observed idle Fluxer uses about 4.4× Conch's
+  PSS, 5.3× its cgroup memory and about 13× its idle CPU. The whole VM uses 1.7× as much.
+
+### B9: ten servers
+
+**Conch, observed.** Ten conchd instances in the Conch VM (127.0.0.1:8101–8110, one synthetic
+member and one synthetic poster each, no LiveKit), the packaged desktop app under Xvfb with
+its own HOME, private D-Bus bus and gnome-keyring. Signed in to all ten with "Keep me signed in"
+(27.6 s for all ten, ten sealed vault entries).
+
+| Measure | Result |
+| --- | --- |
+| Restore after app restart, five restarts | 10 of 10 servers signed in without a password, in every restart |
+| First window after restart | 670–752 ms |
+| Visit all ten after restart (ten switches) | 12.98–13.20 s |
+| Switch latency (click to the channel shown and "Connected"), 20 switches | median 1,232 ms (1,231.5), p95 1,315 ms (range 1,170–1,341) |
+| Cross-server leak (each server's channel searched for the other nine servers' marker) | none: each server showed its own marker and no other |
+
+The first harness version found that a switch can fail to replace the window within 30 s
+(seen once, on a switch to server 0 after the switch rounds). The final run allows one retry
+and records it: `switch_retries` = `[0]`, one retry over the whole run.
+
+**Not run, Conch:** *a mention on an inactive server notifies exactly once.* The harness
+enabled desktop notifications (Mentions and DMs) on all ten servers and ran a capture-only
+`org.freedesktop.Notifications` service on the private bus. It then tried to hide the window by
+unmapping it under Xvfb, because Conch shows a native notification only while the document is
+hidden. The page stayed `visible`, so even the control mention on the active server produced
+no notification (0 Notify calls in total). The inactive-server result therefore says nothing,
+and no number is given. What was observed: the desktop renders only the active server, so by
+design (#2727) inactive servers have no renderer to raise a notification.
+
+**Not run, Fluxer: all of B9.** Ten Fluxer instances, configured per
+operator/multiple-instances (proxy edge mode, each on its own loopback port, voice and search
+off), did start and report healthy. They then left about 305 MiB of the 4 GiB VM available (one snapshot), at
+294–364 MiB per instance and with the kernel's memory pressure rising
+([fluxer-ten-instances-memory.txt](fluxer-benchmarks/b9b10/fluxer-ten-instances-memory.txt)).
+That is not enough for the desktop app with ten accounts. Fluxer's own minimum is 2 GB per
+instance [Vendor], so ten instances need far more than the approved VM. A Fluxer B9 needs a
+larger host or instances spread over hosts, which is an owner decision. Fluxer's ten-server
+restore, switch latency, notifications and leak were not measured.
+
+### B10: keyring outage
+
+Pass rule (Appendix A): no saved sign-in is deleted. Four scenarios, each ending with a
+relaunch on a healthy keyring: keyring **locked at start** (gnome-keyring restarted locked
+before launch), Secret Service **absent at start** (stopped), **locked mid-session**, and
+Secret Service **restarted mid-session** (stopped, then started again unlocked). Five
+repetitions per product. Everything ran inside the VMs, against each VM's own throwaway
+gnome-keyring on a private bus. The host's keyring and session bus were never used.
+
+| Product | Saved sign-ins | Result, 4 scenarios × 5 repetitions | During the outage |
+| --- | --- | --- | --- |
+| Conch (packaged desktop, 10 servers) | 10 sealed vault entries | **Pass 20/20**: 10 vault entries before, during and after; all 10 servers restored without a password after every relaunch | Locked or absent at start: the active server shows "Conch couldn't restore your saved sign-in. Quit Conch, unlock your keyring, and reopen Conch." and keeps the entries. Mid-session, 3 server switches during the outage still worked |
+| Fluxer (desktop 2026.1213.22759, 1 instance) | 1 account row in `desktop-app-store.sqlite3` | **Pass 20/20**: the account row stays and the relaunch opens signed in | Stayed signed in in every scenario, including with the keyring locked or absent at launch |
+
+- The #2990 class (a saved sign-in deleted during an outage) did not occur on either side.
+- Fluxer staying signed in with no usable keyring suggests its sign-in does not depend on the
+  keyring. The account store's contents were not read, so whether its tokens are encrypted at
+  rest is still **not verified**.
+- Not equal: Conch had ten saved sign-ins and Fluxer one, because only one Fluxer instance fits
+  (B9). Mid-session, Conch switched servers during the outage, which Fluxer with one account
+  could not do. Fluxer's first account was made in its setup wizard through a plain Electron
+  44.10.0 window: the wizard has to run in a browser, and the API refuses scripted sign-up
+  (`CAPTCHA_REQUIRED`).
+
+### What this run does not show
+
+- One host, under contention from other work. No result is a capacity figure, and none
+  generalises across hardware.
+- No load: B1 is idle with no users connected (Conch had the operator that
+  `bootstrap-operator` makes; Fluxer had its setup token pending). B2 to B8, B11 and B12 were
+  not run.
+- Conch was a build from `main` stamped for the benchmark, not a tagged release. Fluxer was the
+  release image plus the latest stable desktop.
+- Fluxer's desktop needs `libpipewire-0.3-0t64`, which the tarball does not bring. Without it
+  the app hangs at start. It was installed in the Fluxer VM only.
+
+### Cleanup (run 1)
+
+Cleanup ran on 2026-12-17 at about 05:15 UTC. Both VMs were destroyed and undefined with
+`--remove-all-storage`, and the `bench3013-disks` storage pool that virt-install made was
+removed. The cloud image, the Fluxer downloads, the SSH key, the synthetic credentials and
+every process the run started (the build, the samplers and the in-VM servers, apps, buses and
+keyrings) are gone. No `bench3013-*` network was created. No other VM was started or stopped,
+and afterwards no `bench3013-*` domain remained.
+
 ## Appendix A: benchmark procedure
 
-Status: **procedure only; every result is not run.** Fixtures and scripts are deferred until this
+Status: B1, B9 and B10 were run once (run 1, 2026-12-17); see [Results (run 1)](#results-run-1). Every other result is **not run**. Fixtures and scripts are deferred until this
 procedure is reviewed (issue #3013, Files). Coordinate with #3016 so all competitor studies share
 the same hosts, workload and repetitions.
 
@@ -271,7 +428,7 @@ the same hosts, workload and repetitions.
 
 | ID | Case | Metric | Method | Comparison rule | Result |
 | --- | --- | --- | --- | --- | --- |
-| B1 | Cold start and idle | Time to healthy; RSS and CPU at idle, with and without voice and search | Fresh install, start, wait for health check, sample 10 min | Report both; no pass/fail | not run |
+| B1 | Cold start and idle | Time to healthy; RSS and CPU at idle, with and without voice and search | Fresh install, start, wait for health check, sample 10 min | Report both; no pass/fail | [run 1](#results-run-1) |
 | B2 | Chat load | RSS, CPU, p50/p95 send-to-receive latency, disk growth | 50 synthetic users, 10 msg/s for 15 min over the public API | Latency p95 under 250 ms on the clean profile | not run |
 | B3 | Disk and egress | Bytes on disk and bytes out per hour for B2 and B5 | `du`, nftables counters | Report only | not run |
 | B4 | Restart and upgrade | Downtime for restart and for one supported upgrade; data intact | Timed restart; upgrade previous to current release | Report downtime; any data loss fails | not run |
@@ -279,8 +436,8 @@ the same hosts, workload and repetitions.
 | B6 | Recovery | Time to audio after 5 s network cut and after server restart | netem blackhole; restart | Report median and p95 | not run |
 | B7 | Screen share | Observed resolution, fps, bitrate, audio present; encoder CPU/GPU on sender | 1080p60 and 4K60 game-like clip; VA-API, NVENC and software | Observed vs advertised listed side by side | not run |
 | B8 | Linux PTT and share audio | Key press to transmit latency; works with another app focused; share audio captured | COSMIC and KDE Plasma Wayland, keyboard key and mouse button, physical person present | Pass if transmit starts within 150 ms and stops on release in 20 of 20 trials | not run |
-| B9 | Ten servers | Time to restore all ten sessions after app restart; switch latency; notification arrives from an inactive server; no cross-server leak | Ten local instances per product, one synthetic user each | Pass if all ten restore without re-sign-in and every mention notifies once, from the right server | not run |
-| B10 | Keyring outage | Behaviour when the keyring is locked or unavailable at start and mid-session | Lock and restart the Secret Service; relaunch | Pass if no saved sign-in is deleted (Conch #2990 class) | not run |
+| B9 | Ten servers | Time to restore all ten sessions after app restart; switch latency; notification arrives from an inactive server; no cross-server leak | Ten local instances per product, one synthetic user each | Pass if all ten restore without re-sign-in and every mention notifies once, from the right server | [run 1](#results-run-1) |
+| B10 | Keyring outage | Behaviour when the keyring is locked or unavailable at start and mid-session | Lock and restart the Secret Service; relaunch | Pass if no saved sign-in is deleted (Conch #2990 class) | [run 1](#results-run-1) |
 | B11 | Desktop client | Startup time, RSS after 10 min idle, input-to-paint for channel switch | Same machine, ten-server profile | Report | not run |
 | B12 | Android lifecycle | Battery per hour in background, notification delay, reconnect after lock, mic released on lock | Physical phones, with and without Google services | Report; any transmit while locked fails | not run |
 

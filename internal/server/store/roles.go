@@ -346,7 +346,26 @@ type RoleChangeResult struct {
 	// they held a push registration (issue #2875), for the caller to close
 	// their sockets. They are counted in CredentialsRevoked too.
 	PushCredentialsRevoked []int64
+	// SingleFactorCredentialsRevoked are the renewable, non-kept credentials
+	// a promotion revoked because they were minted without a second factor
+	// (issue #3025), for the caller to close their sockets. They are counted
+	// in CredentialsRevoked too, and never include a PushCredentialsRevoked id.
+	SingleFactorCredentialsRevoked []int64
 }
+
+// promotedSingleFactorReason is the reason of the credential_revoked rows a
+// promotion writes for the target's renewable sign-ins (issue #3025).
+const promotedSingleFactorReason = "promoted_single_factor_sign_in"
+
+// singleFactorRenewableSQL selects, among a principal's credentials, the
+// renewable ones that are not kept: every member sign-in a password, an
+// invite, a sign-in or device link, a guest account or an operator's
+// renewable issue made. No path mints a renewable credential after a second
+// factor: an operator's sign-in after the code step, and a kept one, are
+// minted with renew_ms NULL (insertOperatorSessionTx, insertKeptOperatorSignInTx).
+// So the class is single-factor by construction, and matching it can only
+// over-revoke, never leave a single-factor renewable bearer standing.
+const singleFactorRenewableSQL = "kept = 0 AND renew_ms IS NOT NULL"
 
 // SetRole sets targetID's role and owner mark in one IMMEDIATE transaction
 // (issue #788, docs/design/delegated-administration.md §6):
@@ -366,8 +385,15 @@ type RoleChangeResult struct {
 //   - Promoting a member to operator revokes every credential of targetID
 //     that has ever held a push registration and ends every registration
 //     targetID still has (issue #2875), each audited: a member's bearer kept
-//     on a phone for wakes must not go on as an operator's. Their other
-//     credentials stand. A demotion restores none of it.
+//     on a phone for wakes must not go on as an operator's.
+//   - Promoting a member to operator (or owner) also revokes every renewable,
+//     non-kept credential of targetID, audited with reason
+//     promoted_single_factor_sign_in (issue #3025): such a credential was
+//     minted without a second factor and renews for weeks, which no operator
+//     sign-in may, whatever CONCHD_OPERATOR_TOTP says (ADR-012). Their
+//     fixed-expiry and never-expiring credentials stand, and the actor's
+//     credentials are never touched (the target is a member, so never the
+//     actor). A demotion restores none of it.
 //   - Demoting an operator to member revokes their kept and setup-scoped
 //     credentials and spends their unredeemed setup tokens (issue #2440).
 //   - Demoting an operator to member closes the open invite links and sign-in
@@ -460,10 +486,12 @@ func setRoleTx(ctx context.Context, tx execer, actor string, actorID, targetID i
 	// Any role change drops every recent-auth proof the principal holds: a
 	// proof earned under one role's rules (a member's password alone) must
 	// not satisfy the other's (an operator's password and code), and a
-	// demoted operator's proof ends with the role. Ordinary sessions
-	// stand: they carry no role, which is read live on every request, and
-	// an operator route needing a fresh proof now answers reauth_required
-	// (issue #1054; ADR-012). Same transaction as the role write.
+	// demoted operator's proof ends with the role. Other sessions stand
+	// unless a step below revokes them: they carry no role, which is read
+	// live on every request, and an operator route needing a fresh proof
+	// now answers reauth_required (issue #1054; ADR-012). A promotion's
+	// renewable sign-ins do not stand (issue #3025, below). Same
+	// transaction as the role write.
 	proofsRes, err := tx.ExecContext(ctx,
 		"UPDATE credentials SET recent_auth_until = NULL WHERE principal_id = ? AND recent_auth_until IS NOT NULL", targetID)
 	if err != nil {
@@ -475,12 +503,26 @@ func setRoleTx(ctx context.Context, tx execer, actor string, actorID, targetID i
 	}
 
 	var invitesClosed, credsRevoked, hooksRevoked int
-	var pushRevoked []int64
+	var pushRevoked, singleFactorRevoked []int64
 	if target.Role == RoleMember && role == RoleOperator {
 		if pushRevoked, err = endPromotedPushTx(ctx, tx, actor, targetID, now, runs); err != nil {
 			return RoleChangeResult{}, err
 		}
 		credsRevoked += len(pushRevoked)
+		// A member's renewable sign-in was minted with a password, a link or
+		// an invite alone, and renews for as long as it is used. Left
+		// standing it would be a long-lived single-factor operator bearer,
+		// even on a server that requires an authenticator (issue #3025).
+		// Revoked, not capped, under every CONCHD_OPERATOR_TOTP setting:
+		// with password-only allowed the operator signs in again with the
+		// password alone and gets the ordinary operator session (ADR-012,
+		// kept password-only amendment, item 4). The push step ran first,
+		// so no id is in both lists.
+		if singleFactorRevoked, err = revokeCredentialsWhereTx(ctx, tx, actor, targetID, 0, singleFactorRenewableSQL,
+			promotedSingleFactorReason, SessionEndedByRevocation, now, runs); err != nil {
+			return RoleChangeResult{}, err
+		}
+		credsRevoked += len(singleFactorRevoked)
 	}
 	if !target.Owner && wantOwner {
 		n, err := revokePrincipalCredentialsTx(ctx, tx, actor, targetID, "owner mark set", SessionEndedByRevocation, now, runs)
@@ -539,6 +581,7 @@ func setRoleTx(ctx context.Context, tx execer, actor string, actorID, targetID i
 		return RoleChangeResult{}, err
 	}
 	out.PushCredentialsRevoked = pushRevoked
+	out.SingleFactorCredentialsRevoked = singleFactorRevoked
 	if target.Role == RoleOperator && role == RoleMember {
 		// A demotion ends none of what the operator issued to others
 		// (ADR-014 O13, issue #1024): the answer lists it, read in this
