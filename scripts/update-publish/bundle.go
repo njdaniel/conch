@@ -1,0 +1,188 @@
+package main
+
+import (
+	"crypto/ed25519"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/njdaniel/conch/pkg/schema"
+)
+
+const (
+	pagesFileLimit  = 25 << 20
+	signatureSuffix = ".sigs"
+)
+
+type signedFeed struct {
+	data, sigs []byte
+	issuedAt   string
+	expiresAt  time.Time
+}
+
+func readBundle(dir string, keys map[string]ed25519.PublicKey, now time.Time) (map[string]signedFeed, error) {
+	dir = filepath.Clean(dir)
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return nil, errors.New("signed bundle must be a directory, with no symlink at its root")
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, errors.New("could not open signed bundle")
+	}
+	defer func() { _ = root.Close() }()
+	opened, err := root.Stat(".")
+	if err != nil || !os.SameFile(info, opened) {
+		return nil, errors.New("signed bundle root changed while opening")
+	}
+
+	files := make(map[string][]byte)
+	err = fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return fmt.Errorf("walk signed bundle: %w", walkErr)
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("symlink in signed bundle: %q", name)
+		}
+		if entry.IsDir() {
+			if !bundleDirectory(name) {
+				return fmt.Errorf("directory outside the signed feed layout: %q", name)
+			}
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("non-regular file in signed bundle: %q", name)
+		}
+		if strings.EqualFold(path.Ext(name), ".html") {
+			return fmt.Errorf("HTML is forbidden in the signed bundle: %q", name)
+		}
+		if info.Size() > pagesFileLimit {
+			return fmt.Errorf("%q exceeds the 25 MiB Pages file limit", name)
+		}
+		_, _, err = feedLocation(strings.TrimSuffix(name, signatureSuffix))
+		if err != nil {
+			return err
+		}
+		limit := schema.UpdateFeedMaxBytes
+		if strings.HasSuffix(name, signatureSuffix) {
+			limit = schema.UpdateFeedSignaturesMaxBytes
+		}
+		data, err := readBundleFile(root, name, info, limit)
+		if err != nil {
+			return fmt.Errorf("read %q: %w", name, err)
+		}
+		files[name] = data
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	feeds := make(map[string]signedFeed)
+	for _, name := range feedPaths() {
+		data, hasFeed := files[name]
+		sigs, hasSigs := files[name+signatureSuffix]
+		switch {
+		case !hasFeed && !hasSigs:
+			continue
+		case !hasFeed:
+			return nil, fmt.Errorf("%s: signature list has no feed", name)
+		case !hasSigs:
+			return nil, fmt.Errorf("%s: missing signature list", name)
+		}
+		channel, platform, err := feedLocation(name)
+		if err != nil {
+			return nil, err
+		}
+		feed, err := schema.VerifyAndParseUpdateFeedV1(data, sigs, keys, channel, platform)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		// The schema has already checked the exact timestamp format.
+		expires, err := time.Parse(time.RFC3339, feed.ExpiresAt)
+		if err != nil {
+			return nil, err
+		}
+		if !now.Before(expires) {
+			return nil, fmt.Errorf("%s: feed is expired", name)
+		}
+		feeds[name] = signedFeed{data: data, sigs: sigs, issuedAt: feed.IssuedAt, expiresAt: expires}
+	}
+	if len(feeds) == 0 {
+		return nil, errors.New("signed bundle has no feed")
+	}
+	return feeds, nil
+}
+
+func bundleDirectory(name string) bool {
+	switch name {
+	case ".", "v1", "v1/desktop":
+		return true
+	}
+	channel, ok := strings.CutPrefix(name, "v1/desktop/")
+	return ok && schema.UpdateChannel(channel).Valid()
+}
+
+func feedLocation(name string) (schema.UpdateChannel, schema.UpdatePlatform, error) {
+	channelPath, file := path.Split(name)
+	channel := schema.UpdateChannel(path.Base(channelPath))
+	platform := schema.UpdatePlatform(strings.TrimSuffix(file, ".json"))
+	want, err := schema.UpdateFeedPath(channel, platform)
+	if err != nil || want != name {
+		return "", "", fmt.Errorf("file outside the signed feed layout: %q", name)
+	}
+	return channel, platform, nil
+}
+
+func feedPaths() []string {
+	channels := []schema.UpdateChannel{schema.UpdateChannelAlpha, schema.UpdateChannelBeta, schema.UpdateChannelStable}
+	platforms := []schema.UpdatePlatform{schema.UpdatePlatformLinuxX64, schema.UpdatePlatformMacOSArm64, schema.UpdatePlatformWindowsX64}
+	paths := make([]string, 0, len(channels)*len(platforms))
+	for _, channel := range channels {
+		for _, platform := range platforms {
+			name, _ := schema.UpdateFeedPath(channel, platform)
+			paths = append(paths, name)
+		}
+	}
+	return paths
+}
+
+func readBundleFile(root *os.Root, name string, info fs.FileInfo, limit int) ([]byte, error) {
+	if info.Size() > int64(limit) {
+		return nil, fmt.Errorf("file exceeds %d bytes", limit)
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return nil, errors.New("file changed while opening")
+	}
+	return readBounded(f, limit)
+}
+
+func readBounded(r io.Reader, limit int) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > limit {
+		return nil, fmt.Errorf("body exceeds %d bytes", limit)
+	}
+	return data, nil
+}
