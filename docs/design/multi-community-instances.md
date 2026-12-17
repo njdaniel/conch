@@ -1,6 +1,8 @@
 # Multi-community Conch instances
 
-- **Status:** Proposed design, **revision 3** (2026-12-16). Revision 3 answers both rev-2
+- **Status:** Proposed design, **revision 4** (2026-12-16). Revision 4 answers the rev-3
+  re-reviews: technical R3 and the R2 leftovers; the security re-review approved revision 3
+  (§6.2). Revision 3 answered both rev-2
   re-reviews: technical R1–R2 plus non-blocking items, and security R1–R3 plus non-blocking
   items (§6.1). Revision 2 answered the technical review
   (CHANGES REQUESTED, T-M1–M10, T-S1–S8, T-F1–F5) and the security review (ACCEPTABLE WITH
@@ -137,7 +139,7 @@ revision 2 change.
 | D6 | **Who creates communities** | Instance admins only by default. |
 | D7 | **Identity** | One account. Per-community name **asked at join**, avatar and profile. No instance directory. Accept the shared-account risk. *(Changed: no username default.)* |
 | D8 | **DMs, friends, blocks** | Per community; no friends; instance-wide DMs later. |
-| D9 | **MFA, sessions, resets** | Session class from the highest authority across links. Operator authority in X needs an operator-class credential meeting X's policy and a fresh per-(credential, X) proof after X's authority epoch. No cross-community revocation. Resets and enrollments by community operators are forwarded, with a uniform answer, once two communities exist. Creating the second community closes open community-issued reset and enrollment links. Step-up into the operator class only for credentials already meeting ADR-012 and #2875. A revoked shadow is terminal. Restore and import void every proof (restore generation). #2989 gates unchanged. *(Changed.)* |
+| D9 | **MFA, sessions, resets** | Session class from the highest authority across links. Operator authority in X needs an operator-class credential meeting X's policy and a fresh per-(credential, X) proof after X's authority epoch. No cross-community revocation. Resets and enrollments by community operators are forwarded, with a uniform answer, once two communities exist. Creating the second community closes open community-issued reset and enrollment links. Step-up into the operator class only for credentials already meeting ADR-012 and #2875. A revoked shadow is terminal, recorded in `instance.db` so a restore cannot undo it. Restore and import void every proof (restore generation) and force a new sign-in in that community. #2989 gates unchanged. *(Changed.)* |
 | D10 | **Consolidation** | Import as untrusted input. Claim proofs live in an instance claim store, wiped at claim or after 30 days. Proofs: old password (+TOTP), owner code, recovery code. Rate-limited, with lockout per (principal, account). Owner and operator principals need TOTP or an owner code confirmed by an instance admin. A stronger proof supersedes an owner-code claim. Every claim audited to the owners. No secret migration; agent tokens rotated; pending approvals expired at import. *(Changed.)* |
 | D11 | **Media** | Shared LiveKit; a prefix per community including the default after enable; sweep only rooms absent from every cell, paused while any cell is not loaded; one voice connection per device. *(Changed.)* |
 | D12 † | **Compatibility and schema** | Sign off now on a **new instance auth family**: `InstanceLoginResponseV1`, `AccountV1`, `InstanceCredentialV1`, `InstanceSessionV1`, `InstanceMeV1`. Root v1 login answers only for accounts linked to the default community. Add an additive `community` on decision and door-run requests. Once two communities exist, a root decision or door run without it gets `409 community_required`. Link formats unchanged. Older desktops behave per the exact compat list. *(Changed: no longer "purely additive".)* |
@@ -247,3 +249,19 @@ revision 2 change.
 No disagreements in revision 3. Both reviewers accepted revision 2's two differences:
 - the one-community carve-out for resets;
 - the cgroup correction.
+
+### 6.2 Revision 4: response to the rev-3 re-reviews
+
+The security re-review of revision 3 approved it. Revision 4 fixes the technical
+re-review's must-fix and both reviewers' text notes.
+
+| ID | Finding | Where addressed |
+| --- | --- | --- |
+| tech R3 | A restore brings back revoked shadows: the terminal marker lives only in the community file, which the restore replaces, so a pair minted and revoked after the backup is re-minted | Both mechanisms are used, each with its own job. (1) The terminal record is `SHADOW_REVOCATION(instance_credential_id, community_id, revoked_at)` in `instance.db`, which is authoritative. The cell's `instance_credential_ref` and the shadow's `credentials.revoked_at` are a cache (03 §3.5, 04 §4.1, §4.2). (2) After a restore or import of X, the router mints shadows in X only for instance credentials issued after `COMMUNITY.restore_generation_started_at`, so every earlier credential needs a new sign-in for X. This keeps today's `InvalidateRestored` behaviour. 03's revision 3 claim that the cell marker alone did so is corrected. §4.5 rows (shadow revocation, role change, restore) write `instance.db` first; T30; I-50 extended with "issued and revoked after the backup, then restore → 401" and "issued after the backup, not revoked → 401" |
+| tech R2 leftover (= sec text note) | 04 T10 "Codes go through root routes" | T10 names `/v1/instance/codes/{code}` and `/v1/instance/hooks/{token}`; root code and hook routes are default-only |
+| tech R2 leftover | 04 I-8 has an A code joining A through root | I-8: refused as unknown on root; redeemed through `/v1/instance/codes/{code}`, it joins A only |
+| tech (non-blocking) | 06 §6.1 "Refuses every community-audience credential" ignores the token-routed routes | The code and hook routes are the bearer-less exceptions in the instance family, with the same rate limits as the root routes (the bound agent's #80 budget, `ratelimit.go:28`) (06 §6.1) |
+| tech (non-blocking) | 04 §4.2 shows no revoked state on `instance_credential_ref` | It has no state column. The shadow's `credentials.revoked_at` is the cell's cache, and `SHADOW_REVOCATION` is authoritative (04 §4.2) |
+| sec (non-blocking) | One answer on `/v1/instance/hooks/{token}` | One identical answer for an unknown token, a revoked hook and a suspended or deleting community (06 §6.1, T10) |
+
+No disagreements in revision 4.

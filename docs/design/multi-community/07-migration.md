@@ -185,7 +185,7 @@ window closes.
 | Operation | Behaviour | Peers |
 | --- | --- | --- |
 | **Backup** | the community directory (DB + files), which holds no account secrets; `instance/` separately | none |
-| **Restore** | `restoring` → swap the directory → bump every authority epoch → revoke all shadows → verify every link both ways (mismatches `suspended`, §4.2) → `active`. Instance accounts untouched | none |
+| **Restore** | `restoring` → bump the restore generation and set `restore_generation_started_at` in `instance.db`, so only credentials issued after it mint shadows here, and copy the outgoing file's revoked shadows into `SHADOW_REVOCATION` (04 §4.5, revision 4) → swap the directory → bump every authority epoch → revoke all shadows → verify every link both ways (mismatches `suspended`, §4.2) → `active`. Instance accounts untouched | none |
 | **Restore into a populated instance** | as import, keeping the id if the community still exists | none |
 | **Export, owner-started** | a standalone data dir with **every secret table stripped**. On a standalone instance, accounts are recovered through owner-issued reset links. Plus files and a manifest | none |
 | **Export, instance-admin-started** | as above. With `--with-account-secrets`, it includes the secrets **only of accounts whose only live link is this community** (S-M10). Never those of multi-community accounts | none |

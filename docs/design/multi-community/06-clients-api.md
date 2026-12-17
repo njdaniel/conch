@@ -26,7 +26,22 @@ Revision 2 changes:
 | --- | --- | --- |
 | Root (existing) | every route in today's table, unchanged | **default community only.** Every existing route, `/v1/notifications/pending`, `/v1/push/*`, `/v1/login*` and `/v1/reauth` included, keeps its meaning (T-M5, S-M8) |
 | Community | `/c/<slug>/v1/…`, `/c/<slug>/v2/…`, `/c/<slug>/mcp` | that community. Exempt routes off unless opted in (§3.4) |
-| Instance (new) | `/v1/instance/login`, `/login/totp`, `/reauth`, `/logout`, `/me`, `/me/communities`, `/me/sessions`, `/me/password`, `/me/recovery-codes`, `/push/*`, `/notifications/pending`, `/ws` (summary stream), `/codes/{code}` (preview and redeem for invites, sign-in links and setup through `CODE_INDEX`), `POST /hooks/{token}` (webhook ingest for non-default communities through `CODE_INDEX`; root `/v1/hooks/{token}` stays default-only, revision 3), `/admin/*`, and `GET /v1/instance` (capabilities) | instance. Refuses every community-audience credential (§3.5) |
+| Instance (new) | `/v1/instance/login`, `/login/totp`, `/reauth`, `/logout`, `/me`, `/me/communities`, `/me/sessions`, `/me/password`, `/me/recovery-codes`, `/push/*`, `/notifications/pending`, `/ws` (summary stream), `/codes/{code}` (preview and redeem for invites, sign-in links and setup through `CODE_INDEX`), `POST /hooks/{token}` (webhook ingest for non-default communities through `CODE_INDEX`; root `/v1/hooks/{token}` stays default-only, revision 3), `/admin/*`, and `GET /v1/instance` (capabilities) | instance. Refuses every community-audience credential (§3.5), except on the two token-routed exceptions below |
+
+- **Bearer-less exceptions in the instance family** (revision 4). `/v1/instance/codes/{code}`
+  and `POST /v1/instance/hooks/{token}` are routed by the code or token through
+  `CODE_INDEX` and take no bearer, like their root counterparts (`routes.go:479` is
+  `accessExempt`). Every other instance route needs an instance-audience credential.
+  - They carry the same rate limits as the root routes. For hooks that is today the bound
+    agent's #80 budget, spent in the target cell (`internal/server/ratelimit.go:28`), so a
+    hook cannot get round the limit by using the instance path. A limit added to the root
+    routes later applies to both.
+  - `POST /v1/instance/hooks/{token}` gives **one identical answer** (status, body and
+    timing class) for an unknown token, a revoked hook and a suspended or deleting
+    community, as T10 requires. The cell's own hook row stays authoritative. An imported
+    hook is revoked and never indexed. The code route keeps the root code
+    answers, and it answers a code of a suspended or deleting community exactly as it answers
+    an unknown code.
 
 - **Aggregated pending feed:** `/v1/instance/notifications/pending`. Items are tagged with
   the community. A wake read does not renew the credential, like

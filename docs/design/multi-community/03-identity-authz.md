@@ -96,16 +96,37 @@ row in `credentials`", because credentials move (§3.5).
   3. The repair pass (§4.5) revokes any shadow whose instance row is revoked or missing.
 - **A revoked shadow is terminal** (revision 3, tech R1, sec R2a).
   - Revoking X's shadow ends that (instance credential, X) pair for good. The router refuses
-    the pair in X with 401 and **never mints a new shadow for it**: `instance_credential_ref`
-    keeps revoked rows, and the repair pass never re-mints.
+    the pair in X with 401 and **never mints a new shadow for it**. The repair pass never
+    re-mints either.
+  - **Where the terminal state lives** (revision 4, tech R3). The terminal record is kept
+    in `instance.db`, in `SHADOW_REVOCATION(instance_credential_id, community_id,
+    revoked_at)` (04 §4.1, §4.2). That table is authoritative. X's `instance_credential_ref`
+    and the shadow's `credentials.revoked_at` are a cache of it inside the cell.
+    - The router reads `SHADOW_REVOCATION` before it mints a shadow. A restore or import
+      replaces X's file, but it cannot touch this record, so a pair revoked after the backup
+      stays revoked.
+    - Write order: the `SHADOW_REVOCATION` row is committed first, then the cell revokes the
+      shadow (fail closed, 04 §4.5). If the cell write fails, the router already refuses the
+      pair, and the repair pass finishes the cell side.
+  - **Restore forces a new sign-in for X** (revision 4, tech R3). The router mints a shadow
+    in X only for an instance credential issued at or after
+    `COMMUNITY.restore_generation_started_at`. A restore or import of X sets that time when it
+    bumps `restore_generation` (04 §4.5).
+    - Every instance credential issued before the restore is refused in X with 401. That
+      includes credentials minted after the backup was taken, revoked or not.
+    - The same credentials keep working in other communities.
   - This covers every revocation inside X:
     - an operator's `DELETE /v1/credentials/{id}` (`routes.go:299`);
     - the role-change revocations kept from today (#2875 push-holding credentials, #2440 kept
       credentials);
     - a disable or removal in X;
-    - a restore of X.
+    - a restore of X, through the issued-after rule.
   - To return to X, the person signs in again, which makes a new instance credential and so
-    a new pair. This matches today's per-credential revocation and restore re-auth inside X.
+    a new pair.
+  - Today's per-credential revocation and today's restore re-auth inside X
+    (`InvalidateRestored` bumps every generation) are kept. The two rules above are what keep
+    them. The terminal marker in the cell file alone would not (the revision 3 text claimed it
+    did, and that was wrong).
   - The same credential keeps working in other communities.
 - **What "current credential" means.**
   - `DELETE /c/X/v1/credentials/current` revokes **only the X shadow**: sign out of X on
@@ -206,7 +227,10 @@ This answers S-M6: the #2989 and ADR-012 gates once roles are per community.
     differs.
   - A counter that the restored file rolls back to an old value therefore cannot revive an
     old proof.
-  - Restore also revokes every shadow in X (terminal, §3.5).
+  - Restore also revokes every shadow in X (terminal, §3.5). It sets
+    `restore_generation_started_at`, so only instance credentials issued after the restore can
+    mint a shadow in X. `SHADOW_REVOCATION` in `instance.db` keeps every earlier terminal pair
+    terminal (revision 4, tech R3).
 - **D14 (revised): a proof is per (credential, community),** because of the epoch. A proof
   made for A does not unlock B. This costs a multi-community admin one step-up per
   community per proof window. That is accepted for the security property.

@@ -83,7 +83,9 @@ Blocked-by** (CLAUDE.md rule 7, `issue-writer`). The sketches below are scope on
     `/v1/instance/codes/{code}` and non-default webhook ingest through
     `/v1/instance/hooks/{token}` (I-51); `Conch-Community` header; root decision and door
     run without `community` → `409 community_required` once two communities exist (I-26).
-    Terminal shadows, never re-minted (I-46–I-48). Security review. **Approval-path**: it
+    Terminal shadows, never re-minted, with the terminal record in `instance.db`
+    (`SHADOW_REVOCATION`) and minting after a restore only for credentials issued after
+    `restore_generation_started_at` (I-46–I-48, I-50). Security review. **Approval-path**: it
     sits in front of every decide route.
 13. **Server: session class, authority epoch, per-community proofs (P3).** Replaces
     role-change revocation. Step-up into the operator class only for credentials meeting
