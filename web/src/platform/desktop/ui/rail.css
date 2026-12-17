@@ -73,8 +73,8 @@
   cursor: progress;
 }
 
-/* The square with the initial. A badge (the epic's next slice) sits at its
-   top-right corner, so it is positioned. */
+/* The square with the initial. The badges of issue #2727 sit at its
+   corners, so it is positioned. */
 .desktop-rail-mark {
   position: relative;
   flex: none;
@@ -87,6 +87,41 @@
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   font-weight: 600;
+}
+
+/* New messages: a round dot at the top-right corner, ringed in the rail's
+   colour so it reads on any square. Its words are its name and tooltip. */
+.desktop-rail-unread {
+  position: absolute;
+  top: -0.25rem;
+  right: -0.25rem;
+  width: 0.75rem;
+  height: 0.75rem;
+  background: var(--text);
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+}
+
+/* Decisions waiting: a square-cornered tag with the number (9+ at most) at
+   the bottom-right corner, a different shape and place from the dot. */
+.desktop-rail-decisions {
+  position: absolute;
+  right: -0.4rem;
+  bottom: -0.4rem;
+  min-width: 1.1rem;
+  height: 1.1rem;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 0.2rem;
+  background: var(--raised);
+  color: var(--text);
+  border: 2px solid var(--text);
+  border-radius: 2px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .desktop-rail-entry[aria-current='page'] .desktop-rail-mark {

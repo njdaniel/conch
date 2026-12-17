@@ -1762,11 +1762,18 @@ describe('keeping a sign-in across restarts', () => {
     s.vault.classification = { kind: 'protected' };
     const asked = s.asked.length;
     expect(await s.service.remove(a)).toBe(true);
-    expect(s.asked.slice(asked)).toContain(ORIGIN_A);
-    // The held credential is ended as before (#2279); the saved one, which
-    // would go to a server off the allowlist, is not sent.
-    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-a2']]);
+    // Asked once, for both credentials (issue #3012).
+    expect(s.asked.slice(asked).filter((o) => o === ORIGIN_A)).toHaveLength(1);
+    // Neither the held credential nor the saved one goes to a server off the
+    // allowlist (issue #3012), and the removal is reported unsent.
+    expect(s.revoked).toEqual([]);
+    expect(s.store.get(a)).toBeUndefined();
+    expect(s.log.filter((l) => l.includes('removed profile'))).toEqual([
+      'log: conch-desktop: the sign-in of a removed profile was not sent, as its server was not confirmed on the allowlist',
+      'log: conch-desktop: the sign-in of a removed profile was not sent to its server, so it may still be active there',
+    ]);
     noToken(s.log, 'tok-a1');
+    noToken(s.log, 'tok-a2');
   });
 
   it('a keep turned off while its write was on its way never revokes the credential it holds', async () => {
@@ -3383,5 +3390,183 @@ describe('quit ends a sign-in kept nowhere (issue #3019)', () => {
     expect(await s.service.keptCredential()).toBe(true);
     await s.service.signOut();
     expect(window.signedOut).toBe(true);
+  });
+});
+
+// Issue #3012: removing a profile asks an inactive profile's server /healthz
+// before its held or saved credential is sent there, and what remove did is
+// one fixed log line, never "ended" when nothing was sent.
+describe('removing a profile reports what was sent (issue #3012)', () => {
+  type Setup = Awaited<ReturnType<typeof setup>>;
+  type Health = 'allowlisted' | 'off-allowlist' | 'unreachable' | 'hangs';
+  const ENDED = 'log: conch-desktop: the sign-in of a removed profile was ended at its server';
+  const UNCONFIRMED = 'log: conch-desktop: the sign-in of a removed profile was not confirmed ended at its server';
+  const UNSENT = 'log: conch-desktop: the sign-in of a removed profile was not sent to its server, so it may still be active there';
+  const BARRED = 'log: conch-desktop: the sign-in of a removed profile was not sent, as its server was not confirmed on the allowlist';
+  const NONE = 'log: conch-desktop: a removed profile held no sign-in to end';
+  const lines = (s: Setup): string[] => s.log.filter((l) => l.includes('removed profile'));
+  const noToken = (log: readonly string[], token: string): void => {
+    for (const line of log) expect(line).not.toContain(token);
+  };
+
+  // A's server answers as health says once A is no longer in force; B's
+  // always answers with a release on the list.
+  function healthFor(): { readonly set: (h: Health) => void; readonly read: (origin: string) => Promise<HealthResult> } {
+    let now: Health = 'allowlisted';
+    return {
+      set: (h) => { now = h; },
+      read: (origin) => {
+        if (origin !== ORIGIN_A || now === 'allowlisted') return Promise.resolve({ kind: 'answered', version: 'v1.0.0' });
+        if (now === 'off-allowlist') return Promise.resolve({ kind: 'answered', version: 'v2.0.0' });
+        if (now === 'unreachable') return Promise.resolve({ kind: 'unreachable' });
+        return new Promise<HealthResult>(() => undefined);
+      },
+    };
+  }
+
+  // held: A's sign-in is held in memory only (session-only storage). saved:
+  // it is kept in the vault and nothing is held. nothing: A never signed in.
+  type Kind = 'held' | 'saved' | 'nothing';
+  async function inactiveA(kind: Kind, options: Parameters<typeof setup>[0]) {
+    const s = await setup({
+      ...options,
+      ...(kind === 'held' ? { vault: fakeVault({ kind: 'sessionOnly', reason: 'insecure-backend' }) } : {}),
+    });
+    const a = await addAndSwitch(s, ORIGIN_A);
+    if (kind !== 'nothing') {
+      s.active().held = 'tok-a';
+      await s.service.signedIn(ADA);
+    }
+    if (kind === 'saved') expect(s.vault.secrets.get(a)).toBe('tok-a');
+    await addAndSwitch(s, ORIGIN_B);
+    s.active().held = 'tok-b';
+    await s.service.signedIn(GRACE);
+    expect(s.revoked).toEqual([]);
+    return { s, a };
+  }
+
+  const cases: readonly (readonly [string, Kind, Health, Parameters<typeof setup>[0], readonly (readonly [string, string])[], readonly string[]])[] = [
+    ['held, allowlisted: sent and ended', 'held', 'allowlisted', {}, [[ORIGIN_A, 'tok-a']], [ENDED]],
+    ['held, allowlisted, the server did not confirm', 'held', 'allowlisted', { revoke: () => Promise.resolve('unconfirmed') }, [[ORIGIN_A, 'tok-a']], [UNCONFIRMED]],
+    ['held, allowlisted, the revoke request rejects', 'held', 'allowlisted', { revoke: () => Promise.reject(new Error('offline')) }, [[ORIGIN_A, 'tok-a']], [UNSENT]],
+    ['held, off the allowlist: nothing sent', 'held', 'off-allowlist', {}, [], [BARRED, UNSENT]],
+    ['held, /healthz unreachable: nothing sent', 'held', 'unreachable', {}, [], [BARRED, UNSENT]],
+    ['held, /healthz past its bound: nothing sent', 'held', 'hangs', { healthBoundMs: 20 }, [], [BARRED, UNSENT]],
+    ['held, /healthz past the revoke bound: nothing sent, not unconfirmed', 'held', 'hangs', { healthBoundMs: 60_000, revokeBoundMs: 20 }, [], [UNSENT]],
+    ['saved, nothing held, allowlisted: sent and ended', 'saved', 'allowlisted', {}, [[ORIGIN_A, 'tok-a']], [ENDED]],
+    ['saved, nothing held, off the allowlist: nothing sent', 'saved', 'off-allowlist', {}, [], [BARRED, UNSENT]],
+    ['saved, nothing held, /healthz unreachable: nothing sent', 'saved', 'unreachable', {}, [], [BARRED, UNSENT]],
+    ['nothing held or saved: nothing sent, nothing to end', 'nothing', 'off-allowlist', {}, [], [NONE]],
+  ];
+
+  it.each(cases)('an inactive profile, %s', async (_name, kind, health, options, revoked, expected) => {
+    const h = healthFor();
+    const { s, a } = await inactiveA(kind, { ...options, health: h.read });
+    h.set(health);
+    const asked = s.asked.length;
+    expect(await s.service.remove(a)).toBe(true);
+    expect(s.revoked).toEqual(revoked);
+    expect(lines(s)).toEqual(expected);
+    // /healthz is asked once, and only when there is something to send.
+    expect(s.asked.slice(asked).filter((o) => o === ORIGIN_A)).toHaveLength(kind === 'nothing' ? 0 : 1);
+    expect(s.store.get(a)).toBeUndefined();
+    expect(s.vault.secrets.has(a)).toBe(false);
+    // The profile in force is untouched, and its notice says nothing of A.
+    expect(s.active().token()).toBe('tok-b');
+    expect(s.service.view().notice).toBeNull();
+    noToken(s.log, 'tok-a');
+  });
+
+  it('the active profile: its window ends the sign-in, as before', async () => {
+    const s = await setup();
+    const a = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-a';
+    await s.service.signedIn(ADA);
+    const window = s.active();
+    expect(await s.service.remove(a)).toBe(true);
+    expect(window.signedOut).toBe(true);
+    expect(s.revoked).toEqual([]);
+    expect(lines(s)).toEqual([ENDED]);
+  });
+
+  it('the active profile under a hold, its window holding nothing: nothing sent, never "ended"', async () => {
+    const s = await setup({ health: () => Promise.resolve({ kind: 'answered', version: 'v2.0.0' }) });
+    const a = await addAndSwitch(s, ORIGIN_A);
+    expect(s.service.view().compat.state).toBe('unsupported');
+    expect(await s.service.remove(a)).toBe(true);
+    expect(s.revoked).toEqual([]);
+    expect(lines(s)).toEqual([UNSENT]);
+  });
+
+  it('the active profile under a hold, a sign-in held in memory and withheld: nothing sent, reported unsent', async () => {
+    const h = healthFor();
+    const s = await setup({ health: h.read });
+    const a = await addAndSwitch(s, ORIGIN_A);
+    await s.service.setKeep(false);
+    s.active().held = 'tok-a';
+    await s.service.signedIn(ADA);
+    await addAndSwitch(s, ORIGIN_B);
+    h.set('off-allowlist');
+    expect(await s.service.switchTo(a)).toBe(true);
+    expect(s.service.view().compat.state).toBe('unsupported');
+    expect(s.active().token()).toBeNull();
+    expect(await s.service.remove(a)).toBe(true);
+    expect(s.revoked).toEqual([]);
+    expect(lines(s)).toEqual([UNSENT]);
+    noToken(s.log, 'tok-a');
+  });
+
+  it.each([
+    ['unconfirmed', UNCONFIRMED],
+    ['unsent', UNSENT],
+  ] as const)('the active profile, a sign-in landing before its window is torn down, whose sign-out answers %s: reported so, not "ended"', async (answer, line) => {
+    const s = await setup();
+    const a = await addAndSwitch(s, ORIGIN_A);
+    const window = s.active();
+    vi.spyOn(window, 'signOut').mockImplementation(() => {
+      window.held = null;
+      window.signedOut = true;
+      return Promise.resolve(answer);
+    });
+    expect(window.token()).toBeNull();
+    const removing = s.service.remove(a);
+    window.held = 'tok-late';
+    expect(await removing).toBe(true);
+    expect(window.signedOut).toBe(true);
+    expect(s.revoked).toEqual([]);
+    expect(lines(s)).toEqual([line]);
+  });
+
+  it('an inactive profile whose /healthz answers after the revoke bound: reported unsent when remove returns', async () => {
+    let late = false;
+    const s = await setup({
+      vault: fakeVault({ kind: 'sessionOnly', reason: 'insecure-backend' }),
+      healthBoundMs: 1_000,
+      revokeBoundMs: 20,
+      health: (origin) => origin === ORIGIN_A && late
+        ? new Promise<HealthResult>((resolve) => { setTimeout(() => { resolve({ kind: 'answered', version: 'v1.0.0' }); }, 80); })
+        : Promise.resolve({ kind: 'answered', version: 'v1.0.0' }),
+    });
+    const a = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-a';
+    await s.service.signedIn(ADA);
+    await addAndSwitch(s, ORIGIN_B);
+    late = true;
+    expect(await s.service.remove(a)).toBe(true);
+    expect(s.revoked).toEqual([]);
+    expect(lines(s)).toEqual([UNSENT]);
+    expect(s.store.get(a)).toBeUndefined();
+    // Best effort: the late answer, on the allowlist, still ends it.
+    await new Promise((r) => setTimeout(r, 120));
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-a']]);
+    noToken(s.log, 'tok-a');
+  });
+
+  it('the active profile, its window holding nothing and nothing saved: nothing to end', async () => {
+    const s = await setup();
+    const a = await addAndSwitch(s, ORIGIN_A);
+    expect(await s.service.remove(a)).toBe(true);
+    expect(s.revoked).toEqual([]);
+    expect(lines(s)).toEqual([NONE]);
   });
 });
