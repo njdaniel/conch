@@ -12,7 +12,7 @@
 
 What he hit, on 2026-12-15:
 
-1. **A code at every operator sign-in.** His operator account `nick` is enrolled, and `CONCHD_OPERATOR_TOTP` is `required`, so every sign-in asks for a code. On desktop an ordinary operator sign-in lasts only for its window: switching servers on the rail ends it ([`switchTo`](../../desktop/main/profiles/service.ts), refusal `operator-window-only`). The kept operator sign-in of ADR-012's desktop amendment (#2259, #2856, shipped in alpha.32) avoids that, but only with protected OS storage.
+1. **A code at every operator sign-in.** His operator account `nick` is enrolled, and `CONCHD_OPERATOR_TOTP` is `required`, so every sign-in asks for a code. On desktop an ordinary operator sign-in lasts only for its window: switching servers on the rail ends it ([`switchTo`](../../desktop/main/profiles/service.ts), refusal `operator-window-only`). The kept operator sign-in of ADR-012's desktop amendment (#2259; shipped in alpha.25, tagged 2026-12-03 but first published as alpha.27; #2856 added the Android client in alpha.32) avoids that, but only with protected OS storage.
 2. **Six servers, one everyday account.** He runs alpha, opctl, conch (progress), bunker, den and harbor, and wants a member account `loki` on each, in every channel except admin. Today that is, per server: a member link, a sign-up, and a desktop **Add a server**. A forgotten `loki` password means a recovery request and then a gated AI-admin approval.
 3. **One account per saved server.** The desktop binds each saved server entry to the first account that signs in to it, and refuses any other with `other-account` ([`bind`](../../desktop/main/profiles/store.ts)). A second account on the same server needs a second entry, which nothing in the UI suggests.
 
@@ -59,7 +59,7 @@ Checked in the handler or the store instead of the gate:
 
 On desktop, a kept sign-in on each of the six servers would mean one code per server per 30 days, plus codes for sensitive actions. That Nick is still asked at every sign-in means at least one of these holds on some servers. Phase 0 (§8) checks each, server by server:
 
-- the server runs a release before alpha.32, so it offers no kept operator sign-in;
+- the server runs a release before alpha.27 (the first published release with the kept operator sign-in, which alpha.25 introduced but never published), so it offers none;
 - the instance's env file sets `CONCHD_OPERATOR_KEEP_SIGNIN=off`;
 - desktop storage is not protected at sign-in (no unlocked keyring, so the ciphertext comes back `v10`), so the box is disabled;
 - the box was left unticked (it is off by default for operators);
@@ -245,7 +245,7 @@ Each is one issue, one branch, one PR (CLAUDE.md rule 5). Security-sensitive one
 
 | Phase | Issue | Area | Blocked by | Notes |
 | --- | --- | --- | --- | --- |
-| 0 | **Get kept operator sign-ins working on all six servers.** Per server: release ≥ alpha.32, `CONCHD_OPERATOR_KEEP_SIGNIN` not `off`, desktop storage status protected (`v11`), box ticked. A checklist and a `docs/desktop/` note. | ops, docs | — | No code. Does not change Nick's live setup uninvited; it gives him the list. |
+| 0 | **Get kept operator sign-ins working on all six servers.** Per server: release ≥ alpha.27, `CONCHD_OPERATOR_KEEP_SIGNIN` not `off`, desktop storage status protected (`v11`), box ticked. A checklist and a `docs/desktop/` note. | ops, docs | — | No code. Does not change Nick's live setup uninvited; it gives him the list. |
 | 1a | **Desktop: suspend and resume window-only operator sign-ins** (§5), including the invite-link path in `desktop/main/invites.ts` | desktop | ADR amendment item 4 merged | security review |
 | 1b | **Desktop: two accounts on one server** — Save as another account, grouped rail, Add a server for a saved address (§6.3) | desktop | — | design-doc change to `linux-desktop.md` §4 in the same PR |
 | 2a | **Server: kept sign-ins and app operator sessions need a proof for operator member links; kept sign-ins for owner audit export** (§4.3 items 1–2) | server | ADR amendment items 1–2 merged, Q6 | security review; `TestRecentAuthClass` rows for kept, app and browser sessions |
