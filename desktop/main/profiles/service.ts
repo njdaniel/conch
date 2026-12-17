@@ -17,7 +17,11 @@
 // A saved entry that is deleted or written over (issue #2993) is read once
 // more first, in the profile's vault turn, and the credential in it is
 // revoked at that profile's own server, unless it is the credential in force
-// or one the same path ends itself. Main keeps no copy of it in between.
+// or one the same path ends itself. Main keeps no copy of it in between, only
+// a one-way digest of what it last knew the entry to hold. One that cannot
+// be read again, and is not known to hold only such a credential, is
+// deleted or written over unsent, and the profile shows revocation-unsent
+// (issue #3002), now or the next time it is in force.
 //
 // The compatibility gate of #946 applies at activation and on a restore
 // retry: before the vault is read or the server is asked about a credential,
@@ -36,6 +40,8 @@
 // An unsafe directory is reported and left alone.
 // The profile shows a notice when a sign-in covered by this cleanup cannot
 // be confirmed ended at the server. Each outcome is one fixed log line.
+import { createHash } from 'node:crypto';
+
 import type { MainLog } from '../diagnostics.ts';
 import type { CompatView, ProfileAddResult, ProfileNotice, ProfileSignIn, ProfilesView, ProfileSwitchOptions, ProfileSwitchRefusal, ProfileView, ShareSoundChoice, SignOutOutcome, StorageStatus } from '../../../web/src/platform/desktop/bridge.ts';
 import type { OperationId } from '../../../web/src/platform/operations.ts';
@@ -197,9 +203,18 @@ function worseRevocation(a: 'ended' | 'unconfirmed' | 'unsent', b: 'ended' | 'un
 
 // What endSaved did with a profile's saved entry (issue #2993). none: nothing
 // was saved, or it held a credential the caller ends itself or the one in
-// force. sealed: it could not be read. barred: under a compatibility hold, or
-// off the allowlist, so nothing was sent. Otherwise the revocation's outcome.
-type SavedEnd = 'none' | 'sealed' | 'barred' | 'ended' | 'unconfirmed' | 'unsent';
+// force. own: it could not be read (or under a hold was not), but this run
+// knows it held only such a credential, or nothing (issue #3002). sealed: it
+// could not be read. barred: under a compatibility hold, or off the
+// allowlist, so nothing was sent. Otherwise the revocation's outcome.
+type SavedEnd = 'none' | 'own' | 'sealed' | 'barred' | 'ended' | 'unconfirmed' | 'unsent';
+
+// The digest main may keep of a credential (issue #3002): SHA-256, one way,
+// to tell whether an entry it cannot read again holds one it knows. Never
+// logged, and never the credential itself.
+function digestOf(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
 
 export class ProfilesService {
   readonly #deps: ProfilesDeps;
@@ -259,6 +274,33 @@ export class ProfilesService {
   // marks its profile unread only if none was issued after it: an answer
   // that lands after a write is about an entry that write replaced.
   readonly #vaultEpoch = new Map<string, number>();
+  // What this run last knew each profile's entry to hold (issue #3002): the
+  // digest of the credential a read found there or a write of this run
+  // stored, or null when a read found it empty or a delete removed it, with
+  // the profile's epoch then. A write or delete issued since (another epoch)
+  // makes it unknown. endSaved consults it only when the entry cannot be read
+  // again.
+  readonly #knownEntry = new Map<string, { readonly epoch: number; readonly digest: string | null }>();
+  // The credentials each profile's entry may hold (issue #3019), by digest
+  // as #knownEntry: one a read of this run found there, or one a write of
+  // this run issued that has not answered (pending) or answered stored. A
+  // read that found another or nothing, a later write that stored, or a
+  // delete that removed the entry clears stored, while no other write or
+  // delete was issued since. Quit never revokes one of these: it is kept.
+  readonly #mayHold = new Map<string, Map<string, { pending: number; stored: boolean }>>();
+  // Credentials (by digest, as #mayHold) that came in pasted, through
+  // keptCredential (Operators and scripts), not minted by a sign-in step of
+  // this run: whoever issued them still holds them, so quit never revokes
+  // one (PR #3046's security review). Memory only, never persisted.
+  readonly #pasted = new Set<string>();
+  // Set once close() begins (PR #3046's security review): no vault write is
+  // issued after it, so nothing quit judges kept nowhere is kept after all.
+  #closing = false;
+  // A revocation notice owed to a profile that was not the one in force when
+  // the outcome came (issue #3002): it shows while that profile is active and
+  // no other notice is up, for the rest of the run, as legacy-not-ended does.
+  // Removing the profile drops it.
+  readonly #owed = new Map<string, 'revocation-unsent' | 'revocation-unconfirmed'>();
   // The activation whose sign-in is an operator's for that window only
   // (ADR-012): a switch away from it needs the person's confirmation, and
   // then ends it at the server (issue #2724).
@@ -512,6 +554,7 @@ export class ProfilesService {
         // Whether this run could read the entry: like cleanup below, this
         // belongs to the profile, whatever the activation did meanwhile.
         this.#noteRead(profile.id, got, epoch);
+        this.#noteKnown(profile.id, got, epoch);
         // Cleanup can finish after this activation has timed out or moved on.
         // Its outcome still belongs to the profile whose entry was handled.
         if (got.kind === 'legacyRemoved') {
@@ -590,6 +633,56 @@ export class ProfilesService {
     }
   }
 
+  // noteKnown records what a read issued at epoch found, while no write or
+  // delete has been issued since: the digest of the credential, or null for
+  // nothing. Anything else tells nothing about the entry.
+  #noteKnown(id: string, got: GetResult, epoch: number): void {
+    if (got.kind === 'found') this.#noteHolds(id, digestOf(got.secret), epoch);
+    else if (got.kind === 'absent') this.#noteHolds(id, null, epoch);
+    if (this.#epochOf(id) !== epoch) return;
+    if (got.kind === 'found') this.#knownEntry.set(id, { epoch, digest: digestOf(got.secret) });
+    else if (got.kind === 'absent') this.#knownEntry.set(id, { epoch, digest: null });
+  }
+
+  // noteHolds records an answer of epoch that the entry holds the credential
+  // of digest (null: nothing) for #mayHold (issue #3019). Others are cleared
+  // only while no write or delete has been issued since.
+  #noteHolds(id: string, digest: string | null, epoch: number): void {
+    const marks = this.#mayHold.get(id) ?? new Map<string, { pending: number; stored: boolean }>();
+    this.#mayHold.set(id, marks);
+    if (digest !== null) {
+      const mark = marks.get(digest) ?? { pending: 0, stored: false };
+      mark.stored = true;
+      marks.set(digest, mark);
+    }
+    if (this.#epochOf(id) !== epoch) return;
+    for (const [other, mark] of marks) {
+      if (other === digest) continue;
+      mark.stored = false;
+      if (mark.pending === 0) marks.delete(other);
+    }
+  }
+
+  // mayHoldNow says whether a profile's entry may hold a credential: if so, it
+  // is kept (issue #3019).
+  #mayHoldNow(id: string, token: string): boolean {
+    const mark = this.#mayHold.get(id)?.get(digestOf(token));
+    return mark !== undefined && (mark.pending > 0 || mark.stored);
+  }
+
+  // owe shows a revocation notice on a profile: at once if it is the one in
+  // force (and no switch is under way), otherwise the next time it is, while
+  // no other notice is up. unsent is never downgraded to unconfirmed.
+  #owe(id: string, notice: 'revocation-unsent' | 'revocation-unconfirmed'): void {
+    const current = this.#switcher.current;
+    if (current?.profileId === id && this.#switcher.isCurrent(this.#activationGeneration)) {
+      if (this.#notice !== 'revocation-unsent' || notice === 'revocation-unsent') this.#setNotice(notice);
+      return;
+    }
+    if (this.#deps.store.get(id) === undefined || this.#owed.get(id) === 'revocation-unsent') return;
+    this.#owed.set(id, notice);
+  }
+
   #epochOf(id: string): number {
     return this.#vaultEpoch.get(id) ?? 0;
   }
@@ -610,9 +703,13 @@ export class ProfilesService {
   // and its credential revoked at its own origin, unless it is the one in
   // force (endSaved, issues #2993 and #2996). On an explicit decline of an
   // entry this run could not read, that is waited for and reported: one that
-  // still cannot be read is deleted unsent, and the person is told.
-  // Otherwise it is only logged, and never holds up the sign-in or the
-  // choice. Resolves true when the entry is gone or was left alone.
+  // still cannot be read is deleted unsent, and the person is told, on this
+  // profile even if another was made active meanwhile (issue #3002).
+  // Otherwise it never holds up the sign-in or the choice: an entry that
+  // cannot be read again and is not known to hold only this run's own
+  // credential is reported unsent when the read answers (issue #3002), any
+  // other outcome only logged. Resolves true when the entry is gone or was
+  // left alone.
   async #dropUnkept(id: string, declined: boolean): Promise<boolean> {
     if (!declined && this.#unread.has(id) && !this.#signedOut.has(id)) {
       this.#deps.log('conch-desktop: a saved sign-in this run could not read was left for the next start', { ring: true });
@@ -627,12 +724,15 @@ export class ProfilesService {
     const purged = this.#purge(id);
     if (saved === null) return purged;
     const reported = saved.then((end) => this.#reportSaved(end, unread, 'decline'));
-    if (!declined || !unread) return purged;
+    if (!declined || !unread) {
+      void reported.then((result) => {
+        if (result === 'unsent') this.#owe(id, 'revocation-unsent');
+      });
+      return purged;
+    }
     const r = await within(reported, this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
     const result = r.done ? r.value : 'unconfirmed';
-    if (result !== 'ended' && this.#switcher.current?.profileId === id) {
-      this.#setNotice(result === 'unsent' ? 'revocation-unsent' : 'revocation-unconfirmed');
-    }
+    if (result !== 'ended') this.#owe(id, result === 'unsent' ? 'revocation-unsent' : 'revocation-unconfirmed');
     return purged;
   }
 
@@ -655,18 +755,28 @@ export class ProfilesService {
   // itself, or is writing it), nor when permit
   // says no: false decrypts nothing; a function is asked only once there is
   // something to send (a write passes one that waits for it to store).
-  // Bounded throughout.
+  // An entry it cannot read (or, under a hold, does not) is 'own' when this
+  // run knew, at the epoch the read was issued in, that it held nothing or
+  // one of those credentials (by digest, issue #3002); 'sealed' or 'barred'
+  // when it may hold another. Bounded throughout.
   #endSaved(profile: Profile, permit: boolean | (() => Promise<boolean>), skip: readonly (string | null)[]): Promise<SavedEnd> {
-    if (permit === false) return Promise.resolve('barred');
-    const reading = within(this.#deps.vault.get(profile.id).catch((): GetResult => ({ kind: 'unusable' })), this.#deps.vaultBoundMs ?? VAULT_BOUND_MS);
+    const id = profile.id;
+    const epoch = this.#epochOf(id);
+    const known = this.#knownEntry.get(id);
+    const knew = known !== undefined && known.epoch === epoch ? known.digest : undefined;
+    // Judged when the read answers, not when it was asked: a sign-in may
+    // have been put in force, or held in memory, meanwhile (a keep turned
+    // off while its write was on its way holds the credential it wrote).
+    const ours = (): (string | null | undefined)[] => [...skip, this.#switcher.current?.token(), this.#held.get(id)];
+    const ownOnly = (): boolean => knew === null || (knew !== undefined && ours().some((t) => typeof t === 'string' && digestOf(t) === knew));
+    if (permit === false) return Promise.resolve(ownOnly() ? 'own' : 'barred');
+    const reading = within(this.#deps.vault.get(id).catch((): GetResult => ({ kind: 'unusable' })), this.#deps.vaultBoundMs ?? VAULT_BOUND_MS);
     return reading.then(async (r): Promise<SavedEnd> => {
       const got: GetResult = r.done ? r.value : { kind: 'unusable' };
+      this.#noteKnown(id, got, epoch);
       if (got.kind === 'absent') return 'none';
-      if (got.kind !== 'found') return 'sealed';
-      // Judged when the read answers, not when it was asked: a sign-in may
-      // have been put in force, or held in memory, meanwhile (a keep turned
-      // off while its write was on its way holds the credential it wrote).
-      if (skip.includes(got.secret) || got.secret === this.#switcher.current?.token() || got.secret === this.#held.get(profile.id)) return 'none';
+      if (got.kind !== 'found') return ownOnly() ? 'own' : 'sealed';
+      if (ours().includes(got.secret)) return 'none';
       if (typeof permit === 'function' && !(await permit().catch(() => false))) return 'barred';
       const sent = await within(this.#deps.revokeStored(profile.origin, got.secret).catch(() => 'unsent' as const), this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
       return sent.done ? sent.value : 'unconfirmed';
@@ -675,11 +785,12 @@ export class ProfilesService {
 
   // reportSaved turns what endSaved did into a revocation outcome, with
   // fixed log lines (never the credential) for what was not ended. An entry
-  // this run could not read (unread) that is still sealed or barred is
-  // 'unsent': an earlier run's sign-in may be live, and the person is told.
-  // Any other entry that cannot be read now is 'ended', with a log line: this
-  // run knows of nothing in it beyond what the caller ends, so a sign-out of
-  // the window's own kept sign-in is not reported unsent for it.
+  // that is still sealed or barred is 'unsent': an earlier run's sign-in, or
+  // one this run read but no longer holds (issue #3002), may be live, and the
+  // person is told. unread (this run never read it) only picks the log line.
+  // An entry known to hold only what the caller ends ('own') is 'ended',
+  // with a log line, so a sign-out of the window's own kept sign-in is not
+  // reported unsent for it.
   #reportSaved(end: SavedEnd, unread: boolean, when: 'decline' | 'sign-out' | 'remove'): 'ended' | 'unconfirmed' | 'unsent' {
     if (end === 'none' || end === 'ended') return 'ended';
     if (end === 'unconfirmed' || end === 'unsent') {
@@ -687,9 +798,15 @@ export class ProfilesService {
       else this.#deps.log('conch-desktop: a replaced saved sign-in was not confirmed ended at its server', { ring: true });
       return end;
     }
-    if (!unread) {
+    if (end === 'own') {
       this.#deps.log('conch-desktop: a saved sign-in was deleted without being read again', { ring: true });
       return 'ended';
+    }
+    if (!unread) {
+      if (when === 'decline') this.#deps.log('conch-desktop: a saved sign-in that could not be read again was deleted when keeping was turned off, without telling the server', { ring: true });
+      else if (when === 'sign-out') this.#deps.log('conch-desktop: a saved sign-in that could not be read again was deleted at sign-out without telling the server', { ring: true });
+      else this.#deps.log('conch-desktop: a saved sign-in that could not be read again was deleted with its profile without telling the server', { ring: true });
+      return 'unsent';
     }
     if (when === 'decline') this.#deps.log('conch-desktop: a saved sign-in this run could not read was deleted when keeping was turned off, without telling the server', { ring: true });
     else if (when === 'sign-out') this.#deps.log('conch-desktop: a saved sign-in this run could not read was deleted at sign-out without telling the server', { ring: true });
@@ -881,7 +998,8 @@ export class ProfilesService {
       return null;
     }
     if (matches && !account.guest && (account.lasting || account.operator === 'kept')) {
-      this.#setNotice(null);
+      // A revocation notice stays, as on an empty read.
+      if (this.#notice !== 'revocation-unsent' && this.#notice !== 'revocation-unconfirmed') this.#setNotice(null);
       this.#deps.log('conch-desktop: a saved sign-in was restored', { ring: true });
       return token;
     }
@@ -904,8 +1022,11 @@ export class ProfilesService {
   // takes a profile off the signed-out list.
   async #purge(id: string): Promise<boolean> {
     this.#bumpEpoch(id);
+    const epoch = this.#epochOf(id);
     const r = await within(this.#deps.vault.remove(id), this.#deps.vaultBoundMs ?? VAULT_BOUND_MS);
     if (r.done && r.value.kind === 'removed') {
+      if (this.#epochOf(id) === epoch) this.#knownEntry.set(id, { epoch, digest: null });
+      this.#noteHolds(id, null, epoch);
       this.#signedOut.delete(id);
       this.#unread.delete(id);
       this.#vaultMarks++;
@@ -1037,6 +1158,8 @@ export class ProfilesService {
     if (active !== null && this.#unended.has(active) && (this.#notice === null || this.#notice === 'could-not-verify' || this.#notice === 'server-unreachable')) {
       return 'legacy-not-ended';
     }
+    const owed = active === null ? undefined : this.#owed.get(active);
+    if (owed !== undefined && this.#notice === null) return owed;
     return this.#notice;
   }
 
@@ -1073,6 +1196,7 @@ export class ProfilesService {
       active,
       storage: storageOf(this.#storage),
       keep: this.#keepsSignIn(),
+      declined: this.#declinedNow(),
       keepHelp: keepHelpFor(platform),
       recovery: store.corrupt,
       notice: this.#noticeFor(active),
@@ -1228,6 +1352,7 @@ export class ProfilesService {
     this.#held.delete(id);
     this.#unkept.delete(id);
     this.#unended.delete(id);
+    this.#owed.delete(id);
     await within(revoke, this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
     this.#signedOut.add(id);
     if (!(await this.#purge(id))) return false;
@@ -1336,14 +1461,19 @@ export class ProfilesService {
           // anyway, revoked at its own origin. For an entry this run could not
           // read, the outcome is combined with the one above and the worse is
           // reported: one that still cannot be read is deleted unsent and the
-          // person is told, never reported as ended. Any other entry's is only
-          // logged, so a slow keyring does not hold the sign-out of this
-          // run's own credential.
+          // person is told, never reported as ended. Any other entry's does
+          // not hold up the sign-out of this run's own credential: one that
+          // cannot be read again and is not known to hold only this run's own
+          // shows revocation-unsent when the read answers (issue #3002).
           const unread = this.#unread.has(id);
           const saved = this.#endSaved(profile, !onHold, [loaded, token, held]).then((end) => this.#reportSaved(end, unread, 'sign-out'));
           if (unread) {
             const ending = revoke.catch(() => 'unconfirmed' as const);
             revoke = Promise.all([ending, saved]).then(([window, other]) => worseRevocation(window, other));
+          } else {
+            void saved.then((other) => {
+              if (other === 'unsent') this.#owe(id, 'revocation-unsent');
+            });
           }
         }
         this.#held.delete(id);
@@ -1358,8 +1488,9 @@ export class ProfilesService {
     this.#noteReport(report);
     const outcome = await within(revoke, this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
     const result = outcome.done ? outcome.value : 'unconfirmed';
-    if (result === 'unconfirmed') this.#setNotice('revocation-unconfirmed');
-    else if (result === 'unsent') this.#setNotice('revocation-unsent');
+    // On this profile, even if another was made active meanwhile.
+    if (result === 'unconfirmed') this.#owe(id, 'revocation-unconfirmed');
+    else if (result === 'unsent') this.#owe(id, 'revocation-unsent');
     return result;
   }
 
@@ -1511,7 +1642,9 @@ export class ProfilesService {
           this.#noneKept.delete(id);
           if (this.#switcher.current === current && current.token() === token) {
             this.#signedOut.delete(id);
-            this.#setNotice(null);
+            // The entry this write replaced may already have raised a
+            // revocation notice (issue #3002): it stays.
+            if (this.#notice !== 'revocation-unsent' && this.#notice !== 'revocation-unconfirmed') this.#setNotice(null);
           }
           this.#deps.log('conch-desktop: a sign-in was kept in the keyring', { ring: true });
           return true;
@@ -1635,6 +1768,8 @@ export class ProfilesService {
     const current = this.#switcher.current;
     // The credential whoami is asked about is the one that may be kept.
     const asked = current?.token() ?? null;
+    // A pasted credential: quit leaves it alone, whatever its role.
+    if (asked !== null) this.#pasted.add(digestOf(asked));
     const account = current === null ? null : await current.whoami();
     if (account !== null) return (await this.signedIn(account, asked)) === true;
     // Who it is could not be checked (a timeout, a 5xx): it is not left in
@@ -1648,24 +1783,52 @@ export class ProfilesService {
   // stores, that credential was replaced: it is revoked at the profile's own
   // origin unless it is the one written, the one held for the profile or the
   // one in force (endSaved, issue #2993). That is not waited for.
+  // Issue #3002: whether the write stored is its own answer, even one that
+  // comes after the bound (a write reported failed may still land). The
+  // credential read is kept for it only one more vault bound: a write that
+  // lands later replaced a credential main no longer has, and one that could
+  // not be read (and is not known to hold only this run's own) was never
+  // had. Either way the replaced sign-in may still be live and cannot be
+  // ended from here, so the profile shows revocation-unsent.
   async #put(id: string, token: string): Promise<PutResult | { readonly kind: 'failed' }> {
+    // The app is ending: nothing more is written (a Retry in flight would
+    // otherwise keep a credential quit has revoked).
+    if (this.#closing) return { kind: 'failed' };
     const profile = this.#deps.store.get(id);
-    let stored: (didStore: boolean) => void = () => undefined;
-    const storing = new Promise<boolean>((resolve) => { stored = resolve; });
-    const permit = profile === undefined ? false : this.#permitFor(profile);
-    if (profile !== undefined && permit !== false) {
+    const bound = this.#deps.vaultBoundMs ?? VAULT_BOUND_MS;
+    let settle: (didStore: boolean) => void = () => undefined;
+    const landed = new Promise<boolean>((resolve) => { settle = resolve; });
+    if (profile !== undefined) {
+      const permit = this.#permitFor(profile);
       // Asked only once the write has stored: a write that did not replace
       // the entry ends nothing.
-      const gate = async (): Promise<boolean> => (await storing) && (permit === true || (await permit()));
-      void this.#endSaved(profile, gate, [token, this.#held.get(id) ?? null]).then(async (end) => {
-        if (end === 'unconfirmed' || end === 'unsent' || (end === 'barred' && (await storing))) {
-          this.#deps.log('conch-desktop: a saved sign-in written over was not confirmed ended at its server', { ring: true });
-        }
+      const gate = async (): Promise<boolean> => {
+        const w = await within(landed, bound);
+        return w.done && w.value && (permit === true || (permit !== false && (await permit())));
+      };
+      void this.#endSaved(profile, permit === false ? false : gate, [token, this.#held.get(id) ?? null]).then((end) => {
+        this.#reportReplaced(id, end, landed);
       });
     }
     this.#bumpEpoch(id);
-    const r = await within(this.#deps.vault.put(id, token).catch((): { readonly kind: 'failed' } => ({ kind: 'failed' })), this.#deps.vaultBoundMs ?? VAULT_BOUND_MS);
-    stored(r.done && r.value.kind === 'stored');
+    const epoch = this.#epochOf(id);
+    const written = digestOf(token);
+    // Until its answer says otherwise, the entry may hold it (issue #3019).
+    const marks = this.#mayHold.get(id) ?? new Map<string, { pending: number; stored: boolean }>();
+    const mark = marks.get(written) ?? { pending: 0, stored: false };
+    mark.pending++;
+    marks.set(written, mark);
+    this.#mayHold.set(id, marks);
+    const writing = this.#deps.vault.put(id, token).catch((): { readonly kind: 'failed' } => ({ kind: 'failed' }));
+    void writing.then((answer) => {
+      const didStore = answer.kind === 'stored';
+      if (didStore && this.#epochOf(id) === epoch) this.#knownEntry.set(id, { epoch, digest: written });
+      mark.pending--;
+      if (didStore) this.#noteHolds(id, written, epoch);
+      else if (!mark.stored && mark.pending === 0 && this.#mayHold.get(id)?.get(written) === mark) this.#mayHold.get(id)?.delete(written);
+      settle(didStore);
+    });
+    const r = await within(writing, bound);
     if (r.done && r.value.kind === 'stored') {
       this.#vaultMarks++;
       this.#inVault.set(id, true);
@@ -1676,6 +1839,34 @@ export class ProfilesService {
     // protection wrote nothing, so an unread entry stays unread.
     if (result.kind === 'stored' || result.kind === 'failed') this.#unread.delete(id);
     return result;
+  }
+
+  // reportReplaced says what a write did to the sign-in it replaced, with
+  // one fixed log line (never the credential). Revoked but not confirmed:
+  // logged. Not sent, not read, or barred: once the write's own answer says
+  // it stored, logged, and the profile shows revocation-unsent (issue #3002).
+  #reportReplaced(id: string, end: SavedEnd, landed: Promise<boolean>): void {
+    if (end === 'unconfirmed' || end === 'unsent') {
+      this.#deps.log('conch-desktop: a saved sign-in written over was not confirmed ended at its server', { ring: true });
+      if (end === 'unsent') this.#oweReplaced(id);
+      return;
+    }
+    if (end !== 'sealed' && end !== 'barred') return;
+    void landed.then((didStore) => {
+      if (!didStore) return;
+      this.#deps.log('conch-desktop: a saved sign-in written over was not confirmed ended at its server', { ring: true });
+      this.#oweReplaced(id);
+    });
+  }
+
+  // oweReplaced shows revocation-unsent for a replaced sign-in now, if its
+  // profile is in force, and owes it to the profile as well (PR #3020's
+  // review): whatever takes the one notice slot next in the same call (an
+  // unreachable server, a sign-in the server ended) does not lose it. It
+  // shows again whenever no other notice is up, for the rest of the run.
+  #oweReplaced(id: string): void {
+    this.#owe(id, 'revocation-unsent');
+    if (this.#deps.store.get(id) !== undefined) this.#owed.set(id, 'revocation-unsent');
   }
 
   // retry asks the vault again. If storage is now protected, the credentials
@@ -1737,7 +1928,9 @@ export class ProfilesService {
       this.#setVerdict(verdict);
       if (stateChanged) this.#deps.onNoticeChange?.();
       if (!permits(verdict.state)) {
-        this.#setNotice(null);
+        // A revocation notice raised by this retry's own writes stays
+        // (issue #3002): one under a hold replaced a sign-in unsent.
+        if (this.#notice !== 'revocation-unsent' && this.#notice !== 'revocation-unconfirmed') this.#setNotice(null);
         // Still no answer: a kept sign-in stays kept, and is asked for again.
         if (verdict.state === 'unreachable') this.#noteUnreachable(profile);
         // Check again can discover an unsupported release while the retry is
@@ -1772,9 +1965,53 @@ export class ProfilesService {
     return this.view();
   }
 
-  // close runs the teardown for the app's end.
+  // close runs the teardown for the app's end. A sign-in this run holds that
+  // is kept nowhere (an operator's for this window only, or a member's not
+  // kept, by choice or because storage could not keep it) ends with the app:
+  // minted in this run, its token never left main, so no client can use it
+  // again, and it is revoked at its own profile's origin
+  // (issue #3019). The one in force goes as sign-out's does, after the
+  // sockets close and before the requests are aborted; one held in memory for
+  // another profile, through revokeStored, once the window is gone. A
+  // credential the profile's entry may hold (#mayHold) is kept, and never
+  // revoked here; nor is one that came in pasted (#pasted): another holds
+  // it. From the start of close() no vault write is issued (#closing), so a
+  // Retry in flight cannot keep what is revoked here; a write issued before
+  // it still counts as pending, and its credential as kept. Best effort, and the
+  // wait is one revoke bound however many there are, so an unreachable or
+  // unsupported server does not hold the quit. One fixed log line each,
+  // never the credential.
   async close(): Promise<void> {
     this.#stopRestoreRetry();
-    await this.#switcher.close({ reason: 'quit' });
+    const ending: Promise<'ended' | 'unconfirmed' | 'unsent'>[] = [];
+    const ended = new Set<string>();
+    const end = (id: string, token: string, revoke: () => Promise<'ended' | 'unconfirmed' | 'unsent'>): void => {
+      if (ended.has(token) || this.#mayHoldNow(id, token) || this.#pasted.has(digestOf(token))) return;
+      ended.add(token);
+      ending.push(Promise.resolve().then(revoke).catch(() => 'unsent' as const));
+    };
+    this.#closing = true;
+    await this.#switcher.close({
+      reason: 'quit',
+      afterSockets: (old) => {
+        const token = old.token();
+        if (old.profileId !== null && token !== null) end(old.profileId, token, () => old.signOut());
+        if (this.#windowOnly === old) this.#windowOnly = null;
+      },
+    });
+    // Judged after the window is gone: the one in force is in ended, and a
+    // switch in flight at quit has left its profile's held sign-in here.
+    for (const [id, token] of this.#held) {
+      const origin = this.#deps.store.get(id)?.origin;
+      if (origin !== undefined) end(id, token, () => this.#deps.revokeStored(origin, token));
+    }
+    this.#held.clear();
+    const bound = this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS;
+    const outcomes = await Promise.all(ending.map(async (revoke) => {
+      const r = await within(revoke, bound);
+      return r.done ? r.value : 'unconfirmed' as const;
+    }));
+    // One fixed line each, from the closed revocation vocabulary.
+    for (const revoked of outcomes) this.#deps.log(`conch-desktop: a sign-in not kept was ended at quit: ${revoked}`, { ring: true });
   }
 }

@@ -1,0 +1,14 @@
+#cloud-config
+hostname: bench3013-<conch|fluxer>
+users:
+  - name: bench
+    groups: [sudo]
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    ssh_authorized_keys: ["<public key generated per run>"]
+ssh_pwauth: false
+package_update: true
+packages: [docker.io, docker-compose-v2, sysstat, jq, smem, xvfb, dbus, dbus-x11, gnome-keyring, libsecret-tools, python3-dbus, python3-gi, xdotool, libnss3, libgtk-3-0t64, libasound2t64, libgbm1, libxss1, libnotify4, curl, ca-certificates, sqlite3]
+runcmd:
+  - [usermod, -aG, docker, bench]
+  - [touch, /var/lib/bench3013-ready]
