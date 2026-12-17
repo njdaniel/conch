@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 	"golang.org/x/crypto/openpgp/clearsign" //nolint:staticcheck // Emit test-only APT metadata.
 	"golang.org/x/crypto/openpgp/packet"    //nolint:staticcheck // Generate the fixture's OpenPGP signature at runtime.
 )
@@ -39,7 +39,7 @@ func TestWatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	windows := signedFeed(t, key, schema.UpdatePlatformWindowsX64, now.Add(30*day))
+	windows := signedFeed(t, key, updateschema.UpdatePlatformWindowsX64, now.Add(30*day))
 
 	for _, tc := range []struct {
 		name           string
@@ -80,7 +80,7 @@ func TestWatch(t *testing.T) {
 			paths[linuxPath] = response{status: http.StatusFound}
 		}},
 		{name: "oversized feed", remaining: 30 * day, alert: true, want: "response exceeds", edit: func(_ *testing.T, paths map[string]response) {
-			paths[linuxPath] = response{status: http.StatusOK, body: make([]byte, schema.UpdateFeedMaxBytes+1)}
+			paths[linuxPath] = response{status: http.StatusOK, body: make([]byte, updateschema.UpdateFeedMaxBytes+1)}
 		}},
 		{name: "no APT suite yet", remaining: 30 * day, want: "InRelease: no suite yet"},
 		{name: "APT at 21 days in UTC", remaining: 30 * day, alert: true, want: "InRelease: ALERT expiring, 21 days left", edit: func(t *testing.T, paths map[string]response) {
@@ -115,7 +115,7 @@ func TestWatch(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			linux := signedFeed(t, key, schema.UpdatePlatformLinuxX64, now.Add(tc.remaining))
+			linux := signedFeed(t, key, updateschema.UpdatePlatformLinuxX64, now.Add(tc.remaining))
 			paths := map[string]response{
 				linuxPath: linux[0], linuxPath + ".sigs": linux[1],
 				windowsPath: windows[0], windowsPath + ".sigs": windows[1],
@@ -143,7 +143,7 @@ func TestWatch(t *testing.T) {
 			}))
 			defer host.Close()
 
-			w := watch{client: watchClient(), origin: host.URL, keys: map[string]ed25519.PublicKey{schema.UpdateKeyID(pub): pub}}
+			w := watch{client: watchClient(), origin: host.URL, keys: map[string]ed25519.PublicKey{updateschema.UpdateKeyID(pub): pub}}
 			got, alert := w.check(t.Context(), now)
 			if alert != tc.alert {
 				t.Errorf("alert = %t, want %t", alert, tc.alert)
@@ -161,23 +161,23 @@ func TestWatch(t *testing.T) {
 	}
 }
 
-func signedFeed(t *testing.T, key ed25519.PrivateKey, platform schema.UpdatePlatform, expires time.Time) [2]response {
+func signedFeed(t *testing.T, key ed25519.PrivateKey, platform updateschema.UpdatePlatform, expires time.Time) [2]response {
 	t.Helper()
-	feed, err := json.Marshal(schema.UpdateFeedV1{
-		Type: schema.UpdateFeedTypeFeed, Version: schema.UpdateFeedVersion, Component: schema.UpdateComponentDesktop,
-		Channel: schema.UpdateChannelAlpha, Platform: platform, Releases: []schema.UpdateFeedReleaseV1{},
+	feed, err := json.Marshal(updateschema.UpdateFeedV1{
+		Type: updateschema.UpdateFeedTypeFeed, Version: updateschema.UpdateFeedVersion, Component: updateschema.UpdateComponentDesktop,
+		Channel: updateschema.UpdateChannelAlpha, Platform: platform, Releases: []updateschema.UpdateFeedReleaseV1{},
 		IssuedAt: expires.Add(-30 * day).Format(time.RFC3339), ExpiresAt: expires.Format(time.RFC3339),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig, err := schema.SignUpdateFeed(feed, key)
+	sig, err := updateschema.SignUpdateFeed(feed, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sigs, err := json.Marshal(schema.UpdateFeedSignaturesV1{
-		Type: schema.UpdateFeedSignaturesTypeList, Version: schema.UpdateFeedSignaturesVersion,
-		Signatures: []schema.UpdateFeedSignatureV1{sig},
+	sigs, err := json.Marshal(updateschema.UpdateFeedSignaturesV1{
+		Type: updateschema.UpdateFeedSignaturesTypeList, Version: updateschema.UpdateFeedSignaturesVersion,
+		Signatures: []updateschema.UpdateFeedSignatureV1{sig},
 	})
 	if err != nil {
 		t.Fatal(err)

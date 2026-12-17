@@ -1167,7 +1167,13 @@ jobs:
           if ! git diff --quiet "$base" "$GITHUB_SHA" -- releases/evidence; then
             validator=$(mktemp -d)
             trap 'rm -rf -- "$validator"' EXIT
-            git archive "$base" go.mod pkg/schema scripts/release-evidence | tar -x -C "$validator"
+            # pkg/schema re-exports pkg/updateschema (#3032); a base from
+            # before the split has no such directory.
+            paths=(go.mod pkg/schema scripts/release-evidence)
+            if git cat-file -e "$base:pkg/updateschema" 2>/dev/null; then
+              paths+=(pkg/updateschema)
+            fi
+            git archive "$base" "${paths[@]}" | tar -x -C "$validator"
             (cd "$validator" && GOWORK=off go run ./scripts/release-evidence hygiene "$GITHUB_WORKSPACE" "$base" "$GITHUB_SHA")
           fi
 

@@ -10,7 +10,7 @@ import (
 	"golang.org/x/crypto/chacha20poly1305"
 	"golang.org/x/crypto/scrypt"
 
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 // The encrypted key file (format version 1). The layout is in the package
@@ -66,8 +66,8 @@ type keyFileHeader struct {
 	public ed25519.PublicKey
 }
 
-// keyID is the header's public key's schema.UpdateKeyID.
-func (h keyFileHeader) keyID() string { return schema.UpdateKeyID(h.public) }
+// keyID is the header's public key's updateschema.UpdateKeyID.
+func (h keyFileHeader) keyID() string { return updateschema.UpdateKeyID(h.public) }
 
 // parseKeyFileHeader checks a key file's length, magic, version, KDF and
 // scrypt parameters, and returns its header. It reads no secret and needs no
@@ -92,7 +92,7 @@ func parseKeyFileHeader(data []byte) (keyFileHeader, error) {
 			logN, r, p, keyFileMinLogN, keyFileMaxLogN, keyFileR, keyFileP)
 	}
 	pub := ed25519.PublicKey(bytes.Clone(data[offPublic:keyFileHeaderLen]))
-	if schema.UpdateKeyHasSmallOrder(pub) {
+	if updateschema.UpdateKeyHasSmallOrder(pub) {
 		return keyFileHeader{}, errors.New("key file: its public key is a small-order point")
 	}
 	return keyFileHeader{

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 func publish(ctx context.Context, pages *pagesClient, host, dir string, keys map[string]ed25519.PublicKey, now func() time.Time, out io.Writer) error {
@@ -99,7 +99,7 @@ func verifyLiveTree(ctx context.Context, client *http.Client, host string, feeds
 		if err != nil {
 			return err
 		}
-		verified, err := schema.VerifyAndParseUpdateFeedV1(live.data, sigs.data, keys, channel, platform)
+		verified, err := updateschema.VerifyAndParseUpdateFeedV1(live.data, sigs.data, keys, channel, platform)
 		if err != nil {
 			return fmt.Errorf("%s: invalid live feed: %w", name, err)
 		}
@@ -154,11 +154,11 @@ type hostedFile struct {
 }
 
 func fetchPair(ctx context.Context, client *http.Client, host, name string) (hostedFile, hostedFile, error) {
-	feed, err := fetchFile(ctx, client, host, name, schema.UpdateFeedMaxBytes)
+	feed, err := fetchFile(ctx, client, host, name, updateschema.UpdateFeedMaxBytes)
 	if err != nil {
 		return hostedFile{}, hostedFile{}, err
 	}
-	sigs, err := fetchFile(ctx, client, host, name+signatureSuffix, schema.UpdateFeedSignaturesMaxBytes)
+	sigs, err := fetchFile(ctx, client, host, name+signatureSuffix, updateschema.UpdateFeedSignaturesMaxBytes)
 	return feed, sigs, err
 }
 

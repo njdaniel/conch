@@ -13,7 +13,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 // cmdKeygen is "keygen --name NAME --out DIR" (design §3.9): it creates an
@@ -73,7 +73,7 @@ func cmdKeygen(args []string, e env) error {
 		return errors.New("key generation failed")
 	}
 	defer clear(priv)
-	if schema.UpdateKeyHasSmallOrder(pub) {
+	if updateschema.UpdateKeyHasSmallOrder(pub) {
 		return errors.New("generated a small-order key; run keygen again")
 	}
 	entry, err := keyEntry(*name, priv)
@@ -106,19 +106,19 @@ func cmdKeygen(args []string, e env) error {
 		return err
 	}
 	_, err = fmt.Fprintf(e.con.out, "Created update key %s (%s)\n  public key: %s\n  encrypted private key: %s\n  keys.json entry: %s\n",
-		schema.UpdateKeyID(pub), *name, hex.EncodeToString(pub), keyPath, pubPath)
+		updateschema.UpdateKeyID(pub), *name, hex.EncodeToString(pub), keyPath, pubPath)
 	return err
 }
 
 // keyEntry is the keys.json entry for priv's public half, checked by
-// schema.UpdateKeysV1's own rules (name pattern, key_id, small order).
+// updateschema.UpdateKeysV1's own rules (name pattern, key_id, small order).
 func keyEntry(name string, priv ed25519.PrivateKey) ([]byte, error) {
 	pub, ok := priv.Public().(ed25519.PublicKey)
 	if !ok {
 		return nil, errors.New("not an Ed25519 key")
 	}
-	k := schema.UpdateKeyV1{KeyID: schema.UpdateKeyID(pub), PublicKey: hex.EncodeToString(pub), Name: name}
-	list := schema.UpdateKeysV1{Type: schema.UpdateKeysTypeList, Version: schema.UpdateKeysVersion, Keys: []schema.UpdateKeyV1{k}}
+	k := updateschema.UpdateKeyV1{KeyID: updateschema.UpdateKeyID(pub), PublicKey: hex.EncodeToString(pub), Name: name}
+	list := updateschema.UpdateKeysV1{Type: updateschema.UpdateKeysTypeList, Version: updateschema.UpdateKeysVersion, Keys: []updateschema.UpdateKeyV1{k}}
 	if _, err := list.Keyring(); err != nil {
 		return nil, err
 	}
@@ -168,11 +168,11 @@ func cmdProve(args []string, e env) error {
 	if err != nil {
 		return err
 	}
-	pl := plan{platform: schema.UpdatePlatformLinuxX64}
-	pl.feed = schema.UpdateFeedV1{
-		Type: schema.UpdateFeedTypeFeed, Version: schema.UpdateFeedVersion, Component: schema.UpdateComponentDesktop,
-		Channel: schema.UpdateChannelAlpha, Platform: pl.platform,
-		IssuedAt: proveIssuedAt, ExpiresAt: proveExpiresAt, Releases: []schema.UpdateFeedReleaseV1{},
+	pl := plan{platform: updateschema.UpdatePlatformLinuxX64}
+	pl.feed = updateschema.UpdateFeedV1{
+		Type: updateschema.UpdateFeedTypeFeed, Version: updateschema.UpdateFeedVersion, Component: updateschema.UpdateComponentDesktop,
+		Channel: updateschema.UpdateChannelAlpha, Platform: pl.platform,
+		IssuedAt: proveIssuedAt, ExpiresAt: proveExpiresAt, Releases: []updateschema.UpdateFeedReleaseV1{},
 	}
 	if pl.bytes, err = encodeFeed(pl.feed); err != nil {
 		return err
@@ -189,7 +189,7 @@ func cmdProve(args []string, e env) error {
 	id := files[0].header.keyID()
 	// Verify again under this key alone: the proof is of this key.
 	only := map[string]ed25519.PublicKey{id: trusted[id]}
-	if _, err := schema.VerifyAndParseUpdateFeedV1(pl.bytes, sigs, only, pl.feed.Channel, pl.platform); err != nil {
+	if _, err := updateschema.VerifyAndParseUpdateFeedV1(pl.bytes, sigs, only, pl.feed.Channel, pl.platform); err != nil {
 		return fmt.Errorf("proof failed: %w", err)
 	}
 	if *outDir != "" {

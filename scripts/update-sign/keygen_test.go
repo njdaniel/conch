@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/njdaniel/conch/internal/updatekeys"
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 // TestKeygenThenProve follows the ceremony order (design §3.9) with a
@@ -41,11 +41,11 @@ func TestKeygenThenProve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var k schema.UpdateKeyV1
+	var k updateschema.UpdateKeyV1
 	if err := json.Unmarshal(entry, &k); err != nil {
 		t.Fatal(err)
 	}
-	keysJSON, _ := json.Marshal(schema.UpdateKeysV1{Type: schema.UpdateKeysTypeList, Version: 1, Keys: []schema.UpdateKeyV1{k}})
+	keysJSON, _ := json.Marshal(updateschema.UpdateKeysV1{Type: updateschema.UpdateKeysTypeList, Version: 1, Keys: []updateschema.UpdateKeyV1{k}})
 	trusted, err := updatekeys.Parse(keysJSON)
 	if err != nil || len(trusted) != 1 {
 		t.Fatalf("keygen's entry does not load as keys.json: %v", err)
@@ -74,7 +74,7 @@ func TestKeygenThenProve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	feed, err := schema.VerifyAndParseUpdateFeedV1(feedBytes, sigs, trusted, schema.UpdateChannelAlpha, linux)
+	feed, err := updateschema.VerifyAndParseUpdateFeedV1(feedBytes, sigs, trusted, updateschema.UpdateChannelAlpha, linux)
 	if err != nil {
 		t.Fatal(err)
 	}
