@@ -1,6 +1,6 @@
 # ADR-024: Optional multi-community instances
 
-- **Status:** **Proposed, revision 3 (2026-12-16).** Not accepted.
+- **Status:** **Proposed, revision 4 (2026-12-16).** Not accepted.
   - Revised for the independent technical review (CHANGES REQUESTED) and security review
     (ACCEPTABLE WITH CHANGES) on PR #3022, and again for both rev-2 re-reviews (design
     §6.1).
@@ -103,6 +103,10 @@ branch on role. Any multi-community design must handle that explicitly.
      cheaper, Nick decides D2b.
    - **A revoked shadow is terminal** for its (instance credential, community) pair. It is
      never re-minted by the router or the repair pass, and re-entry needs a new sign-in.
+     The terminal record is kept in the instance database, so a restore or import of the
+     community, which replaces its file, cannot undo it. After a restore or import, only
+     instance credentials issued after it can enter that community. Every earlier one needs a
+     new sign-in there, as a restore requires today.
    - Signing out of the current credential under `/c/X/` revokes only X's shadow. The
      instance route revokes the credential everywhere.
    - Accounts link to community principals by a **pairwise random reference** stored on both
