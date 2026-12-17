@@ -535,6 +535,165 @@ describe('restoring a kept sign-in when the server did not answer at the switch'
     await s.service.close();
   });
 
+  it('sends the saved sign-in to whoami only on supported ticks while whoami is silent', async () => {
+    const { s, a } = await kept({ backoff: RESTORE_BACKOFF_MS });
+    const health = vi.fn<() => Promise<HealthResult>>()
+      .mockResolvedValueOnce({ kind: 'answered', version: 'v1.0.0' })
+      .mockResolvedValue({ kind: 'answered', version: 'v9.9.9' });
+    s.server(ORIGIN_A).health = health;
+    s.server(ORIGIN_A).whoami = 'down';
+    vi.useFakeTimers();
+    await s.service.switchTo(a);
+    const window = s.active();
+    expect(s.service.view()).toMatchObject({ compat: { state: 'supported' }, notice: 'server-unreachable' });
+    expect(s.verified).toEqual([ORIGIN_A]);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(s.service.view().compat.state).toBe('unsupported');
+    expect(s.verified).toEqual([ORIGIN_A]);
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(health).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(health).toHaveBeenCalledTimes(3);
+    expect(s.service.view().compat.state).toBe('unsupported');
+    expect(s.verified).toEqual([ORIGIN_A]);
+    expect(s.revoked).toEqual([]);
+    expect(window.token()).toBeNull();
+
+    health.mockResolvedValue({ kind: 'answered', version: 'v1.0.0' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(health).toHaveBeenCalledTimes(4);
+    expect(s.service.view()).toMatchObject({ compat: { state: 'supported' }, notice: 'server-unreachable' });
+    expect(s.verified).toEqual([ORIGIN_A, ORIGIN_A]);
+    expect(window.token()).toBeNull();
+    expect(s.vault.secrets.get(a)).toBe('tok-a');
+    expect(s.service.restoreRetrying).toBe(true);
+    await s.service.close();
+  });
+
+  it('leaves a saved sign-in unread when the first vault read is from the compatibility poll', async () => {
+    const s = await setup({ classification: { kind: 'sessionOnly', reason: 'no-keyring' }, backoff: RESTORE_BACKOFF_MS });
+    const a = await s.add(ORIGIN_A);
+    // The bound profile and vault entry are from a run with a working keyring.
+    expect(await s.store.bind(a, { id: MEMBER.id, name: MEMBER.name })).toMatchObject({ ok: true });
+    s.vault.secrets.set(a, 'tok-saved');
+    const server = s.server(ORIGIN_A);
+    server.health = 'unsupported';
+    vi.useFakeTimers();
+    await s.service.switchTo(a);
+    const window = s.active();
+    expect(s.service.view()).toMatchObject({ compat: { state: 'unsupported' }, notice: null });
+    expect(s.vault.calls).not.toContain(`get ${a}`);
+
+    server.health = 'up';
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(s.vault.calls).not.toContain(`get ${a}`);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.vault.calls.filter((call) => call === `get ${a}`)).toHaveLength(1);
+    expect(s.service.view()).toMatchObject({ compat: { state: 'supported' }, notice: 'restart-for-keyring', keep: false });
+    expect(s.active()).toBe(window);
+    expect(window.token()).toBeNull();
+    expect(s.verified).toEqual([]);
+    expect(s.service.restoreRetrying).toBe(false);
+
+    // Leave Keep at its storage default. An explicit opt-out deletes the entry.
+    const calls = s.vault.calls.length;
+    window.held = 'tok-member';
+    expect(await s.service.signedIn(MEMBER)).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.vault.calls.slice(calls)).not.toContain(`remove ${a}`);
+    expect(s.vault.calls.slice(calls)).not.toContain(`put ${a}`);
+    expect(s.vault.secrets.get(a)).toBe('tok-saved');
+    expect(s.revoked).toEqual([]);
+    await s.service.close();
+  });
+
+  it('keeps the next 60 s poll due after Check again still finds an unsupported release', async () => {
+    const { s, a } = await kept({ backoff: RESTORE_BACKOFF_MS });
+    const health = vi.fn<() => Promise<HealthResult>>()
+      .mockResolvedValue({ kind: 'answered', version: 'v9.9.9' });
+    s.server(ORIGIN_A).health = health;
+    vi.useFakeTimers();
+    await s.service.switchTo(a);
+    expect(s.service.view().compat.state).toBe('unsupported');
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(health).toHaveBeenCalledTimes(1);
+    expect((await s.service.retry()).compat.state).toBe('unsupported');
+    expect(health).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(health).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(health).toHaveBeenCalledTimes(3);
+    await s.service.close();
+  });
+
+  it('replaces the 5 s retry with a 60 s poll when Check again finds an unsupported release', async () => {
+    const { s, a } = await kept({ backoff: RESTORE_BACKOFF_MS });
+    const health = vi.fn<() => Promise<HealthResult>>()
+      .mockResolvedValueOnce({ kind: 'unreachable' })
+      .mockResolvedValue({ kind: 'answered', version: 'v9.9.9' });
+    s.server(ORIGIN_A).health = health;
+    vi.useFakeTimers();
+    await s.service.switchTo(a);
+    expect(s.service.view().notice).toBe('server-unreachable');
+    expect(vi.getTimerCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(health).toHaveBeenCalledTimes(1);
+    expect((await s.service.retry()).compat.state).toBe('unsupported');
+    expect(health).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(health).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(health).toHaveBeenCalledTimes(3);
+    await s.service.close();
+  });
+
+  it('keeps one poll after Check again during a tick and clears it on profile removal', async () => {
+    const { s, a } = await kept({ backoff: RESTORE_BACKOFF_MS });
+    const unsupported = { kind: 'answered', version: 'v9.9.9' } as const;
+    let answer: (result: HealthResult) => void = () => undefined;
+    const pending = new Promise<HealthResult>((resolve) => { answer = resolve; });
+    const health = vi.fn<() => Promise<HealthResult>>()
+      .mockResolvedValueOnce(unsupported)
+      .mockReturnValueOnce(pending)
+      .mockResolvedValue(unsupported);
+    s.server(ORIGIN_A).health = health;
+    vi.useFakeTimers();
+    await s.service.switchTo(a);
+    expect(s.service.view().compat.state).toBe('unsupported');
+    expect(vi.getTimerCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(health).toHaveBeenCalledTimes(2);
+    expect((await s.service.retry()).compat.state).toBe('unsupported');
+    expect(health).toHaveBeenCalledTimes(2);
+    // While /healthz is pending, its timeout is the only timer.
+    expect(vi.getTimerCount()).toBe(1);
+
+    answer(unsupported);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.service.restoreRetrying).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+
+    expect(await s.service.remove(a)).toBe(true);
+    expect(s.store.get(a)).toBeUndefined();
+    expect(s.service.restoreRetrying).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(health).toHaveBeenCalledTimes(2);
+    // Pin the compatibility hold on removal (ADR-012): nothing is decrypted or sent to a server off the allowlist.
+    expect(s.verified).toEqual([]);
+    expect(s.revoked).toEqual([]);
+    await s.service.close();
+  });
+
   it('stops on sign-out and on quit', async () => {
     for (const end of ['sign-out', 'quit'] as const) {
       const { s, a } = await kept({ backoff: [30, 30] });
