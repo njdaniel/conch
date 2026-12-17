@@ -1,0 +1,44 @@
+{
+  "run": "run 1, 2026-12-17 (UTC 02:26-05:12), issue #3013",
+  "host": {
+    "hypervisor": "QEMU/KVM, libvirt user session (qemu:///session), virt-install 4.1.0, libvirt 10.0.0",
+    "nproc": 16,
+    "note": "shared developer machine running other agents; load1 ranged 5.4-47.0 (median 19.2) during B1 and 8.0-23.5 (median 11.8) during the logged part of B9/B10"
+  },
+  "vm": {
+    "count": 2,
+    "names": ["bench3013-conch", "bench3013-fluxer"],
+    "vcpus": 2,
+    "memory_mib": 4096,
+    "disk": "40 GB qcow2 overlay on the cloud image, virtio, cache=none",
+    "vcpu_pinning": {"bench3013-conch": "host CPUs 12,13", "bench3013-fluxer": "host CPUs 14,15"},
+    "network": "QEMU user-mode (slirp), SSH forwarded to 127.0.0.1 only",
+    "image_url": "https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64.img",
+    "image_sha256": "ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2",
+    "image_verification": "SHA256SUMS signature good (UEC Image Automatic Signing Key, D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81); image hash matches SHA256SUMS",
+    "os": "Ubuntu 24.04.5 LTS, kernel 6.8.0-155-generic",
+    "docker": "29.1.3 (Ubuntu docker.io), Compose 2.40.3 (docker-compose-v2), same packages on both VMs",
+    "disabled_on_both": "unattended-upgrades, apt-daily timers, snapd, motd-news, fwupd-refresh"
+  },
+  "conch": {
+    "commit": "76d302e53adca66ce0cb99887865f9a0d2cd6b40 (origin/main)",
+    "version_stamp": "v0.1.0-bench.3013 (stamped into conchd; added to the desktop's development compat list at build time only, not committed)",
+    "conchd_build": "CGO_ENABLED=0 go build -tags conchweb -trimpath -ldflags '-s -w -X main.version=v0.1.0-bench.3013' (as release.yml), go1.25.0",
+    "conchd_sha256": "d5fca449b829f2172daa6668cabd158c099228aacae0a8e0afd0c971bfa21651",
+    "desktop": "make desktop-build at the same commit, development build 0.0.0-dev+76d302e5, Electron 44.10.0, no voice helper",
+    "caddy": "v2.11.9 from Caddy's apt repository, tls internal",
+    "livekit": "livekit/livekit-server:v1.13.7@sha256:6fd3b7088874c4d119160dd688798dfec852bc014786d392caad15f6f63912a3"
+  },
+  "fluxer": {
+    "source_pin_in_report": "73f52a332d410bdb102bb266075560c2af54d987",
+    "server_release": "fluxer-release@2026.1217.10828 (docs: self-hosters run a release)",
+    "image": "ghcr.io/fluxerapp/fluxer:2026.1217.10828",
+    "image_digest": "sha256:d9d3f9527ba9a27a510f7bebd1a23e0bfeb2a51d6d63996369db11ce4e558ec2",
+    "compose_yaml_sha256": "5428fc0c66a0c1a4b0e37b0fb722fefcdbc7bf6f41cf1d0287aa8ad01f427180",
+    "fluxer_env_sha256": "875f69bb9d61d90f5687c5b1d25ed4c7d2ebe96d1b7f5169e061b5807df33595",
+    "desktop": "Fluxer-2026.1213.22759-linux-x64.tar.gz (stable 'latest' tar_gz link, 2026-12-17), Electron 44.10.0, run with --fluxer-disable-module-updates --fluxer-disable-update-check",
+    "desktop_tarball_sha256": "dc2c451978328899e2f2cf860424e0a91e6a834d2a31b2f8f3de30f9a18f015b",
+    "extra_package": "libpipewire-0.3-0t64 (the tarball's native audio module needs it; without it the app hangs at start)"
+  },
+  "tools": "Python 3 (VM system), Node 24.21.0, @playwright/test 1.61.0 over Chromium's DevTools port, dbus-daemon, gnome-keyring-daemon, Xvfb, xdotool"
+}
