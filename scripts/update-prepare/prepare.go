@@ -161,13 +161,22 @@ func downloadRelease(gh runner, b *bundle, tag string) (map[string][]byte, error
 }
 
 // attestationArgs is the one gh attestation verify invocation: the
-// repository, the signer workflow and the tag's ref are all pinned.
+// repository, the signer workflow and the tag's ref are all pinned, and an
+// attestation made on a self-hosted runner is refused (release.yml uses
+// GitHub-hosted runners only).
 func attestationArgs(path, tag string) []string {
 	return []string{"attestation", "verify", path,
 		"--repo", releaseRepo,
 		"--signer-workflow", signerWorkflow,
 		"--source-ref", "refs/tags/" + tag,
+		"--deny-self-hosted-runners",
 		"--format", "json"}
+}
+
+// signerURI is the exact certificate build signer URI of a release.yml run
+// for tag.
+func signerURI(tag string) string {
+	return "https://github.com/" + signerWorkflow + "@refs/tags/" + tag
 }
 
 // verifyAttestation runs gh attestation verify with pinned flags and then
@@ -186,17 +195,34 @@ func verifyAttestation(gh runner, tag, path, name, sum string) error {
 					Digest map[string]string `json:"digest"`
 				} `json:"subject"`
 			} `json:"statement"`
+			Signature struct {
+				Certificate struct {
+					BuildSignerURI string `json:"buildSignerURI"`
+				} `json:"certificate"`
+			} `json:"signature"`
 		} `json:"verificationResult"`
 	}
 	if err := json.Unmarshal(data, &results); err != nil {
 		return fmt.Errorf("attestation of %s for %s: gh returned invalid JSON: %w", name, tag, err)
 	}
+	// gh matches --signer-workflow as an unanchored prefix, so a workflow
+	// named release.yml-other.yml would pass it; the certificate's signer
+	// URI is compared exactly, workflow path and tag ref together.
+	signer := signerURI(tag)
+	matched := false
 	for _, r := range results {
 		for _, s := range r.VerificationResult.Statement.Subject {
-			if s.Name == name && s.Digest["sha256"] == sum {
+			if s.Name != name || s.Digest["sha256"] != sum {
+				continue
+			}
+			matched = true
+			if r.VerificationResult.Signature.Certificate.BuildSignerURI == signer {
 				return nil
 			}
 		}
+	}
+	if matched {
+		return fmt.Errorf("attestation of %s for %s: not signed by %s", name, tag, signer)
 	}
 	return fmt.Errorf("attestation of %s for %s: no verified subject has its name and SHA-256 %s", name, tag, sum)
 }

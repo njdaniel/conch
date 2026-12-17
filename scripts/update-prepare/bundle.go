@@ -41,6 +41,10 @@ type bundle struct {
 	created bool
 }
 
+// beforeOpenRoot, nil outside tests, runs between checking --out and opening
+// it, so a test can swap --out in that window.
+var beforeOpenRoot func(out string)
+
 // openBundle accepts an --out that does not exist yet (its parent must) or
 // is an existing empty directory, and refuses a symlink, a non-directory and
 // a non-empty directory.
@@ -57,12 +61,21 @@ func openBundle(out string) (*bundle, error) {
 			return nil, fmt.Errorf("--out %s: %w", out, err)
 		}
 		b.created = true
+		// Record the directory just made, so the SameFile check below
+		// refuses one swapped in (a symlink, say) before it is opened.
+		if info, err = os.Lstat(abs); err != nil || !info.IsDir() {
+			b.removeCreated()
+			return nil, fmt.Errorf("--out %s changed while it was being created", out)
+		}
 	case err != nil:
 		return nil, fmt.Errorf("--out %s: %w", out, err)
 	case info.Mode()&fs.ModeSymlink != 0:
 		return nil, fmt.Errorf("--out %s is a symlink; give a real directory", out)
 	case !info.IsDir():
 		return nil, fmt.Errorf("--out %s exists and is not a directory", out)
+	}
+	if beforeOpenRoot != nil {
+		beforeOpenRoot(abs)
 	}
 	if b.root, err = os.OpenRoot(abs); err != nil {
 		b.removeCreated()
@@ -80,19 +93,17 @@ func openBundle(out string) (*bundle, error) {
 	return b, nil
 }
 
-// checkEmptyAndSame requires the opened root to be empty and, when --out
-// existed, to be the directory that was checked (not one swapped in since).
+// checkEmptyAndSame requires the opened root to be empty and to be the
+// directory that was checked or created (not one swapped in since).
 func (b *bundle) checkEmptyAndSame(checked fs.FileInfo) error {
 	dir, err := b.root.Open(".")
 	if err != nil {
 		return fmt.Errorf("--out %s: %w", b.out, err)
 	}
 	defer func() { _ = dir.Close() }()
-	if checked != nil {
-		opened, err := dir.Stat()
-		if err != nil || !os.SameFile(checked, opened) {
-			return fmt.Errorf("--out %s changed while it was being opened", b.out)
-		}
+	opened, err := dir.Stat()
+	if err != nil || !os.SameFile(checked, opened) {
+		return fmt.Errorf("--out %s changed while it was being opened", b.out)
 	}
 	if names, err := dir.Readdirnames(1); len(names) > 0 || (err != nil && !errors.Is(err, io.EOF)) {
 		return fmt.Errorf("--out %s exists and is not empty; give an empty or new directory", b.out)

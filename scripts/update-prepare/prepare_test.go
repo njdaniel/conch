@@ -328,6 +328,11 @@ func TestPrepareRefuses(t *testing.T) {
 		{name: "manifest not attested", mode: "unattested-update-manifest.json", want: "attestation of update-manifest.json"},
 		{name: "evidence not attested", mode: "unattested-release-evidence.json", want: "attestation of release-evidence.json"},
 		{name: "attested subject is another file", mode: "wrong-subject", want: "no verified subject has its name and SHA-256"},
+		{name: "attested subject has another digest", mode: "wrong-digest", want: "attestation of checksums.txt for " + fixtureTag + ": no verified subject has its name and SHA-256"},
+		{name: "signer workflow path with a suffix", mode: "suffixed-workflow", want: "attestation of checksums.txt for " + fixtureTag +
+			": not signed by https://github.com/njdaniel/conch/.github/workflows/release.yml@refs/tags/" + fixtureTag},
+		{name: "signer URI for another tag", mode: "signer-other-ref", want: "not signed by https://github.com/njdaniel/conch/.github/workflows/release.yml@refs/tags/" + fixtureTag},
+		{name: "no signer URI", mode: "no-signer", want: "attestation of checksums.txt for " + fixtureTag + ": not signed by"},
 		{name: "downloaded bytes differ from the attested ones", mode: "tamper-download", want: "attestation of update-manifest.json"},
 
 		{name: "extra file in the download", mode: "extra-file", want: "the release download holds checksums.txt, conchd_v0.1.0-alpha.33_linux_amd64, release-evidence.json, update-manifest.json"},
@@ -471,7 +476,10 @@ func TestPrepareOutDir(t *testing.T) {
 		name  string
 		setup func(t *testing.T, out string) // nil: --out does not exist
 		mode  string
-		want  string // "" succeeds
+		// swap replaces the --out this run created with a symlink to
+		// another empty directory, between creating and opening it.
+		swap bool
+		want string // "" succeeds
 	}{
 		{name: "new directory"},
 		{name: "existing empty directory", setup: func(t *testing.T, out string) { mkdir(t, out) }},
@@ -488,6 +496,7 @@ func TestPrepareOutDir(t *testing.T) {
 		}, want: "is a symlink"},
 		{name: "a file", setup: func(t *testing.T, out string) { writeFile(t, out, "x") }, want: "exists and is not a directory"},
 		{name: "missing parent", setup: func(t *testing.T, out string) {}, want: "no such file or directory"},
+		{name: "created --out swapped for a symlink before it is opened", swap: true, want: "changed while it was being opened"},
 		{name: "existing empty directory after a refusal", setup: func(t *testing.T, out string) { mkdir(t, out) }, mode: "draft", want: "is a draft"},
 	}
 	for _, tc := range tests {
@@ -499,6 +508,27 @@ func TestPrepareOutDir(t *testing.T) {
 			}
 			if tc.setup != nil {
 				tc.setup(t, out)
+			}
+			if tc.swap {
+				elsewhere := filepath.Join(h.dir, "elsewhere")
+				mkdir(t, elsewhere)
+				beforeOpenRoot = func(abs string) {
+					if err := os.Remove(abs); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(elsewhere, abs); err != nil {
+						t.Fatal(err)
+					}
+				}
+				t.Cleanup(func() { beforeOpenRoot = nil })
+				err := h.run(t, fixtureTag, "alpha", "--out", out)
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("error %v, want %q", err, tc.want)
+				}
+				if names, _ := os.ReadDir(elsewhere); len(names) != 0 {
+					t.Fatalf("the bundle was written through the swapped symlink: %v", names)
+				}
+				return
 			}
 			before := tree(t, h.dir)
 			err := h.run(t, fixtureTag, "alpha", "--out", out)
@@ -695,7 +725,7 @@ func TestGhCallsArePinnedAndSecretFree(t *testing.T) {
 	for _, name := range []string{checksumsFile, evidenceFile, manifestFile} {
 		want = append(want, "attestation verify "+filepath.Join(staged, name)+
 			" --repo njdaniel/conch --signer-workflow njdaniel/conch/.github/workflows/release.yml"+
-			" --source-ref refs/tags/"+fixtureTag+" --format json")
+			" --source-ref refs/tags/"+fixtureTag+" --deny-self-hosted-runners --format json")
 	}
 	calls := h.ghCalls(t)
 	if !slices.Equal(calls, want) {

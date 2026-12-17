@@ -60,8 +60,9 @@ case "$1 $2" in
         [[ $mode != wrong-ref ]] || ref=refs/heads/main
         file=$3 name=${3##*/}
         [[ $mode != "unattested-$name" ]]
-        if ! [[ $# = 11 && $4 = --repo && $5 = njdaniel/conch && $6 = --signer-workflow &&
-            $7 = "$signer" && $8 = --source-ref && $9 = "$ref" && ${10} = --format && ${11} = json ]]; then
+        if ! [[ $# = 12 && $4 = --repo && $5 = njdaniel/conch && $6 = --signer-workflow &&
+            $7 = "$signer" && $8 = --source-ref && $9 = "$ref" && ${10} = --deny-self-hosted-runners &&
+            ${11} = --format && ${12} = json ]]; then
             echo 'X Verification failed: no attestation matched the signer workflow and source ref' >&2
             exit 1
         fi
@@ -70,9 +71,18 @@ case "$1 $2" in
             exit 1
         fi
         sum=$(sha256sum <"$file")
+        sum=${sum%% *}
+        uri=https://github.com/$signer@$ref
         [[ $mode != wrong-subject ]] || name=another-file
-        printf '[{"verificationResult":{"statement":{"subject":[{"name":"%s","digest":{"sha256":"%s"}}]}}}]\n' \
-            "$name" "${sum%% *}"
+        # The subject names the file but carries another digest.
+        [[ $mode != wrong-digest ]] || sum=$(printf '0%.0s' {1..64})
+        # gh's --signer-workflow is a prefix match: a workflow whose path
+        # only starts with release.yml passes it.
+        [[ $mode != suffixed-workflow ]] || uri=https://github.com/njdaniel/conch/.github/workflows/release.yml-x.yml@$ref
+        [[ $mode != signer-other-ref ]] || uri=https://github.com/$signer@refs/tags/v0.1.0-alpha.1
+        [[ $mode != no-signer ]] || uri=
+        printf '[{"verificationResult":{"statement":{"subject":[{"name":"%s","digest":{"sha256":"%s"}}]},' "$name" "$sum"
+        printf '"signature":{"certificate":{"buildSignerURI":"%s","runnerEnvironment":"github-hosted"}}}}]\n' "$uri"
         ;;
     *) printf 'unexpected gh fixture call: %s\n' "$*" >&2; exit 9 ;;
 esac
