@@ -1,0 +1,490 @@
+{
+  "product": "conch",
+  "started_utc": "2026-12-17T04:35:12.413Z",
+  "switch_retries": [
+    0
+  ],
+  "setup_ms": 27618,
+  "vault_after_setup": 10,
+  "b9_restore": [
+    {
+      "rep": 0,
+      "first_window_ms": 692,
+      "restored": 10,
+      "all_visited_ms": 13139,
+      "per": [
+        {
+          "server": 0,
+          "signedIn": true,
+          "switchMs": 1254
+        },
+        {
+          "server": 1,
+          "signedIn": true,
+          "switchMs": 1251
+        },
+        {
+          "server": 2,
+          "signedIn": true,
+          "switchMs": 1244
+        },
+        {
+          "server": 3,
+          "signedIn": true,
+          "switchMs": 1192
+        },
+        {
+          "server": 4,
+          "signedIn": true,
+          "switchMs": 1272
+        },
+        {
+          "server": 5,
+          "signedIn": true,
+          "switchMs": 1213
+        },
+        {
+          "server": 6,
+          "signedIn": true,
+          "switchMs": 1305
+        },
+        {
+          "server": 7,
+          "signedIn": true,
+          "switchMs": 1248
+        },
+        {
+          "server": 8,
+          "signedIn": true,
+          "switchMs": 1183
+        },
+        {
+          "server": 9,
+          "signedIn": true,
+          "switchMs": 1283
+        }
+      ]
+    },
+    {
+      "rep": 1,
+      "first_window_ms": 752,
+      "restored": 10,
+      "all_visited_ms": 13197,
+      "per": [
+        {
+          "server": 0,
+          "signedIn": true,
+          "switchMs": 1205
+        },
+        {
+          "server": 1,
+          "signedIn": true,
+          "switchMs": 1272
+        },
+        {
+          "server": 2,
+          "signedIn": true,
+          "switchMs": 1226
+        },
+        {
+          "server": 3,
+          "signedIn": true,
+          "switchMs": 1250
+        },
+        {
+          "server": 4,
+          "signedIn": true,
+          "switchMs": 1243
+        },
+        {
+          "server": 5,
+          "signedIn": true,
+          "switchMs": 1189
+        },
+        {
+          "server": 6,
+          "signedIn": true,
+          "switchMs": 1310
+        },
+        {
+          "server": 7,
+          "signedIn": true,
+          "switchMs": 1211
+        },
+        {
+          "server": 8,
+          "signedIn": true,
+          "switchMs": 1209
+        },
+        {
+          "server": 9,
+          "signedIn": true,
+          "switchMs": 1330
+        }
+      ]
+    },
+    {
+      "rep": 2,
+      "first_window_ms": 681,
+      "restored": 10,
+      "all_visited_ms": 12976,
+      "per": [
+        {
+          "server": 0,
+          "signedIn": true,
+          "switchMs": 1248
+        },
+        {
+          "server": 1,
+          "signedIn": true,
+          "switchMs": 1181
+        },
+        {
+          "server": 2,
+          "signedIn": true,
+          "switchMs": 1281
+        },
+        {
+          "server": 3,
+          "signedIn": true,
+          "switchMs": 1228
+        },
+        {
+          "server": 4,
+          "signedIn": true,
+          "switchMs": 1238
+        },
+        {
+          "server": 5,
+          "signedIn": true,
+          "switchMs": 1228
+        },
+        {
+          "server": 6,
+          "signedIn": true,
+          "switchMs": 1253
+        },
+        {
+          "server": 7,
+          "signedIn": true,
+          "switchMs": 1227
+        },
+        {
+          "server": 8,
+          "signedIn": true,
+          "switchMs": 1193
+        },
+        {
+          "server": 9,
+          "signedIn": true,
+          "switchMs": 1219
+        }
+      ]
+    },
+    {
+      "rep": 3,
+      "first_window_ms": 683,
+      "restored": 10,
+      "all_visited_ms": 13014,
+      "per": [
+        {
+          "server": 0,
+          "signedIn": true,
+          "switchMs": 1214
+        },
+        {
+          "server": 1,
+          "signedIn": true,
+          "switchMs": 1229
+        },
+        {
+          "server": 2,
+          "signedIn": true,
+          "switchMs": 1263
+        },
+        {
+          "server": 3,
+          "signedIn": true,
+          "switchMs": 1220
+        },
+        {
+          "server": 4,
+          "signedIn": true,
+          "switchMs": 1222
+        },
+        {
+          "server": 5,
+          "signedIn": true,
+          "switchMs": 1335
+        },
+        {
+          "server": 6,
+          "signedIn": true,
+          "switchMs": 1150
+        },
+        {
+          "server": 7,
+          "signedIn": true,
+          "switchMs": 1250
+        },
+        {
+          "server": 8,
+          "signedIn": true,
+          "switchMs": 1249
+        },
+        {
+          "server": 9,
+          "signedIn": true,
+          "switchMs": 1198
+        }
+      ]
+    },
+    {
+      "rep": 4,
+      "first_window_ms": 670,
+      "restored": 10,
+      "all_visited_ms": 13086,
+      "per": [
+        {
+          "server": 0,
+          "signedIn": true,
+          "switchMs": 1246
+        },
+        {
+          "server": 1,
+          "signedIn": true,
+          "switchMs": 1264
+        },
+        {
+          "server": 2,
+          "signedIn": true,
+          "switchMs": 1307
+        },
+        {
+          "server": 3,
+          "signedIn": true,
+          "switchMs": 1205
+        },
+        {
+          "server": 4,
+          "signedIn": true,
+          "switchMs": 1174
+        },
+        {
+          "server": 5,
+          "signedIn": true,
+          "switchMs": 1258
+        },
+        {
+          "server": 6,
+          "signedIn": true,
+          "switchMs": 1231
+        },
+        {
+          "server": 7,
+          "signedIn": true,
+          "switchMs": 1231
+        },
+        {
+          "server": 8,
+          "signedIn": true,
+          "switchMs": 1239
+        },
+        {
+          "server": 9,
+          "signedIn": true,
+          "switchMs": 1260
+        }
+      ]
+    }
+  ],
+  "b9_switch_ms": {
+    "samples": [
+      1193,
+      1277,
+      1233,
+      1230,
+      1297,
+      1170,
+      1229,
+      1234,
+      1257,
+      1212,
+      1315,
+      1227,
+      1187,
+      1341,
+      1183,
+      1219,
+      1265,
+      1204,
+      1245,
+      1285
+    ],
+    "median": 1230,
+    "p95": 1315
+  },
+  "b9_unmap": "ok",
+  "b9_visibility_after_unmap": "visible",
+  "b9_notifications": {
+    "per_server": [
+      {
+        "server": 0,
+        "active": true,
+        "post_status": 201,
+        "notifications": 0
+      },
+      {
+        "server": 1,
+        "active": false,
+        "post_status": 201,
+        "notifications": 0
+      },
+      {
+        "server": 2,
+        "active": false,
+        "post_status": 201,
+        "notifications": 0
+      },
+      {
+        "server": 3,
+        "active": false,
+        "post_status": 201,
+        "notifications": 0
+      },
+      {
+        "server": 4,
+        "active": false,
+        "post_status": 201,
+        "notifications": 0
+      },
+      {
+        "server": 5,
+        "active": false,
+        "post_status": 201,
+        "notifications": 0
+      },
+      {
+        "server": 6,
+        "active": false,
+        "post_status": 201,
+        "notifications": 0
+      },
+      {
+        "server": 7,
+        "active": false,
+        "post_status": 201,
+        "notifications": 0
+      },
+      {
+        "server": 8,
+        "active": false,
+        "post_status": 201,
+        "notifications": 0
+      },
+      {
+        "server": 9,
+        "active": false,
+        "post_status": 201,
+        "notifications": 0
+      }
+    ],
+    "total_notify_calls": 0,
+    "open_tcp_to_bench_ports": "6"
+  },
+  "b9_leak": [
+    {
+      "server": 0,
+      "own_tag_shown": true,
+      "foreign_tags": []
+    },
+    {
+      "server": 1,
+      "own_tag_shown": true,
+      "foreign_tags": []
+    },
+    {
+      "server": 2,
+      "own_tag_shown": true,
+      "foreign_tags": []
+    },
+    {
+      "server": 3,
+      "own_tag_shown": true,
+      "foreign_tags": []
+    },
+    {
+      "server": 4,
+      "own_tag_shown": true,
+      "foreign_tags": []
+    },
+    {
+      "server": 5,
+      "own_tag_shown": true,
+      "foreign_tags": []
+    },
+    {
+      "server": 6,
+      "own_tag_shown": true,
+      "foreign_tags": []
+    },
+    {
+      "server": 7,
+      "own_tag_shown": true,
+      "foreign_tags": []
+    },
+    {
+      "server": 8,
+      "own_tag_shown": true,
+      "foreign_tags": []
+    },
+    {
+      "server": 9,
+      "own_tag_shown": true,
+      "foreign_tags": []
+    }
+  ],
+  "b10": [
+    {
+      "scenario": "locked-at-start",
+      "vault_before": 10,
+      "vault_during": 10,
+      "vault_after_quit": 10,
+      "vault_after_relaunch": 10,
+      "restored_after_relaunch": 10,
+      "banner_during": "127.0.0.1:8110\nbench9\nsign-in kept until the app closes\nConch couldn’t restore your saved sign-in. Quit Conch, unlock your keyring, and reopen Conch.\nDesktop app",
+      "pass": true
+    },
+    {
+      "scenario": "absent-at-start",
+      "vault_before": 10,
+      "vault_during": 10,
+      "vault_after_quit": 10,
+      "vault_after_relaunch": 10,
+      "restored_after_relaunch": 10,
+      "banner_during": "127.0.0.1:8110\nbench9\nsign-in kept until the app closes\nConch couldn’t restore your saved sign-in. Quit Conch, unlock your keyring, and reopen Conch.\nDesktop app",
+      "pass": true
+    },
+    {
+      "scenario": "locked-mid-session",
+      "vault_before": 10,
+      "vault_during": 10,
+      "vault_after_quit": 10,
+      "vault_after_relaunch": 10,
+      "restored_after_relaunch": 10,
+      "banner_during": "127.0.0.1:8104\nbench3\nDesktop app",
+      "pass": true
+    },
+    {
+      "scenario": "restarted-mid-session",
+      "vault_before": 10,
+      "vault_during": 10,
+      "vault_after_quit": 10,
+      "vault_after_relaunch": 10,
+      "restored_after_relaunch": 10,
+      "banner_during": "127.0.0.1:8109\nbench8\nDesktop app",
+      "pass": true
+    }
+  ],
+  "finished_utc": "2026-12-17T04:48:53.929Z"
+}
