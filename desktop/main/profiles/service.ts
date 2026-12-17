@@ -48,6 +48,7 @@ import type { OperationId } from '../../../web/src/platform/operations.ts';
 import { parseServerAddress } from '../api/origin.ts';
 import { judge, permits, REQUIRED_FAMILIES, type CompatPolicy, type HealthResult, type Verdict } from '../compat.ts';
 import type { Classification, GetResult, PutResult, SessionOnlyReason, Vault } from '../vault/vault.ts';
+import type { BadgePoll, BadgeView, CountsAnswer } from './badges.ts';
 import type { TeardownHooks } from './hooks.ts';
 import { MAX_PROFILES, type Principal, type Profile, type ProfileStore } from './store.ts';
 import { Switcher, type Account, type Activation, type OpenSpec, type RestoreTarget, type SwitchReport } from './switch.ts';
@@ -144,6 +145,15 @@ export interface ProfilesDeps {
   // recheck), so the update notice can say again which release matches it
   // (issue #2905). Nothing is fetched for it.
   readonly onCompatChange?: () => void;
+  // The badges of servers not in force (issue #2727, badges.ts): the reads
+  // of one poll, with the credential this service hands it for that call
+  // only; the poller's state for a profile, for the view; and the profile
+  // that became the one in force, whose badge goes at once. Absent: no
+  // badges. The signal, when given, aborts the reads of a poll no longer
+  // wanted.
+  readonly readCounts?: (origin: string, token: string, viewer: number, signal?: AbortSignal) => Promise<CountsAnswer>;
+  readonly badgeOf?: (id: string) => BadgeView | null;
+  readonly onActivated?: (id: string | null) => void;
   readonly stepBoundMs?: number;
   readonly vaultBoundMs?: number;
   readonly revokeBoundMs?: number;
@@ -318,6 +328,23 @@ export class ProfilesService {
   #checking: Promise<void> | null = null;
   // Counts the puts and purges that set #inVault themselves.
   #vaultMarks = 0;
+  // The badge poll of issue #2727. members: the profiles whose sign-in main
+  // has seen this run to be a member's of the account the profile is bound
+  // to (whoami at a restore, or a member's sign-in in its window). Only these
+  // may be polled: a kept operator's sign-in is never asked anything in the
+  // background, not even whoami, which would renew its idle bound (ADR-012).
+  // badgeChecked: those whose release passed the poll's own compatibility
+  // check since they were last in force (whoami is asked at every poll).
+  // badgeBarred: those the release check refused (not polled again until
+  // they are in force once more).
+  // badgeEnded: those whose server ended the sign-in at a poll (401): purged,
+  // and the rail says Signed out. badgeEpoch counts each profile's
+  // activations, so that a poll that began before one applies nothing.
+  readonly #members = new Set<string>();
+  readonly #badgeChecked = new Set<string>();
+  readonly #badgeBarred = new Set<string>();
+  readonly #badgeEnded = new Set<string>();
+  readonly #badgeEpoch = new Map<string, number>();
 
   constructor(deps: ProfilesDeps) {
     this.#deps = deps;
@@ -510,6 +537,10 @@ export class ProfilesService {
     this.#setVerdict(null);
     this.#invalid = null;
     this.#unreachable = null;
+    // Its badge goes at once and its live client takes over; whatever a poll
+    // learned of it is asked again once it is left (issue #2727).
+    if (profile !== null) this.#forgetBadge(profile.id);
+    this.#deps.onActivated?.(profile?.id ?? null);
     if (profile === null) return null;
     // The server's release first. A server that is not on the allowlist (or
     // did not say) gets no automatic sign-in: its stored credential is not
@@ -998,6 +1029,8 @@ export class ProfilesService {
       return null;
     }
     if (matches && !account.guest && (account.lasting || account.operator === 'kept')) {
+      if (account.lasting) this.#members.add(profile.id);
+      else this.#members.delete(profile.id);
       // A revocation notice stays, as on an empty read.
       if (this.#notice !== 'revocation-unsent' && this.#notice !== 'revocation-unconfirmed') this.#setNotice(null);
       this.#deps.log('conch-desktop: a saved sign-in was restored', { ring: true });
@@ -1042,6 +1075,7 @@ export class ProfilesService {
   // local copies only when the active profile's account was revoked.
   async #purgeRevoked(id: string, principal: number, generation: number): Promise<void> {
     if (!this.#switcher.isCurrent(generation) || this.#deps.store.get(id)?.principal?.id !== principal) return;
+    this.#members.delete(id);
     this.#held.delete(id);
     this.#unkept.delete(id);
     this.#noneKept.add(id);
@@ -1050,6 +1084,10 @@ export class ProfilesService {
   }
 
   #profileView(p: Profile, active: string | null): ProfileView {
+    // An inactive server's badge (issue #2727): exactly { unread, decisions },
+    // made here afresh, so nothing else a poll saw can ride along. The one in
+    // force has none: its own client shows its counts.
+    const counts = p.id === active ? null : (this.#deps.badgeOf?.(p.id)?.counts ?? null);
     return {
       id: p.id,
       label: p.label,
@@ -1058,6 +1096,7 @@ export class ProfilesService {
       account: p.principal === null ? null : p.principal.name,
       active: p.id === active,
       signIn: this.#signInOf(p.id, active),
+      ...(counts === null ? {} : { badges: { unread: counts.unread, decisions: Math.max(0, Math.trunc(counts.decisions)) } }),
     };
   }
 
@@ -1075,6 +1114,10 @@ export class ProfilesService {
       if (this.#verdict?.state === 'unreachable') return 'unreachable';
       if (current.token() === null && this.#unreachable !== null && this.#unreachable === this.#activationGeneration) return 'unreachable';
       if (this.windowOnlyOperator()) return 'window-only';
+    } else if (id !== active) {
+      // What the badge poll found of a server not in force (issue #2727).
+      if (this.#badgeEnded.has(id)) return 'ended';
+      if (this.#deps.badgeOf?.(id)?.unreachable === true) return 'unreachable';
     }
     if (this.#held.has(id)) return 'this-run';
     if (this.#inVault.get(id) === true && !this.#signedOut.has(id) && !this.#sweeping.has(id) && !this.#unended.has(id)) return 'kept';
@@ -1113,6 +1156,130 @@ export class ProfilesService {
         if (r.done && this.#vaultMarks === marks && store.get(id) !== undefined) this.#inVault.set(id, r.value);
       }),
     );
+  }
+
+  // badgeTargets is every profile the badge poll may ask about now (issue
+  // #2727): not the one in force, bound to an account, with a member's
+  // sign-in main has seen this run (kept in the vault or held for this run),
+  // not signed out, not ended by a poll, not refused by the poll's check, and
+  // not an entry the sweep of #2217 is ending or could not confirm ended.
+  // Operators, guests and window-only sign-ins are never members here.
+  // Nothing is read or asked to answer it.
+  badgeTargets(): readonly string[] {
+    const { store } = this.#deps;
+    if (store.corrupt || this.#deps.readCounts === undefined) return [];
+    return store.list().filter((p) => this.#badgeEligible(p.id)).map((p) => p.id);
+  }
+
+  #badgeEligible(id: string): boolean {
+    const profile = this.#deps.store.get(id);
+    if (profile === undefined || profile.principal === null) return false;
+    if (this.#switcher.current?.profileId === id) return false;
+    if (!this.#members.has(id) || this.#signedOut.has(id) || this.#noneKept.has(id)) return false;
+    if (this.#badgeBarred.has(id) || this.#badgeEnded.has(id) || this.#sweeping.has(id) || this.#unended.has(id)) return false;
+    return this.#held.has(id) || this.#inVault.get(id) !== false;
+  }
+
+  // forgetBadge drops what the badge poll learned of a profile: it becomes
+  // the one in force, or is removed. A poll still out applies nothing.
+  #forgetBadge(id: string): void {
+    this.#badgeChecked.delete(id);
+    this.#badgeBarred.delete(id);
+    this.#badgeEnded.delete(id);
+    this.#badgeEpoch.set(id, (this.#badgeEpoch.get(id) ?? 0) + 1);
+  }
+
+  // badgePoll is one poll of an inactive profile (issue #2727). Before its
+  // first poll since it was last in force, the profile passes the same
+  // release gate as an activation (/healthz, with no credential, the
+  // allowlist of #946). Before every poll, whoami is asked with the stored
+  // credential, which must be a member's (not a guest's or an operator's) of
+  // the account the profile is bound to: a member promoted to operator
+  // keeps their sessions at the server (#3040's review), so "never an
+  // operator" is checked per poll, not once. The credential is the one held
+  // for this run, or the vault's, read in the profile's turn; it goes to
+  // verifyStored and readCounts at the profile's own origin and nowhere
+  // else, and is never kept, logged or put in a view. A 401 (from whoami or
+  // the reads) is the server ending the sign-in, as sign-in-ended at a
+  // restore: the entry is purged and the profile is signed out. A poll that
+  // a switch to the profile overtook applies nothing, and so does one whose
+  // signal was aborted (the setting turned off, the poller stopped): it
+  // stops before the vault read, before whoami and before the reads, the
+  // reads themselves are aborted, and a 401 that lands after purges nothing.
+  async badgePoll(id: string, signal?: AbortSignal): Promise<BadgePoll> {
+    const read = this.#deps.readCounts;
+    const profile = this.#deps.store.get(id);
+    if (read === undefined || profile === undefined || profile.principal === null || signal?.aborted === true || !this.#badgeEligible(id)) return { kind: 'ineligible' };
+    const viewer = profile.principal.id;
+    const epoch = this.#badgeEpoch.get(id) ?? 0;
+    const still = (): boolean => signal?.aborted !== true && (this.#badgeEpoch.get(id) ?? 0) === epoch && this.#badgeEligible(id);
+    const checked = this.#badgeChecked.has(id);
+    if (!checked) {
+      const verdict = await this.#compatible(profile);
+      if (!still()) return { kind: 'ineligible' };
+      if (verdict.state === 'unreachable') return { kind: 'unreachable' };
+      if (!permits(verdict.state)) {
+        this.#badgeBarred.add(id);
+        return { kind: 'ineligible' };
+      }
+    }
+    const token = await this.#badgeToken(profile, still);
+    if (token === null || !still()) return { kind: 'ineligible' };
+    const who = await within(this.#deps.verifyStored(profile.origin, token), this.#deps.verifyBoundMs ?? VERIFY_BOUND_MS);
+    if (!still()) return { kind: 'ineligible' };
+    if (!who.done || who.value.kind === 'unreachable') return { kind: 'unreachable' };
+    if (who.value.kind === 'rejected') return this.#badgeSignInEnded(id);
+    const account = who.value.account;
+    if (account.id !== viewer || account.guest || !account.lasting || account.operator !== undefined) {
+      // Not a member's sign-in of this account (any more): never polled.
+      // What it is, is for its next activation to settle.
+      this.#members.delete(id);
+      this.#deps.log('conch-desktop: a saved sign-in is not a member\'s, so its server is not checked for new messages', { ring: true });
+      return { kind: 'ineligible' };
+    }
+    this.#badgeChecked.add(id);
+    if (!still()) return { kind: 'ineligible' };
+    const answer = await read(profile.origin, token, viewer, signal).catch((): CountsAnswer => ({ kind: 'unreachable' }));
+    if (!still()) return { kind: 'ineligible' };
+    if (answer.kind === 'unauthorized') return this.#badgeSignInEnded(id);
+    if (answer.kind === 'unreachable') return { kind: 'unreachable' };
+    return { kind: 'counts', counts: { unread: answer.counts.unread, decisions: answer.counts.decisions } };
+  }
+
+  // The credential a poll may use: the one held for this run, else the
+  // vault's, bounded, in the profile's turn (never an entry the sweep of
+  // #2217 is ending). Anything but a found entry is null: nothing is polled.
+  async #badgeToken(profile: Profile, still: () => boolean): Promise<string | null> {
+    const held = this.#held.get(profile.id);
+    if (held !== undefined) return held;
+    await within(this.#listed, this.#deps.vaultBoundMs ?? VAULT_BOUND_MS);
+    if (!still() || this.#sweeping.has(profile.id)) return null;
+    const epoch = this.#epochOf(profile.id);
+    const got = await within(this.#deps.vault.get(profile.id).catch((): GetResult => ({ kind: 'unusable' })), this.#deps.vaultBoundMs ?? VAULT_BOUND_MS);
+    if (!got.done) return null;
+    this.#noteRead(profile.id, got.value, epoch);
+    if (got.value.kind === 'absent') {
+      this.#vaultMarks++;
+      this.#inVault.set(profile.id, false);
+    }
+    return got.value.kind === 'found' ? got.value.secret : null;
+  }
+
+  // The server no longer accepts the sign-in a poll used: as sign-in-ended
+  // at a restore, it is forgotten and its entry deleted, the profile is
+  // signed out and the rail says so. Nothing is shown in the window in force,
+  // which is another server's.
+  #badgeSignInEnded(id: string): BadgePoll {
+    this.#deps.log('conch-desktop: the server ended a saved sign-in of a server not in force; it was deleted', { ring: true });
+    this.#held.delete(id);
+    this.#unkept.delete(id);
+    this.#members.delete(id);
+    this.#badgeChecked.delete(id);
+    this.#badgeEnded.add(id);
+    this.#noneKept.add(id);
+    this.#signedOut.add(id);
+    void this.#purge(id);
+    return { kind: 'ended' };
   }
 
   // findByOrigin is every saved profile for a canonical origin, in list order:
@@ -1393,6 +1560,9 @@ export class ProfilesService {
     this.#held.delete(id);
     this.#unkept.delete(id);
     this.#unended.delete(id);
+    this.#members.delete(id);
+    this.#forgetBadge(id);
+    this.#badgeEpoch.delete(id);
     this.#owed.delete(id);
     if (run.own !== null) {
       const own = run.own;
@@ -1541,6 +1711,7 @@ export class ProfilesService {
         this.#held.delete(id);
         this.#unkept.delete(id);
         this.#unended.delete(id);
+        this.#members.delete(id);
         this.#noneKept.add(id);
         // Until the entry is really gone, this profile does not start from it.
         this.#signedOut.add(id);
@@ -1637,6 +1808,9 @@ export class ProfilesService {
       const profile = store.get(id);
       return profile === undefined ? false : this.#saveOperator(current, profile, token, account, operatorKeep);
     }
+    // A member's, of the account the profile is bound to: one the badge poll
+    // may use once this profile is left (issue #2727).
+    this.#members.add(id);
     this.#setNotice(null);
     // Session-only by choice or by the storage default. Remember that
     // decision for this sign-in, including a later password change.
@@ -1687,6 +1861,7 @@ export class ProfilesService {
 
   async #saveOperator(current: Activation, profile: Profile, token: string, account: Account, keep: OperatorKeep | undefined): Promise<SignedInResult> {
     const { id, origin } = profile;
+    this.#members.delete(id);
     this.#held.delete(id);
     this.#unkept.delete(id);
     let notice: ProfileNotice = 'operator-window-only';
