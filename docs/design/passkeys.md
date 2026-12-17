@@ -1,10 +1,10 @@
 # Passkeys (WebAuthn): a second factor and a way to sign in
 
-- **Status:** Proposed, revision 2 (2026-12-17). Design only: nothing here is implemented, and no child issue starts until Nick accepts the ADR.
+- **Status:** Proposed, revision 3 (2026-12-17). Design only: nothing here is implemented, and no child issue starts until Nick accepts the ADR.
 - **Issue:** [#3035](https://github.com/njdaniel/conch/issues/3035), from recommendation R6 of the [Fluxer competitive analysis](../reviews/fluxer-competitive-analysis.md).
 - **ADR:** ADR-025, *Passkeys as a second factor and a sign-in method* (Proposed), in its own PR (#3058, `adr/3035-passkeys`). Nick accepts it by merging.
 - **Blocked by:** [#2989](https://github.com/njdaniel/conch/issues/2989) (persistent auth, P1) for implementation. The design runs in parallel.
-- **Security review:** revision 1 got CHANGES REQUESTED on #3057 (M1–M9, S1–S8). Revision 2 answers each; §14 maps them. A re-review is due before Nick decides.
+- **Security review:** revision 1 got CHANGES REQUESTED on #3057 (M1–M9, S1–S8). The re-review of revision 2 resolved all but M8 and asked for R1 and notes N1–N6. Revision 3 answers them; §14 maps every finding. A re-review is due before Nick decides.
 
 ## 1. Summary
 
@@ -14,7 +14,7 @@
 | 2 | Who | **Every person with a password:** owners, operators and members. Never guests, agents or script credentials. A member's passkeys are removed when they are promoted to operator or owner. The first client work targets operators. |
 | 3 | Clients | **Browser:** native WebAuthn on the server's origin. **Desktop:** a hand-off to the system browser on all three platforms, UV required, returning only to the local machine (no typed code). **Android:** the same hand-off through a Custom Tab; native Credential Manager later and only for public servers. **CLI:** no ceremony in v1; a loopback hand-off later. |
 | 4 | RP ID | A host setting, `CONCHD_PASSKEY_RP_ID`, off by default. It must be **the instance's exact host name**, never a parent domain, never an IP address. A domain change means enrolling again. IP-only servers have no passkeys. `.local` names are not supported. |
-| 5 | Recovery | No new backup-code class. "Enrolled" and "usable" are separate: only `conchd operator recover` takes an operator from enrolled to password-only (ADR-012 Q20 stands). Removing a passkey ends what it made. A member's reset removes their passkeys; a password change or sign-out-everywhere removes those added on a password-only proof unless the person keeps them by name. A restore revokes every passkey. |
+| 5 | Recovery | No new backup-code class. "Enrolled" and "usable" are separate: only `conchd operator recover` takes an operator from enrolled to password-only (ADR-012 Q20 stands). Removing a passkey ends what it made, including the passkeys registered under it. A member's reset removes their passkeys; a member's password change, and their own sign-out-everywhere, remove every passkey they do not keep by name, every time. A restore revokes every passkey. |
 | 6 | Dependency | **A minimal in-repo verifier** (`internal/webauthn`): strict CBOR subset, COSE keys for ES256, EdDSA and RS256, attestation `none` only, no new module in `conchd`. A differential test against `go-webauthn` runs from a separate module. The library fallback is `github.com/go-webauthn/webauthn` v0.18.2 with a Go 1.26 bump. |
 | 7 | Schema | Additive only: new passkey types, optional request fields, one optional field on `AuthStateV1`, one new `LoginNext` value sent only to clients that ask for it. **No version bump.** |
 | 8 | Multi-community | Passkeys are **instance-account** factors, like TOTP in ADR-024's table. One RP ID per instance. Communities never add or remove them; a community's policy can require a second factor, which a passkey satisfies. |
@@ -84,9 +84,9 @@ The rules:
 - **The first second factor of an operator is enrolled only through the host** (review F7 stands). A passkey can be the first: the setup page, on a setup-scoped credential, offers "Add a passkey" beside the authenticator app. Further passkeys need a full session and a fresh two-factor proof (password and a usable factor, or a UV passkey).
 - **Removing an operator's passkeys:**
   - **By the operator:** refused with `409 passkey_last_factor` when it would leave them no usable factor, under either policy. §9.4 says the same.
-  - **By an owner** (containment): allowed even for the last one. The operator then has nothing usable and is setup unfinished until the host re-enrols them. They never become password-only.
+  - **By an owner** (containment): allowed even for the last one. The operator then has nothing usable and is setup unfinished until the host re-enrols them. They never become password-only. Undoing it takes the host, where undoing a disable takes any owner; it needs a proof, is audited and noticed, and the **last-owner guard applies**: an owner cannot remove the last usable factor of the last owner who could sign in.
 - **Disable, hide and an operator's recovery-code reset keep passkeys**, as they keep TOTP today. A disabled operator cannot sign in anyway; on enable, their passkeys and the enrolled mark are as they were. (A member's reset removes passkeys: §7.1.)
-- **The lock-out guard** (ADR-012 item 3) counts an owner as able to sign in when they have a password and a usable factor, or a usable UV-capable passkey.
+- **The lock-out guard** (ADR-012 item 3) counts an owner as able to sign in when they have a password and a usable factor, or a usable UV-capable passkey. **Its password-only clause changes:** while password-only is allowed, it counts an owner with a password only when that owner is **not enrolled**. An owner who is enrolled with nothing usable is setup unfinished and cannot sign in, whatever the policy. This is the one change to ADR-012 item 3 (ADR-025 lists it under Amends); the password-only amendment's item 3 (Q20) is unchanged.
 - **Turning password-only off** (ADR-012 item 4) warns about owners and operators with *no usable second factor*.
 - **Kept sign-ins** (desktop and phone amendments) may be minted after any two-factor sign-in: password and code, password and passkey, or a UV passkey. The desktop path runs through the hand-off of §5.3.
 - **#2989's password-only kept class:** an operator's first passkey revokes that operator's password-minted kept sign-ins in the same transaction, as `ConfirmTOTP` does. The mint-factor column gains `passkey` and `passkey_uv`.
@@ -136,7 +136,7 @@ Each of these PRs is labelled `approval-path`, carries its own request → notif
 - **Guests** never (ADR-009 item 3: no durable credentials; a visit cannot be recovered).
 - **Agents and script credentials** never. Agents do not sign in with a password, and their equivalent of step-up is the manifest and the approval gate (step-up amendment, item 5). Nothing here narrows what an agent may do.
 
-**Promotion (M3).** A member may add a passkey with a password proof, which a password thief can also do. So in `setRoleTx`, **promotion to operator or owner removes every passkey of the account** in the same transaction, audited `passkey_removed reason=promoted`, with an account notice. The new operator is then not enrolled, and F7 applies as for any new operator: on a `required` server they sign in only after the host's setup token, where they may add a passkey again. Each passkey row also carries `operator_confirmed`: true only for a passkey registered on a setup-scoped credential or by an enrolled operator with a two-factor proof. Only `operator_confirmed` passkeys are usable for an operator (§3.2), so a row that escaped removal through a race or a bug still never counts. Demotion keeps passkeys.
+**Promotion (M3).** A member may add a passkey with a password proof, which a password thief can also do. So in `setRoleTx`, **promotion of a member to operator or owner removes every passkey of the account** in the same transaction, audited `passkey_removed reason=promoted`, with an account notice. The new operator is then not enrolled, and F7 applies as for any new operator: on a `required` server they sign in only after the host's setup token, where they may add a passkey again. Each passkey row also carries `operator_confirmed`: true only for a passkey registered on a setup-scoped credential or by an enrolled operator with a two-factor proof. Only `operator_confirmed` passkeys are usable for an operator (§3.2), so a row that escaped removal through a race or a bug still never counts. **Setting the owner mark on an existing operator keeps their `operator_confirmed` passkeys**, as it keeps TOTP: M3's reason (a passkey a thief added on a password proof) does not apply to them, and removing them would lock a passkey-only operator out at the moment they become an owner. Demotion keeps passkeys. Demoting and promoting again is a member promotion, and removes them.
 
 **Why not operators only first:** the server work is the same for every account, and splitting it means a second schema and route review later. Members are the larger phishing target on open servers. The client order (§13) still puts operators first.
 
@@ -179,10 +179,10 @@ A UP-only assertion on a hand-off is `passkey_invalid`. A desktop operator whose
 
 1. **Begin (main).** For each hand-off, main makes a fresh 32-byte verifier from `crypto/rand` and sends `POST /v1/passkeys/handoffs` with `purpose`, `code_challenge` (SHA-256 of the verifier, `S256` only), `return` (`link` or `loopback` with a port, below), and for a sign-in `client: "desktop"`, `device_name` and `keep` (main supplies these only after `operatorKeepAvailable()`, as for `loginTotp` today). A `reauth` hand-off is sent with the desktop's bearer. The server stores the hand-off (5 minutes, in memory, capped per address and in total), with the keyed client address, and answers its id (at least 128 bits from `crypto/rand`) and expiry. Main holds **one pending hand-off per profile**.
 2. **Open.** Main builds the URL itself, from the **profile's own origin** (port included) and the validated id: `<origin>/app/passkey#handoff=<id>`. It never opens a URL the server supplied. The id is in the fragment, out of server logs.
-3. **Ceremony (browser).** The page says "Sign in to the Conch app on \<device name\>, started at \<time\>. Continue only if you started this in the app just now." It always runs a fresh ceremony naming the hand-off, never completing from an existing browser session or cookie (should #2894's kept browser sign-in land). The server verifies the assertion under §8.4, requires UV, and **refuses a hand-off completed from a different keyed client address than it began from** (the pending-login rule of review F14, a /64 for IPv6). There is no relaxed path: a mismatch is refused with a line that says to try again on the same network. On success the server records, on the hand-off, the principal, the passkey row id, UV, the time and the principal's authentication generation, and answers a one-use return code (at least 128 bits from `crypto/rand`).
+3. **Ceremony (browser).** The page says "Sign in to the Conch app on \<device name\>, started at \<time\>. Continue only if you started this in the app just now." It always runs a fresh ceremony naming the hand-off, never completing from an existing browser session or cookie (should #2894's kept browser sign-in land). The server verifies the assertion under §8.4, requires UV, and **refuses a hand-off completed from a different keyed client address than it began from** (the pending-login rule of review F14, a /64 for IPv6). There is no relaxed path: a mismatch is refused with a line that says to try again on the same network. The signature counter is checked and written **here, when the ceremony completes**, not at redeem. On success the server records, on the hand-off, the principal, the passkey row id, UV, the time and the principal's authentication generation, and answers a one-use return code (at least 128 bits from `crypto/rand`).
 4. **Return.** The page sends the code only to the local machine:
    - `link`: it navigates to `conch://passkey?handoff=<id>&code=<code>`. Conch already registers the `conch:` scheme for invites ([invites.ts](../../desktop/main/invites.ts)).
-   - `loopback`: where main cannot rely on the link (no registered handler), it listens on `http://127.0.0.1:<port>/` for this hand-off only, and the page navigates there. The server accepts only a loopback port in `return`, and builds no other destination.
+   - `loopback`: where main cannot rely on the link (no registered handler), it listens on `http://127.0.0.1:<port>/conch-passkey-return` and the page navigates there. The server accepts only a port from 1024 to 65535 in `return`, uses that one fixed path, and builds no other destination. Any local page can reach the port, so main's listener **ignores every request that does not name its pending hand-off** (and its code's shape), answers it nothing useful, and **does not close on the first request it sees**; it closes when its own hand-off returns or expires.
 
    **No typed code in v1.** The page never shows the return code. A code a person can read out is the device-code weakness this design avoids (§11).
 5. **Redeem (main).** `POST /v1/passkeys/handoffs/{id}/redeem` to the origin that issued the hand-off, with the return code and the verifier, compared in constant time. The hand-off is destroyed after the first success or after **3 wrong redeems**, whichever comes first. Inside the IMMEDIATE transaction that mints, the server re-checks (M5): the principal is still a person, enabled, not hidden, of the same role class and the same authentication generation; the passkey is still live and usable (and `operator_confirmed` for an operator); the policy that allowed it is unchanged. Anything else is `ErrLoginStale` with nothing written. A `reauth` redeem must present the bearer that began the hand-off; the proof is written only then, timed from the assertion. A sign-in answers `LoginResponseV1` (kept when asked and allowed); a re-authentication answers `ReauthResponseV1`. Main seals a kept credential under the desktop amendment's rules, unchanged.
@@ -260,8 +260,12 @@ A passkey belongs to its RP ID forever. **Recommendation: enrol again.**
 
 - **No new "backup codes".** Fluxer's backup codes are second-factor bypass codes, which would be a second password. Conch already has ADR-018 recovery codes (reset the password) and host recovery (reset the second factor). Adding a third class adds a secret to guard and a flow to test for little gain on self-hosted servers whose host can always recover.
 - **Enrol two.** When an operator adds their first second factor, the page asks them to add another, preferring a second passkey over TOTP (TOTP can be phished). **Your passkeys** shows a warning while an operator has exactly one usable factor.
-- **Removing a passkey ends what it made (M7).** Credentials record the passkey that minted them (`credentials.minted_by_passkey_id`), and proofs record theirs (`recent_auth_passkey_id`, §3.3). Removing a passkey, by anyone and for any reason, revokes every credential it minted and clears every proof it made, in the same transaction, audited with the counts. Kept sign-ins included. A hand-off completed with it but not yet redeemed fails at redeem (§5.3 step 5).
-- **Password change and sign-out-everywhere (M8).** Each passkey row records the proof it was registered under (`registered_with`: `setup`, `two_factor`, `passkey_uv` or `password`) and the authentication generation it was registered in. A password change and **Sign out everywhere** each move the generation on; in the same transaction they **remove every passkey registered with a `password` proof in the outgoing generation**, unless the request names it in `keep_passkeys`. The person making the request is the one who knows the password now, so their list decides; omission removes. An old client or the CLI, which sends no list, removes them all. The response lists what was removed. There is no time window. Operators' passkeys are never registered on a password proof (§3.2), so this touches members only.
+- **Removing a passkey ends what it made (M7).** Credentials record the passkey that minted them (`credentials.minted_by_passkey_id`), and proofs record theirs (`recent_auth_passkey_id`, §3.3). Removing a passkey, by anyone and for any reason, revokes every credential it minted and clears every proof it made, in the same transaction, audited with the counts. Kept sign-ins included. **It also removes every passkey registered under it** (R1 c): each passkey row records `registered_by_passkey_id`, the passkey whose proof or session registered it (null for a password, TOTP or setup registration), and removal follows that chain transitively, revoking and clearing what each removed passkey made, in the same transaction. So a thief who used a stolen key and its PIN to register their own passkey loses it when the stolen one is removed, operators included. The removal's response and notice list every passkey it took. A hand-off completed with it but not yet redeemed fails at redeem (§5.3 step 5).
+- **Password change and sign-out-everywhere (M8, R1).** For a **member**, a password change and the account holder's **own** sign-out-everywhere each remove **every passkey of the account not named in `keep_passkeys`, every time**. Nothing becomes exempt by its age, by the proof it was registered under, or by having been kept before: a passkey kept at one change must be named again at the next. The response lists what was removed. An old client or the CLI, which sends no list, removes them all. The form lists each passkey with its date and "added from" sign-in, unticked by default, so a passkey a thief labelled to look like the person's own is still dated and traced. (For a member every chain of passkeys starts at a password proof, so the registering proof tells the server nothing; revision 2's filters by proof class and by generation could be laundered, R1 a and b.)
+  - **Only the holder's own sign-out removes passkeys.** `POST /v1/principals/{id}/credentials/revoke-all` by a `manage_members` holder on someone else, and the AI-admin `revoke_all_credentials` action, **leave passkeys alone** and ignore any `keep_passkeys`. Removing someone else's passkey is the proof-gated route of §9.4, which no AI-admin action reaches, so "no AI-admin action removes passkeys" (§9.4, ADR-025 decision 7) holds.
+  - **Ids that are not the caller's** in `keep_passkeys` are ignored, without saying whether they exist.
+  - **Disable and enable** keep passkeys (below). With no generation filter they launder nothing: the next change or sign-out still removes every passkey not named.
+  - **Operators:** a password change and their own sign-out-everywhere keep their passkeys, as they keep TOTP. Their passkeys are never registered on a password proof (§3.2), and a passkey registered under a stolen one goes when the stolen one is removed (the chain above).
 - **Losing the only passkey:**
   - *member:* sign in with the password and remove the lost passkey. Lost password too: ADR-018 (operator-assisted link, recovery code, email). **A member's reset removes every passkey of theirs**, since a reset means the account was lost or taken.
   - *operator with TOTP too:* sign in with password and code, remove it.
@@ -311,7 +315,7 @@ For a passkey-only relying party that asks for attestation `none` (WebAuthn L3 �
 
 **Condition 2: the test list in PK1 is normative**, one refusal test per row (§13, PK1).
 
-**Condition 3: a required differential test.** A separate module under `spikes/passkeys-diff/`, outside `conchd`'s `go.mod` and so outside `deps-allowlist.txt`, runs the recorded ceremonies and mutated vectors through both verifiers in a CI job. The property: **whatever `go-webauthn` refuses, `internal/webauthn` refuses.** A difference fails the job. The module's own dependencies are pinned in its `go.sum` and never imported by `conchd`. (If Nick prefers the reference to sit nowhere in the repository, the recorded vectors stand alone; Q10 asks.)
+**Condition 3: a required differential test.** A separate module under `spikes/passkeys-diff/`, outside `conchd`'s `go.mod` and so outside `deps-allowlist.txt`, runs the recorded ceremonies and mutated vectors through both verifiers in a CI job. The property: **whatever `go-webauthn` refuses, `internal/webauthn` refuses.** A difference fails the job. The module's own dependencies are pinned in its `go.sum` and never imported by `conchd`. They sit outside the allowlist gate, so the CI job gets **no repository secrets and a read-only token** (`permissions: contents: read`), and runs no step that publishes anything. (If Nick prefers the reference to sit nowhere in the repository, the recorded vectors stand alone; Q10 asks.)
 
 **If Nick prefers B:** `github.com/go-webauthn/webauthn` at v0.18.2, a `deps-allowlist.txt` line with his sign-off and the date, the Go 1.26 bump in its own PR first, attestation `none`, the metadata service never constructed, and Conch's own exact-origin, binding (§8.4) and challenge checks around the library's.
 
@@ -320,7 +324,7 @@ For a passkey-only relying party that asks for attestation `none` (WebAuthn L3 �
 Each ceremony is bound **server-side**, at begin, to:
 
 - its **purpose**: `register`, `passwordless`, `second_factor`, `reauth`, `recovery_reset`, `handoff_sign_in` or `handoff_reauth`;
-- its **subject**: the principal of the setup-scoped or full session (`register`); the pending login (`second_factor`); the bearer credential and its principal (`reauth`, `handoff_reauth`); the recovery-code redemption's named principal (`recovery_reset`); the hand-off (`handoff_*`); none for `passwordless` and `handoff_sign_in`.
+- its **subject**: the principal of the setup-scoped or full session (`register`); the pending login (`second_factor`); the bearer credential and its principal (`reauth`, `handoff_reauth`); the pending recovery-code reset (`recovery_reset`, below); the hand-off (`handoff_*`); none for `passwordless` and `handoff_sign_in`.
 
 At finish:
 
@@ -331,6 +335,8 @@ At finish:
 - For an operator in any role but `register`, the passkey must be usable and `operator_confirmed` (§3.2, §4).
 - Every finish runs its checks, and writes its result, in the IMMEDIATE transaction that mints the session, proof or reset (M5's re-check: person, enabled, not hidden, role class, generation, passkey live and usable, policy).
 
+**The recovery-code reset (N3).** There is no anonymous begin for `recovery_reset`: one that returned `allowCredentials` for a named account would say the name is an operator with passkeys, against ADR-018 item 5's uniform answers. Instead the existing redemption (name, recovery code and new password) gains `second_factors`, as sign-in does. Every name, unknown, member or operator, gets the same answer, status and timing until the recovery code checks. Only after a correct code for an operator who lists `passkey` does the server answer a `second_factor` step: a pending reset, bound to the principal and the code's hash, 5 minutes, with that operator's request options. A new completion route takes the assertion, and the reset transaction re-checks and spends the code and the assertion together. A correct recovery code already proves the account, as a correct password does at sign-in, so the options leak nothing new. An operator with TOTP may still send the code in the first request, as today.
+
 ## 9. Question 7: schema
 
 All additive under the `schema-change` skill; **no version bump**. Nick signs off on the new shapes with the ADR (they are new types, so the compatibility check holds).
@@ -339,7 +345,7 @@ All additive under the `schema-change` skill; **no version bump**. Nick signs of
 
 | Type | Fields |
 | --- | --- |
-| `PasskeyV1` | `id`, `label`, `created_at`, `last_used_at?`, `added_from` (the label of the sign-in that added it), `registered_with`, `backup_eligible`, `backed_up`, `user_verifying` (UV seen at registration), `transports []string`, `usable` (false after an RP ID change) |
+| `PasskeyV1` | `id`, `label`, `created_at`, `last_used_at?`, `added_from` (the label of the sign-in that added it), `registered_with`, `registered_by` (the passkey that registered it, if any), `backup_eligible`, `backed_up`, `user_verifying` (UV seen at registration), `transports []string`, `usable` (false after an RP ID change) |
 | `ListPasskeysResponseV1` | `passkeys []PasskeyV1` (empty slice, never null) |
 | `RenamePasskeyRequestV1` | `label` (display-name rules, 100 characters) |
 | `PasskeyCreationOptionsV1` | the WebAuthn L3 JSON form of `PublicKeyCredentialCreationOptions` (`PublicKeyCredentialCreationOptionsJSON`), as Go types: `rp`, `user`, `challenge`, `pubKeyCredParams`, `timeout`, `excludeCredentials`, `authenticatorSelection`, `attestation: "none"`, `hints` |
@@ -361,14 +367,15 @@ Writing the WebAuthn JSON forms as `pkg/schema` types (rather than passing `json
 | `LoginNext` | `second_factor` | Sent only when the request listed `passkey`. Its response carries `challenge`, `factors` (what the account has usable) and `passkey_options?`. A client that did not list `passkey` gets `next: totp` when the account has TOTP, or `401 second_factor_unsupported` when its only usable factor is a passkey. **No combination of client list, account factors and policy answers `signed_in` at the password step for an enrolled operator** (PK4 tests every cell). |
 | `TOTPLoginRequestV1` | nothing. A new `POST /v1/login/passkey` completes the challenge with `PasskeyAssertionV1`. | |
 | `ReauthRequestV1` | `ceremony?`, `passkey? PasskeyAssertionV1` (password optional when a UV assertion is given) | Additive. |
-| `ChangePasswordRequestV1`, the sign-out-everywhere request | `keep_passkeys []int64` (optional; §7.1) | Additive; omission removes. The response gains `PasskeysRemovedV1`. |
+| `ResetPasswordRequestV1` (recovery-code redemption) | `second_factors []string` (optional); a new completion route takes the passkey step (§8.4) | Additive; uniform answers until the code checks. |
+| `ChangePasswordRequestV1`, the holder's own sign-out-everywhere request | `keep_passkeys []int64` (optional; §7.1) | Additive; for members omission removes, every time. Ignored on an administrator's or the AI admin's revoke-all, which never removes passkeys. The response gains `PasskeysRemovedV1`. |
 | `AuthStateV1` | `passkeys int` (usable passkeys), `factors []string` on the credential's mint (§9.3) | `omitempty`; old clients ignore. `totp_enrolled` keeps its meaning. |
 | `JoinInfoV1` / health | `passkeys bool` | Additive. |
 | Error vocabulary | `passkeys_unavailable`, `passkey_invalid` (the one answer of a failed ceremony), `second_factor_unsupported`, `passkey_last_factor` | Additive. |
 
 ### 9.3 Store
 
-- `passkeys` table as in the first draft (§6.5 of commit `585319ef`), with `credential_id BLOB NOT NULL UNIQUE`, plus `rp_id TEXT NOT NULL`, `uv_at_registration`, `added_by_credential_id`, `registered_with`, `registered_generation`, `operator_confirmed`.
+- `passkeys` table as in the first draft (§6.5 of commit `585319ef`), with `credential_id BLOB NOT NULL UNIQUE`, plus `rp_id TEXT NOT NULL`, `uv_at_registration`, `added_by_credential_id`, `registered_with`, `registered_by_passkey_id` (§7.1's chain), `operator_confirmed`.
 - `principals.webauthn_user_handle`: 32 random bytes, made at the first registration, never the row id or the name. `principals.passkey_enrolled_at`: the enrolled mark (§3.2), cleared only by `RecoverOperator`.
 - `credentials.mint_factors`: `password`, `password+totp`, `password+passkey`, `passkey_uv`; extends #2989's mint-factor column (NOT NULL, no default, so an insert path that forgets it fails). `credentials.minted_by_passkey_id` and `credentials.recent_auth_passkey_id` (§3.3, §7.1).
 - Ceremony and hand-off state in memory only, with the first draft's caps (5 minutes; 4 per principal, 8 per address, 10,000 in all).
@@ -406,11 +413,11 @@ All of them go through `passwordRoute`. MCP: none in v1. Passkeys are a human's 
 | Phishing | The browser binds the assertion to the origin and the RP ID; the server checks both exactly. **Residual:** a member's password alone still signs in, and an operator who keeps TOTP can be phished through the code. |
 | An assertion from another account's passkey | Ceremonies bound to purpose and subject; the row's principal must equal the bound one; `userHandle` checked (§8.4). |
 | A sibling instance on the same domain | Exact-host RP ID (§6.2). Same host at another port, or a child subdomain: only the exact origin check (§6.3). |
-| A password thief adds their own passkey (member) | Fresh proof; notice and audit; a password change or sign-out-everywhere removes passkeys added on a password proof unless named (§7.1); a reset removes all. |
+| A password thief adds their own passkey (member), and chains or keeps it | Fresh proof; notice and audit; the member's password change or own sign-out-everywhere removes every passkey not named, every time; removal follows the registration chain; a reset removes all (§7.1). **Residual:** a passkey labelled to look like the person's own may be ticked; its date and "added from" sign-in are the control. |
 | A password thief's passkey reaches an operator account | Operators' further passkeys need a two-factor proof; the first only through host setup (F7); promotion removes member passkeys and only `operator_confirmed` ones count (§4). |
 | An operator made password-only without the host | The enrolled mark, cleared only by `operator recover` (§3.2). |
 | A stolen security key without a PIN | UP-only is a second factor after the password, never a sign-in, step-up or hand-off alone (§3.1, §5.3). |
-| A stolen key with its PIN, or an unlocked phone with synced passkeys | Same as a stolen password plus code today. Removing the passkey revokes what it made (§7.1). |
+| A stolen key with its PIN, or an unlocked phone with synced passkeys | Same as a stolen password plus code today. Removing the passkey revokes what it made, including any passkey the thief registered under it (§7.1). |
 | **UV is self-reported** | Under attestation `none`, a password-manager extension may set UV for a click on an unlocked vault. **Residual, Q15.** A later host option can require device-bound passkeys (BE=0) for an operator's stand-alone sign-in and step-up. |
 | **A synced passkey** | Its sync account (and that account's recovery) joins an operator's chain of trust. `backed_up` is shown. **Residual, Q15.** |
 | A cloned authenticator | Counter rule (§8.3); refusals audited and noticed. Synced passkeys report 0 and are not covered. |
@@ -442,7 +449,7 @@ All of them go through `passwordRoute`. MCP: none in v1. Passkeys are a human's 
 | Q13 | Multi-community: passkeys on the instance account; propose "TOTP or a passkey" for instance admins in ADR-024's next revision? | **Yes.** |
 | Q14 | At a backup restore, revoke every passkey, or keep them usable only as a second factor until each is confirmed from a fresh sign-in? | **Revoke every passkey**, audited; operators without TOTP are re-enrolled by the host. |
 | Q15 | Accept that UV is self-reported under attestation `none`, and that a synced passkey brings its sync account into an operator's trust chain, for stand-alone sign-in and step-up? Or require device-bound passkeys (BE=0) for those, by a host option, from the start? | **Accept for v1**, documented in `docs/deploy.md`; the BE=0 host option as a follow-up issue. |
-| Q16 | Password change and sign-out-everywhere remove member passkeys added on a password proof in the outgoing generation unless the request names them? | **Yes** (§7.1). |
+| Q16 | A member's password change, and their own sign-out-everywhere, remove every passkey they do not name in `keep_passkeys`, every time; an administrator's or the AI admin's revoke-all leaves passkeys alone? | **Yes** (§7.1). |
 
 ## 13. Child issues
 
@@ -462,7 +469,7 @@ Drafts, not filed. Each is written to the issue template and starts only after t
 ### PK1. `internal/webauthn`: a minimal verifier, with an authenticator spike
 
 - **Context:** ADR-025 decision 6 (in-repo verifier, attestation `none`). Design §8. No route, schema or store change.
-- **Files:** `internal/webauthn/` (new: `cbor.go`, `cose.go`, `authdata.go`, `clientdata.go`, `ceremony.go`, tests and fuzz targets), `internal/webauthn/testdata/` (recorded ceremonies, public material only), `spikes/passkeys-diff/` (the differential module, its own `go.mod`), a CI job for it, and a by-hand spike page under `spikes/passkeys/` that records ceremonies from real authenticators.
+- **Files:** `internal/webauthn/` (new: `cbor.go`, `cose.go`, `authdata.go`, `clientdata.go`, `ceremony.go`, tests and fuzz targets), `internal/webauthn/testdata/` (recorded ceremonies, public material only), `spikes/passkeys-diff/` (the differential module, its own `go.mod`), a CI job for it with no repository secrets and a read-only token, and a by-hand spike page under `spikes/passkeys/` that records ceremonies from real authenticators.
 - **Acceptance criteria:**
   - registration and assertion verification per §8.1, with the CBOR limits of §8.3;
   - ES256, EdDSA and RS256; any other algorithm refused;
@@ -520,18 +527,20 @@ Drafts, not filed. Each is written to the issue template and starts only after t
 ### PK3. Server: storage, settings, registration and management
 
 - **Context:** design §4, §6.1–6.2, §7, §8.4, §9.3–9.4.
-- **Files:** `internal/server/store/passkeys.go` (new), a migration in `store.go`, `cmd/conchd/main.go` (settings, normalisation and start checks), `internal/server/passkeys.go` (routes), `internal/server/routes.go` (`recentAuthRoutes`, the `/.well-known/webauthn` 404), `internal/server/static.go` (Permissions-Policy), `store/roles.go` (`setRoleTx`: promotion removes passkeys), `store/passwords.go` (a member's reset removes passkeys; password change removes password-proof passkeys of the outgoing generation unless kept), the sign-out-everywhere path (same), `store/restore.go` (revoke every passkey), account notices, `docs/deploy.md`.
+- **Files:** `internal/server/store/passkeys.go` (new), a migration in `store.go`, `cmd/conchd/main.go` (settings, normalisation and start checks), `internal/server/passkeys.go` (routes), `internal/server/routes.go` (`recentAuthRoutes`, the `/.well-known/webauthn` 404), `internal/server/static.go` (Permissions-Policy), `store/roles.go` (`setRoleTx`: promotion removes passkeys), `store/passwords.go` (a member's reset removes passkeys; a member's password change removes every passkey not kept by name), the holder's own sign-out-everywhere path (same; an administrator's revoke-all leaves passkeys alone), `store/restore.go` (revoke every passkey), account notices, `docs/deploy.md`.
 - **Acceptance criteria:**
   - settings, normalisation and every refusal of §6.2; RP ID stored and a change audited, old rows not usable;
   - register begin/finish bound per §8.4, for members (password proof) and for enrolled operators (two-factor proof); credential ids unique across principals;
   - list, rename, remove; an operator's self-removal of the last usable factor is `409` under both policies; an owner's removal of an operator's last one leaves them setup unfinished;
   - **removal revokes every credential the passkey minted and clears every proof it made**, in one transaction, audited;
   - **promotion to operator or owner removes the account's passkeys**, audited and noticed;
-  - password change and sign-out-everywhere remove password-proof passkeys of the outgoing generation unless named in `keep_passkeys`, and say which;
+  - a member's password change and own sign-out-everywhere remove every passkey not named in `keep_passkeys`, every time, and say which; an administrator's revoke-all and the AI-admin action leave passkeys alone and ignore the list;
+  - removal follows `registered_by_passkey_id` transitively, revoking and clearing what each removed passkey made;
   - a member's reset removes their passkeys; an operator's recovery-code reset, disable and hide keep them;
   - a restore revokes every passkey and names operators left setup unfinished;
   - notices and audit rows; `passkeys_unavailable` when off; ceremony caps; `/.well-known/webauthn` is 404; every route through `passwordRoute`.
 - **Required tests:** table-driven settings (including `127.1` and `0x7f.0.0.1`); registration by member, enrolled operator, operator without a second factor (refused), guest and agent (refused); a colliding credential id refused; a passkey registered on one RP ID unusable after a change; removal revoking a kept sign-in it minted and clearing its proof; promote a member who holds a passkey: the password with that passkey, and that passkey alone, both refused (with PK4); password change with and without `keep_passkeys`; sign-out-everywhere likewise; reset per role; restore; concurrent remove and register.
+  - **R1 cases:** (a) passkey A on a password proof, a UV reauth with A, passkey B registered: the victim's change naming nothing removes both; (b) the thief's own sign-out-everywhere keeping A, then the victim's change naming nothing, removes A, and so does disable, enable and a change; (c) a passkey registered under a stolen one is removed with it, for a member and for an operator; `keep_passkeys` on someone else's revoke-all and through the admin door is ignored and removes nothing; ids that are not the caller's are ignored, with the same answer as unknown ids.
 - **Blocked by:** PK1, PK2, #2989 P2 (mint-factor column).
 
 ### PK4. Server: passkey sign-in, second factor and operator policy (approval-path)
@@ -544,13 +553,16 @@ Drafts, not filed. Each is written to the issue template and starts only after t
   - the `second_factor` step for enrolled operators who list `passkey`, with the passkey bound to the pending login's principal; `401 second_factor_unsupported` for an old client and an operator whose only usable factor is a passkey;
   - a UV passkey sign-in satisfies `required`; kept sign-ins minted after any two-factor sign-in, recording `minted_by_passkey_id`;
   - the first operator passkey only on a setup-scoped credential, setting the mark and `operator_confirmed`; it revokes password-minted kept sign-ins;
-  - the lock-out guard and ADR-012 item 4's warning read the usable predicate;
+  - the lock-out guard and ADR-012 item 4's warning read the usable predicate, and the guard's password-only clause counts only owners who are not enrolled;
+  - setting the owner mark on an existing operator keeps their `operator_confirmed` passkeys;
   - passkey failures count against the pending login's attempts and the name's window;
   - the minting transaction re-checks person, enabled, not hidden, role class, generation, passkey and policy;
   - `mint_factors` recorded.
 - **Required tests:**
   - issuance per outcome; **every cell of client list (none, `totp`, `passkey`, both) × account factors (none, TOTP, passkey, both, enrolled with nothing usable) × policy (`required`, `optional`, temporary)**, asserting never `signed_in` at the password step for an enrolled operator;
-  - the guard table extended with passkey rows; recover; an RP-ID change leaving an operator setup unfinished, not password-only;
+  - the guard table extended with passkey rows, including **an enrolled owner with nothing usable on `optional`, not counted** (N2), and an owner's removal of the last owner's last factor refused; recover; an RP-ID change leaving an operator setup unfinished, not password-only;
+  - **a setup token for a setup-unfinished operator on an `optional` server** never ends in a password-only sign-in: Skip is not offered, and skipping through the API is refused (N4);
+  - the recovery-code reset's passkey step: uniform answers until the code checks, then the step only for an operator who lists `passkey` (N3);
   - another principal's passkey at the second-factor step refused;
   - enrolment racing a password-only kept mint (both orders);
   - rate limits, alternating factors counted once, and the one failure answer;
@@ -582,12 +594,13 @@ Drafts, not filed. Each is written to the issue template and starts only after t
 - **Acceptance criteria:**
   - sign-in and reauth through the browser on Linux, Windows and macOS, UV required for both;
   - main builds the URL from the profile's origin and a validated id; one pending hand-off per profile; a fresh verifier each time; redeem only to the issuing origin; links for unknown ids dropped with no request;
-  - return by `conch:` link or loopback only; no typed code anywhere;
+  - return by `conch:` link or loopback only; no typed code anywhere; loopback ports 1024–65535 and one fixed path; main's listener ignores requests that do not name its pending hand-off and stays open until its own returns or expires;
+  - the counter checked and written at ceremony completion, not at redeem;
   - 128-bit id and return code from `crypto/rand`, `S256` only, constant-time compare, destroyed after 3 wrong redeems;
   - address binding with no relaxation;
   - the redeem's re-check in the minting transaction; a `reauth` redeem only with the bearer that began it;
   - kept sign-in under the desktop amendment's rules; no token in the renderer, the vault (unless kept) or logs.
-- **Required tests:** server tests for expiry, one use, wrong verifier, the three-redeem cap, wrong address, a UP-only assertion, another principal's passkey on `reauth`, and each M5 re-check (disable, reset, role change, passkey removal, sign-out-everywhere and `operator recover` between completion and redeem); desktop unit tests for the link parser, the unknown-id drop and the loopback listener (one request, from loopback only); a packaged smoke test with the browser leg driven by Playwright and a virtual authenticator; the shared end-to-end cases 1–8 above, through the hand-off.
+- **Required tests:** server tests for expiry, one use, wrong verifier, the three-redeem cap, wrong address, a UP-only assertion, another principal's passkey on `reauth`, and each M5 re-check (disable, reset, role change, passkey removal, sign-out-everywhere and `operator recover` between completion and redeem); desktop unit tests for the link parser, the unknown-id drop and the loopback listener (a stray request for another id ignored without closing it, then the real one accepted; loopback only); a packaged smoke test with the browser leg driven by Playwright and a virtual authenticator; the shared end-to-end cases 1–8 above, through the hand-off.
 - **Labels:** `approval-path`; Nick merges. Gets its own `security-reviewer` pass.
 - **Blocked by:** PK4, PK6.
 
@@ -596,7 +609,7 @@ Drafts, not filed. Each is written to the issue template and starts only after t
 - **Context:** design §5.5; ADR-001 parity.
 - **Files:** `internal/cli/passkeys.go` (new), `internal/cli/auth.go`.
 - **Acceptance criteria:** `conch passkeys list|rename|remove`; `conch password change` and sign-out-everywhere accept `--keep-passkey`; `conch login` explains the passkey-only operator case without suggesting a script credential; then `conch login --passkey` uses the hand-off with the loopback return and the PKCE verifier.
-- **Required tests:** table-driven CLI tests against a test server; the loopback listener accepts one request, from loopback only, for the pending hand-off only.
+- **Required tests:** table-driven CLI tests against a test server; the loopback listener accepts the request for its pending hand-off only, from loopback only, and ignores others without closing.
 - **Blocked by:** PK7 (same server routes). If it mints a deciding session through the hand-off, it reuses PK7's approval-path tests; any new server route makes it approval-path too.
 
 ### PK9. Android: Custom Tab hand-off (approval-path)
@@ -628,7 +641,7 @@ Drafts, not filed. Each is written to the issue template and starts only after t
 | M5 re-check at redeem | The minting transaction re-checks account, generation, passkey and policy; `reauth` redeem needs its bearer | §5.3, §8.4; PK4, PK7 |
 | M6 restore | Revoke every passkey; Q14 reworded | §7.2, §12 |
 | M7 removal ends what it made | `minted_by_passkey_id`, `recent_auth_passkey_id`; removal revokes and clears in one transaction | §3.3, §7.1, §9.3; PK3 |
-| M8 change and sign-out | API-enforced: password-proof passkeys of the outgoing generation removed unless named in `keep_passkeys` | §7.1, §9.2; PK3, PK6, PK8; Q16 |
+| M8 change and sign-out | Revision 2: API-enforced removal unless named in `keep_passkeys`. Revision 3 drops its filters (R1 below) | §7.1, §9.2; PK3, PK6, PK8; Q16 |
 | M9 approval path | PK4, PK5, PK7, PK9 labelled `approval-path`, each with the shared end-to-end cases (the review's six plus a positive case and UP-only refusal); audit detail carries the passkey id | §3.3, §13 |
 | S1 RP ID details | URL from the profile's origin; normalisation; numeric IPv4 forms refused; one origin; two §6.3 rows; 404 at `/.well-known/webauthn`; `passwordRoute` | §5.3, §6.1–6.3, §9.4 |
 | S2 UV self-reported, synced passkeys | Residuals in §11; Q15 | §2.3, §3.1, §11, §12 |
@@ -638,5 +651,19 @@ Drafts, not filed. Each is written to the issue template and starts only after t
 | S6 no ambient completion | The hand-off page always needs a fresh assertion | §5.3 |
 | S7 phishing overstatement | Residual stated; "enrol two" prefers a passkey | §4, §7.1, §11 |
 | S8 counter notice, CLI hint | Counter refusal noticed; no script-credential hint | §5.5, §7.1, §8.3 |
+
+- 2026-12-17, `security-reviewer` re-review of revision 2: M1–M7, M9 and S1–S8 **resolved**; M8 **not resolved** (R1), notes N1–N6. Revision 3:
+
+| Finding | Change | Section |
+| --- | --- | --- |
+| R1 (a) proof-class filter | For members, no filter by registering proof: a password change and the holder's own sign-out-everywhere remove every passkey not named | §7.1, §9.2; PK3; Q16 |
+| R1 (b) generation filter | No generation filter: kept passkeys must be named again at every change or sign-out; disable and enable launder nothing; administrator and AI-admin revoke-all leave passkeys alone and ignore `keep_passkeys`; others' ids ignored silently | §7.1, §9.2; PK3; Q16 |
+| R1 (c) chain | `registered_by_passkey_id`; removal cascades transitively, members and operators, revoking what each made | §7.1, §9.1, §9.3, §11; PK3 |
+| N1 owner mark | Only member promotion removes passkeys; the owner mark on an operator keeps `operator_confirmed` ones | §4; PK4 |
+| N2 guard on `optional` | The password-only clause counts only owners who are not enrolled; ADR-025 lists that clause under Amends; last-owner guard on an owner's removal | §3.2; PK4 |
+| N3 `recovery_reset` | No anonymous begin; a `second_factor` step only after the recovery code checks, uniform answers before | §8.4, §9.2; PK4 |
+| N4 setup after setup unfinished | Skip neither offered nor accepted | PK4 |
+| N5 loopback | Ports 1024–65535, one fixed path; listener ignores other ids without closing; counter at completion | §5.3; PK7, PK8 |
+| N6 differential job | No repository secrets, read-only token | §8.3; PK1 |
 
 A re-review by `security-reviewer` is due on this revision.
