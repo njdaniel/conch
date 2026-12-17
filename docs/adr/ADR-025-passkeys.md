@@ -1,16 +1,17 @@
 # ADR-025: Passkeys as a second factor and a sign-in method
 
-- **Status:** Proposed, revision 2 (2026-12-17). Nick signs off on the PR and accepts the ADR by merging it. Nothing here is accepted before that.
+- **Status:** Proposed, revision 3 (2026-12-17). Nick signs off on the PR and accepts the ADR by merging it. Nothing here is accepted before that.
 - **Date:** 2026-12-17
 - **Decider:** Nick (Tier-H)
 - **Proposal:** [#3035](https://github.com/njdaniel/conch/issues/3035), recommendation R6 of the Fluxer competitive analysis. Design: `docs/design/passkeys.md` (PR #3057, `design/3035-passkeys`), whose §12 lists the questions Q1–Q16 this ADR records the recommended answers to. Nick's answers replace any he decides differently.
-- **Security review:** revision 1 got CHANGES REQUESTED (`security-reviewer` on #3057 and #3058). Revision 2 adopts every must-fix; the design's §14 maps them. A re-review is due before acceptance.
+- **Security review:** revision 1 got CHANGES REQUESTED (`security-reviewer` on #3057 and #3058). The re-review of revision 2 resolved all but one must-fix (R1, the password-change and sign-out rule) and added notes N1–N6. Revision 3 adopts them; the design's §14 maps every finding. A re-review is due before acceptance.
 - **Amends:**
   - [ADR-009](ADR-009-guests-and-open-joining.md) item 5, "No WebAuthn dependency … Passkeys/OIDC are deferred": passkeys are no longer deferred. Item 6: an operator's second factor is TOTP or a passkey. The "No WebAuthn dependency" clause stands (decision 6).
   - [ADR-012](ADR-012-optional-operator-totp.md) items 1, 2, 4 and 5 and its desktop, phone and step-up amendments: wherever they say "authenticator", "TOTP" or "a current code" as the operator's second factor, read "a second factor: a TOTP code or a passkey" (decisions 2 and 3). `CONCHD_OPERATOR_TOTP` keeps its name and values.
+  - **ADR-012 item 3, the lock-out guard's password-only clause:** while password-only is allowed, the guard counts an owner with a password as able to sign in only when that owner is **not enrolled** (decision 2). An owner who is enrolled with nothing usable is setup unfinished and cannot sign in.
   - [ADR-018](ADR-018-account-recovery.md) item 2 (an operator's recovery-code reset needs "a current TOTP code": now a current usable second factor of that operator) and item 4 (a member's reset also removes the member's passkeys, decision 5).
 - **Not amended:**
-  - **ADR-012 item 3 and its password-only amendment's item 3 (Q20):** `conchd operator recover` stays the one path from enrolled to password-only. Decision 2's enrolled mark keeps it so.
+  - **ADR-012's password-only amendment, item 3 (Q20):** `conchd operator recover` stays the one path from enrolled to password-only. Decision 2's enrolled mark keeps it so. (ADR-012 item 3 itself changes only in its guard clause, above.)
   - ADR-024 (multi-community instances) is not accepted; decision 8 proposes a line for its next revision instead.
 
 ## Context
@@ -41,8 +42,9 @@ Three facts shape the decision (design §2.3, sources read 2026-12-17):
    - `required` means an operator needs a usable second factor to sign in at all; `optional` means an enrolled operator is asked for one, and only an operator who is not enrolled signs in with the password alone.
    - A UV passkey sign-in satisfies `required`. Kept sign-ins may be minted after any two-factor sign-in: password and code, password and passkey, or a UV passkey.
    - An operator's **first** second factor, passkey or TOTP, is enrolled only through a setup-scoped credential from a host-made setup token (review F7 of ADR-009's design stands). Further passkeys need a full session and a fresh two-factor proof. Adding the first revokes that operator's password-minted kept sign-ins in the same transaction, as confirming TOTP does.
-   - **Promotion to operator or owner removes every passkey of the account**, in the role change's transaction, audited and noticed, so a passkey a member added on a password proof never becomes an operator's factor. Only passkeys confirmed for operator use count for an operator.
-   - An operator cannot remove their own last usable factor (`409`), under either policy. An owner may remove it, for containment; the operator is then setup unfinished.
+   - **Promoting a member to operator or owner removes every passkey of the account**, in the role change's transaction, audited and noticed, so a passkey a member added on a password proof never becomes an operator's factor. **Setting the owner mark on an existing operator keeps** their passkeys confirmed for operator use, as it keeps TOTP. Only passkeys confirmed for operator use count for an operator.
+   - An operator cannot remove their own last usable factor (`409`), under either policy. An owner may remove it, for containment, with a proof and subject to the last-owner guard; the operator is then setup unfinished until the host re-enrols them.
+   - The lock-out guard counts an owner as able to sign in with a password and a usable factor, or a usable user-verifying passkey; where password-only is allowed, with a password alone only if not enrolled.
    - An operator with `act_as_members` and a fresh proof may remove, never add, a member's passkeys; only an owner may for an owner or operator. Each removal is audited and leaves an account notice.
 
 3. **Step-up.** The step-up amendment's class and rules are unchanged. A proof is now any of:
@@ -69,9 +71,11 @@ Three facts shape the decision (design §2.3, sources read 2026-12-17):
    - No new class of backup codes.
    - Operators are asked to enrol two second factors, a second passkey preferred, and are warned while they have one.
    - `conchd operator recover` removes the operator's passkeys with the TOTP secret, clears the enrolled mark and ends what they made.
-   - **Removing a passkey ends what it made.** Every credential it minted is revoked and every proof it made is cleared, in the same transaction, audited.
+   - **Removing a passkey ends what it made.** Every credential it minted is revoked and every proof it made is cleared, in the same transaction, audited. **It also removes every passkey registered under its proofs or sessions**, transitively, with what each of those made. Each passkey records the passkey that registered it, so a thief's passkey registered with a stolen one goes with it, for members and operators alike.
    - **A member's ADR-018 reset**, by any path, removes the member's passkeys. **An operator's** recovery-code reset keeps them, as it keeps TOTP.
-   - **A password change and Sign out everywhere** remove every passkey registered on a password-only proof during the outgoing password's life, unless the request names it to keep. The server enforces this; omission removes, whatever the client.
+   - **For a member, a password change and the account holder's own Sign out everywhere remove every passkey not named in the request to keep, every time.** Nothing is exempt by age, by the proof it was registered under, or by having been kept before. The server enforces this; omission removes, whatever the client. Ids that are not the holder's are ignored silently.
+   - **An administrator's revoke-all**, by a `manage_members` holder or the AI admin's `revoke_all_credentials`, **leaves passkeys alone** and ignores any keep list. Removing someone else's passkey is the separate, proof-gated route.
+   - An operator's password change and own sign-out keep their passkeys, as they keep TOTP.
    - Disable and hide keep passkeys and the enrolled mark, as they keep TOTP. Enable revives no credential.
    - Every addition and removal leaves an account notice and an audit row.
    - **A backup restore revokes every passkey**, audited. Operators left with nothing usable are setup unfinished and are re-enrolled by the host.
@@ -83,7 +87,7 @@ Three facts shape the decision (design §2.3, sources read 2026-12-17):
      - authenticator and client data;
      - attestation `none` only. Self-attestation `packed` is added only if the spike shows a common authenticator needs it.
    - No attestation trust, metadata service or network fetch. No exported parse-without-verify: flags exist only on a verified result.
-   - The design's PK1 test list is normative. A differential test in a separate module under `spikes/` runs the same vectors through `go-webauthn` and requires that whatever it refuses, Conch refuses. Fuzz targets run in CI, and every implementation PR gets a `security-reviewer` pass.
+   - The design's PK1 test list is normative. A differential test in a separate module under `spikes/` runs the same vectors through `go-webauthn` and requires that whatever it refuses, Conch refuses. Its CI job has no repository secrets and a read-only token. Fuzz targets run in CI, and every implementation PR gets a `security-reviewer` pass.
    - **If Nick prefers the library** instead, it is `github.com/go-webauthn/webauthn` v0.18.2, with his sign-off, a `deps-allowlist.txt` line and a Go 1.26 bump in its own PR first.
 
 7. **Clients.**
@@ -92,20 +96,21 @@ Three facts shape the decision (design §2.3, sources read 2026-12-17):
      - Both purposes, `sign_in` and `reauth`, **require user verification**. A `reauth` hand-off needs a passkey of the bearer's principal.
      - Main begins the hand-off with a fresh verifier's `S256` challenge, builds the page's URL from the profile's own origin, and holds one pending hand-off per profile.
      - The browser always runs a fresh ceremony. The server refuses completion from a different client address than the one that began it, with no relaxed path.
-     - The return code (at least 128 bits) goes back **to the local machine only**, through the `conch:` link or a loopback redirect. **It is never shown for typing.** Main drops links for hand-offs it did not start.
+     - The signature counter is checked and written when the ceremony completes.
+     - The return code (at least 128 bits) goes back **to the local machine only**, through the `conch:` link or a loopback redirect to a port from 1024 to 65535 on one fixed path. **It is never shown for typing.** Main drops links, and ignores loopback requests, for hand-offs it did not start, without closing its listener.
      - Main redeems with its verifier, compared in constant time; three wrong redeems end the hand-off. **The redeem re-checks the account, its authentication generation, the passkey and the policy inside the minting transaction**; a `reauth` redeem needs the bearer that began it. Kept sign-ins follow the desktop amendment unchanged.
    - **Android:** the same hand-off through a Custom Tab, under the same rules. Native Credential Manager is a later, opt-in issue, for servers Google can reach, and accepts only the release signing certificate's origin.
    - **CLI:** passkey management only (ADR-001 parity); a loopback hand-off later. Until then, an operator whose only usable factor is a passkey cannot sign in with the CLI, and the CLI says so.
-   - **No MCP or AI-admin action** registers, uses or removes passkeys.
+   - **No MCP or AI-admin action** registers, uses or removes passkeys. This holds because an administrator's revoke-all leaves passkeys alone (decision 5).
 
 8. **Multi-community instances.** Passkeys are an **instance-account** factor, beside the password and TOTP. One RP ID serves every community on the instance's origin. No community lists, adds, removes or restores an account's passkeys. A community policy that requires a second factor is satisfied by TOTP or a passkey. For ADR-024's next revision, this ADR proposes that instance admins "always need a second factor: TOTP or a passkey", and that gaining operator authority in a community removes member-registered passkeys from operator use, as promotion does here. That text changes only when Nick accepts a revision of ADR-024.
 
 9. **Schema: additive, no version bump.**
    - New `pkg/schema` types for passkeys, the WebAuthn JSON option and response forms, ceremonies and hand-offs.
    - Optional fields on existing types:
-     - `LoginRequestV1.second_factors`;
+     - `LoginRequestV1.second_factors`, and the same on the recovery-code redemption, whose passkey step comes only after the recovery code checks, so its answers stay uniform for every name (ADR-018 item 5);
      - `ReauthRequestV1`'s passkey assertion;
-     - `keep_passkeys` on the password-change and sign-out-everywhere requests, with the removed list in their responses;
+     - `keep_passkeys` on the password-change and the holder's own sign-out-everywhere requests, with the removed list in their responses;
      - `AuthStateV1.passkeys` and the credential's mint factors;
      - `passkeys` on the join and health documents.
    - A `LoginNext` value `second_factor`, sent only to clients that list `passkey` in `second_factors`. An old client gets `next: totp` when the account has TOTP, or `second_factor_unsupported` when its only usable factor is a passkey. No combination answers `signed_in` at the password step for an enrolled operator.
@@ -119,6 +124,8 @@ Three facts shape the decision (design §2.3, sources read 2026-12-17):
 | Second factor only | Gives up passwordless sign-in, the convenience that also removes a typed password to phish. |
 | Passwordless only, or drop the password once a passkey exists | Clients without WebAuthn (the CLI, IP-only servers) would lose sign-in, and the password is the recovery path. A later issue may offer password removal. |
 | A UP-only passkey as a full step-up proof | A key with no PIN is taken with the laptop; the step-up amendment rejected code-only step-up for the same reason. |
+| Remove at a password change only the passkeys registered on a password proof in the outgoing generation | Launderable: a passkey registered under another's user-verifying proof escapes the proof filter, and one kept once escapes the generation filter for good. |
+| Let an administrator's revoke-all remove passkeys | It would give `manage_members` holders and the AI admin a passkey-removal action without the proof the removal route needs. |
 | Let removing an operator's last passkey make them password-only | It would add paths from enrolled to password-only that bypass the host, against ADR-012's Q20. |
 | Keep member passkeys on promotion | A passkey a password thief added to a member would become an operator's complete sign-in, bypassing F7. |
 | Operators only | The server work is the same for members, who are the larger phishing target on open servers. |
@@ -136,7 +143,7 @@ Three facts shape the decision (design §2.3, sources read 2026-12-17):
 - **Security:** phishing-resistant sign-in and step-up for everyone who enrols, with exact origin and RP ID checks and every assertion bound to its principal. New attack surface:
   - a hand-written CBOR and COSE parser (bounded, fuzzed, differentially tested, reviewed);
   - a desktop hand-off (UV only, bound to the local machine, a PKCE verifier and the client address, re-checked at redeem);
-  - a password thief adding a passkey to a member (fresh proof, notices, removal at a password change, sign-out-everywhere or reset unless the person keeps it).
+  - a password thief adding a passkey to a member (fresh proof, notices, removal at every password change or own sign-out-everywhere unless the person names it, removal through the registration chain, removal at a reset). A passkey labelled to look like the person's own may still be kept by mistake; its date and the sign-in it was added from are shown beside it.
 
   **Residuals for Nick:**
   - **UV is self-reported** under attestation `none`: a password-manager extension may set it for a click on an unlocked vault.
@@ -158,7 +165,8 @@ Three facts shape the decision (design §2.3, sources read 2026-12-17):
   - the verifier: PK1's normative refusal list, recorded ceremonies from real authenticators, fuzzing and the differential test;
   - the settings refusals;
   - the operator predicates: every cell of client factor list × account factors × policy, never `signed_in` at the password step for an enrolled operator;
-  - promotion, removal, password change, sign-out-everywhere, reset and restore;
+  - promotion and the owner mark, removal and its chain, password change, the holder's and an administrator's sign-out-everywhere, reset and restore, including the laundering cases (a chain of passkeys, a kept passkey surviving one sign-out, disable and enable);
+  - the lock-out guard on `optional` for an enrolled owner with nothing usable, and a setup token for a setup-unfinished operator never ending in a password-only sign-in;
   - the hand-off's secrets, address binding and re-checks;
   - the approval-path end-to-end cases, including:
     - another principal's passkey refused;
