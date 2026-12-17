@@ -3448,6 +3448,7 @@ describe('removing a profile reports what was sent (issue #3012)', () => {
   const cases: readonly (readonly [string, Kind, Health, Parameters<typeof setup>[0], readonly (readonly [string, string])[], readonly string[]])[] = [
     ['held, allowlisted: sent and ended', 'held', 'allowlisted', {}, [[ORIGIN_A, 'tok-a']], [ENDED]],
     ['held, allowlisted, the server did not confirm', 'held', 'allowlisted', { revoke: () => Promise.resolve('unconfirmed') }, [[ORIGIN_A, 'tok-a']], [UNCONFIRMED]],
+    ['held, allowlisted, the revoke request rejects', 'held', 'allowlisted', { revoke: () => Promise.reject(new Error('offline')) }, [[ORIGIN_A, 'tok-a']], [UNSENT]],
     ['held, off the allowlist: nothing sent', 'held', 'off-allowlist', {}, [], [BARRED, UNSENT]],
     ['held, /healthz unreachable: nothing sent', 'held', 'unreachable', {}, [], [BARRED, UNSENT]],
     ['held, /healthz past its bound: nothing sent', 'held', 'hangs', { healthBoundMs: 20 }, [], [BARRED, UNSENT]],
@@ -3494,7 +3495,71 @@ describe('removing a profile reports what was sent (issue #3012)', () => {
     expect(s.service.view().compat.state).toBe('unsupported');
     expect(await s.service.remove(a)).toBe(true);
     expect(s.revoked).toEqual([]);
-    expect(lines(s)).not.toContain(ENDED);
+    expect(lines(s)).toEqual([UNSENT]);
+  });
+
+  it('the active profile under a hold, a sign-in held in memory and withheld: nothing sent, reported unsent', async () => {
+    const h = healthFor();
+    const s = await setup({ health: h.read });
+    const a = await addAndSwitch(s, ORIGIN_A);
+    await s.service.setKeep(false);
+    s.active().held = 'tok-a';
+    await s.service.signedIn(ADA);
+    await addAndSwitch(s, ORIGIN_B);
+    h.set('off-allowlist');
+    expect(await s.service.switchTo(a)).toBe(true);
+    expect(s.service.view().compat.state).toBe('unsupported');
+    expect(s.active().token()).toBeNull();
+    expect(await s.service.remove(a)).toBe(true);
+    expect(s.revoked).toEqual([]);
+    expect(lines(s)).toEqual([UNSENT]);
+    noToken(s.log, 'tok-a');
+  });
+
+  it.each([
+    ['unconfirmed', UNCONFIRMED],
+    ['unsent', UNSENT],
+  ] as const)('the active profile, a sign-in landing before its window is torn down, whose sign-out answers %s: reported so, not "ended"', async (answer, line) => {
+    const s = await setup();
+    const a = await addAndSwitch(s, ORIGIN_A);
+    const window = s.active();
+    vi.spyOn(window, 'signOut').mockImplementation(() => {
+      window.held = null;
+      window.signedOut = true;
+      return Promise.resolve(answer);
+    });
+    expect(window.token()).toBeNull();
+    const removing = s.service.remove(a);
+    window.held = 'tok-late';
+    expect(await removing).toBe(true);
+    expect(window.signedOut).toBe(true);
+    expect(s.revoked).toEqual([]);
+    expect(lines(s)).toEqual([line]);
+  });
+
+  it('an inactive profile whose /healthz answers after the revoke bound: reported unsent when remove returns', async () => {
+    let late = false;
+    const s = await setup({
+      vault: fakeVault({ kind: 'sessionOnly', reason: 'insecure-backend' }),
+      healthBoundMs: 1_000,
+      revokeBoundMs: 20,
+      health: (origin) => origin === ORIGIN_A && late
+        ? new Promise<HealthResult>((resolve) => { setTimeout(() => { resolve({ kind: 'answered', version: 'v1.0.0' }); }, 80); })
+        : Promise.resolve({ kind: 'answered', version: 'v1.0.0' }),
+    });
+    const a = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-a';
+    await s.service.signedIn(ADA);
+    await addAndSwitch(s, ORIGIN_B);
+    late = true;
+    expect(await s.service.remove(a)).toBe(true);
+    expect(s.revoked).toEqual([]);
+    expect(lines(s)).toEqual([UNSENT]);
+    expect(s.store.get(a)).toBeUndefined();
+    // Best effort: the late answer, on the allowlist, still ends it.
+    await new Promise((r) => setTimeout(r, 120));
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-a']]);
+    noToken(s.log, 'tok-a');
   });
 
   it('the active profile, its window holding nothing and nothing saved: nothing to end', async () => {

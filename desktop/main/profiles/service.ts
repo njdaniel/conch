@@ -1307,7 +1307,10 @@ export class ProfilesService {
     let asking: Promise<boolean> | null = null;
     const allowed = (): Promise<boolean> => (asking ??= this.#compatible(profile).then((v) => permits(v.state), () => false));
     const progress = { started: false };
-    const run = { ended: false };
+    // own: the window's own sign-out, when it held a credential at teardown
+    // (one may have landed after remove was asked). Its outcome counts
+    // whatever is sent below.
+    const run: { ended: boolean; own: Promise<'ended' | 'unconfirmed' | 'unsent'> | null } = { ended: false, own: null };
     if (target !== null) {
       this.#stopRestoreRetry();
       this.#setNotice(null);
@@ -1316,8 +1319,12 @@ export class ProfilesService {
         afterSockets: (old) => {
           if (old === target) {
             run.ended = true;
-            if (old.token() !== null) progress.started = true;
+            const had = old.token() !== null;
             revoke = old.signOut();
+            if (had) {
+              progress.started = true;
+              run.own = revoke;
+            }
           }
         },
       });
@@ -1338,8 +1345,11 @@ export class ProfilesService {
       // under a hold the entry is not even decrypted. A remove that was
       // superseded (the window had moved on) is judged the same way.
       const barred = target !== null && onHold && known === null;
-      if (barred) token = null;
-      else if (token === null) {
+      if (barred) {
+        token = null;
+        // One held in memory and withheld here may still be live.
+        if (held !== null) revoke = ending.then(() => 'unsent' as const, () => 'unsent' as const);
+      } else if (token === null) {
         readSaved = true;
         const got = await within(vault.get(id).catch((): GetResult => ({ kind: 'unusable' })), bound);
         if (got.done && got.value.kind === 'found') token = got.value.secret;
@@ -1384,6 +1394,11 @@ export class ProfilesService {
     this.#unkept.delete(id);
     this.#unended.delete(id);
     this.#owed.delete(id);
+    if (run.own !== null) {
+      const own = run.own;
+      const rest = revoke;
+      revoke = Promise.all([own.catch(() => 'unconfirmed' as const), rest.catch(() => 'unconfirmed' as const)]).then(([a, b]) => worseRevocation(a, b));
+    }
     const r = await within(revoke, this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
     const result = r.done ? r.value : 'unconfirmed';
     const revoked = progress.started ? result : result === 'ended' ? 'none' : 'unsent';
