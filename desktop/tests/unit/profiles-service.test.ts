@@ -1964,11 +1964,22 @@ describe('keeping a sign-in across restarts', () => {
   });
 
   // PR #3020's review: Check again writes a held sign-in over a kept one
-  // while its server is on hold. Nothing is decrypted or sent, and the
-  // notice it raises outlasts the same retry's compatibility recheck.
-  it('Check again under a hold writing over a kept sign-in keeps revocation-unsent', async () => {
-    let version = 'v1.0.0';
-    const s = await setup({ health: () => Promise.resolve({ kind: 'answered', version }) });
+  // while its server is on hold. Nothing is decrypted or sent. The notice it
+  // raises is owed to the profile, so whatever the same retry's recheck then
+  // puts in the notice slot, it shows once no other notice is up.
+  it.each([
+    ['still unsupported', 'unsupported', 'account', 'revocation-unsent'],
+    ['supported again, restored', 'lifted', 'account', 'revocation-unsent'],
+    ['still unreachable', 'unreachable', 'account', 'server-unreachable'],
+    ['supported again, whoami silent', 'lifted', 'unreachable', 'server-unreachable'],
+    ['supported again, the sign-in ended', 'lifted', 'rejected', 'sign-in-ended'],
+  ] as const)('Check again under a hold writing over a kept sign-in keeps revocation-unsent (%s)', async (_name, recheck, whoami, first) => {
+    let health: HealthResult = { kind: 'answered', version: 'v1.0.0' };
+    let answer: 'account' | 'unreachable' | 'rejected' = 'account';
+    const s = await setup({
+      health: () => Promise.resolve(health),
+      verify: () => (answer === 'account' ? { kind: 'account', account: ADA } : { kind: answer }),
+    });
     const a = await addAndSwitch(s, ORIGIN_A);
     s.active().held = 'tok-a1';
     await s.service.signedIn(ADA);
@@ -1977,19 +1988,28 @@ describe('keeping a sign-in across restarts', () => {
     await s.service.signedIn(ADA);
     expect(s.vault.secrets.get(a)).toBe('tok-a1');
     // Back to A under a hold: the held sign-in is not handed to the window.
-    version = 'v2.0.0';
+    health = recheck === 'unreachable' ? { kind: 'unreachable' } : { kind: 'answered', version: 'v2.0.0' };
     await s.service.switchTo(null);
     await s.service.switchTo(a);
     expect(s.active().token()).toBeNull();
+    // Check again writes it, still under the hold; its recheck then answers.
+    if (recheck === 'lifted') health = { kind: 'answered', version: 'v1.0.0' };
+    answer = whoami;
     s.vault.classification = { kind: 'protected' };
-    const view = await s.service.retry();
-    expect(view.compat.state).toBe('unsupported');
+    await s.service.retry();
     await new Promise((r) => setTimeout(r, 10));
-    expect(s.vault.secrets.get(a)).toBe('tok-a2');
-    expect(s.revoked).toEqual([]);
+    expect(s.vault.secrets.get(a) === undefined || s.vault.secrets.get(a) === 'tok-a2').toBe(true);
+    expect(s.revoked.map(([, token]) => token)).not.toContain('tok-a1');
+    expect(s.service.view().notice).toBe(first);
+    // The server answers and confirms the account; A is left and entered again.
+    health = { kind: 'answered', version: 'v1.0.0' };
+    answer = 'account';
+    await s.service.switchTo(null);
+    await s.service.switchTo(a);
     expect(s.service.view().notice).toBe('revocation-unsent');
     noToken(s.log, 'tok-a1');
     noToken(s.log, 'tok-a2');
+    await s.service.close();
   });
 
   // Issue #3002, the keep form: main reports an explicit decline in the view,

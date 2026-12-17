@@ -1790,15 +1790,25 @@ export class ProfilesService {
   #reportReplaced(id: string, end: SavedEnd, landed: Promise<boolean>): void {
     if (end === 'unconfirmed' || end === 'unsent') {
       this.#deps.log('conch-desktop: a saved sign-in written over was not confirmed ended at its server', { ring: true });
-      if (end === 'unsent') this.#owe(id, 'revocation-unsent');
+      if (end === 'unsent') this.#oweReplaced(id);
       return;
     }
     if (end !== 'sealed' && end !== 'barred') return;
     void landed.then((didStore) => {
       if (!didStore) return;
       this.#deps.log('conch-desktop: a saved sign-in written over was not confirmed ended at its server', { ring: true });
-      this.#owe(id, 'revocation-unsent');
+      this.#oweReplaced(id);
     });
+  }
+
+  // oweReplaced shows revocation-unsent for a replaced sign-in now, if its
+  // profile is in force, and owes it to the profile as well (PR #3020's
+  // review): whatever takes the one notice slot next in the same call (an
+  // unreachable server, a sign-in the server ended) does not lose it. It
+  // shows again whenever no other notice is up, for the rest of the run.
+  #oweReplaced(id: string): void {
+    this.#owe(id, 'revocation-unsent');
+    if (this.#deps.store.get(id) !== undefined) this.#owed.set(id, 'revocation-unsent');
   }
 
   // retry asks the vault again. If storage is now protected, the credentials
