@@ -609,6 +609,52 @@ describe('restoring a kept sign-in when the server did not answer at the switch'
     await s.service.close();
   });
 
+  it('keeps the next 60 s poll due after Check again still finds an unsupported release', async () => {
+    const { s, a } = await kept({ backoff: RESTORE_BACKOFF_MS });
+    const health = vi.fn<() => Promise<HealthResult>>()
+      .mockResolvedValue({ kind: 'answered', version: 'v9.9.9' });
+    s.server(ORIGIN_A).health = health;
+    vi.useFakeTimers();
+    await s.service.switchTo(a);
+    expect(s.service.view().compat.state).toBe('unsupported');
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(health).toHaveBeenCalledTimes(1);
+    expect((await s.service.retry()).compat.state).toBe('unsupported');
+    expect(health).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(health).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(health).toHaveBeenCalledTimes(3);
+    await s.service.close();
+  });
+
+  it('replaces the 5 s retry with a 60 s poll when Check again finds an unsupported release', async () => {
+    const { s, a } = await kept({ backoff: RESTORE_BACKOFF_MS });
+    const health = vi.fn<() => Promise<HealthResult>>()
+      .mockResolvedValueOnce({ kind: 'unreachable' })
+      .mockResolvedValue({ kind: 'answered', version: 'v9.9.9' });
+    s.server(ORIGIN_A).health = health;
+    vi.useFakeTimers();
+    await s.service.switchTo(a);
+    expect(s.service.view().notice).toBe('server-unreachable');
+    expect(vi.getTimerCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(health).toHaveBeenCalledTimes(1);
+    expect((await s.service.retry()).compat.state).toBe('unsupported');
+    expect(health).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(health).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(health).toHaveBeenCalledTimes(3);
+    await s.service.close();
+  });
+
   it('keeps one poll after Check again during a tick and clears it on profile removal', async () => {
     const { s, a } = await kept({ backoff: RESTORE_BACKOFF_MS });
     const unsupported = { kind: 'answered', version: 'v9.9.9' } as const;
@@ -642,6 +688,7 @@ describe('restoring a kept sign-in when the server did not answer at the switch'
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(health).toHaveBeenCalledTimes(2);
+    // Pin the compatibility hold on removal (ADR-012): nothing is decrypted or sent to a server off the allowlist.
     expect(s.verified).toEqual([]);
     expect(s.revoked).toEqual([]);
     await s.service.close();
