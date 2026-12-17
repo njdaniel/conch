@@ -1845,6 +1845,183 @@ describe('keeping a sign-in across restarts', () => {
     noToken(s.log, 'tok-saved');
   });
 
+  // Issue #3002, case 1: the outcome of a decline's re-read belongs to its
+  // profile, even if another was made active while the keyring answered.
+  it('turning keeping off over a saved sign-in this run could not read, then switching away, still shows revocation-unsent on that profile', async () => {
+    const { s, id } = await skippedAtStart({}, { kind: 'sessionOnly', reason: 'no-keyring' });
+    s.active().held = 'tok-new';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    // The decline's re-read is answered only after the switch below.
+    const get = s.vault.get.bind(s.vault);
+    let answer = (): void => undefined;
+    s.vault.get = (gid) => {
+      s.vault.get = get;
+      const got = get(gid);
+      return new Promise<GetResult>((resolve) => { answer = () => { void got.then(resolve); }; });
+    };
+    const off = s.service.setKeep(false);
+    await addAndSwitch(s, ORIGIN_B);
+    answer();
+    await off;
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.has(id)).toBe(false);
+    expect(s.revoked.map(([, token]) => token)).not.toContain('tok-saved');
+    // B's window says nothing of A's sign-in; A's does when it is back.
+    expect(s.service.view().notice).not.toBe('revocation-unsent');
+    expect(await s.service.switchTo(id)).toBe(true);
+    expect(s.active().token()).toBe('tok-new');
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    noToken(s.log, 'tok-saved');
+    noToken(s.log, 'tok-new');
+  });
+
+  // Issue #3002, case 2: a kept sign-in written over a saved sign-in this run
+  // could not read revokes it if it can be read now, and says so otherwise.
+  it.each([
+    ['still sealed', true, [], 'revocation-unsent'],
+    ['readable again', false, [[ORIGIN_A, 'tok-saved']], null],
+  ] as const)('a kept sign-in written over a saved sign-in this run could not read (%s)', async (_name, sealed, revoked, notice) => {
+    const { s, id } = await skippedAtStart({}, { kind: 'temporarilyUnavailable' });
+    s.vault.classification = { kind: 'protected' };
+    if (sealed) s.vault.unusable.add(id);
+    await s.service.setKeep(true);
+    s.active().held = 'tok-new';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.get(id)).toBe('tok-new');
+    expect(s.revoked).toEqual(revoked);
+    expect(s.service.view().notice).toBe(notice);
+    noToken(s.log, 'tok-saved');
+    noToken(s.log, 'tok-new');
+  });
+
+  // Issue #3002, case 3: an entry this run read (and did not use: its server
+  // did not answer), then could not read again when it is deleted, may hold
+  // a sign-in other than the window's. It is reported unsent.
+  it.each(['decline', 'sign-out'] as const)('a saved sign-in read earlier but sealed when it is deleted is reported unsent (%s)', async (act) => {
+    const { s, id } = await skippedAtStart({ verify: () => ({ kind: 'unreachable' }) }, { kind: 'protected' });
+    expect(s.active().token()).toBeNull();
+    s.vault.classification = { kind: 'temporarilyUnavailable' };
+    s.active().held = 'tok-new';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    expect(s.vault.secrets.get(id)).toBe('tok-saved');
+    if (act === 'decline') await s.service.setKeep(false);
+    else await s.service.signOut();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.has(id)).toBe(false);
+    expect(s.revoked.map(([, token]) => token)).not.toContain('tok-saved');
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    noToken(s.log, 'tok-saved');
+    noToken(s.log, 'tok-new');
+  });
+
+  // Issue #3002, case 4: the credential a write replaces is kept only a
+  // vault bound past the read. A write that lands later has replaced one main
+  // no longer has, so it cannot be revoked; the person is told.
+  it('a write that times out and lands later shows revocation-unsent for the sign-in it replaced', async () => {
+    const s = await setup({ vaultBoundMs: 30 });
+    const id = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-a1';
+    await s.service.signedIn(ADA);
+    let open = (): void => undefined;
+    s.vault.putGate = new Promise<void>((resolve) => { open = resolve; });
+    s.active().held = 'tok-a2';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    expect(s.service.view().notice).toBe('not-kept');
+    await new Promise((r) => setTimeout(r, 80));
+    open();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.get(id)).toBe('tok-a2');
+    expect(s.revoked).toEqual([]);
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    noToken(s.log, 'tok-a1');
+    noToken(s.log, 'tok-a2');
+  });
+
+  // Issue #3002, case 2 for a kept operator (PR #3020's review): the real
+  // vault answers the unreadable entry's read before the slower write, and
+  // keeping the operator's sign-in must not then clear the notice.
+  it('a kept operator sign-in written over an unreadable entry keeps revocation-unsent when the write answers after the read', async () => {
+    const { s, id } = await skippedAtStart({}, { kind: 'temporarilyUnavailable' });
+    s.vault.classification = { kind: 'protected' };
+    s.vault.unusable.add(id);
+    // Check again: storage is protected now, and the entry still cannot be read.
+    expect((await s.service.retry()).notice).toBe('sign-in-again');
+    let open = (): void => undefined;
+    s.vault.putGate = new Promise<void>((resolve) => { open = resolve; });
+    s.active().held = 'tok-op';
+    const signing = s.service.signedIn(ADA_OPERATOR, undefined, 'requested');
+    await new Promise((r) => setTimeout(r, 5));
+    expect(s.service.view().notice).not.toBe('revocation-unsent');
+    open();
+    expect(await signing).toBe(true);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.get(id)).toBe('tok-op');
+    expect(s.revoked).toEqual([]);
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    noToken(s.log, 'tok-saved');
+    noToken(s.log, 'tok-op');
+  });
+
+  // PR #3020's review: Check again writes a held sign-in over a kept one
+  // while its server is on hold. Nothing is decrypted or sent. The notice it
+  // raises is owed to the profile, so whatever the same retry's recheck then
+  // puts in the notice slot, it shows once no other notice is up.
+  it.each([
+    ['still unsupported', 'unsupported', 'account', 'revocation-unsent'],
+    ['supported again, restored', 'lifted', 'account', 'revocation-unsent'],
+    ['still unreachable', 'unreachable', 'account', 'server-unreachable'],
+    ['supported again, whoami silent', 'lifted', 'unreachable', 'server-unreachable'],
+    ['supported again, the sign-in ended', 'lifted', 'rejected', 'sign-in-ended'],
+  ] as const)('Check again under a hold writing over a kept sign-in keeps revocation-unsent (%s)', async (_name, recheck, whoami, first) => {
+    let health: HealthResult = { kind: 'answered', version: 'v1.0.0' };
+    let answer: 'account' | 'unreachable' | 'rejected' = 'account';
+    const s = await setup({
+      health: () => Promise.resolve(health),
+      verify: () => (answer === 'account' ? { kind: 'account', account: ADA } : { kind: answer }),
+    });
+    const a = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-a1';
+    await s.service.signedIn(ADA);
+    s.vault.classification = { kind: 'sessionOnly', reason: 'insecure-backend' };
+    s.active().held = 'tok-a2';
+    await s.service.signedIn(ADA);
+    expect(s.vault.secrets.get(a)).toBe('tok-a1');
+    // Back to A under a hold: the held sign-in is not handed to the window.
+    health = recheck === 'unreachable' ? { kind: 'unreachable' } : { kind: 'answered', version: 'v2.0.0' };
+    await s.service.switchTo(null);
+    await s.service.switchTo(a);
+    expect(s.active().token()).toBeNull();
+    // Check again writes it, still under the hold; its recheck then answers.
+    if (recheck === 'lifted') health = { kind: 'answered', version: 'v1.0.0' };
+    answer = whoami;
+    s.vault.classification = { kind: 'protected' };
+    await s.service.retry();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(s.vault.secrets.get(a) === undefined || s.vault.secrets.get(a) === 'tok-a2').toBe(true);
+    expect(s.revoked.map(([, token]) => token)).not.toContain('tok-a1');
+    expect(s.service.view().notice).toBe(first);
+    // The server answers and confirms the account; A is left and entered again.
+    health = { kind: 'answered', version: 'v1.0.0' };
+    answer = 'account';
+    await s.service.switchTo(null);
+    await s.service.switchTo(a);
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    noToken(s.log, 'tok-a1');
+    noToken(s.log, 'tok-a2');
+    await s.service.close();
+  });
+
+  // Issue #3002, the keep form: main reports an explicit decline in the view,
+  // so a form shown again reads it rather than forgetting it.
+  it('reports an explicit decline in the view until keeping is turned back on', async () => {
+    const { s } = await skippedAtStart({}, { kind: 'sessionOnly', reason: 'no-keyring' });
+    expect(s.service.view()).toMatchObject({ notice: 'restart-for-keyring', declined: false });
+    expect(await s.service.setKeep(false)).toMatchObject({ keep: false, declined: true });
+    expect(s.service.view().declined).toBe(true);
+    expect((await s.service.setKeep(true)).declined).toBe(false);
+  });
+
   it('checks compatibility again before reading a skipped sign-in and leaves it sealed on a mismatch', async () => {
     let version = 'v1.0.0';
     const { s, id } = await skippedAtStart({ health: () => Promise.resolve({ kind: 'answered', version }) });
