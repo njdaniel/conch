@@ -1,6 +1,6 @@
 # ADR-025: Passkeys as a second factor and a sign-in method
 
-- **Status:** Proposed, revision 4 (2026-12-17). Nick signs off on the PR and accepts the ADR by merging it. Nothing here is accepted before that.
+- **Status:** Proposed, revision 5 (2026-12-17). Nick signs off on the PR and accepts the ADR by merging it. Nothing here is accepted before that.
 - **Date:** 2026-12-17
 - **Decider:** Nick (Tier-H)
 - **Proposal:** [#3035](https://github.com/njdaniel/conch/issues/3035), recommendation R6 of the Fluxer competitive analysis. Design: `docs/design/passkeys.md` (PR #3057, `design/3035-passkeys`), whose §12 lists the questions Q1–Q16 this ADR records the recommended answers to. Nick's answers replace any he decides differently.
@@ -41,7 +41,7 @@ Three facts shape the decision (design §2.3, sources read 2026-12-17):
      - An operator enrolled with nothing usable is **setup unfinished**: no sign-in until the host's setup token re-enrols them. They never become password-only.
    - `required` means an operator needs a usable second factor to sign in at all; `optional` means an enrolled operator is asked for one, and only an operator who is not enrolled signs in with the password alone.
    - A UV passkey sign-in satisfies `required`. Kept sign-ins may be minted after any two-factor sign-in: password and code, password and passkey, or a UV passkey.
-   - An operator's **first** second factor, passkey or TOTP, is enrolled only through a setup-scoped credential from a host-made setup token (review F7 of ADR-009's design stands). Further passkeys need a full session and a fresh two-factor proof. Adding the first revokes that operator's password-minted kept sign-ins in the same transaction, as confirming TOTP does.
+   - An operator's **first** second factor, passkey or TOTP, is enrolled only through a setup-scoped credential from a host-made setup token (review F7 of ADR-009's design stands). Further passkeys need a full session and a fresh two-factor proof, except one: once the first factor is confirmed, the setup credential can only register one more passkey: it can no longer set the password, and it ends at that registration, on Skip, or at its existing expiry. Adding the first revokes that operator's password-minted kept sign-ins in the same transaction, as confirming TOTP does.
    - **Promoting a member to operator or owner removes every passkey of the account**, in the role change's transaction, audited and noticed, so a passkey a member added on a password proof never becomes an operator's factor. **Setting the owner mark on an existing operator keeps** their passkeys confirmed for operator use, as it keeps TOTP. Only passkeys confirmed for operator use count for an operator.
    - An operator cannot remove their own last usable factor (`409`), under either policy. An owner may remove it, for containment, with a proof and subject to the last-owner guard; the operator is then setup unfinished until the host re-enrols them. Because one removal can take several passkeys (decision 5), **this refusal and the last-owner guard are both decided on the state after the chain is followed**, in the removing transaction. Both refusals name `conchd operator recover` as the way out for a lost or stolen passkey. The second passkey offered at setup is registered on the setup credential, so it is a second root and either can be removed alone.
    - The lock-out guard counts an owner as able to sign in with a password and a usable factor, or a usable user-verifying passkey; where password-only is allowed, with a password alone only if not enrolled.
@@ -72,10 +72,10 @@ Three facts shape the decision (design §2.3, sources read 2026-12-17):
    - Operators are asked to enrol two second factors, a second passkey preferred, and are warned while they have one.
    - `conchd operator recover` removes the operator's passkeys with the TOTP secret, clears the enrolled mark and ends what they made.
    - **Removing a passkey ends what it made.** Every credential it minted is revoked and every proof it made is cleared, in the same transaction, audited. **It also removes every passkey registered under its proofs or sessions**, transitively, with what each of those made. Each passkey records the passkey that registered it, so a thief's passkey registered with a stolen one goes with it, for members and operators alike.
-   - **A member's ADR-018 reset**, by any path, removes the member's passkeys. **An operator's** recovery-code reset removes every passkey registered on a password-and-code proof, with what was registered under it; passkeys registered at host setup, and those under them, stay, as TOTP does.
+   - **A member's ADR-018 reset**, by any path, removes the member's passkeys. **An operator's** recovery-code reset removes every passkey registered on a password-and-code proof, whatever passkey it hangs under, with what was registered under it; passkeys registered at host setup stay, and so do those registered under them with a passkey's own proof, as TOTP does.
    - **For a member, a password change and the account holder's own Sign out everywhere remove every passkey not named in the request to keep, every time.** Nothing is exempt by age, by the proof it was registered under, or by having been kept before. The server enforces this; omission removes, whatever the client. Ids that are not the holder's are ignored silently.
    - **An administrator's revoke-all**, by a `manage_members` holder or the AI admin's `revoke_all_credentials`, **leaves passkeys alone** and ignores any keep list. Removing someone else's passkey is the separate, proof-gated route.
-   - **An operator's password change and own sign-out-everywhere remove every passkey that was registered on a password-and-code proof, and what was registered under it, unless the request names it to keep, every time.** Passkeys registered at host setup, and those registered under them, stay. This leaves no operator without a usable factor: such a passkey can only be registered by an operator with a confirmed TOTP, which only `conchd operator recover` removes.
+   - **An operator's password change and own sign-out-everywhere remove every passkey that was registered on a password-and-code proof, whatever passkey it hangs under, and what was registered under it, unless the request names it to keep, every time.** Passkeys registered at host setup stay, and so do those registered under them with a passkey's own proof. This leaves no operator without a usable factor: such a passkey can only be registered by an operator with a confirmed TOTP, which only `conchd operator recover` removes.
    - "Own" means a session the person made themself, not one an operator acting for them made.
    - Disable and hide keep passkeys and the enrolled mark, as they keep TOTP. Enable revives no credential.
    - Every addition and removal leaves an account notice and an audit row.
@@ -151,7 +151,7 @@ Three facts shape the decision (design §2.3, sources read 2026-12-17):
   - **A synced passkey brings its sync account**, and that account's recovery, into an operator's chain of trust.
   - Synced passkeys report no counter, so clone detection does not cover them.
   - A member's password, and an operator's TOTP, can still be phished where they remain in use. A phished operator password and code can register a passkey; the operator's next password change, own sign-out-everywhere or recovery-code reset removes it.
-  - **A passkey registered from a hijacked session that the operator's own passkey minted** hangs under that passkey, so a password change does not remove it. Only a person spotting it, or removing its parent, removes it.
+  - **A hijacked session used inside a proof the operator's own passkey made** (10 minutes, sliding to 30) can register a passkey under that passkey, and a password change does not remove it. Only a person spotting it, or removing its parent, removes it.
 
   A host option requiring device-bound passkeys for an operator's stand-alone sign-in and step-up is a possible follow-up (design Q15).
 - **Operations:** passkeys need a real domain with a trusted certificate. `docs/deploy.md` documents:
@@ -168,7 +168,7 @@ Three facts shape the decision (design §2.3, sources read 2026-12-17):
   - the settings refusals;
   - the operator predicates: every cell of client factor list × account factors × policy, never `signed_in` at the password step for an enrolled operator;
   - promotion and the owner mark, removal and its chain, password change, the holder's and an administrator's sign-out-everywhere, reset and restore, including the laundering cases (a chain of passkeys, a kept passkey surviving one sign-out, disable and enable);
-  - an operator's password change removing a passkey registered on a password-and-code proof, and one registered under it, and keeping a setup-registered one;
+  - an operator's password change removing a passkey registered on a password-and-code proof, including one hanging under a setup passkey, and one registered under it, and keeping the setup passkey;
   - the `409` and the last-owner guard decided after the chain is followed;
   - the lock-out guard on `optional` for an enrolled owner with nothing usable, and a setup token for a setup-unfinished operator never ending in a password-only sign-in;
   - the hand-off's secrets, address binding and re-checks;
