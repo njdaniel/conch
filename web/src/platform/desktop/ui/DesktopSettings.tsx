@@ -292,6 +292,21 @@ export function DesktopSettings() {
       <p id={`${id}-updates`} className="desktop-settings-note">
         {settingsText.checkUpdatesNote} {view.checkForUpdates && upgrade !== null ? upgradeStatusLine(upgrade) : ''}
       </p>
+      <label>
+        <input
+          type="checkbox"
+          checked={view.checkOtherServers}
+          disabled={busy}
+          aria-describedby={`${id}-servers`}
+          onChange={(event) => {
+            void change({ checkOtherServers: event.currentTarget.checked });
+          }}
+        />{' '}
+        {settingsText.checkServers}
+      </label>
+      <p id={`${id}-servers`} className="desktop-settings-note">
+        {settingsText.checkServersNote}
+      </p>
       {line === '' ? null : <p role="alert">{line}</p>}
       <Integrations settings={view} />
       <DiagnosticsExport />

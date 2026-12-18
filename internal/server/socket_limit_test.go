@@ -208,6 +208,48 @@ func TestSocketCounter(t *testing.T) {
 	}
 }
 
+// Many acquires released together on one gate never get past the cap. The
+// HTTP-level TestSocketCapConcurrent rarely catches a check-then-take race in
+// the counter; this test does, chiefly under -race (#3045).
+func TestSocketCounterConcurrentAcquire(t *testing.T) {
+	const credentialID int64 = 1
+	const attempts = 4 * maxSocketsPerCredential
+	var counter socketCounter
+	start := make(chan struct{})
+	results := make(chan bool, attempts)
+	var ready sync.WaitGroup
+	ready.Add(attempts)
+	for range attempts {
+		go func() {
+			ready.Done()
+			<-start
+			results <- counter.acquire(credentialID)
+		}()
+	}
+	ready.Wait()
+	close(start)
+
+	// Keep every successful acquisition open until all attempts finish.
+	granted := 0
+	for range attempts {
+		if <-results {
+			granted++
+		}
+	}
+	if granted != maxSocketsPerCredential {
+		t.Errorf("acquire granted %d of %d attempts, want %d", granted, attempts, maxSocketsPerCredential)
+	}
+	if got := counter.count(credentialID); got != granted {
+		t.Errorf("count after acquire = %d, want %d", got, granted)
+	}
+	for range granted {
+		counter.release(credentialID)
+	}
+	if got := counter.count(credentialID); got != 0 {
+		t.Errorf("count after release = %d, want 0", got)
+	}
+}
+
 // The cap holds across the six routes together, whichever route the 33rd
 // arrives on: the other 32 are a mix of all six.
 func TestSocketCapAcrossRoutes(t *testing.T) {

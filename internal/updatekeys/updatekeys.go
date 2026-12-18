@@ -4,25 +4,25 @@
 //
 // Input: keys.json in this directory, embedded at build time. Output: Load's
 // map from each key's key_id to its Ed25519 public key, the form
-// schema.VerifyUpdateFeed takes. It owns that file and one rule of its own:
+// updateschema.VerifyUpdateFeed takes. It owns that file and one rule of its own:
 // public test material is never trusted. update-prepare, update-sign and
 // update-publish read the keys through Load; the desktop verifier (#2902)
 // reads the same file when it is built. Tests never use the embedded set:
 // they build their own map, or call Parse.
 //
 // keys.json is empty until Nick's key ceremony (#2979 fills it). Until then
-// Load returns an empty set, and schema.VerifyUpdateFeed refuses every feed.
+// Load returns an empty set, and updateschema.VerifyUpdateFeed refuses every feed.
 //
 // # The format of keys.json
 //
-// schema.UpdateKeysV1 (pkg/schema/update_keys.go), decoded strictly:
+// updateschema.UpdateKeysV1 (pkg/updateschema/update_keys.go), decoded strictly:
 //
 //	{
 //	  "type": "conch-update-keys",
 //	  "version": 1,
 //	  "keys": [
 //	    {
-//	      "key_id": "<16 lowercase hex: schema.UpdateKeyID of the key>",
+//	      "key_id": "<16 lowercase hex: updateschema.UpdateKeyID of the key>",
 //	      "public_key": "<64 lowercase hex: the raw 32-byte Ed25519 public key>",
 //	      "name": "<lowercase label, for example feed-primary-2026>"
 //	    }
@@ -33,7 +33,7 @@
 // Parse refuses a file over 16 KiB or not exactly this shape (an unknown,
 // repeated, null or differently cased key included); a public key that is not
 // 32 bytes of lowercase hex; a key_id that is not the key's own
-// schema.UpdateKeyID; a small-order point (schema.UpdateKeyHasSmallOrder:
+// updateschema.UpdateKeyID; a small-order point (updateschema.UpdateKeyHasSmallOrder:
 // under one, signatures can be forged without a private key); a key_id,
 // public key or name listed twice; more than 8 keys; and any key whose
 // private half is published (the pkg/schema fixture test key and the five
@@ -50,7 +50,7 @@ import (
 	"encoding/hex"
 	"fmt"
 
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 //go:embed keys.json
@@ -71,14 +71,14 @@ var testOnlyPublicKeys = map[string]string{
 }
 
 // Load returns the committed trusted keys, by key_id. An empty set is not an
-// error here; schema.VerifyUpdateFeed refuses every feed with it.
+// error here; updateschema.VerifyUpdateFeed refuses every feed with it.
 func Load() (map[string]ed25519.PublicKey, error) {
 	return Parse(embedded)
 }
 
 // Parse reads a keys.json and returns its keys by key_id.
 func Parse(data []byte) (map[string]ed25519.PublicKey, error) {
-	keys, err := schema.ParseUpdateKeysV1(data)
+	keys, err := updateschema.ParseUpdateKeysV1(data)
 	if err != nil {
 		return nil, err
 	}

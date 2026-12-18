@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 const (
@@ -187,7 +187,7 @@ func (f fixture) checkManifest(t *testing.T, debianVersion string) {
 	t.Helper()
 	dist := filepath.Join(f.work, "dist")
 	data := readFile(t, filepath.Join(dist, "update-manifest.json"))
-	manifest, err := schema.ParseUpdateManifestV1(data)
+	manifest, err := updateschema.ParseUpdateManifestV1(data)
 	if err != nil {
 		t.Fatalf("strict manifest decode: %v\n%s", err, data)
 	}
@@ -196,12 +196,12 @@ func (f fixture) checkManifest(t *testing.T, debianVersion string) {
 	}
 	app := strings.TrimPrefix(f.tag, "v")
 	for i, want := range []struct {
-		platform schema.UpdatePlatform
+		platform updateschema.UpdatePlatform
 		asset    string
 		debian   string
 	}{
-		{schema.UpdatePlatformLinuxX64, "conch-desktop_" + strings.ReplaceAll(debianVersion, "~", ".") + "_amd64.deb", debianVersion},
-		{schema.UpdatePlatformWindowsX64, "Conch-" + app + "-unsigned-preview-setup.exe", ""},
+		{updateschema.UpdatePlatformLinuxX64, "conch-desktop_" + strings.ReplaceAll(debianVersion, "~", ".") + "_amd64.deb", debianVersion},
+		{updateschema.UpdatePlatformWindowsX64, "Conch-" + app + "-unsigned-preview-setup.exe", ""},
 	} {
 		entry := manifest.Platforms[i]
 		asset := readFile(t, filepath.Join(dist, want.asset))
