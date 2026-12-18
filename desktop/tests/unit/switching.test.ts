@@ -361,6 +361,117 @@ describe('leaving an operator’s window-only sign-in', () => {
   });
 });
 
+// Issue #3047: a guest's sign-in is kept nowhere, so a switch away from it
+// ends it at its own origin, as sign-out and quit do. A member's or
+// operator's kept sign-in, one held in memory and a pasted credential are
+// never ended by a switch, and a server that does not answer holds the
+// switch no longer than the revoke bound.
+describe('leaving a guest’s sign-in (issue #3047)', () => {
+  const guestLines = (s: Setup): string[] => s.log.filter((line) => line.includes('guest sign-in was ended by a switch'));
+
+  it.each<[string, (s: Setup, b: string) => Promise<boolean | string>]>([
+    ['to another server', (s, b) => s.service.switchTo(b)],
+    ['to the server list', (s) => s.service.switchTo(null)],
+  ])('a switch %s ends it at its own origin, after the sockets close and before the requests are aborted', async (_name, leave) => {
+    const s = await setup();
+    const a = await s.add(ORIGIN_A);
+    const b = await s.add(ORIGIN_B);
+    await s.service.switchTo(a);
+    const window = s.active();
+    window.held = 'tok-guest';
+    expect(await s.service.signedIn(GUEST)).toBe(true);
+    const n = String(s.factory.made.length - 1);
+    // Never asks first: there is nothing to keep.
+    expect(await leave(s, b)).toBe(true);
+    expect(window.signedOut).toBe(true);
+    const order = s.log.filter((line) => line.startsWith(`${n}:`) && !line.includes(':open'));
+    expect(order).toEqual([`${n}:sockets`, `${n}:sign-out`, `${n}:requests`, `${n}:renderer`]);
+    expect(guestLines(s)).toEqual(['log: conch-desktop: a guest sign-in was ended by a switch: ended']);
+    // Through the window's own sign-out, at its own origin: not a second request.
+    expect(s.revoked).toEqual([]);
+    noSecret(s, 'tok-guest');
+  });
+
+  // Each row leaves profile A signed in some other way and B as a guest, then
+  // switches A→B→the server list: A's sign-in is never ended, B's always is.
+  it.each<[string, Parameters<typeof setup>[0], (s: Setup) => Promise<void>]>([
+    ['a member’s kept sign-in', {}, async (s) => {
+      s.server(ORIGIN_A).account = MEMBER;
+      expect(await s.service.signedIn(MEMBER)).toBe(true);
+      expect(s.vault.secrets.size).toBe(1);
+    }],
+    ['a member’s sign-in held in memory (no protected storage)', { classification: { kind: 'sessionOnly', reason: 'insecure-backend' } }, async (s) => {
+      s.server(ORIGIN_A).account = MEMBER;
+      expect(await s.service.signedIn(MEMBER)).toBe(true);
+    }],
+    ['a member’s sign-in after a guest’s in the same window', {}, async (s) => {
+      expect(await s.service.signedIn(GUEST)).toBe(true);
+      s.server(ORIGIN_A).account = MEMBER;
+      expect(await s.service.signedIn(MEMBER)).toBe(true);
+    }],
+    ['an operator’s kept sign-in', {}, async (s) => {
+      s.server(ORIGIN_A).account = KEPT_OPERATOR;
+      expect(await s.service.signedIn(KEPT_OPERATOR, undefined, 'requested')).toBe(true);
+    }],
+    ['a pasted guest credential (Operators and scripts)', {}, async (s) => {
+      s.active().account = GUEST;
+      expect(await s.service.keptCredential()).toBe(true);
+    }],
+  ])('never ends %s; the guest’s on the next profile it does', async (_name, options, signIn) => {
+    const s = await setup(options);
+    const a = await s.add(ORIGIN_A);
+    const b = await s.add(ORIGIN_B);
+    await s.service.switchTo(a);
+    const first = s.active();
+    first.held = 'tok-a';
+    await signIn(s);
+    expect(await s.service.switchTo(b)).toBe(true);
+    expect(first.signedOut).toBe(false);
+    expect(s.revoked).toEqual([]);
+    expect(guestLines(s)).toEqual([]);
+    const second = s.active();
+    second.held = 'tok-guest';
+    expect(await s.service.signedIn(GUEST)).toBe(true);
+    expect(await s.service.switchTo(null)).toBe(true);
+    expect(second.signedOut).toBe(true);
+    expect(first.signedOut).toBe(false);
+    expect(s.revoked).toEqual([]);
+    expect(guestLines(s)).toEqual(['log: conch-desktop: a guest sign-in was ended by a switch: ended']);
+    noSecret(s, 'tok-a', 'tok-guest');
+  });
+
+  it.each<[string, () => Promise<Revoked>, Revoked]>([
+    ['never answers (unreachable)', () => new Promise<Revoked>(() => undefined), 'unconfirmed'],
+    ['is not confirmed', () => Promise.resolve('unconfirmed'), 'unconfirmed'],
+    ['could not be sent', () => Promise.resolve('unsent'), 'unsent'],
+  ])('a server that %s still lets the switch finish within the bound, and the person is told on return', async (_name, signOut, said) => {
+    const bound = 50;
+    const s = await setup({ revokeBoundMs: bound });
+    const a = await s.add(ORIGIN_A);
+    const b = await s.add(ORIGIN_B);
+    await s.service.switchTo(a);
+    const window = s.active();
+    window.held = 'tok-guest';
+    expect(await s.service.signedIn(GUEST)).toBe(true);
+    window.signOut = () => {
+      window.held = null;
+      window.signedOut = true;
+      return signOut();
+    };
+    const started = Date.now();
+    expect(await s.service.switchTo(b)).toBe(true);
+    expect(Date.now() - started).toBeLessThan(bound + 500);
+    expect(window.signedOut).toBe(true);
+    expect(s.active().profileId).toBe(b);
+    expect(guestLines(s)).toEqual([`log: conch-desktop: a guest sign-in was ended by a switch: ${said}`]);
+    // Owed to the profile left, shown when it is next in force.
+    expect(s.service.view().notice).toBeNull();
+    expect(await s.service.switchTo(a)).toBe(true);
+    expect(s.service.view().notice).toBe(said === 'unsent' ? 'revocation-unsent' : 'revocation-unconfirmed');
+    noSecret(s, 'tok-guest');
+  });
+});
+
 describe('restoring a kept sign-in when the server did not answer at the switch', () => {
   // A kept member on A, then a switch to B, so that A's next activation reads
   // the vault.
