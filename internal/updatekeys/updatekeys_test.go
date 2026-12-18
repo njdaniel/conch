@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 func keyList(entries ...string) []byte {
@@ -17,7 +17,7 @@ func keyList(entries ...string) []byte {
 }
 
 func entry(pub ed25519.PublicKey, name string) string {
-	return `{"key_id":"` + schema.UpdateKeyID(pub) + `","public_key":"` + hex.EncodeToString(pub) + `","name":"` + name + `"}`
+	return `{"key_id":"` + updateschema.UpdateKeyID(pub) + `","public_key":"` + hex.EncodeToString(pub) + `","name":"` + name + `"}`
 }
 
 func freshKey(label string) ed25519.PublicKey {
@@ -33,7 +33,7 @@ func TestLoadCommitted(t *testing.T) {
 		t.Fatal(err)
 	}
 	for id, pub := range keys {
-		if schema.UpdateKeyID(pub) != id {
+		if updateschema.UpdateKeyID(pub) != id {
 			t.Errorf("key %s is filed under another key_id", id)
 		}
 	}
@@ -46,7 +46,7 @@ func TestLoadCommitted(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := schema.VerifyUpdateFeed(feed, sigs, keys); err == nil {
+		if err := updateschema.VerifyUpdateFeed(feed, sigs, keys); err == nil {
 			t.Fatal("an empty committed key set verified a feed")
 		}
 	}
@@ -58,7 +58,7 @@ func TestParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(keys) != 2 || !keys[schema.UpdateKeyID(a)].Equal(a) || !keys[schema.UpdateKeyID(b)].Equal(b) {
+	if len(keys) != 2 || !keys[updateschema.UpdateKeyID(a)].Equal(a) || !keys[updateschema.UpdateKeyID(b)].Equal(b) {
 		t.Fatalf("Parse = %v", keys)
 	}
 	empty, err := Parse(keyList())
@@ -66,7 +66,7 @@ func TestParse(t *testing.T) {
 		t.Fatalf("an empty list = %v, %v; want an empty set", empty, err)
 	}
 
-	misfiled := strings.Replace(entry(a, "a"), schema.UpdateKeyID(a), schema.UpdateKeyID(b), 1)
+	misfiled := strings.Replace(entry(a, "a"), updateschema.UpdateKeyID(a), updateschema.UpdateKeyID(b), 1)
 	for _, tc := range []struct {
 		name string
 		data []byte
@@ -75,8 +75,8 @@ func TestParse(t *testing.T) {
 		{"not JSON", []byte("ssh-ed25519 AAAA")},
 		{"keys missing", []byte(`{"type":"conch-update-keys","version":1}`)},
 		{"an unknown field", []byte(`{"type":"conch-update-keys","version":1,"keys":[],"comment":"x"}`)},
-		{"a malformed key", keyList(`{"key_id":"` + schema.UpdateKeyID(a) + `","public_key":"zz","name":"a"}`)},
-		{"a key of 31 bytes", keyList(`{"key_id":"` + schema.UpdateKeyID(a) + `","public_key":"` + hex.EncodeToString(a[:31]) + `","name":"a"}`)},
+		{"a malformed key", keyList(`{"key_id":"` + updateschema.UpdateKeyID(a) + `","public_key":"zz","name":"a"}`)},
+		{"a key of 31 bytes", keyList(`{"key_id":"` + updateschema.UpdateKeyID(a) + `","public_key":"` + hex.EncodeToString(a[:31]) + `","name":"a"}`)},
 		{"a key_id that does not match its key", keyList(misfiled)},
 		{"a duplicate key_id", keyList(entry(a, "a"), entry(a, "b"))},
 		{"a duplicate name", keyList(entry(a, "a"), entry(b, "a"))},
@@ -144,7 +144,7 @@ func TestParseRefusesTestKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := schema.ParseUpdateKeysV1(fixtureList); err != nil {
+	if _, err := updateschema.ParseUpdateKeysV1(fixtureList); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Parse(fixtureList); err == nil {

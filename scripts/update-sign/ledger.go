@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 // ledger is update-sign's record of what it last signed: per feed, the
@@ -32,8 +32,8 @@ type ledger struct {
 
 // ledgerEntry is what the ledger holds for one feed.
 type ledgerEntry struct {
-	feed      *schema.UpdateFeedV1 // verified; nil when there is none
-	highWater string               // "" when there is none
+	feed      *updateschema.UpdateFeedV1 // verified; nil when there is none
+	highWater string                     // "" when there is none
 }
 
 // floor is the tag a new release must be newer than: the later of the
@@ -41,7 +41,7 @@ type ledgerEntry struct {
 func (e ledgerEntry) floor() string {
 	floor := e.highWater
 	if e.feed != nil && len(e.feed.Releases) > 0 {
-		if newest := e.feed.Releases[0].Tag; floor == "" || schema.CompareUpdateTags(newest, floor) > 0 {
+		if newest := e.feed.Releases[0].Tag; floor == "" || updateschema.CompareUpdateTags(newest, floor) > 0 {
 			floor = newest
 		}
 	}
@@ -55,14 +55,14 @@ const highWaterMaxBytes = 128
 // symlink, a feed that does not verify under a committed key, one for
 // another channel or platform, or a high-water file that is not one tag of
 // the channel's grammar is refused.
-func (l ledger) read(channel schema.UpdateChannel, platform schema.UpdatePlatform) (ledgerEntry, error) {
+func (l ledger) read(channel updateschema.UpdateChannel, platform updateschema.UpdatePlatform) (ledgerEntry, error) {
 	var entry ledgerEntry
 	parts, err := feedParts(channel, platform)
 	if err != nil {
 		return entry, err
 	}
-	feedBytes, ferr := readRegular(l.root, parts, schema.UpdateFeedMaxBytes)
-	sigBytes, serr := readRegular(l.root, siblingParts(parts, ".sigs"), schema.UpdateFeedSignaturesMaxBytes)
+	feedBytes, ferr := readRegular(l.root, parts, updateschema.UpdateFeedMaxBytes)
+	sigBytes, serr := readRegular(l.root, siblingParts(parts, ".sigs"), updateschema.UpdateFeedSignaturesMaxBytes)
 	switch {
 	case errors.Is(ferr, fs.ErrNotExist) && errors.Is(serr, fs.ErrNotExist):
 	case ferr != nil:
@@ -70,7 +70,7 @@ func (l ledger) read(channel schema.UpdateChannel, platform schema.UpdatePlatfor
 	case serr != nil:
 		return entry, fmt.Errorf("ledger: %w", serr)
 	default:
-		feed, err := schema.VerifyAndParseUpdateFeedV1(feedBytes, sigBytes, l.trusted, channel, platform)
+		feed, err := updateschema.VerifyAndParseUpdateFeedV1(feedBytes, sigBytes, l.trusted, channel, platform)
 		if err != nil {
 			return entry, fmt.Errorf("ledger feed %s is refused: %w", strings.Join(parts, "/"), err)
 		}
@@ -83,7 +83,7 @@ func (l ledger) read(channel schema.UpdateChannel, platform schema.UpdatePlatfor
 		return entry, fmt.Errorf("ledger: %w", err)
 	default:
 		t := strings.TrimSuffix(string(tag), "\n")
-		if string(tag) != t+"\n" || !schema.ValidUpdateTag(channel, t) {
+		if string(tag) != t+"\n" || !updateschema.ValidUpdateTag(channel, t) {
 			return entry, fmt.Errorf("ledger high-water tag %s is not one %s tag on one line", strings.Join(siblingParts(parts, ".tag"), "/"), channel)
 		}
 		entry.highWater = t
@@ -96,7 +96,7 @@ func (l ledger) read(channel schema.UpdateChannel, platform schema.UpdatePlatfor
 // the signatures, then the feed: a run stopped between the renames leaves a
 // pair that no longer verifies, which the next run refuses rather than
 // trusts (restore the pair from the signed output directory).
-func (l ledger) write(channel schema.UpdateChannel, platform schema.UpdatePlatform, feed, sigs []byte, highWater string) error {
+func (l ledger) write(channel updateschema.UpdateChannel, platform updateschema.UpdatePlatform, feed, sigs []byte, highWater string) error {
 	parts, err := feedParts(channel, platform)
 	if err != nil {
 		return err
@@ -122,9 +122,9 @@ func siblingParts(parts []string, suffix string) []string {
 	return append(parts[:len(parts)-1:len(parts)-1], parts[len(parts)-1]+suffix)
 }
 
-// feedParts is schema.UpdateFeedPath split into path components.
-func feedParts(channel schema.UpdateChannel, platform schema.UpdatePlatform) ([]string, error) {
-	p, err := schema.UpdateFeedPath(channel, platform)
+// feedParts is updateschema.UpdateFeedPath split into path components.
+func feedParts(channel updateschema.UpdateChannel, platform updateschema.UpdatePlatform) ([]string, error) {
+	p, err := updateschema.UpdateFeedPath(channel, platform)
 	if err != nil {
 		return nil, err
 	}

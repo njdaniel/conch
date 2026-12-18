@@ -1,0 +1,21 @@
+2026-12-17T17:04:57Z rep=1 conch=min stoat=- start
+2026-12-17T17:15:04Z rep=1 conch=min stoat=- done conch_rc=0 stoat_rc=-
+2026-12-17T17:15:05Z rep=1 conch=full stoat=full start
+2026-12-17T17:28:00Z rep=1 conch=full stoat=full done conch_rc=0 stoat_rc=0
+2026-12-17T17:28:00Z rep=2 conch=full stoat=full start
+2026-12-17T17:40:48Z rep=2 conch=full stoat=full done conch_rc=0 stoat_rc=0
+2026-12-17T17:40:48Z rep=2 conch=min stoat=- start
+2026-12-17T17:50:58Z rep=2 conch=min stoat=- done conch_rc=0 stoat_rc=-
+2026-12-17T17:50:58Z rep=3 conch=min stoat=- start
+2026-12-17T18:01:05Z rep=3 conch=min stoat=- done conch_rc=0 stoat_rc=-
+2026-12-17T18:01:05Z rep=3 conch=full stoat=full start
+2026-12-17T18:16:21Z rep=3 conch=full stoat=full done conch_rc=0 stoat_rc=0
+2026-12-17T18:16:21Z rep=4 conch=full stoat=full start
+2026-12-17T18:29:59Z rep=4 conch=full stoat=full done conch_rc=0 stoat_rc=0
+2026-12-17T18:29:59Z rep=4 conch=min stoat=- start
+2026-12-17T18:40:18Z rep=4 conch=min stoat=- done conch_rc=0 stoat_rc=-
+2026-12-17T18:40:18Z rep=5 conch=min stoat=- start
+2026-12-17T18:50:44Z rep=5 conch=min stoat=- done conch_rc=0 stoat_rc=-
+2026-12-17T18:50:44Z rep=5 conch=full stoat=full start
+2026-12-17T19:03:39Z rep=5 conch=full stoat=full done conch_rc=0 stoat_rc=0
+2026-12-17T19:03:42Z CAMPAIGN-DONE

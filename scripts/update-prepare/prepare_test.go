@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 var update = flag.Bool("update", false, "rewrite testdata/golden from this run")
@@ -38,16 +38,16 @@ var otherKey = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0xa5}, ed25519.SeedSiz
 
 func trustedKeys() map[string]ed25519.PublicKey {
 	pub := testKey.Public().(ed25519.PublicKey)
-	return map[string]ed25519.PublicKey{schema.UpdateKeyID(pub): pub}
+	return map[string]ed25519.PublicKey{updateschema.UpdateKeyID(pub): pub}
 }
 
 // release is one fixture release. Its files are built so that every check
 // passes; each test case's edit breaks exactly the one it is about.
 type release struct {
 	manifestRaw []byte // nil: marshal manifest
-	manifest    schema.UpdateManifestV1
+	manifest    updateschema.UpdateManifestV1
 	checksums   map[string]string
-	evidence    schema.ReleaseEvidenceV1
+	evidence    updateschema.ReleaseEvidenceV1
 	// rawChecksums, if set, replaces checksums.txt after the evidence is
 	// bound to the listing, so only the checksums check sees it.
 	rawChecksums func(checksums []byte) []byte
@@ -65,7 +65,7 @@ func goldenManifest(t *testing.T) []byte {
 func newRelease(t *testing.T) *release {
 	t.Helper()
 	raw := goldenManifest(t)
-	m, err := schema.ParseUpdateManifestV1(raw)
+	m, err := updateschema.ParseUpdateManifestV1(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,15 +77,15 @@ func newRelease(t *testing.T) *release {
 	for _, p := range m.Platforms {
 		r.checksums[p.Asset] = p.SHA256
 	}
-	results := make(map[string]schema.ReleaseEvidenceJobV1)
-	for i, gate := range schema.ReleaseEvidenceGateNames() {
-		results[gate] = schema.ReleaseEvidenceJobV1{JobID: int64(200 + i), Conclusion: "success"}
+	results := make(map[string]updateschema.ReleaseEvidenceJobV1)
+	for i, gate := range updateschema.ReleaseEvidenceGateNames() {
+		results[gate] = updateschema.ReleaseEvidenceJobV1{JobID: int64(200 + i), Conclusion: "success"}
 	}
-	r.evidence = schema.ReleaseEvidenceV1{
-		Type: schema.ReleaseEvidenceType, Version: schema.ReleaseEvidenceVersion, Kind: "base", Tag: fixtureTag,
-		Base: &schema.ReleaseEvidenceBaseV1{
+	r.evidence = updateschema.ReleaseEvidenceV1{
+		Type: updateschema.ReleaseEvidenceType, Version: updateschema.ReleaseEvidenceVersion, Kind: "base", Tag: fixtureTag,
+		Base: &updateschema.ReleaseEvidenceBaseV1{
 			Commit: strings.Repeat("a", 40),
-			CI:     schema.ReleaseEvidenceCIV1{RunID: 100, RunAttempt: 1, Results: results},
+			CI:     updateschema.ReleaseEvidenceCIV1{RunID: 100, RunAttempt: 1, Results: results},
 		},
 	}
 	return r
@@ -93,7 +93,7 @@ func newRelease(t *testing.T) *release {
 
 // setManifest replaces the manifest and keeps checksums.txt consistent with
 // it, so only the check the case is about fails.
-func (r *release) setManifest(t *testing.T, edit func(*schema.UpdateManifestV1)) {
+func (r *release) setManifest(t *testing.T, edit func(*updateschema.UpdateManifestV1)) {
 	t.Helper()
 	edit(&r.manifest)
 	data, err := json.MarshalIndent(r.manifest, "", "  ")
@@ -149,18 +149,18 @@ func (r *release) write(t *testing.T, dir string) string {
 }
 
 // liveEntry is a feed entry for an older release on platform.
-func liveEntry(tag string, platform schema.UpdatePlatform) schema.UpdateFeedReleaseV1 {
+func liveEntry(tag string, platform updateschema.UpdatePlatform) updateschema.UpdateFeedReleaseV1 {
 	version := strings.TrimPrefix(tag, "v")
-	e := schema.UpdateFeedReleaseV1{
+	e := updateschema.UpdateFeedReleaseV1{
 		Tag: tag, AppVersion: version, HelperVersion: version,
 		SHA256: strings.Repeat("ab", 32), Size: 1000, Servers: []string{tag},
 		ReleaseEvidenceSHA256: strings.Repeat("cd", 32),
 	}
 	switch platform {
-	case schema.UpdatePlatformLinuxX64:
-		e.DebianVersion = schema.UpdateDebianVersion(version)
+	case updateschema.UpdatePlatformLinuxX64:
+		e.DebianVersion = updateschema.UpdateDebianVersion(version)
 		e.Asset = "conch-desktop_" + strings.ReplaceAll(version, "-", ".") + "_amd64.deb"
-	case schema.UpdatePlatformWindowsX64:
+	case updateschema.UpdatePlatformWindowsX64:
 		e.Asset = "Conch-" + version + "-setup.exe"
 	default:
 		e.Asset = "Conch-" + version + "-mac.zip"
@@ -168,13 +168,13 @@ func liveEntry(tag string, platform schema.UpdatePlatform) schema.UpdateFeedRele
 	return e
 }
 
-func liveFeedBytes(t *testing.T, platform schema.UpdatePlatform, tags ...string) []byte {
+func liveFeedBytes(t *testing.T, platform updateschema.UpdatePlatform, tags ...string) []byte {
 	t.Helper()
-	feed := schema.UpdateFeedV1{
-		Type: schema.UpdateFeedTypeFeed, Version: schema.UpdateFeedVersion, Component: schema.UpdateComponentDesktop,
-		Channel: schema.UpdateChannelAlpha, Platform: platform,
+	feed := updateschema.UpdateFeedV1{
+		Type: updateschema.UpdateFeedTypeFeed, Version: updateschema.UpdateFeedVersion, Component: updateschema.UpdateComponentDesktop,
+		Channel: updateschema.UpdateChannelAlpha, Platform: platform,
 		IssuedAt: "2026-12-10T00:00:00Z", ExpiresAt: "2027-01-09T00:00:00Z",
-		Releases: []schema.UpdateFeedReleaseV1{},
+		Releases: []updateschema.UpdateFeedReleaseV1{},
 	}
 	for _, tag := range tags {
 		feed.Releases = append(feed.Releases, liveEntry(tag, platform))
@@ -183,7 +183,7 @@ func liveFeedBytes(t *testing.T, platform schema.UpdatePlatform, tags ...string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := schema.ParseUpdateFeedV1(data); err != nil {
+	if _, err := updateschema.ParseUpdateFeedV1(data); err != nil {
 		t.Fatal(err)
 	}
 	return data
@@ -191,13 +191,13 @@ func liveFeedBytes(t *testing.T, platform schema.UpdatePlatform, tags ...string)
 
 func sigsBytes(t *testing.T, feed []byte, key ed25519.PrivateKey) []byte {
 	t.Helper()
-	sig, err := schema.SignUpdateFeed(feed, key)
+	sig, err := updateschema.SignUpdateFeed(feed, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := json.Marshal(schema.UpdateFeedSignaturesV1{
-		Type: schema.UpdateFeedSignaturesTypeList, Version: schema.UpdateFeedSignaturesVersion,
-		Signatures: []schema.UpdateFeedSignatureV1{sig},
+	data, err := json.Marshal(updateschema.UpdateFeedSignaturesV1{
+		Type: updateschema.UpdateFeedSignaturesTypeList, Version: updateschema.UpdateFeedSignaturesVersion,
+		Signatures: []updateschema.UpdateFeedSignatureV1{sig},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -238,7 +238,7 @@ func liveFeeds(t *testing.T, tags ...string) map[string]served {
 		tags = []string{"v0.1.0-alpha.32", "v0.1.0-alpha.31"}
 	}
 	files := make(map[string]served)
-	for _, p := range []schema.UpdatePlatform{schema.UpdatePlatformLinuxX64, schema.UpdatePlatformWindowsX64} {
+	for _, p := range []updateschema.UpdatePlatform{updateschema.UpdatePlatformLinuxX64, updateschema.UpdatePlatformWindowsX64} {
 		feed := liveFeedBytes(t, p, tags...)
 		files["/v1/desktop/alpha/"+string(p)+".json"] = served{http.StatusOK, feed}
 		files["/v1/desktop/alpha/"+string(p)+".json.sigs"] = served{http.StatusOK, sigsBytes(t, feed, testKey)}
@@ -359,7 +359,7 @@ func TestPrepareRefuses(t *testing.T) {
 			r.rawChecksums = func(c []byte) []byte { return append(c, strings.Repeat("1", 64)+"  release-evidence.json\n"...) }
 		}, want: `checksums.txt lists "release-evidence.json"`},
 		{name: "manifest for another tag", edit: func(t *testing.T, r *release) {
-			r.setManifest(t, func(m *schema.UpdateManifestV1) {
+			r.setManifest(t, func(m *updateschema.UpdateManifestV1) {
 				m.Tag = "v0.1.0-alpha.34"
 				for i := range m.Platforms {
 					m.Platforms[i].AppVersion = "0.1.0-alpha.34"
@@ -385,7 +385,7 @@ func TestPrepareRefuses(t *testing.T) {
 		}, want: "release-evidence.json comes from run attempt 2; a re-run release is refused"},
 		{name: "evidence with a failing gate", edit: func(t *testing.T, r *release) {
 			r.evidence.Base.CI.Results = maps.Clone(r.evidence.Base.CI.Results)
-			r.evidence.Base.CI.Results["desktop-smoke"] = schema.ReleaseEvidenceJobV1{JobID: 204, Conclusion: "failure"}
+			r.evidence.Base.CI.Results["desktop-smoke"] = updateschema.ReleaseEvidenceJobV1{JobID: 204, Conclusion: "failure"}
 		}, want: `release-evidence.json: CI job "desktop-smoke" requires one successful result`},
 		{name: "evidence assets differ from checksums", edit: func(t *testing.T, r *release) {
 			r.evidence.Base.Assets = map[string]string{"conchd_v0.1.0-alpha.33_linux_amd64": strings.Repeat("4", 64)}
@@ -424,7 +424,7 @@ func TestPrepareRefuses(t *testing.T) {
 			f["/v1/desktop/alpha/linux-x64.json"] = served{status: http.StatusFound}
 		}, want: "linux-x64.json: HTTP 302 (redirects are not followed)"},
 		{name: "live feed oversized", feeds: func(t *testing.T, f map[string]served) {
-			f["/v1/desktop/alpha/linux-x64.json"] = served{http.StatusOK, bytes.Repeat([]byte(" "), schema.UpdateFeedMaxBytes+1)}
+			f["/v1/desktop/alpha/linux-x64.json"] = served{http.StatusOK, bytes.Repeat([]byte(" "), updateschema.UpdateFeedMaxBytes+1)}
 		}, want: "larger than 65536 bytes"},
 	}
 	for _, tc := range tests {
@@ -599,11 +599,11 @@ func TestPrepareBundle(t *testing.T) {
 			evidenceSum := digest(readFile(t, filepath.Join(h.out, "release", evidenceFile)))
 			for _, p := range r.manifest.Platforms {
 				data := readFile(t, filepath.Join(h.out, "preview", "v1", "desktop", "alpha", string(p.Platform)+".json"))
-				feed, err := schema.ParseUpdateFeedV1(data)
+				feed, err := updateschema.ParseUpdateFeedV1(data)
 				if err != nil {
 					t.Fatalf("%s preview does not strict-decode: %v", p.Platform, err)
 				}
-				if feed.Channel != schema.UpdateChannelAlpha || feed.Platform != p.Platform {
+				if feed.Channel != updateschema.UpdateChannelAlpha || feed.Platform != p.Platform {
 					t.Fatalf("%s preview is for %s %s", p.Platform, feed.Channel, feed.Platform)
 				}
 				got := feed.Releases[0]
@@ -647,7 +647,7 @@ func TestPrepareBundle(t *testing.T) {
 func emptyLiveFeeds(t *testing.T) map[string]served {
 	t.Helper()
 	files := make(map[string]served)
-	for _, p := range []schema.UpdatePlatform{schema.UpdatePlatformLinuxX64, schema.UpdatePlatformWindowsX64} {
+	for _, p := range []updateschema.UpdatePlatform{updateschema.UpdatePlatformLinuxX64, updateschema.UpdatePlatformWindowsX64} {
 		feed := liveFeedBytes(t, p)
 		files["/v1/desktop/alpha/"+string(p)+".json"] = served{http.StatusOK, feed}
 		files["/v1/desktop/alpha/"+string(p)+".json.sigs"] = served{http.StatusOK, sigsBytes(t, feed, testKey)}
@@ -698,7 +698,7 @@ func TestPrepareIssuedAtFollowsLiveFeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	feed, err := schema.ParseUpdateFeedV1(readFile(t, filepath.Join(h.out, "preview/v1/desktop/alpha/linux-x64.json")))
+	feed, err := updateschema.ParseUpdateFeedV1(readFile(t, filepath.Join(h.out, "preview/v1/desktop/alpha/linux-x64.json")))
 	if err != nil {
 		t.Fatal(err)
 	}

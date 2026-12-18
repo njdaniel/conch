@@ -13,7 +13,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 const (
@@ -29,8 +29,8 @@ const (
 // layout of #2974), with the most each may weigh. #2897 adds the .deb.
 var releaseFiles = map[string]int64{
 	checksumsFile: checksumsMaxBytes,
-	evidenceFile:  schema.ReleaseEvidenceMaxBytes,
-	manifestFile:  schema.UpdateManifestMaxBytes,
+	evidenceFile:  updateschema.ReleaseEvidenceMaxBytes,
+	manifestFile:  updateschema.UpdateManifestMaxBytes,
 }
 
 // checksumLine is one sha256sum line, as release.yml writes checksums.txt.
@@ -39,17 +39,17 @@ var checksumLine = regexp.MustCompile(`^([a-f0-9]{64})  ([A-Za-z0-9][A-Za-z0-9._
 // verified is what the checks established, for the preview and the summary.
 type verified struct {
 	tag           string
-	channel       schema.UpdateChannel
+	channel       updateschema.UpdateChannel
 	checksumsSum  string
 	evidenceSum   string
 	manifestSum   string
 	listing       map[string]string
-	evidence      schema.ReleaseEvidenceV1
-	manifest      schema.UpdateManifestV1
-	live          map[schema.UpdatePlatform]liveFeed
-	previews      map[schema.UpdatePlatform][]byte
-	previewPaths  map[schema.UpdatePlatform]string
-	previewSHA256 map[schema.UpdatePlatform]string
+	evidence      updateschema.ReleaseEvidenceV1
+	manifest      updateschema.UpdateManifestV1
+	live          map[updateschema.UpdatePlatform]liveFeed
+	previews      map[updateschema.UpdatePlatform][]byte
+	previewPaths  map[updateschema.UpdatePlatform]string
+	previewSHA256 map[updateschema.UpdatePlatform]string
 }
 
 // prepare runs every check, in the order of #2974, and writes the bundle only
@@ -59,7 +59,7 @@ func prepare(ctx context.Context, opt options, d deps) (err error) {
 	if !opt.channel.Valid() {
 		return fmt.Errorf("channel %q is not alpha, beta or stable", opt.channel)
 	}
-	if !schema.ValidUpdateTag(opt.channel, opt.tag) {
+	if !updateschema.ValidUpdateTag(opt.channel, opt.tag) {
 		return fmt.Errorf("tag %q is not in the %s channel's grammar", opt.tag, opt.channel)
 	}
 	base, err := parseFeedBase(opt.feedBase)
@@ -252,8 +252,8 @@ func parseChecksums(contents []byte) (map[string]string, error) {
 // checkEvidence requires the release-evidence v1 base record for this tag,
 // bound to this checksums.txt, from the release run's first attempt, with
 // every required CI result passing and the same asset list as checksums.txt.
-func checkEvidence(data []byte, tag, checksumsSum string, listing map[string]string) (schema.ReleaseEvidenceV1, error) {
-	doc, err := schema.ParseReleaseEvidenceV1(data)
+func checkEvidence(data []byte, tag, checksumsSum string, listing map[string]string) (updateschema.ReleaseEvidenceV1, error) {
+	doc, err := updateschema.ParseReleaseEvidenceV1(data)
 	if err != nil {
 		return doc, fmt.Errorf("%s: %w", evidenceFile, err)
 	}
@@ -267,7 +267,7 @@ func checkEvidence(data []byte, tag, checksumsSum string, listing map[string]str
 	case doc.Base.CI.RunAttempt != 1:
 		return doc, fmt.Errorf("%s comes from run attempt %d; a re-run release is refused", evidenceFile, doc.Base.CI.RunAttempt)
 	}
-	for _, gate := range schema.ReleaseEvidenceGateNames() {
+	for _, gate := range updateschema.ReleaseEvidenceGateNames() {
 		if job, ok := doc.Base.CI.Results[gate]; !ok || job.Conclusion != "success" {
 			return doc, fmt.Errorf("%s: required CI result %q did not pass", evidenceFile, gate)
 		}
@@ -281,8 +281,8 @@ func checkEvidence(data []byte, tag, checksumsSum string, listing map[string]str
 // checkManifest strictly parses update-manifest.json (its hash already
 // matched checksums.txt) and requires it to be this tag's, with every
 // platform's asset listed in checksums.txt under the same SHA-256.
-func checkManifest(data []byte, tag string, listing map[string]string) (schema.UpdateManifestV1, error) {
-	m, err := schema.ParseUpdateManifestV1(data)
+func checkManifest(data []byte, tag string, listing map[string]string) (updateschema.UpdateManifestV1, error) {
+	m, err := updateschema.ParseUpdateManifestV1(data)
 	if err != nil {
 		return m, err
 	}
