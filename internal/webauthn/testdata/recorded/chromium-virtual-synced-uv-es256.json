@@ -1,0 +1,43 @@
+{
+  "name": "chromium-virtual-synced-uv-es256",
+  "recorded": "2026-12-18",
+  "recorded_by": "agent fable-opus-3082, spikes/passkeys/record-virtual.cjs",
+  "browser": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/149.0.7827.55 Safari/537.36",
+  "authenticator": "Chromium virtual authenticator: CTAP 2.1, internal transport, user verification, backup eligible and backed up (a synced passkey)",
+  "rp_id": "localhost",
+  "origin": "http://localhost:36633",
+  "algorithms": [
+    -7
+  ],
+  "user_verification": "required",
+  "attestation_requested": "none",
+  "user_handle": "OwrpHkg92iB5JWVOyvhTgS3hU0b9J_MPH9K-BYhQX3Q",
+  "registration": {
+    "challenge": "sV2QTry7FNymc3pL3N3FtHWg3amYaf2aTpOUnb98B0o",
+    "raw_id": "JUEbLsQGxCtt9dDzH6RS6QCGCG4d64a-H8bAXpKK2o0",
+    "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoic1YyUVRyeTdGTnltYzNwTDNOM0Z0SFdnM2FtWWFmMmFUcE9VbmI5OEIwbyIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6MzY2MzMiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+    "attestation_object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVikSZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2NdAAAAAQECAwQFBgcIAQIDBAUGBwgAICVBGy7EBsQrbfXQ8x-kUukAhghuHeuGvh_GwF6SitqNpQECAyYgASFYIOC-x8_9pEKOZnUN0buY1dNcoPDVIhYM5BlNrshtzd7HIlgg4D5Ys6q7J8ceN3x0RoGma_9ALf1hlJv_pr0Eph0uJIQ",
+    "transports": [
+      "internal"
+    ],
+    "authenticator_attachment": "platform"
+  },
+  "observed": {
+    "fmt": "none",
+    "att_stmt_keys": [],
+    "alg": -7,
+    "registration_flags": "UP UV BE BS AT (0x5d)",
+    "registration_sign_count": 1,
+    "aaguid": "AQIDBAUGBwgBAgMEBQYHCA",
+    "assertion_flags": "UP UV BE BS (0x1d)",
+    "assertion_sign_count": 2
+  },
+  "assertion": {
+    "challenge": "DubxuhIqEsmUm4urK7hopp9HlikHnW69xOpXxcldTJ0",
+    "raw_id": "JUEbLsQGxCtt9dDzH6RS6QCGCG4d64a-H8bAXpKK2o0",
+    "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiRHVieHVoSXFFc21VbTR1cks3aG9wcDlIbGlrSG5XNjl4T3BYeGNsZFRKMCIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6MzY2MzMiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+    "authenticator_data": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MdAAAAAg",
+    "signature": "MEUCIQD9tIX_4bP7meBJCqnHB_zhrtzjZzugwuAXZI4syyaPcAIgeTbJACGxsrVFWB91k7451djfoQ2vgETLLyYA5uppO6w",
+    "user_handle": "OwrpHkg92iB5JWVOyvhTgS3hU0b9J_MPH9K-BYhQX3Q"
+  }
+}

@@ -791,7 +791,8 @@ describe('kept operator sign-in requests', () => {
       auth: { scope: 'full', password_set: true, setup_complete: true, kept: operator === 'kept', totp_enrolled: operator !== 'password' },
     }, answer: {} };
     expect(await f.ipc.invoke(f.event(), channel, [body])).toEqual({ ok: true, value: f.signIn.outcome });
-    expect(f.calls.at(-1)).toEqual(['profiles.signedIn', [{ id: 7, name: 'op', lasting: false, guest: false, operator }, undefined, intent]]);
+    // With the window in force when the page asked (issue #3109).
+    expect(f.calls.at(-1)).toEqual(['profiles.signedIn', [{ id: 7, name: 'op', lasting: false, guest: false, operator }, undefined, intent, f.activation]]);
   });
 
   it.each([
@@ -1497,6 +1498,13 @@ describe('the upgrade family (issue #2905)', () => {
     f.input.recent = true;
     expect(await f.ipc.invoke(f.event(), 'settingsSet', [{ checkOtherServers: false }])).toEqual({ ok: true, value: { ran: 'settings.set' } });
     expect(await f.ipc.invoke(f.event(), 'settingsSet', [{ checkOtherServers: 'off' }])).toEqual({ ok: false, kind: 'refused' });
+  });
+
+  it('takes the "Notify me about my other servers" setting as a boolean only (issue #3037)', async () => {
+    const f = fixture();
+    f.input.recent = true;
+    expect(await f.ipc.invoke(f.event(), 'settingsSet', [{ notifyOtherServers: false }])).toEqual({ ok: true, value: { ran: 'settings.set' } });
+    expect(await f.ipc.invoke(f.event(), 'settingsSet', [{ notifyOtherServers: 1 }])).toEqual({ ok: false, kind: 'refused' });
   });
 });
 

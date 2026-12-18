@@ -573,6 +573,40 @@ var TSTypes = []TSType{
 	{Value: RedeemRecoveryCodeRequestV1{}, Family: "redeem-recovery-code-request-v1"},
 	{Value: ListRecoveryRequestsResponseV1{}, Family: "list-recovery-requests-response-v1"},
 
+	// Passkeys (ADR-025 decision 9, docs/design/passkeys.md §9, issue
+	// #3083): Your passkeys, the WebAuthn options and credentials in their
+	// JSON forms, beginning and finishing a ceremony, the second-factor
+	// and recovery-reset steps, the desktop hand-off, and what a password
+	// change or sign-out everywhere removed.
+	{Value: PasskeyV1{}, Family: "passkey-v1"},
+	{Value: ListPasskeysResponseV1{}, Family: "list-passkeys-response-v1"},
+	{Value: RenamePasskeyRequestV1{}, Family: "rename-passkey-request-v1"},
+	{Value: PasskeyRelyingPartyV1{}},
+	{Value: PasskeyUserV1{}},
+	{Value: PasskeyCredentialParameterV1{}},
+	{Value: PasskeyCredentialDescriptorV1{}},
+	{Value: PasskeyAuthenticatorSelectionV1{}},
+	{Value: PasskeyCreationOptionsV1{}, Family: "passkey-creation-options-v1"},
+	{Value: PasskeyRequestOptionsV1{}, Family: "passkey-request-options-v1"},
+	{Value: PasskeyAttestationResponseV1{}},
+	{Value: PasskeyRegistrationV1{}, Family: "passkey-registration-v1"},
+	{Value: PasskeyAssertionResponseV1{}},
+	{Value: PasskeyAssertionV1{}, Family: "passkey-assertion-v1"},
+	{Value: BeginPasskeyResponseV1{}, Family: "begin-passkey-response-v1"},
+	{Value: FinishPasskeyRegistrationRequestV1{}, Family: "finish-passkey-registration-request-v1"},
+	{Value: PasskeyLoginRequestV1{}, Family: "passkey-login-request-v1"},
+	{Value: PasskeySecondFactorRequestV1{}, Family: "passkey-second-factor-request-v1"},
+	{Value: FinishRecoveryCodeResetRequestV1{}, Family: "finish-recovery-code-reset-request-v1"},
+	{Value: PasskeyHandoffRequestV1{}, Family: "passkey-handoff-request-v1"},
+	{Value: PasskeyHandoffV1{}, Family: "passkey-handoff-v1"},
+	{Value: RedeemPasskeyHandoffRequestV1{}, Family: "redeem-passkey-handoff-request-v1"},
+	{Value: BeginPasskeyHandoffCeremonyRequestV1{}, Family: "begin-passkey-handoff-ceremony-request-v1"},
+	{Value: BeginPasskeyHandoffCeremonyResponseV1{}, Family: "begin-passkey-handoff-ceremony-response-v1"},
+	{Value: FinishPasskeyHandoffCeremonyRequestV1{}, Family: "finish-passkey-handoff-ceremony-request-v1"},
+	{Value: FinishPasskeyHandoffCeremonyResponseV1{}, Family: "finish-passkey-handoff-ceremony-response-v1"},
+	{Value: PasskeysRemovedV1{}, Family: "passkeys-removed-v1"},
+	{Value: RevokeAllCredentialsRequestV1{}, Family: "revoke-all-credentials-request-v1"},
+
 	// The server's health, which carries its version (the sign-in page shows
 	// it). Not a versioned payload, so it has no fixture family.
 	{Value: Health{}},
@@ -859,14 +893,15 @@ var TSUnions = []TSUnion{
 			string(EscalationTargetNtfyTopic): {"topic"},
 		},
 	},
-	// What a sign-in answers: a credential, or a challenge for the TOTP
-	// step (LoginResponseV1.Validate).
+	// What a sign-in answers: a credential, a challenge for the TOTP step,
+	// or a challenge with the passkey step's options (LoginResponseV1.Validate).
 	{
 		Value: LoginResponseV1{},
 		Tag:   "next",
 		Variants: map[string][]string{
-			string(LoginNextSignedIn): {"principal", "credential", "token"},
-			string(LoginNextTOTP):     {"challenge", "challenge_expires_at"},
+			string(LoginNextSignedIn):     {"principal", "credential", "token"},
+			string(LoginNextTOTP):         {"challenge", "challenge_expires_at"},
+			string(LoginNextSecondFactor): {"challenge", "challenge_expires_at", "factors", "passkey_options"},
 		},
 	},
 	// What the admin door answers: the dispatched route's answer, or the
@@ -947,6 +982,14 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	// Local direct messages (issue #2016): a later hint at what changed in
 	// a conversation; the client re-reads it whatever the kind.
 	"DMChangeKind": TSTolerant,
+	// Passkeys (passkey.go, issue #3083): a later second factor, which a
+	// client passes over and offers the ones it knows; a later mint
+	// factor, registration proof or reason passkeys were left, which a
+	// page shows by name.
+	"SecondFactor":          TSTolerant,
+	"AuthFactor":            TSTolerant,
+	"PasskeyRegisteredWith": TSTolerant,
+	"PasskeysLeft":          TSTolerant,
 
 	// Strict: a union's tag. tagged() picks the variant by it and has no
 	// shape for a value it does not know.
@@ -1113,6 +1156,20 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	"BotTrigger":          TSStrict,
 	"BotMemory":           TSStrict,
 	"ChannelBotsPolicy":   TSStrict,
+
+	// Passkeys (passkey.go, issue #3083). Strict: the hand-off's purpose
+	// and return, which the desktop writes itself, and the WebAuthn
+	// enumerations of the options the server writes and the browser
+	// parses: a value parseCreationOptionsFromJSON does not know is not
+	// one to pass it.
+	"PasskeyHandoffPurpose":          TSStrict,
+	"PasskeyHandoffReturn":           TSStrict,
+	"PasskeyCredentialType":          TSStrict,
+	"PasskeyAttestation":             TSStrict,
+	"PasskeyUserVerification":        TSStrict,
+	"PasskeyResidentKey":             TSStrict,
+	"PasskeyAuthenticatorAttachment": TSStrict,
+	"PasskeyHint":                    TSStrict,
 
 	// Signed desktop updates (ADR-022, issue #2972). Strict, every one: the
 	// update documents are decoded strictly

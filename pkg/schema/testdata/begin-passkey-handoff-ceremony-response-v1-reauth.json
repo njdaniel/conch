@@ -1,0 +1,21 @@
+{
+  "purpose": "reauth",
+  "device_name": "Ada's laptop",
+  "started_at": "2026-12-18T12:00:00.000Z",
+  "expires_at": "2026-12-18T12:05:00.000Z",
+  "request_options": {
+    "challenge": "ZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4CBgoM",
+    "timeout": 300000,
+    "rpId": "chat.example.com",
+    "allowCredentials": [
+      {
+        "type": "public-key",
+        "id": "M7Cry-uDnKx9Y1cKx480Gt46plPTuGvrkryXLAUIPhM",
+        "transports": [
+          "internal"
+        ]
+      }
+    ],
+    "userVerification": "required"
+  }
+}

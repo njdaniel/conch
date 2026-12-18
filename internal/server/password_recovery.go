@@ -567,6 +567,15 @@ func (s *Server) handleReauth(w http.ResponseWriter, r *http.Request) {
 	if !decodeInviteBody(w, r, &req) {
 		return
 	}
+	// A passkey proof (ADR-025, design §3.3) is part of the wire shape but
+	// not of this server yet: refuse it before anything reads the password
+	// or counts in the name's window, so a passkey-only body is never tried
+	// as an empty password. PK5 (#3086) replaces this guard with the
+	// passkey proof itself.
+	if req.Passkey != nil || req.Ceremony != "" {
+		writeError(w, http.StatusServiceUnavailable, schema.ErrorCodePasskeysUnavailable, "passkeys are not available on this server")
+		return
+	}
 	if req.Validate() != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "the password or code is malformed")
 		return

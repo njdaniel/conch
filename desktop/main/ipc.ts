@@ -292,9 +292,11 @@ function signIn(step: SignInStep): Spec {
     },
     run: async ({ service, profiles, currentDocument }, [body]) => {
       if (!profiles.signInPermitted()) return INCOMPATIBLE;
+      // The window this sign-in is made in: its account is bound to it alone.
+      const signingIn = profiles.active;
       if (step === 'login') {
         const { name, password } = body as LoginRequestV1;
-        return bound(profiles, await service.signIn(step, { name, password }), 'password');
+        return bound(profiles, signingIn, await service.signIn(step, { name, password }), 'password');
       }
       if (step === 'loginTotp') {
         const { challenge, code, keep } = body as TOTPLoginRequestV1;
@@ -305,9 +307,9 @@ function signIn(step: SignInStep): Spec {
         const request: TOTPLoginRequestV1 = available
           ? { challenge, code, keep: true, client: 'desktop', device_name: hostname().replace(/[^a-zA-Z0-9.-]/g, '-').slice(0, 100) || 'Desktop' }
           : { challenge, code };
-        return bound(profiles, await service.signIn(step, { ...request }), keep === true ? (available ? 'requested' : 'unavailable') : undefined);
+        return bound(profiles, signingIn, await service.signIn(step, { ...request }), keep === true ? (available ? 'requested' : 'unavailable') : undefined);
       }
-      return bound(profiles, await service.signIn(step, body as Record<string, unknown>));
+      return bound(profiles, signingIn, await service.signIn(step, body as Record<string, unknown>));
     },
   };
 }
@@ -361,10 +363,12 @@ function displayFor(step: DisplayStep): Spec {
 // kept (or held in memory only); one that belongs to another account is
 // refused, and its credential has been forgotten. A failed operator seal
 // also ends the local sign-in and says whether revocation was confirmed.
-async function bound(profiles: ProfilesApi, outcome: SignInOutcome, operatorKeep?: OperatorKeep): Promise<SignInOutcome> {
+// signingIn is the activation in force when the page asked: an account that
+// arrives once another is in force changes nothing there (issue #3109).
+async function bound(profiles: ProfilesApi, signingIn: ProfilesApi['active'], outcome: SignInOutcome, operatorKeep?: OperatorKeep): Promise<SignInOutcome> {
   if (!outcome.ok || outcome.who === null) return outcome;
   const { who } = outcome;
-  const kept = await profiles.signedIn(accountFromWhoami(who), undefined, operatorKeep);
+  const kept = await profiles.signedIn(accountFromWhoami(who), undefined, operatorKeep, signingIn);
   if (typeof kept === 'object') {
     return { ok: false, kind: 'invalid', status: 409,
       code: kept.keepFailure === 'ended' ? 'operator_keep_save_failed' : 'operator_keep_save_unconfirmed',
@@ -428,9 +432,9 @@ function parseSettingsChange(args: readonly unknown[]): readonly unknown[] | nul
   const [change] = args;
   if (args.length !== 1 || !isRecord(change)) return null;
   const keys = Object.keys(change);
-  if (keys.length === 0 || !keys.every((key) => key === 'closeToTray' || key === 'launchAtLogin' || key === 'trayConfirmed' || key === 'serverRailExpanded' || key === 'checkForUpdates' || key === 'checkOtherServers')) return null;
-  const { closeToTray, launchAtLogin, trayConfirmed, serverRailExpanded, checkForUpdates, checkOtherServers } = change;
-  if ([closeToTray, launchAtLogin, trayConfirmed, serverRailExpanded, checkForUpdates, checkOtherServers].some((value) => value !== undefined && typeof value !== 'boolean')) return null;
+  if (keys.length === 0 || !keys.every((key) => key === 'closeToTray' || key === 'launchAtLogin' || key === 'trayConfirmed' || key === 'serverRailExpanded' || key === 'checkForUpdates' || key === 'checkOtherServers' || key === 'notifyOtherServers')) return null;
+  const { closeToTray, launchAtLogin, trayConfirmed, serverRailExpanded, checkForUpdates, checkOtherServers, notifyOtherServers } = change;
+  if ([closeToTray, launchAtLogin, trayConfirmed, serverRailExpanded, checkForUpdates, checkOtherServers, notifyOtherServers].some((value) => value !== undefined && typeof value !== 'boolean')) return null;
   return [{
     ...(closeToTray === undefined ? {} : { closeToTray }),
     ...(launchAtLogin === undefined ? {} : { launchAtLogin }),
@@ -438,6 +442,7 @@ function parseSettingsChange(args: readonly unknown[]): readonly unknown[] | nul
     ...(serverRailExpanded === undefined ? {} : { serverRailExpanded }),
     ...(checkForUpdates === undefined ? {} : { checkForUpdates }),
     ...(checkOtherServers === undefined ? {} : { checkOtherServers }),
+    ...(notifyOtherServers === undefined ? {} : { notifyOtherServers }),
   }];
 }
 
@@ -702,9 +707,10 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     run: async ({ service, profiles }, [request]) => {
       if (!profiles.signInPermitted()) return INCOMPATIBLE;
       const { operation, body } = request as { operation: ReplaceStep; body: Record<string, unknown> };
+      const signingIn = profiles.active;
       // bound keeps the rotated credential where the old one was kept (the
       // vault, for a member's), or binds the member a guest has become.
-      return bound(profiles, await service.replaceCredential(operation, body));
+      return bound(profiles, signingIn, await service.replaceCredential(operation, body));
     },
   },
   // The secrets made for someone else (issue #1768): one function each, the

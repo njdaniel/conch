@@ -198,6 +198,13 @@ export type CredentialScope = 'full' | 'setup';
 
 export const credentialScope = vocab<CredentialScope>({ full: true, setup: true });
 
+// schema.AuthFactor: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownAuthFactor is the known ones.
+export type KnownAuthFactor = 'password' | 'totp' | 'passkey';
+export type AuthFactor = KnownAuthFactor | (string & {});
+
+export const authFactor = tolerant<KnownAuthFactor>({ password: true, totp: true, passkey: true });
+
 // schema.AuthStateV1
 export interface AuthStateV1 {
   scope: CredentialScope;
@@ -208,6 +215,8 @@ export interface AuthStateV1 {
   expires_at?: string;
   idle_expires_at?: string;
   recent_auth_until?: string;
+  passkeys?: number;
+  factors?: AuthFactor[];
 }
 
 export const authStateV1 = object<AuthStateV1>({
@@ -219,6 +228,8 @@ export const authStateV1 = object<AuthStateV1>({
   expires_at: optional(timestamp),
   idle_expires_at: optional(timestamp),
   recent_auth_until: optional(timestamp),
+  passkeys: optional(int),
+  factors: optional(array(authFactor)),
 });
 
 // schema.ServerMode
@@ -3886,13 +3897,33 @@ export const createSignInLinkResponseV1 = object<CreateSignInLinkResponseV1>({
   code: str,
 });
 
+// schema.PasskeysLeft: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownPasskeysLeft is the known ones.
+export type KnownPasskeysLeft = 'not_self_made';
+export type PasskeysLeft = KnownPasskeysLeft | (string & {});
+
+export const passkeysLeft = tolerant<KnownPasskeysLeft>({ not_self_made: true });
+
+// schema.PasskeysRemovedV1
+export interface PasskeysRemovedV1 {
+  removed: number[];
+  passkeys_left?: PasskeysLeft;
+}
+
+export const passkeysRemovedV1 = object<PasskeysRemovedV1>({
+  removed: array(int),
+  passkeys_left: optional(passkeysLeft),
+});
+
 // schema.RevokeAllCredentialsResponseV1
 export interface RevokeAllCredentialsResponseV1 {
   revoked: number;
+  passkeys_removed?: PasskeysRemovedV1;
 }
 
 export const revokeAllCredentialsResponseV1 = object<RevokeAllCredentialsResponseV1>({
   revoked: int,
+  passkeys_removed: optional(passkeysRemovedV1),
 });
 
 // schema.OwnCredentialV1
@@ -4319,6 +4350,7 @@ export interface JoinInfoV1 {
   voice: boolean;
   guest_idle_seconds: number;
   guest_absolute_seconds: number;
+  passkeys?: boolean;
 }
 
 export const joinInfoV1 = object<JoinInfoV1>({
@@ -4328,6 +4360,7 @@ export const joinInfoV1 = object<JoinInfoV1>({
   voice: bool,
   guest_idle_seconds: int,
   guest_absolute_seconds: int,
+  passkeys: optional(bool),
 });
 
 // schema.OpenJoiningMode
@@ -4554,6 +4587,13 @@ export const redeemInviteGuestRequestV1 = object<RedeemInviteGuestRequestV1>({
   label: optional(str),
 });
 
+// schema.SecondFactor: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownSecondFactor is the known ones.
+export type KnownSecondFactor = 'totp' | 'passkey';
+export type SecondFactor = KnownSecondFactor | (string & {});
+
+export const secondFactor = tolerant<KnownSecondFactor>({ totp: true, passkey: true });
+
 // schema.LoginRequestV1
 export interface LoginRequestV1 {
   name: string;
@@ -4561,6 +4601,7 @@ export interface LoginRequestV1 {
   client?: string;
   keep?: boolean;
   device_name?: string;
+  second_factors?: SecondFactor[];
 }
 
 export const loginRequestV1 = object<LoginRequestV1>({
@@ -4569,6 +4610,7 @@ export const loginRequestV1 = object<LoginRequestV1>({
   client: optional(str),
   keep: optional(bool),
   device_name: optional(str),
+  second_factors: optional(array(secondFactor)),
 });
 
 // schema.TOTPLoginRequestV1
@@ -4604,12 +4646,14 @@ export interface ChangePasswordRequestV1 {
   current: string;
   password: string;
   code?: string;
+  keep_passkeys?: number[];
 }
 
 export const changePasswordRequestV1 = object<ChangePasswordRequestV1>({
   current: str,
   password: str,
   code: optional(str),
+  keep_passkeys: optional(array(int)),
 });
 
 // schema.ResetPasswordRequestV1
@@ -4628,23 +4672,68 @@ export interface PasswordUpdatedResponseV1 {
   credential?: CredentialV1;
   token?: string;
   revoked: number;
+  passkeys_removed?: PasskeysRemovedV1;
 }
 
 export const passwordUpdatedResponseV1 = object<PasswordUpdatedResponseV1>({
   credential: optional(credentialV1),
   token: optional(str),
   revoked: int,
+  passkeys_removed: optional(passkeysRemovedV1),
+});
+
+// schema.PasskeyCredentialType
+export type PasskeyCredentialType = 'public-key';
+
+export const passkeyCredentialType = vocab<PasskeyCredentialType>({ 'public-key': true });
+
+// schema.PasskeyAssertionResponseV1
+export interface PasskeyAssertionResponseV1 {
+  clientDataJSON: string;
+  authenticatorData: string;
+  signature: string;
+  userHandle?: string;
+}
+
+export const passkeyAssertionResponseV1 = object<PasskeyAssertionResponseV1>({
+  clientDataJSON: str,
+  authenticatorData: str,
+  signature: str,
+  userHandle: optional(str),
+});
+
+// schema.PasskeyAssertionV1
+export interface PasskeyAssertionV1 {
+  id: string;
+  rawId: string;
+  type: PasskeyCredentialType;
+  response: PasskeyAssertionResponseV1;
+  authenticatorAttachment?: string;
+  clientExtensionResults?: unknown;
+}
+
+export const passkeyAssertionV1 = object<PasskeyAssertionV1>({
+  id: str,
+  rawId: str,
+  type: passkeyCredentialType,
+  response: passkeyAssertionResponseV1,
+  authenticatorAttachment: optional(str),
+  clientExtensionResults: optional(json),
 });
 
 // schema.ReauthRequestV1
 export interface ReauthRequestV1 {
-  password: string;
+  password?: string;
   code?: string;
+  ceremony?: string;
+  passkey?: PasskeyAssertionV1;
 }
 
 export const reauthRequestV1 = object<ReauthRequestV1>({
-  password: str,
+  password: optional(str),
   code: optional(str),
+  ceremony: optional(str),
+  passkey: optional(passkeyAssertionV1),
 });
 
 // schema.ReauthResponseV1
@@ -4860,6 +4949,7 @@ export interface RedeemRecoveryCodeRequestV1 {
   code: string;
   password: string;
   totp?: string;
+  second_factors?: SecondFactor[];
 }
 
 export const redeemRecoveryCodeRequestV1 = object<RedeemRecoveryCodeRequestV1>({
@@ -4867,6 +4957,7 @@ export const redeemRecoveryCodeRequestV1 = object<RedeemRecoveryCodeRequestV1>({
   code: str,
   password: str,
   totp: optional(str),
+  second_factors: optional(array(secondFactor)),
 });
 
 // schema.ListRecoveryRequestsResponseV1
@@ -4876,6 +4967,437 @@ export interface ListRecoveryRequestsResponseV1 {
 
 export const listRecoveryRequestsResponseV1 = object<ListRecoveryRequestsResponseV1>({
   requests: array(recoveryRequestV1),
+});
+
+// schema.PasskeyRegisteredWith: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownPasskeyRegisteredWith is the known ones.
+export type KnownPasskeyRegisteredWith = 'setup' | 'password' | 'two_factor' | 'passkey';
+export type PasskeyRegisteredWith = KnownPasskeyRegisteredWith | (string & {});
+
+export const passkeyRegisteredWith = tolerant<KnownPasskeyRegisteredWith>({
+  setup: true,
+  password: true,
+  two_factor: true,
+  passkey: true,
+});
+
+// schema.PasskeyV1
+export interface PasskeyV1 {
+  id: number;
+  label: string;
+  created_at: string;
+  last_used_at?: string;
+  added_from: string;
+  registered_with: PasskeyRegisteredWith;
+  registered_by?: number;
+  backup_eligible: boolean;
+  backed_up: boolean;
+  user_verifying: boolean;
+  transports: string[];
+  usable: boolean;
+}
+
+export const passkeyV1 = object<PasskeyV1>({
+  id: int,
+  label: str,
+  created_at: timestamp,
+  last_used_at: optional(timestamp),
+  added_from: str,
+  registered_with: passkeyRegisteredWith,
+  registered_by: optional(int),
+  backup_eligible: bool,
+  backed_up: bool,
+  user_verifying: bool,
+  transports: array(str),
+  usable: bool,
+});
+
+// schema.ListPasskeysResponseV1
+export interface ListPasskeysResponseV1 {
+  passkeys: PasskeyV1[];
+}
+
+export const listPasskeysResponseV1 = object<ListPasskeysResponseV1>({
+  passkeys: array(passkeyV1),
+});
+
+// schema.RenamePasskeyRequestV1
+export interface RenamePasskeyRequestV1 {
+  label: string;
+}
+
+export const renamePasskeyRequestV1 = object<RenamePasskeyRequestV1>({
+  label: str,
+});
+
+// schema.PasskeyRelyingPartyV1
+export interface PasskeyRelyingPartyV1 {
+  id: string;
+  name: string;
+}
+
+export const passkeyRelyingPartyV1 = object<PasskeyRelyingPartyV1>({
+  id: str,
+  name: str,
+});
+
+// schema.PasskeyUserV1
+export interface PasskeyUserV1 {
+  id: string;
+  name: string;
+  displayName: string;
+}
+
+export const passkeyUserV1 = object<PasskeyUserV1>({
+  id: str,
+  name: str,
+  displayName: str,
+});
+
+// schema.PasskeyCredentialParameterV1
+export interface PasskeyCredentialParameterV1 {
+  type: PasskeyCredentialType;
+  alg: number;
+}
+
+export const passkeyCredentialParameterV1 = object<PasskeyCredentialParameterV1>({
+  type: passkeyCredentialType,
+  alg: int,
+});
+
+// schema.PasskeyCredentialDescriptorV1
+export interface PasskeyCredentialDescriptorV1 {
+  type: PasskeyCredentialType;
+  id: string;
+  transports?: string[];
+}
+
+export const passkeyCredentialDescriptorV1 = object<PasskeyCredentialDescriptorV1>({
+  type: passkeyCredentialType,
+  id: str,
+  transports: optional(array(str)),
+});
+
+// schema.PasskeyAuthenticatorAttachment
+export type PasskeyAuthenticatorAttachment = 'platform' | 'cross-platform';
+
+export const passkeyAuthenticatorAttachment = vocab<PasskeyAuthenticatorAttachment>({
+  platform: true,
+  'cross-platform': true,
+});
+
+// schema.PasskeyResidentKey
+export type PasskeyResidentKey = 'required' | 'preferred' | 'discouraged';
+
+export const passkeyResidentKey = vocab<PasskeyResidentKey>({
+  required: true,
+  preferred: true,
+  discouraged: true,
+});
+
+// schema.PasskeyUserVerification
+export type PasskeyUserVerification = 'required' | 'preferred' | 'discouraged';
+
+export const passkeyUserVerification = vocab<PasskeyUserVerification>({
+  required: true,
+  preferred: true,
+  discouraged: true,
+});
+
+// schema.PasskeyAuthenticatorSelectionV1
+export interface PasskeyAuthenticatorSelectionV1 {
+  authenticatorAttachment?: PasskeyAuthenticatorAttachment;
+  residentKey?: PasskeyResidentKey;
+  requireResidentKey?: boolean;
+  userVerification?: PasskeyUserVerification;
+}
+
+export const passkeyAuthenticatorSelectionV1 = object<PasskeyAuthenticatorSelectionV1>({
+  authenticatorAttachment: optional(passkeyAuthenticatorAttachment),
+  residentKey: optional(passkeyResidentKey),
+  requireResidentKey: optional(bool),
+  userVerification: optional(passkeyUserVerification),
+});
+
+// schema.PasskeyAttestation
+export type PasskeyAttestation = 'none';
+
+export const passkeyAttestation = vocab<PasskeyAttestation>({ none: true });
+
+// schema.PasskeyHint
+export type PasskeyHint = 'security-key' | 'client-device' | 'hybrid';
+
+export const passkeyHint = vocab<PasskeyHint>({
+  'security-key': true,
+  'client-device': true,
+  hybrid: true,
+});
+
+// schema.PasskeyCreationOptionsV1
+export interface PasskeyCreationOptionsV1 {
+  rp: PasskeyRelyingPartyV1;
+  user: PasskeyUserV1;
+  challenge: string;
+  pubKeyCredParams: PasskeyCredentialParameterV1[];
+  timeout?: number;
+  excludeCredentials?: PasskeyCredentialDescriptorV1[];
+  authenticatorSelection: PasskeyAuthenticatorSelectionV1;
+  attestation: PasskeyAttestation;
+  hints?: PasskeyHint[];
+}
+
+export const passkeyCreationOptionsV1 = object<PasskeyCreationOptionsV1>({
+  rp: passkeyRelyingPartyV1,
+  user: passkeyUserV1,
+  challenge: str,
+  pubKeyCredParams: array(passkeyCredentialParameterV1),
+  timeout: optional(int),
+  excludeCredentials: optional(array(passkeyCredentialDescriptorV1)),
+  authenticatorSelection: passkeyAuthenticatorSelectionV1,
+  attestation: passkeyAttestation,
+  hints: optional(array(passkeyHint)),
+});
+
+// schema.PasskeyRequestOptionsV1
+export interface PasskeyRequestOptionsV1 {
+  challenge: string;
+  timeout?: number;
+  rpId: string;
+  allowCredentials?: PasskeyCredentialDescriptorV1[];
+  userVerification: PasskeyUserVerification;
+  hints?: PasskeyHint[];
+}
+
+export const passkeyRequestOptionsV1 = object<PasskeyRequestOptionsV1>({
+  challenge: str,
+  timeout: optional(int),
+  rpId: str,
+  allowCredentials: optional(array(passkeyCredentialDescriptorV1)),
+  userVerification: passkeyUserVerification,
+  hints: optional(array(passkeyHint)),
+});
+
+// schema.PasskeyAttestationResponseV1
+export interface PasskeyAttestationResponseV1 {
+  clientDataJSON: string;
+  attestationObject: string;
+  authenticatorData?: string;
+  transports?: string[];
+  publicKey?: string;
+  publicKeyAlgorithm?: number;
+}
+
+export const passkeyAttestationResponseV1 = object<PasskeyAttestationResponseV1>({
+  clientDataJSON: str,
+  attestationObject: str,
+  authenticatorData: optional(str),
+  transports: optional(array(str)),
+  publicKey: optional(str),
+  publicKeyAlgorithm: optional(int),
+});
+
+// schema.PasskeyRegistrationV1
+export interface PasskeyRegistrationV1 {
+  id: string;
+  rawId: string;
+  type: PasskeyCredentialType;
+  response: PasskeyAttestationResponseV1;
+  authenticatorAttachment?: string;
+  clientExtensionResults?: unknown;
+}
+
+export const passkeyRegistrationV1 = object<PasskeyRegistrationV1>({
+  id: str,
+  rawId: str,
+  type: passkeyCredentialType,
+  response: passkeyAttestationResponseV1,
+  authenticatorAttachment: optional(str),
+  clientExtensionResults: optional(json),
+});
+
+// schema.BeginPasskeyResponseV1
+export interface BeginPasskeyResponseV1 {
+  ceremony: string;
+  creation_options?: PasskeyCreationOptionsV1;
+  request_options?: PasskeyRequestOptionsV1;
+}
+
+export const beginPasskeyResponseV1 = object<BeginPasskeyResponseV1>({
+  ceremony: str,
+  creation_options: optional(passkeyCreationOptionsV1),
+  request_options: optional(passkeyRequestOptionsV1),
+});
+
+// schema.FinishPasskeyRegistrationRequestV1
+export interface FinishPasskeyRegistrationRequestV1 {
+  ceremony: string;
+  label: string;
+  credential: PasskeyRegistrationV1;
+}
+
+export const finishPasskeyRegistrationRequestV1 = object<FinishPasskeyRegistrationRequestV1>({
+  ceremony: str,
+  label: str,
+  credential: passkeyRegistrationV1,
+});
+
+// schema.PasskeyLoginRequestV1
+export interface PasskeyLoginRequestV1 {
+  ceremony: string;
+  credential: PasskeyAssertionV1;
+  client?: string;
+  keep?: boolean;
+  device_name?: string;
+}
+
+export const passkeyLoginRequestV1 = object<PasskeyLoginRequestV1>({
+  ceremony: str,
+  credential: passkeyAssertionV1,
+  client: optional(str),
+  keep: optional(bool),
+  device_name: optional(str),
+});
+
+// schema.PasskeySecondFactorRequestV1
+export interface PasskeySecondFactorRequestV1 {
+  challenge: string;
+  credential: PasskeyAssertionV1;
+  client?: string;
+  keep?: boolean;
+  device_name?: string;
+}
+
+export const passkeySecondFactorRequestV1 = object<PasskeySecondFactorRequestV1>({
+  challenge: str,
+  credential: passkeyAssertionV1,
+  client: optional(str),
+  keep: optional(bool),
+  device_name: optional(str),
+});
+
+// schema.FinishRecoveryCodeResetRequestV1
+export interface FinishRecoveryCodeResetRequestV1 {
+  ceremony: string;
+  credential: PasskeyAssertionV1;
+}
+
+export const finishRecoveryCodeResetRequestV1 = object<FinishRecoveryCodeResetRequestV1>({
+  ceremony: str,
+  credential: passkeyAssertionV1,
+});
+
+// schema.PasskeyHandoffPurpose
+export type PasskeyHandoffPurpose = 'sign_in' | 'reauth';
+
+export const passkeyHandoffPurpose = vocab<PasskeyHandoffPurpose>({ sign_in: true, reauth: true });
+
+// schema.PasskeyHandoffReturn
+export type PasskeyHandoffReturn = 'link' | 'loopback';
+
+export const passkeyHandoffReturn = vocab<PasskeyHandoffReturn>({ link: true, loopback: true });
+
+// schema.PasskeyHandoffRequestV1
+export interface PasskeyHandoffRequestV1 {
+  purpose: PasskeyHandoffPurpose;
+  code_challenge: string;
+  code_challenge_method: string;
+  return: PasskeyHandoffReturn;
+  port?: number;
+  client?: string;
+  device_name?: string;
+  keep?: boolean;
+}
+
+export const passkeyHandoffRequestV1 = object<PasskeyHandoffRequestV1>({
+  purpose: passkeyHandoffPurpose,
+  code_challenge: str,
+  code_challenge_method: str,
+  return: passkeyHandoffReturn,
+  port: optional(int),
+  client: optional(str),
+  device_name: optional(str),
+  keep: optional(bool),
+});
+
+// schema.PasskeyHandoffV1
+export interface PasskeyHandoffV1 {
+  handoff: string;
+  expires_at: string;
+}
+
+export const passkeyHandoffV1 = object<PasskeyHandoffV1>({
+  handoff: str,
+  expires_at: timestamp,
+});
+
+// schema.RedeemPasskeyHandoffRequestV1
+export interface RedeemPasskeyHandoffRequestV1 {
+  return_code: string;
+  code_verifier: string;
+}
+
+export const redeemPasskeyHandoffRequestV1 = object<RedeemPasskeyHandoffRequestV1>({
+  return_code: str,
+  code_verifier: str,
+});
+
+// schema.BeginPasskeyHandoffCeremonyRequestV1
+export interface BeginPasskeyHandoffCeremonyRequestV1 {
+  handoff: string;
+}
+
+export const beginPasskeyHandoffCeremonyRequestV1 = object<BeginPasskeyHandoffCeremonyRequestV1>({
+  handoff: str,
+});
+
+// schema.BeginPasskeyHandoffCeremonyResponseV1
+export interface BeginPasskeyHandoffCeremonyResponseV1 {
+  purpose: PasskeyHandoffPurpose;
+  device_name?: string;
+  started_at: string;
+  expires_at: string;
+  request_options: PasskeyRequestOptionsV1;
+}
+
+export const beginPasskeyHandoffCeremonyResponseV1 = object<BeginPasskeyHandoffCeremonyResponseV1>({
+  purpose: passkeyHandoffPurpose,
+  device_name: optional(str),
+  started_at: timestamp,
+  expires_at: timestamp,
+  request_options: passkeyRequestOptionsV1,
+});
+
+// schema.FinishPasskeyHandoffCeremonyRequestV1
+export interface FinishPasskeyHandoffCeremonyRequestV1 {
+  handoff: string;
+  credential: PasskeyAssertionV1;
+}
+
+export const finishPasskeyHandoffCeremonyRequestV1 = object<FinishPasskeyHandoffCeremonyRequestV1>({
+  handoff: str,
+  credential: passkeyAssertionV1,
+});
+
+// schema.FinishPasskeyHandoffCeremonyResponseV1
+export interface FinishPasskeyHandoffCeremonyResponseV1 {
+  return: PasskeyHandoffReturn;
+  port?: number;
+  return_code: string;
+}
+
+export const finishPasskeyHandoffCeremonyResponseV1 = object<FinishPasskeyHandoffCeremonyResponseV1>({
+  return: passkeyHandoffReturn,
+  port: optional(int),
+  return_code: str,
+});
+
+// schema.RevokeAllCredentialsRequestV1
+export interface RevokeAllCredentialsRequestV1 {
+  keep_passkeys?: number[];
+}
+
+export const revokeAllCredentialsRequestV1 = object<RevokeAllCredentialsRequestV1>({
+  keep_passkeys: optional(array(int)),
 });
 
 // schema.HealthVoice
@@ -4895,6 +5417,7 @@ export interface Health {
   voice: HealthVoice;
   server_mode?: ServerMode;
   download_page?: boolean;
+  passkeys?: boolean;
 }
 
 export const health = object<Health>({
@@ -4904,6 +5427,7 @@ export const health = object<Health>({
   voice: healthVoice,
   server_mode: optional(serverMode),
   download_page: optional(bool),
+  passkeys: optional(bool),
 });
 
 // schema.ProblemReportClientV1
@@ -8042,12 +8566,12 @@ export const errorV0 = object<ErrorV0>({
 });
 
 // schema.LoginNext
-export type LoginNext = 'signed_in' | 'totp';
+export type LoginNext = 'signed_in' | 'totp' | 'second_factor';
 
-export const loginNext = vocab<LoginNext>({ signed_in: true, totp: true });
+export const loginNext = vocab<LoginNext>({ signed_in: true, totp: true, second_factor: true });
 
 // schema.LoginResponseV1, by next.
-export type LoginResponseV1 = SignedInLoginResponseV1 | TotpLoginResponseV1;
+export type LoginResponseV1 = SignedInLoginResponseV1 | TotpLoginResponseV1 | SecondFactorLoginResponseV1;
 
 export interface SignedInLoginResponseV1 {
   next: 'signed_in';
@@ -8062,6 +8586,14 @@ export interface TotpLoginResponseV1 {
   challenge_expires_at: string;
 }
 
+export interface SecondFactorLoginResponseV1 {
+  next: 'second_factor';
+  challenge: string;
+  challenge_expires_at: string;
+  factors: SecondFactor[];
+  passkey_options: PasskeyRequestOptionsV1;
+}
+
 export const loginResponseV1 = tagged<LoginResponseV1, 'next'>('next', {
   signed_in: object<SignedInLoginResponseV1>({
     next: vocab<'signed_in'>({ signed_in: true }),
@@ -8073,6 +8605,13 @@ export const loginResponseV1 = tagged<LoginResponseV1, 'next'>('next', {
     next: vocab<'totp'>({ totp: true }),
     challenge: str,
     challenge_expires_at: timestamp,
+  }),
+  second_factor: object<SecondFactorLoginResponseV1>({
+    next: vocab<'second_factor'>({ second_factor: true }),
+    challenge: str,
+    challenge_expires_at: timestamp,
+    factors: array(secondFactor),
+    passkey_options: passkeyRequestOptionsV1,
   }),
 });
 

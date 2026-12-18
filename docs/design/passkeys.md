@@ -371,6 +371,8 @@ All additive under the `schema-change` skill; **no version bump**. Nick signs of
 | `FinishPasskeyRegistrationRequestV1` | `ceremony`, `label`, `credential PasskeyRegistrationV1` |
 | `PasskeyLoginRequestV1` | `ceremony`, `credential PasskeyAssertionV1`, plus `keep`, `client`, `device_name` as on `LoginRequestV1` |
 | `PasskeyHandoffRequestV1` / `PasskeyHandoffV1` / `RedeemPasskeyHandoffRequestV1` | §5.3: `purpose`, `code_challenge`, `return` (`link`, or `loopback` and `port`), `client`, `device_name`, `keep`; `handoff`, `expires_at`; `return_code`, `code_verifier` |
+| `BeginPasskeyHandoffCeremonyRequestV1` / `BeginPasskeyHandoffCeremonyResponseV1` | The hand-off page's begin (§5.3 step 3; #3106): `handoff` (the id from the page's fragment, sent in the body, never in a path); `purpose`, `device_name?` (the sign-in's declared name, or the `reauth` bearer credential's label; absent when there is none), `started_at` (when the hand-off was begun), `expires_at`, `request_options` (`userVerification: "required"`; no `allowCredentials` for `sign_in`, the bearer's principal's usable passkeys for `reauth`). Each begin is a fresh ceremony; no ceremony id: the server finds it through the hand-off |
+| `FinishPasskeyHandoffCeremonyRequestV1` / `FinishPasskeyHandoffCeremonyResponseV1` | The hand-off page's finish (§5.3 steps 3–4; #3106): `handoff`, `credential PasskeyAssertionV1`; `return` (`link` or `loopback`), `port` (loopback only, 1024–65535), `return_code`. The page builds the destination from these and the id alone and never shows the code. None of the four carries the verifier, the redeemed credential or a token |
 | `PasskeysRemovedV1` | `removed []int64`: the passkeys a password change or sign-out-everywhere removed (§7.1); `passkeys_left string` (`"not_self_made"`, omitted otherwise), set only on the caller's own sign-out from a session that is not `self_made` (T2) |
 
 Writing the WebAuthn JSON forms as `pkg/schema` types (rather than passing `json.RawMessage` through, as the first draft did) keeps rule 2 of CLAUDE.md and lets `web/src/schema/` generate them.
@@ -405,6 +407,7 @@ Writing the WebAuthn JSON forms as `pkg/schema` types (rather than passing `json
 | `POST /v1/passkeys/login/begin`, `…/finish` | anonymous; per-address and server-wide buckets of their own |
 | `POST /v1/login/passkey` | anonymous, the second-factor step of a pending login; failures count as the pending login's attempts and the name's window |
 | `POST /v1/passkeys/handoffs`, `POST /v1/passkeys/handoffs/{id}/redeem` | anonymous (`sign_in`) or bearer (`reauth`) |
+| `POST /v1/passkeys/handoffs/ceremony/begin`, `…/ceremony/finish` | anonymous: the hand-off page in the system browser, holding only the hand-off id (in the body); the finish is refused from a keyed client address other than the one that began the hand-off (§5.3) |
 | `GET /v1/principals/{id}/passkeys`, `DELETE /v1/passkeys/{id}` | operator with `act_as_members` and a proof, for members; owners only for owners and operators (containment, §3.2); in `recentAuthRoutes` |
 | `GET /.well-known/webauthn` | always 404 (§6.2) |
 

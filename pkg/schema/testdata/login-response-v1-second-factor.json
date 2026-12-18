@@ -1,0 +1,31 @@
+{
+  "next": "second_factor",
+  "challenge": "conch_chal_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "challenge_expires_at": "2026-10-21T12:05:00.000Z",
+  "factors": [
+    "totp",
+    "passkey"
+  ],
+  "passkey_options": {
+    "challenge": "ZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4CBgoM",
+    "timeout": 300000,
+    "rpId": "chat.example.com",
+    "allowCredentials": [
+      {
+        "type": "public-key",
+        "id": "M7Cry-uDnKx9Y1cKx480Gt46plPTuGvrkryXLAUIPhM",
+        "transports": [
+          "internal"
+        ]
+      },
+      {
+        "type": "public-key",
+        "id": "SDkPS53VdUHNpQjN_m5R8FVA54dnO3HP8fY198XQqgs",
+        "transports": [
+          "usb"
+        ]
+      }
+    ],
+    "userVerification": "preferred"
+  }
+}

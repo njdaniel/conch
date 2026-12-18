@@ -3,7 +3,8 @@
 // the voice client's, and nothing here reads or writes it: opening, switching
 // or closing a conversation changes the middle of the page and never the
 // voice destination (the voice strip is mounted beside it, untouched).
-import { createContext, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
+import { publishUnread } from '../state/unread';
 import { createDmSession, type DmAccessRefusal, type DmApi } from './api';
 import { pendingSends, type PendingSends } from './model';
 import { useDmInbox, type Inbox } from './useDmInbox';
@@ -56,6 +57,15 @@ export function useDmValue(allowed: boolean, scope: string, me: number, source?:
   const refusal = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.refusal ?? noRefusal);
   const api = allowed && refusal === null ? session?.api ?? source ?? null : null;
   const inbox = useDmInbox(api, scope);
+  // For the desktop app's inbox row of this server (issue #3037): whether
+  // any conversation is unread, not which.
+  const anyUnread = api === null ? null : inbox.unread > 0;
+  useEffect(() => {
+    publishUnread('dms', anyUnread);
+  }, [anyUnread]);
+  useEffect(() => () => {
+    publishUnread('dms', null);
+  }, []);
   // Drafts are per conversation (kind and id, never an id alone) and live as
   // long as the scope: an account or server change drops them.
   const drafts = useMemo<DmDrafts>(() => {
