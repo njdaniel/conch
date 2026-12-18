@@ -1543,11 +1543,15 @@ export class ProfilesService {
   // remove deletes the profile: its credential is revoked at the server first
   // (best effort, bounded), the sign-in is ended if it is the active one, then
   // the vault entry goes (a failure there keeps the profile, so that it can be
-  // tried again), then the profile and its directory. An inactive profile's
-  // server is asked /healthz once, before anything is sent to it: neither the
-  // credential held in memory nor the saved one goes to a server off the
-  // allowlist (ADR-012's rule, issue #3012). What happened is one fixed log
-  // line, never "ended" when nothing was sent.
+  // tried again), then the profile and its directory. The profile's server is
+  // asked /healthz once, before anything is sent to it through revokeStored:
+  // neither the credential held in memory nor the saved one goes to a server
+  // off the allowlist (ADR-012's rule, issue #3012). That holds for the
+  // active profile too (issue #3055): the window's last verdict may be stale,
+  // or forgotten by a switch, so it is not taken as the answer. Only the
+  // window's own sign-out, of the session it holds, goes without asking; the
+  // hold governs that. What happened is one fixed log line, never "ended"
+  // when nothing was sent.
   async remove(id: string): Promise<boolean> {
     const { store, vault } = this.#deps;
     const profile = store.get(id);
@@ -1630,10 +1634,10 @@ export class ProfilesService {
       if (token !== null) {
         const stored = token;
         sent = stored;
-        // An inactive profile's server is asked first (issue #3012); a
-        // superseded remove is judged by the hold above, as before.
+        // The server is asked first (issues #3012 and #3055), whether the
+        // profile was inactive, active, or its remove was superseded.
         const send = async (): Promise<'ended' | 'unconfirmed' | 'unsent'> => {
-          if (target === null && !(await allowed())) {
+          if (!(await allowed())) {
             this.#deps.log('conch-desktop: the sign-in of a removed profile was not sent, as its server was not confirmed on the allowlist', { ring: true });
             return 'unsent';
           }
@@ -1647,9 +1651,10 @@ export class ProfilesService {
     // the entry the purge below deletes may hold another (issue #2993). It is
     // read once more and revoked at this profile's origin unless it is the
     // same one; under a hold on the window's server nothing is decrypted,
-    // and an inactive profile's server is asked /healthz first.
+    // and otherwise the server is asked /healthz first, the active profile's
+    // too (issue #3055).
     if (!readSaved) {
-      const permit = target !== null && onHold ? false : (): Promise<boolean> => (target !== null ? Promise.resolve(true) : allowed()).then((ok) => {
+      const permit = target !== null && onHold ? false : (): Promise<boolean> => allowed().then((ok) => {
         if (ok) progress.started = true;
         return ok;
       });
