@@ -4013,6 +4013,32 @@ describe('a Keep write overtaken by a switch (issue #3023)', () => {
     noToken(s.log);
   });
 
+  // PR #3094's re-review: the same, with a switch away before the write
+  // answers. The switch clears the decline, so the write's answer takes the
+  // overtaken branch; the failed delete is not a write, so that branch
+  // still reads and deletes behind it, and quit ends this run's sign-in.
+  const declinedThenLeft: readonly (readonly [string, boolean])[] = [
+    ['the keyring out', false],
+    ['the write storing', true],
+  ];
+  it.each(declinedThenLeft)('ticked, unticked, then a switch, the decline’s delete failing, %s: the entry is deleted and the sign-in ended at quit', async (_name, keyringBack) => {
+    const { s, a } = await unreadEntry();
+    if (keyringBack) s.vault.classification = { kind: 'protected' };
+    const held = holdTurn(s, (write) => write(), () => Promise.resolve({ kind: 'failed' }));
+    const keeping = s.service.setKeep(true);
+    await tick();
+    const off = s.service.setKeep(false);
+    await tick();
+    expect(await s.service.switchTo(null)).toBe(true);
+    held.open();
+    await Promise.all([keeping, off]);
+    await tick(50);
+    expect(s.vault.secrets.has(a)).toBe(false);
+    await s.service.close();
+    expect(s.revoked).toContainEqual([ORIGIN_A, 'tok-new']);
+    noToken(s.log);
+  });
+
   // Unchanged: ticked then unticked while the write is on its way is an
   // explicit decline, which deletes the unread entry and says its
   // revocation was not sent.

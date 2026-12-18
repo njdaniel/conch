@@ -289,6 +289,10 @@ export class ProfilesService {
   // marks its profile unread only if none was issued after it: an answer
   // that lands after a write is about an entry that write replaced.
   readonly #vaultEpoch = new Map<string, number>();
+  // Counts, by profile, the writes alone this run has issued (#put). A keep
+  // write overtaken by a switch leaves the entry to a later write, which
+  // owns it; a later delete does not, so it is not counted (PR #3094).
+  readonly #writesIssued = new Map<string, number>();
   // What this run last knew each profile's entry to hold (issue #3002): the
   // digest of the credential a read found there or a write of this run
   // stored, or null when a read found it empty or a delete removed it, with
@@ -2089,9 +2093,9 @@ export class ProfilesService {
         const token = this.#held.get(id);
         if (token !== undefined && this.#switcher.current === current) {
           const writing = this.#put(id, token);
-          // The profile's vault epoch once this write is issued (#put bumps
-          // it before its first wait): a later write or delete moves it.
-          const issued = this.#epochOf(id);
+          // The profile's count of writes once this one is issued (#put
+          // counts it before its first wait): only a later write moves it.
+          const issued = this.#writesIssued.get(id) ?? 0;
           const put = await writing;
           // Quit came while the write was on its way, with keeping still on:
           // quit judged the credential kept (its write pending) and did not
@@ -2116,12 +2120,17 @@ export class ProfilesService {
               await this.#purge(id);
               return this.view();
             }
-            // Overtaken by a switch (issue #3023): not a decline. A later
-            // write or delete of this run was issued meanwhile (a Check again
-            // writing the same held sign-in, a sign-out, a removal): the
-            // entry is that one's, and so is what the profile keeps (PR
-            // #3094's review). It is left as it says.
-            if (this.#epochOf(id) !== issued) return this.view();
+            // Overtaken by a switch (issue #3023): not a decline (a switch
+            // clears #declined, so a decline followed by a switch comes here
+            // too). A later write of this run was issued meanwhile (a Check
+            // again writing the same held sign-in, a kept sign-in on the
+            // profile): the entry is that one's, and so is what the profile
+            // keeps (PR #3094's review). It is left as it says. A later
+            // delete does not own the entry: a decline's or a sign-out's may
+            // have failed, so this branch still reads and deletes behind it.
+            // A removal issues its delete only after its revoke wait, so it
+            // usually comes after this branch, and reads and deletes again.
+            if ((this.#writesIssued.get(id) ?? 0) !== issued) return this.view();
             if (this.#held.get(id) === token) this.#unkept.add(id);
             // Otherwise the entry is read again and its credential ended at
             // its own origin, or the person is told (dropUnkept, endSaved),
@@ -2216,6 +2225,7 @@ export class ProfilesService {
       });
     }
     this.#bumpEpoch(id);
+    this.#writesIssued.set(id, (this.#writesIssued.get(id) ?? 0) + 1);
     const epoch = this.#epochOf(id);
     const written = digestOf(token);
     // Until its answer says otherwise, the entry may hold it (issue #3019).
