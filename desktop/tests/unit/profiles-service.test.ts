@@ -3811,3 +3811,115 @@ describe('vault residuals (issue #3033)', () => {
     expect(s.service.view().notice).toBe('revocation-unconfirmed');
   });
 });
+
+// Issue #3023 (PR #3020's security review, finding 3, repros E3a and E3b):
+// Keep ticked after an unkept sign-in, its write overtaken by a switch. The
+// switch is not a decline: an entry this run could not read stays, and a
+// readable one is ended at its own origin, or the person is told.
+describe('a Keep write overtaken by a switch (issue #3023)', () => {
+  type Setup = Awaited<ReturnType<typeof setup>>;
+  type Put = ReturnType<FakeVault['put']>;
+  const tick = (ms = 10): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+  const noToken = (lines: readonly string[]): void => {
+    for (const line of lines) for (const token of ['tok-old', 'tok-new']) expect(line).not.toContain(token);
+  };
+
+  // An earlier run kept tok-old. This run starts during a keyring outage, so
+  // the entry is unread; the person signs in (tok-new), which the storage
+  // default does not keep, and the unread entry is left.
+  async function unreadEntry(options: Parameters<typeof setup>[0] = {}): Promise<{ readonly s: Setup; readonly a: string }> {
+    const first = await setup();
+    const a = await addAndSwitch(first, ORIGIN_A);
+    first.active().held = 'tok-old';
+    expect(await first.service.signedIn(ADA)).toBe(true);
+    expect(first.vault.secrets.get(a)).toBe('tok-old');
+    first.vault.classification = { kind: 'temporarilyUnavailable' };
+    const s = await setup({ ...options, vault: first.vault, files: first.files.text ?? undefined });
+    s.active().held = 'tok-new';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    await tick();
+    expect(s.vault.secrets.get(a)).toBe('tok-old');
+    return { s, a };
+  }
+
+  // Holds the vault's writes until open is called; answer says what each
+  // one does then (write runs the real put).
+  function holdWrites(s: Setup, answer: (write: () => Put) => Put): { readonly open: () => void; readonly restore: () => void } {
+    const realPut = s.vault.put.bind(s.vault);
+    let open = (): void => undefined;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    s.vault.put = (id, secret) => gate.then(() => answer(() => realPut(id, secret)));
+    return { open: () => { open(); }, restore: () => { s.vault.put = realPut; } };
+  }
+
+  // Ticks Keep, and switches away before its write answers.
+  async function overtakenKeep(s: Setup, answer: (write: () => Put) => Put): Promise<void> {
+    const held = holdWrites(s, answer);
+    const keeping = s.service.setKeep(true);
+    await tick();
+    expect(await s.service.switchTo(null)).toBe(true);
+    held.open();
+    await keeping;
+    await tick(50);
+    held.restore();
+  }
+
+  // E3a: the write stores nothing, so the entry is still the earlier run's,
+  // unread. Nothing deletes it, nothing is sent, and the next start finds it.
+  const outages: readonly (readonly [string, () => Put])[] = [
+    ['the keyring did not answer', () => Promise.resolve({ kind: 'temporarilyUnavailable' })],
+    ['no keyring', () => Promise.resolve({ kind: 'sessionOnly', reason: 'no-keyring' })],
+  ];
+  it.each(outages)('during an outage (%s), the unread entry stays', async (_name, outage) => {
+    const { s, a } = await unreadEntry();
+    await overtakenKeep(s, () => outage());
+    expect(s.vault.secrets.get(a)).toBe('tok-old');
+    expect(s.revoked).toEqual([]);
+    noToken(s.log);
+    // The sign-in held in memory is still this run's.
+    expect(await s.service.switchTo(a)).toBe(true);
+    expect(s.active().token()).toBe('tok-new');
+    // The next start, with the keyring back, restores the earlier sign-in.
+    s.vault.classification = { kind: 'protected' };
+    const next = await setup({ vault: s.vault, files: s.files.text ?? undefined });
+    expect(next.active().token()).toBe('tok-old');
+  });
+
+  // E3b: the keyring is back and the entry is readable; the write fails, so
+  // the entry still holds the earlier run's sign-in when it is deleted. It
+  // is ended at its own origin, or the profile shows revocation-unsent.
+  const outcomes: readonly (readonly [string, Parameters<typeof setup>[0], string | null])[] = [
+    ['revoked at its own origin', {}, null],
+    ['the revocation could not be sent: the person is told', { revoke: () => Promise.resolve('unsent') }, 'revocation-unsent'],
+  ];
+  it.each(outcomes)('with a readable older entry: %s', async (_name, options, notice) => {
+    const { s, a } = await unreadEntry(options);
+    s.vault.classification = { kind: 'protected' };
+    await overtakenKeep(s, () => Promise.reject(new Error('write failed')));
+    expect(s.vault.secrets.has(a)).toBe(false);
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-old']]);
+    noToken(s.log);
+    expect(await s.service.switchTo(a)).toBe(true);
+    expect(s.active().token()).toBe('tok-new');
+    expect(s.service.view().notice).toBe(notice);
+  });
+
+  // Unchanged: ticked then unticked while the write is on its way is an
+  // explicit decline, which deletes the unread entry and says its
+  // revocation was not sent.
+  it('ticked then unticked during an outage: the decline deletes the unread entry and reports it', async () => {
+    const { s, a } = await unreadEntry();
+    const held = holdWrites(s, (write) => write());
+    const keeping = s.service.setKeep(true);
+    await tick();
+    const off = s.service.setKeep(false);
+    held.open();
+    await Promise.all([keeping, off]);
+    await tick(50);
+    held.restore();
+    expect(s.vault.secrets.has(a)).toBe(false);
+    expect(s.revoked).toEqual([]);
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    noToken(s.log);
+  });
+});

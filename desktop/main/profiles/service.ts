@@ -2097,15 +2097,27 @@ export class ProfilesService {
           if (this.#closing && this.#declined !== current) return this.view();
           if (this.#declined === current || this.#switcher.current !== current) {
             // Turned off again (or the window left) while the write was on
-            // its way: not kept, and whatever it wrote comes out. The purge is
-            // issued whatever the write said: one reported failed at the
+            // its way: not kept, and whatever it wrote comes out. The delete
+            // is issued whatever the write said: one reported failed at the
             // bound may still land, and the vault runs this delete after it.
             // The credential stays "not kept" only while it is still the one
             // held: a sign-out in between ended it, and the next form starts
             // with the default.
             if (this.#held.get(id) === token) this.#unkept.add(id);
-            this.#signedOut.add(id);
-            await this.#purge(id);
+            if (this.#declined === current) {
+              // An explicit decline: turning keep off ran dropUnkept, which
+              // read the entry after this write and ended or reported what
+              // it held. This delete only follows the write.
+              this.#signedOut.add(id);
+              await this.#purge(id);
+              return this.view();
+            }
+            // Overtaken by a switch (issue #3023): not a decline. A write
+            // that stored nothing (a keyring outage) left an entry this run
+            // could not read where it was, and that entry stays; any other
+            // is read again first and its credential ended at its own
+            // origin, or the person is told (dropUnkept, endSaved).
+            await this.#dropUnkept(id, false);
             return this.view();
           }
           if (put.kind === 'stored' && this.#held.get(id) === token) {
