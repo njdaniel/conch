@@ -180,12 +180,17 @@ function Said({ text }: { readonly text: 'sending' | 'speaking' | undefined }) {
 // the eye, since Said reads out the word. Where a capped roster has no room
 // for words the slot is hidden, the word is still read out, and the badge
 // beside the avatar shows mute and deafen.
-function Flag({ text }: { readonly text: Silence | 'speaking' | undefined }) {
+function Flag({ text, own = false }: { readonly text: Silence | 'speaking' | undefined; readonly own?: boolean }) {
   let flag = null;
-  if (text === 'speaking') flag = <span className="tag flag speaking" aria-hidden="true">speaking</span>;
+  // The viewer's own chip leads with "you" and says "talking" for speech. A
+  // quiet viewer's line is empty, as any quiet chip's is, so the names stay level.
+  if (text === 'speaking') flag = <span className="tag flag speaking" aria-hidden="true">{own ? 'you · talking' : 'speaking'}</span>;
   else if (text !== undefined) {
     const label = text === 'deafened' ? 'Deafened' : 'Muted';
-    flag = <span className={`tag flag ${text}`} role="img" aria-label={label} title={label}>{text}</span>;
+    // The viewer's badge beside the avatar is the named image, so their word is for the eye.
+    flag = own
+      ? <span className={`tag flag ${text}`} aria-hidden="true">you · {text}</span>
+      : <span className={`tag flag ${text}`} role="img" aria-label={label} title={label}>{text}</span>;
   }
   return <span className="flag-slot">{flag}</span>;
 }
@@ -1054,9 +1059,10 @@ const watchOnlyTalkNote = 'Hold to talk is off: you are in Watch only. Use micro
 
 // TalkControl is Hold to talk, or, with the open microphone, its level: the
 // one way to talk, in the strip and in the Voice view alike. showKey draws the
-// talk key on the button for a mouse; the phone's strip leaves it out, to give
-// its words ("Hold to talk", "Talking") the room. There they are drawn whole
-// or not at all (app.css), and the state button says "Sending" (StripState).
+// talk key on the button for a mouse; the phone's strip leaves it out and says
+// "Talk" in place of "Hold to talk" (#3124), under the glyph as Open mic and
+// Mute do, so the word is always drawn. The button's name stays "Hold to
+// talk", and the state button says "Sending" (StripState).
 function TalkControl({ voice, silenced, buttonRef, showKey }: {
   readonly voice: VoiceControl;
   readonly silenced: boolean;
@@ -1120,7 +1126,7 @@ function TalkControl({ voice, silenced, buttonRef, showKey }: {
       >
         <Glyph name="mic" />
         <span className="talk-label" aria-hidden="true">
-          <span hidden={transmitting}>Hold to talk{showKey && fine && cannot === null ? <> <kbd>{key}</kbd></> : null}</span>
+          <span hidden={transmitting}>{showKey ? 'Hold to talk' : 'Talk'}{showKey && fine && cannot === null ? <> <kbd>{key}</kbd></> : null}</span>
           <span hidden={!transmitting}>Talking</span>
         </span>
       </button>
@@ -1164,7 +1170,7 @@ function MuteButton({ voice, compact = false }: { readonly voice: VoiceControl; 
   return (
     <button
       type="button"
-      className={compact ? 'strip-mute' : undefined}
+      className={compact ? 'mute strip-mute' : 'mute'}
       aria-label={compact && state.deafened ? label : undefined}
       aria-pressed={state.muted || state.deafened}
       disabled={state.deafened}
@@ -1380,8 +1386,11 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
           const name = nameOf(people, o.principal, viewer, elsewhere, viewerName);
           const sharing = liveStreams?.has(o.principal) === true;
           const labels = [silence, sharing ? sharingLabel : undefined].filter(Boolean);
-          // The viewer's own chip keeps the badge: their own controls say it too.
-          const flag = o.principal === viewer ? undefined : silence ?? (mark === 'speaking' ? mark : undefined);
+          // The viewer's own chip says it too, as "you · talking" or "you ·
+          // muted" (#3124): a ring or a corner dot alone is not a word. Their
+          // own sending counts as talking, as their own controls say.
+          const own = o.principal === viewer;
+          const flag = own ? silence ?? (mark === undefined ? undefined : 'speaking') : silence ?? (mark === 'speaking' ? mark : undefined);
           const face = (
             <span className="face">
               <Avatar id={o.principal} name={people.get(o.principal)?.name ?? nameOf(people, o.principal, viewer, false, viewerName)} />
@@ -1394,7 +1403,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
             </span>
           );
           const who = <RosterName name={name} />;
-          const named = o.principal === viewer ? who : <span className="named">{who}<Flag text={flag} /></span>;
+          const named = <span className="named">{who}<Flag text={flag} own={own} /></span>;
           return [
           unlisted && i === heldAt ? placeholder : null,
           (
