@@ -142,3 +142,67 @@ describe('a sign-in whose whoami is cut short', () => {
     expect(revocations(ROTATED)).toBe(1);
   });
 });
+
+// Issue #3109: whoami has already answered when the identity ends (the
+// switch's teardown runs between that answer and the rest of the step). The
+// account is no window's now: nothing is returned for bound() to bind to
+// whichever window is in force, and the credential nobody holds is revoked
+// once.
+describe('a sign-in whose identity ends after its whoami answered (issue #3109)', () => {
+  const ANSWERED = 'conch_answered_token_3109';
+  const ROTATED_LATE = 'conch_rotated_late_token_3109';
+  const OLD = 'conch_old_token_3109';
+
+  async function answering() {
+    const fake = await startHttp((request, res) => {
+      switch (`${request.method} ${request.url}`) {
+        case 'POST /v1/login':
+          sendJson(res, 200, { next: 'signed_in', principal, credential, token: ANSWERED });
+          return;
+        case 'PUT /v1/password/mine':
+          sendJson(res, 200, { credential, token: ROTATED_LATE, revoked: 0 });
+          return;
+        case 'GET /v1/whoami':
+          sendJson(res, 200, who);
+          return;
+        case 'DELETE /v1/credentials/current':
+          res.writeHead(204);
+          res.end();
+          return;
+        default:
+          sendJson(res, 404, { code: 'not_found', message: 'no such route' });
+      }
+    });
+    servers.push(fake);
+    const logs: string[] = [];
+    const s = stack((line) => logs.push(line));
+    s.session.setOrigin(fake.origin);
+    // The switch: once whoami has answered, and before the step goes on,
+    // Activation.endRequests forgets the credential.
+    const send = s.client.send.bind(s.client);
+    s.client.send = async (request) => {
+      const exchange = await send(request);
+      if (request.op === 'whoami') s.session.forget();
+      return exchange;
+    };
+    const revocations = (token: string): number =>
+      fake.seen.filter((r) => r.method === 'DELETE' && r.url === '/v1/credentials/current' && r.headers['authorization'] === `Bearer ${token}`).length;
+    return { logs, revocations, ...s };
+  }
+
+  it.each<[string, string, (s: Awaited<ReturnType<typeof answering>>) => Promise<unknown>]>([
+    ['a sign-in', ANSWERED, (s) => s.service.signIn('login', { name: 'ada', password: 'pw' })],
+    ['a password change', ROTATED_LATE, (s) => {
+      s.session.adopt(OLD);
+      return s.service.replaceCredential('changePassword', { current: 'old-password', password: 'new-password-3109' });
+    }],
+  ])('%s is answered stale, and its credential revoked once', async (_name, token, step) => {
+    const s = await answering();
+    expect(await step(s)).toEqual({ ok: false, kind: 'network', reason: 'stale' });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(s.session.signedIn).toBe(false);
+    expect(s.revocations(token)).toBe(1);
+    expect(s.revocations(OLD)).toBe(0);
+    expect(s.logs.join('\n')).not.toContain(token);
+  });
+});
