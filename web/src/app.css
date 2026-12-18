@@ -392,6 +392,10 @@ h2[tabindex='-1']:focus {
   color: var(--danger);
 }
 
+.caution {
+  color: var(--warn);
+}
+
 .empty {
   color: var(--muted);
   margin: 0;

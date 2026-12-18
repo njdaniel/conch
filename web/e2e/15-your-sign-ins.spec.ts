@@ -57,7 +57,7 @@ for (const [size, options] of phones) {
     const here = items.filter({ hasText: phoneLabel });
     // An account-name-only credential gives the browser no client or device name.
     const other = items.filter({ hasText: 'Other sign-in' });
-    await expect(here).toContainText('This browser');
+    await expect(here).toContainText('This device');
     await expect(other).toBeVisible();
     await expectFits(page, 'the lobby with your sign-ins open');
     await expectFitsDrawer(here.locator('span[id]'));
