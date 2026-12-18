@@ -60,7 +60,7 @@ import { WindowsLifecycle } from './lifecycle-windows.ts';
 import { executable, Portal, runFile } from './portal.ts';
 import { COMPANION_EVENTS, COMPANION_STOP_CAPTURE } from '../shared/bridge-names.ts';
 import { Autostart } from './autostart.ts';
-import { Notifications } from './notifications.ts';
+import { Notifications, ServerNotices } from './notifications.ts';
 import { createSettingsFiles, memorySettingsFiles, SettingsService } from './settings.ts';
 import { WindowMaximized } from './window.ts';
 import { Diagnostics, DiagnosticSamples, diagnosticsLogger, LogRing } from './diagnostics.ts';
@@ -309,6 +309,8 @@ export async function start(): Promise<void> {
   // The rail's badges for servers not in force (issue #2727): made once the
   // profiles and the lock rules exist, below.
   let badges: BadgePoller | null = null;
+  // The notices about those servers (issue #3037): made with the poller.
+  let serverNotices: ServerNotices | null = null;
   settings = new SettingsService({
     files: checked.ok ? createSettingsFiles(root) : memorySettingsFiles(),
     autostart: new Autostart({ packaged: app.isPackaged, execPath: process.execPath, env: process.env, home: app.getPath('home'), log }),
@@ -321,6 +323,7 @@ export async function start(): Promise<void> {
       });
       releaseNotice?.settingsChanged();
       badges?.settingsChanged();
+      serverNotices?.settingsChanged();
     },
     log,
   });
@@ -418,6 +421,8 @@ export async function start(): Promise<void> {
     badgeOf: (id) => badges?.view(id) ?? null,
     onActivated: (id) => {
       badges?.activated(id);
+      // Its notice goes too: its own client takes over (issue #3037).
+      if (id !== null) serverNotices?.forget(id);
     },
     platform: process.platform,
     now: Date.now,
@@ -746,6 +751,47 @@ export async function start(): Promise<void> {
   // (the lifecycle rules, and powerMonitor's own signals where they fire),
   // every 60 s while a Conch window is visible and every 5 min while not.
   const settingsNow = settings;
+  const timer = (fn: () => void, ms: number): (() => void) => {
+    const handle = setTimeout(fn, ms);
+    handle.unref();
+    return () => {
+      clearTimeout(handle);
+    };
+  };
+  const showWindow = (): void => {
+    const window = live.window;
+    if (window === null || window.isDestroyed()) return;
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+  };
+  // Notices about the servers not in force (issue #3037): made from the
+  // poll's edges, titled with the profile's saved name and saying only "New
+  // messages" or "N decisions waiting". Held back while the screen is locked
+  // or the machine asleep; the system's do-not-disturb (Focus Assist on
+  // Windows, the notification server's own on Linux) applies at delivery,
+  // as Electron offers no way to ask for it. A click shows the window and
+  // switches to that profile through the profiles service's own switch: one
+  // away from an operator's window-only sign-in is refused there, and the
+  // window then shows the server in force, where the rail asks first.
+  const otherNotices = new ServerNotices({
+    Notification,
+    icon: join(ui, 'favicon-32.png'),
+    enabled: () => settingsNow.current.checkOtherServers && settingsNow.current.notifyOtherServers,
+    quiet: () => lifecycle.locked || lifecycle.sleeping,
+    label: (id) => store.get(id)?.label ?? null,
+    current: (id) => badges?.view(id)?.counts ?? null,
+    open: (id) => {
+      showWindow();
+      if (store.get(id) === undefined || profiles.active?.profileId === id) return;
+      void profiles.switchTo(id).catch(() => {
+        log('notifications: the switch to another server failed');
+      });
+    },
+    now: Date.now,
+    after: timer,
+  });
+  serverNotices = otherNotices;
   const poller = new BadgePoller({
     targets: () => profiles.badgeTargets(),
     poll: (id, signal) => profiles.badgePoll(id, signal),
@@ -755,15 +801,15 @@ export async function start(): Promise<void> {
       return window !== null && !window.isDestroyed() && window.isVisible() && !window.isMinimized();
     },
     paused: () => lifecycle.locked || lifecycle.sleeping,
+    arrived: (id, edge) => {
+      otherNotices.arrived(id, edge);
+    },
+    forgotten: (id) => {
+      otherNotices.forget(id);
+    },
     now: Date.now,
     random: Math.random,
-    after: (fn, ms) => {
-      const timer = setTimeout(fn, ms);
-      timer.unref();
-      return () => {
-        clearTimeout(timer);
-      };
-    },
+    after: timer,
   });
   badges = poller;
   powerMonitor.on('suspend', () => {
@@ -774,6 +820,7 @@ export async function start(): Promise<void> {
   });
   powerMonitor.on('lock-screen', () => {
     poller.lock();
+    otherNotices.closeAll();
   });
   powerMonitor.on('unlock-screen', () => {
     poller.unlock();
@@ -971,6 +1018,7 @@ export async function start(): Promise<void> {
     installed.stop();
     notice.stop();
     poller.stop();
+    otherNotices.closeAll();
     // Stop power listeners and, on Linux, the monitor child by its own handle.
     watcher?.stop();
     // Media stops before the process goes, and a sign-in kept nowhere is

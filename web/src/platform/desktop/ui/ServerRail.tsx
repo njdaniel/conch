@@ -24,6 +24,9 @@
 // alertdialog is open; ChannelNav's keys
 // (Alt+↑/↓, Alt+Shift+↑/↓, Ctrl+K) are left alone.
 //
+// Its Inbox opens one view of what waits on every saved server (issue #3037,
+// ./Inbox).
+//
 // Every switch is the existing profileSwitch call, with main's own checks:
 // the rail has no IPC of its own. It sees display metadata only.
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
@@ -47,6 +50,10 @@ interface Props {
   // Main refused the switch: the sign-in in force is an operator's for this
   // window only (issue #2724). The person is asked before it is tried again.
   readonly onRefused: (target: string) => void;
+  // Whether the inbox is open, and the button that opens or closes it
+  // (issue #3037). Absent: no Inbox button.
+  readonly inboxOpen?: boolean;
+  readonly onInbox?: () => void;
 }
 
 function isMac(): boolean {
@@ -118,7 +125,7 @@ function useRoomy(): boolean {
   return roomy;
 }
 
-export function ServerRail({ view, manageOpen, onAdd, onManage, onRefused }: Props) {
+export function ServerRail({ view, manageOpen, onAdd, onManage, onRefused, inboxOpen = false, onInbox }: Props) {
   const { profiles } = view;
   // The preference; what is drawn is `expanded`, below.
   const [keptExpanded, setExpanded] = useState(false);
@@ -337,6 +344,14 @@ export function ServerRail({ view, manageOpen, onAdd, onManage, onRefused }: Pro
         </div>
       )}
       <div className="desktop-rail-actions">
+        {onInbox === undefined ? null : (
+          <button type="button" className="desktop-rail-action" aria-label={rail.inbox} title={rail.inbox} aria-expanded={inboxOpen} onClick={onInbox}>
+            <span className="desktop-rail-glyph" aria-hidden="true">
+              ✉
+            </span>
+            {expanded ? <span aria-hidden="true">{rail.inbox}</span> : null}
+          </button>
+        )}
         <button type="button" className="desktop-rail-action" aria-label={rail.add} title={rail.add} onClick={onAdd}>
           <span className="desktop-rail-glyph" aria-hidden="true">
             +

@@ -19,6 +19,13 @@
 // The requests (countsReader) are three reads of the public API, to the
 // profile's own origin only, each bounded at 10 s and by the client's byte
 // cap: GET /v1/read-state, GET /v1/dms and GET /v1/approvals.
+//
+// It also says what is new (issue #3037, badgeEdge): a poll whose answer
+// went from nothing unread to unread, or whose count of decisions rose, since
+// the profile's last answer. The first answer after the profile became a
+// target only sets the baseline, so neither app start nor leaving a server
+// notifies about what was already there. That edge, never the documents, is
+// what the desktop notification of another server is made from.
 import type { ListApprovalsResponseV1 } from '../../../web/src/schema/approval.ts';
 import type { ListDMConversationsResponseV1 } from '../../../web/src/schema/generated.ts';
 import type { ListReadStateResponseV1 } from '../../../web/src/schema/readstate.ts';
@@ -59,6 +66,24 @@ export type BadgePoll = { readonly kind: 'counts'; readonly counts: BadgeCounts 
 export interface BadgeView {
   readonly counts: BadgeCounts | null;
   readonly unreachable: boolean;
+}
+
+// What a poll found new since the profile's last answer (issue #3037):
+// unread, the answer went from nothing unread to unread; decisions, the count
+// it rose to (0 when it did not rise).
+export interface BadgeEdge {
+  readonly unread: boolean;
+  readonly decisions: number;
+}
+
+// badgeEdge compares one answer with the last one. Null: nothing new, or no
+// answer before this one (the baseline). An unreachable poll in between is
+// not an answer: the last answer stands, so a blip does not notify again.
+export function badgeEdge(before: BadgeCounts | null, after: BadgeCounts): BadgeEdge | null {
+  if (before === null) return null;
+  const unread = after.unread && !before.unread;
+  const decisions = after.decisions > before.decisions ? after.decisions : 0;
+  return unread || decisions > 0 ? { unread, decisions } : null;
 }
 
 // reduceCounts is the whole of what crosses from a server's documents:
@@ -138,6 +163,13 @@ export interface BadgePollerDeps {
   // Told when a profile's badge changes (nothing needs it but tests: the
   // rail asks for the view).
   readonly changed?: () => void;
+  // Told when a poll finds something new since the profile's last answer
+  // (issue #3037): the desktop notification of another server.
+  readonly arrived?: (id: string, edge: BadgeEdge) => void;
+  // Told when a profile stops being polled and its state is forgotten (the
+  // one in force, signed out, ended, removed, the setting off, a stop): a
+  // notification about it is closed.
+  readonly forgotten?: (id: string) => void;
   readonly now: () => number;
   readonly random: () => number;
   // A timer; the returned function cancels it.
@@ -154,6 +186,8 @@ interface Entry {
   failures: number;
   counts: BadgeCounts | null;
   unreachable: boolean;
+  // The last answer, kept across an unreachable poll, for badgeEdge.
+  seen: BadgeCounts | null;
 }
 
 export class BadgePoller {
@@ -221,6 +255,7 @@ export class BadgePoller {
     if (entry === undefined) return;
     this.#entries.delete(id);
     this.#drop(entry);
+    this.#deps.forgotten?.(id);
     this.#deps.changed?.();
   }
 
@@ -290,7 +325,9 @@ export class BadgePoller {
   #clear(): void {
     const had = [...this.#entries.values()].some((e) => e.counts !== null || e.unreachable);
     for (const entry of [...this.#flying.keys()]) this.#drop(entry);
+    const ids = [...this.#entries.keys()];
     this.#entries.clear();
+    for (const id of ids) this.#deps.forgotten?.(id);
     this.#first = true;
     if (had) this.#deps.changed?.();
   }
@@ -341,11 +378,12 @@ export class BadgePoller {
       if (targets.has(id)) continue;
       this.#entries.delete(id);
       this.#drop(entry);
+      this.#deps.forgotten?.(id);
       if (entry.counts !== null || entry.unreachable) dropped = true;
     }
     for (const id of targets) {
       if (this.#entries.has(id)) continue;
-      this.#entries.set(id, { due: this.#first ? now : now + this.#jitter(this.#interval()), failures: 0, counts: null, unreachable: false });
+      this.#entries.set(id, { due: this.#first ? now : now + this.#jitter(this.#interval()), failures: 0, counts: null, unreachable: false, seen: null });
     }
     this.#first = false;
     if (dropped) this.#deps.changed?.();
@@ -385,12 +423,15 @@ export class BadgePoller {
   #apply(id: string, entry: Entry, result: BadgePoll): void {
     const now = this.#deps.now();
     const before = JSON.stringify({ c: entry.counts, u: entry.unreachable });
+    let edge: BadgeEdge | null = null;
     switch (result.kind) {
       case 'counts':
         entry.counts = { unread: result.counts.unread, decisions: result.counts.decisions };
         entry.unreachable = false;
         entry.failures = 0;
         entry.due = now + this.#jitter(this.#interval());
+        edge = badgeEdge(entry.seen, entry.counts);
+        entry.seen = entry.counts;
         break;
       case 'unreachable': {
         // The sign-in is kept; the badge would be stale, so it goes, and the
@@ -407,9 +448,11 @@ export class BadgePoller {
       case 'ineligible':
         // Not polled again: the profiles service no longer lists it.
         this.#entries.delete(id);
+        this.#deps.forgotten?.(id);
         this.#deps.changed?.();
         return;
     }
     if (JSON.stringify({ c: entry.counts, u: entry.unreachable }) !== before) this.#deps.changed?.();
+    if (edge !== null) this.#deps.arrived?.(id, edge);
   }
 }

@@ -271,6 +271,10 @@ export const settingsText = {
   checkServers: 'Check my other servers for new messages',
   checkServersNote:
     'Asks each server you are signed in to as a member, about once a minute while Conch is open, whether anything is unread or waits for your decision. Only those two answers reach the window; each server hears only from its own sign-in.',
+  // Issue #3037: the OS notification made from that check.
+  notifyServers: 'Notify me about my other servers',
+  notifyServersNote: 'A notification names the server and says only “New messages” or how many decisions wait. Clicking it switches to that server.',
+  notifyServersNeedsCheck: 'Needs “Check my other servers for new messages”.',
   failed: 'The desktop app could not change that.',
 } as const;
 
@@ -453,6 +457,22 @@ export const rail = {
   // the sign-in is kept, and main asks again later.
   unreachable: 'Can’t reach server',
   newMessages: 'New messages',
+  inbox: 'Inbox',
+} as const;
+
+// The inbox across every saved server (issue #3037): each server's state in
+// words, never a colour alone (UX-22).
+export const inboxText = {
+  heading: 'Inbox',
+  hint: 'What waits on each of your servers. Choose one to switch to it.',
+  here: 'This server',
+  nothingNew: 'Nothing new',
+  signedOut: 'Signed out',
+  unreachable: 'Can’t reach server',
+  // A server not checked: the setting is off, its sign-in is not a member’s,
+  // or it has not answered yet.
+  notChecked: 'Not checked',
+  close: 'Close inbox',
 } as const;
 
 // The rail's count of approvals waiting for the person's decision on a
