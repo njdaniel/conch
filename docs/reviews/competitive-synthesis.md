@@ -257,7 +257,8 @@ server's access ([plugins][sh-plug]).
 each from runs on one contended host against a `main` build of Conch. Idle with voice and
 search, Fluxer used about 4.4 times Conch's PSS (540 vs 123 MiB) and 5.3 times its cgroup memory
 ([B1][fx-b1]). In the #2141 runs ([B1][b1-2141]), Stoat's stock recipe (voice always on) used
-6.9 times the PSS of Conch with voice (842 vs 122 MiB) and 46 times its idle CPU, most of it
+6.9 times the PSS of Conch with voice (842 vs 122 MiB) and 46 times its idle CPU (13.4 % vs
+0.29 % of one core), most of it
 likely MongoDB's and RabbitMQ's stock healthchecks; its containers also made 3,443 outbound
 attempts in 2 h, rejected by the run's egress lock. Sharkord's one container used 0.79 times
 Conch-with-voice's PSS (95.5 vs 121.4 MiB), with no TLS proxy where Conch's figure includes
@@ -458,8 +459,9 @@ research issue (O23); the passkey proposal is already #3035 and the webhook prop
    and Matrix S47 and S58 (see [Inputs and pins](#inputs-and-pins)).
 3. **Independent verification.** None yet. #3016 requires Codex or equivalent verification of
    technical claims and comparable metrics before anything is final.
-4. **Benchmarks.** Only run 1 (Fluxer and Conch: B1, B9 partly, B10) exists, on one contended
-   host and a `main` build. The #2141 run is pending. B2–B8, B11 and B12 are not run for any
+4. **Benchmarks.** Run 1 (Fluxer and Conch: B1, B9 partly, B10) and the #2141 B1 runs (Stoat,
+   Sharkord) exist, each on one contended host against a `main` build. Mumble, Matrix and
+   Backspace B1 were stopped at #2141's time limit. B2–B8, B11 and B12 are not run for any
    product; Conch's inactive-server notification (B9) and Fluxer's B9 are not run.
 5. **A release-pinned Conch re-run** (alpha.32 or alpha.33), so Conch numbers describe a release.
 6. **Protocol harmonisation approval:** extension IDs, B8 metric definition, impairment
