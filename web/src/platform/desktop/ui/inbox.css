@@ -1,0 +1,64 @@
+/* The inbox across every saved server (issue #3037). Each row's state is in
+   words; the weight only repeats it (UX-22). */
+.desktop-inbox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding: var(--s3);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.desktop-inbox h2 {
+  margin: 0;
+}
+
+.desktop-inbox-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.desktop-inbox-row {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 0 var(--s3);
+  width: 100%;
+  padding: var(--s2) var(--s3);
+  text-align: start;
+  background: var(--raised);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.desktop-inbox-row[aria-current='page'] {
+  border-color: var(--border-strong);
+}
+
+.desktop-inbox-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.desktop-inbox-account {
+  grid-column: 1;
+  color: var(--muted);
+  font-size: var(--small);
+  overflow-wrap: anywhere;
+}
+
+.desktop-inbox-state {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+}
+
+.desktop-inbox-row.inbox-news .desktop-inbox-state {
+  font-weight: 600;
+}

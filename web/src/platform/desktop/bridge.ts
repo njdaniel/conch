@@ -802,6 +802,11 @@ export interface DesktopSettingsView {
   // server rail's badges (issue #2727): on by default. Off, main asks them
   // nothing in the background and the badges go.
   readonly checkOtherServers: boolean;
+  // Show an OS notification when that check finds new messages or a new
+  // decision waiting on another server (issue #3037): on by default. It has
+  // effect only while checkOtherServers is on. The notice says the server's
+  // name and "New messages" or "N decisions waiting", nothing else.
+  readonly notifyOtherServers: boolean;
 }
 
 export type LaunchUnavailable = 'unpackaged' | 'unsafe-location' | 'launch-unsupported';
@@ -814,6 +819,7 @@ export interface SettingsChange {
   readonly serverRailExpanded?: boolean;
   readonly checkForUpdates?: boolean;
   readonly checkOtherServers?: boolean;
+  readonly notifyOtherServers?: boolean;
 }
 
 export type SettingsResult =

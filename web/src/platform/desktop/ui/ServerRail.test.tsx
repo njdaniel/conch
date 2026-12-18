@@ -36,7 +36,7 @@ function view(profiles: readonly ProfileView[]): ProfilesView {
 const three = view([profile(ID_A, 'home', 'ada', true), profile(ID_B, 'work', 'grace', false), profile(ID_C, 'club', null, false)]);
 
 const settingsView = (serverRailExpanded: boolean): DesktopSettingsView => ({
-  closeToTray: false, launchAtLogin: false, trayWorking: false, trayDetected: false, trayConfirmed: false, launchAvailable: true, serverRailExpanded, checkForUpdates: true, checkOtherServers: true,
+  closeToTray: false, launchAtLogin: false, trayWorking: false, trayDetected: false, trayConfirmed: false, launchAvailable: true, serverRailExpanded, checkForUpdates: true, checkOtherServers: true, notifyOtherServers: true,
 });
 
 interface Fake {
