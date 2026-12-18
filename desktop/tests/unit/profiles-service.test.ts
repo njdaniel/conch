@@ -3571,6 +3571,152 @@ describe('removing a profile reports what was sent (issue #3012)', () => {
   });
 });
 
+// Issue #3055: removing the active profile sends nothing through
+// revokeStored without a fresh /healthz answer, asked once per remove. The
+// window's last verdict may be stale ("supported" from an activation whose
+// server has since left the allowlist) or forgotten (null, during the
+// teardown of a superseded activation). The window's own sign-out of the
+// session it holds is unchanged.
+describe('removing the active profile asks its server first (issue #3055)', () => {
+  type Setup = Awaited<ReturnType<typeof setup>>;
+  type Health = 'allowlisted' | 'off-allowlist' | 'unreachable';
+  type Shape = 'stale verdict' | 'saved beside the window' | 'null verdict';
+  const ENDED = 'log: conch-desktop: the sign-in of a removed profile was ended at its server';
+  const UNSENT = 'log: conch-desktop: the sign-in of a removed profile was not sent to its server, so it may still be active there';
+  const BARRED = 'log: conch-desktop: the sign-in of a removed profile was not sent, as its server was not confirmed on the allowlist';
+  const WITHHELD = 'log: conch-desktop: a saved sign-in that could not be read again was deleted with its profile without telling the server';
+  const lines = (s: Setup): string[] => s.log.filter((l) => l.includes('removed profile') || l === WITHHELD);
+  const noToken = (log: readonly string[], token: string): void => {
+    for (const line of log) expect(line).not.toContain(token);
+  };
+
+  // A's server answers with a release on the list until set otherwise; while
+  // held, its answers wait. B's always answers with a release on the list.
+  function healthFor(): { readonly set: (h: Health) => void; readonly hold: () => () => void; readonly read: (origin: string) => Promise<HealthResult> } {
+    let now: Health = 'allowlisted';
+    let gate: Promise<void> = Promise.resolve();
+    const answer = (): HealthResult => {
+      if (now === 'allowlisted') return { kind: 'answered', version: 'v1.0.0' };
+      if (now === 'off-allowlist') return { kind: 'answered', version: 'v2.0.0' };
+      return { kind: 'unreachable' };
+    };
+    return {
+      set: (h) => { now = h; },
+      hold: () => {
+        let open: () => void = () => undefined;
+        gate = new Promise<void>((r) => { open = r; });
+        return open;
+      },
+      read: (origin) => (origin !== ORIGIN_A ? Promise.resolve({ kind: 'answered', version: 'v1.0.0' }) : gate.then(answer)),
+    };
+  }
+
+  type Arranged = { readonly s: Setup; readonly a: string; readonly window: FakeActivation; readonly asked: number; readonly remove: () => Promise<boolean> };
+  const askedOfA = (s: Setup): number => s.asked.filter((o) => o === ORIGIN_A).length;
+
+  // stale verdict: A's sign-in (tok-other) is saved; this run's window on A
+  // loaded nothing (whoami unreachable) with the verdict "supported"; then
+  // A's server moves.
+  async function staleVerdict(health: Health): Promise<Arranged> {
+    const h = healthFor();
+    const first = await setup();
+    const a = await addAndSwitch(first, ORIGIN_A);
+    first.active().held = 'tok-other';
+    await first.service.signedIn(ADA);
+    const s = await setup({ vault: first.vault, files: first.files.text ?? undefined, verify: () => ({ kind: 'unreachable' }), health: h.read });
+    expect(s.service.view().compat.state).toBe('supported');
+    expect(s.active().token()).toBeNull();
+    expect(s.vault.secrets.get(a)).toBe('tok-other');
+    h.set(health);
+    return { s, a, window: s.active(), asked: askedOfA(s), remove: () => s.service.remove(a) };
+  }
+
+  // saved beside the window: the window holds tok-a, the entry another
+  // sign-in, tok-other; then A's server moves.
+  async function besideTheWindow(health: Health): Promise<Arranged> {
+    const h = healthFor();
+    const s = await setup({ health: h.read });
+    const a = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-a';
+    await s.service.signedIn(ADA);
+    s.vault.secrets.set(a, 'tok-other');
+    h.set(health);
+    return { s, a, window: s.active(), asked: askedOfA(s), remove: () => s.service.remove(a) };
+  }
+
+  // null verdict: a switch to B overtook A's activation before A's /healthz
+  // answered, so A's window opened with nothing and the verdict is null.
+  // remove(A) is asked while B's switch holds A's teardown at a media hook.
+  async function nullVerdict(health: Health): Promise<Arranged> {
+    const h = healthFor();
+    const s = await setup({ health: h.read });
+    const a = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-other';
+    await s.service.signedIn(ADA);
+    const b = await s.service.add(ORIGIN_B);
+    if (!b.ok) throw new Error('add failed');
+    await s.service.switchTo(null);
+    expect(s.vault.secrets.get(a)).toBe('tok-other');
+    const open = h.hold();
+    const toA = s.service.switchTo(a);
+    await new Promise((r) => setTimeout(r, 10));
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => { release = r; });
+    s.hooks.media('slow-share', () => gate);
+    const toB = s.service.switchTo(b.id);
+    h.set(health);
+    open();
+    await new Promise((r) => setTimeout(r, 10));
+    const window = s.active();
+    expect(window.profileId).toBe(a);
+    expect(window.token()).toBeNull();
+    expect(s.service.view().compat.state).toBe('none');
+    return {
+      s, a, window, asked: askedOfA(s),
+      remove: async () => {
+        const removing = s.service.remove(a);
+        await new Promise((r) => setTimeout(r, 10));
+        release();
+        const [removed] = await Promise.all([removing, toA, toB]);
+        return removed;
+      },
+    };
+  }
+
+  const arrange: Record<Shape, (health: Health) => Promise<Arranged>> = {
+    'stale verdict': staleVerdict,
+    'saved beside the window': besideTheWindow,
+    'null verdict': nullVerdict,
+  };
+
+  const cases: readonly (readonly [Shape, Health, readonly (readonly [string, string])[], readonly string[]])[] = [
+    ['stale verdict', 'allowlisted', [[ORIGIN_A, 'tok-other']], [ENDED]],
+    ['stale verdict', 'off-allowlist', [], [BARRED, UNSENT]],
+    ['stale verdict', 'unreachable', [], [BARRED, UNSENT]],
+    ['saved beside the window', 'allowlisted', [[ORIGIN_A, 'tok-other']], [ENDED]],
+    ['saved beside the window', 'off-allowlist', [], [WITHHELD, UNSENT]],
+    ['saved beside the window', 'unreachable', [], [WITHHELD, UNSENT]],
+    ['null verdict', 'allowlisted', [[ORIGIN_A, 'tok-other']], [ENDED]],
+    ['null verdict', 'off-allowlist', [], [BARRED, UNSENT]],
+    ['null verdict', 'unreachable', [], [BARRED, UNSENT]],
+  ];
+
+  it.each(cases)('%s, the server now %s', async (shape, health, revoked, expected) => {
+    const { s, a, window, asked, remove } = await arrange[shape](health);
+    expect(await remove()).toBe(true);
+    expect(s.revoked).toEqual(revoked);
+    expect(lines(s)).toEqual(expected);
+    // One fresh /healthz answer, asked by this remove.
+    expect(askedOfA(s) - asked).toBe(1);
+    // The window's own sign-out is unchanged: it ends the session it holds.
+    if (shape === 'saved beside the window') expect(window.signedOut).toBe(true);
+    expect(s.store.get(a)).toBeUndefined();
+    expect(s.vault.secrets.has(a)).toBe(false);
+    noToken(s.log, 'tok-other');
+    noToken(s.log, 'tok-a');
+  });
+});
+
 // Issue #3033: the vault residuals after #3002, #3012 and #3019.
 describe('vault residuals (issue #3033)', () => {
   type Setup = Awaited<ReturnType<typeof setup>>;
