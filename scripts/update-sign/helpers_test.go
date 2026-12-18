@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 // Test keys: throwaway Ed25519 keys derived at test time from fixed labels,
@@ -39,7 +39,7 @@ func pubOf(k ed25519.PrivateKey) ed25519.PublicKey { return k.Public().(ed25519.
 func trustedOf(keys ...ed25519.PrivateKey) map[string]ed25519.PublicKey {
 	m := map[string]ed25519.PublicKey{}
 	for _, k := range keys {
-		m[schema.UpdateKeyID(pubOf(k))] = pubOf(k)
+		m[updateschema.UpdateKeyID(pubOf(k))] = pubOf(k)
 	}
 	return m
 }
@@ -70,7 +70,7 @@ func sealedKey(t *testing.T, k ed25519.PrivateKey) []byte {
 	t.Helper()
 	sealedMu.Lock()
 	defer sealedMu.Unlock()
-	id := schema.UpdateKeyID(pubOf(k))
+	id := updateschema.UpdateKeyID(pubOf(k))
 	if data, ok := sealed[id]; ok {
 		return bytes.Clone(data)
 	}
@@ -84,7 +84,7 @@ func sealedKey(t *testing.T, k ed25519.PrivateKey) []byte {
 
 func writeKeyFile(t *testing.T, dir string, k ed25519.PrivateKey) string {
 	t.Helper()
-	path := filepath.Join(dir, "TEST-KEY-"+schema.UpdateKeyID(pubOf(k))+".key")
+	path := filepath.Join(dir, "TEST-KEY-"+updateschema.UpdateKeyID(pubOf(k))+".key")
 	if err := os.WriteFile(path, sealedKey(t, k), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -99,26 +99,26 @@ func hexOf(label string) string {
 	return fmt.Sprintf("%x", sum)
 }
 
-func assetName(platform schema.UpdatePlatform, tag string) string {
+func assetName(platform updateschema.UpdatePlatform, tag string) string {
 	v := strings.TrimPrefix(tag, "v")
 	switch platform {
-	case schema.UpdatePlatformLinuxX64:
+	case updateschema.UpdatePlatformLinuxX64:
 		return "conch-desktop_" + strings.Replace(v, "-", ".", 1) + "_amd64.deb"
-	case schema.UpdatePlatformWindowsX64:
+	case updateschema.UpdatePlatformWindowsX64:
 		return "Conch-" + v + "-setup.exe"
 	}
 	return "Conch-" + v + "-arm64.zip"
 }
 
-func feedRelease(platform schema.UpdatePlatform, tag string) schema.UpdateFeedReleaseV1 {
+func feedRelease(platform updateschema.UpdatePlatform, tag string) updateschema.UpdateFeedReleaseV1 {
 	v := strings.TrimPrefix(tag, "v")
-	r := schema.UpdateFeedReleaseV1{
+	r := updateschema.UpdateFeedReleaseV1{
 		Tag: tag, AppVersion: v, HelperVersion: v, Asset: assetName(platform, tag),
 		SHA256: hexOf("asset " + string(platform) + tag), Size: 100_000_000,
 		Servers: []string{tag}, ReleaseEvidenceSHA256: hexOf("evidence " + tag),
 	}
-	if platform == schema.UpdatePlatformLinuxX64 {
-		r.DebianVersion = schema.UpdateDebianVersion(v)
+	if platform == updateschema.UpdatePlatformLinuxX64 {
+		r.DebianVersion = updateschema.UpdateDebianVersion(v)
 	}
 	return r
 }
@@ -133,13 +133,13 @@ func alphaTags(from, to int) []string {
 }
 
 // seedLedger writes a ledger feed for platform, signed with signers.
-func seedLedger(t *testing.T, ledgerDir string, platform schema.UpdatePlatform, tags []string, issued string, signers ...ed25519.PrivateKey) {
+func seedLedger(t *testing.T, ledgerDir string, platform updateschema.UpdatePlatform, tags []string, issued string, signers ...ed25519.PrivateKey) {
 	t.Helper()
-	feed := schema.UpdateFeedV1{
-		Type: schema.UpdateFeedTypeFeed, Version: 1, Component: schema.UpdateComponentDesktop,
-		Channel: schema.UpdateChannelAlpha, Platform: platform, IssuedAt: issued,
+	feed := updateschema.UpdateFeedV1{
+		Type: updateschema.UpdateFeedTypeFeed, Version: 1, Component: updateschema.UpdateComponentDesktop,
+		Channel: updateschema.UpdateChannelAlpha, Platform: platform, IssuedAt: issued,
 		ExpiresAt: mustTime(t, issued).Add(feedLifetime).Format(timeLayout),
-		Releases:  []schema.UpdateFeedReleaseV1{},
+		Releases:  []updateschema.UpdateFeedReleaseV1{},
 	}
 	for _, tag := range tags {
 		feed.Releases = append(feed.Releases, feedRelease(platform, tag))
@@ -157,7 +157,7 @@ func seedLedger(t *testing.T, ledgerDir string, platform schema.UpdatePlatform, 
 	if len(tags) > 0 {
 		highWater = tags[0]
 	}
-	if err := (ledger{root: ledgerDir}).write(schema.UpdateChannelAlpha, platform, data, sigs, highWater); err != nil {
+	if err := (ledger{root: ledgerDir}).write(updateschema.UpdateChannelAlpha, platform, data, sigs, highWater); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -177,7 +177,7 @@ type bundleSpec struct {
 	tag     string
 	channel string
 	// platforms the manifest lists.
-	platforms []schema.UpdatePlatform
+	platforms []updateschema.UpdatePlatform
 }
 
 type fixture struct {
@@ -186,7 +186,7 @@ type fixture struct {
 	keysDir, work             string
 	tag                       string
 	newFeed                   bool // pass --new-feed
-	manifest                  schema.UpdateManifestV1
+	manifest                  updateschema.UpdateManifestV1
 	checksums                 []byte
 	evidence                  []byte
 }
@@ -200,7 +200,7 @@ func newFixture(t *testing.T, spec bundleSpec) *fixture {
 		spec.channel = "alpha"
 	}
 	if spec.platforms == nil {
-		spec.platforms = []schema.UpdatePlatform{schema.UpdatePlatformLinuxX64, schema.UpdatePlatformWindowsX64}
+		spec.platforms = []updateschema.UpdatePlatform{updateschema.UpdatePlatformLinuxX64, updateschema.UpdatePlatformWindowsX64}
 	}
 	root := t.TempDir()
 	f := &fixture{
@@ -214,10 +214,10 @@ func newFixture(t *testing.T, spec bundleSpec) *fixture {
 		}
 	}
 	v := strings.TrimPrefix(spec.tag, "v")
-	f.manifest = schema.UpdateManifestV1{Type: schema.UpdateManifestTypeManifest, Version: 1, Tag: spec.tag}
+	f.manifest = updateschema.UpdateManifestV1{Type: updateschema.UpdateManifestTypeManifest, Version: 1, Tag: spec.tag}
 	for _, p := range spec.platforms {
 		r := feedRelease(p, spec.tag)
-		f.manifest.Platforms = append(f.manifest.Platforms, schema.UpdateManifestPlatformV1{
+		f.manifest.Platforms = append(f.manifest.Platforms, updateschema.UpdateManifestPlatformV1{
 			Platform: p, Asset: r.Asset, SHA256: r.SHA256, Size: 123_456_789 + int64(len(p)),
 			AppVersion: v, HelperVersion: v, DebianVersion: r.DebianVersion,
 			Servers: []string{"v0.1.0-alpha.32", spec.tag},
@@ -269,16 +269,16 @@ func (f *fixture) writeRelease(manifest []byte, edit func(sums map[string]string
 }
 
 func (f *fixture) evidenceFor(assets map[string]string, checksums []byte) []byte {
-	results := map[string]schema.ReleaseEvidenceJobV1{}
-	for i, name := range schema.ReleaseEvidenceGateNames() {
-		results[name] = schema.ReleaseEvidenceJobV1{JobID: int64(200 + i), Conclusion: "success"}
+	results := map[string]updateschema.ReleaseEvidenceJobV1{}
+	for i, name := range updateschema.ReleaseEvidenceGateNames() {
+		results[name] = updateschema.ReleaseEvidenceJobV1{JobID: int64(200 + i), Conclusion: "success"}
 	}
-	doc := schema.ReleaseEvidenceV1{
-		Type: schema.ReleaseEvidenceType, Version: schema.ReleaseEvidenceVersion, Kind: "base", Tag: f.tag,
+	doc := updateschema.ReleaseEvidenceV1{
+		Type: updateschema.ReleaseEvidenceType, Version: updateschema.ReleaseEvidenceVersion, Kind: "base", Tag: f.tag,
 		CandidateSHA256: fmt.Sprintf("%x", sha256.Sum256(checksums)),
-		Base: &schema.ReleaseEvidenceBaseV1{
+		Base: &updateschema.ReleaseEvidenceBaseV1{
 			Commit: strings.Repeat("a", 40), Assets: assets,
-			CI: schema.ReleaseEvidenceCIV1{RunID: 100, RunAttempt: 1, Results: results},
+			CI: updateschema.ReleaseEvidenceCIV1{RunID: 100, RunAttempt: 1, Results: results},
 		},
 	}
 	data, err := json.MarshalIndent(doc, "", "  ")
@@ -366,9 +366,9 @@ func tree(t *testing.T, dir string) map[string]string {
 	return files
 }
 
-func readFeed(t *testing.T, dir string, platform schema.UpdatePlatform, keys map[string]ed25519.PublicKey) schema.UpdateFeedV1 {
+func readFeed(t *testing.T, dir string, platform updateschema.UpdatePlatform, keys map[string]ed25519.PublicKey) updateschema.UpdateFeedV1 {
 	t.Helper()
-	parts, err := feedParts(schema.UpdateChannelAlpha, platform)
+	parts, err := feedParts(updateschema.UpdateChannelAlpha, platform)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,7 +381,7 @@ func readFeed(t *testing.T, dir string, platform schema.UpdatePlatform, keys map
 	if err != nil {
 		t.Fatal(err)
 	}
-	feed, err := schema.VerifyAndParseUpdateFeedV1(feedBytes, sigs, keys, schema.UpdateChannelAlpha, platform)
+	feed, err := updateschema.VerifyAndParseUpdateFeedV1(feedBytes, sigs, keys, updateschema.UpdateChannelAlpha, platform)
 	if err != nil {
 		t.Fatalf("%s does not verify: %v", path, err)
 	}

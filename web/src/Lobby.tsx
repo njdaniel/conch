@@ -35,6 +35,7 @@ import type { ChannelsState } from './state/channels';
 import { connectionLabel, type ConnectionState } from './state/connection';
 import type { Phase } from './voice/connection';
 import { KeyboardShortcutsEntry } from './Settings';
+import { YourServers } from './YourServers';
 
 // At this width and wider the members panel is a column beside the
 // conversation; below it, a panel drawn over the page (issue #536). The same
@@ -266,6 +267,8 @@ export function Lobby({
 }) {
   const desktop = useContext(DesktopOS) !== null;
   const browser = platform.name === 'browser';
+  let totalUnread = 0;
+  for (const count of unread.values()) totalUnread += count;
   // Refresh availability when the connection returns, including after a server rollback.
   const health = useServerHealth(connection === 'connected');
   const [desktopAppDismissed, setDesktopAppDismissed] = useState(
@@ -1124,6 +1127,7 @@ export function Lobby({
             )}
           </section>
           {appearance}
+          {browser && !desktop ? <YourServers self={origin} unread={totalUnread} /> : null}
           {admin === undefined || admin === null ? null : (
             <section aria-label="Administration" className="drawer-section">
               {admin}

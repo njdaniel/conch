@@ -1,4 +1,4 @@
-package schema
+package updateschema
 
 import (
 	"errors"
@@ -86,7 +86,7 @@ func (m UpdateManifestV1) Validate() error {
 	if !ValidReleaseEvidenceTag(m.Tag) {
 		return errors.New("update manifest: tag is not a release tag")
 	}
-	if len(m.Platforms) == 0 || len(m.Platforms) > len(Vocabularies["UpdatePlatform"]) {
+	if len(m.Platforms) == 0 || len(m.Platforms) > len(updatePlatforms) {
 		return errors.New("update manifest: must list from one platform to one of each")
 	}
 	seen := make(map[UpdatePlatform]bool, len(m.Platforms))

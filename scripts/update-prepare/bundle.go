@@ -12,7 +12,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 const (
@@ -238,7 +238,7 @@ func summaryText(v *verified) []byte {
 	line("SHA-256 of release-evidence:  %s", v.evidenceSum)
 	line("SHA-256 of update-manifest:   %s", v.manifestSum)
 	line("release run:                  %d attempt %d, commit %s", v.evidence.Base.CI.RunID, v.evidence.Base.CI.RunAttempt, v.evidence.Base.Commit)
-	line("required CI results:          %d of %d passed", len(schema.ReleaseEvidenceGateNames()), len(schema.ReleaseEvidenceGateNames()))
+	line("required CI results:          %d of %d passed", len(updateschema.ReleaseEvidenceGateNames()), len(updateschema.ReleaseEvidenceGateNames()))
 	for _, p := range v.manifest.Platforms {
 		line("")
 		line("platform %s", p.Platform)

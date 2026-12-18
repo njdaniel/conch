@@ -50,8 +50,13 @@ import { judge, permits, REQUIRED_FAMILIES, type CompatPolicy, type HealthResult
 import type { Classification, GetResult, PutResult, SessionOnlyReason, Vault } from '../vault/vault.ts';
 import type { BadgePoll, BadgeView, CountsAnswer } from './badges.ts';
 import type { TeardownHooks } from './hooks.ts';
-import { MAX_PROFILES, type Principal, type Profile, type ProfileStore } from './store.ts';
+import { MAX_PROFILES, type Principal, type Profile, type ProfileStore, type SignInKind } from './store.ts';
 import { Switcher, type Account, type Activation, type OpenSpec, type RestoreTarget, type SwitchReport } from './switch.ts';
+
+// The most gate whoami calls a run sends for a profile that is a badge
+// target only by the member marker an earlier run left (#3077's review):
+// without an answer that settles it, the profile then waits to be opened.
+const MARKER_GATE_TRIES = 3;
 
 // How long the vault may take to delete an entry, or the server to confirm a
 // revocation, before the person is told and the work goes on without it.
@@ -351,7 +356,20 @@ export class ProfilesService {
   // badgeEnded: those whose server ended the sign-in at a poll (401): purged,
   // and the rail says Signed out. badgeEpoch counts each profile's
   // activations, so that a poll that began before one applies nothing.
+  //
+  // The member marker of issue #3041: profiles.json keeps, per profile, the
+  // kind of the last sign-in main verified (store.signInKind), so that a
+  // member's server is polled from app start, before it is opened. Once main
+  // has learned anything of a profile's sign-in this run (roleKnown), the
+  // marker read at start no longer counts and members alone decides. Every
+  // change goes through markSignIn, which sets both at once, so a marker
+  // write that is slow or fails never keeps a credential eligible.
   readonly #members = new Set<string>();
+  readonly #roleKnown = new Set<string>();
+  // markerTries: the gate whoami calls this run that settled nothing (no
+  // usable answer, or dropped) for a profile eligible only by its marker; at
+  // MARKER_GATE_TRIES it waits to be opened.
+  readonly #markerTries = new Map<string, number>();
   readonly #badgeChecked = new Set<string>();
   readonly #badgeBarred = new Set<string>();
   readonly #badgeEnded = new Set<string>();
@@ -1021,6 +1039,7 @@ export class ProfilesService {
       // last word, and the person is told so in plain words.
       this.#setNotice('sign-in-ended');
       this.#deps.log('conch-desktop: the server ended a saved sign-in; it was deleted', { ring: true });
+      void this.#markSignIn(profile.id, null);
       this.#noneKept.add(profile.id);
       this.#signedOut.add(profile.id);
       void this.#purge(profile.id);
@@ -1029,6 +1048,7 @@ export class ProfilesService {
     if (matches && account.operator !== undefined && account.operator !== 'kept') {
       // A promoted member's bearer can still work at the server. End it
       // before treating this profile as signed out.
+      void this.#markSignIn(profile.id, 'operator');
       this.#noneKept.add(profile.id);
       this.#signedOut.add(profile.id);
       void this.#purge(profile.id);
@@ -1040,8 +1060,7 @@ export class ProfilesService {
       return null;
     }
     if (matches && !account.guest && (account.lasting || account.operator === 'kept')) {
-      if (account.lasting) this.#members.add(profile.id);
-      else this.#members.delete(profile.id);
+      void this.#markSignIn(profile.id, account.lasting ? 'member' : 'operator');
       // A revocation notice stays, as on an empty read.
       if (this.#notice !== 'revocation-unsent' && this.#notice !== 'revocation-unconfirmed') this.#setNotice(null);
       this.#deps.log('conch-desktop: a saved sign-in was restored', { ring: true });
@@ -1054,6 +1073,7 @@ export class ProfilesService {
     this.#deps.log('conch-desktop: a stored sign-in did not match the account it is bound to; refused', { ring: true });
     this.#deps.log(`conch-desktop: the stored sign-in of profile ${profile.id} is not the account it is bound to; refused`);
     this.#setNotice('account-mismatch');
+    void this.#markSignIn(profile.id, null);
     this.#noneKept.add(profile.id);
     this.#signedOut.add(profile.id);
     void within(this.#deps.revokeStored(profile.origin, token), this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
@@ -1095,7 +1115,7 @@ export class ProfilesService {
     if (!this.#switcher.isCurrent(generation) || this.#deps.store.get(id)?.principal?.id !== principal) return;
     this.#owed.delete(id);
     if (this.#notice === 'revocation-unsent' || this.#notice === 'revocation-unconfirmed') this.#setNotice(null);
-    this.#members.delete(id);
+    void this.#markSignIn(id, null);
     this.#held.delete(id);
     this.#unkept.delete(id);
     this.#noneKept.add(id);
@@ -1180,9 +1200,12 @@ export class ProfilesService {
 
   // badgeTargets is every profile the badge poll may ask about now (issue
   // #2727): not the one in force, bound to an account, with a member's
-  // sign-in main has seen this run (kept in the vault or held for this run),
-  // not signed out, not ended by a poll, not refused by the poll's check, and
-  // not an entry the sweep of #2217 is ending or could not confirm ended.
+  // sign-in main has seen this run (kept in the vault or held for this run)
+  // or, while this run has learned nothing of it, one profiles.json marks a
+  // member's from an earlier run (issue #3041; its first poll still asks
+  // whoami before any read), not signed out, not ended by a poll, not
+  // refused by the poll's check, and not an entry the sweep of #2217 is
+  // ending or could not confirm ended.
   // Operators, guests and window-only sign-ins are never members here.
   // Nothing is read or asked to answer it.
   badgeTargets(): readonly string[] {
@@ -1195,9 +1218,30 @@ export class ProfilesService {
     const profile = this.#deps.store.get(id);
     if (profile === undefined || profile.principal === null) return false;
     if (this.#switcher.current?.profileId === id) return false;
-    if (!this.#members.has(id) || this.#signedOut.has(id) || this.#noneKept.has(id)) return false;
+    const member = this.#members.has(id) ||
+      (!this.#roleKnown.has(id) && profile.signInKind === 'member' && (this.#markerTries.get(id) ?? 0) < MARKER_GATE_TRIES);
+    if (!member || this.#signedOut.has(id) || this.#noneKept.has(id)) return false;
     if (this.#badgeBarred.has(id) || this.#badgeEnded.has(id) || this.#sweeping.has(id) || this.#unended.has(id)) return false;
     return this.#held.has(id) || this.#inVault.get(id) !== false;
+  }
+
+  // markSignIn records what main has verified of a profile's sign-in this
+  // run (issue #3041): a member's (the badge poll may use it, from this run
+  // and from the next start), an operator's, or nothing known (a sign-in
+  // ended). The set in memory changes at once; the marker in profiles.json
+  // is written in the store's turn, and a failed write is logged and costs
+  // only a badge at the next start: a marker that says member still goes
+  // through the poll's whoami gate.
+  #markSignIn(id: string, kind: SignInKind | null): Promise<void> {
+    this.#roleKnown.add(id);
+    if (kind === 'member') this.#members.add(id);
+    else this.#members.delete(id);
+    return this.#deps.store.setSignInKind(id, kind).then(
+      () => undefined,
+      () => {
+        this.#deps.log('conch-desktop: could not record the kind of a saved sign-in', { ring: true });
+      },
+    );
   }
 
   // forgetBadge drops what the badge poll learned of a profile: it becomes
@@ -1245,18 +1289,45 @@ export class ProfilesService {
     }
     const token = await this.#badgeToken(profile, still);
     if (token === null || !still()) return { kind: 'ineligible' };
+    // Whether only the marker from an earlier run makes this a target: such
+    // a profile gets at most MARKER_GATE_TRIES whoami calls a run that settle
+    // nothing (#3077's review), since an unanswered one can still renew a
+    // credential at the server.
+    const byMarker = !this.#members.has(id);
+    const unsettled = (): void => {
+      if (byMarker && !this.#members.has(id)) this.#markerTries.set(id, (this.#markerTries.get(id) ?? 0) + 1);
+    };
     const who = await within(this.#deps.verifyStored(profile.origin, token), this.#deps.verifyBoundMs ?? VERIFY_BOUND_MS);
-    if (!still()) return { kind: 'ineligible' };
-    if (!who.done || who.value.kind === 'unreachable') return { kind: 'unreachable' };
-    if (who.value.kind === 'rejected') return this.#badgeSignInEnded(id);
-    const account = who.value.account;
-    if (account.id !== viewer || account.guest || !account.lasting || account.operator !== undefined) {
+    const notMember = (a: Account): boolean => a.id !== viewer || a.guest || !a.lasting || a.operator !== undefined;
+    const flip = (a: Account): BadgePoll => {
       // Not a member's sign-in of this account (any more): never polled.
-      // What it is, is for its next activation to settle.
-      this.#members.delete(id);
+      // What it is, is for its next activation to settle. The marker flips
+      // at once (issue #3041): an operator's when whoami says this account
+      // is one now, unknown otherwise.
+      void this.#markSignIn(id, a.id === viewer && a.operator !== undefined ? 'operator' : null);
       this.#deps.log('conch-desktop: a saved sign-in is not a member\'s, so its server is not checked for new messages', { ring: true });
       return { kind: 'ineligible' };
+    };
+    if (!still()) {
+      // A non-member's answer can only take eligibility away, so it is
+      // recorded even when the poll was aborted meanwhile (#3077's review),
+      // unless the profile has been put in force since: its activation
+      // settles it then.
+      const answered = who.done && who.value.kind === 'account' ? who.value.account : null;
+      if (answered !== null && notMember(answered) && (this.#badgeEpoch.get(id) ?? 0) === epoch && this.#deps.store.get(id) !== undefined) flip(answered);
+      else unsettled();
+      return { kind: 'ineligible' };
     }
+    if (!who.done || who.value.kind === 'unreachable') {
+      unsettled();
+      return { kind: 'unreachable' };
+    }
+    if (who.value.kind === 'rejected') return this.#badgeSignInEnded(id);
+    const account = who.value.account;
+    if (notMember(account)) return flip(account);
+    // A member's, of this account, at this profile's own origin: what the
+    // marker records (issue #3041), and from now on known this run.
+    void this.#markSignIn(id, 'member');
     this.#badgeChecked.add(id);
     if (!still()) return { kind: 'ineligible' };
     const answer = await read(profile.origin, token, viewer, signal).catch((): CountsAnswer => ({ kind: 'unreachable' }));
@@ -1293,7 +1364,7 @@ export class ProfilesService {
     this.#deps.log('conch-desktop: the server ended a saved sign-in of a server not in force; it was deleted', { ring: true });
     this.#held.delete(id);
     this.#unkept.delete(id);
-    this.#members.delete(id);
+    void this.#markSignIn(id, null);
     this.#badgeChecked.delete(id);
     this.#badgeEnded.add(id);
     this.#noneKept.add(id);
@@ -1579,7 +1650,7 @@ export class ProfilesService {
     }
     this.#held.delete(id);
     this.#unkept.delete(id);
-    this.#members.delete(id);
+    void this.#markSignIn(id, null);
     this.#forgetBadge(id);
     this.#badgeEpoch.delete(id);
     if (run.own !== null) {
@@ -1737,7 +1808,7 @@ export class ProfilesService {
         this.#held.delete(id);
         this.#unkept.delete(id);
         this.#unended.delete(id);
-        this.#members.delete(id);
+        void this.#markSignIn(id, null);
         this.#noneKept.add(id);
         // Until the entry is really gone, this profile does not start from it.
         this.#signedOut.add(id);
@@ -1837,8 +1908,9 @@ export class ProfilesService {
       return profile === undefined ? false : this.#saveOperator(current, profile, token, account, operatorKeep);
     }
     // A member's, of the account the profile is bound to: one the badge poll
-    // may use once this profile is left (issue #2727).
-    this.#members.add(id);
+    // may use once this profile is left (issue #2727), and from the next
+    // start (issue #3041).
+    void this.#markSignIn(id, 'member');
     this.#setNotice(null);
     // Session-only by choice or by the storage default. Remember that
     // decision for this sign-in, including a later password change.
@@ -1891,7 +1963,12 @@ export class ProfilesService {
 
   async #saveOperator(current: Activation, profile: Profile, token: string, account: Account, keep: OperatorKeep | undefined): Promise<SignedInResult> {
     const { id, origin } = profile;
-    this.#members.delete(id);
+    // Never a member's from here (issue #3041). The marker is written before
+    // an operator's credential is put in the vault, so a next start does not
+    // find a member's marker beside an operator's credential; if that write
+    // fails, nothing is kept (putOperator).
+    const fence = { epoch: this.#epochOf(id), signedOut: this.#signedOut.has(id) };
+    const marked = this.#markSignIn(id, 'operator');
     this.#held.delete(id);
     this.#unkept.delete(id);
     let notice: ProfileNotice = 'operator-window-only';
@@ -1904,8 +1981,12 @@ export class ProfilesService {
       if (account.operator !== 'kept') {
         notice = 'operator-keep-disabled';
       } else {
-        const put = this.#storage.kind === 'protected' ? await this.#put(id, token) : this.#storage;
-        if (put.kind === 'stored') {
+        const put = this.#storage.kind === 'protected' ? await this.#putOperator(current, id, token, marked, fence) : this.#storage;
+        if (put === 'declined') {
+          // Keep was turned off while the marker was written: nothing is
+          // kept, and the window keeps its own sign-in (the path below), as
+          // when it is turned off after a put.
+        } else if (put.kind === 'stored') {
           this.#noneKept.delete(id);
           if (this.#switcher.current === current && current.token() === token) {
             this.#signedOut.delete(id);
@@ -1915,10 +1996,11 @@ export class ProfilesService {
           }
           this.#deps.log('conch-desktop: a sign-in was kept in the keyring', { ring: true });
           return true;
+        } else {
+          if (this.#switcher.current === current && current.token() === token &&
+              (put.kind === 'sessionOnly' || put.kind === 'temporarilyUnavailable')) this.#storage = put;
+          sealFailed = true;
         }
-        if (this.#switcher.current === current && current.token() === token &&
-            (put.kind === 'sessionOnly' || put.kind === 'temporarilyUnavailable')) this.#storage = put;
-        sealFailed = true;
       }
     }
     // A timed-out write can still finish. Delete in the vault's queue unless
@@ -1947,6 +2029,30 @@ export class ProfilesService {
     this.#setNotice(notice);
     this.#deps.log('conch-desktop: an operator sign-in is kept for this window only', { ring: true });
     return true;
+  }
+
+  // putOperator keeps a kept operator's credential once its marker write
+  // has answered (issue #3041). That write is a file write with an fsync: a
+  // sign-out, a removal, another sign-in, or keep turned off can land while
+  // it is on its way, and the write can fail (#3077's review). So the put is
+  // issued only when, in the same turn as these checks, the same activation
+  // is in force with the same credential, the profile is still saved, no
+  // vault write or delete was issued for it and it was not signed out since
+  // the sign-in reached main (fence), keep was not turned off, and
+  // profiles.json no longer says member. Overtaken or unrecorded is failed
+  // (the seal-failed path ends the credential); keep turned off is declined.
+  async #putOperator(current: Activation, id: string, token: string, marked: Promise<void>, fence: { readonly epoch: number; readonly signedOut: boolean }): Promise<PutResult | 'declined'> {
+    await marked;
+    if (this.#declined === current && this.#switcher.current === current && current.token() === token) return 'declined';
+    const overtaken = this.#switcher.current !== current || current.token() !== token || this.#deps.store.get(id) === undefined ||
+      this.#epochOf(id) !== fence.epoch || (!fence.signedOut && this.#signedOut.has(id));
+    if (overtaken) return { kind: 'failed' };
+    if (this.#deps.store.signInKind(id) === 'member') {
+      // An operator's credential is never kept beside a member's marker.
+      this.#deps.log('conch-desktop: an operator sign-in was not kept, because its kind could not be recorded', { ring: true });
+      return { kind: 'failed' };
+    }
+    return this.#put(id, token);
   }
 
   // keepInMemory holds a member's credential for this run only, never to be

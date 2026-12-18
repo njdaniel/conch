@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 // The bundle layout (issue #2975, shared with update-prepare and
@@ -31,7 +31,7 @@ const (
 // Nothing else in the bundle reaches a signed byte.
 type release struct {
 	tag     string
-	channel schema.UpdateChannel
+	channel updateschema.UpdateChannel
 	// checksumsSHA256 is the SHA-256 of the exact checksums.txt, which Nick
 	// compares with candidate_sha256 on the public release page.
 	checksumsSHA256 string
@@ -39,7 +39,7 @@ type release struct {
 	evidenceSHA256 string
 	// checksums is checksums.txt, by asset name.
 	checksums map[string]string
-	manifest  schema.UpdateManifestV1
+	manifest  updateschema.UpdateManifestV1
 }
 
 // loadBundle reads and checks a bundle. Each input is copied into priv
@@ -73,11 +73,11 @@ func loadBundle(root string, priv *privateDir) (release, error) {
 		len(fields) != 4 || fields[0] != bundleMagic || fields[1] != bundleVersion {
 		return rel, fmt.Errorf("%s is not one line %q", bundleFile, bundleMagic+" "+bundleVersion+" <tag> <channel>")
 	}
-	rel.tag, rel.channel = fields[2], schema.UpdateChannel(fields[3])
+	rel.tag, rel.channel = fields[2], updateschema.UpdateChannel(fields[3])
 	if !rel.channel.Valid() {
 		return rel, fmt.Errorf("%s names unknown channel %q", bundleFile, fields[3])
 	}
-	if !schema.ValidUpdateTag(rel.channel, rel.tag) {
+	if !updateschema.ValidUpdateTag(rel.channel, rel.tag) {
 		return rel, fmt.Errorf("tag %q is not a %s release tag (design §3.7)", rel.tag, rel.channel)
 	}
 
@@ -90,7 +90,7 @@ func loadBundle(root string, priv *privateDir) (release, error) {
 		return rel, err
 	}
 
-	manifestBytes, err := priv.copyIn(root, []string{releaseDir, manifestFile}, manifestFile, schema.UpdateManifestMaxBytes)
+	manifestBytes, err := priv.copyIn(root, []string{releaseDir, manifestFile}, manifestFile, updateschema.UpdateManifestMaxBytes)
 	if err != nil {
 		return rel, err
 	}
@@ -101,7 +101,7 @@ func loadBundle(root string, priv *privateDir) (release, error) {
 	if got := sha256Hex(manifestBytes); got != want {
 		return rel, fmt.Errorf("%s SHA-256 %s does not match %s (%s); refused before reading it", manifestFile, got, checksumsFile, want)
 	}
-	if rel.manifest, err = schema.ParseUpdateManifestV1(manifestBytes); err != nil {
+	if rel.manifest, err = updateschema.ParseUpdateManifestV1(manifestBytes); err != nil {
 		return rel, err
 	}
 	if rel.manifest.Tag != rel.tag {
@@ -117,11 +117,11 @@ func loadBundle(root string, priv *privateDir) (release, error) {
 		}
 	}
 
-	evidenceBytes, err := priv.copyIn(root, []string{releaseDir, evidenceFile}, evidenceFile, schema.ReleaseEvidenceMaxBytes)
+	evidenceBytes, err := priv.copyIn(root, []string{releaseDir, evidenceFile}, evidenceFile, updateschema.ReleaseEvidenceMaxBytes)
 	if err != nil {
 		return rel, err
 	}
-	evidence, err := schema.ParseReleaseEvidenceV1(evidenceBytes)
+	evidence, err := updateschema.ParseReleaseEvidenceV1(evidenceBytes)
 	if err != nil {
 		return rel, fmt.Errorf("%s: %w", evidenceFile, err)
 	}
