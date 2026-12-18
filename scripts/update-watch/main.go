@@ -17,7 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/njdaniel/conch/internal/updatekeys"
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 const (
@@ -74,11 +74,11 @@ func watchClient() *http.Client {
 func (w watch) check(ctx context.Context, now time.Time) (string, bool) {
 	// Alpha is the only published channel in this phase. The release
 	// manifest covers Linux and Windows. Add macOS when its feed ships.
-	const channel = schema.UpdateChannelAlpha
+	const channel = updateschema.UpdateChannelAlpha
 	var out strings.Builder
 	alert := false
-	for _, platform := range []schema.UpdatePlatform{schema.UpdatePlatformLinuxX64, schema.UpdatePlatformWindowsX64} {
-		path, err := schema.UpdateFeedPath(channel, platform)
+	for _, platform := range []updateschema.UpdatePlatform{updateschema.UpdatePlatformLinuxX64, updateschema.UpdatePlatformWindowsX64} {
+		path, err := updateschema.UpdateFeedPath(channel, platform)
 		if err != nil {
 			_, _ = fmt.Fprintf(&out, "%s/%s: ALERT %q\n", channel, platform, boundedError(err))
 			alert = true
@@ -100,16 +100,16 @@ func (w watch) check(ctx context.Context, now time.Time) (string, bool) {
 	return out.String(), alert
 }
 
-func (w watch) feedExpiry(ctx context.Context, path string, channel schema.UpdateChannel, platform schema.UpdatePlatform) (time.Time, error) {
-	feed, err := w.fetch(ctx, path, schema.UpdateFeedMaxBytes)
+func (w watch) feedExpiry(ctx context.Context, path string, channel updateschema.UpdateChannel, platform updateschema.UpdatePlatform) (time.Time, error) {
+	feed, err := w.fetch(ctx, path, updateschema.UpdateFeedMaxBytes)
 	if err != nil {
 		return time.Time{}, err
 	}
-	sigs, err := w.fetch(ctx, path+".sigs", schema.UpdateFeedSignaturesMaxBytes)
+	sigs, err := w.fetch(ctx, path+".sigs", updateschema.UpdateFeedSignaturesMaxBytes)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("signature list: %w", err)
 	}
-	verified, err := schema.VerifyAndParseUpdateFeedV1(feed, sigs, w.keys, channel, platform)
+	verified, err := updateschema.VerifyAndParseUpdateFeedV1(feed, sigs, w.keys, channel, platform)
 	if err != nil {
 		return time.Time{}, err
 	}

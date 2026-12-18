@@ -1,4 +1,4 @@
-package schema
+package updateschema
 
 import (
 	"crypto/ed25519"
@@ -16,7 +16,7 @@ import (
 // signature over the exact served bytes first, then parse them with
 // ParseUpdateFeedV1. Nothing in the feed is trusted until both succeed.
 //
-// Unlike the rest of this package, the feed is decoded strictly: an unknown
+// Unlike the rest of pkg/schema, the feed is decoded strictly: an unknown
 // field is refused, not ignored (decodeStrictUpdateJSON). A field added later
 // is a new version of the feed, served under a new path prefix beside v1
 // (design §3.9).
@@ -107,6 +107,10 @@ func (p UpdatePlatform) Valid() bool {
 	}
 	return false
 }
+
+// updatePlatforms is every UpdatePlatform, in the order its constants are
+// declared. A manifest lists each at most once, so this bounds its length.
+var updatePlatforms = []UpdatePlatform{UpdatePlatformLinuxX64, UpdatePlatformWindowsX64, UpdatePlatformMacOSArm64}
 
 // UpdateFeedV1 is one signed feed: the newest releases of one component on
 // one channel and platform. Every field is inside the signed bytes, so a feed

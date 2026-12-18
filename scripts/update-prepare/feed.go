@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 // previewLifetime is the preview's expires_at − issued_at. The signed feed's
@@ -24,7 +24,7 @@ const previewLifetime = 30 * 24 * time.Hour
 // committed public keys, or its absence.
 type liveFeed struct {
 	present bool
-	feed    schema.UpdateFeedV1
+	feed    updateschema.UpdateFeedV1
 	sha256  string
 }
 
@@ -48,13 +48,13 @@ func parseFeedBase(raw string) (*url.URL, error) {
 func buildPreviews(ctx context.Context, v *verified, base *url.URL, first bool, d deps) error {
 	client := *d.http
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	v.live = make(map[schema.UpdatePlatform]liveFeed)
-	v.previews = make(map[schema.UpdatePlatform][]byte)
-	v.previewPaths = make(map[schema.UpdatePlatform]string)
-	v.previewSHA256 = make(map[schema.UpdatePlatform]string)
+	v.live = make(map[updateschema.UpdatePlatform]liveFeed)
+	v.previews = make(map[updateschema.UpdatePlatform][]byte)
+	v.previewPaths = make(map[updateschema.UpdatePlatform]string)
+	v.previewSHA256 = make(map[updateschema.UpdatePlatform]string)
 	now := d.now()
 	for _, p := range v.manifest.Platforms {
-		feedPath, err := schema.UpdateFeedPath(v.channel, p.Platform)
+		feedPath, err := updateschema.UpdateFeedPath(v.channel, p.Platform)
 		if err != nil {
 			return err
 		}
@@ -67,7 +67,7 @@ func buildPreviews(ctx context.Context, v *verified, base *url.URL, first bool, 
 			return err
 		}
 		if live.present && len(live.feed.Releases) > 0 {
-			if newest := live.feed.Releases[0].Tag; schema.CompareUpdateTags(v.tag, newest) <= 0 {
+			if newest := live.feed.Releases[0].Tag; updateschema.CompareUpdateTags(v.tag, newest) <= 0 {
 				return fmt.Errorf("tag %s is not newer than %s, the newest in the live %s %s feed", v.tag, newest, v.channel, p.Platform)
 			}
 		}
@@ -87,17 +87,17 @@ func buildPreviews(ctx context.Context, v *verified, base *url.URL, first bool, 
 // other failure (a redirect, another status, an oversized body, a missing or
 // failing signature, a feed signed for another channel or platform) is an
 // error.
-func fetchLiveFeed(ctx context.Context, client *http.Client, base *url.URL, feedPath string, keys map[string]ed25519.PublicKey, channel schema.UpdateChannel, platform schema.UpdatePlatform) (liveFeed, error) {
+func fetchLiveFeed(ctx context.Context, client *http.Client, base *url.URL, feedPath string, keys map[string]ed25519.PublicKey, channel updateschema.UpdateChannel, platform updateschema.UpdatePlatform) (liveFeed, error) {
 	feedURL := base.JoinPath(feedPath).String()
-	feedBytes, err := fetch(ctx, client, feedURL, schema.UpdateFeedMaxBytes, true)
+	feedBytes, err := fetch(ctx, client, feedURL, updateschema.UpdateFeedMaxBytes, true)
 	if err != nil {
 		return liveFeed{}, err
 	}
-	sigs, err := fetch(ctx, client, feedURL+".sigs", schema.UpdateFeedSignaturesMaxBytes, false)
+	sigs, err := fetch(ctx, client, feedURL+".sigs", updateschema.UpdateFeedSignaturesMaxBytes, false)
 	if err != nil {
 		return liveFeed{}, err
 	}
-	feed, err := schema.VerifyAndParseUpdateFeedV1(feedBytes, sigs, keys, channel, platform)
+	feed, err := updateschema.VerifyAndParseUpdateFeedV1(feedBytes, sigs, keys, channel, platform)
 	if err != nil {
 		return liveFeed{}, fmt.Errorf("live feed %s: %w", feedURL, err)
 	}
@@ -134,7 +134,7 @@ func fetch(ctx context.Context, client *http.Client, target string, maxBytes int
 // is never signed. Its issued_at is the clock (whole seconds, UTC), or one
 // second after the live feed's if the clock is not past it, as update-sign's
 // ledger rule does; the output is checked with the strict parser clients use.
-func previewFeed(v *verified, p schema.UpdateManifestPlatformV1, live liveFeed, now time.Time) ([]byte, error) {
+func previewFeed(v *verified, p updateschema.UpdateManifestPlatformV1, live liveFeed, now time.Time) ([]byte, error) {
 	issued := now.UTC().Truncate(time.Second)
 	if live.present {
 		liveIssued, err := time.Parse(time.RFC3339, live.feed.IssuedAt)
@@ -145,7 +145,7 @@ func previewFeed(v *verified, p schema.UpdateManifestPlatformV1, live liveFeed, 
 			issued = liveIssued.Add(time.Second)
 		}
 	}
-	releases := append([]schema.UpdateFeedReleaseV1{{
+	releases := append([]updateschema.UpdateFeedReleaseV1{{
 		Tag:                   v.tag,
 		AppVersion:            p.AppVersion,
 		HelperVersion:         p.HelperVersion,
@@ -156,13 +156,13 @@ func previewFeed(v *verified, p schema.UpdateManifestPlatformV1, live liveFeed, 
 		Servers:               p.Servers,
 		ReleaseEvidenceSHA256: v.evidenceSum,
 	}}, live.feed.Releases...)
-	if len(releases) > schema.UpdateFeedMaxReleases {
-		releases = releases[:schema.UpdateFeedMaxReleases]
+	if len(releases) > updateschema.UpdateFeedMaxReleases {
+		releases = releases[:updateschema.UpdateFeedMaxReleases]
 	}
-	feed := schema.UpdateFeedV1{
-		Type:      schema.UpdateFeedTypeFeed,
-		Version:   schema.UpdateFeedVersion,
-		Component: schema.UpdateComponentDesktop,
+	feed := updateschema.UpdateFeedV1{
+		Type:      updateschema.UpdateFeedTypeFeed,
+		Version:   updateschema.UpdateFeedVersion,
+		Component: updateschema.UpdateComponentDesktop,
 		Channel:   v.channel,
 		Platform:  p.Platform,
 		IssuedAt:  issued.Format(time.RFC3339),
@@ -174,7 +174,7 @@ func previewFeed(v *verified, p schema.UpdateManifestPlatformV1, live liveFeed, 
 		return nil, err
 	}
 	data = append(data, '\n')
-	if _, err := schema.ParseUpdateFeedV1(data); err != nil {
+	if _, err := updateschema.ParseUpdateFeedV1(data); err != nil {
 		return nil, fmt.Errorf("preview %s feed: %w", p.Platform, err)
 	}
 	return data, nil

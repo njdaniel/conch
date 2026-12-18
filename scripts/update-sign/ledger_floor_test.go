@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 // TestLedgerFloor: a new release's tag must be newer than the newest the
@@ -69,7 +69,7 @@ func TestLedgerFloor(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFixture(t, bundleSpec{platforms: []schema.UpdatePlatform{linux}})
+			f := newFixture(t, bundleSpec{platforms: []updateschema.UpdatePlatform{linux}})
 			f.newFeed = tc.newFeed
 			tc.setup(f)
 			ledgerBefore := tree(t, f.ledger)

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 // errDeclined is returned when Nick does not type the confirmation:
@@ -33,8 +33,8 @@ func readKeyFiles(paths []string, trusted map[string]ed25519.PublicKey) ([]keyFi
 	if len(paths) == 0 {
 		return nil, errors.New("at least one --key is required")
 	}
-	if len(paths) > schema.UpdateFeedMaxSignatures {
-		return nil, fmt.Errorf("at most %d --key files", schema.UpdateFeedMaxSignatures)
+	if len(paths) > updateschema.UpdateFeedMaxSignatures {
+		return nil, fmt.Errorf("at most %d --key files", updateschema.UpdateFeedMaxSignatures)
 	}
 	seen := map[string]bool{}
 	var files []keyFile
@@ -132,13 +132,13 @@ func cmdSign(args []string, e env) error {
 	now := e.now()
 
 	var (
-		channel schema.UpdateChannel
+		channel updateschema.UpdateChannel
 		plans   []plan
 		screen  []string
 		want    string
 	)
 	if *refresh != "" {
-		channel = schema.UpdateChannel(*refresh)
+		channel = updateschema.UpdateChannel(*refresh)
 		if !channel.Valid() {
 			return fmt.Errorf("unknown channel %q", *refresh)
 		}
@@ -235,7 +235,7 @@ func cmdSign(args []string, e env) error {
 
 // writeSigned creates the signed bundle: only the publishable tree,
 // v1/desktop/<channel>/<platform>.json and .json.sigs.
-func writeSigned(out string, channel schema.UpdateChannel, plans []plan, sigs [][]byte) error {
+func writeSigned(out string, channel updateschema.UpdateChannel, plans []plan, sigs [][]byte) error {
 	if err := os.Mkdir(out, 0o755); err != nil { // #nosec G301 -- the signed bundle is public.
 		return err
 	}
@@ -259,8 +259,8 @@ func writeSigned(out string, channel schema.UpdateChannel, plans []plan, sigs []
 	return nil
 }
 
-func platforms() []schema.UpdatePlatform {
-	return []schema.UpdatePlatform{schema.UpdatePlatformLinuxX64, schema.UpdatePlatformMacOSArm64, schema.UpdatePlatformWindowsX64}
+func platforms() []updateschema.UpdatePlatform {
+	return []updateschema.UpdatePlatform{updateschema.UpdatePlatformLinuxX64, updateschema.UpdatePlatformMacOSArm64, updateschema.UpdatePlatformWindowsX64}
 }
 
 // releaseScreen is what Nick reads before he types the confirmation and the
@@ -307,7 +307,7 @@ func releaseScreen(rel release, plans []plan, preview []string, now time.Time) [
 	return s
 }
 
-func refreshScreen(channel schema.UpdateChannel, plans []plan, now time.Time) []string {
+func refreshScreen(channel updateschema.UpdateChannel, plans []plan, now time.Time) []string {
 	s := []string{
 		"update-sign: re-sign the " + string(channel) + " feeds unchanged, with fresh times (--refresh)",
 		"",
@@ -329,11 +329,11 @@ func clockLine(now time.Time) string {
 }
 
 func feedName(pl plan) string {
-	p, _ := schema.UpdateFeedPath(pl.feed.Channel, pl.platform)
+	p, _ := updateschema.UpdateFeedPath(pl.feed.Channel, pl.platform)
 	return p
 }
 
-func olderLines(releases []schema.UpdateFeedReleaseV1, dropped []string) []string {
+func olderLines(releases []updateschema.UpdateFeedReleaseV1, dropped []string) []string {
 	var s []string
 	if len(releases) == 0 {
 		s = append(s, "    Releases from the ledger: none")
@@ -342,7 +342,7 @@ func olderLines(releases []schema.UpdateFeedReleaseV1, dropped []string) []strin
 		s = append(s, fmt.Sprintf("    From the ledger:  %s  %s  sha256 %s  %d bytes", r.Tag, r.Asset, r.SHA256, r.Size))
 	}
 	if len(dropped) > 0 {
-		s = append(s, fmt.Sprintf("    Dropped (only %d are kept): %s", schema.UpdateFeedMaxReleases, strings.Join(dropped, ", ")))
+		s = append(s, fmt.Sprintf("    Dropped (only %d are kept): %s", updateschema.UpdateFeedMaxReleases, strings.Join(dropped, ", ")))
 	}
 	return s
 }

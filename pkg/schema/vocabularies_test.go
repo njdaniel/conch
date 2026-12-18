@@ -32,6 +32,10 @@ type source struct {
 // whose cases are this package's constants or string literals, which is how
 // every one is written; one that is not fails the test, which cannot then
 // tell what it accepts.
+//
+// It also parses pkg/updateschema, whose types this package re-exports as
+// aliases (updateschema.go, issue #3032): their vocabularies are listed here
+// and checked here against the source that declares them.
 func readSource(t *testing.T) source {
 	t.Helper()
 	files, err := filepath.Glob("*.go")
@@ -39,6 +43,15 @@ func readSource(t *testing.T) source {
 		t.Fatal(err)
 	}
 	slices.Sort(files)
+	moved, err := filepath.Glob(filepath.Join("..", "updateschema", "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(moved) == 0 {
+		t.Fatal("no source files in ../updateschema")
+	}
+	slices.Sort(moved)
+	files = append(files, moved...)
 	src := source{
 		stringTypes: map[string]bool{},
 		consts:      map[string][]string{},

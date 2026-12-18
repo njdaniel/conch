@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 const previewMaxDiffs = 20
@@ -22,7 +22,7 @@ const previewMaxDiffs = 20
 // never signed and never changes what is: a difference is only reported.
 // A preview path that is a symlink or not a regular file is refused, like
 // every other input; a missing one is reported.
-func previewReport(root string, priv *privateDir, channel schema.UpdateChannel, plans []plan) ([]string, error) {
+func previewReport(root string, priv *privateDir, channel updateschema.UpdateChannel, plans []plan) ([]string, error) {
 	var lines []string
 	feedDir := []string{previewDir, "v1", "desktop", string(channel)}
 	if _, err := os.Lstat(filepath.Join(root, previewDir)); errors.Is(err, fs.ErrNotExist) {
@@ -32,7 +32,7 @@ func previewReport(root string, priv *privateDir, channel schema.UpdateChannel, 
 	for _, pl := range plans {
 		name := string(pl.platform) + ".json"
 		ours[name] = true
-		data, err := priv.copyIn(root, append(slices.Clone(feedDir), name), "preview-"+name, schema.UpdateFeedMaxBytes)
+		data, err := priv.copyIn(root, append(slices.Clone(feedDir), name), "preview-"+name, updateschema.UpdateFeedMaxBytes)
 		if errors.Is(err, fs.ErrNotExist) {
 			lines = append(lines, fmt.Sprintf("preview %s: missing", pl.platform))
 			continue

@@ -33,7 +33,7 @@ import (
 	"time"
 
 	"github.com/njdaniel/conch/internal/updatekeys"
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 const (
@@ -80,7 +80,7 @@ type deps struct {
 
 type options struct {
 	tag      string
-	channel  schema.UpdateChannel
+	channel  updateschema.UpdateChannel
 	out      string
 	first    bool
 	feedBase string
@@ -119,7 +119,7 @@ func parseArgs(args []string) (options, error) {
 	if len(positional) != 2 || opt.out == "" {
 		return options{}, errors.New(usage)
 	}
-	opt.tag, opt.channel = positional[0], schema.UpdateChannel(positional[1])
+	opt.tag, opt.channel = positional[0], updateschema.UpdateChannel(positional[1])
 	return opt, nil
 }
 

@@ -1,0 +1,1 @@
+{"kind": "healthy", "ok": true, "polls": 2, "seconds": 2.22, "start_cmd_seconds": 1.14, "utc": "2026-12-17T19:07:43Z"}

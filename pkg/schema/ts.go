@@ -1112,8 +1112,9 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	"ChannelBotsPolicy":   TSStrict,
 
 	// Signed desktop updates (ADR-022, issue #2972). Strict, every one: the
-	// update documents are decoded strictly (update_strict.go), and a value
-	// an app does not know is a feed it refuses, never one it half reads.
+	// update documents are decoded strictly
+	// (pkg/updateschema/update_strict.go), and a value an app does not know
+	// is a feed it refuses, never one it half reads.
 	"UpdateFeedType":           TSStrict,
 	"UpdateFeedSignaturesType": TSStrict,
 	"UpdateManifestType":       TSStrict,

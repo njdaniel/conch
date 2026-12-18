@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 const (
@@ -79,9 +79,9 @@ func readBundle(dir string, keys map[string]ed25519.PublicKey, now time.Time) (m
 		if err != nil {
 			return err
 		}
-		limit := schema.UpdateFeedMaxBytes
+		limit := updateschema.UpdateFeedMaxBytes
 		if strings.HasSuffix(name, signatureSuffix) {
-			limit = schema.UpdateFeedSignaturesMaxBytes
+			limit = updateschema.UpdateFeedSignaturesMaxBytes
 		}
 		data, err := readBundleFile(root, name, info, limit)
 		if err != nil {
@@ -110,7 +110,7 @@ func readBundle(dir string, keys map[string]ed25519.PublicKey, now time.Time) (m
 		if err != nil {
 			return nil, err
 		}
-		feed, err := schema.VerifyAndParseUpdateFeedV1(data, sigs, keys, channel, platform)
+		feed, err := updateschema.VerifyAndParseUpdateFeedV1(data, sigs, keys, channel, platform)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
@@ -146,14 +146,14 @@ func bundleDirectory(name string) bool {
 		return true
 	}
 	channel, ok := strings.CutPrefix(name, "v1/desktop/")
-	return ok && schema.UpdateChannel(channel).Valid()
+	return ok && updateschema.UpdateChannel(channel).Valid()
 }
 
-func feedLocation(name string) (schema.UpdateChannel, schema.UpdatePlatform, error) {
+func feedLocation(name string) (updateschema.UpdateChannel, updateschema.UpdatePlatform, error) {
 	channelPath, file := path.Split(name)
-	channel := schema.UpdateChannel(path.Base(channelPath))
-	platform := schema.UpdatePlatform(strings.TrimSuffix(file, ".json"))
-	want, err := schema.UpdateFeedPath(channel, platform)
+	channel := updateschema.UpdateChannel(path.Base(channelPath))
+	platform := updateschema.UpdatePlatform(strings.TrimSuffix(file, ".json"))
+	want, err := updateschema.UpdateFeedPath(channel, platform)
 	if err != nil || want != name {
 		return "", "", fmt.Errorf("file outside the signed feed layout: %q", name)
 	}
@@ -161,12 +161,12 @@ func feedLocation(name string) (schema.UpdateChannel, schema.UpdatePlatform, err
 }
 
 func feedPaths() []string {
-	channels := []schema.UpdateChannel{schema.UpdateChannelAlpha, schema.UpdateChannelBeta, schema.UpdateChannelStable}
-	platforms := []schema.UpdatePlatform{schema.UpdatePlatformLinuxX64, schema.UpdatePlatformMacOSArm64, schema.UpdatePlatformWindowsX64}
+	channels := []updateschema.UpdateChannel{updateschema.UpdateChannelAlpha, updateschema.UpdateChannelBeta, updateschema.UpdateChannelStable}
+	platforms := []updateschema.UpdatePlatform{updateschema.UpdatePlatformLinuxX64, updateschema.UpdatePlatformMacOSArm64, updateschema.UpdatePlatformWindowsX64}
 	paths := make([]string, 0, len(channels)*len(platforms))
 	for _, channel := range channels {
 		for _, platform := range platforms {
-			name, _ := schema.UpdateFeedPath(channel, platform)
+			name, _ := updateschema.UpdateFeedPath(channel, platform)
 			paths = append(paths, name)
 		}
 	}

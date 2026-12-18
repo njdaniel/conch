@@ -1,0 +1,21 @@
+2026-12-17T19:07:45Z rep=1 conch=min sharkord=- start
+2026-12-17T19:17:51Z rep=1 conch=min sharkord=- done conch_rc=0 sharkord_rc=-
+2026-12-17T19:17:51Z rep=1 conch=full sharkord=full start
+2026-12-17T19:28:27Z rep=1 conch=full sharkord=full done conch_rc=0 sharkord_rc=0
+2026-12-17T19:28:27Z rep=2 conch=full sharkord=full start
+2026-12-17T19:38:45Z rep=2 conch=full sharkord=full done conch_rc=0 sharkord_rc=0
+2026-12-17T19:38:45Z rep=2 conch=min sharkord=- start
+2026-12-17T19:48:52Z rep=2 conch=min sharkord=- done conch_rc=0 sharkord_rc=-
+2026-12-17T19:48:52Z rep=3 conch=min sharkord=- start
+2026-12-17T19:59:00Z rep=3 conch=min sharkord=- done conch_rc=0 sharkord_rc=-
+2026-12-17T19:59:00Z rep=3 conch=full sharkord=full start
+2026-12-17T20:09:11Z rep=3 conch=full sharkord=full done conch_rc=0 sharkord_rc=0
+2026-12-17T20:09:11Z rep=4 conch=full sharkord=full start
+2026-12-17T20:19:26Z rep=4 conch=full sharkord=full done conch_rc=0 sharkord_rc=0
+2026-12-17T20:19:26Z rep=4 conch=min sharkord=- start
+2026-12-17T20:29:52Z rep=4 conch=min sharkord=- done conch_rc=0 sharkord_rc=-
+2026-12-17T20:29:52Z rep=5 conch=min sharkord=- start
+2026-12-17T20:39:59Z rep=5 conch=min sharkord=- done conch_rc=0 sharkord_rc=-
+2026-12-17T20:39:59Z rep=5 conch=full sharkord=full start
+2026-12-17T20:50:18Z rep=5 conch=full sharkord=full done conch_rc=0 sharkord_rc=0
+2026-12-17T20:50:20Z CAMPAIGN-DONE

@@ -1,0 +1,58 @@
+{
+  "run": "issue #2141, Stoat B1, 2026-12-17 (UTC 17:04-19:03)",
+  "method": "docs/reviews/fluxer-benchmarks (issue #3013) B1, scripts in docs/reviews/competitor-benchmarks/scripts",
+  "host": {
+    "hypervisor": "QEMU/KVM, libvirt user session (qemu:///session), virt-install 4.1.0, libvirt 10.0.0",
+    "nproc": 16,
+    "note": "shared developer machine running other agents; host load1 12.8-96.4 during this campaign (b1/host-load.csv)"
+  },
+  "vm": {
+    "count": 2,
+    "names": ["bench3013-conch", "bench3013-stoat"],
+    "vcpus": 2,
+    "memory_mib": 4096,
+    "disk": "40 GB qcow2 overlay on the cloud image, virtio, cache=none",
+    "vcpu_pinning": {"bench3013-conch": "host CPUs 12,13", "bench3013-stoat": "host CPUs 14,15"},
+    "network": "QEMU user-mode (slirp), SSH forwarded to 127.0.0.1 only",
+    "image_url": "https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64.img",
+    "image_sha256": "ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2",
+    "image_verification": "SHA256SUMS signature good (UEC Image Automatic Signing Key, D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81); image hash matches SHA256SUMS",
+    "os": "Ubuntu 24.04.5 LTS, kernel 6.8.0-155-generic",
+    "docker": "29.1.3 (Ubuntu docker.io), Compose 2.40.3 (docker-compose-v2), same packages on both VMs",
+    "disabled_on_both": "unattended-upgrades, apt-daily timers, snapd, motd-news, fwupd-refresh",
+    "egress_lock": "egress-lock.sh on in both VMs for the whole campaign: new connections to public addresses rejected and counted"
+  },
+  "conch": {
+    "commit": "7fff976c6960b3e2b3bc42fa008912adf1012312 (origin/main)",
+    "version_stamp": "v0.1.0-bench.2141",
+    "conchd_build": "make web-embed, then CGO_ENABLED=0 go build -tags conchweb -trimpath -ldflags '-s -w -X main.version=v0.1.0-bench.2141' (as release.yml), go1.25.0, Node 24.21.0",
+    "conchd_sha256": "3b9022baccd72a411e9574278d774b1f789192e48b8a52ab56372641afa81dfb",
+    "caddy": "v2.11.9 from Caddy's apt repository, tls internal",
+    "livekit": "livekit/livekit-server:v1.13.7@sha256:6fd3b7088874c4d119160dd688798dfec852bc014786d392caad15f6f63912a3, TURN off, use_external_ip false"
+  },
+  "stoat": {
+    "recipe": "https://github.com/stoatchat/self-hosted at 0c740a74062b0d0a082e8977c2e3302ccb2b9251 (2026-12-03), compose.yml and generate_config.sh as published",
+    "generate_config_answers": "domain stoat.bench.internal; not behind another reverse proxy (built-in Caddy); camera and screen sharing on; whitelabel assets",
+    "deviation": "livekit.yml use_external_ip false (no STUN lookup to a third-party server)",
+    "backend": "v0.16.5 (api, events, file-server, proxy, gifbox, crond, pushd, voice-ingress)",
+    "images": {
+      "ghcr.io/stoatchat/api:v0.16.5": "sha256:dfaccbc724f5793dc8106fe7e8682b76556855d5c64bf86675cd3c7f9856abc3",
+      "ghcr.io/stoatchat/events:v0.16.5": "sha256:a6040689be95334205165c9e607226d2d91634eff7e0a536a3e1ee8b7c1c88ae",
+      "ghcr.io/stoatchat/file-server:v0.16.5": "sha256:61ee5be25850f5d79498c5a0533e9442b32a1a22aa5375f1fa92d3be6f9f95b4",
+      "ghcr.io/stoatchat/proxy:v0.16.5": "sha256:c5bb36e924dd8717592436788df87adcd932d8a26e7f6dcf0e44bda26db004aa",
+      "ghcr.io/stoatchat/gifbox:v0.16.5": "sha256:38744b632e91e092516d64d2eaeaac392514fe51a24884d53a737495a55d1f0d",
+      "ghcr.io/stoatchat/crond:v0.16.5": "sha256:bea371868a891a55778d0c346a8a339a20cdaab906ea6b4be5aaee73268c66d9",
+      "ghcr.io/stoatchat/pushd:v0.16.5": "sha256:1b93acfde4703d309a0b0eeae025f150fba35bb082f07679fdeb0d0e4ce69efb",
+      "ghcr.io/stoatchat/voice-ingress:v0.16.5": "sha256:17a0157565fbf67bc422ab9186c71c221796925af38504abf88a52e42e7bd1cd",
+      "ghcr.io/stoatchat/for-web:7e46da7": "sha256:8ef24d77554accb0e50d9726eddf6ede84d6096c724537905651d46fbbd55585",
+      "ghcr.io/stoatchat/livekit-server:v1.9.14": "sha256:4de8cdeabcb87a049b93f396c9616cd968bcad013de78e16881bec069e10b710",
+      "mongo:8": "sha256:34be06c7f5c32c92e765027e9a06b6dd7765906e724a809e3e988155695bf236",
+      "valkey/valkey:9-alpine": "sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a",
+      "rabbitmq:4": "sha256:adbc4978c0a963c7318bae4ba862473c9ed50d0383c647d27ee22de5af5e13e8",
+      "pgsty/silo:latest": "sha256:e4c99e238f95c277084ff4ea3d1767cda5cd53739d1405d86f5bb6cfa5022d8f",
+      "pgsty/mc:latest": "sha256:6dbd022bd3c11bad8242646240b8fcd28f6facc1121b3616f6d0a49771f05080",
+      "caddy:latest": "sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7"
+    }
+  },
+  "tools": "Python 3 (VM system), curl, iptables (egress lock)"
+}

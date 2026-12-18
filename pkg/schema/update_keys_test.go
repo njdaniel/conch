@@ -100,15 +100,26 @@ func updateKeysWith(pub []byte) []byte {
 		`","public_key":"` + hex.EncodeToString(pub) + `","name":"k"}]}`)
 }
 
+// libsodiumSmallOrderKeys is libsodium's ge25519_has_small_order blocklist,
+// copied here from libsodium rather than read from pkg/updateschema's own
+// unexported list (the types moved there in #3032), so the test checks the
+// implementation against the source and not against itself.
+var libsodiumSmallOrderKeys = [...]string{
+	"0000000000000000000000000000000000000000000000000000000000000000", // 0, order 4
+	"0100000000000000000000000000000000000000000000000000000000000000", // 1, order 1
+	"26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05", // order 8
+	"c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a", // order 8
+	"ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", // p-1, order 2
+	"edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", // p (0, non-canonical), order 4
+	"eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", // p+1 (1, non-canonical), order 1
+}
+
 // Every encoding on libsodium's small-order blocklist, with either sign bit,
 // is refused by the key list and by VerifyUpdateFeed's key-set check.
 func TestUpdateKeysRefuseSmallOrder(t *testing.T) {
-	if len(updateSmallOrderKeys) != 7 {
-		t.Fatalf("%d small-order encodings, want libsodium's 7", len(updateSmallOrderKeys))
-	}
 	feed := readUpdateFixture(t, "update-feed-v1.json")
 	sigs := readUpdateFixture(t, "update-feed-v1.json.sigs")
-	for _, encoding := range updateSmallOrderKeys {
+	for _, encoding := range libsodiumSmallOrderKeys {
 		for _, sign := range []byte{0x00, 0x80} {
 			pub := ed25519.PublicKey(hexBytes(t, encoding))
 			pub[31] |= sign
