@@ -1,8 +1,12 @@
 // The desktop notice about a server not in force (issue #3037), in the
 // packaged app, against two disposable conchd with a member signed in on
 // each: once main's poll has answered for B (the baseline), a message posted
-// on B while A is in force brings exactly one OS notification, titled with B's
-// name and saying only "New messages", and clicking it switches to B.
+// on B while A is in force brings exactly one OS notification saying only
+// "New messages", and clicking it switches to B. Its title is B's name when
+// the app can observe the screen lock, and the fixed "Conch" when it cannot
+// (the lifecycle rules redact then: CI's Xvfb session has no logind seat);
+// which one applies is read from the app's own "What works" list, the lock
+// row, so both paths are checked wherever the spec runs.
 //
 // The app runs on a private session bus (./keyring.ts, with no keyring) whose
 // only notification server is ./notify-daemon.py: it records each Notify and
@@ -153,10 +157,18 @@ test.describe('a notice about a server not in force', () => {
     const posted = await b.api(b.other.token, 'POST', '/v2/channels/general/messages', { body: 'B-only-notice-text' });
     expect(posted.status).toBeLessThan(300);
 
-    // Within one more cadence: exactly one notice, B's name and the fixed words.
+    // Within one more cadence: exactly one notice, the fixed words, titled
+    // with B's name only where the app can observe the screen lock.
     await expect.poll(() => daemon.notices.length, { timeout: 120_000, intervals: [1_000] }).toBe(1);
     const [notice] = daemon.notices;
-    expect(notice?.summary).toBe(hostB);
+    const lock = await page.evaluate(async () => {
+      const desktop = (window as unknown as { conchDesktop?: { integrations?(): Promise<{ rows: { id: string; state: string }[] }> } }).conchDesktop;
+      const view = await desktop?.integrations?.();
+      return view?.rows.find((row) => row.id === 'lock')?.state ?? 'missing';
+    });
+    expect(['working', 'unavailable', 'unknown']).toContain(lock);
+    test.info().annotations.push({ type: 'lock observation', description: lock });
+    expect(notice?.summary).toBe(lock === 'working' ? hostB : 'Conch');
     expect(notice?.body).toBe('New messages');
     expect(JSON.stringify(daemon.notices)).not.toContain('B-only-notice-text');
     expect(JSON.stringify(daemon.notices)).not.toContain('general');
