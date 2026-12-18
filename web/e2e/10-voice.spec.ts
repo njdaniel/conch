@@ -307,11 +307,11 @@ test.describe('with LiveKit', () => {
             const at = await placed(control, '.dock');
             expect(at.inside, `${when}: ${await control.getAttribute('aria-label') ?? await control.innerText()} is inside the dock`).toBe(true);
           }
-          // Hold to talk's words: whole inside the button, or not drawn in it.
+          // Hold to talk's words, "Talk" and "Talking" (#3124): drawn whole inside the button.
           const label = talk.locator('.talk-label > span:not([hidden])');
-          await expect(label, when).toHaveText(sending ? 'Talking' : 'Hold to talk');
+          await expect(label, when).toHaveText(sending ? 'Talking' : 'Talk');
           const words = await placed(label, 'button');
-          expect(words.inside || words.outside, `${when}: Hold to talk's words are whole or not drawn, never cut`).toBe(true);
+          expect(words.inside, `${when}: Hold to talk's words are drawn whole inside the button`).toBe(true);
           if (words.inside) expect(words.cut, `${when}: Hold to talk's words end in no ellipsis`).toBeLessThanOrEqual(0);
           // The state button: "Sending" only while sending, whole. In voice it
           // takes the place of "In voice"; with the camera on, "Camera on"
