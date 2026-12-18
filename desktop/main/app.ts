@@ -60,7 +60,7 @@ import { WindowsLifecycle } from './lifecycle-windows.ts';
 import { executable, Portal, runFile } from './portal.ts';
 import { COMPANION_EVENTS, COMPANION_STOP_CAPTURE } from '../shared/bridge-names.ts';
 import { Autostart } from './autostart.ts';
-import { Notifications } from './notifications.ts';
+import { lifecycleNoticeHooks, Notifications, serverNoticeHooks, serverNoticeOpener, ServerNotices } from './notifications.ts';
 import { createSettingsFiles, memorySettingsFiles, SettingsService } from './settings.ts';
 import { WindowMaximized } from './window.ts';
 import { Diagnostics, DiagnosticSamples, diagnosticsLogger, LogRing } from './diagnostics.ts';
@@ -309,6 +309,9 @@ export async function start(): Promise<void> {
   // The rail's badges for servers not in force (issue #2727): made once the
   // profiles and the lock rules exist, below.
   let badges: BadgePoller | null = null;
+  // The notices about those servers (issue #3037): made with the poller.
+  let serverNotices: ServerNotices | null = null;
+  const noticeHooks = serverNoticeHooks(() => serverNotices, () => badges);
   settings = new SettingsService({
     files: checked.ok ? createSettingsFiles(root) : memorySettingsFiles(),
     autostart: new Autostart({ packaged: app.isPackaged, execPath: process.execPath, env: process.env, home: app.getPath('home'), log }),
@@ -321,6 +324,7 @@ export async function start(): Promise<void> {
       });
       releaseNotice?.settingsChanged();
       badges?.settingsChanged();
+      serverNotices?.settingsChanged();
     },
     log,
   });
@@ -416,9 +420,8 @@ export async function start(): Promise<void> {
     // the profile now in force, whose badge goes at once.
     readCounts: countsReader(),
     badgeOf: (id) => badges?.view(id) ?? null,
-    onActivated: (id) => {
-      badges?.activated(id);
-    },
+    // Its notice goes too: its own client takes over (issue #3037).
+    onActivated: noticeHooks.activated,
     platform: process.platform,
     now: Date.now,
     log,
@@ -724,11 +727,16 @@ export async function start(): Promise<void> {
   //
   // The companion is the real one (issue #1579, above): lock ends a live share
   // with reason 'lock' and suspend with 'suspend'.
+  // The notices about other servers (issue #3037) follow the same rules:
+  // redacted with the message notifications, and closed at a lock from any
+  // source (lifecycleNoticeHooks).
+  const lockHooks = lifecycleNoticeHooks(notifications, () => serverNotices);
   const lifecycle = new Lifecycle({
     voice,
     leaveVoice,
     companion,
-    notifications,
+    notifications: lockHooks.notifications,
+    lockChanged: lockHooks.lockChanged,
     log,
   });
   screenLocked = () => lifecycle.locked;
@@ -746,6 +754,46 @@ export async function start(): Promise<void> {
   // (the lifecycle rules, and powerMonitor's own signals where they fire),
   // every 60 s while a Conch window is visible and every 5 min while not.
   const settingsNow = settings;
+  const timer = (fn: () => void, ms: number): (() => void) => {
+    const handle = setTimeout(fn, ms);
+    handle.unref();
+    return () => {
+      clearTimeout(handle);
+    };
+  };
+  const showWindow = (): void => {
+    const window = live.window;
+    if (window === null || window.isDestroyed()) return;
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+  };
+  // Notices about the servers not in force (issue #3037): made from the
+  // poll's edges, titled with the profile's saved name (the fixed "Conch"
+  // while the lifecycle rules redact) and saying only "New messages" or "N
+  // decisions waiting". Closed and held back while the screen is locked (by
+  // the rules' sources, or powerMonitor's own event on macOS) or the machine
+  // asleep; the system's do-not-disturb (Focus Assist on Windows, the
+  // notification server's own on Linux) applies at delivery, as Electron
+  // offers no way to ask for it. A click (serverNoticeOpener) acts only on a
+  // profile the poll may still ask about, then shows the window and switches
+  // through the profiles service's own switch: one away from an operator's
+  // window-only sign-in is refused there.
+  const otherNotices = new ServerNotices({
+    Notification,
+    icon: join(ui, 'favicon-32.png'),
+    enabled: () => settingsNow.current.checkOtherServers && settingsNow.current.notifyOtherServers,
+    quiet: () => lifecycle.locked || lifecycle.sleeping,
+    label: (id) => store.get(id)?.label ?? null,
+    current: (id) => badges?.view(id)?.counts ?? null,
+    open: serverNoticeOpener({ profiles, showWindow, log }),
+    now: Date.now,
+    after: timer,
+    // The rules told the message notifications before this existed.
+    redacted: lifecycle.locked || lifecycle.lockObservation === 'unavailable',
+  });
+  otherNotices.setScreenLocked('rules', lifecycle.locked);
+  serverNotices = otherNotices;
   const poller = new BadgePoller({
     targets: () => profiles.badgeTargets(),
     poll: (id, signal) => profiles.badgePoll(id, signal),
@@ -755,15 +803,15 @@ export async function start(): Promise<void> {
       return window !== null && !window.isDestroyed() && window.isVisible() && !window.isMinimized();
     },
     paused: () => lifecycle.locked || lifecycle.sleeping,
+    arrived: (id, edge) => {
+      otherNotices.arrived(id, edge);
+    },
+    forgotten: (id) => {
+      otherNotices.forget(id);
+    },
     now: Date.now,
     random: Math.random,
-    after: (fn, ms) => {
-      const timer = setTimeout(fn, ms);
-      timer.unref();
-      return () => {
-        clearTimeout(timer);
-      };
-    },
+    after: timer,
   });
   badges = poller;
   powerMonitor.on('suspend', () => {
@@ -774,9 +822,11 @@ export async function start(): Promise<void> {
   });
   powerMonitor.on('lock-screen', () => {
     poller.lock();
+    otherNotices.setScreenLocked('powerMonitor', true);
   });
   powerMonitor.on('unlock-screen', () => {
     poller.unlock();
+    otherNotices.setScreenLocked('powerMonitor', false);
   });
   app.on('browser-window-focus', () => {
     poller.visibilityChanged();
@@ -970,7 +1020,7 @@ export async function start(): Promise<void> {
     event.preventDefault();
     installed.stop();
     notice.stop();
-    poller.stop();
+    noticeHooks.quit();
     // Stop power listeners and, on Linux, the monitor child by its own handle.
     watcher?.stop();
     // Media stops before the process goes, and a sign-in kept nowhere is

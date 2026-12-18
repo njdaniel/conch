@@ -3,7 +3,8 @@
 // window's left edge (./ServerRail, issue #2725), whose Manage servers opens
 // the server list. It asks main for the view periodically and when the window
 // comes back from the tray, so a sign-in notice appears even if the window was
-// hidden, and the rail's sign-in states follow.
+// hidden, and the rail's sign-in states follow. The rail's Inbox opens one
+// view of what waits on every saved server (./Inbox, issue #3037).
 import { useEffect, useState } from 'react';
 
 import { usePageModal } from '../../../pageModal';
@@ -11,6 +12,7 @@ import { bridge, inviteBridge } from '../access';
 import type { InviteCheck, ProfilesView } from '../bridge';
 import { DevelopmentNote, Incompatible } from './Compat';
 import { DesktopSettings } from './DesktopSettings';
+import { Inbox } from './Inbox';
 import { OperatorLeave } from './OperatorLeave';
 import { ServerList } from './ServerList';
 import { ServerRail } from './ServerRail';
@@ -22,6 +24,7 @@ export function ProfileBar({ initial }: { readonly initial: ProfilesView }) {
   const [view, setView] = useState(initial);
   const [open, setOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [inboxOpen, setInboxOpen] = useState(false);
   // A conch:// link that reached the app (issue #1592), as main checked it.
   // It opens the server panel, where the invite choice or refusal is shown.
   // Nothing is contacted or switched until the person's click there.
@@ -112,6 +115,10 @@ export function ProfileBar({ initial }: { readonly initial: ProfilesView }) {
           setOpen(!open);
         }}
         onRefused={setLeaving}
+        inboxOpen={inboxOpen}
+        onInbox={() => {
+          setInboxOpen(!inboxOpen);
+        }}
       />
       <header className="desktop-bar" aria-label="Server" inert={modal}>
         <span className="desktop-bar-host">{current?.host ?? 'No server'}</span>
@@ -134,6 +141,15 @@ export function ProfileBar({ initial }: { readonly initial: ProfilesView }) {
       {view.compat.override ? <DevelopmentNote compat={view.compat} /> : null}
       <Incompatible compat={view.compat} />
       {settingsOpen ? <DesktopSettings /> : null}
+      {inboxOpen ? (
+        <Inbox
+          view={view}
+          onClose={() => {
+            setInboxOpen(false);
+          }}
+          onRefused={setLeaving}
+        />
+      ) : null}
       {leaving === null ? null : (
         <OperatorLeave
           server={current?.host ?? 'this server'}
