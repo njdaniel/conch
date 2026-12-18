@@ -525,9 +525,9 @@ func requestCredentialFrom(ctx context.Context) (store.RequestCredential, bool) 
 // amendment) needs the client a session was made by, which the server does
 // not yet learn; until it does, every ordinary operator session keeps it.
 //
-// A request the proof admitted slides the proof once it has answered 2xx
-// (store.SlideRecentAuth): a refusal or a failure does not, and nor does
-// a request admitted without the proof.
+// A write the proof admitted slides the proof once it has answered 2xx
+// (store.SlideRecentAuth): a read (GET, HEAD, OPTIONS), a refusal or a
+// failure does not, and nor does a request admitted without the proof.
 func (s *Server) recentAuthGate(rule reauthRule, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		caller, ok := callerFrom(r.Context())
@@ -564,6 +564,13 @@ func (s *Server) recentAuthGate(rule reauthRule, next http.Handler) http.Handler
 			return
 		}
 		if cred.RecentAuthUntil != nil && s.now().Before(*cred.RecentAuthUntil) {
+			// A read never slides the proof (step-up amendment, item 3):
+			// GET /v1/audit is in the class, but exporting is not using the
+			// proof to change anything.
+			if safeMethod(r.Method) {
+				next.ServeHTTP(w, r)
+				return
+			}
 			sw := &statusWriter{ResponseWriter: w}
 			next.ServeHTTP(sw, r)
 			if sw.status >= 200 && sw.status < 300 {
@@ -584,6 +591,16 @@ func (s *Server) recentAuthGate(rule reauthRule, next http.Handler) http.Handler
 		}
 		s.denyRecentAuth(w, r, caller)
 	})
+}
+
+// safeMethod reports whether method is a read: one that changes nothing, and
+// so never slides a recent-auth proof.
+func safeMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	}
+	return false
 }
 
 func (s *Server) denyRecentAuth(w http.ResponseWriter, r *http.Request, caller store.Principal) {

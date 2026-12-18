@@ -124,15 +124,16 @@ func (f *loginFixture) queryInt(t *testing.T, query string, args ...any) int64 {
 
 // TestRecentAuthGateSlides pins the gate's side of the slide (step-up
 // amendment, item 3) on a kept sign-in's proof: a request the proof admits
-// moves its end to ten minutes after it only when it answers 2xx, up to 30
-// minutes after the proof was made; a refused request, whoami and a route
-// outside the class move nothing, and a proof with no start time never
+// moves its end to ten minutes after it only when it is a write that
+// answers 2xx, up to 30 minutes after the proof was made; a refused
+// request, whoami, a route outside the class and a read in the class (the
+// owner's audit export) move nothing, and a proof with no start time never
 // slides.
 func TestRecentAuthGateSlides(t *testing.T) {
 	const m = time.Minute
 	type step struct {
 		at   time.Duration // after the proof
-		what string        // "sensitive", "refused", "whoami", "read"
+		what string        // "sensitive", "refused", "whoami", "read", "export"
 		want int
 	}
 	tests := []struct {
@@ -145,6 +146,10 @@ func TestRecentAuthGateSlides(t *testing.T) {
 		{"a refused request does not slide", false, []step{{5 * m, "refused", http.StatusBadRequest}}, 10 * m},
 		{"whoami does not slide", false, []step{{5 * m, "whoami", http.StatusOK}}, 10 * m},
 		{"a read outside the class does not slide", false, []step{{5 * m, "read", http.StatusOK}}, 10 * m},
+		// The kept sign-in is the owner's: its export needs the proof
+		// (item 2), and answers 200 on it, but a read never slides.
+		{"a read in the class, the owner's audit export, does not slide", false, []step{{5 * m, "export", http.StatusOK}}, 10 * m},
+		{"a write after an export still slides", false, []step{{3 * m, "export", http.StatusOK}, {5 * m, "sensitive", http.StatusCreated}}, 15 * m},
 		{"uses in a row extend it", false, []step{{9 * m, "sensitive", http.StatusCreated}, {18 * m, "sensitive", http.StatusCreated}}, 28 * m},
 		{"at the cap it ends 30 minutes after the proof", false, []step{
 			{9 * m, "sensitive", http.StatusCreated}, {18 * m, "sensitive", http.StatusCreated}, {27 * m, "sensitive", http.StatusCreated},
@@ -178,6 +183,8 @@ func TestRecentAuthGateSlides(t *testing.T) {
 					rec = f.send(t, "GET", "/v1/whoami", kept.Token, "", "")
 				case "read":
 					rec = f.send(t, "GET", "/v1/channels", kept.Token, "", "")
+				case "export":
+					rec = f.send(t, "GET", "/v1/audit?limit=1", kept.Token, "", "")
 				}
 				if rec.Code != s.want {
 					t.Fatalf("%s at +%v = %d %s, want %d", s.what, s.at, rec.Code, rec.Body, s.want)
@@ -199,6 +206,8 @@ func TestRecentAuthGateSlides(t *testing.T) {
 // is accepted; one past the 30-minute cap, after a password change, or
 // racing a password change is refused, leaves the approval pending and
 // unnotified, and the approval resolves only by a later, valid decision.
+// The race of a clear against a slide itself is the store's
+// TestRecentAuthClearRacingASlide.
 func TestKeptDecisionAcrossTheSlide(t *testing.T) {
 	const m = time.Minute
 	tests := []struct {
@@ -239,10 +248,14 @@ func TestKeptDecisionAcrossTheSlide(t *testing.T) {
 			c.changePassword(t)
 			return c.kept
 		}, wantStatus: http.StatusUnauthorized, wantCode: "unauthenticated", after: (*keptChain).decideWithWindow},
-		{name: "a decision racing a password change is refused", before: func(t *testing.T, c *keptChain) string {
+		{name: "a password change between authentication and the decision refuses it", before: func(t *testing.T, c *keptChain) string {
 			c.at(t, 2*m)
 			// The change lands after the request authenticated and before
-			// the deciding transaction reads the proof.
+			// the deciding transaction reads the proof. It revokes the kept
+			// sign-in, so the transaction's re-read finds no standing proof
+			// (the credential is dead) and refuses reauth_required: this
+			// pins the re-check in the deciding transaction, not the clear
+			// winning a slide.
 			c.f.srv.beforeDecide = func() {
 				c.f.srv.beforeDecide = nil
 				c.changePassword(t)
