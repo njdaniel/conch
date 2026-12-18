@@ -103,12 +103,13 @@ const setHidden = (value: boolean) => {
 };
 
 describe('the stream tile', () => {
-  it('shows LIVE, the sharer, the quality, a muted preview and Watch stream, with no audio element', () => {
+  it('shows LIVE and the sharer, and never what the sharer requested, a muted preview and Watch stream, with no audio element', () => {
     const t = fakeClient();
     const watch = vi.fn();
-    render(<StreamPreview client={t.client} principal={8} name="bea" quality="1080p · 30 fps" preview onWatch={watch} />);
+    render(<StreamPreview client={t.client} principal={8} name="bea" preview onWatch={watch} />);
     const tile = screen.getByRole('region', { name: "bea's stream" });
-    expect(tile.textContent).toContain('bea · LIVE · Requested: 1080p · 30 fps');
+    expect(tile.textContent).toContain('bea · LIVE');
+    expect(tile.textContent).not.toContain('Requested');
     const video = within(tile).getByLabelText<HTMLVideoElement>("Preview of bea's screen");
     expect(video.muted).toBe(true);
     expect(tile.querySelector('audio')).toBeNull();
@@ -120,7 +121,7 @@ describe('the stream tile', () => {
 
   it('is the still card without a preview: no picture, nothing subscribed, and Watch stream', () => {
     const t = fakeClient();
-    render(<StreamPreview client={t.client} principal={8} name="bea" quality={null} preview={false} onWatch={() => undefined} />);
+    render(<StreamPreview client={t.client} principal={8} name="bea" preview={false} onWatch={() => undefined} />);
     const tile = screen.getByRole('region', { name: "bea's stream" });
     expect(tile.querySelector('video')).toBeNull();
     expect(within(tile).getByRole('button', { name: 'Watch stream' })).toBeTruthy();
@@ -129,7 +130,7 @@ describe('the stream tile', () => {
 
   it('stops while the page is hidden and starts again when it is shown', () => {
     const t = fakeClient();
-    render(<StreamPreview client={t.client} principal={8} name="bea" quality={null} preview onWatch={() => undefined} />);
+    render(<StreamPreview client={t.client} principal={8} name="bea" preview onWatch={() => undefined} />);
     expect([...t.running]).toEqual([8]);
     setHidden(true);
     expect([...t.running]).toEqual([]);
@@ -143,7 +144,7 @@ describe('the stream tile', () => {
     const drawImage = vi.fn();
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
     const t = fakeClient();
-    render(<StreamPreview client={t.client} principal={8} name="bea" quality={null} preview picture onWatch={() => undefined} />);
+    render(<StreamPreview client={t.client} principal={8} name="bea" preview picture onWatch={() => undefined} />);
     const tile = screen.getByRole('region', { name: "bea's stream" });
     const video = within(tile).getByLabelText<HTMLVideoElement>("Preview of bea's screen");
     const canvas = tile.querySelector('canvas');
@@ -160,7 +161,7 @@ describe('the stream tile', () => {
     const drawImage = vi.fn();
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
     const t = fakeClient();
-    render(<StreamPreview client={t.client} principal={8} name="bea" quality={null} preview onWatch={() => undefined} />);
+    render(<StreamPreview client={t.client} principal={8} name="bea" preview onWatch={() => undefined} />);
     setHidden(true);
     expect(drawImage).not.toHaveBeenCalled();
     expect(screen.getByRole('region', { name: "bea's stream" }).querySelector('canvas')?.classList.contains('empty')).toBe(true);
@@ -169,7 +170,7 @@ describe('the stream tile', () => {
   it('starts only once on screen, and stops when scrolled away', () => {
     vi.stubGlobal('IntersectionObserver', Observer);
     const t = fakeClient();
-    render(<StreamPreview client={t.client} principal={8} name="bea" quality={null} preview onWatch={() => undefined} />);
+    render(<StreamPreview client={t.client} principal={8} name="bea" preview onWatch={() => undefined} />);
     expect(t.calls).toEqual([]);
     Observer.show(true);
     expect([...t.running]).toEqual([8]);
@@ -181,7 +182,7 @@ describe('the stream tile', () => {
   it('on a phone is a still: subscribed for a moment, then let go until the next refresh', () => {
     vi.useFakeTimers();
     const t = fakeClient();
-    render(<StreamPreview client={t.client} principal={8} name="bea" quality={null} preview still onWatch={() => undefined} />);
+    render(<StreamPreview client={t.client} principal={8} name="bea" preview still onWatch={() => undefined} />);
     expect([...t.running]).toEqual([8]);
     act(() => { vi.advanceTimersByTime(stillForMs); });
     expect([...t.running]).toEqual([]);
@@ -194,14 +195,14 @@ describe('the stream tile', () => {
 
   it('attaches nothing when the client refuses a preview beyond its cap', () => {
     const t = fakeClient(0);
-    render(<StreamPreview client={t.client} principal={8} name="bea" quality={null} preview onWatch={() => undefined} />);
+    render(<StreamPreview client={t.client} principal={8} name="bea" preview onWatch={() => undefined} />);
     expect(t.calls).toEqual(['start 8']);
     expect(t.elements.has(8)).toBe(false);
   });
 
   it('lets the preview go when the tile goes', () => {
     const t = fakeClient();
-    const { unmount } = render(<StreamPreview client={t.client} principal={8} name="bea" quality={null} preview onWatch={() => undefined} />);
+    const { unmount } = render(<StreamPreview client={t.client} principal={8} name="bea" preview onWatch={() => undefined} />);
     unmount();
     expect(t.calls).toEqual(['start 8', 'stop 8']);
     expect(t.elements.get(8)).toBeNull();

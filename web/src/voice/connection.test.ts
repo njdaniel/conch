@@ -4998,11 +4998,11 @@ describe('the screen companion', () => {
     expect(t.client.snapshot().shareQuality).toEqual({ resolution: 'auto', frameRate: 30 });
   });
 
-  it('the browser starts at Source 60 and keeps a different choice', async () => {
+  it('the browser starts at 1080p 30 (issue #3127) and keeps a different choice', async () => {
     const t = setup();
-    expect(t.client.snapshot().shareQuality).toEqual({ resolution: 'source', frameRate: 60 });
-    await t.client.setShareQuality({ resolution: '1080p', frameRate: 30 });
     expect(t.client.snapshot().shareQuality).toEqual({ resolution: '1080p', frameRate: 30 });
+    await t.client.setShareQuality({ resolution: 'source', frameRate: 60 });
+    expect(t.client.snapshot().shareQuality).toEqual({ resolution: 'source', frameRate: 60 });
   });
 
   it('leaving removes the companion after the room is closed', async () => {

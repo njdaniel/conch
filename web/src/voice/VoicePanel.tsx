@@ -586,7 +586,6 @@ export function VoicePanel({
             client={client}
             principal={stream.principal}
             name={name}
-            quality={quality}
             preview={previewing.has(stream.principal)}
             still={narrow}
             picture={state.previewPictures.has(stream.principal)}
@@ -606,7 +605,7 @@ export function VoicePanel({
             }}
           />
         );
-        return <ShareView client={client} state={state} principal={stream.principal} name={name} audio={stream.sharingAudio} quality={quality} volume={shareVolumes.current.get(stream.principal) ?? 1} onVolumeChange={(volume) => { shareVolumes.current.set(stream.principal, volume); }} onFocus={focus} compact={compact} showCompactPublisher={showCompactPublisher} onToggleLayout={onToggleLayout} watching />;
+        return <ShareView client={client} state={state} principal={stream.principal} name={name} audio={stream.sharingAudio} volume={shareVolumes.current.get(stream.principal) ?? 1} onVolumeChange={(volume) => { shareVolumes.current.set(stream.principal, volume); }} onFocus={focus} compact={compact} showCompactPublisher={showCompactPublisher} onToggleLayout={onToggleLayout} watching />;
       },
     };
   });

@@ -6217,15 +6217,29 @@ button.link {
   }
 
   .topbar .status-who {
-    flex: 1 0 4ch;
+    flex: 0 1 auto;
+    min-width: 4ch;
   }
 
   .topbar .status-server {
     max-width: 40%;
   }
 
+  /* One line reads "name · host · Connected": the server's state, apart from
+     voice, which is its own pill at the right (issue #3127). */
+  .topbar .status-who::after,
+  .topbar .status-server::after {
+    content: '\00a0·';
+    color: var(--muted);
+    font-weight: 400;
+  }
+
   .topbar .status-voice {
     flex: none;
+    margin-left: auto;
+    padding: 0.125rem var(--s2);
+    border: 1px solid var(--border);
+    border-radius: 999px;
     color: var(--muted);
     font-size: var(--small);
   }
@@ -6236,10 +6250,6 @@ button.link {
      a row's height from the conversation. A smaller gap keeps them beside it. */
   .topbar-actions {
     gap: var(--s1);
-  }
-
-  .topbar .conn {
-    order: -1;
   }
 
   .brand {

@@ -1,5 +1,5 @@
 // An unwatched stream's tile (voice-multi-share.md §7.1, §7.6; issue #2556):
-// the sharer's name with LIVE, the requested quality, a small live preview of
+// the sharer's name with LIVE, a small live preview of
 // the shared screen, and Watch stream, which opens the stream on the stage.
 //
 // The preview is the stream's picture alone, at its preview layer (320×180
@@ -10,7 +10,7 @@
 // be seen: on screen and in a page that is not hidden. On a phone it is a
 // still, taken every stillEveryMs. When it stops, its last frame is kept on a
 // canvas, so the tile does not go black; without a preview, the tile is the
-// still card: LIVE, the sharer, the quality and Watch stream.
+// still card: LIVE, the sharer and Watch stream.
 import { useEffect, useRef, useState } from 'react';
 import { Glyph } from '../Icons';
 import type { VoiceClient } from './connection';
@@ -41,13 +41,11 @@ function useStillBurst(on: boolean): boolean {
   return on && burst;
 }
 
-export function StreamPreview({ client, principal, name, quality, audio = false, preview, still = false, picture = false, disabled = false, compact = false, onWatch }: {
+export function StreamPreview({ client, principal, name, audio = false, preview, still = false, picture = false, disabled = false, compact = false, onWatch }: {
   readonly client: PreviewClient;
   // Whose stream it is, as the panel names them.
   readonly principal: number;
   readonly name: string;
-  // The requested quality ("1080p · 30 fps"), or null.
-  readonly quality: string | null;
   // Whether the tile advertises sound available after Watch stream.
   readonly audio?: boolean;
   // Whether this tile may preview now (the panel's plan), and whether as a
@@ -96,7 +94,7 @@ export function StreamPreview({ client, principal, name, quality, audio = false,
       {compact ? <LiveBadge /> : (
         <p className="share-title">
           <Glyph name="screen" />
-          <span className="share-words"><LivePublisher name={name} />{quality === null ? null : <> · Requested: {quality}</>}{audio ? ' · with sound' : ''}</span>
+          <span className="share-words"><LivePublisher name={name} />{audio ? ' · with sound' : ''}</span>
         </p>
       )}
       {frame}

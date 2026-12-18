@@ -114,9 +114,9 @@ function WatchingCall({ open }: { readonly open: boolean }) {
     kind: 'share',
     watched,
     render: (onFocus, compact) => watched ? (
-      <ShareView client={playerClient} state={state} principal={principal} name={name} audio quality={quality} onFocus={onFocus} compact={compact} watching />
+      <ShareView client={playerClient} state={state} principal={principal} name={name} audio onFocus={onFocus} compact={compact} watching />
     ) : (
-      <StreamPreview client={client} principal={principal} name={name} quality={quality} preview={desktopPreview} compact={compact} onWatch={() => { client.switchStream(principal); }} />
+      <StreamPreview client={client} principal={principal} name={name} preview={desktopPreview} compact={compact} onWatch={() => { client.switchStream(principal); }} />
     ),
   }];
   if (company) {
@@ -126,7 +126,7 @@ function WatchingCall({ open }: { readonly open: boolean }) {
       me: false,
       camera: false,
       kind: 'share',
-      render: (_onFocus, compact) => <StreamPreview client={client} principal={other} name={publisher} quality={quality} preview={false} compact={compact} onWatch={() => { client.switchStream(other); }} />,
+      render: (_onFocus, compact) => <StreamPreview client={client} principal={other} name={publisher} preview={false} compact={compact} onWatch={() => { client.switchStream(other); }} />,
     });
   }
   if (open && state.viewing) tiles.push({ principal: 7, name: 'You', me: true, camera: false });

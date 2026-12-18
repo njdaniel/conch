@@ -1999,7 +1999,7 @@ describe('what the strip says is true', () => {
 
     it('stays enabled while bob shares, with Watch on bob\'s tile and no busy description', () => {
       const { voice, redraw } = panel(joined(), 'c', bobShares, bob);
-      const button = within(voice).getByRole('button', { name: 'Share screen', description: sourceSixtyNote });
+      const button = within(voice).getByRole('button', { name: 'Share screen', description: /^$/ });
       expect(button.hasAttribute('disabled')).toBe(false);
       expect(within(screen.getByRole('region', { name: "bob's stream" })).getByRole('button', { name: 'Watch stream' })).toBeTruthy();
       expect(voice.textContent).not.toContain('One person shares at a time.');
@@ -3532,8 +3532,8 @@ describe('the share quality menu', () => {
     expect(button.getAttribute('aria-expanded')).toBe('false');
   });
 
-  it('describes Share screen at the default Source 60 and shows the caution only in the menu', () => {
-    const { voice } = panel(joined(), 'c');
+  it('describes Share screen at Source 60 and shows the caution only in the menu', () => {
+    const { voice } = panel(joined({ shareQuality: { resolution: 'source', frameRate: 60 } }), 'c');
     const strip = within(voice);
     expect(opener().getAttribute('aria-expanded')).toBe('false');
     expect(strip.queryByRole('note')).toBeNull();
@@ -3550,6 +3550,7 @@ describe('the share quality menu', () => {
   });
 
   it.each([
+    { resolution: '1080p', frameRate: 30 },
     { resolution: 'source', frameRate: 30 },
     { resolution: '720p', frameRate: 60 },
     { resolution: 'auto', frameRate: 30 },

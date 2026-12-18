@@ -442,7 +442,7 @@ test.describe('screen share with LiveKit', () => {
       await share(a);
       await watching(b);
       const line = voiceRegion(a.page).getByRole('status', { name: 'Share quality' });
-      await expect(line).toContainText('Asked source size · 60 fps', { timeout: 30_000 });
+      await expect(line).toContainText('Asked 1080p · 30 fps', { timeout: 30_000 });
       await expect(line).toContainText(/Sending: \d+×\d+ · \d+ fps/, { timeout: 30_000 });
       // Past the 5 s hold and well beyond.
       for (let i = 0; i < 12; i++) {

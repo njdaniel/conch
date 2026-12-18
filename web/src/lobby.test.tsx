@@ -202,7 +202,7 @@ describe('the desktop app banner', () => {
     expect(screen.queryByText(copy)).toBeNull();
   });
 
-  it('hides the banner while in voice and shows it again after leaving', () => {
+  it('stays while in voice, so joining or leaving never moves the page (issue #3127)', () => {
     function Voice({ live }: { readonly live: boolean }) {
       const reportPhase = useContext(VoicePhase);
       useEffect(() => {
@@ -214,12 +214,13 @@ describe('the desktop app banner', () => {
     const { rerender } = lobby(<Voice live={false} />);
     expect(screen.getByRole('region', { name })).toBeDefined();
 
+    const banner = screen.getByRole('region', { name });
     rerender(lobbyTree(<Voice live />, null));
-    expect(screen.queryByRole('region', { name })).toBeNull();
-    expect(screen.queryByText(copy)).toBeNull();
+    expect(screen.getByRole('region', { name })).toBe(banner);
+    expect(screen.getByText(copy)).toBeDefined();
 
     rerender(lobbyTree(<Voice live={false} />, null));
-    expect(screen.getByRole('region', { name })).toBeDefined();
+    expect(screen.getByRole('region', { name })).toBe(banner);
   });
 
   it('omits the banner in the desktop app', () => {

@@ -830,9 +830,11 @@ export function Lobby({
   };
 
   const showCalls = privateCalls !== undefined && me > 0 && visit === undefined;
-  const showDesktopAppBanner = browser && !phone && !live && !desktopAppDismissed && !androidApp.android;
-  // Like the desktop app's, gone while in voice: the strip and a call's
-  // controls keep the phone's room (issue #2889).
+  // Not tied to voice: a banner that came and went with joining and leaving
+  // moved the page by its height each time (issue #3127).
+  const showDesktopAppBanner = browser && !phone && !desktopAppDismissed && !androidApp.android;
+  // Gone while in voice on a phone: the strip and a call's controls keep the
+  // phone's room (issue #2889).
   const showAndroidAppBanner = androidApp.show && !live;
   const hasBand = band !== undefined || showCalls || showDesktopAppBanner || showAndroidAppBanner;
   const lobby = (
