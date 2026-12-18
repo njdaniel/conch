@@ -97,7 +97,7 @@ func oursAssert(in getInput) error {
 	if err != nil {
 		return err
 	}
-	ch, err := c.BeginAssertion(cw.PurposeSecondFactor, subject, in.uv)
+	ch, err := c.BeginAssertion(cw.PurposeSecondFactor, subject, [][]byte{in.storedOurs.ID}, in.uv)
 	if err != nil {
 		return err
 	}

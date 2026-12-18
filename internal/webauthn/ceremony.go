@@ -48,6 +48,15 @@ func (p Purpose) needsUserHandle() bool {
 	return p == PurposePasswordless || p == PurposeHandoffSignIn
 }
 
+// pool is the capacity pool a purpose's ceremonies count against. Anyone
+// can begin one with no subject, so those never crowd out the rest.
+func (p Purpose) pool() poolID {
+	if p.needsSubject() {
+		return boundPool
+	}
+	return unboundPool
+}
+
 func (p Purpose) assertion() bool {
 	switch p {
 	case PurposePasswordless, PurposeSecondFactor, PurposeReauth, PurposeRecoveryReset,
@@ -61,8 +70,16 @@ const (
 	// ChallengeLifetime is how long a ceremony may be finished after it
 	// began. At exactly this age it is refused.
 	ChallengeLifetime = 5 * time.Minute
-	// MaxPending bounds the ceremonies held at once, across all purposes.
+	// MaxPending bounds the ceremonies held at once that are bound to a
+	// subject: registrations and the subject-bound assertions.
 	MaxPending = 10000
+	// MaxPendingUnbound bounds, separately, the ceremonies held at once
+	// with no subject (PurposePasswordless and PurposeHandoffSignIn), which
+	// need no session to begin. A full unbound pool never refuses a
+	// subject-bound begin, such as an operator's second factor.
+	MaxPendingUnbound = 2000
+	// MaxAllowCredentials bounds the credential ids one assertion allows.
+	MaxAllowCredentials = 64
 
 	challengeBytes = 32
 	idBytes        = 16
@@ -99,6 +116,8 @@ type Ceremonies struct {
 
 	mu      sync.Mutex
 	pending map[string]*pending
+	pools   [2]pool // indexed by poolID
+	seq     uint64  // numbers each begun ceremony
 }
 
 type pending struct {
@@ -107,7 +126,33 @@ type pending struct {
 	challenge []byte
 	expires   time.Time
 	algs      []Algorithm // a registration's offered algorithms
+	allow     [][]byte    // an assertion's allowed credential ids; empty allows any
 	requireUV bool
+	seq       uint64
+}
+
+type poolID int
+
+const (
+	boundPool poolID = iota
+	unboundPool
+)
+
+// pool is one capacity pool: how many of its ceremonies are pending, and
+// their ids in the order begun. Every ceremony lives ChallengeLifetime, so
+// that is the order they expire in, and sweeping from the front is enough.
+// Entries of ceremonies already finished stay queued until swept; seq
+// tells a queued entry from the pending ceremony it was made for.
+type pool struct {
+	max   int
+	n     int
+	order []queued
+	head  int
+}
+
+type queued struct {
+	id  string
+	seq uint64
 }
 
 // New makes an empty set of ceremonies for cfg.
@@ -124,6 +169,8 @@ func New(cfg Config) (*Ceremonies, error) {
 		log:      cfg.Logger,
 		pending:  make(map[string]*pending),
 	}
+	c.pools[boundPool].max = MaxPending
+	c.pools[unboundPool].max = MaxPendingUnbound
 	if c.now == nil {
 		c.now = time.Now
 	}
@@ -156,20 +203,39 @@ func (c *Ceremonies) BeginRegistration(subject string, algs []Algorithm, require
 			return Challenge{}, c.refused(PurposeRegister, checkConfig)
 		}
 	}
-	return c.begin(PurposeRegister, subject, slices.Clone(algs), requireUV)
+	return c.begin(PurposeRegister, subject, slices.Clone(algs), nil, requireUV)
 }
 
 // BeginAssertion begins an assertion for purpose, bound to subject.
 // requireUV refuses an assertion without user verification; passwordless
 // sign-in and both hand-offs require it whatever is passed.
-func (c *Ceremonies) BeginAssertion(purpose Purpose, subject string, requireUV bool) (Challenge, error) {
+//
+// allow is the options' allowCredentials: the ids of the passkeys the
+// assertion may use. FinishAssertion refuses any other (WebAuthn L3 §7.2
+// step 5). For the subject-bound purposes (PurposeSecondFactor,
+// PurposeReauth, PurposeRecoveryReset and PurposeHandoffReauth) it must be
+// the usable passkeys of the principal the ceremony is for, and an empty
+// list is refused. For PurposePasswordless and PurposeHandoffSignIn it is
+// normally empty, which allows any passkey; a list given is enforced. At
+// most MaxAllowCredentials ids, each 1 to 1023 bytes.
+func (c *Ceremonies) BeginAssertion(purpose Purpose, subject string, allow [][]byte, requireUV bool) (Challenge, error) {
 	if !purpose.assertion() {
 		return Challenge{}, c.refused(purpose, checkConfig)
 	}
-	return c.begin(purpose, subject, nil, requireUV || purpose.forcesUV())
+	if len(allow) > MaxAllowCredentials || (purpose.needsSubject() && len(allow) == 0) {
+		return Challenge{}, c.refused(purpose, checkConfig)
+	}
+	ids := make([][]byte, len(allow))
+	for i, id := range allow {
+		if len(id) == 0 || len(id) > maxCredentialIDLength {
+			return Challenge{}, c.refused(purpose, checkConfig)
+		}
+		ids[i] = bytes.Clone(id)
+	}
+	return c.begin(purpose, subject, nil, ids, requireUV || purpose.forcesUV())
 }
 
-func (c *Ceremonies) begin(purpose Purpose, subject string, algs []Algorithm, requireUV bool) (Challenge, error) {
+func (c *Ceremonies) begin(purpose Purpose, subject string, algs []Algorithm, allow [][]byte, requireUV bool) (Challenge, error) {
 	if purpose.needsSubject() && subject == "" {
 		return Challenge{}, c.refused(purpose, checkConfig)
 	}
@@ -185,26 +251,61 @@ func (c *Ceremonies) begin(purpose Purpose, subject string, algs []Algorithm, re
 		challenge: buf[idBytes:],
 		expires:   now.Add(ChallengeLifetime),
 		algs:      algs,
+		allow:     allow,
 		requireUV: requireUV,
 	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.pending) >= MaxPending {
-		for k, v := range c.pending {
-			if !now.Before(v.expires) {
-				delete(c.pending, k)
-			}
-		}
-		if len(c.pending) >= MaxPending {
-			return Challenge{}, c.refused(purpose, checkCapacity)
-		}
+	pl := &c.pools[purpose.pool()]
+	c.sweep(pl, now)
+	if pl.n >= pl.max {
+		return Challenge{}, c.refused(purpose, checkCapacity)
 	}
 	if _, taken := c.pending[id]; taken {
 		return Challenge{}, c.refused(purpose, checkRandom) // 128 random bits repeated: the source is broken
 	}
+	c.seq++
+	p.seq = c.seq
 	c.pending[id] = p
+	pl.n++
+	pl.order = append(pl.order, queued{id: id, seq: p.seq})
 	return Challenge{ID: id, Challenge: bytes.Clone(p.challenge), Expires: p.expires}, nil
+}
+
+// sweep drops the pool's expired ceremonies from the front of its queue,
+// with the entries of ceremonies already finished, and stops at the first
+// live one. It runs at every begin, so a begin costs amortised O(1)
+// however full the pool. Called with c.mu held.
+func (c *Ceremonies) sweep(pl *pool, now time.Time) {
+	for pl.head < len(pl.order) {
+		q := pl.order[pl.head]
+		if p := c.pending[q.id]; p != nil && p.seq == q.seq {
+			if now.Before(p.expires) {
+				break
+			}
+			delete(c.pending, q.id)
+			pl.n--
+		}
+		pl.order[pl.head] = queued{}
+		pl.head++
+	}
+	switch {
+	case len(pl.order) >= 2*pl.max:
+		// Finished ceremonies queued behind a live one: keep only the
+		// pending ones (at most max), so the queue stays under twice the
+		// pool's size and this pass runs at most once in max begins.
+		live := pl.order[:0]
+		for _, q := range pl.order[pl.head:] {
+			if p := c.pending[q.id]; p != nil && p.seq == q.seq {
+				live = append(live, q)
+			}
+		}
+		clear(pl.order[len(live):])
+		pl.order, pl.head = live, 0
+	case pl.head > 0 && pl.head >= len(pl.order)/2:
+		pl.order, pl.head = append([]queued(nil), pl.order[pl.head:]...), 0
+	}
 }
 
 // take removes the ceremony id and returns it: whatever happens next, it
@@ -213,7 +314,10 @@ func (c *Ceremonies) take(id string) *pending {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	p := c.pending[id]
-	delete(c.pending, id)
+	if p != nil {
+		delete(c.pending, id)
+		c.pools[p.purpose.pool()].n--
+	}
 	return p
 }
 
@@ -382,8 +486,21 @@ type Credential struct {
 
 // Lookup finds the stored passkey with a credential id. It returns false
 // when there is none, or when the caller cannot read it (the caller keeps
-// its own error). The caller may also return false for a passkey whose
-// principal is not the one this ceremony is bound to.
+// its own error).
+//
+// For the subject-bound purposes (PurposeSecondFactor, PurposeReauth,
+// PurposeRecoveryReset and PurposeHandoffReauth) it must return only a
+// passkey of the principal the ceremony is bound to, and false for any
+// other (design §8.4). FinishAssertion first refuses an id outside the
+// list given to BeginAssertion, but that list comes from the caller too:
+// this package knows no principals and cannot check a row's owner.
+//
+// For PurposePasswordless and PurposeHandoffSignIn the row names the
+// principal signed in. FinishAssertion checks that the response's
+// userHandle equals the returned Credential.UserHandle, so the caller must
+// fill UserHandle with the handle of the row's own principal, read from
+// the store and never from the request. That is what makes the row's
+// principal and the userHandle agree.
 type Lookup func(credentialID []byte) (Credential, bool)
 
 // Assertion is a verified assertion. Only this package makes one.
@@ -423,7 +540,8 @@ func (a *Assertion) CounterUpdate() (from, to uint32, write bool) {
 }
 
 // FinishAssertion spends the ceremony id and verifies resp (WebAuthn L3
-// §7.2) against the passkey lookup returns for resp.RawID: the client
+// §7.2): rawId among the ceremony's allowed credential ids, when it has
+// any, then, against the passkey lookup returns for resp.RawID, the client
 // data, the RP ID hash, the flags, BE equal to the stored value, the
 // signature with the stored key's algorithm over authenticatorData and the
 // hash of the received clientDataJSON, the user handle, and the counter
@@ -439,6 +557,9 @@ func (c *Ceremonies) FinishAssertion(id string, purpose Purpose, subject string,
 	}
 	if len(resp.RawID) == 0 || len(resp.RawID) > maxCredentialIDLength {
 		return nil, c.refused(purpose, checkCredentialID)
+	}
+	if len(p.allow) > 0 && !slices.ContainsFunc(p.allow, func(id []byte) bool { return bytes.Equal(id, resp.RawID) }) {
+		return nil, c.refused(purpose, checkCredentialNotAllowed)
 	}
 	cred, ok := lookup(bytes.Clone(resp.RawID))
 	if !ok || !bytes.Equal(cred.ID, resp.RawID) {

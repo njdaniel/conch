@@ -19,7 +19,11 @@
 //   - the ceremony state: each challenge is 32 bytes from crypto/rand,
 //     bound to a purpose and a subject, lives ChallengeLifetime, is spent by
 //     the first finish whether it passes or fails, and is held in memory
-//     only, so a restart loses every pending ceremony;
+//     only, so a restart loses every pending ceremony. Ceremonies with no
+//     subject, which anyone can begin, count against their own cap
+//     (MaxPendingUnbound), apart from the subject-bound ones (MaxPending);
+//   - an assertion's allowed credential ids (allowCredentials), given at
+//     its begin: a rawId outside them is refused;
 //   - a strict CBOR subset (cbor.go): definite lengths, major types 0 to 5
 //     and the simple values false, true and null, minimal-length heads,
 //     depth at most 4, inputs at most 16 KiB, no duplicate map keys and
@@ -37,7 +41,17 @@
 //
 // What it does not own: storage, the passkey row's principal, the
 // uniqueness of credential ids across principals, the relying party's
-// settings and their start-time rules, and the transaction that mints a
-// session or a proof. For the signature counter it gives the caller the
-// guarded write to make in that transaction (Assertion.CounterUpdate).
+// settings and their start-time rules, per-address rate limits, and the
+// transaction that mints a session or a proof. For the signature counter
+// it gives the caller the guarded write to make in that transaction
+// (Assertion.CounterUpdate).
+//
+// Because it knows no principals, the binding of a passkey to one is the
+// caller's, and it must be kept. For the subject-bound purposes
+// (PurposeSecondFactor, PurposeReauth, PurposeRecoveryReset,
+// PurposeHandoffReauth) the caller passes BeginAssertion only the bound
+// principal's credential ids, and its Lookup must return only that
+// principal's passkeys. For PurposePasswordless and PurposeHandoffSignIn
+// the caller fills Credential.UserHandle from the row's own principal, so
+// that the userHandle FinishAssertion checks agrees with the row.
 package webauthn

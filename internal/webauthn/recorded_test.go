@@ -135,9 +135,13 @@ func TestRecordedCeremonies(t *testing.T) {
 				resp.UserHandle = unb64(t, v.Assertion.UserHandle)
 			}
 			lookup := func(id []byte) (Credential, bool) { return stored, bytes.Equal(id, stored.ID) }
+			allow := [][]byte{stored.ID} // a second factor allows the principal's passkeys
+			if uv {
+				allow = nil // passwordless allows any
+			}
 
 			c = replay(t, v, getChallenge)
-			ch, err = c.BeginAssertion(purpose, subj, uv)
+			ch, err = c.BeginAssertion(purpose, subj, allow, uv)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -154,7 +158,7 @@ func TestRecordedCeremonies(t *testing.T) {
 
 			// The same assertion again, as a replay against the updated row.
 			c = replay(t, v, getChallenge)
-			ch, err = c.BeginAssertion(purpose, subj, uv)
+			ch, err = c.BeginAssertion(purpose, subj, allow, uv)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -67,6 +67,15 @@ func wantCheck(t testing.TB, err error, want check) {
 	}
 }
 
+// allowFor is the allowCredentials a caller gives for p: a's passkey for a
+// subject-bound purpose, none (any passkey) for the others.
+func allowFor(p Purpose, a *softAuth) [][]byte {
+	if !p.needsSubject() {
+		return nil
+	}
+	return [][]byte{a.credID}
+}
+
 // checkOf names the check that refused err, for failure messages.
 func checkOf(err error) check {
 	var e *Error

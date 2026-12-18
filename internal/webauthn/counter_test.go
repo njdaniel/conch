@@ -128,7 +128,7 @@ func TestCounterStoredValue(t *testing.T) {
 			a := newSoftAuth(t, ES256)
 			storePasskey(t, db, a, tt.stored)
 			c, _ := newTestCeremonies(t)
-			ch := beginGet(t, c, PurposeReauth, false)
+			ch := beginGet(t, c, a, PurposeReauth, false)
 			minted, err := mint(ctx, db, c, ch, a.assertion(ch, flagUP, tt.got))
 			if err != nil {
 				t.Fatal(err)
@@ -157,7 +157,7 @@ func TestCounterRace(t *testing.T) {
 	var chs [n]Challenge
 	var resps [n]AssertionResponse
 	for i := range n {
-		chs[i] = beginGet(t, c, PurposeReauth, false)
+		chs[i] = beginGet(t, c, a, PurposeReauth, false)
 		resps[i] = a.assertion(chs[i], flagUP, 4) // the same count twice: a cloned key
 	}
 	// Both read the row (stored 3) and verify before either writes.
@@ -207,7 +207,7 @@ func TestCounterRace(t *testing.T) {
 	// fresh assertions at one count mints.
 	var minted [n]bool
 	for i := range n {
-		chs[i] = beginGet(t, c, PurposeReauth, false)
+		chs[i] = beginGet(t, c, a, PurposeReauth, false)
 		resps[i] = a.assertion(chs[i], flagUP, 5)
 	}
 	for i := range n {

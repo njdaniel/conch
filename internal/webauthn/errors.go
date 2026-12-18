@@ -42,8 +42,10 @@ const (
 	checkAttestedData       check = "attested_data"
 	checkCredentialIDLength check = "credential_id_length" //nolint:gosec // a check name, not a credential
 	checkCredentialID       check = "credential_id"        //nolint:gosec // a check name, not a credential
-	checkExtensions         check = "extensions"
-	checkTrailingBytes      check = "trailing_bytes"
+	// rawId not among the ceremony's allowed credential ids
+	checkCredentialNotAllowed check = "credential_not_allowed" //nolint:gosec // a check name, not a credential
+	checkExtensions           check = "extensions"
+	checkTrailingBytes        check = "trailing_bytes"
 )
 
 // Key, signature and binding checks (cose.go, ceremony.go).

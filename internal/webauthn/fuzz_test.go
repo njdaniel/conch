@@ -124,7 +124,7 @@ func FuzzAssertion(f *testing.F) {
 	for i, alg := range allAlgs {
 		a := fuzzAuths()[alg]
 		c := fuzzCeremonies(f)
-		ch, err := c.BeginAssertion(PurposeReauth, subject, false)
+		ch, err := c.BeginAssertion(PurposeReauth, subject, [][]byte{a.credID}, false)
 		if err != nil {
 			f.Fatal(err)
 		}
@@ -138,7 +138,7 @@ func FuzzAssertion(f *testing.F) {
 		alg := allAlgs[int(which)%len(allAlgs)]
 		a := fuzzAuths()[alg]
 		c := fuzzCeremonies(t)
-		ch, err := c.BeginAssertion(PurposeReauth, subject, false)
+		ch, err := c.BeginAssertion(PurposeReauth, subject, [][]byte{a.credID}, false)
 		if err != nil {
 			t.Fatal(err)
 		}

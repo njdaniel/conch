@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,9 +27,11 @@ func beginReg(t *testing.T, c *Ceremonies, algs ...Algorithm) Challenge {
 	return ch
 }
 
-func beginGet(t *testing.T, c *Ceremonies, p Purpose, uv bool) Challenge {
+// beginGet begins an assertion for p bound to subject that allows a's
+// passkey.
+func beginGet(t *testing.T, c *Ceremonies, a *softAuth, p Purpose, uv bool) Challenge {
 	t.Helper()
-	ch, err := c.BeginAssertion(p, subject, uv)
+	ch, err := c.BeginAssertion(p, subject, allowFor(p, a), uv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +57,7 @@ func TestRegistrationThenAssertion(t *testing.T) {
 			stored := Credential{ID: reg.CredentialID(), PublicKey: reg.PublicKey(), SignCount: reg.SignCount(),
 				BackupEligible: reg.BackupEligible(), UserHandle: a.userHandle}
 
-			ch = beginGet(t, c, PurposeSecondFactor, false)
+			ch = beginGet(t, c, a, PurposeSecondFactor, false)
 			resp := a.assertion(ch, flagUP|flagBE, 0)
 			as, err := c.FinishAssertion(ch.ID, PurposeSecondFactor, subject, resp, func(id []byte) (Credential, bool) {
 				return stored, bytes.Equal(id, stored.ID)
@@ -164,7 +167,7 @@ func TestAuthenticatorData(t *testing.T) {
 					RawID: rawID, ClientDataJSON: cdReg(ch), AttestationObject: attestationObject("none", emptyMap(), tt.authData),
 				})
 			} else {
-				ch := beginGet(t, c, PurposeReauth, tt.uv)
+				ch := beginGet(t, c, a, PurposeReauth, tt.uv)
 				resp := a.signed(tt.authData, clientDataJSON(clientDataGet, ch.Challenge))
 				_, err = c.FinishAssertion(ch.ID, PurposeReauth, subject, resp, a.lookup(tt.storedBE))
 			}
@@ -245,15 +248,15 @@ func TestClientDataInCeremonies(t *testing.T) {
 	})
 	t.Run("create in an assertion", func(t *testing.T) {
 		c, _ := newTestCeremonies(t)
-		ch := beginGet(t, c, PurposeReauth, false)
+		ch := beginGet(t, c, a, PurposeReauth, false)
 		resp := a.signed(authDataBytes(rpIDHash(testRPID), flagUP, 1, nil, nil), clientDataJSON(clientDataCreate, ch.Challenge))
 		_, err := c.FinishAssertion(ch.ID, PurposeReauth, subject, resp, a.lookup(false))
 		wantCheck(t, err, checkClientDataType)
 	})
 	t.Run("challenge of another pending ceremony", func(t *testing.T) {
 		c, _ := newTestCeremonies(t)
-		mine := beginGet(t, c, PurposeReauth, false)
-		other := beginGet(t, c, PurposeReauth, false)
+		mine := beginGet(t, c, a, PurposeReauth, false)
+		other := beginGet(t, c, a, PurposeReauth, false)
 		resp := a.assertion(other, flagUP, 1)
 		_, err := c.FinishAssertion(mine.ID, PurposeReauth, subject, resp, a.lookup(false))
 		wantCheck(t, err, checkChallenge)
@@ -268,14 +271,14 @@ func TestHashOverBytesReceived(t *testing.T) {
 	c, _ := newTestCeremonies(t)
 	ad := authDataBytes(rpIDHash(testRPID), flagUP, 1, nil, nil)
 
-	ch := beginGet(t, c, PurposeReauth, false)
+	ch := beginGet(t, c, a, PurposeReauth, false)
 	// Keys out of order, an escaped slash and an unknown member.
 	odd := []byte(`{"origin":"https:\/\/chat.conch.example","other_keys_can_be_added_here":"x","challenge":"` + b64(ch.Challenge) + `","type":"webauthn.get"}`)
 	if _, err := c.FinishAssertion(ch.ID, PurposeReauth, subject, a.signed(ad, odd), a.lookup(false)); err != nil {
 		t.Fatalf("the received bytes, signed, refused by %q", checkOf(err))
 	}
 
-	ch = beginGet(t, c, PurposeReauth, false)
+	ch = beginGet(t, c, a, PurposeReauth, false)
 	odd = []byte(`{"origin":"https:\/\/chat.conch.example","challenge":"` + b64(ch.Challenge) + `","type":"webauthn.get"}`)
 	canonical := clientDataJSON(clientDataGet, ch.Challenge) // the same members, re-serialised
 	resp := a.signed(ad, canonical)
@@ -305,7 +308,7 @@ func TestSignCount(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			a := newSoftAuth(t, EdDSA)
 			c, _ := newTestCeremonies(t)
-			ch := beginGet(t, c, PurposeReauth, false)
+			ch := beginGet(t, c, a, PurposeReauth, false)
 			cred := a.credential(tt.stored, false)
 			as, err := c.FinishAssertion(ch.ID, PurposeReauth, subject, a.assertion(ch, flagUP, tt.got),
 				func([]byte) (Credential, bool) { return cred, true })
@@ -343,7 +346,7 @@ func TestKeysAndSignatures(t *testing.T) {
 		signer := newSoftAuth(t, EdDSA)
 		signer.credID, signer.userHandle = stored.credID, stored.userHandle
 		c, _ := newTestCeremonies(t)
-		ch := beginGet(t, c, PurposeReauth, false)
+		ch := beginGet(t, c, stored, PurposeReauth, false)
 		_, err := c.FinishAssertion(ch.ID, PurposeReauth, subject, signer.assertion(ch, flagUP, 1), stored.lookup(false))
 		wantCheck(t, err, checkSignature)
 	})
@@ -352,7 +355,7 @@ func TestKeysAndSignatures(t *testing.T) {
 		a := newSoftAuth(t, ES256)
 		bad := withParam(a.coseItem(), coseAlg, cborIntItem(int64(RS256)))
 		c, _ := newTestCeremonies(t)
-		ch := beginGet(t, c, PurposeReauth, false)
+		ch := beginGet(t, c, a, PurposeReauth, false)
 		cred := a.credential(0, false)
 		cred.PublicKey = encodeCBOR(bad)
 		_, err := c.FinishAssertion(ch.ID, PurposeReauth, subject, a.assertion(ch, flagUP, 1), func([]byte) (Credential, bool) { return cred, true })
@@ -406,7 +409,7 @@ func TestKeysAndSignatures(t *testing.T) {
 			t.Run("flipped bit in "+part.name+" "+algName(alg), func(t *testing.T) {
 				a := newSoftAuth(t, alg)
 				c, _ := newTestCeremonies(t)
-				ch := beginGet(t, c, PurposeReauth, false)
+				ch := beginGet(t, c, a, PurposeReauth, false)
 				cd := cdJSON(clientDataGet, b64(ch.Challenge), testOrigin, `,"pad":"aaaa"`)
 				resp := a.signed(authDataBytes(rpIDHash(testRPID), flagUP, 5, nil, nil), cd)
 				part.flip(&resp)
@@ -442,7 +445,7 @@ func TestUserHandle(t *testing.T) {
 			if !tt.purpose.needsSubject() {
 				subj = ""
 			}
-			ch, err := c.BeginAssertion(tt.purpose, subj, true)
+			ch, err := c.BeginAssertion(tt.purpose, subj, allowFor(tt.purpose, a), true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -488,7 +491,7 @@ func TestUVForced(t *testing.T) {
 			if !tt.purpose.needsSubject() {
 				subj = ""
 			}
-			ch, err := c.BeginAssertion(tt.purpose, subj, false)
+			ch, err := c.BeginAssertion(tt.purpose, subj, allowFor(tt.purpose, a), false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -524,12 +527,72 @@ func TestCredentialLookup(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c, _ := newTestCeremonies(t)
-			ch := beginGet(t, c, PurposeReauth, false)
+			ch := beginGet(t, c, a, PurposeReauth, false)
 			resp := a.assertion(ch, flagUP, 1)
 			resp.RawID = tt.rawID
 			_, err := c.FinishAssertion(ch.ID, PurposeReauth, subject, resp, tt.lookup)
 			wantCheck(t, err, tt.want)
 		})
+	}
+}
+
+// TestAllowedCredentials: an assertion may use only the passkeys its begin
+// allowed (WebAuthn L3 §7.2 step 5). For every subject-bound purpose,
+// another principal's passkey is refused, with a valid signature over this
+// very challenge and even when the caller's Lookup finds it by id alone:
+// the attack of knowing an operator's password and answering their second
+// factor with one's own passkey.
+func TestAllowedCredentials(t *testing.T) {
+	victim := newSoftAuth(t, ES256)
+	attacker := newSoftAuth(t, EdDSA)
+	byIDAlone := func(id []byte) (Credential, bool) {
+		for _, a := range []*softAuth{victim, attacker} {
+			if bytes.Equal(id, a.credID) {
+				return a.credential(0, false), true
+			}
+		}
+		return Credential{}, false
+	}
+	bound := []Purpose{PurposeSecondFactor, PurposeReauth, PurposeRecoveryReset, PurposeHandoffReauth}
+	unbound := []Purpose{PurposePasswordless, PurposeHandoffSignIn}
+	tests := []struct {
+		name     string
+		purposes []Purpose
+		signer   *softAuth
+		allow    [][]byte
+		want     check
+	}{
+		{"the bound principal's passkey", bound, victim, [][]byte{victim.credID}, ""},
+		{"the bound principal's among several", bound, victim, [][]byte{[]byte("another-of-theirs"), victim.credID}, ""},
+		{"another principal's passkey", bound, attacker, [][]byte{victim.credID}, checkCredentialNotAllowed},
+		{"another principal's, the bound one having several", bound, attacker, [][]byte{[]byte("another-of-theirs"), victim.credID}, checkCredentialNotAllowed},
+		{"an allowed id's prefix", bound, attacker, [][]byte{append(bytes.Clone(attacker.credID), 0)}, checkCredentialNotAllowed},
+		{"sign-in with no list: any passkey", unbound, attacker, nil, ""},
+		{"sign-in with a list: enforced", unbound, attacker, [][]byte{victim.credID}, checkCredentialNotAllowed},
+		{"sign-in with a list: the listed one", unbound, victim, [][]byte{victim.credID}, ""},
+	}
+	for _, tt := range tests {
+		for _, p := range tt.purposes {
+			t.Run(tt.name+"/"+string(p), func(t *testing.T) {
+				c, _ := newTestCeremonies(t)
+				subj := subject
+				if !p.needsSubject() {
+					subj = ""
+				}
+				ch, err := c.BeginAssertion(p, subj, tt.allow, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = c.FinishAssertion(ch.ID, p, subj, tt.signer.assertion(ch, flagUP|flagUV, 1), byIDAlone)
+				if tt.want == "" {
+					if err != nil {
+						t.Fatalf("refused by %q", checkOf(err))
+					}
+					return
+				}
+				wantCheck(t, err, tt.want)
+			})
+		}
 	}
 }
 
@@ -549,7 +612,7 @@ func TestChallengeLifetime(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			a := newSoftAuth(t, ES256)
 			c, clock := newTestCeremonies(t)
-			ch := beginGet(t, c, PurposeReauth, false)
+			ch := beginGet(t, c, a, PurposeReauth, false)
 			if !ch.Expires.Equal(testStart.Add(ChallengeLifetime)) {
 				t.Fatalf("expires %v", ch.Expires)
 			}
@@ -607,7 +670,7 @@ func TestSpentByFirstFinish(t *testing.T) {
 			if tt.register {
 				ch = beginReg(t, c)
 			} else {
-				ch = beginGet(t, c, PurposeReauth, false)
+				ch = beginGet(t, c, a, PurposeReauth, false)
 			}
 			if err := finish(ch, tt.firstPass); (err == nil) != tt.firstPass {
 				t.Fatalf("first finish: %v", err)
@@ -632,7 +695,7 @@ func TestConcurrentFinishes(t *testing.T) {
 			if register {
 				ch = beginReg(t, c)
 			} else {
-				ch = beginGet(t, c, PurposeReauth, false)
+				ch = beginGet(t, c, a, PurposeReauth, false)
 			}
 			reg := a.registration(ch, regFlags)
 			get := a.assertion(ch, flagUP, 1)
@@ -695,7 +758,7 @@ func TestBinding(t *testing.T) {
 			if tt.register {
 				ch, err = c.BeginRegistration(tt.beginSubject, allAlgs, false)
 			} else {
-				ch, err = c.BeginAssertion(tt.beginPurpose, tt.beginSubject, false)
+				ch, err = c.BeginAssertion(tt.beginPurpose, tt.beginSubject, allowFor(tt.beginPurpose, a), false)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -720,7 +783,7 @@ func TestBinding(t *testing.T) {
 	}
 	t.Run("an assertion finished as a registration", func(t *testing.T) {
 		c, _ := newTestCeremonies(t)
-		ch := beginGet(t, c, PurposeReauth, false)
+		ch := beginGet(t, c, a, PurposeReauth, false)
 		_, err := c.FinishRegistration(ch.ID, subject, a.registration(ch, regFlags))
 		wantCheck(t, err, checkCeremonyKind)
 	})
@@ -730,7 +793,7 @@ func TestBinding(t *testing.T) {
 func TestLostOnRestart(t *testing.T) {
 	a := newSoftAuth(t, ES256)
 	before, _ := newTestCeremonies(t)
-	ch := beginGet(t, before, PurposeReauth, false)
+	ch := beginGet(t, before, a, PurposeReauth, false)
 	after, _ := newTestCeremonies(t) // the restarted server
 	_, err := after.FinishAssertion(ch.ID, PurposeReauth, subject, a.assertion(ch, flagUP, 1), a.lookup(false))
 	wantCheck(t, err, checkCeremonyUnknown)
@@ -738,6 +801,7 @@ func TestLostOnRestart(t *testing.T) {
 
 func TestBegin(t *testing.T) {
 	c, _ := newTestCeremonies(t)
+	one := [][]byte{[]byte("credential-1")}
 	tests := []struct {
 		name  string
 		begin func() (Challenge, error)
@@ -748,14 +812,35 @@ func TestBegin(t *testing.T) {
 		{"registration with no algorithms", func() (Challenge, error) { return c.BeginRegistration("p:1", nil, false) }, checkConfig},
 		{"registration offering ES384", func() (Challenge, error) { return c.BeginRegistration("p:1", []Algorithm{ES256, -35}, false) }, checkConfig},
 		{"registration offering one twice", func() (Challenge, error) { return c.BeginRegistration("p:1", []Algorithm{ES256, ES256}, false) }, checkConfig},
-		{"assertion for register", func() (Challenge, error) { return c.BeginAssertion(PurposeRegister, "p:1", false) }, checkConfig},
-		{"assertion for an unknown purpose", func() (Challenge, error) { return c.BeginAssertion("login", "p:1", false) }, checkConfig},
-		{"second factor without a subject", func() (Challenge, error) { return c.BeginAssertion(PurposeSecondFactor, "", false) }, checkConfig},
-		{"reauth without a subject", func() (Challenge, error) { return c.BeginAssertion(PurposeReauth, "", false) }, checkConfig},
-		{"recovery reset without a subject", func() (Challenge, error) { return c.BeginAssertion(PurposeRecoveryReset, "", false) }, checkConfig},
-		{"hand-off reauth without a subject", func() (Challenge, error) { return c.BeginAssertion(PurposeHandoffReauth, "", false) }, checkConfig},
-		{"passwordless without a subject", func() (Challenge, error) { return c.BeginAssertion(PurposePasswordless, "", false) }, ""},
-		{"hand-off sign-in without a subject", func() (Challenge, error) { return c.BeginAssertion(PurposeHandoffSignIn, "", false) }, ""},
+		{"assertion for register", func() (Challenge, error) { return c.BeginAssertion(PurposeRegister, "p:1", one, false) }, checkConfig},
+		{"assertion for an unknown purpose", func() (Challenge, error) { return c.BeginAssertion("login", "p:1", one, false) }, checkConfig},
+		{"second factor without a subject", func() (Challenge, error) { return c.BeginAssertion(PurposeSecondFactor, "", one, false) }, checkConfig},
+		{"reauth without a subject", func() (Challenge, error) { return c.BeginAssertion(PurposeReauth, "", one, false) }, checkConfig},
+		{"recovery reset without a subject", func() (Challenge, error) { return c.BeginAssertion(PurposeRecoveryReset, "", one, false) }, checkConfig},
+		{"hand-off reauth without a subject", func() (Challenge, error) { return c.BeginAssertion(PurposeHandoffReauth, "", one, false) }, checkConfig},
+		{"passwordless without a subject", func() (Challenge, error) { return c.BeginAssertion(PurposePasswordless, "", nil, false) }, ""},
+		{"hand-off sign-in without a subject", func() (Challenge, error) { return c.BeginAssertion(PurposeHandoffSignIn, "", nil, false) }, ""},
+		{"passwordless with an allowed list", func() (Challenge, error) { return c.BeginAssertion(PurposePasswordless, "", one, false) }, ""},
+		{"second factor allowing nothing", func() (Challenge, error) { return c.BeginAssertion(PurposeSecondFactor, "p:1", nil, false) }, checkConfig},
+		{"reauth allowing nothing", func() (Challenge, error) { return c.BeginAssertion(PurposeReauth, "p:1", [][]byte{}, false) }, checkConfig},
+		{"recovery reset allowing nothing", func() (Challenge, error) { return c.BeginAssertion(PurposeRecoveryReset, "p:1", nil, false) }, checkConfig},
+		{"hand-off reauth allowing nothing", func() (Challenge, error) { return c.BeginAssertion(PurposeHandoffReauth, "p:1", nil, false) }, checkConfig},
+		{"an empty allowed id", func() (Challenge, error) { return c.BeginAssertion(PurposeReauth, "p:1", [][]byte{{}}, false) }, checkConfig},
+		{"an allowed id over 1023 bytes", func() (Challenge, error) {
+			return c.BeginAssertion(PurposeReauth, "p:1", [][]byte{make([]byte, 1024)}, false)
+		}, checkConfig},
+		{"an allowed id of 1023 bytes", func() (Challenge, error) {
+			return c.BeginAssertion(PurposeReauth, "p:1", [][]byte{make([]byte, 1023)}, false)
+		}, ""},
+		{"MaxAllowCredentials ids", func() (Challenge, error) {
+			return c.BeginAssertion(PurposeReauth, "p:1", slices.Repeat(one, MaxAllowCredentials), false)
+		}, ""},
+		{"more than MaxAllowCredentials ids", func() (Challenge, error) {
+			return c.BeginAssertion(PurposeReauth, "p:1", slices.Repeat(one, MaxAllowCredentials+1), false)
+		}, checkConfig},
+		{"passwordless with too many ids", func() (Challenge, error) {
+			return c.BeginAssertion(PurposePasswordless, "", slices.Repeat(one, MaxAllowCredentials+1), false)
+		}, checkConfig},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -775,7 +860,7 @@ func TestBegin(t *testing.T) {
 	t.Run("challenges and ids differ", func(t *testing.T) {
 		seen := map[string]bool{}
 		for range 100 {
-			ch, err := c.BeginAssertion(PurposeReauth, "p:1", false)
+			ch, err := c.BeginAssertion(PurposeReauth, "p:1", one, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -796,28 +881,95 @@ func TestBegin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = c.BeginAssertion(PurposeReauth, "p:1", false)
+		_, err = c.BeginAssertion(PurposeReauth, "p:1", one, false)
 		wantCheck(t, err, checkRandom)
 	})
 }
 
-// TestCapacity: at MaxPending, expired ceremonies are swept and live ones
-// refuse the next begin.
+// beginAny begins a ceremony of purpose p, with a subject and an allowed
+// id where p needs them.
+func beginAny(c *Ceremonies, p Purpose) (Challenge, error) {
+	switch {
+	case p == PurposeRegister:
+		return c.BeginRegistration("p:1", allAlgs, false)
+	case p.needsSubject():
+		return c.BeginAssertion(p, "p:1", [][]byte{[]byte("credential-1")}, false)
+	}
+	return c.BeginAssertion(p, "", nil, false)
+}
+
+// TestCapacity: each pool refuses a begin once full, and only for its own
+// purposes. Filling the pool of ceremonies with no subject, which anyone
+// can begin, never refuses an operator's second factor, reauth, recovery
+// reset, hand-off reauth or a registration; expired ceremonies are swept.
 func TestCapacity(t *testing.T) {
-	c, clock := newTestCeremonies(t)
-	for range MaxPending {
-		if _, err := c.BeginAssertion(PurposeReauth, "p:1", false); err != nil {
-			t.Fatal(err)
+	bound := []Purpose{PurposeRegister, PurposeSecondFactor, PurposeReauth, PurposeRecoveryReset, PurposeHandoffReauth}
+	unbound := []Purpose{PurposePasswordless, PurposeHandoffSignIn}
+	tests := []struct {
+		name      string
+		fill      Purpose
+		max       int
+		samePool  []Purpose
+		otherPool []Purpose
+	}{
+		{"unbound pool full by passwordless", PurposePasswordless, MaxPendingUnbound, unbound, bound},
+		{"unbound pool full by hand-off sign-in", PurposeHandoffSignIn, MaxPendingUnbound, unbound, bound},
+		{"bound pool full by second factor", PurposeSecondFactor, MaxPending, bound, unbound},
+		{"bound pool full by registrations", PurposeRegister, MaxPending, bound, unbound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, clock := newTestCeremonies(t)
+			for range tt.max {
+				if _, err := beginAny(c, tt.fill); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, p := range tt.samePool {
+				_, err := beginAny(c, p)
+				wantCheck(t, err, checkCapacity)
+			}
+			for _, p := range tt.otherPool {
+				if _, err := beginAny(c, p); err != nil {
+					t.Fatalf("%s refused with the other pool full: %q", p, checkOf(err))
+				}
+			}
+			// Everything begun so far expires; the next begin of each pool
+			// sweeps its own.
+			clock.set(testStart.Add(ChallengeLifetime))
+			if _, err := beginAny(c, tt.fill); err != nil {
+				t.Fatalf("after the sweep: %q", checkOf(err))
+			}
+			if _, err := beginAny(c, tt.otherPool[0]); err != nil {
+				t.Fatalf("after the sweep: %q", checkOf(err))
+			}
+			if n := len(c.pending); n != 2 {
+				t.Fatalf("%d pending after both sweeps, want 2", n)
+			}
+		})
+	}
+}
+
+// TestCapacityQueueBounded: ceremonies finished behind a live one do not
+// grow the sweep's queue without bound, and finishing frees a place.
+func TestCapacityQueueBounded(t *testing.T) {
+	c, _ := newTestCeremonies(t)
+	if _, err := beginAny(c, PurposePasswordless); err != nil { // stays live at the front
+		t.Fatal(err)
+	}
+	for range 10 * MaxPendingUnbound {
+		ch, err := beginAny(c, PurposePasswordless)
+		if err != nil {
+			t.Fatalf("begin refused by %q", checkOf(err))
 		}
+		c.take(ch.ID)
 	}
-	_, err := c.BeginAssertion(PurposeReauth, "p:1", false)
-	wantCheck(t, err, checkCapacity)
-	clock.set(testStart.Add(ChallengeLifetime))
-	if _, err := c.BeginAssertion(PurposeReauth, "p:1", false); err != nil {
-		t.Fatalf("after the sweep: %v", err)
+	pl := &c.pools[unboundPool]
+	if pl.n != 1 || len(c.pending) != 1 {
+		t.Fatalf("pool counts %d, map holds %d; want 1 and 1", pl.n, len(c.pending))
 	}
-	if n := len(c.pending); n != 1 {
-		t.Fatalf("%d pending after the sweep, want 1", n)
+	if q := len(pl.order) - pl.head; q >= 2*MaxPendingUnbound {
+		t.Fatalf("queue holds %d entries, want under %d", q, 2*MaxPendingUnbound)
 	}
 }
 
@@ -849,7 +1001,7 @@ func TestRefusalLogged(t *testing.T) {
 		t.Fatal(err)
 	}
 	const secretSubject = "login:SECRET-PENDING-LOGIN-TOKEN"
-	ch, err := c.BeginAssertion(PurposeSecondFactor, secretSubject, false)
+	ch, err := c.BeginAssertion(PurposeSecondFactor, secretSubject, [][]byte{a.credID}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
