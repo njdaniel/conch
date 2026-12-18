@@ -1,0 +1,43 @@
+{
+  "name": "chromium-virtual-security-key-up-es256",
+  "recorded": "2026-12-18",
+  "recorded_by": "agent fable-opus-3082, spikes/passkeys/record-virtual.cjs",
+  "browser": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/149.0.7827.55 Safari/537.36",
+  "authenticator": "Chromium virtual authenticator: CTAP 2.0, USB transport, no user verification (a security key without a PIN)",
+  "rp_id": "localhost",
+  "origin": "http://localhost:36633",
+  "algorithms": [
+    -7
+  ],
+  "user_verification": "discouraged",
+  "attestation_requested": "none",
+  "user_handle": "Entv6wNzttgGHr99Vbq6BkGlzJuc66r8pbKkcgieaIw",
+  "registration": {
+    "challenge": "Qyf2cvbPKsudtgkUeIoZ_nSl63aryGJ-8revXPaeFjA",
+    "raw_id": "SDkPS53VdUHNpQjN_m5R8FVA54dnO3HP8fY198XQqgs",
+    "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiUXlmMmN2YlBLc3VkdGdrVWVJb1pfblNsNjNhcnlHSi04cmV2WFBhZUZqQSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6MzY2MzMiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+    "attestation_object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVikSZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2NBAAAAAQAAAAAAAAAAAAAAAAAAAAAAIEg5D0ud1XVBzaUIzf5uUfBVQOeHZztxz_H2NffF0KoLpQECAyYgASFYIOFVjfk6qjh8FUwpXto2POM81pPGJDYIcSQzXk6GqhH8Ilggj3Jk7wkHGq_4_bvXpsp5Ynm9kC_NH3_FBR12bmn-UOk",
+    "transports": [
+      "usb"
+    ],
+    "authenticator_attachment": "cross-platform"
+  },
+  "observed": {
+    "fmt": "none",
+    "att_stmt_keys": [],
+    "alg": -7,
+    "registration_flags": "UP AT (0x41)",
+    "registration_sign_count": 1,
+    "aaguid": "AAAAAAAAAAAAAAAAAAAAAA",
+    "assertion_flags": "UP (0x01)",
+    "assertion_sign_count": 2
+  },
+  "assertion": {
+    "challenge": "jumkfB5lRx4Tj4qIz3W8uWHB7P5kupB7ycSa2Gar0BM",
+    "raw_id": "SDkPS53VdUHNpQjN_m5R8FVA54dnO3HP8fY198XQqgs",
+    "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoianVta2ZCNWxSeDRUajRxSXozVzh1V0hCN1A1a3VwQjd5Y1NhMkdhcjBCTSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6MzY2MzMiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+    "authenticator_data": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MBAAAAAg",
+    "signature": "MEQCICjBLX0_Yi775ucBnb2dVHWdRERppbmiDRPtQi1UNtzFAiA-9z8Jq9JAa0U1KHKYqs8Z58L9yiZoU_3LOGYGOe9jRA",
+    "user_handle": ""
+  }
+}

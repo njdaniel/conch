@@ -39,7 +39,7 @@
 #   desktop-windows, desktop-smoke, web-e2e, desktop-voice-check,
 #   web-embedded, rust-advisories, web-advisories, nets-check,
 #   conch-bot-check, p2-hardening-check, p3-local-check, voice-check,
-#   isolation-check, community-check
+#   isolation-check, community-check, webauthn-check
 #                        a      if: code != 'false'
 #   ios-spike            b      if: changes.outputs.ios == 'true'
 #   android-spike        b      if: changes.outputs.android == 'true'
@@ -63,7 +63,7 @@ bad=$("${JQ:-jq}" -r --arg event "$EVENT" --arg label "$APPROVAL_PATH" '
     "web-e2e":"a","desktop-voice-check":"a","web-embedded":"a",
     "rust-advisories":"a","web-advisories":"a","nets-check":"a",
     "conch-bot-check":"a","p2-hardening-check":"a","p3-local-check":"a",
-    "voice-check":"a","isolation-check":"a","community-check":"a",
+    "voice-check":"a","isolation-check":"a","community-check":"a","webauthn-check":"a",
     "ios-spike":"b","android-spike":"b","ci-image-build":"b",
     "desktop-deb-touched":"c","dogfood-check":"d","desktop-deb":"e"
   };

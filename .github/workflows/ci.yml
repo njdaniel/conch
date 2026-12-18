@@ -1143,7 +1143,7 @@ jobs:
             web-e2e, desktop-smoke, desktop-voice-check, ios-spike, android-spike,
             desktop-deb-touched, desktop-deb, web-embedded, rust-advisories, web-advisories,
             dogfood-check, nets-check, conch-bot-check, p2-hardening-check, p3-local-check,
-            voice-check, isolation-check, community-check]
+            voice-check, isolation-check, community-check, webauthn-check]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -2541,3 +2541,50 @@ jobs:
       - name: remove any leftover LiveKit container
         if: always()
         run: docker ps -aq --filter "label=conch-community-check=$COMMUNITY_CHECK_RUN" | xargs -r docker rm -f
+
+  webauthn-check:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    # The passkey verifier's CI legs (issue #3082, ADR-025 decision 6): the
+    # fuzz targets of internal/webauthn on a time budget, then the
+    # differential test in spikes/passkeys-diff/, which requires that
+    # whatever go-webauthn refuses, internal/webauthn refuses. That module
+    # is its own (Go 1.26, go-webauthn pinned in its go.sum), outside
+    # conchd's go.mod and deps-allowlist.txt; conchd stays on go.mod's Go.
+    # Because those dependencies sit outside the allowlist gate, this job
+    # has a read-only token, no repository secrets, no cache and no step
+    # that publishes anything.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # 30 seconds a target. A failing input is written under
+      # internal/webauthn/testdata/fuzz/ on this runner only; the log names
+      # it, and the same command reproduces it locally.
+      - name: fuzz internal/webauthn
+        run: |
+          for target in FuzzCBOR FuzzClientData FuzzAuthData FuzzRegistration FuzzAssertion; do
+            go test -run '^$' -fuzz "^${target}\$" -fuzztime 30s ./internal/webauthn
+          done
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: spikes/passkeys-diff/go.mod
+          cache: false
+
+      - name: differential test (internal/webauthn against go-webauthn)
+        working-directory: spikes/passkeys-diff
+        env:
+          GOTOOLCHAIN: local
+          GOFLAGS: -mod=readonly
+        run: go test -count=1 -v ./...
