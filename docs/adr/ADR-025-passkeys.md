@@ -4,7 +4,7 @@
 - **Date:** 2026-12-17
 - **Decider:** Nick (Tier-H)
 - **Proposal:** [#3035](https://github.com/njdaniel/conch/issues/3035), recommendation R6 of the Fluxer competitive analysis. Design: `docs/design/passkeys.md` (PR #3057, `design/3035-passkeys`), whose §12 lists the questions Q1–Q16 this ADR records the recommended answers to. Nick's answers replace any he decides differently.
-- **Security review:** revision 1 got CHANGES REQUESTED (`security-reviewer` on #3057 and #3058). Re-reviews followed at each revision; revisions 4 and 5 were approved, and revision 6 folds in the final review's one-clause precisions T1–T4, which it said needed no further round. The design's §14 maps every finding.
+- **Security review:** revision 1 got CHANGES REQUESTED (`security-reviewer` on #3057 and #3058). Re-reviews followed at each revision; revisions 4 and 5 were approved, and revision 6 folds in the final review's one-clause precisions T1–T4, which it said needed no further round, and the reset-keeps-its-own-passkey change the revision 5 review offered as a safe optional softening. The design's §14 maps every finding.
 - **Amends:**
   - [ADR-009](ADR-009-guests-and-open-joining.md) item 5, "No WebAuthn dependency … Passkeys/OIDC are deferred": passkeys are no longer deferred. Item 6: an operator's second factor is TOTP or a passkey. The "No WebAuthn dependency" clause stands (decision 6).
   - [ADR-012](ADR-012-optional-operator-totp.md) items 1, 2, 4 and 5 and its desktop, phone and step-up amendments: wherever they say "authenticator", "TOTP" or "a current code" as the operator's second factor, read "a second factor: a TOTP code or a passkey" (decisions 2 and 3). `CONCHD_OPERATOR_TOTP` keeps its name and values.
