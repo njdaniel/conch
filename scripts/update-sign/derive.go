@@ -9,7 +9,7 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 const (
@@ -27,9 +27,9 @@ const (
 // plan is one feed update-sign will sign: its derived content, its exact
 // bytes, and what it replaces.
 type plan struct {
-	platform schema.UpdatePlatform
-	prior    *schema.UpdateFeedV1 // the ledger's verified feed, or nil
-	feed     schema.UpdateFeedV1
+	platform updateschema.UpdatePlatform
+	prior    *updateschema.UpdateFeedV1 // the ledger's verified feed, or nil
+	feed     updateschema.UpdateFeedV1
 	bytes    []byte
 	dropped  []string // older tags the cap removed
 	warnings []string
@@ -45,7 +45,7 @@ type plan struct {
 // the clock: clients and update-publish refuse such a feed, and signing it
 // would raise the ledger's floor and freeze the channel until real time
 // catches up. expires_at is issued_at plus feedLifetime.
-func chooseTimes(now time.Time, prior *schema.UpdateFeedV1) (issued, expires string, warnings []string, err error) {
+func chooseTimes(now time.Time, prior *updateschema.UpdateFeedV1) (issued, expires string, warnings []string, err error) {
 	at := now.UTC().Truncate(time.Second)
 	if prior != nil {
 		last, perr := time.Parse(timeLayout, prior.IssuedAt)
@@ -73,17 +73,17 @@ func chooseTimes(now time.Time, prior *schema.UpdateFeedV1) (issued, expires str
 // deriveReleaseFeed builds one platform's feed for a new release: the new
 // release first, from the manifest (versions, servers, size), checksums.txt
 // (the asset's SHA-256) and release-evidence.json's own SHA-256; then the
-// ledger's releases, capped at schema.UpdateFeedMaxReleases. The tag must
+// ledger's releases, capped at updateschema.UpdateFeedMaxReleases. The tag must
 // be newer than the newest the feed has ever listed (the ledger entry's
 // high-water tag), even when the ledger's feed now lists no release. A feed
 // with no ledger entry, or one with no release and no high-water tag (so no
 // floor), is started only with --new-feed.
-func deriveReleaseFeed(rel release, p schema.UpdateManifestPlatformV1, prior ledgerEntry, newFeed bool, now time.Time) (plan, error) {
+func deriveReleaseFeed(rel release, p updateschema.UpdateManifestPlatformV1, prior ledgerEntry, newFeed bool, now time.Time) (plan, error) {
 	pl := plan{platform: p.Platform, prior: prior.feed, highWater: rel.tag}
 	floor := prior.floor()
 	switch {
 	case floor != "":
-		if schema.CompareUpdateTags(rel.tag, floor) <= 0 {
+		if updateschema.CompareUpdateTags(rel.tag, floor) <= 0 {
 			return pl, fmt.Errorf("%s: tag %s is not newer than the newest the ledger has signed, %s", p.Platform, rel.tag, floor)
 		}
 	case !newFeed:
@@ -92,7 +92,7 @@ func deriveReleaseFeed(rel release, p schema.UpdateManifestPlatformV1, prior led
 		pl.warnings = append(pl.warnings, fmt.Sprintf("NOTE: --new-feed: the ledger has no earlier %s %s release; this starts the feed", rel.channel, p.Platform))
 	}
 	priorFeed := prior.feed
-	entry := schema.UpdateFeedReleaseV1{
+	entry := updateschema.UpdateFeedReleaseV1{
 		Tag:                   rel.tag,
 		AppVersion:            p.AppVersion,
 		HelperVersion:         p.HelperVersion,
@@ -103,38 +103,38 @@ func deriveReleaseFeed(rel release, p schema.UpdateManifestPlatformV1, prior led
 		Servers:               append([]string(nil), p.Servers...),
 		ReleaseEvidenceSHA256: rel.evidenceSHA256,
 	}
-	releases := []schema.UpdateFeedReleaseV1{entry}
+	releases := []updateschema.UpdateFeedReleaseV1{entry}
 	if priorFeed != nil {
 		releases = append(releases, priorFeed.Releases...)
 	}
-	if len(releases) > schema.UpdateFeedMaxReleases {
-		for _, r := range releases[schema.UpdateFeedMaxReleases:] {
+	if len(releases) > updateschema.UpdateFeedMaxReleases {
+		for _, r := range releases[updateschema.UpdateFeedMaxReleases:] {
 			pl.dropped = append(pl.dropped, r.Tag)
 		}
-		releases = releases[:schema.UpdateFeedMaxReleases]
+		releases = releases[:updateschema.UpdateFeedMaxReleases]
 	}
 	return finishPlan(pl, rel.channel, releases, now)
 }
 
 // deriveRefreshFeed re-signs a ledger feed unchanged but for fresh times.
 // Its high-water tag is kept.
-func deriveRefreshFeed(channel schema.UpdateChannel, platform schema.UpdatePlatform, prior ledgerEntry, now time.Time) (plan, error) {
+func deriveRefreshFeed(channel updateschema.UpdateChannel, platform updateschema.UpdatePlatform, prior ledgerEntry, now time.Time) (plan, error) {
 	return finishPlan(plan{platform: platform, prior: prior.feed, highWater: prior.floor()}, channel, prior.feed.Releases, now)
 }
 
-func finishPlan(pl plan, channel schema.UpdateChannel, releases []schema.UpdateFeedReleaseV1, now time.Time) (plan, error) {
+func finishPlan(pl plan, channel updateschema.UpdateChannel, releases []updateschema.UpdateFeedReleaseV1, now time.Time) (plan, error) {
 	issued, expires, warnings, err := chooseTimes(now, pl.prior)
 	if err != nil {
 		return pl, err
 	}
 	pl.warnings = append(pl.warnings, warnings...)
 	if releases == nil {
-		releases = []schema.UpdateFeedReleaseV1{}
+		releases = []updateschema.UpdateFeedReleaseV1{}
 	}
-	pl.feed = schema.UpdateFeedV1{
-		Type:      schema.UpdateFeedTypeFeed,
-		Version:   schema.UpdateFeedVersion,
-		Component: schema.UpdateComponentDesktop,
+	pl.feed = updateschema.UpdateFeedV1{
+		Type:      updateschema.UpdateFeedTypeFeed,
+		Version:   updateschema.UpdateFeedVersion,
+		Component: updateschema.UpdateComponentDesktop,
 		Channel:   channel,
 		Platform:  pl.platform,
 		IssuedAt:  issued,
@@ -146,15 +146,15 @@ func finishPlan(pl plan, channel schema.UpdateChannel, releases []schema.UpdateF
 }
 
 // encodeFeed renders a feed and parses the exact bytes back with
-// schema.ParseUpdateFeedV1, refusing anything that fails or does not read
+// updateschema.ParseUpdateFeedV1, refusing anything that fails or does not read
 // back as the same feed: a signed feed is always one a client can read.
-func encodeFeed(feed schema.UpdateFeedV1) ([]byte, error) {
+func encodeFeed(feed updateschema.UpdateFeedV1) ([]byte, error) {
 	data, err := json.MarshalIndent(feed, "", "  ")
 	if err != nil {
 		return nil, err
 	}
 	data = append(data, '\n')
-	back, err := schema.ParseUpdateFeedV1(data)
+	back, err := updateschema.ParseUpdateFeedV1(data)
 	if err != nil {
 		return nil, fmt.Errorf("refusing to sign a feed that does not parse: %w", err)
 	}
@@ -167,15 +167,15 @@ func encodeFeed(feed schema.UpdateFeedV1) ([]byte, error) {
 // signFeed signs feed bytes with every key, one signature each, and checks
 // each signature and the whole list the way a client will.
 func signFeed(pl plan, keys []ed25519.PrivateKey, trusted map[string]ed25519.PublicKey) ([]byte, error) {
-	list := schema.UpdateFeedSignaturesV1{Type: schema.UpdateFeedSignaturesTypeList, Version: schema.UpdateFeedSignaturesVersion}
+	list := updateschema.UpdateFeedSignaturesV1{Type: updateschema.UpdateFeedSignaturesTypeList, Version: updateschema.UpdateFeedSignaturesVersion}
 	for _, k := range keys {
-		sig, err := schema.SignUpdateFeed(pl.bytes, k)
+		sig, err := updateschema.SignUpdateFeed(pl.bytes, k)
 		if err != nil {
 			return nil, err
 		}
 		pub, ok := trusted[sig.KeyID]
 		raw, derr := hex.DecodeString(sig.Signature)
-		if !ok || derr != nil || !ed25519.Verify(pub, schema.UpdateFeedSigningMessage(pl.bytes), raw) {
+		if !ok || derr != nil || !ed25519.Verify(pub, updateschema.UpdateFeedSigningMessage(pl.bytes), raw) {
 			return nil, fmt.Errorf("signature by key %s does not verify under the committed key", sig.KeyID)
 		}
 		list.Signatures = append(list.Signatures, sig)
@@ -185,7 +185,7 @@ func signFeed(pl plan, keys []ed25519.PrivateKey, trusted map[string]ed25519.Pub
 		return nil, err
 	}
 	data = append(data, '\n')
-	if _, err := schema.VerifyAndParseUpdateFeedV1(pl.bytes, data, trusted, pl.feed.Channel, pl.platform); err != nil {
+	if _, err := updateschema.VerifyAndParseUpdateFeedV1(pl.bytes, data, trusted, pl.feed.Channel, pl.platform); err != nil {
 		return nil, fmt.Errorf("the signed %s feed does not verify: %w", pl.platform, err)
 	}
 	return data, nil

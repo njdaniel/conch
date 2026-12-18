@@ -1,4 +1,4 @@
-package schema
+package updateschema
 
 import (
 	"crypto/ed25519"

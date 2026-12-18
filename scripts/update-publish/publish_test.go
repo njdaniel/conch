@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
 const (
@@ -36,11 +36,11 @@ func newFixture(t *testing.T) *fixture {
 	pub, key := generateKey(t)
 	f := &fixture{
 		dir: t.TempDir(), key: key,
-		trusted: map[string]ed25519.PublicKey{schema.UpdateKeyID(pub): pub},
+		trusted: map[string]ed25519.PublicKey{updateschema.UpdateKeyID(pub): pub},
 		bundle:  make(map[string][]byte), live: make(map[string][]byte),
 	}
-	f.writeFeed(t, linuxFeed, schema.UpdatePlatformLinuxX64)
-	f.writeFeed(t, windowsFeed, schema.UpdatePlatformWindowsX64)
+	f.writeFeed(t, linuxFeed, updateschema.UpdatePlatformLinuxX64)
+	f.writeFeed(t, windowsFeed, updateschema.UpdatePlatformWindowsX64)
 	for _, name := range []string{linuxFeed, windowsFeed} {
 		f.setLive(t, name, bytes.ReplaceAll(f.bundle[name], []byte("2026-12-18"), []byte("2026-12-17")))
 	}
@@ -56,7 +56,7 @@ func generateKey(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
 	return pub, key
 }
 
-func (f *fixture) writeFeed(t *testing.T, name string, platform schema.UpdatePlatform) {
+func (f *fixture) writeFeed(t *testing.T, name string, platform updateschema.UpdatePlatform) {
 	t.Helper()
 	data, err := os.ReadFile("testdata/feed.json")
 	if err != nil {
@@ -68,13 +68,13 @@ func (f *fixture) writeFeed(t *testing.T, name string, platform schema.UpdatePla
 
 func sign(t *testing.T, data []byte, key ed25519.PrivateKey) []byte {
 	t.Helper()
-	sig, err := schema.SignUpdateFeed(data, key)
+	sig, err := updateschema.SignUpdateFeed(data, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sigs, err := json.Marshal(schema.UpdateFeedSignaturesV1{
-		Type: schema.UpdateFeedSignaturesTypeList, Version: schema.UpdateFeedSignaturesVersion,
-		Signatures: []schema.UpdateFeedSignatureV1{sig},
+	sigs, err := json.Marshal(updateschema.UpdateFeedSignaturesV1{
+		Type: updateschema.UpdateFeedSignaturesTypeList, Version: updateschema.UpdateFeedSignaturesVersion,
+		Signatures: []updateschema.UpdateFeedSignatureV1{sig},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -205,7 +205,7 @@ func TestPublishRefusesBeforeStaging(t *testing.T) {
 			}
 		}},
 		{"signature over schema size limit", "exceeds 4096 bytes", func(t *testing.T, f *fixture) {
-			f.put(t, linuxFeed+signatureSuffix, make([]byte, schema.UpdateFeedSignaturesMaxBytes+1))
+			f.put(t, linuxFeed+signatureSuffix, make([]byte, updateschema.UpdateFeedSignaturesMaxBytes+1))
 		}},
 		{"symlinked file", "symlink", func(t *testing.T, f *fixture) {
 			f.remove(t, linuxFeed)

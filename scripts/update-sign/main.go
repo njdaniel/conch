@@ -118,9 +118,9 @@
 //
 // # No network
 //
-// The tool uses no network. Its own packages import no net package; a test
-// checks the import graph (pkg/schema, which it needs for the wire shapes,
-// is the one known importer of net and net/http, and uses neither here).
+// The tool uses no network. Nothing it links imports net, net/http or
+// crypto/tls: the wire shapes come from pkg/updateschema, not pkg/schema, and
+// a test checks the whole import graph.
 package main
 
 import (

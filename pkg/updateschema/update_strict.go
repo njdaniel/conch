@@ -1,4 +1,4 @@
-package schema
+package updateschema
 
 import (
 	"bytes"
@@ -27,7 +27,7 @@ var updateIntegerLiteral = regexp.MustCompile(`^-?(0|[1-9][0-9]*)$`)
 // signature list, the trusted key list, the release manifest) into out, a
 // pointer to its struct.
 //
-// It deliberately breaks this package's usual rule that decoding tolerates
+// It deliberately breaks pkg/schema's usual rule that decoding tolerates
 // unknown fields (ADR-022 Decision 4, design §3.2 "Strict parsing"). These
 // documents decide what an installed app trusts, and the app and the Go tools
 // must read the same bytes the same way, so anything the type does not say
