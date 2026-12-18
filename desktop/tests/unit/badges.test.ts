@@ -462,6 +462,26 @@ describe('ProfilesService: who is polled (issue #2727)', () => {
     expect(s.verified.length).toBe(before + 3);
   });
 
+  // Issue #3128: where /healthz says operators_as_members, an operator's
+  // sign-in is a member's, polled as one; on a server that then requires an
+  // authenticator, the poll flips it as it flips a promoted member.
+  it('polls an operator as a member where the server says operators sign in as members, and stops where it no longer does', async () => {
+    const OP: Account = { id: 1, name: 'op', lasting: false, guest: false, operator: 'password' };
+    let health: HealthResult = { kind: 'answered', version: 'v1.0.0', operatorsAsMembers: true };
+    const s = await service({ health: () => Promise.resolve(health), verify: () => ({ kind: 'account', account: OP }) });
+    const { a, b } = await signInOnAThenLeave(s, OP, 'tok-op');
+    expect(s.vault.secrets.get(a)).toBe('tok-op');
+    expect(s.svc.badgeTargets()).toEqual([a]);
+    expect((await s.svc.badgePoll(a)).kind).toBe('counts');
+    expect(s.reads).toEqual([[ORIGIN_A, 'tok-op', 1]]);
+    // In force again, then left: the poll asks the release (and the mode) afresh.
+    await s.switchTo(a);
+    health = { kind: 'answered', version: 'v1.0.0' };
+    await s.switchTo(b);
+    expect(await s.svc.badgePoll(a)).toEqual({ kind: 'ineligible' });
+    expect(s.reads).toHaveLength(1);
+  });
+
   it('never polls the profile in force', async () => {
     const s = await service();
     const a = await s.add(ORIGIN_A);

@@ -32,6 +32,9 @@ interface Fixture {
   // Whether main's compatibility verdict lets a sign-in happen (issue #946).
   readonly permit: { value: boolean };
   readonly protectedStorage: { value: boolean };
+  // Whether the active server's /healthz said operators sign in as members
+  // (issue #3128).
+  readonly asMembers: { value: boolean };
   readonly signIn: { outcome?: SignInOutcome; binding: Awaited<ReturnType<ProfilesApi['signedIn']>> };
   readonly input: { recent: boolean };
   readonly share: ShareAllowance;
@@ -64,10 +67,15 @@ function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log:
   const feeds = new Proxy({} as Feeds, { get: (_t, name: string) => record(`feeds.${name}`) });
   const permit = { value: true };
   const protectedStorage = { value: true };
+  const asMembers = { value: false };
   const activation = {};
   const profiles = new Proxy({} as ProfilesApi, { get: (_t, name: string) => {
     if (name === 'active') return activation;
-    if (name === 'operatorKeepAvailable') return () => Promise.resolve(protectedStorage.value);
+    if (name === 'operatorKeepAvailable') return () => {
+      calls.push(['profiles.operatorKeepAvailable', []]);
+      return Promise.resolve(protectedStorage.value);
+    };
+    if (name === 'operatorsAsMembers') return () => asMembers.value;
     if (name === 'signedIn') return (...args: unknown[]) => {
       calls.push(['profiles.signedIn', args]);
       return Promise.resolve(signIn.binding);
@@ -100,7 +108,7 @@ function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log:
   const privateCalls = callMedia ?? { act: record('privateCalls.act') as unknown as PrivateCalls['act'], leaveVoice: voice.leave };
   const ipc = new Ipc({ owned: () => owned, gate, service, feeds, files, gestures, profiles, keyringQuit, voice, privateCalls, invites, notifications, settings, integrations, companion, share, installed, upgrade, ...(diagnostics === undefined ? {} : { diagnostics }), now: () => clock.now, log });
   return {
-    ipc, gate, contents, main, calls, logs, ring, clock, permit, protectedStorage, signIn, input, share, activation,
+    ipc, gate, contents, main, calls, logs, ring, clock, permit, protectedStorage, asMembers, signIn, input, share, activation,
     event: (over = {}) => ({ sender: owned, senderFrame: owned.mainFrame, ...over }),
     replaceWindow: () => {
       const replacement = frame('replacement');
@@ -768,8 +776,25 @@ describe('kept operator sign-in requests', () => {
     const request = protectedStorage && keep
       ? { ...code, client: 'desktop', keep: true, device_name: expect.stringMatching(/^[a-zA-Z0-9.-]{1,100}$/) as unknown }
       : code;
-    expect(f.calls).toEqual([['signIn', ['loginTotp', request]]]);
+    expect(f.calls.filter(([name]) => name === 'signIn')).toEqual([['signIn', ['loginTotp', request]]]);
     expect(JSON.stringify(f.calls)).not.toContain('renderer-name');
+  });
+
+  // Issue #3128: where the server said operators sign in as members, the
+  // code step has no keep of its own. The code goes alone, storage is not
+  // asked, and the sign-in is bound with no operator keep intent: main keeps
+  // it as a member's.
+  it.each([true, false])('sends the code alone where operators sign in as members (page asked keep: %s)', async (keep) => {
+    const f = fixture();
+    f.asMembers.value = true;
+    f.signIn.outcome = { ok: true, who: { id: 7, kind: 'human', name: 'op', role: 'operator',
+      auth: { scope: 'full', password_set: true, setup_complete: true, totp_enrolled: true },
+    }, answer: {} };
+    const code = { challenge: 'challenge', code: '123456' };
+    await f.ipc.invoke(f.event(), 'signInWithCode', [{ ...code, keep, client: 'desktop', device_name: 'renderer-name' }]);
+    expect(f.calls.filter(([name]) => name === 'signIn')).toEqual([['signIn', ['loginTotp', code]]]);
+    expect(f.calls.map(([name]) => name)).not.toContain('profiles.operatorKeepAvailable');
+    expect(f.calls.at(-1)).toEqual(['profiles.signedIn', [{ id: 7, name: 'op', lasting: false, guest: false, operator: 'totp' }, undefined, undefined, f.activation]]);
   });
 
   it('leaves the password challenge free of operator keep fields', async () => {

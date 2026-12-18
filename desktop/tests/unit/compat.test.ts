@@ -31,9 +31,9 @@ describe('the allowlist', () => {
   });
 
   it('shows a version only when it is made of safe characters, and never the malformed text', () => {
-    expect(judge(policy(), { kind: 'answered', version: 'v0.2.0' })).toEqual({ state: 'unsupported', server: 'v0.2.0' });
-    expect(judge(policy(), { kind: 'answered', version: '<script>' })).toEqual({ state: 'unsupported', server: null });
-    expect(judge(policy(), { kind: 'answered', version: null })).toEqual({ state: 'unsupported', server: null });
+    expect(judge(policy(), { kind: 'answered', version: 'v0.2.0' })).toEqual({ state: 'unsupported', server: 'v0.2.0', operatorsAsMembers: false });
+    expect(judge(policy(), { kind: 'answered', version: '<script>' })).toEqual({ state: 'unsupported', server: null, operatorsAsMembers: false });
+    expect(judge(policy(), { kind: 'answered', version: null })).toEqual({ state: 'unsupported', server: null, operatorsAsMembers: false });
     expect(judge(policy(), { kind: 'answered', version: 'v'.repeat(500) }).server).toBeNull();
   });
 
@@ -44,7 +44,7 @@ describe('the allowlist', () => {
   it('a server that did not answer is never supported, override or not', () => {
     for (const override of [false, true]) {
       const verdict = judge(policy({ override }), { kind: 'unreachable' });
-      expect(verdict).toEqual({ state: 'unreachable', server: null });
+      expect(verdict).toEqual({ state: 'unreachable', server: null, operatorsAsMembers: false });
       expect(permits(verdict.state)).toBe(false);
     }
   });
@@ -56,6 +56,17 @@ describe('the allowlist', () => {
       expect(permits(verdict.state)).toBe(true);
     }
     expect(judge(policy({ override: true }), { kind: 'answered', version: 'v0.1.0-alpha.9' }).state).toBe('supported');
+  });
+
+  // Issue #3128: operators sign in as members only where /healthz said so.
+  // A server that did not say (an older one, or one that requires an
+  // operator's authenticator) keeps today's operator rules.
+  it('says operators sign in as members only when /healthz said so', () => {
+    expect(judge(policy(), { kind: 'answered', version: 'v0.1.0-alpha.9', operatorsAsMembers: true }).operatorsAsMembers).toBe(true);
+    expect(judge(policy(), { kind: 'answered', version: 'v0.2.0', operatorsAsMembers: true }).operatorsAsMembers).toBe(true);
+    expect(judge(policy(), { kind: 'answered', version: 'v0.1.0-alpha.9' }).operatorsAsMembers).toBe(false);
+    expect(judge(policy(), { kind: 'answered', version: 'v0.1.0-alpha.9', operatorsAsMembers: false }).operatorsAsMembers).toBe(false);
+    expect(judge(policy(), { kind: 'unreachable' }).operatorsAsMembers).toBe(false);
   });
 
   it('only supported and unlisted may sign in', () => {

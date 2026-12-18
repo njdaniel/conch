@@ -173,7 +173,7 @@ export interface ProfilesView {
   readonly storage: StorageStatus;
   // The person's "Keep me signed in on this computer" choice for the window in
   // force (issue #2077): true unless they turned it off. It is kept only where
-  // storage is protected, and never for an operator.
+  // storage is protected, and never for an operator unless operatorsAsMembers.
   readonly keep: boolean;
   // Whether the person turned that choice off, for this window or earlier
   // for its profile this run (issue #3002): the form reads it from here, so
@@ -182,6 +182,11 @@ export interface ProfilesView {
   // Where the help for staying signed in is, for this platform; null where
   // there is none yet. Main names it; the page only links it.
   readonly keepHelp: string | null;
+  // The active server's /healthz said operators sign in and stay signed in
+  // as members do (issue #3128): the keep choice is then everyone's, and an
+  // operator's code step offers none of its own. Absent from a main older
+  // than that, and false where the server did not say: today's rules.
+  readonly operatorsAsMembers?: boolean;
   // profiles.json could not be read: only profilesRecover works.
   readonly recovery: boolean;
   readonly notice: ProfileNotice | null;

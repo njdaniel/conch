@@ -242,7 +242,9 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
   test.beforeAll(async () => {
     test.setTimeout(240_000);
     if (missing !== null) throw new Error(`CI must run this spec: ${missing}`);
-    server = await startConchd({ totp: true });
+    // The kept operator sign-in below is a rule of a server that requires
+    // an operator's authenticator (ADR-012; issue #3128 keeps it there).
+    server = await startConchd({ totp: true, operatorTotp: 'required' });
   });
 
   test.afterAll(async () => {
@@ -502,5 +504,88 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
       proxy.stop();
       watcher?.stop();
     }
+  });
+});
+
+// Issue #3128 (ADR-012 amendment "Operators sign in like members"): on a
+// server whose /healthz says operators_as_members, an operator with no
+// authenticator signs in with a password and is kept as a member is: the
+// member's choice on the password form, sealed in the keyring, and a
+// relaunch is signed in with no password and no code asked.
+test.describe('operators sign in like members (issue #3128)', () => {
+  test.skip(missing !== null && process.env['CI'] === undefined, missing ?? '');
+
+  let server: Disposable;
+  let userData: string;
+  let bus: SecretBus | null = null;
+  let run: Run | null = null;
+
+  test.beforeAll(async () => {
+    test.setTimeout(240_000);
+    if (missing !== null) throw new Error(`CI must run this spec: ${missing}`);
+    server = await startConchd({ totp: true, operatorTotp: 'optional' });
+  });
+
+  test.afterAll(async () => {
+    await server.stop();
+  });
+
+  test.beforeEach(() => {
+    userData = mkdtempSync(join(existsSync('/tmp') ? '/tmp' : '.', 'conch-desktop-persist-'));
+  });
+
+  test.afterEach(async () => {
+    try {
+      if (run !== null) await quit(run);
+    } finally {
+      run = null;
+      await bus?.stop();
+      bus = null;
+      rmSync(userData, { recursive: true, force: true });
+    }
+  });
+
+  test('an operator on an optional server signs in with a password, and the relaunch is signed in with no code asked', async () => {
+    test.setTimeout(180_000);
+    const password = 'the operator passphrase of the members rule';
+    bus = await startSecretBus({ keyring: 'unlocked' });
+    run = await start(userData, bus);
+    let page = await addServer(run, server.origin);
+
+    await openOperatorSection(page);
+    await page.getByRole('button', { name: 'Set up an operator account' }).click();
+    await fillSecret(page.getByLabel('Setup token'), await server.operatorSetupToken(), 'the setup token');
+    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await fillSecret(page.getByLabel('Choose a password'), password, 'the new password');
+    await fillSecret(page.getByLabel('Type it again'), password, 'the confirmation password');
+    await page.getByRole('button', { name: 'Set password' }).click();
+    await expect(page.getByRole('heading', { name: 'Your authenticator app' })).toBeVisible();
+    // Skip ends the setup credential, and with it the window's identity:
+    // main opens the window afresh, at the sign-in form.
+    void page.getByRole('button', { name: 'Skip' }).click().catch(() => undefined);
+    page = await livePage(run.browser, page);
+    await expect(signInForm(page)).toBeVisible();
+
+    // The member's choice, on by default, with no operator rule beside it.
+    await expect(keep(page)).toBeChecked();
+    await expect(staying(page)).toContainText('Your sign-in will be kept in the system keyring.');
+    await expect(staying(page)).not.toContainText('authenticator');
+    await signIn(page, 'smoke-operator', password);
+    await expect(page.getByLabel('Code from your authenticator app')).toHaveCount(0);
+    await expect(bar(page)).toContainText('smoke-operator');
+    await expect(bar(page)).not.toContainText('this window only');
+    const sealed = vaultFiles(userData);
+    expect(sealed).toHaveLength(1);
+    expect(readFileSync(sealed[0] ?? '').subarray(0, 3).toString('latin1')).toBe('v11');
+    nothingReadable(userData, [password]);
+
+    await quit(run);
+    run = await start(userData, bus);
+    page = run.page;
+    // Straight into the client: no sign-in form, no password, no code.
+    await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
+    await expect(bar(page)).toContainText('smoke-operator');
+    await expect(signInForm(page)).toHaveCount(0);
+    await expect(page.getByLabel('Code from your authenticator app')).toHaveCount(0);
   });
 });

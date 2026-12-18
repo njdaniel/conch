@@ -122,7 +122,7 @@ export interface IpcDeps {
 
 export type ProfilesApi = Pick<
   ProfilesService,
-  'view' | 'checkedView' | 'add' | 'rename' | 'remove' | 'switchTo' | 'retry' | 'setKeep' | 'recover' | 'signOut' | 'signedIn' | 'keptCredential' | 'signInPermitted' | 'operatorKeepAvailable' | 'active'
+  'view' | 'checkedView' | 'add' | 'rename' | 'remove' | 'switchTo' | 'retry' | 'setKeep' | 'recover' | 'signOut' | 'signedIn' | 'keptCredential' | 'signInPermitted' | 'operatorKeepAvailable' | 'operatorsAsMembers' | 'active'
 >;
 
 export type InstalledApi = Pick<Installed, 'view' | 'restart'>;
@@ -299,7 +299,11 @@ function signIn(step: SignInStep): Spec {
         return bound(profiles, signingIn, await service.signIn(step, { name, password }), 'password');
       }
       if (step === 'loginTotp') {
-        const { challenge, code, keep } = body as TOTPLoginRequestV1;
+        const { challenge, code } = body as TOTPLoginRequestV1;
+        // Where the server said operators sign in as members (issue #3128),
+        // there is no operator keep choice: the code is sent alone, and the
+        // sign-in is kept as a member's is, by the form's own choice.
+        const keep = profiles.operatorsAsMembers() ? undefined : (body as TOTPLoginRequestV1).keep;
         const available = keep === true && await profiles.operatorKeepAvailable();
         if (!currentDocument()) return INCOMPATIBLE;
         // Main supplies the desktop declaration and device label only after

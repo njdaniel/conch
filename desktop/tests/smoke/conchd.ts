@@ -66,6 +66,10 @@ export async function startConchd(options: {
   readonly version?: string;
   readonly maxUploadBytes?: number;
   readonly totp?: boolean;
+  // CONCHD_OPERATOR_TOTP for the disposable server (issue #3128): a spec that
+  // depends on an operator's sign-in rules names them, so a change of the
+  // server's default does not change what it tests.
+  readonly operatorTotp?: 'required' | 'optional';
   readonly livekit?: { readonly url: string; readonly apiUrl: string; readonly key: string; readonly secret: string };
 } = {}): Promise<Disposable> {
   if (options.web === true && !existsSync(join(WEB_DIST, 'index.html'))) {
@@ -80,6 +84,7 @@ export async function startConchd(options: {
   const env = {
     PATH: process.env['PATH'] ?? '',
     ...(options.totp === true ? { CONCHD_TOTP_KEY: randomBytes(32).toString('base64') } : {}),
+    ...(options.operatorTotp === undefined ? {} : { CONCHD_OPERATOR_TOTP: options.operatorTotp }),
     ...(options.maxUploadBytes === undefined ? {} : { CONCHD_MAX_UPLOAD_BYTES: String(options.maxUploadBytes) }),
   };
   const boot = execFileSync(binary, ['bootstrap-operator', '--data', data, '--name', 'smoke-operator', '--server-name', 'smokehost'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env });
