@@ -6477,10 +6477,10 @@ button.link {
     order: 1;
   }
 
-  /* A short window (a phone on its side) has no row to spare for it: there
-     the heading is only read out, and the picture and the log keep the
-     room, as before #3122. */
-  @media (max-height: 560px) {
+  /* A window under 700 px tall (a 320×640 phone, or one on its side) has no
+     row to spare for it: there the heading is only read out, and the
+     picture, its measurements and the log keep the room, as before #3122. */
+  @media (max-height: 699px) {
     .centre:has(> .stage:not(:empty)) .conversation-body > .conv-head {
       position: absolute;
       width: 1px;
@@ -6518,8 +6518,9 @@ button.link {
 
   /* In Chat the picture also gives the channel's title row its height
      (issue #3122), down to its 6rem floor (#2187), and the row is a tight
-     one, so the log keeps the room it had without it. */
-  @media (min-height: 561px) {
+     one, so the log keeps the room it had without it. Only where the row
+     shows (see above). */
+  @media (min-height: 700px) {
     .lobby.phone.view-chat .centre:has(> .stage:not(:empty)) .share-frame video {
       max-height: max(6rem, 18vh - 4.5rem);
     }
