@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { railInitial, railName, serverReleaseLabel, upgradeLine, upgradeStatusLine } from './text';
+import { noticeLine, railInitial, railName, serverReleaseLabel, upgradeLine, upgradeStatusLine } from './text';
+
+// Issue #3033: a revocation the server did not confirm, like one it was not
+// told of, says the sign-in may still be live and how to end it there; it is
+// not only what a sign-out did.
+describe('the revocation notices', () => {
+  it.each(['revocation-unconfirmed', 'revocation-unsent'] as const)('%s says what to do', (notice) => {
+    const line = noticeLine(notice, 'a.example');
+    expect(line).toMatch(/may still be active there/);
+    expect(line).toMatch(/Settings → Your sign-ins/);
+    expect(line).toMatch(/End this sign-in/);
+    expect(line).not.toMatch(/^Signed out/);
+  });
+});
 
 // Issue #2905: the unsupported server's row names a release only when main
 // found it; the address is main's, never built here.

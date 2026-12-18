@@ -144,7 +144,10 @@ export const noticeLines: Readonly<Record<Exclude<ProfileNotice, 'legacy-not-end
   'restart-for-keyring': `Conch couldn’t restore your saved sign-in. ${keyringRestartHelp}`,
   'account-mismatch':
     'That sign-in is for a different account than the one this saved server belongs to, so it was not kept. To use another account, add the server again as a new entry.',
-  'revocation-unconfirmed': 'Signed out on this computer. The server did not confirm that it ended that sign-in.',
+  // Shown after a sign-out, and when a saved sign-in was written over (issue
+  // #3033): the server was told but did not confirm, so it says how to check.
+  'revocation-unconfirmed':
+    'A sign-in was forgotten on this computer, but the server did not confirm that it ended, so it may still be active there. To make sure, sign in to this server with the same account, open Settings → Your sign-ins and choose End this sign-in if it is listed.',
   // Also shown when a saved sign-in was written over or deleted without the
   // server being told (issue #3002), so it says how to end it there.
   'revocation-unsent':
