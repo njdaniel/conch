@@ -3391,3 +3391,45 @@ test.describe('P2869 a private call on a phone', () => {
     });
   }
 });
+
+// Issue #3126: on a phone a normal, an edited and a removed message are one
+// compact row. The name button's 44 px target had made a normal row's header
+// a blank line tall, so its body sat lower and further in than a removed
+// row's. Geometry only: every row's body starts at the same left edge, close
+// under its header, and no row's header is taller than a text line and a half.
+test('P3126 phone message rows of every kind align and keep the body under the header', async ({ meet, secrets, world }) => {
+  const channel = `p3126-rows-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const reader = await member(world, channel, `${channel}-reader`);
+  const plain = await member(world, channel, `${channel}-plain`);
+  const edited = await member(world, channel, `${channel}-edited`);
+  const removed = await member(world, channel, `${channel}-removed`);
+  secrets.push(reader.token, plain.token, edited.token, removed.token);
+  await post(world, plain.token, channel, 'A plain message.');
+  const toEdit = await post(world, edited.token, channel, 'Before the edit.');
+  expect((await call(world, edited.token, 'PUT', `/v2/channels/${channel}/messages/${String(toEdit.id)}/body`, { body: 'After the edit.' })).status).toBe(200);
+  const toRemove = await post(world, removed.token, channel, 'Soon removed.');
+  expect((await call(world, removed.token, 'DELETE', `/v2/channels/${channel}/messages/${String(toRemove.id)}/own`)).status).toBe(204);
+
+  const { page } = await meet({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
+  await signIn(page, world, reader.token, reader.name);
+  await openChannel(page, channel);
+  const rows = messages(page).locator('li.message');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(2).locator('.body')).toContainText('removed by its author');
+  const measured = await rows.evaluateAll((items) => items.map((item) => {
+    const head = item.querySelector('.msg-head');
+    const body = item.querySelector('.body');
+    if (head === null || body === null) throw new Error('a message row has no header or body');
+    const h = head.getBoundingClientRect();
+    const b = body.getBoundingClientRect();
+    return { headHeight: h.height, headLeft: h.left, bodyLeft: b.left, gap: b.top - h.bottom, line: Number.parseFloat(getComputedStyle(head).lineHeight) };
+  }));
+  for (const [index, row] of measured.entries()) {
+    expect(row.headHeight, `row ${String(index)}: the header is a text line, not a 44 px target`).toBeLessThanOrEqual(row.line * 1.5);
+    expect(row.gap, `row ${String(index)}: no blank line between header and body`).toBeLessThanOrEqual(4);
+    expect(Math.abs(row.bodyLeft - row.headLeft), `row ${String(index)}: the body is under the name`).toBeLessThanOrEqual(1);
+    expect(Math.abs(row.bodyLeft - (measured[0]?.bodyLeft ?? 0)), `row ${String(index)}: bodies share a left edge`).toBeLessThanOrEqual(1);
+    expect(Math.abs(row.headHeight - (measured[2]?.headHeight ?? 0)), `row ${String(index)}: header height matches a removed row's`).toBeLessThanOrEqual(2);
+  }
+});
