@@ -2328,8 +2328,10 @@ export class ProfilesService {
         const put = this.#storage.kind === 'protected' ? await this.#putOperator(current, id, token, marked, fence) : this.#storage;
         if (put !== 'declined' && 'landed' in put) {
           landed = put.landed;
-          // The count once this seal was issued: only a later write moves it.
-          writes = this.#writesIssued.get(id) ?? 0;
+          // The count once this seal was issued, read by putOperator in the
+          // turn it issued it (PR #3118's review): a write issued while the
+          // seal was out, up to a vault bound before this line, is later.
+          writes = put.issued;
         }
         if (put === 'declined') {
           // Keep was turned off while the marker was written: nothing is
@@ -2403,19 +2405,25 @@ export class ProfilesService {
   // the sign-in reached main (fence), keep was not turned off, and
   // profiles.json no longer says member. Overtaken or unrecorded is failed
   // (the seal-failed path ends the credential); keep turned off is declined.
-  async #putOperator(current: Activation, id: string, token: string, marked: Promise<void>, fence: { readonly epoch: number; readonly signedOut: boolean }): Promise<Written | 'declined'> {
+  // issued is the profile's count of writes (#writesIssued) once the seal
+  // was issued, read in the same turn (#put counts it before its first
+  // wait), or when it was refused unwritten: only a later write moves it
+  // (issue #3096, PR #3118's review).
+  async #putOperator(current: Activation, id: string, token: string, marked: Promise<void>, fence: { readonly epoch: number; readonly signedOut: boolean }): Promise<(Written & { readonly issued: number }) | 'declined'> {
     await marked;
     if (this.#declined === current && this.#switcher.current === current && current.token() === token) return 'declined';
     const overtaken = this.#switcher.current !== current || current.token() !== token || this.#deps.store.get(id) === undefined ||
       this.#epochOf(id) !== fence.epoch || (!fence.signedOut && this.#signedOut.has(id));
     // Nothing written: settled false at once.
-    if (overtaken) return { kind: 'failed', landed: Promise.resolve(false) };
+    if (overtaken) return { kind: 'failed', landed: Promise.resolve(false), issued: this.#writesIssued.get(id) ?? 0 };
     if (this.#deps.store.signInKind(id) === 'member') {
       // An operator's credential is never kept beside a member's marker.
       this.#deps.log('conch-desktop: an operator sign-in was not kept, because its kind could not be recorded', { ring: true });
-      return { kind: 'failed', landed: Promise.resolve(false) };
+      return { kind: 'failed', landed: Promise.resolve(false), issued: this.#writesIssued.get(id) ?? 0 };
     }
-    return this.#put(id, token);
+    const writing = this.#put(id, token);
+    const issued = this.#writesIssued.get(id) ?? 0;
+    return { ...(await writing), issued };
   }
 
   // keepInMemory holds a member's credential for this run only, never to be

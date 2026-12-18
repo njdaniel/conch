@@ -4778,6 +4778,22 @@ describe('a cut-off Keep write follows its own answer (issue #3096)', () => {
       s.active().held = 'tok-later';
       expect(await s.service.signedIn(ADA)).toBe(true);
     }, 'tok-later'],
+    // PR #3118's review: the member's sign-in with Keep comes while the
+    // seal is still out, before its result reaches saveOperator, and the
+    // window is left before either answers.
+    ['an operator’s seal still out, a member’s sign-in with Keep in the same window, then a switch', async (s) => {
+      await s.service.retry();
+      expect(await s.service.operatorKeepAvailable()).toBe(true);
+      s.active().held = 'tok-op';
+      const sealing = s.service.signedIn(ADA_OPERATOR, undefined, 'requested');
+      await tick(5);
+      await s.service.setKeep(true);
+      s.active().held = 'tok-later';
+      const member = s.service.signedIn(ADA);
+      await tick(5);
+      expect(await s.service.switchTo(null)).toBe(true);
+      await Promise.all([sealing, member]);
+    }, 'tok-later'],
   ];
   it.each(laterOwner)('the cut-off write of %s: the later write keeps the entry', async (_name, act, kept) => {
     const { s, a } = await unreadEntry({ vaultBoundMs: 40 });
