@@ -10184,10 +10184,6 @@ button.reaction-chip[aria-disabled="true"] {
    normal, an edited and a removed row start their body at the same offset.
    The name keeps a 44 px target through its pseudo-element, not its height. */
 @media (max-width: 699px) {
-  .message > .msg-head {
-    line-height: 1.3;
-  }
-
   .message > .msg-head .profile-card-name {
     position: relative;
     min-height: 0;
@@ -10196,6 +10192,6 @@ button.reaction-chip[aria-disabled="true"] {
   .message > .msg-head .profile-card-name::after {
     content: '';
     position: absolute;
-    inset: -0.6rem -0.25rem;
+    inset: -0.85rem -0.25rem;
   }
 }

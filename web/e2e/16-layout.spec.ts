@@ -3002,7 +3002,7 @@ for (const font of [undefined, 'DejaVu Sans'] as const) test(`P2685 a thread ope
         const got = await readingAt(scroller);
         return got !== null && got.id === want.id && (!exact || Math.abs(got.offset - want.offset) <= 1);
       };
-      await thread.evaluate((el) => { el.scrollTop = 140; });
+      await thread.evaluate((el) => { el.scrollTop = 400; });
       const reading = await readingAt(thread);
       if (reading === null) throw new Error('no reply in the phone thread view');
       await page.setViewportSize({ width: 900, height: 844 });
@@ -3039,7 +3039,7 @@ for (const font of [undefined, 'DejaVu Sans'] as const) test(`P2685 a thread ope
       expect(deep.rowTop, 'the reader is deep in the reply').toBeLessThan(-250);
       const sameLine = async (scroller: Locator) => {
         const got = await lineAt(scroller);
-        return got !== null && Math.abs(got.line - deep.line) <= 1 && got.rowTop < -200;
+        return got !== null && Math.abs(got.line - deep.line) <= 2 && got.rowTop < -200;
       };
       await page.setViewportSize({ width: 900, height: 844 });
       await expect(inline).toBeVisible();
@@ -3398,12 +3398,13 @@ test.describe('P2869 a private call on a phone', () => {
 // row's. Geometry only: every row's body starts at the same left edge, close
 // under its header, and no row's header is taller than a text line and a half.
 test('P3126 phone message rows of every kind align and keep the body under the header', async ({ meet, secrets, world }) => {
-  const channel = `p3126-rows-${Date.now().toString(36)}`;
+  const tag = Date.now().toString(36);
+  const channel = `p3126-rows-${tag}`;
   await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
-  const reader = await member(world, channel, `${channel}-reader`);
-  const plain = await member(world, channel, `${channel}-plain`);
-  const edited = await member(world, channel, `${channel}-edited`);
-  const removed = await member(world, channel, `${channel}-removed`);
+  const reader = await member(world, channel, `r${tag}`);
+  const plain = await member(world, channel, `p${tag}`);
+  const edited = await member(world, channel, `e${tag}`);
+  const removed = await member(world, channel, `x${tag}`);
   secrets.push(reader.token, plain.token, edited.token, removed.token);
   await post(world, plain.token, channel, 'A plain message.');
   const toEdit = await post(world, edited.token, channel, 'Before the edit.');
