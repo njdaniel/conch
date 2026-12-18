@@ -1069,7 +1069,7 @@ CI runs it on every pull request, since any server change can open a read path.
 
 - Tokens travel in the `Authorization` header in the clear unless you put TLS in front of `conchd`; keep it on localhost or a VPN, or behind a TLS-terminating reverse proxy ([recipe](#optional-tls-and-a-reverse-proxy)).
 - `conch login` does not echo a token typed at its prompt. Piping it from a file, as shown, also keeps it out of your clipboard and scrollback.
-- A webhook hook URL is a posting credential. List hooks with `GET /v1/hooks` and revoke one with `DELETE /v1/hooks/{id}` (operator only); only a hash of each token is stored. The database file is created owner-only (0600) and an existing looser one is tightened at startup.
+- A webhook hook URL is a posting credential. List hooks with `GET /v1/hooks` and revoke one with `DELETE /v1/hooks/{id}` (operator only); only a hash of each token is stored. A hook created with `"format":"discord"` or `"format":"slack"` accepts that vendor's incoming-webhook body, so its URL can be pasted into tools that post to Discord or Slack: see [Incoming webhooks from other tools](user/incoming-webhooks.md). The database file is created owner-only (0600) and an existing looser one is tightened at startup.
 
 ### Optional: push to phones (Web Push and UnifiedPush)
 

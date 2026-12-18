@@ -100,7 +100,7 @@ underlying status with the qualifier in words, for example "S (some platforms)".
 | --- | --- | --- | --- |
 | Documented | **doc** | A primary source states it: vendor page, release note, operator doc, spec, or code at a pinned revision. Source code shows the code exists, not that it works or performs | Fluxer [Vendor], [Source], [Conch]; Stoat/Sharkord/Backspace "Documented" (project, docs, source); Discord D; TeamSpeak/Mumble "Documented" (D, D source, D provider); Matrix [D:S…], [C] |
 | Observed | **obs** | Behaviour exercised in an approved run for the report (pass/fail, functional) | Only Fluxer run 1 (B9 restore, B10 keyring outage). Every other report: none |
-| Measured | **meas** | A quantitative result from an approved run under the benchmark protocol, with pins and raw data | Only Fluxer run 1 (B1, B9 switch latency). Every other report: none |
+| Measured | **meas** | A quantitative result from an approved run under the benchmark protocol, with pins and raw data | Fluxer run 1 (B1, B9 switch latency); the #2141 B1 runs for Stoat and Sharkord ([B1][b1-2141]). Every other report: none |
 | Inferred | **inf** | The report's or this synthesis's judgement, comparison or proposal | Fluxer [Assessment]; others "Inferred", I |
 
 A vendor's own performance or adoption figure is **doc**, never **meas**. Where a report's
@@ -253,9 +253,16 @@ rejects generative AI on user content. Matrix's reviewed sources show no native 
 report warns against claiming Matrix lacks AI. Sharkord's plugins run in-process with the
 server's access ([plugins][sh-plug]).
 
-**7 Hosting and operations.** Only Fluxer and Conch have measured footprints, from one run on
-one contended host with a `main` build of Conch: idle with voice and search, Fluxer used about
-4.4 times Conch's PSS (540 vs 123 MiB) and 5.3 times its cgroup memory ([B1][fx-b1]).
+**7 Hosting and operations.** Fluxer, Stoat, Sharkord and Conch have measured idle footprints,
+each from runs on one contended host against a `main` build of Conch. Idle with voice and
+search, Fluxer used about 4.4 times Conch's PSS (540 vs 123 MiB) and 5.3 times its cgroup memory
+([B1][fx-b1]). In the #2141 runs ([B1][b1-2141]), Stoat's stock recipe (voice always on) used
+6.9 times the PSS of Conch with voice (842 vs 122 MiB) and 46 times its idle CPU (13.4 % vs
+0.29 % of one core), most of it
+likely MongoDB's and RabbitMQ's stock healthchecks; its containers also made 3,443 outbound
+attempts in 2 h, rejected by the run's egress lock. Sharkord's one container used 0.79 times
+Conch-with-voice's PSS (95.5 vs 121.4 MiB), with no TLS proxy where Conch's figure includes
+Caddy.
 Everything else is structural or vendor-stated: Stoat runs MongoDB, Valkey, RabbitMQ, an S3
 store and LiveKit beside its services; Matrix production needs PostgreSQL, and workers add
 Redis, MatrixRTC adds LiveKit and `lk-jwt-service`; Sharkord bundles a mediasoup worker whose
@@ -337,12 +344,11 @@ profiles (clean, 50 ms RTT, 1% loss, 3% loss with 30 ms jitter); at least five r
 All seven later reports adopt it and add an RTX 4090 Linux workstation for B7 and physical
 COSMIC and KDE Wayland machines for B8.
 
-**Placeholder: #2141 benchmark run.** A cross-competitor run under #2141 was in progress at
-synthesis time (claimed on 2026-12-17, evidence folders reserved for Stoat, Sharkord, Mumble,
-Matrix and Backspace). **No result from it is included here.** Its claim does not list which
-cases it covers, so no cell is pre-marked: any "not run" cell in the Stoat, Sharkord, Backspace,
-Mumble and Matrix columns (and the matching Conch control cells) may be replaced, from that
-run's committed evidence only, once its case list is confirmed.
+**#2141 benchmark run.** Its committed evidence ([B1][b1-2141], PR #3075) covers **B1 only**,
+for Stoat and Sharkord, each against its own fresh Conch VM (a `main` build, `7fff976c`) with an
+egress lock and no STUN lookups. Mumble, Matrix and Backspace B1 were stopped at the run's
+one-hour-per-case limit (each needs 1 h 50 min to 2 h 40 min); their setups are committed but
+never executed. No other case was run. The B1 cells below are updated from that evidence only.
 
 ### Cases by product
 
@@ -351,7 +357,7 @@ run's committed evidence only, once its case list is confirmed.
 
 | Case | Conch | Fluxer | Stoat | Sharkord | Backspace | Discord | TeamSpeak | Mumble | Matrix |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| B1 cold start, idle | run 1 (main build) | run 1 | not run; + chat-only and release-skew lanes | not run; + no-call row still contains the worker | not run | server N/A (SaaS); client only | not run; voice intrinsic, no chat-only variant | not run | not run; + variants a–d (RTC, MAS, workers) |
+| B1 cold start, idle | run 1 and #2141 controls (main builds) | run 1 | #2141 (stock recipe, voice always on); + chat-only and release-skew lanes not run | #2141 (one container, voice built in); + no-call row (still contains the worker) not run | not run (#2141 stopped at its time limit) | server N/A (SaaS); client only | not run; voice intrinsic, no chat-only variant | not run (#2141 stopped at its time limit) | not run (#2141 stopped at its time limit); + variants a–d (RTC, MAS, workers) |
 | B2 chat load | not run | not run | not run; + no-access subscriber | not run | not run | 50-user load N/A (provider terms); manual low-rate lane | not run; 50-user row N/A on 32-slot licence; + 25/5 and 10/2 rows | not run; history/search/files N/A upstream | not run |
 | B3 disk, egress | not run | not run | not run | not run | not run | server N/A; client bytes only | not run | not run | not run |
 | B4 restart, upgrade | not run | not run | not run; + restore from snapshot | not run; + v0.0.33 → v0.0.34 | not run; + v1.11.0 → v1.12.0 | server N/A | not run; no TS3 → TS6 path (excluded by vendor) | not run; 1.6 RC schema separate | not run |
@@ -453,8 +459,9 @@ research issue (O23); the passkey proposal is already #3035 and the webhook prop
    and Matrix S47 and S58 (see [Inputs and pins](#inputs-and-pins)).
 3. **Independent verification.** None yet. #3016 requires Codex or equivalent verification of
    technical claims and comparable metrics before anything is final.
-4. **Benchmarks.** Only run 1 (Fluxer and Conch: B1, B9 partly, B10) exists, on one contended
-   host and a `main` build. The #2141 run is pending. B2–B8, B11 and B12 are not run for any
+4. **Benchmarks.** Run 1 (Fluxer and Conch: B1, B9 partly, B10) and the #2141 B1 runs (Stoat,
+   Sharkord) exist, each on one contended host against a `main` build. Mumble, Matrix and
+   Backspace B1 were stopped at #2141's time limit. B2–B8, B11 and B12 are not run for any
    product; Conch's inactive-server notification (B9) and Fluxer's B9 are not run.
 5. **A release-pinned Conch re-run** (alpha.32 or alpha.33), so Conch numbers describe a release.
 6. **Protocol harmonisation approval:** extension IDs, B8 metric definition, impairment
@@ -481,6 +488,7 @@ research issue (O23); the passkey proposal is already #3035 and the webhook prop
 [fx-sum]: fluxer-competitive-analysis.md#executive-summary
 [fx-b]: fluxer-competitive-analysis.md#appendix-a-benchmark-procedure
 [fx-b1]: fluxer-competitive-analysis.md#b1-cold-start-and-idle
+[b1-2141]: competitor-benchmarks.md#b1-results
 [fx-b9]: fluxer-competitive-analysis.md#b9-ten-servers
 [fx-b10]: fluxer-competitive-analysis.md#b10-keyring-outage
 [st-v]: stoat-competitive-analysis.md#join-devices-and-reconnect

@@ -1,0 +1,9 @@
+{
+  "text": "Deploy of <https://ci.example.test/runs/9|run 9> finished &amp; healthy. <!here> see <#C024BE91L|ops>, ping <@U024BE7LH>; 1 &lt; 2 &gt; 0",
+  "username": "alice",
+  "icon_emoji": ":ghost:",
+  "icon_url": "https://cdn.example.test/alice.png",
+  "channel": "#general",
+  "mrkdwn": true,
+  "unfurl_links": false
+}

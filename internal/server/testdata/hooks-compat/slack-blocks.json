@@ -1,0 +1,99 @@
+{
+  "text": "New order 1042 (fallback, not shown)",
+  "blocks": [
+    {
+      "type": "divider"
+    },
+    {
+      "type": "header",
+      "text": {
+        "type": "plain_text",
+        "text": "New order",
+        "emoji": true
+      }
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "Order *1042* from <https://shop.example.test/c/77|customer 77>"
+      },
+      "fields": [
+        {
+          "type": "mrkdwn",
+          "text": "*Total*\n$42.00"
+        },
+        {
+          "type": "plain_text",
+          "text": "Paid"
+        }
+      ],
+      "accessory": {
+        "type": "image",
+        "image_url": "https://shop.example.test/item.png",
+        "alt_text": "item"
+      }
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "image",
+          "image_url": "https://shop.example.test/logo.png",
+          "alt_text": "shop"
+        },
+        {
+          "type": "mrkdwn",
+          "text": "shop-bot"
+        },
+        {
+          "type": "plain_text",
+          "text": "eu-west"
+        }
+      ]
+    },
+    {
+      "type": "divider"
+    },
+    {
+      "type": "actions",
+      "elements": [
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "Refund"
+          },
+          "action_id": "refund",
+          "value": "1042"
+        }
+      ]
+    },
+    {
+      "type": "rich_text",
+      "elements": [
+        {
+          "type": "rich_text_section",
+          "elements": [
+            {
+              "type": "text",
+              "text": "ignored rich text"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "image",
+      "image_url": "https://shop.example.test/chart.png",
+      "alt_text": "chart",
+      "title": {
+        "type": "plain_text",
+        "text": "chart"
+      }
+    },
+    {
+      "type": "divider"
+    }
+  ]
+}

@@ -3986,17 +3986,26 @@ export const createCredentialResponseV1 = object<CreateCredentialResponseV1>({
   token: str,
 });
 
+// schema.HookFormat: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownHookFormat is the known ones.
+export type KnownHookFormat = 'conch' | 'discord' | 'slack';
+export type HookFormat = KnownHookFormat | (string & {});
+
+export const hookFormat = tolerant<KnownHookFormat>({ conch: true, discord: true, slack: true });
+
 // schema.CreateHookRequest
 export interface CreateHookRequest {
   channel: string;
   principal: number;
   label?: string;
+  format?: HookFormat;
 }
 
 export const createHookRequest = object<CreateHookRequest>({
   channel: str,
   principal: int,
   label: optional(str),
+  format: optional(hookFormat),
 });
 
 // schema.CreateHookResponse
