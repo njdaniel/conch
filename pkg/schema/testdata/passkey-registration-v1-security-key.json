@@ -1,0 +1,14 @@
+{
+  "id": "SDkPS53VdUHNpQjN_m5R8FVA54dnO3HP8fY198XQqgs",
+  "rawId": "SDkPS53VdUHNpQjN_m5R8FVA54dnO3HP8fY198XQqgs",
+  "type": "public-key",
+  "response": {
+    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiUXlmMmN2YlBLc3VkdGdrVWVJb1pfblNsNjNhcnlHSi04cmV2WFBhZUZqQSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6MzY2MzMiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+    "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVikSZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2NBAAAAAQAAAAAAAAAAAAAAAAAAAAAAIEg5D0ud1XVBzaUIzf5uUfBVQOeHZztxz_H2NffF0KoLpQECAyYgASFYIOFVjfk6qjh8FUwpXto2POM81pPGJDYIcSQzXk6GqhH8Ilggj3Jk7wkHGq_4_bvXpsp5Ynm9kC_NH3_FBR12bmn-UOk",
+    "transports": [
+      "usb"
+    ]
+  },
+  "authenticatorAttachment": "cross-platform",
+  "clientExtensionResults": {}
+}

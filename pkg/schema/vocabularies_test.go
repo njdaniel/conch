@@ -315,6 +315,19 @@ var validators = map[string]func(string) bool{
 	"UpdateComponent":          validOf[UpdateComponent](),
 	"UpdateChannel":            validOf[UpdateChannel](),
 	"UpdatePlatform":           validOf[UpdatePlatform](),
+	// Passkeys (ADR-025, issue #3083).
+	"SecondFactor":                   validOf[SecondFactor](),
+	"AuthFactor":                     validOf[AuthFactor](),
+	"PasskeyRegisteredWith":          validOf[PasskeyRegisteredWith](),
+	"PasskeysLeft":                   validOf[PasskeysLeft](),
+	"PasskeyHandoffPurpose":          validOf[PasskeyHandoffPurpose](),
+	"PasskeyHandoffReturn":           validOf[PasskeyHandoffReturn](),
+	"PasskeyCredentialType":          validOf[PasskeyCredentialType](),
+	"PasskeyAttestation":             validOf[PasskeyAttestation](),
+	"PasskeyUserVerification":        validOf[PasskeyUserVerification](),
+	"PasskeyResidentKey":             validOf[PasskeyResidentKey](),
+	"PasskeyAuthenticatorAttachment": validOf[PasskeyAuthenticatorAttachment](),
+	"PasskeyHint":                    validOf[PasskeyHint](),
 }
 
 // namers is every …Names() func, by the type it names. TestVocabularies fails

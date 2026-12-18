@@ -32,6 +32,10 @@ type Health struct {
 	// DownloadPage advertises the public /get-conch page. Older servers omit
 	// it, so desktop clients can fall back to the GitHub releases page.
 	DownloadPage bool `json:"download_page,omitempty"`
+	// Passkeys says passkeys are on (ADR-025: an RP ID is configured), as
+	// GET /v1/join says it, for a client that reads /healthz before
+	// anyone signs in. Omitted when off and by older servers.
+	Passkeys bool `json:"passkeys,omitempty"`
 }
 
 // Validate reports whether h is a well-formed health response: server_mode,

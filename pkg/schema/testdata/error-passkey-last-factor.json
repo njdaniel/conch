@@ -1,0 +1,4 @@
+{
+  "code": "passkey_last_factor",
+  "message": "this is your last second factor; an owner can remove it, or the host can run conchd operator recover"
+}
