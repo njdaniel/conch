@@ -1,0 +1,9 @@
+{
+  "name": "ada",
+  "code": "conch_recovery_AAAAAAAAAAAAAAAAAAAAAA",
+  "password": "a new and different passphrase",
+  "second_factors": [
+    "totp",
+    "passkey"
+  ]
+}

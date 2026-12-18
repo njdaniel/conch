@@ -559,7 +559,10 @@ type JoinOptionsV1 struct {
 // open to anyone: the server's label, what the address offers now, whether
 // password sign-in exists on this server, and the bounds a visit would
 // have. Voice says whether bare-address joiners may use voice, still subject
-// to channel access. Nothing else: no channel, member count or message.
+// to channel access. Passkeys says passkeys are on here (ADR-025: an RP ID
+// is configured), so a sign-in page offers "Sign in with a passkey";
+// omitted when off and by a server that predates them. Nothing else: no
+// channel, member count or message.
 type JoinInfoV1 struct {
 	ServerName           string        `json:"server_name"`
 	Join                 JoinOptionsV1 `json:"join"`
@@ -567,6 +570,7 @@ type JoinInfoV1 struct {
 	Voice                bool          `json:"voice"`
 	GuestIdleSeconds     int64         `json:"guest_idle_seconds"`
 	GuestAbsoluteSeconds int64         `json:"guest_absolute_seconds"`
+	Passkeys             bool          `json:"passkeys,omitempty"`
 }
 
 // JoinSettingsV1 is the server's joining policy (design §2), as GET

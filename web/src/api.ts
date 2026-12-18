@@ -1803,6 +1803,10 @@ export async function signInWithPassword(name: string, password: string): Promis
     pendingLogin = { challenge: answer.value.challenge, expiresAt: until, tries: 0 };
     return { ok: false, failure: 'totp', expiresAt: answer.value.challenge_expires_at };
   }
+  // The passkey step is answered only to a client that lists "passkey" in
+  // second_factors, which this one does not yet (ADR-025; PK6): from a
+  // server, it is an answer this page cannot act on.
+  if (answer.value.next === 'second_factor') return { ok: false, failure: 'invalid' };
   // A session straight from the password is a member's, or an operator's on
   // a server that lets an operator sign in with a password alone (ADR-012).
   // Which one decides where it is kept: an operator's is for this tab alone.

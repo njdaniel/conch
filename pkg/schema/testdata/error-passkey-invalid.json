@@ -1,0 +1,4 @@
+{
+  "code": "passkey_invalid",
+  "message": "the passkey was not accepted"
+}

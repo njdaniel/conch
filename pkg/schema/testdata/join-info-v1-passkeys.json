@@ -1,0 +1,12 @@
+{
+  "server_name": "Conch",
+  "join": {
+    "guest": false,
+    "account": true
+  },
+  "password_login": true,
+  "voice": true,
+  "guest_idle_seconds": 3600,
+  "guest_absolute_seconds": 86400,
+  "passkeys": true
+}

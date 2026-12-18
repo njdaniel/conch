@@ -59,7 +59,7 @@ var Vocabularies = map[string][]string{
 		JoinWarningLiveGuestsRemain, JoinWarningTrustedProxyUnset, JoinWarningOneAddress, JoinWarningReservedNamesInUse,
 		JoinWarningServerNameInUse, JoinWarningNoDefaultChannel, JoinWarningMembersCanInvite,
 	),
-	"LoginNext":       values(LoginNextSignedIn, LoginNextTOTP),
+	"LoginNext":       values(LoginNextSignedIn, LoginNextTOTP, LoginNextSecondFactor),
 	"NetRole":         values(NetRoleMember, NetRoleMonitor),
 	"OpenJoiningMode": values(OpenJoiningOff, OpenJoiningGuest, OpenJoiningAccount, OpenJoiningBoth),
 	"OptionKind":      values(OptionKindApprove, OptionKindReject, OptionKindCustom),
@@ -347,6 +347,27 @@ var Vocabularies = map[string][]string{
 	"UpdateComponent":          values(UpdateComponentDesktop),
 	"UpdateChannel":            values(UpdateChannelAlpha, UpdateChannelBeta, UpdateChannelStable),
 	"UpdatePlatform":           values(UpdatePlatformLinuxX64, UpdatePlatformWindowsX64, UpdatePlatformMacOSArm64),
+
+	// Passkeys (ADR-025, passkey.go, issue #3083).
+	"SecondFactor": values(SecondFactorTOTP, SecondFactorPasskey),
+	"AuthFactor":   values(AuthFactorPassword, AuthFactorTOTP, AuthFactorPasskey),
+	"PasskeyRegisteredWith": values(
+		PasskeyRegisteredWithSetup, PasskeyRegisteredWithPassword,
+		PasskeyRegisteredWithTwoFactor, PasskeyRegisteredWithPasskey,
+	),
+	"PasskeysLeft":          values(PasskeysLeftNotSelfMade),
+	"PasskeyHandoffPurpose": values(PasskeyHandoffSignIn, PasskeyHandoffReauth),
+	"PasskeyHandoffReturn":  values(PasskeyHandoffReturnLink, PasskeyHandoffReturnLoopback),
+	"PasskeyCredentialType": values(PasskeyCredentialTypePublicKey),
+	"PasskeyAttestation":    values(PasskeyAttestationNone),
+	"PasskeyUserVerification": values(
+		PasskeyUserVerificationRequired, PasskeyUserVerificationPreferred, PasskeyUserVerificationDiscouraged,
+	),
+	"PasskeyResidentKey": values(
+		PasskeyResidentKeyRequired, PasskeyResidentKeyPreferred, PasskeyResidentKeyDiscouraged,
+	),
+	"PasskeyAuthenticatorAttachment": values(PasskeyAttachmentPlatform, PasskeyAttachmentCrossPlatform),
+	"PasskeyHint":                    values(PasskeyHintSecurityKey, PasskeyHintClientDevice, PasskeyHintHybrid),
 }
 
 // LanguageTagPattern is the BCP 47 subset Conch accepts as a language tag

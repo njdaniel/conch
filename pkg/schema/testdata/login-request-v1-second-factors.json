@@ -1,0 +1,8 @@
+{
+  "name": "ada",
+  "password": "correct horse battery staple",
+  "second_factors": [
+    "totp",
+    "passkey"
+  ]
+}
