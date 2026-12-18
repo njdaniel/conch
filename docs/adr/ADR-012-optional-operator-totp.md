@@ -518,6 +518,7 @@ The password is enough to mint a new kept sign-in. A stolen kept credential, wit
 - **Proposal:** [#3120](https://github.com/njdaniel/conch/issues/3120). Nick, 2026-12-18: two-factor should be optional, as in Fluxer, and off by default on every server ("yes default to optional for all servers"). The operator's extra sign-in friction is "incredibly annoying" and not needed at this stage: "If I want to say the operator can do the same as the members, then just do it." He accepts that an operator's password, or a kept sign-in, is then full control of the server.
 - **Amends,** on every server that is not `required` (item 4):
   - **ADR-012 items 1 and 2:** an empty `CONCHD_OPERATOR_TOTP` means `optional` on every server.
+  - **ADR-012 item 3:** "the setting adds no wire field", "members cannot tell from the wire that operators use one factor", and its test that `/healthz` and whoami carry nothing under `optional`. The public `operators_as_members` field (item 4) reverses all three.
   - **ADR-012 item 5** and **ADR-011 item 2.1's** "enrolment later only with a host token": a full session may enrol (item 3).
   - **[ADR-025](ADR-025-passkeys.md) decision 2:** an operator's first second factor no longer needs a host setup token; the enrolled mark is no longer cleared only by `conchd operator recover`; and an operator may remove their own last factor, so the `409` no longer applies (item 3). The same goes for ADR-025's "Not amended" line keeping Q20, recover as the one path from enrolled to password-only.
   - **ADR-009 item 6:** operator sign-ins are no longer tab-scoped or 12-hour sessions.
@@ -547,15 +548,15 @@ A member signs in with a password and gets a renewable credential with the lifet
    **Authorization is unchanged.** Every route still checks the caller's role, delegated rights (ADR-010, ADR-014) and, for approvals, the decider rules and gates. Every action is still audited.
 
    **The re-checks that remain**, for operators and members alike, each carried in the request itself:
-   - the current password, to change the password;
+   - the current password, to change the password, and also a current second factor from an operator who has enrolled one, as `ChangePassword` asks today;
    - the current password, to add a second factor (item 3);
    - the password and a current second factor (code or passkey), to remove two-factor (item 3).
 
-   The proofs some store checks read outside `recentAuthRoutes` (making a device link, changing a recovery email) are unchanged.
+   The proofs some store checks read outside `recentAuthRoutes` are unchanged: making a device link, changing a recovery email, and generating recovery codes (`GenerateRecoveryCodes`). For these, `POST /v1/reauth` and the clients' password prompt stay. Without them a stolen sign-in could mint recovery codes and keep the account.
 
 3. **Two-factor is each operator's choice.** Settings offers **Set up two-factor (optional)**, never forced.
    - **Enrolling** a first second factor (code or passkey) works from a full session. The confirming request carries the current password itself; a live proof is not enough. Otherwise someone holding a stolen sign-in could add their own factor, lock the operator out and leave only host recovery. Confirming it revokes the operator's other sign-ins, all made with the password alone, keeps the session that confirmed it, sends the in-app notice and audits it.
-   - **An enrolled operator** gives a current second factor at sign-in, as any two-factor works, and when removing it. Nowhere else.
+   - **An enrolled operator** gives a current second factor at sign-in, as any two-factor works, when changing the password, and when removing it. Nowhere else.
    - **Removing it** needs the password and a current second factor (code or passkey) in the request itself. A live proof is not enough. The server removes every second factor (the authenticator and the passkeys confirmed for operator use), clears ADR-025's enrolled mark and the recovery codes, revokes the operator's other sign-ins (not script credentials), keeps the current session, sends the in-app notice and audits it.
    - `conchd operator recover` on the host still works.
 
@@ -583,6 +584,7 @@ An operator's password, or a stolen operator sign-in, is now full control of the
 | A stolen sign-in, or an unattended device | **Sign out everywhere**, revoke-all, disabling and the audit log. Changing the password, or adding or removing two-factor, still needs the password in the request, so a thief cannot take the account over for good. |
 | A locked-out account opens on upgrade | The logged and audited count (item 4), and the release notes |
 | Someone else gives themselves an operator's sign-in | Sign-in links, device links and resets still exclude operators (item 1). Adding a second factor needs the password in the request (item 3). |
+| An unauthenticated scanner reads `operators_as_members` on `/healthz` and learns which servers let operators in with a password alone | **Accepted:** clients need it before sign-in (item 4). `required` omits the field. |
 | A sensitive server | `CONCHD_OPERATOR_TOTP=required` |
 
 ### Consequences
@@ -600,5 +602,5 @@ Issues to file or rescope after Nick accepts:
 
   #3103's step-up items 1–3 apply only on `required` servers.
 - **Schema,** through `schema-change`, with Nick's sign-off on any version bump: the additive `operators_as_members` field on `Health` (and its whoami mirror, if added), and the enrol and removal requests and responses.
-- **Web, desktop, Android, CLI:** read `operators_as_members` from `/healthz`; store an operator's sign-in as a member's, and drop the keep box, the code prompts and the re-authentication prompts outside `required`. Settings gets enrol and remove. The desktop and Android changes touch sign-in, so they are labelled `approval-path`.
+- **Web, desktop, Android, CLI:** read `operators_as_members` from `/healthz`; store an operator's sign-in as a member's, and, outside `required`, drop the keep box, the code prompts and the re-authentication prompts for `recentAuthRoutes`. The password prompt for device links, recovery email and recovery codes stays (item 2). Settings gets enrol and remove. The desktop and Android changes touch sign-in, so they are labelled `approval-path`.
 - **Docs:** `docs/deploy.md` and the release notes cover the new default, `required` as the way back, the line to add before upgrading, and the count to check.
