@@ -2,7 +2,7 @@
 
 - **Status:** Proposed, revision 6 (2026-12-17). Design only: nothing here is implemented, and no child issue starts until Nick accepts the ADR.
 - **Issue:** [#3035](https://github.com/njdaniel/conch/issues/3035), from recommendation R6 of the [Fluxer competitive analysis](../reviews/fluxer-competitive-analysis.md).
-- **ADR:** ADR-025, *Passkeys as a second factor and a sign-in method* (Proposed), in its own PR (#3058, `adr/3035-passkeys`). Nick accepts it by merging.
+- **ADR:** ADR-025, *Passkeys as a second factor and a sign-in method* (Accepted by Nick on 2026-12-17, with the in-repo verifier), added in #3058.
 - **Blocked by:** [#2989](https://github.com/njdaniel/conch/issues/2989) (persistent auth, P1) for implementation. The design runs in parallel.
 - **Security review:** revision 1 got CHANGES REQUESTED on #3057 (M1–M9, S1–S8). The re-review of revision 2 resolved all but M8 and asked for R1 and notes N1–N6; revision 3 answered them. The second re-review resolved those and asked for R2 and pins P1–P4; revision 4 answered them. The third re-review approved revision 4 and asked for F1–F5 to be folded in; revision 5 did. The fourth re-review approved revision 5 with four precisions, T1–T4; revision 6 makes them. §14 maps every finding. A re-review is due before Nick decides.
 
