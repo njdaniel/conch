@@ -3717,6 +3717,145 @@ describe('removing the active profile asks its server first (issue #3055)', () =
   });
 });
 
+// Issue #3081: a switch to a profile and its removal, in either order. A
+// switch asked while the profile's remove() is in flight is refused and
+// activates nothing; a remove() asked while a switch to the profile is under
+// way ends the window that switch opens, as it ends any active profile's, and
+// its credential goes through the usual paths and the /healthz gate, or the
+// outcome is reported unsent.
+describe('a switch to a profile and its removal, in either order (issue #3081)', () => {
+  type Setup = Awaited<ReturnType<typeof setup>>;
+  type Health = 'allowlisted' | 'off-allowlist';
+  type Gate = { readonly wait: Promise<void>; readonly open: () => void };
+  const ENDED = 'log: conch-desktop: the sign-in of a removed profile was ended at its server';
+  const UNSENT = 'log: conch-desktop: the sign-in of a removed profile was not sent to its server, so it may still be active there';
+  const BARRED = 'log: conch-desktop: the sign-in of a removed profile was not sent, as its server was not confirmed on the allowlist';
+  const WITHHELD = 'log: conch-desktop: a saved sign-in that could not be read again was deleted with its profile without telling the server';
+  const lines = (s: Setup): string[] => s.log.filter((l) => l.includes('removed profile') || l === WITHHELD);
+  const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 10));
+  const gate = (): Gate => {
+    let open: () => void = () => undefined;
+    const wait = new Promise<void>((r) => { open = r; });
+    return { wait, open };
+  };
+
+  type Seen = { readonly switched: boolean | string; readonly removed: boolean; readonly opened: readonly FakeActivation[] };
+  type Order = (s: Setup, a: string, stalled: Gate) => Promise<Seen>;
+
+  // The switch comes while remove(A) waits on A's server (its /healthz
+  // answer and its revocation are stalled): A's entry is still in the vault,
+  // and A still in the store.
+  const switchDuringRemove: Order = async (s, a, stalled) => {
+    const before = s.factory.made.length;
+    const removing = s.service.remove(a);
+    await tick();
+    expect(s.store.get(a)).toBeDefined();
+    const switching = s.service.switchTo(a);
+    await tick();
+    stalled.open();
+    const [switched, removed] = await Promise.all([switching, removing]);
+    return { switched, removed, opened: s.factory.made.slice(before) };
+  };
+
+  // remove(A) comes while the switch to A is held at a media hook, before
+  // A's window is opened.
+  const removeDuringSwitch: Order = async (s, a, stalled) => {
+    stalled.open();
+    const before = s.factory.made.length;
+    const hook = gate();
+    s.hooks.media('slow-share', () => hook.wait);
+    const toA = s.service.switchTo(a);
+    await tick();
+    const removing = s.service.remove(a);
+    await tick();
+    hook.open();
+    const [switched, removed] = await Promise.all([toA, removing]);
+    return { switched, removed, opened: s.factory.made.slice(before) };
+  };
+
+  type Row = {
+    readonly order: Order;
+    readonly health: Health;
+    // Whether switchTo(A) went ahead: it is refused while A is being removed.
+    readonly switched: boolean;
+    readonly revoked: readonly (readonly [string, string])[];
+    readonly lines: readonly string[];
+  };
+  const rows: readonly (readonly [string, Row])[] = [
+    ['a switch during a pending removal is refused', { order: switchDuringRemove, health: 'allowlisted', switched: false, revoked: [[ORIGIN_A, 'tok-A']], lines: [ENDED] }],
+    ['a switch during a pending removal off the allowlist is refused', { order: switchDuringRemove, health: 'off-allowlist', switched: false, revoked: [], lines: [BARRED, UNSENT] }],
+    // The window the switch opened held tok-A, which its own sign-out ends.
+    ['a removal during a pending switch ends the window it opens', { order: removeDuringSwitch, health: 'allowlisted', switched: true, revoked: [], lines: [ENDED] }],
+    // Under a hold the window loads nothing, and the saved sign-in is not
+    // decrypted: the outcome is unsent.
+    ['a removal during a pending switch off the allowlist ends it and reports unsent', { order: removeDuringSwitch, health: 'off-allowlist', switched: true, revoked: [], lines: [WITHHELD, UNSENT] }],
+  ];
+
+  it.each(rows)('%s', async (_name, row) => {
+    let health: Health = 'allowlisted';
+    let started = false;
+    const stalled = gate();
+    const s = await setup({
+      // From the row's start, A's server answers only once the stall is over.
+      health: (origin) => (origin === ORIGIN_A && started ? stalled.wait : Promise.resolve()).then((): HealthResult => (origin === ORIGIN_A && health === 'off-allowlist' ? { kind: 'answered', version: 'v2.0.0' } : { kind: 'answered', version: 'v1.0.0' })),
+      revoke: () => stalled.wait.then(() => 'ended' as const),
+      revokeBoundMs: 60_000,
+    });
+    const a = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-A';
+    await s.service.signedIn(ADA);
+    const b = await addAndSwitch(s, ORIGIN_B);
+    s.active().held = 'tok-B';
+    await s.service.signedIn(ADA);
+    const inB = s.active();
+    expect(s.vault.secrets.get(a)).toBe('tok-A');
+    health = row.health;
+    started = true;
+
+    const seen = await row.order(s, a, stalled);
+    expect(seen.removed).toBe(true);
+    expect(seen.switched).toBe(row.switched);
+    // A is gone, and no window of it is in force or holds a credential.
+    expect(s.store.get(a)).toBeUndefined();
+    expect(s.vault.secrets.has(a)).toBe(false);
+    expect(s.active().profileId).not.toBe(a);
+    for (const w of s.factory.made.filter((m) => m.profileId === a)) expect(w.token()).toBeNull();
+    if (row.switched) {
+      // The window the switch opened was ended, and the server list is shown.
+      const opened = seen.opened.filter((m) => m.profileId === a);
+      expect(opened).toHaveLength(1);
+      expect(opened[0]?.done).toContain('renderer');
+      if (row.health === 'allowlisted') expect(opened[0]?.signedOut).toBe(true);
+      expect(s.active().profileId).toBeNull();
+    } else {
+      // Nothing was activated: B is still in force, untouched.
+      expect(seen.opened).toEqual([]);
+      expect(s.active()).toBe(inB);
+      expect(inB.done).toEqual([]);
+      expect(inB.token()).toBe('tok-B');
+    }
+    expect(s.revoked).toEqual(row.revoked);
+    expect(lines(s)).toEqual(row.lines);
+    expect(s.vault.secrets.get(b)).toBe('tok-B');
+    for (const line of s.log) {
+      expect(line).not.toContain('tok-A');
+      expect(line).not.toContain('tok-B');
+    }
+  });
+
+  it('a removal that fails keeps the profile, and a switch to it is no longer refused', async () => {
+    const s = await setup();
+    const a = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-A';
+    await s.service.signedIn(ADA);
+    await addAndSwitch(s, ORIGIN_B);
+    s.vault.removeFails = true;
+    expect(await s.service.remove(a)).toBe(false);
+    expect(await s.service.switchTo(a)).toBe(true);
+    expect(s.active().profileId).toBe(a);
+  });
+});
+
 // Issue #3033: the vault residuals after #3002, #3012 and #3019.
 describe('vault residuals (issue #3033)', () => {
   type Setup = Awaited<ReturnType<typeof setup>>;
