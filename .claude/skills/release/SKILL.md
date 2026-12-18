@@ -54,12 +54,19 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
 8. **A security audit is recorded on the release issue when the release ships
    security-critical changes:** any PR since the previous tag that is labelled
    `security` or `approval-path`.
-   - **Who:** the `security-auditor` agent (Fable). It reads those PRs together,
-     with the code paths they meet, at the candidate commit.
-   - **What gets recorded:** the verdict and every must-fix item. Each must-fix
-     item is fixed, or Nick waives it in writing on the release issue.
-   - **No record, no tag.** A release with no such PR records "none since <tag>"
-     instead.
+   - **Who and where:** the `security-auditor` agent (Fable) reads those PRs
+     together, with the code paths they meet, at the candidate commit (the
+     release PR's head). It works in a scratch worktree, never in the
+     candidate's.
+   - **What gets recorded:** the verdict, the commit audited and every must-fix
+     item.
+   - **Must-fix items:** each one is fixed and re-checked by the auditor, or
+     Nick waives it in writing on the release issue. A `BLOCK` always names
+     at least one must-fix item.
+   - **Late PRs:** a `security` or `approval-path` PR that lands after the
+     audit needs a re-audit of that PR before the tag.
+   - **No record, no tag.** A release with no such PR records
+     "none since <tag>" instead.
 
 ## Procedure
 
