@@ -21,3 +21,10 @@ item to Ready to test. Explicit abandonment uses `release --reason` only after
 the previous worker has stopped. These commands never grant implementation
 approval, merge, release software, or mark a deployed acceptance check Done.
 See [issue claims](docs/design/agent-dispatch.md#issue-claims).
+
+Unfinished features may merge to `main` only reviewed, tested, backward
+compatible, isolated and off by default, under the
+[feature-flag policy](docs/design/feature-flags.md). Hiding a UI never makes
+a partial migration, an authorization change or an incompatible protocol safe
+to merge. Server features are switched on by `conchd` at runtime and never by
+a client build, and a flag never relaxes a review, security or release gate.
