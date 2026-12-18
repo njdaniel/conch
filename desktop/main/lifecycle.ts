@@ -57,6 +57,9 @@ export interface LifecycleDeps {
   readonly leaveVoice?: () => Promise<unknown>;
   readonly companion: { end(reason: LifecycleEnd): Promise<unknown> };
   readonly notifications: { setLocked(locked: boolean): void };
+  // Told each time the screen becomes locked or unlocked by any source
+  // (issue #3037: the notices about other servers close on lock).
+  readonly lockChanged?: (locked: boolean) => void;
   readonly log: MainLog;
   readonly muteBoundMs?: number;
 }
@@ -124,6 +127,7 @@ export class Lifecycle {
     if (now === this.#locked) return Promise.resolve();
     this.#locked = now;
     this.#syncNotifications();
+    this.#deps.lockChanged?.(now);
     return now ? this.#lock() : Promise.resolve();
   }
 
@@ -138,6 +142,7 @@ export class Lifecycle {
     if (now === this.#locked) return;
     this.#locked = now;
     this.#syncNotifications();
+    this.#deps.lockChanged?.(now);
   }
 
   // suspend: the machine is going to sleep (PrepareForSleep(true) or

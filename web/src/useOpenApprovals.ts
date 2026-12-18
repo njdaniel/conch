@@ -25,6 +25,7 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import * as api from './api';
 import type { ApprovalV1 } from './schema/approval';
+import { publishDecisions } from './state/unread';
 
 export const openApprovalsEveryMs = 4000;
 
@@ -98,6 +99,9 @@ function republish() {
 const listeners = new Set<() => void>();
 
 function emit() {
+  // For the desktop app's inbox row of this server (issue #3037): the count
+  // only, never which approvals.
+  publishDecisions(snapshot === null ? null : waitingForDecision(snapshot).length);
   for (const listener of [...listeners]) listener();
 }
 

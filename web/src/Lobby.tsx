@@ -33,6 +33,7 @@ import type { ChannelV0 } from './schema/channel';
 import { StageHost } from './stage';
 import type { ChannelsState } from './state/channels';
 import { connectionLabel, type ConnectionState } from './state/connection';
+import { publishUnread } from './state/unread';
 import type { Phase } from './voice/connection';
 import { KeyboardShortcutsEntry } from './Settings';
 import { YourServers } from './YourServers';
@@ -269,6 +270,15 @@ export function Lobby({
   const browser = platform.name === 'browser';
   let totalUnread = 0;
   for (const count of unread.values()) totalUnread += count;
+  // For the desktop app's inbox row of this server (issue #3037): whether
+  // anything is unread, not what.
+  const anyUnread = totalUnread > 0;
+  useEffect(() => {
+    publishUnread('channels', anyUnread);
+  }, [anyUnread]);
+  useEffect(() => () => {
+    publishUnread('channels', null);
+  }, []);
   // Refresh availability when the connection returns, including after a server rollback.
   const health = useServerHealth(connection === 'connected');
   const [desktopAppDismissed, setDesktopAppDismissed] = useState(

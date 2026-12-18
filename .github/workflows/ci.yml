@@ -1760,15 +1760,15 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ci-apt/desktop-smoke
-          key: ci-apt-xvfb-gnome-keyring-dbus-x11-utils-playwright-chromium-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ steps.image.outputs.version }}-${{ hashFiles('desktop/package-lock.json') }}
+          key: ci-apt-xvfb-gnome-keyring-dbus-x11-utils-libnotify4-playwright-chromium-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ steps.image.outputs.version }}-${{ hashFiles('desktop/package-lock.json') }}
           restore-keys: |
-            ci-apt-xvfb-gnome-keyring-dbus-x11-utils-playwright-chromium-${{ runner.os }}-${{ steps.image.outputs.os }}-
+            ci-apt-xvfb-gnome-keyring-dbus-x11-utils-libnotify4-playwright-chromium-${{ runner.os }}-${{ steps.image.outputs.os }}-
 
       # gnome-keyring gives the persistence smoke test (#2077) a real, isolated
       # Secret Service on a private bus; without it that spec skips.
       # scripts/ci-apt.sh retries a fetch error (#2342).
       - name: virtual display and keyring
-        run: ./scripts/ci-apt.sh --cache ~/.cache/ci-apt/desktop-smoke install --no-install-recommends xvfb gnome-keyring dbus x11-utils
+        run: ./scripts/ci-apt.sh --cache ~/.cache/ci-apt/desktop-smoke install --no-install-recommends xvfb gnome-keyring dbus x11-utils libnotify4
 
       # The browser build must not change because the desktop shell exists:
       # web/dist is hashed before and after the desktop build, and holds no

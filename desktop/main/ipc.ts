@@ -428,9 +428,9 @@ function parseSettingsChange(args: readonly unknown[]): readonly unknown[] | nul
   const [change] = args;
   if (args.length !== 1 || !isRecord(change)) return null;
   const keys = Object.keys(change);
-  if (keys.length === 0 || !keys.every((key) => key === 'closeToTray' || key === 'launchAtLogin' || key === 'trayConfirmed' || key === 'serverRailExpanded' || key === 'checkForUpdates' || key === 'checkOtherServers')) return null;
-  const { closeToTray, launchAtLogin, trayConfirmed, serverRailExpanded, checkForUpdates, checkOtherServers } = change;
-  if ([closeToTray, launchAtLogin, trayConfirmed, serverRailExpanded, checkForUpdates, checkOtherServers].some((value) => value !== undefined && typeof value !== 'boolean')) return null;
+  if (keys.length === 0 || !keys.every((key) => key === 'closeToTray' || key === 'launchAtLogin' || key === 'trayConfirmed' || key === 'serverRailExpanded' || key === 'checkForUpdates' || key === 'checkOtherServers' || key === 'notifyOtherServers')) return null;
+  const { closeToTray, launchAtLogin, trayConfirmed, serverRailExpanded, checkForUpdates, checkOtherServers, notifyOtherServers } = change;
+  if ([closeToTray, launchAtLogin, trayConfirmed, serverRailExpanded, checkForUpdates, checkOtherServers, notifyOtherServers].some((value) => value !== undefined && typeof value !== 'boolean')) return null;
   return [{
     ...(closeToTray === undefined ? {} : { closeToTray }),
     ...(launchAtLogin === undefined ? {} : { launchAtLogin }),
@@ -438,6 +438,7 @@ function parseSettingsChange(args: readonly unknown[]): readonly unknown[] | nul
     ...(serverRailExpanded === undefined ? {} : { serverRailExpanded }),
     ...(checkForUpdates === undefined ? {} : { checkForUpdates }),
     ...(checkOtherServers === undefined ? {} : { checkOtherServers }),
+    ...(notifyOtherServers === undefined ? {} : { notifyOtherServers }),
   }];
 }
 
