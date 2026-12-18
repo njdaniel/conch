@@ -1,10 +1,10 @@
 # ADR-025: Passkeys as a second factor and a sign-in method
 
-- **Status:** Proposed, revision 6 (2026-12-17). Nick signs off on the PR and accepts the ADR by merging it. Nothing here is accepted before that.
+- **Status:** Accepted by Nick on 2026-12-17, at revision 6 (in session: "accept ADR-025, use the in-repo verifier"). He chose decision 6's in-repo verifier over `go-webauthn`, and with the ADR accepts the recommended answers it records to the design's questions Q1–Q16 and the residual risks it lists.
 - **Date:** 2026-12-17
 - **Decider:** Nick (Tier-H)
 - **Proposal:** [#3035](https://github.com/njdaniel/conch/issues/3035), recommendation R6 of the Fluxer competitive analysis. Design: `docs/design/passkeys.md` (PR #3057, `design/3035-passkeys`), whose §12 lists the questions Q1–Q16 this ADR records the recommended answers to. Nick's answers replace any he decides differently.
-- **Security review:** revision 1 got CHANGES REQUESTED (`security-reviewer` on #3057 and #3058). The re-review of revision 2 resolved all but one must-fix (R1, the password-change and sign-out rule) and added notes N1–N6. Revision 3 adopts them; the design's §14 maps every finding. A re-review is due before acceptance.
+- **Security review:** revision 1 got CHANGES REQUESTED (`security-reviewer` on #3057 and #3058). Re-reviews followed at each revision; revisions 4 and 5 were approved, and revision 6 folds in the final review's one-clause precisions T1–T4, which it said needed no further round, and the reset-keeps-its-own-passkey change the revision 5 review offered as a safe optional softening. The design's §14 maps every finding.
 - **Amends:**
   - [ADR-009](ADR-009-guests-and-open-joining.md) item 5, "No WebAuthn dependency … Passkeys/OIDC are deferred": passkeys are no longer deferred. Item 6: an operator's second factor is TOTP or a passkey. The "No WebAuthn dependency" clause stands (decision 6).
   - [ADR-012](ADR-012-optional-operator-totp.md) items 1, 2, 4 and 5 and its desktop, phone and step-up amendments: wherever they say "authenticator", "TOTP" or "a current code" as the operator's second factor, read "a second factor: a TOTP code or a passkey" (decisions 2 and 3). `CONCHD_OPERATOR_TOTP` keeps its name and values.
