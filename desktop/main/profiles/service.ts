@@ -335,6 +335,11 @@ export class ProfilesService {
   // (ADR-012): a switch away from it needs the person's confirmation, and
   // then ends it at the server (issue #2724).
   #windowOnly: Activation | null = null;
+  // The activation whose sign-in is a guest's that a sign-in step of this run
+  // minted, with that credential's digest (issue #3047). A guest's sign-in is
+  // never kept, so a switch away from it ends it at its own origin, as
+  // sign-out and quit do. A pasted one (#notMinted) is never recorded here.
+  #guest: { readonly activation: Activation; readonly digest: string } | null = null;
   // The activation generation whose kept or held sign-in was skipped because
   // its server (/healthz or whoami) did not answer in time.
   #unreachable: number | null = null;
@@ -1695,7 +1700,7 @@ export class ProfilesService {
   }
 
   // windowOnlyOperator: whether the sign-in in force is an operator's for this
-  // window only (ADR-012), which a switch ends.
+  // window only (ADR-012), which a switch ends (as it ends a guest's).
   windowOnlyOperator(): boolean {
     const current = this.#switcher.current;
     return current !== null && this.#windowOnly === current && current.token() !== null;
@@ -1708,6 +1713,11 @@ export class ProfilesService {
   // server, after the sockets close and before the requests are aborted (as
   // sign-out does), best effort and bounded (issue #2724). It is not held
   // across the switch: that would change ADR-012.
+  // A guest's sign-in this run minted is kept nowhere either: a switch away
+  // ends it the same way, without asking, since no one can use it once its
+  // window is gone (issue #3047). A member's or operator's kept sign-in, one
+  // held in memory, and a pasted credential are never ended by a switch. A
+  // revocation not confirmed is owed to the profile left, as sign-out's is.
   async switchTo(id: string | null, options: Partial<ProfileSwitchOptions> = {}): Promise<boolean | ProfileSwitchRefusal> {
     const { store } = this.#deps;
     if (store.corrupt) return false;
@@ -1717,7 +1727,7 @@ export class ProfilesService {
     if (leaving !== null && options.endOperatorSignIn !== true) return 'operator-window-only';
     this.#stopRestoreRetry();
     this.#setNotice(null);
-    const ending: { revoke: Promise<'ended' | 'unconfirmed' | 'unsent'> | null } = { revoke: null };
+    const ending: { revoke: Promise<'ended' | 'unconfirmed' | 'unsent'> | null; kind: 'window-only operator' | 'guest'; left: string | null } = { revoke: null, kind: 'window-only operator', left: null };
     const report = await this.#switcher.switchTo(profile, {
       reason: 'switch',
       // Decided when the old window is torn down, not when the switch was
@@ -1727,6 +1737,19 @@ export class ProfilesService {
       afterSockets: (old: Activation) => {
         if (this.#windowOnly === old && old.token() !== null) ending.revoke = old.signOut();
         if (this.#windowOnly === old) this.#windowOnly = null;
+        const guest = this.#guest;
+        if (guest?.activation !== old) return;
+        this.#guest = null;
+        // Still that guest's credential, minted here and kept nowhere (a later
+        // sign-in in the window would have cleared the record; these checks
+        // hold anyway).
+        const token = old.token();
+        const id = old.profileId;
+        if (ending.revoke !== null || token === null || id === null || digestOf(token) !== guest.digest) return;
+        if (this.#notMinted.has(guest.digest) || this.#mayHoldNow(id, token) || this.#held.get(id) === token) return;
+        ending.revoke = old.signOut();
+        ending.kind = 'guest';
+        ending.left = id;
       },
     });
     this.#noteReport(report);
@@ -1735,7 +1758,9 @@ export class ProfilesService {
       const sent = await within(ending.revoke, this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
       const revoked: 'ended' | 'unconfirmed' | 'unsent' = sent.done ? sent.value : 'unconfirmed';
       // One fixed line, from the closed revocation vocabulary.
-      this.#deps.log(`conch-desktop: a window-only operator sign-in was ended by a switch: ${revoked}`, { ring: true });
+      if (ending.kind === 'guest') this.#deps.log(`conch-desktop: a guest sign-in was ended by a switch: ${revoked}`, { ring: true });
+      else this.#deps.log(`conch-desktop: a window-only operator sign-in was ended by a switch: ${revoked}`, { ring: true });
+      if (ending.left !== null && revoked !== 'ended') this.#owe(ending.left, revoked === 'unsent' ? 'revocation-unsent' : 'revocation-unconfirmed');
     }
     return true;
   }
@@ -1878,10 +1903,16 @@ export class ProfilesService {
     // A sign-in in this window replaces whatever was in force: what it is
     // decides below. A background restore has nothing left to do.
     if (this.#windowOnly === current) this.#windowOnly = null;
+    if (this.#guest?.activation === current) this.#guest = null;
     if (this.#retrying?.activation === current) this.#stopRestoreRetry();
     // A guest is not an account of the server's people: nothing binds to it,
-    // and nothing is kept.
-    if (account.guest) return true;
+    // and nothing is kept. One this run minted, still in force, is ended by a
+    // switch away (issue #3047); a pasted one is not.
+    if (account.guest) {
+      const digest = signedInWith === null ? null : digestOf(signedInWith);
+      if (digest !== null && current.token() === signedInWith && !this.#notMinted.has(digest)) this.#guest = { activation: current, digest };
+      return true;
+    }
     const bound = await store.bind(id, { id: account.id, name: account.name } satisfies Principal).catch(() => null);
     if (bound === null || !bound.ok) {
       const reason = bound === null ? 'not saved' : bound.reason;
