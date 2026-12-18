@@ -440,6 +440,53 @@ describe('leaving a guest’s sign-in (issue #3047)', () => {
     noSecret(s, 'tok-a', 'tok-guest');
   });
 
+  // The race in ipc.ts's bound() (PR #3108's security review): a guest's
+  // sign-in on profile A is recorded only once B is in force, so signedIn
+  // sees B's window and B's credential. The checks at the switch (and, for a
+  // pasted credential, at signedIn as well) keep B's credential from being
+  // taken for the guest's: leaving B never revokes it.
+  it.each<[string, Parameters<typeof setup>[0], (s: Setup) => Promise<void>]>([
+    // Caught by the switch's #mayHoldNow check.
+    ['a member’s sign-in kept in the vault this run', {}, async (s) => {
+      s.server(ORIGIN_B).account = MEMBER;
+      expect(await s.service.signedIn(MEMBER)).toBe(true);
+      expect(s.vault.secrets.size).toBe(1);
+    }],
+    // Caught by the switch's #held check.
+    ['a member’s sign-in held in memory (no protected storage)', { classification: { kind: 'sessionOnly', reason: 'insecure-backend' } }, async (s) => {
+      s.server(ORIGIN_B).account = MEMBER;
+      expect(await s.service.signedIn(MEMBER)).toBe(true);
+      expect(s.vault.secrets.size).toBe(0);
+    }],
+    // #notMinted, checked both at signedIn and at the switch.
+    ['a pasted operator credential, for this window only', {}, async (s) => {
+      s.active().account = WINDOW_OPERATOR;
+      expect(await s.service.keptCredential()).toBe(true);
+    }],
+    ['a pasted member credential, kept', {}, async (s) => {
+      s.active().account = MEMBER;
+      expect(await s.service.keptCredential()).toBe(true);
+      expect(s.vault.secrets.size).toBe(1);
+    }],
+  ])('a guest’s sign-in recorded while B holds %s never revokes B’s on the switch away', async (_name, options, signIn) => {
+    const s = await setup(options);
+    const a = await s.add(ORIGIN_A);
+    const b = await s.add(ORIGIN_B);
+    await s.service.switchTo(a);
+    expect(await s.service.switchTo(b)).toBe(true);
+    const window = s.active();
+    window.held = 'tok-b';
+    await signIn(s);
+    // The guest's sign-in on A lands now, with B in force.
+    expect(await s.service.signedIn(GUEST)).toBe(true);
+    expect(await s.service.switchTo(a, { endOperatorSignIn: true })).toBe(true);
+    expect(s.active().profileId).toBe(a);
+    expect(window.signedOut).toBe(false);
+    expect(s.revoked).toEqual([]);
+    expect(guestLines(s)).toEqual([]);
+    noSecret(s, 'tok-b');
+  });
+
   it.each<[string, () => Promise<Revoked>, Revoked]>([
     ['never answers (unreachable)', () => new Promise<Revoked>(() => undefined), 'unconfirmed'],
     ['is not confirmed', () => Promise.resolve('unconfirmed'), 'unconfirmed'],
