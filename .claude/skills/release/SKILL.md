@@ -93,7 +93,14 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
    nothing is changed), and runs `scripts/release-version-check.sh`. Running
    it again changes nothing. Then edit the section by hand: the summary and
    upgrade notes above the subsections (as in alpha.24), related bullets
-   grouped, and the breaking changes step 1 asks for. A desktop release build (`CONCH_RELEASE_VERSION`, #1596) checks the bundled
+   grouped, and the breaking changes step 1 asks for. Features behind a flag
+   follow the [feature-flag policy](../../../docs/design/feature-flags.md) §7:
+   the notes describe only what is on by default or documented for operators,
+   and record each flag introduced for operators, each default changed and
+   each flag removed (a removed `conchd` flag stops a server that still
+   passes it, so say so in the upgrade notes). A release never turns an
+   experimental feature on, and nothing switched off in a release relaxes
+   the preconditions above. A desktop release build (`CONCH_RELEASE_VERSION`, #1596) checks the bundled
    `conch-voice --version` against the tag and fails on a mismatch, and
    `make check` fails while the voice version and the newest CHANGELOG release
    disagree (#2344): alpha.24's PR missed the bump until it was fixed by hand.
