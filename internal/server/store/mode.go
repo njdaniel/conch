@@ -530,11 +530,12 @@ func (s *Store) IssuePasswordOnlyOperatorSession(ctx context.Context, in LoginIs
 }
 
 // RecordPasswordOnlyOperatorRecentAuth is RecordOperatorRecentAuth without a
-// code, for an operator where password-only is allowed, enrolled or not
-// (issue #3093: an operator proves themself as a member does). It re-checks
+// code, for an operator with no confirmed authenticator where password-only
+// is allowed (an enrolled operator gives the code; issue #3093). It re-checks
 // everything RecordRecentAuth does and, in the same transaction, the stored
-// flag (operatorsAsMembersTx): otherwise it is ErrSecondFactorRequired and
-// writes nothing, so a store that says required still needs the code.
+// flag and the enrolment (passwordOnlyOperatorTx): otherwise it is
+// ErrSecondFactorRequired and writes nothing, so a store that says required
+// still needs the code.
 func (s *Store) RecordPasswordOnlyOperatorRecentAuth(ctx context.Context, in LoginIssue, credentialID int64, now time.Time) (time.Time, error) {
 	return s.recordRecentAuth(ctx, in, credentialID, RoleOperator, nil, now)
 }

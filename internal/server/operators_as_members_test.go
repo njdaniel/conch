@@ -567,3 +567,38 @@ func TestRecentAuthClassUnderBothSettings(t *testing.T) {
 		})
 	}
 }
+
+// Enrolling through a host setup token (conchd operator setup) ends the
+// operator's password-minted sign-ins too (PR #3137 security review): on an
+// optional server they are renewable member credentials, and a phished one
+// must not outlive the authenticator. Script credentials stay; the notice
+// and the audit row say what happened.
+func TestOperatorEnrolsThroughSetupTokenEndsSignIns(t *testing.T) {
+	f := newModeFixture(t, normalOptional)
+	old := optionalLogin(t, f, nil, "", false).Token
+	_, script := mustCredential(t, f.authFixture, f.root.ID, nil)
+
+	setup := f.redeemSetup(t, f.hostSetupToken(t, f.root.ID))
+	secret := f.enroll(t, setup.Token)
+	if rec := f.confirm(t, setup.Token, f.code(secret)); rec.Code != http.StatusNoContent {
+		t.Fatalf("confirm = %d %s", rec.Code, rec.Body)
+	}
+	f.nextStep()
+	if got := f.status(t, old); got != http.StatusUnauthorized {
+		t.Errorf("the password-only sign-in after a host enrolment = %d, want 401", got)
+	}
+	if got := f.status(t, script); got != http.StatusOK {
+		t.Errorf("a script credential after the enrolment = %d, want 200", got)
+	}
+	rows := auditRows(t, f.authFixture, store.AuditTOTPEnrolled)
+	if len(rows) != 1 || !strings.Contains(rows[0].Detail, "sign_ins_revoked=1") {
+		t.Errorf("totp_enrolled rows = %+v", rows)
+	}
+	notices, err := f.srv.store.ListAccountNotices(context.Background(), f.root.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(notices, func(n schema.AccountNoticeV1) bool { return n.Kind == schema.AccountNoticeKindTwoFactorEnrolled }) {
+		t.Errorf("notices = %+v, want two_factor_enrolled", notices)
+	}
+}

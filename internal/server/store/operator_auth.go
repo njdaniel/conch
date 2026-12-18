@@ -343,8 +343,8 @@ func insertOperatorSessionTx(ctx context.Context, tx execer, principalID int64, 
 // BeginTOTPEnrollment records sealed as principalID's pending second factor,
 // replacing one already pending, on the credential the request came with.
 // Only an operator on a live setup credential, or on a full sign-in session
-// with a standing recent-auth proof, enrols (setupCallerTx: ErrSetupOnHost
-// or ErrReauthRequired otherwise, review F7); one whose second factor is
+// where password-only is allowed (its confirmation carries the password),
+// enrols (setupCallerTx: ErrSetupOnHost otherwise, review F7); one whose second factor is
 // confirmed is ErrTOTPAlreadyEnrolled. Nothing is audited: the enrolment
 // counts once a code confirms it.
 func (s *Store) BeginTOTPEnrollment(ctx context.Context, principalID, credentialID int64, sealed []byte, now time.Time) error {
@@ -451,18 +451,21 @@ const enrolledRevokedReason = "two-factor enrolled"
 
 // ConfirmTOTP makes principalID's pending second factor its confirmed one,
 // in one IMMEDIATE transaction: an operator on a live setup credential, or
-// on a full sign-in session with a standing recent-auth proof
-// (setupCallerTx: ErrSetupOnHost or ErrReauthRequired otherwise), with an
-// enrolment pending (ErrTOTPNotEnrolled) and none confirmed
+// on a full sign-in session where password-only is allowed
+// (setupCallerTx: ErrSetupOnHost otherwise) whose request carries the
+// current password (in.Login, re-checked here; ErrPasswordRequired without
+// it), with an enrolment pending (ErrTOTPNotEnrolled) and none confirmed
 // (ErrTOTPAlreadyEnrolled), and a code of the pending secret
 // (ErrSecondFactorWrong otherwise, writing nothing). The code's step is
 // recorded, so it cannot sign in afterwards, and totp_enrolled is audited.
 // When the operator has a password too and confirmed on a setup credential,
 // setup is complete and the setup credential is revoked in the same
 // transaction: the operator now signs in with both factors. A full session
-// that confirmed stays signed in, and every other sign-in of the operator
-// (signInSessionSQL; script credentials stay) is revoked in the same
-// transaction, audited credential_revoked with reason "two-factor enrolled".
+// that confirmed stays signed in. On either path every other sign-in of the
+// operator (signInSessionSQL; script credentials stay) is revoked in the
+// same transaction, audited credential_revoked with reason "two-factor
+// enrolled", and the two_factor_enrolled notice is written when the
+// session was a full one or a sign-in was ended.
 func (s *Store) ConfirmTOTP(ctx context.Context, actor string, in TOTPConfirmation, now time.Time) (TOTPConfirmed, error) {
 	now = now.Truncate(time.Millisecond)
 	var (
@@ -517,16 +520,23 @@ func (s *Store) ConfirmTOTP(ctx context.Context, actor string, in TOTPConfirmati
 			return fmt.Errorf("store: confirm totp: %w", err)
 		}
 		detail := fmt.Sprintf("credential=%d", in.CredentialID)
-		if scope == schema.CredentialScopeFull {
-			// Enrolling from Settings ends the operator's other sign-ins,
-			// all made with the password alone, and keeps the one that
-			// confirmed (ADR-012 amendment "Operators sign in like
-			// members", item 3). Script credentials stay.
-			if out.Revoked, err = revokeCredentialsWhereTx(ctx, tx, actor, in.PrincipalID, in.CredentialID, signInSessionSQL,
-				enrolledRevokedReason, SessionEndedByRevocation, now, &runs); err != nil {
-				return err
-			}
-			detail += fmt.Sprintf(" sign_ins_revoked=%d", len(out.Revoked))
+		// Every enrolment, from Settings or through a host setup token, ends
+		// the operator's other sign-ins, all made with the password alone,
+		// and keeps the one that confirmed (ADR-012 amendment "Operators
+		// sign in like members", item 3; PR #3137 security review). A setup
+		// credential is not a sign-in session, so the confirming one is not
+		// matched here; endSetupCredentialTx below ends it. Script
+		// credentials stay.
+		if out.Revoked, err = revokeCredentialsWhereTx(ctx, tx, actor, in.PrincipalID, in.CredentialID, signInSessionSQL,
+			enrolledRevokedReason, SessionEndedByRevocation, now, &runs); err != nil {
+			return err
+		}
+		detail += fmt.Sprintf(" sign_ins_revoked=%d", len(out.Revoked))
+		// The notice tells the operator their other sign-ins ended. A
+		// host's first setup, which ended none, writes none: the operator
+		// is the one finishing it, and a notice on every new account
+		// would be noise.
+		if scope == schema.CredentialScopeFull || len(out.Revoked) > 0 {
 			if _, err := tx.ExecContext(ctx,
 				"INSERT INTO account_notices (principal_id, kind, by_name, at) VALUES (?, ?, '', ?)",
 				in.PrincipalID, string(schema.AccountNoticeKindTwoFactorEnrolled), now.UnixMilli()); err != nil {
