@@ -4088,6 +4088,58 @@ describe('a superseded sign-out asks its server first (issue #3114)', () => {
     for (const line of s.log) expect(line).not.toContain('tok-a');
     expect(JSON.stringify(s.service.view())).not.toContain('tok-a');
   });
+
+  // Issue #3116: the /healthz question may outlast the sign-out's revoke
+  // bound. A credential not sent by then is reported unsent (owed as
+  // revocation-unsent), never unconfirmed; a late answer off the allowlist
+  // sends nothing, and a late allowlisted one still sends, with a second
+  // fixed line. One sent in time whose revoke does not answer is unconfirmed.
+  const LATE = 'log: conch-desktop: a signed-out sign-in was sent once its server answered late: ended';
+  it.each<[string, 'slow health' | 'slow revoke', 'v1.0.0' | 'v2.0.0', 'unconfirmed' | 'unsent', readonly (readonly [string, string])[], readonly string[]]>([
+    ['a slow /healthz answer off the allowlist', 'slow health', 'v2.0.0', 'unsent', [], [BARRED]],
+    ['a slow /healthz answer on the allowlist', 'slow health', 'v1.0.0', 'unsent', [[ORIGIN_A, 'tok-a']], [LATE]],
+    ['a prompt allowlisted answer, its revoke unanswered', 'slow revoke', 'v1.0.0', 'unconfirmed', [[ORIGIN_A, 'tok-a']], []],
+  ])('%s: the outcome says whether anything was sent', async (_name, slow, version, outcome, revoked, lines) => {
+    // The next /healthz question to A's server, once armed, answers late.
+    let arm = false;
+    const s = await setup({
+      healthBoundMs: 1_000,
+      revokeBoundMs: 20,
+      health: (origin) => {
+        if (origin !== ORIGIN_A || !arm) return Promise.resolve<HealthResult>({ kind: 'answered', version: 'v1.0.0' });
+        arm = false;
+        if (slow === 'slow revoke') return Promise.resolve<HealthResult>({ kind: 'answered', version });
+        return new Promise<HealthResult>((resolve) => { setTimeout(() => { resolve({ kind: 'answered', version }); }, 80); });
+      },
+      revoke: () => (slow === 'slow revoke' ? new Promise<'ended'>(() => undefined) : Promise.resolve('ended')),
+    });
+    const a = await addAndSwitch(s, ORIGIN_A);
+    const window = s.active();
+    window.held = 'tok-a';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    const b = await s.service.add(ORIGIN_B);
+    if (!b.ok) throw new Error('add failed');
+    let open: () => void = () => undefined;
+    const held = new Promise<void>((r) => { open = r; });
+    s.hooks.media('slow-share', () => held);
+    const ahead = s.service.switchTo(b.id);
+    await new Promise((r) => setTimeout(r, 10));
+    const signingOut = s.service.signOut();
+    arm = true;
+    open();
+    const [done, signedOut] = await Promise.all([ahead, signingOut]);
+    expect(done).toBe(true);
+    expect(signedOut).toBe(outcome);
+    // A, started again by the sign-out, shows it.
+    expect(s.active().profileId).toBe(a);
+    expect(s.service.view().notice).toBe(outcome === 'unsent' ? 'revocation-unsent' : 'revocation-unconfirmed');
+    if (slow === 'slow health') expect(s.revoked).toEqual([]);
+    await new Promise((r) => setTimeout(r, 160));
+    expect(s.revoked).toEqual(revoked);
+    expect(s.log.filter((l) => l.includes('signed-out sign-in'))).toEqual(lines);
+    for (const line of s.log) expect(line).not.toContain('tok-a');
+    expect(JSON.stringify(s.service.view())).not.toContain('tok-a');
+  });
 });
 
 // Issue #3033: the vault residuals after #3002, #3012 and #3019.

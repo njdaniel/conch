@@ -1104,3 +1104,88 @@ describe('restoring a kept sign-in when the server did not answer at the switch'
     await s.service.close();
   });
 });
+
+// Issue #3116: the switch a remove() or a superseded sign-out queues tears
+// down whatever window is in force when its turn comes, which may be
+// another profile's (B): a switch queued ahead of it opened B, and B signed
+// in meanwhile. B's window is left as any switch leaves it (endLeft): a
+// guest's sign-in is ended, and so is a window-only operator's; a member's
+// kept or held sign-in and a pasted credential never are.
+describe('another profile’s window torn down by a remove or a superseded sign-out (issue #3116)', () => {
+  const operatorLine = 'log: conch-desktop: a window-only operator sign-in was ended by a switch: ended';
+  const guestLine = 'log: conch-desktop: a guest sign-in was ended by a switch: ended';
+  type By = 'remove(A)' | 'a superseded sign-out of A';
+  type Holds = 'a guest’s' | 'a window-only operator’s' | 'a member’s kept' | 'a member’s held in memory' | 'a pasted guest’s';
+  const signIn: Record<Holds, (s: Setup) => Promise<void>> = {
+    'a guest’s': async (s) => {
+      expect(await s.service.signedIn(GUEST)).toBe(true);
+    },
+    'a window-only operator’s': async (s) => {
+      s.server(ORIGIN_B).account = WINDOW_OPERATOR;
+      expect(await s.service.signedIn(WINDOW_OPERATOR)).toBe(true);
+      expect(s.service.windowOnlyOperator()).toBe(true);
+    },
+    'a member’s kept': async (s) => {
+      s.server(ORIGIN_B).account = MEMBER;
+      expect(await s.service.signedIn(MEMBER)).toBe(true);
+    },
+    'a member’s held in memory': async (s) => {
+      s.server(ORIGIN_B).account = MEMBER;
+      expect(await s.service.signedIn(MEMBER)).toBe(true);
+    },
+    'a pasted guest’s': async (s) => {
+      s.active().account = GUEST;
+      expect(await s.service.keptCredential()).toBe(true);
+    },
+  };
+  it.each<[By, Holds, { readonly ended: boolean; readonly lines: readonly string[] }]>([
+    ['remove(A)', 'a guest’s', { ended: true, lines: [guestLine] }],
+    ['remove(A)', 'a window-only operator’s', { ended: true, lines: [operatorLine] }],
+    ['remove(A)', 'a member’s kept', { ended: false, lines: [] }],
+    ['remove(A)', 'a member’s held in memory', { ended: false, lines: [] }],
+    ['remove(A)', 'a pasted guest’s', { ended: false, lines: [] }],
+    ['a superseded sign-out of A', 'a guest’s', { ended: true, lines: [guestLine] }],
+    ['a superseded sign-out of A', 'a window-only operator’s', { ended: true, lines: [operatorLine] }],
+    ['a superseded sign-out of A', 'a member’s kept', { ended: false, lines: [] }],
+    ['a superseded sign-out of A', 'a member’s held in memory', { ended: false, lines: [] }],
+    ['a superseded sign-out of A', 'a pasted guest’s', { ended: false, lines: [] }],
+  ])('%s, B holding %s sign-in', async (by, holds, expected) => {
+    const s = await setup(holds === 'a member’s held in memory' ? { classification: { kind: 'sessionOnly', reason: 'insecure-backend' } } : {});
+    const a = await s.add(ORIGIN_A);
+    const b = await s.add(ORIGIN_B);
+    await s.service.switchTo(a);
+    s.active().held = 'tok-a';
+    s.server(ORIGIN_A).account = MEMBER;
+    expect(await s.service.signedIn(MEMBER)).toBe(true);
+    // Each switch from here waits at a media hook until it is let go.
+    const gates: (() => void)[] = [];
+    s.hooks.media('slow-share', () => new Promise<void>((resolve) => { gates.push(resolve); }));
+    // The switch to B is queued first; the remove's or sign-out's behind it,
+    // asked while A is still the window in force.
+    const switching = s.service.switchTo(b);
+    const behind = by === 'remove(A)' ? s.service.remove(a) : s.service.signOut();
+    await vi.waitFor(() => {
+      expect(gates).toHaveLength(1);
+    });
+    gates[0]?.();
+    expect(await switching).toBe(true);
+    await vi.waitFor(() => {
+      expect(gates).toHaveLength(2);
+    });
+    // B signs in before the queued teardown reaches its window.
+    const window = s.active();
+    expect(window.profileId).toBe(b);
+    window.held = 'tok-b';
+    await signIn[holds](s);
+    gates[1]?.();
+    await behind;
+    await settle();
+    expect(window.signedOut).toBe(expected.ended);
+    expect(s.log.filter((line) => line.includes('was ended by a switch'))).toEqual(expected.lines);
+    // Nothing of B's goes through revokeStored: one ended goes through B's
+    // own window's sign-out, at B's origin.
+    expect(s.revoked.filter(([, token]) => token === 'tok-b')).toEqual([]);
+    expect(s.service.windowOnlyOperator()).toBe(false);
+    noSecret(s, 'tok-a', 'tok-b');
+  });
+});
