@@ -1,0 +1,15 @@
+{
+  "challenge": "conch_chal_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "credential": {
+    "id": "SDkPS53VdUHNpQjN_m5R8FVA54dnO3HP8fY198XQqgs",
+    "rawId": "SDkPS53VdUHNpQjN_m5R8FVA54dnO3HP8fY198XQqgs",
+    "type": "public-key",
+    "response": {
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoianVta2ZCNWxSeDRUajRxSXozVzh1V0hCN1A1a3VwQjd5Y1NhMkdhcjBCTSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6MzY2MzMiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MBAAAAAg",
+      "signature": "MEQCICjBLX0_Yi775ucBnb2dVHWdRERppbmiDRPtQi1UNtzFAiA-9z8Jq9JAa0U1KHKYqs8Z58L9yiZoU_3LOGYGOe9jRA"
+    },
+    "authenticatorAttachment": "cross-platform",
+    "clientExtensionResults": {}
+  }
+}

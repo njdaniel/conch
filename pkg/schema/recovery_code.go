@@ -26,11 +26,20 @@ type RecoveryCodeStatusV1 struct {
 
 // RedeemRecoveryCodeRequestV1 resets a password without signing in.
 // Operators must supply TOTP from their enrolled authenticator.
+//
+// SecondFactors lists the second factors the client can complete, as on
+// LoginRequestV1 (ADR-025 decision 9, design §8.4 N3). Only after a
+// correct code for an operator who has a usable passkey, and only when it
+// lists "passkey", does the server answer a passkey step: a
+// BeginPasskeyResponseV1 whose ceremony is bound to the pending reset,
+// completed with FinishRecoveryCodeResetRequestV1. Every other case keeps
+// today's answers, so omitting it changes nothing.
 type RedeemRecoveryCodeRequestV1 struct {
-	Name     string `json:"name"`
-	Code     string `json:"code"`
-	Password string `json:"password"`
-	TOTP     string `json:"totp,omitempty"`
+	Name          string         `json:"name"`
+	Code          string         `json:"code"`
+	Password      string         `json:"password"`
+	TOTP          string         `json:"totp,omitempty"`
+	SecondFactors []SecondFactor `json:"second_factors,omitempty"`
 }
 
 // ValidRecoveryCode identifies the canonical encoding of a generated recovery code.
@@ -45,5 +54,6 @@ func ValidRecoveryCode(code string) bool {
 
 func (r RedeemRecoveryCodeRequestV1) ValidFactor() bool {
 	return validateLoginName(r.Name) == nil && ValidRecoveryCode(r.Code) &&
-		(r.TOTP == "" || ValidateTOTPCode(r.TOTP) == nil)
+		(r.TOTP == "" || ValidateTOTPCode(r.TOTP) == nil) &&
+		validateSecondFactors(r.SecondFactors) == nil
 }
