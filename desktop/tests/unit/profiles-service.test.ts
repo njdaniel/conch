@@ -2600,6 +2600,8 @@ describe('keeping a sign-in across restarts', () => {
     expect(await s.service.signedIn(KEPT_OPERATOR, undefined, 'requested')).toEqual({ keepFailure: 'ended' });
     expect(s.active().signedOut).toBe(true);
     finishPut();
+    // The delete follows the write's own answer (issue #3096).
+    await new Promise((resolve) => setTimeout(resolve, 10));
     expect(await vault.get(id)).toEqual({ kind: 'absent' });
   });
 
@@ -4489,19 +4491,27 @@ describe('a Keep write overtaken by a switch (issue #3023)', () => {
     expect(next.active().token()).toBe('tok-old');
   });
 
-  // E3b: the keyring is back and the entry is readable; the write fails, so
-  // the entry still holds the earlier run's sign-in when it is deleted. It
-  // is ended at its own origin, or the profile shows revocation-unsent.
-  const outcomes: readonly (readonly [string, Parameters<typeof setup>[0], string | null])[] = [
-    ['revoked at its own origin', {}, null],
-    ['the revocation could not be sent: the person is told', { revoke: () => Promise.resolve('unsent') }, 'revocation-unsent'],
+  // E3b: the keyring is back and the entry is readable. A write that stores
+  // replaces the earlier run's sign-in, which #put ends at its own origin
+  // (or the profile shows revocation-unsent), and the overtaken branch
+  // deletes this run's. A write that answers within the bound without
+  // storing (the vault's failed leaves the entry intact, as does a rejected
+  // one) wrote nothing: the profile stays on #unread and the entry this run
+  // never read stays, unsent nothing (issue #3096; before it, failed took the
+  // profile off #unread and the entry was read and deleted).
+  const outcomes: readonly (readonly [string, Parameters<typeof setup>[0], () => Put, string | null, [string, string][], string | null])[] = [
+    ['the write stores: revoked at its own origin', {}, () => Promise.resolve({ kind: 'stored' }), null, [[ORIGIN_A, 'tok-old']], null],
+    ['the write stores, the revocation could not be sent: the person is told', { revoke: () => Promise.resolve('unsent') }, () => Promise.resolve({ kind: 'stored' }), null, [[ORIGIN_A, 'tok-old']], 'revocation-unsent'],
+    ['the write answers failed: the unread entry stays', {}, () => Promise.resolve({ kind: 'failed' }), 'tok-old', [], null],
+    ['the write is rejected: the unread entry stays', {}, () => Promise.reject(new Error('write failed')), 'tok-old', [], null],
   ];
-  it.each(outcomes)('with a readable older entry: %s', async (_name, options, notice) => {
+  it.each(outcomes)('with a readable older entry, %s', async (_name, options, answer, entry, revoked, notice) => {
     const { s, a } = await unreadEntry(options);
     s.vault.classification = { kind: 'protected' };
-    await overtakenKeep(s, () => Promise.reject(new Error('write failed')));
-    expect(s.vault.secrets.has(a)).toBe(false);
-    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-old']]);
+    // A write that stores runs the real put, so the entry holds tok-new.
+    await overtakenKeep(s, (write) => answer().then((r) => (r.kind === 'stored' ? write() : r)));
+    expect(s.vault.secrets.get(a) ?? null).toBe(entry);
+    expect(s.revoked).toEqual(revoked);
     noToken(s.log);
     expect(await s.service.switchTo(a)).toBe(true);
     expect(s.active().token()).toBe('tok-new');
@@ -4541,30 +4551,8 @@ describe('a Keep write overtaken by a switch (issue #3023)', () => {
     noToken(s.log);
   });
 
-  // PR #3094's review, ruling 1, pinned as it is today (a follow-up will
-  // change it): a write cut off at the vault bound answers failed, which
-  // takes the profile off #unread because it may still land. Overtaken by a
-  // switch, its entry is then read and deleted behind it; when the write
-  // stores nothing after all, the earlier run's sign-in is deleted unsent,
-  // and the person is told.
-  it('a keep write cut off at the vault bound, overtaken: the entry is deleted and reported unsent', async () => {
-    const { s, a } = await unreadEntry({ vaultBoundMs: 40 });
-    const held = holdTurn(s, () => Promise.resolve({ kind: 'temporarilyUnavailable' }));
-    const keeping = s.service.setKeep(true);
-    await tick(5);
-    expect(await s.service.switchTo(null)).toBe(true);
-    await keeping;
-    // Cut off: nothing has reached the entry yet.
-    expect(s.vault.secrets.get(a)).toBe('tok-old');
-    held.open();
-    await tick(150);
-    expect(s.vault.secrets.has(a)).toBe(false);
-    expect(s.revoked).toEqual([]);
-    expect(await s.service.switchTo(a)).toBe(true);
-    expect(s.active().token()).toBe('tok-new');
-    expect(s.service.view().notice).toBe('revocation-unsent');
-    noToken(s.log);
-  });
+  // PR #3094's review, ruling 1 (a write cut off at the vault bound) is
+  // issue #3096: see 'a cut-off Keep write follows its own answer' below.
 
   // PR #3094's review, follow-up 5: the decline's own delete fails; the
   // delete that follows the keep write takes the entry out.
@@ -4626,6 +4614,280 @@ describe('a Keep write overtaken by a switch (issue #3023)', () => {
     expect(s.vault.secrets.has(a)).toBe(false);
     expect(s.revoked).toEqual([]);
     expect(s.service.view().notice).toBe('revocation-unsent');
+    noToken(s.log);
+  });
+});
+
+// Issue #3096 (PR #3094's security review, ruling 1 and follow-ups 3, 4 and
+// 6): a Keep write cut off at the vault bound and overtaken by a switch
+// deletes the earlier entry only if its own late answer says it stored;
+// #dropUnkept's unawaited branch owes revocation-unconfirmed; quit during
+// the overtaken path ends the held sign-in; and the log names the cause.
+describe('a cut-off Keep write follows its own answer (issue #3096)', () => {
+  type Setup = Awaited<ReturnType<typeof setup>>;
+  type Put = ReturnType<FakeVault['put']>;
+  const tick = (ms = 10): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+  const TOKENS = ['tok-old', 'tok-new', 'tok-op', 'tok-later'];
+  // An operator of the account the profile is bound to (ADA).
+  const ADA_OPERATOR = { ...ADA, lasting: false, operator: 'kept' } satisfies Account;
+  const noToken = (lines: readonly string[]): void => {
+    for (const line of lines) for (const token of TOKENS) expect(line).not.toContain(token);
+  };
+
+  // An earlier run kept tok-old. This run starts during a keyring outage, so
+  // the entry is unread, and signs in as tok-new, held in memory, unkept.
+  async function unreadEntry(options: Parameters<typeof setup>[0] = {}): Promise<{ readonly s: Setup; readonly a: string }> {
+    const first = await setup();
+    const a = await addAndSwitch(first, ORIGIN_A);
+    first.active().held = 'tok-old';
+    expect(await first.service.signedIn(ADA)).toBe(true);
+    first.vault.classification = { kind: 'temporarilyUnavailable' };
+    const s = await setup({ ...options, vault: first.vault, files: first.files.text ?? undefined });
+    s.active().held = 'tok-new';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    await tick();
+    expect(s.vault.secrets.get(a)).toBe('tok-old');
+    return { s, a };
+  }
+
+  // An earlier run kept tok-old; this run could not decrypt it at start (so
+  // it is read, not unread) and now can. revoke answers per call, in order.
+  async function readEntry(revokes: readonly ('ended' | 'unconfirmed')[]): Promise<{ readonly s: Setup; readonly a: string }> {
+    const first = await setup();
+    const a = await addAndSwitch(first, ORIGIN_A);
+    first.active().held = 'tok-old';
+    expect(await first.service.signedIn(ADA)).toBe(true);
+    first.vault.unusable.add(a);
+    let calls = 0;
+    const revoke = (): Promise<'ended' | 'unconfirmed'> => Promise.resolve(revokes[Math.min(calls++, revokes.length - 1)] ?? 'ended');
+    const s = await setup({ vault: first.vault, files: first.files.text ?? undefined, revoke });
+    expect(s.active().token()).toBeNull();
+    s.vault.unusable.delete(a);
+    return { s, a };
+  }
+
+  // Holds every write until open (not in the profile's turn); answer says
+  // what each does then.
+  function holdWrites(s: Setup, answer: (write: () => Put) => Put): { readonly open: () => void } {
+    const realPut = s.vault.put.bind(s.vault);
+    let open = (): void => undefined;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    s.vault.put = (id, secret) => gate.then(() => answer(() => realPut(id, secret)));
+    return { open: () => { open(); } };
+  }
+
+  // Ticks Keep with the write held past the vault bound (40 ms), switches
+  // away, and lets setKeep return: the write was cut off.
+  async function cutOff(s: Setup, answer: (write: () => Put) => Put): Promise<{ readonly open: () => void }> {
+    const held = holdWrites(s, answer);
+    const keeping = s.service.setKeep(true);
+    await tick(5);
+    expect(await s.service.switchTo(null)).toBe(true);
+    await keeping;
+    return held;
+  }
+
+  // The write's late answer decides. Stored: the entry is this run's and
+  // comes out; tok-old, which it replaced after #put's bound, is reported
+  // unsent (#3002). Stored nothing: the earlier run's entry stays, nothing
+  // is reported, and the next start restores it. Never answered before
+  // quit: nothing is deleted or reported. Quit ends this run's sign-in,
+  // which main chose not to keep, in every case.
+  const late: readonly (readonly [string, boolean, ((write: () => Put) => Put) | null, string | null, string | null, boolean])[] = [
+    ['lands later and stores', true, (write) => write(), null, 'revocation-unsent', false],
+    ['lands later storing nothing (keyring out)', false, () => Promise.resolve({ kind: 'temporarilyUnavailable' }), 'tok-old', null, true],
+    ['lands later failed, keyring back', true, () => Promise.resolve({ kind: 'failed' }), 'tok-old', null, true],
+    ['never lands before quit', false, null, 'tok-old', null, false],
+  ];
+  it.each(late)('a cut-off write that %s', async (_name, keyringBack, answer, entry, notice, restoresOld) => {
+    const { s, a } = await unreadEntry({ vaultBoundMs: 40 });
+    if (keyringBack) s.vault.classification = { kind: 'protected' };
+    const held = await cutOff(s, answer ?? (() => new Promise<never>(() => undefined)));
+    // Cut off: nothing has reached the entry yet, and nothing is deleted.
+    expect(s.vault.secrets.get(a)).toBe('tok-old');
+    if (answer !== null) held.open();
+    await tick(150);
+    expect(s.vault.secrets.get(a) ?? null).toBe(entry);
+    expect(s.revoked).toEqual([]);
+    expect(await s.service.switchTo(a)).toBe(true);
+    expect(s.active().token()).toBe('tok-new');
+    expect(s.service.view().notice).toBe(notice);
+    // tok-new is in the window again: quit signs it out there.
+    const window = s.active();
+    await s.service.close();
+    expect(window.signedOut).toBe(true);
+    noToken(s.log);
+    if (!restoresOld) return;
+    s.vault.classification = { kind: 'protected' };
+    const next = await setup({ vault: s.vault, files: s.files.text ?? undefined });
+    expect(next.active().token()).toBe('tok-old');
+  });
+
+  // An operator's kept sign-in whose seal is cut off at the bound: the
+  // credential is ended either way, and the delete follows the seal's own
+  // answer. Stored nothing: the earlier run's unread entry stays, and
+  // nothing is sent. Stored: the entry comes out, read first, so the seal's
+  // own credential (already ended by its window) is revoked once more, at
+  // its own origin.
+  const operatorSeal: readonly (readonly [string, (write: () => Put) => Put, string | null, [string, string][]])[] = [
+    ['lands later storing nothing: the unread entry stays', () => Promise.resolve({ kind: 'temporarilyUnavailable' }), 'tok-old', []],
+    ['lands later and stores: the entry comes out', (write) => write(), null, [[ORIGIN_A, 'tok-op']]],
+  ];
+  it.each(operatorSeal)('an operator seal cut off at the bound that %s', async (_name, answer, entry, revoked) => {
+    const { s, a } = await unreadEntry({ vaultBoundMs: 40 });
+    // The keyring is back for the classification; the entry is still unread.
+    s.vault.classification = { kind: 'protected' };
+    await s.service.retry();
+    expect(await s.service.operatorKeepAvailable()).toBe(true);
+    const held = holdWrites(s, answer);
+    s.active().held = 'tok-op';
+    const signing = s.service.signedIn(ADA_OPERATOR, undefined, 'requested');
+    await tick(80);
+    expect(s.vault.secrets.get(a)).toBe('tok-old');
+    held.open();
+    expect(await signing).toEqual({ keepFailure: 'ended' });
+    await tick(150);
+    expect(s.vault.secrets.get(a) ?? null).toBe(entry);
+    expect(s.revoked).toEqual(revoked);
+    noToken(s.log);
+  });
+
+  // A later write kept on the profile while the cut-off write (a member's
+  // Keep, overtaken by a switch, or an operator's seal) is still out: that
+  // later write owns the entry, so the delete that follows the first
+  // write's answer is not issued, and what the later one stored stays. Every
+  // write is held until both are out; the first stores nothing, the later
+  // one stores.
+  const laterOwner: readonly (readonly [string, (s: Setup) => Promise<void>, string])[] = [
+    ['a member’s overtaken Keep, then Keep ticked again back in its window', async (s) => {
+      const id = s.active().spec.profile?.id ?? null;
+      const keeping = s.service.setKeep(true);
+      await tick(5);
+      expect(await s.service.switchTo(null)).toBe(true);
+      await keeping;
+      expect(await s.service.switchTo(id)).toBe(true);
+      expect(s.active().token()).toBe('tok-new');
+      await s.service.setKeep(true);
+    }, 'tok-new'],
+    ['an operator’s seal, then a member’s sign-in with Keep', async (s) => {
+      await s.service.retry();
+      expect(await s.service.operatorKeepAvailable()).toBe(true);
+      s.active().held = 'tok-op';
+      expect(await s.service.signedIn(ADA_OPERATOR, undefined, 'requested')).toEqual({ keepFailure: 'ended' });
+      await s.service.setKeep(true);
+      s.active().held = 'tok-later';
+      expect(await s.service.signedIn(ADA)).toBe(true);
+    }, 'tok-later'],
+  ];
+  it.each(laterOwner)('the cut-off write of %s: the later write keeps the entry', async (_name, act, kept) => {
+    const { s, a } = await unreadEntry({ vaultBoundMs: 40 });
+    s.vault.classification = { kind: 'protected' };
+    let writes = 0;
+    const held = holdWrites(s, (write) => (writes++ === 0 ? Promise.resolve({ kind: 'failed' }) : write()));
+    await act(s);
+    held.open();
+    await tick(150);
+    expect(s.vault.secrets.get(a)).toBe(kept);
+    noToken(s.log);
+  });
+
+  // Each caller of dropUnkept that does not wait for its report: a revoke
+  // of the entry's credential that is not confirmed ended shows
+  // revocation-unconfirmed on the profile, as a write-over's does (#3033).
+  const callers: readonly (readonly [string, (s: Setup) => Promise<void>])[] = [
+    ['keep turned off while the sign-in is in the window (setKeep)', async (s) => {
+      const held = holdWrites(s, () => Promise.resolve({ kind: 'failed' }));
+      s.active().held = 'tok-new';
+      const signing = s.service.signedIn(ADA);
+      await tick();
+      await s.service.setKeep(false);
+      held.open();
+      await signing;
+    }],
+    ['keep turned off while the sign-in is held in memory (setKeep)', async (s) => {
+      s.vault.put = () => Promise.resolve({ kind: 'failed' });
+      s.active().held = 'tok-new';
+      expect(await s.service.signedIn(ADA)).toBe(true);
+      await s.service.setKeep(false);
+    }],
+    ['a sign-in not kept, as declined before it (keepInMemory)', async (s) => {
+      await s.service.setKeep(false);
+      s.active().held = 'tok-new';
+      expect(await s.service.signedIn(ADA)).toBe(true);
+    }],
+    ['an operator seal that failed (saveOperator)', async (s) => {
+      expect(await s.service.operatorKeepAvailable()).toBe(true);
+      s.vault.put = () => Promise.resolve({ kind: 'failed' });
+      s.active().held = 'tok-op';
+      expect(await s.service.signedIn(ADA_OPERATOR, undefined, 'requested')).toEqual({ keepFailure: 'ended' });
+    }],
+  ];
+  it.each(callers)('an unconfirmed revoke of the entry: %s', async (_name, act) => {
+    const { s, a } = await readEntry(['unconfirmed']);
+    await act(s);
+    await tick(50);
+    expect(s.revoked).toContainEqual([ORIGIN_A, 'tok-old']);
+    expect(s.vault.secrets.has(a)).toBe(false);
+    expect(s.service.view().notice).toBe('revocation-unconfirmed');
+    noToken(s.log);
+  });
+
+  // The overtaken branch (a switch): the earlier entry survived a decline
+  // whose delete failed, and is read again behind the keep write. A revoke
+  // not confirmed ended owes revocation-unconfirmed; an entry that cannot be
+  // read again is reported unsent, and the log says a switch, not that
+  // keeping was turned off.
+  const overtaken: readonly (readonly [string, boolean, string, string])[] = [
+    ['an unconfirmed revoke', true, 'revocation-unconfirmed', 'log: conch-desktop: a replaced saved sign-in was not confirmed ended at its server'],
+    ['an entry that cannot be read again', false, 'revocation-unsent', 'log: conch-desktop: a saved sign-in that could not be read again was deleted when the window was switched before keeping it finished, without telling the server'],
+  ];
+  it.each(overtaken)('a Keep write overtaken by a switch, with %s', async (_name, keyring, notice, line) => {
+    const { s, a } = await readEntry(['ended', 'unconfirmed']);
+    s.vault.removeFails = true;
+    await s.service.setKeep(false);
+    s.active().held = 'tok-new';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    await tick();
+    expect(s.vault.secrets.get(a)).toBe('tok-old');
+    s.vault.removeFails = false;
+    if (!keyring) s.vault.classification = { kind: 'temporarilyUnavailable' };
+    const held = holdWrites(s, () => Promise.resolve({ kind: keyring ? 'failed' : 'temporarilyUnavailable' }));
+    const keeping = s.service.setKeep(true);
+    await tick();
+    expect(await s.service.switchTo(null)).toBe(true);
+    held.open();
+    await keeping;
+    await tick(50);
+    expect(s.vault.secrets.has(a)).toBe(false);
+    expect(s.log).toContain(line);
+    expect(s.log.filter((l) => l.includes('when keeping was turned off'))).toEqual([]);
+    expect(await s.service.switchTo(a)).toBe(true);
+    expect(s.service.view().notice).toBe(notice);
+    noToken(s.log);
+  });
+
+  // Quit during the overtaken path ends the held sign-in, whose entry main
+  // is deleting or will delete once the write answers: never neither.
+  const quits: readonly (readonly [string, (s: Setup) => Promise<void>])[] = [
+    ['its delete still out', async (s) => {
+      s.vault.removeHangs = true;
+      const held = holdWrites(s, (write) => write());
+      const keeping = s.service.setKeep(true);
+      await tick();
+      expect(await s.service.switchTo(null)).toBe(true);
+      held.open();
+      await keeping;
+    }],
+    ['the cut-off write still out', async (s) => {
+      await cutOff(s, (write) => write());
+    }],
+  ];
+  it.each(quits)('quit with %s ends the held sign-in', async (_name, act) => {
+    const { s } = await unreadEntry({ vaultBoundMs: 40 });
+    s.vault.classification = { kind: 'protected' };
+    await act(s);
+    await s.service.close();
+    expect(s.revoked).toContainEqual([ORIGIN_A, 'tok-new']);
     noToken(s.log);
   });
 });

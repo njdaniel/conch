@@ -248,6 +248,16 @@ function owing(outcome: 'none' | 'ended' | 'unconfirmed' | 'unsent', owed: 'revo
 // #3109). Otherwise the revocation's outcome.
 type SavedEnd = 'none' | 'own' | 'sealed' | 'barred' | 'withheld' | 'ended' | 'unconfirmed' | 'unsent';
 
+// What #put answers (issue #3096): the write's answer within the vault bound
+// (failed when cut off), and landed, its own answer whenever it comes: true
+// only if it stored.
+type Written = PutResult & { readonly landed: Promise<boolean> };
+
+// Why dropUnkept deletes an entry, for its log lines (issue #3096): keeping
+// turned off (an explicit decline), a switch that overtook a Keep write, or a
+// sign-in the storage default or a failed seal did not keep.
+type DropCause = 'decline' | 'switch' | 'unkept';
+
 // The digest main may keep of a credential (issue #3002): SHA-256, one way,
 // to tell whether an entry it cannot read again holds one it knows. Never
 // logged, and never the credential itself.
@@ -305,9 +315,10 @@ export class ProfilesService {
   // in memory) leaves it alone when not keeping was only the storage
   // default, and the next start with protected storage restores it. An
   // explicit decline (the keep choice turned off) still deletes it. A read
-  // that reaches the entry, a write of this run (one that stored, or failed
-  // and may still land) and a delete take the profile off: from then on an
-  // entry this run did not choose to keep comes out, as ever.
+  // that reaches the entry, a write of this run (one that stored, or was cut
+  // off at the bound and may still land, until its own answer says it stored
+  // nothing: #parked, issue #3096) and a delete take the profile off: from
+  // then on an entry this run did not choose to keep comes out, as ever.
   readonly #unread = new Set<string>();
   // Counts, by profile, the writes and deletes this run has issued. A read
   // marks its profile unread only if none was issued after it: an answer
@@ -317,6 +328,12 @@ export class ProfilesService {
   // write overtaken by a switch leaves the entry to a later write, which
   // owns it; a later delete does not, so it is not counted (PR #3094).
   readonly #writesIssued = new Map<string, number>();
+  // Profiles on #unread when a write of this run was issued, by that write's
+  // epoch (issue #3096). A write cut off at the vault bound takes the profile
+  // off #unread, as it may still land; if its own answer then says it stored
+  // nothing, the entry is what it was, and the profile goes back on #unread,
+  // while no other write or delete was issued since.
+  readonly #parked = new Map<string, number>();
   // What this run last knew each profile's entry to hold (issue #3002): the
   // digest of the credential a read found there or a write of this run
   // stored, or null when a read found it empty or a delete removed it, with
@@ -822,10 +839,12 @@ export class ProfilesService {
   // profile even if another was made active meanwhile (issue #3002).
   // Otherwise it never holds up the sign-in or the choice: an entry that
   // cannot be read again and is not known to hold only this run's own
-  // credential is reported unsent when the read answers (issue #3002), any
-  // other outcome only logged. Resolves true when the entry is gone or was
-  // left alone.
-  async #dropUnkept(id: string, declined: boolean): Promise<boolean> {
+  // credential is reported unsent when the read answers (issue #3002), and
+  // one revoked but not confirmed ended is reported unconfirmed (issue
+  // #3096). Resolves true when the entry is gone or was left alone. cause
+  // says why (DropCause); only 'decline' is an explicit decline.
+  async #dropUnkept(id: string, cause: DropCause): Promise<boolean> {
+    const declined = cause === 'decline';
     if (!declined && this.#unread.has(id) && !this.#signedOut.has(id)) {
       this.#deps.log('conch-desktop: a saved sign-in this run could not read was left for the next start', { ring: true });
       return true;
@@ -838,10 +857,13 @@ export class ProfilesService {
     this.#signedOut.add(id);
     const purged = this.#purge(id);
     if (saved === null) return purged;
-    const reported = saved.then((end) => this.#reportSaved(end, unread, 'decline'));
+    const reported = saved.then((end) => this.#reportSaved(end, unread, cause));
     if (!declined || !unread) {
+      // Not ended, whatever the cause: the person is told, as for a
+      // write-over (issue #3096, as #3033 did for #reportReplaced). owe never
+      // downgrades unsent.
       void reported.then((result) => {
-        if (result === 'unsent') this.#owe(id, 'revocation-unsent');
+        if (result !== 'ended') this.#owe(id, result === 'unsent' ? 'revocation-unsent' : 'revocation-unconfirmed');
       });
       return purged;
     }
@@ -905,8 +927,10 @@ export class ProfilesService {
   // person is told. unread (this run never read it) only picks the log line.
   // An entry known to hold only what the caller ends ('own') is 'ended',
   // with a log line, so a sign-out of the window's own kept sign-in is not
-  // reported unsent for it.
-  #reportSaved(end: SavedEnd, unread: boolean, when: 'decline' | 'sign-out' | 'remove'): 'ended' | 'unconfirmed' | 'unsent' {
+  // reported unsent for it. when names the cause in the log line (issue
+  // #3096): a switch that overtook a Keep write, or a sign-in not kept, is
+  // not "keeping was turned off".
+  #reportSaved(end: SavedEnd, unread: boolean, when: DropCause | 'sign-out' | 'remove'): 'ended' | 'unconfirmed' | 'unsent' {
     if (end === 'none' || end === 'ended') return 'ended';
     if (end === 'unconfirmed' || end === 'unsent') {
       if (end === 'unsent') this.#deps.log('conch-desktop: a replaced saved sign-in could not be revoked at its server', { ring: true });
@@ -917,22 +941,23 @@ export class ProfilesService {
       this.#deps.log('conch-desktop: a saved sign-in was deleted without being read again', { ring: true });
       return 'ended';
     }
+    const why = {
+      decline: 'when keeping was turned off,',
+      switch: 'when the window was switched before keeping it finished,',
+      unkept: 'as the sign-in was not kept,',
+      'sign-out': 'at sign-out',
+      remove: 'with its profile',
+    }[when];
     // Read, then not sent (issue #3109): never "could not be read again".
     if (end === 'withheld') {
-      if (when === 'decline') this.#deps.log('conch-desktop: a saved sign-in was deleted when keeping was turned off, without telling the server, as its server was not confirmed on the allowlist', { ring: true });
-      else if (when === 'sign-out') this.#deps.log('conch-desktop: a saved sign-in was deleted at sign-out without telling the server, as its server was not confirmed on the allowlist', { ring: true });
-      else this.#deps.log('conch-desktop: a saved sign-in was deleted with its profile without telling the server, as its server was not confirmed on the allowlist', { ring: true });
+      this.#deps.log(`conch-desktop: a saved sign-in was deleted ${why} without telling the server, as its server was not confirmed on the allowlist`, { ring: true });
       return 'unsent';
     }
     if (!unread) {
-      if (when === 'decline') this.#deps.log('conch-desktop: a saved sign-in that could not be read again was deleted when keeping was turned off, without telling the server', { ring: true });
-      else if (when === 'sign-out') this.#deps.log('conch-desktop: a saved sign-in that could not be read again was deleted at sign-out without telling the server', { ring: true });
-      else this.#deps.log('conch-desktop: a saved sign-in that could not be read again was deleted with its profile without telling the server', { ring: true });
+      this.#deps.log(`conch-desktop: a saved sign-in that could not be read again was deleted ${why} without telling the server`, { ring: true });
       return 'unsent';
     }
-    if (when === 'decline') this.#deps.log('conch-desktop: a saved sign-in this run could not read was deleted when keeping was turned off, without telling the server', { ring: true });
-    else if (when === 'sign-out') this.#deps.log('conch-desktop: a saved sign-in this run could not read was deleted at sign-out without telling the server', { ring: true });
-    else this.#deps.log('conch-desktop: a saved sign-in this run could not read was deleted with its profile without telling the server', { ring: true });
+    this.#deps.log(`conch-desktop: a saved sign-in this run could not read was deleted ${why} without telling the server`, { ring: true });
     return 'unsent';
   }
 
@@ -2288,6 +2313,10 @@ export class ProfilesService {
     this.#unkept.delete(id);
     let notice: ProfileNotice = 'operator-window-only';
     let sealFailed = false;
+    // The seal's own answer whenever it comes (#put, issue #3096); null when
+    // no write was issued.
+    let landed: Promise<boolean> | null = null;
+    let writes = 0;
     if (keep === 'password' && account.operator === 'password') {
       notice = 'operator-keep-needs-totp';
     } else if (keep === 'unavailable') {
@@ -2297,6 +2326,11 @@ export class ProfilesService {
         notice = 'operator-keep-disabled';
       } else {
         const put = this.#storage.kind === 'protected' ? await this.#putOperator(current, id, token, marked, fence) : this.#storage;
+        if (put !== 'declined' && 'landed' in put) {
+          landed = put.landed;
+          // The count once this seal was issued: only a later write moves it.
+          writes = this.#writesIssued.get(id) ?? 0;
+        }
         if (put === 'declined') {
           // Keep was turned off while the marker was written: nothing is
           // kept, and the window keeps its own sign-in (the path below), as
@@ -2324,12 +2358,25 @@ export class ProfilesService {
     // read is an earlier sign-in's, not this one's: unless keeping was
     // turned off in this window, it stays (issue #2990), and so does whether
     // the profile may have one kept.
+    // The delete waits for the seal's own answer (issue #3096): one cut off
+    // at the bound that then stores nothing leaves an entry this run could
+    // not read unread again, and it stays. A later write of this run (a newer
+    // sign-in kept on the profile) owns the entry meanwhile: nothing is
+    // deleted behind it.
     const active = this.#switcher.current;
     const activeToken = active?.token() ?? null;
     if (active?.profileId !== id || activeToken === null || activeToken === token) {
       const declined = this.#declined === current;
-      if (declined || !this.#unread.has(id)) this.#noneKept.add(id);
-      void this.#dropUnkept(id, declined);
+      const drop = (): void => {
+        if (declined || !this.#unread.has(id)) this.#noneKept.add(id);
+        void this.#dropUnkept(id, declined ? 'decline' : 'unkept');
+      };
+      if (landed === null) drop();
+      else {
+        void landed.then(() => {
+          if ((this.#writesIssued.get(id) ?? 0) === writes) drop();
+        });
+      }
     }
     if (sealFailed) {
       const sameSignIn = active?.profileId === id && activeToken === token;
@@ -2356,16 +2403,17 @@ export class ProfilesService {
   // the sign-in reached main (fence), keep was not turned off, and
   // profiles.json no longer says member. Overtaken or unrecorded is failed
   // (the seal-failed path ends the credential); keep turned off is declined.
-  async #putOperator(current: Activation, id: string, token: string, marked: Promise<void>, fence: { readonly epoch: number; readonly signedOut: boolean }): Promise<PutResult | 'declined'> {
+  async #putOperator(current: Activation, id: string, token: string, marked: Promise<void>, fence: { readonly epoch: number; readonly signedOut: boolean }): Promise<Written | 'declined'> {
     await marked;
     if (this.#declined === current && this.#switcher.current === current && current.token() === token) return 'declined';
     const overtaken = this.#switcher.current !== current || current.token() !== token || this.#deps.store.get(id) === undefined ||
       this.#epochOf(id) !== fence.epoch || (!fence.signedOut && this.#signedOut.has(id));
-    if (overtaken) return { kind: 'failed' };
+    // Nothing written: settled false at once.
+    if (overtaken) return { kind: 'failed', landed: Promise.resolve(false) };
     if (this.#deps.store.signInKind(id) === 'member') {
       // An operator's credential is never kept beside a member's marker.
       this.#deps.log('conch-desktop: an operator sign-in was not kept, because its kind could not be recorded', { ring: true });
-      return { kind: 'failed' };
+      return { kind: 'failed', landed: Promise.resolve(false) };
     }
     return this.#put(id, token);
   }
@@ -2380,7 +2428,7 @@ export class ProfilesService {
     this.#held.set(id, token);
     this.#noneKept.delete(id);
     this.#unkept.add(id);
-    void this.#dropUnkept(id, declined);
+    void this.#dropUnkept(id, declined ? 'decline' : 'unkept');
   }
 
   // setKeep records the person's "Keep me signed in on this computer" choice
@@ -2446,12 +2494,23 @@ export class ProfilesService {
             // Otherwise the entry is read again and its credential ended at
             // its own origin, or the person is told (dropUnkept, endSaved),
             // except an entry this run could not read, which stays while
-            // the profile is still on #unread. A write the vault answered as
-            // storing nothing (a keyring outage) leaves it there. A write
-            // cut off at the vault bound answers failed, which takes the
-            // profile off #unread (it may still land), so that entry is
-            // deleted and the profile shows revocation-unsent.
-            await this.#dropUnkept(id, false);
+            // the profile is still on #unread. That is decided by the
+            // write's own answer (issue #3096): one cut off at the vault
+            // bound answered failed and took the profile off #unread, as it
+            // may still land, so the delete waits for it. Stored, the entry
+            // is this run's and comes out; stored nothing (an outage, or the
+            // vault's failed, which leaves the entry intact), the profile is
+            // back on #unread and an entry it could not read stays.
+            // A later write issued meanwhile owns the entry: nothing is
+            // deleted behind it. Quit meanwhile ends the held sign-in, which
+            // is marked unkept (close), so what the write stored comes out
+            // even then. setKeep waits one vault bound for it, so a write
+            // that never answers does not hold the choice up.
+            const dropped = put.landed.then(async () => {
+              if ((this.#writesIssued.get(id) ?? 0) !== issued) return;
+              await this.#dropUnkept(id, 'switch');
+            });
+            await within(dropped, this.#deps.vaultBoundMs ?? VAULT_BOUND_MS);
             return this.view();
           }
           if (put.kind === 'stored' && this.#held.get(id) === token) {
@@ -2479,10 +2538,10 @@ export class ProfilesService {
     // is told they will be asked to sign in next time (issue #2990).
     if (current.token() !== null && !this.#held.has(id)) {
       this.#noneKept.add(id);
-      await this.#dropUnkept(id, true);
+      await this.#dropUnkept(id, 'decline');
     } else if (this.#held.has(id)) {
       this.#unkept.add(id);
-      await this.#dropUnkept(id, true);
+      await this.#dropUnkept(id, 'decline');
     }
     return this.view();
   }
@@ -2515,10 +2574,15 @@ export class ProfilesService {
   // not be read (and is not known to hold only this run's own) was never
   // had. Either way the replaced sign-in may still be live and cannot be
   // ended from here, so the profile shows revocation-unsent.
-  async #put(id: string, token: string): Promise<PutResult | { readonly kind: 'failed' }> {
+  // Its result carries landed, the write's own answer whenever it comes
+  // (issue #3096): true only if it stored. A caller that would delete behind
+  // a write that answered failed waits for it: until then the profile is off
+  // #unread (the write may still land), and a write that stored nothing puts
+  // an unread profile back on it.
+  async #put(id: string, token: string): Promise<Written> {
     // The app is ending: nothing more is written (a Retry in flight would
     // otherwise keep a credential quit has revoked).
-    if (this.#closing) return { kind: 'failed' };
+    if (this.#closing) return { kind: 'failed', landed: Promise.resolve(false) };
     const profile = this.#deps.store.get(id);
     const bound = this.#deps.vaultBoundMs ?? VAULT_BOUND_MS;
     let settle: (didStore: boolean) => void = () => undefined;
@@ -2539,6 +2603,7 @@ export class ProfilesService {
     this.#writesIssued.set(id, (this.#writesIssued.get(id) ?? 0) + 1);
     const epoch = this.#epochOf(id);
     const written = digestOf(token);
+    if (this.#unread.has(id)) this.#parked.set(id, epoch);
     // Until its answer says otherwise, the entry may hold it (issue #3019).
     const marks = this.#mayHold.get(id) ?? new Map<string, { pending: number; stored: boolean }>();
     const mark = marks.get(written) ?? { pending: 0, stored: false };
@@ -2560,6 +2625,12 @@ export class ProfilesService {
       mark.pending--;
       if (didStore) this.#noteHolds(id, written, epoch);
       else if (!mark.stored && mark.pending === 0 && this.#mayHold.get(id)?.get(written) === mark) this.#mayHold.get(id)?.delete(written);
+      // Stored nothing (the vault's failed leaves the previous entry intact):
+      // an entry this run could not read is still unread (issue #3096).
+      if (this.#parked.get(id) === epoch) {
+        this.#parked.delete(id);
+        if (!didStore && this.#epochOf(id) === epoch) this.#unread.add(id);
+      }
       settle(didStore);
     });
     const r = await within(writing, bound);
@@ -2567,12 +2638,14 @@ export class ProfilesService {
       this.#vaultMarks++;
       this.#inVault.set(id, true);
     }
-    const result: PutResult | { readonly kind: 'failed' } = r.done ? r.value : { kind: 'failed' };
-    // Stored, or failed and possibly still landing: the entry may now be
-    // this run's, which an unkept choice deletes. A put refused for want of
-    // protection wrote nothing, so an unread entry stays unread.
-    if (result.kind === 'stored' || result.kind === 'failed') this.#unread.delete(id);
-    return result;
+    const result: PutResult = r.done ? r.value : { kind: 'failed' };
+    // Stored, or cut off at the bound and possibly still landing: the entry
+    // may now be this run's, which an unkept choice deletes, until the
+    // write's own answer says otherwise (above). A put that answered within
+    // the bound without storing (refused for want of protection, or failed)
+    // wrote nothing, so an unread entry stays unread.
+    if (result.kind === 'stored' || !r.done) this.#unread.delete(id);
+    return { ...result, landed };
   }
 
   // reportReplaced says what a write did to the sign-in it replaced, with
@@ -2716,7 +2789,8 @@ export class ProfilesService {
   // From the start of close() no vault write is issued (#closing), so a
   // Retry in flight cannot keep what is revoked here; a write issued before
   // it still counts as pending, and its credential as kept (and setKeep
-  // leaves what it stores in place, issue #3033). Best effort, and the
+  // leaves what it stores in place, issue #3033), unless main has marked
+  // that held sign-in unkept (issue #3096, below). Best effort, and the
   // wait is one revoke bound however many there are, so an unreachable or
   // unsupported server does not hold the quit. One fixed log line each,
   // never the credential.
@@ -2724,8 +2798,16 @@ export class ProfilesService {
     this.#stopRestoreRetry();
     const ending: Promise<'ended' | 'unconfirmed' | 'unsent'>[] = [];
     const ended = new Set<string>();
+    // A sign-in held in memory and marked unkept is one main chose not to
+    // keep, and whose entry it has deleted or is deleting (dropUnkept), or
+    // will delete once its write answers (issue #3096): it is ended even
+    // while the entry may still hold it. Otherwise a delete that lands after
+    // quit would leave it neither kept nor ended. One that the entry still
+    // holds after all is then ended there too: the next start asks for a
+    // sign-in.
+    const unkept = (id: string, token: string): boolean => this.#unkept.has(id) && this.#held.get(id) === token;
     const end = (id: string, token: string, revoke: () => Promise<'ended' | 'unconfirmed' | 'unsent'>): void => {
-      if (ended.has(token) || this.#mayHoldNow(id, token) || this.#notMinted.has(digestOf(token))) return;
+      if (ended.has(token) || (this.#mayHoldNow(id, token) && !unkept(id, token)) || this.#notMinted.has(digestOf(token))) return;
       ended.add(token);
       ending.push(Promise.resolve().then(revoke).catch(() => 'unsent' as const));
     };
