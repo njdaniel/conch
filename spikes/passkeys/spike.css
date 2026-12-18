@@ -1,0 +1,7 @@
+body { font-family: system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.4; }
+fieldset { margin: 1rem 0; }
+label { display: inline-block; margin: 0.25rem 1rem 0.25rem 0; }
+pre { background: #f4f4f4; padding: 1rem; overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
+dt { font-weight: bold; }
+dd { margin: 0 0 0.5rem 1rem; font-family: monospace; }
+#status.error { color: #a00; }
