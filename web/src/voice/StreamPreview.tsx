@@ -41,11 +41,15 @@ function useStillBurst(on: boolean): boolean {
   return on && burst;
 }
 
-export function StreamPreview({ client, principal, name, audio = false, preview, still = false, picture = false, disabled = false, compact = false, onWatch }: {
+export function StreamPreview({ client, principal, name, quality, audio = false, preview, still = false, picture = false, disabled = false, compact = false, onWatch }: {
   readonly client: PreviewClient;
   // Whose stream it is, as the panel names them.
   readonly principal: number;
   readonly name: string;
+  // What the sharer declared ("1080p · 30 fps"), or null: shown before
+  // watching, where nothing is received yet. Once watched, the readout says
+  // what arrives (issue #3127).
+  readonly quality: string | null;
   // Whether the tile advertises sound available after Watch stream.
   readonly audio?: boolean;
   // Whether this tile may preview now (the panel's plan), and whether as a
@@ -94,7 +98,7 @@ export function StreamPreview({ client, principal, name, audio = false, preview,
       {compact ? <LiveBadge /> : (
         <p className="share-title">
           <Glyph name="screen" />
-          <span className="share-words"><LivePublisher name={name} />{audio ? ' · with sound' : ''}</span>
+          <span className="share-words"><LivePublisher name={name} />{quality === null ? null : <> · {quality}</>}{audio ? ' · with sound' : ''}</span>
         </p>
       )}
       {frame}

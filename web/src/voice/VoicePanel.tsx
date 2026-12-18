@@ -586,6 +586,7 @@ export function VoicePanel({
             client={client}
             principal={stream.principal}
             name={name}
+            quality={quality}
             preview={previewing.has(stream.principal)}
             still={narrow}
             picture={state.previewPictures.has(stream.principal)}

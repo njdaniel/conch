@@ -520,6 +520,7 @@ export function NativeStreams({
               client={client}
               principal={stream.principal}
               name={name}
+              quality={qualityLabel(stream.quality)}
               audio={stream.sharingAudio}
               preview={previewing.has(stream.principal)}
               still={mode === 'still'}

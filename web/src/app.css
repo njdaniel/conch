@@ -6570,13 +6570,6 @@ button.link {
     white-space: nowrap;
   }
 
-  /* Keep the sound separator attached to the end of the requested quality
-     when the sound label moves to the next line. */
-  .watched-share .share-request {
-    max-width: 100%;
-    overflow-wrap: anywhere;
-  }
-
   .watched-share .share-detail-separator {
     white-space: pre;
   }
@@ -7676,11 +7669,6 @@ button.link {
 
   .call-grid.cols-1.rows-1 .watched-share .share-details {
     display: contents;
-  }
-
-  .call-grid.cols-1.rows-1 .watched-share .share-request {
-    grid-column: 1 / -1;
-    font-size: 0.75rem;
   }
 
   .call-grid.cols-1.rows-1 .watched-share .share-sound {
