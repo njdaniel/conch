@@ -60,7 +60,7 @@ That is right for a server that holds people's private conversations for months.
 
 | Choice | Reason |
 | --- | --- |
-| Make the authenticator optional per operator, on any server | Rejected: it weakens long-lived servers quietly, one operator at a time, and nobody using the server can tell. The mode is per server and shown to everyone. |
+| Make the authenticator optional per operator, on any server | Rejected: it weakens long-lived servers quietly, one operator at a time, and nobody using the server can tell. The mode is per server and shown to everyone. Reversed by [ADR-012's per-account amendment](ADR-012-optional-operator-totp.md#amendment-two-factor-is-each-operators-choice-unless-the-host-requires-it) (#3120). |
 | Let the operator token sign in to the browser | Rejected: a script credential has no expiry and no second factor, and the browser would have to store it. ADR-009 keeps script credentials out of browser sessions. |
 | Administer temporary servers from the CLI only, with the token | Works today, but every test of the browser then needs a second, member account. That is more tedious, not less. |
 | A QR code alone (#862) | Shortens enrolment but keeps one authenticator entry per throwaway server, and leaves the backups. Still worth doing for normal servers. |
