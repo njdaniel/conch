@@ -106,10 +106,13 @@ async function record(browser, base, profile, alg, attestation) {
 }
 
 // Whether Chromium accepts a .local RP ID. A .local deployment would serve
-// https with a certificate its machines trust; here a throwaway self-signed
-// certificate (openssl, in a temporary directory, deleted after) is
-// trusted by its SPKI pin, and conch.local resolves to 127.0.0.1. Over
-// plain http a .local origin is not a secure context at all.
+// https with a certificate its machines trust; here the server has a
+// throwaway self-signed certificate (openssl, in a temporary directory,
+// deleted after), only this probe's own browser contexts accept it
+// (Playwright's ignoreHTTPSErrors, per context; no browser-wide flag), and
+// conch.local resolves to 127.0.0.1. Chromium still treats the page as a
+// secure context and runs WebAuthn there, as the recorded result shows.
+// Over plain http a .local origin is not a secure context at all.
 async function dotLocal() {
   const { execFileSync } = require('node:child_process');
   const https = require('node:https');
@@ -120,8 +123,6 @@ async function dotLocal() {
     const cert = path.join(tmp, 'cert.pem');
     execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes',
       '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=conch.local', '-addext', 'subjectAltName=DNS:conch.local'], { stdio: 'ignore' });
-    const spkiDER = new (require('node:crypto').X509Certificate)(fs.readFileSync(cert)).publicKey.export({ type: 'spki', format: 'der' });
-    const pin = require('node:crypto').createHash('sha256').update(spkiDER).digest('base64');
     const server = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (req, res) => {
       const name = files[new URL(req.url, 'https://x').pathname];
       if (!name) {
@@ -135,12 +136,12 @@ async function dotLocal() {
     const origin = `https://conch.local:${server.address().port}`;
     const browser = await chromium.launch({
       headless: true,
-      args: ['--host-resolver-rules=MAP conch.local 127.0.0.1', `--ignore-certificate-errors-spki-list=${pin}`],
+      args: ['--host-resolver-rules=MAP conch.local 127.0.0.1'],
     });
     const results = [];
     try {
       for (const rpId of ['conch.local', 'local']) {
-        const context = await browser.newContext();
+        const context = await browser.newContext({ ignoreHTTPSErrors: true });
         const page = await context.newPage();
         const cdp = await context.newCDPSession(page);
         await page.goto(origin + '/');
