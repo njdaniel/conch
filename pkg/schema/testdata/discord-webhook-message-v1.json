@@ -1,0 +1,14 @@
+{
+  "id": "1204",
+  "type": 0,
+  "channel_id": "3",
+  "webhook_id": "5",
+  "content": "Deploy finished",
+  "embeds": [],
+  "timestamp": "2026-12-17T08:30:00.000Z",
+  "author": {
+    "id": "5",
+    "username": "grafana",
+    "bot": true
+  }
+}

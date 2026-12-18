@@ -1,0 +1,20 @@
+{
+  "content": "Deploy finished",
+  "embeds": [
+    {
+      "title": "build #42",
+      "description": "All checks passed.",
+      "url": "https://ci.example.test/builds/42",
+      "fields": [
+        {
+          "name": "branch",
+          "value": "main"
+        },
+        {
+          "name": "duration",
+          "value": "3m 12s"
+        }
+      ]
+    }
+  ]
+}

@@ -78,16 +78,37 @@ var errReservedPayload = &schema.Error{Code: "invalid_request", Message: "payloa
 func (s *Server) postMessage(
 	w http.ResponseWriter, r *http.Request, authorID int64, body string, payload *schema.Payload, version apiVersion, origin store.PostingOrigin,
 ) {
+	stored, ok := s.storeAndBroadcastMessage(w, r, authorID, body, payload, origin)
+	if !ok {
+		return
+	}
+	switch version {
+	case apiV2:
+		writeJSON(w, http.StatusCreated, schema.PostMessageResponseV2{Message: messageV2FromStore(stored)})
+	case apiV1:
+		writeJSON(w, http.StatusCreated, schema.PostMessageResponseV1{Message: messageV1FromStore(stored)})
+	default:
+		writeJSON(w, http.StatusCreated, schema.PostMessageResponse{Message: messageV0FromStore(stored)})
+	}
+}
+
+// storeAndBroadcastMessage is postMessage without the success answer: it
+// checks, stores and broadcasts the message and returns it, or writes the
+// refusal and returns false. A Discord- or Slack-format hook (issue #3036)
+// answers a stored message in its vendor's shape instead.
+func (s *Server) storeAndBroadcastMessage(
+	w http.ResponseWriter, r *http.Request, authorID int64, body string, payload *schema.Payload, origin store.PostingOrigin,
+) (store.Message, bool) {
 	ctx := r.Context()
 	// Membership is enforced here: a non-member gets the unknown-channel 404.
 	channel, ok := s.channelForCaller(w, r, r.PathValue("channel"), schema.CapabilityMessagesPost, schema.ChannelPermissionPost)
 	if !ok {
-		return
+		return store.Message{}, false
 	}
 
 	if serr := s.postingRefusal(ctx, channel, authorID, origin); serr != nil {
 		writeError(w, scopedPostStatus(serr.Code), serr.Code, serr.Message)
-		return
+		return store.Message{}, false
 	}
 
 	// Attaching a file publishes something only its uploader could read, so
@@ -101,32 +122,32 @@ func (s *Server) postMessage(
 	if payload != nil && payload.Schema == schema.FileAttachmentV1Name {
 		if _, verified := callerFrom(ctx); !verified {
 			writeError(w, http.StatusBadRequest, errFilesNeedAuth.Code, "attaching a file requires the uploader's own credential")
-			return
+			return store.Message{}, false
 		}
 	}
 	// And for an agent it takes the grant to upload, now (issue #1798): a
 	// file it put by while it held the grant is not its to publish after.
 	if serr := s.callerAttachRefusal(r, channel, payload); serr != nil {
 		writeError(w, scopedPostStatus(serr.Code), serr.Code, serr.Message)
-		return
+		return store.Message{}, false
 	}
 
 	if authorID <= 0 {
 		writeError(w, http.StatusBadRequest, "invalid_request", "author_id must be positive")
-		return
+		return store.Message{}, false
 	}
 	if strings.TrimSpace(body) == "" {
 		writeError(w, http.StatusBadRequest, "invalid_request", "body must not be empty")
-		return
+		return store.Message{}, false
 	}
 	author, err := s.store.PrincipalByID(ctx, authorID)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, http.StatusBadRequest, "author_not_found", "author not found")
-		return
+		return store.Message{}, false
 	} else if err != nil {
 		slog.ErrorContext(ctx, "messages: find author failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-		return
+		return store.Message{}, false
 	}
 
 	stored, err := s.store.InsertMessageV1(ctx, channel.ID, authorID, body, payload, origin)
@@ -134,29 +155,29 @@ func (s *Server) postMessage(
 		// Nothing was stored, and the answer is the same whichever file was
 		// at fault (issue #23).
 		writeError(w, http.StatusBadRequest, errInvalidFileAttachment.Code, errInvalidFileAttachment.Message)
-		return
+		return store.Message{}, false
 	}
 	if errors.Is(err, store.ErrReservedPayload) {
 		writeError(w, http.StatusBadRequest, errReservedPayload.Code, errReservedPayload.Message)
-		return
+		return store.Message{}, false
 	}
 	if errors.Is(err, store.ErrChannelAnnouncementOnly) {
 		writeError(w, http.StatusForbidden, errChannelAnnouncementOnly.Code, errChannelAnnouncementOnly.Message)
-		return
+		return store.Message{}, false
 	}
 	if errors.Is(err, store.ErrNotChannelMember) {
 		writeChannelNotFound(w)
-		return
+		return store.Message{}, false
 	}
 	if errors.Is(err, store.ErrChannelArchived) {
 		// The store's archived guard (issue #844): nothing was stored.
 		writeError(w, http.StatusConflict, errChannelArchived.Code, errChannelArchived.Message)
-		return
+		return store.Message{}, false
 	}
 	if err != nil {
 		slog.ErrorContext(ctx, "messages: insert failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
-		return
+		return store.Message{}, false
 	}
 	s.metrics.messagePosted(author.Kind)
 	messageV1 := messageV1FromStore(stored)
@@ -175,14 +196,7 @@ func (s *Server) postMessage(
 	s.broadcaster.BroadcastMessage(ctx, messageV0)
 	s.events.notifyReadState(channel.ID, authorID)
 	s.messageCommitted(channel.ID, stored.ID, authorID)
-	switch version {
-	case apiV2:
-		writeJSON(w, http.StatusCreated, schema.PostMessageResponseV2{Message: messageV2})
-	case apiV1:
-		writeJSON(w, http.StatusCreated, schema.PostMessageResponseV1{Message: messageV1})
-	default:
-		writeJSON(w, http.StatusCreated, schema.PostMessageResponse{Message: messageV0})
-	}
+	return stored, true
 }
 
 func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {

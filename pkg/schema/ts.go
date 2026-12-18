@@ -921,6 +921,9 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	"PermissionPreset":   TSTolerant,
 	"PermissionsWarning": TSTolerant,
 	"IssuedKind":         TSTolerant,
+	// A hook's body format (hook.go, issue #3036): a later vendor format,
+	// which a hook list shows by name.
+	"HookFormat": TSTolerant,
 	// The setup choice (permission.go, Permissions V2 B1): a later way a
 	// server began, which the page shows by name; it asks only on pending.
 	"SetupChoice": TSTolerant,

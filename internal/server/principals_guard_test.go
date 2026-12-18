@@ -169,7 +169,7 @@ var principalReads = []principalRead{
 	{"store/hide.go", "Store.HideTargets", 2, readOperatorOrMaker},
 	{"store/hide.go", "adminPrincipalsTx", 1, readOperatorOrMaker},
 	{"store/hide.go", "reportReservedNames", 1, readOperatorOrMaker},
-	{"store/hooks.go", "Store.CreateHookWithLabel", 1, readOwnOrInternal},
+	{"store/hooks.go", "Store.CreateHookWithFormat", 1, readOwnOrInternal},
 	{"store/hooks.go", "Store.ListHooks", 1, readOwnOrInternal},
 	{"store/hooks.go", "Store.RevokeHook", 1, readOwnOrInternal},
 	{"store/interventions.go", "Store.CreateIntervention", 1, readGated},
