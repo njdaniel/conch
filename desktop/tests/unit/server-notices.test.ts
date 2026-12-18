@@ -166,7 +166,7 @@ class FakeNotification implements NotificationLike {
   }
 }
 
-function notices(over: { labels?: Record<string, string>; current?: Record<string, BadgeCounts> } = {}) {
+function notices(over: { labels?: Record<string, string>; current?: Record<string, BadgeCounts>; redacted?: boolean } = {}) {
   FakeNotification.made = [];
   FakeNotification.supported = true;
   const clock = fakeClock();
@@ -182,6 +182,7 @@ function notices(over: { labels?: Record<string, string>; current?: Record<strin
     open: (id) => opened.push(id),
     now: clock.now,
     after: clock.after,
+    ...(over.redacted === undefined ? {} : { redacted: over.redacted }),
   });
   const shown = () => FakeNotification.made.filter((x) => x.shown);
   return { n, clock, opened, state, shown };
@@ -426,6 +427,20 @@ describe('ServerNotices: the lock (review of #3080)', () => {
     // A click on it still routes to its profile.
     r.shown()[1]?.click();
     expect(r.opened).toEqual(['a']);
+  });
+
+  it('at start-up, before the lock is observed, a notice is titled Conch (issue #3095)', () => {
+    // As app.ts makes it: the rules exist first and have already told the
+    // message notifications; the notices start from the rules' state.
+    const rules = new Lifecycle({
+      voice: { state: () => ({ status: 'idle' }), setMute: () => Promise.resolve({ ok: true }), leave: () => Promise.resolve(), setLockMuted: () => undefined },
+      companion: { end: () => Promise.resolve() },
+      notifications: { setLocked: () => undefined },
+      log: () => undefined,
+    });
+    const r = notices({ redacted: rules.locked || rules.lockObservation === 'unavailable' });
+    r.n.arrived('b', { unread: true, decisions: 0 });
+    expect(r.shown()[0]?.options).toEqual({ title: 'Conch', body: 'New messages', icon: '/app/favicon-32.png' });
   });
 
   it('on Windows, a lock read at resume with no event closes the notice', () => {
