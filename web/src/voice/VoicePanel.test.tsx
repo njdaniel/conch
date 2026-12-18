@@ -633,10 +633,11 @@ describe('the strip in voice', () => {
     ...presence,
     rooms: [{ participants: [{ principal_id: 7, can_publish: true, transmitting: false, joined_at: '2026-10-18T00:00:00Z' }] }],
   };
-  // The strip's elements, in order, excluding the out-of-flow silence icon.
+  // The strip's elements, in order, excluding the out-of-flow silence icon and the flag word.
   const shape = (voice: HTMLElement) =>
     Array.from(voice.querySelectorAll('.voice-bar, .voice-bar *'))
-      .filter((el) => el.closest('.voice-silence') === null)
+      // The flag line's word comes and goes with a mute, in the slot that stays.
+      .filter((el) => el.closest('.voice-silence, .flag') === null)
       .map((el) => `${el.tagName}.${el.getAttribute('class') ?? ''}`);
 
   // Issue #2202: the page's own chip arrives with a presence snapshot a moment
@@ -1057,7 +1058,10 @@ describe('what is sent, as the strip says it', () => {
     expect(flag.parentElement?.previousElementSibling?.classList.contains('who')).toBe(true);
     expect(chip.querySelector('.face .voice-silence')?.getAttribute('aria-hidden')).toBe('true');
     const own = within(voice).getByRole('listitem', { name: `Ana, ${word}` });
-    expect(own.querySelector('.flag-slot')).toBeNull();
+    // Their own line says it too, for the eye ("you · muted"); the named
+    // image is the badge beside the avatar, so the word is not a second one.
+    expect(own.querySelector('.flag-slot .flag')?.textContent).toBe(`you · ${word}`);
+    expect(own.querySelector('.flag-slot .flag')?.getAttribute('aria-hidden')).toBe('true');
     expect(within(own).getByRole('img', { name: word === 'muted' ? 'Muted' : 'Deafened' }).closest('.face')).not.toBeNull();
   });
 
@@ -1170,10 +1174,28 @@ describe('what is sent, as the strip says it', () => {
       expect(quiet.querySelector(':scope > .occupant > .occupant-name > .named > .who + .flag-slot')).not.toBeNull();
     });
 
-    it('keeps the viewer\'s own chip as it was while they speak', () => {
-      render(<Roster channel="c" roster={[occupant(3, true)]} people={people} viewer={3} viewerName="Ana" elsewhere={false} speaking={new Set([3])} volumes={new Map()} />);
-      expect(document.querySelector('.flag, .flag-slot')).toBeNull();
-      expect(document.querySelector('.state.speaking')).not.toBeNull();
+    // Issue #3124 (UI-talk-1): the viewer's own talking was a ring alone.
+    it.each([
+      ['speaking', new Set([3]), 'you · talking'],
+      ['quiet', new Set<number>(), null],
+    ] as const)('says the viewer\'s own chip, %s, as the word on the line under the name, none while quiet', (_what, speaking, word) => {
+      render(<Roster channel="c" roster={[occupant(3, false)]} people={people} viewer={3} viewerName="Ana" elsewhere={false} speaking={speaking} volumes={new Map()} />);
+      const flags = document.querySelectorAll('.flag');
+      expect(flags).toHaveLength(word === null ? 0 : 1);
+      expect(document.querySelector('.who + .flag-slot')).not.toBeNull();
+      expect(document.querySelector('.state.speaking') !== null).toBe(word !== null);
+      if (word === null) return;
+      expect(flags[0]?.textContent).toBe(word);
+      expect(flags[0]?.getAttribute('aria-hidden')).toBe('true');
+    });
+
+    it('says the viewer\'s own muted and deafened as "you · muted" and "you · deafened", the glyph on the corner badge', () => {
+      for (const silence of ['muted', 'deafened'] as const) {
+        const { container } = render(<Roster channel="c" roster={[occupant(3, false)]} people={people} viewer={3} viewerName="Ana" elsewhere={false} ownSilence={silence} speaking={new Set()} volumes={new Map()} />);
+        expect(container.querySelector('.flag-slot .flag')?.textContent).toBe(`you · ${silence}`);
+        expect(container.querySelector('.face > .voice-silence')).not.toBeNull();
+        cleanup();
+      }
     });
 
     it('reads out "(sending)" after the name and the button, as the pill did', () => {
@@ -1937,6 +1959,16 @@ describe('what the strip says is true', () => {
         expect(within(voice).getByRole('button', { name, pressed: muted }).hasAttribute('disabled')).toBe(false);
       });
     }
+  });
+
+  // Issue #3124 (UI-talk-1): a muted Mute is pressed and says "Unmute", and is
+  // not the accent fill that means on or sending. The stylesheet gives the
+  // mute class its neutral pressed look; the class is on it in both layouts.
+  it('marks Mute with its own class, unmuted, muted and in the strip, so its pressed look is not the accent fill', () => {
+    const { voice, redraw } = panel(joined({ muted: true }), 'c');
+    expect(within(voice).getByRole('button', { name: 'Unmute', pressed: true }).classList.contains('mute')).toBe(true);
+    redraw(joined());
+    expect(within(voice).getByRole('button', { name: 'Mute', pressed: false }).classList.contains('mute')).toBe(true);
   });
 
   describe('Share screen beside other streams', () => {
@@ -3180,7 +3212,9 @@ describe('the phone strip under Chat and Channels (issue #1028)', () => {
       const { voice, redraw } = mount(idle, () => undefined);
       const talk = within(voice).getByRole('button', { name: 'Hold to talk' });
       expect(talk.querySelector('kbd')).toBeNull();
-      expect(talk.querySelector('.talk-label > span:not([hidden])')?.textContent).toBe('Hold to talk');
+      // The strip says "Talk" under the glyph, as Open mic and Mute say their
+      // words (#3124); the name stays "Hold to talk".
+      expect(talk.querySelector('.talk-label > span:not([hidden])')?.textContent).toBe('Talk');
       // The strip has no state line: its focus warning is a line above the controls.
       expect(Array.from(voice.querySelector('.voice-bar')?.children ?? [], (el) => el.className).slice(0, 2)).toEqual(['hint talk-focus-warning', 'voice-row']);
       redraw({ ...idle, talking: true, transmitting: true });
