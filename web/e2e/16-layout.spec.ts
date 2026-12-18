@@ -1165,13 +1165,21 @@ for (const [size, options] of [phoneSizes[2], ['1440×900', { viewport: { width:
       await voice.getByRole('button', { name: 'Join voice' }).click();
       const share = voice.getByRole('button', { name: 'Share screen' });
       await expect(share).toBeVisible();
+      const strip = voice.locator('.voice-bar');
+      // The default is 1080p at 30 fps (#3127), with no caution; Source at
+      // 60 fps is a choice.
+      await expect(share).toHaveAccessibleDescription('');
+      const menu = voice.getByRole('menu', { name: 'Share quality' });
+      await voice.getByRole('button', { name: 'Share quality' }).click();
+      await menu.getByRole('menuitemradio', { name: /^Source/ }).click();
+      await menu.getByRole('menuitemradio', { name: '60 fps' }).click();
+      await page.keyboard.press('Escape');
+      await expect(menu).toBeHidden();
       await expect(share).toHaveAccessibleDescription(sourceSixtyNote);
       await expect(voice.getByText(sourceSixtyNote, { exact: true }).filter({ visible: true })).toHaveCount(0);
-      const strip = voice.locator('.voice-bar');
       const before = await boxOf(strip, 'the strip at Source 60');
 
       await voice.getByRole('button', { name: 'Share quality' }).click();
-      const menu = voice.getByRole('menu', { name: 'Share quality' });
       await menu.getByRole('menuitemradio', { name: '30 fps' }).click();
       await page.keyboard.press('Escape');
       await expect(menu).toBeHidden();
