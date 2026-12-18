@@ -491,7 +491,9 @@ describe('leaving a guest’s sign-in (issue #3047)', () => {
   // sign-in was made in, so an account that arrives once B is in force
   // changes nothing of B's: not its records (#guest, #windowOnly), its
   // binding or its notice. B's window-only operator still asks first, and the
-  // switch away logs the class it really ended.
+  // switch away logs the class it really ended. A's own credential, which the
+  // switch away from A forgot unrevoked, is the one that sign-in minted: it
+  // is ended at A's origin (issue #3114), and nothing of B's is sent.
   const operatorLine = 'log: conch-desktop: a window-only operator sign-in was ended by a switch: ended';
   const guestLine = 'log: conch-desktop: a guest sign-in was ended by a switch: ended';
   it.each<[string, Account, (s: Setup) => Promise<void>, { readonly asks: boolean; readonly ended: boolean; readonly lines: readonly string[] }]>([
@@ -536,7 +538,7 @@ describe('leaving a guest’s sign-in (issue #3047)', () => {
     expect(await s.service.switchTo(a, { endOperatorSignIn: true })).toBe(true);
     expect(window.signedOut).toBe(expected.ended);
     expect(s.log.filter((line) => line.includes('was ended by a switch'))).toEqual(expected.lines);
-    expect(s.revoked).toEqual([]);
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-a']]);
     noSecret(s, 'tok-a', 'tok-b');
   });
 
@@ -567,7 +569,67 @@ describe('leaving a guest’s sign-in (issue #3047)', () => {
     expect(s.service.windowOnlyOperator()).toBe(true);
     expect(await s.service.switchTo(a)).toBe('operator-window-only');
     expect(window.token()).toBe('tok-b');
+    // A pasted credential is never this run's to end (issue #3114).
+    expect(s.revoked).toEqual([]);
     noSecret(s, 'tok-pasted', 'tok-b');
+  });
+
+  // The microtask gap (issue #3114): api/service.ts's stale check passed,
+  // and a switch tore A's window down (forgetting its credential, unrevoked)
+  // before signedIn ran. Whether A's window is still the one in force (its
+  // teardown held at the renderer step) or B's has opened, a credential that
+  // sign-in minted is ended at A's origin; one kept, held in memory or
+  // pasted never is. Nothing of B's is touched.
+  type Gap = 'B in force' | 'A torn down, still current';
+  type Made = 'a minted guest' | 'a minted member' | 'a pasted member' | 'a member kept in the vault' | 'a member held in memory' | 'a pasted guest in force';
+  it.each<[Made, Gap, readonly (readonly [string, string])[]]>([
+    ['a minted guest', 'B in force', [[ORIGIN_A, 'tok-a']]],
+    ['a minted guest', 'A torn down, still current', [[ORIGIN_A, 'tok-a']]],
+    ['a minted member', 'B in force', [[ORIGIN_A, 'tok-a']]],
+    ['a pasted member', 'B in force', []],
+    ['a pasted member', 'A torn down, still current', []],
+    ['a member kept in the vault', 'B in force', []],
+    ['a member held in memory', 'B in force', []],
+    // A pasted guest's credential, kept nowhere and left live by the switch,
+    // is still not this run's to end.
+    ['a pasted guest in force', 'B in force', []],
+  ])('%s whose account arrives after the switch away from A (%s)', async (made, gap, revoked) => {
+    const s = await setup(made === 'a member held in memory' ? { classification: { kind: 'sessionOnly', reason: 'insecure-backend' } } : {});
+    const a = await s.add(ORIGIN_A);
+    const b = await s.add(ORIGIN_B);
+    await s.service.switchTo(a);
+    const left = s.active();
+    left.held = 'tok-a';
+    // What A's window held before the sign-in whose answer is in the gap.
+    if (made === 'a member kept in the vault' || made === 'a member held in memory') {
+      s.server(ORIGIN_A).account = MEMBER;
+      expect(await s.service.signedIn(MEMBER)).toBe(true);
+    }
+    if (made === 'a pasted guest in force') {
+      left.account = GUEST;
+      expect(await s.service.keptCredential()).toBe(true);
+    }
+    let release: () => void = () => undefined;
+    const destroyed = new Promise<void>((r) => { release = r; });
+    if (gap === 'A torn down, still current') vi.spyOn(left, 'destroy').mockImplementation(() => destroyed);
+    else release();
+    const switching = s.service.switchTo(b);
+    await vi.waitFor(() => {
+      expect(left.done).toContain('requests');
+    });
+    expect(left.token()).toBeNull();
+    expect(s.service.active === left).toBe(gap === 'A torn down, still current');
+    const arriving = made === 'a minted guest' || made === 'a pasted guest in force' ? GUEST : MEMBER;
+    // A pasted credential's call names the credential whoami was asked about.
+    const expected = made === 'a pasted member' ? 'tok-a' : undefined;
+    expect(await s.service.signedIn(arriving, expected, undefined, left)).toBe(true);
+    release();
+    expect(await switching).toBe(true);
+    await settle();
+    expect(s.revoked).toEqual(revoked);
+    expect(s.active().profileId).toBe(b);
+    expect(s.active().signedOut).toBe(false);
+    noSecret(s, 'tok-a');
   });
 
   it.each<[string, () => Promise<Revoked>, Revoked]>([

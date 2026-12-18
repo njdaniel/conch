@@ -3537,31 +3537,43 @@ describe('removing a profile reports what was sent (issue #3012)', () => {
     expect(lines(s)).toEqual([line]);
   });
 
-  it('an inactive profile whose /healthz answers after the revoke bound: reported unsent when remove returns, and nothing is sent later', async () => {
+  // A /healthz answer that comes after the revoke bound (issue #3114, which
+  // reverses #3109's drop): reported first as the bound left it; then an
+  // allowlisted answer still sends, and a second fixed line says what the
+  // send did; one off the allowlist sends nothing. Both for a credential
+  // held in memory (the inactive profile) and for a saved entry beside the
+  // window's own (the active profile).
+  const LATE_ENDED = 'log: conch-desktop: the sign-in of a removed profile was sent once its server answered late: ended';
+  it.each<[string, 'held in memory' | 'saved beside the window', 'v1.0.0' | 'v2.0.0', readonly (readonly [string, string])[], readonly string[]]>([
+    ['an inactive profile’s sign-in held in memory, the late answer allowlisted', 'held in memory', 'v1.0.0', [[ORIGIN_A, 'tok-a']], [UNSENT, LATE_ENDED]],
+    ['an inactive profile’s sign-in held in memory, the late answer off the allowlist', 'held in memory', 'v2.0.0', [], [UNSENT, BARRED]],
+    ['the active profile’s saved entry beside its window, the late answer allowlisted', 'saved beside the window', 'v1.0.0', [[ORIGIN_A, 'tok-other']], [UNCONFIRMED, LATE_ENDED]],
+    ['the active profile’s saved entry beside its window, the late answer off the allowlist', 'saved beside the window', 'v2.0.0', [], [UNCONFIRMED]],
+  ])('%s: reported when remove returns, then sent only if allowlisted', async (_name, shape, version, revoked, expected) => {
     let late = false;
     const s = await setup({
-      vault: fakeVault({ kind: 'sessionOnly', reason: 'insecure-backend' }),
+      ...(shape === 'held in memory' ? { vault: fakeVault({ kind: 'sessionOnly', reason: 'insecure-backend' }) } : {}),
       healthBoundMs: 1_000,
       revokeBoundMs: 20,
       health: (origin) => origin === ORIGIN_A && late
-        ? new Promise<HealthResult>((resolve) => { setTimeout(() => { resolve({ kind: 'answered', version: 'v1.0.0' }); }, 80); })
+        ? new Promise<HealthResult>((resolve) => { setTimeout(() => { resolve({ kind: 'answered', version }); }, 80); })
         : Promise.resolve({ kind: 'answered', version: 'v1.0.0' }),
     });
     const a = await addAndSwitch(s, ORIGIN_A);
     s.active().held = 'tok-a';
     await s.service.signedIn(ADA);
-    await addAndSwitch(s, ORIGIN_B);
+    if (shape === 'held in memory') await addAndSwitch(s, ORIGIN_B);
+    else s.vault.secrets.set(a, 'tok-other');
     late = true;
     expect(await s.service.remove(a)).toBe(true);
     expect(s.revoked).toEqual([]);
-    expect(lines(s)).toEqual([UNSENT]);
+    expect(lines(s)).toEqual(expected.slice(0, 1));
     expect(s.store.get(a)).toBeUndefined();
-    // The late answer sends nothing after remove reported (issue #3109, #3054
-    // note 5): the line logged stays true.
-    await new Promise((r) => setTimeout(r, 120));
-    expect(s.revoked).toEqual([]);
-    expect(lines(s)).toEqual([UNSENT, BARRED]);
+    await new Promise((r) => setTimeout(r, 160));
+    expect(s.revoked).toEqual(revoked);
+    expect(lines(s)).toEqual(expected);
     noToken(s.log, 'tok-a');
+    noToken(s.log, 'tok-other');
   });
 
   it('the active profile, its window holding nothing and nothing saved: nothing to end', async () => {
@@ -4030,6 +4042,51 @@ describe('removing a profile: notices owed, switch-aways and sign-outs (issue #3
     }
     expect(await s.service.switchTo(a)).toBe(false);
     noToken(s, 'tok-a');
+  });
+});
+
+// Issue #3114: a sign-out superseded by a switch or a remove (the one ahead
+// of it left the window) sends the credential it captured only after a fresh
+// /healthz answer from that profile's server, as remove does (issue #3055);
+// one off the allowlist gets nothing, and the outcome is unsent, never
+// "ended".
+describe('a superseded sign-out asks its server first (issue #3114)', () => {
+  const BARRED = 'log: conch-desktop: a signed-out sign-in was not sent, as its server was not confirmed on the allowlist';
+  type By = 'a switch to B' | 'remove(A)';
+  it.each<[By, string, 'v1.0.0' | 'v2.0.0', readonly (readonly [string, string])[], 'ended' | 'unsent', readonly string[]]>([
+    ['a switch to B', 'allowlisted', 'v1.0.0', [[ORIGIN_A, 'tok-a']], 'ended', []],
+    ['a switch to B', 'now off the allowlist', 'v2.0.0', [], 'unsent', [BARRED]],
+    ['remove(A)', 'allowlisted', 'v1.0.0', [[ORIGIN_A, 'tok-a']], 'ended', []],
+    ['remove(A)', 'now off the allowlist', 'v2.0.0', [], 'unsent', [BARRED]],
+  ])('superseded by %s, A’s server %s', async (by, _name, version, revoked, outcome, lines) => {
+    let now: 'v1.0.0' | 'v2.0.0' = 'v1.0.0';
+    const s = await setup({ health: (origin) => Promise.resolve<HealthResult>({ kind: 'answered', version: origin === ORIGIN_A ? now : 'v1.0.0' }) });
+    const a = await addAndSwitch(s, ORIGIN_A);
+    const window = s.active();
+    window.held = 'tok-a';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    const b = await s.service.add(ORIGIN_B);
+    if (!b.ok) throw new Error('add failed');
+    // The one ahead is held at a media hook; the sign-out asked meanwhile
+    // captures A's credential and waits its turn behind it.
+    let open: () => void = () => undefined;
+    const held = new Promise<void>((r) => { open = r; });
+    s.hooks.media('slow-share', () => held);
+    const ahead = by === 'a switch to B' ? s.service.switchTo(b.id) : s.service.remove(a);
+    await new Promise((r) => setTimeout(r, 10));
+    const signingOut = s.service.signOut();
+    now = version;
+    open();
+    const [done, signedOut] = await Promise.all([ahead, signingOut]);
+    expect(done).toBe(true);
+    // A switch leaves A's kept member sign-in; a remove's own sign-out of the
+    // window ends it (that one is the window's, and goes unasked).
+    expect(window.signedOut).toBe(by === 'remove(A)');
+    expect(signedOut).toBe(outcome);
+    expect(s.revoked).toEqual(revoked);
+    expect(s.log.filter((l) => l.includes('signed-out sign-in'))).toEqual(lines);
+    for (const line of s.log) expect(line).not.toContain('tok-a');
+    expect(JSON.stringify(s.service.view())).not.toContain('tok-a');
   });
 });
 
