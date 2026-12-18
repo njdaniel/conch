@@ -365,6 +365,14 @@ export class ProfilesService {
   // switch counts it as the window's own sign-out, and does not send it again
   // or report it unsent. Weakly held: gone with the activation.
   readonly #leftEnding = new WeakMap<Activation, { readonly digest: string; readonly outcome: Promise<'ended' | 'unconfirmed' | 'unsent'> }>();
+  // The credential a window still held when a switch, sign-out or remove
+  // tore it down without ending it (issue #3114): the requests step then
+  // forgets it, unrevoked. A sign-in completed in that window whose account
+  // arrives only afterwards (the microtask gap between api/service.ts's stale
+  // check and signedIn) is ended from here, unless it is kept, held or was
+  // not minted by this run. Memory only, never logged; weakly held, and
+  // taken once.
+  readonly #leftLive = new WeakMap<Activation, string>();
   // The activation generation whose kept or held sign-in was skipped because
   // its server (/healthz or whoami) did not answer in time.
   #unreachable: number | null = null;
@@ -1584,8 +1592,9 @@ export class ProfilesService {
   // window's own sign-out, of the session it holds, goes without asking; the
   // hold governs that. What happened is one fixed log line, never "ended"
   // when nothing was sent, and never better than a revocation notice the
-  // profile still owed, which goes with it (issue #3109). Nothing is sent
-  // once that line is logged.
+  // profile still owed, which goes with it (issue #3109). A send whose
+  // allowlisted answer comes after that line still goes, with a second line
+  // (issue #3114).
   //
   // While it runs, a switch to the profile is refused (issue #3081), and a
   // sign-out of it opens the server list. A switch to it, or a sign-out of
@@ -1629,12 +1638,18 @@ export class ProfilesService {
     // only when there is something to send. started: a credential was sent
     // to the server. Without it the outcome is never "ended": nothing was
     // left to end, or something may still be live there.
-    // An answer that comes once this remove has reported (its revoke bound
-    // passed) sends nothing (issue #3109, #3054 note 5): the line it logged,
-    // "not sent", stays true.
+    // An allowlisted answer that comes once this remove has reported (its
+    // revoke bound passed) still sends, so that the credential is ended
+    // rather than left live until its idle bound, and a second fixed line
+    // records what happened (issue #3114, which reverses #3109's drop). No
+    // answer, or one off the allowlist, sends nothing, early or late.
     let asking: Promise<boolean> | null = null;
     const reported = { done: false };
-    const allowed = (): Promise<boolean> => (asking ??= this.#compatible(profile).then((v) => permits(v.state), () => false)).then((ok) => ok && !reported.done);
+    const allowed = (): Promise<boolean> => (asking ??= this.#compatible(profile).then((v) => permits(v.state), () => false));
+    // One fixed line, from the closed revocation vocabulary.
+    const lateLine = (revoked: 'ended' | 'unconfirmed' | 'unsent'): void => {
+      this.#deps.log(`conch-desktop: the sign-in of a removed profile was sent once its server answered late: ${revoked}`, { ring: true });
+    };
     const progress = { started: false };
     // own: the window's own sign-out, when it held a credential at teardown
     // (one may have landed after remove was asked). Its outcome counts
@@ -1666,6 +1681,7 @@ export class ProfilesService {
               run.own = revoke;
             }
           }
+          this.#noteLeft(old);
         },
       });
       // A switch queued ahead of this one left the window and ended its
@@ -1730,7 +1746,12 @@ export class ProfilesService {
             return 'unsent';
           }
           progress.started = true;
-          return this.#deps.revokeStored(profile.origin, stored).catch(() => 'unsent' as const);
+          if (!reported.done) return this.#deps.revokeStored(profile.origin, stored).catch(() => 'unsent' as const);
+          // Late: the outcome line is logged already; this one says what the
+          // send did.
+          const late = await within(this.#deps.revokeStored(profile.origin, stored).catch(() => 'unsent' as const), this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
+          lateLine(late.done ? late.value : 'unconfirmed');
+          return late.done ? late.value : 'unconfirmed';
         };
         revoke = ending.then(send, send);
       }
@@ -1742,11 +1763,17 @@ export class ProfilesService {
     // and otherwise the server is asked /healthz first, the active profile's
     // too (issue #3055).
     if (!readSaved) {
+      let sentLate = false;
       const permit = target !== null && onHold ? false : (): Promise<boolean> => allowed().then((ok) => {
         if (ok) progress.started = true;
+        if (ok && reported.done) sentLate = true;
         return ok;
       });
-      const saved = this.#endSaved(profile, permit, [sent, known, held]).then((end) => this.#reportSaved(end, false, 'remove'));
+      const saved = this.#endSaved(profile, permit, [sent, known, held]).then((end) => {
+        const r = this.#reportSaved(end, false, 'remove');
+        if (sentLate) lateLine(r);
+        return r;
+      });
       const ending = revoke;
       revoke = Promise.all([ending.catch(() => 'unconfirmed' as const), saved]).then(([a, b]) => worseRevocation(a, b));
     }
@@ -1826,33 +1853,38 @@ export class ProfilesService {
     this.#stopRestoreRetry();
     this.#setNotice(null);
     const ending: { revoke: Promise<'ended' | 'unconfirmed' | 'unsent'> | null; kind: 'window-only operator' | 'guest'; left: string | null } = { revoke: null, kind: 'window-only operator', left: null };
+    // Decided when the old window is torn down, not when the switch was
+    // asked: an operator's sign-in recorded as window-only meanwhile (the
+    // media hooks can take a while) is ended too, never left live at the
+    // server. signOut forgets it at once and tells the server.
+    const endLeft = (old: Activation): void => {
+      const operator = this.#windowOnly === old ? old.token() : null;
+      if (operator !== null) {
+        ending.revoke = old.signOut();
+        this.#leftEnding.set(old, { digest: digestOf(operator), outcome: ending.revoke });
+      }
+      if (this.#windowOnly === old) this.#windowOnly = null;
+      const guest = this.#guest;
+      if (guest?.activation !== old) return;
+      this.#guest = null;
+      // Still that guest's credential, minted here and kept nowhere (a later
+      // sign-in in the window would have cleared the record; these checks
+      // hold anyway).
+      const token = old.token();
+      const id = old.profileId;
+      if (ending.revoke !== null || token === null || id === null || digestOf(token) !== guest.digest) return;
+      if (this.#notMinted.has(guest.digest) || this.#mayHoldNow(id, token) || this.#held.get(id) === token) return;
+      ending.revoke = old.signOut();
+      ending.kind = 'guest';
+      ending.left = id;
+      this.#leftEnding.set(old, { digest: guest.digest, outcome: ending.revoke });
+    };
     const sequence = this.#switcher.switchTo(profile, {
       reason: 'switch',
-      // Decided when the old window is torn down, not when the switch was
-      // asked: an operator's sign-in recorded as window-only meanwhile (the
-      // media hooks can take a while) is ended too, never left live at the
-      // server. signOut forgets it at once and tells the server.
       afterSockets: (old: Activation) => {
-        const operator = this.#windowOnly === old ? old.token() : null;
-        if (operator !== null) {
-          ending.revoke = old.signOut();
-          this.#leftEnding.set(old, { digest: digestOf(operator), outcome: ending.revoke });
-        }
-        if (this.#windowOnly === old) this.#windowOnly = null;
-        const guest = this.#guest;
-        if (guest?.activation !== old) return;
-        this.#guest = null;
-        // Still that guest's credential, minted here and kept nowhere (a later
-        // sign-in in the window would have cleared the record; these checks
-        // hold anyway).
-        const token = old.token();
-        const id = old.profileId;
-        if (ending.revoke !== null || token === null || id === null || digestOf(token) !== guest.digest) return;
-        if (this.#notMinted.has(guest.digest) || this.#mayHoldNow(id, token) || this.#held.get(id) === token) return;
-        ending.revoke = old.signOut();
-        ending.kind = 'guest';
-        ending.left = id;
-        this.#leftEnding.set(old, { digest: guest.digest, outcome: ending.revoke });
+        endLeft(old);
+        // Whatever it still holds is forgotten next, unrevoked (issue #3114).
+        this.#noteLeft(old);
       },
     });
     // Until the sequence settles, a remove() of this profile waits for it.
@@ -1921,7 +1953,7 @@ export class ProfilesService {
         // the one read above, and then the window's own sign-out ends it.
         const loaded = old === current ? old.token() : token;
         if (old === current) revoke = old.signOut();
-        else if (token !== null && profile !== null) revoke = this.#deps.revokeStored(profile.origin, token);
+        else if (token !== null && profile !== null) revoke = this.#endSuperseded(profile, token);
         // A window that held no credential may still have a saved sign-in
         // sealed in the vault (#2279). Its read is issued here, before the
         // purge below takes the profile's vault turn, so it sees the entry.
@@ -1962,6 +1994,9 @@ export class ProfilesService {
         // Until the entry is really gone, this profile does not start from it.
         this.#signedOut.add(id);
         void this.#purge(id);
+        // A window this sign-out was not asked of (it was superseded) keeps
+        // what it holds until the requests step forgets it (issue #3114).
+        this.#noteLeft(old);
       },
     });
     // Until the sequence settles, a remove() of this profile waits for it and
@@ -1975,6 +2010,22 @@ export class ProfilesService {
     if (result === 'unconfirmed') this.#owe(id, 'revocation-unconfirmed');
     else if (result === 'unsent') this.#owe(id, 'revocation-unsent');
     return result;
+  }
+
+  // endSuperseded ends the credential a superseded sign-out captured (its
+  // window had been left by the time the sign-out's turn came). As for
+  // remove (issue #3055), the window's last verdict is not taken as the
+  // answer: the server is asked /healthz afresh, and the credential goes to
+  // revokeStored at the profile's own origin only if that answer names a
+  // release on the allowlist (issue #3114). Otherwise nothing is sent, one
+  // fixed line says so, and the outcome is 'unsent'.
+  async #endSuperseded(profile: Profile, token: string): Promise<'ended' | 'unconfirmed' | 'unsent'> {
+    const ok = await this.#compatible(profile).then((v) => permits(v.state), () => false);
+    if (!ok) {
+      this.#deps.log('conch-desktop: a signed-out sign-in was not sent, as its server was not confirmed on the allowlist', { ring: true });
+      return 'unsent';
+    }
+    return this.#deps.revokeStored(profile.origin, token).catch(() => 'unsent' as const);
   }
 
   // revokeUnloaded ends, at the server, the sign-in of a window that held no
@@ -2025,9 +2076,18 @@ export class ProfilesService {
   // #minted) or its notice (true, as for a window already left; the
   // credential's own identity has ended, and api/service.ts drops it).
   // Omitted, the window in force is taken (tests).
+  //
+  // A switch that lands in the few microtasks between api/service.ts's
+  // stale check and this call has torn the window down and forgotten the
+  // credential, unrevoked (issue #3114). That credential, minted by this
+  // sign-in (expected omitted: a pasted one comes with it), is ended at the
+  // origin of the window it was made in, as #endLeftOperator ends one;
+  // never one kept, held or not minted by this run.
   async signedIn(account: Account, expected?: string | null, operatorKeep?: OperatorKeep, madeIn?: Activation | null): Promise<SignedInResult> {
     const { store } = this.#deps;
     const current = this.#switcher.current;
+    const made = madeIn === undefined ? current : madeIn;
+    if (expected === undefined && made !== null) this.#endLeftLive(made);
     if (madeIn !== undefined && madeIn !== current) return true;
     if (current === null || current.profileId === null) return false;
     const id = current.profileId;
@@ -2114,6 +2174,31 @@ export class ProfilesService {
       this.#deps.log(`conch-desktop: a sign-in is kept until the app closes (${why})`, { ring: true });
     }
     return true;
+  }
+
+  // noteLeft records the credential a window still holds as it is torn
+  // down without being ended (#leftLive, issue #3114): the requests step
+  // that follows forgets it. Called at the end of every afterSockets.
+  #noteLeft(old: Activation): void {
+    const token = old.token();
+    if (token !== null) this.#leftLive.set(old, token);
+  }
+
+  // endLeftLive ends, at that window's own profile's origin, the credential a
+  // torn-down window was left holding (#leftLive), once: a sign-in made in
+  // it whose account arrived only after the teardown (issue #3114). Never
+  // one this run did not mint (pasted or restored), one the profile's entry
+  // may hold, or one held in memory for it. Best effort and bounded; never
+  // logged.
+  #endLeftLive(made: Activation): void {
+    const token = this.#leftLive.get(made);
+    if (token === undefined) return;
+    this.#leftLive.delete(made);
+    const id = made.profileId;
+    if (id === null || this.#notMinted.has(digestOf(token)) || this.#mayHoldNow(id, token) || this.#held.get(id) === token) return;
+    const origin = this.#deps.store.get(id)?.origin;
+    if (origin === undefined) return;
+    void within(this.#deps.revokeStored(origin, token).catch(() => 'unsent' as const), this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
   }
 
   // endLeftOperator: an operator's sign-in whose window was left (or whose
