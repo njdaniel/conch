@@ -510,126 +510,87 @@ The password is enough to mint a new kept sign-in. A stolen kept credential, wit
 | Q20 | Is `conchd operator recover` the only way from enrolled to password-only? | **Yes, for now.** A self-service removal needs its own design and fresh proof. |
 | Q21 | Revoke a password-minted kept credential after 5 consecutive failed re-authentications on it? | **Yes.** It bounds password guessing with a stolen credential, and it costs the real owner one sign-in. |
 
-## Amendment: Two-factor is each operator's choice, unless the host requires it
+## Amendment: Operators sign in like members
 
-- **Status:** Proposed. Nick signs off on the PR and accepts the amendment by merging it. The default (item 2) is already his decision of 2026-12-18.
+- **Status:** Proposed. Nick signs off on the PR and accepts the amendment by merging it. Its rule and its default are his decisions of 2026-12-18.
 - **Date:** 2026-12-18
 - **Decider:** Nick (Tier-H)
-- **Proposal:** [#3120](https://github.com/njdaniel/conch/issues/3120). Nick, 2026-12-18: "I want it to be optional", as in Fluxer, which let him skip it; and "yes default to optional for all servers". He accepts that a password alone then gives full operator control.
-- **Amends:**
-  - **ADR-012 items 1 and 2:** the default of `CONCHD_OPERATOR_TOTP` on a normal server becomes `optional`.
-  - **ADR-012's Alternatives row "A per-operator choice"** and **ADR-011's row "Make the authenticator optional per operator"**: both are reversed. Two-factor is now each operator's choice.
-  - **The desktop amendment, items 1 and 4,** and **the phone amendment, item 1:** keeping a sign-in no longer needs an enrolled authenticator.
-  - **The desktop amendment, item 3,** and **the phone amendment, decision B:** a proof is the password, plus a code only if the operator has enrolled one.
-  - **The password-only kept sign-in amendment above:** its separate host opt-in (`CONCHD_OPERATOR_KEEP_PASSWORD_ONLY`, its item 1) and its "desktop only" rule (its item 2 and Q16) are withdrawn before they ship. Its other rules stay: the mint factor is recorded, enrolling revokes password-minted kept sign-ins, and 5 failed re-authentications revoke a password-minted kept credential.
-  - **ADR-011 item 2.1:** "enrolling later needs a new setup token from the host" no longer holds (item 6).
-  - **ADR-012 item 5:** "A full session cannot enrol" no longer holds. A full session may enrol after a fresh password proof (item 6), so clients offer enrolment in Settings too.
-  - **The password-only kept sign-in amendment above, item 3 and Q20:** `conchd operator recover` is no longer the only way from enrolled to password-only, and self-service removal is no longer out of scope (item 4).
-  - **The same amendment, item 5:** the proof transaction no longer re-checks a stored opt-in, which is withdrawn. It re-checks that the server is not `required` and that the operator has no confirmed authenticator.
-  - **The phone amendment's Alternatives row "Password-only operator sign-in":** reversed on every server that is not `required`, not only on opted-in ones.
+- **Proposal:** [#3120](https://github.com/njdaniel/conch/issues/3120). Nick, 2026-12-18: two-factor should be optional, as in Fluxer, and off by default on every server ("yes default to optional for all servers"). The operator's extra sign-in friction is "incredibly annoying" and not needed at this stage: "If I want to say the operator can do the same as the members, then just do it." He accepts that an operator's password, or a kept sign-in, is then full control of the server.
+- **Amends,** on every server that is not `required` (item 4):
+  - **ADR-012 items 1 and 2:** an empty `CONCHD_OPERATOR_TOTP` means `optional` on every server.
+  - **ADR-012 item 5:** a full session may enrol an authenticator (item 3).
+  - **ADR-009 item 6:** operator sign-ins are no longer tab-scoped or 12-hour sessions.
+  - **The "per-operator choice" rows** of ADR-012's and ADR-011's Alternatives, and the phone amendment's row "Password-only operator sign-in": reversed.
+  - **The desktop and phone amendments:** their kept operator sign-in and decision B apply only on `required` servers. Elsewhere operators keep sign-ins as members do (item 1).
+  - **The step-up amendment:** items 1, 2 and 4, and item 5's "decides an approval from a kept sign-in", apply only on `required` servers. Item 3, the sliding proof, applies to every proof that remains (item 2).
+  - **The password-only kept sign-in amendment above (#2989 P1):** withdrawn whole, before any of it shipped. `CONCHD_OPERATOR_KEEP_PASSWORD_ONLY`, the mint factor, the 5-failure rule and Q13–Q21 go with it.
 
 ### Context
 
-Today, with `CONCHD_OPERATOR_TOTP=optional`, an operator with no authenticator can sign in, re-authenticate and change their password with the password alone. Four things still push them to enrol, or to sign in again and again:
+Today every operator sign-in costs more than a member's. With `CONCHD_OPERATOR_TOTP=required`, the default on a normal server, an operator needs an authenticator code to sign in. The sign-in is a 12-hour session, tab-scoped in the browser and window-scoped on desktop, unless the operator ticks **Keep me signed in** on desktop or the Android release build. A kept sign-in lasts at most 30 days (14 on the phone), and needs a fresh password and code before most administration and before every approval decision. With `optional`, an operator without an authenticator skips the code but still gets the 12-hour session.
 
-- **No kept sign-in.** The server mints a kept sign-in only after the code step (`completeOperatorSessionTx`). The password-only branch of `POST /v1/login` never keeps (`IssuePasswordOnlyOperatorSession`). The amendment above would allow it, but only behind a second host setting and on desktop only. Its server work (#3093) has not started.
-- **The default is `required`.** An empty `CONCHD_OPERATOR_TOTP` on a normal server means every operator must enrol.
-- **No enrolment from a normal session.** An operator who skipped the authenticator can add one later only with a setup token made on the host (`conchd operator setup`). A full session gets `setup_on_host`.
-- **No way to remove one.** Only `conchd operator recover`, on the host, removes an authenticator.
-
-Nick wants the Fluxer model: two-factor is offered, never forced, and each account decides.
+A member signs in with a password and gets a renewable credential with the lifetime of the invite they joined through, 90 days by default (`IssueLoginCredential`). The desktop saves it. A member faces a recent-auth prompt only on the routes below.
 
 ### Decision
 
-1. **An operator without an authenticator can do everything with the password.** On a server that does not require two-factor, an operator with no confirmed authenticator:
-   - **signs in** with the password alone, as `optional` allows today;
-   - **keeps a sign-in** by ticking **Keep me signed in**:
-     - **desktop:** as the desktop amendment says. Protected OS storage, 14 days idle, 30 days hard;
-     - **Android release build:** as the phone amendment says, except for the authenticator. The hardware-backed key, the biometric or device-credential unlock, the 7 / 14-day lifetimes and the release-build-only rule are unchanged;
-     - **browser:** no change. The kept browser sign-in stays #2888's;
-   - **satisfies step-up with the password alone,** for every route in `recentAuthRoutes` (the step-up amendment's operator member links and owner audit export included) and for every approval decision on a kept sign-in (decision B). The proof slides and is capped at 30 minutes, as the step-up amendment says.
+1. **Operators sign in and stay signed in exactly as members do.** Password sign-in works on every client: browser, desktop, Android and CLI. The operator gets the member's credential, with the member's lifetime, and each client stores it as it stores a member's. There is no **Keep me signed in** box, no operator-only lifetime and no release-build-only rule. Whatever members get later, the browser included, operators get too.
 
-   The kept sign-in is the same class as today's. It is listed in **Your sign-ins**, revocable on its own, and ended by **Sign out everywhere**, revoke-all, a password change or reset, and host recovery. A new one sends the in-app notice. Mint, renewal past a day and revocation are audited. The credential records that it was minted with the password alone, and **Your sign-ins** shows "Password only" on it.
+2. **No operator-only re-authentication.** An operator proves themselves only where a member would, and with the password alone. In `recentAuthRoutes` (`internal/server/routes.go`):
+   - **`reauthOperators` and `reauthOperatorsUnlessLimited` go.** An operator makes member links and claims link requests without a proof, as a member does.
+   - **`reauthAlways` stays.** It already applies to a member who holds the delegated right, so an operator proves with the password there, as such a member does.
+   - **`reauthOnOthers` applies to anyone** who acts on someone else's sign-ins, not only operators.
+   - **`reauthNonOwners` stays:** the audit export, for anyone but an owner.
 
-2. **The default is each account's choice, on every server. The host can require two-factor.** *(Decided by Nick, 2026-12-18.)* `CONCHD_OPERATOR_TOTP`:
+   **Approval decisions need no proof**, as for a member decider. Decision B goes. Every decision is still audited, and the decider rules and approval gates are unchanged.
+
+   **The re-checks that remain**, the ones members face today:
+   - a proof of the password, by `POST /v1/reauth`, on the `reauthAlways`, `reauthOnOthers` and `reauthNonOwners` routes. It slides while used, up to 30 minutes (step-up amendment, item 3);
+   - the current password, to change the password;
+   - the password and a current code, to remove an authenticator (item 3).
+
+   Script credentials and agents stay outside the class, as today.
+
+3. **Two-factor is each operator's choice.** Settings offers **Set up two-factor (optional)**, never forced.
+   - **Enrolling** works from a full session after a password proof, since someone else's authenticator would lock the operator out. Confirming it revokes the operator's other sign-ins, all made with the password alone, and keeps the session that confirmed it.
+   - **An enrolled operator** gives a code at sign-in, as any two-factor works, and when removing it. Nowhere else.
+   - **Removing it** needs the password and a current code in the request itself. A live proof is not enough. The server removes the authenticator and the recovery codes, revokes the operator's other sign-ins (not script credentials), keeps the current session, sends the in-app notice and audits it.
+   - `conchd operator recover` on the host still works.
+
+4. **The host can bring back today's rules.** `CONCHD_OPERATOR_TOTP`:
 
    | Value | Meaning |
    | --- | --- |
-   | empty or missing | `optional`, on new and existing servers, normal and temporary |
-   | `optional` | Each operator chooses. An enrolled operator is always asked for the code. |
-   | `required` | Every operator must enrol, as today. Still refused with `CONCHD_MODE=temporary`. |
+   | empty, missing or `optional` | This amendment, on new and existing servers, normal and temporary |
+   | `required` | Today's behaviour: codes at sign-in and step-up, 12-hour sessions, kept sign-ins, the operator re-auth classes and decision B. Refused with `CONCHD_MODE=temporary`, as today. |
    | anything else | `conchd` refuses to start, as today |
 
-   The setting is still read only from the environment at start, logged, stored in `server_mode` and audited when it changes. Switching to `required` still ends every operator session, proof, pending sign-in and kept sign-in (ADR-012 item 4).
-   - **Switching to password-only allowed is logged and audited with a count too.** An operator with a password but no confirmed authenticator cannot sign in on a `required` server: setup interrupted after the password, `conchd operator recover` without enrolling again, or a member made an operator. On the switch to `optional` each of them can sign in with the password alone. So `conchd` logs, and audits in the `server_mode` change, the number of such operators, as ADR-012 item 4 does for the opposite switch. The release notes tell hosts to read that line after upgrading and to recover or demote any account they do not expect.
-   - **Existing servers change on upgrade.** A server with no `CONCHD_OPERATOR_TOTP` line moves from `required` to `optional` when it first starts the new release. A host who wants today's behaviour adds `CONCHD_OPERATOR_TOTP=required` before upgrading. The release notes and `docs/deploy.md` say so.
-   - **`CONCHD_OPERATOR_KEEP_SIGNIN=off`** still turns keeping off for everyone.
-
-3. **Enrolled operators keep their two-factor.** An operator with a confirmed authenticator is asked for the code at sign-in, at step-up and at password change, on every server, as today. Their kept sign-ins are minted with the code, as today. Only the operator (item 4) or the host (`conchd operator recover`) can remove an authenticator.
-
-4. **Turning two-factor off is a step-up action.** An enrolled operator can remove their own authenticator in Settings. The request itself carries the password **and** a current code. An earlier recent-auth proof is not enough, so a hijacked session inside its 30-minute proof window cannot remove the factor without the code. In one transaction the server:
-   - removes the authenticator and invalidates the recovery codes;
-   - **revokes every other sign-in of the operator:** browser sessions and kept sign-ins, desktop and phone. They were minted with the code, but an unexpected removal is exactly what the operator must notice on every device. Script credentials are kept, as on a TOTP policy change;
-   - **keeps the session that made the change,** and records its mint factor as the password. A kept sign-in stays kept under the password-only rules (the amendment above's item 5), so it proves with the password from then on, its lifetimes unchanged;
-   - clears the operator's recent-auth proofs;
-   - sends the in-app notice, and audits the removal with the count revoked.
-
-   On a `required` server the route is refused: the host's rule wins.
-
-   **Turning it on** keeps the amendment above's rule (its item 3): confirming an authenticator revokes every kept sign-in the operator holds, since each was minted without it. The one exception is the session that confirmed it, which has just proved the code: it stays, and its mint factor becomes the code.
-
-5. **Owners see who has no second factor.** Where owners manage people, each operator without a confirmed authenticator is marked "No two-factor". Only owners see the mark. An owner can ask that operator to enrol, or set `required` on the host. Members still cannot tell how operators sign in (ADR-012 item 3).
-
-6. **A gentle prompt, never a forced one.** An operator without an authenticator sees **Set up two-factor (optional)**:
-   - once after sign-in, as a notice they can dismiss for good;
-   - always in Settings.
-
-   It never blocks sign-in, keeping or any action. So that it works, a full session may enrol (`POST /v1/totp/enroll` and `POST /v1/totp/confirm`) after a fresh password proof. Adding a factor needs the proof because an authenticator added by someone else would lock the operator out. The setup token from the host still works.
-
-### Alternatives
-
-| Choice | Reason |
-| --- | --- |
-| Keep `required` as the default, opt in per server | Nick chose optional for all servers (2026-12-18). A host who wants two-factor sets `required`. |
-| Keep the separate `CONCHD_OPERATOR_KEEP_PASSWORD_ONLY` opt-in | Every host would set two lines for what is now the default. `CONCHD_OPERATOR_KEEP_SIGNIN=off` and `required` still let a host refuse. |
-| Desktop only, no phone | Nick wants the phone too. The phone's unlock and short lifetimes protect the stored sign-in whatever the mint factor. |
-| Force enrolment after some days | Nick asked for optional, not delayed. |
-| Remove an authenticator only on the host | The operator could turn it on but never off without the host. A step-up with the code is the same proof the operator signs in with. |
+   It is still read only from the environment at start, logged, stored in `server_mode` and audited when it changes. Switching to `required` ends every operator sign-in made under `optional` (ADR-012 item 4).
+   - **On the upgrade,** a server with no line moves from `required` to `optional`. Kept sign-ins made with a code are not revoked: the switch weakens nothing they rely on. A host who wants today's rules adds `CONCHD_OPERATOR_TOTP=required` before upgrading.
+   - **The switch is audited with a count.** Operators who have a password and no authenticator are locked out under `required` today: an interrupted setup, a recovery not finished, or a member made an operator. After the switch each can sign in with the password. `conchd` logs and audits how many there are, and the release notes tell hosts to check that line and to recover or demote any account they do not expect.
 
 ### Security considerations
 
-On an `optional` server, an unenrolled operator's password alone is full operator control: every channel, DM and member they can read, every administrative action and every approval decision. A kept sign-in adds a stolen-credential route, bounded as before. ADR-009's amendment of 2026-10-30 removed the password minimum, so the password's strength is the operator's own choice.
+An operator's password, or a stolen operator sign-in, is now full control of the server for as long as the sign-in lasts, as a member's is member access. That covers every channel, DM and member the operator can read, all administration that needs no proof, and every approval decision. Nick accepts this for this stage. `required` is the way back, server by server.
 
-| Risk | Mitigation |
+| Risk | What still stands |
 | --- | --- |
-| A guessed password | The per-name and per-address sign-in lockout windows, and Argon2id's cost. Every sign-in and kept mint is audited, and a kept mint sends the in-app notice. |
-| A phished or reused password | A password change or reset ends every sign-in. Revoke-all and **Sign out everywhere**. `required` on the host for sensitive servers. Owners see who has no second factor (item 5). **Residual, accepted by Nick.** |
-| A stolen kept credential, password unknown | Everyday access only, until revoked or the 14-day idle / 30-day hard limit (desktop; 7 / 14 on the phone). No step-up action and no approval decision without the password. |
-| A stolen credential used to guess the password at step-up | The per-name limit, and revocation after 5 failed re-authentications (Q21). |
-| Someone removes an operator's authenticator | Needs the password and a current code (item 4). Every other sign-in ends and the operator is notified. Audited. |
-| Someone adds an authenticator to lock the operator out | Needs a fresh password proof (item 6). Host recovery restores access. |
-| An operator with a password but no authenticator, locked out under `required`, can sign in after the upgrade | The count of such operators is logged and audited on the switch (item 2). The release notes tell hosts to check it and to recover or demote unexpected accounts. |
-| A server loses `required` on upgrade without its host noticing | The release notes and `docs/deploy.md` name the line to add first. `conchd` logs the setting at every start, and the change is audited in `server_mode`. |
+| A guessed, phished or reused password | The per-name and per-address sign-in lockout, Argon2id, the audit log, and two-factor for any operator who enrols |
+| A stolen sign-in | **Sign out everywhere**, revoke-all, a password change, disabling, and the audit log. A proof is still needed for the `reauthAlways` routes. |
+| A locked-out account opens on upgrade | The logged and audited count (item 4), and the release notes |
+| A sensitive server | `CONCHD_OPERATOR_TOTP=required` |
 
 ### Consequences
 
-Implementation issues to file after Nick accepts this amendment. Each implementation PR gets a `security-reviewer` pass.
+Issues to file or rescope after Nick accepts:
 
-- **Server** (`approval-path`, merged by Nick). Rescope #3093 to this amendment:
-  - the new default for `CONCHD_OPERATOR_TOTP`;
-  - keeping on the password-only branch, for `desktop` and `android`;
-  - password-only step-up for unenrolled operators on kept sign-ins, decision B included;
-  - removing an authenticator (item 4), enrolling from a full session (item 6), the owner's mark (item 5);
-  - an end-to-end test of request → notify → resolve → audit, decided from a password-only kept sign-in.
-- **Schema,** through `schema-change`, with Nick's sign-off on any version bump: the owner-only mark, "Password only" in **Your sign-ins**, and the removal route's request and response.
-- **Web:** the optional prompt, enrolling and removing in Settings, the owner's mark, and the password-only proof form.
-- **Desktop** (`approval-path`, since it changes sign-in): keep and restore a password-only sign-in (the amendment above's item 6).
-- **Android** (`approval-path`, since it changes sign-in): keep a password-only sign-in in the release build, with the phone amendment's unlock and lifetimes.
-- **CLI:** `conch whoami` shows whether two-factor is on. `conch reauth` asks for a code only when enrolled, as today.
-- **Docs:** `docs/deploy.md` and the release notes: the new default, `required` as the override, and the line to add before upgrading.
+- **Server:** #3093, rescoped, `approval-path`, merged by Nick, with a `security-reviewer` pass. It covers:
+  - the default;
+  - the member credential for operators;
+  - the `recentAuthRoutes` changes and dropping decision B, with an end-to-end test of request → notify → resolve → audit for an operator deciding with no proof;
+  - enrolling and removing two-factor;
+  - the upgrade count.
 
-### Open question for Nick
-
-| # | Question | Recommendation |
-| --- | --- | --- |
-| Q22 | When a server moves from `required` to `optional` (as every server without the line does on upgrade), revoke every kept operator sign-in, as a TOTP policy change does today (Q18)? | **No.** Those sign-ins were minted with a code, and the switch weakens nothing they rely on. Otherwise every server signs its operators out once on upgrade. The move back to `required` still revokes them. |
+  #3103's step-up items 1 and 2 apply only on `required` servers.
+- **Schema,** through `schema-change`, with Nick's sign-off on any version bump: the removal route's request and response.
+- **Web, desktop, Android, CLI:** store an operator's sign-in as a member's, and drop the keep box and the code prompts outside `required`. Settings gets enrol and remove. The desktop and Android changes touch sign-in, so they are labelled `approval-path`.
+- **Docs:** `docs/deploy.md` and the release notes cover the new default, `required` as the way back, the line to add before upgrading, and the count to check.
