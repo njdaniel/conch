@@ -3,13 +3,16 @@ package schema
 import (
 	"encoding/base64"
 	"encoding/json"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
 
-// passkeyFixtures is every new fixture of issue #3083, with the type it
-// decodes into: the new types of design §9.1 and the additions to existing
-// types of §9.2.
+// passkeyFixtures is every new fixture of issues #3083 and #3106, with the
+// type it decodes into: the new types of design §9.1 (the hand-off page's
+// own begin and finish included) and the additions to existing types of
+// §9.2.
 var passkeyFixtures = []struct {
 	file string
 	new  func() interface{ Validate() error }
@@ -37,6 +40,13 @@ var passkeyFixtures = []struct {
 	{"passkey-handoff-request-v1-reauth.json", func() interface{ Validate() error } { return new(PasskeyHandoffRequestV1) }},
 	{"passkey-handoff-v1.json", func() interface{ Validate() error } { return new(PasskeyHandoffV1) }},
 	{"redeem-passkey-handoff-request-v1.json", func() interface{ Validate() error } { return new(RedeemPasskeyHandoffRequestV1) }},
+	{"begin-passkey-handoff-ceremony-request-v1.json", func() interface{ Validate() error } { return new(BeginPasskeyHandoffCeremonyRequestV1) }},
+	{"begin-passkey-handoff-ceremony-response-v1.json", func() interface{ Validate() error } { return new(BeginPasskeyHandoffCeremonyResponseV1) }},
+	{"begin-passkey-handoff-ceremony-response-v1-reauth.json", func() interface{ Validate() error } { return new(BeginPasskeyHandoffCeremonyResponseV1) }},
+	{"begin-passkey-handoff-ceremony-response-v1-no-device-name.json", func() interface{ Validate() error } { return new(BeginPasskeyHandoffCeremonyResponseV1) }},
+	{"finish-passkey-handoff-ceremony-request-v1.json", func() interface{ Validate() error } { return new(FinishPasskeyHandoffCeremonyRequestV1) }},
+	{"finish-passkey-handoff-ceremony-response-v1.json", func() interface{ Validate() error } { return new(FinishPasskeyHandoffCeremonyResponseV1) }},
+	{"finish-passkey-handoff-ceremony-response-v1-link.json", func() interface{ Validate() error } { return new(FinishPasskeyHandoffCeremonyResponseV1) }},
 	{"passkeys-removed-v1.json", func() interface{ Validate() error } { return new(PasskeysRemovedV1) }},
 	{"passkeys-removed-v1-none.json", func() interface{ Validate() error } { return new(PasskeysRemovedV1) }},
 	{"passkeys-removed-v1-not-self-made.json", func() interface{ Validate() error } { return new(PasskeysRemovedV1) }},
@@ -871,4 +881,151 @@ func TestPasskeyShapesCarryNoSecret(t *testing.T) {
 	assertNoSecretKeys(t, PasskeySecondFactorRequestV1{}, "challenge")
 	assertNoSecretKeys(t, PasskeyHandoffRequestV1{})
 	assertNoSecretKeys(t, RedeemPasskeyHandoffRequestV1{})
+}
+
+func TestBeginPasskeyHandoffCeremonyResponseV1Validate(t *testing.T) {
+	signIn := fixtureOf[BeginPasskeyHandoffCeremonyResponseV1](t, "begin-passkey-handoff-ceremony-response-v1.json")
+	reauth := fixtureOf[BeginPasskeyHandoffCeremonyResponseV1](t, "begin-passkey-handoff-ceremony-response-v1-reauth.json")
+	tests := []struct {
+		name   string
+		base   BeginPasskeyHandoffCeremonyResponseV1
+		mutate func(*BeginPasskeyHandoffCeremonyResponseV1)
+		want   string
+	}{
+		{"sign-in", signIn, func(*BeginPasskeyHandoffCeremonyResponseV1) {}, ""},
+		{"reauth", reauth, func(*BeginPasskeyHandoffCeremonyResponseV1) {}, ""},
+		{"no device name", signIn, func(r *BeginPasskeyHandoffCeremonyResponseV1) { r.DeviceName = "" }, ""},
+		{"unknown purpose", signIn, func(r *BeginPasskeyHandoffCeremonyResponseV1) { r.Purpose = "second_factor" }, "purpose must be one of"},
+		{"no purpose", signIn, func(r *BeginPasskeyHandoffCeremonyResponseV1) { r.Purpose = "" }, "purpose must be one of"},
+		{"device name with a bidi override", signIn, func(r *BeginPasskeyHandoffCeremonyResponseV1) { r.DeviceName = "a\u202eb" }, "device name"},
+		{"device name too long", signIn, func(r *BeginPasskeyHandoffCeremonyResponseV1) {
+			r.DeviceName = strings.Repeat("a", MaxCredentialLabelLength+1)
+		}, "device name must be at most"},
+		{"no started_at", signIn, func(r *BeginPasskeyHandoffCeremonyResponseV1) { r.StartedAt = Timestamp{} }, "started_at is required"},
+		{"no expires_at", signIn, func(r *BeginPasskeyHandoffCeremonyResponseV1) { r.ExpiresAt = Timestamp{} }, "expires_at is required"},
+		{"expires at the start", signIn, func(r *BeginPasskeyHandoffCeremonyResponseV1) { r.ExpiresAt = r.StartedAt }, "after started_at"},
+		{"expires before the start", signIn, func(r *BeginPasskeyHandoffCeremonyResponseV1) {
+			r.StartedAt, r.ExpiresAt = r.ExpiresAt, r.StartedAt
+		}, "after started_at"},
+		{"bad options", signIn, func(r *BeginPasskeyHandoffCeremonyResponseV1) { r.RequestOptions.Challenge += "=" }, "challenge"},
+		{"no options", signIn, func(r *BeginPasskeyHandoffCeremonyResponseV1) {
+			r.RequestOptions = PasskeyRequestOptionsV1{}
+		}, "challenge is required"},
+		{"UV preferred", signIn, func(r *BeginPasskeyHandoffCeremonyResponseV1) {
+			r.RequestOptions.UserVerification = PasskeyUserVerificationPreferred
+		}, `userVerification must be "required"`},
+		{"UV discouraged on reauth", reauth, func(r *BeginPasskeyHandoffCeremonyResponseV1) {
+			r.RequestOptions.UserVerification = PasskeyUserVerificationDiscouraged
+		}, `userVerification must be "required"`},
+		{"sign-in listing credentials", signIn, func(r *BeginPasskeyHandoffCeremonyResponseV1) {
+			r.RequestOptions.AllowCredentials = reauth.RequestOptions.AllowCredentials
+		}, "list no allowCredentials"},
+		{"reauth listing none", reauth, func(r *BeginPasskeyHandoffCeremonyResponseV1) {
+			r.RequestOptions.AllowCredentials = nil
+		}, "list allowCredentials"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := tt.base
+			r.RequestOptions.AllowCredentials = slices.Clone(r.RequestOptions.AllowCredentials)
+			tt.mutate(&r)
+			wantErr(t, r.Validate(), tt.want)
+		})
+	}
+}
+
+func TestPasskeyHandoffCeremonyShapesValidate(t *testing.T) {
+	begin := fixtureOf[BeginPasskeyHandoffCeremonyRequestV1](t, "begin-passkey-handoff-ceremony-request-v1.json")
+	finish := fixtureOf[FinishPasskeyHandoffCeremonyRequestV1](t, "finish-passkey-handoff-ceremony-request-v1.json")
+	noHandle := fixtureOf[PasskeyAssertionV1](t, "passkey-assertion-v1-no-user-handle.json")
+	apart := finish.Credential
+	apart.RawID = noHandle.RawID
+	tests := []struct {
+		name string
+		v    interface{ Validate() error }
+		want string
+	}{
+		{"begin", begin, ""},
+		{"begin without a hand-off", BeginPasskeyHandoffCeremonyRequestV1{}, "handoff is required"},
+		{"begin with a short id", BeginPasskeyHandoffCeremonyRequestV1{Handoff: b64n(8)}, "handoff must be 16 bytes"},
+		{"begin with a padded id", BeginPasskeyHandoffCeremonyRequestV1{Handoff: begin.Handoff + "=="}, "handoff"},
+		{"begin with a standard-alphabet id", BeginPasskeyHandoffCeremonyRequestV1{Handoff: "+" + begin.Handoff[1:]}, "handoff must be unpadded"},
+		{"finish", finish, ""},
+		{"finish without user handle (the server decides by purpose)", FinishPasskeyHandoffCeremonyRequestV1{
+			Handoff: finish.Handoff, Credential: noHandle,
+		}, ""},
+		{"finish without a hand-off", FinishPasskeyHandoffCeremonyRequestV1{Credential: finish.Credential}, "handoff is required"},
+		{"finish with a long id", FinishPasskeyHandoffCeremonyRequestV1{Handoff: b64n(32), Credential: finish.Credential}, "handoff is too long"},
+		{"finish without a credential", FinishPasskeyHandoffCeremonyRequestV1{Handoff: finish.Handoff}, "required"},
+		{"finish with id and rawId apart", FinishPasskeyHandoffCeremonyRequestV1{Handoff: finish.Handoff, Credential: apart}, "rawId"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) { wantErr(t, tt.v.Validate(), tt.want) })
+	}
+}
+
+func TestFinishPasskeyHandoffCeremonyResponseV1Validate(t *testing.T) {
+	base := fixtureOf[FinishPasskeyHandoffCeremonyResponseV1](t, "finish-passkey-handoff-ceremony-response-v1.json")
+	tests := []struct {
+		name   string
+		mutate func(*FinishPasskeyHandoffCeremonyResponseV1)
+		want   string
+	}{
+		{"loopback", func(*FinishPasskeyHandoffCeremonyResponseV1) {}, ""},
+		{"port 1024", func(r *FinishPasskeyHandoffCeremonyResponseV1) { r.Port = 1024 }, ""},
+		{"port 65535", func(r *FinishPasskeyHandoffCeremonyResponseV1) { r.Port = 65535 }, ""},
+		{"port 1023", func(r *FinishPasskeyHandoffCeremonyResponseV1) { r.Port = 1023 }, "from 1024 to 65535"},
+		{"port 65536", func(r *FinishPasskeyHandoffCeremonyResponseV1) { r.Port = 65536 }, "from 1024 to 65535"},
+		{"port 0 on loopback", func(r *FinishPasskeyHandoffCeremonyResponseV1) { r.Port = 0 }, "from 1024 to 65535"},
+		{"negative port", func(r *FinishPasskeyHandoffCeremonyResponseV1) { r.Port = -1 }, "from 1024 to 65535"},
+		{"link", func(r *FinishPasskeyHandoffCeremonyResponseV1) { r.Return, r.Port = PasskeyHandoffReturnLink, 0 }, ""},
+		{"link with a port", func(r *FinishPasskeyHandoffCeremonyResponseV1) { r.Return = PasskeyHandoffReturnLink }, "carries no port"},
+		{"unknown return", func(r *FinishPasskeyHandoffCeremonyResponseV1) { r.Return = "typed" }, "return must be one of"},
+		{"no return", func(r *FinishPasskeyHandoffCeremonyResponseV1) { r.Return = "" }, "return must be one of"},
+		{"no code", func(r *FinishPasskeyHandoffCeremonyResponseV1) { r.ReturnCode = "" }, "return_code is required"},
+		{"short code", func(r *FinishPasskeyHandoffCeremonyResponseV1) { r.ReturnCode = b64n(8) }, "return_code must be 16 bytes"},
+		{"long code", func(r *FinishPasskeyHandoffCeremonyResponseV1) { r.ReturnCode = b64n(32) }, "return_code is too long"},
+		{"padded code", func(r *FinishPasskeyHandoffCeremonyResponseV1) { r.ReturnCode += "==" }, "return_code"},
+		{"standard-alphabet code", func(r *FinishPasskeyHandoffCeremonyResponseV1) { r.ReturnCode = "/" + r.ReturnCode[1:] }, "return_code must be unpadded"},
+		{"code with a line break", func(r *FinishPasskeyHandoffCeremonyResponseV1) {
+			r.ReturnCode = r.ReturnCode[:10] + "\n" + r.ReturnCode[10:21]
+		}, "return_code must be unpadded"},
+		{"code with trailing bits", func(r *FinishPasskeyHandoffCeremonyResponseV1) {
+			r.ReturnCode = r.ReturnCode[:21] + "B"
+		}, "return_code must be unpadded"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := base
+			tt.mutate(&r)
+			wantErr(t, r.Validate(), tt.want)
+		})
+	}
+}
+
+// The hand-off page's shapes carry exactly these keys: never the PKCE
+// verifier, the redeemed credential or a token (issue #3106). The finish
+// answer's return_code is the one secret the page sees, and it goes only
+// to the local machine.
+func TestPasskeyHandoffCeremonyShapesCarryNoVerifierOrToken(t *testing.T) {
+	tests := []struct {
+		v    any
+		want []string
+	}{
+		{BeginPasskeyHandoffCeremonyRequestV1{}, []string{"handoff"}},
+		{BeginPasskeyHandoffCeremonyResponseV1{}, []string{"purpose", "device_name", "started_at", "expires_at", "request_options"}},
+		{FinishPasskeyHandoffCeremonyRequestV1{}, []string{"handoff", "credential"}},
+		{FinishPasskeyHandoffCeremonyResponseV1{}, []string{"return", "port", "return_code"}},
+	}
+	for _, tt := range tests {
+		if got := jsonTagKeys(t, tt.v); !slices.Equal(got, tt.want) {
+			t.Errorf("%T keys = %v, want %v", tt.v, got, tt.want)
+		}
+		assertNoSecretKeys(t, tt.v)
+	}
+	// The finish request's credential is the browser's WebAuthn assertion,
+	// not a Conch credential.
+	if typ := reflect.TypeOf(FinishPasskeyHandoffCeremonyRequestV1{}.Credential); typ != reflect.TypeOf(PasskeyAssertionV1{}) {
+		t.Errorf("finish credential is %v, want PasskeyAssertionV1", typ)
+	}
 }

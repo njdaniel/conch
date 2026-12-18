@@ -600,6 +600,10 @@ var TSTypes = []TSType{
 	{Value: PasskeyHandoffRequestV1{}, Family: "passkey-handoff-request-v1"},
 	{Value: PasskeyHandoffV1{}, Family: "passkey-handoff-v1"},
 	{Value: RedeemPasskeyHandoffRequestV1{}, Family: "redeem-passkey-handoff-request-v1"},
+	{Value: BeginPasskeyHandoffCeremonyRequestV1{}, Family: "begin-passkey-handoff-ceremony-request-v1"},
+	{Value: BeginPasskeyHandoffCeremonyResponseV1{}, Family: "begin-passkey-handoff-ceremony-response-v1"},
+	{Value: FinishPasskeyHandoffCeremonyRequestV1{}, Family: "finish-passkey-handoff-ceremony-request-v1"},
+	{Value: FinishPasskeyHandoffCeremonyResponseV1{}, Family: "finish-passkey-handoff-ceremony-response-v1"},
 	{Value: PasskeysRemovedV1{}, Family: "passkeys-removed-v1"},
 	{Value: RevokeAllCredentialsRequestV1{}, Family: "revoke-all-credentials-request-v1"},
 

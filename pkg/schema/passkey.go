@@ -11,7 +11,7 @@ import (
 )
 
 // Passkey (WebAuthn) wire shapes (ADR-025 decision 9, docs/design/passkeys.md
-// §9.1–9.2; issue #3083). Every one is additive: new types and new optional
+// §9.1–9.2; issues #3083 and #3106). Every one is additive: new types and new optional
 // fields on existing ones, no version bump. They carry no schema-name field:
 // they are REST bodies, versioned by the V1 type suffix. This file adds no
 // behaviour; the routes are PK3 onwards. No MCP tool or AI-admin action
@@ -800,10 +800,11 @@ func (c PasskeyAssertionV1) Validate() error {
 
 // BeginPasskeyResponseV1 is the answer of every route that begins a
 // ceremony (POST /v1/passkeys/register/begin, POST
-// /v1/passkeys/login/begin, and the re-authentication, recovery-reset and
-// hand-off begins): the ceremony id, which the finish sends back, and
-// exactly one of the options, CreationOptions for a registration and
-// RequestOptions for an assertion. The server binds the ceremony to its
+// /v1/passkeys/login/begin, and the re-authentication and recovery-reset
+// begins; the hand-off page's begin answers
+// BeginPasskeyHandoffCeremonyResponseV1 instead): the ceremony id, which
+// the finish sends back, and exactly one of the options, CreationOptions
+// for a registration and RequestOptions for an assertion. The server binds the ceremony to its
 // purpose and subject; the id is opaque to the client.
 type BeginPasskeyResponseV1 struct {
 	Ceremony        string                    `json:"ceremony"`
@@ -952,17 +953,8 @@ func (r PasskeyHandoffRequestV1) Validate() error {
 	if r.CodeChallengeMethod != PasskeyCodeChallengeMethodS256 {
 		return errors.New(`schema: code_challenge_method must be "S256"`)
 	}
-	switch r.Return {
-	case PasskeyHandoffReturnLink:
-		if r.Port != 0 {
-			return errors.New("schema: a link return carries no port")
-		}
-	case PasskeyHandoffReturnLoopback:
-		if r.Port < MinPasskeyLoopbackPort || r.Port > MaxPasskeyLoopbackPort {
-			return fmt.Errorf("schema: a loopback return's port must be from %d to %d", MinPasskeyLoopbackPort, MaxPasskeyLoopbackPort)
-		}
-	default:
-		return fmt.Errorf("schema: hand-off return must be one of: %s", strings.Join(Vocabularies["PasskeyHandoffReturn"], ", "))
+	if err := validatePasskeyHandoffReturn(r.Return, r.Port); err != nil {
+		return err
 	}
 	if r.Purpose == PasskeyHandoffReauth && r.Keep {
 		return errors.New("schema: a re-authentication hand-off keeps nothing")
@@ -1009,6 +1001,162 @@ func (r RedeemPasskeyHandoffRequestV1) Validate() error {
 		return err
 	}
 	return validateBase64URL("code_verifier", r.CodeVerifier, PasskeyCodeVerifierBytes, PasskeyCodeVerifierBytes)
+}
+
+// The hand-off page's own calls (issue #3106, design §5.3 step 3). The page
+// at <origin>/app/passkey#handoff=<id> reads the id from its fragment and
+// sends it in the body of each call, never in a path or query, so it stays
+// out of request logs as the fragment keeps it out of the page's. The page
+// holds no bearer and no cookie: the hand-off id is its only reference, and
+// the server finds the ceremony through the hand-off alone, so there is no
+// ceremony id for the page to substitute (as PasskeySecondFactorRequestV1
+// finds it through the pending login). None of these shapes carries the
+// PKCE verifier, the redeemed credential or any token: the return code,
+// which goes only to the local machine, is the one secret the page sees.
+
+// BeginPasskeyHandoffCeremonyRequestV1 is the body of POST
+// /v1/passkeys/handoffs/ceremony/begin, with which the hand-off page begins
+// its ceremony: the hand-off id from the page's fragment. Each call begins
+// a fresh ceremony, replacing any the hand-off had (design §5.3: always a
+// fresh ceremony, never one completed from a browser session).
+type BeginPasskeyHandoffCeremonyRequestV1 struct {
+	Handoff string `json:"handoff"`
+}
+
+// Validate reports whether the hand-off id is well-formed.
+func (r BeginPasskeyHandoffCeremonyRequestV1) Validate() error {
+	return ValidatePasskeyHandoffID(r.Handoff)
+}
+
+// BeginPasskeyHandoffCeremonyResponseV1 is the answer to beginning the
+// hand-off page's ceremony. Purpose, DeviceName and StartedAt fill the
+// page's warning (design §5.3): "Sign in to the Conch app on <device
+// name>, started at <time>. Continue only if you started this in the app
+// just now." StartedAt is when the hand-off was begun (POST
+// /v1/passkeys/handoffs), not this ceremony, and ExpiresAt is the
+// hand-off's expiry, as PasskeyHandoffV1 answered it. DeviceName is the
+// sign-in's declared device_name, or for a re-authentication the label of
+// the bearer credential that began it; it is absent when there is none,
+// and the page then names no device. It is the beginner's own text, never
+// verified: the page shows it as plain text and relies on StartedAt.
+//
+// RequestOptions always requires user verification, since both purposes
+// do. A sign-in's options list no allowCredentials (the principal comes
+// from the passkey, design §8.4, and the anonymous page learns no
+// credential id); a re-authentication's list the bearer's principal's
+// usable passkeys.
+type BeginPasskeyHandoffCeremonyResponseV1 struct {
+	Purpose        PasskeyHandoffPurpose   `json:"purpose"`
+	DeviceName     string                  `json:"device_name,omitempty"`
+	StartedAt      Timestamp               `json:"started_at"`
+	ExpiresAt      Timestamp               `json:"expires_at"`
+	RequestOptions PasskeyRequestOptionsV1 `json:"request_options"`
+}
+
+// Validate reports whether the answer is well-formed: a known purpose, a
+// device name under the credential-label rules, a start before the
+// expiry, and options that require user verification and list
+// allowCredentials exactly for a re-authentication.
+func (r BeginPasskeyHandoffCeremonyResponseV1) Validate() error {
+	if !r.Purpose.Valid() {
+		return fmt.Errorf("schema: hand-off purpose must be one of: %s", strings.Join(Vocabularies["PasskeyHandoffPurpose"], ", "))
+	}
+	if r.DeviceName != "" {
+		if err := ValidateDisplayName("device name", r.DeviceName, MaxCredentialLabelLength); err != nil {
+			return err
+		}
+	}
+	if r.StartedAt.IsZero() {
+		return errors.New("schema: hand-off started_at is required")
+	}
+	if r.ExpiresAt.IsZero() {
+		return errors.New("schema: hand-off expires_at is required")
+	}
+	if !r.ExpiresAt.Time().After(r.StartedAt.Time()) {
+		return errors.New("schema: hand-off expires_at must be after started_at")
+	}
+	if err := r.RequestOptions.Validate(); err != nil {
+		return err
+	}
+	if r.RequestOptions.UserVerification != PasskeyUserVerificationRequired {
+		return errors.New(`schema: a hand-off's userVerification must be "required"`)
+	}
+	switch r.Purpose {
+	case PasskeyHandoffSignIn:
+		if len(r.RequestOptions.AllowCredentials) != 0 {
+			return errors.New("schema: a sign-in hand-off's options list no allowCredentials")
+		}
+	case PasskeyHandoffReauth:
+		if len(r.RequestOptions.AllowCredentials) == 0 {
+			return errors.New("schema: a re-authentication hand-off's options list allowCredentials")
+		}
+	}
+	return nil
+}
+
+// FinishPasskeyHandoffCeremonyRequestV1 is the body of POST
+// /v1/passkeys/handoffs/ceremony/finish: the hand-off id and the browser's
+// assertion. The server verifies it under design §8.4 and §5.3 (user
+// verification required, the keyed client address the hand-off began
+// from, the signature counter checked and written here, a sign-in's
+// assertion carrying userHandle, a re-authentication's naming one of the
+// bearer's principal's passkeys); any refusal is passkey_invalid. It
+// answers FinishPasskeyHandoffCeremonyResponseV1.
+type FinishPasskeyHandoffCeremonyRequestV1 struct {
+	Handoff    string             `json:"handoff"`
+	Credential PasskeyAssertionV1 `json:"credential"`
+}
+
+// Validate reports whether the request is well-formed.
+func (r FinishPasskeyHandoffCeremonyRequestV1) Validate() error {
+	if err := ValidatePasskeyHandoffID(r.Handoff); err != nil {
+		return err
+	}
+	return r.Credential.Validate()
+}
+
+// FinishPasskeyHandoffCeremonyResponseV1 is the answer to a completed
+// hand-off ceremony: where the page sends the one-use return code. Return
+// and Port repeat what the hand-off's begin declared
+// (PasskeyHandoffRequestV1); the page builds the destination itself from
+// them, the hand-off id and this code, and from nothing else:
+// conch://passkey?handoff=<id>&code=<code> for a link, or
+// http://127.0.0.1:<port>/conch-passkey-return?handoff=<id>&code=<code>
+// for loopback. Port is given only for loopback. The page navigates there
+// and never shows the code (no typed code, design §5.3 step 4).
+type FinishPasskeyHandoffCeremonyResponseV1 struct {
+	Return     PasskeyHandoffReturn `json:"return"`
+	Port       int                  `json:"port,omitempty"`
+	ReturnCode string               `json:"return_code"`
+}
+
+// Validate reports whether the return is known, a loopback port is from
+// 1024 to 65535 and a link carries none, and the code is
+// PasskeyReturnCodeBytes of unpadded base64url.
+func (r FinishPasskeyHandoffCeremonyResponseV1) Validate() error {
+	if err := validatePasskeyHandoffReturn(r.Return, r.Port); err != nil {
+		return err
+	}
+	return validateBase64URL("return_code", r.ReturnCode, PasskeyReturnCodeBytes, PasskeyReturnCodeBytes)
+}
+
+// validatePasskeyHandoffReturn reports whether ret is a known return and
+// port fits it: none for a link, MinPasskeyLoopbackPort to
+// MaxPasskeyLoopbackPort for loopback.
+func validatePasskeyHandoffReturn(ret PasskeyHandoffReturn, port int) error {
+	switch ret {
+	case PasskeyHandoffReturnLink:
+		if port != 0 {
+			return errors.New("schema: a link return carries no port")
+		}
+	case PasskeyHandoffReturnLoopback:
+		if port < MinPasskeyLoopbackPort || port > MaxPasskeyLoopbackPort {
+			return fmt.Errorf("schema: a loopback return's port must be from %d to %d", MinPasskeyLoopbackPort, MaxPasskeyLoopbackPort)
+		}
+	default:
+		return fmt.Errorf("schema: hand-off return must be one of: %s", strings.Join(Vocabularies["PasskeyHandoffReturn"], ", "))
+	}
+	return nil
 }
 
 // PasskeysRemovedV1 is what a password change or the holder's own sign-out
