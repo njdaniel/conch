@@ -256,7 +256,16 @@ export interface ServerNoticesDeps {
   // A timer; the returned function cancels it.
   readonly after: (fn: () => void, ms: number) => () => void;
   readonly gapMs?: number;
+  // Whether a notice starts redacted (the lifecycle rules' state at
+  // construction; setRedacted follows it after).
+  readonly redacted?: boolean;
 }
+
+// Who reports a locked screen to the notices: the shared lifecycle rules
+// (logind and the idle poll on Linux, powerMonitor and its resume read on
+// Windows) or powerMonitor's own lock-screen event (macOS has no rules
+// source).
+export type ServerNoticeLockSource = 'rules' | 'powerMonitor';
 
 interface Held {
   unread: boolean;
@@ -279,15 +288,35 @@ export class ServerNotices {
   readonly #open = new Map<string, NotificationLike>();
   readonly #last = new Map<string, number>();
   readonly #held = new Map<string, Held>();
+  readonly #locks = new Map<ServerNoticeLockSource, boolean>();
+  #redacted: boolean;
 
   constructor(deps: ServerNoticesDeps) {
     this.#deps = deps;
+    this.#redacted = deps.redacted ?? false;
+  }
+
+  // The screen locked or unlocked, as one source says. Locked by any source
+  // closes every notice and holds back new ones until every source says
+  // unlocked.
+  setScreenLocked(source: ServerNoticeLockSource, locked: boolean): void {
+    this.#locks.set(source, locked);
+    if (locked) this.closeAll();
+  }
+
+  // The lifecycle rules' redaction: on while locked or while the lock cannot
+  // be observed. Turning on closes every notice (their titles name a
+  // server); while on, a notice is titled with the fixed "Conch" in place of
+  // the server's name, and still says the fixed words and switches on a click.
+  setRedacted(redacted: boolean): void {
+    if (redacted && !this.#redacted) this.closeAll();
+    this.#redacted = redacted;
   }
 
   // A poll of a server not in force found something new.
   arrived(id: string, edge: ServerNoticeCounts): void {
     if (!edge.unread && edge.decisions <= 0) return;
-    if (!this.#deps.enabled() || this.#deps.quiet()) return;
+    if (this.#blocked()) return;
     const held = this.#held.get(id);
     if (held !== undefined) {
       // Coalesced with the one already waiting for the gap to end.
@@ -345,8 +374,12 @@ export class ServerNotices {
     return this.#open.size;
   }
 
+  #blocked(): boolean {
+    return !this.#deps.enabled() || this.#deps.quiet() || [...this.#locks.values()].some(Boolean);
+  }
+
   #flush(id: string, held: Held): void {
-    if (!this.#deps.enabled() || this.#deps.quiet()) return;
+    if (this.#blocked()) return;
     // Only what is still true: a server read meanwhile says nothing.
     const now = this.#deps.current(id);
     if (now === null) return;
@@ -364,7 +397,7 @@ export class ServerNotices {
       this.#open.delete(id);
       previous.close();
     }
-    const notification = new this.#deps.Notification({ title: plain(label), body: serverNoticeBody(edge), icon: this.#deps.icon });
+    const notification = new this.#deps.Notification({ title: this.#redacted ? LOCKED_TITLE : plain(label), body: serverNoticeBody(edge), icon: this.#deps.icon });
     this.#open.set(id, notification);
     this.#last.set(id, this.#deps.now());
     notification.on('close', () => {
@@ -379,4 +412,67 @@ export class ServerNotices {
     });
     notification.show();
   }
+}
+
+// The lifecycle rules' hooks for both kinds of notification (issue #3037):
+// the message notifications' redaction as before, and for the notices about
+// other servers the same redaction plus the lock itself, so that a lock from
+// any rules source (logind, the idle poll, Windows' resume read) closes them.
+export function lifecycleNoticeHooks(messages: { setLocked(locked: boolean): void }, server: () => ServerNotices | null): {
+  readonly notifications: { setLocked(locked: boolean): void };
+  readonly lockChanged: (locked: boolean) => void;
+} {
+  return {
+    notifications: {
+      setLocked: (locked) => {
+        messages.setLocked(locked);
+        server()?.setRedacted(locked);
+      },
+    },
+    lockChanged: (locked) => {
+      server()?.setScreenLocked('rules', locked);
+    },
+  };
+}
+
+// The part of the profiles service a notice's click uses.
+export interface ServerNoticeProfiles {
+  badgeTargets(): readonly string[];
+  switchTo(id: string): Promise<unknown>;
+}
+
+// serverNoticeOpener is what a click on a notice does (issue #3037). Only a
+// profile the poll may still ask about is acted on: one in force, being
+// removed, signed out or ended is not a target, and its click does nothing at
+// all, not even raise the window. Otherwise the window is shown and the
+// profiles service's own switch runs, with no options: a switch away from an
+// operator's window-only sign-in is refused there, never ended by a click.
+export function serverNoticeOpener(deps: { readonly profiles: ServerNoticeProfiles; readonly showWindow: () => void; readonly log: (line: string) => void }): (id: string) => void {
+  return (id) => {
+    if (!deps.profiles.badgeTargets().includes(id)) return;
+    deps.showWindow();
+    void deps.profiles.switchTo(id).catch(() => {
+      deps.log('notifications: the switch to another server failed');
+    });
+  };
+}
+
+// What main does with the badge poll and the notices when a profile becomes
+// the one in force (its badge and notice go: its own client takes over) and
+// at quit (every poll stops and every notice closes). Both are read late:
+// the profiles service exists before either is made.
+export function serverNoticeHooks(
+  server: () => ServerNotices | null,
+  poller: () => { activated(id: string | null): void; stop(): void } | null,
+): { readonly activated: (id: string | null) => void; readonly quit: () => void } {
+  return {
+    activated: (id) => {
+      poller()?.activated(id);
+      if (id !== null) server()?.forget(id);
+    },
+    quit: () => {
+      poller()?.stop();
+      server()?.closeAll();
+    },
+  };
 }

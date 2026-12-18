@@ -6,7 +6,9 @@
 import { describe, expect, it } from 'vitest';
 
 import { BadgePoller, badgeEdge, type BadgeCounts, type BadgeEdge, type BadgePoll } from '../../main/profiles/badges.ts';
-import { SERVER_NOTICE_GAP_MS, ServerNotices, serverNoticeBody, type NotificationLike, type NotificationOptions } from '../../main/notifications.ts';
+import { Lifecycle } from '../../main/lifecycle.ts';
+import { WindowsLifecycle, type WindowsPowerEvent } from '../../main/lifecycle-windows.ts';
+import { lifecycleNoticeHooks, SERVER_NOTICE_GAP_MS, ServerNotices, serverNoticeBody, type NotificationLike, type NotificationOptions } from '../../main/notifications.ts';
 
 describe('badgeEdge', () => {
   const c = (unread: boolean, decisions: number): BadgeCounts => ({ unread, decisions });
@@ -322,5 +324,139 @@ describe('ServerNotices: what reaches a renderer', () => {
     r.shown()[0]?.click();
     expect(r.opened).toEqual(['b']);
     expect(JSON.stringify(r.shown()[0]?.options)).not.toMatch(/token|origin|http/i);
+  });
+});
+
+describe('ServerNotices: held notices and the poll (review of #3080)', () => {
+  it('closeAll drops a held notice too', async () => {
+    const r = notices();
+    r.n.arrived('b', { unread: true, decisions: 0 });
+    r.n.arrived('b', { unread: false, decisions: 1 });
+    // The person dismissed the first: only the held one is left.
+    r.shown()[0]?.close();
+    expect(r.n.openCount).toBe(0);
+    r.n.closeAll();
+    await r.clock.advance(SERVER_NOTICE_GAP_MS);
+    expect(r.shown()).toHaveLength(1);
+  });
+
+  it('a held notice is not shown when the setting is off by the time the gap ends, even untold', async () => {
+    const r = notices();
+    r.n.arrived('b', { unread: true, decisions: 0 });
+    r.n.arrived('b', { unread: false, decisions: 1 });
+    r.state.enabled = false;
+    await r.clock.advance(SERVER_NOTICE_GAP_MS);
+    expect(r.shown()).toHaveLength(1);
+  });
+
+  it.each([
+    ['ended', { kind: 'ended' }],
+    ['ineligible', { kind: 'ineligible' }],
+  ] as const)('the poller forgets a profile whose poll answers %s, which closes its notice', async (_name, answer) => {
+    const clock = fakeClock();
+    const forgotten: string[] = [];
+    const p = new BadgePoller({
+      targets: () => ['b'],
+      poll: () => Promise.resolve(answer),
+      enabled: () => true,
+      visible: () => true,
+      now: clock.now,
+      random: () => 0.5,
+      after: clock.after,
+      forgotten: (id) => forgotten.push(id),
+    });
+    p.start();
+    await clock.advance(0);
+    expect(forgotten).toEqual(['b']);
+  });
+});
+
+// The lock, through the real lifecycle rules wired as app.ts wires them
+// (lifecycleNoticeHooks): Linux reports it through logind or the idle poll,
+// Windows through powerMonitor and its read at start and resume; macOS has
+// only powerMonitor's own event.
+describe('ServerNotices: the lock (review of #3080)', () => {
+  function locked() {
+    const r = notices();
+    const messages: boolean[] = [];
+    const hooks = lifecycleNoticeHooks({ setLocked: (l: boolean) => messages.push(l) }, () => r.n);
+    const rules = new Lifecycle({
+      voice: { state: () => ({ status: 'idle' }), setMute: () => Promise.resolve({ ok: true }), leave: () => Promise.resolve(), setLockMuted: () => undefined },
+      companion: { end: () => Promise.resolve() },
+      notifications: hooks.notifications,
+      lockChanged: hooks.lockChanged,
+      log: () => undefined,
+    });
+    return { ...r, rules, messages };
+  }
+
+  it('on Linux, a logind lock closes the notice and holds new ones until unlock', async () => {
+    const r = locked();
+    r.rules.observe('available');
+    r.n.arrived('b', { unread: true, decisions: 0 });
+    expect(r.shown()[0]?.options.title).toBe('Work');
+    await r.rules.lockSignal('logind', true);
+    expect(r.shown()[0]?.closed).toBe(true);
+    expect(r.n.openCount).toBe(0);
+    r.n.arrived('a', { unread: true, decisions: 0 });
+    expect(r.shown()).toHaveLength(1);
+    await r.rules.lockSignal('logind', false);
+    r.n.arrived('a', { unread: true, decisions: 0 });
+    expect(r.shown()).toHaveLength(2);
+    // The message notifications are told as before.
+    expect(r.messages).toEqual([true, false, true, false]);
+  });
+
+  it('the idle poll’s lock closes it too', async () => {
+    const r = locked();
+    r.rules.observe('available');
+    r.n.arrived('b', { unread: true, decisions: 0 });
+    await r.rules.lockSignal('idle', true);
+    expect(r.n.openCount).toBe(0);
+  });
+
+  it('lost lock observation closes every notice, and later ones are titled Conch, not the server', () => {
+    const r = locked();
+    r.rules.observe('available');
+    r.n.arrived('b', { unread: true, decisions: 0 });
+    r.rules.observe('unavailable');
+    expect(r.shown()[0]?.closed).toBe(true);
+    r.n.arrived('a', { unread: true, decisions: 0 });
+    expect(r.shown()[1]?.options).toEqual({ title: 'Conch', body: 'New messages', icon: '/app/favicon-32.png' });
+    // A click on it still routes to its profile.
+    r.shown()[1]?.click();
+    expect(r.opened).toEqual(['a']);
+  });
+
+  it('on Windows, a lock read at resume with no event closes the notice', () => {
+    const r = locked();
+    const listeners = new Map<WindowsPowerEvent, () => void>();
+    let idle = 'active';
+    const watcher = new WindowsLifecycle({
+      rules: r.rules,
+      powerMonitor: {
+        on: (event: WindowsPowerEvent, listener: () => void) => listeners.set(event, listener),
+        removeListener: () => undefined,
+        getSystemIdleState: () => idle,
+      },
+    });
+    watcher.start();
+    r.n.arrived('b', { unread: true, decisions: 0 });
+    expect(r.n.openCount).toBe(1);
+    idle = 'locked';
+    listeners.get('resume')?.();
+    expect(r.n.openCount).toBe(0);
+  });
+
+  it('on macOS, powerMonitor’s own lock closes and holds until its unlock', () => {
+    const r = notices();
+    r.n.arrived('b', { unread: true, decisions: 0 });
+    r.n.setScreenLocked('powerMonitor', true);
+    expect(r.n.openCount).toBe(0);
+    r.n.arrived('a', { unread: true, decisions: 0 });
+    expect(r.shown()).toHaveLength(1);
+    r.n.setScreenLocked('powerMonitor', false);
+    r.n.arrived('a', { unread: true, decisions: 0 });
+    expect(r.shown()).toHaveLength(2);
   });
 });

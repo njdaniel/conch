@@ -1,10 +1,11 @@
 // The rail's badges for servers not in force (issue #2727): the reduction,
 // the reads, the poller's schedule on a fake clock, and the profiles
 // service's rules for who is polled and what the view carries.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { BadgePoller, countsReader, reduceCounts, type BadgePoll, type BadgeView, type CountsAnswer } from '../../main/profiles/badges.ts';
 import type { HealthResult } from '../../main/compat.ts';
+import { serverNoticeHooks, serverNoticeOpener, ServerNotices, type NotificationLike, type NotificationOptions } from '../../main/notifications.ts';
 import { TeardownHooks } from '../../main/profiles/hooks.ts';
 import { ProfilesService, type StoredCheck } from '../../main/profiles/service.ts';
 import { ProfileStore } from '../../main/profiles/store.ts';
@@ -314,7 +315,7 @@ describe('BadgePoller: results', () => {
 const ADA: Account = { id: 7, name: 'ada', lasting: true, guest: false };
 const KEPT_OPERATOR: Account = { id: 1, name: 'op', lasting: false, guest: false, operator: 'kept' };
 
-async function service(options: { files?: MemoryFiles; vault?: FakeVault; health?: (origin: string) => Promise<HealthResult>; verify?: (origin: string, token: string) => StoredCheck | Promise<StoredCheck>; counts?: (origin: string, token: string) => CountsAnswer | Promise<CountsAnswer> } = {}) {
+async function service(options: { files?: MemoryFiles; vault?: FakeVault; health?: (origin: string) => Promise<HealthResult>; verify?: (origin: string, token: string) => StoredCheck | Promise<StoredCheck>; counts?: (origin: string, token: string) => CountsAnswer | Promise<CountsAnswer>; revoke?: () => Promise<'ended' | 'unconfirmed' | 'unsent'>; activated?: (id: string | null) => void } = {}) {
   const log: string[] = [];
   const files = options.files ?? memoryFiles();
   const store = new ProfileStore(files);
@@ -342,7 +343,7 @@ async function service(options: { files?: MemoryFiles; vault?: FakeVault; health
       if (options.verify !== undefined) return Promise.resolve(options.verify(origin, token));
       return Promise.resolve({ kind: 'account', account: ADA });
     },
-    revokeStored: () => Promise.resolve('ended'),
+    revokeStored: () => options.revoke?.() ?? Promise.resolve('ended'),
     readCounts: (origin, token, viewer) => {
       reads.push([origin, token, viewer]);
       return Promise.resolve(options.counts?.(origin, token) ?? { kind: 'counts' as const, counts: { unread: true, decisions: 3 } });
@@ -351,6 +352,7 @@ async function service(options: { files?: MemoryFiles; vault?: FakeVault; health
     onActivated: (id) => {
       activated.push(id);
       views.delete(id ?? '');
+      options.activated?.(id);
     },
   });
   await svc.start();
@@ -1052,5 +1054,127 @@ describe('ProfilesService: the marker gate is bounded (#3077)', () => {
     await s.svc.badgePoll(A);
     expect(s.verified.length).toBe(before + (askedAgain ? 2 : 1));
     expect(s.reads.length).toBe(askedAgain ? 1 : 0);
+  });
+});
+
+// The rules app.ts gives a notice about another server (issue #3037, review
+// of #3080), with the real profiles service: what a click does
+// (serverNoticeOpener), and the close when the profile becomes the one in
+// force and at quit (serverNoticeHooks).
+describe('a notice about another server, in the app (issue #3037)', () => {
+  class Shown implements NotificationLike {
+    static made: Shown[] = [];
+    static isSupported(): boolean {
+      return true;
+    }
+    readonly options: NotificationOptions;
+    closed = false;
+    constructor(options: NotificationOptions) {
+      this.options = options;
+      Shown.made.push(this);
+    }
+    on(): this {
+      return this;
+    }
+    show(): void {
+      return undefined;
+    }
+    close(): void {
+      this.closed = true;
+    }
+  }
+
+  function opener(s: S) {
+    const raised: number[] = [];
+    const switched = vi.spyOn(s.svc, 'switchTo');
+    const open = serverNoticeOpener({ profiles: s.svc, showWindow: () => raised.push(1), log: (line) => s.log.push(line) });
+    return { open, raised, switched };
+  }
+
+  it('a click switches to that profile with no options, and raises the window', async () => {
+    const s = await service();
+    const { a } = await signInOnAThenLeave(s, ADA, 'tok-ada');
+    const o = opener(s);
+    o.open(a);
+    await vi.waitFor(() => {
+      expect(s.svc.active?.profileId).toBe(a);
+    });
+    expect(o.switched.mock.calls).toEqual([[a]]);
+    expect(o.raised).toHaveLength(1);
+  });
+
+  it('a click does not end an operator’s window-only sign-in in force', async () => {
+    const s = await service();
+    const { a, b } = await signInOnAThenLeave(s, ADA, 'tok-ada');
+    s.active().held = 'tok-op';
+    await s.svc.signedIn({ id: 1, name: 'op', lasting: false, guest: false });
+    expect(s.svc.windowOnlyOperator()).toBe(true);
+    expect(s.svc.badgeTargets()).toContain(a);
+    const o = opener(s);
+    o.open(a);
+    expect(await o.switched.mock.results[0]?.value).toBe('operator-window-only');
+    expect(s.svc.active?.profileId).toBe(b);
+    expect(s.svc.windowOnlyOperator()).toBe(true);
+  });
+
+  it('a click while the profile is being removed, or after, switches nothing and raises nothing', async () => {
+    let release: (() => void) | null = null;
+    const s = await service({
+      revoke: () =>
+        new Promise((resolve) => {
+          release = () => {
+            resolve('ended');
+          };
+        }),
+    });
+    const { a, b } = await signInOnAThenLeave(s, ADA, 'tok-ada');
+    expect(s.svc.badgeTargets()).toContain(a);
+    const o = opener(s);
+    const removing = s.svc.remove(a);
+    await vi.waitFor(() => {
+      expect(release).not.toBeNull();
+    });
+    // The revocation is out: the profile is still saved.
+    expect(s.store.get(a)).toBeDefined();
+    o.open(a);
+    expect(o.switched).not.toHaveBeenCalled();
+    expect(o.raised).toEqual([]);
+    (release as (() => void) | null)?.();
+    expect(await removing).toBe(true);
+    o.open(a);
+    expect(o.switched).not.toHaveBeenCalled();
+    expect(o.raised).toEqual([]);
+    expect(s.svc.active?.profileId).toBe(b);
+  });
+
+  it('closes the profile’s notice when it becomes the one in force, and every notice at quit', async () => {
+    Shown.made = [];
+    let notices: ServerNotices | null = null;
+    const poller = { activated: vi.fn(), stop: vi.fn() };
+    const hooks = serverNoticeHooks(() => notices, () => poller);
+    const s = await service({ activated: hooks.activated });
+    const { a, b } = await signInOnAThenLeave(s, ADA, 'tok-ada');
+    notices = new ServerNotices({
+      Notification: Shown,
+      icon: 'icon.png',
+      enabled: () => true,
+      quiet: () => false,
+      label: (id) => s.store.get(id)?.label ?? null,
+      current: () => null,
+      open: () => undefined,
+      now: () => 0,
+      after: () => () => undefined,
+    });
+    notices.arrived(a, { unread: true, decisions: 0 });
+    notices.arrived(b, { unread: true, decisions: 0 });
+    expect(notices.openCount).toBe(2);
+    await s.switchTo(a);
+    expect(poller.activated).toHaveBeenLastCalledWith(a);
+    expect(Shown.made[0]?.closed).toBe(true);
+    expect(Shown.made[1]?.closed).toBe(false);
+    hooks.quit();
+    expect(poller.stop).toHaveBeenCalledTimes(1);
+    expect(Shown.made[1]?.closed).toBe(true);
+    expect(notices.openCount).toBe(0);
   });
 });
