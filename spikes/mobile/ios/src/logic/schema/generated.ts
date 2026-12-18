@@ -5418,6 +5418,7 @@ export interface Health {
   server_mode?: ServerMode;
   download_page?: boolean;
   passkeys?: boolean;
+  operators_as_members?: boolean;
 }
 
 export const health = object<Health>({
@@ -5428,6 +5429,7 @@ export const health = object<Health>({
   server_mode: optional(serverMode),
   download_page: optional(bool),
   passkeys: optional(bool),
+  operators_as_members: optional(bool),
 });
 
 // schema.ProblemReportClientV1

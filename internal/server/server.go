@@ -760,6 +760,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.temporary() {
 		h.ServerMode = schema.ServerModeTemporary
 	}
+	// Public on purpose too (issue #3093): a client chooses its sign-in flow
+	// before anyone signs in. Where the host requires the authenticator the
+	// field is omitted.
+	h.OperatorsAsMembers = s.cfg.passwordOnlyAllowed()
 	code := http.StatusOK
 
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
