@@ -340,6 +340,14 @@ export class ProfilesService {
   // never kept, so a switch away from it ends it at its own origin, as
   // sign-out and quit do. A pasted one (#notMinted) is never recorded here.
   #guest: { readonly activation: Activation; readonly digest: string } | null = null;
+  // The profiles a remove() is running for, with how many (issue #3081): a
+  // switch to one of them is refused, as it would put in force a window that
+  // holds a credential the remove is ending.
+  readonly #removing = new Map<string, number>();
+  // The switch sequence of the latest switchTo(id) not yet settled, by
+  // profile (issue #3081): a remove() that starts meanwhile waits for it, and
+  // then ends that activation as it ends any active profile's.
+  readonly #arriving = new Map<string, Promise<unknown>>();
   // The activation generation whose kept or held sign-in was skipped because
   // its server (/healthz or whoami) did not answer in time.
   #unreachable: number | null = null;
@@ -1552,10 +1560,29 @@ export class ProfilesService {
   // window's own sign-out, of the session it holds, goes without asking; the
   // hold governs that. What happened is one fixed log line, never "ended"
   // when nothing was sent.
+  //
+  // While it runs, a switch to the profile is refused (issue #3081). A switch
+  // to it that was already under way is waited for first, so that the window
+  // it opened is the active profile's this ends: its credential went through
+  // that window's own compatibility check, and the saved one is read and
+  // gated as above.
   async remove(id: string): Promise<boolean> {
-    const { store, vault } = this.#deps;
-    const profile = store.get(id);
+    const profile = this.#deps.store.get(id);
     if (profile === undefined) return false;
+    this.#removing.set(id, (this.#removing.get(id) ?? 0) + 1);
+    try {
+      const arriving = this.#arriving.get(id);
+      if (arriving !== undefined) await arriving.catch(() => undefined);
+      return await this.#remove(id, profile);
+    } finally {
+      const left = (this.#removing.get(id) ?? 1) - 1;
+      if (left > 0) this.#removing.set(id, left);
+      else this.#removing.delete(id);
+    }
+  }
+
+  async #remove(id: string, profile: Profile): Promise<boolean> {
+    const { store, vault } = this.#deps;
     let revoke: Promise<'ended' | 'unconfirmed' | 'unsent'> = Promise.resolve('unsent');
     // The activation this was asked of, if the profile is active now. The run
     // may wait behind another switch; it ends this activation only if it is
@@ -1723,17 +1750,21 @@ export class ProfilesService {
   // window is gone (issue #3047). A member's or operator's kept sign-in, one
   // held in memory, and a pasted credential are never ended by a switch. A
   // revocation not confirmed is owed to the profile left, as sign-out's is.
+  // A profile a remove() is running for is not switched to (false, and
+  // nothing changes): that would put its window in force while its
+  // credential is being ended (issue #3081).
   async switchTo(id: string | null, options: Partial<ProfileSwitchOptions> = {}): Promise<boolean | ProfileSwitchRefusal> {
     const { store } = this.#deps;
     if (store.corrupt) return false;
     const profile = id === null ? null : store.get(id);
     if (profile === undefined) return false;
+    if (id !== null && this.#removing.has(id)) return false;
     const leaving = this.windowOnlyOperator() ? this.#switcher.current : null;
     if (leaving !== null && options.endOperatorSignIn !== true) return 'operator-window-only';
     this.#stopRestoreRetry();
     this.#setNotice(null);
     const ending: { revoke: Promise<'ended' | 'unconfirmed' | 'unsent'> | null; kind: 'window-only operator' | 'guest'; left: string | null } = { revoke: null, kind: 'window-only operator', left: null };
-    const report = await this.#switcher.switchTo(profile, {
+    const sequence = this.#switcher.switchTo(profile, {
       reason: 'switch',
       // Decided when the old window is torn down, not when the switch was
       // asked: an operator's sign-in recorded as window-only meanwhile (the
@@ -1757,6 +1788,14 @@ export class ProfilesService {
         ending.left = id;
       },
     });
+    // Until the sequence settles, a remove() of this profile waits for it.
+    if (id !== null) {
+      this.#arriving.set(id, sequence);
+      void sequence.finally(() => {
+        if (this.#arriving.get(id) === sequence) this.#arriving.delete(id);
+      }).catch(() => undefined);
+    }
+    const report = await sequence;
     this.#noteReport(report);
     await store.setActive(id).catch(() => undefined);
     if (ending.revoke !== null) {
