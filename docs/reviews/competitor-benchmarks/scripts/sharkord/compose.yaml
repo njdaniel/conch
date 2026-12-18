@@ -1,0 +1,16 @@
+# Sharkord, as its README's `docker run` runs it (4991 web+API, 40000 TCP+UDP media,
+# data volume), pinned by digest. Issue #2141 B1. Benchmark setting: the WebRTC announced
+# address is given explicitly (the VM's private address), so the server does not ask a
+# third-party service for its public IP at start.
+name: sharkord
+services:
+  sharkord:
+    image: sharkord/sharkord:v0.0.34@sha256:8a500c9ed2d3920eea57383f2107d010ef87801b3fddf962ce9192f215eb0c88
+    ports:
+      - 4991:4991/tcp
+      - 40000:40000/tcp
+      - 40000:40000/udp
+    volumes:
+      - ./data:/home/bun/.config/sharkord
+    environment:
+      SHARKORD_WEBRTC_ANNOUNCED_ADDRESS: 10.0.2.15

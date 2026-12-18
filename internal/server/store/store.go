@@ -1678,6 +1678,21 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("store: open %s: %w", path, err)
 	}
+	// Keep connections warm across the 96-request auth bursts seen in #3043.
+	// Larger bursts can still open more connections without retaining them all.
+	// BenchmarkBearerAuthBurst ran without -race. Each result is the median
+	// of 5 runs of 20 bursts after one warm-up burst.
+	// requests    p50 ms before → after    p99 ms before → after    opens/burst before → after
+	//       32                54.9 → 3.5                73.0 → 6.9                    33.0 → 0
+	//       96               206.0 → 8.0              292.7 → 19.0                   109.2 → 0
+	//      256             807.0 → 249.5            1745.3 → 393.5               332.4 → 145.9
+	db.SetMaxIdleConns(96)
+	// Five seconds after a 96-request burst, caps of 2 and 96 used 59.8 and
+	// 101.5 MiB RSS and 4.0 and 4.4 MiB Go HeapInuse, respectively (Linux,
+	// median of five fresh BenchmarkBearerAuthBurstMemory processes).
+	// One minute keeps back-to-back bursts warm and releases their SQLite
+	// caches during quiet periods.
+	db.SetConnMaxIdleTime(time.Minute)
 
 	s := &Store{db: db, avatarAttemptSlot: make(chan struct{}, 1)}
 	if err := s.migrate(ctx); err != nil {

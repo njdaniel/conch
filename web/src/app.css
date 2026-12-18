@@ -1507,6 +1507,80 @@ label {
   margin: 0;
 }
 
+/* Settings → Your servers (issue #3038): one row per server, the name a
+   link that may be long and wraps, Remove beside it. Every link, button and
+   field is a finger's size (44px high) at every width. */
+.your-servers > h3 {
+  margin: 0;
+}
+
+.your-servers .server-list {
+  display: grid;
+  gap: var(--s2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.your-servers .server-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.your-servers .server-list > li[aria-current='true'] {
+  min-height: 2.75rem;
+}
+
+.your-servers .server-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.your-servers a.server-name {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+}
+
+.your-servers :is(button, input, textarea) {
+  min-height: 2.75rem;
+}
+
+.your-servers :is(.server-add, .server-paste, .server-moving) {
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.your-servers .server-add-row {
+  display: flex;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.your-servers .server-add-row > input {
+  flex: 1;
+  min-width: 0;
+}
+
+.your-servers .server-moving {
+  justify-items: start;
+}
+
+.your-servers .server-paste {
+  justify-self: stretch;
+  justify-items: start;
+}
+
+.your-servers .server-paste > textarea {
+  justify-self: stretch;
+  box-sizing: border-box;
+}
+
 /* The account entries in Settings share a disclosure cue tied to the
    state announced by each button. */
 .drawer .recovery-settings {

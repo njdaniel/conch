@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/njdaniel/conch/pkg/schema"
+	"github.com/njdaniel/conch/pkg/updateschema"
 )
 
-const linux, windows = schema.UpdatePlatformLinuxX64, schema.UpdatePlatformWindowsX64
+const linux, windows = updateschema.UpdatePlatformLinuxX64, updateschema.UpdatePlatformWindowsX64
 
 // TestSignRelease is the acceptance path: a valid bundle, a test key and a
 // fixed clock give one verifying feed per manifest platform, newest first,
@@ -29,12 +29,12 @@ func TestSignRelease(t *testing.T) {
 		t.Fatalf("sign: %v\n%s", err, screen)
 	}
 
-	for _, p := range []schema.UpdatePlatform{linux, windows} {
+	for _, p := range []updateschema.UpdatePlatform{linux, windows} {
 		feed := readFeed(t, f.out, p, trustedOf(keyA))
 		if feed.IssuedAt != "2026-12-20T10:00:00Z" || feed.ExpiresAt != "2027-01-19T10:00:00Z" {
 			t.Errorf("%s times = %s, %s", p, feed.IssuedAt, feed.ExpiresAt)
 		}
-		var mp schema.UpdateManifestPlatformV1
+		var mp updateschema.UpdateManifestPlatformV1
 		for _, m := range f.manifest.Platforms {
 			if m.Platform == p {
 				mp = m
@@ -95,7 +95,7 @@ func TestSignRelease(t *testing.T) {
 // clock, so a format change is a visible diff.
 func TestSignGolden(t *testing.T) {
 	heavy(t)
-	f := newFixture(t, bundleSpec{platforms: []schema.UpdatePlatform{linux}})
+	f := newFixture(t, bundleSpec{platforms: []updateschema.UpdatePlatform{linux}})
 	seedLedger(t, f.ledger, linux, alphaTags(32, 32), "2026-12-01T00:00:00Z", keyA)
 	if out, err := f.sign(keyA); err != nil {
 		t.Fatalf("sign: %v\n%s", err, out)
@@ -116,7 +116,7 @@ func TestSignGolden(t *testing.T) {
 	}
 }
 
-func tagsOf(feed schema.UpdateFeedV1) string {
+func tagsOf(feed updateschema.UpdateFeedV1) string {
 	var tags []string
 	for _, r := range feed.Releases {
 		tags = append(tags, r.Tag)
@@ -132,18 +132,18 @@ func keysOf(m map[string]string) []string {
 	return k
 }
 
-// TestSignCap: the feed keeps schema.UpdateFeedMaxReleases, dropping the
+// TestSignCap: the feed keeps updateschema.UpdateFeedMaxReleases, dropping the
 // oldest, and says so.
 func TestSignCap(t *testing.T) {
 	heavy(t)
-	f := newFixture(t, bundleSpec{platforms: []schema.UpdatePlatform{linux}})
+	f := newFixture(t, bundleSpec{platforms: []updateschema.UpdatePlatform{linux}})
 	seedLedger(t, f.ledger, linux, alphaTags(25, 32), "2026-12-01T00:00:00Z", keyA)
 	screen, err := f.sign(keyA)
 	if err != nil {
 		t.Fatal(err)
 	}
 	feed := readFeed(t, f.out, linux, trustedOf(keyA))
-	if len(feed.Releases) != schema.UpdateFeedMaxReleases || feed.Releases[7].Tag != "v0.1.0-alpha.26" {
+	if len(feed.Releases) != updateschema.UpdateFeedMaxReleases || feed.Releases[7].Tag != "v0.1.0-alpha.26" {
 		t.Errorf("releases = %s", tagsOf(feed))
 	}
 	if !strings.Contains(screen, "Dropped (only 8 are kept): v0.1.0-alpha.25") {
@@ -157,9 +157,9 @@ func TestSignCap(t *testing.T) {
 // Ed25519).
 func TestDerivationIgnoresBundleContent(t *testing.T) {
 	previewPath := filepath.Join(previewDir, "v1", "desktop", "alpha", "linux-x64.json")
-	editPreview := func(edit func(feed *schema.UpdateFeedV1)) func(f *fixture, baseline map[string]string) {
+	editPreview := func(edit func(feed *updateschema.UpdateFeedV1)) func(f *fixture, baseline map[string]string) {
 		return func(f *fixture, baseline map[string]string) {
-			var feed schema.UpdateFeedV1
+			var feed updateschema.UpdateFeedV1
 			if err := json.Unmarshal([]byte(baseline[filepath.Join("v1", "desktop", "alpha", "linux-x64.json")]), &feed); err != nil {
 				t.Fatal(err)
 			}
@@ -173,14 +173,14 @@ func TestDerivationIgnoresBundleContent(t *testing.T) {
 		mutate func(f *fixture, baseline map[string]string)
 		screen string
 	}{
-		{"preview with an extra release entry", editPreview(func(feed *schema.UpdateFeedV1) {
+		{"preview with an extra release entry", editPreview(func(feed *updateschema.UpdateFeedV1) {
 			feed.Releases = append(feed.Releases, feedRelease(linux, "v0.1.0-alpha.1"))
 		}), "DIFFERS"},
-		{"preview altering an older entry", editPreview(func(feed *schema.UpdateFeedV1) {
+		{"preview altering an older entry", editPreview(func(feed *updateschema.UpdateFeedV1) {
 			feed.Releases[1].SHA256 = hexOf("evil")
 			feed.Releases[1].Size = 1
 		}), `releases[1].size: preview 1, signed 100000000`},
-		{"preview with different times", editPreview(func(feed *schema.UpdateFeedV1) {
+		{"preview with different times", editPreview(func(feed *updateschema.UpdateFeedV1) {
 			feed.IssuedAt, feed.ExpiresAt = "2030-01-01T00:00:00Z", "2099-01-01T00:00:00Z"
 		}), `issued_at: preview "2030-01-01T00:00:00Z", signed "2026-12-20T10:00:00Z"`},
 		{"preview for a platform not signed", func(f *fixture, _ map[string]string) {
@@ -197,7 +197,7 @@ func TestDerivationIgnoresBundleContent(t *testing.T) {
 		}, ""},
 	}
 
-	base := newFixture(t, bundleSpec{platforms: []schema.UpdatePlatform{linux}})
+	base := newFixture(t, bundleSpec{platforms: []updateschema.UpdatePlatform{linux}})
 	seedLedger(t, base.ledger, linux, alphaTags(31, 32), "2026-12-01T00:00:00Z", keyA)
 	ledgerBefore := tree(t, base.ledger)
 	if _, err := base.sign(keyA); err != nil {
@@ -208,7 +208,7 @@ func TestDerivationIgnoresBundleContent(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			heavy(t)
-			f := newFixture(t, bundleSpec{platforms: []schema.UpdatePlatform{linux}})
+			f := newFixture(t, bundleSpec{platforms: []updateschema.UpdatePlatform{linux}})
 			for rel, data := range ledgerBefore {
 				path := filepath.Join(f.ledger, rel)
 				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -310,7 +310,7 @@ func TestDerivationRefused(t *testing.T) {
 			f.writeFile(filepath.Join(releaseDir, checksumsFile), append(bytes.Clone(f.checksums), []byte(hexOf("x")+"  late-addition.txt\n")...))
 		}, "candidate_sha256"},
 		{"release evidence assets differ", func(f *fixture) {
-			var doc schema.ReleaseEvidenceV1
+			var doc updateschema.ReleaseEvidenceV1
 			if err := json.Unmarshal(f.evidence, &doc); err != nil {
 				t.Fatal(err)
 			}
@@ -450,9 +450,9 @@ func TestChooseTimes(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var prior *schema.UpdateFeedV1
+			var prior *updateschema.UpdateFeedV1
 			if tc.ledger != "" {
-				prior = &schema.UpdateFeedV1{IssuedAt: tc.ledger}
+				prior = &updateschema.UpdateFeedV1{IssuedAt: tc.ledger}
 			}
 			issued, expires, warnings, err := chooseTimes(testNow.Add(400_000_000), prior) // sub-second part is dropped
 			if tc.wantErr != "" {
@@ -482,7 +482,7 @@ func TestSignClockBehindLedger(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			heavy(t)
-			f := newFixture(t, bundleSpec{platforms: []schema.UpdatePlatform{linux}})
+			f := newFixture(t, bundleSpec{platforms: []updateschema.UpdatePlatform{linux}})
 			seedLedger(t, f.ledger, linux, alphaTags(32, 32), tc.ledger, keyA)
 			ledgerBefore := tree(t, f.ledger)
 			screen, err := f.sign(keyA)
@@ -510,7 +510,7 @@ func TestSignClockBehindLedger(t *testing.T) {
 // each alone verifies (old installs trust one, new installs the other).
 func TestSignRotation(t *testing.T) {
 	heavy(t)
-	f := newFixture(t, bundleSpec{platforms: []schema.UpdatePlatform{linux}})
+	f := newFixture(t, bundleSpec{platforms: []updateschema.UpdatePlatform{linux}})
 	seedLedger(t, f.ledger, linux, alphaTags(32, 32), "2026-12-01T00:00:00Z", keyA)
 	if _, err := f.sign(keyA, keyB); err != nil {
 		t.Fatal(err)
@@ -521,12 +521,12 @@ func TestSignRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	list, err := schema.ParseUpdateFeedSignaturesV1(sigs)
+	list, err := updateschema.ParseUpdateFeedSignaturesV1(sigs)
 	if err != nil || len(list.Signatures) != 2 {
 		t.Fatalf("signatures = %+v, %v", list, err)
 	}
 	// The next run verifies a ledger signed by both, under either.
-	f2 := newFixture(t, bundleSpec{tag: "v0.1.0-alpha.34", platforms: []schema.UpdatePlatform{linux}})
+	f2 := newFixture(t, bundleSpec{tag: "v0.1.0-alpha.34", platforms: []updateschema.UpdatePlatform{linux}})
 	f2.ledger = f.ledger
 	if _, err := f2.sign(keyB); err != nil {
 		t.Fatal(err)
@@ -542,7 +542,7 @@ func TestRefresh(t *testing.T) {
 			f := newFixture(t, bundleSpec{})
 			seedLedger(t, f.ledger, linux, alphaTags(30, 32), "2026-12-01T00:00:00Z", keyA)
 			seedLedger(t, f.ledger, windows, alphaTags(32, 32), "2026-12-02T00:00:00Z", keyA)
-			before := map[schema.UpdatePlatform]schema.UpdateFeedV1{
+			before := map[updateschema.UpdatePlatform]updateschema.UpdateFeedV1{
 				linux: readFeed(t, f.ledger, linux, trustedOf(keyA)), windows: readFeed(t, f.ledger, windows, trustedOf(keyA)),
 			}
 			args := append(append([]string{}, form...), "--ledger", f.ledger, "--out", f.out, "--key", writeKeyFile(t, f.keysDir, keyA))
