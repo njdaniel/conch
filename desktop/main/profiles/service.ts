@@ -2088,7 +2088,11 @@ export class ProfilesService {
         this.#unkept.delete(id);
         const token = this.#held.get(id);
         if (token !== undefined && this.#switcher.current === current) {
-          const put = await this.#put(id, token);
+          const writing = this.#put(id, token);
+          // The profile's vault epoch once this write is issued (#put bumps
+          // it before its first wait): a later write or delete moves it.
+          const issued = this.#epochOf(id);
+          const put = await writing;
           // Quit came while the write was on its way, with keeping still on:
           // quit judged the credential kept (its write pending) and did not
           // revoke it, so what the write stored stays, and the next start
@@ -2103,20 +2107,30 @@ export class ProfilesService {
             // The credential stays "not kept" only while it is still the one
             // held: a sign-out in between ended it, and the next form starts
             // with the default.
-            if (this.#held.get(id) === token) this.#unkept.add(id);
             if (this.#declined === current) {
               // An explicit decline: turning keep off ran dropUnkept, which
               // read the entry after this write and ended or reported what
               // it held. This delete only follows the write.
+              if (this.#held.get(id) === token) this.#unkept.add(id);
               this.#signedOut.add(id);
               await this.#purge(id);
               return this.view();
             }
-            // Overtaken by a switch (issue #3023): not a decline. A write
-            // that stored nothing (a keyring outage) left an entry this run
-            // could not read where it was, and that entry stays; any other
-            // is read again first and its credential ended at its own
-            // origin, or the person is told (dropUnkept, endSaved).
+            // Overtaken by a switch (issue #3023): not a decline. A later
+            // write or delete of this run was issued meanwhile (a Check again
+            // writing the same held sign-in, a sign-out, a removal): the
+            // entry is that one's, and so is what the profile keeps (PR
+            // #3094's review). It is left as it says.
+            if (this.#epochOf(id) !== issued) return this.view();
+            if (this.#held.get(id) === token) this.#unkept.add(id);
+            // Otherwise the entry is read again and its credential ended at
+            // its own origin, or the person is told (dropUnkept, endSaved),
+            // except an entry this run could not read, which stays while
+            // the profile is still on #unread. A write the vault answered as
+            // storing nothing (a keyring outage) leaves it there. A write
+            // cut off at the vault bound answers failed, which takes the
+            // profile off #unread (it may still land), so that entry is
+            // deleted and the profile shows revocation-unsent.
             await this.#dropUnkept(id, false);
             return this.view();
           }

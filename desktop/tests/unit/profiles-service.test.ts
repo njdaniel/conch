@@ -3852,6 +3852,39 @@ describe('a Keep write overtaken by a switch (issue #3023)', () => {
     return { open: () => { open(); }, restore: () => { s.vault.put = realPut; } };
   }
 
+  // As the real vault: a write takes the profile's turn when it is asked and
+  // holds it until it answers, so every later get, put and remove waits
+  // behind it. Only the first write is held, until open; answer says what
+  // it does then. removeFirst, if given, answers the first remove instead.
+  function holdTurn(s: Setup, answer: (write: () => Put) => Put, removeFirst?: () => ReturnType<FakeVault['remove']>): { readonly open: () => void } {
+    const realPut = s.vault.put.bind(s.vault);
+    const realGet = s.vault.get.bind(s.vault);
+    const realRemove = s.vault.remove.bind(s.vault);
+    const tails = new Map<string, Promise<unknown>>();
+    const serial = <T>(id: string, op: () => Promise<T>): Promise<T> => {
+      const run = (tails.get(id) ?? Promise.resolve()).then(op);
+      tails.set(id, run.catch(() => undefined));
+      return run;
+    };
+    let open = (): void => undefined;
+    let gate: Promise<void> | null = new Promise<void>((resolve) => { open = resolve; });
+    let firstRemove = removeFirst;
+    s.vault.put = (id, secret) => serial(id, async () => {
+      const held = gate;
+      gate = null;
+      if (held === null) return realPut(id, secret);
+      await held;
+      return answer(() => realPut(id, secret));
+    });
+    s.vault.get = (id) => serial(id, () => realGet(id));
+    s.vault.remove = (id) => serial(id, () => {
+      const first = firstRemove;
+      firstRemove = undefined;
+      return first === undefined ? realRemove(id) : first();
+    });
+    return { open: () => { open(); } };
+  }
+
   // Ticks Keep, and switches away before its write answers.
   async function overtakenKeep(s: Setup, answer: (write: () => Put) => Put): Promise<void> {
     const held = holdWrites(s, answer);
@@ -3902,6 +3935,82 @@ describe('a Keep write overtaken by a switch (issue #3023)', () => {
     expect(await s.service.switchTo(a)).toBe(true);
     expect(s.active().token()).toBe('tok-new');
     expect(s.service.view().notice).toBe(notice);
+  });
+
+  // PR #3094's review, should-fix 1: the keep write answers that the
+  // keyring is out, and a Check again issued while it was on its way writes
+  // the same held sign-in behind it. That later write owns the entry and
+  // what the profile keeps: stored, the sign-in is kept and shown so, and
+  // the earlier run's sign-in it replaced is ended (#put); refused, it
+  // stays held, not declined, and the earlier entry stays.
+  const later: readonly (readonly [string, boolean, string, [string, string][], string, boolean])[] = [
+    ['stores', true, 'tok-new', [[ORIGIN_A, 'tok-old']], 'kept', false],
+    ['is refused too', false, 'tok-old', [], 'this-run', false],
+  ];
+  it.each(later)('a Check again write behind the overtaken keep write %s', async (_name, keyringBack, entry, revoked, signIn, declined) => {
+    const { s, a } = await unreadEntry();
+    const held = holdTurn(s, () => Promise.resolve({ kind: 'temporarilyUnavailable' }));
+    const keeping = s.service.setKeep(true);
+    await tick(5);
+    if (keyringBack) s.vault.classification = { kind: 'protected' };
+    else s.vault.classify = () => Promise.resolve({ kind: 'protected' });
+    const retrying = s.service.retry();
+    await tick(5);
+    expect(await s.service.switchTo(null)).toBe(true);
+    held.open();
+    await Promise.all([keeping, retrying]);
+    await tick(50);
+    expect(s.vault.secrets.get(a)).toBe(entry);
+    expect(s.revoked).toEqual(revoked);
+    expect(await s.service.switchTo(a)).toBe(true);
+    const view = s.service.view();
+    expect(view.declined).toBe(declined);
+    expect(view.profiles.find((p) => p.id === a)?.signIn).toBe(signIn);
+    expect(s.active().token()).toBe('tok-new');
+    noToken(s.log);
+  });
+
+  // PR #3094's review, ruling 1, pinned as it is today (a follow-up will
+  // change it): a write cut off at the vault bound answers failed, which
+  // takes the profile off #unread because it may still land. Overtaken by a
+  // switch, its entry is then read and deleted behind it; when the write
+  // stores nothing after all, the earlier run's sign-in is deleted unsent,
+  // and the person is told.
+  it('a keep write cut off at the vault bound, overtaken: the entry is deleted and reported unsent', async () => {
+    const { s, a } = await unreadEntry({ vaultBoundMs: 40 });
+    const held = holdTurn(s, () => Promise.resolve({ kind: 'temporarilyUnavailable' }));
+    const keeping = s.service.setKeep(true);
+    await tick(5);
+    expect(await s.service.switchTo(null)).toBe(true);
+    await keeping;
+    // Cut off: nothing has reached the entry yet.
+    expect(s.vault.secrets.get(a)).toBe('tok-old');
+    held.open();
+    await tick(150);
+    expect(s.vault.secrets.has(a)).toBe(false);
+    expect(s.revoked).toEqual([]);
+    expect(await s.service.switchTo(a)).toBe(true);
+    expect(s.active().token()).toBe('tok-new');
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    noToken(s.log);
+  });
+
+  // PR #3094's review, follow-up 5: the decline's own delete fails; the
+  // delete that follows the keep write takes the entry out.
+  it('ticked then unticked, the decline’s delete failing: the delete after the write takes the entry out', async () => {
+    const { s, a } = await unreadEntry();
+    const held = holdTurn(s, (write) => write(), () => Promise.resolve({ kind: 'failed' }));
+    const keeping = s.service.setKeep(true);
+    await tick();
+    const off = s.service.setKeep(false);
+    await tick();
+    held.open();
+    await Promise.all([keeping, off]);
+    await tick(50);
+    expect(s.vault.secrets.has(a)).toBe(false);
+    expect(s.revoked).toEqual([]);
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    noToken(s.log);
   });
 
   // Unchanged: ticked then unticked while the write is on its way is an
