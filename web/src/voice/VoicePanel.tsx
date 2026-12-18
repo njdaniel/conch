@@ -189,7 +189,7 @@ function Flag({ text, own = false }: { readonly text: Silence | 'speaking' | und
     const label = text === 'deafened' ? 'Deafened' : 'Muted';
     // The viewer's badge beside the avatar is the named image, so their word is for the eye.
     flag = own
-      ? <span className={`tag flag ${text}`} aria-hidden="true">you · {text}</span>
+      ? <span className={`tag flag ${text}`} aria-hidden="true">{`you · ${text}`}</span>
       : <span className={`tag flag ${text}`} role="img" aria-label={label} title={label}>{text}</span>;
   }
   return <span className="flag-slot">{flag}</span>;
@@ -1354,7 +1354,8 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
   const placeholder = (
     <li key="held" className="me reserved" aria-hidden="true" inert>
       <span className="face"><Avatar id={viewer} name={ownName} /></span>
-      <span className="who">{nameOf(people, viewer, viewer, elsewhere, viewerName)}</span>
+      {/* The real chip's name carries the empty flag slot (#3124): held too, so the row is as tall now as then. */}
+      <span className="named"><span className="who">{nameOf(people, viewer, viewer, elsewhere, viewerName)}</span><Flag text={undefined} own /></span>
       <IdentityMarks kind={people.get(viewer)?.kind} only={['agent']} />
       {!mayModerate || channel === undefined ? null : <button type="button" tabIndex={-1} aria-label={`Remove ${ownName} from voice`}>Remove from voice</button>}
     </li>
