@@ -2746,13 +2746,18 @@ label {
 }
 
 .jump {
-  /* Give the cue its own space below the scrolling rows and inline replies,
-     clear of the row the log's edge cuts (issue #3123). */
+  /* Give the cue its own space below the scrolling rows and inline replies. */
   align-self: center;
   flex: none;
   max-width: calc(100% - 2 * var(--s2));
-  margin: var(--s3) var(--s2) var(--s2);
+  margin: var(--s1) var(--s2) var(--s2);
   border-radius: 999px;
+}
+
+/* With a thread open the log's edge cuts a row beside the cue: more room, only
+   there, so a phone's short log keeps its height (issue #3123). */
+.log-wrap:has(.thread-view) > .jump {
+  margin-top: var(--s3);
 }
 
 .image-file-input {
