@@ -404,6 +404,12 @@ func TestTemporaryWhoAmI(t *testing.T) {
 			if h.ServerMode != wantMode || strings.Contains(hrec.Body.String(), "server_mode") != (wantMode != "") {
 				t.Errorf("healthz server_mode = %q in %s, want %q", h.ServerMode, hrec.Body, wantMode)
 			}
+			// operators_as_members (issue #3093): true where the host does
+			// not require an operator's authenticator, omitted where it does.
+			asMembers := tt.mode.allowed(t)
+			if h.OperatorsAsMembers != asMembers || strings.Contains(hrec.Body.String(), "operators_as_members") != asMembers {
+				t.Errorf("healthz operators_as_members = %t in %s, want %t", h.OperatorsAsMembers, hrec.Body, asMembers)
+			}
 		})
 	}
 }
