@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/njdaniel/conch/pkg/schema"
 )
 
 // Temporary servers and password-only operators (issues #866 and #875,
@@ -32,7 +34,9 @@ import (
 // setup credential, in the one transaction that records the change. Script
 // credentials are untouched, and no authentication generation moves, since
 // a generation covers script credentials too. Turning it on, or a change of
-// mode alone, revokes nothing.
+// mode alone, revokes nothing: not even kept sign-ins, which were minted
+// with a code and rely on nothing the switch weakens (ADR-012 amendment
+// "Two-factor is each operator's choice", Q22).
 
 // Mode is a server's mode as conchd is configured with it and the store
 // keeps it. It is not a wire value: /healthz and whoami say only
@@ -72,19 +76,17 @@ const (
 )
 
 // ParseOperatorTOTP reads a CONCHD_OPERATOR_TOTP value for a server of mode.
-// Empty is required on a normal server, as today, and optional on a
-// temporary one, so temporary servers start as they did; "required" and
-// "optional" are themselves; and anything else is an error, which stops
-// conchd at start. So is an explicit "required" on a temporary server: the
-// two settings may not contradict each other (ADR-012 item 2).
+// Empty is optional on every server, normal and temporary: two-factor is
+// each operator's choice unless the host requires it (ADR-012 amendment
+// "Two-factor is each operator's choice", item 2), so a normal server with
+// no line moves from required to optional on its first start of this
+// release. "required" and "optional" are themselves; and anything else is
+// an error, which stops conchd at start. So is an explicit "required" on a
+// temporary server: the two settings may not contradict each other
+// (ADR-012 item 2).
 func ParseOperatorTOTP(raw string, mode Mode) (OperatorTOTP, error) {
 	switch OperatorTOTP(raw) {
-	case "":
-		if mode == ModeTemporary {
-			return OperatorTOTPOptional, nil
-		}
-		return OperatorTOTPRequired, nil
-	case OperatorTOTPOptional:
+	case "", OperatorTOTPOptional:
 		return OperatorTOTPOptional, nil
 	case OperatorTOTPRequired:
 		if mode == ModeTemporary {
@@ -146,6 +148,28 @@ type ModeStart struct {
 	// zero on a start that allows it. conchd warns while it is above zero.
 	OperatorsWithoutAuthenticator int64
 	KeptSignInsRevoked            int64
+	// Opened says password-only went from not allowed to allowed: on every
+	// normal server with no CONCHD_OPERATOR_TOTP line, the first start of
+	// the release that made optional the default (issue #3093).
+	// OperatorsPasswordOnly then counts the enabled, unhidden operators
+	// (owners among them) with a password and no confirmed authenticator,
+	// who from now on sign in with the password alone; the switch's audit
+	// row carries the count and conchd logs it. Zero on any other start.
+	Opened                bool
+	OperatorsPasswordOnly int64
+}
+
+// operatorsWithoutAuthenticatorTx counts the enabled, unhidden operators
+// (owners among them) with a password and no confirmed authenticator.
+func operatorsWithoutAuthenticatorTx(ctx context.Context, tx execer) (int64, error) {
+	var n int64
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM principals p
+	 WHERE p.role = 'operator' AND p.kind = 'human' AND p.disabled_at IS NULL AND p.hidden_at IS NULL
+	   AND EXISTS (SELECT 1 FROM passwords pw WHERE pw.principal_id = p.id)
+	   AND NOT EXISTS (SELECT 1 FROM totp t WHERE t.principal_id = p.id AND t.secret IS NOT NULL AND t.enrolled_at IS NOT NULL)`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: start mode: count operators without an authenticator: %w", err)
+	}
+	return n, nil
 }
 
 // modeRevokedReason is the reason of the credential_revoked rows written
@@ -174,7 +198,11 @@ const modeRevokedReason = "password_only_ended"
 //     changed or not, it counts the operators with a password and no
 //     authenticator (ModeStart.OperatorsWithoutAuthenticator), and the
 //     switch's audit row carries the count. The count is not a refusal: the
-//     host re-enrols each of them with conchd operator setup.
+//     host re-enrols each of them with conchd operator setup;
+//   - when password-only goes from not allowed to allowed, it counts the
+//     operators with a password and no authenticator, who now sign in with
+//     the password alone (ModeStart.OperatorsPasswordOnly), into the
+//     switch's audit row. It revokes nothing (Q22).
 //
 // Either all of it commits or none of it does. A mode that is not one of the
 // two, or temporary mode with password-only off, is refused before anything
@@ -184,7 +212,8 @@ func (s *Store) StartMode(ctx context.Context, mode Mode, passwordOnly bool, now
 }
 
 // StartModeWithKeepSignIn also records the kept operator sign-in policy and
-// revokes kept sign-ins when keeping is disabled or the TOTP policy changes.
+// revokes every kept sign-in when keeping is disabled or password-only stops
+// being allowed. Password-only becoming allowed revokes none (Q22).
 func (s *Store) StartModeWithKeepSignIn(ctx context.Context, mode Mode, passwordOnly, keepSignIn bool, now time.Time) (ModeStart, error) {
 	switch {
 	case mode != ModeNormal && mode != ModeTemporary:
@@ -202,14 +231,11 @@ func (s *Store) StartModeWithKeepSignIn(ctx context.Context, mode Mode, password
 		// Counted on every start that requires the authenticator, not only
 		// at the switch, so the warning repeats until each is set up again.
 		if !passwordOnly {
-			if err := tx.QueryRowContext(ctx,
-				`SELECT COUNT(*) FROM principals p
-				 WHERE p.role = 'operator' AND p.kind = 'human' AND p.disabled_at IS NULL AND p.hidden_at IS NULL
-				   AND EXISTS (SELECT 1 FROM passwords pw WHERE pw.principal_id = p.id)
-				   AND NOT EXISTS (SELECT 1 FROM totp t WHERE t.principal_id = p.id AND t.secret IS NOT NULL AND t.enrolled_at IS NOT NULL)`,
-			).Scan(&out.OperatorsWithoutAuthenticator); err != nil {
-				return fmt.Errorf("store: start mode: count operators without an authenticator: %w", err)
+			n, err := operatorsWithoutAuthenticatorTx(ctx, tx)
+			if err != nil {
+				return err
 			}
+			out.OperatorsWithoutAuthenticator = n
 		}
 		var stored string
 		var previousKeep bool
@@ -248,7 +274,21 @@ func (s *Store) StartModeWithKeepSignIn(ctx context.Context, mode Mode, password
 			detail += fmt.Sprintf(" sessions_revoked=%d proofs_cleared=%d pending_logins_spent=%d setup_credentials_revoked=%d operators_without_authenticator=%d",
 				out.SessionsRevoked, out.ProofsCleared, out.PendingLoginsSpent, out.SetupCredentialsRevoked, out.OperatorsWithoutAuthenticator)
 		}
-		if !keepSignIn || out.PreviousPasswordOnly != passwordOnly {
+		if !out.PreviousPasswordOnly && passwordOnly {
+			out.Opened = true
+			n, err := operatorsWithoutAuthenticatorTx(ctx, tx)
+			if err != nil {
+				return err
+			}
+			out.OperatorsPasswordOnly = n
+			detail += fmt.Sprintf(" operators_password_only=%d", out.OperatorsPasswordOnly)
+		}
+		// Kept sign-ins end when keeping is turned off, and when the server
+		// starts requiring the authenticator: a password-minted one must not
+		// outlive the rule, and every kept one goes with it, as before. The
+		// move from required to optional ends none (Q22): each was minted
+		// with a code, and the switch weakens nothing it relies on.
+		if !keepSignIn || (out.PreviousPasswordOnly && !passwordOnly) {
 			reason := "operator_totp_policy_changed"
 			if !keepSignIn {
 				reason = "operator_keep_signin_off"
@@ -400,10 +440,11 @@ func storedPasswordOnlyTx(ctx context.Context, tx execer) (bool, error) {
 }
 
 // passwordOnlyOperatorTx reports, inside the caller's transaction, whether
-// principalID may prove itself with a password alone: the stored flag says
+// principalID may sign in with a password alone: the stored flag says
 // password-only is allowed and the principal has no confirmed second factor
 // (ADR-011 item 2.1, ADR-012 item 3). An operator who has enrolled is asked
-// for the code whatever the settings, so they never undo an enrolment.
+// for the code at sign-in whatever the settings, so they never undo an
+// enrolment.
 func passwordOnlyOperatorTx(ctx context.Context, tx execer, principalID int64) (bool, error) {
 	allowed, err := storedPasswordOnlyTx(ctx, tx)
 	if err != nil || !allowed {
@@ -416,16 +457,42 @@ func passwordOnlyOperatorTx(ctx context.Context, tx execer, principalID int64) (
 	return !enrolled, nil
 }
 
-// IssuePasswordOnlyOperatorSession issues an operator the browser session a
-// verified password earns where password-only is allowed, without a second
-// factor (ADR-011 item 2.1, ADR-012): the session CompleteTOTPLogin issues,
-// absolute and idle bounded, never renewed, in one IMMEDIATE transaction that
-// re-checks the sign-in (recheckLoginTx, for an operator), that the stored
-// flag allows password-only and that the operator has no confirmed second
-// factor (passwordOnlyOperatorTx). Anything else is ErrLoginStale and writes
-// nothing: an operator who enrolled meanwhile, or a store that says
-// required, gets no session without the code. login and credential_created are
-// audited, as for any sign-in.
+// operatorsAsMembersTx reports, inside the caller's transaction, whether the
+// server's last start allowed password-only operators: then an operator, once
+// signed in, stays signed in and proves themself exactly as a member does
+// (issue #3093). Their sign-in is a member's renewable credential, a
+// kept sign-in needs no code of its own to re-authenticate (an enrolled
+// operator still gives theirs), and nothing asks for a recent proof. A store nobody
+// started is false: required, the stricter rule.
+func operatorsAsMembersTx(ctx context.Context, tx execer) (bool, error) {
+	return storedPasswordOnlyTx(ctx, tx)
+}
+
+// issueSignInCredentialTx issues p the credential a member's password
+// sign-in earns: renewable, labelled "password sign-in", with the lifetime
+// of the invite p came through (or the default), as a sign-in link's is
+// (signInLinkCredentialLifetimeTx). Where password-only is allowed an
+// operator's sign-in, with a code or without, is this one too (issue #3093).
+func issueSignInCredentialTx(ctx context.Context, tx execer, principalID int64, token string, now time.Time) (schema.CredentialV1, error) {
+	lifetime, err := signInLinkCredentialLifetimeTx(ctx, tx, principalID)
+	if err != nil {
+		return schema.CredentialV1{}, err
+	}
+	exp := now.Add(lifetime)
+	// A password sign-in is the person's own (issue #2042).
+	return insertCredentialTx(ctx, tx, principalID, PasswordSignInLabel, token, now, &exp, lifetime, principalID, madeBySelf)
+}
+
+// IssuePasswordOnlyOperatorSession issues an operator the sign-in a verified
+// password earns where password-only is allowed, without a second factor
+// (ADR-011 item 2.1, ADR-012): the credential a member's sign-in earns
+// (issueSignInCredentialTx), on every client, in one IMMEDIATE transaction
+// that re-checks the sign-in (recheckLoginTx, for an operator), that the
+// stored flag allows password-only and that the operator has no confirmed
+// second factor (passwordOnlyOperatorTx). Anything else is ErrLoginStale and
+// writes nothing: an operator who enrolled meanwhile, or a store that says
+// required, gets no credential without the code. login and
+// credential_created are audited, as for any sign-in.
 func (s *Store) IssuePasswordOnlyOperatorSession(ctx context.Context, in LoginIssue, now time.Time) (IssuedLogin, error) {
 	now = now.Truncate(time.Millisecond)
 	token, err := newCredentialToken()
@@ -444,7 +511,7 @@ func (s *Store) IssuePasswordOnlyOperatorSession(ctx context.Context, in LoginIs
 		} else if !ok {
 			return ErrLoginStale
 		}
-		cred, err := insertOperatorSessionTx(ctx, tx, p.ID, token, now)
+		cred, err := issueSignInCredentialTx(ctx, tx, p.ID, token, now)
 		if err != nil {
 			return err
 		}
@@ -463,12 +530,11 @@ func (s *Store) IssuePasswordOnlyOperatorSession(ctx context.Context, in LoginIs
 }
 
 // RecordPasswordOnlyOperatorRecentAuth is RecordOperatorRecentAuth without a
-// code, for an operator with no second factor where password-only is
-// allowed (ADR-011 item 2.1, ADR-012). It re-checks everything
-// RecordRecentAuth does and, in the same transaction, passwordOnlyOperatorTx:
-// otherwise it is ErrSecondFactorRequired and writes nothing, so an operator
-// who enrolled meanwhile, or a store that says required, still needs the
-// code.
+// code, for an operator where password-only is allowed, enrolled or not
+// (issue #3093: an operator proves themself as a member does). It re-checks
+// everything RecordRecentAuth does and, in the same transaction, the stored
+// flag (operatorsAsMembersTx): otherwise it is ErrSecondFactorRequired and
+// writes nothing, so a store that says required still needs the code.
 func (s *Store) RecordPasswordOnlyOperatorRecentAuth(ctx context.Context, in LoginIssue, credentialID int64, now time.Time) (time.Time, error) {
 	return s.recordRecentAuth(ctx, in, credentialID, RoleOperator, nil, now)
 }

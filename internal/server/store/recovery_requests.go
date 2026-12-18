@@ -252,6 +252,14 @@ func requireRecoveryCredentialTx(ctx context.Context, tx execer, callerID, crede
 	if !recent || !cred.session {
 		return nil
 	}
+	// Where password-only is allowed the route asks no proof, as the
+	// recent-auth gate before it does not (issue #3093); the stored flag is
+	// read in this transaction.
+	if asMembers, err := operatorsAsMembersTx(ctx, tx); err != nil {
+		return err
+	} else if asMembers {
+		return nil
+	}
 	owner, _, stands, err := recentAuthTx(ctx, tx, credentialID, now)
 	if err != nil {
 		return err

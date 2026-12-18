@@ -509,6 +509,9 @@ func (s *Server) routeTable() []route {
 		rt("POST /v1/setup/redeem", accessExempt, hf(s.handleRedeemSetupToken)),
 		rt("POST /v1/totp/enroll", accessAuthenticated, hf(s.handleEnrollTOTP)),
 		rt("POST /v1/totp/confirm", accessAuthenticated, hf(s.handleConfirmTOTP)),
+		// Turning one's own authenticator off (issue #3093): the password and
+		// a current code in the request; refused where the host requires it.
+		rt("POST /v1/totp/remove", accessAuthenticated, hf(s.handleRemoveTOTP)),
 	}
 }
 
