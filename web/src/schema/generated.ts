@@ -5341,6 +5341,56 @@ export const redeemPasskeyHandoffRequestV1 = object<RedeemPasskeyHandoffRequestV
   code_verifier: str,
 });
 
+// schema.BeginPasskeyHandoffCeremonyRequestV1
+export interface BeginPasskeyHandoffCeremonyRequestV1 {
+  handoff: string;
+}
+
+export const beginPasskeyHandoffCeremonyRequestV1 = object<BeginPasskeyHandoffCeremonyRequestV1>({
+  handoff: str,
+});
+
+// schema.BeginPasskeyHandoffCeremonyResponseV1
+export interface BeginPasskeyHandoffCeremonyResponseV1 {
+  purpose: PasskeyHandoffPurpose;
+  device_name?: string;
+  started_at: string;
+  expires_at: string;
+  request_options: PasskeyRequestOptionsV1;
+}
+
+export const beginPasskeyHandoffCeremonyResponseV1 = object<BeginPasskeyHandoffCeremonyResponseV1>({
+  purpose: passkeyHandoffPurpose,
+  device_name: optional(str),
+  started_at: timestamp,
+  expires_at: timestamp,
+  request_options: passkeyRequestOptionsV1,
+});
+
+// schema.FinishPasskeyHandoffCeremonyRequestV1
+export interface FinishPasskeyHandoffCeremonyRequestV1 {
+  handoff: string;
+  credential: PasskeyAssertionV1;
+}
+
+export const finishPasskeyHandoffCeremonyRequestV1 = object<FinishPasskeyHandoffCeremonyRequestV1>({
+  handoff: str,
+  credential: passkeyAssertionV1,
+});
+
+// schema.FinishPasskeyHandoffCeremonyResponseV1
+export interface FinishPasskeyHandoffCeremonyResponseV1 {
+  return: PasskeyHandoffReturn;
+  port?: number;
+  return_code: string;
+}
+
+export const finishPasskeyHandoffCeremonyResponseV1 = object<FinishPasskeyHandoffCeremonyResponseV1>({
+  return: passkeyHandoffReturn,
+  port: optional(int),
+  return_code: str,
+});
+
 // schema.RevokeAllCredentialsRequestV1
 export interface RevokeAllCredentialsRequestV1 {
   keep_passkeys?: number[];
