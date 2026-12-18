@@ -4825,7 +4825,9 @@ export type KnownAccountNoticeKind =
   | 'password_set_by_link'
   | 'operator_sign_in_kept'
   | 'recovery_requested'
-  | 'password_reset_with_recovery_code';
+  | 'password_reset_with_recovery_code'
+  | 'passkey_added'
+  | 'passkey_removed';
 export type AccountNoticeKind = KnownAccountNoticeKind | (string & {});
 
 export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
@@ -4833,6 +4835,8 @@ export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
   operator_sign_in_kept: true,
   recovery_requested: true,
   password_reset_with_recovery_code: true,
+  passkey_added: true,
+  passkey_removed: true,
 });
 
 // schema.AccountNoticeV1

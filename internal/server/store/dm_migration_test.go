@@ -44,28 +44,36 @@ var wantDMTables = []string{
 // dmDropStatements removes objects added by migration 53 and later, children before parents,
 // for tests that exercise migrations from a database older than version 53.
 var dmDropStatements = []string{
-	"ALTER TABLE hooks DROP COLUMN format",               // migration 76 (issue #3036)
-	"ALTER TABLE invites DROP COLUMN request_id",         // migration 75 (issue #2949)
-	"ALTER TABLE invites DROP COLUMN approved_by",        // migration 75
-	"DROP TABLE member_link_requests",                    // migration 75
-	"ALTER TABLE pending_logins DROP COLUMN keep_client", // migration 74 (issue #2856)
-	"DROP TRIGGER translation_dm_removal",                // migration 72 (issue #2836)
-	"DROP TRIGGER translation_dm_edit",                   // migration 72
-	"DROP TRIGGER translation_channel_removal",           // migration 72
-	"DROP TRIGGER translation_channel_edit",              // migration 72
-	"DROP TABLE translation_state",                       // migration 72
-	"DROP TABLE translation_preferences",                 // migration 72
-	"DROP TABLE translation_cache",                       // migration 72
-	"DROP TABLE translation_detections",                  // migration 72
-	"DROP TABLE voice_volumes",                           // migration 71 (issue #2630)
-	"DROP TABLE channel_notification_settings",           // migration 70 (issue #1831)
-	"DROP TABLE setup_choice",                            // migration 69 (issue #2674)
-	"DROP INDEX messages_by_author",                      // migration 68 (issue #2596)
-	"DROP TABLE principal_avatars",                       // migration 68
-	"DROP INDEX principals_external_ref_unique",          // migration 67 (issue #2386)
-	"ALTER TABLE principals DROP COLUMN external_ref",    // migration 67
-	"DROP TABLE password_recovery_codes",                 // migration 66 (issue #2266)
-	"ALTER TABLE channels DROP COLUMN posting",           // migration 65 (#2427)
+	"DROP INDEX credentials_recent_auth_passkey",                 // migration 77 (issue #3084)
+	"DROP INDEX credentials_minted_by_passkey",                   // migration 77
+	"ALTER TABLE credentials DROP COLUMN recent_auth_passkey_id", // migration 77
+	"ALTER TABLE credentials DROP COLUMN minted_by_passkey_id",   // migration 77
+	"ALTER TABLE principals DROP COLUMN passkey_enrolled_at",     // migration 77
+	"DROP INDEX principals_webauthn_user_handle",                 // migration 77
+	"ALTER TABLE principals DROP COLUMN webauthn_user_handle",    // migration 77
+	"DROP TABLE passkeys",                                        // migration 77; its indexes go with it
+	"ALTER TABLE hooks DROP COLUMN format",                       // migration 76 (issue #3036)
+	"ALTER TABLE invites DROP COLUMN request_id",                 // migration 75 (issue #2949)
+	"ALTER TABLE invites DROP COLUMN approved_by",                // migration 75
+	"DROP TABLE member_link_requests",                            // migration 75
+	"ALTER TABLE pending_logins DROP COLUMN keep_client",         // migration 74 (issue #2856)
+	"DROP TRIGGER translation_dm_removal",                        // migration 72 (issue #2836)
+	"DROP TRIGGER translation_dm_edit",                           // migration 72
+	"DROP TRIGGER translation_channel_removal",                   // migration 72
+	"DROP TRIGGER translation_channel_edit",                      // migration 72
+	"DROP TABLE translation_state",                               // migration 72
+	"DROP TABLE translation_preferences",                         // migration 72
+	"DROP TABLE translation_cache",                               // migration 72
+	"DROP TABLE translation_detections",                          // migration 72
+	"DROP TABLE voice_volumes",                                   // migration 71 (issue #2630)
+	"DROP TABLE channel_notification_settings",                   // migration 70 (issue #1831)
+	"DROP TABLE setup_choice",                                    // migration 69 (issue #2674)
+	"DROP INDEX messages_by_author",                              // migration 68 (issue #2596)
+	"DROP TABLE principal_avatars",                               // migration 68
+	"DROP INDEX principals_external_ref_unique",                  // migration 67 (issue #2386)
+	"ALTER TABLE principals DROP COLUMN external_ref",            // migration 67
+	"DROP TABLE password_recovery_codes",                         // migration 66 (issue #2266)
+	"ALTER TABLE channels DROP COLUMN posting",                   // migration 65 (#2427)
 	"DROP INDEX account_notices_open_recovery_request",
 	"ALTER TABLE account_notices DROP COLUMN recovery_request_id",
 	"DROP TABLE password_recovery_requests",    // migration 64 (issue #2263)

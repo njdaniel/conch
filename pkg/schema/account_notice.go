@@ -42,12 +42,25 @@ const (
 
 	// AccountNoticeKindPasswordResetWithRecoveryCode records self-service recovery.
 	AccountNoticeKindPasswordResetWithRecoveryCode AccountNoticeKind = "password_reset_with_recovery_code"
+
+	// AccountNoticeKindPasskeyAdded: a passkey was registered on the
+	// account (ADR-025 decision 5, docs/design/passkeys.md §7.1).
+	// DeviceName is the passkey's label and ByName the label of the
+	// sign-in it was added from (empty when that sign-in had none).
+	AccountNoticeKindPasskeyAdded AccountNoticeKind = "passkey_added"
+	// AccountNoticeKindPasskeyRemoved: a passkey of the account was removed
+	// (by its holder, by an operator or owner, by a password change, a
+	// sign-out everywhere, a reset, a promotion or a restore). DeviceName
+	// is the passkey's label; ByName names the principal who removed it
+	// when that was someone else, and is empty otherwise.
+	AccountNoticeKindPasskeyRemoved AccountNoticeKind = "passkey_removed"
 )
 
 // Valid reports whether k is a recognized kind.
 func (k AccountNoticeKind) Valid() bool {
 	switch k {
-	case AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested, AccountNoticeKindPasswordResetWithRecoveryCode:
+	case AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested, AccountNoticeKindPasswordResetWithRecoveryCode,
+		AccountNoticeKindPasskeyAdded, AccountNoticeKindPasskeyRemoved:
 		return true
 	default:
 		return false
@@ -59,7 +72,7 @@ func (k AccountNoticeKind) Valid() bool {
 // who made the link had when the notice was written (empty for a recovery
 // request notice). At is when the password was set, the kept sign-in was
 // made or the recovery request arrived. DeviceName is present for a kept
-// sign-in notice.
+// sign-in notice, and is the passkey's label on a passkey notice.
 type AccountNoticeV1 struct {
 	ID         int64             `json:"id"`
 	Kind       AccountNoticeKind `json:"kind"`

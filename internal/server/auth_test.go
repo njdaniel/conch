@@ -158,6 +158,8 @@ var routePermissions = map[string]schema.Permission{
 	"POST /v1/principals/{id}/sign-in-links":                          schema.PermActAsMembers,
 	"GET /v1/password/recovery/requests":                              schema.PermActAsMembers,
 	"POST /v1/password/recovery/requests/{id}/issue":                  schema.PermActAsMembers,
+	"GET /v1/principals/{id}/passkeys":                                schema.PermActAsMembers,
+	"DELETE /v1/passkeys/{id}":                                        schema.PermActAsMembers,
 	"DELETE /v1/password/recovery/requests/{id}":                      schema.PermActAsMembers,
 	"PUT /v1/password/recovery/instructions":                          schema.PermChangeServerSettings,
 	"POST /v0/channels":                                               schema.PermManageChannels,
@@ -564,6 +566,17 @@ var routeExpectations = map[string]routeExpectation{
 	"DELETE /v1/password/recovery/requests/{id}":     {classPerm, "/v1/password/recovery/requests/9999", "", 404},
 	"PUT /v1/password/recovery/instructions":         {classPerm, "/v1/password/recovery/instructions", `{"instructions":""}`, 204},
 	"POST /v1/reauth":                                {classAuth, "/v1/reauth", `{}`, 403},
+	// Passkeys (issue #3084) check what a password route checks first: 403
+	// https_required to this fixture's plain HTTP, for every caller, before
+	// anything is read. /.well-known/webauthn is 404 to everyone, always.
+	"POST /v1/passkeys/register/begin":  {classAuth, "/v1/passkeys/register/begin", "", 403},
+	"POST /v1/passkeys/register/finish": {classAuth, "/v1/passkeys/register/finish", `{}`, 403},
+	"GET /v1/passkeys/mine":             {classAuth, "/v1/passkeys/mine", "", 403},
+	"PUT /v1/passkeys/mine/{id}":        {classAuth, "/v1/passkeys/mine/9999", `{"label":"x"}`, 403},
+	"DELETE /v1/passkeys/mine/{id}":     {classAuth, "/v1/passkeys/mine/9999", "", 403},
+	"GET /v1/principals/{id}/passkeys":  {classPerm, "/v1/principals/9999/passkeys", "", 403},
+	"DELETE /v1/passkeys/{id}":          {classPerm, "/v1/passkeys/9999", "", 403},
+	"GET /.well-known/webauthn":         {classExempt, "/.well-known/webauthn", "", 404},
 	// Operator administration of invites (issue #438). Each names an invite
 	// or a principal that does not exist, or sets the pause switch to the
 	// value it has, so it changes and audits nothing. Like the routes above,
@@ -768,7 +781,7 @@ func TestRoutesRequireAuth(t *testing.T) {
 		"POST /v1/login": true, "POST /v1/password/reset": true, "POST /v1/password/recovery/codes/redeem": true,
 		"POST /v1/password/recovery/requests": true, "GET /v1/password/recovery/instructions": true,
 		"POST /v1/sign-in-links/preview": true, "POST /v1/sign-in-links/redeem": true,
-		"POST /v1/login/totp": true, "POST /v1/setup/redeem": true}
+		"POST /v1/login/totp": true, "POST /v1/setup/redeem": true, "GET /.well-known/webauthn": true}
 
 	for _, rt := range f.srv.routes {
 		exp, ok := routeExpectations[rt.pattern]

@@ -78,6 +78,13 @@ type RestoreResult struct {
 	// Hooks is how many webhook hooks are live: their tokens are not
 	// sign-ins and a restore leaves them, so they need a review.
 	Hooks int
+	// PasskeysRevoked is how many passkeys the restore revoked: every live
+	// one (ADR-025 decision 5, design §7.2).
+	PasskeysRevoked int64
+	// SetupUnfinished names the operators left enrolled with nothing
+	// usable (no confirmed TOTP), whom the host re-enrols with conchd
+	// operator setup.
+	SetupUnfinished []string
 }
 
 // totpFloor is the highest time step a code accepted up to now could be of:
@@ -180,8 +187,23 @@ func (s *Store) InvalidateRestored(ctx context.Context, now time.Time) (RestoreR
 		}
 		// The bumps cleared every proof of a principal's credentials; this
 		// says so for every credential there is, whoever's it is.
-		if _, err := tx.ExecContext(ctx, "UPDATE credentials SET recent_auth_until = NULL WHERE recent_auth_until IS NOT NULL"); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE credentials SET recent_auth_until = NULL, recent_auth_passkey_id = NULL WHERE recent_auth_until IS NOT NULL"); err != nil {
 			return fmt.Errorf("store: restore: clear proofs: %w", err)
+		}
+		// The backup cannot say which passkeys were removed after it was
+		// taken, so none of them comes back live (design §7.2, Q14): every
+		// one is revoked. The enrolled mark stays, so an operator with no
+		// TOTP is setup unfinished, never password-only.
+		res, err = tx.ExecContext(ctx,
+			"UPDATE passkeys SET removed_at = ?, removed_reason = ? WHERE removed_at IS NULL", now.UnixMilli(), PasskeyRemovedRestore)
+		if err != nil {
+			return fmt.Errorf("store: restore: revoke passkeys: %w", err)
+		}
+		if out.PasskeysRevoked, err = res.RowsAffected(); err != nil {
+			return fmt.Errorf("store: restore: revoke passkeys: %w", err)
+		}
+		if out.SetupUnfinished, err = setupUnfinishedTx(ctx, tx, ""); err != nil {
+			return err
 		}
 		out.TOTPFloor = totpFloor(now)
 		if err := raiseTOTPFloorTx(ctx, tx, out.TOTPFloor); err != nil {
@@ -230,8 +252,8 @@ func (s *Store) InvalidateRestored(ctx context.Context, now time.Time) (RestoreR
 			return fmt.Errorf("store: restore: mark restored: %w", err)
 		}
 		return appendAuditEventTx(ctx, tx, hostActor, AuditRestoreInvalidated, "",
-			fmt.Sprintf("principals=%d guests_ended=%d setup_tokens=%d totp_floor_step=%d",
-				len(out.Principals), len(out.GuestsEnded), out.SetupTokens, out.TOTPFloor), now)
+			fmt.Sprintf("principals=%d guests_ended=%d setup_tokens=%d totp_floor_step=%d passkeys_revoked=%d operators_setup_unfinished=%d",
+				len(out.Principals), len(out.GuestsEnded), out.SetupTokens, out.TOTPFloor, out.PasskeysRevoked, len(out.SetupUnfinished)), now)
 	})
 	if err != nil {
 		return RestoreResult{}, err

@@ -1548,6 +1548,12 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	{name: "hook_format", stmts: []string{
 		`ALTER TABLE hooks ADD COLUMN format TEXT NOT NULL DEFAULT 'conch'`,
 	}},
+	// 77: passkeys (issue #3084, ADR-025, docs/design/passkeys.md §9.3):
+	// the passkeys table, each principal's WebAuthn user handle and
+	// passkey-enrolled mark, and the passkey that minted each credential and
+	// made its proof. Nothing is backfilled. The statements are in
+	// passkeys.go.
+	{name: "passkeys", stmts: passkeysMigrationStatements},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

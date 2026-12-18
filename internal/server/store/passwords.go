@@ -421,7 +421,7 @@ func bumpAuthGenerationTx(ctx context.Context, tx execer, actor string, principa
 		return 0, ErrPrincipalNotFound
 	}
 	if _, err := tx.ExecContext(ctx,
-		"UPDATE credentials SET recent_auth_until = NULL WHERE principal_id = ? AND recent_auth_until IS NOT NULL", principalID); err != nil {
+		"UPDATE credentials SET recent_auth_until = NULL, recent_auth_passkey_id = NULL WHERE principal_id = ? AND recent_auth_until IS NOT NULL", principalID); err != nil {
 		return 0, fmt.Errorf("store: bump auth generation: clear proofs: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
@@ -816,6 +816,9 @@ type PasswordUpdate struct {
 	// SetupEnded is the setup credential the write revoked because the
 	// operator's setup is now complete (issue #709), 0 when none.
 	SetupEnded int64
+	// PasskeysRemoved lists the passkeys a change or a reset removed
+	// (design §7.1), never nil after one; nil for an enrolment.
+	PasskeysRemoved []int64
 	// SetupRestricted is the setup credential that, where password-only is allowed,
 	// completed its operator's setup with the password and now reaches only
 	// the authenticator routes and its own end (ADR-011 item 2.1), 0 when
@@ -1037,6 +1040,9 @@ type PasswordChange struct {
 	// ErrSecondFactorRequired, unless the stored flag allows password-only and the
 	// operator has no confirmed second factor (ADR-011 item 2.1).
 	SecondFactor TOTPCheck
+	// KeepPasskeys names the caller's passkeys the change keeps (design
+	// §7.1); every other one it applies to goes, with its chain.
+	KeepPasskeys []int64
 }
 
 // ChangePassword replaces a member's password, in one IMMEDIATE transaction
@@ -1055,7 +1061,13 @@ type PasswordChange struct {
 // and recent-password proof of the member (bumpAuthGenerationTx); every
 // other credential is revoked; and the request's own session is rotated,
 // keeping its label and lifetime, so the member stays signed in where they
-// changed it and nowhere else.
+// changed it and nowhere else. The rotated session is proven by the change
+// and carries no minting passkey.
+//
+// Passkeys (ADR-025 decision 5, design §7.1 R1, R2): a member's change
+// removes every passkey not named in in.KeepPasskeys, an operator's every
+// passkey registered with two_factor not named, each with its chain and
+// what it made, every time. Ids that are not the caller's are passed over.
 func (s *Store) ChangePassword(ctx context.Context, actor string, in PasswordChange, now time.Time) (PasswordUpdate, error) {
 	now = now.Truncate(time.Millisecond)
 	if !strings.HasPrefix(in.NewRecord, passwordRecordPrefix) {
@@ -1121,7 +1133,8 @@ func (s *Store) ChangePassword(ctx context.Context, actor string, in PasswordCha
 			return err
 		}
 		out.Credential, out.Rotated = c, in.CredentialID
-		return nil
+		out.PasskeysRemoved, err = removeUnkeptPasskeysTx(ctx, tx, actor, p, in.KeepPasskeys, PasskeyRemovedPassword, now, &runs)
+		return err
 	})
 	if err != nil {
 		return PasswordUpdate{}, err
@@ -1222,7 +1235,23 @@ func (s *Store) resetPassword(ctx context.Context, record string, now time.Time,
 			return err
 		}
 		out.PrincipalID, out.Bumped = id, true
-		out.Revoked, err = revokeCredentialsExceptTx(ctx, tx, actor, id, 0, "password reset", SessionEndedByRevocation, now, &runs)
+		if out.Revoked, err = revokeCredentialsExceptTx(ctx, tx, actor, id, 0, "password reset", SessionEndedByRevocation, now, &runs); err != nil {
+			return err
+		}
+		// A reset means the account was lost or taken (ADR-025 decision 5):
+		// a member's passkeys all go; an operator's recovery-code reset
+		// removes every passkey registered with two_factor, with its chain,
+		// and keeps setup roots and what hangs under them by a passkey's
+		// own proof.
+		role, _, _, err := principalState(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if role == RoleOperator {
+			out.PasskeysRemoved, err = removeTwoFactorPasskeysTx(ctx, tx, actor, id, now, &runs)
+		} else {
+			out.PasskeysRemoved, err = removeAllPasskeysTx(ctx, tx, actor, id, PasskeyRemovedReset, "", now, &runs)
+		}
 		return err
 	})
 	if err != nil {
@@ -1299,7 +1328,7 @@ func (s *Store) recordRecentAuth(ctx context.Context, in LoginIssue, credentialI
 // verified the proof and checked the credential: a re-authentication
 // (recordRecentAuth) or a sign-in with both factors (CompleteTOTPLogin).
 func setRecentAuthTx(ctx context.Context, tx execer, credentialID int64, until time.Time) error {
-	res, err := tx.ExecContext(ctx, "UPDATE credentials SET recent_auth_until = ? WHERE id = ?", until.UnixMilli(), credentialID)
+	res, err := tx.ExecContext(ctx, "UPDATE credentials SET recent_auth_until = ?, recent_auth_passkey_id = NULL WHERE id = ?", until.UnixMilli(), credentialID)
 	if err != nil {
 		return fmt.Errorf("store: record recent auth: %w", err)
 	}
