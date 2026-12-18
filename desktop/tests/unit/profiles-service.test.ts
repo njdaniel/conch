@@ -3537,7 +3537,7 @@ describe('removing a profile reports what was sent (issue #3012)', () => {
     expect(lines(s)).toEqual([line]);
   });
 
-  it('an inactive profile whose /healthz answers after the revoke bound: reported unsent when remove returns', async () => {
+  it('an inactive profile whose /healthz answers after the revoke bound: reported unsent when remove returns, and nothing is sent later', async () => {
     let late = false;
     const s = await setup({
       vault: fakeVault({ kind: 'sessionOnly', reason: 'insecure-backend' }),
@@ -3556,9 +3556,11 @@ describe('removing a profile reports what was sent (issue #3012)', () => {
     expect(s.revoked).toEqual([]);
     expect(lines(s)).toEqual([UNSENT]);
     expect(s.store.get(a)).toBeUndefined();
-    // Best effort: the late answer, on the allowlist, still ends it.
+    // The late answer sends nothing after remove reported (issue #3109, #3054
+    // note 5): the line logged stays true.
     await new Promise((r) => setTimeout(r, 120));
-    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-a']]);
+    expect(s.revoked).toEqual([]);
+    expect(lines(s)).toEqual([UNSENT, BARRED]);
     noToken(s.log, 'tok-a');
   });
 
@@ -3584,7 +3586,8 @@ describe('removing the active profile asks its server first (issue #3055)', () =
   const ENDED = 'log: conch-desktop: the sign-in of a removed profile was ended at its server';
   const UNSENT = 'log: conch-desktop: the sign-in of a removed profile was not sent to its server, so it may still be active there';
   const BARRED = 'log: conch-desktop: the sign-in of a removed profile was not sent, as its server was not confirmed on the allowlist';
-  const WITHHELD = 'log: conch-desktop: a saved sign-in that could not be read again was deleted with its profile without telling the server';
+  // Read, then not sent (issue #3109): never "could not be read again".
+  const WITHHELD = 'log: conch-desktop: a saved sign-in was deleted with its profile without telling the server, as its server was not confirmed on the allowlist';
   const lines = (s: Setup): string[] => s.log.filter((l) => l.includes('removed profile') || l === WITHHELD);
   const noToken = (log: readonly string[], token: string): void => {
     for (const line of log) expect(line).not.toContain(token);
@@ -3853,6 +3856,180 @@ describe('a switch to a profile and its removal, in either order (issue #3081)',
     expect(await s.service.remove(a)).toBe(false);
     expect(await s.service.switchTo(a)).toBe(true);
     expect(s.active().profileId).toBe(a);
+  });
+});
+
+// Issue #3109: what a removal reports, and its fences, after #3055 and #3081.
+describe('removing a profile: notices owed, switch-aways and sign-outs (issue #3109)', () => {
+  type Setup = Awaited<ReturnType<typeof setup>>;
+  type Revoked = 'ended' | 'unconfirmed' | 'unsent';
+  type Gate = { readonly wait: Promise<void>; readonly open: () => void };
+  const GUEST = { id: 99, name: 'guest', lasting: false, guest: true } satisfies Account;
+  const WINDOW_OPERATOR = { id: 1, name: 'op', lasting: false, guest: false, operator: 'password' } satisfies Account;
+  const ENDED = 'log: conch-desktop: the sign-in of a removed profile was ended at its server';
+  const UNCONFIRMED = 'log: conch-desktop: the sign-in of a removed profile was not confirmed ended at its server';
+  const UNSENT = 'log: conch-desktop: the sign-in of a removed profile was not sent to its server, so it may still be active there';
+  const BARRED = 'log: conch-desktop: the sign-in of a removed profile was not sent, as its server was not confirmed on the allowlist';
+  const NONE = 'log: conch-desktop: a removed profile held no sign-in to end';
+  const lines = (s: Setup): string[] => s.log.filter((l) => l.includes('removed profile'));
+  const tick = (): Promise<void> => new Promise((r) => setTimeout(r, 10));
+  const gate = (): Gate => {
+    let open: () => void = () => undefined;
+    const wait = new Promise<void>((r) => { open = r; });
+    return { wait, open };
+  };
+  const answering = (window: FakeActivation, answer: Revoked): void => {
+    vi.spyOn(window, 'signOut').mockImplementation(() => {
+      window.held = null;
+      window.signedOut = true;
+      return Promise.resolve(answer);
+    });
+  };
+  const noToken = (s: Setup, ...tokens: string[]): void => {
+    const said = [...s.log, JSON.stringify(s.service.view())].join('\n');
+    for (const token of tokens) expect(said).not.toContain(token);
+  };
+
+  // Each row leaves A owing a revocation notice and holding nothing else to
+  // end, then removes A: the outcome reported is never better than the
+  // notice that goes with the profile.
+  it.each<[string, (s: Setup) => Promise<string>, string]>([
+    ['a guest switch-away notice, unsent, owed to A while B is in force', async (s) => {
+      const a = await addAndSwitch(s, ORIGIN_A);
+      s.active().held = 'tok-guest';
+      answering(s.active(), 'unsent');
+      expect(await s.service.signedIn(GUEST)).toBe(true);
+      await addAndSwitch(s, ORIGIN_B);
+      return a;
+    }, UNSENT],
+    ['a guest switch-away notice, unconfirmed, owed to A while B is in force', async (s) => {
+      const a = await addAndSwitch(s, ORIGIN_A);
+      s.active().held = 'tok-guest';
+      answering(s.active(), 'unconfirmed');
+      expect(await s.service.signedIn(GUEST)).toBe(true);
+      await addAndSwitch(s, ORIGIN_B);
+      return a;
+    }, UNCONFIRMED],
+    ['a sign-out notice, unsent, shown while A is in force', async (s) => {
+      const a = await addAndSwitch(s, ORIGIN_A);
+      s.active().held = 'tok-a';
+      expect(await s.service.signedIn(ADA)).toBe(true);
+      answering(s.active(), 'unsent');
+      expect(await s.service.signOut()).toBe('unsent');
+      expect(s.service.view().notice).toBe('revocation-unsent');
+      return a;
+    }, UNSENT],
+  ])('%s: reported with the removal', async (_name, arrange, line) => {
+    const s = await setup();
+    const a = await arrange(s);
+    expect(await s.service.remove(a)).toBe(true);
+    expect(s.store.get(a)).toBeUndefined();
+    expect(lines(s)).toEqual([line]);
+    expect(lines(s)).not.toContain(NONE);
+    noToken(s, 'tok-guest', 'tok-a');
+  });
+
+  // remove(A) waits behind a switch away from A that ends A's guest or
+  // window-only operator sign-in itself: that sign-out counts, and the
+  // credential is not sent a second time or reported "may still be active".
+  // A member's sign-in held in memory is not ended by the switch: remove
+  // still sends it, and only after a fresh /healthz answer (#3111).
+  type Kind = 'guest' | 'window-only operator' | 'member held in memory';
+  it.each<[string, Kind, 'allowlisted' | 'off-allowlist', Revoked, readonly (readonly [string, string])[], readonly string[], number]>([
+    ['a guest’s, the server allowlisted', 'guest', 'allowlisted', 'ended', [], [ENDED], 0],
+    ['a guest’s, the server now off the allowlist', 'guest', 'off-allowlist', 'ended', [], [ENDED], 0],
+    ['a guest’s whose switch sign-out was not sent, the server allowlisted', 'guest', 'allowlisted', 'unsent', [[ORIGIN_A, 'tok-a']], [ENDED], 1],
+    ['a guest’s whose switch sign-out was not sent, the server off the allowlist', 'guest', 'off-allowlist', 'unsent', [], [BARRED, UNSENT], 1],
+    ['a window-only operator’s, the server off the allowlist', 'window-only operator', 'off-allowlist', 'ended', [], [ENDED], 0],
+    // The superseded remove with a known token (#3111's review, follow-up 2).
+    ['a member’s held in memory, the server allowlisted', 'member held in memory', 'allowlisted', 'ended', [[ORIGIN_A, 'tok-a']], [ENDED], 1],
+    ['a member’s held in memory, the server off the allowlist', 'member held in memory', 'off-allowlist', 'ended', [], [BARRED, UNSENT], 1],
+  ])('a switch away from A, then remove(A) queued behind it: %s', async (_name, kind, health, switchOutcome, revoked, expected, asks) => {
+    let now: 'allowlisted' | 'off-allowlist' = 'allowlisted';
+    const s = await setup({
+      ...(kind === 'member held in memory' ? { vault: fakeVault({ kind: 'sessionOnly', reason: 'insecure-backend' }) } : {}),
+      health: (origin) => Promise.resolve<HealthResult>({ kind: 'answered', version: origin === ORIGIN_A && now === 'off-allowlist' ? 'v2.0.0' : 'v1.0.0' }),
+    });
+    const a = await addAndSwitch(s, ORIGIN_A);
+    const window = s.active();
+    window.held = 'tok-a';
+    answering(window, switchOutcome);
+    if (kind === 'guest') expect(await s.service.signedIn(GUEST)).toBe(true);
+    else if (kind === 'window-only operator') expect(await s.service.signedIn(WINDOW_OPERATOR)).toBe(true);
+    else expect(await s.service.signedIn(ADA)).toBe(true);
+    expect(s.service.windowOnlyOperator()).toBe(kind === 'window-only operator');
+    const b = await s.service.add(ORIGIN_B);
+    if (!b.ok) throw new Error('add failed');
+    const hook = gate();
+    s.hooks.media('slow-share', () => hook.wait);
+    const toB = s.service.switchTo(b.id, { endOperatorSignIn: true });
+    await tick();
+    now = health;
+    const asked = s.asked.length;
+    const removing = s.service.remove(a);
+    await tick();
+    hook.open();
+    const [switched, removed] = await Promise.all([toB, removing]);
+    expect(switched).toBe(true);
+    expect(removed).toBe(true);
+    expect(window.signedOut).toBe(kind !== 'member held in memory');
+    expect(s.revoked).toEqual(revoked);
+    expect(lines(s)).toEqual(expected);
+    expect(s.asked.slice(asked).filter((o) => o === ORIGIN_A)).toHaveLength(asks);
+    expect(s.store.get(a)).toBeUndefined();
+    noToken(s, 'tok-a');
+  });
+
+  // signOut() opens a fresh window on the same profile; remove(A) in either
+  // order with it ends with no window of A in force (#3112's review,
+  // follow-up 1).
+  type Order = (s: Setup, a: string) => Promise<readonly [unknown, boolean]>;
+  // remove(A) lands after the sign-out tore the old window down and before
+  // it opens the new one (held at a helper hook): no window is current.
+  const removeDuringSignOut: Order = async (s, a) => {
+    const hook = gate();
+    const unhook = s.hooks.helper('slow-helper', () => hook.wait);
+    const signingOut = s.service.signOut();
+    await tick();
+    expect(s.service.active).toBeNull();
+    unhook();
+    const removing = s.service.remove(a);
+    await tick();
+    hook.open();
+    return Promise.all([signingOut, removing]);
+  };
+  // signOut() is asked while remove(A) is tearing A's window down.
+  const signOutDuringRemove: Order = async (s, a) => {
+    const hook = gate();
+    const unhook = s.hooks.media('slow-share', () => hook.wait);
+    const removing = s.service.remove(a);
+    await tick();
+    unhook();
+    const signingOut = s.service.signOut();
+    await tick();
+    hook.open();
+    const [removed, signedOut] = await Promise.all([removing, signingOut]);
+    return [signedOut, removed] as const;
+  };
+  it.each<[string, Order]>([
+    ['remove(A) during signOut()', removeDuringSignOut],
+    ['signOut() during remove(A)', signOutDuringRemove],
+  ])('%s ends with no window of A in force', async (_name, order) => {
+    const s = await setup();
+    const a = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-a';
+    expect(await s.service.signedIn(ADA)).toBe(true);
+    const [, removed] = await order(s, a);
+    expect(removed).toBe(true);
+    expect(s.store.get(a)).toBeUndefined();
+    expect(s.vault.secrets.has(a)).toBe(false);
+    expect(s.service.active?.profileId ?? null).toBeNull();
+    for (const w of s.factory.made.filter((m) => m.profileId === a)) {
+      expect(w.token()).toBeNull();
+      expect(w.done).toContain('renderer');
+    }
+    expect(await s.service.switchTo(a)).toBe(false);
+    noToken(s, 'tok-a');
   });
 });
 

@@ -487,6 +487,89 @@ describe('leaving a guest’s sign-in (issue #3047)', () => {
     noSecret(s, 'tok-b');
   });
 
+  // The race closed at its source (issue #3109): bound() passes the window the
+  // sign-in was made in, so an account that arrives once B is in force
+  // changes nothing of B's: not its records (#guest, #windowOnly), its
+  // binding or its notice. B's window-only operator still asks first, and the
+  // switch away logs the class it really ended.
+  const operatorLine = 'log: conch-desktop: a window-only operator sign-in was ended by a switch: ended';
+  const guestLine = 'log: conch-desktop: a guest sign-in was ended by a switch: ended';
+  it.each<[string, Account, (s: Setup) => Promise<void>, { readonly asks: boolean; readonly ended: boolean; readonly lines: readonly string[] }]>([
+    ['a window-only operator’s; a guest’s account arrives', GUEST, async (s) => {
+      s.server(ORIGIN_B).account = WINDOW_OPERATOR;
+      expect(await s.service.signedIn(WINDOW_OPERATOR)).toBe(true);
+    }, { asks: true, ended: true, lines: [operatorLine] }],
+    ['a window-only operator’s; a member’s account arrives', MEMBER, async (s) => {
+      s.server(ORIGIN_B).account = WINDOW_OPERATOR;
+      expect(await s.service.signedIn(WINDOW_OPERATOR)).toBe(true);
+    }, { asks: true, ended: true, lines: [operatorLine] }],
+    ['a guest’s; a member’s account arrives', MEMBER, async (s) => {
+      expect(await s.service.signedIn(GUEST)).toBe(true);
+    }, { asks: false, ended: true, lines: [guestLine] }],
+    ['a member’s kept sign-in; a guest’s account arrives', GUEST, async (s) => {
+      s.server(ORIGIN_B).account = MEMBER;
+      expect(await s.service.signedIn(MEMBER)).toBe(true);
+    }, { asks: false, ended: false, lines: [] }],
+  ])('B holds %s from A’s window: B is untouched', async (_name, arriving, signIn, expected) => {
+    const s = await setup();
+    const a = await s.add(ORIGIN_A);
+    const b = await s.add(ORIGIN_B);
+    await s.service.switchTo(a);
+    const left = s.active();
+    left.held = 'tok-a';
+    expect(await s.service.switchTo(b)).toBe(true);
+    const window = s.active();
+    window.held = 'tok-b';
+    await signIn(s);
+    const bound = s.store.get(b)?.principal ?? null;
+    const notice = s.service.view().notice;
+    // A's sign-in completes now, with B in force.
+    expect(await s.service.signedIn(arriving, undefined, undefined, left)).toBe(true);
+    expect(s.store.get(b)?.principal ?? null).toEqual(bound);
+    expect(s.service.view().notice).toBe(notice);
+    expect(s.service.windowOnlyOperator()).toBe(expected.asks);
+    if (expected.asks) {
+      expect(await s.service.switchTo(a)).toBe('operator-window-only');
+      expect(s.active()).toBe(window);
+      expect(window.token()).toBe('tok-b');
+    }
+    expect(await s.service.switchTo(a, { endOperatorSignIn: true })).toBe(true);
+    expect(window.signedOut).toBe(expected.ended);
+    expect(s.log.filter((line) => line.includes('was ended by a switch'))).toEqual(expected.lines);
+    expect(s.revoked).toEqual([]);
+    noSecret(s, 'tok-a', 'tok-b');
+  });
+
+  // The same race through keptCredential: a pasted credential's whoami
+  // answers only once B holds a window-only operator's sign-in.
+  it.each<[string, Account]>([
+    ['guest', GUEST],
+    ['member', MEMBER],
+  ])('a pasted credential, a %s’s, whose whoami answers once B is in force changes nothing of B’s', async (_name, arriving) => {
+    const s = await setup();
+    const a = await s.add(ORIGIN_A);
+    const b = await s.add(ORIGIN_B);
+    await s.service.switchTo(a);
+    const left = s.active();
+    left.held = 'tok-pasted';
+    let answer: (account: Account) => void = () => undefined;
+    left.whoami = () => new Promise<Account | null>((resolve) => { answer = resolve; });
+    const keeping = s.service.keptCredential();
+    expect(await s.service.switchTo(b)).toBe(true);
+    const window = s.active();
+    window.held = 'tok-b';
+    s.server(ORIGIN_B).account = WINDOW_OPERATOR;
+    expect(await s.service.signedIn(WINDOW_OPERATOR)).toBe(true);
+    const bound = s.store.get(b)?.principal ?? null;
+    answer(arriving);
+    await keeping;
+    expect(s.store.get(b)?.principal ?? null).toEqual(bound);
+    expect(s.service.windowOnlyOperator()).toBe(true);
+    expect(await s.service.switchTo(a)).toBe('operator-window-only');
+    expect(window.token()).toBe('tok-b');
+    noSecret(s, 'tok-pasted', 'tok-b');
+  });
+
   it.each<[string, () => Promise<Revoked>, Revoked]>([
     ['never answers (unreachable)', () => new Promise<Revoked>(() => undefined), 'unconfirmed'],
     ['is not confirmed', () => Promise.resolve('unconfirmed'), 'unconfirmed'],
