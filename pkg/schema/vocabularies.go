@@ -218,6 +218,8 @@ var Vocabularies = map[string][]string{
 		PermissionsWarningMemberLinksWhileInviteOnly,
 	),
 	"IssuedKind": values(IssuedCredential, IssuedHook),
+	// A hook's body format (issue #3036, webhook-adapter.md §13).
+	"HookFormat": values(HookFormatConch, HookFormatDiscord, HookFormatSlack),
 	// The setup choice (Permissions V2 B1, design §4.1).
 	"SetupChoice": values(SetupChoicePending, SetupChoiceOpen, SetupChoiceRestricted, SetupChoiceExisting),
 

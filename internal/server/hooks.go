@@ -104,7 +104,7 @@ func (s *Server) handleCreateHook(w http.ResponseWriter, r *http.Request) {
 	}
 	token := base64.RawURLEncoding.EncodeToString(tokenBytes)
 	s.authorityWriteGap()
-	hook, err := s.store.CreateHookWithLabel(ctx, auditActor(ctx), token, req.Label, channel.ID, req.Principal, forbidOwner)
+	hook, err := s.store.CreateHookWithFormat(ctx, auditActor(ctx), token, req.Label, req.Format, channel.ID, req.Principal, forbidOwner)
 	if s.refuseLostPermission(w, r, caller, err) {
 		return
 	}
@@ -288,6 +288,13 @@ func (s *Server) handleIngestHook(w http.ResponseWriter, r *http.Request) {
 	// shape (schema-first, CLAUDE.md rule 2 — no ingest-only aliases). The
 	// author is always the hook's principal, regardless of what was sent.
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	// A Discord- or Slack-format hook reads its vendor's body instead
+	// (issue #3036, webhook-adapter.md §13). Every check above is the same
+	// for every format, so a refusal there does not depend on it.
+	if hook.Format != schema.HookFormatConch {
+		s.ingestCompatHook(w, r, hook, channel, mediaType, body)
+		return
+	}
 	var post schema.PostMessageRequestV1
 	if mediaType == "text/plain" {
 		// A stored body is always valid UTF-8: the JSON routes get that from
@@ -295,6 +302,12 @@ func (s *Server) handleIngestHook(w http.ResponseWriter, r *http.Request) {
 		// rendered text must end up the same as if it had been sent that way.
 		post = schema.PostMessageRequestV1{Body: validUTF8(string(body))}
 	} else if err := decodeHookPost(body, &post); err != nil {
+		// A Discord or Slack body sent to a conch hook is told which hook it
+		// needs (§13.1); the format is still never chosen from the body.
+		if other, ok := looksLikeOtherFormat(body, schema.HookFormatConch); ok {
+			writeHookFormatMismatch(w, schema.HookFormatConch, other)
+			return
+		}
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be a v1 post message object")
 		return
 	}
