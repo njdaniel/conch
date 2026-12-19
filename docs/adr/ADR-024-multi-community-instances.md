@@ -1,35 +1,34 @@
 # ADR-024: Optional multi-community instances
 
-- **Status:** **Proposed, revision 4 (2026-12-16).** Not accepted.
-  - Revised for the independent technical review (CHANGES REQUESTED) and security review
-    (ACCEPTABLE WITH CHANGES) on PR #3022, and again for both rev-2 re-reviews (design
-    §6.1).
-  - It takes effect only when Nick accepts it, after both reviewers re-review.
-  - Until then ADR-013 and ADR-000's single-tenancy decisions stand, and no child issue of
-    #3017 starts.
+- **Status:** **Accepted (2026-12-18, Nick).** Nick, 2026-12-18: "I approve … the
+  multi-community work"; the decision is recorded on
+  [#3017](https://github.com/njdaniel/conch/issues/3017).
   - Accepting it settles the **architecture** and reopens the locked rows below. It does
     **not** by itself approve building beyond the P1 spike: that is decision 1.
-  - On acceptance it moves to `docs/adr/` in its own PR, which Nick merges.
-- **Date:** 2026-12-16
+  - Revision history: proposed as revision 4 (2026-12-16), revised for the independent
+    technical review (CHANGES REQUESTED) and security review (ACCEPTABLE WITH CHANGES) on
+    PR #3022, and again for both rev-2 re-reviews (design §6.1). Moved from
+    `docs/adr/drafts/` on acceptance.
+- **Date:** 2026-12-16 (proposed), 2026-12-18 (accepted)
 - **Decider:** Nick (Tier-H)
 - **Epic:** [#3017](https://github.com/njdaniel/conch/issues/3017)
-- **Design:** [docs/design/multi-community-instances.md](../../design/multi-community-instances.md)
-  and its parts under [docs/design/multi-community/](../../design/multi-community/). The
+- **Design:** [docs/design/multi-community-instances.md](../design/multi-community-instances.md)
+  and its parts under [docs/design/multi-community/](../design/multi-community/). The
   owner decisions are the design's §5 (D0–D20). This ADR records the recommended reading of
   each; Nick's answers replace any he decides differently. The design's §6 maps every
   review finding.
 - **Amends** (it does not supersede; reasons below):
-  - [ADR-013](../ADR-013-one-community-model.md) Decision 1.
-  - [ADR-000](../ADR-000-charter.md):
+  - [ADR-013](ADR-013-one-community-model.md) Decision 1.
+  - [ADR-000](ADR-000-charter.md):
     - the non-goal "No multi-tenancy. One binary = one org." (line 33);
     - D12 "Single-tenant";
     - ROADMAP line 371.
-  - One-line amendments to [ADR-001](../ADR-001-mcp-native-architecture.md),
-    [ADR-002](../ADR-002-single-binary-sqlite.md), [ADR-009](../ADR-009-guests-and-open-joining.md),
-    [ADR-010](../ADR-010-delegated-administration.md), [ADR-011](../ADR-011-temporary-servers.md),
-    [ADR-012](../ADR-012-optional-operator-totp.md), [ADR-014](../ADR-014-fixed-roles-configurable-permissions.md),
-    [ADR-017](../ADR-017-local-direct-messages-and-calls.md), [ADR-018](../ADR-018-account-recovery.md),
-    [ADR-021](../ADR-021-optional-translation-providers.md) and [ADR-023](../ADR-023-server-chatbots.md).
+  - One-line amendments to [ADR-001](ADR-001-mcp-native-architecture.md),
+    [ADR-002](ADR-002-single-binary-sqlite.md), [ADR-009](ADR-009-guests-and-open-joining.md),
+    [ADR-010](ADR-010-delegated-administration.md), [ADR-011](ADR-011-temporary-servers.md),
+    [ADR-012](ADR-012-optional-operator-totp.md), [ADR-014](ADR-014-fixed-roles-configurable-permissions.md),
+    [ADR-017](ADR-017-local-direct-messages-and-calls.md), [ADR-018](ADR-018-account-recovery.md),
+    [ADR-021](ADR-021-optional-translation-providers.md) and [ADR-023](ADR-023-server-chatbots.md).
 - **Related, not changed:**
   - #24 (optional OIDC between separate instances);
   - #758 (federation; the non-goal stands);

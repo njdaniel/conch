@@ -6,6 +6,7 @@
 - **Source:** Founding handoff document, 2026-07-12
 - **Amended 2026-11-19 by [ADR-017](ADR-017-local-direct-messages-and-calls.md)** (Proposed; effective when Nick merges it): D12's "No DMs before P6 (agent DMs) / P7 (human DMs)" no longer holds for humans. Local 1:1 DMs and private voice calls between two human principals are permitted; agent DMs stay at P6. The D12 row below is unchanged; ADR-017 gives the old and new text.
 - **Amended 2026-12-02 by [ADR-019](ADR-019-release-engineering.md)** (Accepted): the merge rule now reads "a green gate on the tested head, plus review on everything; Nick additionally merges approval-path PRs, or explicitly authorizes their merge, and release tags are his." Agents keep working under Nick's GitHub account, so these remain process rules. The ownership table is unchanged.
+- **Amended 2026-12-18 by [ADR-024](ADR-024-multi-community-instances.md)** (Accepted; building beyond its P1 spike waits on its Decision 1): "No multi-tenancy. One binary = one org." becomes "One binary = one instance. An instance hosts one community by default and, optionally, several (ADR-024). No federation." D12's "Single-tenant" is read the same way. The other locked rows are unchanged. The non-goal and the D12 row below point here.
 
 ## Context
 
@@ -30,7 +31,7 @@ It is *not* an open-source Slack clone. The wedge is agent-native chat ops: type
 - No bespoke WebRTC: voice only via LiveKit integration, from now, as a parallel track
   ([ADR-004](ADR-004-voice-via-livekit.md)). No video or screen sharing before P9 (see
   [ROADMAP.md](../../ROADMAP.md)).
-- No multi-tenancy. One binary = one org.
+- No multi-tenancy. One binary = one org. *Amended 2026-12-18 by [ADR-024](ADR-024-multi-community-instances.md):* see the header note.
 - No full multi-human Slack-style GUI before P7, and reversing this non-goal requires its
   own ADR at that point (see ROADMAP.md). A minimal read-only dashboard GUI over the
   existing API is a narrower, decoupled exception and may be built as early as P3. CLI/TUI
@@ -76,7 +77,7 @@ These are settled. Reopening any requires a new ADR approved by Nick (use the "A
 | D9 | Approval objects are a first-class entity, not a message subtype: requester, typed options, deadline, quorum, escalation target, resolution event with required reason. `await_decision` supports **both** blocking-with-timeout and async polling via `check_decision` (shared resolution store). See [docs/design/approval-object.md](../design/approval-object.md). |
 | D10 | Agent identity: distinct principal type with a manifest — name, declared capabilities (which MCP tools it may call), per-channel permissions, rate limits, tier tag (C/A/H). **Capability enforcement is server-side** (protocol error, not polite refusal). |
 | D11 | No separate "team" abstraction. A pipeline = a channel + identities + an approval object with quorum/escalation. Revisit only if channels demonstrably can't express a real need. *Amended by [ADR-005](ADR-005-nets-and-whispers.md):* no team abstraction *above* the channel; nets are subsets within one. |
-| D12 | Scope at MVP: channels + threads. No DMs before P6 (agent DMs) / P7 (human DMs). Single-tenant. *Amended by ADR-005:* in-channel whispers ship with nets. *Amended by [ADR-003](ADR-003-multi-human-access.md):* several human principals per instance are permitted now. |
+| D12 | Scope at MVP: channels + threads. No DMs before P6 (agent DMs) / P7 (human DMs). Single-tenant. *Amended by ADR-005:* in-channel whispers ship with nets. *Amended by [ADR-003](ADR-003-multi-human-access.md):* several human principals per instance are permitted now. *Amended 2026-12-18 by [ADR-024](ADR-024-multi-community-instances.md):* "Single-tenant" reads as one binary = one instance, hosting one community by default and, optionally, several. |
 | D13 | License: **AGPL-3.0**. |
 | D14 | Work management: **GitHub issues** are the unit of work. One issue = one branch = one PR = one implementation session. No drive-by changes outside an issue's scope. |
 | D15 | Issue creation/management via `gh` CLI, not the GitHub MCP server. |

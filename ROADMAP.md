@@ -368,7 +368,9 @@ Operator-issued credentials remain available for automation and bootstrap.
 
 > Reverses the "web UI possibly never" leaning. The GUI requires its own ADR; ADR-003
 > does not cover it.
-> Single-tenant still holds — one binary = one org, no multi-tenancy.
+> One binary = one instance. An instance hosts one community by default and, optionally,
+> several (ADR-024, accepted 2026-12-18; building beyond its P1 spike waits on its
+> Decision 1). No federation.
 
 *Deployment: small self-hosted instance, a few humans + the agents, TUI and GUI. Still no
 media.*

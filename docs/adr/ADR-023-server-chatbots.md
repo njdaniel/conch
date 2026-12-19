@@ -8,6 +8,7 @@
 - **Builds on:** ADR-000 D3, D4, D6 and D10; [ADR-001](ADR-001-mcp-native-architecture.md); [ADR-002](ADR-002-single-binary-sqlite.md); [ADR-021](ADR-021-optional-translation-providers.md) (Proposed).
 - **Distinct from:** ADR-020 (Proposed, [#2583](https://github.com/njdaniel/conch/pull/2583)), personal assistant delegation.
 - **Amends:** nothing. It adds an optional client, compatible schema additions and server-side rules that apply only to agents an operator marks as bots.
+- **Amended 2026-12-18 by [ADR-024](ADR-024-multi-community-instances.md)** (Accepted; building beyond its P1 spike waits on its Decision 1): "One worker per trust domain" means per instance. A bot is admitted per community with a community-bound credential. The text below is unchanged.
 
 ## Context
 
