@@ -162,9 +162,9 @@ test.describe('the camera with LiveKit', () => {
 
   test('the page is served with the camera its own, and the API with no power at all', async ({ request }) => {
     const app = await request.get(vw.appUrl);
-    expect(app.headers()['permissions-policy']).toBe('microphone=(self), camera=(self), display-capture=(self)');
+    expect(app.headers()['permissions-policy']).toBe('microphone=(self), camera=(self), display-capture=(self), publickey-credentials-get=(self), publickey-credentials-create=(self)');
     const api = await request.get(`${vw.origin}/healthz`);
-    expect(api.headers()['permissions-policy']).toBe('camera=(), microphone=(), display-capture=()');
+    expect(api.headers()['permissions-policy']).toBe('camera=(), microphone=(), display-capture=(), publickey-credentials-get=(), publickey-credentials-create=()');
   });
 
   test('joining, unmuting and sharing never ask for the camera; the button starts it, and another browser receives its frames; off ends the local track and releases the claim by name', async ({ browser }) => {

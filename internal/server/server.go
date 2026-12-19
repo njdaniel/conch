@@ -22,6 +22,7 @@ import (
 	"github.com/njdaniel/conch/internal/server/livekit"
 	"github.com/njdaniel/conch/internal/server/push"
 	"github.com/njdaniel/conch/internal/server/store"
+	"github.com/njdaniel/conch/internal/webauthn"
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
@@ -145,6 +146,11 @@ type Config struct {
 	// was recorded, so a Config that allows password-only over a store that
 	// does not still asks for the code.
 	OperatorTOTP store.OperatorTOTP
+	// Passkeys is the relying party passkeys run as (ADR-025, issue #3084):
+	// the zero value is passkeys off, and every passkey route answers 503
+	// passkeys_unavailable. conchd makes it with ParsePasskeySettings and
+	// records it with store.StartPasskeys before New.
+	Passkeys PasskeySettings
 	// DisableOperatorKeepSignIn turns off the ADR-012 desktop opt-in.
 	// conchd also records the policy in the store before serving traffic.
 	DisableOperatorKeepSignIn bool
@@ -389,6 +395,11 @@ type Server struct {
 	addressMAC []byte
 	// pendingCursorKey signs pending notification cursors and lives in memory.
 	pendingCursorKey []byte
+	// passkeyCeremonies holds the pending passkey ceremonies, in memory
+	// only (internal/webauthn); nil while passkeys are off. passkeyCaps
+	// counts them per principal and per address (passkey_settings.go).
+	passkeyCeremonies *webauthn.Ceremonies
+	passkeyCaps       *passkeyCeremonyCaps
 	// beforeLoginIssue, when a test sets it, runs between a sign-in's
 	// password verification and the transaction that issues what it earned,
 	// so a test can land a disable or a password change in that gap. Nil in
@@ -452,6 +463,18 @@ func New(cfg Config, st *store.Store) *Server {
 		setupLimits:      newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit())}
 	if ntfy != nil && strings.TrimSpace(cfg.Ntfy.ApprovalsTopic) != "" {
 		s.recoveryNtfy = ntfy
+	}
+	s.passkeyCaps = newPasskeyCeremonyCaps()
+	if cfg.Passkeys.On() {
+		c, err := webauthn.New(webauthn.Config{RPID: cfg.Passkeys.RPID, Origin: cfg.Passkeys.Origin})
+		if err != nil {
+			// The settings were checked at start; a refusal here leaves
+			// passkeys off, and everything else works (ADR-002).
+			slog.Error("passkeys: off: the relying party could not be set up", "error", err)
+			s.cfg.Passkeys = PasskeySettings{}
+		} else {
+			s.passkeyCeremonies = c
+		}
 	}
 	// The server's name is a permanent name nobody may take (issue #760):
 	// the store refuses it on every write of a name from here on.
@@ -773,6 +796,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		DB:           schema.HealthOK,
 		Voice:        s.voice.health(),
 		DownloadPage: true,
+		// Passkeys are offered only where an RP ID is set and accounts
+		// exist (ADR-025 decision 4).
+		Passkeys: s.passkeysOn(),
 	}
 	// Public on purpose (ADR-011 item 2.3): the sign-in page shows the
 	// banner before anyone signs in. Normal mode says nothing.

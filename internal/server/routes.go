@@ -449,6 +449,21 @@ func (s *Server) routeTable() []route {
 		rt("DELETE /v1/password/recovery/requests/{id}", accessPermission, hf(s.handleDismissRecoveryRequest)).needs(schema.PermActAsMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		rt("PUT /v1/password/recovery/instructions", accessPermission, hf(s.handlePutRecoveryInstructions)).needs(schema.PermChangeServerSettings).policy(agentsRefusedByClass, breakGlassRefused),
 		rt("POST /v1/reauth", accessAuthenticated, hf(s.handleReauth)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
+		// Passkeys (ADR-025, issue #3084): registration and management. The
+		// store decides who may, on a standing proof; nothing here signs
+		// anyone in. passkeyCaller refuses an agent (human_required) after
+		// passwordRoute's HTTPS check, as passwordCaller does; the routes on
+		// another's passkeys are permission routes no agent holds, and the
+		// admin door dispatches none of them (ADR-025 decision 7).
+		// /.well-known/webauthn is always 404 (design §6.2).
+		rt("POST /v1/passkeys/register/begin", accessAuthenticated, hf(s.handleBeginPasskeyRegistration)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
+		rt("POST /v1/passkeys/register/finish", accessAuthenticated, hf(s.handleFinishPasskeyRegistration)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
+		rt("GET /v1/passkeys/mine", accessAuthenticated, hf(s.handleListOwnPasskeys)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
+		rt("PUT /v1/passkeys/mine/{id}", accessAuthenticated, hf(s.handleRenameOwnPasskey)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
+		rt("DELETE /v1/passkeys/mine/{id}", accessAuthenticated, hf(s.handleRemoveOwnPasskey)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
+		rt("GET /v1/principals/{id}/passkeys", accessPermission, hf(s.handleListPrincipalPasskeys)).needs(schema.PermActAsMembers).policy(agentsRefusedByClass, breakGlassRefused),
+		rt("DELETE /v1/passkeys/{id}", accessPermission, hf(s.handleRemovePrincipalPasskey)).needs(schema.PermActAsMembers).policy(agentsRefusedByClass, breakGlassRefused),
+		rt("GET /.well-known/webauthn", accessExempt, hf(handleWellKnownWebAuthn)).policy(agentsAllowed, breakGlassRefused),
 		// Operator administration of invites (issue #438): who joined through
 		// an invite, disabling them or everyone a person invited, the right to
 		// invite, and the pause switch. Operators only; GET /v1/invites and
@@ -583,7 +598,11 @@ var recentAuthRoutes = map[string]reauthRule{
 	"PUT /v1/translation/settings":                   reauthAlways,
 	"POST /v1/principals/{id}/sign-in-links":         reauthAlways,
 	"POST /v1/password/recovery/requests/{id}/issue": reauthAlways,
-	"PUT /v1/password/recovery/instructions":         reauthAlways,
+	// Reading or removing another person's passkeys (issue #3084, ADR-025):
+	// the store also asks the standing proof itself.
+	"GET /v1/principals/{id}/passkeys":       reauthAlways,
+	"DELETE /v1/passkeys/{id}":               reauthAlways,
+	"PUT /v1/password/recovery/instructions": reauthAlways,
 	// Guest entry (issue #710): opening or closing joining to guests, and
 	// ending visits, one or in bulk.
 	"PUT /v1/join/settings":    reauthAlways,

@@ -4848,6 +4848,8 @@ export type KnownAccountNoticeKind =
   | 'operator_sign_in_kept'
   | 'recovery_requested'
   | 'password_reset_with_recovery_code'
+  | 'passkey_added'
+  | 'passkey_removed'
   | 'two_factor_removed'
   | 'two_factor_enrolled';
 export type AccountNoticeKind = KnownAccountNoticeKind | (string & {});
@@ -4857,6 +4859,8 @@ export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
   operator_sign_in_kept: true,
   recovery_requested: true,
   password_reset_with_recovery_code: true,
+  passkey_added: true,
+  passkey_removed: true,
   two_factor_removed: true,
   two_factor_enrolled: true,
 });

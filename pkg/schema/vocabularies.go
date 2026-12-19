@@ -13,7 +13,7 @@ import "regexp"
 // constants, its Valid() switch or its …Names() string disagree with the list
 // here, so a value added to Go and not here fails go test.
 var Vocabularies = map[string][]string{
-	"AccountNoticeKind": values(AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested, AccountNoticeKindPasswordResetWithRecoveryCode, AccountNoticeKindTwoFactorRemoved, AccountNoticeKindTwoFactorEnrolled),
+	"AccountNoticeKind": values(AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested, AccountNoticeKindPasswordResetWithRecoveryCode, AccountNoticeKindPasskeyAdded, AccountNoticeKindPasskeyRemoved, AccountNoticeKindTwoFactorRemoved, AccountNoticeKindTwoFactorEnrolled),
 	"ActivityKind": values(
 		ActivityKindRunStarted, ActivityKindCommandStarted, ActivityKindCommandFinished,
 		ActivityKindReplyPosted, ActivityKindApprovalRequested, ActivityKindApprovalResolved,

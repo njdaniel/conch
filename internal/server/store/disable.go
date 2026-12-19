@@ -382,11 +382,44 @@ func (s *Store) RevokeAllCredentials(ctx context.Context, actor string, principa
 // anyone else only itself, and anyone else's is ErrManageMembersRequired,
 // decided before the target is read. actorID 0 is RevokeAllCredentials.
 func (s *Store) RevokeAllCredentialsAs(ctx context.Context, actor string, actorID, principalID int64, forbidOwner bool) (int, error) {
-	var n int
+	n, _, err := s.revokeAllCredentials(ctx, actor, actorID, principalID, forbidOwner, nil)
+	return n, err
+}
+
+// OwnSignOut is the holder's own sign-out everywhere (design §7.1): the
+// credential the request came with, and the passkeys it keeps.
+type OwnSignOut struct {
+	CredentialID int64
+	KeepPasskeys []int64
+}
+
+// SignOutEverywhere is RevokeAllCredentialsAs by the holder themself
+// (principalID's own request, on credential own.CredentialID), which also
+// decides their passkeys in the same transaction (ADR-025 decision 5,
+// design §7.1, P4, F4): from a credential the person made themself
+// (self_made) it removes, as a password change does, a member's every
+// passkey not named in own.KeepPasskeys and an operator's every passkey
+// registered with two_factor not named, each with its chain, and reports
+// them; from any other credential it removes none and says so
+// (PasskeysLeft not_self_made). A revoke-all on another principal never
+// comes here: it leaves passkeys alone and ignores any keep list.
+func (s *Store) SignOutEverywhere(ctx context.Context, actor string, principalID int64, own OwnSignOut, forbidOwner bool) (int, schema.PasskeysRemovedV1, error) {
+	n, removed, err := s.revokeAllCredentials(ctx, actor, principalID, principalID, forbidOwner, &own)
+	if err != nil {
+		return 0, schema.PasskeysRemovedV1{}, err
+	}
+	return n, *removed, nil
+}
+
+func (s *Store) revokeAllCredentials(ctx context.Context, actor string, actorID, principalID int64, forbidOwner bool, own *OwnSignOut) (int, *schema.PasskeysRemovedV1, error) {
+	var (
+		n       int
+		removed *schema.PasskeysRemovedV1
+	)
 	var runs []EndedRun
 	var guests []EndedGuest
 	err := s.withPrivateCallTx(ctx, func(tx execer) error {
-		runs, guests = nil, nil
+		runs, guests, removed = nil, nil, nil
 		if _, err := selfOrAdministratorTx(ctx, tx, actorID, principalID); err != nil {
 			return err
 		}
@@ -427,6 +460,28 @@ func (s *Store) RevokeAllCredentialsAs(ctx context.Context, actor string, actorI
 		if _, err := bumpAuthGenerationTx(ctx, tx, actor, principalID, "revoke_all", now); err != nil {
 			return err
 		}
+		if own != nil {
+			selfMade, err := credentialSelfMadeTx(ctx, tx, own.CredentialID, principalID)
+			if err != nil {
+				return err
+			}
+			if selfMade == madeBySelf {
+				p, found, err := queryPrincipal(ctx, tx, principalID)
+				if err != nil {
+					return err
+				}
+				if !found {
+					return ErrPrincipalNotFound
+				}
+				ids, err := removeUnkeptPasskeysTx(ctx, tx, actor, p, own.KeepPasskeys, PasskeyRemovedSignOut, now, &runs)
+				if err != nil {
+					return err
+				}
+				removed = &schema.PasskeysRemovedV1{Removed: ids}
+			} else {
+				removed = &schema.PasskeysRemovedV1{Removed: []int64{}, PasskeysLeft: schema.PasskeysLeftNotSelfMade}
+			}
+		}
 		// For a guest, signing out everywhere is End visit (design B4); an
 		// operator's revoke-all ends it too.
 		end := schema.GuestEndOperator
@@ -436,9 +491,9 @@ func (s *Store) RevokeAllCredentialsAs(ctx context.Context, actor string, actorI
 		return endIfGuestTx(ctx, tx, actor, principalID, end, now, &runs, &guests)
 	})
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	s.announceRunsEnded(runs)
 	s.announceGuestsEnded(guests)
-	return n, nil
+	return n, removed, nil
 }

@@ -236,6 +236,7 @@ func (s *Server) handleJoinInfo(w http.ResponseWriter, r *http.Request) {
 		PasswordLogin:        s.cfg.authRequired(),
 		GuestIdleSeconds:     set.GuestIdleSeconds,
 		GuestAbsoluteSeconds: set.GuestAbsoluteSeconds,
+		Passkeys:             s.passkeysOn(),
 	}
 	// With authentication off there is no identity to join as (design
 	// §7.4): the address offers nothing and no voice. With it on, the
