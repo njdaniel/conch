@@ -13,9 +13,10 @@ import (
 // enrolment or reset link for a member, and whoever opens it chooses the
 // password, so the member is told, with the name of the principal who made
 // the link and when it was used. A notice never names anyone but that
-// principal and carries nothing about other members. The shapes are
-// additive REST bodies with no schema-name field, versioned by the V1 type
-// suffix, as the sign-in link shapes are.
+// principal and carries nothing about other members; the two agent notices
+// also name the agent they are about (AgentName), to the owners and to that
+// agent's sponsor. The shapes are additive REST bodies with no schema-name
+// field, versioned by the V1 type suffix, as the sign-in link shapes are.
 
 // ErrorCodeNoticeNotFound (HTTP 404): DELETE /v1/notices/mine/{id} named no
 // notice of the caller's. Another member's notice, an id never issued and a
@@ -46,9 +47,9 @@ const (
 	// The two agent notices (Permissions V2 B5, issue #3146;
 	// docs/design/permissions-v2/03-design.md §5.3 items 1 and 2). Like a
 	// recovery request's, each alerts someone to a thing that waits for
-	// them and names nobody: ByName is empty. Which agent, and why, are on
-	// the surfaces that person already reads: the principal list, the
-	// agent's manifest answer and the audit log.
+	// them, and no principal made it: ByName is empty. AgentName says which
+	// agent. Why is on the surfaces that person already reads: the principal
+	// list, the agent's manifest answer and the audit log.
 
 	// AccountNoticeKindAgentPausedSponsorLost tells an owner that an agent
 	// was paused (disabled) because its sponsor was disabled, removed or
@@ -81,12 +82,26 @@ func (k AccountNoticeKind) Valid() bool {
 // set, the kept sign-in was made, the recovery request arrived, the agent was
 // paused or its grants went over the ceiling. DeviceName is present for a
 // kept sign-in notice.
+//
+// AgentName is the name the agent had when the notice was written, as ByName
+// is the name the link's maker had: a later rename does not change it. The
+// server fills it on the two agent notices
+// (AccountNoticeKindAgentPausedSponsorLost and
+// AccountNoticeKindAgentGrantsOverCeiling) when the notice is about one
+// agent, and on no other kind. It is a name to show, not a reference: the
+// notice carries no id. Those notices go to the enabled owners and to the
+// agent's own sponsor, who can each name the agent already, so the field
+// tells nobody of an agent they could not see. The field is optional on the
+// wire: a client shows an agent notice that has none by its kind alone and
+// does not refuse it. A notice that covers several agents at once, if a
+// server writes one, reads that way: it names none. Additive.
 type AccountNoticeV1 struct {
 	ID         int64             `json:"id"`
 	Kind       AccountNoticeKind `json:"kind"`
 	ByName     string            `json:"by_name"`
 	At         Timestamp         `json:"at"`
 	DeviceName string            `json:"device_name,omitempty"`
+	AgentName  string            `json:"agent_name,omitempty"`
 }
 
 // Validate reports whether the notice is well-formed.

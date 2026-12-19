@@ -720,12 +720,14 @@ var TSTypes = []TSType{
 	{Value: PutAgentManifestRequestV1{}, Family: "put-agent-manifest-request-v1"},
 	// Agent sponsors and the grant ceiling (Permissions V2 B5, issue #3146):
 	// a grant the ceiling suspends, which the manifest answer below lists,
-	// and after it the owner's reassignment body. ChannelMemberV1,
+	// and after it the owner's reassignment body and its answer, which
+	// carries the PrincipalAdminV1 listed above. ChannelMemberV1,
 	// PrincipalAdminV1 and AccountNoticeV1 above carry the phase's other
 	// additive fields and values.
 	{Value: SuspendedGrantV1{}, Family: "suspended-grant-v1"},
 	{Value: GetAgentManifestResponseV1{}, Family: "get-agent-manifest-response-v1"},
 	{Value: PutAgentSponsorRequestV1{}, Family: "put-agent-sponsor-request-v1"},
+	{Value: PutAgentSponsorResponseV1{}, Family: "put-agent-sponsor-response-v1"},
 
 	// Phone push and notification preferences (issue #1712,
 	// docs/design/mobile-notifications.md §9.1): the wake, a credential's

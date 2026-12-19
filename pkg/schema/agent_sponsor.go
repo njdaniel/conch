@@ -14,10 +14,10 @@ import (
 // the existing disable.
 //
 // This file holds the phase's shared contracts, which land before the
-// behaviour that fills them: the reassignment body, the suspended-grant entry
-// of the manifest answers, and the error codes, audit actions and denial
-// reason the later issues write. The sponsor itself is carried by
-// PrincipalAdminV1.SponsorID and, on an agent's audit rows, by
+// behaviour that fills them: the reassignment body and its answer, the
+// suspended-grant entry of the manifest answers, and the error codes, audit
+// actions and denial reason the later issues write. The sponsor itself is
+// carried by PrincipalAdminV1.SponsorID and, on an agent's audit rows, by
 // AuditEventV1.Sponsor; the provenance of a membership, which the ceiling
 // reads, is ChannelMembershipVia. All of it is additive: REST bodies with no
 // schema-name field, versioned by the V1 type suffix, and optional fields on
@@ -94,7 +94,7 @@ const AccessDeniedReasonSponsorCeiling = "sponsor_ceiling"
 // recent authentication; an operator, a member, an agent and the sponsor
 // itself are refused. SponsorID names the new sponsor, who must be eligible
 // (ErrorCodeSponsorNotEligible). There is no body that clears a sponsor: an
-// agent always has one.
+// agent always has one. The answer is PutAgentSponsorResponseV1.
 type PutAgentSponsorRequestV1 struct {
 	SponsorID int64 `json:"sponsor_id"`
 }
@@ -109,6 +109,16 @@ func (r PutAgentSponsorRequestV1) Validate() error {
 	return nil
 }
 
+// PutAgentSponsorResponseV1 is the answer to PUT /v1/principals/{id}/sponsor:
+// the agent as it now is, with the sponsor it was moved to in
+// Principal.SponsorID. It is the operator's record of the agent and nothing
+// more, as HidePrincipalResponseV1 answers a hide, so the owner who made the
+// change reads back what the principal list will show, including whether the
+// agent is still paused (DisabledAt).
+type PutAgentSponsorResponseV1 struct {
+	Principal PrincipalAdminV1 `json:"principal"`
+}
+
 // SuspendedGrantReason is why one of an agent's grants is suspended: what
 // its sponsor lacks now. Closed and client-tolerant: the server writes
 // exactly these values, and a client shows one it does not know by its name.
@@ -117,7 +127,8 @@ type SuspendedGrantReason string
 const (
 	// SuspendedGrantSponsorLacksPermission: the sponsor does not hold now
 	// what the grant needs of a person: a permission, or the right to do
-	// the same act in that channel.
+	// the same act in that channel. It is the one reason a permission's
+	// entry gives: the sponsor does not hold that permission.
 	SuspendedGrantSponsorLacksPermission SuspendedGrantReason = "sponsor_lacks_permission"
 	// SuspendedGrantSponsorNotMember: a channel grant, and the sponsor is
 	// not a member of that channel now.
@@ -148,39 +159,54 @@ func (r SuspendedGrantReason) Valid() bool {
 // grant. The manifest answers carry the list
 // (GetAgentManifestResponseV1.Suspended), which says who is shown it.
 //
-// An entry names exactly one grant, in one of two forms:
+// An entry names exactly one grant, in one of three forms:
 //   - a capability: Capability alone;
 //   - a channel grant: ChannelID and ChannelPermission together, one
 //     permission in one channel. A channel with two suspended permissions has
-//     two entries.
+//     two entries;
+//   - a permission: Permission alone, one of the manifest's Permissions (the
+//     operator permissions an AI administrator holds), which the sponsor does
+//     not hold now. Two suspended permissions are two entries.
 //
 // A later server may name a kind of grant this version does not know. A
-// reader that finds neither form in an entry shows the entry by its reason;
-// it does not refuse the answer. Validate is the producer's check, not a
-// reader's.
+// reader that finds none of these forms in an entry shows the entry by its
+// reason; it does not refuse the answer. Validate is the producer's check,
+// not a reader's.
 type SuspendedGrantV1 struct {
-	// Capability is the suspended capability. Omitted on a channel grant's
-	// entry.
+	// Capability is the suspended capability. Omitted on the other forms'
+	// entries.
 	Capability Capability `json:"capability,omitempty"`
 	// ChannelID and ChannelPermission name a suspended channel grant. Both
-	// are omitted on a capability's entry.
+	// are omitted on the other forms' entries.
 	ChannelID         int64             `json:"channel_id,omitempty"`
 	ChannelPermission ChannelPermission `json:"channel_permission,omitempty"`
+	// Permission is the suspended permission, a name of the closed catalog
+	// (Permissions) that the manifest's Permissions lists. Omitted on the
+	// other forms' entries. It is not a channel permission: one of those is
+	// named by ChannelPermission, with its channel.
+	Permission Permission `json:"permission,omitempty"`
 	// Reason is why the ceiling suspends the grant.
 	Reason SuspendedGrantReason `json:"reason"`
 }
 
 // Validate reports whether the entry is one a server may send: exactly one
-// form, a known capability or channel permission, a positive channel, and a
-// known reason. The two membership reasons are about a channel, so they are
-// refused on a capability's entry.
+// form, a known capability, channel permission or catalog permission, a
+// positive channel, and a known reason. The two membership reasons are about
+// a channel, so they are refused on a capability's entry and on a
+// permission's.
 func (g SuspendedGrantV1) Validate() error {
 	channel := g.ChannelID != 0 || g.ChannelPermission != ""
+	forms := 0
+	for _, named := range []bool{g.Capability != "", channel, g.Permission != ""} {
+		if named {
+			forms++
+		}
+	}
 	switch {
-	case g.Capability != "" && channel:
-		return errors.New("schema: suspended grant names a capability and a channel grant; an entry names one grant")
-	case g.Capability == "" && !channel:
-		return errors.New("schema: suspended grant names nothing: give a capability, or a channel_id with a channel_permission")
+	case forms > 1:
+		return errors.New("schema: suspended grant names more than one of a capability, a channel grant and a permission; an entry names one grant")
+	case forms == 0:
+		return errors.New("schema: suspended grant names nothing: give a capability, a channel_id with a channel_permission, or a permission")
 	case g.Capability != "" && !g.Capability.Valid():
 		return fmt.Errorf("schema: suspended grant capability %q is not a known capability", g.Capability)
 	case channel && g.ChannelID <= 0:
@@ -189,12 +215,14 @@ func (g SuspendedGrantV1) Validate() error {
 		return fmt.Errorf("schema: suspended grant for channel %d names no channel_permission", g.ChannelID)
 	case channel && !g.ChannelPermission.Valid():
 		return fmt.Errorf("schema: suspended grant channel_permission %q is not one of %s", g.ChannelPermission, channelPermissionNames())
+	case g.Permission != "" && !g.Permission.Valid():
+		return fmt.Errorf("schema: suspended grant permission %q is not in the catalog", g.Permission)
 	}
 	if !g.Reason.Valid() {
 		return fmt.Errorf("schema: suspended grant reason %q is not a known reason", g.Reason)
 	}
 	if !channel && (g.Reason == SuspendedGrantSponsorNotMember || g.Reason == SuspendedGrantSponsorMembershipByOperatorStanding) {
-		return fmt.Errorf("schema: suspended grant reason %q is about a channel, and the entry names the capability %q", g.Reason, g.Capability)
+		return fmt.Errorf("schema: suspended grant reason %q is about a channel, and the entry names no channel grant", g.Reason)
 	}
 	return nil
 }

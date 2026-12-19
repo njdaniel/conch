@@ -30,15 +30,19 @@ func TestAgentSponsorGoldenFixtures(t *testing.T) {
 		{"channel-member-v1-via-break-glass.json", func() any { return new(ChannelMemberV1) }},
 		{"channel-members-v1-via.json", func() any { return new(ChannelMembersV1) }},
 		// The sponsor on an agent's admin record, and the owner's
-		// reassignment body.
+		// reassignment body with its answer.
 		{"principal-admin-v1-agent-sponsor.json", func() any { return new(PrincipalAdminV1) }},
 		{"put-agent-sponsor-request-v1.json", func() any { return new(PutAgentSponsorRequestV1) }},
-		// A suspended grant in each form and with each reason, and the two
-		// manifest answers that list them.
+		{"put-agent-sponsor-response-v1.json", func() any { return new(PutAgentSponsorResponseV1) }},
+		// A suspended grant in each of its three forms and with each reason,
+		// and the manifest answers that list them: channel grants on both
+		// answers, and a permission of an AI administrator's manifest.
 		{"suspended-grant-v1.json", func() any { return new(SuspendedGrantV1) }},
 		{"suspended-grant-v1-capability.json", func() any { return new(SuspendedGrantV1) }},
 		{"suspended-grant-v1-operator-standing.json", func() any { return new(SuspendedGrantV1) }},
+		{"suspended-grant-v1-permission.json", func() any { return new(SuspendedGrantV1) }},
 		{"get-agent-manifest-response-v1-suspended.json", func() any { return new(GetAgentManifestResponseV1) }},
+		{"get-agent-manifest-response-v1-suspended-permission.json", func() any { return new(GetAgentManifestResponseV1) }},
 		{"put-agent-manifest-response-v1-suspended.json", func() any { return new(PutAgentManifestResponseV1) }},
 		// Dual-identity audit: an agent's act and an agent's refusal, each
 		// naming the sponsor; then a row for each new action, none of which
@@ -52,7 +56,11 @@ func TestAgentSponsorGoldenFixtures(t *testing.T) {
 		{"audit-event-v1-agent-paused-sponsor-lost.json", func() any { return new(AuditEventV1) }},
 		{"audit-event-v1-agent-grant-suspended.json", func() any { return new(AuditEventV1) }},
 		{"audit-event-v1-agent-grant-restored.json", func() any { return new(AuditEventV1) }},
-		// The two notices and the two refusals.
+		// The two notices, each as the server writes it, naming its agent,
+		// and each with no name, which a client still shows; then the two
+		// refusals.
+		{"account-notice-v1-agent-paused-named.json", func() any { return new(AccountNoticeV1) }},
+		{"account-notice-v1-agent-grants-over-ceiling-named.json", func() any { return new(AccountNoticeV1) }},
 		{"account-notice-v1-agent-paused.json", func() any { return new(AccountNoticeV1) }},
 		{"account-notice-v1-agent-grants-over-ceiling.json", func() any { return new(AccountNoticeV1) }},
 		{"error-sponsor-not-eligible.json", func() any { return new(Error) }},
@@ -121,21 +129,55 @@ func TestAgentSponsorFixturesValidate(t *testing.T) {
 		if err := r.Validate(); err != nil {
 			t.Errorf("Validate() = %v, want nil", err)
 		}
+		// The answer is the agent's record under the sponsor the body named.
+		var got PutAgentSponsorResponseV1
+		readFixture(t, "put-agent-sponsor-response-v1.json", &got)
+		if got.Principal.Kind != PrincipalAgent || got.Principal.SponsorID == nil || *got.Principal.SponsorID != r.SponsorID {
+			t.Errorf("answer: kind %q sponsor_id %v, want an agent sponsored by %d", got.Principal.Kind, got.Principal.SponsorID, r.SponsorID)
+		}
+		// And it is the record the principal list shows, not a second view.
+		var listed PrincipalAdminV1
+		readFixture(t, "principal-admin-v1-agent-sponsor.json", &listed)
+		if !reflect.DeepEqual(got.Principal, listed) {
+			t.Errorf("answer's principal = %+v, want the listed record %+v", got.Principal, listed)
+		}
 	})
 	t.Run("suspended grants", func(t *testing.T) {
 		seen := map[SuspendedGrantReason]bool{}
-		for _, file := range []string{"suspended-grant-v1.json", "suspended-grant-v1-capability.json", "suspended-grant-v1-operator-standing.json"} {
+		forms := map[string]bool{}
+		for _, file := range []string{
+			"suspended-grant-v1.json", "suspended-grant-v1-capability.json",
+			"suspended-grant-v1-operator-standing.json", "suspended-grant-v1-permission.json",
+		} {
 			var g SuspendedGrantV1
 			readFixture(t, file, &g)
 			if err := g.Validate(); err != nil {
 				t.Errorf("%s: Validate() = %v, want nil", file, err)
 			}
 			seen[g.Reason] = true
+			switch {
+			case g.Capability != "":
+				forms["capability"] = true
+			case g.ChannelID != 0:
+				forms["channel grant"] = true
+			case g.Permission != "":
+				forms["permission"] = true
+			}
 		}
 		for _, reason := range Vocabularies["SuspendedGrantReason"] {
 			if !seen[SuspendedGrantReason(reason)] {
 				t.Errorf("no suspended-grant fixture shows the reason %q", reason)
 			}
+		}
+		for _, form := range []string{"capability", "channel grant", "permission"} {
+			if !forms[form] {
+				t.Errorf("no suspended-grant fixture shows the %s form", form)
+			}
+		}
+		var perm SuspendedGrantV1
+		readFixture(t, "suspended-grant-v1-permission.json", &perm)
+		if perm.Permission != PermReadAuditLog || perm.Reason != SuspendedGrantSponsorLacksPermission {
+			t.Errorf("permission entry = %+v, want read_audit_log, which the sponsor lacks", perm)
 		}
 	})
 	t.Run("manifest answers", func(t *testing.T) {
@@ -143,12 +185,15 @@ func TestAgentSponsorFixturesValidate(t *testing.T) {
 		readFixture(t, "get-agent-manifest-response-v1-suspended.json", &get)
 		var put PutAgentManifestResponseV1
 		readFixture(t, "put-agent-manifest-response-v1-suspended.json", &put)
+		var admin GetAgentManifestResponseV1
+		readFixture(t, "get-agent-manifest-response-v1-suspended-permission.json", &admin)
 		for name, answer := range map[string]struct {
 			manifest  AgentManifestV1
 			suspended []SuspendedGrantV1
 		}{
-			"get": {get.Manifest, get.Suspended},
-			"put": {put.Manifest, put.Suspended},
+			"get":       {get.Manifest, get.Suspended},
+			"put":       {put.Manifest, put.Suspended},
+			"get admin": {admin.Manifest, admin.Suspended},
 		} {
 			if err := answer.manifest.Validate(); err != nil {
 				t.Errorf("%s: manifest: %v", name, err)
@@ -167,7 +212,15 @@ func TestAgentSponsorFixturesValidate(t *testing.T) {
 				if g.ChannelID != 0 && !answer.manifest.AllowsChannel(g.ChannelID, g.ChannelPermission) {
 					t.Errorf("%s: suspends %q in channel %d, which the manifest does not grant", name, g.ChannelPermission, g.ChannelID)
 				}
+				if g.Permission != "" && !answer.manifest.HoldsPermission(g.Permission) {
+					t.Errorf("%s: suspends permission %q, which the manifest does not list", name, g.Permission)
+				}
 			}
+		}
+		// Suspension is per grant for a permission too: the administrator
+		// keeps manage_members, and only read_audit_log is listed.
+		if len(admin.Suspended) != 1 || admin.Suspended[0].Permission != PermReadAuditLog || !admin.Manifest.HoldsPermission(PermManageMembers) {
+			t.Errorf("get admin: suspended = %+v, want read_audit_log alone with manage_members still held", admin.Suspended)
 		}
 		// Suspension is per grant: the get fixture's agent keeps read in 7.
 		if !get.Manifest.AllowsChannel(7, ChannelPermissionRead) || slices.ContainsFunc(get.Suspended, func(g SuspendedGrantV1) bool {
@@ -203,18 +256,28 @@ func TestAgentSponsorFixturesValidate(t *testing.T) {
 		}
 	})
 	t.Run("notices", func(t *testing.T) {
-		for file, want := range map[string]AccountNoticeKind{
-			"account-notice-v1-agent-paused.json":              AccountNoticeKindAgentPausedSponsorLost,
-			"account-notice-v1-agent-grants-over-ceiling.json": AccountNoticeKindAgentGrantsOverCeiling,
+		for file, want := range map[string]struct {
+			kind      AccountNoticeKind
+			agentName string
+		}{
+			// As the server writes them: each names its agent.
+			"account-notice-v1-agent-paused-named.json":              {AccountNoticeKindAgentPausedSponsorLost, "builder"},
+			"account-notice-v1-agent-grants-over-ceiling-named.json": {AccountNoticeKindAgentGrantsOverCeiling, "builder"},
+			// With no agent named, which is still a notice a client shows.
+			"account-notice-v1-agent-paused.json":              {AccountNoticeKindAgentPausedSponsorLost, ""},
+			"account-notice-v1-agent-grants-over-ceiling.json": {AccountNoticeKindAgentGrantsOverCeiling, ""},
 		} {
 			var n AccountNoticeV1
 			readFixture(t, file, &n)
 			if err := n.Validate(); err != nil {
 				t.Errorf("%s: Validate() = %v, want nil", file, err)
 			}
-			// The agent notices name nobody.
-			if n.Kind != want || n.ByName != "" || n.DeviceName != "" {
-				t.Errorf("%s: kind %q by_name %q device_name %q, want %q naming nobody", file, n.Kind, n.ByName, n.DeviceName, want)
+			if n.Kind != want.kind || n.AgentName != want.agentName {
+				t.Errorf("%s: kind %q agent_name %q, want %q and %q", file, n.Kind, n.AgentName, want.kind, want.agentName)
+			}
+			// No principal made an agent notice, and none is about a device.
+			if n.ByName != "" || n.DeviceName != "" {
+				t.Errorf("%s: by_name %q device_name %q, want both empty", file, n.ByName, n.DeviceName)
 			}
 		}
 	})
@@ -265,6 +328,32 @@ func TestAgentSponsorFieldsAbsent(t *testing.T) {
 		// "Absent when none": an empty list is left out too, not sent as [].
 		get.Suspended = []SuspendedGrantV1{}
 		assertNoKey(t, get, "suspended")
+	})
+	t.Run("suspended grant", func(t *testing.T) {
+		// An entry carries the keys of its own form and no other's.
+		for _, tt := range []struct {
+			grant  SuspendedGrantV1
+			absent []string
+		}{
+			{SuspendedGrantV1{Capability: CapabilityAdminAct, Reason: SuspendedGrantSponsorLacksPermission}, []string{"channel_id", "channel_permission", "permission"}},
+			{SuspendedGrantV1{ChannelID: 7, ChannelPermission: ChannelPermissionPost, Reason: SuspendedGrantSponsorNotMember}, []string{"capability", "permission"}},
+			{SuspendedGrantV1{Permission: PermReadAuditLog, Reason: SuspendedGrantSponsorLacksPermission}, []string{"capability", "channel_id", "channel_permission"}},
+		} {
+			for _, key := range tt.absent {
+				assertNoKey(t, tt.grant, key)
+			}
+		}
+	})
+	t.Run("account notice", func(t *testing.T) {
+		// The notices published before agents had any carry no agent_name.
+		for _, file := range []string{"account-notice-v1.json", "account-notice-v1-kept.json", "account-notice-v1-recovery.json", "account-notice-v1-recovery-code.json"} {
+			var n AccountNoticeV1
+			decodeFixture(t, file, &n)
+			if n.AgentName != "" {
+				t.Errorf("%s: agent_name = %q, want empty", file, n.AgentName)
+			}
+			assertNoKey(t, n, "agent_name")
+		}
 	})
 	t.Run("audit event", func(t *testing.T) {
 		var e AuditEventV1
@@ -387,6 +476,8 @@ func TestSuspendedGrantValidate(t *testing.T) {
 		{name: "a channel grant, sponsor not a member", grant: SuspendedGrantV1{ChannelID: 7, ChannelPermission: ChannelPermissionPost, Reason: SuspendedGrantSponsorNotMember}},
 		{name: "a channel grant, operator standing", grant: SuspendedGrantV1{ChannelID: 7, ChannelPermission: ChannelPermissionRead, Reason: SuspendedGrantSponsorMembershipByOperatorStanding}},
 		{name: "a channel grant, sponsor may not do it there", grant: SuspendedGrantV1{ChannelID: 7, ChannelPermission: ChannelPermissionAttach, Reason: SuspendedGrantSponsorLacksPermission}},
+		{name: "a permission", grant: SuspendedGrantV1{Permission: PermReadAuditLog, Reason: SuspendedGrantSponsorLacksPermission}},
+		{name: "another permission", grant: SuspendedGrantV1{Permission: PermManageMembers, Reason: SuspendedGrantSponsorLacksPermission}},
 
 		{name: "nothing named", grant: SuspendedGrantV1{Reason: SuspendedGrantSponsorNotMember}, wantErr: "names nothing"},
 		{name: "both forms", grant: SuspendedGrantV1{Capability: CapabilityMessagesPost, ChannelID: 7, ChannelPermission: ChannelPermissionPost, Reason: SuspendedGrantSponsorNotMember}, wantErr: "an entry names one grant"},
@@ -396,14 +487,26 @@ func TestSuspendedGrantValidate(t *testing.T) {
 		{name: "a permission with no channel", grant: SuspendedGrantV1{ChannelPermission: ChannelPermissionPost, Reason: SuspendedGrantSponsorNotMember}, wantErr: "channel_id must be positive"},
 		{name: "negative channel", grant: SuspendedGrantV1{ChannelID: -7, ChannelPermission: ChannelPermissionPost, Reason: SuspendedGrantSponsorNotMember}, wantErr: "channel_id must be positive"},
 		{name: "unknown channel permission", grant: SuspendedGrantV1{ChannelID: 7, ChannelPermission: "moderate", Reason: SuspendedGrantSponsorNotMember}, wantErr: `channel_permission "moderate"`},
-		// An operator permission is not a channel permission: the entry does
-		// not name a manifest's Permissions.
+		// The two vocabularies are kept apart: an operator permission is not a
+		// channel permission, and a channel permission is not in the catalog.
 		{name: "an operator permission as a channel permission", grant: SuspendedGrantV1{ChannelID: 7, ChannelPermission: ChannelPermission(PermManageMembers), Reason: SuspendedGrantSponsorLacksPermission}, wantErr: `channel_permission "manage_members"`},
+		{name: "a channel permission as a permission", grant: SuspendedGrantV1{Permission: Permission(ChannelPermissionPost), Reason: SuspendedGrantSponsorLacksPermission}, wantErr: `permission "post" is not in the catalog`},
+		{name: "unknown permission", grant: SuspendedGrantV1{Permission: "manage_everything", Reason: SuspendedGrantSponsorLacksPermission}, wantErr: `permission "manage_everything" is not in the catalog`},
+		{name: "a capability as a permission", grant: SuspendedGrantV1{Permission: Permission(CapabilityAdminAct), Reason: SuspendedGrantSponsorLacksPermission}, wantErr: `permission "admin.act" is not in the catalog`},
+		// Exactly one form: a permission beside either of the others is
+		// refused, and so are all three.
+		{name: "a permission and a capability", grant: SuspendedGrantV1{Capability: CapabilityAdminAct, Permission: PermReadAuditLog, Reason: SuspendedGrantSponsorLacksPermission}, wantErr: "an entry names one grant"},
+		{name: "a permission and a channel grant", grant: SuspendedGrantV1{ChannelID: 7, ChannelPermission: ChannelPermissionPost, Permission: PermReadAuditLog, Reason: SuspendedGrantSponsorLacksPermission}, wantErr: "an entry names one grant"},
+		{name: "a permission and a channel", grant: SuspendedGrantV1{ChannelID: 7, Permission: PermManageChannels, Reason: SuspendedGrantSponsorLacksPermission}, wantErr: "an entry names one grant"},
+		{name: "all three forms", grant: SuspendedGrantV1{Capability: CapabilityAdminAct, ChannelID: 7, ChannelPermission: ChannelPermissionPost, Permission: PermReadAuditLog, Reason: SuspendedGrantSponsorLacksPermission}, wantErr: "an entry names one grant"},
+		{name: "a permission with no reason", grant: SuspendedGrantV1{Permission: PermReadAuditLog}, wantErr: `reason ""`},
 		{name: "no reason", grant: SuspendedGrantV1{Capability: CapabilityAdminAct}, wantErr: `reason ""`},
 		{name: "unknown reason", grant: SuspendedGrantV1{Capability: CapabilityAdminAct, Reason: "sponsor_lost"}, wantErr: `reason "sponsor_lost"`},
 		// A membership reason is about a channel.
 		{name: "a capability, sponsor not a member", grant: SuspendedGrantV1{Capability: CapabilityAdminAct, Reason: SuspendedGrantSponsorNotMember}, wantErr: "is about a channel"},
 		{name: "a capability, operator standing", grant: SuspendedGrantV1{Capability: CapabilityAdminAct, Reason: SuspendedGrantSponsorMembershipByOperatorStanding}, wantErr: "is about a channel"},
+		{name: "a permission, sponsor not a member", grant: SuspendedGrantV1{Permission: PermReadAuditLog, Reason: SuspendedGrantSponsorNotMember}, wantErr: "is about a channel"},
+		{name: "a permission, operator standing", grant: SuspendedGrantV1{Permission: PermReadAuditLog, Reason: SuspendedGrantSponsorMembershipByOperatorStanding}, wantErr: "is about a channel"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -431,8 +534,17 @@ func TestSuspendedGrantReaderTolerance(t *testing.T) {
 	if len(get.Suspended) != 1 || get.Suspended[0].Reason != "a_later_reason" {
 		t.Fatalf("suspended = %+v, want the one entry with its reason kept", get.Suspended)
 	}
-	if get.Suspended[0].Capability != "" || get.Suspended[0].ChannelID != 0 {
-		t.Errorf("entry = %+v, want neither form", get.Suspended[0])
+	if e := get.Suspended[0]; e.Capability != "" || e.ChannelID != 0 || e.ChannelPermission != "" || e.Permission != "" {
+		t.Errorf("entry = %+v, want none of the three forms", e)
+	}
+	// A permission this version's catalog does not have is kept by its name:
+	// the catalog is client-tolerant, and only a producer calls Validate.
+	var later SuspendedGrantV1
+	if err := json.Unmarshal([]byte(`{"permission":"a_later_permission","reason":"sponsor_lacks_permission"}`), &later); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if later.Permission != "a_later_permission" || later.Validate() == nil {
+		t.Errorf("entry = %+v, want the name kept for a reader and refused of a producer", later)
 	}
 }
 
@@ -580,14 +692,16 @@ func TestAgentSponsorNames(t *testing.T) {
 // The authority facts ride only on the shapes documented to carry them: via
 // on a channel member's row, sponsor_id on the operator's record of a
 // principal and in the owner's reassignment body, suspended on the two
-// manifest answers. No shape a plain member reads (whoami, the member
-// directory, a message's author) gained one.
+// manifest answers, agent_name on a person's own account notice. No shape a
+// plain member reads (whoami, the member directory, a message's author)
+// gained one.
 func TestAgentSponsorFieldsOnlyWhereDocumented(t *testing.T) {
 	allowed := map[string][]string{
 		"via":        {"ChannelMemberV1"},
 		"sponsor_id": {"PrincipalAdminV1", "PutAgentSponsorRequestV1"},
 		"sponsor":    {"AuditEventV1"},
 		"suspended":  {"GetAgentManifestResponseV1", "PutAgentManifestResponseV1"},
+		"agent_name": {"AccountNoticeV1"},
 	}
 	types := []reflect.Type{reflect.TypeOf(AuditEventV1{}), reflect.TypeOf(PutAgentManifestResponseV1{})}
 	for _, row := range TSTypes {

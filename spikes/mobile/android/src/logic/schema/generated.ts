@@ -4868,6 +4868,7 @@ export interface AccountNoticeV1 {
   by_name: string;
   at: string;
   device_name?: string;
+  agent_name?: string;
 }
 
 export const accountNoticeV1 = object<AccountNoticeV1>({
@@ -4876,6 +4877,7 @@ export const accountNoticeV1 = object<AccountNoticeV1>({
   by_name: str,
   at: timestamp,
   device_name: optional(str),
+  agent_name: optional(str),
 });
 
 // schema.ListAccountNoticesResponseV1
@@ -6822,6 +6824,7 @@ export interface SuspendedGrantV1 {
   capability?: Capability;
   channel_id?: number;
   channel_permission?: ChannelPermission;
+  permission?: Permission;
   reason: SuspendedGrantReason;
 }
 
@@ -6829,6 +6832,7 @@ export const suspendedGrantV1 = object<SuspendedGrantV1>({
   capability: optional(capability),
   channel_id: optional(int),
   channel_permission: optional(channelPermission),
+  permission: optional(permission),
   reason: suspendedGrantReason,
 });
 
@@ -6850,6 +6854,15 @@ export interface PutAgentSponsorRequestV1 {
 
 export const putAgentSponsorRequestV1 = object<PutAgentSponsorRequestV1>({
   sponsor_id: int,
+});
+
+// schema.PutAgentSponsorResponseV1
+export interface PutAgentSponsorResponseV1 {
+  principal: PrincipalAdminV1;
+}
+
+export const putAgentSponsorResponseV1 = object<PutAgentSponsorResponseV1>({
+  principal: principalAdminV1,
 });
 
 // schema.PushWakeV1
