@@ -23,7 +23,7 @@ import { attach, history, makeChannel, makeMemberLink, memberOf, openSession, po
 import { busyHistoryCount, enrollPassword, frameDesktopDm, openDesktopSignIn, seedBusyHistory, signInDesktop } from './ui-pass/client';
 import { call, loadWorld, ok, principalId, type World } from './world';
 import { dockerAvailable, startVoiceWorld, type Member as VoiceMember, type VoiceWorld } from './voice-world';
-import { enter, inbound, joinVoice, type Someone } from './people';
+import { enter, inbound, joinVoice, leaveVoice, type Someone } from './people';
 
 const sizes: readonly (readonly [string, BrowserContextOptions])[] = [
   ...phoneSizes,
@@ -194,7 +194,7 @@ async function useLayoutFont(page: Page, appUrl: string, font: string, extra = '
 for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 the watching header (${font})`, () => {
   let playerScript: string;
   const longName = 'AlexandriaMontgomeryWorthingtonInternationalBroadcasts';
-  const receivedStats = 'Received: 3840×2160 · 59 fps · 1.0 Mbps · 1.0% lost';
+  const receivedStats = 'Receiving 3840×2160 · 59 fps · 1.0 Mbps · 1.0% lost';
 
   test.beforeAll(async () => {
     playerScript = await buildPlayerFixture();
@@ -224,11 +224,10 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
     const title = view.locator('.share-title');
     const words = title.locator('.share-words');
     const details = title.locator('.share-details');
-    const quality = title.locator('.share-request');
     const sound = title.locator('.share-sound');
     const publisher = title.locator('.live-name > :first-child');
     const readout = view.getByRole('status', { name: 'Share quality' });
-    await expect(details).toHaveText('Requested: Source · 60 fps · with sound');
+    await expect(details).toHaveText('with sound');
     await expect(readout).toHaveText(receivedStats);
     // A lone landscape grid tile lays out the detail spans on separate rows.
     if (await details.evaluate((el) => getComputedStyle(el).display !== 'contents')) {
@@ -237,7 +236,7 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
     }
 
     for (const [part, what] of [
-      [title, 'title'], [words, 'words'], [quality, 'requested quality'], [sound, 'sound'],
+      [title, 'title'], [words, 'words'], [sound, 'sound'],
       [title.getByText('LIVE', { exact: true }), 'LIVE'], [title.getByText('Watching', { exact: true }), 'Watching'],
     ] as const) {
       await expectWhole(part, what);
@@ -248,9 +247,8 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
 
     const detailLines = await details.evaluate((el) => {
       const lines = new Map<number, string[]>();
-      for (const part of el.querySelectorAll('.share-declared-quality, .share-detail-separator, .share-sound')) {
+      for (const part of el.querySelectorAll('.share-sound')) {
         if (getComputedStyle(part).display === 'none') continue;
-        // Compare the separator with the last fragment of requested quality.
         const last = Array.from(part.getClientRects()).at(-1);
         if (last === undefined) continue;
         const top = Math.round(last.top);
@@ -711,7 +709,7 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
     const readout = view.getByRole('status', { name: 'Share quality' });
     const picture = view.getByLabel(`${longName}'s screen`, { exact: true });
     const controls = view.locator('.share-controls');
-    await expect(view.getByText('Requested: Source · 60 fps')).toBeVisible();
+    await expect(view.getByText(/Requested/)).toHaveCount(0);
     await expect(readout).toHaveCount(0);
     const name = await view.locator('.live-name > :first-child').evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
     expect(name.client, 'the long name keeps some room').toBeGreaterThan(0);
@@ -1167,13 +1165,21 @@ for (const [size, options] of [phoneSizes[2], ['1440×900', { viewport: { width:
       await voice.getByRole('button', { name: 'Join voice' }).click();
       const share = voice.getByRole('button', { name: 'Share screen' });
       await expect(share).toBeVisible();
+      const strip = voice.locator('.voice-bar');
+      // The default is 1080p at 30 fps (#3127), with no caution; Source at
+      // 60 fps is a choice.
+      await expect(share).toHaveAccessibleDescription('');
+      const menu = voice.getByRole('menu', { name: 'Share quality' });
+      await voice.getByRole('button', { name: 'Share quality' }).click();
+      await menu.getByRole('menuitemradio', { name: /^Source/ }).click();
+      await menu.getByRole('menuitemradio', { name: '60 fps' }).click();
+      await page.keyboard.press('Escape');
+      await expect(menu).toBeHidden();
       await expect(share).toHaveAccessibleDescription(sourceSixtyNote);
       await expect(voice.getByText(sourceSixtyNote, { exact: true }).filter({ visible: true })).toHaveCount(0);
-      const strip = voice.locator('.voice-bar');
       const before = await boxOf(strip, 'the strip at Source 60');
 
       await voice.getByRole('button', { name: 'Share quality' }).click();
-      const menu = voice.getByRole('menu', { name: 'Share quality' });
       await menu.getByRole('menuitemradio', { name: '30 fps' }).click();
       await page.keyboard.press('Escape');
       await expect(menu).toBeHidden();
@@ -3595,6 +3601,55 @@ test.describe('P3122 a share on the stage leaves the voice strip in the window',
       }
     } finally {
       for (const p of people) await p.close().catch(() => undefined);
+    }
+  });
+});
+
+// Issue #3127: the "Get the desktop app" banner is there whether or not the
+// person is in voice, so joining and leaving move nothing. On main it left on
+// joining and came back on leaving, and the page jumped by its height.
+test.describe('P3127 the desktop app banner and joining voice', () => {
+  let vw: VoiceWorld;
+  let stopWorld: (() => void) | undefined;
+
+  test.beforeAll(async ({ }, info) => {
+    if (!dockerAvailable()) {
+      if (process.env['CI'] !== undefined) throw new Error('the banner layout needs Docker for the pinned LiveKit image');
+      info.skip(true, 'Docker is not available; the banner layout needs it');
+      return;
+    }
+    vw = await startVoiceWorld(loadWorld());
+    stopWorld = vw.stop;
+  });
+
+  test.afterAll(() => {
+    stopWorld?.();
+  });
+
+  test('the page below the banner does not move when voice is joined or left', async ({ browser }) => {
+    test.setTimeout(120_000);
+    const a = await enter(browser, vw, vw.alice, { context: { viewport: { width: 1440, height: 900 } } });
+    try {
+      const banner = a.page.getByRole('region', { name: 'Get the desktop app' });
+      await expect(banner).toBeVisible();
+      // What the banner's height moved: the banner itself and the page's
+      // columns under the top bar. (The stage's own padding opening above the
+      // conversation in voice is a separate matter, not this one's.)
+      const tops = async () => ({
+        banner: (await boxOf(banner, 'the banner')).y,
+        columns: (await boxOf(a.page.locator('.areas'), 'the columns')).y,
+      });
+      const before = await tops();
+      await joinVoice(a, 'Join voice');
+      await expect(banner).toBeVisible();
+      expect(await tops(), 'the banner and columns after joining').toEqual(before);
+      await leaveVoice(a);
+      await expect(banner).toBeVisible();
+      expect(await tops(), 'the banner and columns after leaving').toEqual(before);
+      // The conversation's Search stays reachable through both (27-search).
+      await expect(a.page.getByRole('button', { name: 'Search', exact: true })).toBeVisible();
+    } finally {
+      await a.close();
     }
   });
 });

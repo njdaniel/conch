@@ -88,7 +88,7 @@ import type { DiagnosticsSource } from './stats';
 import { cameraHolders, occupants, personOf, principalOf, sharers } from './presence';
 import { maxPreviews } from './previews';
 import { ReportQueue, type ReportEvent } from './reports';
-import { autoFrameRate, defaultShareQuality, extendedResolution, idleShare, qualityLaterNote, resumeLimit, ScreenShare, type ScreenEnd, type SettledQuality, type ShareDirection, type ShareQuality, type ShareRoom, type ShareSample, type ShareState } from './share';
+import { autoFrameRate, companionShareQuality, defaultShareQuality, extendedResolution, idleShare, qualityLaterNote, resumeLimit, ScreenShare, type ScreenEnd, type SettledQuality, type ShareDirection, type ShareQuality, type ShareRoom, type ShareSample, type ShareState } from './share';
 import { record } from '../diagnostics';
 
 // The names a browser gives the failures of a microphone it was asked for
@@ -621,7 +621,7 @@ export const reportWait = 1000;
 // (issue #1659), which the desktop never offers. The companion captures
 // and publishes through the same sdk.ts rows as the browser (shareAsk,
 // shareTops, contentHint), so each choice means what it means there.
-export const companionDefaultQuality = defaultShareQuality;
+export const companionDefaultQuality = companionShareQuality;
 // What a live capture that cannot take a quality change says (setShareQuality).
 export const shareQualityRefusedNote = 'The share quality could not be changed on this capture.';
 export const companionQualities: readonly ShareQuality[] = [

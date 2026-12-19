@@ -145,29 +145,25 @@ async function passwordSignIn(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 }
 
-// passwordOnly signs in with the password alone, through the API, and gives
-// the page the session it made (as the operator spec does with a rotated
-// one). The server gives such an operator a member's credential (issue
-// #3093), which the sign-in form here does not yet take for an operator's
-// own: it stops at the warning for a script's credential. Teaching the form
-// is the sign-in's issue, not Settings'.
+// passwordOnly signs in through the form with the password alone. The server
+// gives such an operator a member's credential (issue #3093); the page takes
+// it as the operator's own sign-in, with no warning for a script's credential
+// and no hint that one is in use (issue #3161). It returns the session.
 async function passwordOnly(page: Page): Promise<string> {
-  const { origin, appUrl } = theServer();
-  const reply = await fetch(`${origin}/v1/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: operator, password }),
-  });
-  expect(reply.status).toBe(200);
-  const body = (await reply.json()) as { next: string; token?: string };
-  expect(body.next).toBe('signed_in');
-  const token = body.token ?? '';
-  await page.goto(appUrl);
-  await page.evaluate((t) => {
-    window.sessionStorage.setItem('conch.web.token', t);
-  }, token);
-  await page.reload();
+  await passwordSignIn(page);
   await expect(statusLine(page)).toContainText(operator);
+  await expect(page.getByRole('heading', { name: 'This is an operator credential' })).toHaveCount(0);
+  await expect(page.getByLabel('Code from your authenticator app')).toHaveCount(0);
+  // Kept to last, as a member's is (issue #3161): in the browser's own
+  // storage, not this tab's alone.
+  const token = await page.evaluate(() => window.localStorage.getItem('conch.web.token'));
+  if (token === null) throw new Error('the operator’s session was not kept to last');
+  expect(await page.evaluate(() => window.sessionStorage.getItem('conch.web.token'))).toBeNull();
+  // A page opened later in the same browser is signed in, with no password.
+  const other = await page.context().newPage();
+  await other.goto(theServer().appUrl);
+  await expect(statusLine(other)).toContainText(operator);
+  await other.close();
   return token;
 }
 
@@ -182,8 +178,9 @@ async function signOut(page: Page): Promise<void> {
 
 // settingsSection opens Settings and Two-factor, and returns the section.
 async function settingsSection(page: Page) {
-  await page.getByRole('button', { name: 'Settings' }).click();
-  await page.getByRole('button', { name: 'Two-factor' }).click();
+  const toggle = page.getByRole('button', { name: 'Two-factor' });
+  if (!(await toggle.isVisible())) await page.getByRole('button', { name: 'Settings' }).click();
+  await toggle.click();
   return page.getByRole('region', { name: 'Two-factor' });
 }
 
@@ -208,6 +205,8 @@ test('an operator turns two-factor on, signs in with a code, turns it off, and s
 
   // Setup is done; the password alone signs in, with no code step.
   secrets.push(await passwordOnly(page));
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await expect(page.getByText(/uses a script’s credential/)).toHaveCount(0);
 
   // Turn it on: the key, a warning before anything is sent, the password and
   // a code. A wrong password is an inline error that leaves the form filled.

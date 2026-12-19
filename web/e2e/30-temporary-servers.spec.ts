@@ -92,7 +92,10 @@ async function startServer(label: string, extra: Record<string, string>): Promis
   throw new Error(`the ${label} conchd did not become healthy:\n${readFileSync(logPath, 'utf8')}`);
 }
 
-const tabToken = (page: Page) => page.evaluate(() => window.sessionStorage.getItem('conch.web.token'));
+// The page's sign-in: this tab's, or (an operator on a server where operators
+// sign in like members, issue #3161) the browser's, kept to last.
+const tabToken = (page: Page) =>
+  page.evaluate(() => window.sessionStorage.getItem('conch.web.token') ?? window.localStorage.getItem('conch.web.token'));
 
 // setUpFromLink opens the setup link, checks that the address is clean and the
 // field filled, and that nothing has been spent (the token still redeems on
