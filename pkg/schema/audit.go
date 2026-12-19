@@ -31,9 +31,12 @@ type AuditEventV1 struct {
 	// Absent on every row whose actor is not an agent, and on every row
 	// written before sponsors were recorded: an agent's older rows have
 	// none. A row never carries one for any other reason, so its presence
-	// alone says the actor was an agent. It is the last key of the line: the
-	// seven keys every row has keep the order they were published in.
-	// Additive.
+	// alone says the actor was an agent. A row that carries one therefore
+	// has a principal for its actor, "principal:<id>", and that principal is
+	// not the sponsor: an agent is never a sponsor, so no row names one
+	// principal as both (Validate checks the two). It is the last key of the
+	// line: the seven keys every row has keep the order they were published
+	// in. Additive.
 	Sponsor string `json:"sponsor,omitempty"`
 }
 
@@ -62,7 +65,9 @@ func validAuditPrincipal(s string) bool {
 // schema name, a positive id, an action and a time. Actor, subject and detail
 // are free text the trail keeps as written, so their content is not judged.
 // Sponsor is not free text: when present it is "principal:<id>" with a
-// positive id.
+// positive id. A row with a sponsor is an agent's act, so its actor is then
+// judged too: it is "principal:<id>" in the same form, and it is not the
+// sponsor.
 func (e AuditEventV1) Validate() error {
 	if e.Schema != AuditEventSchemaV1 {
 		return fmt.Errorf("schema: audit event schema must be %q, got %q", AuditEventSchemaV1, e.Schema)
@@ -76,8 +81,17 @@ func (e AuditEventV1) Validate() error {
 	if e.CreatedAt.IsZero() {
 		return fmt.Errorf("schema: audit event %d has no created_at", e.ID)
 	}
-	if e.Sponsor != "" && !validAuditPrincipal(e.Sponsor) {
+	if e.Sponsor == "" {
+		return nil
+	}
+	if !validAuditPrincipal(e.Sponsor) {
 		return fmt.Errorf("schema: audit event %d sponsor must be %q followed by a positive id, got %q", e.ID, auditPrincipalPrefix, e.Sponsor)
+	}
+	if !validAuditPrincipal(e.Actor) {
+		return fmt.Errorf("schema: audit event %d names a sponsor, so its actor must be %q followed by a positive id, got %q", e.ID, auditPrincipalPrefix, e.Actor)
+	}
+	if e.Sponsor == e.Actor {
+		return fmt.Errorf("schema: audit event %d names its actor %q as its own sponsor", e.ID, e.Actor)
 	}
 	return nil
 }

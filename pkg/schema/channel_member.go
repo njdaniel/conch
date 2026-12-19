@@ -19,10 +19,13 @@ import (
 // who is removed and added again gets the value of the new add.
 //
 // It exists for the grant ceiling: an agent's sponsor may delegate a channel
-// grant only for a channel the sponsor is a member of by an ordinary path.
-// invite, self_join and added are ordinary paths. operator_standing and
-// break_glass are not, and a membership made by either never counts toward an
-// agent's grant ceiling (Ordinary).
+// grant only for a channel the sponsor is a member of by an ordinary path,
+// which is one the channel's own rules admitted: an invite landing, a public
+// self-join, the creator's row, or an add by someone who was then a manager
+// of the channel (ADR-010 amendment of 2026-12-19, item 3). invite, self_join
+// and added are those paths. operator_standing and break_glass are not, and a
+// membership made by either never counts toward an agent's grant ceiling
+// (Ordinary).
 //
 // The vocabulary is closed and client-tolerant: the server writes and accepts
 // exactly these values, and a client shows one it does not know by its name
@@ -37,15 +40,19 @@ const (
 	// ChannelMembershipViaSelfJoin: the member joined a public channel
 	// themselves (POST /v1/channels/{channel}/join).
 	ChannelMembershipViaSelfJoin ChannelMembershipVia = "self_join"
-	// ChannelMembershipViaAdded: someone else added the member (a manager,
-	// an operator, the admin door), or the member made the channel and is in
-	// it as its creator.
+	// ChannelMembershipViaAdded: the channel's own rules admitted the add:
+	// someone who was then a manager of the channel added the member, or the
+	// member made the channel and is in it as its creator.
 	ChannelMembershipViaAdded ChannelMembershipVia = "added"
-	// ChannelMembershipViaOperatorStanding: the member added themselves, and
-	// the add was admitted only by their manage_channels standing: they did
-	// not manage the channel (ADR-013 decision 3). It makes them a member
-	// like any other, except that it never counts toward the ceiling of an
-	// agent they sponsor, so standing cannot be turned into an agent's grant.
+	// ChannelMembershipViaOperatorStanding: the add was admitted only by
+	// manage_channels standing: whoever made it did not manage the channel
+	// then. It is the value whether they added themselves or someone else,
+	// and of every add through the AI-admin door (ADR-010 amendment, item
+	// 3). An add made with a credential someone else issued is judged as the
+	// issuer's as well. The membership is one like any other, except that it
+	// never counts toward the ceiling of an agent the member sponsors, so
+	// standing cannot be turned into an agent's grant: not the member's own
+	// standing, and not that of whoever added them.
 	ChannelMembershipViaOperatorStanding ChannelMembershipVia = "operator_standing"
 	// ChannelMembershipViaBreakGlass: the membership was made by the
 	// instance layer's break-glass principal (04-multi-community.md §3.2).
@@ -131,14 +138,19 @@ type ChannelMemberV1 struct {
 	// sends it (omitempty).
 	AvatarSHA256 string `json:"avatar_sha256,omitempty"`
 	// Via is how the membership was made (ChannelMembershipVia; Permissions
-	// V2 B5, issue #3146). It is filled for the viewers Role is filled for,
-	// and for no one else: a caller who holds manage_channels, and the
-	// channel's managers. Unlike Role it is a fact about the membership, not
-	// the person, so an agent's row carries it for those viewers too. Absent
-	// for every other viewer, and from a server that predates it. A
-	// single-community server never writes break_glass, and a membership
-	// made by operator_standing or break_glass never counts toward an
-	// agent's grant ceiling (ChannelMembershipVia.Ordinary). Additive.
+	// V2 B5, issue #3146). It is shown to people only, and of them only to
+	// the ones Role is filled for: a person who holds manage_channels, and a
+	// person who manages the channel. An agent is never shown it, whatever
+	// its manifest grants: an AI administrator that holds manage_channels
+	// reads the member list without it, as the manifest answer shows an
+	// agent neither its sponsor's standing nor a membership's provenance
+	// (GetAgentManifestResponseV1.Suspended). Unlike Role it is a fact about
+	// the membership, not the person, so an agent's row carries it for the
+	// people who are shown it. Absent for every other viewer, and from a
+	// server that predates it. A single-community server never writes
+	// break_glass, and a membership made by operator_standing or break_glass
+	// never counts toward an agent's grant ceiling
+	// (ChannelMembershipVia.Ordinary). Additive.
 	Via ChannelMembershipVia `json:"via,omitempty"`
 }
 

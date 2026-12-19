@@ -4849,7 +4849,8 @@ export type KnownAccountNoticeKind =
   | 'recovery_requested'
   | 'password_reset_with_recovery_code'
   | 'agent_paused_sponsor_lost'
-  | 'agent_grants_over_ceiling';
+  | 'agent_grants_over_ceiling'
+  | 'agent_sponsor_reassigned';
 export type AccountNoticeKind = KnownAccountNoticeKind | (string & {});
 
 export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
@@ -4859,6 +4860,7 @@ export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
   password_reset_with_recovery_code: true,
   agent_paused_sponsor_lost: true,
   agent_grants_over_ceiling: true,
+  agent_sponsor_reassigned: true,
 });
 
 // schema.AccountNoticeV1

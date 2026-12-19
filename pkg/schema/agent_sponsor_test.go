@@ -26,6 +26,7 @@ func TestAgentSponsorGoldenFixtures(t *testing.T) {
 		// break_glass on a row each, self_join in the members document.
 		{"channel-member-v1-via.json", func() any { return new(ChannelMemberV1) }},
 		{"channel-member-v1-via-operator-standing.json", func() any { return new(ChannelMemberV1) }},
+		{"channel-member-v1-via-operator-standing-added-by-operator.json", func() any { return new(ChannelMemberV1) }},
 		{"channel-member-v1-via-agent.json", func() any { return new(ChannelMemberV1) }},
 		{"channel-member-v1-via-break-glass.json", func() any { return new(ChannelMemberV1) }},
 		{"channel-members-v1-via.json", func() any { return new(ChannelMembersV1) }},
@@ -61,6 +62,7 @@ func TestAgentSponsorGoldenFixtures(t *testing.T) {
 		// refusals.
 		{"account-notice-v1-agent-paused-named.json", func() any { return new(AccountNoticeV1) }},
 		{"account-notice-v1-agent-grants-over-ceiling-named.json", func() any { return new(AccountNoticeV1) }},
+		{"account-notice-v1-agent-sponsor-reassigned.json", func() any { return new(AccountNoticeV1) }},
 		{"account-notice-v1-agent-paused.json", func() any { return new(AccountNoticeV1) }},
 		{"account-notice-v1-agent-grants-over-ceiling.json", func() any { return new(AccountNoticeV1) }},
 		{"error-sponsor-not-eligible.json", func() any { return new(Error) }},
@@ -76,10 +78,11 @@ func TestAgentSponsorGoldenFixtures(t *testing.T) {
 func TestAgentSponsorFixturesValidate(t *testing.T) {
 	t.Run("member rows", func(t *testing.T) {
 		for file, want := range map[string]ChannelMembershipVia{
-			"channel-member-v1-via.json":                   ChannelMembershipViaInvite,
-			"channel-member-v1-via-operator-standing.json": ChannelMembershipViaOperatorStanding,
-			"channel-member-v1-via-agent.json":             ChannelMembershipViaAdded,
-			"channel-member-v1-via-break-glass.json":       ChannelMembershipViaBreakGlass,
+			"channel-member-v1-via.json":                                     ChannelMembershipViaInvite,
+			"channel-member-v1-via-operator-standing.json":                   ChannelMembershipViaOperatorStanding,
+			"channel-member-v1-via-agent.json":                               ChannelMembershipViaAdded,
+			"channel-member-v1-via-break-glass.json":                         ChannelMembershipViaBreakGlass,
+			"channel-member-v1-via-operator-standing-added-by-operator.json": ChannelMembershipViaOperatorStanding,
 		} {
 			var m ChannelMemberV1
 			readFixture(t, file, &m)
@@ -89,6 +92,22 @@ func TestAgentSponsorFixturesValidate(t *testing.T) {
 			if err := m.Validate(); err != nil {
 				t.Errorf("%s: Validate() = %v, want nil", file, err)
 			}
+		}
+		// operator_standing is about how the add was admitted, not who was
+		// added: it is the value of a self-add on standing, and of an add of
+		// someone else by a person who did not manage the channel. Neither
+		// counts toward a ceiling.
+		var self, other ChannelMemberV1
+		readFixture(t, "channel-member-v1-via-operator-standing.json", &self)
+		readFixture(t, "channel-member-v1-via-operator-standing-added-by-operator.json", &other)
+		if self.AddedBy != self.PrincipalID {
+			t.Errorf("self-add: added_by %d principal_id %d, want the same principal", self.AddedBy, self.PrincipalID)
+		}
+		if other.AddedBy == 0 || other.AddedBy == other.PrincipalID {
+			t.Errorf("add by an operator: added_by %d principal_id %d, want another principal", other.AddedBy, other.PrincipalID)
+		}
+		if self.Via.Ordinary() || other.Via.Ordinary() {
+			t.Error("a membership by operator standing is an ordinary path, want it never to count")
 		}
 		// An agent's row carries no role, and carries via all the same.
 		var agent ChannelMemberV1
@@ -263,6 +282,7 @@ func TestAgentSponsorFixturesValidate(t *testing.T) {
 			// As the server writes them: each names its agent.
 			"account-notice-v1-agent-paused-named.json":              {AccountNoticeKindAgentPausedSponsorLost, "builder"},
 			"account-notice-v1-agent-grants-over-ceiling-named.json": {AccountNoticeKindAgentGrantsOverCeiling, "builder"},
+			"account-notice-v1-agent-sponsor-reassigned.json":        {AccountNoticeKindAgentSponsorReassigned, "builder"},
 			// With no agent named, which is still a notice a client shows.
 			"account-notice-v1-agent-paused.json":              {AccountNoticeKindAgentPausedSponsorLost, ""},
 			"account-notice-v1-agent-grants-over-ceiling.json": {AccountNoticeKindAgentGrantsOverCeiling, ""},
@@ -290,6 +310,16 @@ func TestAgentSponsorFixturesValidate(t *testing.T) {
 			readFixture(t, file, &e)
 			if e.Code != want || e.Message == "" {
 				t.Errorf("%s: code %q message %q, want code %q and a message", file, e.Code, e.Message, want)
+			}
+		}
+		// The ceiling's refusal names the grant and gives no reason: nothing
+		// of where the sponsor is a member or how, of what the sponsor
+		// holds, or of whether the channel exists.
+		var refused Error
+		readFixture(t, "error-delegation-exceeds-sponsor.json", &refused)
+		for _, word := range []string{"member", "standing", "exist", "isn't", "is not", "lacks", "hold", "invite", "join"} {
+			if strings.Contains(strings.ToLower(refused.Message), word) {
+				t.Errorf("message %q says why (%q); the refusal gives no reason", refused.Message, word)
 			}
 		}
 	})
@@ -619,6 +649,138 @@ func TestAuditEventSponsorValidate(t *testing.T) {
 	}
 }
 
+// A row with a sponsor is an agent's act, so two identities are on it: its
+// actor is a principal in the same form, and is not the sponsor. A row with
+// no sponsor keeps a free-text actor, as it was published.
+func TestAuditEventSponsorActorValidate(t *testing.T) {
+	base := AuditEventV1{
+		Schema: AuditEventSchemaV1, ID: 61, Action: "approval_created",
+		Subject: "approval:14", CreatedAt: NewTimestamp(time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)),
+	}
+	for _, tt := range []struct {
+		actor, sponsor string
+		wantErr        string
+	}{
+		{"principal:9", "principal:2", ""},
+		{"principal:2", "principal:9", ""},
+		{"principal:9223372036854775807", "principal:1", ""},
+		// Nobody sponsors themselves.
+		{"principal:9", "principal:9", "as its own sponsor"},
+		{"principal:1", "principal:1", "as its own sponsor"},
+		// Only a principal's row names a sponsor.
+		{"system", "principal:2", "its actor must be"},
+		{"", "principal:2", "its actor must be"},
+		{"hook:3", "principal:2", "its actor must be"},
+		{"account:9", "principal:2", "its actor must be"},
+		{"builder", "principal:2", "its actor must be"},
+		{"9", "principal:2", "its actor must be"},
+		// The actor is in the canonical form, so the two cannot be one
+		// principal spelled twice.
+		{"principal:09", "principal:9", "its actor must be"},
+		{"principal:+9", "principal:9", "its actor must be"},
+		{"principal:9 ", "principal:9", "its actor must be"},
+		{" principal:9", "principal:9", "its actor must be"},
+		{"Principal:9", "principal:9", "its actor must be"},
+		{"principal:0", "principal:2", "its actor must be"},
+		{"principal:9223372036854775808", "principal:2", "its actor must be"},
+		// The sponsor's own form is judged first.
+		{"system", "nick", "sponsor must be"},
+		// With no sponsor the actor is not judged.
+		{"system", "", ""},
+		{"", "", ""},
+		{"builder", "", ""},
+		{"principal:09", "", ""},
+	} {
+		e := base
+		e.Actor, e.Sponsor = tt.actor, tt.sponsor
+		err := e.Validate()
+		switch {
+		case tt.wantErr == "" && err != nil:
+			t.Errorf("actor %q sponsor %q: Validate() = %v, want nil", tt.actor, tt.sponsor, err)
+		case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
+			t.Errorf("actor %q sponsor %q: Validate() = %v, want an error containing %q", tt.actor, tt.sponsor, err, tt.wantErr)
+		}
+	}
+}
+
+// Only the agent notices name an agent, and an agent notice names nobody
+// else. Every notice published before them is still valid.
+func TestAccountNoticeAgentNameValidate(t *testing.T) {
+	at := NewTimestamp(time.Date(2026, 12, 19, 11, 0, 0, 0, time.UTC))
+	agentKinds := []AccountNoticeKind{
+		AccountNoticeKindAgentPausedSponsorLost, AccountNoticeKindAgentGrantsOverCeiling, AccountNoticeKindAgentSponsorReassigned,
+	}
+	for _, kind := range agentKinds {
+		for _, tt := range []struct {
+			name    string
+			notice  AccountNoticeV1
+			wantErr string
+		}{
+			{"named", AccountNoticeV1{AgentName: "builder"}, ""},
+			// The name is optional on the wire.
+			{"no name", AccountNoticeV1{}, ""},
+			{"by_name", AccountNoticeV1{ByName: "admin", AgentName: "builder"}, "must not carry by_name"},
+			{"by_name and no agent", AccountNoticeV1{ByName: "admin"}, "must not carry by_name"},
+			{"device_name", AccountNoticeV1{DeviceName: "Workstation", AgentName: "builder"}, "must not carry device_name"},
+			{"device_name and no agent", AccountNoticeV1{DeviceName: "Workstation"}, "must not carry device_name"},
+			{"both", AccountNoticeV1{ByName: "admin", DeviceName: "Workstation", AgentName: "builder"}, "must not carry by_name"},
+		} {
+			n := tt.notice
+			n.ID, n.Kind, n.At = 11, kind, at
+			err := n.Validate()
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Errorf("%s, %s: Validate() = %v, want nil", kind, tt.name, err)
+			case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
+				t.Errorf("%s, %s: Validate() = %v, want an error containing %q", kind, tt.name, err, tt.wantErr)
+			}
+		}
+	}
+	// No other kind can be made to name an agent, whatever else it carries.
+	for _, n := range []AccountNoticeV1{
+		{Kind: AccountNoticeKindPasswordSetByLink, ByName: "admin"},
+		{Kind: AccountNoticeKindOperatorSignInKept, DeviceName: "Workstation"},
+		{Kind: AccountNoticeKindRecoveryRequested},
+		{Kind: AccountNoticeKindPasswordResetWithRecoveryCode},
+	} {
+		n.ID, n.At = 11, at
+		if err := n.Validate(); err != nil {
+			t.Errorf("%s: Validate() = %v, want nil", n.Kind, err)
+		}
+		n.AgentName = "builder"
+		if err := n.Validate(); err == nil || !strings.Contains(err.Error(), "must not carry agent_name") {
+			t.Errorf("%s naming an agent: Validate() = %v, want it refused", n.Kind, err)
+		}
+	}
+	// The agent kinds are exactly the vocabulary's agent_ values, so a kind
+	// added later is classed on purpose: it names no agent until it is listed.
+	for _, kind := range Vocabularies["AccountNoticeKind"] {
+		if got, want := AccountNoticeKind(kind).aboutAgent(), strings.HasPrefix(kind, "agent_"); got != want {
+			t.Errorf("AccountNoticeKind(%q).aboutAgent() = %v, want %v", kind, got, want)
+		}
+	}
+	if AccountNoticeKind("agent_later_kind").aboutAgent() || AccountNoticeKind("").aboutAgent() {
+		t.Error("an unknown kind is an agent notice, want it to name no agent")
+	}
+	// Nothing published is refused by the stricter check.
+	for _, file := range []string{
+		"account-notice-v1.json", "account-notice-v1-kept.json", "account-notice-v1-recovery.json", "account-notice-v1-recovery-code.json",
+	} {
+		var n AccountNoticeV1
+		readFixture(t, file, &n)
+		if err := n.Validate(); err != nil {
+			t.Errorf("%s: Validate() = %v, want nil", file, err)
+		}
+	}
+	var list ListAccountNoticesResponseV1
+	readFixture(t, "list-account-notices-response-v1.json", &list)
+	for _, n := range list.Notices {
+		if err := n.Validate(); err != nil {
+			t.Errorf("list-account-notices-response-v1.json: notice %d: Validate() = %v, want nil", n.ID, err)
+		}
+	}
+}
+
 // The export puts one object on each line. A row with a sponsor is the
 // published line with the sponsor after it: the seven keys every row has keep
 // their order, and a row without one is byte for byte what it was
@@ -643,7 +805,8 @@ func TestAuditEventSponsorWireLine(t *testing.T) {
 // The new codes, actions, reason and kinds are spelled as the issue names
 // them, and the notice vocabulary grew at its end.
 func TestAgentSponsorNames(t *testing.T) {
-	// A list, not a map: the pause's audit action and its notice share a name.
+	// A list, not a map: the pause's audit action and its notice share a name,
+	// and so do the reassignment's.
 	for _, name := range []struct{ got, want string }{
 		{ErrorCodeSponsorNotEligible, "sponsor_not_eligible"},
 		{ErrorCodeDelegationExceedsSponsor, "delegation_exceeds_sponsor"},
@@ -656,6 +819,7 @@ func TestAgentSponsorNames(t *testing.T) {
 		{AccessDeniedReasonSponsorCeiling, "sponsor_ceiling"},
 		{string(AccountNoticeKindAgentPausedSponsorLost), "agent_paused_sponsor_lost"},
 		{string(AccountNoticeKindAgentGrantsOverCeiling), "agent_grants_over_ceiling"},
+		{string(AccountNoticeKindAgentSponsorReassigned), "agent_sponsor_reassigned"},
 		{string(SuspendedGrantSponsorLacksPermission), "sponsor_lacks_permission"},
 		{string(SuspendedGrantSponsorNotMember), "sponsor_not_member"},
 		{string(SuspendedGrantSponsorMembershipByOperatorStanding), "sponsor_membership_by_operator_standing"},
@@ -666,17 +830,17 @@ func TestAgentSponsorNames(t *testing.T) {
 	}
 	want := []string{
 		"password_set_by_link", "operator_sign_in_kept", "recovery_requested", "password_reset_with_recovery_code",
-		"agent_paused_sponsor_lost", "agent_grants_over_ceiling",
+		"agent_paused_sponsor_lost", "agent_grants_over_ceiling", "agent_sponsor_reassigned",
 	}
 	if got := Vocabularies["AccountNoticeKind"]; !reflect.DeepEqual(got, want) {
 		t.Errorf("Vocabularies[AccountNoticeKind] = %q, want %q", got, want)
 	}
-	for _, k := range []AccountNoticeKind{AccountNoticeKindAgentPausedSponsorLost, AccountNoticeKindAgentGrantsOverCeiling} {
+	for _, k := range []AccountNoticeKind{AccountNoticeKindAgentPausedSponsorLost, AccountNoticeKindAgentGrantsOverCeiling, AccountNoticeKindAgentSponsorReassigned} {
 		if !k.Valid() {
 			t.Errorf("AccountNoticeKind(%q).Valid() = false, want true", k)
 		}
 	}
-	for _, k := range []AccountNoticeKind{"agent_paused", "agent_grant_suspended", "sponsor_lost", "agent_grants_over_ceiling "} {
+	for _, k := range []AccountNoticeKind{"agent_paused", "agent_grant_suspended", "sponsor_lost", "agent_grants_over_ceiling ", "agent_sponsor_set", "agent_sponsors_backfilled", "agent_reassigned"} {
 		if k.Valid() {
 			t.Errorf("AccountNoticeKind(%q).Valid() = true, want false", k)
 		}

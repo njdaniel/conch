@@ -1,4 +1,4 @@
 {
   "code": "delegation_exceeds_sponsor",
-  "message": "the agent's sponsor can't delegate post in channel 7: the sponsor isn't a member of it"
+  "message": "this manifest asks for more than the agent's sponsor may delegate: post in channel 7"
 }

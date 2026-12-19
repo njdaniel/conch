@@ -28,18 +28,35 @@ const (
 	// ErrorCodeSponsorNotEligible (HTTP 409): the principal named as an
 	// agent's sponsor may not be one. A sponsor is an enabled, non-guest
 	// human principal of this server who is an owner or an operator now.
-	// The code is the same whichever of those fails, so it says no more
-	// than "not this one". It is also the answer to enabling a paused agent
-	// whose own sponsor is no longer eligible: an owner reassigns the agent
-	// first. Nothing was written.
+	// The answer is the same whichever of those fails, so it says no more
+	// than "not this one". A sponsor_id that names no principal answers
+	// exactly this, status, code and message, and so does one that names a
+	// break-glass principal, which is never a sponsor: neither can be told
+	// from an ordinary principal who may not sponsor, so the answer shows
+	// neither which ids exist nor which principal is the instance layer's.
+	// It is also the answer to enabling a paused agent whose own sponsor is
+	// no longer eligible: an owner reassigns the agent first. Nothing was
+	// written.
 	ErrorCodeSponsorNotEligible = "sponsor_not_eligible"
 	// ErrorCodeDelegationExceedsSponsor (HTTP 409): a manifest write asks
 	// for more than the agent's sponsor may delegate (design §5.3 item 5):
 	// a channel grant where the sponsor is not a member by an ordinary path
 	// (ChannelMembershipVia.Ordinary), or a grant for something the sponsor
-	// does not hold now. The message names the grant. Nothing was written.
-	// It is refused whoever writes: the ceiling bounds what may be asked of
+	// does not hold now. Nothing was written.
+	//
+	// It is answered only to a writer who may widen this agent's manifest:
+	// an owner, or the agent's own sponsor. Anyone else who asks for more is
+	// refused first, with the existing 403 forbidden, before the ceiling is
+	// read, so the code never tells a third party what a sponsor holds or
+	// which channels they are in. To those two it is refused whoever
+	// writes, an owner included: the ceiling bounds what may be asked of
 	// this agent, not who may ask.
+	//
+	// The message names the grant as the writer gave it and gives no
+	// reason: not whether the sponsor is outside the channel, is in it by a
+	// path that does not count, or lacks a permission. A channel id that
+	// names no channel answers exactly as one the sponsor is not in, so the
+	// answer does not show which channels exist.
 	ErrorCodeDelegationExceedsSponsor = "delegation_exceeds_sponsor"
 )
 
@@ -55,7 +72,8 @@ const (
 	// sponsor, which only an owner does. Detail names the sponsor before and
 	// after. The upgrade that moves an agent whose grants are over its
 	// backfilled sponsor's ceiling to an owner writes it too, and says so in
-	// the detail.
+	// the detail; the owners are then told by a notice of the same name
+	// (AccountNoticeKindAgentSponsorReassigned).
 	AuditActionAgentSponsorReassigned = "agent_sponsor_reassigned"
 	// AuditActionAgentSponsorsBackfilled is written once, by the migration
 	// that gives every existing agent a sponsor. Detail lists each agent

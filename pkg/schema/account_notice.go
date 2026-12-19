@@ -13,8 +13,8 @@ import (
 // enrolment or reset link for a member, and whoever opens it chooses the
 // password, so the member is told, with the name of the principal who made
 // the link and when it was used. A notice never names anyone but that
-// principal and carries nothing about other members; the two agent notices
-// also name the agent they are about (AgentName), to the owners and to that
+// principal and carries nothing about other members; the agent notices name
+// the agent they are about instead (AgentName), to the owners and to that
 // agent's sponsor. The shapes are additive REST bodies with no schema-name
 // field, versioned by the V1 type suffix, as the sign-in link shapes are.
 
@@ -44,12 +44,13 @@ const (
 	// AccountNoticeKindPasswordResetWithRecoveryCode records self-service recovery.
 	AccountNoticeKindPasswordResetWithRecoveryCode AccountNoticeKind = "password_reset_with_recovery_code"
 
-	// The two agent notices (Permissions V2 B5, issue #3146;
+	// The three agent notices (Permissions V2 B5, issue #3146;
 	// docs/design/permissions-v2/03-design.md §5.3 items 1 and 2). Like a
 	// recovery request's, each alerts someone to a thing that waits for
-	// them, and no principal made it: ByName is empty. AgentName says which
-	// agent. Why is on the surfaces that person already reads: the principal
-	// list, the agent's manifest answer and the audit log.
+	// them, and no principal made it: ByName is empty, and so is DeviceName.
+	// AgentName says which agent. Why is on the surfaces that person already
+	// reads: the principal list, the agent's manifest answer and the audit
+	// log.
 
 	// AccountNoticeKindAgentPausedSponsorLost tells an owner that an agent
 	// was paused (disabled) because its sponsor was disabled, removed or
@@ -62,13 +63,35 @@ const (
 	// sponsor's ceiling and are suspended (SuspendedGrantV1). The agent is
 	// not paused: its other grants keep working.
 	AccountNoticeKindAgentGrantsOverCeiling AccountNoticeKind = "agent_grants_over_ceiling"
+	// AccountNoticeKindAgentSponsorReassigned tells every enabled owner that
+	// the upgrade moved an agent to another sponsor, an owner, because the
+	// agent's grants were already above the ceiling of the sponsor the
+	// backfill gave it (issue #3150, decision D-B5-2). The upgrade suspends
+	// no grant and pauses no agent, so the notice is how the owners learn of
+	// the move. One notice for each agent moved, naming it (AgentName). The
+	// audit log records each move under the same name
+	// (AuditActionAgentSponsorReassigned).
+	AccountNoticeKindAgentSponsorReassigned AccountNoticeKind = "agent_sponsor_reassigned"
 )
 
 // Valid reports whether k is a recognized kind.
 func (k AccountNoticeKind) Valid() bool {
 	switch k {
 	case AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested, AccountNoticeKindPasswordResetWithRecoveryCode,
-		AccountNoticeKindAgentPausedSponsorLost, AccountNoticeKindAgentGrantsOverCeiling:
+		AccountNoticeKindAgentPausedSponsorLost, AccountNoticeKindAgentGrantsOverCeiling, AccountNoticeKindAgentSponsorReassigned:
+		return true
+	default:
+		return false
+	}
+}
+
+// aboutAgent reports whether k is one of the agent notices, the kinds that
+// may name an agent (AccountNoticeV1.AgentName) and name nobody else. It
+// lists them, so a kind added later carries no agent's name until it is
+// listed here.
+func (k AccountNoticeKind) aboutAgent() bool {
+	switch k {
+	case AccountNoticeKindAgentPausedSponsorLost, AccountNoticeKindAgentGrantsOverCeiling, AccountNoticeKindAgentSponsorReassigned:
 		return true
 	default:
 		return false
@@ -78,23 +101,24 @@ func (k AccountNoticeKind) Valid() bool {
 // AccountNoticeV1 is one notice of the caller's own. ID is what
 // DELETE /v1/notices/mine/{id} dismisses. ByName is the name the principal
 // who made the link had when the notice was written (empty for a recovery
-// request notice and for the two agent notices). At is when the password was
-// set, the kept sign-in was made, the recovery request arrived, the agent was
-// paused or its grants went over the ceiling. DeviceName is present for a
-// kept sign-in notice.
+// request notice and for the three agent notices). At is when the password
+// was set, the kept sign-in was made, the recovery request arrived, the agent
+// was paused, its grants went over the ceiling or it was moved to another
+// sponsor. DeviceName is present for a kept sign-in notice.
 //
 // AgentName is the name the agent had when the notice was written, as ByName
 // is the name the link's maker had: a later rename does not change it. The
-// server fills it on the two agent notices
-// (AccountNoticeKindAgentPausedSponsorLost and
-// AccountNoticeKindAgentGrantsOverCeiling) when the notice is about one
-// agent, and on no other kind. It is a name to show, not a reference: the
-// notice carries no id. Those notices go to the enabled owners and to the
-// agent's own sponsor, who can each name the agent already, so the field
-// tells nobody of an agent they could not see. The field is optional on the
-// wire: a client shows an agent notice that has none by its kind alone and
-// does not refuse it. A notice that covers several agents at once, if a
-// server writes one, reads that way: it names none. Additive.
+// server fills it on the three agent notices
+// (AccountNoticeKindAgentPausedSponsorLost,
+// AccountNoticeKindAgentGrantsOverCeiling and
+// AccountNoticeKindAgentSponsorReassigned), each of which is about one
+// agent, and on no other kind: Validate refuses it anywhere else. It is a
+// name to show, not a reference: the notice carries no id. Those notices go
+// to the enabled owners, and the ceiling's to the agent's own sponsor as
+// well. Each of them can name the agent already, so the field tells nobody
+// of an agent they could not see. The field is optional on the wire: a
+// client shows an agent notice that has none by its kind alone and does not
+// refuse it. Additive.
 type AccountNoticeV1 struct {
 	ID         int64             `json:"id"`
 	Kind       AccountNoticeKind `json:"kind"`
@@ -104,13 +128,26 @@ type AccountNoticeV1 struct {
 	AgentName  string            `json:"agent_name,omitempty"`
 }
 
-// Validate reports whether the notice is well-formed.
+// Validate reports whether the notice is well-formed: a positive id, a known
+// kind, and names only where the kind has them. An agent's name is carried by
+// the agent notices alone, so no other kind can be made to name an agent to
+// whoever it is written for. An agent notice names its agent and nobody
+// else: its by_name and device_name are empty, since no principal made it
+// and no device is in it.
 func (n AccountNoticeV1) Validate() error {
 	if n.ID <= 0 {
 		return fmt.Errorf("schema: account notice id must be positive")
 	}
 	if !n.Kind.Valid() {
 		return fmt.Errorf("schema: account notice kind must be one of: %s", strings.Join(Vocabularies["AccountNoticeKind"], ", "))
+	}
+	switch {
+	case !n.Kind.aboutAgent() && n.AgentName != "":
+		return fmt.Errorf("schema: account notice %d of kind %q must not carry agent_name: only an agent notice names an agent", n.ID, n.Kind)
+	case n.Kind.aboutAgent() && n.ByName != "":
+		return fmt.Errorf("schema: account notice %d of kind %q must not carry by_name: an agent notice names its agent alone", n.ID, n.Kind)
+	case n.Kind.aboutAgent() && n.DeviceName != "":
+		return fmt.Errorf("schema: account notice %d of kind %q must not carry device_name: an agent notice names its agent alone", n.ID, n.Kind)
 	}
 	return nil
 }
