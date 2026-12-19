@@ -1,6 +1,5 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from 'react';
 import * as api from './api';
-import { platform } from './platform';
 import { passwordChangeWait, useCredentialReplacing } from './useCredentialReplacing';
 import type { OwnCredentialV1 } from './schema/credential';
 import { dateTimeOf } from './time';
@@ -115,7 +114,7 @@ export function YourSignIns({
   const [busy, setBusy] = useState(false);
   const [line, setLine] = useState<{ readonly text: string; readonly refused: boolean } | null>(null);
   const cancel = useRef<HTMLButtonElement>(null);
-  const currentLabel = platform.name === 'desktop' ? 'This computer' : 'This browser';
+  const currentLabel = 'This device';
   // A rename leaves existing credential labels as they were. Remember the
   // account names seen in this session so those labels still use the fallback.
   // Kept as the page draws them, as the labels they are compared with are.
@@ -271,7 +270,7 @@ export function YourSignIns({
                           } else setConfirming(c.id);
                         }}
                       >
-                        End this sign-in
+                        {c.current === true ? 'Sign out here' : 'End this sign-in'}
                       </button>
                       {waits ? (
                         <span id={`${id}-wait`} className="hint">
