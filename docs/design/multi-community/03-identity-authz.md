@@ -35,6 +35,11 @@ row in `credentials`", because credentials move (§3.5).
 
 ## 3.3 Global versus per-community
 
+Permissions V2 (#2265) is mapped onto these layers in
+[permissions-v2/04-multi-community.md](../permissions-v2/04-multi-community.md). That covers
+the scope of every catalog permission and V2 concept, the instance admin's and break-glass's
+relation to each, and the order of phases B3–B7.
+
 | Item | Scope | Note |
 | --- | --- | --- |
 | Account username | instance, unique | sign-in only. Shown only to its holder and to instance admins. |
