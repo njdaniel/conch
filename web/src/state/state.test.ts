@@ -6,6 +6,9 @@ import { channelsReducer, defaultChannel, fallbackChannel, initialChannels, type
 import { connectionLabel, connectionReducer, type ConnectionAction, type ConnectionState } from './connection';
 
 const member: WhoAmIResponseV1 = { id: 2, kind: 'human', name: 'ada', role: 'member' };
+const later = '2099-10-23T12:00:00.000Z';
+const optionalOperator: WhoAmIResponseV1 = { id: 1, kind: 'human', name: 'nick', role: 'operator', auth: { scope: 'full', password_set: true, setup_complete: true, expires_at: later } };
+const requiredOperator: WhoAmIResponseV1 = { ...optionalOperator, auth: { scope: 'full', password_set: true, totp_enrolled: true, setup_complete: true, expires_at: later, idle_expires_at: later } };
 const operator: WhoAmIResponseV1 = { id: 1, kind: 'human', name: 'nick', role: 'operator' };
 
 describe('authReducer', () => {
@@ -15,6 +18,10 @@ describe('authReducer', () => {
     { name: 'submit while signed in is ignored', from: { phase: 'signedIn', principal: member }, action: { type: 'submit' }, to: { phase: 'signedIn', principal: member } },
     { name: 'member verified signs in', from: { phase: 'checking' }, action: { type: 'verified', principal: member }, to: { phase: 'signedIn', principal: member } },
     { name: 'operator verified is warned', from: { phase: 'checking' }, action: { type: 'verified', principal: operator }, to: { phase: 'operatorWarning', principal: operator } },
+    { name: 'an operator’s password sign-in on an optional server (a member’s credential) is not warned about', from: { phase: 'checking' }, action: { type: 'verified', principal: optionalOperator, own: true }, to: { phase: 'signedIn', principal: optionalOperator } },
+    { name: 'a pasted credential with the same shape is still warned about', from: { phase: 'checking' }, action: { type: 'verified', principal: optionalOperator }, to: { phase: 'operatorWarning', principal: optionalOperator } },
+    { name: 'an own operator sign-in with no password behind it (a script’s credential) is warned about', from: { phase: 'checking' }, action: { type: 'verified', principal: { ...optionalOperator, auth: { scope: 'full', password_set: false, setup_complete: false } }, own: true }, to: { phase: 'operatorWarning', principal: { ...optionalOperator, auth: { scope: 'full', password_set: false, setup_complete: false } } } },
+    { name: 'a required server’s operator session (the idle bound) is not warned about', from: { phase: 'checking' }, action: { type: 'verified', principal: requiredOperator, own: true }, to: { phase: 'signedIn', principal: requiredOperator } },
     { name: 'a restored operator is not warned again', from: { phase: 'restoring' }, action: { type: 'verified', principal: operator }, to: { phase: 'signedIn', principal: operator } },
     { name: 'a restored member signs in', from: { phase: 'restoring' }, action: { type: 'verified', principal: member }, to: { phase: 'signedIn', principal: member } },
     { name: 'a restored operator credential kept to last is warned about', from: { phase: 'restoring' }, action: { type: 'held', principal: operator }, to: { phase: 'operatorWarning', principal: operator } },

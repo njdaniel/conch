@@ -102,7 +102,7 @@ export function authReducer(state: AuthState, action: AuthAction): AuthState {
         // that allows it (ADR-012, issue #867), is not a script's credential:
         // no warning. A pasted credential is warned about whatever it is:
         // only the warning's Continue stores and pins an operator's.
-        return action.principal.role === 'operator' && !(action.own === true && operatorSession(action.principal))
+        return action.principal.role === 'operator' && !(action.own === true && (operatorSession(action.principal) || memberSession(action.principal)))
           ? { phase: 'operatorWarning', principal: action.principal }
           : { phase: 'signedIn', principal: action.principal };
       }
@@ -184,6 +184,19 @@ export function noticeText(notice: AuthNotice): string {
 // credential has none, and is never taken for an operator's sign-in.
 export function operatorSession(who: WhoAmIResponseV1): boolean {
   return who.role === 'operator' && who.auth?.idle_expires_at !== undefined;
+}
+
+// memberSession says whether whoami describes an operator's sign-in that came
+// from a password alone and holds a member's credential (ADR-012 amendment,
+// issue #3093): a full-scope sign-in of an account with a password, with no
+// idle bound. Only a server that does not require an authenticator issues it
+// (a required one asks for a code, whose session has the bound), and it is the
+// operator's own sign-in only when the page made it, which the caller says
+// (verified's own): a pasted credential never is (issue #3161). Settings,
+// which cannot know how a stored session began, takes this shape as the
+// sign-in's and drops its script's-credential hint.
+export function memberSession(who: WhoAmIResponseV1): boolean {
+  return who.role === 'operator' && who.auth?.scope === 'full' && who.auth.password_set && who.auth.idle_expires_at === undefined && who.auth.expires_at !== undefined;
 }
 
 // keptAcross says whether the page keeps what was being typed when a sign-in
