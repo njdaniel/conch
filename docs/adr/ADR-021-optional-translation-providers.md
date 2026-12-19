@@ -7,6 +7,7 @@
 - **Design:** [docs/design/chat-translation.md](../design/chat-translation.md) (merged in #2828). Section numbers below refer to it. The design holds the detail: the provider seam, the state order, the wire shapes, the limits, the client states and the phasing T1 to T9.
 - **Builds on:** [ADR-002](ADR-002-single-binary-sqlite.md) (the deployment invariant; optional integrations degrade gracefully), [ADR-001](ADR-001-mcp-native-architecture.md) (API first), [ADR-017](ADR-017-local-direct-messages-and-calls.md) (DMs, the act-as rule, no counterparty in audit).
 - **Amends:** nothing. It adds a new kind of optional integration beside ntfy, Litestream and LiveKit; D3 is unchanged.
+- **Amended 2026-12-18 by [ADR-024](ADR-024-multi-community-instances.md)** (Accepted; building beyond its P1 spike waits on its Decision 1): The translation provider stays instance configuration. Enablement and cost attribution are per community. The text below is unchanged.
 
 ## Context
 

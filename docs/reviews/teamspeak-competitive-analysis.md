@@ -340,7 +340,7 @@ Access date for each reference below is **2026-12-17**. Dates in the entries are
 [C10]: ../adr/ADR-017-local-direct-messages-and-calls.md
 [C11]: ../adr/ADR-012-optional-operator-totp.md
 [C12]: ../design/multi-community-instances.md
-[C13]: ../adr/drafts/ADR-024-multi-community-instances.md
+[C13]: ../adr/ADR-024-multi-community-instances.md
 [C14]: ../../LICENSE
 [C15]: https://github.com/njdaniel/conch/blob/v0.1.0-alpha.32/internal/server/voice.go#L170
 [C16]: ../desktop/linux.md
