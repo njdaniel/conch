@@ -15,9 +15,18 @@ const row = (page: Page, root: number) => page.getByRole('log', { name: 'Message
 const more = (message: Locator) => message.getByRole('button', { name: /^More actions for / });
 const replyAction = (message: Locator) => message.getByRole('menuitem', { name: 'Reply', exact: true });
 
+// A freshly opened channel's log is still settling for a moment (reactions
+// and avatars arrive and the log re-follows the bottom), so a press on the
+// ⋯ can land as the button moves: the mouse goes down on it and comes up on
+// the log, and no click reaches it. The menu then never opens, and waiting
+// on its Reply item waits for the test timeout (issue #2964). So open the
+// menu until it is open, pressing the button only while it is closed.
 async function openThread(page: Page, root: number) {
   const message = row(page, root);
-  await more(message).click();
+  await expect(async () => {
+    if (!(await replyAction(message).isVisible())) await more(message).click({ timeout: 5_000 });
+    await expect(replyAction(message)).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 30_000 });
   await replyAction(message).click();
   return page.getByRole('region', { name: threadName });
 }
