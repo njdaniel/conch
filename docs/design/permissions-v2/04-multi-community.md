@@ -9,7 +9,7 @@ Decisions it rests on (Nick, 2026-12-18, recorded on #2265 and #3017):
 Baseline: `main` at `d7e27282`. The shipped phases were read in code: B1 (`store/setup_choice.go`, migration 69, `permissions_setup.go`, the `--members` flag in `cmd/conchd/operator.go`), B2a (`store/approval_gates.go`) and B2b (`store/member_link_requests.go`, migration 75, `link_requests.go`).
 Inputs:
 - [03-design.md](03-design.md), the target design and phases;
-- [ADR-024](../../adr/drafts/ADR-024-multi-community-instances.md), revision 4;
+- [ADR-024](../../adr/ADR-024-multi-community-instances.md), revision 4, accepted 2026-12-18;
 - [multi-community-instances.md](../multi-community-instances.md) (D0–D20);
 - [multi-community/03-identity-authz.md](../multi-community/03-identity-authz.md) (roles, break-glass, trust matrix);
 - [ADR-014](../../adr/ADR-014-fixed-roles-configurable-permissions.md) with its A1–A4 amendment;
