@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/njdaniel/conch/internal/server/store"
@@ -15,19 +16,18 @@ import (
 // whose policy is unset, and pins each route's values.
 
 // agentPolicyKind is a route's decision for an agent caller. The zero value
-// is agentUndeclared, which TestRouteTable fails and guarded refuses every agent
-// on, so a route added without a decision is never open to agents.
+// is agentUndeclared, which New refuses to register (mustDeclarePolicy) and
+// TestRouteTable fails; guarded would refuse every agent on it, so a route
+// added without a decision is never open to agents.
 type agentPolicyKind int
 
 const (
 	// agentUndeclared: no decision. A wiring bug; agents are refused.
 	agentUndeclared agentPolicyKind = iota
-	// agentAllowed: the table lets an agent through to the route's class
-	// check and handler, which decide as they always did. A handler may
-	// still refuse an agent itself, where its refusal has a shape of its
-	// own (an answer after the caller check, a refusal that also covers
-	// guests, an audit subject of its own): those routes are listed in the
-	// expectations of TestRouteTable with the handler's reason.
+	// agentAllowed: the table lets an agent through, and the route's class
+	// check and handler admit it, as they always did. An allowed route
+	// refuses no agent for being an agent; a route whose class, guard or
+	// handler refuses every agent is agentRefusedElsewhere instead.
 	agentAllowed
 	// agentManifest: the table lets an agent through, and the agent's
 	// manifest decides: a scoped grant in the handler (capability, channel
@@ -39,6 +39,31 @@ const (
 	// access_denied reason. The admin door's dispatch of the route is let
 	// through, as it always was (ai-administrators §3.4).
 	agentRefused
+	// agentRefusedElsewhere: every agent is refused today, but not by the
+	// table: by the route's class (an operator, owner or permission class
+	// no agent holds), by guard's own-credential gate (requireDMCredential),
+	// or by the handler, whose refusal has a shape of its own (an answer
+	// after the caller check, a code such as human_required, a refusal that
+	// also covers guests, an audit subject or channel of its own). The
+	// table records where and why, and lets the request through to that
+	// refusal unchanged: applyAgentPolicy treats it as agentAllowed. Moving
+	// such a refusal into the table is a later, behaviour-checked change.
+	agentRefusedElsewhere
+)
+
+// agentRefuser is where an agentRefusedElsewhere route refuses an agent.
+type agentRefuser int
+
+// The zero value names nowhere: TestRouteTable fails an
+// agentRefusedElsewhere route that leaves it unset.
+const (
+	// refusedByClass: the route's access class, which no agent holds.
+	refusedByClass agentRefuser = iota + 1
+	// refusedByGuard: requireDMCredential, which guard wraps the
+	// selfMadeCredentialRoutes in.
+	refusedByGuard
+	// refusedByHandler: the handler.
+	refusedByHandler
 )
 
 // agentRefusal is how an agentRefused route answers an agent: 403 with code
@@ -50,10 +75,20 @@ type agentRefusal struct {
 }
 
 // agentPolicy is a route's agent decision. refusal is set only when kind is
-// agentRefused.
+// agentRefused; by and reason only when it is agentRefusedElsewhere, reason
+// then being the access_denied reason the refusal is audited with, or its
+// error code when it is not audited.
 type agentPolicy struct {
 	kind    agentPolicyKind
 	refusal agentRefusal
+	by      agentRefuser
+	reason  string
+}
+
+// agentsRefusedByHandler is the agentRefusedElsewhere policy of a route
+// whose handler refuses every agent with reason.
+func agentsRefusedByHandler(reason string) agentPolicy {
+	return agentPolicy{kind: agentRefusedElsewhere, by: refusedByHandler, reason: reason}
 }
 
 // agentsRefused is the agentRefused policy answering 403 forbidden with
@@ -73,6 +108,14 @@ func agentsRefusedWithCode(code, reason, message string) agentPolicy {
 var (
 	agentsAllowed  = agentPolicy{kind: agentAllowed}
 	agentsManifest = agentPolicy{kind: agentManifest}
+	// agentsRefusedByClass: an operator, owner or permission route the
+	// admin door does not dispatch. The class refuses an agent with 403
+	// forbidden, audited with that code.
+	agentsRefusedByClass = agentPolicy{kind: agentRefusedElsewhere, by: refusedByClass, reason: errForbidden.Code}
+	// agentsRefusedByDMGuard: a person's own DMs, calls and stream
+	// (selfMadeCredentialRoutes): requireDMCredential refuses an agent with
+	// 403 forbidden, audited agents_use_mcp (ADR-017 decision 14).
+	agentsRefusedByDMGuard = agentPolicy{kind: agentRefusedElsewhere, by: refusedByGuard, reason: denyAgentOnHumanRoute}
 
 	// refuseAgentsApprovals: agents request and observe approvals through
 	// MCP, where the manifest and membership gates apply; letting an agent
@@ -126,13 +169,24 @@ func (rt route) policy(agent agentPolicy, breakGlass breakGlassPolicy) route {
 	return rt
 }
 
+// mustDeclarePolicy panics on a route that leaves its agent or break-glass
+// decision unset. New calls it on every route it registers, the web routes
+// included, as the mux panics on a pattern it cannot register: the table is
+// code, so a missing decision is a programming error that no test run or
+// start-up can miss.
+func mustDeclarePolicy(rt route) {
+	if rt.agent.kind == agentUndeclared || rt.breakGlass == breakGlassUndeclared {
+		panic(fmt.Sprintf("server: route %q declares no agent or break-glass policy (route_agent_policy.go)", rt.pattern))
+	}
+}
+
 // applyAgentPolicy wraps guard(rt) with rt's agent decision. guarded puts it
 // inside the preview step and outside the class check, so a refused agent is
 // refused after it is authenticated and before its class is looked at. It is
 // the one place a route's agent refusal is applied.
 func (s *Server) applyAgentPolicy(rt route, next http.Handler) http.Handler {
 	switch rt.agent.kind {
-	case agentAllowed, agentManifest:
+	case agentAllowed, agentManifest, agentRefusedElsewhere:
 		return next
 	case agentRefused:
 		return s.refuseAgentCaller(rt.agent.refusal, next)

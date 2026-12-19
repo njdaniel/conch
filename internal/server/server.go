@@ -493,6 +493,10 @@ func New(cfg Config, st *store.Store) *Server {
 	s.routeByPattern = make(map[string]route, len(s.routes))
 	s.mux = http.NewServeMux()
 	for _, rt := range s.routes {
+		// A route with no agent or break-glass decision is a wiring bug
+		// (issue #3145): refuse to build a server with it, under any auth
+		// mode, rather than serve it with a decision nobody made.
+		mustDeclarePolicy(rt)
 		s.routeByPattern[rt.pattern] = rt
 		s.mux.Handle(rt.pattern, traceRoute(s.guarded(rt)))
 	}
