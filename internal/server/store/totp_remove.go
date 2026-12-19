@@ -35,6 +35,9 @@ type TOTPRemoval struct {
 	Login        LoginIssue
 	CredentialID int64
 	Check        TOTPCheck
+	// RPID is the passkey RP ID the server runs with (empty when passkeys
+	// are off), which decides which passkeys are usable.
+	RPID string
 }
 
 // TOTPRemoved is what a removal did: Revoked are the operator's other
@@ -71,7 +74,11 @@ type TOTPRemoved struct {
 // on a proof the authenticator made (ADR-025 decision 5), so every one of
 // the operator's goes with it, each with its chain, revoking what it minted
 // and clearing what it proved: one passkey_removed audit row with the
-// count, and one notice (issue #3084). No authentication generation moves:
+// count, and one notice (issue #3084). An operator who enrolled a passkey
+// needs a factor whatever the setting (operatorFactorRequiredTx): when
+// the TOTP and those passkeys would leave them none usable, no
+// setup-registered passkey of the RP ID surviving, it is
+// ErrPasskeyLastFactor and nothing changes. No authentication generation moves:
 // that would end the caller's sign-in too.
 func (s *Store) RemoveTOTP(ctx context.Context, actor string, in TOTPRemoval, now time.Time) (TOTPRemoved, error) {
 	now = now.Truncate(time.Millisecond)
@@ -114,9 +121,18 @@ func (s *Store) RemoveTOTP(ctx context.Context, actor string, in TOTPRemoval, no
 		if err := invalidateRecoveryCodesTx(ctx, tx, principalID); err != nil {
 			return err
 		}
-		roots, ids, err := twoFactorPasskeyChainTx(ctx, tx, principalID)
+		live, roots, ids, err := twoFactorPasskeyChainTx(ctx, tx, principalID)
 		if err != nil {
 			return err
+		}
+		required, err := operatorFactorRequiredTx(ctx, tx, principalID)
+		if err != nil {
+			return err
+		}
+		if required && !usableAfter(live, ids, false, in.RPID) {
+			// The transaction rolls back: the TOTP and the recovery codes
+			// stay, and the step consumed stays unspent.
+			return ErrPasskeyLastFactor
 		}
 		if err := removePasskeysSummarizedTx(ctx, tx, actor, principalID, ids, roots, PasskeyRemovedTOTP, now, &runs); err != nil {
 			return err

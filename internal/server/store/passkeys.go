@@ -410,20 +410,20 @@ func passkeyRemovedNoticeTx(ctx context.Context, tx execer, principalID int64, b
 	return nil
 }
 
-// twoFactorPasskeyChainTx is principalID's live passkeys registered with
-// two_factor (the roots) and, with them, every passkey registered under one
-// of them (ids, sorted).
-func twoFactorPasskeyChainTx(ctx context.Context, tx execer, principalID int64) (roots, ids []int64, err error) {
-	live, err := livePasskeysTx(ctx, tx, principalID)
+// twoFactorPasskeyChainTx is principalID's live passkeys (live), those
+// registered with two_factor (the roots) and, with them, every passkey
+// registered under one of them (ids, sorted).
+func twoFactorPasskeyChainTx(ctx context.Context, tx execer, principalID int64) (live []Passkey, roots, ids []int64, err error) {
+	live, err = livePasskeysTx(ctx, tx, principalID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	for _, k := range live {
 		if k.RegisteredWith == schema.PasskeyRegisteredWithTwoFactor {
 			roots = append(roots, k.ID)
 		}
 	}
-	return roots, passkeyChain(live, roots), nil
+	return live, roots, passkeyChain(live, roots), nil
 }
 
 // operatorFactorRequiredTx reports, in tx, whether operator principalID

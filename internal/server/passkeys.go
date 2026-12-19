@@ -91,8 +91,7 @@ func (s *Server) writePasskeyStoreError(w http.ResponseWriter, r *http.Request, 
 	case errors.Is(err, store.ErrPasskeyNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "passkey not found")
 	case errors.Is(err, store.ErrPasskeyLastFactor):
-		writeError(w, http.StatusConflict, schema.ErrorCodePasskeyLastFactor,
-			"this would leave you no usable second factor; to remove a lost or stolen passkey, ask an owner to remove it, or run conchd operator recover on the host")
+		writePasskeyLastFactor(w)
 	case errors.Is(err, store.ErrLastOperator):
 		writeError(w, http.StatusConflict, "last_operator",
 			"this would leave no owner able to sign in; to remove a lost or stolen passkey of the last owner, run conchd operator recover on the host")
@@ -238,6 +237,14 @@ func (s *Server) handleFinishPasskeyRegistration(w http.ResponseWriter, r *http.
 	}
 	slog.InfoContext(ctx, "passkeys: registered", "principal", caller.ID, "passkey", k.ID, "registered_with", k.RegisteredWith)
 	writeJSON(w, http.StatusCreated, k.Wire(s.cfg.Passkeys.RPID))
+}
+
+// writePasskeyLastFactor is the 409 for a change that would leave an
+// operator no usable second factor: a passkey removal, or a TOTP removal
+// that takes the two_factor passkeys with it.
+func writePasskeyLastFactor(w http.ResponseWriter) {
+	writeError(w, http.StatusConflict, schema.ErrorCodePasskeyLastFactor,
+		"this would leave you no usable second factor; to remove a lost or stolen passkey, ask an owner to remove it, or run conchd operator recover on the host")
 }
 
 func writePasskeyInvalid(w http.ResponseWriter) {

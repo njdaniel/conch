@@ -1070,14 +1070,7 @@ func TestRemoveTOTPRemovesTwoFactorPasskeys(t *testing.T) {
 				w.exec("UPDATE credentials SET minted_by_passkey_id = ?, kept = 1 WHERE id = ?", p.ID, minted)
 			}
 			auditBefore := countAudit(w.t, w.s, AuditPasskeyRemoved)
-			c, found, err := w.s.LoginCandidate(w.ctx, w.operator.Name)
-			if err != nil || !found {
-				t.Fatal(err)
-			}
-			res, err := w.s.RemoveTOTP(w.ctx, "test", TOTPRemoval{
-				Login:        LoginIssue{PrincipalID: w.operator.ID, AuthGeneration: c.AuthGeneration, Record: c.Record},
-				CredentialID: w.operatorS, Check: stepCheck(10),
-			}, w.now)
+			res, err := w.removeTOTP()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1221,6 +1214,77 @@ func TestDismissPasskeyNotices(t *testing.T) {
 			}
 			if got := countAudit(w.t, w.s, AuditAccountNoticeDismissed) - before; got != wantRows {
 				t.Errorf("account_notice_dismissed rows = %d, want %d", got, wantRows)
+			}
+		})
+	}
+}
+
+// removeTOTP is the operator's own removal of their TOTP, with the password
+// and a code, on their proven session.
+func (w *passkeyWorld) removeTOTP() (TOTPRemoved, error) {
+	w.t.Helper()
+	c, found, err := w.s.LoginCandidate(w.ctx, w.operator.Name)
+	if err != nil || !found {
+		w.t.Fatal(err)
+	}
+	return w.s.RemoveTOTP(w.ctx, "test", TOTPRemoval{
+		Login:        LoginIssue{PrincipalID: w.operator.ID, AuthGeneration: c.AuthGeneration, Record: c.Record},
+		CredentialID: w.operatorS, Check: stepCheck(10), RPID: testRPID,
+	}, w.now)
+}
+
+// An operator who enrolled a passkey needs a factor whatever the setting,
+// so removing the TOTP, which takes the two_factor passkeys with it, is
+// refused with nothing changed when no setup passkey would survive; a
+// surviving setup passkey, or an operator who never enrolled, lets it go
+// ahead (issue #3084).
+func TestRemoveTOTPLastFactor(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		enrolled bool
+		setup    bool
+		want     error
+	}{
+		{"enrolled, two_factor passkeys alone", true, false, ErrPasskeyLastFactor},
+		{"enrolled, a setup passkey survives", true, true, nil},
+		{"not enrolled, two_factor passkeys alone", false, false, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newPasskeyWorld(t)
+			if _, err := w.s.StartMode(w.ctx, ModeNormal, true, w.now); err != nil {
+				t.Fatal(err)
+			}
+			var setupID int64
+			if tt.setup {
+				setupID = w.setupRoot(w.operator.ID, w.operatorS).ID
+			}
+			tk := w.register(w.operator.ID, w.operatorS)
+			p := w.registerUnder(w.operator.ID, w.operatorS, tk.ID)
+			if tt.enrolled {
+				w.exec("UPDATE principals SET passkey_enrolled_at = 1 WHERE id = ?", w.operator.ID)
+			}
+			before := w.liveIDs(w.operator.ID)
+			auditBefore := countAudit(t, w.s, AuditTOTPRemoved)
+			_, err := w.removeTOTP()
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("RemoveTOTP = %v, want %v", err, tt.want)
+			}
+			var totp bool
+			if err := w.s.db.QueryRow("SELECT EXISTS (SELECT 1 FROM totp WHERE principal_id = ?)", w.operator.ID).Scan(&totp); err != nil {
+				t.Fatal(err)
+			}
+			if tt.want != nil {
+				if !totp || !slices.Equal(w.liveIDs(w.operator.ID), before) || countAudit(t, w.s, AuditTOTPRemoved) != auditBefore {
+					t.Errorf("a refused removal changed something: totp %t, passkeys %v (were %v)", totp, w.liveIDs(w.operator.ID), before)
+				}
+				return
+			}
+			want := []int64{}
+			if tt.setup {
+				want = []int64{setupID}
+			}
+			if got := w.liveIDs(w.operator.ID); totp || !slices.Equal(got, want) {
+				t.Errorf("after removal: totp %t, passkeys %v, want none and %v (T %d, P %d gone)", totp, got, want, tk.ID, p.ID)
 			}
 		})
 	}

@@ -72,6 +72,7 @@ func (s *Server) handleRemoveTOTP(w http.ResponseWriter, r *http.Request) {
 		},
 		CredentialID: credID,
 		Check:        s.totpCheck(caller.ID, req.Code),
+		RPID:         s.cfg.Passkeys.RPID,
 	}, s.now())
 	if errors.Is(err, store.ErrSecondFactorWrong) {
 		s.secondFactorFailed(w, r, key, loginReasonWrongCode, passwordFailureViaRemoveTOTP)
@@ -84,6 +85,8 @@ func (s *Server) handleRemoveTOTP(w http.ResponseWriter, r *http.Request) {
 		writeTOTPKeyMissing(w)
 	case errors.Is(err, store.ErrTOTPRequiredByHost):
 		writeTOTPRequiredByHost(w)
+	case errors.Is(err, store.ErrPasskeyLastFactor):
+		writePasskeyLastFactor(w)
 	case errors.Is(err, store.ErrTOTPNotEnrolled):
 		writeError(w, http.StatusConflict, schema.ErrorCodeTOTPNotEnrolled, "you have no authenticator to remove")
 	case errors.Is(err, store.ErrLoginStale), errors.Is(err, store.ErrPrincipalDisabled), errors.Is(err, store.ErrPrincipalHidden),
