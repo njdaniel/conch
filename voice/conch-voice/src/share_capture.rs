@@ -310,7 +310,9 @@ struct Candidate {
 impl Candidate {
     fn reason(&self, capture_reasons: &[(u64, StreamReason)]) -> StreamReason {
         match self.verdict {
-            Verdict::Excluded(Exclusion::OwnPlayback) => StreamReason::CallPlayback,
+            Verdict::Excluded(Exclusion::OwnPlayback | Exclusion::CallClient) => {
+                StreamReason::CallPlayback
+            }
             Verdict::Excluded(Exclusion::ClientInTree) => StreamReason::ConchClient,
             Verdict::Excluded(Exclusion::ApplicationInTree) => StreamReason::ConchApplication,
             Verdict::Excluded(Exclusion::ApplicationName) => StreamReason::ConchName,
