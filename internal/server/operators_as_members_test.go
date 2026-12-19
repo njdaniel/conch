@@ -449,13 +449,20 @@ func wrongCode(code string) string {
 // proof. On `required` the same sign-in is refused without one.
 func TestOperatorDecisionWithoutProofFullChain(t *testing.T) {
 	for _, tt := range []struct {
-		name     string
-		optional bool
-		gated    bool
+		name string
+		// configOptional is this process's CONCHD_OPERATOR_TOTP=optional;
+		// storeOptional what the last start recorded. Operators decide as
+		// members only where both say so (issue #3093): a store flag
+		// written by another process on the same data directory does not
+		// lift this one's required.
+		configOptional, storeOptional bool
+		gated                         bool
 	}{
-		{"optional, ordinary approval", true, false},
-		{"optional, admin approval", true, true},
-		{"required, ordinary approval", false, false},
+		{"optional, ordinary approval", true, true, false},
+		{"optional, admin approval", true, true, true},
+		{"required, ordinary approval", false, false, false},
+		{"config required, store optional, ordinary approval", false, true, false},
+		{"config required, store optional, admin approval", false, true, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -463,8 +470,10 @@ func TestOperatorDecisionWithoutProofFullChain(t *testing.T) {
 			cfg := Config{Ntfy: approvals.NtfyConfig{
 				Server: ntfy.srv.URL, ApprovalsTopic: "approvals", UrgentTopic: "urgent", Timeout: time.Second,
 			}}
-			if tt.optional {
+			if tt.configOptional {
 				cfg.OperatorTOTP = store.OperatorTOTPOptional
+			} else {
+				cfg.OperatorTOTP = store.OperatorTOTPRequired
 			}
 			k := newKeptDecisionFixture(t, cfg)
 			// Minted under the store's required flag.
@@ -472,13 +481,14 @@ func TestOperatorDecisionWithoutProofFullChain(t *testing.T) {
 				t.Fatal(err)
 			}
 			keptTok := keptSignIn(t, k.operatorFixture, k.secret).Token
-			restart, err := k.srv.store.StartMode(ctx, store.ModeNormal, tt.optional, k.srv.now())
+			restart, err := k.srv.store.StartMode(ctx, store.ModeNormal, tt.storeOptional, k.srv.now())
 			if err != nil {
 				t.Fatal(err)
 			}
 			if restart.KeptSignInsRevoked != 0 {
 				t.Fatalf("the restart revoked %d kept sign-ins, want none (Q22)", restart.KeptSignInsRevoked)
 			}
+			asMembers := tt.configOptional && tt.storeOptional
 
 			// Request and notify.
 			id, option := k.ordinary(t), "approve"
@@ -488,33 +498,41 @@ func TestOperatorDecisionWithoutProofFullChain(t *testing.T) {
 			ntfy.waitFor(t, 1)
 
 			rec := k.decide(t, id, keptTok, option)
-			if !tt.optional {
+			if !asMembers {
 				assertErrorBody(t, rec, http.StatusForbidden, schema.ErrorCodeReauthRequired)
 				if a, err := k.srv.store.ApprovalByID(ctx, id); err != nil || a.State != schema.ApprovalStatePending {
 					t.Fatalf("after the refusal: %s, %v", a.State, err)
 				}
-				return
+				if got := k.reauthDenials(t, k.root.ID); got == 0 {
+					t.Errorf("the refusal was not audited")
+				}
+				// With the code's proof the same sign-in resolves it.
+				k.reauth(t, keptTok)
+				rec = k.decide(t, id, keptTok, option)
 			}
-			// Resolve, with no proof.
+			// Resolve.
 			if rec.Code != http.StatusOK || decodeBody[schema.CastDecisionResponseV1](t, rec).State != schema.ApprovalStateResolved {
-				t.Fatalf("decision without a proof = %d %s", rec.Code, rec.Body)
+				t.Fatalf("decision = %d %s", rec.Code, rec.Body)
 			}
-			if a := k.whoamiAuth(t, keptTok); a.RecentAuthUntil != nil {
+			if a := k.whoamiAuth(t, keptTok); asMembers && a.RecentAuthUntil != nil {
 				t.Errorf("the decision was made under a proof: %+v", a)
 			}
 			ntfy.waitFor(t, 2)
 
-			// Audit: the whole chain on the approval, and no refusal.
+			// Audit: the whole chain on the approval.
 			operator := fmt.Sprintf("principal:%d", k.root.ID)
 			requester := fmt.Sprintf("principal:%d", k.alice.ID)
 			if tt.gated {
 				requester = fmt.Sprintf("principal:%d", k.bot.ID)
 			}
 			subject := fmt.Sprintf("approval:%d", id)
-			var chain []string
+			var chain, cast []string
 			for _, e := range k.audit(t) {
 				if e.Subject == subject {
 					chain = append(chain, e.Action+" "+e.Actor)
+					if e.Action == store.AuditDecisionCast {
+						cast = append(cast, e.Detail)
+					}
 				}
 			}
 			for _, want := range []string{
@@ -527,7 +545,10 @@ func TestOperatorDecisionWithoutProofFullChain(t *testing.T) {
 					t.Errorf("audit chain %q lacks %q", chain, want)
 				}
 			}
-			if got := k.reauthDenials(t, k.root.ID); got != 0 {
+			if len(cast) != 1 || strings.Contains(cast[0], "proof_since=") == asMembers {
+				t.Errorf("decision_cast details %q: want one, with proof_since=%t", cast, !asMembers)
+			}
+			if got := k.reauthDenials(t, k.root.ID); asMembers && got != 0 {
 				t.Errorf("recent-auth refusals audited = %d, want none", got)
 			}
 		})

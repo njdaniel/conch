@@ -523,6 +523,13 @@ func New(cfg Config, st *store.Store) *Server {
 	// Outside authentication, so every answer has a request id, a refusal
 	// included (issue #446).
 	handler = s.requestIDMiddleware(handler)
+	// A process configured to require an operator's authenticator marks
+	// every request it serves (REST, the sockets, /mcp and the admin door
+	// alike, all of which are this handler), so no store check takes the
+	// stored flag's word over this process's configuration (issue #3093).
+	if !cfg.passwordOnlyAllowed() {
+		handler = operatorTOTPRequiredMiddleware(handler)
+	}
 	// Outermost, so every answer carries a Permissions-Policy: the deny-all
 	// one everywhere but the web client's own (ADR-015, design §6.4, N8).
 	handler = permissionsPolicyMiddleware(handler)
@@ -532,6 +539,14 @@ func New(cfg Config, st *store.Store) *Server {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return s
+}
+
+// operatorTOTPRequiredMiddleware marks each request's context with
+// store.WithOperatorTOTPRequired.
+func operatorTOTPRequiredMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(store.WithOperatorTOTPRequired(r.Context())))
+	})
 }
 
 // VoiceConfigured reports whether LiveKit settings were supplied. Later voice

@@ -424,11 +424,39 @@ func (s *Store) StoredMode(ctx context.Context) (Mode, bool, error) {
 	return Mode(stored), passwordOnly, nil
 }
 
+// operatorTOTPRequiredKey marks a context as served by a process whose own
+// configuration requires an operator's authenticator.
+type operatorTOTPRequiredKey struct{}
+
+// WithOperatorTOTPRequired marks ctx as served by a process configured to
+// require an operator's authenticator (CONCHD_OPERATOR_TOTP=required, or a
+// normal server's empty setting in a server Config). The stored flag is the
+// last start's, and another process on the same data directory may have
+// written it (a second conchd serve that then failed to bind): for a marked
+// request storedPasswordOnlyTx answers false whatever the row says, so every
+// store check that reads it fails closed. mode.go's rule holds per request:
+// if either the configuration or the store says required, the code is
+// asked for.
+func WithOperatorTOTPRequired(ctx context.Context) context.Context {
+	return context.WithValue(ctx, operatorTOTPRequiredKey{}, true)
+}
+
+// operatorTOTPRequiredBy reports whether ctx carries WithOperatorTOTPRequired.
+func operatorTOTPRequiredBy(ctx context.Context) bool {
+	v, _ := ctx.Value(operatorTOTPRequiredKey{}).(bool)
+	return v
+}
+
 // storedPasswordOnlyTx reports, on tx, whether the server's last start
 // allowed password-only operators. A missing row is false: the stricter
 // rule, so a store nobody started fails closed. It is what every store-side
-// check reads (ADR-012 item 3), never the mode alone.
+// check reads (ADR-012 item 3), never the mode alone. A request of a process
+// configured to require the authenticator (WithOperatorTOTPRequired) is
+// false too, whatever the row says.
 func storedPasswordOnlyTx(ctx context.Context, tx execer) (bool, error) {
+	if operatorTOTPRequiredBy(ctx) {
+		return false, nil
+	}
 	var passwordOnly bool
 	switch err := tx.QueryRowContext(ctx, "SELECT password_only FROM server_mode WHERE id = 1").Scan(&passwordOnly); {
 	case errors.Is(err, sql.ErrNoRows):
