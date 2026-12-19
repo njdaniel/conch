@@ -369,6 +369,9 @@ export function AuthenticatorSettings({
   const enrollment = useRef<TOTPEnrollmentV1 | null>(null);
   const [started, setStarted] = useState(false);
   const [revealed, setRevealed] = useState(false);
+  // Whether the section is open now, for an answer that comes late.
+  const openNow = useRef(false);
+  openNow.current = open;
 
   useEffect(() => {
     let current = true;
@@ -399,6 +402,12 @@ export function AuthenticatorSettings({
   function settled(result: api.InviteResult<unknown>, done: string) {
     setBusy(false);
     if (result.ok) {
+      // Nothing is left to shown or typed once it is done, whatever whoami
+      // says next (as Setup does).
+      emptied(passwordField, codeField);
+      enrollment.current = null;
+      setStarted(false);
+      setRevealed(false);
       setLine({ text: done, refused: false });
       onChanged();
       return;
@@ -417,9 +426,12 @@ export function AuthenticatorSettings({
     void api.startOwnAuthenticator().then((result) => {
       setBusy(false);
       if (result.ok) {
+        // An answer that comes after the section was closed is dropped: the
+        // key is shown only in an open section, and after Reveal.
+        if (!openNow.current) return;
         enrollment.current = result.value;
         setStarted(true);
-        setRevealed(!sharing);
+        setRevealed(false);
         return;
       }
       if (result.failure === 'unauthorized') {

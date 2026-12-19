@@ -215,6 +215,8 @@ test('an operator turns two-factor on, signs in with a code, turns it off, and s
   await expect(section.getByRole('button', { name: 'Remove authenticator' })).toHaveCount(0);
   await section.getByRole('button', { name: 'Set up authenticator' }).click();
   const key = section.getByLabel('Authenticator key');
+  await expect(key).toHaveCount(0);
+  await section.getByRole('button', { name: 'Reveal the key' }).click();
   await expect(key).toBeVisible();
   secret = base32((await key.locator('dd code').textContent()) ?? '');
   expect(secret.length).toBe(20);

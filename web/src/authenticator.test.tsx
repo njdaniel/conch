@@ -81,6 +81,8 @@ describe('Settings → Two-factor', () => {
     const panel = await open();
     expect(panel.textContent).not.toContain('Remove authenticator');
     fireEvent.click(screen.getByRole('button', { name: 'Set up authenticator' }));
+    expect(screen.queryByLabelText('Authenticator key')).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: 'Reveal the key' }));
     const key = await screen.findByLabelText('Authenticator key');
     expect(key.textContent).toContain('ABCD EFGH IJKL MNOP');
     // The sentence is on the page before the form is sent.
@@ -138,6 +140,7 @@ describe('Settings → Two-factor', () => {
     show(operator(false));
     await open();
     fireEvent.click(screen.getByRole('button', { name: 'Set up authenticator' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Reveal the key' }));
     await screen.findByLabelText('Authenticator key');
     type('Current password', 'a long passphrase');
     type(/Code the app shows now/, '111222');
@@ -180,11 +183,84 @@ describe('Settings → Two-factor', () => {
     show(operator(false));
     await open();
     fireEvent.click(screen.getByRole('button', { name: 'Set up authenticator' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Reveal the key' }));
     await screen.findByLabelText('Authenticator key');
     fireEvent.click(screen.getByRole('button', { name: 'Two-factor' }));
     fireEvent.click(screen.getByRole('button', { name: 'Two-factor' }));
     expect(screen.queryByLabelText('Authenticator key')).toBeNull();
     expect(screen.getByRole('button', { name: 'Set up authenticator' })).toBeTruthy();
+  });
+});
+
+describe('Settings → Two-factor, hardening', () => {
+  it('clears the key and both fields once an enrolment is confirmed, whatever whoami says next', async () => {
+    health(true);
+    vi.spyOn(api, 'startOwnAuthenticator').mockResolvedValue({ ok: true, value: enrollment });
+    vi.spyOn(api, 'confirmOwnAuthenticator').mockResolvedValue({ ok: true, value: null });
+    // onChanged is a stub: whoami is not refreshed, so `enrolled` stays false.
+    const { onChanged } = show(operator(false));
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: 'Set up authenticator' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Reveal the key' }));
+    await screen.findByLabelText('Authenticator key');
+    type('Current password', 'a long passphrase');
+    type(/Code the app shows now/, '123456');
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm authenticator' }));
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalled();
+    });
+    expect(screen.getByText(/Two-factor is on/)).toBeTruthy();
+    expect(panel().queryByLabelText('Authenticator key')).toBeNull();
+    expect(document.body.textContent).not.toContain('ABCD EFGH IJKL MNOP');
+    expect(screen.getByRole('button', { name: 'Set up authenticator' })).toBeTruthy();
+  });
+
+  it('empties both fields once a removal is done', async () => {
+    health(true);
+    vi.spyOn(api, 'removeOwnAuthenticator').mockResolvedValue({ ok: true, value: { revoked: 1 } });
+    const { onChanged } = show(operator(true));
+    await open();
+    type('Current password', 'a long passphrase');
+    type(/Code from your authenticator app/, '654321');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove authenticator' }));
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalled();
+    });
+    expect(field('Current password').value).toBe('');
+    expect(field(/Code from your authenticator app/).value).toBe('');
+  });
+
+  it('shows no key until Reveal is clicked, and the caution is on the page with it', async () => {
+    health(true);
+    vi.spyOn(api, 'startOwnAuthenticator').mockResolvedValue({ ok: true, value: enrollment });
+    show(operator(false));
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: 'Set up authenticator' }));
+    await screen.findByRole('button', { name: 'Reveal the key' });
+    expect(document.body.textContent).not.toContain('ABCD EFGH IJKL MNOP');
+    expect(document.body.textContent).toContain('Reveal it only where nobody else can see your screen');
+  });
+
+  it('drops an enrolment that is answered after the section was closed', async () => {
+    health(true);
+    let answer: (v: api.InviteResult<typeof enrollment>) => void = () => undefined;
+    vi.spyOn(api, 'startOwnAuthenticator').mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    show(operator(false));
+    const toggle = await screen.findByRole('button', { name: 'Two-factor' });
+    fireEvent.click(toggle);
+    fireEvent.click(panel().getByRole('button', { name: 'Set up authenticator' }));
+    fireEvent.click(toggle);
+    await act(async () => {
+      answer({ ok: true, value: enrollment });
+      await Promise.resolve();
+    });
+    fireEvent.click(toggle);
+    expect(document.body.textContent).not.toContain('ABCD EFGH IJKL MNOP');
+    expect(panel().getByRole('button', { name: 'Set up authenticator' })).toBeTruthy();
   });
 });
 
