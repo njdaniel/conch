@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { ChannelV0 } from '../schema/channel';
 import type { WhoAmIResponseV1 } from '../schema/principal';
+import { keepPlaceOf } from '../api';
 import { authReducer, initialAuth, noticeText, type AuthAction, type AuthState } from './auth';
 import { channelsReducer, defaultChannel, fallbackChannel, initialChannels, type ChannelsState } from './channels';
 import { connectionLabel, connectionReducer, type ConnectionAction, type ConnectionState } from './connection';
 
 const member: WhoAmIResponseV1 = { id: 2, kind: 'human', name: 'ada', role: 'member' };
+const later = '2099-10-23T12:00:00.000Z';
+const optionalOperator: WhoAmIResponseV1 = { id: 1, kind: 'human', name: 'nick', role: 'operator', auth: { scope: 'full', password_set: true, setup_complete: true, expires_at: later } };
+const requiredOperator: WhoAmIResponseV1 = { ...optionalOperator, auth: { scope: 'full', password_set: true, totp_enrolled: true, setup_complete: true, expires_at: later, idle_expires_at: later } };
 const operator: WhoAmIResponseV1 = { id: 1, kind: 'human', name: 'nick', role: 'operator' };
 
 describe('authReducer', () => {
@@ -18,6 +22,11 @@ describe('authReducer', () => {
     { name: 'an operator signed in with a password where operators sign in like members is not warned', from: { phase: 'checking' }, action: { type: 'verified', principal: operator, own: true, asMember: true }, to: { phase: 'signedIn', principal: operator } },
     { name: 'an operator signed in with a password and no idle bound is warned without the server saying so', from: { phase: 'checking' }, action: { type: 'verified', principal: operator, own: true }, to: { phase: 'operatorWarning', principal: operator } },
     { name: 'a pasted operator credential is warned about where operators sign in like members', from: { phase: 'checking' }, action: { type: 'verified', principal: operator, asMember: true }, to: { phase: 'operatorWarning', principal: operator } },
+    { name: 'an operator’s password sign-in on an optional server (a member’s credential) is not warned about', from: { phase: 'checking' }, action: { type: 'verified', principal: optionalOperator, own: true, asMember: true }, to: { phase: 'signedIn', principal: optionalOperator } },
+    { name: 'a pasted credential with the same shape is still warned about', from: { phase: 'checking' }, action: { type: 'verified', principal: optionalOperator }, to: { phase: 'operatorWarning', principal: optionalOperator } },
+    { name: 'an own operator sign-in with no password behind it (a script’s credential) is warned about', from: { phase: 'checking' }, action: { type: 'verified', principal: { ...optionalOperator, auth: { scope: 'full', password_set: false, setup_complete: false } }, own: true }, to: { phase: 'operatorWarning', principal: { ...optionalOperator, auth: { scope: 'full', password_set: false, setup_complete: false } } } },
+    { name: 'a required server’s operator session (the idle bound) is not warned about', from: { phase: 'checking' }, action: { type: 'verified', principal: requiredOperator, own: true }, to: { phase: 'signedIn', principal: requiredOperator } },
+    { name: 'the same sign-in without the server’s word is warned about', from: { phase: 'checking' }, action: { type: 'verified', principal: optionalOperator, own: true }, to: { phase: 'operatorWarning', principal: optionalOperator } },
     { name: 'a restored operator is not warned again', from: { phase: 'restoring' }, action: { type: 'verified', principal: operator }, to: { phase: 'signedIn', principal: operator } },
     { name: 'a restored member signs in', from: { phase: 'restoring' }, action: { type: 'verified', principal: member }, to: { phase: 'signedIn', principal: member } },
     { name: 'a restored operator credential kept to last is warned about', from: { phase: 'restoring' }, action: { type: 'held', principal: operator }, to: { phase: 'operatorWarning', principal: operator } },
@@ -176,5 +185,20 @@ describe('fallbackChannel', () => {
   });
   it('names #general', () => {
     expect(defaultChannel).toBe('general');
+  });
+});
+
+// Where a password sign-in is kept (issue #3161, ADR-012): an operator's is
+// this tab's alone, unless the sign-in is the server's member's credential
+// (asMember, decided once in api.signInWithPassword).
+describe('keepPlaceOf', () => {
+  it.each([
+    { name: 'a member', who: member, asMember: false, place: 'lasting' },
+    { name: 'an operator the server issued as a member’s', who: optionalOperator, asMember: true, place: 'lasting' },
+    { name: 'the same shape without the server’s word (an unreachable /healthz)', who: optionalOperator, asMember: false, place: 'tab' },
+    { name: 'an operator’s code session', who: requiredOperator, asMember: false, place: 'tab' },
+    { name: 'an operator with no auth state', who: operator, asMember: false, place: 'tab' },
+  ])('keeps $name in the $place place', ({ who, asMember, place }) => {
+    expect(keepPlaceOf(who, asMember)).toBe(place);
   });
 });

@@ -21,6 +21,7 @@ import type { TOTPEnrollmentV1 } from './schema/auth';
 import { passwordProblem } from './CreateAccount';
 import { serverLine, waitWords } from './Invite';
 import type { WhoAmIResponseV1 } from './schema/principal';
+import { memberSession } from './state/auth';
 import { typedCode } from './SignIn';
 import { insecureLine } from './transport';
 
@@ -305,6 +306,34 @@ export function PasswordSettings({
         <AuthenticatorSettings enrolled={who.auth?.totp_enrolled === true} held={held} onChanged={onChanged} onUnauthorized={onUnauthorized} />
       ) : null}
     </>
+  );
+}
+
+// ScriptCredentialHint says that an operator's session here is a script's
+// credential: no password or code was checked. It is not said of a
+// member-shaped sign-in on a server whose /healthz says operators_as_members,
+// which is the operator's own (issue #3161); where /healthz cannot be read, or
+// lacks the field, it is said. While the answer is awaited, a member-shaped
+// session says nothing.
+export function ScriptCredentialHint({ who }: { readonly who: WhoAmIResponseV1 }) {
+  const shaped = memberSession(who);
+  const [asMembers, setAsMembers] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!shaped) return;
+    let current = true;
+    void api.serverHealth().then((h) => {
+      if (current) setAsMembers(h?.operatorsAsMembers === true);
+    });
+    return () => {
+      current = false;
+    };
+  }, [shaped]);
+  if (shaped && asMembers !== false) return null;
+  return (
+    <p className="hint">
+      This browser uses a script’s credential, not your sign-in: no password or code was checked, and it does not end after an
+      hour without use. Sign out, and sign in with your name, password and a code.
+    </p>
   );
 }
 
