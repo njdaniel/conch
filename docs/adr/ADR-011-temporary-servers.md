@@ -5,6 +5,7 @@
 - **Decider:** Nick
 - **Proposal:** [#863](https://github.com/njdaniel/conch/issues/863)
 - **Amends:** [ADR-009](ADR-009-guests-and-open-joining.md) item 6, for servers in temporary mode only: an operator signs in to the browser with a password alone. [ADR-010](ADR-010-delegated-administration.md)'s re-authentication for the role route and the owner mark, by the same rule. [docs/deploy.md](../deploy.md)'s rule that an off-site backup is not optional, for those servers only.
+- **Amended 2026-12-18 by [ADR-024](ADR-024-multi-community-instances.md)** (Accepted; building beyond its P1 spike waits on its Decision 1): Temporary mode is instance-wide, and `communities enable` is refused in temporary mode. The text below is unchanged.
 
 ## Context
 

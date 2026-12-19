@@ -296,7 +296,7 @@ The judgments apply to Stoat as a competitor for small groups that can choose a 
 [ctops]: ../design/multi-community/08-benchmarks-ops.md
 [cpv2]: ../design/permissions-v2/03-design.md
 [cdep]: ../deploy.md
-[ctenant]: ../adr/drafts/ADR-024-multi-community-instances.md
+[ctenant]: ../adr/ADR-024-multi-community-instances.md
 [flux]: fluxer-competitive-analysis.md#appendix-a-benchmark-procedure
 [fixtures]: fluxer-benchmarks/pins.json
 [fluxprovision]: fluxer-benchmarks/scripts

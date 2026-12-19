@@ -11,7 +11,7 @@
   - **Not accepted. Nothing here is implemented or authorized.** It needs re-review by both
     reviewers, Nick's decisions (§5) and Nick's acceptance of the ADR.
   - Until then ADR-013's "one server is one community" stands.
-- **ADR text:** [ADR-024 (Proposed)](../adr/drafts/ADR-024-multi-community-instances.md),
+- **ADR text:** [ADR-024 (Accepted)](../adr/ADR-024-multi-community-instances.md),
   in its own PR (#3021).
 - **Facts as of:** `main` at `8019e687`.
 - **Author:** Fable's architect session (Claude Opus 5.5).
