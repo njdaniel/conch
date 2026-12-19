@@ -195,10 +195,6 @@ test('the chosen application is audible and excludes the other application and r
 });
 
 test('the chosen application follows a replacement PipeWire stream', async ({ shared }) => {
-  // Fails today: the share captures one existing stream by its serial and never
-  // follows a new one (#3179, found on Nick's real-device check for alpha.33).
-  // Remove this line when #3179 lands.
-  test.fail();
   test.setTimeout(180_000);
   const { watcher } = shared;
   let application = startApplicationTone(applicationName, applicationHz);
