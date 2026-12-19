@@ -466,9 +466,14 @@ test.describe('screen share with LiveKit', () => {
     try {
       await joinVoice(a, 'Join voice');
       await joinVoice(b, 'Watch only');
+      // Start from Source, as the default (1080p, #3127) is already no larger
+      // than the picture the raise below goes back to.
+      const voice = voiceRegion(a.page);
+      await voice.getByRole('button', { name: 'Voice options' }).click();
+      await voice.getByLabel('Share resolution').selectOption('source');
+      await voice.getByRole('button', { name: 'Voice options' }).click();
       await share(a);
       await watching(b);
-      const voice = voiceRegion(a.page);
       await voice.getByRole('button', { name: 'Voice options' }).click();
       await voice.getByLabel('Share resolution').selectOption('720p');
       await expect(shareView(b.page)).toContainText(/1280×720/, { timeout: 30_000 });
@@ -535,11 +540,11 @@ test.describe('screen share with LiveKit', () => {
       await expect(listedLive(b.page).getByText('LIVE', { exact: true })).toBeVisible({ timeout: 15_000 });
       await expect(listed(b.page).locator('.live-badge')).toHaveCount(1);
 
-      // C may share beside A; the button is enabled and its description
-      // contains only the default quality caution.
+      // C may share beside A; the button is enabled and has no
+      // description (the default has no caution).
       const cShare = voiceRegion(c.page).getByRole('button', { name: 'Share screen' });
       await expect(cShare).toBeEnabled();
-      await expect(cShare).toHaveAccessibleDescription(sourceSixtyNote);
+      await expect(cShare).toHaveAccessibleDescription('');
 
       // A stops; B's view closes, and B is told. A's own note is gone within
       // a few seconds (issue #642, N03).
@@ -722,7 +727,7 @@ test.describe('screen share with LiveKit', () => {
       const alice = voiceRegion(a.page);
       const button = alice.getByRole('button', { name: 'Share screen' });
       await expect(button).toBeEnabled();
-      await expect(button).toHaveAccessibleDescription(sourceSixtyNote);
+      await expect(button).toHaveAccessibleDescription('');
       await expect(a.page.locator('.call-share').filter({ hasText: 'bob · LIVE' })).toBeVisible();
 
       // Alice stops watching herself: nothing is said of bob's share.
@@ -740,7 +745,7 @@ test.describe('screen share with LiveKit', () => {
       await expect(note).toBeVisible({ timeout: 3000 });
       await expect(shareView(a.page)).toHaveCount(0);
       await expect(button).toBeEnabled({ timeout: Math.max(1, stoppedAt + 3000 - Date.now()) });
-      await expect(button).toHaveAccessibleDescription(sourceSixtyNote);
+      await expect(button).toHaveAccessibleDescription('');
       await expect(alice).not.toContainText('One person shares at a time.');
       await expect(note).toHaveCount(0, { timeout: Math.max(1, stoppedAt + 8000 - Date.now()) });
       // Said for a while, not a flash: it went no sooner than it should.
@@ -1182,9 +1187,9 @@ test.describe('screen share with LiveKit', () => {
         const size = b.page.viewportSize();
         if (size === null) throw new Error('no window size');
         const where = `${String(size.width)}×${String(size.height)}, ${what}`;
-        // The default caution describes Share screen without taking space
+        // The default (1080p at 30 fps) has no caution, so Share screen has no description, and nothing takes space
         // from the picture or the conversation.
-        await expect(shareButton, where).toHaveAccessibleDescription(sourceSixtyNote);
+        await expect(shareButton, where).toHaveAccessibleDescription('');
         await expect(visibleCaution, where).toHaveCount(0);
         await expect(async () => {
           const c = await composer.boundingBox();
@@ -1296,10 +1301,11 @@ test.describe('screen share with LiveKit', () => {
           if (d === null) throw new Error(`${where}: no dock`);
           expect(Math.abs(d.y + d.height - height), `${where}: the dock's bottom is at ${String(d.y + d.height)}`).toBeLessThanOrEqual(1);
         }).toPass({ timeout: 5000 });
-        // The strip takes about 53 px of the window, so the picture is smaller than in
-        // the browser case above (CI drew 192 px at 1215x900). 160 px still rejects a
-        // collapsed picture (#1980).
-        expect(await picture(), `${where}: the picture drawn`).toBeGreaterThanOrEqual(160);
+        // The strip takes about 53 px of the window, and the browser's app banner
+        // (kept in voice since #3127; the real desktop app has none) about 44 more,
+        // so the picture is smaller than in the browser case above (CI drew 192 px
+        // at 1215x900 without it). 140 px still rejects a collapsed picture (#1980).
+        expect(await picture(), `${where}: the picture drawn`).toBeGreaterThanOrEqual(140);
       }
       await voiceRegion(a.page).getByRole('button', { name: 'Stop sharing' }).click();
     } finally {

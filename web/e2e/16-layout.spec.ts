@@ -3646,6 +3646,8 @@ test.describe('P3127 the desktop app banner and joining voice', () => {
       await leaveVoice(a);
       await expect(banner).toBeVisible();
       expect(await tops(), 'the banner and columns after leaving').toEqual(before);
+      // The conversation's Search stays reachable through both (27-search).
+      await expect(a.page.getByRole('button', { name: 'Search', exact: true })).toBeVisible();
     } finally {
       await a.close();
     }
