@@ -493,7 +493,7 @@ func setRoleTx(ctx context.Context, tx execer, actor string, actorID, targetID i
 	// renewable sign-ins do not stand (issue #3025, below). Same
 	// transaction as the role write.
 	proofsRes, err := tx.ExecContext(ctx,
-		"UPDATE credentials SET recent_auth_until = NULL WHERE principal_id = ? AND recent_auth_until IS NOT NULL", targetID)
+		clearRecentAuthSQL+" WHERE principal_id = ? AND recent_auth_until IS NOT NULL", targetID)
 	if err != nil {
 		return RoleChangeResult{}, fmt.Errorf("store: set role: clear recent-auth proofs: %w", err)
 	}

@@ -1023,6 +1023,8 @@ export function Lobby({
                 <DmRoute
                   conversationId={directOpen}
                   onClose={closeDirect}
+                  viewerName={name}
+                  viewerAvatar={avatar}
                   viewing={!modalNow && overlays === 0 && (!phone || view === 'chat')}
                 />
               )}

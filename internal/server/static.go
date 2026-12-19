@@ -164,8 +164,8 @@ func (s *Server) webRoutes() []route {
 		return nil
 	}
 	return []route{
-		{pattern: "GET /app/", access: accessExempt, handler: &staticHandler{src: src, csp: webCSPFor(s.cfg.LiveKit.URL)}},
-		{pattern: "GET /{$}", access: accessExempt, handler: http.RedirectHandler("/app/", http.StatusFound)},
+		route{pattern: "GET /app/", access: accessExempt, handler: &staticHandler{src: src, csp: webCSPFor(s.cfg.LiveKit.URL)}}.policy(agentsAllowed, breakGlassRefused),
+		route{pattern: "GET /{$}", access: accessExempt, handler: http.RedirectHandler("/app/", http.StatusFound)}.policy(agentsAllowed, breakGlassRefused),
 	}
 }
 
