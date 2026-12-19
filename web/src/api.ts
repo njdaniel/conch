@@ -59,10 +59,13 @@ import {
   passwordUpdatedResponseV1,
   reauthResponseV1,
   redeemSetupTokenResponseV1,
+  removeTOTPResponseV1,
   totpEnrollmentV1,
   type AuthStateV1,
   type ChangePasswordRequestV1,
   type ConfirmTOTPRequestV1,
+  type RemoveTOTPRequestV1,
+  type RemoveTOTPResponseV1,
   type LoginRequestV1,
   type PasswordUpdatedResponseV1,
   type ReauthRequestV1,
@@ -772,6 +775,9 @@ export interface ServerHealth {
   readonly version: string;
   readonly temporary: boolean;
   readonly downloadPage: boolean;
+  // Operators sign in and stay signed in as members do, so one may turn
+  // two-factor on and off (ADR-012 amendment, issue #3093).
+  readonly operatorsAsMembers: boolean;
 }
 
 // serverHealth reads GET /healthz; null when the server cannot be reached or
@@ -781,9 +787,9 @@ export async function serverHealth(): Promise<ServerHealth | null> {
     const res = await platform.http.health(call('health'));
     const body: unknown = await res.json();
     if (fromServer(health)(body).length > 0) return null;
-    const { version, server_mode: mode, download_page: downloadPage } = body as Health;
+    const { version, server_mode: mode, download_page: downloadPage, operators_as_members: operatorsAsMembers } = body as Health;
     pageVersion ??= version;
-    return { version, temporary: mode === 'temporary', downloadPage: downloadPage === true };
+    return { version, temporary: mode === 'temporary', downloadPage: downloadPage === true, operatorsAsMembers: operatorsAsMembers === true };
   } catch {
     return null;
   }
@@ -1200,6 +1206,30 @@ export async function enrollAuthenticator(): Promise<InviteResult<TOTPEnrollment
 export async function confirmAuthenticator(code: string): Promise<InviteResult<null>> {
   const request: ConfirmTOTPRequestV1 = { code };
   return readDone(await sendSetup(call('totpConfirm'), request));
+}
+
+// startOwnAuthenticator starts an operator's enrolment from a full sign-in
+// (POST /v1/totp/enroll, ADR-012 amendment, issue #3139): a new secret, shown
+// in this answer and never again, kept pending until confirmed. The caller
+// shows it only when asked to, and never while the tab shares.
+export async function startOwnAuthenticator(): Promise<InviteResult<TOTPEnrollmentV1>> {
+  return readSent(await authedSend(call('totpEnroll')), totpEnrollmentV1);
+}
+
+// confirmOwnAuthenticator proves that enrolment with the operator's current
+// password and a code from the app (POST /v1/totp/confirm). The server ends
+// the operator's other sign-ins and keeps this one.
+export async function confirmOwnAuthenticator(password: string, code: string): Promise<InviteResult<null>> {
+  const request: ConfirmTOTPRequestV1 = { code, password };
+  return readDone(await authedSend(call('totpConfirm'), request));
+}
+
+// removeOwnAuthenticator turns the operator's authenticator off (POST
+// /v1/totp/remove) with their current password and a current code, where the
+// server does not require one. It ends their other sign-ins and keeps this one.
+export async function removeOwnAuthenticator(password: string, code: string): Promise<InviteResult<RemoveTOTPResponseV1>> {
+  const request: RemoveTOTPRequestV1 = { password, code };
+  return readSent(await authedSend(call('totpRemove'), request), removeTOTPResponseV1);
 }
 
 // skipAuthenticator ends the setup credential with the authenticator left
