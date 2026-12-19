@@ -613,7 +613,7 @@ func TestTOTPEnrollmentAndConfirm(t *testing.T) {
 			ctx := context.Background()
 			w := newSetupWorld(t, password)
 			id, cred := w.op.ID, w.setup.Credential.ID
-			if _, err := w.s.ConfirmTOTP(ctx, "system", TOTPConfirmation{id, cred, stepCheck(5)}, w.now); !errors.Is(err, ErrTOTPNotEnrolled) {
+			if _, err := w.s.ConfirmTOTP(ctx, "system", TOTPConfirmation{PrincipalID: id, CredentialID: cred, Check: stepCheck(5)}, w.now); !errors.Is(err, ErrTOTPNotEnrolled) {
 				t.Errorf("confirm before enrolling = %v, want ErrTOTPNotEnrolled", err)
 			}
 			if err := w.s.BeginTOTPEnrollment(ctx, id, cred, []byte("first"), w.now); err != nil {
@@ -627,10 +627,10 @@ func TestTOTPEnrollmentAndConfirm(t *testing.T) {
 				seen = sealed
 				return stepCheck(5)(sealed, last)
 			}
-			if _, err := w.s.ConfirmTOTP(ctx, "system", TOTPConfirmation{id, cred, wrongCheck}, w.now); !errors.Is(err, ErrSecondFactorWrong) {
+			if _, err := w.s.ConfirmTOTP(ctx, "system", TOTPConfirmation{PrincipalID: id, CredentialID: cred, Check: wrongCheck}, w.now); !errors.Is(err, ErrSecondFactorWrong) {
 				t.Errorf("a wrong code = %v", err)
 			}
-			res, err := w.s.ConfirmTOTP(ctx, "system", TOTPConfirmation{id, cred, check}, w.now)
+			res, err := w.s.ConfirmTOTP(ctx, "system", TOTPConfirmation{PrincipalID: id, CredentialID: cred, Check: check}, w.now)
 			if err != nil {
 				t.Fatalf("ConfirmTOTP = %v", err)
 			}

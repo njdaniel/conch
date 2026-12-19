@@ -400,6 +400,7 @@ var routeAgentRefusedElsewhere = map[string]routeAgentElsewhere{
 	"POST /v1/reauth":                                            {refusedByHandler, "human_required"},
 	"POST /v1/totp/enroll":                                       {refusedByHandler, "human_required"},
 	"POST /v1/totp/confirm":                                      {refusedByHandler, "human_required"},
+	"POST /v1/totp/remove":                                       {refusedByHandler, "human_required"},
 	"GET /v1/voice/ws":                                           {refusedByHandler, "agents_no_voice"},
 	"DELETE /v1/blocks/{principal_id}":                           {refusedByHandler, "human_required"},
 	"DELETE /v1/channels/{channel}/voice/camera":                 {refusedByHandler, "agents_no_voice"},
@@ -909,6 +910,7 @@ var routeExpectations = map[string]routeExpectation{
 	"POST /v1/setup/redeem": {classExempt, "/v1/setup/redeem", `{}`, 403},
 	"POST /v1/totp/enroll":  {classAuth, "/v1/totp/enroll", "", 403},
 	"POST /v1/totp/confirm": {classAuth, "/v1/totp/confirm", `{}`, 403},
+	"POST /v1/totp/remove":  {classAuth, "/v1/totp/remove", `{}`, 403},
 
 	// Renaming a channel (issues #727, #791): the manager class resolves the
 	// id before the body, so an unknown channel is 404 and changes nothing.

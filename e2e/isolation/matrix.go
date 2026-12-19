@@ -1008,6 +1008,11 @@ func coreMatrixRows() []row {
 			probe: func(*world, subject) probe {
 				return post("/v1/totp/confirm", schema.ConfirmTOTPRequestV1{Code: "123456"})
 			}},
+		{route: "POST /v1/totp/remove", what: "removes a second factor from her own credential (issue #3093)",
+			want: answer{http.StatusForbidden, "forbidden"},
+			probe: func(*world, subject) probe {
+				return post("/v1/totp/remove", schema.RemoveTOTPRequestV1{Password: "a long enough passphrase", Code: "123456"})
+			}},
 	}
 }
 

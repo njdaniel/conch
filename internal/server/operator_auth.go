@@ -208,10 +208,10 @@ func writeSecondFactorRequired(w http.ResponseWriter) {
 }
 
 // setupCaller is the start of the TOTP routes: what passwordCaller checks,
-// then a setup-scoped credential of an operator. On anything else the answer
-// is 403 setup_on_host: an operator's second factor is enrolled only through
-// a setup token made on the host (review F7). It returns what the store knew
-// of the caller.
+// then an operator's setup-scoped credential, or a full sign-in session of
+// theirs where the host does not require the authenticator (its confirmation
+// carries the password). On anything else the answer is 403 setup_on_host. It returns what
+// the store knew of the caller.
 func (s *Server) setupCaller(w http.ResponseWriter, r *http.Request) (store.Principal, int64, store.PasswordSubject, bool) {
 	caller, credID, ok := s.passwordCaller(w, r)
 	if !ok {
@@ -221,7 +221,21 @@ func (s *Server) setupCaller(w http.ResponseWriter, r *http.Request) (store.Prin
 	if !ok {
 		return store.Principal{}, 0, store.PasswordSubject{}, false
 	}
-	if subj.Scope != schema.CredentialScopeSetup || !isOperator(caller) {
+	switch {
+	case !isOperator(caller):
+		writeSetupOnHost(w)
+		return store.Principal{}, 0, store.PasswordSubject{}, false
+	case subj.Scope == schema.CredentialScopeSetup:
+		return caller, credID, subj, true
+	case subj.Scope != schema.CredentialScopeFull || !subj.Session:
+		writeSetupOnHost(w)
+		return store.Principal{}, 0, store.PasswordSubject{}, false
+	case !s.operatorsAsMembers(r.Context()):
+		// A full sign-in session enrols only where the host does not
+		// require the authenticator (ADR-012 amendment "Operators sign in
+		// like members", item 3); its confirmation carries the password,
+		// and the store checks the flag again in the transaction that
+		// writes. Where it is required, setup stays on the host's token.
 		writeSetupOnHost(w)
 		return store.Principal{}, 0, store.PasswordSubject{}, false
 	}
@@ -246,7 +260,9 @@ func writeTOTPKeyMissing(w http.ResponseWriter) {
 		"this server cannot keep a second factor: its TOTP key (CONCHD_TOTP_KEY) is not set or is not the right one")
 }
 
-// handleEnrollTOTP serves POST /v1/totp/enroll, on a setup-scoped credential:
+// handleEnrollTOTP serves POST /v1/totp/enroll, on a setup-scoped credential
+// or, where operators sign in as members do, a full sign-in session
+// (issue #3093; setupCaller):
 // a fresh secret, sealed under the host key and kept pending, and shown in
 // this response and never again. A second enrolment replaces a pending one.
 func (s *Server) handleEnrollTOTP(w http.ResponseWriter, r *http.Request) {
@@ -294,14 +310,18 @@ func (s *Server) handleEnrollTOTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleConfirmTOTP serves POST /v1/totp/confirm, on a setup-scoped
-// credential: a code from the pending secret makes it the operator's second
-// factor. A wrong code counts in the name's window, as every factor's
-// failure does; with a password already set, setup is complete and the setup
-// credential ends.
+// handleConfirmTOTP serves POST /v1/totp/confirm, on the credential the
+// enrolment allows (setupCaller): a code from the pending secret makes it
+// the operator's second factor. A wrong code counts in the name's window,
+// as every factor's failure does. On a setup-scoped credential with a
+// password already set, setup is complete and the setup credential ends.
+// From a full sign-in session (issue #3093) the request carries the
+// operator's current password as well, verified as a password change's is
+// (presentedPassword); the store re-checks it, revokes the operator's other
+// sign-ins, keeps this one and writes the in-app notice.
 func (s *Server) handleConfirmTOTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	caller, credID, _, ok := s.setupCaller(w, r)
+	caller, credID, subj, ok := s.setupCaller(w, r)
 	if !ok {
 		return
 	}
@@ -310,17 +330,34 @@ func (s *Server) handleConfirmTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Validate() != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "the code is malformed")
+		writeError(w, http.StatusBadRequest, "invalid_request", "the code or password is malformed")
 		return
 	}
-	key := names.KeysOf(caller.Name).Folded
-	if limit, ok, retry := s.logins.takeName(key, s.now()); !ok {
-		s.refuseLoginRateLimited(w, r, limit, retry, clientAddr(r, s.cfg.TrustedProxies))
-		return
+	in := store.TOTPConfirmation{PrincipalID: caller.ID, CredentialID: credID, Check: s.totpCheck(caller.ID, req.Code)}
+	var key string
+	if subj.Scope == schema.CredentialScopeFull {
+		switch {
+		case req.Password == "":
+			writeError(w, http.StatusBadRequest, "invalid_request", "enrolling from a sign-in needs your current password in the request")
+			return
+		case subj.Record == "":
+			writePasswordNotSet(w)
+			return
+		}
+		verified, k, ok := s.presentedPassword(w, r, caller, subj, req.Password, passwordFailureViaConfirm)
+		if !ok {
+			return
+		}
+		key = k
+		in.Login = &store.LoginIssue{PrincipalID: caller.ID, AuthGeneration: subj.AuthGeneration, Record: subj.Record, Rehash: verified.rehash}
+	} else {
+		key = names.KeysOf(caller.Name).Folded
+		if limit, ok, retry := s.logins.takeName(key, s.now()); !ok {
+			s.refuseLoginRateLimited(w, r, limit, retry, clientAddr(r, s.cfg.TrustedProxies))
+			return
+		}
 	}
-	res, err := s.store.ConfirmTOTP(ctx, auditActor(ctx), store.TOTPConfirmation{
-		PrincipalID: caller.ID, CredentialID: credID, Check: s.totpCheck(caller.ID, req.Code),
-	}, s.now())
+	res, err := s.store.ConfirmTOTP(ctx, auditActor(ctx), in, s.now())
 	if !errors.Is(err, store.ErrSecondFactorWrong) {
 		// Only a wrong code is a failure; anything else spends nothing.
 		s.logins.nameCancelled(key, s.now())
@@ -337,6 +374,8 @@ func (s *Server) handleConfirmTOTP(w http.ResponseWriter, r *http.Request) {
 		writeTOTPAlreadyEnrolled(w)
 	case errors.Is(err, store.ErrSetupOnHost):
 		writeSetupOnHost(w)
+	case errors.Is(err, store.ErrPasswordRequired):
+		writeError(w, http.StatusBadRequest, "invalid_request", "enrolling from a sign-in needs your current password in the request")
 	case totpUnavailable(err):
 		logTOTPUnavailable(ctx, caller.ID, err)
 		writeTOTPKeyMissing(w)
@@ -350,7 +389,10 @@ func (s *Server) handleConfirmTOTP(w http.ResponseWriter, r *http.Request) {
 		if res.SetupEnded != 0 {
 			s.credentialRevoked(ctx, res.SetupEnded)
 		}
-		slog.InfoContext(ctx, "totp: enrolled", "principal", caller.ID, "setup_complete", res.SetupEnded != 0)
+		for _, id := range res.Revoked {
+			s.credentialRevoked(ctx, id)
+		}
+		slog.InfoContext(ctx, "totp: enrolled", "principal", caller.ID, "setup_complete", res.SetupEnded != 0, "sign_ins_revoked", len(res.Revoked))
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -536,6 +578,16 @@ func (s *Server) recentAuthGate(rule reauthRule, next http.Handler) http.Handler
 			writeUnauthenticated(w)
 			return
 		}
+		// Where password-only is allowed no route of the class asks anyone,
+		// member or operator, for a recent-auth proof (ADR-012 amendment
+		// "Operators sign in like members", issue #3093): authorization
+		// (roles, delegated rights, decider rules) is the handler's, as
+		// ever. A server that requires the authenticator keeps today's
+		// class; one whose settings cannot be read keeps it too.
+		if s.operatorsAsMembers(r.Context()) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		switch rule {
 		case reauthOnOthers:
 			id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -591,6 +643,23 @@ func (s *Server) recentAuthGate(rule reauthRule, next http.Handler) http.Handler
 		}
 		s.denyRecentAuth(w, r, caller)
 	})
+}
+
+// operatorsAsMembers reports whether operators sign in, stay signed in and
+// prove themselves as members do here (issue #3093): password-only is
+// allowed by the configuration and by the flag the store recorded at start.
+// Either saying no, or a store that cannot be read, is no: the stricter
+// rule.
+func (s *Server) operatorsAsMembers(ctx context.Context) bool {
+	if !s.cfg.passwordOnlyAllowed() {
+		return false
+	}
+	_, stored, err := s.store.StoredMode(ctx)
+	if err != nil {
+		slog.ErrorContext(ctx, "auth: read the stored operator TOTP setting failed; asking for a proof", "error", err)
+		return false
+	}
+	return stored
 }
 
 // safeMethod reports whether method is a read: one that changes nothing, and

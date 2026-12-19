@@ -187,7 +187,7 @@ describe('the operation table', () => {
 
   it('marks the routes that take a secret with a working credential', () => {
     const secret = entries.filter(([, entry]) => entry.secret === true).map(([id]) => id).sort();
-    expect(secret).toEqual(['changePassword', 'reauth', 'setPassword', 'totpConfirm']);
+    expect(secret).toEqual(['changePassword', 'reauth', 'setPassword', 'totpConfirm', 'totpRemove']);
   });
 
   it('opens its sockets by ticket on GET routes', () => {

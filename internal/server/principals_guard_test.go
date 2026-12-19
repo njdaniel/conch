@@ -206,7 +206,7 @@ var principalReads = []principalRead{
 	{"store/members.go", "Store.ManagesChannel", 1, readGated},
 	{"store/members.go", "Store.RemoveChannelMember", 1, readGated},
 	{"store/members.go", "channelMemberTx", 1, readGated},
-	{"store/mode.go", "Store.StartModeWithKeepSignIn", 1, readOwnOrInternal},
+	{"store/mode.go", "operatorsWithoutAuthenticatorTx", 1, readOwnOrInternal},
 	{"store/mode.go", "endPasswordOnlyTx", 1, readOwnOrInternal},
 	{"store/operator_auth.go", "Store.CompleteTOTPLogin", 1, readOwnOrInternal},
 	{"store/operator_auth.go", "Store.PendingLoginOf", 1, readOwnOrInternal},

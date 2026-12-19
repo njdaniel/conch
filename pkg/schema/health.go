@@ -8,7 +8,8 @@ import (
 // Health is the response body of GET /healthz. It reports the running server
 // version and whether the backing store is reachable. It is an operational
 // wire shape, not a versioned payload schema, so it carries no version field
-// of its own and is not pinned by a golden fixture.
+// of its own; health-v1.json and health-v1-operators-as-members.json pin
+// its two shapes of operators_as_members.
 type Health struct {
 	// Status is "ok" when every dependency of the core is healthy, otherwise
 	// "degraded".
@@ -36,6 +37,14 @@ type Health struct {
 	// GET /v1/join says it, for a client that reads /healthz before
 	// anyone signs in. Omitted when off and by older servers.
 	Passkeys bool `json:"passkeys,omitempty"`
+	// OperatorsAsMembers says operators sign in and stay signed in as
+	// members do (ADR-012 amendment "Operators sign in like members",
+	// issue #3093): true on a server whose host does not require an
+	// operator's authenticator, so a client can choose its sign-in flow
+	// before anyone signs in. Omitted where the host sets
+	// CONCHD_OPERATOR_TOTP=required, and by older servers, which both
+	// mean today's operator rules. Additive.
+	OperatorsAsMembers bool `json:"operators_as_members,omitempty"`
 }
 
 // Validate reports whether h is a well-formed health response: server_mode,

@@ -512,6 +512,10 @@ func (s *Server) routeTable() []route {
 		rt("POST /v1/setup/redeem", accessExempt, hf(s.handleRedeemSetupToken)).policy(agentsAllowed, breakGlassRefused),
 		rt("POST /v1/totp/enroll", accessAuthenticated, hf(s.handleEnrollTOTP)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
 		rt("POST /v1/totp/confirm", accessAuthenticated, hf(s.handleConfirmTOTP)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
+		// Turning one's own authenticator off (issue #3093): the password and
+		// a current code in the request; refused where the host requires it.
+		// passwordCaller refuses an agent with human_required.
+		rt("POST /v1/totp/remove", accessAuthenticated, hf(s.handleRemoveTOTP)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
 	}
 }
 
