@@ -12,7 +12,11 @@
 // for the activation in force, on by default with protected storage. It is never
 // stored. Unchecked, a member's sign-in lasts until the app closes, and any
 // older entry of that profile is deleted. An operator's is kept only with an
-// explicit choice, protected storage and server confirmation (ADR-012).
+// explicit choice, protected storage and server confirmation (ADR-012), on a
+// server that requires an operator's authenticator. Where /healthz says
+// operators_as_members (issue #3128, ADR-012 amendment "Operators sign in
+// like members"), an operator's sign-in that is not a kept one is a member's
+// here in every way: the same choice, storage, restore and badge poll.
 //
 // A saved entry that is deleted or written over (issue #2993) is read once
 // more first, in the profile's vault turn, and the credential in it is
@@ -438,6 +442,10 @@ export class ProfilesService {
   // write that is slow or fails never keeps a credential eligible.
   readonly #members = new Set<string>();
   readonly #roleKnown = new Set<string>();
+  // badgeAsMembers: for the profiles whose release the badge poll checked,
+  // whether that /healthz said operators sign in as members (issue #3128).
+  // Cleared with badgeChecked, so it is asked again with it.
+  readonly #badgeAsMembers = new Map<string, boolean>();
   // markerTries: the gate whoami calls this run that settled nothing (no
   // usable answer, or dropped) for a profile eligible only by its marker; at
   // MARKER_GATE_TRIES it waits to be opened.
@@ -1083,6 +1091,47 @@ export class ProfilesService {
     return this.#verdict !== null && permits(this.#verdict.state);
   }
 
+  // operatorsAsMembers: whether the active window's server said, at its
+  // latest /healthz, that operators sign in and stay signed in as members do
+  // (issue #3128). False with no answer and from a server older than the
+  // field: today's operator rules then apply.
+  operatorsAsMembers(): boolean {
+    return this.#verdict?.operatorsAsMembers === true;
+  }
+
+  // classed is the account main treats a sign-in as (issue #3128; the web's
+  // asMemberSession, issue #3161): an operator's credential is a member's
+  // (lasting, no operator mark), kept, restored and polled exactly as a
+  // member's is, only when both hold: it has a member's sign-in's shape
+  // (memberShaped, which a sign-in step other than the operator's own
+  // password sign-in never carries) and the server's /healthz said
+  // operators_as_members. Either missing, an unreachable /healthz included,
+  // the account is unchanged and today's operator rules apply. A kept
+  // operator sign-in, made under the old rules before an upgrade, has an idle
+  // bound, so it stays what it is and restores until it expires.
+  #classed(account: Account, asMembers: boolean): Account {
+    if (!asMembers || account.guest || account.operator === undefined || account.memberShaped !== true) return account;
+    return { id: account.id, name: account.name, lasting: true, guest: false };
+  }
+
+  // operatorsAsMembersNow asks the active window's server /healthz again, at
+  // an operator's own password sign-in (issue #3128): what it says now, with
+  // the window's verdict, decides whether the sign-in may reach the keyring.
+  // No answer, an answer without the field or a window left meanwhile is no.
+  async operatorsAsMembersNow(): Promise<boolean> {
+    const current = this.#switcher.current;
+    const id = current?.profileId;
+    if (current === null || id == null) return false;
+    const profile = this.#deps.store.get(id);
+    if (profile === undefined) return false;
+    const asked = await within(
+      this.#deps.readHealth(profile.origin).catch((): HealthResult => ({ kind: 'unreachable' })),
+      this.#deps.healthBoundMs ?? HEALTH_BOUND_MS,
+    );
+    if (this.#switcher.current !== current || !asked.done) return false;
+    return judge(this.#deps.compat, asked.value).operatorsAsMembers;
+  }
+
   async operatorKeepAvailable(): Promise<boolean> {
     const current = this.#switcher.current;
     if (current?.profileId == null || this.#storage.kind !== 'protected') return false;
@@ -1118,7 +1167,9 @@ export class ProfilesService {
       this.#deps.log('conch-desktop: a saved sign-in could not be checked with the server, so it was not used yet', { ring: true });
       return null;
     }
-    const account = checked.value.kind === 'account' ? checked.value.account : null;
+    // The window's own verdict: every caller asked /healthz for this
+    // activation before the vault was read.
+    const account = checked.value.kind === 'account' ? this.#classed(checked.value.account, this.operatorsAsMembers()) : null;
     const bound = profile.principal;
     const matches = bound !== null && account?.id === bound.id;
     if (account === null) {
@@ -1335,6 +1386,7 @@ export class ProfilesService {
   // the one in force, or is removed. A poll still out applies nothing.
   #forgetBadge(id: string): void {
     this.#badgeChecked.delete(id);
+    this.#badgeAsMembers.delete(id);
     this.#badgeBarred.delete(id);
     this.#badgeEnded.delete(id);
     this.#badgeEpoch.set(id, (this.#badgeEpoch.get(id) ?? 0) + 1);
@@ -1373,7 +1425,9 @@ export class ProfilesService {
         this.#badgeBarred.add(id);
         return { kind: 'ineligible' };
       }
+      this.#badgeAsMembers.set(id, verdict.operatorsAsMembers);
     }
+    const asMembers = this.#badgeAsMembers.get(id) === true;
     const token = await this.#badgeToken(profile, still);
     if (token === null || !still()) return { kind: 'ineligible' };
     // Whether only the marker from an earlier run makes this a target: such
@@ -1400,7 +1454,7 @@ export class ProfilesService {
       // recorded even when the poll was aborted meanwhile (#3077's review),
       // unless the profile has been put in force since: its activation
       // settles it then.
-      const answered = who.done && who.value.kind === 'account' ? who.value.account : null;
+      const answered = who.done && who.value.kind === 'account' ? this.#classed(who.value.account, asMembers) : null;
       if (answered !== null && notMember(answered) && (this.#badgeEpoch.get(id) ?? 0) === epoch && this.#deps.store.get(id) !== undefined) flip(answered);
       else unsettled();
       return { kind: 'ineligible' };
@@ -1410,7 +1464,7 @@ export class ProfilesService {
       return { kind: 'unreachable' };
     }
     if (who.value.kind === 'rejected') return this.#badgeSignInEnded(id);
-    const account = who.value.account;
+    const account = this.#classed(who.value.account, asMembers);
     if (notMember(account)) return flip(account);
     // A member's, of this account, at this profile's own origin: what the
     // marker records (issue #3041), and from now on known this run.
@@ -1453,6 +1507,7 @@ export class ProfilesService {
     this.#unkept.delete(id);
     void this.#markSignIn(id, null);
     this.#badgeChecked.delete(id);
+    this.#badgeAsMembers.delete(id);
     this.#badgeEnded.add(id);
     this.#noneKept.add(id);
     this.#signedOut.add(id);
@@ -1488,7 +1543,7 @@ export class ProfilesService {
   #setVerdict(verdict: Verdict | null): void {
     const before = this.#verdict;
     this.#verdict = verdict;
-    if (before?.state !== verdict?.state || before?.server !== verdict?.server) this.#deps.onCompatChange?.();
+    if (before?.state !== verdict?.state || before?.server !== verdict?.server || before?.operatorsAsMembers !== verdict?.operatorsAsMembers) this.#deps.onCompatChange?.();
   }
 
   #setNotice(notice: ProfileNotice | null): void {
@@ -1543,6 +1598,7 @@ export class ProfilesService {
       keep: this.#keepsSignIn(),
       declined: this.#declinedNow(),
       keepHelp: keepHelpFor(platform),
+      operatorsAsMembers: this.operatorsAsMembers(),
       recovery: store.corrupt,
       notice: this.#noticeFor(active),
       compat: this.#compatView(),
@@ -2169,12 +2225,26 @@ export class ProfilesService {
   // sign-in (expected omitted: a pasted one comes with it), is ended at the
   // origin of the window it was made in, as #endLeftOperator ends one;
   // never one kept, held or not minted by this run.
-  async signedIn(account: Account, expected?: string | null, operatorKeep?: OperatorKeep, madeIn?: Activation | null): Promise<SignedInResult> {
+  //
+  // minted, when given, is the credential the sign-in put in force, read
+  // before main asked /healthz (ipc.ts bound): if another is in force now (a
+  // pasted one put in during the wait), this answer is not about it, and
+  // nothing changes (security review of #3128).
+  async signedIn(signedInAs: Account, expected?: string | null, operatorKeep?: OperatorKeep, madeIn?: Activation | null, minted?: string | null): Promise<SignedInResult> {
     const { store } = this.#deps;
     const current = this.#switcher.current;
     const made = madeIn === undefined ? current : madeIn;
     if (expected === undefined && made !== null) this.#endLeftLive(made);
     if (madeIn !== undefined && madeIn !== current) return true;
+    if (minted !== undefined && current?.token() !== minted) return true;
+    // Read now, while the window it was made in is in force: on a server
+    // that said operators_as_members, an operator's sign-in is a member's
+    // (issue #3128), and the operator keep choice means nothing there. A
+    // window left before the sign-in is recorded still ends an operator's
+    // credential as before (#endLeftOperator is given what the server said).
+    // A pasted credential (expected given) never counts as an operator's own
+    // sign-in, whatever its shape (issue #3161).
+    const account = expected === undefined ? this.#classed(signedInAs, this.operatorsAsMembers()) : signedInAs;
     if (current === null || current.profileId === null) return false;
     const id = current.profileId;
     const signedInWith = expected === undefined ? current.token() : expected;
@@ -2208,14 +2278,14 @@ export class ProfilesService {
     // A completed sign-in from a window already left must not change the
     // notice of the window now in force.
     if (this.#switcher.current !== current) {
-      this.#endLeftOperator(account, current, signedInWith);
+      this.#endLeftOperator(signedInAs, current, signedInWith);
       return true;
     }
     const token = current.token();
     // The window may have moved on while the store was written, or another
     // credential been put in force in it.
     if (token === null || token !== signedInWith || this.#switcher.current !== current) {
-      this.#endLeftOperator(account, current, signedInWith);
+      this.#endLeftOperator(signedInAs, current, signedInWith);
       return true;
     }
     if (!account.lasting) {
