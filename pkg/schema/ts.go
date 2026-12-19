@@ -718,7 +718,14 @@ var TSTypes = []TSType{
 	{Value: RateLimit{}},
 	{Value: AgentManifestV1{}, Family: "agent-manifest-v1", Schema: AgentManifestSchemaV1},
 	{Value: PutAgentManifestRequestV1{}, Family: "put-agent-manifest-request-v1"},
+	// Agent sponsors and the grant ceiling (Permissions V2 B5, issue #3146):
+	// a grant the ceiling suspends, which the manifest answer below lists,
+	// and after it the owner's reassignment body. ChannelMemberV1,
+	// PrincipalAdminV1 and AccountNoticeV1 above carry the phase's other
+	// additive fields and values.
+	{Value: SuspendedGrantV1{}, Family: "suspended-grant-v1"},
 	{Value: GetAgentManifestResponseV1{}, Family: "get-agent-manifest-response-v1"},
+	{Value: PutAgentSponsorRequestV1{}, Family: "put-agent-sponsor-request-v1"},
 
 	// Phone push and notification preferences (issue #1712,
 	// docs/design/mobile-notifications.md §9.1): the wake, a credential's
@@ -972,6 +979,12 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	// Member link requests (member_link_request.go, issue #2949): a later
 	// state of a request, which the page shows by its value.
 	"MemberLinkRequestState": TSTolerant,
+	// Agent sponsors and the grant ceiling (channel_member.go,
+	// agent_sponsor.go; Permissions V2 B5, issue #3146): a later way a
+	// membership is made, and a later reason a grant is suspended, each of
+	// which the page shows by name. The page decides nothing by either.
+	"ChannelMembershipVia": TSTolerant,
+	"SuspendedGrantReason": TSTolerant,
 	// AI administrators (admin_action.go, issue #1326): a later catalog row,
 	// and a later kind of thing one acts on, which the page shows by name.
 	"AdminAction":     TSTolerant,

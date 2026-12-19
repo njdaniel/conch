@@ -42,12 +42,32 @@ const (
 
 	// AccountNoticeKindPasswordResetWithRecoveryCode records self-service recovery.
 	AccountNoticeKindPasswordResetWithRecoveryCode AccountNoticeKind = "password_reset_with_recovery_code"
+
+	// The two agent notices (Permissions V2 B5, issue #3146;
+	// docs/design/permissions-v2/03-design.md §5.3 items 1 and 2). Like a
+	// recovery request's, each alerts someone to a thing that waits for
+	// them and names nobody: ByName is empty. Which agent, and why, are on
+	// the surfaces that person already reads: the principal list, the
+	// agent's manifest answer and the audit log.
+
+	// AccountNoticeKindAgentPausedSponsorLost tells an owner that an agent
+	// was paused (disabled) because its sponsor was disabled, removed or
+	// demoted: the owner reassigns the agent or retires it. Written to
+	// every enabled owner. The audit log records the pause under the same
+	// name (AuditActionAgentPausedSponsorLost).
+	AccountNoticeKindAgentPausedSponsorLost AccountNoticeKind = "agent_paused_sponsor_lost"
+	// AccountNoticeKindAgentGrantsOverCeiling tells every enabled owner,
+	// and the agent's sponsor, that some of an agent's grants are above the
+	// sponsor's ceiling and are suspended (SuspendedGrantV1). The agent is
+	// not paused: its other grants keep working.
+	AccountNoticeKindAgentGrantsOverCeiling AccountNoticeKind = "agent_grants_over_ceiling"
 )
 
 // Valid reports whether k is a recognized kind.
 func (k AccountNoticeKind) Valid() bool {
 	switch k {
-	case AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested, AccountNoticeKindPasswordResetWithRecoveryCode:
+	case AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested, AccountNoticeKindPasswordResetWithRecoveryCode,
+		AccountNoticeKindAgentPausedSponsorLost, AccountNoticeKindAgentGrantsOverCeiling:
 		return true
 	default:
 		return false
@@ -57,9 +77,10 @@ func (k AccountNoticeKind) Valid() bool {
 // AccountNoticeV1 is one notice of the caller's own. ID is what
 // DELETE /v1/notices/mine/{id} dismisses. ByName is the name the principal
 // who made the link had when the notice was written (empty for a recovery
-// request notice). At is when the password was set, the kept sign-in was
-// made or the recovery request arrived. DeviceName is present for a kept
-// sign-in notice.
+// request notice and for the two agent notices). At is when the password was
+// set, the kept sign-in was made, the recovery request arrived, the agent was
+// paused or its grants went over the ceiling. DeviceName is present for a
+// kept sign-in notice.
 type AccountNoticeV1 struct {
 	ID         int64             `json:"id"`
 	Kind       AccountNoticeKind `json:"kind"`
