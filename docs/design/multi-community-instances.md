@@ -12,7 +12,7 @@
   - **This design follows ADR-024, accepted 2026-12-18.** Nothing here is implemented yet.
     Building beyond the P1 spike still waits on ADR-024's Decision 1.
   - Until then ADR-013's "one server is one community" stands.
-- **ADR text:** [ADR-024 (Proposed)](../adr/drafts/ADR-024-multi-community-instances.md),
+- **ADR text:** [ADR-024 (Accepted)](../adr/ADR-024-multi-community-instances.md),
   in its own PR (#3021).
 - **Facts as of:** `main` at `8019e687`.
 - **Author:** Fable's architect session (Claude Opus 5.5).

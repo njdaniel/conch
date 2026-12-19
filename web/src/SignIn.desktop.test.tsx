@@ -77,8 +77,10 @@ describe('Keep me signed in on this computer', () => {
     expect(form).not.toBeNull();
     expect(within(form as HTMLFormElement).getByRole('checkbox', { name: 'Keep me signed in on this computer' })).toBe(box);
     expect((await status()).textContent).toContain('Your sign-in will be kept in the system keyring.');
-    // The operator rule is said before the sign-in, not only after it.
-    expect((await status()).textContent).toContain('An authenticator app is required.');
+    // The operator rule is said before the sign-in, not only after it, and
+    // does not claim everyone needs an authenticator.
+    expect((await status()).textContent).toContain('Operators choose this on the code step, if the server asks for one.');
+    expect((await status()).textContent).not.toContain('authenticator app is required');
     expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
     expect(screen.queryByText(/password manager/i)).toBeNull();
   });
