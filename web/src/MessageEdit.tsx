@@ -3,7 +3,7 @@
 // and the author's Earlier versions. The server is the authority on every
 // one of these: the page hiding Edit is a convenience, and each refusal has
 // its own line.
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import * as api from './api';
 import { archivedLine, channelArchived } from './archived';
 import { Linkified } from './Linkified';
@@ -305,6 +305,7 @@ export function MessageEditor({
   readonly discard?: { readonly onDiscard: () => void; readonly onKeep: () => void } | undefined;
 }): ReactNode {
   const box = useRef<HTMLTextAreaElement>(null);
+  const editor = useRef<HTMLDivElement>(null);
   const discardButton = useRef<HTMLButtonElement>(null);
   const [saving, setSaving] = useState(false);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
@@ -330,6 +331,16 @@ export function MessageEditor({
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
   }, [focusRequest]);
+
+  // The editor is taller than the text it replaced, and Save and Cancel are
+  // below the box: bring the whole editor into view (issue #3123), before the
+  // log's observer reads the growth as the reader having fallen behind. When
+  // the box grows with a longer text the same applies.
+  const lines = Math.min(8, Math.max(2, text.split('\n').length));
+  useLayoutEffect(() => {
+    const el = editor.current;
+    if (el !== null && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
+  }, [focusRequest, lines]);
 
   // A rate refusal showing when the tenth edit becomes known is the limit.
   const finalNow = useRef(onFinal);
@@ -401,12 +412,12 @@ export function MessageEditor({
   }
 
   return (
-    <div className="message-editor">
+    <div className="message-editor" ref={editor}>
       <textarea
         ref={box}
         aria-label={label}
         aria-describedby={refusal === null ? hint : `${hint} ${error}`}
-        rows={Math.min(8, Math.max(2, text.split('\n').length))}
+        rows={lines}
         value={text}
         readOnly={saving}
         onChange={(event) => {
