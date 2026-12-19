@@ -79,9 +79,9 @@ for (const [size, options] of phones) {
     expect((await call(world, phoneToken, 'GET', '/v1/whoami')).status).toBe(200);
 
     // This browser's own: the sign-out's question, then signed out.
-    await here.getByRole('button', { name: 'End this sign-in' }).tap();
+    await here.getByRole('button', { name: 'Sign out here' }).tap();
     const asked = page.getByRole('group', { name: /^End the sign-in / });
-    await expect(asked).toContainText(`End the sign-in “${phoneLabel} (This browser)”?`);
+    await expect(asked).toContainText(`End the sign-in “${phoneLabel} (This device)”?`);
     await expect(asked).toContainText('you will need a new link from an operator');
     await expectFitsDrawer(asked.locator('p'));
     await asked.getByRole('button', { name: 'Yes, sign out', exact: true }).tap();
