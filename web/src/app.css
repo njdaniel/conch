@@ -9934,6 +9934,8 @@ button.reaction-chip[aria-disabled="true"] {
   .dm-row .dm-open { border-left: 0; }
   .dm-row button, .dm-header button { min-height: 2.75rem; min-width: 2.75rem; }
   .dm-header .avatar { display: none; }
+  /* One row with a 44 px control: the padding is tight (issue #3126). */
+  .dm-header { padding-block: var(--s1); }
   /* Keep the gap below the conversation header outside the scroller. */
   .dm-log { margin-block-start: var(--s2); }
   /* Keep the author in view when the scrollport starts partway through a
@@ -10220,16 +10222,10 @@ button.reaction-chip[aria-disabled="true"] {
 /* A phone message row is one compact layout for every kind (issue #3126):
    the header is one text line whether or not its name opens a card, so a
    normal, an edited and a removed row start their body at the same offset.
-   The name keeps a 44 px target through its pseudo-element, not its height. */
+   The name keeps its full 44 px target; negative block margins hand back the
+   height it adds beyond the text line. */
 @media (max-width: 699px) {
   .message > .msg-head .profile-card-name {
-    position: relative;
-    min-height: 0;
-  }
-
-  .message > .msg-head .profile-card-name::after {
-    content: '';
-    position: absolute;
-    inset: -0.85rem -0.25rem;
+    margin-block: -0.75rem;
   }
 }
