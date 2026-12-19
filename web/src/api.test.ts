@@ -583,6 +583,35 @@ describe('where the credential is kept', () => {
     expect(calls.at(-1)?.auth).toBe(`Bearer ${operatorToken}`);
   });
 
+  // Issue #3161: the member shape (a full-scope credential of an account with
+  // a password, an expiry and no idle bound) is a script's credential's shape
+  // too, so it is kept to last only where /healthz says operators_as_members.
+  describe('an operator credential of a member’s shape in the lasting place', () => {
+    const shaped = { ...operator, auth: { scope: 'full', password_set: true, setup_complete: true, expires_at: '2099-10-23T12:00:00.000Z' } };
+    const answer = (healthz: () => Response) => (c: Call) => (c.path.endsWith('/healthz') ? healthz() : c.auth === `Bearer ${operatorToken}` ? json(shaped) : json({}, 401));
+
+    it('is kept, with no warning, when /healthz says operators_as_members', async () => {
+      window.localStorage.setItem(key, operatorToken);
+      serve(answer(() => json({ status: 'ok', version: 'v1', db: 'ok', voice: 'not_configured', operators_as_members: true })));
+      expect(await restore()).toEqual({ ok: true, value: { principal: shaped, warn: false } });
+      expect(window.localStorage.getItem(key)).toBe(operatorToken);
+    });
+
+    it.each([
+      { name: 'the field is absent (a required server)', healthz: () => json({ status: 'ok', version: 'v1', db: 'ok', voice: 'not_configured' }) },
+      { name: 'the field is false', healthz: () => json({ status: 'ok', version: 'v1', db: 'ok', voice: 'not_configured', operators_as_members: false }) },
+      { name: '/healthz cannot be reached', healthz: (): Response => { throw new TypeError('Failed to fetch'); } },
+      { name: '/healthz answers something that is not a health document', healthz: () => json({ nothing: true }, 500) },
+    ])('is taken out and held for the warning when $name', async ({ healthz }) => {
+      window.localStorage.setItem(key, operatorToken);
+      serve(answer(healthz));
+      expect(await restore()).toEqual({ ok: true, value: { principal: shaped, warn: true } });
+      expect(window.localStorage.getItem(key)).toBeNull();
+      expect(continueAsOperator()).toBe(true);
+      expect(window.sessionStorage.getItem(key)).toBe(operatorToken);
+    });
+  });
+
   it('signs out from the warning after a restore with nothing kept', async () => {
     window.localStorage.setItem(key, operatorToken);
     const calls = serve(whoami);

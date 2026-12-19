@@ -186,15 +186,15 @@ export function operatorSession(who: WhoAmIResponseV1): boolean {
   return who.role === 'operator' && who.auth?.idle_expires_at !== undefined;
 }
 
-// memberSession says whether whoami describes an operator's sign-in that came
-// from a password alone and holds a member's credential (ADR-012 amendment,
-// issue #3093): a full-scope sign-in of an account with a password, with no
-// idle bound. Only a server that does not require an authenticator issues it
-// (a required one asks for a code, whose session has the bound), and it is the
-// operator's own sign-in only when the page made it, which the caller says
-// (verified's own): a pasted credential never is (issue #3161). Settings,
-// which cannot know how a stored session began, takes this shape as the
-// sign-in's and drops its script's-credential hint.
+// memberSession says whether whoami has the shape of an operator's sign-in
+// that holds a member's credential (ADR-012 amendment, issue #3093): a
+// full-scope credential of an account with a password, an expiry and no idle
+// bound. The shape alone does not make it one: a script's credential with an
+// expiry has it too, and a required server never issues it. So a stored
+// credential is taken as the page's own only when /healthz also says
+// operators_as_members (restore, and the Settings hint); a sign-in the page
+// has just made (verified's own, and keepPlaceOf) is the server's answer to
+// the password, which a required server refuses without a code (issue #3161).
 export function memberSession(who: WhoAmIResponseV1): boolean {
   return who.role === 'operator' && who.auth?.scope === 'full' && who.auth.password_set && who.auth.idle_expires_at === undefined && who.auth.expires_at !== undefined;
 }

@@ -872,9 +872,12 @@ export interface Restored {
 
 // restore checks the credential left by an earlier load: this tab's own, else
 // the lasting one, and signs in with it. A 401 drops it. An operator's found
-// in the lasting place, but for a member-shaped sign-in's (memberSession), is
-// never kept there: it is taken out and held back for
-// the operator warning, as signIn holds one.
+// in the lasting place is never kept there: it is taken out and held back for
+// the operator warning, as signIn holds one. The one exception is a
+// member-shaped sign-in (memberSession) on a server whose /healthz says
+// operators_as_members: the shape alone is not enough, because a script's
+// credential with an expiry has it too (issue #3161). A /healthz that cannot
+// be reached, or that lacks the field, leaves the warning.
 export async function restore(): Promise<ApiResult<Restored>> {
   pending = null;
   pin(null);
@@ -887,7 +890,7 @@ export async function restore(): Promise<ApiResult<Restored>> {
     else unchecked = held;
     return result;
   }
-  if (held.place === 'lasting' && result.value.role === 'operator' && !memberSession(result.value)) {
+  if (held.place === 'lasting' && result.value.role === 'operator' && !(memberSession(result.value) && (await serverHealth())?.operatorsAsMembers === true)) {
     platform.credentials.drop(held);
     // A member made an operator keeps the sign-in, and its registration: but
     // it is no longer a lasting one, which is the only kind push is offered.

@@ -43,9 +43,9 @@ import { canDo, memberLine } from './admin/permissions';
 import { ManifestReads } from './admin/AIAdminCard';
 import { useManifestReadControl } from './admin/manifestReads';
 import { Reauth } from './Reauth';
-import { PasswordSettings } from './Settings';
+import { PasswordSettings, ScriptCredentialHint } from './Settings';
 import { Setup } from './Setup';
-import { authReducer, initialAuth, keptAcross, memberSession, operatorSession } from './state/auth';
+import { authReducer, initialAuth, keptAcross, operatorSession } from './state/auth';
 import { channelsReducer, initialChannels, type ChannelsAction } from './state/channels';
 import { connectionReducer, publishConnection } from './state/connection';
 import { ComposerAttachmentProvider, whisperNotice, type ComposerAttachmentContextValue } from './Composer';
@@ -2105,12 +2105,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               {auth.principal.kind === 'human' && visit === null ? (
                 <>
                   <BlockedPeople />
-                  {auth.principal.role === 'operator' && !operatorSession(auth.principal) && !memberSession(auth.principal) ? (
-                    <p className="hint">
-                      This browser uses a script’s credential, not your sign-in: no password or code was checked, and it does
-                      not end after an hour without use. Sign out, and sign in with your name, password and a code.
-                    </p>
-                  ) : null}
+                  {auth.principal.role === 'operator' && !operatorSession(auth.principal) ? <ScriptCredentialHint who={auth.principal} /> : null}
                   <AccountNotices state={{
                     ...accountNotices,
                     notices: auth.principal.auth === undefined
