@@ -20,7 +20,7 @@ This pre-release changes how operators sign in and adds more for people who use 
 
 **Back up each server before upgrading from alpha.32.** Migrations 75–77 apply automatically at startup: they add member link requests (#2949), the format of an incoming hook (#3036) and when an unlock was made (#3100).
 
-**Promotion ends a member's renewable sign-ins.** Making a member an operator or owner now revokes their renewable sign-ins (from a password, an invite, a sign-in link or a device link) in the same step (#3025); they sign in again.
+**Promotion ends a member's renewable sign-ins.** Making a member an operator or owner now revokes their renewable sign-ins (from a password, an invite, a sign-in link or a device link) in the same step (#3025); they sign in again. This covers promotions made from alpha.33 on. On a server that stays `required`, sign-ins of a member promoted before the upgrade are not swept: use **Sign out everywhere** on each operator promoted before alpha.33 (#3051).
 
 **Upgrade the desktop app with the server.** A packaged desktop accepts only the server release it was built for. This is the first release the alpha.32 desktop app can tell you about: it shows "Conch X is available" and opens the release page, and you still download and verify the file by hand.
 
