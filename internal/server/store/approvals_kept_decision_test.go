@@ -60,9 +60,9 @@ func TestKeptSignInDecisionNeedsRecentAuth(t *testing.T) {
 			}
 			switch tt.proof {
 			case standingProof:
-				err = setRecentAuthTx(ctx, f.s.db, cred.ID, now.Add(schema.RecentAuthLifetimeSeconds*time.Second))
+				err = setRecentAuthTx(ctx, f.s.db, cred.ID, now)
 			case expiredProof:
-				err = setRecentAuthTx(ctx, f.s.db, cred.ID, now.Add(-time.Second))
+				err = setRecentAuthTx(ctx, f.s.db, cred.ID, now.Add(-schema.RecentAuthLifetimeSeconds*time.Second-time.Second))
 			}
 			if err != nil {
 				t.Fatal(err)

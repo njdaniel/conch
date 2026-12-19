@@ -596,8 +596,10 @@ var recentAuthRoutes = map[string]reauthRule{
 	// A member link makes principals; an operator's has no allowance and may
 	// never expire. A member's links are not in the class. An operator's
 	// limited link (issue #2830: expiring within 30 days, at most 10 uses, no
-	// landing channels, within the member allowance) needs no proof either:
-	// the handler decides on the decoded body and refuses anything else.
+	// landing channels, within the member allowance) needs no proof either
+	// from an ordinary session: the handler decides on the decoded body and
+	// refuses anything else. From a kept sign-in every operator member link
+	// needs one (ADR-012 step-up amendment, item 1; recentAuthGate).
 	// POST /v1/invites makes nothing for anyone (issue #1134), so it is not
 	// in the class.
 	"POST /v2/invites": reauthOperatorsUnlessLimited,
@@ -613,6 +615,8 @@ var recentAuthRoutes = map[string]reauthRule{
 	"PUT /v1/permissions/setup": reauthAlways,
 	// The audit export names every member and private channel: a holder of
 	// read_audit_log who is not an owner proves itself first; an owner, who
-	// read it before ADR-014 without one, still does not.
+	// read it before ADR-014 without one, still does not on an ordinary
+	// session, but does on a kept sign-in (ADR-012 step-up amendment, item
+	// 2; recentAuthGate).
 	"GET /v1/audit": reauthNonOwners,
 }
