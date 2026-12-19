@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ChannelV0 } from '../schema/channel';
 import type { WhoAmIResponseV1 } from '../schema/principal';
+import { keepPlaceOf } from '../api';
 import { authReducer, initialAuth, noticeText, type AuthAction, type AuthState } from './auth';
 import { channelsReducer, defaultChannel, fallbackChannel, initialChannels, type ChannelsState } from './channels';
 import { connectionLabel, connectionReducer, type ConnectionAction, type ConnectionState } from './connection';
@@ -180,5 +181,21 @@ describe('fallbackChannel', () => {
   });
   it('names #general', () => {
     expect(defaultChannel).toBe('general');
+  });
+});
+
+// Where a password sign-in is kept (issue #3161, ADR-012): an operator's is
+// this tab's alone, but for a member-shaped credential, which is kept to last
+// as a member's is.
+describe('keepPlaceOf', () => {
+  const noExpiry: WhoAmIResponseV1 = { ...optionalOperator, auth: { scope: 'full', password_set: true, setup_complete: true } };
+  it.each([
+    { name: 'a member', who: member, place: 'lasting' },
+    { name: 'an operator on an optional server (a member’s credential)', who: optionalOperator, place: 'lasting' },
+    { name: 'an operator’s code session, with its idle bound', who: requiredOperator, place: 'tab' },
+    { name: 'an operator with no expiry (a script’s shape)', who: noExpiry, place: 'tab' },
+    { name: 'an operator with no auth state', who: operator, place: 'tab' },
+  ])('keeps $name in the $place place', ({ who, place }) => {
+    expect(keepPlaceOf(who)).toBe(place);
   });
 });

@@ -254,6 +254,7 @@ import type { FeedConnection, Held, Place, PushSubscriptionTarget } from './plat
 import type { FeedSocket, OpenSocket, SocketEvents } from './state/feed';
 import { forget as forgetDiagnostics, record } from './diagnostics';
 import { visitOf } from './guestName';
+import { memberSession } from './state/auth';
 import { keyboardKeys, mouseKeys } from './platform/desktop/evdev';
 import { appearanceAccents, appearanceDensities, appearanceThemes, defaultAppearance, type AppearancePreferences } from './appearance';
 
@@ -852,6 +853,16 @@ export function continueAsOperator(): boolean {
   return true;
 }
 
+// keepPlaceOf is where a password sign-in is kept: to last, as a member's is,
+// unless it is an operator's, which is this tab's alone (ADR-012). The one
+// operator sign-in kept to last is one that holds a member's credential, which
+// a server that does not require an authenticator issues (ADR-012 amendment,
+// issue #3093; memberSession). A pasted operator credential never comes here,
+// and a code's session, with its idle bound, is kept to its tab.
+export function keepPlaceOf(who: WhoAmIResponseV1): Place {
+  return who.role === 'operator' && !memberSession(who) ? 'tab' : 'lasting';
+}
+
 // What restore found: who the stored credential is, and whether it is an
 // operator's that was kept to last, which must pass the warning first.
 export interface Restored {
@@ -861,7 +872,8 @@ export interface Restored {
 
 // restore checks the credential left by an earlier load: this tab's own, else
 // the lasting one, and signs in with it. A 401 drops it. An operator's found
-// in the lasting place is never kept there: it is taken out and held back for
+// in the lasting place, but for a member-shaped sign-in's (memberSession), is
+// never kept there: it is taken out and held back for
 // the operator warning, as signIn holds one.
 export async function restore(): Promise<ApiResult<Restored>> {
   pending = null;
@@ -875,7 +887,7 @@ export async function restore(): Promise<ApiResult<Restored>> {
     else unchecked = held;
     return result;
   }
-  if (held.place === 'lasting' && result.value.role === 'operator') {
+  if (held.place === 'lasting' && result.value.role === 'operator' && !memberSession(result.value)) {
     platform.credentials.drop(held);
     // A member made an operator keeps the sign-in, and its registration: but
     // it is no longer a lasting one, which is the only kind push is offered.
@@ -1760,7 +1772,7 @@ export async function createAccount(name: string, password: string): Promise<Red
 // needs no warning, since it is the operator's sign-in rather than a script's
 // credential.
 async function keepRedeemed(token: string, principal: number, place: Place, operator = false): Promise<RedeemResult> {
-  const made: Held = { token, place: operator ? 'tab' : place };
+  const made: Held = { token, place };
   const held = platform.credentials.write(made.token, made.place);
   if (held === null) {
     // The credential works, but cannot be kept here: it is revoked (if the
@@ -1848,7 +1860,7 @@ export async function signInWithPassword(name: string, password: string): Promis
     await sendAs({ token, place: 'tab' }, call('logout'));
     return { ok: false, failure: who.failure === 'network' ? 'network' : 'invalid' };
   }
-  return keepRedeemed(token, answer.value.principal.id, 'lasting', who.value.role === 'operator');
+  return keepRedeemed(token, answer.value.principal.id, keepPlaceOf(who.value), who.value.role === 'operator');
 }
 
 // What the code's step gave besides an answer: over is a sign-in that has

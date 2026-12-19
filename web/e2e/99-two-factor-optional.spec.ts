@@ -148,14 +148,22 @@ async function passwordSignIn(page: Page): Promise<void> {
 // passwordOnly signs in through the form with the password alone. The server
 // gives such an operator a member's credential (issue #3093); the page takes
 // it as the operator's own sign-in, with no warning for a script's credential
-// and no hint that one is in use (issue #3161). It returns the tab's session.
+// and no hint that one is in use (issue #3161). It returns the session.
 async function passwordOnly(page: Page): Promise<string> {
   await passwordSignIn(page);
   await expect(statusLine(page)).toContainText(operator);
   await expect(page.getByRole('heading', { name: 'This is an operator credential' })).toHaveCount(0);
   await expect(page.getByLabel('Code from your authenticator app')).toHaveCount(0);
-  const token = await page.evaluate(() => window.sessionStorage.getItem('conch.web.token'));
-  if (token === null) throw new Error('the operator’s session was not kept in the tab');
+  // Kept to last, as a member's is (issue #3161): in the browser's own
+  // storage, not this tab's alone.
+  const token = await page.evaluate(() => window.localStorage.getItem('conch.web.token'));
+  if (token === null) throw new Error('the operator’s session was not kept to last');
+  expect(await page.evaluate(() => window.sessionStorage.getItem('conch.web.token'))).toBeNull();
+  // A page opened later in the same browser is signed in, with no password.
+  const other = await page.context().newPage();
+  await other.goto(theServer().appUrl);
+  await expect(statusLine(other)).toContainText(operator);
+  await other.close();
   return token;
 }
 
