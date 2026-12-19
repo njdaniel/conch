@@ -14,6 +14,7 @@ import {
   createMemberLink,
   convertGuest,
   continueAsOperator,
+  signInWithPassword,
   endSession,
   endSignIn,
   fetchAvatar,
@@ -620,6 +621,39 @@ describe('where the credential is kept', () => {
     expect(continueAsOperator()).toBe(false);
     expect(window.localStorage.length + window.sessionStorage.length).toBe(0);
     expect(calls).toHaveLength(1);
+  });
+});
+
+// Issue #3161: an operator's own password sign-in is kept to last only when
+// its shape is a member's credential's and /healthz says operators_as_members:
+// one answer, for the place and for the warning. Otherwise it is this tab's,
+// and the warning's Continue has the credential to continue with.
+describe('an operator’s password sign-in', () => {
+  const shaped = { ...operator, auth: { scope: 'full', password_set: true, setup_complete: true, expires_at: '2099-10-23T12:00:00.000Z' } };
+  const signedIn = { next: 'signed_in', principal: { id: 1, kind: 'human', name: 'nick', created_at: '2026-12-01T00:00:00.000Z' }, credential: { id: 9, principal_id: 1, label: 'browser', created_at: '2026-12-01T00:00:00.000Z' }, token: operatorToken };
+  const healthz = { status: 'ok', version: 'v1', db: 'ok', voice: 'not_configured', operators_as_members: true };
+  const answer = (health: () => Response) => (c: Call) =>
+    c.path.endsWith('/healthz') ? health() : c.path.endsWith('/v1/login') ? json(signedIn) : c.auth === `Bearer ${operatorToken}` ? json(shaped) : json({}, 401);
+
+  it('is kept to last, and not warned about, where /healthz says operators_as_members', async () => {
+    serve(answer(() => json(healthz)));
+    const result = await signInWithPassword('nick', 'a passphrase');
+    expect(result).toMatchObject({ ok: true, asMember: true });
+    expect(window.localStorage.getItem(key)).toBe(operatorToken);
+    expect(window.sessionStorage.getItem(key)).toBeNull();
+  });
+
+  it.each([
+    { name: 'the field is absent', health: () => json({ ...healthz, operators_as_members: undefined }) },
+    { name: '/healthz cannot be reached', health: (): Response => { throw new TypeError('Failed to fetch'); } },
+  ])('stays in the tab, is warned about, and Continue works when $name', async ({ health }) => {
+    serve(answer(health));
+    const result = await signInWithPassword('nick', 'a passphrase');
+    expect(result).toMatchObject({ ok: true, asMember: false });
+    expect(window.localStorage.getItem(key)).toBeNull();
+    expect(window.sessionStorage.getItem(key)).toBe(operatorToken);
+    expect(continueAsOperator()).toBe(true);
+    expect(window.sessionStorage.getItem(key)).toBe(operatorToken);
   });
 });
 

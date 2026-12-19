@@ -507,13 +507,15 @@ const (
 	reauthOperators
 	reauthNonOwners
 	// reauthOperatorsUnlessLimited is reauthOperators for a route whose
-	// handler lets an operator's session with no proof make a limited thing
-	// (issue #2830: POST /v2/invites, a limited member link). Where the gate
-	// would refuse, it passes the request on marked proofDeferred instead,
-	// and the handler holds the decoded request to the limit itself,
-	// answering reauth_required for anything else. It fails closed: the gate
-	// defers only on a route of proofDeferringRoutes, whose handler is known
-	// to read the mark, and refuses as reauthOperators anywhere else.
+	// handler lets an operator's ordinary session with no proof make a
+	// limited thing (issue #2830: POST /v2/invites, a limited member link);
+	// a kept sign-in is never deferred to (ADR-012 step-up amendment, item
+	// 1). Where the gate would refuse, it passes the request on marked
+	// proofDeferred instead, and the handler holds the decoded request to
+	// the limit itself, answering reauth_required for anything else. It
+	// fails closed: the gate defers only on a route of proofDeferringRoutes,
+	// whose handler is known to read the mark, and refuses as
+	// reauthOperators anywhere else.
 	reauthOperatorsUnlessLimited
 )
 
@@ -556,6 +558,18 @@ func requestCredentialFrom(ctx context.Context) (store.RequestCredential, bool) 
 // outside the class by the S15 boundary (design §7.2), and cannot make a
 // proof of its own (POST /v1/reauth refuses it). Anything the gate cannot
 // read fails closed.
+//
+// A kept sign-in (desktop or Android) has none of the exemptions an ordinary
+// session has on the routes that name them (ADR-012 step-up amendment,
+// items 1 and 2): an owner's audit export needs a proof, and an operator's
+// member link, limited or not, is never deferred to the handler. Which
+// ordinary sessions keep #2830's deferral (the browser's alone, by the
+// amendment) needs the client a session was made by, which the server does
+// not yet learn; until it does, every ordinary operator session keeps it.
+//
+// A write the proof admitted slides the proof once it has answered 2xx
+// (store.SlideRecentAuth): a read (GET, HEAD, OPTIONS), a refusal or a
+// failure does not, and nor does a request admitted without the proof.
 func (s *Server) recentAuthGate(rule reauthRule, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		caller, ok := callerFrom(r.Context())
@@ -587,7 +601,7 @@ func (s *Server) recentAuthGate(rule reauthRule, next http.Handler) http.Handler
 				return
 			}
 		case reauthNonOwners:
-			if isOwner(caller) {
+			if isOwner(caller) && !cred.Kept {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -597,13 +611,33 @@ func (s *Server) recentAuthGate(rule reauthRule, next http.Handler) http.Handler
 		// every script credential does (ai-administrators §3.4 point 4). The
 		// class check before this gate admits an agent only through the admin
 		// door's dispatch; its compensating control is the approval gate.
-		if !cred.Session || caller.Kind == store.PrincipalAgent || (cred.RecentAuthUntil != nil && s.now().Before(*cred.RecentAuthUntil)) {
+		if !cred.Session || caller.Kind == store.PrincipalAgent {
 			next.ServeHTTP(w, r)
 			return
 		}
-		// An operator's browser session with no proof, on a route whose
-		// handler decides from the body (issue #2830): passed on, marked.
-		if rule == reauthOperatorsUnlessLimited && proofDeferringRoutes[r.Pattern] {
+		if cred.RecentAuthUntil != nil && s.now().Before(*cred.RecentAuthUntil) {
+			// A read never slides the proof (step-up amendment, item 3):
+			// GET /v1/audit is in the class, but exporting is not using the
+			// proof to change anything.
+			if safeMethod(r.Method) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			sw := &statusWriter{ResponseWriter: w}
+			next.ServeHTTP(sw, r)
+			if sw.status >= 200 && sw.status < 300 {
+				// The answer is written: the client may be gone, but the use
+				// it made of the proof stands.
+				if err := s.store.SlideRecentAuth(context.WithoutCancel(r.Context()), cred.ID, s.now()); err != nil {
+					slog.WarnContext(r.Context(), "reauth: slide the proof failed; it ends at its earlier time", "credential", cred.ID, "error", err)
+				}
+			}
+			return
+		}
+		// An operator's ordinary session with no proof, on a route whose
+		// handler decides from the body (issue #2830): passed on, marked. A
+		// kept sign-in is never deferred to (step-up amendment, item 1).
+		if rule == reauthOperatorsUnlessLimited && proofDeferringRoutes[r.Pattern] && !cred.Kept {
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), proofDeferredKey{}, true)))
 			return
 		}
@@ -626,6 +660,16 @@ func (s *Server) operatorsAsMembers(ctx context.Context) bool {
 		return false
 	}
 	return stored
+}
+
+// safeMethod reports whether method is a read: one that changes nothing, and
+// so never slides a recent-auth proof.
+func safeMethod(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	}
+	return false
 }
 
 func (s *Server) denyRecentAuth(w http.ResponseWriter, r *http.Request, caller store.Principal) {

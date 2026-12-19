@@ -260,14 +260,7 @@ func requireRecoveryCredentialTx(ctx context.Context, tx execer, callerID, crede
 	} else if asMembers {
 		return nil
 	}
-	owner, _, stands, err := recentAuthTx(ctx, tx, credentialID, now)
-	if err != nil {
-		return err
-	}
-	if owner != callerID || !stands {
-		return ErrReauthRequired
-	}
-	return nil
+	return requireRecentAuthTx(ctx, tx, callerID, credentialID, now)
 }
 
 func (s *Store) DismissRecoveryRequest(ctx context.Context, actor string, callerID, credentialID, requestID int64, now time.Time) error {

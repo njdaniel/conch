@@ -44,10 +44,10 @@ function Row({ conversation, selected, onOpen, onHide }: {
   return (
     <li className={selected ? 'dm-row selected' : 'dm-row'}>
       <Avatar id={conversation.peer_id} name={name} />
-      <button type="button" className="dm-open" aria-current={selected ? 'true' : undefined} onClick={(event) => { onOpen(event.currentTarget); }}>
+      <button type="button" className={conversation.unread > 0 ? 'dm-open has-unread' : 'dm-open'} aria-current={selected ? 'true' : undefined} onClick={(event) => { onOpen(event.currentTarget); }}>
         <span className="dm-name">{name}</span>
         {conversation.last_message_at === undefined ? null : <time className="hint" dateTime={conversation.last_message_at}>{timeOf(conversation.last_message_at)}</time>}
-        {conversation.unread > 0 ? <span className="badge">{`${String(conversation.unread)} unread`}</span> : null}
+        {conversation.unread > 0 ? <span className="unread">{`${String(conversation.unread)} unread`}</span> : null}
       </button>
       <button type="button" className="dm-hide" aria-label={`Hide the conversation with ${name}`} onClick={(event) => { onHide(event.currentTarget); }}>
         Hide

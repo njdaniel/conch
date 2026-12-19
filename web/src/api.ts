@@ -771,14 +771,13 @@ export async function serverVersion(): Promise<string | null> {
 }
 
 // What the page uses from /healthz: the version, whether this is a temporary
-// server (ADR-011), and whether it advertises a download page.
+// server (ADR-011), whether it advertises a download page, and whether its
+// operators sign in like members (operators_as_members, issue #3093).
 export interface ServerHealth {
   readonly version: string;
   readonly temporary: boolean;
   readonly downloadPage: boolean;
-  // Operators sign in and stay signed in as members do, so one may turn
-  // two-factor on and off (ADR-012 amendment, issue #3093).
-  readonly operatorsAsMembers: boolean;
+  readonly operatorsAsMembers?: boolean;
 }
 
 // serverHealth reads GET /healthz; null when the server cannot be reached or
@@ -788,9 +787,9 @@ export async function serverHealth(): Promise<ServerHealth | null> {
     const res = await platform.http.health(call('health'));
     const body: unknown = await res.json();
     if (fromServer(health)(body).length > 0) return null;
-    const { version, server_mode: mode, download_page: downloadPage, operators_as_members: operatorsAsMembers } = body as Health;
+    const { version, server_mode: mode, download_page: downloadPage, operators_as_members: asMembers } = body as Health;
     pageVersion ??= version;
-    return { version, temporary: mode === 'temporary', downloadPage: downloadPage === true, operatorsAsMembers: operatorsAsMembers === true };
+    return { version, temporary: mode === 'temporary', downloadPage: downloadPage === true, operatorsAsMembers: asMembers === true };
   } catch {
     return null;
   }
@@ -853,14 +852,24 @@ export function continueAsOperator(): boolean {
   return true;
 }
 
+// asMemberSession says whether a stored or just-made operator sign-in is the
+// operator's own, kept as a member's is (ADR-012 amendment, issue #3093): it
+// has a member's credential's shape (memberSession) and /healthz says
+// operators_as_members. The shape alone is not enough, because a script's
+// credential with an expiry has it too (issue #3161); an unreachable /healthz
+// is no. One answer decides both the place a sign-in is kept in and whether
+// the page warns about it.
+async function asMemberSession(who: WhoAmIResponseV1): Promise<boolean> {
+  return who.role === 'operator' && memberSession(who) && (await serverHealth())?.operatorsAsMembers === true;
+}
+
 // keepPlaceOf is where a password sign-in is kept: to last, as a member's is,
 // unless it is an operator's, which is this tab's alone (ADR-012). The one
-// operator sign-in kept to last is one that holds a member's credential, which
-// a server that does not require an authenticator issues (ADR-012 amendment,
-// issue #3093; memberSession). A pasted operator credential never comes here,
-// and a code's session, with its idle bound, is kept to its tab.
-export function keepPlaceOf(who: WhoAmIResponseV1): Place {
-  return who.role === 'operator' && !memberSession(who) ? 'tab' : 'lasting';
+// operator sign-in kept to last is one that asMemberSession says is a
+// member's. A pasted operator credential never comes here, and a code's
+// session is kept to its tab.
+export function keepPlaceOf(who: WhoAmIResponseV1, asMember: boolean): Place {
+  return who.role === 'operator' && !asMember ? 'tab' : 'lasting';
 }
 
 // What restore found: who the stored credential is, and whether it is an
@@ -890,7 +899,7 @@ export async function restore(): Promise<ApiResult<Restored>> {
     else unchecked = held;
     return result;
   }
-  if (held.place === 'lasting' && result.value.role === 'operator' && !(memberSession(result.value) && (await serverHealth())?.operatorsAsMembers === true)) {
+  if (held.place === 'lasting' && result.value.role === 'operator' && !(await asMemberSession(result.value))) {
     platform.credentials.drop(held);
     // A member made an operator keeps the sign-in, and its registration: but
     // it is no longer a lasting one, which is the only kind push is offered.
@@ -1805,6 +1814,9 @@ async function keepRedeemed(token: string, principal: number, place: Place, oper
 // yet, and signInWithCode is the second step, until expiresAt.
 export type PasswordSignInResult =
   | RedeemResult
+  // asMember: an operator's sign-in the server issued as a member's (see
+  // asMemberSession), kept to last and not warned about.
+  | { readonly ok: true; readonly value: WhoAmIResponseV1; readonly asMember: boolean }
   | { readonly ok: false; readonly failure: 'stored' }
   | { readonly ok: false; readonly failure: 'totp'; readonly expiresAt: string };
 
@@ -1863,7 +1875,14 @@ export async function signInWithPassword(name: string, password: string): Promis
     await sendAs({ token, place: 'tab' }, call('logout'));
     return { ok: false, failure: who.failure === 'network' ? 'network' : 'invalid' };
   }
-  return keepRedeemed(token, answer.value.principal.id, keepPlaceOf(who.value), who.value.role === 'operator');
+  const asMember = await asMemberSession(who.value);
+  const kept = await keepRedeemed(token, answer.value.principal.id, keepPlaceOf(who.value, asMember), who.value.role === 'operator');
+  if (!kept.ok) return kept;
+  // An operator's sign-in that is not a member's is warned about, and the
+  // warning's Continue keeps the credential it holds (it is already pinned and
+  // stored in this tab): without this it would have nothing to continue.
+  if (kept.value.role === 'operator' && !asMember) pending = token;
+  return { ok: true, value: kept.value, asMember };
 }
 
 // What the code's step gave besides an answer: over is a sign-in that has

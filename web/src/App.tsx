@@ -1647,9 +1647,12 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     });
   }, []);
 
-  const acceptPasswordSignIn = useCallback(async (who: WhoAmIResponseV1, own: boolean) => {
+  const acceptPasswordSignIn = useCallback(async (who: WhoAmIResponseV1, own: boolean, asMember = false) => {
     const completion = who.role === 'operator' ? await platform.signInCompletion?.() : undefined;
-    dispatchAuth({ type: 'verified', principal: who, own, ...(completion === undefined ? {} : { completion }) });
+    // An operator's password sign-in that the server issued as a member's
+    // (api.signInWithPassword decided it, once) is the operator's own, not a
+    // script's credential (issues #3093, #3161).
+    dispatchAuth({ type: 'verified', principal: who, own, ...(asMember ? { asMember } : {}), ...(completion === undefined ? {} : { completion }) });
   }, []);
 
   // A returning member signs in with a name and a password (issue #713).
@@ -1657,7 +1660,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     dispatchAuth({ type: 'submit' });
     void api.signInWithPassword(name, password).then((result) => {
       if (result.ok) {
-        void acceptPasswordSignIn(result.value, true);
+        void acceptPasswordSignIn(result.value, true, 'asMember' in result && result.asMember);
         return;
       }
       switch (result.failure) {

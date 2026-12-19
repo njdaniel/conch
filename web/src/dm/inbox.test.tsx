@@ -190,6 +190,14 @@ describe('the inbox', () => {
     expect(screen.getByTestId('selected').textContent).toBe('13');
   });
 
+  it('draws an unread conversation as a pill with a bold name, as a channel does (issue #3126)', async () => {
+    render(provide(fake().api, <DmInbox />));
+    const open = await screen.findByRole('button', { name: /^Grace/ });
+    expect(open.className).toContain('has-unread');
+    const pill = within(open).getByText(/^\d+ unread$/);
+    expect(pill.className).toBe('unread');
+  });
+
   it('hides a conversation and can reopen it with Message', async () => {
     const f = fake();
     render(provide(f.api, <><DmInbox /><ProfileCard id={5} person={{ name: 'Grace', kind: 'human' }} viewer={me} /></>));

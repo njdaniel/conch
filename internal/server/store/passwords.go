@@ -418,8 +418,7 @@ func bumpAuthGenerationTx(ctx context.Context, tx execer, actor string, principa
 	} else if n != 1 {
 		return 0, ErrPrincipalNotFound
 	}
-	if _, err := tx.ExecContext(ctx,
-		"UPDATE credentials SET recent_auth_until = NULL WHERE principal_id = ? AND recent_auth_until IS NOT NULL", principalID); err != nil {
+	if _, err := tx.ExecContext(ctx, clearRecentAuthSQL+" WHERE principal_id = ? AND recent_auth_until IS NOT NULL", principalID); err != nil {
 		return 0, fmt.Errorf("store: bump auth generation: clear proofs: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
@@ -1260,7 +1259,7 @@ func (s *Store) RecordRecentAuth(ctx context.Context, in LoginIssue, credentialI
 // ErrSecondFactorRequired otherwise.
 func (s *Store) recordRecentAuth(ctx context.Context, in LoginIssue, credentialID int64, role Role, check TOTPCheck, now time.Time) (time.Time, error) {
 	now = now.Truncate(time.Millisecond)
-	until := now.Add(schema.RecentAuthLifetimeSeconds * time.Second)
+	until := now.Add(recentAuthSlide)
 	err := s.withImmediateTx(ctx, func(tx execer) error {
 		if _, err := recheckLoginTx(ctx, tx, in, role, now); err != nil {
 			return err
@@ -1303,7 +1302,7 @@ func (s *Store) recordRecentAuth(ctx context.Context, in LoginIssue, credentialI
 				}
 			}
 		}
-		if err := setRecentAuthTx(ctx, tx, credentialID, until); err != nil {
+		if err := setRecentAuthTx(ctx, tx, credentialID, now); err != nil {
 			return err
 		}
 		actor := principalActor(in.PrincipalID)
@@ -1315,12 +1314,31 @@ func (s *Store) recordRecentAuth(ctx context.Context, in LoginIssue, credentialI
 	return until, nil
 }
 
+// recentAuthSlide is how far a proof's end is from its last use, and so how
+// long a fresh proof stands: schema.RecentAuthLifetimeSeconds. RecentAuthCap
+// is the furthest a proof slides from the moment it was made (ADR-012,
+// step-up amendment, item 3): used without a break of ten minutes, it stands
+// for 30 minutes from its proof of password and code, and never longer.
+const (
+	recentAuthSlide = schema.RecentAuthLifetimeSeconds * time.Second
+	RecentAuthCap   = 30 * time.Minute
+)
+
+// clearRecentAuthSQL ends proofs: both values in one statement, so a slide
+// racing it finds recent_auth_until NULL and does nothing (step-up
+// amendment, item 3). Every clearing path uses it with its own WHERE.
+const clearRecentAuthSQL = "UPDATE credentials SET recent_auth_until = NULL, recent_auth_since = NULL"
+
 // setRecentAuthTx records, in the caller's transaction, a recent-auth proof
-// on credentialID, and on it alone, until until. Every caller has already
-// verified the proof and checked the credential: a re-authentication
-// (recordRecentAuth) or a sign-in with both factors (CompleteTOTPLogin).
-func setRecentAuthTx(ctx context.Context, tx execer, credentialID int64, until time.Time) error {
-	res, err := tx.ExecContext(ctx, "UPDATE credentials SET recent_auth_until = ? WHERE id = ?", until.UnixMilli(), credentialID)
+// made at since on credentialID, and on it alone: it stands until
+// recentAuthSlide after since, and slides from there up to RecentAuthCap
+// after since (slideRecentAuthTx). Every caller has already verified the
+// proof and checked the credential: a re-authentication (recordRecentAuth)
+// or a sign-in with both factors (CompleteTOTPLogin).
+func setRecentAuthTx(ctx context.Context, tx execer, credentialID int64, since time.Time) error {
+	since = since.Truncate(time.Millisecond)
+	res, err := tx.ExecContext(ctx, "UPDATE credentials SET recent_auth_since = ?, recent_auth_until = ? WHERE id = ?",
+		since.UnixMilli(), since.Add(recentAuthSlide).UnixMilli(), credentialID)
 	if err != nil {
 		return fmt.Errorf("store: record recent auth: %w", err)
 	}
@@ -1332,62 +1350,147 @@ func setRecentAuthTx(ctx context.Context, tx execer, credentialID int64, until t
 	return nil
 }
 
+// slideRecentAuthTx moves credentialID's proof on after a use at now (ADR-012,
+// step-up amendment, item 3): its end becomes recentAuthSlide after now, but
+// never earlier than it was and never past RecentAuthCap after the proof was
+// made. It is the amendment's one guarded, forward-only statement: a proof
+// that has run out or been cleared (recent_auth_until NULL or past) stays
+// gone, and one with no start time (made before the column existed) never
+// slides. It is called only for a use that succeeded: in the transaction of
+// the write that needed the proof, or after a 2xx answer (SlideRecentAuth).
+func slideRecentAuthTx(ctx context.Context, tx execer, credentialID int64, now time.Time) error {
+	ms := now.UnixMilli()
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE credentials SET recent_auth_until = MIN(MAX(recent_auth_until, ?), recent_auth_since + ?)
+		 WHERE id = ? AND recent_auth_until > ? AND recent_auth_since IS NOT NULL`,
+		ms+recentAuthSlide.Milliseconds(), RecentAuthCap.Milliseconds(), credentialID, ms); err != nil {
+		return fmt.Errorf("store: slide recent auth: %w", err)
+	}
+	return nil
+}
+
+// SlideRecentAuth is slideRecentAuthTx on its own: what the recent-auth gate
+// calls once a request its proof admitted has answered 2xx. A read, a
+// refusal or a failure never reaches it. It writes nothing for a proof that
+// has run out, been cleared or has no start time.
+func (s *Store) SlideRecentAuth(ctx context.Context, credentialID int64, now time.Time) error {
+	return slideRecentAuthTx(ctx, s.db, credentialID, now.Truncate(time.Millisecond))
+}
+
 // RecentAuthStands reports whether credentialID holds a recent-password
 // proof at now: the credential is live (unrevoked, unexpired, its principal
 // enabled, of the present generation and full scope) and its proof has not
-// run out. It is what a route of the re-authentication class asks; making a
-// device link (#712) asks it again inside its transaction (recentAuthTx).
-// The same transactional check applies when a kept sign-in decides any
-// approval (issue #2855) or dismisses a kept sign-in notice.
+// run out. It is a read: it never slides the proof. A write that needs the
+// proof asks again inside its own transaction and slides it there
+// (requireRecentAuthTx, requireKeptRecentAuthTx).
 // An unknown credential is false, with no error.
 func (s *Store) RecentAuthStands(ctx context.Context, credentialID int64, now time.Time) (bool, error) {
-	_, _, stands, err := recentAuthTx(ctx, s.db, credentialID, now)
-	return stands, err
+	st, err := recentAuthTx(ctx, s.db, credentialID, now)
+	return st.stands, err
 }
 
-// recentAuthTx is RecentAuthStands on tx, and also says whether the credential
-// is kept and whose it is (0 for an unknown one), so a write that needs the
-// proof (CreateDeviceLink) checks it, and that it is the caller's, inside its
-// own transaction.
-func recentAuthTx(ctx context.Context, tx execer, credentialID int64, now time.Time) (owner int64, kept, stands bool, err error) {
-	err = tx.QueryRowContext(ctx,
+// recentAuthState is a credential's proof as recentAuthTx read it: whose the
+// credential is (0 for an unknown one), whether it is kept, whether a proof
+// stands on it, and when that proof was made (NULL for one made before the
+// slide, or for none).
+type recentAuthState struct {
+	owner        int64
+	kept, stands bool
+	since        sql.NullInt64
+}
+
+// recentAuthTx is RecentAuthStands on tx, with the rest of recentAuthState,
+// so a write that needs the proof checks it, and that it is the caller's,
+// inside its own transaction.
+func recentAuthTx(ctx context.Context, tx execer, credentialID int64, now time.Time) (recentAuthState, error) {
+	var st recentAuthState
+	err := tx.QueryRowContext(ctx,
 		`SELECT c.principal_id, c.kept, c.recent_auth_until IS NOT NULL AND c.recent_auth_until > ?
 		        AND c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at > ?)
 		        AND (c.idle_ms IS NULL OR COALESCE(c.last_used_at, c.created_at) + c.idle_ms > ?)
-		        AND p.disabled_at IS NULL AND `+currentAuthSQL+`
+		        AND p.disabled_at IS NULL AND `+currentAuthSQL+`, c.recent_auth_since
 		 FROM credentials c JOIN principals p ON p.id = c.principal_id WHERE c.id = ?`,
-		now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), credentialID).Scan(&owner, &kept, &stands)
+		now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), credentialID).Scan(&st.owner, &st.kept, &st.stands, &st.since)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return 0, false, false, nil
+		return recentAuthState{}, nil
 	case err != nil:
-		return 0, false, false, fmt.Errorf("store: recent auth: %w", err)
+		return recentAuthState{}, fmt.Errorf("store: recent auth: %w", err)
 	}
-	return owner, kept, stands, nil
+	if !st.stands {
+		st.since = sql.NullInt64{}
+	}
+	return st, nil
 }
 
-// requireKeptRecentAuthTx requires a standing proof when credentialID is kept
-// (ADR-012 phone amendment, decision B), on a server that requires an
-// operator's authenticator. Where password-only is allowed an operator
-// decides and dismisses as a member does, with no proof (issue #3093); the
-// stored flag is read here, in the caller's transaction, so a store that
-// says required keeps decision B.
-func requireKeptRecentAuthTx(ctx context.Context, tx execer, principalID, credentialID int64, now time.Time) error {
-	owner, kept, stands, err := recentAuthTx(ctx, tx, credentialID, now)
+// requireRecentAuthTx requires a standing proof on credentialID, which must
+// be principalID's, and slides it: the check of a write that always needs a
+// proof (CreateDeviceLink, recovery codes and requests), made and spent in
+// that write's transaction, so it slides only if the write commits.
+func requireRecentAuthTx(ctx context.Context, tx execer, principalID, credentialID int64, now time.Time) error {
+	st, err := recentAuthTx(ctx, tx, credentialID, now)
 	switch {
 	case err != nil:
 		return err
-	case owner != principalID:
-		return ErrCredentialNotFound
-	case !kept || stands:
-		return nil
+	case st.owner != principalID || !st.stands:
+		return ErrReauthRequired
 	}
-	if asMember, err := operatorsAsMembersTx(ctx, tx); err != nil {
-		return err
-	} else if asMember {
-		return nil
+	return slideRecentAuthTx(ctx, tx, credentialID, now)
+}
+
+// keptProof is what requireKeptRecentAuthTx found: whether the credential is
+// kept, and, for a kept one, when the proof it acted under was made (NULL
+// for a proof made before the slide).
+type keptProof struct {
+	kept  bool
+	since sql.NullInt64
+}
+
+// detail is the audit word for the proof a kept sign-in acted under:
+// proof_since=<when it was made>, or unknown for a proof older than the
+// slide. Empty for a credential that is not kept.
+func (p keptProof) detail() string {
+	switch {
+	case !p.kept:
+		return ""
+	case !p.since.Valid:
+		return " proof_since=unknown"
 	}
-	return ErrReauthRequired
+	return " proof_since=" + time.UnixMilli(p.since.Int64).UTC().Format(time.RFC3339Nano)
+}
+
+// requireKeptRecentAuthTx requires a standing proof when credentialID is
+// kept (ADR-012 phone amendment, decision B), and slides it in the caller's
+// transaction (approval decisions, notice dismissal), so a decision never
+// counts against a proof that a concurrent clear has ended, and the proof
+// slides only if the write commits. Any other credential of principalID's
+// passes as before, and its proof, which this write does not need, is left
+// as it is. Where password-only is allowed a kept sign-in with no standing
+// proof decides and dismisses as a member does (issue #3093): the stored
+// flag is read here, in the caller's transaction, so a store that says
+// required keeps decision B. A proof that stands still slides and is
+// recorded.
+func requireKeptRecentAuthTx(ctx context.Context, tx execer, principalID, credentialID int64, now time.Time) (keptProof, error) {
+	st, err := recentAuthTx(ctx, tx, credentialID, now)
+	switch {
+	case err != nil:
+		return keptProof{}, err
+	case st.owner != principalID:
+		return keptProof{}, ErrCredentialNotFound
+	case !st.kept:
+		return keptProof{}, nil
+	case !st.stands:
+		if asMember, err := operatorsAsMembersTx(ctx, tx); err != nil {
+			return keptProof{}, err
+		} else if asMember {
+			return keptProof{}, nil
+		}
+		return keptProof{}, ErrReauthRequired
+	}
+	if err := slideRecentAuthTx(ctx, tx, credentialID, now); err != nil {
+		return keptProof{}, err
+	}
+	return keptProof{kept: true, since: st.since}, nil
 }
 
 // newOpaqueSecret returns prefix followed by n bytes from crypto/rand in

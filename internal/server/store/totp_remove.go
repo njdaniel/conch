@@ -112,7 +112,7 @@ func (s *Store) RemoveTOTP(ctx context.Context, actor string, in TOTPRemoval, no
 			return err
 		}
 		if _, err := tx.ExecContext(ctx,
-			"UPDATE credentials SET recent_auth_until = NULL WHERE principal_id = ? AND recent_auth_until IS NOT NULL", principalID); err != nil {
+			clearRecentAuthSQL+" WHERE principal_id = ? AND recent_auth_until IS NOT NULL", principalID); err != nil {
 			return fmt.Errorf("store: remove totp: clear proofs: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx,
