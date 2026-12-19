@@ -4081,6 +4081,23 @@
       "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
     }
   },
+  "POST /v1/totp/remove": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
   "POST /v1/ws-tickets": {
     "agent_no_manifest": {
       "status": 201

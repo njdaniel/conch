@@ -767,11 +767,13 @@ export async function serverVersion(): Promise<string | null> {
 }
 
 // What the page uses from /healthz: the version, whether this is a temporary
-// server (ADR-011), and whether it advertises a download page.
+// server (ADR-011), whether it advertises a download page, and whether its
+// operators sign in like members (operators_as_members, issue #3093).
 export interface ServerHealth {
   readonly version: string;
   readonly temporary: boolean;
   readonly downloadPage: boolean;
+  readonly operatorsAsMembers?: boolean;
 }
 
 // serverHealth reads GET /healthz; null when the server cannot be reached or
@@ -781,9 +783,9 @@ export async function serverHealth(): Promise<ServerHealth | null> {
     const res = await platform.http.health(call('health'));
     const body: unknown = await res.json();
     if (fromServer(health)(body).length > 0) return null;
-    const { version, server_mode: mode, download_page: downloadPage } = body as Health;
+    const { version, server_mode: mode, download_page: downloadPage, operators_as_members: asMembers } = body as Health;
     pageVersion ??= version;
-    return { version, temporary: mode === 'temporary', downloadPage: downloadPage === true };
+    return { version, temporary: mode === 'temporary', downloadPage: downloadPage === true, operatorsAsMembers: asMembers === true };
   } catch {
     return null;
   }

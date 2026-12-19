@@ -9,7 +9,8 @@
 //       then a sign-in with name and password alone, and no banner anywhere;
 //   (b) CONCHD_MODE=temporary: the same, with the banner on the sign-in page
 //       and in the lobby;
-//   (c) a normal server: setup still asks for the authenticator, no Skip.
+//   (c) CONCHD_OPERATOR_TOTP=required (conchd's default is optional since
+//       issue #3093): setup still asks for the authenticator, no Skip.
 //
 // Only the process each test started is stopped; the shared server is never
 // touched.
@@ -177,9 +178,9 @@ test('G30b with CONCHD_MODE=temporary the same path shows the banner on the sign
   }
 });
 
-test('G30c on a normal server setup still asks for the authenticator, with no Skip, and no banner', async ({ meet, secrets }) => {
+test('G30c with CONCHD_OPERATOR_TOTP=required setup still asks for the authenticator, with no Skip, and no banner', async ({ meet, secrets }) => {
   test.setTimeout(150_000);
-  const server = await startServer('normal', {});
+  const server = await startServer('required', { CONCHD_OPERATOR_TOTP: 'required' });
   try {
     secrets.push(server.token, password);
     const { page } = await meet();

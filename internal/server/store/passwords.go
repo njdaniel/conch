@@ -183,6 +183,10 @@ type LoginIssue struct {
 	Rehash         string
 }
 
+// PasswordSignInLabel labels the credential a member's password sign-in
+// earns, and an operator's where password-only is allowed (issue #3093).
+const PasswordSignInLabel = "password sign-in"
+
 // IssuedLogin is a member's credential from a password sign-in. Token is the
 // plaintext, returned once.
 type IssuedLogin struct {
@@ -211,13 +215,7 @@ func (s *Store) IssueLoginCredential(ctx context.Context, in LoginIssue, now tim
 		if err != nil {
 			return err
 		}
-		lifetime, err := signInLinkCredentialLifetimeTx(ctx, tx, p.ID)
-		if err != nil {
-			return err
-		}
-		exp := now.Add(lifetime)
-		// A password sign-in is the person's own (issue #2042).
-		cred, err := insertCredentialTx(ctx, tx, p.ID, "password sign-in", token, now, &exp, lifetime, p.ID, madeBySelf)
+		cred, err := issueSignInCredentialTx(ctx, tx, p.ID, token, now)
 		if err != nil {
 			return err
 		}
@@ -1033,8 +1031,8 @@ type PasswordChange struct {
 	Record, NewRecord         string
 	// SecondFactor checks an operator's TOTP code (issue #709); a member's
 	// change has none. An operator's change without it is
-	// ErrSecondFactorRequired, unless the stored flag allows password-only and the
-	// operator has no confirmed second factor (ADR-011 item 2.1).
+	// ErrSecondFactorRequired, unless the stored flag allows password-only and
+	// the operator has no confirmed second factor (ADR-011 item 2.1).
 	SecondFactor TOTPCheck
 }
 
@@ -1045,9 +1043,9 @@ type PasswordChange struct {
 // change needs a TOTP code as well (design §5.2): without in.SecondFactor it
 // is ErrSecondFactorRequired, and a wrong or replayed code is
 // ErrSecondFactorWrong; either writes nothing. An accepted code's step is
-// recorded with the change. Where password-only is allowed an operator with no
-// confirmed second factor changes it with the password alone
-// (passwordOnlyOperatorTx, read in this transaction; ADR-011 item 2.1).
+// recorded with the change. Where password-only is allowed an operator with
+// no confirmed second factor changes it with the password alone, and a kept
+// sign-in needs no code of its own (issue #3093; read in this transaction).
 //
 // The new password is stored and password_changed audited; the
 // authentication generation moves on, which ends every pending login, link
@@ -1074,12 +1072,20 @@ func (s *Store) ChangePassword(ctx context.Context, actor string, in PasswordCha
 		if err != nil {
 			return err
 		}
+		// An enrolled operator gives the code to change it on every server
+		// (ADR-012 amendment "Operators sign in like members"); one with no
+		// authenticator changes it with the password alone where
+		// password-only is allowed.
 		if p.Role == RoleOperator && in.SecondFactor == nil {
 			if ok, err := passwordOnlyOperatorTx(ctx, tx, in.PrincipalID); err != nil {
 				return err
 			} else if !ok {
 				return ErrSecondFactorRequired
 			}
+		}
+		asMember, err := operatorsAsMembersTx(ctx, tx)
+		if err != nil {
+			return err
 		}
 		if _, err := recheckLoginTx(ctx, tx, LoginIssue{PrincipalID: in.PrincipalID, AuthGeneration: in.AuthGeneration, Record: in.Record},
 			p.Role, now); err != nil {
@@ -1092,7 +1098,7 @@ func (s *Store) ChangePassword(ctx context.Context, actor string, in PasswordCha
 		if cred.scope != schema.CredentialScopeFull {
 			return ErrLoginStale
 		}
-		if cred.kept && in.SecondFactor == nil {
+		if cred.kept && in.SecondFactor == nil && !asMember {
 			return ErrSecondFactorRequired
 		}
 		if p.Role == RoleOperator && in.SecondFactor != nil {
@@ -1272,13 +1278,28 @@ func (s *Store) recordRecentAuth(ctx context.Context, in LoginIssue, credentialI
 			if err := consumeTOTPTx(ctx, tx, in.PrincipalID, check); err != nil {
 				return err
 			}
-		case cred.kept:
-			return ErrSecondFactorRequired
-		case role == RoleOperator:
-			if ok, err := passwordOnlyOperatorTx(ctx, tx, in.PrincipalID); err != nil {
-				return err
-			} else if !ok {
-				return ErrSecondFactorRequired
+		default:
+			// A kept sign-in proves with the code where the host requires
+			// it; where password-only is allowed it proves as its holder
+			// otherwise would (issue #3093), so an operator who removed
+			// their authenticator is not stranded.
+			if cred.kept {
+				if ok, err := operatorsAsMembersTx(ctx, tx); err != nil {
+					return err
+				} else if !ok {
+					return ErrSecondFactorRequired
+				}
+			}
+			// An enrolled operator gives the code here on every server
+			// (ADR-012 amendment "Operators sign in like members"); one
+			// with no authenticator proves the password alone where
+			// password-only is allowed.
+			if role == RoleOperator {
+				if ok, err := passwordOnlyOperatorTx(ctx, tx, in.PrincipalID); err != nil {
+					return err
+				} else if !ok {
+					return ErrSecondFactorRequired
+				}
 			}
 		}
 		if err := setRecentAuthTx(ctx, tx, credentialID, now); err != nil {
@@ -1439,11 +1460,16 @@ func (p keptProof) detail() string {
 }
 
 // requireKeptRecentAuthTx requires a standing proof when credentialID is
-// kept, and slides it in the caller's transaction (approval decisions,
-// notice dismissal), so a decision never counts against a proof that a
-// concurrent clear has ended, and the proof slides only if the write
-// commits. Any other credential of principalID's passes as before, and its
-// proof, which this write does not need, is left as it is.
+// kept (ADR-012 phone amendment, decision B), and slides it in the caller's
+// transaction (approval decisions, notice dismissal), so a decision never
+// counts against a proof that a concurrent clear has ended, and the proof
+// slides only if the write commits. Any other credential of principalID's
+// passes as before, and its proof, which this write does not need, is left
+// as it is. Where password-only is allowed a kept sign-in with no standing
+// proof decides and dismisses as a member does (issue #3093): the stored
+// flag is read here, in the caller's transaction, so a store that says
+// required keeps decision B. A proof that stands still slides and is
+// recorded.
 func requireKeptRecentAuthTx(ctx context.Context, tx execer, principalID, credentialID int64, now time.Time) (keptProof, error) {
 	st, err := recentAuthTx(ctx, tx, credentialID, now)
 	switch {
@@ -1454,6 +1480,11 @@ func requireKeptRecentAuthTx(ctx context.Context, tx execer, principalID, creden
 	case !st.kept:
 		return keptProof{}, nil
 	case !st.stands:
+		if asMember, err := operatorsAsMembersTx(ctx, tx); err != nil {
+			return keptProof{}, err
+		} else if asMember {
+			return keptProof{}, nil
+		}
 		return keptProof{}, ErrReauthRequired
 	}
 	if err := slideRecentAuthTx(ctx, tx, credentialID, now); err != nil {

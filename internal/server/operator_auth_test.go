@@ -660,8 +660,9 @@ var reauthDecisions = map[string]reauthDecision{
 	"PUT /v1/password/mine":                                                                {reauthNone, "proves itself: the current password, and a code for an operator"},
 	"POST /v1/password/recovery/codes":                                                     {reauthNone, "the store requires recent auth on the account holder’s own session inside the set replacement transaction"},
 	"POST /v1/reauth":                                                                      {reauthNone, "is the proof"},
-	"POST /v1/totp/enroll":                                                                 {reauthNone, "setup scope only"},
-	"POST /v1/totp/confirm":                                                                {reauthNone, "setup scope only"},
+	"POST /v1/totp/enroll":                                                                 {reauthNone, "setup scope, or a full session off required whose confirmation carries the password (issue #3093)"},
+	"POST /v1/totp/confirm":                                                                {reauthNone, "setup scope, or a full session off required whose confirmation carries the password (issue #3093)"},
+	"POST /v1/totp/remove":                                                                 {reauthNone, "proves itself: the password and a current code in the request (issue #3093)"},
 	"POST /v1/reports":                                                                     {reauthNone, "a problem report"},
 	"POST /v1/channels":                                                                    {reauthNone, "a member makes a channel: no grant beyond the creator's own membership of it"},
 	"POST /v1/channels/{channel}/join":                                                     {reauthNone, "a member joins a public channel themselves, with can_decide = 0: no grant"},
@@ -1452,15 +1453,18 @@ func TestRoleChangeClearsRecentAuthProof(t *testing.T) {
 				t.Errorf("credential_revoked rows for the member's sign-in with the promotion reason = %d, want 1", found)
 			}
 
-			// Signed in again as an operator: not renewable, and a fresh
-			// proof opens the operator route.
+			// Signed in again as an operator: a fresh proof opens the
+			// operator route. Where the host requires the authenticator the
+			// sign-in is not renewable; elsewhere it is a member's (issue
+			// #3093).
 			opSession := tt.operatorLogin(t, f)
 			if rec := f.inviteNow(t, opSession); rec.Code >= 300 {
 				t.Errorf("operator route from the operator's own sign-in = %d %s", rec.Code, rec.Body)
 			}
+			wantRenews := tt.settings.allowed(t)
 			for _, c := range f.listMine(t, opSession) {
-				if c.Current && c.Renews {
-					t.Errorf("the operator's sign-in is renewable: %+v", c)
+				if c.Current && c.Renews != wantRenews {
+					t.Errorf("the operator's sign-in renews = %t, want %t: %+v", c.Renews, wantRenews, c)
 				}
 			}
 

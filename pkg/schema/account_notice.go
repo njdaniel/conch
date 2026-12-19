@@ -42,12 +42,25 @@ const (
 
 	// AccountNoticeKindPasswordResetWithRecoveryCode records self-service recovery.
 	AccountNoticeKindPasswordResetWithRecoveryCode AccountNoticeKind = "password_reset_with_recovery_code"
+
+	// AccountNoticeKindTwoFactorRemoved: the operator removed their own
+	// authenticator (POST /v1/totp/remove; ADR-012 amendment "Two-factor is
+	// each operator's choice", item 4), which ended every other sign-in.
+	// ByName is empty. Additive.
+	AccountNoticeKindTwoFactorRemoved AccountNoticeKind = "two_factor_removed"
+
+	// AccountNoticeKindTwoFactorEnrolled: the operator enrolled an
+	// authenticator from a sign-in session (POST /v1/totp/confirm with the
+	// password; ADR-012 amendment "Operators sign in like members", item
+	// 3), which ended every other sign-in. ByName is empty. Additive.
+	AccountNoticeKindTwoFactorEnrolled AccountNoticeKind = "two_factor_enrolled"
 )
 
 // Valid reports whether k is a recognized kind.
 func (k AccountNoticeKind) Valid() bool {
 	switch k {
-	case AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested, AccountNoticeKindPasswordResetWithRecoveryCode:
+	case AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested, AccountNoticeKindPasswordResetWithRecoveryCode,
+		AccountNoticeKindTwoFactorRemoved, AccountNoticeKindTwoFactorEnrolled:
 		return true
 	default:
 		return false

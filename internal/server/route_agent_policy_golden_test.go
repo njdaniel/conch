@@ -167,6 +167,7 @@ var goldenBlindSpots = map[string]bool{
 	"POST /v1/reauth":                  true,
 	"POST /v1/totp/enroll":             true,
 	"POST /v1/totp/confirm":            true,
+	"POST /v1/totp/remove":             true,
 	"GET /v1/voice/ws":                 true,
 }
 
