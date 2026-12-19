@@ -1,6 +1,7 @@
 # Multi-community Conch instances
 
-- **Status:** Proposed design, **revision 4** (2026-12-16). Revision 4 answers the rev-3
+- **Status:** Design for ADR-024 (`docs/adr/ADR-024-multi-community-instances.md`, moved
+  there by PR #3141), accepted 2026-12-18; **revision 4** (2026-12-16). Revision 4 answers the rev-3
   re-reviews: technical R3 and the R2 leftovers; the security re-review approved revision 3
   (§6.2). Revision 3 answered both rev-2
   re-reviews: technical R1–R2 plus non-blocking items, and security R1–R3 plus non-blocking
@@ -8,8 +9,8 @@
   (CHANGES REQUESTED, T-M1–M10, T-S1–S8, T-F1–F5) and the security review (ACCEPTABLE WITH
   CHANGES, S-M1–M13, S-F1–F12) on PR #3022.
   - Architecture research for epic [#3017](https://github.com/njdaniel/conch/issues/3017).
-  - **Not accepted. Nothing here is implemented or authorized.** It needs re-review by both
-    reviewers, Nick's decisions (§5) and Nick's acceptance of the ADR.
+  - **This design follows ADR-024, accepted 2026-12-18.** Nothing here is implemented yet.
+    Building beyond the P1 spike still waits on ADR-024's Decision 1.
   - Until then ADR-013's "one server is one community" stands.
 - **ADR text:** [ADR-024 (Proposed)](../adr/drafts/ADR-024-multi-community-instances.md),
   in its own PR (#3021).
