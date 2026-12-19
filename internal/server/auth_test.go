@@ -206,6 +206,121 @@ var routePreviewable = map[string]bool{
 	"GET /v1/channels/{channel}/members": true,
 }
 
+// routeAgentRefusals is the independently stated agent refusal of every
+// route the table refuses agents on (issue #3145, design
+// docs/design/permissions-v2/03-design.md §3.5): the error code, the
+// access_denied reason and the message, word for word what the humansOnly
+// wrappers and the channel-manager class answered before the table declared
+// them. TestRouteTable pins route.agent against it.
+var routeAgentRefusals = map[string]agentRefusal{
+	"POST /v1/channels":                 {"forbidden", "agents_no_channel_create", "agents cannot create channels"},
+	"GET /v1/directory/channels":        {"forbidden", "agents_no_directory", "agents cannot list the channel directory"},
+	"POST /v1/channels/{channel}/leave": {"forbidden", "agents_no_leave", "an agent's channels are its operator's to change"},
+	"GET /v2/files/{id}/meta":           {"forbidden", "agents_no_files", "agents cannot use files"},
+	"GET /v2/files/{id}":                {"forbidden", "agents_no_files", "agents cannot use files"},
+	"POST /v1/approvals":                {"forbidden", "agents_use_mcp", "agents use the MCP endpoint for approvals"},
+	"GET /v1/approvals":                 {"forbidden", "agents_use_mcp", "agents use the MCP endpoint for approvals"},
+	"GET /v1/approvals/{id}":            {"forbidden", "agents_use_mcp", "agents use the MCP endpoint for approvals"},
+	"POST /v1/approvals/{id}/decisions": {"forbidden", "agents_use_mcp", "agents use the MCP endpoint for approvals"},
+	"GET /v1/directory/members":         {"forbidden", "agents_use_mcp", "agents cannot read the member directory"},
+	"GET /v1/principals/{id}/avatar":    {"agents_no_avatar", "agents_no_avatar", "agents have no avatar: they cannot set, remove or fetch one"},
+	"PUT /v1/principals/{id}/avatar":    {"agents_no_avatar", "agents_no_avatar", "agents have no avatar: they cannot set, remove or fetch one"},
+	"DELETE /v1/principals/{id}/avatar": {"agents_no_avatar", "agents_no_avatar", "agents have no avatar: they cannot set, remove or fetch one"},
+	// The channel-manager class (every classManager route) refused agents
+	// itself before #3145; the table refuses them now, in the same place.
+	"PUT /v1/channels/{id}/name":                                                           {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+	"PUT /v1/channels/{id}/topic":                                                          {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+	"POST /v1/channels/{channel}/members":                                                  {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+	"PUT /v1/channels/{channel}/members/{principal_id}":                                    {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+	"DELETE /v1/channels/{channel}/members/{principal_id}":                                 {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}":                      {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+	"GET /v1/channels/{channel}/bans":                                                      {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+	"PUT /v1/channels/{channel}/bans/{principal_id}":                                       {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+	"DELETE /v1/channels/{channel}/bans/{principal_id}":                                    {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+	"DELETE /v2/channels/{channel}/messages/{message_id}":                                  {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+	"DELETE /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}/{principal_id}": {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+	"DELETE /v2/channels/{channel}/messages/{message_id}/reactors/{principal_id}":          {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+}
+
+// routeAgentManifest names every route declared agentManifest: the agent's
+// manifest decides, by a scoped grant the handler checks or by the admin
+// grant the door dispatches the route with. Every route in neither this nor
+// routeAgentRefusals is declared agentAllowed; a handler may still refuse an
+// agent there itself (TestRouteAgentPolicyGolden records every answer).
+var routeAgentManifest = map[string]bool{
+	"/mcp":                                   true,
+	"DELETE /v1/credentials/{credential_id}": true,
+	"DELETE /v1/hooks/{id}":                  true,
+	"DELETE /v1/invites/{id}":                true,
+	"DELETE /v1/sessions/{id}":               true,
+	"DELETE /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}": true,
+	"GET /v0/channels/{channel}/messages":                                   true,
+	"GET /v0/ws":                                                            true,
+	"GET /v1/admin/actions":                                                 true,
+	"GET /v1/audit":                                                         true,
+	"GET /v1/channels/{channel}/authors":                                    true,
+	"GET /v1/channels/{channel}/members":                                    true,
+	"GET /v1/channels/{channel}/messages":                                   true,
+	"GET /v1/channels/{channel}/nets":                                       true,
+	"GET /v1/events/ws":                                                     true,
+	"GET /v1/hooks":                                                         true,
+	"GET /v1/interventions/{id}":                                            true,
+	"GET /v1/join/settings":                                                 true,
+	"GET /v1/password/recovery/requests":                                    true,
+	"GET /v1/permissions":                                                   true,
+	"GET /v1/principals":                                                    true,
+	"GET /v1/principals/{id}/credentials":                                   true,
+	"GET /v1/reports":                                                       true,
+	"GET /v1/reports/{id}":                                                  true,
+	"GET /v1/runs":                                                          true,
+	"GET /v1/runs/{id}":                                                     true,
+	"GET /v1/runs/{id}/activity":                                            true,
+	"GET /v1/runs/{id}/interventions":                                       true,
+	"GET /v1/sessions":                                                      true,
+	"GET /v1/sessions/{id}/interventions":                                   true,
+	"GET /v1/ws":                                                            true,
+	"GET /v2/channels/{channel}/messages":                                   true,
+	"GET /v2/channels/{channel}/messages/search":                            true,
+	"GET /v2/channels/{channel}/messages/{message_id}/reactions":            true,
+	"GET /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}": true,
+	"GET /v2/channels/{channel}/reactions":                               true,
+	"GET /v2/invites":                                                    true,
+	"GET /v2/invites/{id}/joiners":                                       true,
+	"GET /v2/ws":                                                         true,
+	"POST /v0/channels":                                                  true,
+	"POST /v0/channels/{channel}/messages":                               true,
+	"POST /v0/principals":                                                true,
+	"POST /v1/admin/actions":                                             true,
+	"POST /v1/admin/actions/{approval_id}/run":                           true,
+	"POST /v1/channels/{channel}/messages":                               true,
+	"POST /v1/interventions/{id}/ack":                                    true,
+	"POST /v1/invites/{id}/disable-joiners":                              true,
+	"POST /v1/password/recovery/requests/{id}/issue":                     true,
+	"POST /v1/principals/{id}/credentials/revoke-all":                    true,
+	"POST /v1/principals/{id}/disable":                                   true,
+	"POST /v1/principals/{id}/disable-invitees":                          true,
+	"POST /v1/principals/{id}/enable":                                    true,
+	"POST /v1/principals/{id}/hide":                                      true,
+	"POST /v1/runs/{id}/activity":                                        true,
+	"POST /v1/runs/{id}/state":                                           true,
+	"POST /v1/sessions":                                                  true,
+	"POST /v1/sessions/{id}/heartbeat":                                   true,
+	"POST /v1/sessions/{id}/runs":                                        true,
+	"POST /v2/channels/{channel}/files":                                  true,
+	"POST /v2/channels/{channel}/messages":                               true,
+	"POST /v2/channels/{channel}/translations":                           true,
+	"POST /v2/invites":                                                   true,
+	"PUT /v1/channels/{id}/settings":                                     true,
+	"PUT /v1/invites/settings":                                           true,
+	"PUT /v1/join/settings":                                              true,
+	"PUT /v1/permissions":                                                true,
+	"PUT /v1/principals/{id}/invite-permission":                          true,
+	"PUT /v1/principals/{id}/name":                                       true,
+	"PUT /v1/principals/{id}/voice-permission":                           true,
+	"PUT /v1/reports/{id}":                                               true,
+	"PUT /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}": true,
+}
+
 // routeExpectations must name every pattern in the route table. {id} is the
 // operator's principal id (1) so operator-or-self is exercised from a member.
 var routeExpectations = map[string]routeExpectation{
@@ -726,6 +841,50 @@ func TestRouteTable(t *testing.T) {
 		}
 		if rt.previewable != routePreviewable[rt.pattern] {
 			t.Errorf("route %q previewable = %t, expectation says %t", rt.pattern, rt.previewable, routePreviewable[rt.pattern])
+		}
+		// The agent and break-glass decisions (issue #3145) are declared on
+		// every route and pinned like the class.
+		wantAgent := agentPolicy{kind: agentAllowed}
+		if refusal, refused := routeAgentRefusals[rt.pattern]; refused {
+			wantAgent = agentPolicy{kind: agentRefused, refusal: refusal}
+		} else if routeAgentManifest[rt.pattern] {
+			wantAgent = agentPolicy{kind: agentManifest}
+		}
+		switch {
+		case rt.agent.kind == agentUndeclared:
+			t.Errorf("route %q declares no agent policy: decide allowed, manifest or refused", rt.pattern)
+		case rt.agent != wantAgent:
+			t.Errorf("route %q agent policy = %+v, expectation says %+v", rt.pattern, rt.agent, wantAgent)
+		}
+		switch rt.breakGlass {
+		case breakGlassUndeclared:
+			t.Errorf("route %q declares no break-glass policy", rt.pattern)
+		case breakGlassRefused:
+		default:
+			t.Errorf("route %q break-glass policy = %d, want refused: no route admits break-glass before multi-community P4", rt.pattern, rt.breakGlass)
+		}
+		// The channel-manager class no longer refuses agents itself, so
+		// every route of it must be refused by the table.
+		if rt.access == accessChannelManager && rt.agent.kind != agentRefused {
+			t.Errorf("channel-manager route %q must refuse agents in the table", rt.pattern)
+		}
+		// A route the admin door dispatches is reached by an agent's admin
+		// grant: it is never declared plainly allowed.
+		if adminCatalogPatterns[rt.pattern] && rt.agent.kind == agentAllowed {
+			t.Errorf("route %q is in the admin catalog, so its agent policy is manifest or refused, not allowed", rt.pattern)
+		}
+	}
+	for p := range routeAgentRefusals {
+		if _, ok := routeExpectations[p]; !ok {
+			t.Errorf("routeAgentRefusals names %q, which routeExpectations does not", p)
+		}
+		if routeAgentManifest[p] {
+			t.Errorf("route %q is in both routeAgentRefusals and routeAgentManifest", p)
+		}
+	}
+	for p := range routeAgentManifest {
+		if _, ok := routeExpectations[p]; !ok {
+			t.Errorf("routeAgentManifest names %q, which routeExpectations does not", p)
 		}
 	}
 	for p := range routePermissions {
