@@ -2121,6 +2121,19 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               ) : null}
             </>
           }
+          profilePicture={auth.principal.kind === 'human' && visit === null ? (
+            <AvatarSettings
+              key={scopeKey(origin, auth.principal.id)}
+              id={auth.principal.id}
+              avatar={auth.principal.avatar_sha256}
+              onChanged={(sha256) => {
+                // A whoami already in flight predates this write.
+                whoReads.current++;
+                dispatchAuth({ type: 'refreshed', principal: { ...auth.principal, avatar_sha256: sha256 ?? undefined } });
+              }}
+              onUnauthorized={onUnauthorized}
+            />
+          ) : null}
           accountSecurity={auth.principal.kind === 'human' && visit === null ? (
             <>
               {/* A person renames themselves; an agent's name is an operator's to
@@ -2130,17 +2143,6 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 name={auth.principal.name}
                 onRenamed={(p) => {
                   dispatchAuth({ type: 'renamed', name: p.name });
-                }}
-                onUnauthorized={onUnauthorized}
-              />
-              <AvatarSettings
-                key={scopeKey(origin, auth.principal.id)}
-                id={auth.principal.id}
-                avatar={auth.principal.avatar_sha256}
-                onChanged={(sha256) => {
-                  // A whoami already in flight predates this write.
-                  whoReads.current++;
-                  dispatchAuth({ type: 'refreshed', principal: { ...auth.principal, avatar_sha256: sha256 ?? undefined } });
                 }}
                 onUnauthorized={onUnauthorized}
               />

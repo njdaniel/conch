@@ -311,8 +311,7 @@ function RecoveryCodeSettings({ onUnauthorized }: { readonly onUnauthorized: () 
       <button type="button" aria-expanded={open} aria-controls={id} onClick={() => { setOpen(!open); }}>
         Recovery codes
       </button>
-      <section id={id} aria-labelledby={`${id}-heading`} hidden={!open}>
-        <h3 id={`${id}-heading`}>Recovery codes</h3>
+      <section id={id} aria-label="Recovery codes" hidden={!open}>
         {open ? <RecoveryCodes onUnauthorized={onUnauthorized} /> : null}
       </section>
     </div>

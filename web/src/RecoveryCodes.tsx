@@ -60,7 +60,16 @@ export function RecoveryCodes({ onUnauthorized }: { readonly onUnauthorized: () 
   }
   return (
     <>
-      <p>{remaining} recovery codes remaining.</p>
+      {remaining === 0 ? (
+        <p className="notice" role="alert">
+          You have no recovery codes. Without them, you cannot get back in if you lose your password. Make new ones now.
+        </p>
+      ) : (
+        <p className={remaining <= 2 ? 'caution' : undefined}>
+          {remaining === 1 ? '1 recovery code remaining.' : `${String(remaining)} recovery codes remaining.`}
+          {remaining <= 2 ? ' Running low: make new ones soon.' : ''}
+        </p>
+      )}
       {codes !== null ? (
         <div role="group" aria-label="New recovery codes">
           <p role="status">Save these codes somewhere safe. You will only see them once.</p>
