@@ -4085,6 +4085,30 @@ dd > .identity-agent {
   color: var(--danger);
 }
 
+/* The viewer's own line is "you · talking" or "you · muted" (#3124): the
+   unseen words that hold the column are the longer ones. */
+.voice-roster li.me .flag-slot::before {
+  content: 'you · deafened' / '';
+}
+
+.voice-roster li.me .flag-slot::after {
+  content: 'you · talking' / '';
+}
+
+/* The word says the viewer's mute or deafen; the glyph over their initial
+   gives way to a dot at the avatar's corner (a phone keeps its glyph at the
+   avatar's edge, below). */
+.voice-roster li.me .face .voice-silence {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-width: 2px;
+  background: var(--danger);
+}
+
+.voice-roster li.me .face .voice-silence .icon {
+  display: none;
+}
+
 /* The word says another person's mute or deafen. Narrow layouts also show
    the icon beside the avatar, including where there is no room for words. */
 .voice-roster li:not(.me) .face .voice-silence {
@@ -4290,6 +4314,15 @@ dd > .identity-agent {
 .voice .talk.transmitting {
   background: var(--accent);
   color: var(--on-accent);
+}
+
+/* Mute is pressed while muted, and says "Unmute": the neutral pressed look,
+   not the accent fill that means on or sending elsewhere (#3124). */
+.voice button.mute[aria-pressed='true'],
+.voice button.mute[aria-pressed='true']:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--border-strong);
+  color: var(--text);
 }
 
 /* Both labels size the same grid cell so the button stays in place while held. */
@@ -7020,30 +7053,35 @@ button.link {
     height: 0.875rem;
   }
 
-  /* Its words wrap onto a second line, below the button's clipped edge,
-     whenever they do not fit beside the glyph: whole or not drawn, in any
-     font, and the glyph is then centred alone. */
+  /* Its word, "Talk" or "Talking", sits under the glyph as Open mic's and
+     Mute's do, in a 44 px target, so it is drawn at every width (#3124). Idle
+     it has the neutral border they have; only while sending is it accent. */
   .voice.strip .talk {
     flex: 1 1 var(--strip-talk-width);
-    flex-wrap: wrap;
-    align-content: flex-start;
-    row-gap: 0;
+    flex-direction: column;
+    justify-content: center;
+    gap: 1px;
     min-width: var(--strip-talk-width);
     height: var(--strip-target);
     overflow: hidden;
-    padding-block: 0;
-    padding-inline: 0.5rem;
+    padding: 1px 0.25rem;
+    border-color: var(--border-strong);
+    font-size: 0.6875rem;
+    line-height: 1;
   }
 
-  /* Full height, so that a wrapped label starts below the clipped edge. */
+  .voice.strip .talk.transmitting {
+    border-color: var(--accent);
+  }
+
   .voice.strip .talk > .icon {
     flex: none;
-    height: 100%;
+    width: 0.875rem;
+    height: 0.875rem;
   }
 
   .voice.strip .talk-label {
     align-items: center;
-    height: 100%;
   }
 
   .voice.strip .talk-label > span {
