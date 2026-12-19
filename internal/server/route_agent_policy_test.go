@@ -123,7 +123,8 @@ var agentDenialFiles = map[string]string{
 }
 
 // TestAgentRefusalOnlyFromTheTable pins where agents are refused (issue
-// #3145): the set of files that audit an agent denial is agentDenialFiles,
+// #3145): no humansOnly wrapper exists, the set of files that audit an agent
+// denial is agentDenialFiles,
 // refuseAgentCaller is called only by the route builder and the preview
 // step, and routes.go wraps no handler in a refusal.
 func TestAgentRefusalOnlyFromTheTable(t *testing.T) {
@@ -131,6 +132,7 @@ func TestAgentRefusalOnlyFromTheTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	wrapper := regexp.MustCompile(`\bhumansOnly\w*\(`)
 	audit := regexp.MustCompile(`\bauditAgentDenial\(`)
 	call := regexp.MustCompile(`\brefuseAgentCaller\(`)
 	auditors := map[string]bool{}
@@ -144,6 +146,9 @@ func TestAgentRefusalOnlyFromTheTable(t *testing.T) {
 			t.Fatal(err)
 		}
 		text := string(src)
+		if wrapper.MatchString(text) {
+			t.Errorf("%s calls or defines a humansOnly wrapper: declare the route's agent policy in the table", name)
+		}
 		if audit.MatchString(text) {
 			auditors[name] = true
 		}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -148,5 +149,74 @@ func TestRouteAgentPolicyGolden(t *testing.T) {
 		if _, ok := got[pattern]; !ok {
 			t.Errorf("%s records route %q, which the table does not have", routeAgentGoldenPath, pattern)
 		}
+	}
+}
+
+// goldenBlindSpots are the routes declared agentRefusedElsewhere whose
+// handler refusal the golden requests never reach: the password,
+// recovery-code, reauth and TOTP routes answer https_required first (the
+// test server is plain HTTP), and the voice socket answers 400 to a request
+// without its version and channel. Their declarations are pinned by
+// TestRouteTable alone until a later PR lets the golden pass the HTTPS gate
+// and send the socket a valid request.
+var goldenBlindSpots = map[string]bool{
+	"POST /v1/password/mine":           true,
+	"PUT /v1/password/mine":            true,
+	"GET /v1/password/recovery/codes":  true,
+	"POST /v1/password/recovery/codes": true,
+	"POST /v1/reauth":                  true,
+	"POST /v1/totp/enroll":             true,
+	"POST /v1/totp/confirm":            true,
+	"GET /v1/voice/ws":                 true,
+}
+
+// TestRefusedElsewhereMatchesGolden holds every route the table declares
+// agentRefusedElsewhere to the recorded answers (issue #3145): both agents,
+// with a manifest and without, get 403 with the declared reason, either as
+// the access_denied row's reason or as the error code. A route falsely
+// declared refused elsewhere fails here, whatever its class.
+func TestRefusedElsewhereMatchesGolden(t *testing.T) {
+	raw, err := os.ReadFile(routeAgentGoldenPath) // #nosec G304 -- a fixed testdata path
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded map[string]routeAnswers
+	if err := json.Unmarshal(raw, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	srv := newTestServerWithConfig(t, Config{AuthMode: AuthRequired})
+	checked := 0
+	for _, rt := range srv.routes {
+		if rt.agent.kind != agentRefusedElsewhere {
+			if goldenBlindSpots[rt.pattern] {
+				t.Errorf("goldenBlindSpots names %q, which is not declared refused elsewhere", rt.pattern)
+			}
+			continue
+		}
+		if goldenBlindSpots[rt.pattern] {
+			continue
+		}
+		answers, ok := recorded[rt.pattern]
+		if !ok {
+			t.Errorf("route %q has no recorded answers", rt.pattern)
+			continue
+		}
+		checked++
+		for _, c := range []struct {
+			who string
+			a   routeAnswer
+		}{{"agent without manifest", answers.AgentNoManifest}, {"agent with manifest", answers.AgentManifest}} {
+			matched := c.a.Code == rt.agent.reason
+			for _, row := range c.a.Denied {
+				matched = matched || strings.HasSuffix(row, "reason="+rt.agent.reason)
+			}
+			if c.a.Status != http.StatusForbidden || !matched {
+				t.Errorf("route %q is declared refused elsewhere (%s), but the %s was answered %d %s, audited %v",
+					rt.pattern, rt.agent.reason, c.who, c.a.Status, c.a.Code, c.a.Denied)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Error("no route declared refused elsewhere was checked")
 	}
 }

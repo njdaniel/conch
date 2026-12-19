@@ -49,6 +49,9 @@ func (s *Server) routeTable() []route {
 		})).policy(agentsRefusedByDMGuard, breakGlassRefused),
 		// Preview as member (issue #1515): the entry read of the one request
 		// header, Conch-Preview-As. It is one of the five previewable routes.
+		// Declared allowed, but it never answers an agent 200: without the
+		// header it is 400 for everyone, and with it the preview step
+		// refuses an agent (agents_no_preview) before the handler.
 		rt("GET /v1/preview", accessAuthenticated, hf(s.handlePreview)).asPreviewable().policy(agentsAllowed, breakGlassRefused),
 		rt("POST /v0/channels", accessPermission, hf(s.handleCreateChannel)).needs(schema.PermManageChannels).policy(agentsManifest, breakGlassRefused),
 		// Member channel creation (issue #981): community members only; an
@@ -159,7 +162,7 @@ func (s *Server) routeTable() []route {
 		rt("GET /v1/channels/{channel}/voice", accessAuthenticated, hf(s.handleVoicePresence)).policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused),
 		// Takes ?ticket= (issue #442): a browser cannot set a header on a
 		// socket. The credential and membership re-checks are unchanged.
-		route{pattern: "GET /v1/voice/ws", access: accessAuthenticated, handler: hf(s.handleVoiceWS), acceptsTicket: true}.policy(agentsAllowed, breakGlassRefused),
+		route{pattern: "GET /v1/voice/ws", access: accessAuthenticated, handler: hf(s.handleVoiceWS), acceptsTicket: true}.policy(agentsRefusedByHandler(denyAgentVoice), breakGlassRefused),
 		// Voice occupancy (issue #596): how many are in each channel's voice,
 		// for the caller's own channels; people with voice only, checked in the
 		// handlers (voice_occupancy.go). The socket takes ?ticket= as the
@@ -433,11 +436,11 @@ func (s *Server) routeTable() []route {
 		// refuses agents and guests); a reset with an operator's reset link,
 		// exempt, as the other code routes are. All over HTTPS or loopback
 		// only. See password_recovery.go.
-		rt("POST /v1/password/mine", accessAuthenticated, hf(s.handleSetPassword)).policy(agentsAllowed, breakGlassRefused),
-		rt("PUT /v1/password/mine", accessAuthenticated, hf(s.handleChangePassword)).policy(agentsAllowed, breakGlassRefused),
+		rt("POST /v1/password/mine", accessAuthenticated, hf(s.handleSetPassword)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
+		rt("PUT /v1/password/mine", accessAuthenticated, hf(s.handleChangePassword)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
 		rt("POST /v1/password/reset", accessExempt, hf(s.handleResetPassword)).policy(agentsAllowed, breakGlassRefused),
-		rt("GET /v1/password/recovery/codes", accessAuthenticated, hf(s.handleRecoveryCodeStatus)).policy(agentsAllowed, breakGlassRefused),
-		rt("POST /v1/password/recovery/codes", accessAuthenticated, hf(s.handleGenerateRecoveryCodes)).policy(agentsAllowed, breakGlassRefused),
+		rt("GET /v1/password/recovery/codes", accessAuthenticated, hf(s.handleRecoveryCodeStatus)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
+		rt("POST /v1/password/recovery/codes", accessAuthenticated, hf(s.handleGenerateRecoveryCodes)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
 		rt("POST /v1/password/recovery/codes/redeem", accessExempt, hf(s.handleRedeemRecoveryCode)).policy(agentsAllowed, breakGlassRefused),
 		rt("POST /v1/password/recovery/requests", accessExempt, hf(s.handleRequestPasswordRecovery)).policy(agentsAllowed, breakGlassRefused),
 		rt("GET /v1/password/recovery/instructions", accessExempt, hf(s.handleGetRecoveryInstructions)).policy(agentsAllowed, breakGlassRefused),
@@ -445,7 +448,7 @@ func (s *Server) routeTable() []route {
 		rt("POST /v1/password/recovery/requests/{id}/issue", accessPermission, hf(s.handleIssueRecoveryResetLink)).needs(schema.PermActAsMembers).policy(agentsManifest, breakGlassRefused),
 		rt("DELETE /v1/password/recovery/requests/{id}", accessPermission, hf(s.handleDismissRecoveryRequest)).needs(schema.PermActAsMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		rt("PUT /v1/password/recovery/instructions", accessPermission, hf(s.handlePutRecoveryInstructions)).needs(schema.PermChangeServerSettings).policy(agentsRefusedByClass, breakGlassRefused),
-		rt("POST /v1/reauth", accessAuthenticated, hf(s.handleReauth)).policy(agentsAllowed, breakGlassRefused),
+		rt("POST /v1/reauth", accessAuthenticated, hf(s.handleReauth)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
 		// Operator administration of invites (issue #438): who joined through
 		// an invite, disabling them or everyone a person invited, the right to
 		// invite, and the pause switch. Operators only; GET /v1/invites and
@@ -507,8 +510,8 @@ func (s *Server) routeTable() []route {
 		// reaches nothing else (setupScopeRoutes). See operator_auth.go.
 		rt("POST /v1/login/totp", accessExempt, hf(s.handleLoginTOTP)).policy(agentsAllowed, breakGlassRefused),
 		rt("POST /v1/setup/redeem", accessExempt, hf(s.handleRedeemSetupToken)).policy(agentsAllowed, breakGlassRefused),
-		rt("POST /v1/totp/enroll", accessAuthenticated, hf(s.handleEnrollTOTP)).policy(agentsAllowed, breakGlassRefused),
-		rt("POST /v1/totp/confirm", accessAuthenticated, hf(s.handleConfirmTOTP)).policy(agentsAllowed, breakGlassRefused),
+		rt("POST /v1/totp/enroll", accessAuthenticated, hf(s.handleEnrollTOTP)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
+		rt("POST /v1/totp/confirm", accessAuthenticated, hf(s.handleConfirmTOTP)).policy(agentsRefusedByHandler(schema.ErrorCodeHumanRequired), breakGlassRefused),
 	}
 }
 
