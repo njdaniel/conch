@@ -242,7 +242,9 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
   test.beforeAll(async () => {
     test.setTimeout(240_000);
     if (missing !== null) throw new Error(`CI must run this spec: ${missing}`);
-    server = await startConchd({ totp: true });
+    // The kept operator sign-in below is a rule of a server that requires
+    // an operator's authenticator (ADR-012; issue #3128 keeps it there).
+    server = await startConchd({ totp: true, operatorTotp: 'required' });
   });
 
   test.afterAll(async () => {
