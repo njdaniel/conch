@@ -44,7 +44,7 @@
 // open.
 //
 // Screen share (issue #444). The sharer chooses the capture's caps. The
-// default is Source (up to 4K) at 60 fps. The picture
+// default is 1080p at 30 fps (a saved choice is kept). The picture
 // has lower simulcast layers where it is larger: 720p at up to 30 fps, and
 // beneath it the preview layer, 320x180 at 5 fps (issue #2556); its sound is
 // published as music. Tracks are subscribed by choice, not automatically:

@@ -13,7 +13,9 @@ afterEach(() => {
 describe('the share quality kept in local preferences', () => {
   it('defaults to Source at 60 fps and reads back the last choice', () => {
     expect(readShareQuality()).toEqual(defaultShareQuality);
-    expect(defaultShareQuality).toEqual({ resolution: 'source', frameRate: 60 });
+    // 1080p at 30 fps: Source at 60 fps was 20 Mbps up and more than most
+    // computers could encode (issue #3127).
+    expect(defaultShareQuality).toEqual({ resolution: '1080p', frameRate: 30 });
     const chosen: ShareQuality = { resolution: '720p', frameRate: 15 };
     writeShareQuality(chosen);
     expect(readShareQuality()).toEqual(chosen);
