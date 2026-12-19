@@ -7,6 +7,7 @@
 - **Design:** [guests-and-accounts.md](../design/guests-and-accounts.md)
 - **Amended:** 2026-10-30 ([#975](https://github.com/njdaniel/conch/issues/975)): the 15-character password minimum of the design (§5.2) is removed by Nick's decision. A password to be set must be non-empty, valid UTF-8 and within the 128-code-point and 512-byte bounds after NFC; no other minimum, per-role minimum or setting replaces it, for members and operators, on normal and temporary servers. The blocklist, name and repetition checks, hashing, rate limits, recovery and operator TOTP are unchanged, and existing passwords keep working.
 - **Amends:** ADR-008's invite-only/account model; ADR-000 and ROADMAP.md's placement of password login at P7; the member browser storage rule for temporary guests only. Operator browser sessions remain tab-scoped, with stronger authentication and bounded lifetime.
+- **Amended 2026-12-18 by [ADR-024](ADR-024-multi-community-instances.md)** (Accepted; building beyond its P1 spike waits on its Decision 1): Sign-in belongs to the instance account. Window/tab scope and kept sign-ins are unchanged. The operator session class follows ADR-024 Decision 7. MFA is an instance floor plus a stricter community option. Open sign-up creates accounts only as `account_creation` allows. Guests are community-only. The text below is unchanged.
 
 ## Context
 
