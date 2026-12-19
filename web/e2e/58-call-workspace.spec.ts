@@ -478,7 +478,7 @@ test.describe('the persistent call workspace', () => {
       for (const [width, height] of [[390, 844], [360, 740], [360, 640], [320, 640]] as const) {
         await c.page.setViewportSize({ width, height });
         const title = shareView(c.page).locator('.share-title');
-        await expect(title.locator('.share-declared-quality')).toBeVisible();
+        await expect(title.getByText(/Requested/)).toHaveCount(0);
         await expect(title.getByText('with sound', { exact: true })).toBeVisible();
         await checkShare(c.page, `${String(width)}×${String(height)} Voice`);
         await clickable(c.page);

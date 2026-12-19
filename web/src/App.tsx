@@ -43,7 +43,7 @@ import { canDo, memberLine } from './admin/permissions';
 import { ManifestReads } from './admin/AIAdminCard';
 import { useManifestReadControl } from './admin/manifestReads';
 import { Reauth } from './Reauth';
-import { PasswordSettings } from './Settings';
+import { PasswordSettings, ScriptCredentialHint } from './Settings';
 import { Setup } from './Setup';
 import { authReducer, initialAuth, keptAcross, operatorSession } from './state/auth';
 import { channelsReducer, initialChannels, type ChannelsAction } from './state/channels';
@@ -1647,11 +1647,11 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     });
   }, []);
 
-  const acceptPasswordSignIn = useCallback(async (who: WhoAmIResponseV1, own: boolean) => {
+  const acceptPasswordSignIn = useCallback(async (who: WhoAmIResponseV1, own: boolean, asMember = false) => {
     const completion = who.role === 'operator' ? await platform.signInCompletion?.() : undefined;
-    // An operator's password sign-in on a server whose operators sign in like
-    // members is the operator's own, not a script's credential (issue #3093).
-    const asMember = own && who.role === 'operator' && (await api.serverHealth())?.operatorsAsMembers === true;
+    // An operator's password sign-in that the server issued as a member's
+    // (api.signInWithPassword decided it, once) is the operator's own, not a
+    // script's credential (issues #3093, #3161).
     dispatchAuth({ type: 'verified', principal: who, own, ...(asMember ? { asMember } : {}), ...(completion === undefined ? {} : { completion }) });
   }, []);
 
@@ -1660,7 +1660,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     dispatchAuth({ type: 'submit' });
     void api.signInWithPassword(name, password).then((result) => {
       if (result.ok) {
-        void acceptPasswordSignIn(result.value, true);
+        void acceptPasswordSignIn(result.value, true, 'asMember' in result && result.asMember);
         return;
       }
       switch (result.failure) {
@@ -1672,7 +1672,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           return;
         case 'unchecked':
           void api.whoAmI().then((who) => {
-            if (who.ok) dispatchAuth({ type: 'verified', principal: who.value, own: true });
+            if (who.ok) void acceptPasswordSignIn(who.value, true, 'asMember' in result && result.asMember);
             else dispatchAuth({ type: 'failed', failure: who.failure });
           });
           return;
@@ -2108,12 +2108,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               {auth.principal.kind === 'human' && visit === null ? (
                 <>
                   <BlockedPeople />
-                  {auth.principal.role === 'operator' && !operatorSession(auth.principal) ? (
-                    <p className="hint">
-                      This browser uses a script’s credential, not your sign-in: no password or code was checked, and it does
-                      not end after an hour without use. Sign out, and sign in with your name, password and a code.
-                    </p>
-                  ) : null}
+                  {auth.principal.role === 'operator' && !operatorSession(auth.principal) ? <ScriptCredentialHint who={auth.principal} /> : null}
                   <AccountNotices state={{
                     ...accountNotices,
                     notices: auth.principal.auth === undefined

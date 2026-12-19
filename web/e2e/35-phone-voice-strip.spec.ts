@@ -290,7 +290,7 @@ test.describe('the phone voice strip with LiveKit', () => {
     if (state === 'watching') {
       await framesArrive(page);
       // The received row adds height once LiveKit reports its first sample.
-      await expect(stats, `${where}: the received measurements arrive`).toHaveText(/^Received: /, { timeout: 15_000 });
+      await expect(stats, `${where}: the received measurements arrive`).toHaveText(/^Receiving /, { timeout: 15_000 });
     }
     await settled(page);
     const dock = await expectStrip(p, `${where}, Chat`);

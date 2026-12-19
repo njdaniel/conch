@@ -190,6 +190,19 @@ export function operatorSession(who: WhoAmIResponseV1): boolean {
   return who.role === 'operator' && who.auth?.idle_expires_at !== undefined;
 }
 
+// memberSession says whether whoami has the shape of an operator's sign-in
+// that holds a member's credential (ADR-012 amendment, issue #3093): a
+// full-scope credential of an account with a password, an expiry and no idle
+// bound. The shape alone does not make it one: a script's credential with an
+// expiry has it too, and a required server never issues it. So a stored
+// credential is taken as the page's own only when /healthz also says
+// operators_as_members (restore, and the Settings hint), and so is a sign-in
+// the page has just made (api.signInWithPassword decides it once, for where it
+// is kept and whether it is warned about: asMember, issue #3161).
+export function memberSession(who: WhoAmIResponseV1): boolean {
+  return who.role === 'operator' && who.auth?.scope === 'full' && who.auth.password_set && who.auth.idle_expires_at === undefined && who.auth.expires_at !== undefined;
+}
+
 // keptAcross says whether the page keeps what was being typed when a sign-in
 // ended (issue #714): when the credential stopped working rather than the
 // person signing out, so it is there again if they sign back in.

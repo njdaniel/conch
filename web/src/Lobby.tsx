@@ -26,7 +26,7 @@ import { ServerVersion, TemporaryBanner, useServerHealth } from './ServerVersion
 import { AddPerson, JoiningSettings, SettingsOpen, type JoiningRequest } from './joiningSettings';
 import { DrawerOver, LeaveDrawer, OverlayReport, setPageModal, usePageModal } from './pageModal';
 import { ShowConversation } from './NotificationCenter';
-import { MicTestShown, phoneViews, phoneVoiceLabel, ShowChat, useAppHeight, usePhone, VoicePhase, VoiceSheet, VoiceStrip, type PhoneView } from './phone';
+import { MicTestShown, phoneViews, phoneVoiceLabel, ShowChat, useAppHeight, usePhone, useRoomForBanner, VoicePhase, VoiceWatching, VoiceSheet, VoiceStrip, type PhoneView } from './phone';
 import { platform } from './platform';
 import { DesktopOS } from './platform/os';
 import type { ChannelV0 } from './schema/channel';
@@ -303,6 +303,7 @@ export function Lobby({
   // a time. All of them stay mounted, so a switch only changes what is shown:
   // the draft, the log's place and the call are untouched.
   const phone = usePhone();
+  const roomForBanner = useRoomForBanner();
   // Direct messages (ADR-017): a separate inbox beside Channels, and an open
   // conversation that takes the middle of the page. Neither touches the voice
   // strip, which is mounted below and does not read this.
@@ -322,6 +323,7 @@ export function Lobby({
   const wanted: PhoneView = chosen ?? 'chat';
   const view: PhoneView = wanted === 'chat' && !chatOpen ? 'channels' : wanted;
   const [voicePhase, setVoicePhase] = useState<Phase>('idle');
+  const [watchingShare, setWatchingShare] = useState(false);
   const live = voicePhase !== 'idle' && voicePhase !== 'stopped';
   const voiceLabel = nativeVoiceLabel ?? phoneVoiceLabel(voicePhase);
   const directVisible = directOpen !== null && (!phone || view === 'chat');
@@ -833,9 +835,13 @@ export function Lobby({
   };
 
   const showCalls = privateCalls !== undefined && me > 0 && visit === undefined;
-  const showDesktopAppBanner = browser && !phone && !live && !desktopAppDismissed && !androidApp.android;
-  // Like the desktop app's, gone while in voice: the strip and a call's
-  // controls keep the phone's room (issue #2889).
+  // Not tied to voice: a banner that came and went with joining and leaving
+  // moved the page by its height each time (issue #3127). It gives way only
+  // to a watched share, whose stage needs the rows (and the window's height,
+  // under roomForBanner).
+  const showDesktopAppBanner = browser && !phone && roomForBanner && !watchingShare && !desktopAppDismissed && !androidApp.android;
+  // Gone while in voice on a phone: the strip and a call's controls keep the
+  // phone's room (issue #2889).
   const showAndroidAppBanner = androidApp.show && !live;
   const hasBand = band !== undefined || showCalls || showDesktopAppBanner || showAndroidAppBanner;
   const lobby = (
@@ -1064,6 +1070,7 @@ export function Lobby({
             inside it, the Voice section (or a call's), which has its name. */}
         <div ref={dock} className="dock" data-shortcut-region="inside" inert={settingsOpen || asking || membersOver}>
           <VoicePhase.Provider value={setVoicePhase}>
+           <VoiceWatching.Provider value={setWatchingShare}>
             <MicTestShown.Provider value={!phone || view === 'voice'}>
               <VoiceStrip.Provider value={phone && view !== 'voice' ? openVoice : null}>
                 <StageHost.Provider value={stage}>
@@ -1073,6 +1080,7 @@ export function Lobby({
                 </StageHost.Provider>
               </VoiceStrip.Provider>
             </MicTestShown.Provider>
+           </VoiceWatching.Provider>
           </VoicePhase.Provider>
         </div>
         {phone ? (

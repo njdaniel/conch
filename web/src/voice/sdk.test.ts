@@ -2515,13 +2515,13 @@ describe('sharing a screen', () => {
     return room;
   }
 
-  it("asks the picker for Source at 60 fps by default with unprocessed sound, tab and system sound offered, this page's own sound and this tab left out", async () => {
+  it("asks the picker for 1080p at 30 fps by default with unprocessed sound, tab and system sound offered, this page's own sound and this tab left out", async () => {
     const room = await connected();
     expect(await room.pickScreen()).toEqual({ audio: true });
     expect(state.screenOptions).toEqual({
       video: true,
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2, restrictOwnAudio: true },
-      resolution: { width: 3840, height: 2160, frameRate: 60 },
+      resolution: { width: 1920, height: 1080, frameRate: 30 },
       contentHint: 'motion',
       systemAudio: 'include',
       selfBrowserSurface: 'exclude',
@@ -2554,7 +2554,7 @@ describe('sharing a screen', () => {
     expect(captureOptions()).toEqual({
       video: true,
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2, restrictOwnAudio: true },
-      resolution: { width: 3840, height: 2160, frameRate: 60 },
+      resolution: { width: 1920, height: 1080, frameRate: 30 },
       contentHint: 'motion',
       systemAudio: 'include',
       selfBrowserSurface: 'exclude',
@@ -2740,7 +2740,7 @@ describe('sharing a screen', () => {
   it('keeps the asked sender rate when capture settings report 1 fps', async () => {
     state.captured = { width: 1920, height: 1080, frameRate: 1 };
     const room = await connected();
-    await room.pickScreen();
+    await room.pickScreen({ resolution: 'source', frameRate: 60 });
     await room.publishScreen();
     const track = state.screenTracks[0];
     expect(track?.mediaStreamTrack.constraints).toEqual([{ width: { max: 3840 }, height: { max: 2160 }, frameRate: { max: 60 } }]);
@@ -2759,7 +2759,7 @@ describe('sharing a screen', () => {
 
   it('applies caps on pick and skips them on publish or repeated quality with identical max constraints', async () => {
     const room = await connected();
-    await room.pickScreen();
+    await room.pickScreen({ resolution: 'source', frameRate: 60 });
     await room.publishScreen();
     await room.setShareQuality({ resolution: 'source', frameRate: 60 });
     expect(state.screenTracks[0]?.mediaStreamTrack.constraints).toEqual([{ width: { max: 3840 }, height: { max: 2160 }, frameRate: { max: 60 } }]);
@@ -2912,7 +2912,7 @@ describe('sharing a screen', () => {
 
   it('changes a live capture and its sender encodings without republishing', async () => {
     const room = await connected();
-    await room.pickScreen();
+    await room.pickScreen({ resolution: 'source', frameRate: 60 });
     await room.publishScreen();
     const track = state.screenTracks[0];
     if (track === undefined) throw new Error('no screen track');

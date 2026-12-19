@@ -8,7 +8,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
 import { noticeText } from './AccountNotices';
-import { PasswordSettings } from './Settings';
+import { PasswordSettings, ScriptCredentialHint } from './Settings';
 import type { WhoAmIResponseV1 } from './schema/principal';
 
 const later = '2099-10-23T12:00:00.000Z';
@@ -302,5 +302,34 @@ describe('the notices of two-factor', () => {
     }
     expect(noticeText({ ...base, kind: 'two_factor_enrolled' })).toContain('turned on');
     expect(noticeText({ ...base, kind: 'two_factor_removed' })).toContain('turned off');
+  });
+});
+
+describe('the script’s credential hint', () => {
+  const shaped: WhoAmIResponseV1 = { ...operator(false), auth: { scope: 'full', password_set: true, setup_complete: true, expires_at: later } };
+  const hint = /uses a script’s credential/;
+
+  it('is not said of a member-shaped sign-in where /healthz says operators_as_members', async () => {
+    health(true);
+    render(<ScriptCredentialHint who={shaped} />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByText(hint)).toBeNull();
+  });
+
+  it.each([
+    { name: 'the server does not say it', ask: () => { health(false); } },
+    { name: '/healthz cannot be read', ask: () => vi.spyOn(api, 'serverHealth').mockResolvedValue(null) },
+  ])('is said of the same shape when $name', async ({ ask }) => {
+    ask();
+    render(<ScriptCredentialHint who={shaped} />);
+    expect(await screen.findByText(hint)).toBeTruthy();
+  });
+
+  it('is said of a credential without the member shape', () => {
+    health(true);
+    render(<ScriptCredentialHint who={operator(false)} />);
+    expect(screen.getByText(hint)).toBeTruthy();
   });
 });
