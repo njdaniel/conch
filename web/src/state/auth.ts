@@ -196,9 +196,9 @@ export function operatorSession(who: WhoAmIResponseV1): boolean {
 // bound. The shape alone does not make it one: a script's credential with an
 // expiry has it too, and a required server never issues it. So a stored
 // credential is taken as the page's own only when /healthz also says
-// operators_as_members (restore, and the Settings hint); a sign-in the page
-// has just made (verified's own, and keepPlaceOf) is the server's answer to
-// the password, which a required server refuses without a code (issue #3161).
+// operators_as_members (restore, and the Settings hint), and so is a sign-in
+// the page has just made (api.signInWithPassword decides it once, for where it
+// is kept and whether it is warned about: asMember, issue #3161).
 export function memberSession(who: WhoAmIResponseV1): boolean {
   return who.role === 'operator' && who.auth?.scope === 'full' && who.auth.password_set && who.auth.idle_expires_at === undefined && who.auth.expires_at !== undefined;
 }

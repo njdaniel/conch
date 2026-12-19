@@ -254,7 +254,7 @@ import type { FeedConnection, Held, Place, PushSubscriptionTarget } from './plat
 import type { FeedSocket, OpenSocket, SocketEvents } from './state/feed';
 import { forget as forgetDiagnostics, record } from './diagnostics';
 import { visitOf } from './guestName';
-import { memberSession } from './state/auth';
+import { memberSession, operatorSession } from './state/auth';
 import { keyboardKeys, mouseKeys } from './platform/desktop/evdev';
 import { appearanceAccents, appearanceDensities, appearanceThemes, defaultAppearance, type AppearancePreferences } from './appearance';
 
@@ -502,6 +502,8 @@ function current(): Held | null {
 // diagnostic ring goes with it: the session it describes is over, and the next
 // person to sign in on this browser must not report the last one's events.
 function forget(held: Held): void {
+  // A warning that waited on this credential has nothing left to continue.
+  if (pending === held.token) pending = null;
   if (pinned?.token === held.token && pinned.place === held.place) pin(null);
   platform.credentials.drop(held);
   forgetDiagnostics();
@@ -1817,6 +1819,7 @@ export type PasswordSignInResult =
   // asMember: an operator's sign-in the server issued as a member's (see
   // asMemberSession), kept to last and not warned about.
   | { readonly ok: true; readonly value: WhoAmIResponseV1; readonly asMember: boolean }
+  | { readonly ok: false; readonly failure: 'unchecked'; readonly asMember: boolean }
   | { readonly ok: false; readonly failure: 'stored' }
   | { readonly ok: false; readonly failure: 'totp'; readonly expiresAt: string };
 
@@ -1877,12 +1880,15 @@ export async function signInWithPassword(name: string, password: string): Promis
   }
   const asMember = await asMemberSession(who.value);
   const kept = await keepRedeemed(token, answer.value.principal.id, keepPlaceOf(who.value, asMember), who.value.role === 'operator');
-  if (!kept.ok) return kept;
-  // An operator's sign-in that is not a member's is warned about, and the
-  // warning's Continue keeps the credential it holds (it is already pinned and
-  // stored in this tab): without this it would have nothing to continue.
-  if (kept.value.role === 'operator' && !asMember) pending = token;
-  return { ok: true, value: kept.value, asMember };
+  if (!kept.ok && kept.failure !== 'unchecked') return kept;
+  // An operator's sign-in that will be warned about (not a member's, and not
+  // a code-like session with an idle bound, which never is) leaves its token
+  // pending, so the warning's Continue keeps it (it is already pinned and
+  // stored in this tab). Without this it would have nothing to continue.
+  const who2 = kept.ok ? kept.value : who.value;
+  if (who2.role === 'operator' && !asMember && !operatorSession(who2)) pending = token;
+  // unchecked: whoami could not be asked again, but the answer above stands.
+  return kept.ok ? { ok: true, value: kept.value, asMember } : { ok: false, failure: 'unchecked', asMember };
 }
 
 // What the code's step gave besides an answer: over is a sign-in that has

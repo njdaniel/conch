@@ -1672,7 +1672,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           return;
         case 'unchecked':
           void api.whoAmI().then((who) => {
-            if (who.ok) dispatchAuth({ type: 'verified', principal: who.value, own: true });
+            if (who.ok) void acceptPasswordSignIn(who.value, true, 'asMember' in result && result.asMember);
             else dispatchAuth({ type: 'failed', failure: who.failure });
           });
           return;

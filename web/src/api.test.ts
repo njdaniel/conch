@@ -643,6 +643,19 @@ describe('an operator’s password sign-in', () => {
     expect(window.sessionStorage.getItem(key)).toBeNull();
   });
 
+  it('does not hold the next sign-in behind a session that was never warned about and then ended', async () => {
+    // An idle-bounded operator session (a code-like one, or an older optional
+    // server's) is not warned about, so nothing waits on its token.
+    let alive = true;
+    const bounded = { ...shaped, auth: { ...shaped.auth, idle_expires_at: '2099-10-23T13:00:00.000Z' } };
+    serve((c) => (c.path.endsWith('/v1/login') ? json(signedIn) : c.path.endsWith('/healthz') ? json({ ...healthz, operators_as_members: undefined }) : alive && c.auth === `Bearer ${operatorToken}` ? json(bounded) : json({}, 401)));
+    expect(await signInWithPassword('nick', 'a passphrase')).toMatchObject({ ok: true, asMember: false });
+    alive = false;
+    expect(await listChannels()).toEqual({ ok: false, failure: 'unauthorized' });
+    alive = true;
+    expect(await signInWithPassword('nick', 'a passphrase')).toMatchObject({ ok: true });
+  });
+
   it.each([
     { name: 'the field is absent', health: () => json({ ...healthz, operators_as_members: undefined }) },
     { name: '/healthz cannot be reached', health: (): Response => { throw new TypeError('Failed to fetch'); } },

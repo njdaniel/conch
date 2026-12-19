@@ -91,10 +91,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
-  // An operator's password sign-in that was warned about is held by the module
-  // until the warning is answered (issue #3161); a page that went away
-  // answers it by never asking again.
-  api.continueAsOperator();
 });
 
 describe('the temporary-server banner', () => {
