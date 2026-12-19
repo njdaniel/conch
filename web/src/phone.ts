@@ -16,6 +16,22 @@ export function useReportVoicePhase(phase: Phase): void {
   }, [report]);
 }
 
+// The voice section also reports whether a share is being watched. A watched
+// share fills the call workspace's stage, which then needs every row the
+// window has, so the promotional banner gives way while one is open. Joining
+// and leaving voice do not change it (issue #3127).
+export const VoiceWatching = createContext<(watching: boolean) => void>(() => undefined);
+
+export function useReportVoiceWatching(watching: boolean): void {
+  const report = useContext(VoiceWatching);
+  useEffect(() => {
+    report(watching);
+  }, [watching, report]);
+  useEffect(() => () => {
+    report(false);
+  }, [report]);
+}
+
 export const voicePhaseLabel: Readonly<Record<Phase, string>> = {
   idle: 'Not in voice',
   connecting: 'Connecting',

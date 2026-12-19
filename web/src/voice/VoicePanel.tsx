@@ -56,7 +56,7 @@ import { useSidebarSpeakers } from '../ChannelList';
 import { Avatar, Glyph, type IconName } from '../Icons';
 import { IdentityMarks } from '../Identity';
 import type { ChannelV0 } from '../schema/channel';
-import { MicTestShown, onPhoneCamera, useCoarsePointer, usePhone, useReportVoicePhase, voicePhaseLabel, VoiceSheet, VoiceStrip, voiceStripLabel } from '../phone';
+import { MicTestShown, onPhoneCamera, useCoarsePointer, usePhone, useReportVoicePhase, useReportVoiceWatching, voicePhaseLabel, VoiceSheet, VoiceStrip, voiceStripLabel } from '../phone';
 import { platform } from '../platform';
 import { StageHost } from '../stage';
 import { MicTest } from './MicTest';
@@ -262,6 +262,7 @@ export function VoicePanel({
   const noPlayback = (state.phase === 'connected' || state.phase === 'reconnecting') && !state.playback && !state.companion;
   // The phone layout's Voice button and strip follow it (issue #929).
   useReportVoicePhase(state.phase);
+  useReportVoiceWatching(state.watched.size > 0);
   const micTestShown = useContext(MicTestShown);
   // On a phone under Chat and Channels, in voice, the section is the strip of
   // controls (issue #1028). The strip's state button opens the Voice view,
