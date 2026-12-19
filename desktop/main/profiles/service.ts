@@ -2225,12 +2225,18 @@ export class ProfilesService {
   // sign-in (expected omitted: a pasted one comes with it), is ended at the
   // origin of the window it was made in, as #endLeftOperator ends one;
   // never one kept, held or not minted by this run.
-  async signedIn(signedInAs: Account, expected?: string | null, operatorKeep?: OperatorKeep, madeIn?: Activation | null): Promise<SignedInResult> {
+  //
+  // minted, when given, is the credential the sign-in put in force, read
+  // before main asked /healthz (ipc.ts bound): if another is in force now (a
+  // pasted one put in during the wait), this answer is not about it, and
+  // nothing changes (security review of #3128).
+  async signedIn(signedInAs: Account, expected?: string | null, operatorKeep?: OperatorKeep, madeIn?: Activation | null, minted?: string | null): Promise<SignedInResult> {
     const { store } = this.#deps;
     const current = this.#switcher.current;
     const made = madeIn === undefined ? current : madeIn;
     if (expected === undefined && made !== null) this.#endLeftLive(made);
     if (madeIn !== undefined && madeIn !== current) return true;
+    if (minted !== undefined && current?.token() !== minted) return true;
     // Read now, while the window it was made in is in force: on a server
     // that said operators_as_members, an operator's sign-in is a member's
     // (issue #3128), and the operator keep choice means nothing there. A

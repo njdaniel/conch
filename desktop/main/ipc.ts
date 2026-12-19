@@ -122,7 +122,7 @@ export interface IpcDeps {
 
 export type ProfilesApi = Pick<
   ProfilesService,
-  'view' | 'checkedView' | 'add' | 'rename' | 'remove' | 'switchTo' | 'retry' | 'setKeep' | 'recover' | 'signOut' | 'signedIn' | 'keptCredential' | 'signInPermitted' | 'operatorKeepAvailable' | 'operatorsAsMembers' | 'operatorsAsMembersNow' | 'active'
+  'view' | 'checkedView' | 'add' | 'rename' | 'remove' | 'switchTo' | 'retry' | 'setKeep' | 'recover' | 'signOut' | 'signedIn' | 'keptCredential' | 'signInPermitted' | 'operatorKeepAvailable' | 'operatorsAsMembers' | 'operatorsAsMembersNow' | 'windowOnlyOperator' | 'active'
 >;
 
 export type InstalledApi = Pick<Installed, 'view' | 'restart'>;
@@ -381,8 +381,12 @@ async function bound(profiles: ProfilesApi, signingIn: ProfilesApi['active'], ou
   if (!outcome.ok || outcome.who === null) return outcome;
   const { who } = outcome;
   const signedInAs = accountFromWhoami(who);
+  // The credential this sign-in put in force, read before the /healthz
+  // question: what the answer decides is for it alone, and nothing if
+  // another (a pasted one, say) is in force by the time it comes.
+  const minted = signingIn?.token() ?? null;
   const asMember = own && signedInAs.memberShaped === true && profiles.operatorsAsMembers() && await profiles.operatorsAsMembersNow();
-  const kept = await profiles.signedIn(asMember ? signedInAs : notOwn(signedInAs), undefined, operatorKeep, signingIn);
+  const kept = await profiles.signedIn(asMember ? signedInAs : notOwn(signedInAs), undefined, operatorKeep, signingIn, minted);
   if (typeof kept === 'object') {
     return { ok: false, kind: 'invalid', status: 409,
       code: kept.keepFailure === 'ended' ? 'operator_keep_save_failed' : 'operator_keep_save_unconfirmed',
@@ -722,12 +726,17 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
       if (!profiles.signInPermitted()) return INCOMPATIBLE;
       const { operation, body } = request as { operation: ReplaceStep; body: Record<string, unknown> };
       const signingIn = profiles.active;
+      // Read before the write: the server keeps the replaced credential's
+      // class when it rotates it, so a window-only one (a pasted script
+      // credential with an expiry, say) stays window-only, whatever its
+      // shape (security review of #3128).
+      const wasWindowOnly = profiles.windowOnlyOperator();
       // bound keeps the rotated credential where the old one was kept (the
       // vault, for a member's), or binds the member a guest has become. A
-      // write that carries the person's own password is their own password
-      // sign-in again (issue #3128); a guest's conversion is not an
-      // operator's.
-      return bound(profiles, signingIn, await service.replaceCredential(operation, body), undefined, operation !== 'convertGuest');
+      // write that carries the person's own password, over a credential
+      // that was not window-only, is their own password sign-in again
+      // (issue #3128); a guest's conversion is not an operator's.
+      return bound(profiles, signingIn, await service.replaceCredential(operation, body), undefined, operation !== 'convertGuest' && !wasWindowOnly);
     },
   },
   // The secrets made for someone else (issue #1768): one function each, the

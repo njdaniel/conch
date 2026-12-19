@@ -2852,6 +2852,34 @@ describe('operators sign in like members where the server says so (issue #3128)'
     expect(s.store.get(id)?.signInKind).toBe('operator');
   });
 
+  // Security review of #3128: main asks /healthz again before it binds an
+  // operator's own sign-in, and a pasted credential may be put in force in
+  // that wait. The answer is about the sign-in's own credential (minted,
+  // read before the wait), so nothing of it lands on the pasted one.
+  it('a pasted credential put in force while /healthz is asked again is not kept with the sign-in\'s answer', async () => {
+    const s = await setup({ health: asMembers });
+    const id = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-op';
+    const minted = s.active().token();
+    const madeIn = s.service.active;
+    expect(await s.service.operatorsAsMembersNow()).toBe(true);
+    // The pasted credential replaces the sign-in during the wait.
+    s.active().held = 'tok-pasted';
+    expect(await s.service.signedIn(operator('password'), undefined, 'password', madeIn, minted)).toBe(true);
+    expect(s.vault.calls).not.toContain(`put ${id}`);
+    expect(s.vault.secrets.has(id)).toBe(false);
+    expect(s.store.get(id)?.signInKind).not.toBe('member');
+    expect(s.service.windowOnlyOperator()).toBe(false);
+  });
+
+  it('the sign-in\'s own credential, still in force after the wait, is kept as before', async () => {
+    const s = await setup({ health: asMembers });
+    const id = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-op';
+    expect(await s.service.signedIn(operator('password'), undefined, 'password', s.service.active, 'tok-op')).toBe(true);
+    expect(s.vault.secrets.get(id)).toBe('tok-op');
+  });
+
   it('a member-shaped operator sign-in where the server did not say so is not kept', async () => {
     const s = await setup({ health: required });
     const id = await addAndSwitch(s, ORIGIN_A);

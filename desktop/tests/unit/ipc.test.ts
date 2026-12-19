@@ -40,7 +40,10 @@ interface Fixture {
   readonly signIn: { outcome?: SignInOutcome; binding: Awaited<ReturnType<ProfilesApi['signedIn']>> };
   readonly input: { recent: boolean };
   readonly share: ShareAllowance;
-  readonly activation: object;
+  // The window the sign-in was made in: the credential it put in force.
+  readonly activation: { token(): string | null };
+  // Whether the sign-in in force is an operator's for this window only.
+  readonly windowOnly: { value: boolean };
   event(over?: Partial<InvokeEvent>): InvokeEvent;
   replaceWindow(): InvokeEvent;
 }
@@ -71,7 +74,8 @@ function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log:
   const protectedStorage = { value: true };
   const asMembers = { value: false };
   const asMembersNow = { value: false };
-  const activation = {};
+  const activation = { token: (): string | null => 'tok-minted' };
+  const windowOnly = { value: false };
   const profiles = new Proxy({} as ProfilesApi, { get: (_t, name: string) => {
     if (name === 'active') return activation;
     if (name === 'operatorKeepAvailable') return () => {
@@ -79,6 +83,7 @@ function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log:
       return Promise.resolve(protectedStorage.value);
     };
     if (name === 'operatorsAsMembers') return () => asMembers.value;
+    if (name === 'windowOnlyOperator') return () => windowOnly.value;
     if (name === 'operatorsAsMembersNow') return () => {
       calls.push(['profiles.operatorsAsMembersNow', []]);
       return Promise.resolve(asMembersNow.value);
@@ -115,7 +120,7 @@ function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log:
   const privateCalls = callMedia ?? { act: record('privateCalls.act') as unknown as PrivateCalls['act'], leaveVoice: voice.leave };
   const ipc = new Ipc({ owned: () => owned, gate, service, feeds, files, gestures, profiles, keyringQuit, voice, privateCalls, invites, notifications, settings, integrations, companion, share, installed, upgrade, ...(diagnostics === undefined ? {} : { diagnostics }), now: () => clock.now, log });
   return {
-    ipc, gate, contents, main, calls, logs, ring, clock, permit, protectedStorage, asMembers, asMembersNow, signIn, input, share, activation,
+    ipc, gate, contents, main, calls, logs, ring, clock, permit, protectedStorage, asMembers, asMembersNow, windowOnly, signIn, input, share, activation,
     event: (over = {}) => ({ sender: owned, senderFrame: owned.mainFrame, ...over }),
     replaceWindow: () => {
       const replacement = frame('replacement');
@@ -758,7 +763,7 @@ describe('the credential-replacing writes (issue #1422)', () => {
       feeds: {} as Feeds,
       files: {} as Files,
       gestures: { take: () => null },
-      profiles: { signInPermitted: () => true, signedIn: (account: unknown) => { bound.push(account); return Promise.resolve(true); } } as unknown as ProfilesApi,
+      profiles: { signInPermitted: () => true, windowOnlyOperator: () => false, active: null, signedIn: (account: unknown) => { bound.push(account); return Promise.resolve(true); } } as unknown as ProfilesApi,
       voice: {} as VoiceApi, settings: {} as SettingsApi, installed: {} as InstalledApi, notifications: {} as NotificationsApi, invites: {} as InvitesApi,
       now: () => 0,
       log: () => undefined,
@@ -801,7 +806,7 @@ describe('kept operator sign-in requests', () => {
     await f.ipc.invoke(f.event(), 'signInWithCode', [{ ...code, keep, client: 'desktop', device_name: 'renderer-name' }]);
     expect(f.calls.filter(([name]) => name === 'signIn')).toEqual([['signIn', ['loginTotp', code]]]);
     expect(f.calls.map(([name]) => name)).not.toContain('profiles.operatorKeepAvailable');
-    expect(f.calls.at(-1)).toEqual(['profiles.signedIn', [{ id: 7, name: 'op', lasting: false, guest: false, operator: 'totp' }, undefined, undefined, f.activation]]);
+    expect(f.calls.at(-1)).toEqual(['profiles.signedIn', [{ id: 7, name: 'op', lasting: false, guest: false, operator: 'totp' }, undefined, undefined, f.activation, 'tok-minted']]);
   });
 
   // Issue #3128 with #3161's rule: an operator's credential is handed on as a
@@ -827,7 +832,21 @@ describe('kept operator sign-in requests', () => {
       f.asMembersNow.value = true;
       f.signIn.outcome = shaped;
       await f.ipc.invoke(f.event(), channel, args);
-      expect(bound(f)).toEqual([{ ...OPERATOR, memberShaped: true }, undefined, intent, f.activation]);
+      expect(bound(f)).toEqual([{ ...OPERATOR, memberShaped: true }, undefined, intent, f.activation, 'tok-minted']);
+    });
+
+    // The server keeps the replaced credential's class: a window-only one
+    // (a pasted script credential with an expiry) is never promoted by a
+    // password change, whatever its shape (security review of #3128).
+    it('drops it from a password change over a window-only credential', async () => {
+      const f = fixture();
+      f.asMembers.value = true;
+      f.asMembersNow.value = true;
+      f.windowOnly.value = true;
+      f.signIn.outcome = shaped;
+      await f.ipc.invoke(f.event(), 'replaceCredential', [{ operation: 'changePassword', body: { current: 'old-pw', password: 'new-pw' } }]);
+      expect(bound(f)).toEqual([OPERATOR, undefined, undefined, f.activation, 'tok-minted']);
+      expect(f.calls.map(([name]) => name)).not.toContain('profiles.operatorsAsMembersNow');
     });
 
     it.each([
@@ -839,7 +858,7 @@ describe('kept operator sign-in requests', () => {
       f.asMembersNow.value = now;
       f.signIn.outcome = shaped;
       await f.ipc.invoke(f.event(), ...password);
-      expect(bound(f)).toEqual([OPERATOR, undefined, 'password', f.activation]);
+      expect(bound(f)).toEqual([OPERATOR, undefined, 'password', f.activation, 'tok-minted']);
       // No second question without the first answer.
       expect(f.calls.some(([name]) => name === 'profiles.operatorsAsMembersNow')).toBe(verdict);
     });
@@ -854,7 +873,7 @@ describe('kept operator sign-in requests', () => {
       f.asMembersNow.value = true;
       f.signIn.outcome = shaped;
       await f.ipc.invoke(f.event(), channel, args);
-      expect(bound(f)).toEqual([OPERATOR, undefined, undefined, f.activation]);
+      expect(bound(f)).toEqual([OPERATOR, undefined, undefined, f.activation, 'tok-minted']);
       expect(f.calls.map(([name]) => name)).not.toContain('profiles.operatorsAsMembersNow');
     });
 
@@ -866,7 +885,7 @@ describe('kept operator sign-in requests', () => {
         auth: { scope: 'full', password_set: true, setup_complete: true, expires_at: '2027-01-01T00:00:00Z', idle_expires_at: '2026-12-20T00:00:00Z' },
       }, answer: {} };
       await f.ipc.invoke(f.event(), ...password);
-      expect(bound(f)).toEqual([OPERATOR, undefined, 'password', f.activation]);
+      expect(bound(f)).toEqual([OPERATOR, undefined, 'password', f.activation, 'tok-minted']);
     });
   });
 
@@ -890,7 +909,7 @@ describe('kept operator sign-in requests', () => {
     }, answer: {} };
     expect(await f.ipc.invoke(f.event(), channel, [body])).toEqual({ ok: true, value: f.signIn.outcome });
     // With the window in force when the page asked (issue #3109).
-    expect(f.calls.at(-1)).toEqual(['profiles.signedIn', [{ id: 7, name: 'op', lasting: false, guest: false, operator }, undefined, intent, f.activation]]);
+    expect(f.calls.at(-1)).toEqual(['profiles.signedIn', [{ id: 7, name: 'op', lasting: false, guest: false, operator }, undefined, intent, f.activation, 'tok-minted']]);
   });
 
   it.each([
