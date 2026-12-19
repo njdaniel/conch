@@ -297,7 +297,7 @@ func endPasswordOnlyTx(ctx context.Context, tx execer, out *ModeStart, now time.
 		return err
 	}
 	out.SessionsRevoked = sessions
-	res, err := tx.ExecContext(ctx, "UPDATE credentials SET recent_auth_until = NULL WHERE recent_auth_until IS NOT NULL")
+	res, err := tx.ExecContext(ctx, clearRecentAuthSQL+" WHERE recent_auth_until IS NOT NULL")
 	if err != nil {
 		return fmt.Errorf("store: start mode: clear proofs: %w", err)
 	}

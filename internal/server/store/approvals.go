@@ -508,6 +508,9 @@ func (s *Store) castDecision(ctx context.Context, approvalID, principalID int64,
 
 	var resolution *schema.ApprovalResolutionV1
 	err := s.withImmediateTx(ctx, func(tx execer) error {
+		// The proof a kept sign-in decides under, recorded in the audit
+		// detail (ADR-012 step-up amendment, item 3).
+		var proof keptProof
 		row := tx.QueryRowContext(ctx,
 			"SELECT "+approvalColumns+" FROM approvals WHERE id = ?", approvalID)
 		a, err := scanApproval(row)
@@ -554,7 +557,7 @@ func (s *Store) castDecision(ctx context.Context, approvalID, principalID int64,
 			case can != 1:
 				return fmt.Errorf("store: decide approval %d: %w", approvalID, ErrNoDecideRight)
 			}
-			if err := s.checkDeciderAuthorityTx(ctx, tx, a, principalID); err != nil {
+			if proof, err = s.checkDeciderAuthorityTx(ctx, tx, a, principalID); err != nil {
 				return err
 			}
 		}
@@ -569,7 +572,7 @@ func (s *Store) castDecision(ctx context.Context, approvalID, principalID int64,
 		}
 		if err := appendAuditEventTx(ctx, tx,
 			principalActor(principalID), AuditDecisionCast, approvalSubject(approvalID),
-			fmt.Sprintf("option=%s reason=%q", optionID, reason), d.At.Time()); err != nil {
+			fmt.Sprintf("option=%s reason=%q", optionID, reason)+proof.detail(), d.At.Time()); err != nil {
 			return err
 		}
 
@@ -645,10 +648,13 @@ func (s *Store) castDecision(ctx context.Context, approvalID, principalID int64,
 //     any approval, gated or ordinary (ADR-012 phone amendment, decision B;
 //     issue #2855): the bearer of a kept sign-in alone decides nothing.
 //     Ordinary sessions and agent or script credentials are unaffected.
-func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approval, principalID int64) error {
+//     The proof slides in this transaction, so only a decision that
+//     commits moves it (ADR-012 step-up amendment, item 3), and what is
+//     returned says when that proof was made, for the decision's audit.
+func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approval, principalID int64) (keptProof, error) {
 	perm, gated, err := s.requiredDecisionPermissionTx(ctx, tx, a.ID)
 	if err != nil {
-		return err
+		return keptProof{}, err
 	}
 	// The HTTP handler names the deciding credential on every
 	// authenticated decision. A member decision without one is refused
@@ -658,14 +664,14 @@ func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approv
 	cred, hasCred := ctx.Value(decidingCredentialKey{}).(decidingCredential)
 	if !hasCred {
 		if optOut, _ := ctx.Value(noDecidingCredentialKey{}).(bool); !optOut {
-			return fmt.Errorf("store: decide approval %d: %w", a.ID, ErrNoDecidingCredential)
+			return keptProof{}, fmt.Errorf("store: decide approval %d: %w", a.ID, ErrNoDecidingCredential)
 		}
 	}
 	if gated {
 		if hasCred {
 			issuer, foreign, err := credentialIssuerTx(ctx, tx, cred.id, principalID)
 			if err != nil {
-				return fmt.Errorf("store: decide approval %d: %w", a.ID, err)
+				return keptProof{}, fmt.Errorf("store: decide approval %d: %w", a.ID, err)
 			}
 			if foreign {
 				// Issued by someone else: it decides only if its issuer could,
@@ -676,36 +682,38 @@ func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approv
 				// approvers; those keep working while their issuer could.
 				ok, err := permittedTx(ctx, tx, issuer, perm)
 				if err != nil {
-					return err
+					return keptProof{}, err
 				}
 				if !ok {
-					return fmt.Errorf("store: decide approval %d with a credential principal %d made without %s: %w", a.ID, issuer, perm, ErrActAsDecision)
+					return keptProof{}, fmt.Errorf("store: decide approval %d with a credential principal %d made without %s: %w", a.ID, issuer, perm, ErrActAsDecision)
 				}
 			}
 		}
 		if a.RequesterID == principalID {
 			p, found, err := queryPrincipal(ctx, tx, principalID)
 			if err != nil {
-				return err
+				return keptProof{}, err
 			}
 			if !found || !p.IsOwner() {
-				return fmt.Errorf("store: decide approval %d as its requester: %w", a.ID, ErrSelfDecision)
+				return keptProof{}, fmt.Errorf("store: decide approval %d as its requester: %w", a.ID, ErrSelfDecision)
 			}
 		}
 		held, err := permittedTx(ctx, tx, principalID, perm)
 		if err != nil {
-			return err
+			return keptProof{}, err
 		}
 		if !held {
-			return fmt.Errorf("store: decide approval %d without %s: %w", a.ID, perm, ErrDecisionNeedsPermission)
+			return keptProof{}, fmt.Errorf("store: decide approval %d without %s: %w", a.ID, perm, ErrDecisionNeedsPermission)
 		}
 	}
-	if hasCred {
-		if err := requireKeptRecentAuthTx(ctx, tx, principalID, cred.id, cred.now()); err != nil {
-			return fmt.Errorf("store: decide approval %d: %w", a.ID, err)
-		}
+	if !hasCred {
+		return keptProof{}, nil
 	}
-	return nil
+	proof, err := requireKeptRecentAuthTx(ctx, tx, principalID, cred.id, cred.now())
+	if err != nil {
+		return keptProof{}, fmt.Errorf("store: decide approval %d: %w", a.ID, err)
+	}
+	return proof, nil
 }
 
 // credentialIssuerTx reports who made credID for principalID when that was
