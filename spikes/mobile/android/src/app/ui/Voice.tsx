@@ -8,7 +8,8 @@ import type { LocalAudioTrack } from 'livekit-client';
 import { developmentNotice } from '../../logic/development';
 import { client, controller, micStore, principal } from '../services';
 import { useVoiceState } from './useVoiceState';
-import { Button, Note, Screen, colours, styles } from './common';
+import { Button, Note, colours, styles } from './common';
+import { ScreenWithUpdates } from './Updates';
 import { CameraControl, CameraGrid } from '../camera/Grid';
 
 const noNames: ReadonlyMap<number, string> = new Map();
@@ -125,7 +126,7 @@ export function Voice(props: { channel: string; onBack: () => void }) {
             : 'Not in voice';
 
   return (
-    <Screen title={'# ' + props.channel} right={<Button label="Back" onPress={props.onBack} />}>
+    <ScreenWithUpdates title={'# ' + props.channel} right={<Button label="Back" onPress={props.onBack} />}>
       <Text accessibilityLiveRegion="polite" style={{ fontSize: 17, color: colours.ink }}>
         {status}
       </Text>
@@ -186,6 +187,6 @@ export function Voice(props: { channel: string; onBack: () => void }) {
       {v.route !== '' ? <Text style={styles.small}>{'Audio devices: ' + v.route}</Text> : null}
       {/* Last, so on a small screen it can't push Leave voice out of reach. */}
       <Note text={developmentNotice(client.server, 'voice')} kind="warn" />
-    </Screen>
+    </ScreenWithUpdates>
   );
 }
