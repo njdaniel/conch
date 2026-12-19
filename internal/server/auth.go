@@ -107,6 +107,12 @@ type route struct {
 	// docs/design/permission-preview.md §4.3). Off for every route but the
 	// short list of reads TestPreviewableRoutesAreReads pins.
 	previewable bool
+	// agent is the route's decision for an agent caller, and breakGlass its
+	// decision for a break-glass caller (route_agent_policy.go, issue
+	// #3145). Both are set on every route by policy; TestRouteTable fails a
+	// route that leaves either unset.
+	agent      agentPolicy
+	breakGlass breakGlassPolicy
 }
 
 // asPreviewable marks rt as one of the reads an administrator may make as a
@@ -517,7 +523,9 @@ func (s *Server) guard(rt route) http.Handler {
 			handler.ServeHTTP(w, r)
 		})
 	case accessChannelManager:
-		return s.humansOnlyBecause(denyAgentOnHumanRoute, "agents cannot administer channels", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// An agent is refused before this by the route's declared policy
+		// (refuseAgentsChannelAdmin), unless the door dispatched it.
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			caller, ok := callerFrom(r.Context())
 			if !ok {
 				writeUnauthenticated(w)
@@ -578,20 +586,26 @@ func (s *Server) guard(rt route) http.Handler {
 				}
 			}
 			handler.ServeHTTP(w, r)
-		}))
+		})
 	default:
 		return handler
 	}
 }
 
-// guarded is guard with the preview step (design §4.2) around it: the
-// request is authenticated, then, whenever Conch-Preview-As is present, the
-// step runs before the class check. Under AuthOff the header is refused.
+// guarded is guard with the route's agent decision (applyAgentPolicy) and
+// the preview step (design §4.2) around it: the request is authenticated,
+// then, whenever Conch-Preview-As is present, the step runs; then an agent a
+// route refuses is refused, before the class check, as the channel-manager
+// class and the humansOnly wrappers refused it before the table declared it
+// (issue #3145). Under AuthOff the header is refused and there is no caller
+// to decide on.
 func (s *Server) guarded(rt route) http.Handler {
 	inner := s.guard(rt)
-	switch {
-	case !s.cfg.authRequired():
+	if !s.cfg.authRequired() {
 		return s.previewNeedsAuth(inner)
+	}
+	inner = s.applyAgentPolicy(rt, inner)
+	switch {
 	case rt.pattern == "/mcp":
 		// The one inert case: /mcp admits agents only and never reads the
 		// header (design §4.3).

@@ -956,7 +956,7 @@ func dmFileTx(ctx context.Context, q execer, viewer, convID, fileID int64) (DMFi
 // visibility and the file's own (dmFileTx). Anything else is ErrDMNotFound,
 // whether or not the file exists. Reading stays open when the DM switches are
 // off or the pair is blocked (design §3.2: reads are allowed). Agents never
-// read DM files: that is the caller's rule (humansOnlyFiles), and a viewer
+// read DM files: that is the caller's rule (requireDMCredential), and a viewer
 // here is a human who stands.
 func (s *Store) DMFileVisibleTo(ctx context.Context, viewer, convID, fileID int64) (DMFile, error) {
 	var out DMFile
