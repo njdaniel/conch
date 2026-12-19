@@ -100,7 +100,7 @@ func (s *Store) DismissAccountNotice(ctx context.Context, principalID, credentia
 			return nil
 		}
 		if kind == schema.AccountNoticeKindOperatorSignInKept {
-			if err := requireKeptRecentAuthTx(ctx, tx, principalID, credentialID, now); err != nil {
+			if _, err := requireKeptRecentAuthTx(ctx, tx, principalID, credentialID, now); err != nil {
 				return err
 			}
 		}

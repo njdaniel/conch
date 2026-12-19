@@ -12,19 +12,20 @@ import (
 // The community member directory (ADR-013 decision 1, issue #983,
 // docs/design/community-model.md §3.5 and §5).
 
-// directoryRoute wraps the directory handler: an agent is refused (it asks
-// who is on the server through MCP, or not at all), and so is a guest, active
-// or ended (guest_not_allowed; no route admits a guest since #1005, so this
-// guards the kept guest tables and an ended guest's replayed token).
+// directoryRoute wraps the directory handler: a guest is refused, active or
+// ended (guest_not_allowed; no route admits a guest since #1005, so this
+// guards the kept guest tables and an ended guest's replayed token). An agent
+// is refused before this by the route's declared policy
+// (refuseAgentsMemberDirectory): it asks who is on the server through MCP, or
+// not at all.
 func (s *Server) directoryRoute(next http.Handler) http.Handler {
-	return s.humansOnlyBecause(denyAgentOnHumanRoute, "agents cannot read the member directory",
-		s.membersOnly(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if caller, ok := callerFrom(r.Context()); ok && caller.GuestState == schema.GuestStateEnded {
-				s.denyForbidden(w, r, caller, schema.ErrorCodeGuestNotAllowed, "a guest cannot do this")
-				return
-			}
-			next.ServeHTTP(w, r)
-		})))
+	return s.membersOnly(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if caller, ok := callerFrom(r.Context()); ok && caller.GuestState == schema.GuestStateEnded {
+			s.denyForbidden(w, r, caller, schema.ErrorCodeGuestNotAllowed, "a guest cannot do this")
+			return
+		}
+		next.ServeHTTP(w, r)
+	}))
 }
 
 // handleListDirectoryMembers serves GET /v1/directory/members: one page of

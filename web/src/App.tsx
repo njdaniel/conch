@@ -1649,7 +1649,10 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
 
   const acceptPasswordSignIn = useCallback(async (who: WhoAmIResponseV1, own: boolean) => {
     const completion = who.role === 'operator' ? await platform.signInCompletion?.() : undefined;
-    dispatchAuth({ type: 'verified', principal: who, own, ...(completion === undefined ? {} : { completion }) });
+    // An operator's password sign-in on a server whose operators sign in like
+    // members is the operator's own, not a script's credential (issue #3093).
+    const asMember = own && who.role === 'operator' && (await api.serverHealth())?.operatorsAsMembers === true;
+    dispatchAuth({ type: 'verified', principal: who, own, ...(asMember ? { asMember } : {}), ...(completion === undefined ? {} : { completion }) });
   }, []);
 
   // A returning member signs in with a name and a password (issue #713).

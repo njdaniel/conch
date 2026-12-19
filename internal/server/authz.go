@@ -824,26 +824,6 @@ func (s *Server) agentMayNoLongerRead(ctx context.Context, principalID, channelI
 	return reason != "" || !agentReadAllowed(m, channelID)
 }
 
-// humansOnly refuses an agent caller on a route that is the human surface for
-// approvals. Agents request and observe approvals through MCP, where the
-// manifest and membership gates apply; letting an agent credential use the
-// REST approval routes would bypass them. With no caller (AuthOff) or a human
-// caller the handler runs unchanged.
-func (s *Server) humansOnly(next http.Handler) http.Handler {
-	return s.humansOnlyBecause(denyAgentOnHumanRoute, "agents use the MCP endpoint for approvals", next)
-}
-
-// humansOnlyFiles refuses an agent caller on a route that fetches a file: the
-// bytes and the metadata (issue #23). No capability lets an agent read a file,
-// so the refusal comes before the handler looks at the file, and it is the
-// same for an agent that may upload (issue #1798): posting an image needs no
-// read, and files.upload grants none. The upload route is not wrapped in this:
-// its handler refuses an agent without the grant (agentUploadChannel) with the
-// same 403.
-func (s *Server) humansOnlyFiles(next http.Handler) http.Handler {
-	return s.humansOnlyBecause(denyAgentFiles, agentFilesRefusal, next)
-}
-
 // membersOnly refuses a guest caller (issue #706, design §4.3): a guest reads
 // and posts in the channels it was admitted to and does nothing else that
 // members do. It gets 403 guest_not_allowed, audited as access_denied, before
@@ -856,38 +836,6 @@ func (s *Server) membersOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if caller, ok := callerFrom(r.Context()); ok && caller.IsGuest() {
 			s.denyForbidden(w, r, caller, schema.ErrorCodeGuestNotAllowed, "a guest cannot do this; it can read and post in the channels it was admitted to")
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-// humansOnlyBecause is humansOnly with the audit reason and the message of the
-// refusal. The admin door's dispatch of the catalog route this wraps is let
-// through (ai-administrators §3.4): the agent is then judged by the route's
-// class and the handler like an operator, with its grant as authority. No
-// network request carries the mark, and the mark admits only the route it
-// names.
-func (s *Server) humansOnlyBecause(reason, message string, next http.Handler) http.Handler {
-	return s.humansOnlyWithCode(errForbidden.Code, reason, message, next)
-}
-
-// humansOnlyWithCode is humansOnlyBecause answering the error code code
-// rather than forbidden, for a route whose refusal of an agent has a code of
-// its own in pkg/schema (the avatar routes' agents_no_avatar).
-func (s *Server) humansOnlyWithCode(code, reason, message string, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, dispatched := dispatchedHere(r); dispatched {
-			next.ServeHTTP(w, r)
-			return
-		}
-		if caller, ok := callerFrom(r.Context()); ok && caller.Kind == store.PrincipalAgent {
-			subject := r.Pattern
-			if subject == "" {
-				subject = "<unmatched>"
-			}
-			s.auditAgentDenial(r.Context(), caller.ID, subject, "", 0, reason)
-			writeError(w, http.StatusForbidden, code, message)
 			return
 		}
 		next.ServeHTTP(w, r)

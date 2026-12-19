@@ -26,7 +26,7 @@ import (
 // member of the channel. Without any one of them the answer is the refusal
 // agents had before there was a grant. The grant is for uploading and nothing
 // else: every route that fetches a file refuses an agent, granted or not
-// (humansOnlyFiles), because posting an image needs no read.
+// (the route policy refuseAgentsFiles), because posting an image needs no read.
 //
 // What a granted agent may upload is narrower than what a person may:
 //

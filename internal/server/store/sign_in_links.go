@@ -678,12 +678,8 @@ func (s *Store) CreateDeviceLink(ctx context.Context, actor string, principalID,
 		case err != nil:
 			return err
 		}
-		owner, _, stands, err := recentAuthTx(ctx, tx, credentialID, now)
-		if err != nil {
+		if err := requireRecentAuthTx(ctx, tx, principalID, credentialID, now); err != nil {
 			return err
-		}
-		if owner != principalID || !stands {
-			return ErrReauthRequired
 		}
 		var open int
 		if err := tx.QueryRowContext(ctx,

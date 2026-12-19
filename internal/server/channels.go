@@ -78,7 +78,7 @@ const (
 // handleCreateChannelV1 serves POST /v1/channels (issue #981, ADR-013
 // decision 2): a community member makes a public or private channel and is
 // its only member and its manager (O9). Agents and guests are refused before
-// the handler runs (humansOnly, membersOnly); the store decides membership
+// the handler runs (the route policy refuseAgentsChannelCreate, membersOnly); the store decides membership
 // and the create permission again under its write lock. Every collision is
 // the one 409 channel_exists, recorded without the name and counted against
 // the caller's attempts.

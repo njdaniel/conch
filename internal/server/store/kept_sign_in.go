@@ -54,8 +54,9 @@ func completeOperatorSessionTx(ctx context.Context, tx execer, principalID int64
 		return schema.CredentialV1{}, err
 	}
 	// The password and the code just verified are the recent proof
-	// (design §5.3, issue #1033), on this session alone.
-	if err := setRecentAuthTx(ctx, tx, cred.ID, now.Add(schema.RecentAuthLifetimeSeconds*time.Second)); err != nil {
+	// (design §5.3, issue #1033), on this session alone, made now: it
+	// slides from here as any proof does (ADR-012 step-up amendment, item 3).
+	if err := setRecentAuthTx(ctx, tx, cred.ID, now); err != nil {
 		return schema.CredentialV1{}, err
 	}
 	return cred, nil
