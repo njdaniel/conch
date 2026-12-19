@@ -57,7 +57,7 @@ for (const [size, options] of phones) {
     const here = items.filter({ hasText: phoneLabel });
     // An account-name-only credential gives the browser no client or device name.
     const other = items.filter({ hasText: 'Other sign-in' });
-    await expect(here).toContainText('This browser');
+    await expect(here).toContainText('This device');
     await expect(other).toBeVisible();
     await expectFits(page, 'the lobby with your sign-ins open');
     await expectFitsDrawer(here.locator('span[id]'));
@@ -79,9 +79,9 @@ for (const [size, options] of phones) {
     expect((await call(world, phoneToken, 'GET', '/v1/whoami')).status).toBe(200);
 
     // This browser's own: the sign-out's question, then signed out.
-    await here.getByRole('button', { name: 'End this sign-in' }).tap();
+    await here.getByRole('button', { name: 'Sign out here' }).tap();
     const asked = page.getByRole('group', { name: /^End the sign-in / });
-    await expect(asked).toContainText(`End the sign-in “${phoneLabel} (This browser)”?`);
+    await expect(asked).toContainText(`End the sign-in “${phoneLabel} (This device)”?`);
     await expect(asked).toContainText('you will need a new link from an operator');
     await expectFitsDrawer(asked.locator('p'));
     await asked.getByRole('button', { name: 'Yes, sign out', exact: true }).tap();

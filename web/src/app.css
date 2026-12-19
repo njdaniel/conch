@@ -392,6 +392,10 @@ h2[tabindex='-1']:focus {
   color: var(--danger);
 }
 
+.caution {
+  color: var(--warn);
+}
+
 .empty {
   color: var(--muted);
   margin: 0;
@@ -2166,6 +2170,27 @@ label {
   min-width: 0;
 }
 
+/* The reply box shares the composer's text tools (issue #3123): its width,
+   like the composer's, decides whether the toolbar is shown or one button
+   opens it, and the open toolbar floats above the box. Emoji is an icon here;
+   its name is read out. */
+.reply-composer {
+  container: composer / inline-size;
+}
+
+.reply-box {
+  position: relative;
+}
+
+.reply-box .emoji-trigger .label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* On a narrow phone the box is full width and Send reply wraps under it. */
 @media (max-width: 400px) {
   .reply-box {
@@ -2731,6 +2756,12 @@ label {
   max-width: calc(100% - 2 * var(--s2));
   margin: var(--s1) var(--s2) var(--s2);
   border-radius: 999px;
+}
+
+/* With a thread open the log's edge cuts a row beside the cue: more room, only
+   there, so a phone's short log keeps its height (issue #3123). */
+.log-wrap:has(.thread-view) > .jump {
+  margin-top: var(--s3);
 }
 
 .image-file-input {

@@ -534,7 +534,7 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
             await account(page).getByRole('button', { name: 'Recovery codes', exact: true }).click();
           }
           const panel = account(page).getByRole('region', { name: region, exact: true });
-          if (state === 'recovery-codes') await expect(panel.getByText(/\d+ recovery codes remaining\./)).toBeVisible();
+          if (state === 'recovery-codes') await expect(panel.getByText(/\d+ recovery codes? remaining\.|You have no recovery codes\./)).toBeVisible();
           await frameSettings(panel);
         }, members);
       }

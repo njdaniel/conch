@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-07-12
 - **Deciders:** Nick (Tier-H); formalizes founding decisions D4 and D6 ([ADR-000](ADR-000-charter.md))
+- **Amended 2026-12-18 by [ADR-024](ADR-024-multi-community-instances.md)** (Accepted; building beyond its P1 spike waits on its Decision 1): Offline host commands gain `communities enable/disable` and `community import/export/restore`. MCP is served per community. Static MCP tokens are honoured only in the default community. The text below is unchanged.
 
 ## Context
 
