@@ -20,8 +20,9 @@ This document is design only. It changes no code, no `pkg/schema` shape and no A
 ## 0. Summary
 
 - **Everything in Permissions V2 is per community.** Every catalog permission (twelve now, thirteen after B3), the permissions document, the setup choice, brakes, links, link requests, the gate registry, limits, agent grants, sponsors, temporary rooms, preview and the admin views all apply inside one community. None of them becomes an instance permission.
-- **The instance admin is a separate layer.** It is one fixed role with no catalog, no cells and no permissions document. It holds no community authority (ADR-024 decision 8). It meets V2 in four places only:
+- **The instance admin is a separate layer.** It is one fixed role with no catalog, no cells and no permissions document. It holds no community authority (ADR-024 decision 8). It meets V2 at these points (§3.1 lists them all):
   - it **creates a community** and names its first owner, who then makes the setup choice;
+  - it **resets** an account's sign-in and **restores** a community, both under break-glass rules (§3.2);
   - it sets **ceilings**: per-community quotas, which sit over the community's own limits, inside the host flags' instance-wide totals (§3.6);
   - it sets **`account_creation`**, which bounds what a member link can do;
   - **account disable**: one rule, read by `permittedTx`, makes a principal whose account is disabled, deleted or unlinked hold nothing in that community (§3.5).
@@ -134,13 +135,20 @@ The instance admin's actions are ADR-024 decision 8 and D4. None is reachable ov
 | --- | --- |
 | Create a community, naming an existing account as its first owner | The new community database starts with `setup_choice = pending` and no frozen cells (§4, B1). |
 | Suspend, delete (7-day hold) | Suspension ends access. Deletion holds for 7 days. |
-| Restore | **Follows break-glass rules** (§3.2): fresh MFA, a reason, both audits, and a notice to the owners. Both audits also carry an **authority diff**: the owners, operators, cells, brakes, manifests and sponsors in the old file against the restored one. Restore bumps the restore generation and voids every proof (D9). Every registered gate's consequences that haven't run are voided (§7.2). |
+| Restore | **Follows break-glass rules** (§3.2): fresh MFA, a reason, both audits, and a notice to the owners. The rules for P7 are below the table. |
 | Set per-community quotas | These become ceilings on the B6 limits and the B3 temporary-room quotas (§3.6). |
 | Set `account_creation` and `community_creation`; raise the MFA floor | These bound community choices. They never write a community cell. Lowering the floor and editing the outbound allowlist are host-only (§3.3). |
 | Disable an account | The person holds nothing in any community linked to the account (§3.5). Break-glass rules apply when the account holds authority anywhere. |
 | Reset an account's sign-in | Ends its sessions everywhere (auth generation, D9). No V2 state changes. Break-glass rules apply when the account holds authority anywhere: a reset lets the admin sign in as that account (§3.2). |
 | Answer recovery requests (once a second community exists, and always for an instance-admin account) | ADR-018 as amended. These are not approvals, so the gate registry doesn't hold them. |
 | Enter break-glass | §3.2. |
+
+**Restore, as P7 builds it:**
+- **Source.** In the app, only this community's own backups that the instance made. Raw files are host-only (§3.3).
+- **Authority diff** of the owners, operators, cells, brakes, manifests and sponsors, old file against restored: **counts** in the instance audit and **detail** in the community audit. The instance admin can't read the permissions document (§2.3), so the detail stays out of the instance audit.
+- **The community audit survives.** The swap replaces the file that holds the community audit, and owners can't read the instance audit. So after the swap, every row mirrored into this community since the backup (break-glass entries and acts, resets, disables, earlier restores) is re-mirrored from the instance audit. Only then is the restore row written.
+- **The outgoing directory is held for 7 days,** as deletion is, so the host can reverse the restore and the old audit can be reviewed.
+- **Approvals and links.** Restore bumps the restore generation and voids every proof (D9). Pending approvals expire, as at import. Every registered gate's consequences that haven't run are voided (§7.2). Every principal is marked as having no live link until it is claimed or its link is verified (§3.5).
 
 ### 3.2 Break-glass and V2
 
@@ -181,7 +189,7 @@ The issue asks which instance settings are editable in the app. This is QM2's re
 | Setting or act | Where | Why |
 | --- | --- | --- |
 | Create, suspend or delete a community; per-community quotas | app (instance console) | routine, audited, reversible or held |
-| Restore a community | app, **under break-glass rules** with an authority diff in both audits (§3.1); or host | it brings back the backup's authority (§3.2, exception 3), so it is neither routine nor reversible. Kept in the app so that recovery doesn't need a shell. |
+| Restore a community | app, from this community's own instance-made backups only, **under break-glass rules** (§3.1); or host | it brings back the backup's authority (§3.2, exception 3), so it is neither routine nor reversible. Kept in the app so that recovery doesn't need a shell. |
 | `account_creation`, `community_creation` | app | policy; narrowing is safe; audited |
 | Raise the MFA floor | app | only tightens |
 | Lower the MFA floor | host only | weakens every community at once |
@@ -215,7 +223,8 @@ The V2 consequences follow from the rule: agents are paused as a lost sponsor's,
 **A cell-side marker.** The instance's fan-out writes a marker on the cell's principal row (for example `account_inactive_at`). `permittedTx` reads it, so the rule never needs a call to `instance.db`. It gets a row in the write-order table (04-data-model-threats §4.5):
 - the instance write comes first: the account is disabled or unlinked, and the router refuses at once;
 - then each cell writes the marker and runs the consequences above;
-- **repair:** when a cell opens, before it serves, it replays the marker and the consequences for every linked account that `instance.db` shows as inactive. That covers a crash between the two writes, and a cell that was suspended, quarantined or restoring at the time. A crash-injection row is added to I-42.
+- **"No live link" is the default.** Import and restore mark **every** principal in the file. A claim, or a link that the instance verifies in both directions, clears the mark. A principal the file brings back with no account behind it (an unclaimed sponsor, or an approver removed after the backup) therefore holds nothing, and doesn't fall back to the role in the file;
+- **repair:** when a cell opens, before it serves, it iterates **the cell's principals**. It marks every one whose link `instance.db` doesn't show as live with an enabled account, and replays the consequences. It clears the mark only for a live link. That covers a crash between the two writes, and a cell that was suspended, quarantined or restoring at the time. A crash-injection row is added to I-42 (follow-up F4).
 
 **Re-enable restores nothing.** Re-enabling the account clears only this marker. A community's own disable or brake stays. Paused agents stay paused until an owner enables them (03 §5.0, §9 B5). Closed links stay closed. Transferred rooms stay transferred.
 
@@ -227,6 +236,8 @@ Single mode has no accounts, so the marker is never written and every answer is 
 
 **Two kinds of limit.**
 - **Aggregate limits** count the whole instance: temporary rooms at once, link redemptions, account creations, voice rooms and publishers. For these the **host flag is an instance-wide total**, checked against a counter across every cell. Adding a community therefore never adds quota, whatever `community_creation` allows. Each community draws at most its **fair share**: its instance quota if one is set, otherwise the total divided by the number of active communities, rounded up (ADR-024 decision 5's instance budget with fair share). This applies to the account-creation budget too, so one community can't use up sign-ups for all.
+  - **Dilution.** The default share shrinks each time a community is added. With `community_creation` at its default, instance admins only, that is acceptable. If it is ever opened wider, creating empty communities would starve the others; the answer then is **explicit instance quotas** per community, which the default share doesn't override.
+  - **The community count shows.** The limits block's `ceiling` (B6) shows a community's operators its share, total ÷ N, so they can work out how many communities exist and see when one is added. D13 promises no public community list, and this isn't one: it is a count, visible only to that community's operators. It is accepted. An explicit quota hides it.
 - **Per-person limits** count one principal in one community: the link allowance, channels per member, rooms one person owns. For these the host flag bounds each person in each community. A person in N communities has N allowances; the account-creation budget bounds what that can add.
 
 **Effective value.** Each layer is normalized first, then the smallest is taken, at read time (§5.4):
@@ -401,8 +412,8 @@ None needs a version bump. Each change goes through the `schema-change` skill in
 | `communities enable` | `conch.db` becomes the default community's database unchanged: setup choice, frozen cells, link requests, gates, sponsors, rooms and limits. Pending approvals survive. Root decisions keep working until a second community exists, and then need `community`. Invite codes, requested links included, are indexed into `CODE_INDEX` by P3's enable step. |
 | Second community created | Community-issued reset and enrollment links close (D9). The door's two recovery actions start answering "forwarded" (§3.4). Recovery requests move to the instance console. Nothing else in V2 changes. |
 | New community | A fresh database: `pending`, no cell rows, defaults, the gate registry's tables present and empty. |
-| `community import` | Migrations run, and a database with history freezes as `existing`. Pending approvals expire (D10). **P7 requirement, approval-path:** see "Voiding unrun gate consequences" below. Sponsors stay, but every agent is **paused until an owner enables it** (03 §5.0); linking a sponsor never resumes one, because an owner-code claim can link before a stronger proof supersedes it. Break-glass principals and every `via = break_glass` membership row are stripped. Temporary rooms are closed, since live rooms are never carried over ([07-migration](../multi-community/07-migration.md), import step 7). |
-| Restore of a community | The same as import for gates, agents and break-glass rows. Proofs are voided (D9). It follows break-glass rules, with an authority diff in both audits (§3.1). |
+| `community import` | Migrations run, and a database with history freezes as `existing`. Pending approvals expire (D10). **P7 requirement, approval-path:** see "Voiding unrun gate consequences" below. Every principal is marked as having no live link until claimed (§3.5). Sponsors stay, but every agent is **paused until an owner enables it** (03 §5.0); linking a sponsor never resumes one, because an owner-code claim can link before a stronger proof supersedes it. Break-glass principals and every `via = break_glass` membership row are stripped. Temporary rooms are closed, since live rooms are never carried over ([07-migration](../multi-community/07-migration.md), import step 7). |
+| Restore of a community | The same as import for pending approvals (they expire), gates, agents, break-glass rows and the "no live link" marks (§3.5). Proofs are voided (D9). It follows break-glass rules, with the authority diff, the re-mirrored community audit and the 7-day hold of §3.1. |
 | `communities disable` | The reverse of enable. The default community's V2 state stays as it is. |
 
 **Voiding unrun gate consequences (QM9).** At import and restore, the cell **iterates `approvalGates`** and voids every row whose approval resolved but whose consequence hasn't run, with reason `imported` or `restored`. The rule covers the registry, not a list of kinds:
@@ -434,7 +445,10 @@ The multi rows belong to the multi phases named, in `e2e/communities`. B phases 
   - a door action that ran before the backup doesn't run again after a restore within its 24-hour window;
   - the structural test that every gate has a "void unrun" function;
   - agents stay paused after a sponsor's claim until an owner enables them;
-  - break-glass principals and `via = break_glass` rows are gone (P7).
+  - break-glass principals and `via = break_glass` rows are gone;
+  - every imported or restored principal holds nothing until claimed or verified, so an unclaimed sponsor or a removed approver doesn't fall back to the role in the file;
+  - restore expires pending approvals;
+  - after a restore, the community audit holds every mirrored row written since the backup, before the restore row; the instance audit has only the diff's counts; the outgoing directory is held for 7 days; and a restore from a file the instance didn't make is refused in the app (P7).
 - **Gate quarantine.** A cell failing `CheckApprovalGateCoverage` stays quarantined, with no override, until it passes the check on open (P2).
 - **Decision 7's carve-out.** With one community in multi mode, a reset or enrollment of an instance-admin account through `act_as_members` or the door's `issue_recovery_reset_link` answers "forwarded" and raises no approval (P3).
 - **Single mode, byte for byte.** The existing B1, B2a and B2b suites, and B3–B7's, pass unchanged against a server that never ran `communities enable`. P2's compatibility rows also run them against the default community after enable.
@@ -459,3 +473,4 @@ The multi rows belong to the multi phases named, in `e2e/communities`. B phases 
 - **F1.** ADR-014 A2 says the gate check "stops the server". The per-cell reading (§4.2) needs one line in ADR-024's amendment of ADR-014. That goes in an ADR PR, for Nick.
 - **F2.** 03-design §11 says B4 "isn't approval-path". With the delegation moved in (QM6), it is (§5.2). The B4 issue records this when it is filed.
 - **F3.** 09-roadmap lists P4 as "security review" only. P4's break-glass placement (§3.2) and P3 or P4's account rule (§3.5) are approval-path. The P3 and P4 issues record this when they are filed.
+- **F4.** §3.5's account marker needs its row in the write-order table of `multi-community/04-data-model-threats.md` §4.5: instance first, then each cell, with repair iterating the cell's principals when the cell opens. It also needs a crash-injection row in I-42. This document doesn't edit that file. The edit goes in the P3 or P4 issue's design pass, or in a docs PR before then.
