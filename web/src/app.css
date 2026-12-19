@@ -392,6 +392,10 @@ h2[tabindex='-1']:focus {
   color: var(--danger);
 }
 
+.caution {
+  color: var(--warn);
+}
+
 .empty {
   color: var(--muted);
   margin: 0;
@@ -2166,6 +2170,27 @@ label {
   min-width: 0;
 }
 
+/* The reply box shares the composer's text tools (issue #3123): its width,
+   like the composer's, decides whether the toolbar is shown or one button
+   opens it, and the open toolbar floats above the box. Emoji is an icon here;
+   its name is read out. */
+.reply-composer {
+  container: composer / inline-size;
+}
+
+.reply-box {
+  position: relative;
+}
+
+.reply-box .emoji-trigger .label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* On a narrow phone the box is full width and Send reply wraps under it. */
 @media (max-width: 400px) {
   .reply-box {
@@ -2731,6 +2756,12 @@ label {
   max-width: calc(100% - 2 * var(--s2));
   margin: var(--s1) var(--s2) var(--s2);
   border-radius: 999px;
+}
+
+/* With a thread open the log's edge cuts a row beside the cue: more room, only
+   there, so a phone's short log keeps its height (issue #3123). */
+.log-wrap:has(.thread-view) > .jump {
+  margin-top: var(--s3);
 }
 
 .image-file-input {
@@ -6505,16 +6536,27 @@ button.link {
     min-width: 0;
   }
 
-  /* While a share is watched on a phone, the picture, a few lines of the
-     conversation and the composer share the column: the channel's name is
-     already in the row above, so its heading is only read out. */
-  .centre:has(> .stage:not(:empty)) .conversation-body > .conv-head {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
+  /* While a share is watched on a phone, the picture, the channel's title
+     row, a few lines of the conversation and the composer share the column.
+     The title row stays under the player (issue #3122, browser-ui-polish §1),
+     and a banner (an account notice, say) goes below the composer, so
+     nothing sits between the player and the log. */
+  .centre:has(> .stage:not(:empty)) > .conversation > :is(.banner, .notice, .hint) {
+    order: 1;
+  }
+
+  /* A window under 700 px tall (a 320×640 phone, or one on its side) has no
+     row to spare for it: there the heading is only read out, and the
+     picture, its measurements and the log keep the room, as before #3122. */
+  @media (max-height: 699px) {
+    .centre:has(> .stage:not(:empty)) .conversation-body > .conv-head {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
   }
 
   .centre:has(> .stage:not(:empty)) .log-wrap {
@@ -6540,6 +6582,20 @@ button.link {
      Voice view, whose roster is drawn in full. */
   body:has(.voice-roster.capped) .share-frame video {
     max-height: 20vh;
+  }
+
+  /* In Chat the picture also gives the channel's title row its height
+     (issue #3122), down to its 6rem floor (#2187), and the row is a tight
+     one, so the log keeps the room it had without it. Only where the row
+     shows (see above). */
+  @media (min-height: 700px) {
+    .lobby.phone.view-chat .centre:has(> .stage:not(:empty)) .share-frame video {
+      max-height: max(6rem, 18vh - 4.5rem);
+    }
+
+    .lobby.phone.view-chat .centre:has(> .stage:not(:empty)) .conversation-body > .conv-head {
+      padding-block: var(--s1);
+    }
   }
 
   .share-view {
@@ -7330,6 +7386,63 @@ button.link {
     }
   }
 
+  /* A share offered on a phone tall enough for the dock and a stage beside
+     it (issue #3122): the stage gives way before the dock, so Voice options
+     and Leave voice are above the navigation as the view draws. The dock's
+     row keeps its content's height and the stage's row takes what is left,
+     down to 10rem; the preview shrinks within it, as the desktop's does
+     under the app's strip (#2683). Should even that not fit, the stage and
+     the dock scroll together above the sticky navigation, as #2696 does
+     while watching. A watched share keeps #2696's layout, its picture at
+     its own height and its 6rem floor (#2187), and so does a shorter phone. */
+  @media (min-height: 800px) {
+    .lobby.phone.view-voice:has(> .areas .stage .stream-tile.previewing):not(:has(.stage .watched-share)) {
+      grid-template-rows: auto minmax(10rem, auto) minmax(min-content, 1fr) auto;
+      overflow-y: auto;
+      scroll-padding-bottom: calc(var(--phone-nav-button-height) + var(--phone-nav-border) + env(safe-area-inset-bottom));
+    }
+
+    .lobby.phone.view-voice:has(> .areas .stage .stream-tile.previewing):not(:has(.stage .watched-share)) .dock {
+      overflow-y: visible;
+    }
+
+    .lobby.phone.view-voice:has(> .areas .stage .stream-tile.previewing):not(:has(.stage .watched-share)) .phone-nav {
+      position: sticky;
+      bottom: 0;
+      z-index: 20;
+    }
+
+    .lobby.phone.view-voice:has(> .areas .stage .stream-tile.previewing):not(:has(.stage .watched-share)) > .areas {
+      grid-template-rows: minmax(0, 1fr);
+    }
+
+    .lobby.phone.view-voice:has(> .areas .stage .stream-tile.previewing):not(:has(.stage .watched-share)) .stage {
+      /* The stage pads its top: its box ends where its row does. */
+      max-height: min(45dvh, 100% - var(--s2));
+    }
+
+    .lobby.phone.view-voice:has(> .areas .stage .stream-tile.previewing):not(:has(.stage .watched-share)) .stage > .call-view:not(.compact) > .call-grid.cols-1.rows-1:has(> .call-share > .stream-tile.previewing),
+    .lobby.phone.view-voice:has(> .areas .stage .stream-tile.previewing):not(:has(.stage .watched-share)) .stage > .call-view:not(.compact) > .call-grid.cols-1.rows-1 > .call-share:has(> .stream-tile.previewing) {
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 1;
+      min-height: 0;
+    }
+
+    .lobby.phone.view-voice:has(> .areas .stage .stream-tile.previewing):not(:has(.stage .watched-share)) .stage > .call-view:not(.compact) > .call-grid.cols-1.rows-1 > .call-share > .stream-tile.previewing {
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      min-height: 0;
+    }
+
+    .lobby.phone.view-voice:has(> .areas .stage .stream-tile.previewing):not(:has(.stage .watched-share)) .stage > .call-view:not(.compact) > .call-grid.cols-1.rows-1 > .call-share > .stream-tile.previewing .preview-frame {
+      min-height: 0;
+    }
+
+    .lobby.phone.view-voice:has(> .areas .stage .stream-tile.previewing):not(:has(.stage .watched-share)) .stage > .call-view:not(.compact) > .call-grid.cols-1.rows-1 > .call-share > .stream-tile.previewing .preview-frame video {
+      max-height: min(18vh, 100%);
+    }
+  }
+
   /* The roster shows everyone, with names; the controls have their words. */
   .lobby.phone.view-voice .voice-roster.capped li.beyond {
     display: flex;
@@ -7915,6 +8028,20 @@ button.link {
     .lobby:not(.phone) .centre:has(> .stage:not(:empty)):not(:has(> .stage > .call-view.compact, > .stage > .call-stage.compact)) > .stage {
       flex: 1000 1 300px;
       max-height: max-content;
+    }
+
+    /* Under the desktop app's strip (issue #3122) the window is the app's
+       own, and the strip takes a row of it: at 1215×900 a share offered or
+       watched, the conversation and the voice dock did not fit beside a
+       300 px stage, so the page scrolled and Leave voice was under the
+       window's edge. There the stage counts at no more than 12rem, so it
+       gives way before the page scrolls; it still takes any room left, up
+       to its own height. A shorter window scrolls as a document anyway, and
+       there the stage keeps its 300 px (#1815). */
+    @media (min-height: 800px) {
+      #root:has(> .desktop-bar) > .lobby:not(.phone) .centre:has(> .stage:not(:empty)):not(:has(> .stage > .call-view.compact, > .stage > .call-stage.compact)) > .stage {
+        flex-basis: 12rem;
+      }
     }
 
     .lobby:not(.phone) .centre:has(> .stage:not(:empty)):not(:has(> .stage > .call-view.compact, > .stage > .call-stage.compact)) > .conversation {

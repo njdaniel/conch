@@ -554,7 +554,7 @@ source's publication or displayed update when material to the comparison.
 [adr21]: ../adr/ADR-021-optional-translation-providers.md
 [adr22]: ../adr/ADR-022-desktop-updates.md
 [adr23]: ../adr/ADR-023-server-chatbots.md
-[adr24]: ../adr/drafts/ADR-024-multi-community-instances.md
+[adr24]: ../adr/ADR-024-multi-community-instances.md
 [conch-license]: ../../LICENSE
 [lk-pin]: https://github.com/njdaniel/conch/blob/b1084dd62eb6c313dce1e4c532741e3020c17473/ops/deploy/livekit.service#L40
 [web-pin]: https://github.com/njdaniel/conch/blob/b1084dd62eb6c313dce1e4c532741e3020c17473/web/package.json#L18

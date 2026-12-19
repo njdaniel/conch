@@ -81,7 +81,7 @@ export function storageLine(storage: StorageStatus, platform: string): string {
 export const keepText = {
   label: 'Keep me signed in on this computer',
   member: 'This choice applies to member sign-ins.',
-  operator: 'Operators can choose to stay signed in on the code step. An authenticator app is required.',
+  operator: 'Operators choose this on the code step, if the server asks for one.',
   operatorProtected: 'If the server allows it, Conch saves this sign-in in your computer’s protected storage.',
   operatorUnavailable: 'Protected storage is unavailable. This operator sign-in will last only in this window.',
   help: 'How staying signed in works',

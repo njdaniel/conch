@@ -141,6 +141,7 @@ export function Lobby({
   onUnauthorized,
   onAddPerson,
   account,
+  profilePicture,
   accountSecurity,
   appearance,
   signIns,
@@ -222,6 +223,8 @@ export function Lobby({
   readonly onAddPerson?: () => void;
   // The caller's standing and preferences, in Settings.
   readonly account?: ReactNode;
+  // The profile picture sits beside the name, above Account and security.
+  readonly profilePicture?: ReactNode;
   readonly accountSecurity?: ReactNode;
   readonly appearance?: ReactNode;
   // "Your sign-ins" (issue #496), in Settings. Ending this browser's own
@@ -1128,6 +1131,7 @@ export function Lobby({
                 <span className="hint">{origin}</span>
               </span>
             </p>
+            {profilePicture}
             {account}
             {accountSecurity == null && signIns === undefined ? null : (
               <section aria-labelledby="account-security-heading" className="account-security">

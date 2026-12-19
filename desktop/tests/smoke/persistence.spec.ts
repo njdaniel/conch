@@ -367,7 +367,7 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
     await page.getByRole('button', { name: 'Settings' }).click();
     await page.getByRole('button', { name: 'Your sign-ins' }).click();
     const signIns = page.getByRole('region', { name: 'Your sign-ins' });
-    await expect(signIns.getByRole('listitem').filter({ hasText: 'This computer' })).toContainText('Kept on ');
+    await expect(signIns.getByRole('listitem').filter({ hasText: 'This device' })).toContainText('Kept on ');
     await quit(run);
     run = null;
 

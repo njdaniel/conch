@@ -112,7 +112,6 @@ test('a member generates recovery codes, resets a forgotten password and signs i
   const rows = [
     heading,
     changeName,
-    account.getByRole('heading', { name: 'Profile picture' }),
     password,
     recoveryToggle,
     signIns,
@@ -149,7 +148,7 @@ test('a member generates recovery codes, resets a forgotten password and signs i
   expect(openRecoveryBox.y).toBeGreaterThanOrEqual(openHeaderBox.y + openHeaderBox.height - 1);
   await expect(password).toHaveAttribute('aria-expanded', 'false');
   const recoveryCodes = account.getByRole('region', { name: 'Recovery codes', exact: true });
-  await expect(recoveryCodes.getByText('0 recovery codes remaining.')).toBeVisible();
+  await expect(recoveryCodes.getByText(/You have no recovery codes\./)).toBeVisible();
   await recoveryCodes.getByRole('button', { name: 'Generate recovery codes' }).click();
   const confirm = member.getByRole('dialog', { name: 'Confirm it is you' });
   await confirm.getByLabel('Your password').fill(accountPassword);
