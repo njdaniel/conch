@@ -589,3 +589,89 @@ test.describe('operators sign in like members (issue #3128)', () => {
     await expect(page.getByLabel('Code from your authenticator app')).toHaveCount(0);
   });
 });
+
+// Issue #3128 with #3161's keep rule: on a server that requires an
+// operator's authenticator, /healthz does not say operators_as_members, so
+// an operator's password is not enough (the code is asked) and the sign-in
+// is not kept: the member's choice on the password form, on by default,
+// writes nothing for an operator, and a relaunch asks again.
+test.describe('operators on a server that requires the authenticator (issue #3128)', () => {
+  test.skip(missing !== null && process.env['CI'] === undefined, missing ?? '');
+
+  let server: Disposable;
+  let userData: string;
+  let bus: SecretBus | null = null;
+  let run: Run | null = null;
+
+  test.beforeAll(async () => {
+    test.setTimeout(240_000);
+    if (missing !== null) throw new Error(`CI must run this spec: ${missing}`);
+    server = await startConchd({ totp: true, operatorTotp: 'required' });
+  });
+
+  test.afterAll(async () => {
+    await server.stop();
+  });
+
+  test.beforeEach(() => {
+    userData = mkdtempSync(join(existsSync('/tmp') ? '/tmp' : '.', 'conch-desktop-persist-'));
+  });
+
+  test.afterEach(async () => {
+    try {
+      if (run !== null) await quit(run);
+    } finally {
+      run = null;
+      await bus?.stop();
+      bus = null;
+      rmSync(userData, { recursive: true, force: true });
+    }
+  });
+
+  test('an operator needs the code, is signed in for the window only, and the relaunch asks again', async () => {
+    test.setTimeout(180_000);
+    const password = 'the operator passphrase of the required rule';
+    bus = await startSecretBus({ keyring: 'unlocked' });
+    run = await start(userData, bus);
+    const page = await addServer(run, server.origin);
+
+    await openOperatorSection(page);
+    await page.getByRole('button', { name: 'Set up an operator account' }).click();
+    await fillSecret(page.getByLabel('Setup token'), await server.operatorSetupToken(), 'the setup token');
+    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await fillSecret(page.getByLabel('Choose a password'), password, 'the new password');
+    await fillSecret(page.getByLabel('Type it again'), password, 'the confirmation password');
+    await page.getByRole('button', { name: 'Set password' }).click();
+    await expect(page.getByRole('heading', { name: 'Your authenticator app' })).toBeVisible();
+    await page.getByRole('button', { name: 'Show the key' }).click();
+    const key = page.getByLabel('Authenticator key');
+    await expect(key).toBeVisible();
+    const code = authenticator((await key.locator('dd code').textContent()) ?? '');
+    await fillSecret(page.getByLabel('Code the app shows now'), await code(), 'the authenticator code');
+    await page.getByRole('button', { name: 'Finish setup' }).click();
+    await expect(page.getByRole('heading', { name: 'Setup is complete' })).toBeVisible();
+    await page.getByRole('button', { name: 'Go to sign-in' }).click();
+
+    // The member's choice is on by default; for an operator here it keeps
+    // nothing.
+    await expect(keep(page)).toBeChecked();
+    await page.getByLabel('Name', { exact: true }).fill('smoke-operator');
+    await fillSecret(page.getByLabel('Password', { exact: true }), password, 'the password');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    // The password alone is not enough.
+    await expect(page.getByRole('heading', { name: 'Sign in: your code' })).toBeVisible();
+    await expect(keep(page)).not.toBeChecked();
+    await fillSecret(page.getByLabel('Code from your authenticator app'), await code(), 'the authenticator code');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
+    await expect(bar(page)).toContainText('This operator sign-in lasts only in this window.');
+    expect(vaultFiles(userData)).toEqual([]);
+    nothingReadable(userData, [password]);
+
+    await quit(run);
+    run = await start(userData, bus);
+    await expect(signInForm(run.page)).toBeVisible();
+    await expect(run.page.getByRole('heading', { name: 'general' })).toHaveCount(0);
+    expect(vaultFiles(userData)).toEqual([]);
+  });
+});

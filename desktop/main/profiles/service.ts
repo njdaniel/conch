@@ -1099,15 +1099,37 @@ export class ProfilesService {
     return this.#verdict?.operatorsAsMembers === true;
   }
 
-  // classed is the account main treats a sign-in as (issue #3128): on a
-  // server whose /healthz said operators_as_members, an operator's sign-in
-  // that is not a kept one is a member's (lasting, no operator mark), so it
-  // is kept, restored and polled exactly as a member's is. A kept operator
-  // sign-in, made under the old rules before an upgrade, stays what it is and
-  // restores until it expires. Anywhere else the account is unchanged.
+  // classed is the account main treats a sign-in as (issue #3128; the web's
+  // asMemberSession, issue #3161): an operator's credential is a member's
+  // (lasting, no operator mark), kept, restored and polled exactly as a
+  // member's is, only when both hold: it has a member's sign-in's shape
+  // (memberShaped, which a sign-in step other than the operator's own
+  // password sign-in never carries) and the server's /healthz said
+  // operators_as_members. Either missing, an unreachable /healthz included,
+  // the account is unchanged and today's operator rules apply. A kept
+  // operator sign-in, made under the old rules before an upgrade, has an idle
+  // bound, so it stays what it is and restores until it expires.
   #classed(account: Account, asMembers: boolean): Account {
-    if (!asMembers || account.guest || account.operator === undefined || account.operator === 'kept') return account;
+    if (!asMembers || account.guest || account.operator === undefined || account.memberShaped !== true) return account;
     return { id: account.id, name: account.name, lasting: true, guest: false };
+  }
+
+  // operatorsAsMembersNow asks the active window's server /healthz again, at
+  // an operator's own password sign-in (issue #3128): what it says now, with
+  // the window's verdict, decides whether the sign-in may reach the keyring.
+  // No answer, an answer without the field or a window left meanwhile is no.
+  async operatorsAsMembersNow(): Promise<boolean> {
+    const current = this.#switcher.current;
+    const id = current?.profileId;
+    if (current === null || id == null) return false;
+    const profile = this.#deps.store.get(id);
+    if (profile === undefined) return false;
+    const asked = await within(
+      this.#deps.readHealth(profile.origin).catch((): HealthResult => ({ kind: 'unreachable' })),
+      this.#deps.healthBoundMs ?? HEALTH_BOUND_MS,
+    );
+    if (this.#switcher.current !== current || !asked.done) return false;
+    return judge(this.#deps.compat, asked.value).operatorsAsMembers;
   }
 
   async operatorKeepAvailable(): Promise<boolean> {
@@ -2214,7 +2236,9 @@ export class ProfilesService {
     // (issue #3128), and the operator keep choice means nothing there. A
     // window left before the sign-in is recorded still ends an operator's
     // credential as before (#endLeftOperator is given what the server said).
-    const account = this.#classed(signedInAs, this.operatorsAsMembers());
+    // A pasted credential (expected given) never counts as an operator's own
+    // sign-in, whatever its shape (issue #3161).
+    const account = expected === undefined ? this.#classed(signedInAs, this.operatorsAsMembers()) : signedInAs;
     if (current === null || current.profileId === null) return false;
     const id = current.profileId;
     const signedInWith = expected === undefined ? current.token() : expected;

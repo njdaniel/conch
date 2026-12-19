@@ -2723,7 +2723,12 @@ describe('keeping a sign-in across restarts', () => {
 describe('operators sign in like members where the server says so (issue #3128)', () => {
   const asMembers = (): Promise<HealthResult> => Promise.resolve({ kind: 'answered', version: 'v1.0.0', operatorsAsMembers: true });
   const required = (): Promise<HealthResult> => Promise.resolve({ kind: 'answered', version: 'v1.0.0' });
-  const operator = (kind: 'password' | 'totp'): Account => ({ id: 1, name: 'op', lasting: false, guest: false, operator: kind });
+  // An operator's own sign-in on such a server: a member's sign-in's shape
+  // (switch.ts memberShaped). ipc.ts strips the shape from every other step.
+  const operator = (kind: 'password' | 'totp'): Account => ({ id: 1, name: 'op', lasting: false, guest: false, operator: kind, memberShaped: true });
+  // The same account without that shape: a script's credential, a pasted
+  // one's or one from a step that is not the operator's own sign-in.
+  const unshaped = (kind: 'password' | 'totp'): Account => ({ id: 1, name: 'op', lasting: false, guest: false, operator: kind });
   async function restart(s: Awaited<ReturnType<typeof setup>>, health: () => Promise<HealthResult>, account: Account) {
     return setup({ vault: s.vault, files: s.files.text ?? undefined, health, verify: () => ({ kind: 'account', account }) });
   }
@@ -2818,6 +2823,83 @@ describe('operators sign in like members where the server says so (issue #3128)'
     expect(again.active().spec.token).toBe('tok-kept');
     expect(again.revoked).toEqual([]);
     expect(again.service.view().notice).toBeNull();
+  });
+
+  // Issue #3161's rule, for main: both answers, or nothing reaches the
+  // keyring. The server's word without the shape is a script's credential;
+  // the shape without the server's word is a server that did not say.
+  it.each(['password', 'totp'] as const)('an operator (%s) credential without a member sign-in shape stays in its window where operators sign in as members', async (kind) => {
+    const s = await setup({ health: asMembers });
+    const id = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-op';
+    expect(await s.service.signedIn(unshaped(kind), undefined, 'password')).toBe(true);
+    expect(s.vault.calls).not.toContain(`put ${id}`);
+    expect(s.vault.secrets.has(id)).toBe(false);
+    // Today's operator notice: window-only, or (no authenticator) that a kept
+    // sign-in needs one.
+    expect(s.service.view().notice).toBe(kind === 'totp' ? 'operator-window-only' : 'operator-keep-needs-totp');
+    expect(s.service.windowOnlyOperator()).toBe(true);
+    expect(s.store.get(id)?.signInKind).toBe('operator');
+  });
+
+  it('a pasted operator credential never counts, member-shaped on a server where operators sign in as members', async () => {
+    const s = await setup({ health: asMembers });
+    const id = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-pasted';
+    expect(await s.service.signedIn(operator('password'), 'tok-pasted')).toBe(true);
+    expect(s.vault.calls).not.toContain(`put ${id}`);
+    expect(s.vault.secrets.has(id)).toBe(false);
+    expect(s.store.get(id)?.signInKind).toBe('operator');
+  });
+
+  it('a member-shaped operator sign-in where the server did not say so is not kept', async () => {
+    const s = await setup({ health: required });
+    const id = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-op';
+    expect(await s.service.signedIn(operator('password'), undefined, 'password')).toBe(true);
+    expect(s.vault.calls).not.toContain(`put ${id}`);
+    expect(s.service.windowOnlyOperator()).toBe(true);
+  });
+
+  it('restore asks again: a stored operator credential that has lost the member shape is revoked and deleted', async () => {
+    const s = await setup({ health: asMembers });
+    const id = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-op';
+    await s.service.signedIn(operator('password'), undefined, 'password');
+    expect(s.vault.secrets.get(id)).toBe('tok-op');
+    const again = await restart(s, asMembers, unshaped('password'));
+    expect(again.active().token()).toBeNull();
+    expect(again.revoked).toEqual([[ORIGIN_A, 'tok-op']]);
+    expect(await s.vault.get(id)).toEqual({ kind: 'absent' });
+  });
+
+  it('restore with /healthz unreachable uses nothing and deletes nothing', async () => {
+    const s = await setup({ health: asMembers });
+    const id = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-op';
+    await s.service.signedIn(operator('password'), undefined, 'password');
+    expect(s.vault.secrets.get(id)).toBe('tok-op');
+    const again = await restart(s, () => Promise.resolve({ kind: 'unreachable' }), operator('password'));
+    expect(again.active().token()).toBeNull();
+    expect(again.verified).toEqual([]);
+  });
+
+  it.each([
+    ['says operators_as_members', asMembers, true],
+    ['does not say it', required, false],
+    ['cannot be reached', (): Promise<HealthResult> => Promise.resolve({ kind: 'unreachable' }), false],
+    ['fails', (): Promise<HealthResult> => Promise.reject(new Error('down')), false],
+  ] as const)('operatorsAsMembersNow asks /healthz afresh: a server that %s answers %s', async (_name, health, want) => {
+    let now: () => Promise<HealthResult> = asMembers;
+    const s = await setup({ health: () => now() });
+    await addAndSwitch(s, ORIGIN_A);
+    now = health;
+    expect(await s.service.operatorsAsMembersNow()).toBe(want);
+  });
+
+  it('operatorsAsMembersNow is no with no profile in force', async () => {
+    const s = await setup({ health: asMembers });
+    expect(await s.service.operatorsAsMembersNow()).toBe(false);
   });
 
   it('a server that did not answer /healthz is not taken to say anything: no sign-in, no member rule', async () => {

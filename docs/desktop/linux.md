@@ -151,6 +151,9 @@ gave it, sealed by the keyring, in `~/.config/conch-desktop/vault/`.
 - **Operators sign in like members** on a server that does not require an
   authenticator for operators: the same box, the same keyring, the same
   restore, and a code only at sign-in if you enrolled an authenticator.
+  The app asks the server again at each sign-in and each start; if the
+  server can't be reached or doesn't say so, the operator's sign-in lasts
+  only in its window, and a credential you pasted is never kept.
 - **On a server that requires an authenticator for operators**
   (`CONCHD_OPERATOR_TOTP=required`), operators can opt in on a trusted
   desktop on the code step. This requires protected storage and the server
