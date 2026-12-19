@@ -50,9 +50,12 @@ const (
 	AccountNoticeKindPasskeyAdded AccountNoticeKind = "passkey_added"
 	// AccountNoticeKindPasskeyRemoved: a passkey of the account was removed
 	// (by its holder, by an operator or owner, by a password change, a
-	// sign-out everywhere, a reset, a promotion or a restore). DeviceName
-	// is the passkey's label; ByName names the principal who removed it
-	// when that was someone else, and is empty otherwise.
+	// sign-out everywhere, a reset, a promotion, a host recovery, a
+	// two-factor removal or a restore). DeviceName is the passkey's label;
+	// ByName names the principal who removed it when that was someone else,
+	// and is empty otherwise. A two-factor removal and a restore leave one
+	// notice per holder, whose DeviceName is empty when it stands for
+	// several passkeys.
 	AccountNoticeKindPasskeyRemoved AccountNoticeKind = "passkey_removed"
 
 	// AccountNoticeKindTwoFactorRemoved: the operator removed their own

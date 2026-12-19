@@ -117,6 +117,8 @@ const (
 	PasskeyRemovedSignOut    = "signed_out_everywhere"
 	PasskeyRemovedReset      = "password_reset"
 	PasskeyRemovedRestore    = "restore"
+	PasskeyRemovedTOTP       = "two_factor_removed" //nolint:gosec // G101: a removal reason, not a credential
+	PasskeyRemovedRecover    = "operator_recovered"
 	settingPasskeyRPID       = "passkey_rp_id" //nolint:gosec // G101: a server_settings key, not a credential
 	settingPasskeyOrigin     = "passkey_origin"
 	passkeyMaxTransportsJoin = schema.MaxPasskeyTransports
@@ -307,42 +309,141 @@ func removePasskeysTx(ctx context.Context, tx execer, actor string, principalID 
 		if !slices.Contains(roots, id) {
 			why = PasskeyRemovedChain
 		}
-		var label string
-		switch err := tx.QueryRowContext(ctx,
-			`UPDATE passkeys SET removed_at = ?, removed_reason = ? WHERE id = ? AND principal_id = ? AND removed_at IS NULL RETURNING label`,
-			now.UnixMilli(), why, id, principalID).Scan(&label); {
-		case errors.Is(err, sql.ErrNoRows):
-			return ErrPasskeyNotFound
-		case err != nil:
-			return fmt.Errorf("store: remove passkey: %w", err)
-		}
-		// The where is built from one integer, never from input text.
-		revoked, err := revokeCredentialsWhereTx(ctx, tx, actor, principalID, 0,
-			"minted_by_passkey_id = "+strconv.FormatInt(id, 10),
-			"passkey removed", SessionEndedByRevocation, now, runs)
+		label, revoked, cleared, err := retirePasskeyTx(ctx, tx, actor, principalID, id, why, now, runs)
 		if err != nil {
 			return err
-		}
-		res, err := tx.ExecContext(ctx,
-			clearRecentAuthSQL+" WHERE recent_auth_passkey_id = ?", id)
-		if err != nil {
-			return fmt.Errorf("store: remove passkey: clear proofs: %w", err)
-		}
-		cleared, err := res.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("store: remove passkey: clear proofs: %w", err)
 		}
 		if err := appendAuditEventTx(ctx, tx, actor, AuditPasskeyRemoved, principalActor(principalID),
-			fmt.Sprintf("passkey=%d reason=%s credentials_revoked=%d proofs_cleared=%d", id, why, len(revoked), cleared), now); err != nil {
+			fmt.Sprintf("passkey=%d reason=%s credentials_revoked=%d proofs_cleared=%d", id, why, revoked, cleared), now); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO account_notices (principal_id, kind, by_name, at, device_name) VALUES (?, ?, ?, ?, ?)`,
-			principalID, string(schema.AccountNoticeKindPasskeyRemoved), byName, now.UnixMilli(), label); err != nil {
-			return fmt.Errorf("store: remove passkey: notice: %w", err)
+		if err := passkeyRemovedNoticeTx(ctx, tx, principalID, byName, label, now); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// removePasskeysSummarizedTx is removePasskeysTx for a removal that is a
+// consequence of another change (an operator removing their TOTP): each of
+// ids is retired as removePasskeysTx retires it, but the removal leaves one
+// passkey_removed audit row, with the count, and one notice, naming the
+// passkey when there was one alone. Nothing is written when ids is empty.
+func removePasskeysSummarizedTx(ctx context.Context, tx execer, actor string, principalID int64, ids []int64, roots []int64,
+	reason string, now time.Time, runs *[]EndedRun,
+) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	var (
+		label   string
+		revoked int
+		cleared int64
+	)
+	for _, id := range ids {
+		why := reason
+		if !slices.Contains(roots, id) {
+			why = PasskeyRemovedChain
+		}
+		l, r, c, err := retirePasskeyTx(ctx, tx, actor, principalID, id, why, now, runs)
+		if err != nil {
+			return err
+		}
+		label, revoked, cleared = l, revoked+r, cleared+c
+	}
+	if len(ids) > 1 {
+		label = ""
+	}
+	strs := make([]string, len(ids))
+	for i, id := range ids {
+		strs[i] = strconv.FormatInt(id, 10)
+	}
+	if err := appendAuditEventTx(ctx, tx, actor, AuditPasskeyRemoved, principalActor(principalID),
+		fmt.Sprintf("passkeys=%d ids=%s reason=%s credentials_revoked=%d proofs_cleared=%d",
+			len(ids), strings.Join(strs, ","), reason, revoked, cleared), now); err != nil {
+		return err
+	}
+	return passkeyRemovedNoticeTx(ctx, tx, principalID, "", label, now)
+}
+
+// retirePasskeyTx marks live passkey id of principalID removed with why,
+// revokes every live credential it minted and clears every proof it made.
+// It returns the passkey's label and the counts; it writes no audit row and
+// no notice.
+func retirePasskeyTx(ctx context.Context, tx execer, actor string, principalID, id int64, why string, now time.Time, runs *[]EndedRun) (string, int, int64, error) {
+	var label string
+	switch err := tx.QueryRowContext(ctx,
+		`UPDATE passkeys SET removed_at = ?, removed_reason = ? WHERE id = ? AND principal_id = ? AND removed_at IS NULL RETURNING label`,
+		now.UnixMilli(), why, id, principalID).Scan(&label); {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", 0, 0, ErrPasskeyNotFound
+	case err != nil:
+		return "", 0, 0, fmt.Errorf("store: remove passkey: %w", err)
+	}
+	// The where is built from one integer, never from input text.
+	revoked, err := revokeCredentialsWhereTx(ctx, tx, actor, principalID, 0,
+		"minted_by_passkey_id = "+strconv.FormatInt(id, 10),
+		"passkey removed", SessionEndedByRevocation, now, runs)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	res, err := tx.ExecContext(ctx, clearRecentAuthSQL+" WHERE recent_auth_passkey_id = ?", id)
+	if err != nil {
+		return "", 0, 0, fmt.Errorf("store: remove passkey: clear proofs: %w", err)
+	}
+	cleared, err := res.RowsAffected()
+	if err != nil {
+		return "", 0, 0, fmt.Errorf("store: remove passkey: clear proofs: %w", err)
+	}
+	return label, len(revoked), cleared, nil
+}
+
+// passkeyRemovedNoticeTx leaves principalID a passkey_removed notice naming
+// the passkey (label, empty when it stands for several) and who removed it
+// (byName, empty for the holder or a consequence of their own change).
+func passkeyRemovedNoticeTx(ctx context.Context, tx execer, principalID int64, byName, label string, now time.Time) error {
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO account_notices (principal_id, kind, by_name, at, device_name) VALUES (?, ?, ?, ?, ?)`,
+		principalID, string(schema.AccountNoticeKindPasskeyRemoved), byName, now.UnixMilli(), label); err != nil {
+		return fmt.Errorf("store: remove passkey: notice: %w", err)
+	}
+	return nil
+}
+
+// twoFactorPasskeyChainTx is principalID's live passkeys registered with
+// two_factor (the roots) and, with them, every passkey registered under one
+// of them (ids, sorted).
+func twoFactorPasskeyChainTx(ctx context.Context, tx execer, principalID int64) (roots, ids []int64, err error) {
+	live, err := livePasskeysTx(ctx, tx, principalID)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, k := range live {
+		if k.RegisteredWith == schema.PasskeyRegisteredWithTwoFactor {
+			roots = append(roots, k.ID)
+		}
+	}
+	return roots, passkeyChain(live, roots), nil
+}
+
+// operatorFactorRequiredTx reports, in tx, whether operator principalID
+// must keep a usable second factor to sign in: always where the server
+// requires the authenticator (read through the stored flag, so a required
+// process's mark applies), and where operators sign in like members only
+// once they have enrolled a passkey (passkey_enrolled_at), which, like a
+// confirmed TOTP, is asked for at sign-in whatever the setting. An operator
+// who has neither signs in with the password alone there, so no passkey
+// removal can leave them without a factor the server requires.
+func operatorFactorRequiredTx(ctx context.Context, tx execer, principalID int64) (bool, error) {
+	asMembers, err := operatorsAsMembersTx(ctx, tx)
+	if err != nil || !asMembers {
+		return true, err
+	}
+	var enrolled bool
+	if err := tx.QueryRowContext(ctx, "SELECT passkey_enrolled_at IS NOT NULL FROM principals WHERE id = ?", principalID).Scan(&enrolled); err != nil {
+		return true, fmt.Errorf("store: passkey enrolled: %w", err)
+	}
+	return enrolled, nil
 }
 
 // removeAllPasskeysTx removes every live passkey of principalID with
@@ -718,8 +819,9 @@ type PasskeysRemoved struct {
 //     session stands in for the proof (otherPasskeysProofTx);
 //   - own: the passkey must be the actor's (ErrPasskeyNotFound otherwise); an
 //     operator for whom it would leave no usable second factor, after the
-//     chain, gets ErrPasskeyLastFactor, under either policy, and nothing
-//     changes;
+//     chain, where the server requires one of them (operatorFactorRequiredTx:
+//     under required, or once they enrolled a passkey), gets
+//     ErrPasskeyLastFactor, and nothing changes;
 //   - someone else's: a member's passkey needs act_as_members, an owner's
 //     or an operator's needs the actor to be an owner; anything else is
 //     ErrPasskeyNotFound, so it says nothing of whose the passkey is.
@@ -790,7 +892,11 @@ func (s *Store) RemovePasskey(ctx context.Context, actor string, in PasskeyRemov
 			if err != nil {
 				return err
 			}
-			if !usableAfter(live, ids, totp, in.RPID) {
+			required, err := operatorFactorRequiredTx(ctx, tx, targetID)
+			if err != nil {
+				return err
+			}
+			if required && !usableAfter(live, ids, totp, in.RPID) {
 				if in.Own {
 					return ErrPasskeyLastFactor
 				}

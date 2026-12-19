@@ -98,6 +98,11 @@ func (s *Server) handleRemoveTOTP(w http.ResponseWriter, r *http.Request) {
 		for _, id := range res.Revoked {
 			s.credentialRevoked(ctx, id)
 		}
+		if len(res.PasskeysRemoved) > 0 {
+			// The two_factor passkeys went with the authenticator, and what
+			// they minted with them (issue #3084).
+			s.passkeysRemoved(r, caller.ID)
+		}
 		slog.InfoContext(ctx, "totp: authenticator removed", "principal", caller.ID, "credential", credID, "sign_ins_revoked", len(res.Revoked))
 		writeJSON(w, http.StatusOK, schema.RemoveTOTPResponseV1{Revoked: len(res.Revoked)})
 	}

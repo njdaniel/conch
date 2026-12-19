@@ -41,6 +41,9 @@ type TOTPRemoval struct {
 // sign-ins it revoked, so the caller drops their sockets.
 type TOTPRemoved struct {
 	Revoked []int64
+	// PasskeysRemoved are the operator's two_factor passkeys and their
+	// chains, removed with the authenticator (issue #3084).
+	PasskeysRemoved []int64
 }
 
 // RemoveTOTP removes the caller's own confirmed authenticator, in one
@@ -64,7 +67,11 @@ type TOTPRemoved struct {
 // own stays signed in and script credentials are left as they are; clears
 // the recent-auth proof of every credential of the operator; spends the
 // operator's pending logins; writes the in-app notice; and audits
-// totp_removed with the count revoked. No authentication generation moves:
+// totp_removed with the count revoked. A two_factor passkey was registered
+// on a proof the authenticator made (ADR-025 decision 5), so every one of
+// the operator's goes with it, each with its chain, revoking what it minted
+// and clearing what it proved: one passkey_removed audit row with the
+// count, and one notice (issue #3084). No authentication generation moves:
 // that would end the caller's sign-in too.
 func (s *Store) RemoveTOTP(ctx context.Context, actor string, in TOTPRemoval, now time.Time) (TOTPRemoved, error) {
 	now = now.Truncate(time.Millisecond)
@@ -107,6 +114,14 @@ func (s *Store) RemoveTOTP(ctx context.Context, actor string, in TOTPRemoval, no
 		if err := invalidateRecoveryCodesTx(ctx, tx, principalID); err != nil {
 			return err
 		}
+		roots, ids, err := twoFactorPasskeyChainTx(ctx, tx, principalID)
+		if err != nil {
+			return err
+		}
+		if err := removePasskeysSummarizedTx(ctx, tx, actor, principalID, ids, roots, PasskeyRemovedTOTP, now, &runs); err != nil {
+			return err
+		}
+		out.PasskeysRemoved = ids
 		if out.Revoked, err = revokeCredentialsWhereTx(ctx, tx, actor, principalID, in.CredentialID, signInSessionSQL,
 			removedTOTPRevokedReason, SessionEndedByRevocation, now, &runs); err != nil {
 			return err

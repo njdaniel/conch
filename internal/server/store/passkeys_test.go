@@ -821,3 +821,407 @@ func TestPasskeyWritesSlideTheProof(t *testing.T) {
 		t.Fatalf("after removing, the proof ends at %v, want %d", until, want)
 	}
 }
+
+// setupRoot registers a passkey for the operator and rewrites it as the
+// setup page will register it (PK4): registered_with setup, no parent,
+// confirmed for operator use.
+func (w *passkeyWorld) setupRoot(principal, cred int64) Passkey {
+	w.t.Helper()
+	k := w.register(principal, cred)
+	w.exec("UPDATE passkeys SET registered_with = 'setup', registered_by_passkey_id = NULL, operator_confirmed = 1 WHERE id = ?", k.ID)
+	k.RegisteredWith, k.RegisteredBy, k.OperatorConfirmed = schema.PasskeyRegisteredWithSetup, 0, true
+	return k
+}
+
+// registerUnder registers a passkey on a proof made with parent: it is
+// registered with "passkey", parent its parent. The session's own password
+// proof is put back after.
+func (w *passkeyWorld) registerUnder(principal, cred, parent int64) Passkey {
+	w.t.Helper()
+	w.prove(cred, parent)
+	k := w.register(principal, cred)
+	w.prove(cred, 0)
+	if k.RegisteredWith != schema.PasskeyRegisteredWithPasskey || k.RegisteredBy != parent {
+		w.t.Fatalf("registered %+v, want with passkey under %d", k, parent)
+	}
+	return k
+}
+
+// operatorChange is the operator's own password change, naming nothing.
+func (w *passkeyWorld) operatorChange() []int64 {
+	w.t.Helper()
+	c, found, err := w.s.LoginCandidate(w.ctx, w.operator.Name)
+	if err != nil || !found {
+		w.t.Fatal(err)
+	}
+	res, err := w.s.ChangePassword(w.ctx, "test", PasswordChange{PrincipalID: w.operator.ID, CredentialID: w.operatorS,
+		AuthGeneration: c.AuthGeneration, Record: c.Record, NewRecord: testRecord("new"), SecondFactor: stepCheck(10)}, w.now)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return res.PasskeysRemoved
+}
+
+// R2: an operator's password change, own sign-out everywhere and
+// recovery-code reset remove every two_factor passkey (T) with its chain
+// (P, registered under T) and keep a setup-registered one (S).
+func TestOperatorRemovalsKeepSetupPasskeys(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		run  func(w *passkeyWorld) []int64
+	}{
+		{"password change", (*passkeyWorld).operatorChange},
+		{"own sign-out everywhere", func(w *passkeyWorld) []int64 {
+			_, out, err := w.s.SignOutEverywhere(w.ctx, "test", w.operator.ID, OwnSignOut{CredentialID: w.operatorS}, true)
+			if err != nil {
+				w.t.Fatal(err)
+			}
+			return out.Removed
+		}},
+		{"recovery-code reset", func(w *passkeyWorld) []int64 {
+			res, err := w.s.resetPassword(w.ctx, testRecord("reset"), w.now, func(execer, time.Time) (passwordResetFactor, error) {
+				return passwordResetFactor{principalID: w.operator.ID, actor: "test", auditDetail: "test", noticeKind: schema.AccountNoticeKindPasswordResetWithRecoveryCode}, nil
+			})
+			if err != nil {
+				w.t.Fatal(err)
+			}
+			return res.PasskeysRemoved
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newPasskeyWorld(t)
+			s := w.setupRoot(w.operator.ID, w.operatorS)
+			tk := w.register(w.operator.ID, w.operatorS)
+			if tk.RegisteredWith != schema.PasskeyRegisteredWithTwoFactor || tk.RegisteredBy != 0 {
+				t.Fatalf("T = %+v, want two_factor with no parent", tk)
+			}
+			p := w.registerUnder(w.operator.ID, w.operatorS, tk.ID)
+			if got := tt.run(w); !slices.Equal(got, []int64{tk.ID, p.ID}) {
+				t.Errorf("removed %v, want T and P %v", got, []int64{tk.ID, p.ID})
+			}
+			if got := w.liveIDs(w.operator.ID); !slices.Equal(got, []int64{s.ID}) {
+				t.Errorf("left %v, want the setup passkey %d", got, s.ID)
+			}
+		})
+	}
+}
+
+// F1: a two_factor passkey T registered on a password-and-code proof from a
+// session the setup passkey S minted has S as its parent, yet goes with a
+// password change, and S stays; a passkey registered inside S's own
+// standing proof is kept (the residual) and goes when S is removed.
+func TestOperatorTwoFactorUnderSetupRoot(t *testing.T) {
+	w := newPasskeyWorld(t)
+	s := w.setupRoot(w.operator.ID, w.operatorS)
+	minted := w.session(w.operator.ID, true)
+	w.exec("UPDATE credentials SET minted_by_passkey_id = ? WHERE id = ?", s.ID, minted)
+	tk := w.register(w.operator.ID, minted)
+	if tk.RegisteredWith != schema.PasskeyRegisteredWithTwoFactor || tk.RegisteredBy != s.ID {
+		t.Fatalf("T = %+v, want two_factor under S %d", tk, s.ID)
+	}
+	residual := w.registerUnder(w.operator.ID, minted, s.ID)
+	if got := w.operatorChange(); !slices.Equal(got, []int64{tk.ID}) {
+		t.Errorf("the change removed %v, want T alone %v", got, []int64{tk.ID})
+	}
+	if got := w.liveIDs(w.operator.ID); !slices.Equal(got, []int64{s.ID, residual.ID}) {
+		t.Errorf("left %v, want S and the residual %v", got, []int64{s.ID, residual.ID})
+	}
+	res, err := w.s.RemovePasskey(w.ctx, "test", PasskeyRemoval{ActorID: w.operator.ID, CredentialID: w.ownSession(w.operator.ID), PasskeyID: s.ID, Own: true, RPID: testRPID}, w.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.Removed, []int64{s.ID, residual.ID}) {
+		t.Errorf("removing S removed %v, want S and the residual", res.Removed)
+	}
+}
+
+// P1: the last-factor 409 is decided on the state after the chain. With
+// two setup roots either goes alone and the second is refused; a parent
+// whose child is the only other factor is refused, and nothing changes; an
+// owner's removal of the same leaves the operator setup unfinished.
+func TestOperatorLastFactorAfterChain(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		run  func(w *passkeyWorld) error
+		want error
+		left int
+	}{
+		{"two setup roots: the first alone", func(w *passkeyWorld) error {
+			a := w.setupRoot(w.operator.ID, w.operatorS)
+			w.setupRoot(w.operator.ID, w.operatorS)
+			return w.removeOwnOperator(a.ID)
+		}, nil, 1},
+		{"two setup roots: the second alone", func(w *passkeyWorld) error {
+			w.setupRoot(w.operator.ID, w.operatorS)
+			b := w.setupRoot(w.operator.ID, w.operatorS)
+			return w.removeOwnOperator(b.ID)
+		}, nil, 1},
+		{"two setup roots: both, one after the other", func(w *passkeyWorld) error {
+			a := w.setupRoot(w.operator.ID, w.operatorS)
+			b := w.setupRoot(w.operator.ID, w.operatorS)
+			if err := w.removeOwnOperator(a.ID); err != nil {
+				w.t.Fatal(err)
+			}
+			return w.removeOwnOperator(b.ID)
+		}, ErrPasskeyLastFactor, 1},
+		{"a parent whose child is the only other factor", func(w *passkeyWorld) error {
+			a := w.setupRoot(w.operator.ID, w.operatorS)
+			w.registerUnder(w.operator.ID, w.operatorS, a.ID)
+			return w.removeOwnOperator(a.ID)
+		}, ErrPasskeyLastFactor, 2},
+		{"an owner removes the parent of an operator's only other factor", func(w *passkeyWorld) error {
+			a := w.setupRoot(w.operator.ID, w.operatorS)
+			w.registerUnder(w.operator.ID, w.operatorS, a.ID)
+			w.dropOperatorTOTP()
+			_, err := w.s.RemovePasskey(w.ctx, "test", PasskeyRemoval{ActorID: w.owner.ID, CredentialID: w.ownerS, PasskeyID: a.ID, RPID: testRPID}, w.now)
+			if err == nil {
+				unfinished, err := setupUnfinishedTx(w.ctx, w.s.db, testRPID)
+				if err != nil || !slices.Equal(unfinished, []string{w.operator.Name}) {
+					w.t.Errorf("setup unfinished = %v, %v, want the operator", unfinished, err)
+				}
+			}
+			return err
+		}, nil, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newPasskeyWorld(t)
+			// The operator is enrolled, under required (no stored row: the
+			// stricter rule); the passkeys are registered on the two-factor
+			// proof, and the TOTP goes before any removal.
+			w.exec("UPDATE principals SET passkey_enrolled_at = 1 WHERE id = ?", w.operator.ID)
+			if err := tt.run(w); !errors.Is(err, tt.want) {
+				t.Fatalf("got %v, want %v", err, tt.want)
+			}
+			if got := w.liveIDs(w.operator.ID); len(got) != tt.left {
+				t.Errorf("left %v, want %d", got, tt.left)
+			}
+		})
+	}
+}
+
+// dropOperatorTOTP removes the operator's TOTP, so their passkeys are their
+// only factors.
+func (w *passkeyWorld) dropOperatorTOTP() {
+	w.exec("DELETE FROM totp WHERE principal_id = ?", w.operator.ID)
+}
+
+// removeOwnOperator is the operator's own removal of id, on a fresh proven
+// session, with no TOTP left.
+func (w *passkeyWorld) removeOwnOperator(id int64) error {
+	w.t.Helper()
+	w.dropOperatorTOTP()
+	_, err := w.s.RemovePasskey(w.ctx, "test", PasskeyRemoval{ActorID: w.operator.ID, CredentialID: w.ownSession(w.operator.ID), PasskeyID: id, Own: true, RPID: testRPID}, w.now)
+	return err
+}
+
+// The 409 applies only where the removal leaves no factor the server
+// requires: under required always, and where operators sign in like
+// members only for an operator who enrolled a passkey (issue #3084).
+func TestOperatorLastFactorOnlyWhereRequired(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		passwordOnly bool
+		enrolled     bool
+		want         error
+	}{
+		{"required, enrolled", false, true, ErrPasskeyLastFactor},
+		{"required, not enrolled", false, false, ErrPasskeyLastFactor},
+		{"as members, enrolled", true, true, ErrPasskeyLastFactor},
+		{"as members, not enrolled", true, false, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newPasskeyWorld(t)
+			if _, err := w.s.StartMode(w.ctx, ModeNormal, tt.passwordOnly, w.now); err != nil {
+				t.Fatal(err)
+			}
+			k := w.register(w.operator.ID, w.operatorS)
+			if tt.enrolled {
+				w.exec("UPDATE principals SET passkey_enrolled_at = 1 WHERE id = ?", w.operator.ID)
+			}
+			if err := w.removeOwnOperator(k.ID); !errors.Is(err, tt.want) {
+				t.Fatalf("got %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+// Removing the TOTP removes the operator's two_factor passkeys with their
+// chains, revoking what they minted, in its transaction: one
+// passkey_removed audit row with the count and one notice; a setup passkey
+// stays (ADR-025 decision 5; issue #3084).
+func TestRemoveTOTPRemovesTwoFactorPasskeys(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		twoFactor bool
+	}{{"with two_factor passkeys", true}, {"with none", false}} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newPasskeyWorld(t)
+			if _, err := w.s.StartMode(w.ctx, ModeNormal, true, w.now); err != nil {
+				t.Fatal(err)
+			}
+			s := w.setupRoot(w.operator.ID, w.operatorS)
+			var want []int64
+			minted := int64(0)
+			if tt.twoFactor {
+				tk := w.register(w.operator.ID, w.operatorS)
+				p := w.registerUnder(w.operator.ID, w.operatorS, tk.ID)
+				want = []int64{tk.ID, p.ID}
+				minted = w.session(w.operator.ID, false)
+				w.exec("UPDATE credentials SET minted_by_passkey_id = ?, kept = 1 WHERE id = ?", p.ID, minted)
+			}
+			auditBefore := countAudit(w.t, w.s, AuditPasskeyRemoved)
+			c, found, err := w.s.LoginCandidate(w.ctx, w.operator.Name)
+			if err != nil || !found {
+				t.Fatal(err)
+			}
+			res, err := w.s.RemoveTOTP(w.ctx, "test", TOTPRemoval{
+				Login:        LoginIssue{PrincipalID: w.operator.ID, AuthGeneration: c.AuthGeneration, Record: c.Record},
+				CredentialID: w.operatorS, Check: stepCheck(10),
+			}, w.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(res.PasskeysRemoved, want) {
+				t.Errorf("removed %v, want %v", res.PasskeysRemoved, want)
+			}
+			if got := w.liveIDs(w.operator.ID); !slices.Equal(got, []int64{s.ID}) {
+				t.Errorf("left %v, want the setup passkey", got)
+			}
+			if minted != 0 && w.credentialLive(minted) {
+				t.Error("a credential a removed passkey minted is live")
+			}
+			wantRows := 0
+			if tt.twoFactor {
+				wantRows = 1
+			}
+			if got := countAudit(w.t, w.s, AuditPasskeyRemoved) - auditBefore; got != wantRows {
+				t.Errorf("passkey_removed audit rows = %d, want %d", got, wantRows)
+			}
+			if got := countNotices(w, w.operator.ID, schema.AccountNoticeKindPasskeyRemoved); got != wantRows {
+				t.Errorf("passkey_removed notices = %d, want %d", got, wantRows)
+			}
+		})
+	}
+}
+
+func countNotices(w *passkeyWorld, principal int64, kind schema.AccountNoticeKind) int {
+	w.t.Helper()
+	var n int
+	if err := w.s.db.QueryRow("SELECT COUNT(*) FROM account_notices WHERE principal_id = ? AND kind = ?", principal, string(kind)).Scan(&n); err != nil {
+		w.t.Fatal(err)
+	}
+	return n
+}
+
+// conchd operator recover removes every passkey of the operator, one a
+// thief registered included, revokes what it minted and clears the enrolled
+// mark (ADR-025 decision 5).
+func TestRecoverOperatorRemovesPasskeys(t *testing.T) {
+	w := newPasskeyWorld(t)
+	s := w.setupRoot(w.operator.ID, w.operatorS)
+	thief := w.register(w.operator.ID, w.operatorS)
+	w.exec("UPDATE principals SET passkey_enrolled_at = 1 WHERE id = ?", w.operator.ID)
+	rec, err := w.s.RecoverOperator(w.ctx, w.operator.ID, w.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.PasskeysRemoved != 2 {
+		t.Errorf("PasskeysRemoved = %d, want 2 (%d, %d)", rec.PasskeysRemoved, s.ID, thief.ID)
+	}
+	if got := w.liveIDs(w.operator.ID); len(got) != 0 {
+		t.Errorf("left %v after recovery", got)
+	}
+	var mark *int64
+	if err := w.s.db.QueryRow("SELECT passkey_enrolled_at FROM principals WHERE id = ?", w.operator.ID).Scan(&mark); err != nil || mark != nil {
+		t.Errorf("passkey_enrolled_at = %v, %v, want cleared", mark, err)
+	}
+	var reason string
+	if err := w.s.db.QueryRow("SELECT removed_reason FROM passkeys WHERE id = ?", thief.ID).Scan(&reason); err != nil || reason != PasskeyRemovedRecover {
+		t.Errorf("removed_reason = %q, %v", reason, err)
+	}
+}
+
+// A restore leaves each holder one passkey_removed notice, naming the
+// passkey when there was one alone.
+func TestRestorePasskeyNotices(t *testing.T) {
+	w := newPasskeyWorld(t)
+	w.register(w.member.ID, w.memberS)
+	w.register(w.member.ID, w.memberS)
+	w.register(w.operator.ID, w.operatorS)
+	if _, err := w.s.InvalidateRestored(w.ctx, w.now); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		principal int64
+		device    string
+	}{{w.member.ID, ""}, {w.operator.ID, "key"}} {
+		var devices []string
+		rows, err := w.s.db.Query("SELECT device_name FROM account_notices WHERE principal_id = ? AND kind = ?", tt.principal, string(schema.AccountNoticeKindPasskeyRemoved))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var d string
+			if err := rows.Scan(&d); err != nil {
+				t.Fatal(err)
+			}
+			devices = append(devices, d)
+		}
+		_ = rows.Close()
+		if !slices.Equal(devices, []string{tt.device}) {
+			t.Errorf("principal %d notices %q, want one naming %q", tt.principal, devices, tt.device)
+		}
+	}
+	if got := countNotices(w, w.owner.ID, schema.AccountNoticeKindPasskeyRemoved); got != 0 {
+		t.Errorf("the owner, with no passkey, got %d notices", got)
+	}
+}
+
+// Dismissing a passkey notice is audited, and from a kept sign-in needs a
+// standing proof, as the kept sign-in notice's is, so a thief cannot clear
+// it silently (issue #3084).
+func TestDismissPasskeyNotices(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		kind  schema.AccountNoticeKind
+		kept  bool
+		proof bool
+		want  error
+	}{
+		{"added, ordinary session", schema.AccountNoticeKindPasskeyAdded, false, false, nil},
+		{"added, kept, no proof", schema.AccountNoticeKindPasskeyAdded, true, false, ErrReauthRequired},
+		{"added, kept, proof", schema.AccountNoticeKindPasskeyAdded, true, true, nil},
+		{"removed, kept, no proof", schema.AccountNoticeKindPasskeyRemoved, true, false, ErrReauthRequired},
+		{"removed, ordinary session", schema.AccountNoticeKindPasskeyRemoved, false, false, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newPasskeyWorld(t)
+			k := w.register(w.member.ID, w.memberS)
+			if tt.kind == schema.AccountNoticeKindPasskeyRemoved {
+				if _, err := w.s.RemovePasskey(w.ctx, "test", PasskeyRemoval{ActorID: w.member.ID, CredentialID: w.memberS, PasskeyID: k.ID, Own: true, RPID: testRPID}, w.now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var id int64
+			if err := w.s.db.QueryRow("SELECT id FROM account_notices WHERE principal_id = ? AND kind = ?", w.member.ID, string(tt.kind)).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			cred := w.session(w.member.ID, tt.proof)
+			if tt.kept {
+				w.exec("UPDATE credentials SET kept = 1 WHERE id = ?", cred)
+			}
+			before := countAudit(w.t, w.s, AuditAccountNoticeDismissed)
+			err := w.s.DismissAccountNotice(w.ctx, w.member.ID, cred, id, w.now)
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("dismiss = %v, want %v", err, tt.want)
+			}
+			wantRows := 1
+			if tt.want != nil {
+				wantRows = 0
+			}
+			if got := countAudit(w.t, w.s, AuditAccountNoticeDismissed) - before; got != wantRows {
+				t.Errorf("account_notice_dismissed rows = %d, want %d", got, wantRows)
+			}
+		})
+	}
+}

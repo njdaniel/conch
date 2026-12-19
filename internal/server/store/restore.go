@@ -193,7 +193,11 @@ func (s *Store) InvalidateRestored(ctx context.Context, now time.Time) (RestoreR
 		// The backup cannot say which passkeys were removed after it was
 		// taken, so none of them comes back live (design §7.2, Q14): every
 		// one is revoked. The enrolled mark stays, so an operator with no
-		// TOTP is setup unfinished, never password-only.
+		// TOTP is setup unfinished, never password-only. Each holder gets
+		// one passkey_removed notice, naming the passkey when it had one.
+		if err := restorePasskeyNoticesTx(ctx, tx, now); err != nil {
+			return err
+		}
 		res, err = tx.ExecContext(ctx,
 			"UPDATE passkeys SET removed_at = ?, removed_reason = ? WHERE removed_at IS NULL", now.UnixMilli(), PasskeyRemovedRestore)
 		if err != nil {
@@ -322,4 +326,18 @@ func (s *Store) StartRestored(ctx context.Context, now time.Time) (floor int64, 
 		return 0, false, err
 	}
 	return floor, restored, nil
+}
+
+// restorePasskeyNoticesTx leaves every holder of a live passkey one
+// passkey_removed notice, before a restore revokes them all: DeviceName is
+// the passkey's label when the holder had one, and empty when several.
+func restorePasskeyNoticesTx(ctx context.Context, tx execer, now time.Time) error {
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO account_notices (principal_id, kind, by_name, at, device_name)
+		 SELECT principal_id, ?, '', ?, CASE WHEN COUNT(*) = 1 THEN MIN(label) ELSE '' END
+		 FROM passkeys WHERE removed_at IS NULL GROUP BY principal_id`,
+		string(schema.AccountNoticeKindPasskeyRemoved), now.UnixMilli()); err != nil {
+		return fmt.Errorf("store: restore: passkey notices: %w", err)
+	}
+	return nil
 }

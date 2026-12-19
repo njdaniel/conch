@@ -231,6 +231,7 @@ var principalReads = []principalRead{
 	{"store/passkeys.go", "passkeyRegistrantTx", 1, readOwnOrInternal},
 	{"store/passkeys.go", "userHandleTx", 1, readOwnOrInternal},
 	{"store/passkeys.go", "setupUnfinishedTx", 1, readOwnOrInternal},
+	{"store/passkeys.go", "operatorFactorRequiredTx", 1, readOwnOrInternal},
 	{"store/passwords.go", "recheckLoginTx", 1, readOwnOrInternal},
 	{"store/permissions.go", "auditLinkSuspensionsTx", 1, readOwnOrInternal},
 	{"store/permissions.go", "initializePermissions", 1, readOwnOrInternal},
