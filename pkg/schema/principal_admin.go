@@ -107,6 +107,18 @@ type PrincipalAdminV1 struct {
 	// UploadStorage is filled by the administrative principal list when
 	// upload usage is available.
 	UploadStorage *UploadStorageV1 `json:"upload_storage,omitempty"`
+	// SponsorID is the agent's sponsor (Permissions V2 B5, issue #3146;
+	// docs/design/permissions-v2/03-design.md §5.0, §5.3 item 1): the id of
+	// the one human principal accountable for the agent. Present for an
+	// agent that has a sponsor and for nothing else: a person has none, and
+	// a server that predates sponsors sends none. Like InvitedBy it is an id
+	// alone, with no name beside it. This record is the operator's view of a
+	// principal, so the field adds no viewer: whoever reads sponsor_id here
+	// already reads invited_by. It says who answers for the agent and gives
+	// the sponsor nothing: no standing in the agent's channels and no say
+	// over its approvals. Only an owner changes it
+	// (PutAgentSponsorRequestV1). Additive.
+	SponsorID *int64 `json:"sponsor_id,omitempty"`
 }
 
 // UploadStorageV1 is one account's usage of the total upload allowance.

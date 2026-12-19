@@ -1,0 +1,9 @@
+{
+  "schema": "conch.audit_event.v1",
+  "id": 50,
+  "actor": "principal:2",
+  "action": "agent_sponsor_set",
+  "subject": "principal:9",
+  "detail": "sponsor=principal:2",
+  "created_at": "2026-12-19T11:00:00.000Z"
+}

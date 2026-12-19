@@ -461,6 +461,24 @@ export const guestAttributionV1 = object<GuestAttributionV1>({
   tag: str,
 });
 
+// schema.ChannelMembershipVia: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownChannelMembershipVia is the known ones.
+export type KnownChannelMembershipVia =
+  | 'invite'
+  | 'self_join'
+  | 'added'
+  | 'operator_standing'
+  | 'break_glass';
+export type ChannelMembershipVia = KnownChannelMembershipVia | (string & {});
+
+export const channelMembershipVia = tolerant<KnownChannelMembershipVia>({
+  invite: true,
+  self_join: true,
+  added: true,
+  operator_standing: true,
+  break_glass: true,
+});
+
 // schema.ChannelMemberV1
 export interface ChannelMemberV1 {
   principal_id: number;
@@ -474,6 +492,7 @@ export interface ChannelMemberV1 {
   history_after?: number;
   guest?: GuestAttributionV1;
   avatar_sha256?: string;
+  via?: ChannelMembershipVia;
 }
 
 export const channelMemberV1 = object<ChannelMemberV1>({
@@ -488,6 +507,7 @@ export const channelMemberV1 = object<ChannelMemberV1>({
   history_after: optional(int),
   guest: optional(guestAttributionV1),
   avatar_sha256: optional(str),
+  via: optional(channelMembershipVia),
 });
 
 // schema.ListChannelMembersResponseV1
@@ -4098,6 +4118,7 @@ export interface PrincipalAdminV1 {
   may_invite?: boolean;
   dm_allowed?: boolean;
   upload_storage?: UploadStorageV1;
+  sponsor_id?: number;
 }
 
 export const principalAdminV1 = object<PrincipalAdminV1>({
@@ -4118,6 +4139,7 @@ export const principalAdminV1 = object<PrincipalAdminV1>({
   may_invite: optional(bool),
   dm_allowed: optional(bool),
   upload_storage: optional(uploadStorageV1),
+  sponsor_id: optional(int),
 });
 
 // schema.ListPrincipalsResponseV1
@@ -4825,7 +4847,10 @@ export type KnownAccountNoticeKind =
   | 'password_set_by_link'
   | 'operator_sign_in_kept'
   | 'recovery_requested'
-  | 'password_reset_with_recovery_code';
+  | 'password_reset_with_recovery_code'
+  | 'agent_paused_sponsor_lost'
+  | 'agent_grants_over_ceiling'
+  | 'agent_sponsor_reassigned';
 export type AccountNoticeKind = KnownAccountNoticeKind | (string & {});
 
 export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
@@ -4833,6 +4858,9 @@ export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
   operator_sign_in_kept: true,
   recovery_requested: true,
   password_reset_with_recovery_code: true,
+  agent_paused_sponsor_lost: true,
+  agent_grants_over_ceiling: true,
+  agent_sponsor_reassigned: true,
 });
 
 // schema.AccountNoticeV1
@@ -4842,6 +4870,7 @@ export interface AccountNoticeV1 {
   by_name: string;
   at: string;
   device_name?: string;
+  agent_name?: string;
 }
 
 export const accountNoticeV1 = object<AccountNoticeV1>({
@@ -4850,6 +4879,7 @@ export const accountNoticeV1 = object<AccountNoticeV1>({
   by_name: str,
   at: timestamp,
   device_name: optional(str),
+  agent_name: optional(str),
 });
 
 // schema.ListAccountNoticesResponseV1
@@ -6777,13 +6807,64 @@ export const putAgentManifestRequestV1 = object<PutAgentManifestRequestV1>({
   admin: optional(agentAdminV1),
 });
 
+// schema.SuspendedGrantReason: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownSuspendedGrantReason is the known ones.
+export type KnownSuspendedGrantReason =
+  | 'sponsor_lacks_permission'
+  | 'sponsor_not_member'
+  | 'sponsor_membership_by_operator_standing';
+export type SuspendedGrantReason = KnownSuspendedGrantReason | (string & {});
+
+export const suspendedGrantReason = tolerant<KnownSuspendedGrantReason>({
+  sponsor_lacks_permission: true,
+  sponsor_not_member: true,
+  sponsor_membership_by_operator_standing: true,
+});
+
+// schema.SuspendedGrantV1
+export interface SuspendedGrantV1 {
+  capability?: Capability;
+  channel_id?: number;
+  channel_permission?: ChannelPermission;
+  permission?: Permission;
+  reason: SuspendedGrantReason;
+}
+
+export const suspendedGrantV1 = object<SuspendedGrantV1>({
+  capability: optional(capability),
+  channel_id: optional(int),
+  channel_permission: optional(channelPermission),
+  permission: optional(permission),
+  reason: suspendedGrantReason,
+});
+
 // schema.GetAgentManifestResponseV1
 export interface GetAgentManifestResponseV1 {
   manifest: AgentManifestV1;
+  suspended?: SuspendedGrantV1[];
 }
 
 export const getAgentManifestResponseV1 = object<GetAgentManifestResponseV1>({
   manifest: agentManifestV1,
+  suspended: optional(array(suspendedGrantV1)),
+});
+
+// schema.PutAgentSponsorRequestV1
+export interface PutAgentSponsorRequestV1 {
+  sponsor_id: number;
+}
+
+export const putAgentSponsorRequestV1 = object<PutAgentSponsorRequestV1>({
+  sponsor_id: int,
+});
+
+// schema.PutAgentSponsorResponseV1
+export interface PutAgentSponsorResponseV1 {
+  principal: PrincipalAdminV1;
+}
+
+export const putAgentSponsorResponseV1 = object<PutAgentSponsorResponseV1>({
+  principal: principalAdminV1,
 });
 
 // schema.PushWakeV1

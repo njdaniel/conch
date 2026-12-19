@@ -12,6 +12,83 @@ import (
 // suffix. ChannelMembersV1 is the exception: it travels on the events socket,
 // where every frame says what it is.
 
+// ChannelMembershipVia is how a channel membership was made: its provenance
+// (Permissions V2 B5, issue #3146; docs/design/permissions-v2/03-design.md
+// §5.3 item 5 and 04-multi-community.md §2.3, §7.1). It is recorded when the
+// member is added and does not change while the membership lasts; a member
+// who is removed and added again gets the value of the new add.
+//
+// It exists for the grant ceiling: an agent's sponsor may delegate a channel
+// grant only for a channel the sponsor is a member of by an ordinary path,
+// which is one the channel's own rules admitted: an invite landing, a public
+// self-join, the creator's row, or an add by someone who was then a manager
+// of the channel (ADR-010 amendment of 2026-12-19, item 3). invite, self_join
+// and added are those paths. operator_standing and break_glass are not, and a
+// membership made by either never counts toward an agent's grant ceiling
+// (Ordinary).
+//
+// The vocabulary is closed and client-tolerant: the server writes and accepts
+// exactly these values, and a client shows one it does not know by its name
+// rather than refusing the member list.
+type ChannelMembershipVia string
+
+const (
+	// ChannelMembershipViaInvite: the member landed in the channel by
+	// redeeming an invite: the channel was a landing channel of the member
+	// link, or of the guest admission, that brought them in.
+	ChannelMembershipViaInvite ChannelMembershipVia = "invite"
+	// ChannelMembershipViaSelfJoin: the member joined a public channel
+	// themselves (POST /v1/channels/{channel}/join).
+	ChannelMembershipViaSelfJoin ChannelMembershipVia = "self_join"
+	// ChannelMembershipViaAdded: the channel's own rules admitted the add:
+	// someone who was then a manager of the channel added the member, or the
+	// member made the channel and is in it as its creator.
+	ChannelMembershipViaAdded ChannelMembershipVia = "added"
+	// ChannelMembershipViaOperatorStanding: the add was admitted only by
+	// manage_channels standing: whoever made it did not manage the channel
+	// then. It is the value whether they added themselves or someone else,
+	// and of every add through the AI-admin door (ADR-010 amendment, item
+	// 3). An add made with a credential someone else issued is judged as the
+	// issuer's as well. The membership is one like any other, except that it
+	// never counts toward the ceiling of an agent the member sponsors, so
+	// standing cannot be turned into an agent's grant: not the member's own
+	// standing, and not that of whoever added them.
+	ChannelMembershipViaOperatorStanding ChannelMembershipVia = "operator_standing"
+	// ChannelMembershipViaBreakGlass: the membership was made by the
+	// instance layer's break-glass principal (04-multi-community.md §3.2).
+	// It is in the vocabulary from its first version so that the multi-
+	// community phases add no value to a field clients already read. A
+	// single-community server never writes it, and it never counts toward a
+	// grant ceiling.
+	ChannelMembershipViaBreakGlass ChannelMembershipVia = "break_glass"
+)
+
+// Valid reports whether v is a recognized provenance.
+func (v ChannelMembershipVia) Valid() bool {
+	switch v {
+	case ChannelMembershipViaInvite, ChannelMembershipViaSelfJoin, ChannelMembershipViaAdded,
+		ChannelMembershipViaOperatorStanding, ChannelMembershipViaBreakGlass:
+		return true
+	default:
+		return false
+	}
+}
+
+// Ordinary reports whether v is an ordinary path into a channel: invite,
+// self_join or added. Only a membership made by an ordinary path counts
+// toward an agent's grant ceiling. It names the paths that count, so it
+// fails closed: operator_standing, break_glass, the empty value of a row
+// with no recorded provenance, and any value a later version adds without
+// listing it here all answer false.
+func (v ChannelMembershipVia) Ordinary() bool {
+	switch v {
+	case ChannelMembershipViaInvite, ChannelMembershipViaSelfJoin, ChannelMembershipViaAdded:
+		return true
+	default:
+		return false
+	}
+}
+
 // ChannelMemberV1 is one entry of a channel's member list. AddedBy is the
 // principal who added the member; it is omitted when unknown (memberships
 // created by the upgrade migration, or added with authentication off).
@@ -60,6 +137,21 @@ type ChannelMemberV1 struct {
 	// An explicit "" means the same as absent: no avatar. A server never
 	// sends it (omitempty).
 	AvatarSHA256 string `json:"avatar_sha256,omitempty"`
+	// Via is how the membership was made (ChannelMembershipVia; Permissions
+	// V2 B5, issue #3146). It is shown to people only, and of them only to
+	// the ones Role is filled for: a person who holds manage_channels, and a
+	// person who manages the channel. An agent is never shown it, whatever
+	// its manifest grants: an AI administrator that holds manage_channels
+	// reads the member list without it, as the manifest answer shows an
+	// agent neither its sponsor's standing nor a membership's provenance
+	// (GetAgentManifestResponseV1.Suspended). Unlike Role it is a fact about
+	// the membership, not the person, so an agent's row carries it for the
+	// people who are shown it. Absent for every other viewer, and from a
+	// server that predates it. A single-community server never writes
+	// break_glass, and a membership made by operator_standing or break_glass
+	// never counts toward an agent's grant ceiling
+	// (ChannelMembershipVia.Ordinary). Additive.
+	Via ChannelMembershipVia `json:"via,omitempty"`
 }
 
 // Validate checks the row's avatar_sha256 alone (issue #974): absent or
@@ -103,6 +195,11 @@ type ChannelMembersV1 struct {
 // the name and kind, so this document requires them where the older REST
 // body does not. An agent never carries can_decide or avatar_sha256, and an
 // avatar_sha256 is a SHA-256 in lowercase hex. Order is not checked.
+//
+// Via is not judged. Its vocabulary is client-tolerant, and a client
+// validates this document as it arrives (the CLI's event reader), so a value
+// a later server sends must be kept, not refused. The server's own check of
+// what it stores is ChannelMembershipVia.Valid.
 func (d ChannelMembersV1) Validate() error {
 	if d.Schema != ChannelMembersSchemaV1 {
 		return fmt.Errorf("schema: channel members schema must be %q, got %q", ChannelMembersSchemaV1, d.Schema)
