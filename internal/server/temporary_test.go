@@ -22,14 +22,17 @@ import (
 // banner fields of ADR-011 item 2.3, which only temporary mode sets.
 
 // serverSettings are a server's two start-time settings: its mode and its
-// operator TOTP setting, empty for the mode's default (ADR-012 item 2).
+// operator TOTP setting, empty for the default (optional, issue #3093).
 type serverSettings struct {
 	mode store.Mode
 	totp store.OperatorTOTP
 }
 
 var (
-	normalRequired = serverSettings{store.ModeNormal, ""}
+	normalRequired = serverSettings{store.ModeNormal, store.OperatorTOTPRequired}
+	// normalDefault is a normal server with no CONCHD_OPERATOR_TOTP line:
+	// optional since issue #3093.
+	normalDefault  = serverSettings{store.ModeNormal, ""}
 	temporary      = serverSettings{store.ModeTemporary, ""}
 	normalOptional = serverSettings{store.ModeNormal, store.OperatorTOTPOptional}
 )
@@ -123,11 +126,11 @@ func TestTemporaryLogin(t *testing.T) {
 				if rec.Header().Get("Cache-Control") != "no-store" {
 					t.Error("the session was sent without no-store")
 				}
-				// The operator's browser session: twelve hours, an idle
-				// bound, no renewal, and the label the code's session has.
+				// A member's sign-in (issue #3093): renewable, with the
+				// member's lifetime and no idle bound.
 				c := resp.Credential
-				if c.Label != store.OperatorSessionLabel || c.IdleExpiresAt == nil || c.ExpiresAt == nil || c.Renews {
-					t.Errorf("credential %+v, want the operator's browser session", c)
+				if c.Label != store.PasswordSignInLabel || c.IdleExpiresAt != nil || c.ExpiresAt == nil || !c.Renews {
+					t.Errorf("credential %+v, want a member's sign-in", c)
 				}
 				if got := f.whoamiAuth(t, resp.Token); got == nil || !got.SetupComplete || got.TOTPEnrolled || got.Scope != schema.CredentialScopeFull {
 					t.Errorf("whoami of the session = %+v", got)
@@ -165,7 +168,7 @@ func TestTemporaryOwnerSignsOutLastSession(t *testing.T) {
 			tok, _ := rootSession(t, f, settings, false)
 			// The fixture's script credential would count on its own; without
 			// it the session is root's only way in but the password.
-			f.exec(t, "UPDATE credentials SET revoked_at = 1 WHERE principal_id = ? AND label <> ?", f.root.ID, store.OperatorSessionLabel)
+			f.exec(t, "UPDATE credentials SET revoked_at = 1 WHERE principal_id = ? AND label <> ?", f.root.ID, store.PasswordSignInLabel)
 			if rec := f.send(t, "DELETE", "/v1/credentials/current", tok, "", ""); rec.Code != http.StatusNoContent {
 				t.Fatalf("signing out of the last session = %d %s, want 204", rec.Code, rec.Body)
 			}
@@ -236,8 +239,10 @@ func TestTemporaryConfigOverNormalStoreFailsClosed(t *testing.T) {
 // review): the rotated credential still has an idle bound, holds no
 // recent-auth proof, and is still stopped by the recent-auth gate, where
 // before the fix it slipped past the gate as if it were a script credential.
+// Only where the host requires the authenticator: elsewhere an operator's
+// sign-in is a member's and nothing is gated (issue #3093).
 func TestRotatedOperatorSessionIsStillGated(t *testing.T) {
-	for name, settings := range map[string]serverSettings{"normal+optional": normalOptional, "normal, enrolled": normalRequired} {
+	for name, settings := range map[string]serverSettings{"normal, enrolled": normalRequired} {
 		t.Run(name, func(t *testing.T) {
 			f := newModeFixture(t, settings)
 			enrolled := !settings.allowed(t)
@@ -289,8 +294,12 @@ func TestTemporaryReauth(t *testing.T) {
 				return f.send(t, "POST", fmt.Sprintf("/v1/principals/%d/credentials", f.root.ID), tok,
 					inviteJSON(t, schema.CreateCredentialRequestV1{Label: "cli"}), "").Code
 			}
-			if code := makeCredential(); code != http.StatusForbidden {
-				t.Fatalf("a re-authentication route before any proof = %d, want 403", code)
+			// Where password-only is allowed nothing is gated (issue
+			// #3093); POST /v1/reauth itself still works, for the store
+			// checks outside the class.
+			gated := !tt.mode.allowed(t)
+			if code := makeCredential(); (code == http.StatusForbidden) != gated {
+				t.Fatalf("a re-authentication route before any proof = %d, want gated %t", code, gated)
 			}
 			rec := f.reauthOp(t, tok, rootPassword, "")
 			if !tt.passwordOnly {

@@ -65,19 +65,18 @@ const (
 // byte for byte the same.
 var errAvatarNotFound = schema.Error{Code: schema.ErrorCodeAvatarNotFound, Message: "avatar not found"}
 
-// avatarRoute wraps every avatar route: an agent is refused (403
-// agents_no_avatar, audited), and with authentication off there is nobody
-// whose picture it could be (401, as whoami).
+// avatarRoute wraps every avatar route: with authentication off there is
+// nobody whose picture it could be (401, as whoami). An agent is refused
+// before this by the route's declared policy (refuseAgentsAvatar: 403
+// agents_no_avatar, audited).
 func (s *Server) avatarRoute(next http.Handler) http.Handler {
-	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := callerFrom(r.Context()); !ok {
 			writeUnauthenticated(w)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
-	return s.humansOnlyWithCode(schema.ErrorCodeAgentsNoAvatar, schema.ErrorCodeAgentsNoAvatar,
-		"agents have no avatar: they cannot set, remove or fetch one", inner)
 }
 
 // handlePutAvatar serves PUT /v1/principals/{id}/avatar: the caller's own

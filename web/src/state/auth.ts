@@ -54,7 +54,7 @@ export type AuthState =
 
 export type AuthAction =
   | { readonly type: 'submit' }
-  | { readonly type: 'verified'; readonly principal: WhoAmIResponseV1; readonly own?: boolean; readonly completion?: string }
+  | { readonly type: 'verified'; readonly principal: WhoAmIResponseV1; readonly own?: boolean; readonly asMember?: boolean; readonly completion?: string }
   // held: on restore, an operator credential found kept to last, taken out of
   // storage and held back for the warning (issue #439).
   | { readonly type: 'held'; readonly principal: WhoAmIResponseV1 }
@@ -101,8 +101,12 @@ export function authReducer(state: AuthState, action: AuthAction): AuthState {
         // operator's own session, which a password alone gives on a server
         // that allows it (ADR-012, issue #867), is not a script's credential:
         // no warning. A pasted credential is warned about whatever it is:
-        // only the warning's Continue stores and pins an operator's.
-        return action.principal.role === 'operator' && !(action.own === true && operatorSession(action.principal))
+        // only the warning's Continue stores and pins an operator's. Where
+        // /healthz says operators sign in like members (issue #3093), the
+        // password gives the operator a member's sign-in, with no idle bound:
+        // asMember says the server said so, and that sign-in is not warned
+        // about either. Without the answer the warning stays.
+        return action.principal.role === 'operator' && !(action.own === true && (operatorSession(action.principal) || action.asMember === true))
           ? { phase: 'operatorWarning', principal: action.principal }
           : { phase: 'signedIn', principal: action.principal };
       }

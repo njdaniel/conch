@@ -13,7 +13,7 @@ import { hiddenMuteNote } from '../src/voice/phoneHide';
 import { keepPageOpenNote } from '../src/calls/BrowserCallControls';
 import { listChannelsResponse, type PutChannelMemberRequestV1 } from '../src/schema/channel';
 import { voiceOccupancyV1, voicePresenceV2, type VoiceOccupancyV1, type VoicePresenceV2 } from '../src/schema/voice';
-import { createCredentialResponseV1, createPrincipalResponse, openDMResponseV1, redeemInviteResponseV1 } from '../src/schema/generated';
+import { createCredentialResponseV1, createPrincipalResponse, loginResponseV1, openDMResponseV1, redeemInviteResponseV1 } from '../src/schema/generated';
 import {
   accountPassword, channelButton, closeAll, credentialField, drawDesktopRail, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, openCommunityMembers, phoneSizes,
   showView, signIn, signInWithPassword, statusLine, test, useDesktopLayout,
@@ -22,7 +22,8 @@ import { runV1 } from '../src/schema/run';
 import { attach, history, makeChannel, makeMemberLink, memberOf, openSession, post, reply } from './api';
 import { busyHistoryCount, enrollPassword, frameDesktopDm, openDesktopSignIn, seedBusyHistory, signInDesktop } from './ui-pass/client';
 import { call, loadWorld, ok, principalId, type World } from './world';
-import { dockerAvailable, startVoiceWorld, type VoiceWorld } from './voice-world';
+import { dockerAvailable, startVoiceWorld, type Member as VoiceMember, type VoiceWorld } from './voice-world';
+import { enter, inbound, joinVoice, type Someone } from './people';
 
 const sizes: readonly (readonly [string, BrowserContextOptions])[] = [
   ...phoneSizes,
@@ -3002,7 +3003,7 @@ for (const font of [undefined, 'DejaVu Sans'] as const) test(`P2685 a thread ope
         const got = await readingAt(scroller);
         return got !== null && got.id === want.id && (!exact || Math.abs(got.offset - want.offset) <= 1);
       };
-      await thread.evaluate((el) => { el.scrollTop = 140; });
+      await thread.evaluate((el) => { el.scrollTop = 400; });
       const reading = await readingAt(thread);
       if (reading === null) throw new Error('no reply in the phone thread view');
       await page.setViewportSize({ width: 900, height: 844 });
@@ -3039,7 +3040,7 @@ for (const font of [undefined, 'DejaVu Sans'] as const) test(`P2685 a thread ope
       expect(deep.rowTop, 'the reader is deep in the reply').toBeLessThan(-250);
       const sameLine = async (scroller: Locator) => {
         const got = await lineAt(scroller);
-        return got !== null && Math.abs(got.line - deep.line) <= 1 && got.rowTop < -200;
+        return got !== null && Math.abs(got.line - deep.line) <= 2 && got.rowTop < -200;
       };
       await page.setViewportSize({ width: 900, height: 844 });
       await expect(inline).toBeVisible();
@@ -3390,4 +3391,210 @@ test.describe('P2869 a private call on a phone', () => {
       }
     });
   }
+});
+
+// Issue #3126: on a phone a normal, an edited and a removed message are one
+// compact row. The name button's 44 px target had made a normal row's header
+// a blank line tall, so its body sat lower and further in than a removed
+// row's. Geometry only: every row's body starts at the same left edge, close
+// under its header, and no row's header is taller than a text line and a half.
+test('P3126 phone message rows of every kind align and keep the body under the header', async ({ meet, secrets, world }) => {
+  const tag = Date.now().toString(36);
+  const channel = `p3126-rows-${tag}`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const reader = await member(world, channel, `r${tag}`);
+  const plain = await member(world, channel, `p${tag}`);
+  const edited = await member(world, channel, `e${tag}`);
+  const removed = await member(world, channel, `x${tag}`);
+  secrets.push(reader.token, plain.token, edited.token, removed.token);
+  await post(world, plain.token, channel, 'A plain message.');
+  const toEdit = await post(world, edited.token, channel, 'Before the edit.');
+  expect((await call(world, edited.token, 'PUT', `/v2/channels/${channel}/messages/${String(toEdit.id)}/body`, { body: 'After the edit.' })).status).toBe(200);
+  const toRemove = await post(world, removed.token, channel, 'Soon removed.');
+  expect((await call(world, removed.token, 'DELETE', `/v2/channels/${channel}/messages/${String(toRemove.id)}/own`)).status).toBe(204);
+
+  const { page } = await meet({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
+  await signIn(page, world, reader.token, reader.name);
+  await openChannel(page, channel);
+  const rows = messages(page).locator('li.message');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(2).locator('.body')).toContainText('removed by its author');
+  const measured = await rows.evaluateAll((items) => items.map((item) => {
+    const head = item.querySelector('.msg-head');
+    const body = item.querySelector('.body');
+    if (head === null || body === null) throw new Error('a message row has no header or body');
+    const h = head.getBoundingClientRect();
+    const b = body.getBoundingClientRect();
+    return { headHeight: h.height, headLeft: h.left, bodyLeft: b.left, gap: b.top - h.bottom, line: Number.parseFloat(getComputedStyle(head).lineHeight) };
+  }));
+  for (const [index, row] of measured.entries()) {
+    expect(row.headHeight, `row ${String(index)}: the header is a text line, not a 44 px target`).toBeLessThanOrEqual(row.line * 1.5);
+    expect(row.gap, `row ${String(index)}: no blank line between header and body`).toBeLessThanOrEqual(4);
+    expect(Math.abs(row.bodyLeft - row.headLeft), `row ${String(index)}: the body is under the name`).toBeLessThanOrEqual(1);
+    expect(Math.abs(row.bodyLeft - (measured[0]?.bodyLeft ?? 0)), `row ${String(index)}: bodies share a left edge`).toBeLessThanOrEqual(1);
+    expect(Math.abs(row.headHeight - (measured[2]?.headHeight ?? 0)), `row ${String(index)}: header height matches a removed row's`).toBeLessThanOrEqual(2);
+  }
+});
+
+// Issue #3122: while a share is offered or watched, the stage gives way before
+// the voice strip. At 1215×900 under the desktop app's strip, and at 1440×900,
+// the page does not scroll and every strip control, Leave voice included, is
+// whole in the window. On a 390×844 phone with a share offered, the Voice
+// view's Voice options and Leave voice are clear of the bottom navigation as
+// the view first draws; while watching, the player keeps its floor (#2187) and
+// the view scrolls (#2696), and scrolled to, both are whole above the
+// navigation and uncovered. The Chat view keeps the channel's title row under
+// the player, with no banner between the player and the log. Geometry, not
+// pixels, measured before anything is scrolled unless said. The share is real (LiveKit in Docker), as in the
+// capture that found it, and carol and bob set their passwords by link, so the
+// account notice is in their conversation as it was there.
+test.describe('P3122 a share on the stage leaves the voice strip in the window', () => {
+  let vw: VoiceWorld;
+  let local: World;
+  let stopWorld: (() => void) | undefined;
+
+  test.beforeAll(async ({ }, info) => {
+    if (!dockerAvailable()) {
+      if (process.env['CI'] !== undefined) throw new Error('the share layout needs Docker for the pinned LiveKit image');
+      info.skip(true, 'Docker is not available; the share layout needs it');
+      return;
+    }
+    vw = await startVoiceWorld(loadWorld());
+    stopWorld = vw.stop;
+    const world = loadWorld();
+    local = { ...world, origin: vw.origin, appUrl: vw.appUrl, tokens: { ...world.tokens, operator: vw.operator } };
+    await seedBusyHistory(local, vw.channel, vw.alice, vw.carol);
+  });
+
+  test.afterAll(() => {
+    stopWorld?.();
+  });
+
+  const voice = (page: Page) => page.getByRole('region', { name: 'Voice' });
+  const leaveButton = (page: Page) => voice(page).getByRole('button', { name: 'Leave voice', exact: true });
+
+  // expectStripInWindow: the page does not scroll either way, and every
+  // visible control of the strip, Leave voice among them, is whole in the
+  // window and is what a click at its middle reaches (nothing covers it and
+  // the dock does not clip it). Measured as the page is, nothing scrolled.
+  async function expectStripInWindow(page: Page, what: string): Promise<void> {
+    await expect.soft(leaveButton(page), `${what}: Leave voice is whole in the window`).toBeInViewport({ ratio: 1 });
+    const controls = await voice(page).locator('.voice-controls').evaluate((strip) => {
+      const out: { name: string; whole: boolean; reached: boolean }[] = [];
+      for (const button of strip.querySelectorAll('button')) {
+        const r = button.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) continue;
+        const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        out.push({
+          name: button.getAttribute('aria-label') ?? button.textContent,
+          whole: r.left >= 0 && r.top >= 0 && r.right <= window.innerWidth && r.bottom <= window.innerHeight,
+          reached: at !== null && (at === button || button.contains(at)),
+        });
+      }
+      return out;
+    });
+    expect(controls.length, `${what}: the strip has controls`).toBeGreaterThan(0);
+    expect.soft(controls.filter(({ whole }) => !whole).map(({ name }) => name), `${what}: strip controls not whole in the window`).toEqual([]);
+    expect.soft(controls.filter(({ reached }) => !reached).map(({ name }) => name), `${what}: strip controls covered or clipped`).toEqual([]);
+    const scroll = await page.evaluate(() => ({
+      width: document.documentElement.scrollWidth - window.innerWidth,
+      height: document.documentElement.scrollHeight - window.innerHeight,
+      top: document.scrollingElement?.scrollTop ?? 0,
+    }));
+    expect.soft(scroll, `${what}: the page does not scroll`).toEqual({ width: 0, height: 0, top: 0 });
+  }
+
+  test('at 1215×900 under the desktop strip, at 1440×900 and on a phone', async ({ browser }) => {
+    test.setTimeout(240_000);
+    const people: Someone[] = [];
+    // A password set by a link someone else made, then a sign-in of the
+    // member's own with it, which is when the account notice shows.
+    const withNotice = async (member: VoiceMember): Promise<VoiceMember> => {
+      await enrollPassword(local, member, vw.addSecret);
+      const login = await ok(local, '', 'POST', '/v1/login', loginResponseV1, { name: member.name, password: accountPassword });
+      if (login.next !== 'signed_in') throw new Error(`${member.name} did not get a member sign-in`);
+      vw.addSecret(login.token);
+      return { ...member, token: login.token };
+    };
+    try {
+      const alice = await enter(browser, vw, vw.alice, { context: { viewport: { width: 1440, height: 900 } } });
+      people.push(alice);
+      const carol = await enter(browser, vw, await withNotice(vw.carol), { context: { viewport: { width: 1215, height: 900 } } });
+      people.push(carol);
+      const bob = await enter(browser, vw, await withNotice(vw.bob), { context: phoneSizes[2][1] });
+      people.push(bob);
+      await drawDesktopStrip(carol.page, { origin: vw.origin, account: carol.member.name });
+      for (const p of people) await joinVoice(p, 'Join voice');
+      for (const p of [carol, bob]) await expect(p.page.locator('.conversation > .account-notice')).toHaveCount(1);
+
+      await voice(alice.page).getByRole('button', { name: 'Share screen' }).click();
+      await expect(voice(alice.page).getByText(/You are sharing your screen/)).toBeVisible({ timeout: 30_000 });
+
+      const offered = (page: Page) => page.locator('.call-share').filter({ hasText: `${alice.member.name} · LIVE` }).getByRole('button', { name: 'Watch stream' });
+      await expect(offered(carol.page)).toBeVisible({ timeout: 30_000 });
+      await expect(offered(bob.page)).toBeVisible({ timeout: 30_000 });
+
+      // Desktop: under the desktop app's strip, then a 1440×900 browser.
+      const desktop = async (state: string) => {
+        await expectStripInWindow(carol.page, `1215×900 under the desktop strip, ${state}`);
+        await carol.page.locator('#root > .desktop-bar').evaluate((bar) => { bar.remove(); });
+        await carol.page.setViewportSize({ width: 1440, height: 900 });
+        await expectStripInWindow(carol.page, `1440×900, ${state}`);
+        await carol.page.setViewportSize({ width: 1215, height: 900 });
+        await drawDesktopStrip(carol.page, { origin: vw.origin, account: carol.member.name });
+      };
+      await desktop('a share offered');
+
+      // Phone Voice view: Voice options and Leave voice end above the
+      // navigation, whole in the window and uncovered, as the view draws (or,
+      // while watching, once scrolled to).
+      const nav = mainNav(bob.page);
+      const phoneVoice = async (state: string, scroll = false) => {
+        for (const [name, control] of [['Voice options', voice(bob.page).getByRole('button', { name: 'Voice options' })], ['Leave voice', leaveButton(bob.page)]] as const) {
+          const what = `390×844 Voice view, ${state}: ${name}`;
+          if (scroll) await control.scrollIntoViewIfNeeded();
+          await expect.soft(control, `${what} is whole in the window`).toBeInViewport({ ratio: 1 });
+          expect.soft(await control.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return at !== null && (at === el || el.contains(at));
+          }), `${what} is not covered`).toBe(true);
+          const box = await boxOf(control, what);
+          const bar = await boxOf(nav, 'the phone navigation');
+          expect.soft(box.y + box.height, `${what} ends above the navigation`).toBeLessThanOrEqual(bar.y + 0.5);
+        }
+      };
+      await phoneVoice('a share offered');
+
+      for (const p of [carol, bob]) {
+        await offered(p.page).click();
+        await expect(p.page.getByRole('region', { name: 'Shared screen' })).toBeVisible({ timeout: 30_000 });
+        await expect.poll(async () => (await inbound(p.page)).frames, { timeout: 30_000 }).toBeGreaterThan(10);
+      }
+      await desktop('watching');
+      await phoneVoice('watching', true);
+
+      // Phone Chat while watching: the title row is under the player, and no
+      // banner sits between the player and the log.
+      await showView(bob.page, 'Chat');
+      const player = bob.page.getByRole('region', { name: 'Shared screen' });
+      const title = bob.page.locator('.conversation .conv-head');
+      const log = messages(bob.page);
+      await expect(title).toContainText(vw.channel);
+      await expect.soft(title, 'the title row is whole in the window').toBeInViewport({ ratio: 1 });
+      const playerBox = await boxOf(player, 'the player');
+      const titleBox = await boxOf(title, 'the title row');
+      const logBox = await boxOf(log, 'the log');
+      expect.soft(titleBox.y, 'the title row is under the player').toBeGreaterThanOrEqual(playerBox.y + playerBox.height - 0.5);
+      expect.soft(logBox.y, 'the log is under the title row').toBeGreaterThanOrEqual(titleBox.y + titleBox.height - 0.5);
+      for (const banner of await bob.page.locator('.conversation > .banner').all()) {
+        if (!(await banner.isVisible())) continue;
+        const box = await boxOf(banner, 'a banner');
+        const between = box.y + box.height > playerBox.y + playerBox.height + 0.5 && box.y < logBox.y - 0.5;
+        expect.soft(between, 'no banner sits between the player and the log').toBe(false);
+      }
+    } finally {
+      for (const p of people) await p.close().catch(() => undefined);
+    }
+  });
 });

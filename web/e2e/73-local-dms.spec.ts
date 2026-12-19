@@ -677,7 +677,7 @@ test('#2035 local DMs recover unread and history after going offline, reload and
       const row = log.getByRole('listitem').last();
       await expect(row.getByText('OK', { exact: true })).toBeVisible();
       await expect(row.locator('.avatar')).toBeVisible();
-      await expect(row.locator('.msg-head .author')).toHaveText('You');
+      await expect(row.locator('.msg-head .author')).toHaveText(bobName);
       await expect(row.locator('.msg-head time')).toBeVisible();
       const more = row.getByRole('button', { name: /^More actions for your message/ });
       await expect(more).toBeInViewport({ ratio: 1 });

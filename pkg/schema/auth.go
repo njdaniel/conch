@@ -755,12 +755,53 @@ type TOTPEnrollmentV1 struct {
 // ConfirmTOTPRequestV1 is the body of POST /v1/totp/confirm: a code from the
 // authenticator, which proves the secret was entered. Success answers 204
 // and completes the operator's setup.
+//
+// Password is the operator's current password. A setup credential sends
+// none. A full sign-in session, which may enrol where the host does not
+// require an authenticator (ADR-012 amendment "Operators sign in like
+// members", item 3; issue #3093), must send it. Additive, omitted when
+// empty.
 type ConfirmTOTPRequestV1 struct {
-	Code string `json:"code"`
+	Code     string `json:"code"`
+	Password string `json:"password,omitempty"`
 }
 
-// Validate reports whether the code has a TOTP code's shape.
-func (r ConfirmTOTPRequestV1) Validate() error { return ValidateTOTPCode(r.Code) }
+// Validate reports whether the code has a TOTP code's shape and a password,
+// when given, is within a password's bounds. It never echoes either.
+func (r ConfirmTOTPRequestV1) Validate() error {
+	if r.Password != "" {
+		if err := validatePasswordBounds("password", r.Password); err != nil {
+			return err
+		}
+	}
+	return ValidateTOTPCode(r.Code)
+}
+
+// RemoveTOTPRequestV1 is the body of POST /v1/totp/remove (ADR-012
+// amendment "Two-factor is each operator's choice", item 4): an operator
+// turns their own authenticator off with their current password and a
+// current code from it. The server refuses it where the host requires an
+// authenticator. Additive.
+type RemoveTOTPRequestV1 struct {
+	Password string `json:"password"`
+	Code     string `json:"code"`
+}
+
+// Validate reports whether the password is within a password's bounds and
+// the code has a TOTP code's shape. It never echoes either.
+func (r RemoveTOTPRequestV1) Validate() error {
+	if err := validatePasswordBounds("password", r.Password); err != nil {
+		return err
+	}
+	return ValidateTOTPCode(r.Code)
+}
+
+// RemoveTOTPResponseV1 answers a removal: Revoked is how many of the
+// operator's other sign-ins it ended. The sign-in that made the change stays
+// signed in. Additive.
+type RemoveTOTPResponseV1 struct {
+	Revoked int `json:"revoked"`
+}
 
 // RedeemSetupTokenRequestV1 is the body of POST /v1/setup/redeem, open to
 // anyone who holds a setup token a host command made.

@@ -13,6 +13,8 @@
 
   Accepted ADRs are not edited; this one records what changes.
 
+- **Amended 2026-12-18 by [ADR-024](ADR-024-multi-community-instances.md)** (Accepted; building beyond its P1 spike waits on its Decision 1): Owner, operator, manager, the permissions document and brakes are per community. Owner protection counts owners with a live link and credential. A new instance-admin role holds no community authority (ADR-024 Decision 8). The text below is unchanged.
+
 ## Context
 
 One role administers everything. The alpha puts several separate groups on one server, and the person who runs it is the only one who can add a tester to a channel, rename a channel, stop a share, or clean up after an invite. Delegating any of that today means making someone an operator, which hands them the whole server, including the power to disable the person who runs it (the lock-out guard keeps one operator able to sign in, not a particular one).

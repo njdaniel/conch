@@ -25,7 +25,19 @@ type KeepSignIn struct {
 // both factors and spent the challenge. An opt-in from a client that may
 // not keep a sign-in (schema.KeptSignInLifetimes), or with no device name,
 // gets the ordinary operator session: keeping fails closed.
+//
+// Where password-only is allowed (the stored flag, read in this transaction)
+// an enrolled operator is asked for the code at sign-in only, and otherwise
+// signs in and stays signed in as a member does (issue #3093): the sign-in
+// earns a member's renewable credential (issueSignInCredentialTx) on every
+// client, kept or not, with no operator bounds and no recent-auth proof,
+// which nothing there asks of an operator.
 func completeOperatorSessionTx(ctx context.Context, tx execer, principalID int64, token string, keep KeepSignIn, disableKeep bool, now time.Time) (schema.CredentialV1, error) {
+	if asMember, err := operatorsAsMembersTx(ctx, tx); err != nil {
+		return schema.CredentialV1{}, err
+	} else if asMember {
+		return issueSignInCredentialTx(ctx, tx, principalID, token, now)
+	}
 	hard, idle, known := schema.KeptSignInLifetimes(keep.Client)
 	if known && keep.Device != "" && !disableKeep {
 		var enabled bool
@@ -42,8 +54,9 @@ func completeOperatorSessionTx(ctx context.Context, tx execer, principalID int64
 		return schema.CredentialV1{}, err
 	}
 	// The password and the code just verified are the recent proof
-	// (design §5.3, issue #1033), on this session alone.
-	if err := setRecentAuthTx(ctx, tx, cred.ID, now.Add(schema.RecentAuthLifetimeSeconds*time.Second)); err != nil {
+	// (design §5.3, issue #1033), on this session alone, made now: it
+	// slides from here as any proof does (ADR-012 step-up amendment, item 3).
+	if err := setRecentAuthTx(ctx, tx, cred.ID, now); err != nil {
 		return schema.CredentialV1{}, err
 	}
 	return cred, nil

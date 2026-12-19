@@ -5,6 +5,7 @@
 - **Decider:** Nick
 - **Proposal:** [#875](https://github.com/njdaniel/conch/issues/875)
 - **Amends:** [ADR-011](ADR-011-temporary-servers.md) items 1, 2.1, 4 and 5: password-only operator sign-in becomes a setting of its own, which temporary mode turns on, instead of a part of temporary mode alone. Through it, [ADR-009](ADR-009-guests-and-open-joining.md) item 6 and [ADR-010](ADR-010-delegated-administration.md)'s re-authentication, on servers with the setting on.
+- **Amended 2026-12-18 by [ADR-024](ADR-024-multi-community-instances.md)** (Accepted; building beyond its P1 spike waits on its Decision 1): Sign-in belongs to the instance account. Window/tab scope and kept sign-ins are unchanged. The operator session class follows ADR-024 Decision 7. MFA is an instance floor plus a stricter community option. Open sign-up creates accounts only as `account_creation` allows. Guests are community-only. The text below is unchanged.
 
 ## Context
 
@@ -518,42 +519,46 @@ The password is enough to mint a new kept sign-in. A stolen kept credential, wit
 - **Proposal:** [#3120](https://github.com/njdaniel/conch/issues/3120). Nick, 2026-12-18: two-factor should be optional, as in Fluxer, and off by default on every server ("yes default to optional for all servers"). The operator's extra sign-in friction is "incredibly annoying" and not needed at this stage: "If I want to say the operator can do the same as the members, then just do it." He accepts that an operator's password, or a kept sign-in, is then full control of the server.
 - **Amends,** on every server that is not `required` (item 4):
   - **ADR-012 items 1 and 2:** an empty `CONCHD_OPERATOR_TOTP` means `optional` on every server.
-  - **ADR-012 item 5:** a full session may enrol an authenticator (item 3).
+  - **ADR-012 item 3:** "the setting adds no wire field", "members cannot tell from the wire that operators use one factor", and its test that `/healthz` and whoami carry nothing under `optional`. The public `operators_as_members` field (item 4) reverses all three.
+  - **ADR-012 item 5** and **ADR-011 item 2.1's** "enrolment later only with a host token": a full session may enrol (item 3).
+  - **[ADR-025](ADR-025-passkeys.md) decision 2:** an operator's first second factor no longer needs a host setup token; the enrolled mark is no longer cleared only by `conchd operator recover`; and an operator may remove their own last factor, so the `409` no longer applies (item 3). The same goes for ADR-025's "Not amended" line keeping Q20, recover as the one path from enrolled to password-only.
   - **ADR-009 item 6:** operator sign-ins are no longer tab-scoped or 12-hour sessions.
   - **The "per-operator choice" rows** of ADR-012's and ADR-011's Alternatives, and the phone amendment's row "Password-only operator sign-in": reversed.
   - **The desktop and phone amendments:** their kept operator sign-in and decision B apply only on `required` servers. Elsewhere operators keep sign-ins as members do (item 1).
-  - **The step-up amendment:** items 1, 2 and 4, and item 5's "decides an approval from a kept sign-in", apply only on `required` servers. Item 3, the sliding proof, applies to every proof that remains (item 2).
+  - **The step-up amendment, whole:** its items 1–5, and with them the rule and route list of `recentAuthRoutes` and `TestRecentAuthClass`, apply only on `required` servers.
+  - **The re-authentication class itself** (ADR-009's design §5.3, ADR-010's re-authentication, ADR-014's audit-export proof): no route of `recentAuthRoutes` asks anyone for a proof on a server that is not `required` (item 2).
   - **The password-only kept sign-in amendment above (#2989 P1):** withdrawn whole, before any of it shipped. `CONCHD_OPERATOR_KEEP_PASSWORD_ONLY`, the mint factor, the 5-failure rule and Q13–Q21 go with it.
 
 ### Context
 
 Today every operator sign-in costs more than a member's. With `CONCHD_OPERATOR_TOTP=required`, the default on a normal server, an operator needs an authenticator code to sign in. The sign-in is a 12-hour session, tab-scoped in the browser and window-scoped on desktop, unless the operator ticks **Keep me signed in** on desktop or the Android release build. A kept sign-in lasts at most 30 days (14 on the phone), and needs a fresh password and code before most administration and before every approval decision. With `optional`, an operator without an authenticator skips the code but still gets the 12-hour session.
 
-A member signs in with a password and gets a renewable credential with the lifetime of the invite they joined through, 90 days by default (`IssueLoginCredential`). The desktop saves it. A member faces a recent-auth prompt only on the routes below.
+A member signs in with a password and gets a renewable credential with the lifetime of the invite they joined through, 90 days by default (`IssueLoginCredential`). The desktop saves it. A member who holds a delegated right is asked for the password again on the `reauthAlways` routes and, if not an owner, the audit export.
 
 ### Decision
 
-1. **Operators sign in and stay signed in exactly as members do.** Password sign-in works on every client: browser, desktop, Android and CLI. The operator gets the member's credential, with the member's lifetime, and each client stores it as it stores a member's. There is no **Keep me signed in** box, no operator-only lifetime and no release-build-only rule. Whatever members get later, the browser included, operators get too.
+1. **Operators sign in and stay signed in as members do.** Only password sign-in and the credential it yields change. Password sign-in works on every client: browser, desktop, Android and CLI. The operator gets the member's credential class, with the member's lifetime, and each client stores it as it stores a member's. There is no **Keep me signed in** box, no operator-only lifetime and no release-build-only rule.
 
-2. **No operator-only re-authentication.** An operator proves themselves only where a member would, and with the password alone. In `recentAuthRoutes` (`internal/server/routes.go`):
-   - **`reauthOperators` and `reauthOperatorsUnlessLimited` go.** An operator makes member links and claims link requests without a proof, as a member does.
-   - **`reauthAlways` stays.** It already applies to a member who holds the delegated right, so an operator proves with the password there, as such a member does.
-   - **`reauthOnOthers` applies to anyone** who acts on someone else's sign-ins, not only operators.
-   - **`reauthNonOwners` stays:** the audit export, for anyone but an owner.
+   **Every other way to a credential still excludes operators.** Someone else must never be able to give themselves an operator's rights:
+   - **sign-in links** stay members-only (decision D2's rule in `sign_in_links.go`: a leaked link must never be a way to an operator's rights);
+   - **device links** stay members-only (`CreateDeviceLink`). An operator signs in on each device with the password;
+   - **resets:** operator-issued reset links and the recovery-request queue (ADR-018 B-1) and email reset (ADR-018 B-3, Nick's Q4) still exclude operators. An operator recovers with a recovery code and their second factor (B-2), or on the host.
 
-   **Approval decisions need no proof**, as for a member decider. Decision B goes. Every decision is still audited, and the decider rules and approval gates are unchanged.
+2. **No password prompts before administration, for anyone.** *(Nick, 2026-12-18.)* No route of `recentAuthRoutes` (`internal/server/routes.go`) asks a member or an operator for a recent-auth proof: not `reauthAlways`, `reauthOnOthers`, `reauthOperators`, `reauthOperatorsUnlessLimited`, nor the audit export (`reauthNonOwners`). **Approval decisions need no proof:** decision B goes.
 
-   **The re-checks that remain**, the ones members face today:
-   - a proof of the password, by `POST /v1/reauth`, on the `reauthAlways`, `reauthOnOthers` and `reauthNonOwners` routes. It slides while used, up to 30 minutes (step-up amendment, item 3);
-   - the current password, to change the password;
-   - the password and a current code, to remove an authenticator (item 3).
+   **Authorization is unchanged.** Every route still checks the caller's role, delegated rights (ADR-010, ADR-014) and, for approvals, the decider rules and gates. Every action is still audited.
 
-   Script credentials and agents stay outside the class, as today.
+   **The re-checks that remain**, for operators and members alike, each carried in the request itself:
+   - the current password, to change the password, and also a current second factor from an operator who has enrolled one, as `ChangePassword` asks today;
+   - the current password, to add a second factor (item 3);
+   - the password and a current second factor (code or passkey), to remove two-factor (item 3).
+
+   The proofs some store checks read outside `recentAuthRoutes` are unchanged: making a device link, changing a recovery email, and generating recovery codes (`GenerateRecoveryCodes`). For these, `POST /v1/reauth` and the clients' password prompt stay. Without them a stolen sign-in could mint recovery codes and keep the account.
 
 3. **Two-factor is each operator's choice.** Settings offers **Set up two-factor (optional)**, never forced.
-   - **Enrolling** works from a full session after a password proof, since someone else's authenticator would lock the operator out. Confirming it revokes the operator's other sign-ins, all made with the password alone, and keeps the session that confirmed it.
-   - **An enrolled operator** gives a code at sign-in, as any two-factor works, and when removing it. Nowhere else.
-   - **Removing it** needs the password and a current code in the request itself. A live proof is not enough. The server removes the authenticator and the recovery codes, revokes the operator's other sign-ins (not script credentials), keeps the current session, sends the in-app notice and audits it.
+   - **Enrolling** a first second factor (code or passkey) works from a full session. The confirming request carries the current password itself; a live proof is not enough. Otherwise someone holding a stolen sign-in could add their own factor, lock the operator out and leave only host recovery. Confirming it revokes the operator's other sign-ins, all made with the password alone, keeps the session that confirmed it, sends the in-app notice and audits it.
+   - **An enrolled operator** gives a current second factor at sign-in, as any two-factor works, when changing the password, and when removing it. Nowhere else.
+   - **Removing it** needs the password and a current second factor (code or passkey) in the request itself. A live proof is not enough. The server removes every second factor (the authenticator and the passkeys confirmed for operator use), clears ADR-025's enrolled mark and the recovery codes, revokes the operator's other sign-ins (not script credentials), keeps the current session, sends the in-app notice and audits it.
    - `conchd operator recover` on the host still works.
 
 4. **The host can bring back today's rules.** `CONCHD_OPERATOR_TOTP`:
@@ -561,22 +566,26 @@ A member signs in with a password and gets a renewable credential with the lifet
    | Value | Meaning |
    | --- | --- |
    | empty, missing or `optional` | This amendment, on new and existing servers, normal and temporary |
-   | `required` | Today's behaviour: codes at sign-in and step-up, 12-hour sessions, kept sign-ins, the operator re-auth classes and decision B. Refused with `CONCHD_MODE=temporary`, as today. |
+   | `required` | Today's behaviour: codes at sign-in and step-up, 12-hour sessions, kept sign-ins, every `recentAuthRoutes` proof for members and operators as today, and decision B. ADR-025's enrolment and removal rules apply unchanged, so self-service first enrolment and removal are refused. Refused with `CONCHD_MODE=temporary`, as today. |
    | anything else | `conchd` refuses to start, as today |
 
+   **Clients learn the rule before sign-in.** `GET /healthz` (public, `Health`) carries `operators_as_members: true` on a server that is not `required`, and omits it otherwise. The field is positive and omitted on purpose: an older server omits it, so clients keep today's operator rules there, and an old server never looks optional. whoami may mirror it. Web, desktop, Android and the CLI all read this one field.
+
    It is still read only from the environment at start, logged, stored in `server_mode` and audited when it changes. Switching to `required` ends every operator sign-in made under `optional` (ADR-012 item 4).
-   - **On the upgrade,** a server with no line moves from `required` to `optional`. Kept sign-ins made with a code are not revoked: the switch weakens nothing they rely on. A host who wants today's rules adds `CONCHD_OPERATOR_TOTP=required` before upgrading.
-   - **The switch is audited with a count.** Operators who have a password and no authenticator are locked out under `required` today: an interrupted setup, a recovery not finished, or a member made an operator. After the switch each can sign in with the password. `conchd` logs and audits how many there are, and the release notes tell hosts to check that line and to recover or demote any account they do not expect.
+   - **On the upgrade,** a server with no line moves from `required` to `optional`. Kept sign-ins made with a second factor are not revoked (this was Q22 on the PR): the switch weakens nothing they rely on. Today `StartModeWithKeepSignIn` revokes every kept sign-in on any change of the setting, so that changes. A host who wants today's rules adds `CONCHD_OPERATOR_TOTP=required` before upgrading.
+   - **The switch is audited with a count.** Operators who have a password and are not enrolled (no confirmed TOTP and no ADR-025 passkey-enrolled mark) are locked out under `required` today: an interrupted setup, a recovery not finished, or a member made an operator. After the switch each can sign in with the password. `conchd` logs and audits how many there are, and the release notes tell hosts to check that line and to recover or demote any account they do not expect.
 
 ### Security considerations
 
-An operator's password, or a stolen operator sign-in, is now full control of the server for as long as the sign-in lasts, as a member's is member access. That covers every channel, DM and member the operator can read, all administration that needs no proof, and every approval decision. Nick accepts this for this stage. `required` is the way back, server by server.
+An operator's password, or a stolen operator sign-in, is now full control of the server for as long as the sign-in lasts, as a member's is member access. With no prompts before administration, **anyone holding a live sign-in can use every right it carries without re-entering a password**: an operator's sign-in reaches all administration and every approval decision, and a member's reaches whatever rights were delegated to that member. An unlocked, unattended device is enough. Nick accepts this for this stage (2026-12-18). `required` is the way back, server by server.
 
 | Risk | What still stands |
 | --- | --- |
 | A guessed, phished or reused password | The per-name and per-address sign-in lockout, Argon2id, the audit log, and two-factor for any operator who enrols |
-| A stolen sign-in | **Sign out everywhere**, revoke-all, a password change, disabling, and the audit log. A proof is still needed for the `reauthAlways` routes. |
+| A stolen sign-in, or an unattended device | **Sign out everywhere**, revoke-all, disabling and the audit log. Changing the password, or adding or removing two-factor, still needs the password in the request, so a thief cannot take the account over for good. |
 | A locked-out account opens on upgrade | The logged and audited count (item 4), and the release notes |
+| Someone else gives themselves an operator's sign-in | Sign-in links, device links and resets still exclude operators (item 1). Adding a second factor needs the password in the request (item 3). |
+| An unauthenticated scanner reads `operators_as_members` on `/healthz` and learns which servers let operators in with a password alone | **Accepted:** clients need it before sign-in (item 4). `required` omits the field. |
 | A sensitive server | `CONCHD_OPERATOR_TOTP=required` |
 
 ### Consequences
@@ -586,11 +595,13 @@ Issues to file or rescope after Nick accepts:
 - **Server:** #3093, rescoped, `approval-path`, merged by Nick, with a `security-reviewer` pass. It covers:
   - the default;
   - the member credential for operators;
-  - the `recentAuthRoutes` changes and dropping decision B, with an end-to-end test of request → notify → resolve → audit for an operator deciding with no proof;
-  - enrolling and removing two-factor;
-  - the upgrade count.
+  - the recent-auth gate admits everyone on a server that is not `required`, with `TestRecentAuthClass` run under both settings, and tests that each route's role and delegated-right checks still refuse callers without the right;
+  - dropping decision B, with an end-to-end test of request → notify → resolve → audit for an operator deciding with no proof;
+  - enrolling and removing two-factor, with the proof in the request;
+  - in `mode.go`: keeping second-factor kept sign-ins on the switch to `optional`, and computing the count on that switch too (today it is computed only when password-only is not allowed), counting neither TOTP nor the passkey-enrolled mark;
+  - tests that sign-in links, device links and resets still refuse operators.
 
-  #3103's step-up items 1 and 2 apply only on `required` servers.
-- **Schema,** through `schema-change`, with Nick's sign-off on any version bump: the removal route's request and response.
-- **Web, desktop, Android, CLI:** store an operator's sign-in as a member's, and drop the keep box and the code prompts outside `required`. Settings gets enrol and remove. The desktop and Android changes touch sign-in, so they are labelled `approval-path`.
+  #3103's step-up items 1–3 apply only on `required` servers.
+- **Schema,** through `schema-change`, with Nick's sign-off on any version bump: the additive `operators_as_members` field on `Health` (and its whoami mirror, if added), and the enrol and removal requests and responses.
+- **Web, desktop, Android, CLI:** read `operators_as_members` from `/healthz`; store an operator's sign-in as a member's, and, outside `required`, drop the keep box, the code prompts and the re-authentication prompts for `recentAuthRoutes`. The password prompt for device links, recovery email and recovery codes stays (item 2). Settings gets enrol and remove. The desktop and Android changes touch sign-in, so they are labelled `approval-path`.
 - **Docs:** `docs/deploy.md` and the release notes cover the new default, `required` as the way back, the line to add before upgrading, and the count to check.

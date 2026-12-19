@@ -16,7 +16,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type SyntheticEven
 import * as api from './api';
 import { DESKTOP_UNAVAILABLE, desktopUnavailableLine } from './appLimit';
 import { waitWords } from './Invite';
-import { revealLimits, sharingLine, useTabSharing } from './Reveal';
+import { grouped, revealLimits, sharingLine, useTabSharing } from './Reveal';
 import type { TOTPEnrollmentV1 } from './schema/auth';
 import { ServerVersion } from './ServerVersion';
 import { NewPassword } from './Settings';
@@ -57,12 +57,6 @@ function refusalLine(result: Refusal): string {
     default:
       return 'The server refused. Try again.';
   }
-}
-
-// grouped is the key in groups of four, as authenticator apps show them, so
-// it can be read and typed without losing one's place.
-function grouped(secret: string): string {
-  return secret.replace(/(.{4})/g, '$1 ').trim();
 }
 
 export function Setup({
