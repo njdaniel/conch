@@ -662,6 +662,7 @@ label {
 .ag-badge,
 .channel-badge,
 .channel-list .unread,
+.dm-row .unread,
 .switcher .unread {
   display: inline-block;
   padding: 0 0.5rem;
@@ -1131,7 +1132,8 @@ label {
   border-left-color: var(--accent);
 }
 
-.channel-list .unread {
+.channel-list .unread,
+.dm-row .unread {
   min-width: 1.4rem;
   text-align: center;
   background: var(--accent);
@@ -10003,11 +10005,16 @@ button.reaction-chip[aria-disabled="true"] {
   border-left: 3px solid transparent;
 }
 .dm-name { overflow-wrap: anywhere; min-width: 0; }
+/* An unread conversation reads as an unread channel does (issue #3126): the
+   row's content starts at the left, the name is bold, the count is a pill. */
+.dm-row .dm-open { justify-content: flex-start; }
+.dm-row .dm-open.has-unread .dm-name { font-weight: 700; }
 .dm-route, .dm-view, .dm-transcript { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
 .dm-call-details { position: relative; padding-inline: var(--s3); }
 .dm-call-controls ul { max-height: 7rem; overflow-y: auto; }
 .private-call-actions[hidden] { display: none; }
-.dm-header { display: flex; align-items: center; gap: var(--s2); padding: var(--s1) var(--s3); }
+/* The channel header's padding and divider (issue #3126). */
+.dm-header { display: flex; align-items: center; gap: var(--s2); padding: var(--s3) var(--s4); border-bottom: 1px solid var(--border); }
 .dm-header h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dm-header .avatar, .dm-back, .dm-search-button, .dm-call .icon { flex-shrink: 0; }
 .dm-header .dm-call { max-width: 45%; margin-inline-start: auto; }
@@ -10046,6 +10053,8 @@ button.reaction-chip[aria-disabled="true"] {
   .dm-row .dm-open { border-left: 0; }
   .dm-row button, .dm-header button { min-height: 2.75rem; min-width: 2.75rem; }
   .dm-header .avatar { display: none; }
+  /* One row with a 44 px control: the padding is tight (issue #3126). */
+  .dm-header { padding-block: var(--s1); }
   /* Keep the gap below the conversation header outside the scroller. */
   .dm-log { margin-block-start: var(--s2); }
   /* Keep the author in view when the scrollport starts partway through a
@@ -10328,3 +10337,14 @@ button.reaction-chip[aria-disabled="true"] {
 /* Why a private call's microphone is muted (issue #2869): its own line below
    the call's buttons. */
 .private-call-actions > .call-mic-note { flex-basis: 100%; }
+
+/* A phone message row is one compact layout for every kind (issue #3126):
+   the header is one text line whether or not its name opens a card, so a
+   normal, an edited and a removed row start their body at the same offset.
+   The name keeps its full 44 px target; negative block margins hand back the
+   height it adds beyond the text line. */
+@media (max-width: 699px) {
+  .message > .msg-head .profile-card-name {
+    margin-block: -0.75rem;
+  }
+}
