@@ -147,6 +147,30 @@ export function usePhone(): boolean {
   return now;
 }
 
+// roomForBanner is the window height from which a promotional banner may take a
+// row (issue #3127). It does not follow voice, so joining or leaving moves
+// nothing; below it the banner is not drawn, and a call's stage and the log
+// keep their room in a short window.
+const roomForBanner = '(min-height: 761px)';
+
+// useRoomForBanner follows the window across that height. Where there is no
+// matchMedia (jsdom) it is true.
+export function useRoomForBanner(): boolean {
+  const [now, setNow] = useState(() => typeof window.matchMedia !== 'function' || window.matchMedia(roomForBanner).matches);
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const query = window.matchMedia(roomForBanner);
+    const change = () => {
+      setNow(query.matches);
+    };
+    query.addEventListener('change', change);
+    return () => {
+      query.removeEventListener('change', change);
+    };
+  }, []);
+  return now;
+}
+
 // useCoarsePointer: whether the main pointer is coarse (a finger), read once
 // when the component mounts; where there is no matchMedia (jsdom) it is false.
 // Used for words that name a keyboard key, which a touch screen has none of.

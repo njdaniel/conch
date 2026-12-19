@@ -98,7 +98,7 @@ describe('Voice options overlay rules are for the web panel only (issue #2189)',
 // the front of the row ran it into the name and the host's, apart from where
 // the bar says what the server is doing.
 describe('the phone top bar (issue #3127)', () => {
-  const css = readFileSync('src/app.css', 'utf8');
+  const css = readFileSync('src/app.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   const rule = (selector: string): string => {
     const found = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => (m[1] ?? '').split(',').some((s) => s.trim() === selector));
     return found.map((m) => m[2] ?? '').join('\n');
@@ -111,7 +111,9 @@ describe('the phone top bar (issue #3127)', () => {
   it('draws voice as a pill of its own, apart from the connection', () => {
     const pill = rule('.topbar .status-voice');
     expect(pill).toMatch(/border-radius/);
-    expect(pill).toMatch(/border\s*:/);
+    // An outline, which takes no width or height from the row (P990, P1030).
+    expect(pill).toMatch(/outline\s*:/);
+    expect(pill).not.toMatch(/\b(border|padding)\s*:/);
     expect(pill).toMatch(/margin-left\s*:\s*auto/);
   });
 });
