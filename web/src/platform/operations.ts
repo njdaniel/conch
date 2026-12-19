@@ -183,6 +183,8 @@ import {
   setPasswordRequestV1,
   signInLinkPreviewRequestV1,
   signInLinkPreviewV1,
+  removeTOTPRequestV1,
+  removeTOTPResponseV1,
   totpEnrollmentV1,
   totpLoginRequestV1,
   voiceCameraV1,
@@ -353,6 +355,7 @@ export const operations = {
   // The authenticator's seed and its otpauth URI: a second factor in the clear.
   totpEnroll: op('POST', '/v1/totp/enroll', 'bearer', { response: reply(totpEnrollmentV1), renderer: false, credentials: ['secret', 'uri'] }),
   totpConfirm: op('POST', '/v1/totp/confirm', 'bearer', { request: check(confirmTOTPRequestV1), secret: true }),
+  totpRemove: op('POST', '/v1/totp/remove', 'bearer', { request: check(removeTOTPRequestV1), response: reply(removeTOTPResponseV1), secret: true }),
 
   // Devices.
   createSignInLink: op('POST', '/v1/sign-in-links/mine', 'bearer', {

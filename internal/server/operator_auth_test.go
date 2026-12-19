@@ -560,7 +560,7 @@ var reauthDecisions = map[string]reauthDecision{
 	"GET /v1/principals":                                              {reauthNone, "a list"},
 	"POST /v1/principals/{id}/credentials/revoke-all":                 {reauthOnOthers, "bulk revoke of someone else; signing oneself out is not"},
 	"POST /v1/principals/{id}/issued/revoke-all":                      {reauthAlways, "bulk revoke of what someone issued to others, always other people's (issue #1024)"},
-	"GET /v1/audit":                                                   {reauthNonOwners, "audit export: names every member and private channel; an owner read it without a proof before ADR-014 and still does (#1015)"},
+	"GET /v1/audit":                                                   {reauthNonOwners, "audit export: names every member and private channel; an owner read it without a proof before ADR-014 and still does on an ordinary session (#1015), not on a kept sign-in (ADR-012 step-up amendment, item 2)"},
 	"GET /v1/permissions":                                             {reauthNone, "a read of the permissions document"},
 	"GET /v1/admin/actions":                                           {reauthNone, "the admin catalog as it applies to the caller (issue #1330)"},
 	"POST /v1/admin/actions":                                          {reauthNone, "the admin door: the dispatched route carries its own rule"},
@@ -600,7 +600,7 @@ var reauthDecisions = map[string]reauthDecision{
 	"POST /v1/invites":                     {reauthNone, "retired for everyone: answers 409 invite_kind_retired and makes nothing (issue #1134)"},
 	"POST /v2/invites/requests":            {reauthNone, "asks for a member link: makes an approval, no principal, credential or link (issue #2949)"},
 	"POST /v2/invites/requests/{id}/claim": {reauthOperators, "mints the link of an approved request (issue #2949): an operator's claim makes a link"},
-	"POST /v2/invites":                     {reauthOperatorsUnlessLimited, "an operator's member link makes principals, with no allowance, and may never expire; a limited one (30 days, 10 uses, no landing channels, within the member allowance) is bounded like a member's and needs no proof, decided by the handler on the body (issue #2830)"},
+	"POST /v2/invites":                     {reauthOperatorsUnlessLimited, "an operator's member link makes principals, with no allowance, and may never expire; a limited one (30 days, 10 uses, no landing channels, within the member allowance) is bounded like a member's and needs no proof from an ordinary session, decided by the handler on the body (issue #2830); from a kept sign-in every operator member link needs one (ADR-012 step-up amendment, item 1)"},
 	"DELETE /v1/invites/{id}":              {reauthNone, "closes an invite"},
 	"POST /v1/ws-tickets":                  {reauthNone, "a one-use socket ticket for the caller's own credential, no principal or link"},
 	"POST /v0/channels/{channel}/messages": {reauthNone, "a message"},
@@ -666,8 +666,9 @@ var reauthDecisions = map[string]reauthDecision{
 	"DELETE /v1/passkeys/mine/{id}":                                                        {reauthNone, "reduce-only, and the store asks a standing proof on the caller's own session in the removal transaction (issue #3084)"},
 	"GET /v1/principals/{id}/passkeys":                                                     {reauthAlways, "reads another person's sign-in factors (ADR-025, design §9.4)"},
 	"DELETE /v1/passkeys/{id}":                                                             {reauthAlways, "removes another person's sign-in factor (ADR-025, design §9.4)"},
-	"POST /v1/totp/enroll":                                                                 {reauthNone, "setup scope only"},
-	"POST /v1/totp/confirm":                                                                {reauthNone, "setup scope only"},
+	"POST /v1/totp/enroll":                                                                 {reauthNone, "setup scope, or a full session off required whose confirmation carries the password (issue #3093)"},
+	"POST /v1/totp/confirm":                                                                {reauthNone, "setup scope, or a full session off required whose confirmation carries the password (issue #3093)"},
+	"POST /v1/totp/remove":                                                                 {reauthNone, "proves itself: the password and a current code in the request (issue #3093)"},
 	"POST /v1/reports":                                                                     {reauthNone, "a problem report"},
 	"POST /v1/channels":                                                                    {reauthNone, "a member makes a channel: no grant beyond the creator's own membership of it"},
 	"POST /v1/channels/{channel}/join":                                                     {reauthNone, "a member joins a public channel themselves, with can_decide = 0: no grant"},
@@ -838,7 +839,9 @@ func (f *operatorFixture) inviteNow(t *testing.T, token string) *httptest.Respon
 // A full sign-in with password and code is the recent proof for its first
 // ten minutes (design §5.3, issue #1033, audit 3 F8): whoami shows it, the
 // class admits the session within the window and asks again after it, and
-// an older session of the same operator gets nothing from it.
+// an older session of the same operator gets nothing from it. Like any
+// proof it slides while it is used (ADR-012 step-up amendment, item 3):
+// each admitted request moves its end to ten minutes after it.
 func TestSignInIsTheRecentProof(t *testing.T) {
 	f := newOperatorFixture(t)
 	secret := f.enrolOperator(t, f.root.ID)
@@ -864,7 +867,10 @@ func TestSignInIsTheRecentProof(t *testing.T) {
 		{"the older session, a minute on", time.Minute, older, http.StatusForbidden},
 		{"the new session, a minute on", time.Minute, session, http.StatusCreated},
 		{"the new session, nine minutes on", 9 * time.Minute, session, http.StatusCreated},
-		{"the new session, ten minutes and a second on", lifetime + time.Second, session, http.StatusForbidden},
+		// Used at nine minutes, it stands to nineteen.
+		{"the new session, ten minutes and a second on", lifetime + time.Second, session, http.StatusCreated},
+		// Used at ten minutes and a second, it stood to twenty and a second.
+		{"the new session, twenty minutes and a second on, unused for ten", 2*lifetime + time.Second, session, http.StatusForbidden},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1453,15 +1459,18 @@ func TestRoleChangeClearsRecentAuthProof(t *testing.T) {
 				t.Errorf("credential_revoked rows for the member's sign-in with the promotion reason = %d, want 1", found)
 			}
 
-			// Signed in again as an operator: not renewable, and a fresh
-			// proof opens the operator route.
+			// Signed in again as an operator: a fresh proof opens the
+			// operator route. Where the host requires the authenticator the
+			// sign-in is not renewable; elsewhere it is a member's (issue
+			// #3093).
 			opSession := tt.operatorLogin(t, f)
 			if rec := f.inviteNow(t, opSession); rec.Code >= 300 {
 				t.Errorf("operator route from the operator's own sign-in = %d %s", rec.Code, rec.Body)
 			}
+			wantRenews := tt.settings.allowed(t)
 			for _, c := range f.listMine(t, opSession) {
-				if c.Current && c.Renews {
-					t.Errorf("the operator's sign-in is renewable: %+v", c)
+				if c.Current && c.Renews != wantRenews {
+					t.Errorf("the operator's sign-in renews = %t, want %t: %+v", c.Renews, wantRenews, c)
 				}
 			}
 

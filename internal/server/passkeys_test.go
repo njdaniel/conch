@@ -428,3 +428,31 @@ func TestPasskeyAdministratorRoutes(t *testing.T) {
 		t.Errorf("notices %+v, want passkey_removed by %s", notices, f.root.Name)
 	}
 }
+
+// Passkeys are for people (ADR-025 decision 7): over HTTPS with passkeys
+// on, an agent is refused human_required by every route on the caller's own
+// passkeys, as the route table declares (agentsRefusedByHandler; these
+// routes are golden-blind, so this pins the declaration), and the routes on
+// another's passkeys are refused by their class.
+func TestPasskeyRoutesRefuseAgents(t *testing.T) {
+	f := newPasskeyFixture(t)
+	for _, tt := range []struct {
+		method, path, body string
+		token              string
+		code               string
+	}{
+		{"POST", "/v1/passkeys/register/begin", "", f.botTok, schema.ErrorCodeHumanRequired},
+		{"POST", "/v1/passkeys/register/finish", `{}`, f.botTok, schema.ErrorCodeHumanRequired},
+		{"GET", "/v1/passkeys/mine", "", f.botTok, schema.ErrorCodeHumanRequired},
+		{"PUT", "/v1/passkeys/mine/1", `{"label":"x"}`, f.botTok, schema.ErrorCodeHumanRequired},
+		{"DELETE", "/v1/passkeys/mine/1", "", f.botTok, schema.ErrorCodeHumanRequired},
+		{"GET", "/v1/principals/1/passkeys", "", f.botTok, "forbidden"},
+		{"DELETE", "/v1/passkeys/1", "", f.botTok, "forbidden"},
+		{"GET", "/v1/principals/1/passkeys", "", f.aliceTok, "forbidden"},
+	} {
+		t.Run(tt.method+" "+tt.path, func(t *testing.T) {
+			rec := f.send(t, tt.method, tt.path, tt.token, tt.body, "")
+			assertErrorBody(t, rec, http.StatusForbidden, tt.code)
+		})
+	}
+}

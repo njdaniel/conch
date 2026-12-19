@@ -701,3 +701,123 @@ func TestRemoveAndRegisterRace(t *testing.T) {
 		}
 	}
 }
+
+// An operator's registration is two_factor only on a proof made after the
+// TOTP was confirmed, and a proof slides (ADR-012 step-up amendment, item
+// 3), so when it was made is recent_auth_since, not its end less the
+// lifetime: a password-only proof from before the TOTP, slid past it, is
+// no two-factor proof (issues #3084, #3100).
+func TestRegisterPasskeyOperatorProofMadeAt(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		sinceMs func(w *passkeyWorld, totpAt int64) int64
+		want    error
+	}{
+		{"made after the TOTP", func(_ *passkeyWorld, totpAt int64) int64 { return totpAt + 1 }, nil},
+		{"made before the TOTP, slid past it", func(_ *passkeyWorld, totpAt int64) int64 { return totpAt - 1 }, ErrPasskeyNotAllowed},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newPasskeyWorld(t)
+			totpAt := w.now.Add(-20 * time.Minute).UnixMilli()
+			w.exec("UPDATE totp SET enrolled_at = ? WHERE principal_id = ?", totpAt, w.operator.ID)
+			// The proof stands until ten minutes from now, as a slid one does:
+			// its end less the lifetime is now, after the TOTP, in both cases.
+			w.exec("UPDATE credentials SET recent_auth_since = ? WHERE id = ?", tt.sinceMs(w, totpAt), w.operatorS)
+			_, err := w.s.RegisterPasskey(w.ctx, "test", w.registration(w.operator.ID, w.operatorS, randomCredentialID(t)), w.now)
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("RegisterPasskey = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+// Reading or removing another person's passkeys asks no proof where
+// operators sign in like members (ADR-012 amendment, issue #3093), but
+// still a full sign-in session; a required process's mark, the holder's
+// own removal and registration still ask the proof.
+func TestOtherPasskeysProofAsMembers(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		passwordOnly bool
+		marked       bool
+		run          func(w *passkeyWorld, ctx context.Context) error
+		want         error
+	}{
+		{"as members: list another's on a session with no proof", true, false, func(w *passkeyWorld, ctx context.Context) error {
+			_, err := w.s.PrincipalPasskeys(ctx, w.owner.ID, w.session(w.owner.ID, false), w.member.ID, w.now)
+			return err
+		}, nil},
+		{"as members: remove another's on a session with no proof", true, false, func(w *passkeyWorld, ctx context.Context) error {
+			k := w.register(w.member.ID, w.memberS)
+			_, err := w.s.RemovePasskey(ctx, "test", PasskeyRemoval{ActorID: w.owner.ID, CredentialID: w.session(w.owner.ID, false), PasskeyID: k.ID, RPID: testRPID}, w.now)
+			return err
+		}, nil},
+		{"as members: a script credential", true, false, func(w *passkeyWorld, ctx context.Context) error {
+			c, _, err := w.s.CreateCredential(ctx, "system", w.owner.ID, "cli", nil)
+			if err != nil {
+				w.t.Fatal(err)
+			}
+			_, err = w.s.PrincipalPasskeys(ctx, w.owner.ID, c.ID, w.member.ID, w.now)
+			return err
+		}, ErrReauthRequired},
+		{"as members: another person's session", true, false, func(w *passkeyWorld, ctx context.Context) error {
+			_, err := w.s.PrincipalPasskeys(ctx, w.owner.ID, w.memberS, w.member.ID, w.now)
+			return err
+		}, ErrLoginStale},
+		{"as members: own removal with no proof", true, false, func(w *passkeyWorld, ctx context.Context) error {
+			k := w.register(w.member.ID, w.memberS)
+			_, err := w.s.RemovePasskey(ctx, "test", PasskeyRemoval{ActorID: w.member.ID, CredentialID: w.session(w.member.ID, false), PasskeyID: k.ID, Own: true, RPID: testRPID}, w.now)
+			return err
+		}, ErrReauthRequired},
+		{"as members: registration with no proof", true, false, func(w *passkeyWorld, ctx context.Context) error {
+			s := w.session(w.member.ID, false)
+			_, err := w.s.RegisterPasskey(ctx, "test", w.registration(w.member.ID, s, randomCredentialID(w.t)), w.now)
+			return err
+		}, ErrReauthRequired},
+		{"a required process's request on an as-members store", true, true, func(w *passkeyWorld, ctx context.Context) error {
+			_, err := w.s.PrincipalPasskeys(ctx, w.owner.ID, w.session(w.owner.ID, false), w.member.ID, w.now)
+			return err
+		}, ErrReauthRequired},
+		{"required: list another's with no proof", false, false, func(w *passkeyWorld, ctx context.Context) error {
+			_, err := w.s.PrincipalPasskeys(ctx, w.owner.ID, w.session(w.owner.ID, false), w.member.ID, w.now)
+			return err
+		}, ErrReauthRequired},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newPasskeyWorld(t)
+			if _, err := w.s.StartMode(w.ctx, ModeNormal, tt.passwordOnly, w.now); err != nil {
+				t.Fatal(err)
+			}
+			ctx := w.ctx
+			if tt.marked {
+				ctx = WithOperatorTOTPRequired(ctx)
+			}
+			if err := tt.run(w, ctx); !errors.Is(err, tt.want) {
+				t.Fatalf("got %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+// A registration and a holder's own removal are writes that used the proof:
+// each slides it, in its transaction (step-up amendment, item 3).
+func TestPasskeyWritesSlideTheProof(t *testing.T) {
+	w := newPasskeyWorld(t)
+	since := w.now.Add(-5 * time.Minute).UnixMilli()
+	w.exec("UPDATE credentials SET recent_auth_since = ?, recent_auth_until = ? WHERE id = ?", since, w.now.Add(time.Minute).UnixMilli(), w.memberS)
+	k := w.register(w.member.ID, w.memberS)
+	until, _ := w.proofOf(w.memberS)
+	want := w.now.Add(schema.RecentAuthLifetimeSeconds * time.Second).UnixMilli()
+	if until == nil || *until != want {
+		t.Fatalf("after registering, the proof ends at %v, want %d", until, want)
+	}
+	later := w.now.Add(3 * time.Minute)
+	if _, err := w.s.RemovePasskey(w.ctx, "test", PasskeyRemoval{ActorID: w.member.ID, CredentialID: w.memberS, PasskeyID: k.ID, Own: true, RPID: testRPID}, later); err != nil {
+		t.Fatal(err)
+	}
+	until, _ = w.proofOf(w.memberS)
+	want = later.Add(schema.RecentAuthLifetimeSeconds * time.Second).UnixMilli()
+	if until == nil || *until != want {
+		t.Fatalf("after removing, the proof ends at %v, want %d", until, want)
+	}
+}

@@ -324,7 +324,7 @@ func removePasskeysTx(ctx context.Context, tx execer, actor string, principalID 
 			return err
 		}
 		res, err := tx.ExecContext(ctx,
-			`UPDATE credentials SET recent_auth_until = NULL, recent_auth_passkey_id = NULL WHERE recent_auth_passkey_id = ?`, id)
+			clearRecentAuthSQL+" WHERE recent_auth_passkey_id = ?", id)
 		if err != nil {
 			return fmt.Errorf("store: remove passkey: clear proofs: %w", err)
 		}
@@ -452,14 +452,14 @@ func passkeyRegistrantTx(ctx context.Context, tx execer, principalID, credential
 		label                             string
 		selfMade, hasPassword             bool
 		recent, proofPasskey, mintPasskey sql.NullInt64
-		enrolledMark, totpAt              sql.NullInt64
+		enrolledMark, totpAt, recentSince sql.NullInt64
 	)
 	if err := tx.QueryRowContext(ctx,
-		`SELECT c.label, c.self_made, c.recent_auth_until, c.recent_auth_passkey_id, c.minted_by_passkey_id,
+		`SELECT c.label, c.self_made, c.recent_auth_until, c.recent_auth_since, c.recent_auth_passkey_id, c.minted_by_passkey_id,
 		        EXISTS (SELECT 1 FROM passwords pw WHERE pw.principal_id = p.id), p.passkey_enrolled_at,
 		        (SELECT t.enrolled_at FROM totp t WHERE t.principal_id = p.id AND t.secret IS NOT NULL AND t.enrolled_at IS NOT NULL)
 		 FROM credentials c JOIN principals p ON p.id = c.principal_id WHERE c.id = ?`, credentialID,
-	).Scan(&label, &selfMade, &recent, &proofPasskey, &mintPasskey, &hasPassword, &enrolledMark, &totpAt); err != nil {
+	).Scan(&label, &selfMade, &recent, &recentSince, &proofPasskey, &mintPasskey, &hasPassword, &enrolledMark, &totpAt); err != nil {
 		return passkeyRegistrant{}, fmt.Errorf("store: passkey registrant: %w", err)
 	}
 	if !selfMade || !hasPassword {
@@ -492,7 +492,15 @@ func passkeyRegistrantTx(ctx context.Context, tx execer, principalID, credential
 		}
 		out.registeredWith, out.parent = schema.PasskeyRegisteredWithPasskey, k.ID
 	case operator:
+		// When the proof was made: recent_auth_since. A proof slides on use
+		// (ADR-012 step-up amendment, item 3), so its end says nothing
+		// exact of its start; only a proof made before the column existed
+		// has none, and that one never slides, so its end less the
+		// lifetime is when it was made.
 		madeAt := recent.Int64 - schema.RecentAuthLifetimeSeconds*1000
+		if recentSince.Valid {
+			madeAt = recentSince.Int64
+		}
 		if !totpAt.Valid || madeAt <= totpAt.Int64 {
 			return passkeyRegistrant{}, ErrPasskeyNotAllowed
 		}
@@ -650,7 +658,9 @@ func (s *Store) RegisterPasskey(ctx context.Context, actor string, in PasskeyReg
 		if err != nil {
 			return fmt.Errorf("store: register passkey: read back: %w", err)
 		}
-		return nil
+		// The write used the proof: it slides, in this transaction, so only
+		// if the registration commits (step-up amendment, item 3).
+		return slideRecentAuthTx(ctx, tx, in.CredentialID, now)
 	})
 	if err != nil {
 		return Passkey{}, err
@@ -703,7 +713,9 @@ type PasskeysRemoved struct {
 // one IMMEDIATE transaction that reads everything again:
 //
 //   - the actor is an enabled, unhidden person whose credential is live and
-//     holds a standing proof (ErrReauthRequired without one);
+//     holds a standing proof (ErrReauthRequired without one); for another's
+//     passkey, where operators sign in like members, a full-scope sign-in
+//     session stands in for the proof (otherPasskeysProofTx);
 //   - own: the passkey must be the actor's (ErrPasskeyNotFound otherwise); an
 //     operator for whom it would leave no usable second factor, after the
 //     chain, gets ErrPasskeyLastFactor, under either policy, and nothing
@@ -726,14 +738,19 @@ func (s *Store) RemovePasskey(ctx context.Context, actor string, in PasskeyRemov
 		if err != nil {
 			return err
 		}
-		owner, _, stands, err := recentAuthTx(ctx, tx, in.CredentialID, now)
-		switch {
-		case err != nil:
+		if in.Own {
+			// The holder's own removal asks a standing proof whatever the
+			// server's operator setting, as a member's recovery codes do,
+			// and slides it, in this transaction, so only if the removal
+			// commits.
+			if err := ownPasskeyProofTx(ctx, tx, in.ActorID, in.CredentialID, now); err != nil {
+				return err
+			}
+			if err := slideRecentAuthTx(ctx, tx, in.CredentialID, now); err != nil {
+				return err
+			}
+		} else if err := otherPasskeysProofTx(ctx, tx, in.ActorID, in.CredentialID, now); err != nil {
 			return err
-		case owner != in.ActorID:
-			return ErrLoginStale
-		case !stands:
-			return ErrReauthRequired
 		}
 		var targetID int64
 		switch err := tx.QueryRowContext(ctx, "SELECT principal_id FROM passkeys WHERE id = ? AND removed_at IS NULL", in.PasskeyID).Scan(&targetID); {
@@ -809,7 +826,8 @@ func (s *Store) RemovePasskey(ctx context.Context, actor string, in PasskeyRemov
 // hold act_as_members for a member's and be an owner for an operator's or
 // an owner's (design §4, §9.4); anything else, an unknown target included,
 // is ErrPrincipalNotFound. The actor's credential must hold a standing
-// proof (ErrReauthRequired).
+// proof, or be a full-scope sign-in session where operators sign in like
+// members (otherPasskeysProofTx); ErrReauthRequired otherwise.
 func (s *Store) PrincipalPasskeys(ctx context.Context, actorID, credentialID, targetID int64, now time.Time) ([]Passkey, error) {
 	var out []Passkey
 	err := s.withImmediateTx(ctx, func(tx execer) error {
@@ -817,14 +835,8 @@ func (s *Store) PrincipalPasskeys(ctx context.Context, actorID, credentialID, ta
 		if err != nil {
 			return err
 		}
-		owner, _, stands, err := recentAuthTx(ctx, tx, credentialID, now)
-		switch {
-		case err != nil:
+		if err := otherPasskeysProofTx(ctx, tx, actorID, credentialID, now); err != nil {
 			return err
-		case owner != actorID:
-			return ErrLoginStale
-		case !stands:
-			return ErrReauthRequired
 		}
 		target, found, err := queryPrincipal(ctx, tx, targetID)
 		switch {
@@ -843,6 +855,49 @@ func (s *Store) PrincipalPasskeys(ctx context.Context, actorID, credentialID, ta
 		return err
 	})
 	return out, err
+}
+
+// ownPasskeyProofTx requires, in tx, a standing proof on credentialID, which
+// must be actorID's (ErrLoginStale otherwise, ErrReauthRequired without the
+// proof).
+func ownPasskeyProofTx(ctx context.Context, tx execer, actorID, credentialID int64, now time.Time) error {
+	st, err := recentAuthTx(ctx, tx, credentialID, now)
+	switch {
+	case err != nil:
+		return err
+	case st.owner != actorID:
+		return ErrLoginStale
+	case !st.stands:
+		return ErrReauthRequired
+	}
+	return nil
+}
+
+// otherPasskeysProofTx is the proof reading or removing another person's
+// passkeys asks (design §9.4; routes in recentAuthRoutes). Where operators
+// sign in like members (ADR-012 amendment, issue #3093; read here through
+// the stored flag, so a required process's mark applies) no route of that
+// class asks a proof: a live, full-scope sign-in session of actorID's
+// stands in for it, so a script credential is still refused
+// (ErrReauthRequired, the answer it gets under required). Otherwise it is
+// ownPasskeyProofTx. It does not slide the proof: the recent-auth gate
+// slides a write's after its 2xx answer.
+func otherPasskeysProofTx(ctx context.Context, tx execer, actorID, credentialID int64, now time.Time) error {
+	asMembers, err := operatorsAsMembersTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !asMembers {
+		return ownPasskeyProofTx(ctx, tx, actorID, credentialID, now)
+	}
+	cred, err := callerCredentialTx(ctx, tx, actorID, credentialID, now)
+	if err != nil {
+		return err
+	}
+	if cred.scope != schema.CredentialScopeFull || !cred.session {
+		return ErrReauthRequired
+	}
+	return nil
 }
 
 // passkeyActorTx reads the person acting on passkeys: an enabled,

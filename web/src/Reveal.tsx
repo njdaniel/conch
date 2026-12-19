@@ -16,3 +16,9 @@ export const revealLimits =
 
 // Said in place of the secret while this tab shares.
 export const sharingLine = 'This tab is sharing its screen, so this is not shown. Stop sharing, then reveal it.';
+
+// grouped is a key in groups of four, as authenticator apps show them, so it
+// can be read and typed without losing one's place.
+export function grouped(secret: string): string {
+  return secret.replace(/(.{4})/g, '$1 ').trim();
+}

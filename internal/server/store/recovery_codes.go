@@ -47,12 +47,8 @@ func (s *Store) GenerateRecoveryCodes(ctx context.Context, principalID, credenti
 		if maker != madeBySelf {
 			return ErrRecoveryCodeSignIn
 		}
-		owner, _, stands, err := recentAuthTx(ctx, tx, credentialID, now)
-		if err != nil {
+		if err := requireRecentAuthTx(ctx, tx, principalID, credentialID, now); err != nil {
 			return err
-		}
-		if owner != principalID || !stands {
-			return ErrReauthRequired
 		}
 		if err := invalidateRecoveryCodesTx(ctx, tx, principalID); err != nil {
 			return err

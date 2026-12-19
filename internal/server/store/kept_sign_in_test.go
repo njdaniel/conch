@@ -231,13 +231,18 @@ func TestKeptOperatorSignInStartupPolicy(t *testing.T) {
 	for _, tt := range []struct {
 		name                          string
 		beforeOptional, afterOptional bool
-		afterKeep, wantLive           bool
-		wantReason                    string
+		// viaOptional restarts optional between the mints and the last
+		// restart: a kept sign-in is minted only where a code is required
+		// (issue #3093).
+		viaOptional         bool
+		afterKeep, wantLive bool
+		wantReason          string
 	}{
-		{"on to off", false, false, false, false, "operator_keep_signin_off"},
-		{"required to optional", false, true, true, false, "operator_totp_policy_changed"},
-		{"optional to required", true, false, true, false, "operator_totp_policy_changed"},
-		{"unchanged policy", false, false, true, true, ""},
+		{"on to off", false, false, false, false, false, "operator_keep_signin_off"},
+		// Q22 (issue #3093): the move to optional ends no kept sign-in.
+		{"required to optional", false, true, false, true, true, ""},
+		{"optional to required", false, false, true, true, false, "operator_totp_policy_changed"},
+		{"unchanged policy", false, false, false, true, true, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -266,17 +271,27 @@ func TestKeptOperatorSignInStartupPolicy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if tt.viaOptional {
+				via, err := w.s.StartModeWithKeepSignIn(ctx, ModeNormal, true, true, w.now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if via.KeptSignInsRevoked != 0 {
+					t.Errorf("the move to optional revoked %d kept sign-ins, want none (Q22)", via.KeptSignInsRevoked)
+				}
+			}
 			restart, err := w.s.StartModeWithKeepSignIn(ctx, ModeNormal, tt.afterOptional, tt.afterKeep, w.now)
 			if err != nil {
 				t.Fatal(err)
 			}
+			optionalBefore := tt.beforeOptional || tt.viaOptional
 			for _, check := range []struct {
 				name, token string
 				wantLive    bool
 			}{
 				{"kept", out.Token, tt.wantLive},
 				{"kept on android", phone.Token, tt.wantLive},
-				{"ordinary operator", ordinary.Token, !tt.beforeOptional || tt.afterOptional},
+				{"ordinary operator", ordinary.Token, !optionalBefore || tt.afterOptional},
 				{"member", member.Token, true},
 			} {
 				_, err := w.s.ResolveCredential(ctx, check.token)

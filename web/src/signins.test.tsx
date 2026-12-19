@@ -98,12 +98,14 @@ describe('your sign-ins', () => {
     const list = await within(region).findByRole('list', { name: 'Sign-ins' });
     expect(within(list).getAllByRole('listitem')).toHaveLength(3);
     const here = await item(region, 'browser');
-    expect(within(here).getByText('This browser')).toBeDefined();
+    expect(within(here).getByText('This device')).toBeDefined();
+    expect(within(here).getByRole('button', { name: 'Sign out here' })).toBeDefined();
     const link = await item(region, 'sign-in link 3');
-    expect(within(link).queryByText('This browser')).toBeNull();
+    expect(within(link).queryByText('This device')).toBeNull();
     expect(within(link).getByText(dateTimeOf(signIns[1]?.created_at ?? '')).getAttribute('datetime')).toBe(signIns[1]?.created_at);
     for (const li of within(list).getAllByRole('listitem')) {
-      expect(within(li).getByRole('button', { name: 'End this sign-in' })).toBeDefined();
+      if (li === here) expect(within(li).queryByRole('button', { name: 'End this sign-in' })).toBeNull();
+      else expect(within(li).getByRole('button', { name: 'End this sign-in' })).toBeDefined();
     }
     expect(reads(calls)).toEqual([{ method: 'GET', path: '/v1/credentials/mine' }]);
   });
@@ -289,9 +291,9 @@ describe('your sign-ins', () => {
   });
 
   it.each([
-    { desktop: false, metadata: {}, rowLabel: 'This browser', questionLabel: 'This browser' },
-    { desktop: true, metadata: {}, rowLabel: 'This computer', questionLabel: 'This computer' },
-    { desktop: true, metadata: { device_name: 'Study laptop' }, rowLabel: 'On Study laptop This computer', questionLabel: 'On Study laptop (This computer)' },
+    { desktop: false, metadata: {}, rowLabel: 'This device', questionLabel: 'This device' },
+    { desktop: true, metadata: {}, rowLabel: 'This device', questionLabel: 'This device' },
+    { desktop: true, metadata: { device_name: 'Study laptop' }, rowLabel: 'On Study laptop This device', questionLabel: 'On Study laptop (This device)' },
   ])('ends the current sign-in with its label $questionLabel, then signs out', async ({ desktop, metadata, rowLabel, questionLabel }) => {
     if (desktop) {
       const name = vi.spyOn(platform, 'name', 'get').mockReturnValue('desktop');
@@ -303,7 +305,7 @@ describe('your sign-ins', () => {
       '/v1/credentials/current': () => new Response(null, { status: 204 }),
     });
     const region = await signInAndOpen(desktop);
-    const end = await within(region).findByRole('button', { name: 'End this sign-in', description: `${rowLabel} · since ${dateTimeOf(createdAt)}` });
+    const end = await within(region).findByRole('button', { name: 'Sign out here', description: `${rowLabel} · since ${dateTimeOf(createdAt)}` });
     fireEvent.click(end);
 
     const question = await screen.findByRole('group', { name: /^End the sign-in / });
@@ -348,8 +350,8 @@ describe('your sign-ins', () => {
     );
     const region = await signInAndOpen();
     const here = await item(region, 'On Study laptop');
-    fireEvent.click(within(here).getByRole('button', { name: 'End this sign-in' }));
-    const question = await screen.findByRole('group', { name: /^End the sign-in “On Study laptop \(This browser\)”\?/ });
+    fireEvent.click(within(here).getByRole('button', { name: 'Sign out here' }));
+    const question = await screen.findByRole('group', { name: /^End the sign-in “On Study laptop \(This device\)”\?/ });
     expect(within(question).getByRole('button', { name: 'Yes, sign out' })).toBeDefined();
 
     fireEvent.click(screen.getByRole('button', { name: 'Password' }));
@@ -370,8 +372,8 @@ describe('your sign-ins', () => {
     expect(sent.filter((c) => c.path === '/v1/credentials/mine').map((c) => c.auth)).toEqual([`Bearer ${secret}`, `Bearer ${rotatedToken}`]);
 
     // Asked again, the question names the credential Yes would end.
-    fireEvent.click(within(now).getByRole('button', { name: 'End this sign-in' }));
-    const again = await screen.findByRole('group', { name: /^End the sign-in “Kitchen tablet \(This browser\)”\?/ });
+    fireEvent.click(within(now).getByRole('button', { name: 'Sign out here' }));
+    const again = await screen.findByRole('group', { name: /^End the sign-in “Kitchen tablet \(This device\)”\?/ });
     fireEvent.click(within(again).getByRole('button', { name: 'Yes, sign out' }));
     await screen.findByLabelText('Credential');
     expect(sent.filter((c) => c.method === 'DELETE')).toEqual([{ method: 'DELETE', path: '/v1/credentials/current', auth: `Bearer ${rotatedToken}` }]);
@@ -452,8 +454,8 @@ describe('your sign-ins', () => {
     const server = rotating();
     const region = await signInAndOpen();
     const here = await item(region, 'On Study laptop');
-    fireEvent.click(within(here).getByRole('button', { name: 'End this sign-in' }));
-    const question = await screen.findByRole('group', { name: /^End the sign-in “On Study laptop \(This browser\)”\?/ });
+    fireEvent.click(within(here).getByRole('button', { name: 'Sign out here' }));
+    const question = await screen.findByRole('group', { name: /^End the sign-in “On Study laptop \(This device\)”\?/ });
 
     changePassword();
     await waitFor(() => {
@@ -462,7 +464,7 @@ describe('your sign-ins', () => {
     const yes = within(question).getByRole<HTMLButtonElement>('button', { name: 'Yes, sign out' });
     expect(yes.disabled).toBe(true);
     expect(within(question).getByText(passwordChangeWait)).toBeDefined();
-    const end = within(here).getByRole<HTMLButtonElement>('button', { name: 'End this sign-in', description: /Your password is being changed/ });
+    const end = within(here).getByRole<HTMLButtonElement>('button', { name: 'Sign out here', description: /Your password is being changed/ });
     expect(end.disabled).toBe(true);
     fireEvent.click(yes);
     fireEvent.click(end);
@@ -488,8 +490,8 @@ describe('your sign-ins', () => {
     expect(change.disabled).toBe(false);
 
     const here = await item(region, 'On Study laptop');
-    fireEvent.click(within(here).getByRole('button', { name: 'End this sign-in' }));
-    const question = await screen.findByRole('group', { name: /^End the sign-in “On Study laptop \(This browser\)”\?/ });
+    fireEvent.click(within(here).getByRole('button', { name: 'Sign out here' }));
+    const question = await screen.findByRole('group', { name: /^End the sign-in “On Study laptop \(This device\)”\?/ });
     fireEvent.click(within(question).getByRole('button', { name: 'Yes, sign out' }));
     await waitFor(() => {
       expect(server.sent.some((c) => c.method === 'DELETE' && c.path === '/v1/credentials/current')).toBe(true);
@@ -516,8 +518,8 @@ describe('your sign-ins', () => {
     const server = rotating();
     const region = await signInAndOpen();
     const here = await item(region, 'On Study laptop');
-    fireEvent.click(within(here).getByRole('button', { name: 'End this sign-in' }));
-    const question = await screen.findByRole('group', { name: /^End the sign-in “On Study laptop \(This browser\)”\?/ });
+    fireEvent.click(within(here).getByRole('button', { name: 'Sign out here' }));
+    const question = await screen.findByRole('group', { name: /^End the sign-in “On Study laptop \(This device\)”\?/ });
     // The session a sign-out would end first is there.
     await waitFor(() => {
       expect(server.sent.some((c) => c.method === 'POST' && c.path === '/v1/sessions')).toBe(true);

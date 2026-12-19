@@ -141,5 +141,5 @@ async function openSettings(page: Page): Promise<void> {
     return;
   }
   await page.getByRole('button', { name: 'Your sign-ins' }).click();
-  await expect(page.getByRole('region', { name: 'Your sign-ins' })).toContainText('This browser');
+  await expect(page.getByRole('region', { name: 'Your sign-ins' })).toContainText('This device');
 }

@@ -5,6 +5,7 @@
 - **Decider:** Nick
 - **Proposal:** [#863](https://github.com/njdaniel/conch/issues/863)
 - **Amends:** [ADR-009](ADR-009-guests-and-open-joining.md) item 6, for servers in temporary mode only: an operator signs in to the browser with a password alone. [ADR-010](ADR-010-delegated-administration.md)'s re-authentication for the role route and the owner mark, by the same rule. [docs/deploy.md](../deploy.md)'s rule that an off-site backup is not optional, for those servers only.
+- **Amended 2026-12-18 by [ADR-024](ADR-024-multi-community-instances.md)** (Accepted; building beyond its P1 spike waits on its Decision 1): Temporary mode is instance-wide, and `communities enable` is refused in temporary mode. The text below is unchanged.
 
 ## Context
 
@@ -60,7 +61,7 @@ That is right for a server that holds people's private conversations for months.
 
 | Choice | Reason |
 | --- | --- |
-| Make the authenticator optional per operator, on any server | Rejected: it weakens long-lived servers quietly, one operator at a time, and nobody using the server can tell. The mode is per server and shown to everyone. |
+| Make the authenticator optional per operator, on any server | Rejected: it weakens long-lived servers quietly, one operator at a time, and nobody using the server can tell. The mode is per server and shown to everyone. Reversed by [ADR-012's amendment "Operators sign in like members"](ADR-012-optional-operator-totp.md#amendment-operators-sign-in-like-members) (#3120). |
 | Let the operator token sign in to the browser | Rejected: a script credential has no expiry and no second factor, and the browser would have to store it. ADR-009 keeps script credentials out of browser sessions. |
 | Administer temporary servers from the CLI only, with the token | Works today, but every test of the browser then needs a second, member account. That is more tedious, not less. |
 | A QR code alone (#862) | Shortens enrolment but keeps one authenticator entry per throwaway server, and leaves the backups. Still worth doing for normal servers. |

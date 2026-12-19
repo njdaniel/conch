@@ -62,6 +62,18 @@ func (s *Server) passkeyCaller(w http.ResponseWriter, r *http.Request) (store.Pr
 		writeUnauthenticated(w)
 		return store.Principal{}, store.RequestCredential{}, false
 	}
+	// Passkeys are for people (ADR-025 decision 7): refused here as
+	// passwordCaller refuses, so the route table's declaration
+	// (agentsRefusedByHandler human_required) holds for every passkey route,
+	// not only for those whose store call refuses an agent.
+	switch {
+	case caller.Kind != store.PrincipalHuman:
+		s.denyForbidden(w, r, caller, schema.ErrorCodeHumanRequired, "passkeys are for people")
+		return store.Principal{}, store.RequestCredential{}, false
+	case caller.IsGuest():
+		writeError(w, http.StatusForbidden, schema.ErrorCodeGuestNotAllowed, "a guest has no password, so no passkey; create an account instead")
+		return store.Principal{}, store.RequestCredential{}, false
+	}
 	return caller, cred, true
 }
 

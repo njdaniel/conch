@@ -76,7 +76,9 @@ func TestKeptOperatorSignInOptIn(t *testing.T) {
 	}{
 		{name: "desktop opts in with password", firstClient: "desktop", firstKeep: true, enrolled: true, wantKept: true},
 		{name: "desktop opts in at TOTP", lastClient: "desktop", lastKeep: true, enrolled: true, wantKept: true},
-		{name: "optional TOTP policy still permits enrolled operator", firstClient: "desktop", firstKeep: true, enrolled: true, totpOptional: true, wantKept: true},
+		// Optional TOTP (issue #3093): an operator, enrolled or not, gets the
+		// member's credential, and keeping is not asked for.
+		{name: "optional TOTP, enrolled operator signs in as a member", firstClient: "desktop", firstKeep: true, enrolled: true, totpOptional: true},
 		{name: "desktop with no opt-in", firstClient: "desktop", enrolled: true},
 		{name: "web opt-in", firstClient: "web", firstKeep: true, lastClient: "web", lastKeep: true, enrolled: true},
 		{name: "opt-in with no client declaration", firstKeep: true, lastKeep: true, enrolled: true},
@@ -175,8 +177,8 @@ func TestKeptOperatorSignInOptIn(t *testing.T) {
 					t.Fatal("sign-in did not return a credential")
 				}
 				c := done.Credential
-				if tt.member {
-					if c.Kept != nil || c.DeviceName != "" || !c.Renews || c.IdleExpiresAt != nil {
+				if tt.member || tt.totpOptional {
+					if (c.Kept != nil && *c.Kept) || c.DeviceName != "" || !c.Renews || c.IdleExpiresAt != nil {
 						t.Errorf("member session changed: %+v", c)
 					}
 				} else if c.Kept == nil || *c.Kept != tt.wantKept {

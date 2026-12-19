@@ -910,15 +910,11 @@ if [ "$public" = 0 ]; then
     exit 4
 fi
 say "https://$host/healthz answers ok"
-if [ -n "$operator_totp" ]; then
-    totp_text=$operator_totp
-elif [ "$temporary" = 1 ]; then
-    totp_text=optional
-else
-    totp_text=required
-fi
+# Without --operator-totp the env file has no line, which is optional on
+# every server (ADR-012 amendment "Operators sign in like members").
+totp_text=${operator_totp:-optional}
 case "$totp_text" in
-    optional) setup_text="set the operator's password (the authenticator step may be skipped)" ;;
+    optional) setup_text="set the operator's password (the authenticator step may be skipped; CONCHD_OPERATOR_TOTP is optional, so operators sign in as members do)" ;;
     *) setup_text="set the operator's password and enrol an authenticator app (CONCHD_OPERATOR_TOTP is required)" ;;
 esac
 say "done. Next: open the setup link above in a browser within ten minutes, press the button, and $setup_text."

@@ -119,6 +119,9 @@ function serverEnv(world: World, key: string): Record<string, string | undefined
     XDG_STATE_HOME: join(home, 'state'),
     XDG_CACHE_HOME: join(home, 'cache'),
     CONCHD_TOTP_KEY: key,
+    // This spec checks the strict operator rules (a code at sign-in, the
+    // step-up): conchd's own default is optional since issue #3093.
+    CONCHD_OPERATOR_TOTP: 'required',
   };
 }
 

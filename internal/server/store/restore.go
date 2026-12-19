@@ -187,7 +187,7 @@ func (s *Store) InvalidateRestored(ctx context.Context, now time.Time) (RestoreR
 		}
 		// The bumps cleared every proof of a principal's credentials; this
 		// says so for every credential there is, whoever's it is.
-		if _, err := tx.ExecContext(ctx, "UPDATE credentials SET recent_auth_until = NULL, recent_auth_passkey_id = NULL WHERE recent_auth_until IS NOT NULL"); err != nil {
+		if _, err := tx.ExecContext(ctx, clearRecentAuthSQL+" WHERE recent_auth_until IS NOT NULL"); err != nil {
 			return fmt.Errorf("store: restore: clear proofs: %w", err)
 		}
 		// The backup cannot say which passkeys were removed after it was

@@ -1548,7 +1548,17 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	{name: "hook_format", stmts: []string{
 		`ALTER TABLE hooks ADD COLUMN format TEXT NOT NULL DEFAULT 'conch'`,
 	}},
-	// 77: passkeys (issue #3084, ADR-025, docs/design/passkeys.md §9.3):
+	// 77: when a credential's recent-auth proof was made (issue #3100,
+	// ADR-012 step-up amendment, item 3), beside recent_auth_until, when it
+	// ends. A proof slides on use up to RecentAuthCap after this
+	// (slideRecentAuthTx), and every clearing path ends both values in one
+	// statement (clearRecentAuthSQL). Nothing is backfilled: a proof that
+	// stands at the migration has no start time, so by the slide's guard it
+	// never slides and ends at its original ten minutes.
+	{name: "recent_auth_since", stmts: []string{
+		`ALTER TABLE credentials ADD COLUMN recent_auth_since INTEGER`,
+	}},
+	// 78: passkeys (issue #3084, ADR-025, docs/design/passkeys.md §9.3):
 	// the passkeys table, each principal's WebAuthn user handle and
 	// passkey-enrolled mark, and the passkey that minted each credential and
 	// made its proof. Nothing is backfilled. The statements are in
