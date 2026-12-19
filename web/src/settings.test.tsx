@@ -115,14 +115,13 @@ afterEach(() => {
 });
 
 describe('account settings', () => {
-  it('shows a heading above the five ordered account and security entries', async () => {
+  it('shows a heading above the four ordered account and security entries', async () => {
     serve(people({ [memberToken]: memberWho }));
     await signedIn(memberToken);
     const account = within(screen.getByRole('region', { name: 'Account and security' }));
     const rows = [
       account.getByRole('heading', { name: 'Account and security' }),
       account.getByRole('button', { name: 'Change your name' }),
-      account.getByRole('heading', { name: 'Profile picture' }),
       account.getByRole('button', { name: 'Password' }),
       account.getByRole('button', { name: 'Recovery codes' }),
       account.getByRole('button', { name: 'Your sign-ins' }),
@@ -164,7 +163,7 @@ describe('account settings', () => {
       fireEvent.click(toggle);
       expect(account.getByRole('button', { name, expanded: true })).toBe(toggle);
       expect(panel?.hidden).toBe(false);
-      if (name === 'Recovery codes') await account.findByText('0 recovery codes remaining.');
+      if (name === 'Recovery codes') await account.findByText(/You have no recovery codes\./);
       if (name === 'Your sign-ins') await account.findByRole('list', { name: 'Sign-ins' });
       fireEvent.click(toggle);
       expect(account.getByRole('button', { name, expanded: false })).toBe(toggle);
@@ -195,6 +194,53 @@ describe('recovery codes', () => {
     expect(await panel.findByText('4 recovery codes remaining.')).toBeDefined();
     expect(panel.queryByRole('alert')).toBeNull();
     expect(reads).toBe(3);
+  });
+
+  it('warns at zero recovery codes, with the action to make new ones', async () => {
+    serve({ ...people({ [memberToken]: memberWho }), 'GET /v1/password/recovery/codes': () => json({ remaining: 0 }) });
+    await signedIn(memberToken);
+    fireEvent.click(screen.getByRole('button', { name: 'Recovery codes' }));
+    const panel = within(screen.getByRole('region', { name: 'Recovery codes' }));
+    const warning = await panel.findByRole('alert');
+    expect(warning.textContent).toMatch(/You have no recovery codes\..*Make new ones now\./);
+    expect(warning.className).toContain('notice');
+    expect(panel.queryByText(/0 recovery codes remaining/)).toBeNull();
+    expect(panel.getByRole('button', { name: 'Generate recovery codes' })).toBeDefined();
+  });
+
+  it.each([
+    [1, '1 recovery code remaining. Running low: make new ones soon.', true],
+    [2, '2 recovery codes remaining. Running low: make new ones soon.', true],
+    [3, '3 recovery codes remaining.', false],
+  ])('shows %i remaining codes as a caution only when low', async (remaining, text, low) => {
+    serve({ ...people({ [memberToken]: memberWho }), 'GET /v1/password/recovery/codes': () => json({ remaining }) });
+    await signedIn(memberToken);
+    fireEvent.click(screen.getByRole('button', { name: 'Recovery codes' }));
+    const line = await within(screen.getByRole('region', { name: 'Recovery codes' })).findByText(text);
+    expect(line.classList.contains('caution')).toBe(low);
+  });
+
+  it('keeps the Recovery codes header, and no second heading, when open', async () => {
+    serve({ ...people({ [memberToken]: memberWho }), 'GET /v1/password/recovery/codes': () => json({ remaining: 4 }) });
+    await signedIn(memberToken);
+    const toggle = screen.getByRole('button', { name: 'Recovery codes' });
+    fireEvent.click(toggle);
+    const panel = screen.getByRole('region', { name: 'Recovery codes' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(within(panel).queryByRole('heading', { name: 'Recovery codes' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Recovery codes' })).toBe(toggle);
+  });
+
+  it('puts Profile picture beside the name, outside Account and security', async () => {
+    serve(people({ [memberToken]: memberWho }));
+    await signedIn(memberToken);
+    const drawer = within(screen.getByRole('dialog', { name: 'Settings' }));
+    const picture = drawer.getByRole('region', { name: 'Profile picture' });
+    const security = screen.getByRole('region', { name: 'Account and security' });
+    expect(security.contains(picture)).toBe(false);
+    const who = drawer.getByText(/Signed in as/);
+    expect(who.compareDocumentPosition(picture) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(picture.compareDocumentPosition(security) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('uses recent auth and shows a generated set only until Done', async () => {

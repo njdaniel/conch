@@ -16,6 +16,8 @@
 
   **Not amended in v1:** [ADR-015](ADR-015-webcam-video.md) Decision 1 (camera in the channel-wide voice room only), ADR-008 Decision 3 (screen share into a channel's voice room) and [ADR-016](ADR-016-mobile-app.md) Decision 10 (DMs out of the mobile phase). Calls carry no camera and no screen share, and the phone work in [#2037](https://github.com/njdaniel/conch/issues/2037) is held until a later ADR amends ADR-016 Decision 10. Single tenancy, the deployment invariant, no E2EE and no federation are unchanged.
 
+- **Amended 2026-12-18 by [ADR-024](ADR-024-multi-community-instances.md)** (Accepted; building beyond its P1 spike waits on its Decision 1): DMs and calls are within a community. Contact rules are read per community. The text below is unchanged.
+
 ## Context
 
 ADR-000 D12 (line 78) put human DMs at P7. Five later ADRs repeat it or build on it: ADR-003 (line 23), ADR-005 (line 38), ADR-008 (lines 61 and 78), ADR-013 (line 16) and ADR-016 (line 38); ADR-004 (line 18) knows only channel and net rooms; and ROADMAP.md kept human DMs in P7. The one way to talk to one person on main is a private channel with two members, which someone has to create and add the other person to, and which any operator can enter.

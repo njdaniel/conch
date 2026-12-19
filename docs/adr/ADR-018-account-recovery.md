@@ -5,6 +5,7 @@
 - **Decider:** Nick (Tier-H)
 - **Proposal:** [#2260](https://github.com/njdaniel/conch/issues/2260), design B of epic [#2257](https://github.com/njdaniel/conch/issues/2257), for [#2255](https://github.com/njdaniel/conch/issues/2255).
 - **Builds on:** [ADR-009](ADR-009-guests-and-open-joining.md) and the [account recovery design](../design/guests-and-accounts.md#61-member-password-recovery). Follows the deployment invariant in [ADR-002](ADR-002-single-binary-sqlite.md) and the operator TOTP policy in [ADR-012](ADR-012-optional-operator-totp.md).
+- **Amended 2026-12-18 by [ADR-024](ADR-024-multi-community-instances.md)** (Accepted; building beyond its P1 spike waits on its Decision 1): Recovery is per account. Requests go to instance admins. ADR-024 Decision 7's forwarding rule and Decision 8's break-glass rule apply to resets. The text below is unchanged.
 
 ## Context
 
