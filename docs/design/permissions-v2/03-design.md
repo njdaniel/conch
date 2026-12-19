@@ -4,6 +4,8 @@ Status: **Proposed, revised 2026-12-08** after the independent security review (
 Baseline: re-checked against `main` at `d2b47f35` (2026-12-06). The first draft read `5a01e69f` (2026-12-01). The 2026-12-07 revision re-read the LiveKit token and room-API code (`internal/server/livekit/token.go`, `client.go`, `voice_presence.go`) at `b669f5d8` for §5.2; the 2026-12-08 revision re-verified §5.2 and the B1 code citations against `origin/main` at `cc98437d`.
 Inputs: [01-inventory.md](01-inventory.md) (current code, gaps G01–G17, recommendations R1–R13), [02-competitors.md](02-competitors.md) (seven products, three scenarios), #2551 (temporary voice rooms), #2256 (the alpha incident).
 
+**Multi-community instances (2026-12-18).** Nick accepted ADR-024 and approved B3–B7 on 2026-12-18 (B2b on 2026-12-15). [04-multi-community.md](04-multi-community.md) (#3076) maps every concept here to a scope: community, instance or account. It also gives the instance admin's and break-glass's relation to each, the per-community version of B3–B7, and a revised order for them (§5 there). Where this document says "server", read "community" on a multi-community instance. A single-community server is unchanged.
+
 **Sign-off markers.** A place that needs Nick is marked in bold brackets:
 - **[Nick: ADR-014 Ax]** is an item of the ADR-014 amendment. The draft text is in [docs/adr/drafts/ADR-014-amendment-permissions-v2.md](../../adr/drafts/ADR-014-amendment-permissions-v2.md). It goes to Nick in its own PR, not in a design-doc PR.
 - **[Nick: other ADR]** is an amendment to a different ADR.
@@ -90,7 +92,7 @@ V2 is a planning label. The target needs no rewrite and no wire-version reset. E
 
 The actors are those of inventory §2.1: owner, operator, member, channel manager (a per-channel right, not a role), guest (inert until #1005 returns), agent and AI administrator, plus act-as holders. v2 adds one per-room standing, the **temporary room owner** (§6.5). It is the channel-manager right confined to one temporary room, and it is not a role.
 
-The scopes are server, channel, DM, net and media. The full action × actor × scope matrix is inventory §4. **§8 below lists only the cells v2 changes.**
+The scopes are server, channel, DM, net and media. The full action × actor × scope matrix is inventory §4. **§8 below lists only the cells v2 changes.** On a multi-community instance (ADR-024), "server" scope is the community, and the instance admin is a separate layer with no community authority ([04-multi-community.md](04-multi-community.md) §1–§3).
 
 ### 3.2 Admission, issuance and request (G01, G11; 02 §6 row 5)
 
@@ -716,7 +718,11 @@ Each is marked **[Nick: approval-path]** in §11.
 
 ## 11. Delivery plan
 
-Each phase is approved, built and shipped on its own. Phase A (the security fixes) is **done** (§0). The 2026-12-07 update sets the order:
+Each phase is approved, built and shipped on its own. Phase A (the security fixes) is **done** (§0).
+
+**Superseded order (2026-12-18).** B1, B2a and B2b have shipped. B3–B7 are approved. B3 and B4 wait for the voice freeze (#2641). The current order, B5's voice delegation moving to B4, and B7's split into B7a and B7b are in [04-multi-community.md](04-multi-community.md) §5. The order below is the 2026-12-07 one, kept for the record.
+
+The 2026-12-07 update set this order:
 
 ```
 Immediate
