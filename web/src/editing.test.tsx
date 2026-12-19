@@ -242,6 +242,16 @@ describe('the inline editor', () => {
     expect(save).toHaveProperty('disabled', true);
   });
 
+  it('brings the whole editor, Save and Cancel included, into view when it opens (issue #3123)', () => {
+    render(conversation([msg(1, { body: 'helo, conch' })]));
+    const scroll = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scroll;
+    openEditor(1);
+    const editor = document.querySelector('.message-editor');
+    expect(scroll).toHaveBeenCalledWith({ block: 'nearest' });
+    expect(scroll.mock.contexts.at(-1)).toBe(editor);
+  });
+
   it('Enter saves; the server’s copy goes to the page and focus back to ⋯', async () => {
     const saved = msg(1, { body: 'hello, conch', edited_at: new Date().toISOString() });
     const edit = vi.spyOn(api, 'editMessage').mockResolvedValue({ ok: true, message: saved });

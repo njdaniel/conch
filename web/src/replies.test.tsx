@@ -140,6 +140,21 @@ describe('one-level replies', () => {
     expect(document.activeElement).toBe(opener);
   });
 
+  it('gives the reply box the composer’s formatting and emoji, and no Attach (issue #3123)', async () => {
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)] } });
+    view([root()]);
+    openReply();
+    const thread = await screen.findByRole('region', { name: threadName });
+    const box = within(thread).getByRole<HTMLTextAreaElement>('textbox', { name: 'Reply to bea' });
+    fireEvent.change(box, { target: { value: 'hello' } });
+    box.setSelectionRange(0, 5);
+    expect(within(thread).getByRole('toolbar', { name: 'Reply formatting' })).toBeTruthy();
+    fireEvent.click(within(thread).getByRole('button', { name: 'Bold' }));
+    expect(box.value).toBe('**hello**');
+    expect(within(thread).getByRole('button', { name: 'Add emoji to reply' })).toBeTruthy();
+    expect(within(thread).queryByRole('button', { name: 'Attach' })).toBeNull();
+  });
+
   it('deduplicates live replies and pages with next_after', async () => {
     const load = vi.spyOn(api, 'loadThread')
       .mockResolvedValueOnce({ ok: true, value: { messages: [root(), reply(2)], next_after: 2 } })
