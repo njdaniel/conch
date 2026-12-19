@@ -22,8 +22,9 @@
 //!    matching helper's parent has the same name as this helper's parent, that parent and
 //!    its descendants are included too. A second Conch in the same call plays the call too;
 //! 3. its `application.name` is the one the owner's command named;
-//! 4. its application name, process binary or media name marks a voice-call client: Discord,
-//!    WebRTC VoiceEngine, or a WebRTC `playStream` / `recStream` (#3179). These are excluded
+//! 4. its application name, process binary or media name marks a voice-call client: Discord
+//!    (by application name or binary only, never by a media title), WebRTC VoiceEngine, or a
+//!    WebRTC `playStream` / `recStream` (#3179). These are excluded
 //!    in every scope, including when the person chose the application carrying the call.
 //!
 //! And two kinds of stream are **deferred**, neither captured nor counted, until the next
@@ -412,8 +413,11 @@ pub enum Exclusion {
 }
 
 /// Whether a label identifies a voice-call client. Punctuation and case are ignored so the
-/// PulseAudio and native PipeWire forms of the same client receive the same verdict.
-fn call_label(label: Option<&str>) -> bool {
+/// PulseAudio and native PipeWire forms of the same client receive the same verdict. The
+/// `discord` substring is matched only where `app_label` is true (the application name or
+/// binary): a media name is often a title, and a video or tab called "... Discord ..." must
+/// keep its sound.
+fn call_label(label: Option<&str>, app_label: bool) -> bool {
     let Some(label) = label else { return false };
     let folded: String = label
         .chars()
@@ -423,20 +427,16 @@ fn call_label(label: Option<&str>) -> bool {
     matches!(
         folded.as_str(),
         "conchvoice" | "webrtcvoiceengine" | "playstream" | "recstream"
-    ) || folded.contains("discord")
+    ) || (app_label && folded.contains("discord"))
 }
 
 /// Whether any advisory label marks call playback. These are exclusion evidence only: an
 /// application can hide itself by using one, but cannot make another application's stream
 /// eligible by changing its own labels.
 fn call_client(stream: &StreamFacts) -> bool {
-    [
-        stream.application_name.as_deref(),
-        stream.application_binary.as_deref(),
-        stream.media_name.as_deref(),
-    ]
-    .into_iter()
-    .any(call_label)
+    call_label(stream.application_name.as_deref(), true)
+        || call_label(stream.application_binary.as_deref(), true)
+        || call_label(stream.media_name.as_deref(), false)
 }
 
 /// Why a stream is not decided on yet.
@@ -1268,5 +1268,22 @@ mod tests {
         );
         assert!(!shown.contains("Secret"), "{shown}");
         assert!(shown.contains(".."), "{shown}");
+    }
+
+    #[test]
+    fn a_title_naming_discord_keeps_its_sound() {
+        // A media name is often a title: only the application name or binary marks Discord.
+        let titled = StreamFacts {
+            application_name: Some("Jellyfin Media Player".into()),
+            media_name: Some("How to use Discord.mkv".into()),
+            ..stream(31, 31)
+        };
+        assert!(!call_client(&titled));
+        let discord = StreamFacts {
+            application_name: Some("Discord".into()),
+            media_name: Some("Playback".into()),
+            ..stream(32, 32)
+        };
+        assert!(call_client(&discord));
     }
 }
