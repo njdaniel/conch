@@ -72,6 +72,6 @@
 72 chat_translation v0.1.0-alpha.32
 73 dm_read_marks_read_at v0.1.0-alpha.32
 74 kept_sign_in_client v0.1.0-alpha.32
-75 member_link_requests unreleased
-76 hook_format unreleased
-77 recent_auth_since unreleased
+75 member_link_requests v0.1.0-alpha.33
+76 hook_format v0.1.0-alpha.33
+77 recent_auth_since v0.1.0-alpha.33
