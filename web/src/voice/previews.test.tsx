@@ -103,12 +103,13 @@ const setHidden = (value: boolean) => {
 };
 
 describe('the stream tile', () => {
-  it('shows LIVE, the sharer, the quality, a muted preview and Watch stream, with no audio element', () => {
+  it('shows LIVE, the sharer and the declared quality (never worded as requested), a muted preview and Watch stream, with no audio element', () => {
     const t = fakeClient();
     const watch = vi.fn();
     render(<StreamPreview client={t.client} principal={8} name="bea" quality="1080p · 30 fps" preview onWatch={watch} />);
     const tile = screen.getByRole('region', { name: "bea's stream" });
-    expect(tile.textContent).toContain('bea · LIVE · Requested: 1080p · 30 fps');
+    expect(tile.textContent).toContain('bea · LIVE · 1080p · 30 fps');
+    expect(tile.textContent).not.toContain('Requested');
     const video = within(tile).getByLabelText<HTMLVideoElement>("Preview of bea's screen");
     expect(video.muted).toBe(true);
     expect(tile.querySelector('audio')).toBeNull();

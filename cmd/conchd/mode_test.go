@@ -64,8 +64,8 @@ func TestParseServeArgsMode(t *testing.T) {
 func ptr(s string) *string { return &s }
 
 // CONCHD_OPERATOR_TOTP (issue #875, ADR-012 items 1 and 2): exactly optional
-// and required; unset or empty is required on a normal server and optional on
-// a temporary one; required with temporary, and anything else, stops serve
+// and required; unset or empty is optional on every server (issue #3093);
+// required with temporary, and anything else, stops serve
 // with an error that names the variable. What the two allow follows.
 func TestParseServeArgsOperatorTOTP(t *testing.T) {
 	t.Setenv("CONCHD_AUTH", "")
@@ -77,8 +77,8 @@ func TestParseServeArgsOperatorTOTP(t *testing.T) {
 		passwordOnly bool
 		wants        string // a part of the error; "" means none
 	}{
-		{"both unset", nil, nil, store.OperatorTOTPRequired, false, ""},
-		{"normal, empty", ptr("normal"), ptr(""), store.OperatorTOTPRequired, false, ""},
+		{"both unset", nil, nil, store.OperatorTOTPOptional, true, ""},
+		{"normal, empty", ptr("normal"), ptr(""), store.OperatorTOTPOptional, true, ""},
 		{"normal, required", nil, ptr("required"), store.OperatorTOTPRequired, false, ""},
 		{"normal, optional", nil, ptr("optional"), store.OperatorTOTPOptional, true, ""},
 		{"temporary, unset", ptr("temporary"), nil, store.OperatorTOTPOptional, true, ""},

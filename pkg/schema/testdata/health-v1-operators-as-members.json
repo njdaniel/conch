@@ -1,0 +1,8 @@
+{
+  "status": "ok",
+  "version": "v0.1.0",
+  "db": "ok",
+  "voice": "not_configured",
+  "download_page": true,
+  "operators_as_members": true
+}

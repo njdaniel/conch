@@ -21,7 +21,8 @@ use std::time::Duration;
 
 use conch_voice_audio::{STEREO_FRAME_LEN, StereoFrame};
 use dmn_audio::{
-    CaptureState, PipeWireContext, StreamCapture, StreamError, StreamReader, StreamStatus,
+    CaptureState, NodeTable, PipeWireContext, StreamCapture, StreamError, StreamReader,
+    StreamStatus,
 };
 
 use crate::share_capture::{
@@ -69,6 +70,31 @@ struct PipeWireGraph {
     context: Arc<PipeWireContext>,
 }
 
+/// Convert one pinned `dmn-audio` node-table snapshot into the engine's registry. Keeping this
+/// boundary pure lets the follow tests drive real `NodeTable` updates without PipeWire.
+fn registry(table: &NodeTable) -> Registry {
+    let streams = table
+        .streams_with_metadata()
+        .map(|(stream, metadata)| StreamFacts {
+            serial: metadata.serial,
+            sec_pid: metadata.sec_pid,
+            application_process_id: metadata.application_process_id,
+            // The pinned table gives the binary only as the label of a stream with no
+            // application name (`AppStream::application`, "unknown" when it has
+            // neither): kept apart from the name, and only then.
+            application_binary: (metadata.application_name.is_none()
+                && !matches!(stream.application.as_str(), "" | "unknown"))
+            .then(|| stream.application.clone()),
+            application_name: metadata.application_name,
+            media_name: Some(stream.media_name.clone()),
+        })
+        .collect();
+    Registry {
+        generation: table.generation,
+        streams,
+    }
+}
+
 impl Graph for PipeWireGraph {
     fn look(&mut self, since: Option<u64>) -> Look {
         let table = self.context.nodes();
@@ -78,26 +104,7 @@ impl Graph for PipeWireGraph {
         if since == Some(table.generation) {
             return Look::Unchanged;
         }
-        let streams = table
-            .streams_with_metadata()
-            .map(|(stream, metadata)| StreamFacts {
-                serial: metadata.serial,
-                sec_pid: metadata.sec_pid,
-                application_process_id: metadata.application_process_id,
-                // The pinned table gives the binary only as the label of a stream with no
-                // application name (`AppStream::application`, "unknown" when it has
-                // neither): kept apart from the name, and only then.
-                application_binary: (metadata.application_name.is_none()
-                    && !matches!(stream.application.as_str(), "" | "unknown"))
-                .then(|| stream.application.clone()),
-                application_name: metadata.application_name,
-                media_name: Some(stream.media_name.clone()),
-            })
-            .collect();
-        Look::Changed(Registry {
-            generation: table.generation,
-            streams,
-        })
+        Look::Changed(registry(&table))
     }
 
     fn open_capture(&mut self, spec: CaptureSpec) -> Result<Box<dyn Capture>, OpenFailed> {
@@ -212,7 +219,199 @@ impl Capture for PipeWireCapture {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
+    use dmn_audio::RegistryEvent;
+
     use super::*;
+    use crate::share_capture::{
+        Engine, FRAME_QUEUE, Report, Reported, SelectionKind, Selector, ShareCounters, Target,
+        ToneCapture,
+    };
+    use crate::share_eligibility::ProcessTree;
+
+    const OWN: u32 = 4100;
+    const PARENT: u32 = 4000;
+
+    /// A fake PipeWire node table behind the same `Graph` boundary as the real adapter.
+    #[derive(Clone, Default)]
+    struct FakeTable {
+        table: Arc<Mutex<NodeTable>>,
+        opened: Arc<Mutex<Vec<CaptureSpec>>>,
+    }
+
+    impl FakeTable {
+        fn sync(&self) {
+            self.apply(RegistryEvent::Synced);
+        }
+
+        fn apply(&self, event: RegistryEvent) {
+            self.table.lock().unwrap().apply(event);
+        }
+
+        fn add(&self, id: u32, serial: u64, application: &str, media: &str) {
+            let client = id + 1_000;
+            let pid = id + 9_000;
+            self.apply(RegistryEvent::Added {
+                id: client,
+                props: vec![
+                    ("dmn.registry.client".into(), "true".into()),
+                    ("pipewire.sec.pid".into(), pid.to_string()),
+                ],
+            });
+            self.apply(RegistryEvent::Added {
+                id,
+                props: vec![
+                    ("media.class".into(), "Stream/Output/Audio".into()),
+                    ("object.serial".into(), serial.to_string()),
+                    ("client.id".into(), client.to_string()),
+                    ("application.process.id".into(), pid.to_string()),
+                    ("application.name".into(), application.into()),
+                    ("media.name".into(), media.into()),
+                ],
+            });
+        }
+
+        fn remove(&self, id: u32) {
+            self.apply(RegistryEvent::Removed(id));
+            self.apply(RegistryEvent::Removed(id + 1_000));
+        }
+
+        fn opened(&self) -> Vec<u64> {
+            self.opened
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|spec| spec.serial)
+                .collect()
+        }
+    }
+
+    impl Graph for FakeTable {
+        fn look(&mut self, since: Option<u64>) -> Look {
+            let table = self.table.lock().unwrap();
+            if table.disconnected.is_some() {
+                return Look::Lost;
+            }
+            if since == Some(table.generation) {
+                return Look::Unchanged;
+            }
+            Look::Changed(registry(&table))
+        }
+
+        fn open_capture(&mut self, spec: CaptureSpec) -> Result<Box<dyn Capture>, OpenFailed> {
+            self.opened.lock().unwrap().push(spec);
+            Ok(Box::new(ToneCapture::new(440.0, 0.1)))
+        }
+    }
+
+    struct Running {
+        engine: Engine,
+        reports: mpsc::UnboundedReceiver<Reported>,
+        counters: Arc<ShareCounters>,
+    }
+
+    use tokio::sync::mpsc;
+
+    fn running(table: FakeTable) -> Running {
+        let graph = table.clone();
+        let captures = Captures {
+            graph: Arc::new(move |_| Some(Box::new(graph.clone()) as Box<dyn Graph>)),
+            tree: Arc::new(|| ProcessTree::build(Some(OWN), PARENT, &[(OWN, PARENT)])),
+            own_pid: Some(OWN),
+        };
+        let (frames, _received) = mpsc::channel(FRAME_QUEUE);
+        let (reporting, reports) = mpsc::unbounded_channel();
+        let counters = Arc::new(ShareCounters::default());
+        let engine = Engine::spawn(
+            &captures,
+            "Conch".into(),
+            Selector::new(Target::App("Player".into()), "Conch"),
+            1,
+            frames,
+            reporting,
+            Arc::clone(&counters),
+        )
+        .unwrap();
+        Running {
+            engine,
+            reports,
+            counters,
+        }
+    }
+
+    /// Wait for a report matching `done`, failing rather than leaving a worker behind.
+    fn until_report(
+        running: &mut Running,
+        what: &str,
+        done: impl Fn(&Reported) -> bool,
+    ) -> Reported {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Ok(reported) = running.reports.try_recv() {
+                if done(&reported) {
+                    return reported;
+                }
+            } else {
+                assert!(std::time::Instant::now() < deadline, "never {what}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+
+    /// #3179 over a real fake `dmn-audio::NodeTable`: a chosen app with no stream waits in
+    /// `on`/`no_sources` (`Report::Sources(0)`), never falls back, follows every later stream,
+    /// and replaces ended captures. WebRTC and Discord never open a capture.
+    #[test]
+    fn a_chosen_app_waits_follows_late_and_replacement_streams_and_excludes_calls() {
+        let table = FakeTable::default();
+        table.sync();
+        let mut running = running(table.clone());
+        let waiting = until_report(&mut running, "the chosen app's waiting state", |reported| {
+            reported.report == Report::Sources(0)
+        });
+        let selection = waiting.selection.unwrap();
+        assert_eq!(selection.kind, SelectionKind::App);
+        assert_eq!(selection.app.as_deref(), Some("Player"));
+
+        table.add(1, 90, "Discord", "WEBRTC VoiceEngine");
+        table.add(2, 91, "Chromium", "playStream");
+        table.add(3, 92, "Other", "Playback");
+        until_report(&mut running, "the unrelated app's report", |reported| {
+            reported
+                .streams
+                .as_ref()
+                .is_some_and(|streams| streams.len() == 3)
+        });
+        assert!(table.opened().is_empty(), "no fallback and no call audio");
+
+        table.add(10, 100, "Player", "First");
+        until_report(&mut running, "the late stream", |reported| {
+            reported.report == Report::Sources(1)
+        });
+        assert_eq!(table.opened(), [100]);
+
+        table.add(11, 101, "Player", "Second");
+        until_report(&mut running, "the second simultaneous stream", |reported| {
+            reported.report == Report::Sources(2)
+        });
+        assert_eq!(table.opened(), [100, 101]);
+
+        table.remove(10);
+        table.remove(11);
+        table.add(12, 102, "Player", "Replacement");
+        until_report(&mut running, "the replacement stream", |reported| {
+            reported.report == Report::Sources(1)
+        });
+        assert_eq!(table.opened(), [100, 101, 102]);
+        assert_eq!(running.counters.open.load(Ordering::SeqCst), 1);
+
+        running.engine.stop();
+        until_report(&mut running, "closed", |reported| {
+            reported.report == Report::Closed
+        });
+        assert_eq!(running.counters.open.load(Ordering::SeqCst), 0);
+    }
 
     #[test]
     fn capture_health_reflects_state_and_delivered_format() {
