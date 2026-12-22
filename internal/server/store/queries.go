@@ -794,7 +794,14 @@ func (s *Store) ChannelSettings(ctx context.Context, actor string, actorID, chan
 			}
 		}
 		if vis != cur.Visibility {
-			if _, err := tx.ExecContext(ctx, "UPDATE channels SET visibility = ? WHERE id = ?", string(vis), channelID); err != nil {
+			// The new visibility is the channel's own only when an ordinary
+			// manager of it set it (issue #3147): one set on standing makes
+			// the self-joins it admits standing too.
+			ordinary, err := callerOrdinaryManagerTx(ctx, tx, channelID, actorID)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE channels SET visibility = ?, visibility_ordinary = ? WHERE id = ?", string(vis), boolInt(ordinary), channelID); err != nil {
 				return fmt.Errorf("store: channel settings %d: set visibility: %w", channelID, err)
 			}
 			changes = append(changes, fmt.Sprintf("visibility=%s->%s", cur.Visibility, vis))

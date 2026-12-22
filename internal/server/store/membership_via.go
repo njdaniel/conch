@@ -1,0 +1,530 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/njdaniel/conch/pkg/schema"
+)
+
+// Membership provenance (Permissions V2 B5c, issue #3147; ADR-010 amendment
+// of 2026-12-19, item 3; docs/design/permissions-v2/03-design.md §5.3 item 5
+// and §13 finding 14; 04-multi-community.md §2.3).
+//
+// Every channel_members row records how it was made, in via
+// (schema.ChannelMembershipVia), written once at the add and never
+// rewritten: a removal deletes the row, and a later add records its own. A
+// membership is ordinary (invite, self_join or added) only when the
+// channel's own rules admitted it. Anything admitted only on
+// manage_channels standing, or made by no principal at all, is
+// operator_standing, which never counts toward an agent's grant ceiling. A
+// single-community server never writes break_glass.
+//
+// Two facts beside via close the paths by which standing could otherwise
+// come back as an ordinary value (the security review of #3146):
+//
+//   - channel_members.manages_ordinary says the row's manager grant was made
+//     by the channel's own rules: at the channel's creation, for its creator,
+//     or by someone who was then an ordinary manager of the channel. A
+//     manager appointed on standing is a manager like any other, but the
+//     adds they make are judged as standing (the manager hop).
+//   - channels.visibility_ordinary says the channel's current visibility was
+//     set by its own rules: at creation, or by an ordinary manager. A
+//     self-join into a channel made public on standing is judged as standing
+//     (the visibility flip).
+//
+// Both default to 0 and the via column to operator_standing, so a write
+// path that forgets them fails closed; TestMembershipViaEveryInsert pins
+// that every insert names via.
+
+// membershipPath is the kind of membership write a via is decided for.
+type membershipPath int
+
+const (
+	// pathCreator is the creator's own row at channel creation.
+	pathCreator membershipPath = iota + 1
+	// pathSelfJoin is a member joining a public channel themselves.
+	pathSelfJoin
+	// pathLanding is a landing channel at an invite's redemption or a
+	// guest's admission: the actor is the link's maker, 0 for none (open
+	// sign-up, the open guest address).
+	pathLanding
+	// pathAdd is an add through the membership routes, by an operator, a
+	// manager, the AI-admin door or no principal.
+	pathAdd
+)
+
+// actingCredentialKey carries the id of the credential a request
+// authenticated with into the store, so a membership write can judge an add
+// made with a credential someone else issued as the issuer's as well
+// (ADR-010 amendment, item 4). It holds an id only, never a token.
+type actingCredentialKey struct{}
+
+// WithActingCredential returns ctx carrying the id of the credential the
+// request authenticated with. The server sets it once, where it records the
+// credential; a context without it is judged on the actor alone.
+func WithActingCredential(ctx context.Context, credentialID int64) context.Context {
+	return context.WithValue(ctx, actingCredentialKey{}, credentialID)
+}
+
+// actingCredential is the credential id WithActingCredential stored.
+func actingCredential(ctx context.Context) (int64, bool) {
+	id, ok := ctx.Value(actingCredentialKey{}).(int64)
+	return id, ok
+}
+
+// ordinaryManagerTx reports whether principalID is now an ordinary manager
+// of channelID: an enabled, listed, non-guest person whose membership there
+// is unbanned, holds manages, was made by an ordinary path, and whose
+// manager grant was made by the channel's own rules. Only such a manager's
+// adds are ordinary.
+func ordinaryManagerTx(ctx context.Context, tx execer, channelID, principalID int64) (bool, error) {
+	if principalID == 0 {
+		return false, nil
+	}
+	var ok bool
+	err := tx.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM `+liveMembers+` m
+		 JOIN principals p ON p.id = m.principal_id
+		 WHERE m.channel_id = ? AND m.principal_id = ?
+		   AND m.manages = 1 AND m.manages_ordinary = 1
+		   AND m.via IN ('invite', 'self_join', 'added')
+		   AND p.kind = 'human' AND p.disabled_at IS NULL AND p.hidden_at IS NULL AND NOT `+activeGuestSQL+`)`,
+		channelID, principalID).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("store: check ordinary manager %d of channel %d: %w", principalID, channelID, err)
+	}
+	return ok, nil
+}
+
+// foreignIssuerTx reports whether the request in ctx authenticated with a
+// credential someone other than actorID issued, and who. A credential that is
+// not actorID's is foreign with no issuer (0), which never passes.
+func foreignIssuerTx(ctx context.Context, tx execer, actorID int64) (issuer int64, foreign bool, err error) {
+	credID, ok := actingCredential(ctx)
+	if !ok || actorID == 0 {
+		return 0, false, nil
+	}
+	issuer, foreign, err = credentialIssuerTx(ctx, tx, credID, actorID)
+	if errors.Is(err, ErrActAsDecision) {
+		return 0, true, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("store: membership provenance: %w", err)
+	}
+	return issuer, foreign, nil
+}
+
+// issuerPassesTx reports whether the act of actorID in ctx is not judged
+// against it by its credential: the credential is the actor's own, or its
+// issuer is itself an ordinary manager of channelID.
+func issuerPassesTx(ctx context.Context, tx execer, channelID, actorID int64) (bool, error) {
+	issuer, foreign, err := foreignIssuerTx(ctx, tx, actorID)
+	if err != nil || !foreign {
+		return err == nil, err
+	}
+	return ordinaryManagerTx(ctx, tx, channelID, issuer)
+}
+
+// callerOrdinaryManagerTx reports whether actorID, acting with the
+// credential in ctx, acts on channelID by the channel's own rules: it is an
+// ordinary manager of the channel, and so is the issuer of its credential
+// when someone else issued it. An actor of 0 (no principal) never does. It
+// decides an add's via, a manager grant's provenance and a visibility
+// change's.
+func callerOrdinaryManagerTx(ctx context.Context, tx execer, channelID, actorID int64) (bool, error) {
+	ok, err := ordinaryManagerTx(ctx, tx, channelID, actorID)
+	if err != nil || !ok {
+		return false, err
+	}
+	return issuerPassesTx(ctx, tx, channelID, actorID)
+}
+
+// publicByOwnRulesTx reports whether channelID is public and was made so by
+// its own rules (channels.visibility_ordinary).
+func publicByOwnRulesTx(ctx context.Context, tx execer, channelID int64) (bool, error) {
+	var ok bool
+	err := tx.QueryRowContext(ctx,
+		"SELECT EXISTS (SELECT 1 FROM channels WHERE id = ? AND visibility = 'public' AND visibility_ordinary = 1)",
+		channelID).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("store: check how channel %d became public: %w", channelID, err)
+	}
+	return ok, nil
+}
+
+// membershipViaTx decides the via of a membership about to be written on
+// channelID by path, for actorID (the acting principal, or for pathLanding
+// the link's maker; 0 for none). It reads the state before the write, so a
+// manager adding themselves is judged without the row being made. Every
+// case it cannot show is ordinary is operator_standing; it never answers
+// break_glass.
+//
+//   - pathCreator: added, unless no principal made it or the creator acted
+//     with someone else's credential.
+//   - pathSelfJoin: self_join when the channel is public by its own rules
+//     and the joiner's credential passes; else operator_standing.
+//   - pathLanding: invite when the maker is an ordinary manager of the
+//     channel, or the channel is public by its own rules (the joiner could
+//     have joined it themselves); operator_standing for a maker of 0 or any
+//     other landing.
+//   - pathAdd: added when the actor is an ordinary manager of the channel
+//     (callerOrdinaryManagerTx); else operator_standing, which is every add
+//     by an operator or owner on standing, every add through the AI-admin
+//     door (an agent never manages a channel) and every add by no
+//     principal.
+func membershipViaTx(ctx context.Context, tx execer, path membershipPath, channelID, actorID int64) (schema.ChannelMembershipVia, error) {
+	standing := schema.ChannelMembershipViaOperatorStanding
+	if actorID == 0 {
+		return standing, nil
+	}
+	var ok bool
+	var err error
+	var ordinary schema.ChannelMembershipVia
+	switch path {
+	case pathCreator:
+		ordinary = schema.ChannelMembershipViaAdded
+		var foreign bool
+		_, foreign, err = foreignIssuerTx(ctx, tx, actorID)
+		ok = !foreign
+	case pathSelfJoin:
+		ordinary = schema.ChannelMembershipViaSelfJoin
+		if ok, err = publicByOwnRulesTx(ctx, tx, channelID); err == nil && ok {
+			ok, err = issuerPassesTx(ctx, tx, channelID, actorID)
+		}
+	case pathLanding:
+		ordinary = schema.ChannelMembershipViaInvite
+		if ok, err = ordinaryManagerTx(ctx, tx, channelID, actorID); err == nil && !ok {
+			ok, err = publicByOwnRulesTx(ctx, tx, channelID)
+		}
+	case pathAdd:
+		ordinary = schema.ChannelMembershipViaAdded
+		ok, err = callerOrdinaryManagerTx(ctx, tx, channelID, actorID)
+	default:
+		return "", fmt.Errorf("store: membership provenance: unknown path %d", path)
+	}
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return standing, nil
+	}
+	return ordinary, nil
+}
+
+// membershipViaMigration is the schema version that adds the provenance
+// columns and backfills them (issue #3147).
+const membershipViaMigration = 79
+
+// auditMembershipViaBackfilled records the backfill's counts: actor system,
+// subject server, detail <via>=<count> for each value, space-separated.
+const auditMembershipViaBackfilled = "membership_via_backfilled"
+
+// membershipViaStatements add the provenance columns. Each defaults to its
+// fail-closed value: a row the backfill cannot show, and a write that
+// forgets the column, read as not ordinary.
+var membershipViaStatements = []string{
+	`ALTER TABLE channel_members ADD COLUMN via TEXT NOT NULL DEFAULT 'operator_standing'
+	CHECK (via IN ('invite', 'self_join', 'added', 'operator_standing', 'break_glass'))`,
+	`ALTER TABLE channel_members ADD COLUMN manages_ordinary INTEGER NOT NULL DEFAULT 0 CHECK (manages_ordinary IN (0, 1))`,
+	`ALTER TABLE channels ADD COLUMN visibility_ordinary INTEGER NOT NULL DEFAULT 0 CHECK (visibility_ordinary IN (0, 1))`,
+}
+
+type memberKey struct{ channel, principal int64 }
+
+// backfillMembershipVia is migration 79's Go step. It decides each existing
+// row from what the database can show, and anything it cannot show stays at
+// the fail-closed default (operator_standing, manages_ordinary 0,
+// visibility_ordinary 0):
+//
+//  1. a channel is public by its own rules when its channel_created row says
+//     it was made public and no channel_settings_changed row has changed its
+//     visibility since;
+//  2. the creator's row (channel_created's actor, added by themselves, made
+//     at the channel's creation instant) is added, and its manager grant is
+//     ordinary when it was granted at creation and never revoked;
+//  3. a row added by no one (added_by NULL: the first membership migration,
+//     authentication off, open sign-up, a guest admission) is
+//     operator_standing;
+//  4. a row the member added themselves is self_join in a channel public by
+//     its own rules, else operator_standing (it may have been standing);
+//  5. a row made at the member's redemption of an invite (added by the
+//     invite's maker at the instant the member was created) is invite when
+//     the maker is an ordinary manager of the channel or the channel is
+//     public by its own rules, else operator_standing;
+//  6. a row added by someone who is an ordinary manager of the channel by
+//     rule 2, from before the row was made, is added;
+//  7. everything else is operator_standing.
+//
+// It writes one membership_via_backfilled audit row with the counts when the
+// database has any membership, bumps no revision and sends no event.
+func backfillMembershipVia(ctx context.Context, tx *sql.Tx) error {
+	type channelFacts struct {
+		public    bool
+		createdAt int64
+		creator   int64
+		// seen is set by the channel's first channel_created row.
+		seen       bool
+		bornPublic bool
+		visChanged bool
+		ownRules   bool
+	}
+	channels := map[int64]*channelFacts{}
+	if err := eachRow(ctx, tx, "SELECT id, visibility, created_at FROM channels", func(scan func(...any) error) error {
+		var id, createdAt int64
+		var vis string
+		if err := scan(&id, &vis, &createdAt); err != nil {
+			return err
+		}
+		channels[id] = &channelFacts{public: vis == string(schema.ChannelPublic), createdAt: createdAt}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read channels: %w", err)
+	}
+	grantedAtCreation := map[memberKey]bool{}
+	revoked := map[memberKey]bool{}
+	if err := eachRow(ctx, tx,
+		`SELECT actor, action, subject, detail, created_at FROM audit_events
+		 WHERE action IN ('channel_created', 'channel_settings_changed', 'member_manage_granted', 'member_manage_revoked')
+		 ORDER BY id`, func(scan func(...any) error) error {
+			var actor, action, subject, detail string
+			var at int64
+			if err := scan(&actor, &action, &subject, &detail, &at); err != nil {
+				return err
+			}
+			id, ok := parseChannelSubject(subject)
+			c := channels[id]
+			if !ok || c == nil {
+				return nil
+			}
+			switch action {
+			case AuditChannelCreated:
+				// The first creation row of a channel id is its creation.
+				if !c.seen {
+					c.seen = true
+					c.creator = parsePrincipalActor(actor)
+					c.bornPublic = createdPublic(detail)
+				}
+			case AuditChannelSettingsChanged:
+				if settingsChangedVisibility(detail) {
+					c.visChanged = true
+				}
+			case AuditMemberManageGranted, AuditMemberManageRevoked:
+				p, ok := parsePrincipalDetail(detail)
+				if !ok {
+					return nil
+				}
+				k := memberKey{id, p}
+				if action == AuditMemberManageRevoked {
+					revoked[k] = true
+				} else if at == c.createdAt {
+					grantedAtCreation[k] = true
+				}
+			}
+			return nil
+		}); err != nil {
+		return fmt.Errorf("read the audit trail: %w", err)
+	}
+	for _, c := range channels {
+		c.ownRules = c.public && c.bornPublic && !c.visChanged
+	}
+	type principalFacts struct {
+		createdAt int64
+		inviteID  sql.NullInt64
+	}
+	principals := map[int64]principalFacts{}
+	if err := eachRow(ctx, tx, "SELECT id, created_at, invite_id FROM principals", func(scan func(...any) error) error {
+		var id int64
+		var f principalFacts
+		if err := scan(&id, &f.createdAt, &f.inviteID); err != nil {
+			return err
+		}
+		principals[id] = f
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read principals: %w", err)
+	}
+	inviteMakers := map[int64]int64{}
+	if err := eachRow(ctx, tx, "SELECT id, created_by FROM invites", func(scan func(...any) error) error {
+		var id, by int64
+		if err := scan(&id, &by); err != nil {
+			return err
+		}
+		inviteMakers[id] = by
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read invites: %w", err)
+	}
+	type row struct {
+		key       memberKey
+		addedBy   sql.NullInt64
+		createdAt int64
+		manages   bool
+		via       schema.ChannelMembershipVia
+		ordinary  bool // manages_ordinary
+	}
+	var rows []*row
+	if err := eachRow(ctx, tx, "SELECT channel_id, principal_id, added_by, created_at, manages FROM channel_members ORDER BY channel_id, principal_id",
+		func(scan func(...any) error) error {
+			r := &row{via: schema.ChannelMembershipViaOperatorStanding}
+			var manages int
+			if err := scan(&r.key.channel, &r.key.principal, &r.addedBy, &r.createdAt, &manages); err != nil {
+				return err
+			}
+			r.manages = manages == 1
+			rows = append(rows, r)
+			return nil
+		}); err != nil {
+		return fmt.Errorf("read memberships: %w", err)
+	}
+	// Rule 2 first: the ordinary managers the later rules ask about.
+	managerSince := map[memberKey]int64{}
+	for _, r := range rows {
+		c := channels[r.key.channel]
+		if c == nil || c.creator == 0 || c.creator != r.key.principal ||
+			!r.addedBy.Valid || r.addedBy.Int64 != r.key.principal || r.createdAt != c.createdAt {
+			continue
+		}
+		r.via = schema.ChannelMembershipViaAdded
+		r.ordinary = r.manages && grantedAtCreation[r.key] && !revoked[r.key]
+		if r.ordinary {
+			managerSince[r.key] = r.createdAt
+		}
+	}
+	ordinaryManagerBefore := func(channel, principal, at int64) bool {
+		since, ok := managerSince[memberKey{channel, principal}]
+		return ok && since <= at
+	}
+	for _, r := range rows {
+		if r.via != schema.ChannelMembershipViaOperatorStanding {
+			continue
+		}
+		c := channels[r.key.channel]
+		ownRules := c != nil && c.ownRules
+		switch p, by := principals[r.key.principal], r.addedBy.Int64; {
+		case !r.addedBy.Valid: // rule 3
+		case by == r.key.principal: // rule 4
+			if ownRules {
+				r.via = schema.ChannelMembershipViaSelfJoin
+			}
+		case p.inviteID.Valid && inviteMakers[p.inviteID.Int64] == by && r.createdAt == p.createdAt: // rule 5
+			if ordinaryManagerBefore(r.key.channel, by, r.createdAt) || ownRules {
+				r.via = schema.ChannelMembershipViaInvite
+			}
+		case ordinaryManagerBefore(r.key.channel, by, r.createdAt): // rule 6
+			r.via = schema.ChannelMembershipViaAdded
+		}
+	}
+	counts := map[schema.ChannelMembershipVia]int{}
+	for _, r := range rows {
+		counts[r.via]++
+		if r.via == schema.ChannelMembershipViaOperatorStanding && !r.ordinary {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx,
+			"UPDATE channel_members SET via = ?, manages_ordinary = ? WHERE channel_id = ? AND principal_id = ?",
+			string(r.via), boolInt(r.ordinary), r.key.channel, r.key.principal); err != nil {
+			return fmt.Errorf("record the provenance of %d in channel %d: %w", r.key.principal, r.key.channel, err)
+		}
+	}
+	for id, c := range channels {
+		if !c.ownRules {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE channels SET visibility_ordinary = 1 WHERE id = ?", id); err != nil {
+			return fmt.Errorf("record how channel %d became public: %w", id, err)
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	detail := fmt.Sprintf("added=%d invite=%d self_join=%d operator_standing=%d",
+		counts[schema.ChannelMembershipViaAdded], counts[schema.ChannelMembershipViaInvite],
+		counts[schema.ChannelMembershipViaSelfJoin], counts[schema.ChannelMembershipViaOperatorStanding])
+	return appendAuditEventTx(ctx, tx, systemActor, auditMembershipViaBackfilled, "server", detail, time.Now())
+}
+
+// eachRow runs query and calls fn with each row's Scan.
+func eachRow(ctx context.Context, tx *sql.Tx, query string, fn func(scan func(...any) error) error) error {
+	rows, err := tx.QueryContext(ctx, query)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		if err := fn(rows.Scan); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// parseChannelSubject reads channelSubject's "channel:<id>".
+func parseChannelSubject(subject string) (int64, bool) {
+	rest, ok := strings.CutPrefix(subject, "channel:")
+	if !ok {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(rest, 10, 64)
+	return id, err == nil && id > 0
+}
+
+// parsePrincipalActor reads principalActor's "principal:<id>", 0 for any
+// other actor.
+func parsePrincipalActor(actor string) int64 {
+	rest, ok := strings.CutPrefix(actor, "principal:")
+	if !ok {
+		return 0
+	}
+	id, err := strconv.ParseInt(rest, 10, 64)
+	if err != nil || id <= 0 {
+		return 0
+	}
+	return id
+}
+
+// parsePrincipalDetail reads memberDetail's "principal=<id>", alone.
+func parsePrincipalDetail(detail string) (int64, bool) {
+	rest, ok := strings.CutPrefix(detail, "principal=")
+	if !ok {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(rest, 10, 64)
+	return id, err == nil && id > 0
+}
+
+// createdPublic reports whether a channel_created detail (name=<quoted>
+// then space-separated fields) says the channel was made public. The name is
+// skipped as a quoted string, so no name can read as a field.
+func createdPublic(detail string) bool {
+	rest, ok := strings.CutPrefix(detail, "name=")
+	if !ok {
+		return false
+	}
+	quoted, err := strconv.QuotedPrefix(rest)
+	if err != nil {
+		return false
+	}
+	for _, f := range strings.Fields(rest[len(quoted):]) {
+		if f == "visibility="+string(schema.ChannelPublic) {
+			return true
+		}
+	}
+	return false
+}
+
+// settingsChangedVisibility reports whether a channel_settings_changed
+// detail (space-separated field=old->new) changed the visibility.
+func settingsChangedVisibility(detail string) bool {
+	for _, f := range strings.Fields(detail) {
+		if strings.HasPrefix(f, "visibility=") {
+			return true
+		}
+	}
+	return false
+}

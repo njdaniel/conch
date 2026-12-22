@@ -1563,6 +1563,14 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// agent is a bot before an operator writes its profile. The statements
 	// are in bot_profiles.go.
 	{name: "bot_profiles", stmts: botProfilesMigration},
+	// 79: membership provenance (Permissions V2 B5c, issue #3147, ADR-010
+	// amendment of 2026-12-19, item 3): channel_members.via, how each
+	// membership was made, with manages_ordinary beside it and
+	// channels.visibility_ordinary, the two facts that keep standing from
+	// coming back as an ordinary via. Each column defaults to its
+	// fail-closed value, and the Go step backfills what the database can
+	// show. The statements and the step are in membership_via.go.
+	{name: "membership_via", stmts: membershipViaStatements, step: backfillMembershipVia},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

@@ -1042,12 +1042,19 @@ func addOpenSignupMembershipsTx(ctx context.Context, tx execer, actor string, pi
 // no history bound and no right to decide the channel's approvals (issue
 // #450; the column's default of 1 is for members an operator adds), added
 // by addedBy (an invite's maker; none for open sign-up). It is the place the
-// directory signal (#988, design §13.11 O14) hooks. Callers audit.
+// directory signal (#988, design §13.11 O14) hooks. Callers audit. Each
+// membership is invite when the channel's own rules admit the landing, judged
+// by the maker; a placement by no maker (open sign-up's default channels) is
+// operator_standing (issue #3147, membershipViaTx).
 func addJoinerMembershipsTx(ctx context.Context, tx execer, pid int64, addedBy sql.NullInt64, channels []schema.InviteChannelV1, now time.Time) error {
 	for _, c := range channels {
+		via, err := membershipViaTx(ctx, tx, pathLanding, c.ID, addedBy.Int64)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO channel_members (channel_id, principal_id, added_by, created_at, can_decide) VALUES (?, ?, ?, ?, 0)`,
-			c.ID, pid, addedBy, now.UnixMilli()); err != nil {
+			`INSERT INTO channel_members (channel_id, principal_id, added_by, created_at, can_decide, via) VALUES (?, ?, ?, ?, 0, ?)`,
+			c.ID, pid, addedBy, now.UnixMilli(), string(via)); err != nil {
 			return fmt.Errorf("add member: %w", err)
 		}
 	}
