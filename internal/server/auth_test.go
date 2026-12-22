@@ -130,6 +130,8 @@ const (
 var routePermissions = map[string]schema.Permission{
 	"POST /v0/principals":                                             schema.PermManageMembers,
 	"PUT /v1/principals/{id}/manifest":                                schema.PermManageMembers,
+	"PUT /v1/principals/{id}/bot-profile":                             schema.PermManageMembers,
+	"GET /v1/principals/{id}/bot-profile":                             schema.PermManageMembers,
 	"GET /v1/principals/{id}/credentials":                             schema.PermManageMembers,
 	"DELETE /v1/credentials/{credential_id}":                          schema.PermManageMembers,
 	"POST /v1/principals/{id}/disable":                                schema.PermManageMembers,
@@ -359,6 +361,8 @@ var routeAgentRefusedElsewhere = map[string]routeAgentElsewhere{
 	"PUT /v1/permissions/setup":                                       {refusedByClass, "forbidden"},
 	"PUT /v1/principals/{id}/dm-permission":                           {refusedByClass, "forbidden"},
 	"PUT /v1/principals/{id}/manifest":                                {refusedByClass, "forbidden"},
+	"PUT /v1/principals/{id}/bot-profile":                             {refusedByClass, "forbidden"},
+	"GET /v1/principals/{id}/bot-profile":                             {refusedByClass, "forbidden"},
 	"PUT /v1/principals/{id}/role":                                    {refusedByClass, "forbidden"},
 	"PUT /v1/translation/settings":                                    {refusedByClass, "forbidden"},
 	// By guard: requireDMCredential, on a person's own DMs, calls and
@@ -470,6 +474,8 @@ var routeAgentAllowed = map[string]bool{
 	"GET /v1/password/recovery/instructions":  true,
 	"GET /v1/preview":                         true,
 	"GET /v1/principals/{id}/manifest":        true,
+	"GET /v1/bots/me":                         true,
+	"GET /v1/bots/{id}":                       true,
 	"GET /v1/push/config":                     true,
 	"GET /v1/translation/preferences":         true,
 	"GET /v1/translation/settings":            true,
@@ -731,7 +737,13 @@ var routeExpectations = map[string]routeExpectation{
 	"GET /v2/channels/{channel}/messages/{message_id}/revisions":                           {classAuth, "/v2/channels/general/messages/9999/revisions", "", 404},
 	"PUT /v1/principals/{id}/manifest":                                                     {classPerm, "/v1/principals/1/manifest", `{}`, 400},
 	"GET /v1/principals/{id}/manifest":                                                     {classSelf, "/v1/principals/1/manifest", "", 404},
-	"PUT /v1/principals/{id}/name":                                                         {classSelf, "/v1/principals/1/name", `{}`, 400},
+	// Bot profiles (issue #2925): principal 3 is the fixture's agent, with
+	// no profile; an empty body has no enabled, so it is refused.
+	"PUT /v1/principals/{id}/bot-profile": {classPerm, "/v1/principals/3/bot-profile", `{}`, 400},
+	"GET /v1/principals/{id}/bot-profile": {classPerm, "/v1/principals/3/bot-profile", "", 404},
+	"GET /v1/bots/me":                     {classAuth, "/v1/bots/me", "", 404},
+	"GET /v1/bots/{id}":                   {classAuth, "/v1/bots/3", "", 404},
+	"PUT /v1/principals/{id}/name":        {classSelf, "/v1/principals/1/name", `{}`, 400},
 	// Avatars (issue #2596): the operator (principal 1) asks about its own,
 	// which it has none of: an empty body is not a picture, removing nothing
 	// is a 204, and reading nothing is the one 404.

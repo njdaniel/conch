@@ -41,6 +41,10 @@ const (
 	SessionEndedExpiry = "credential_expired"
 )
 
+// BotSessionClient is the client of every profiled bot's session
+// (server-chatbots.md §2.2(5)): the server's word, not the caller's.
+const BotSessionClient = "conch-bots"
+
 // MaxLiveSessionsPerCredential bounds the sessions per credential that are
 // online or stale; offline and ended ones do not count. The bound is per credential, not per principal: one person on
 // two devices is two credentials with a budget each.
@@ -164,7 +168,10 @@ func (s *Store) OwnedSession(ctx context.Context, id, credentialID int64) (Sessi
 // behind a dead credential. Such a request gets ErrCredentialInvalid.
 //
 // It returns ErrTooManySessions, writing nothing, when the credential already
-// holds MaxLiveSessionsPerCredential sessions that are online or stale.
+// holds MaxLiveSessionsPerCredential sessions that are online or stale, and
+// ErrBotDisabled for a profiled bot whose profile is disabled. A profiled
+// bot's client, runtime, model and host are the server's (BotSessionClient,
+// the profile's adapter and model, no host), whatever p says.
 func (s *Store) CreateSession(ctx context.Context, actor string, p SessionParams, now time.Time) (Session, error) {
 	now = now.Truncate(time.Millisecond)
 	interventions := p.Interventions
@@ -194,6 +201,25 @@ func (s *Store) CreateSession(ctx context.Context, actor string, p SessionParams
 		if owner != p.PrincipalID || revokedAt.Valid || disabled.Valid ||
 			(expiresAt.Valid && expiresAt.Int64 <= credentialNow().UnixMilli()) {
 			return ErrCredentialInvalid
+		}
+		// A profiled bot (issue #2925, server-chatbots.md §2.2(5)): a
+		// disabled one gets no session, decided here under the write lock,
+		// so a registration racing a disable cannot leave a live session
+		// (the disable ends sessions in its own transaction). An enabled
+		// one's roster-visible fields come from the server and its profile,
+		// and whatever the caller said is ignored: a bot's session carries
+		// no free text.
+		switch bot, err := botStatusTx(ctx, tx, p.PrincipalID); {
+		case err != nil:
+			return err
+		case bot.Profiled && !bot.Enabled:
+			return ErrBotDisabled
+		case bot.Profiled:
+			profile, err := botProfileTx(ctx, tx, p.PrincipalID)
+			if err != nil {
+				return err
+			}
+			p.Client, p.Runtime, p.Model, p.Host = BotSessionClient, string(profile.ProviderAdapter), profile.Model, ""
 		}
 		var live int
 		if err := tx.QueryRowContext(ctx,

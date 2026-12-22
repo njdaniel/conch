@@ -535,6 +535,18 @@ func insertChannelWideTx(
 	if err := channelPostingTx(ctx, tx, channelID, authorID, postingOrigin(origin)); err != nil {
 		return 0, err
 	}
+	// A hook never posts as a profiled bot (issue #2925, server-chatbots.md
+	// §2.2(1)). The route refuses one before it reads the body; this is the
+	// second check, under the write lock, so an ingest already in flight
+	// cannot outlive a profile attached meanwhile.
+	if postingOrigin(origin) == PostingWebhook {
+		switch bot, err := botStatusTx(ctx, tx, authorID); {
+		case err != nil:
+			return 0, err
+		case bot.Profiled:
+			return 0, ErrHookBotProfiled
+		}
+	}
 	var payloadSchema, payloadJSON, thread any
 	if payload != nil {
 		payloadSchema = payload.Schema

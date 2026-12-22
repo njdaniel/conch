@@ -169,6 +169,13 @@ func (s *Server) storeAndBroadcastMessage(
 		writeChannelNotFound(w)
 		return store.Message{}, false
 	}
+	if errors.Is(err, store.ErrHookBotProfiled) {
+		// The second check of a hook posting as a profiled bot, in the
+		// insert transaction (issue #2925): nothing was stored, and the
+		// sender is told what an unknown token is told.
+		writeError(w, http.StatusNotFound, "hook_not_found", "hook not found")
+		return store.Message{}, false
+	}
 	if errors.Is(err, store.ErrChannelArchived) {
 		// The store's archived guard (issue #844): nothing was stored.
 		writeError(w, http.StatusConflict, errChannelArchived.Code, errChannelArchived.Message)

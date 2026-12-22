@@ -82,7 +82,9 @@ func (e *ChannelNotFoundError) Error() string {
 // the manifest was newly created.
 //
 // It returns ErrPrincipalNotFound, ErrPrincipalNotAgent, *ChannelNotFoundError,
-// or the request's validation error without writing anything.
+// *BotManifestPolicyError (a profiled bot's manifest breaking the store rules
+// of server-chatbots.md §2.1), or the request's validation error without
+// writing anything.
 func (s *Store) PutAgentManifest(ctx context.Context, actor string, principalID int64, req schema.PutAgentManifestRequestV1) (schema.AgentManifestV1, bool, error) {
 	m, created, _, err := s.PutAgentManifestRevoking(ctx, actor, principalID, req)
 	return m, created, err
@@ -141,6 +143,19 @@ func (s *Store) PutAgentManifestRevoking(ctx context.Context, actor string, prin
 		}
 		if PrincipalKind(kind) != PrincipalAgent {
 			return ErrPrincipalNotAgent
+		}
+		// Joint validation, the other order (issue #2925, server-chatbots.md
+		// §2.1): a profiled bot's manifest is held to the store rules its
+		// profile was written against, so a manifest write cannot loosen
+		// them (a wider limit, a dropped one, another window, a forbidden
+		// capability or grant).
+		switch bot, err := botStatusTx(ctx, tx, principalID); {
+		case err != nil:
+			return err
+		case bot.Profiled:
+			if err := CheckBotManifestPolicy(req.Capabilities, req.Channels, req.RateLimits, req.Permissions, req.Admin); err != nil {
+				return err
+			}
 		}
 		// Granting permissions is an owner's act (issue #1326,
 		// ai-administrators §3.1; ADR-010 D4 as amended): the actor is

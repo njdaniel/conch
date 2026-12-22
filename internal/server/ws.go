@@ -230,6 +230,14 @@ func (s *Server) handleWSVersion(w http.ResponseWriter, r *http.Request, version
 			return
 		}
 	}
+	// And for a bot profile (issue #2925, server-chatbots.md §2.2(3)): a
+	// profile attached or disabled after the route's check but before this
+	// subscription registered would have run dropBotSubscriptions past it.
+	// Checked now, after subscribing, either the drop closes the socket or
+	// this refuses it. Until SB3 every socket kind refuses a profiled bot.
+	if s.botSocketRefused(w, r, principalID) {
+		return
+	}
 	member, err := s.callerIsMember(r, channel.ID)
 	if err != nil {
 		slog.ErrorContext(ctx, "ws: check membership failed", "error", err)

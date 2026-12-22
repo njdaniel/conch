@@ -255,10 +255,30 @@ func (s *Server) newAgentScope(ctx context.Context, identity mcpIdentity, tool s
 		return nil, errForbidden
 	}
 	a.capability = capability
+	if serr := a.botGate(ctx); serr != nil {
+		return nil, serr
+	}
 	if serr := a.loadManifest(ctx); serr != nil {
 		return nil, serr
 	}
 	return a, nil
+}
+
+// botGate is deny-all for a profiled bot on the MCP tools (issue #2925,
+// server-chatbots.md §2.2(1)): until SB3 opens the disposition table, every
+// tool refuses one, with bot_disabled when its profile is disabled and
+// bot_route otherwise, audited. A store failure refuses (fail closed).
+func (a *agentScope) botGate(ctx context.Context) *schema.Error {
+	refusal, err := a.s.botRefusal(ctx, a.identity.principalID, false)
+	if err != nil {
+		slog.ErrorContext(ctx, "authz: read bot status failed", "principal", a.identity.principalID, "error", err)
+		return errInternal
+	}
+	if refusal != nil {
+		a.s.auditAgentDenial(ctx, a.identity.principalID, a.subject, a.capability, 0, refusal.Code)
+		return refusal
+	}
+	return nil
 }
 
 // loadManifest reads the agent's manifest afresh and applies the capability
@@ -293,6 +313,10 @@ func (a *agentScope) refresh(ctx context.Context) *schema.Error {
 	}
 	if !live {
 		return errUnauthenticated
+	}
+	// A profile attached or disabled while the tool waits ends it too.
+	if serr := a.botGate(ctx); serr != nil {
+		return serr
 	}
 	return a.loadManifest(ctx)
 }

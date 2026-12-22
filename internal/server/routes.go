@@ -295,6 +295,16 @@ func (s *Server) routeTable() []route {
 		rt("PUT /v1/principals/{id}/manifest", accessPermission, hf(s.handlePutManifest)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		// Operators, or the agent the manifest belongs to (checked in the handler).
 		rt("GET /v1/principals/{id}/manifest", accessOperatorOrSelf, hf(s.handleGetManifest)).policy(agentsAllowed, breakGlassRefused),
+		// Bot profiles (issue #2925, server-chatbots.md §2.1): written and
+		// read by a holder of manage_members, never deleted (there is no
+		// DELETE route: a bot is disabled). GET /v1/bots/{id} is the public
+		// disclosure, for anyone who shares a channel with the bot; GET
+		// /v1/bots/me is the bot's own, and the one route deny-all leaves
+		// open to it (botAllowedRoutes).
+		rt("PUT /v1/principals/{id}/bot-profile", accessPermission, hf(s.handlePutBotProfile)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
+		rt("GET /v1/principals/{id}/bot-profile", accessPermission, hf(s.handleGetBotProfile)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
+		rt("GET /v1/bots/me", accessAuthenticated, hf(s.handleGetBotsMe)).policy(agentsAllowed, breakGlassRefused),
+		rt("GET /v1/bots/{id}", accessAuthenticated, hf(s.handleGetBot)).policy(agentsAllowed, breakGlassRefused),
 		rt("POST /v1/principals/{id}/credentials", accessPermission, hf(s.handleCreateCredential)).needs(schema.PermActAsMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		rt("GET /v1/principals/{id}/credentials", accessPermission, hf(s.handleListCredentials)).needs(schema.PermManageMembers).policy(agentsManifest, breakGlassRefused),
 		rt("POST /v1/credentials/{credential_id}/rotate", accessPermission, hf(s.handleRotateCredential)).needs(schema.PermActAsMembers).policy(agentsRefusedByClass, breakGlassRefused),
@@ -561,6 +571,7 @@ var recentAuthRoutes = map[string]reauthRule{
 	"PUT /v1/channels/{channel}/members/{principal_id}":            reauthOperators,
 	"PUT /v1/channels/{channel}/nets/{net}/members/{principal_id}": reauthAlways,
 	"PUT /v1/principals/{id}/manifest":                             reauthAlways,
+	"PUT /v1/principals/{id}/bot-profile":                          reauthAlways,
 	"POST /v1/principals/{id}/credentials":                         reauthAlways,
 	"POST /v1/credentials/{credential_id}/rotate":                  reauthAlways,
 	"POST /v1/credentials/{credential_id}/renew":                   reauthAlways,

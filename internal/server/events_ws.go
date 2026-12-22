@@ -731,6 +731,11 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 		writeUnauthenticated(w)
 		return
 	}
+	// The bot profile admission check, after subscribing, as on the message
+	// sockets (issue #2925, server-chatbots.md §2.2(3)).
+	if s.botSocketRefused(w, r, caller.ID) {
+		return
+	}
 	member, err := s.store.IsChannelMember(ctx, channel.ID, caller.ID)
 	if err != nil {
 		slog.ErrorContext(ctx, "events ws: check membership failed", "error", err)
