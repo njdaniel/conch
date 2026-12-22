@@ -1,11 +1,13 @@
-// Application share-sound regression tests (#3178, late streams #3179). The
-// existing portal seam captures the whole headless output; these tests exercise
-// Conch's own sound chooser with named PipeWire applications and a real watcher.
+// Application share-sound regression tests (#3178, late streams #3179, all apps
+// by default #3184). The existing portal seam captures the whole headless
+// output; these tests exercise Conch's own share sound (all apps but the call by
+// default, one app once chosen) with named PipeWire applications and a real
+// watcher. They need PipeWire, a real session and a LiveKit: the voice-e2e job.
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { chromium, expect, test as base, type Browser, type Page } from '@playwright/test';
+import { chromium, expect, test as base, type Browser, type Page, type TestInfo } from '@playwright/test';
 
 import { activateDesktopControl, desktopSignIn, joinBrowserVoice, launchSharer, openPattern, sharedScreen, showVoice, signIn, startServer, stopSharer, voice, voiceStep } from './harness.ts';
 import { keepConnections, patternMoved, patternPixels, recordScreen, saveMedia, screenStats, type Samples } from './watcher.ts';
@@ -94,8 +96,13 @@ const test = base.extend<{ shared: Shared }, { world: Awaited<ReturnType<typeof 
   }, { timeout: 140_000 }],
 });
 
+// The strip names the default scope, all apps but the call (#3184).
+async function expectAllApps(page: Page): Promise<void> {
+  await expect(voice(page).getByText('Sound: all apps except the call', { exact: true }).or(voice(page).getByText(/^Sound: none yet\./))).toBeVisible({ timeout: 20_000 });
+}
+
 // Pick an app through the production share-sound chooser, opening Change first
-// when the helper already auto-selected that app.
+// when it is not open already; this narrows the share to that app.
 async function selectApplication(page: Page, name: string): Promise<void> {
   const controls = voice(page);
   const choice = controls.getByRole('button', { name, exact: true });
@@ -131,8 +138,9 @@ async function startWatching({ desktop, watcher }: Shared): Promise<void> {
     { timeout: 10_000, message: 'the captured pattern moves' }).toBe(true);
 }
 
-test('the chosen application is audible and excludes the other application and returned call tone', async ({ shared }, info) => {
-  test.setTimeout(210_000);
+// Both tests play two applications and send the call's tone back through the
+// sharer's speakers; `narrow` chooses application A first.
+async function twoApplications({ shared, info, narrow }: { shared: Shared; info: TestInfo; narrow: boolean }): Promise<void> {
   const { desktop, watcher } = shared;
   const application = startApplicationTone(applicationName, applicationHz);
   const otherApplication = startApplicationTone(otherApplicationName, otherApplicationHz);
@@ -152,7 +160,8 @@ test('the chosen application is audible and excludes the other application and r
 
     await joinBrowserVoice(watcher, 'Join voice');
     await startWatching(shared);
-    await selectApplication(desktop, applicationName);
+    if (narrow) await selectApplication(desktop, applicationName);
+    else await expectAllApps(desktop);
     const mode = voice(watcher).getByRole('button', { name: 'Open mic', exact: true });
     // Keep the browser mic publication active while returning the received
     // desktop microphone track through the browser's RTP sender.
@@ -183,8 +192,9 @@ test('the chosen application is audible and excludes the other application and r
     expect(Math.min(...windows.map(({ speakers }) => speakers.application)), 'application A remained audible on the speakers').toBeGreaterThan(0.02);
     expect(Math.min(...windows.map(({ speakers }) => speakers.otherApplication)), 'application B remained audible on the speakers').toBeGreaterThan(0.02);
     expect(Math.min(...windows.map(({ speakers }) => speakers.mic)), 'the returned call tone remained audible on the speakers').toBeGreaterThan(0.002);
-    expect(Math.min(...windows.map(({ share }) => share.application)), 'the selected application remains audible; a zero measurement means no share sound').toBeGreaterThan(0.01);
-    expect(Math.max(...windows.map(({ share }) => share.otherApplication)), 'the unselected application is absent from the share').toBeLessThan(0.01);
+    expect(Math.min(...windows.map(({ share }) => share.application)), 'application A remains audible in the share; a zero measurement means no share sound').toBeGreaterThan(0.01);
+    if (narrow) expect(Math.max(...windows.map(({ share }) => share.otherApplication)), 'the unselected application is absent from the narrowed share').toBeLessThan(0.01);
+    else expect(Math.min(...windows.map(({ share }) => share.otherApplication)), 'application B is in the default share (all apps but the call)').toBeGreaterThan(0.01);
     expect(Math.max(...windows.map(({ share }) => share.mic)), 'the returned call tone is absent from the application share (#1999)').toBeLessThan(0.01);
   } finally {
     speakers.stop();
@@ -192,6 +202,16 @@ test('the chosen application is audible and excludes the other application and r
     await Promise.all([application.stop(), otherApplication.stop()]);
     await watcher.keyboard.up('Space');
   }
+}
+
+test('the default share carries two applications but not the returned call tone', async ({ shared }, info) => {
+  test.setTimeout(210_000);
+  await twoApplications({ shared, info, narrow: false });
+});
+
+test('a narrowed share carries the chosen application only, and not the call tone', async ({ shared }, info) => {
+  test.setTimeout(210_000);
+  await twoApplications({ shared, info, narrow: true });
 });
 
 test('the chosen application follows a replacement PipeWire stream', async ({ shared }) => {
@@ -219,5 +239,32 @@ test('the chosen application follows a replacement PipeWire stream', async ({ sh
   } finally {
     speakers.stop();
     await application.stop();
+  }
+});
+
+test('an application that starts after the default share began joins it', async ({ shared }) => {
+  test.setTimeout(180_000);
+  const { desktop, watcher } = shared;
+  const application = startApplicationTone(applicationName, applicationHz);
+  const speakers = monitorSpeakers();
+  let late: ReturnType<typeof startApplicationTone> | undefined;
+  try {
+    await joinBrowserVoice(watcher, 'Watch only');
+    await startWatching(shared);
+    await expectAllApps(desktop);
+    await pairSpeakerSamples(watcher, speakers.tones);
+    await expect.poll(async () =>
+      Math.max(...(await readShareTones(watcher, 600)).map(({ share }) => share.application)),
+    { timeout: 20_000, message: 'the first application is in the default share' }).toBeGreaterThan(0.02);
+    expect(Math.max(...(await readShareTones(watcher, 600)).map(({ share }) => share.otherApplication)), 'the second application has not started').toBeLessThan(0.01);
+
+    late = startApplicationTone(otherApplicationName, otherApplicationHz);
+    await expect.poll(() => speakers.tones().otherApplication, { timeout: 10_000, message: 'the late application plays on the speakers' }).toBeGreaterThan(0.02);
+    await expect.poll(async () =>
+      Math.max(...(await readShareTones(watcher, 600)).map(({ share }) => share.otherApplication)),
+    { timeout: 8_000, message: 'the late application joins the default share within a few seconds (#3184)' }).toBeGreaterThan(0.02);
+  } finally {
+    speakers.stop();
+    await Promise.all([application.stop(), late?.stop()]);
   }
 });

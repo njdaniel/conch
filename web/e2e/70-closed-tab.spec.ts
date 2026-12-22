@@ -141,7 +141,7 @@ test.describe('@voice a closed tab with LiveKit', () => {
         }
         expect(droppedAfter, 'total time from the start of the leave').toBeLessThanOrEqual(leaveWithin);
         // The one who stayed saw nothing wrong.
-        await expect(alice.page.getByRole('region', { name: 'Voice' })).toContainText(/Connected in #/);
+        await expect(alice.page.getByRole('region', { name: 'Voice', exact: true })).toContainText(/Connected · #/);
         await expectClean(vw, alice);
       } finally {
         // Throttle off first (a page that outlived a failure), every person

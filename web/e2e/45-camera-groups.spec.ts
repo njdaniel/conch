@@ -27,7 +27,7 @@ import type { VoicePresenceV1 } from '../src/schema/voice';
 import { closeAll, expect, openChannel, rememberPushToTalk, signIn, test } from './fixtures';
 import { dockerAvailable, startVoiceWorld, watchPage, type Member, type VoiceWorld } from './voice-world';
 
-const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 const callView = (page: Page) => page.getByRole('region', { name: 'Video call' });
 const shareView = (page: Page) => page.getByRole('region', { name: 'Shared screen' });
 
@@ -187,7 +187,7 @@ test.describe('the call view in a small group, with LiveKit', () => {
 
   async function join(p: Someone): Promise<void> {
     await voiceRegion(p.page).getByRole('button', { name: 'Join voice' }).click();
-    await expect(voiceRegion(p.page)).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+    await expect(voiceRegion(p.page)).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
   }
 
   // Waits until the room is these people alone, as conchd's presence says:

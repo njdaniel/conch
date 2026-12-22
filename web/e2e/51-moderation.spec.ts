@@ -179,10 +179,10 @@ test('LiveKit: a manager confirms a voice-only removal with retry, a member cann
     }
     const [mgr, targetPage, plain] = pages;
     if (mgr === undefined || targetPage === undefined || plain === undefined) throw new Error('missing moderation pages');
-    const voice = (page: Page) => page.getByRole('region', { name: 'Voice' });
+    const voice = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
     for (const page of [targetPage, plain]) {
       await voice(page).getByRole('button', { name: 'Join voice' }).click();
-      await expect(voice(page)).toContainText(`Connected in #${vw.channel}`, { timeout: 30_000 });
+      await expect(voice(page)).toContainText(`Connected · #${vw.channel}`, { timeout: 30_000 });
     }
     await expect(voice(plain).getByRole('button', { name: /Remove .* from voice/ })).toHaveCount(0);
     expect((await vw.api(member.token, 'DELETE', `/v1/channels/${vw.channel}/voice/participants/${String(target.id)}`)).status).toBe(403);
@@ -197,19 +197,19 @@ test('LiveKit: a manager confirms a voice-only removal with retry, a member cann
     await expect(voice(mgr)).toContainText('They can rejoin; chat access is unchanged.');
     await voice(mgr).getByRole('button', { name: 'Remove from voice', exact: true }).click();
     await expect(voice(mgr)).toContainText('Voice removal was incomplete.');
-    await expect(voice(targetPage)).toContainText(`Connected in #${vw.channel}`);
+    await expect(voice(targetPage)).toContainText(`Connected · #${vw.channel}`);
     await voice(mgr).getByRole('button', { name: 'Retry' }).click();
     await expect(voice(mgr)).toContainText('Removed or already absent/removed.');
     // The target is out of voice and told so (the presence socket closed 1008 `voice_removed`,
     // issue #1409): no rejoin by itself, never "channel gone", and Join voice is theirs to press.
     await expect(voice(targetPage)).toContainText('You were removed from voice', { timeout: 30_000 });
-    await expect(voice(targetPage)).not.toContainText(`Connected in #${vw.channel}`);
+    await expect(voice(targetPage)).not.toContainText(`Connected · #${vw.channel}`);
     const rejoin = voice(targetPage).getByRole('button', { name: 'Join voice' });
     await expect(rejoin).toBeEnabled();
-    await expect(voice(plain)).toContainText(`Connected in #${vw.channel}`);
+    await expect(voice(plain)).toContainText(`Connected · #${vw.channel}`);
     // A deliberate rejoin works at once.
     await rejoin.click();
-    await expect(voice(targetPage)).toContainText(`Connected in #${vw.channel}`, { timeout: 30_000 });
+    await expect(voice(targetPage)).toContainText(`Connected · #${vw.channel}`, { timeout: 30_000 });
     await expect(voice(targetPage)).not.toContainText('You were removed from voice');
     // Voice removal leaves chat access unchanged: the target is still a member who can read and post.
     expect((await vw.api(target.token, 'GET', `/v2/channels/${vw.channel}/messages`)).status).toBe(200);

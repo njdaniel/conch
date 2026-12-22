@@ -531,10 +531,11 @@ export async function start(): Promise<void> {
   // negotiation skips v3 and uses v5 for the microphone participant SID, and
   // share sound has no service, view or IPC handler. Neither the renderer nor
   // a profile can change the switch. On is
-  // not the whole computer: a window share carries one selected application's
-  // sound, and nothing until one is matched or chosen (issue #2557). With an
-  // untitled portal pick the fallback (the only app playing, or the remembered
-  // one) can be a different app from the shared window's.
+  // every application's sound except the call clients' and Conch's own
+  // (issue #3184, linux-share-audio.md §19.13; it replaces #2557's one-app
+  // default), whatever was picked: a window share carries other apps' sound
+  // too. The person can narrow it to one application from the strip, and the
+  // profile remembers that app for the next share until "All apps" widens it.
   const shareAudio = linuxShareAudioEnabled(process.env, process.platform);
   if (shareAudio) log('conch-desktop: the Linux screen share offers its sound (CONCH_LINUX_SHARE_AUDIO=0 turns it off)', { ring: true });
   // Set once Lifecycle exists (below); voice and the companion read it.
@@ -680,15 +681,16 @@ export async function start(): Promise<void> {
       // The application the person last chose (#2557), by its key only.
       rememberedApp: () => profiles.shareSoundApp(),
       rememberApp: (key) => profiles.setShareSoundApp(key),
+      forgetApp: () => profiles.clearShareSoundApp(),
       // The name this app's own audio streams carry, from the app's identity.
       applicationName: registeredApplicationName(app.name),
       log,
     });
     sound = made;
     // A granted capture is the share's, in the document the gate shows now;
-    // the source's name is for the sound's match to an application (#2557).
-    captureGranted = (source) => {
-      made.captureGranted(live.gate.generation, source.name);
+    // the source's name no longer picks the sound (#3184), so it is not passed.
+    captureGranted = () => {
+      made.captureGranted(live.gate.generation);
     };
     voice.attachShareSound(made);
   }

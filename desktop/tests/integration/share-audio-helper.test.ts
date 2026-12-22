@@ -7,12 +7,15 @@
 // tone:440,660 "synthetic-1") playing tones, so the test needs no microphone,
 // no PipeWire and no display.
 //
-// Under v5 a share's sound is the picked window's application, and the pick
-// here gives no title (as the Wayland portal's gives none): with one
-// application playing the helper takes it (Nick, 2026-12-06); with two it
-// says no_match, lists them, and captures nothing until the application the
-// profile remembers is preselected or the person chooses an application, or
-// the whole computer, which is never chosen for them.
+// Under v5 a share's sound is, by default, every eligible application's but
+// the call's and Conch's own (issue #3184, linux-share-audio.md §19.13; it
+// replaces #2557's one-app default): the system_excluding_call scope, whatever
+// the pick was (here it gives no title, as the Wayland portal's gives none).
+// The person narrows it to one application from the helper's list (a stop,
+// the application consent, then the command), and widens it again with all
+// apps (a stop, the system consent, then the command), which forgets the
+// application the profile remembers; a remembered application narrows the
+// share from its start, with a single application consent.
 //
 // Two parts:
 //  - the negotiation, which needs only the helper and a refusing endpoint
@@ -164,8 +167,8 @@ const DOC = 5;
 const whoami = readFixture<{ id: number }>('whoami-response-v1.json');
 const sessionTemplate = readFixture<VoiceSessionResponseV1>('voice-session-response-v1-companion.json');
 const companionTemplate = readFixture<VoiceCompanionResponseV1>('voice-companion-response-v1.json');
-// The consent bodies main sends: the application scope for the picked
-// window or a chosen application, everything but the call only when chosen.
+// The consent bodies main sends: everything but the call by default (#3184),
+// the application scope for an application chosen now or remembered.
 const systemConsent = readFixture<VoiceCompanionAudioRequestV1>('voice-companion-audio-request-v1-person.json');
 const applicationConsent = { ...readFixture<VoiceCompanionAudioRequestV1>('voice-companion-audio-request-v1.json'), publisher: 'person' };
 const refusal = readFixture('error.json');
@@ -285,6 +288,8 @@ interface Rig {
   readonly conchd: Conchd;
   readonly events: Events;
   readonly logs: string[];
+  // The profile's remembered application, as main's ShareSound keeps and forgets it.
+  readonly prefs: { app: string | null; readonly remembers: string[]; forgets: number };
   plain(): NativeVoiceView;
   close(): Promise<void>;
 }
@@ -297,6 +302,7 @@ interface Rig {
 // things.
 async function rig(s: Scratch, env: NodeJS.ProcessEnv, livekit: string, tones = 'tone:440', remembered: string | null = null): Promise<Rig> {
   const logs: string[] = [];
+  const prefs: Rig['prefs'] = { app: remembered, remembers: [], forgets: 0 };
   const switchOn = linuxShareAudioEnabled(env, 'linux');
   let current: () => NativeVoiceView = () => ({ status: 'idle', generation: 0, channel: null, retryable: false });
   const conchd = await stubConchd(() => current().helper?.shareAudio?.state ?? 'none');
@@ -362,8 +368,17 @@ async function rig(s: Scratch, env: NodeJS.ProcessEnv, livekit: string, tones = 
       companion,
       choice: () => 'system_excluding_call',
       setChoice: () => Promise.resolve(true),
-      rememberedApp: () => remembered,
-      rememberApp: () => Promise.resolve(true),
+      rememberedApp: () => prefs.app,
+      rememberApp: (key) => {
+        prefs.app = key;
+        prefs.remembers.push(key);
+        return Promise.resolve(true);
+      },
+      forgetApp: () => {
+        prefs.app = null;
+        prefs.forgets++;
+        return Promise.resolve(true);
+      },
       applicationName: registeredApplicationName('Conch'),
       log: (line) => logs.push(line),
     });
@@ -378,6 +393,7 @@ async function rig(s: Scratch, env: NodeJS.ProcessEnv, livekit: string, tones = 
     conchd,
     events,
     logs,
+    prefs,
     plain: () => voice.plain(),
     close: async () => {
       try {
@@ -503,7 +519,8 @@ describe.runIf(have && lkReason === null)('the share sound with the real conch-v
     r.events.length = 0;
   }
 
-  // Starts the share's sound for the untitled pick: the application consent,
+  // Starts the share's sound for the untitled pick: the consent (the system
+  // scope by default, the application scope for a remembered application),
   // then the command.
   async function start(): Promise<Awaited<ReturnType<ShareSound['start']>> | undefined> {
     const started = await r.sound?.start(DOC);
@@ -517,35 +534,47 @@ describe.runIf(have && lkReason === null)('the share sound with the real conch-v
     expect(helper()?.shareAudio).toMatchObject({ state: 'on', selection: 'app', app, sources: 1 });
   }
 
-  it('the consent comes before the capture command, an untitled pick with one application playing shares that one, the track is on the server; the mute is the share sound mute; the end is stop, then DELETE, and the track is gone', async () => {
+  // The helper captures every eligible application, `sources` of them, and says so.
+  async function capturingAll(sources: number, what: string): Promise<void> {
+    await until(() => helper()?.shareAudio?.selection === 'system' && helper()?.shareAudio?.sources === sources, 15_000, what);
+    expect(helper()?.shareAudio).toMatchObject({ state: 'on', selection: 'system', sources });
+    expect(helper()?.shareAudio?.app).toBeUndefined();
+  }
+
+  // The order of a change of scope: the capture stops, the new consent is
+  // recorded, then the command.
+  const scopeChange = (): string[] => r.events.filter((e) => e === 'helper capture off' || e === 'http PUT audio recorded' || e === 'helper capture on');
+
+  it('the consent comes before the capture command, an untitled pick shares all apps but the call by default, the track is on the server; the mute is the share sound mute; the end is stop, then DELETE, and the track is gone', async () => {
     await live();
     expect(await serverSources()).not.toContain('SCREEN_SHARE_AUDIO');
     expect(audio()).toBe('off');
 
     // 2. start order: PUT first, with the one body main builds (the
-    // application scope: the picked window's application, never the whole
-    // computer); the helper was still off when the PUT reached conchd; only
-    // then the command.
+    // system_excluding_call scope, the default of #3184: no window and no
+    // application names it); the helper was still off when the PUT reached
+    // conchd; only then the command.
     const started = await start();
-    expect(r.conchd.consents).toEqual([applicationConsent]);
+    expect(r.conchd.consents).toEqual([systemConsent]);
     expect(r.conchd.helperAt.get('PUT')).toBe('off');
     const order = r.events.filter((e) => e === 'http PUT audio recorded' || e === 'helper capture on');
     expect(order).toEqual(['http PUT audio recorded', 'helper capture on']);
 
-    // Nothing named the window, and one application plays: the helper takes
-    // it, within the application scope consented; no second consent, no
-    // second command. The helper's state is what the desktop reports: on,
-    // from the tone, with the source counted, and it is the helper's word,
-    // not main's.
-    await capturing('synthetic-0', 'the helper to take the lone application');
+    // One application plays: the helper carries it, within the system scope
+    // consented, and the helper's own playback (the synthetic Conch stream)
+    // is not counted; no second consent, no second command. The helper's
+    // state is what the desktop reports: on, from the tone, with the source
+    // counted, and it is the helper's word, not main's.
+    await capturingAll(1, 'the helper to carry all apps but the call');
     expect(helper()?.shareAudio?.apps).toEqual(['synthetic-0']);
-    expect(r.conchd.consents).toEqual([applicationConsent]);
+    expect(r.conchd.consents).toEqual([systemConsent]);
     expect(r.events.filter((e) => e === 'helper capture on')).toHaveLength(1);
     expect(helper()?.shareAudio).toMatchObject({ state: 'on', muted: false });
     // v5, as v4, carries no per-stream list (share_audio_streams is v3's):
-    // the capture is the selection, one application, and its one source.
+    // the capture is the selection, every eligible application, one source here.
     expect(helper()?.shareAudio?.streams).toBeUndefined();
-    expect(helper()?.shareAudio).toMatchObject({ selection: 'app', app: 'synthetic-0', sources: 1 });
+    // Nothing was chosen: nothing was remembered or forgotten.
+    expect(r.prefs).toEqual({ app: null, remembers: [], forgets: 0 });
     expect(r.voice.state().shareSound).toEqual({ choice: 'system_excluding_call' });
 
     // The track is on the real server.
@@ -589,36 +618,51 @@ describe.runIf(have && lkReason === null)('the share sound with the real conch-v
     expect(JSON.stringify(r.logs)).not.toContain(FAKE_TOKEN);
   }, 90_000);
 
-  it('the whole computer only by the person’s choice: the capture stops, the wider consent is recorded, then the command; and the share ending stops the sound and withdraws, in that order, with no token from the page', async () => {
+  it('the default counts every eligible app; narrowing to one app is stop, application consent, then command; widening back is stop, system consent, then command; the share ending stops and withdraws, with no token from the page', async () => {
     await live('tone:440,660');
     await start();
-    // Two applications playing and none remembered: nothing is decided, and
-    // nothing captured, until the person chooses.
-    await until(() => helper()?.shareAudio?.selection === 'no_match' && (helper()?.shareAudio?.apps ?? []).length === 2, 15_000, 'the helper to list both applications');
-    expect(helper()?.shareAudio).toMatchObject({ state: 'on', sources: 0, apps: ['synthetic-0', 'synthetic-1'] });
+    // Two applications playing and none remembered: both are carried from
+    // the start, under the one system consent; the helper's own playback
+    // (the synthetic Conch stream) is never counted.
+    expect(r.conchd.consents).toEqual([systemConsent]);
+    await capturingAll(2, 'the helper to carry both applications');
+    expect(helper()?.shareAudio?.apps).toEqual(['synthetic-0', 'synthetic-1']);
+
+    // Narrowing: the wider capture stops first, then the application consent,
+    // then the command; the wider capture never runs under the narrower one.
+    r.events.length = 0;
+    expect(await r.sound?.source({ kind: 'app', name: 'synthetic-1' }, DOC)).toEqual({ ok: true });
+    expect(r.conchd.consents).toEqual([systemConsent, applicationConsent]);
+    expect(scopeChange()).toEqual(['helper capture off', 'http PUT audio recorded', 'helper capture on']);
+    await capturing('synthetic-1', 'the helper to narrow the share to the chosen application');
+    expect(r.prefs).toEqual({ app: 'synthetic1', remembers: ['synthetic1'], forgets: 0 });
+
+    // Widening back: stop, then the system consent, then the command; the
+    // remembered application is forgotten, so the next share starts wide.
     r.events.length = 0;
     expect(await r.sound?.source({ kind: 'system' }, DOC)).toEqual({ ok: true });
-    // A wider scope: the narrower capture stops first, then the new consent,
-    // then the command; the wider capture never runs under the narrower one.
-    expect(r.conchd.consents).toEqual([applicationConsent, systemConsent]);
-    const widened = r.events.filter((e) => e === 'helper capture off' || e === 'http PUT audio recorded' || e === 'helper capture on');
-    expect(widened).toEqual(['helper capture off', 'http PUT audio recorded', 'helper capture on']);
-    await until(() => helper()?.shareAudio?.selection === 'system' && (helper()?.shareAudio?.sources ?? 0) > 0, 15_000, 'the helper to capture everything but the call');
-    // Both applications; the helper's own playback (the synthetic Conch
-    // stream) is never counted.
-    expect(helper()?.shareAudio?.sources).toBe(2);
+    expect(r.conchd.consents).toEqual([systemConsent, applicationConsent, systemConsent]);
+    expect(scopeChange()).toEqual(['helper capture off', 'http PUT audio recorded', 'helper capture on']);
+    await capturingAll(2, 'the helper to carry both applications again');
+    expect(r.prefs).toEqual({ app: null, remembers: ['synthetic1'], forgets: 1 });
+
     r.events.length = 0;
     expect(await r.sound?.shareEnded(DOC)).toBe(true);
     expect(r.events.filter((e) => e.startsWith('helper capture off') || e === 'http DELETE audio')).toEqual(['helper capture off', 'helper capture off: {"ok":true}', 'http DELETE audio']);
     expect(audio()).toBe('off');
   }, 60_000);
 
-  it('the remembered application is preselected among two in the consented scope; leaving voice with the sound on stops it and withdraws before the helper is told to leave', async () => {
+  it('a remembered application narrows the share from its start, among two, with a single application consent; leaving voice with the sound on stops it and withdraws before the helper is told to leave', async () => {
     await live('tone:440,660', 'synthetic1');
     await start();
-    await capturing('synthetic-1', 'the remembered application to be preselected');
+    await capturing('synthetic-1', 'the remembered application to narrow the share');
+    // One consent, the application scope's, and one command: never the
+    // system scope first.
     expect(r.conchd.consents).toEqual([applicationConsent]);
+    expect(r.events.filter((e) => e === 'helper capture on')).toHaveLength(1);
     expect(r.events).not.toContain('helper capture off');
+    // Using the remembered application is no new choice.
+    expect(r.prefs).toEqual({ app: 'synthetic1', remembers: [], forgets: 0 });
     r.events.length = 0;
     await r.voice.leave();
     const stop = r.events.indexOf('helper capture off');

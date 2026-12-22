@@ -33,7 +33,7 @@ const firstPressBound = 200 + 1500 + 1000;
 // inside a pass have no deadline of their own: the margin covers them too.
 const rosterBound = 2 * (2000 + 1500 + 2000);
 
-const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 
 test('P3-F9c voice is not set up on a server without LiveKit, and the page asks for no microphone', async ({ meet, world }) => {
   const { page } = await meet();
@@ -124,7 +124,7 @@ test.describe('with LiveKit', () => {
         await expect(talk).toBeInViewport({ ratio: 1 });
         await expect(key).toHaveText('`');
         await expect(key).toBeVisible();
-        await expect(voice.locator('.voice-phase')).toHaveText(`Connected in #${vw.channel}`);
+        await expect(voice.locator('.voice-phase')).toHaveText(`Connected · #${vw.channel}`);
         await expect(warning).toBeInViewport({ ratio: 1 });
         await expect(dismiss).toBeInViewport({ ratio: 1 });
         const warningRow = await voice.locator('.talk-focus-warning').boundingBox();
@@ -498,13 +498,13 @@ test.describe('with LiveKit', () => {
       expect(sessions).toHaveLength(0);
       await second.dblclick();
       await expect(conversation(a.page).getByRole('heading', { name: other, exact: true })).toBeVisible();
-      await expect(voice).toContainText(`Connected in #${other}`, { timeout: 30_000 });
+      await expect(voice).toContainText(`Connected · #${other}`, { timeout: 30_000 });
       expect(sessions).toEqual([`/v1/channels/${other}/voice/session`]);
 
       await second.dblclick();
       await first.dblclick();
       await expect(conversation(a.page).getByRole('heading', { name: vw.channel, exact: true })).toBeVisible();
-      await expect(voice).toContainText(`Connected in #${other}`);
+      await expect(voice).toContainText(`Connected · #${other}`);
       expect(sessions).toHaveLength(1);
       await voice.getByRole('button', { name: 'Leave voice' }).click();
       await expect(voice.getByRole('button', { name: 'Join voice in #voice-room' })).toBeEnabled();
@@ -522,7 +522,7 @@ test.describe('with LiveKit', () => {
       await expect(voiceRegion(a.page).getByRole('button', { name: 'Watch only in #voice-room', exact: true })).toBeEnabled();
       await voiceRegion(a.page).getByRole('button', { name: 'Join voice' }).click();
       await voiceRegion(b.page).getByRole('button', { name: 'Join voice' }).click();
-      for (const p of [a, b]) await expect(voiceRegion(p.page)).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+      for (const p of [a, b]) await expect(voiceRegion(p.page)).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
       // This test is of push to talk; a browser that never chose joins in the
       // open microphone (issue #1244), so it chooses.
       for (const p of [a, b]) await chooseMicrophone(voiceRegion(p.page), 'push to talk');
@@ -616,7 +616,7 @@ test.describe('with LiveKit', () => {
       };
 
       await voice.getByRole('button', { name: 'Join voice' }).click();
-      await expect(voice).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+      await expect(voice).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
       await chooseMicrophone(voice, 'push to talk');
 
       // The talk key is a keyboard key: both side buttons navigate.
@@ -662,7 +662,7 @@ test.describe('with LiveKit', () => {
       const voice = voiceRegion(p.page);
       const actor = `principal:${String(eli.id)}`;
       await voice.getByRole('button', { name: 'Join voice' }).click();
-      await expect(voice).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+      await expect(voice).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
       await chooseMicrophone(voice, 'push to talk');
       await expect.poll(async () => (await vw.audit()).some((e) => e.actor === actor && e.action === 'voice_joined'), { timeout: 15_000 }).toBe(true);
       const transmits = async () => (await vw.audit()).filter((e) => e.actor === actor && e.action.startsWith('voice_transmit')).map((e) => e.action);
@@ -711,7 +711,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       const voice = voiceRegion(c.page);
       const actor = `principal:${String(vw.carol.id)}`;
       await voice.getByRole('button', { name: 'Join voice' }).click();
-      await expect(voice).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+      await expect(voice).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
       await chooseMicrophone(voice, 'push to talk');
       await expect.poll(async () => (await vw.audit()).some((e) => e.actor === actor && e.action === 'voice_joined'), { timeout: 15_000 }).toBe(true);
       const rows = async () => (await vw.audit()).filter((e) => e.actor === actor && e.action.startsWith('voice_transmit'));
@@ -769,7 +769,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       const voice = voiceRegion(b.page);
       const actor = `principal:${String(vw.bob.id)}`;
       await voice.getByRole('button', { name: 'Join voice' }).click();
-      await expect(voice).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+      await expect(voice).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
       // Chosen once, here: the choice is the browser's, so each rejoin after a
       // reload below is in push to talk without choosing again (issue #1244).
       await chooseMicrophone(voice, 'push to talk');
@@ -780,7 +780,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
         await b.page.reload();
         await channelButton(b.page, vw.channel).click();
         await voice.getByRole('button', { name: 'Join voice' }).click();
-        await expect(voice).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+        await expect(voice).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
         await b.page.getByRole('heading', { name: 'Conch' }).click();
         await b.page.keyboard.down('Backquote');
         await expect(voice.locator('.voice-tx')).toHaveText(sendingText);
@@ -929,7 +929,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       await expect(join).toBeEnabled();
       await tabTo(join);
       await page.keyboard.press('Enter');
-      await expect(voice).toContainText('Connected in #voice-room', { timeout: 30_000 });
+      await expect(voice).toContainText('Connected · #voice-room', { timeout: 30_000 });
       // This browser chose push to talk before it joined (issue #1244). The
       // switch is worked from the keyboard too: Space goes to the open
       // microphone, and Space again back to push to talk.
@@ -992,7 +992,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       // Escape is not a way out of voice (UX-21).
       await page.keyboard.press('Escape');
       await new Promise((r) => setTimeout(r, 500));
-      await expect(voice).toContainText('Connected in #voice-room');
+      await expect(voice).toContainText('Connected · #voice-room');
 
       const leave = voice.getByRole('button', { name: 'Leave voice' });
       await tabTo(leave);
@@ -1012,16 +1012,15 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
     const others = [await person(browser, 'bob'), await person(browser, 'carol')];
     for (const o of others) {
       await voiceRegion(o.page).getByRole('button', { name: 'Join voice' }).click();
-      await expect(voiceRegion(o.page)).toContainText('Connected in #voice-room', { timeout: 30_000 });
+      await expect(voiceRegion(o.page)).toContainText('Connected · #voice-room', { timeout: 30_000 });
       await chooseMicrophone(voiceRegion(o.page), 'push to talk');
     }
     return others;
   }
 
-  // Issue #600: in a test of its own, the strip's notes before a share are
-  // one line on a desktop, the talk key and the line about sharing side by
-  // side; More about sharing opens Voice options at the full notes.
-  test('on a desktop the notes before a share are one line, and the full notes are one press away', async ({ browser }) => {
+  // Issue #600: in a test of its own, About talking's notes before a share are
+  // measured in Voice options; More about sharing moves to the full notes.
+  test('on a desktop the About talking notes fit Voice options, and the full notes are one press away', async ({ browser }) => {
     const others = await twoInVoice(browser);
     try {
       for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 720 }]) {
@@ -1030,17 +1029,17 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
         try {
           const voice = voiceRegion(a.page);
           await voice.getByRole('button', { name: 'Join voice' }).click();
-          await expect(voice).toContainText('Connected in #voice-room', { timeout: 30_000 });
+          await expect(voice).toContainText('Connected · #voice-room', { timeout: 30_000 });
           await chooseMicrophone(voice, 'push to talk');
           await expect(voice.getByRole('list', { name: 'In voice' }).getByRole('listitem')).toHaveCount(3, { timeout: 15_000 });
           const more = voice.getByRole('button', { name: 'More about sharing' });
-          // The talk key and sharing notes are behind About talking and
-          // sharing, closed to begin with (issue #2198, UI-talk-6).
-          await expect(more, `${size}: the notes are closed to begin with`).toBeHidden();
+          // The talk key and sharing notes are behind About talking in Voice
+          // options, closed to begin with (issue #3185).
+          await expect(more, `${size}: Voice options is closed to begin with`).toBeHidden();
           await expect(voice.getByRole('button', { name: 'Hold to talk' })).toHaveAccessibleDescription(/^Talk key: .* It works only while this tab has focus/);
-          await voice.getByRole('button', { name: 'About talking and sharing' }).click();
-          await expect(more, `${size}: the line about sharing shows once About talking and sharing is open`).toBeVisible();
-          await expect(voice.locator('.voice-notes .talk-key-note')).toContainText(/^Talk key: .* It works only while this tab has focus/);
+          await voice.getByRole('button', { name: 'Voice options' }).click();
+          await expect(more, `${size}: the line about sharing shows once About talking is open`).toBeVisible();
+          await expect(voice.locator('#voice-about-talking .talk-key-note')).toContainText(/^Talk key: .* It works only while this tab has focus/);
           // The line about sharing is one line (the issue's criterion). The
           // talk-key note beside it may wrap to a line of its own where fonts
           // are wider (CI), so the whole block is held to two lines.
@@ -1104,7 +1103,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       await showView(a.page, 'Voice');
       await expectFits(a.page, `${size}: the Voice view before joining`);
       await voice.getByRole('button', { name: 'Join voice' }).tap();
-      await expect(voice).toContainText('Connected in', { timeout: 30_000 });
+      await expect(voice).toContainText('Connected · #', { timeout: 30_000 });
       // The open microphone is the default (issue #1244); this phone is of
       // push to talk first, so it taps the switch.
       await chooseMicrophone(voice, 'push to talk', 'tap');
@@ -1356,13 +1355,13 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
         armed = true;
         await press(join);
         await expect.poll(() => holding, { message: `${size}: presence lists this connection of alice's while it connects`, timeout: 30_000 }).toBe(true);
-        await expect(voice).not.toContainText('Connected in #voice-room');
+        await expect(voice).not.toContainText('Connected · #voice-room');
         await a.page.evaluate(() => {
           const w = window as unknown as { conchMicGate?: Promise<void>; conchMicOpen?: () => void };
           w.conchMicGate = undefined;
           w.conchMicOpen?.();
         });
-        await expect(voice).toContainText('Connected in #voice-room', { timeout: 30_000 });
+        await expect(voice).toContainText('Connected · #voice-room', { timeout: 30_000 });
         // On the voice channel, its name is text: there is nowhere to go.
         await expect(voice.getByRole('button', { name: '#voice-room', exact: true })).toHaveCount(0);
         expect(sessions, `${size}: one voice session for the join`).toBe(1);
@@ -1378,7 +1377,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
         if (phone) await press(voice.getByRole('button', { name: 'In voice in #voice-room', exact: true }));
         const back = voice.getByRole('button', { name: '#voice-room', exact: true });
         await expect(back).toBeVisible();
-        await expect(voice).toContainText('Connected in #voice-room');
+        await expect(voice).toContainText('Connected · #voice-room');
 
         await press(back);
         if (phone) await showView(a.page, 'Channels');
@@ -1402,7 +1401,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
         await expect(conversation(a.page).getByRole('heading', { name: vw.channel })).toBeVisible();
         // Still the same connection: connected all along, and no new session.
         if (phone) await showView(a.page, 'Voice');
-        await expect(voice).toContainText('Connected in #voice-room');
+        await expect(voice).toContainText('Connected · #voice-room');
         await expect(voice).not.toContainText('Reconnecting');
         await expect(back).toHaveCount(0);
         await expect(voice.getByRole('list', { name: 'In voice' })).toContainText(a.member.name);
@@ -1490,7 +1489,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       const opened = sockets.length;
 
       await alice.getByRole('button', { name: 'Join voice' }).click();
-      await expect(alice).toContainText('Connected in #voice-room', { timeout: 30_000 });
+      await expect(alice).toContainText('Connected · #voice-room', { timeout: 30_000 });
       await expect(listed).toHaveCount(1, { timeout: rosterBound });
       await expect(bob).toContainText('Not in voice');
 
@@ -1596,7 +1595,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       const bob = voiceRegion(b.page);
       await alice.getByRole('button', { name: 'Join voice' }).click();
       await bob.getByRole('button', { name: 'Join voice' }).click();
-      for (const v of [alice, bob]) await expect(v).toContainText('Connected in #voice-room', { timeout: 30_000 });
+      for (const v of [alice, bob]) await expect(v).toContainText('Connected · #voice-room', { timeout: 30_000 });
 
       await channelButton(a.page, other).click();
       await expect(conversation(a.page).getByRole('heading', { name: other })).toBeVisible();
@@ -1709,7 +1708,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       }
 
       await voiceRegion(k.page).getByRole('button', { name: 'Join voice' }).click();
-      await expect(voiceRegion(k.page)).toContainText(`Connected in #${room}`, { timeout: 30_000 });
+      await expect(voiceRegion(k.page)).toContainText(`Connected · #${room}`, { timeout: 30_000 });
       for (const r of [lee, max]) {
         // The count is beside the channel's button, which keeps its name.
         await expect(mark(r.page)).toHaveAccessibleName('1 in voice', { timeout: 3000 });
@@ -1808,7 +1807,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
           await channelButton(page, vw.channel).click();
           const voice = voiceRegion(page);
           await voice.getByRole('button', { name: 'Join voice' }).click();
-          await expect(voice).toContainText('Connected in #voice-room', { timeout: 30_000 });
+          await expect(voice).toContainText('Connected · #voice-room', { timeout: 30_000 });
           await chooseMicrophone(voice, 'push to talk');
           return { page, voice };
         }),
@@ -1854,13 +1853,13 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
     const a = await person(browser, talker, undefined, undefined, 'unchosen');
     try {
       await voiceRegion(b.page).getByRole('button', { name: 'Join voice' }).click();
-      await expect(voiceRegion(b.page)).toContainText('Connected in #voice-room', { timeout: 30_000 });
+      await expect(voiceRegion(b.page)).toContainText('Connected · #voice-room', { timeout: 30_000 });
       await chooseMicrophone(voiceRegion(b.page), 'push to talk');
 
       const voice = voiceRegion(a.page);
       const toggle = voice.getByRole('button', { name: 'Open mic', exact: true });
       await voice.getByRole('button', { name: 'Join voice' }).click();
-      await expect(voice).toContainText('Connected in #voice-room', { timeout: 30_000 });
+      await expect(voice).toContainText('Connected · #voice-room', { timeout: 30_000 });
       await expect(toggle).toHaveAttribute('aria-pressed', 'true');
       await expect(voice.getByRole('meter', { name: 'Microphone level' })).toBeVisible();
       await expect(voice.getByRole('button', { name: 'Hold to talk' })).toHaveCount(0);
@@ -1877,13 +1876,13 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       await a.page.reload();
       await channelButton(a.page, vw.channel).click();
       await voice.getByRole('button', { name: 'Join voice' }).click();
-      await expect(voice).toContainText('Connected in #voice-room', { timeout: 30_000 });
+      await expect(voice).toContainText('Connected · #voice-room', { timeout: 30_000 });
       await expect(toggle).toHaveAttribute('aria-pressed', 'false');
       await expect(voice.getByRole('button', { name: 'Hold to talk' })).toBeVisible();
       await voice.getByRole('button', { name: 'Leave voice' }).click();
       await expect(voice).toContainText('Not in voice', { timeout: 10_000 });
       await voice.getByRole('button', { name: 'Join voice' }).click();
-      await expect(voice).toContainText('Connected in #voice-room', { timeout: 30_000 });
+      await expect(voice).toContainText('Connected · #voice-room', { timeout: 30_000 });
       await expect(toggle).toHaveAttribute('aria-pressed', 'false');
 
       // And so does the choice back, in Voice options too.
@@ -1892,7 +1891,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       await a.page.reload();
       await channelButton(a.page, vw.channel).click();
       await voice.getByRole('button', { name: 'Join voice' }).click();
-      await expect(voice).toContainText('Connected in #voice-room', { timeout: 30_000 });
+      await expect(voice).toContainText('Connected · #voice-room', { timeout: 30_000 });
       await expect(toggle).toHaveAttribute('aria-pressed', 'true');
       await voice.getByRole('button', { name: 'Voice options' }).click();
       await expect(voice.getByLabel('Open microphone')).toBeChecked();
@@ -1929,7 +1928,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
     try {
       const voice = voiceRegion(a.page);
       await voice.getByRole('button', { name: 'Join voice' }).click();
-      await expect(voice).toContainText('Connected in #voice-room', { timeout: 30_000 });
+      await expect(voice).toContainText('Connected · #voice-room', { timeout: 30_000 });
       // The open microphone is the default, and says what it lacks.
       await expect(voice.getByRole('button', { name: 'Open mic', exact: true })).toHaveAttribute('aria-pressed', 'true');
       await expect(voice).toContainText('Open microphone needs the level meter');
@@ -1937,7 +1936,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       // The old behaviour dropped within about a second and retried after 1 s.
       // A few seconds on, it is still the one connection.
       await a.page.waitForTimeout(5000);
-      await expect(voice).toContainText('Connected in #voice-room');
+      await expect(voice).toContainText('Connected · #voice-room');
       await expect(voice).not.toContainText('trying again');
       await expect(voice).not.toContainText('Reconnecting');
       // Push to talk is unaffected.
@@ -2005,7 +2004,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
     try {
       const voice = voiceRegion(a.page);
       await voice.getByRole('button', { name: 'Join voice' }).click();
-      await expect(voice).toContainText('Connected in #voice-room', { timeout: 30_000 });
+      await expect(voice).toContainText('Connected · #voice-room', { timeout: 30_000 });
       // The open microphone is the default, and it has its meter.
       await expect(voice.getByRole('button', { name: 'Open mic', exact: true })).toHaveAttribute('aria-pressed', 'true');
       // The meter works: it reads the fake microphone's tone, and the page
@@ -2052,9 +2051,9 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
     try {
       const voice = voiceRegion(b.page);
       await voiceRegion(a.page).getByRole('button', { name: 'Join voice' }).click();
-      await expect(voiceRegion(a.page)).toContainText('Connected in #voice-room', { timeout: 30_000 });
+      await expect(voiceRegion(a.page)).toContainText('Connected · #voice-room', { timeout: 30_000 });
       await voice.getByRole('button', { name: 'Join voice' }).click();
-      await expect(voice).toContainText('Connected in #voice-room', { timeout: 30_000 });
+      await expect(voice).toContainText('Connected · #voice-room', { timeout: 30_000 });
       // Alice's voice reaches bob's page, whose browser will not play it.
       const hear = voice.getByRole('button', { name: 'Tap to hear the channel' });
       await expect(hear).toBeVisible({ timeout: 15_000 });
@@ -2079,7 +2078,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
           return audios.length > 0 && audios.every((el) => !el.paused);
         }))
         .toBe(true);
-      await expect(voice).toContainText('Connected in #voice-room');
+      await expect(voice).toContainText('Connected · #voice-room');
       await voice.getByRole('button', { name: 'Leave voice' }).click();
       await expect(voice).toContainText('Not in voice', { timeout: 10_000 });
     } finally {
@@ -2120,7 +2119,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       const said = 'You are in voice on another device. Joining here moves your voice to this device.';
 
       await here.getByRole('button', { name: 'Join voice' }).click();
-      await expect(here).toContainText('Connected in #voice-room', { timeout: 30_000 });
+      await expect(here).toContainText('Connected · #voice-room', { timeout: 30_000 });
       await expect(here.getByRole('list', { name: 'In voice' }).getByText(cy.name, { exact: true })).toBeVisible();
       await expect(there.getByRole('list', { name: 'In voice' }).getByText(`${cy.name} (on another device)`, { exact: true })).toBeVisible();
       await expect(there).toContainText(said);
@@ -2169,7 +2168,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
     try {
       const voice = voiceRegion(a.page);
       await voice.getByRole('button', { name: 'Join voice' }).click();
-      await expect(voice).toContainText('Connected in', { timeout: 60_000 });
+      await expect(voice).toContainText('Connected · #', { timeout: 60_000 });
       await a.watch.settled();
       const join = conchdJoinToken(a);
       if (join === undefined) throw new Error('no join token was captured from the session answers');
@@ -2287,7 +2286,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
     const heard = voiceRegion(b.page).getByRole('list', { name: 'In voice' });
     try {
       await voiceRegion(b.page).getByRole('button', { name: 'Join voice' }).click();
-      await expect(voiceRegion(b.page)).toContainText('Connected in #voice-room', { timeout: 30_000 });
+      await expect(voiceRegion(b.page)).toContainText('Connected · #voice-room', { timeout: 30_000 });
       const clears: number[] = [];
       for (let i = 0; i < 20; i++) {
         // The page's own trace of the press (voice/connection.ts) is in
@@ -2300,7 +2299,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
         try {
           const voice = voiceRegion(a.page);
           await voice.getByRole('button', { name: 'Join voice' }).click();
-          await expect(voice).toContainText('Connected in #voice-room', { timeout: 30_000 });
+          await expect(voice).toContainText('Connected · #voice-room', { timeout: 30_000 });
           // Hold the talk key to transmit: push to talk, chosen (issue #1244).
           await chooseMicrophone(voice, 'push to talk');
           await expect(heard).toContainText('yan', { timeout: 15_000 });
@@ -2341,11 +2340,11 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       await voice.getByRole('button', { name: 'Join voice' }).click();
       await expect(voice).toContainText('Connected', { timeout: 30_000 });
       vw.stopLiveKit();
-      await expect(voice).not.toContainText('Connected in', { timeout: 60_000 });
+      await expect(voice).not.toContainText('Connected · #', { timeout: 60_000 });
       // Presence reports voice down while this page is joined (issue #644).
       await expect(voice).toContainText('Voice server unreachable. You may be cut off.', { timeout: 60_000 });
       await vw.startLiveKit();
-      await expect(voice).toContainText('Connected in', { timeout: 120_000 });
+      await expect(voice).toContainText('Connected · #', { timeout: 120_000 });
       await expect(voice).not.toContainText('Voice server unreachable');
       // While LiveKit was down the SDK's retries made Chromium log "WebSocket
       // connection to 'ws://<livekit>/rtc/v1?access_token=<join token>...'
@@ -2382,7 +2381,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       try {
         const voice = voiceRegion(a.page);
         await voice.getByRole('button', { name: 'Join voice' }).click();
-        await expect(voice).toContainText('Connected in', { timeout: 60_000 });
+        await expect(voice).toContainText('Connected · #', { timeout: 60_000 });
         await a.watch.settled();
         const join = conchdJoinToken(a);
         if (join === undefined) throw new Error('no join token was captured from the session answers');
@@ -2509,7 +2508,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       const readJoin = await watchLiveKitJoin(a.page, vw);
       const voice = voiceRegion(a.page);
       await voice.getByRole('button', { name: 'Join voice' }).click();
-      await expect(voice).toContainText(`Connected in #${channel}`, { timeout: 60_000 });
+      await expect(voice).toContainText(`Connected · #${channel}`, { timeout: 60_000 });
       await expect.poll(() => livekitTokens(a).length, { timeout: 30_000, message: 'a token LiveKit gave the page after the join' }).toBeGreaterThan(0);
       await a.watch.settled();
       // Only a successful /rtc fallback in this join can excuse the network
@@ -2589,20 +2588,19 @@ async function expectInside(element: Locator, log: Locator, what: string): Promi
     .toBe(true);
 }
 
-// notesHeight is how high the strip's notes are, and one line of their text
-// with the notes' own padding (issue #600).
+// notesHeight is the combined height of About talking's two note paragraphs,
+// apart from the new section heading and gaps, and one line of text (issue #3185).
 async function notesHeight(voice: Locator): Promise<{ readonly height: number; readonly share: number; readonly line: number }> {
   return voice.evaluate((el) => {
-    const notes = el.querySelector('.voice-notes');
+    const notes = el.querySelector('#voice-about-talking');
     const hint = notes?.querySelector('.hint');
     // The line about sharing: the hint that holds More about sharing.
     const share = notes?.querySelector('button.more')?.closest('.hint');
-    if (!(notes instanceof HTMLElement) || !(hint instanceof HTMLElement) || !(share instanceof HTMLElement)) throw new Error('no notes in the strip');
-    const own = getComputedStyle(notes);
+    if (!(notes instanceof HTMLElement) || !(hint instanceof HTMLElement) || !(share instanceof HTMLElement)) throw new Error('no About talking notes in Voice options');
     const text = getComputedStyle(hint);
     const line = text.lineHeight.endsWith('px') ? parseFloat(text.lineHeight) : parseFloat(text.fontSize) * parseFloat(text.lineHeight);
     return {
-      height: notes.getBoundingClientRect().height - parseFloat(own.paddingTop) - parseFloat(own.paddingBottom),
+      height: Array.from(notes.querySelectorAll('.hint')).reduce((height, note) => height + note.getBoundingClientRect().height, 0),
       share: share.getBoundingClientRect().height,
       line,
     };

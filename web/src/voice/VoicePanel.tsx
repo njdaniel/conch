@@ -87,6 +87,23 @@ function holdKey(e: KeyEvent): boolean {
   return e.key === ' ' || e.key === 'Enter';
 }
 
+// The icon controls keep their old names for assistive technology. The tooltip
+// repeats the name and any shortcut for sighted pointer and keyboard users.
+export function VoiceIconLabel({ label, shortcut }: { readonly label: string; readonly shortcut?: string }) {
+  return (
+    <>
+      <span className="label">{label}</span>
+      <VoiceTooltip label={label} {...(shortcut === undefined ? {} : { shortcut })} />
+    </>
+  );
+}
+
+// VoiceTooltip is the tooltip alone, for a control whose name is already
+// drawn or read some other way (Hold to talk keeps its words and its key).
+export function VoiceTooltip({ label, shortcut }: { readonly label: string; readonly shortcut?: string }) {
+  return <span className="voice-tooltip" aria-hidden="true">{label}{shortcut === undefined ? '' : ` (${shortcut})`}</span>;
+}
+
 const talkFocusWarningKey = 'conch.web.voice.talk-focus-warning.v1';
 
 // nameOf names someone in voice. The viewer is their own name (viewerName,
@@ -240,8 +257,6 @@ export function VoicePanel({
   // takes focus there once they are shown (issue #600).
   const about = useRef<HTMLElement>(null);
   const [toAbout, setToAbout] = useState(false);
-  // Whether the talk key and sharing notes are open (About talking and sharing).
-  const [help, setHelp] = useState(false);
   const browser = platform.name === 'browser';
   const [talkFocusWarningDismissed, setTalkFocusWarningDismissed] = useState(
     () => browser && platform.credentials.readPreference(talkFocusWarningKey) === 'dismissed',
@@ -250,8 +265,7 @@ export function VoicePanel({
   // A touch screen has no talk key to explain (F18).
   const coarse = useCoarsePointer();
   const inVoice = state.phase !== 'idle' && state.phase !== 'stopped';
-  // About talking and sharing starts closed on every join: leaving closes it.
-  if (!inVoice && help) setHelp(false);
+  // About talking and sharing starts closed on every join: leaving unmounts Voice options.
   // The open microphone has no level meter to hear with, while a connection
   // holds the microphone (as VoiceStatus's captured): said in the notes, and
   // in the phone's strip, where the notes are hidden.
@@ -701,10 +715,10 @@ export function VoicePanel({
   const joined = inVoice ? state.channel : null;
   const where =
     joined === null ? null : joined === viewed ? (
-      ` in #${joined}`
+      ` · #${joined}`
     ) : (
       <>
-        {' in '}
+        {' · '}
         <button type="button" className="voice-where" onClick={() => { onOpen(joined); }}>
           #{joined}
         </button>
@@ -726,10 +740,9 @@ export function VoicePanel({
   const hiddenMuted = state.mutedOnHide && !listenOnly && !state.watchOnly;
   const shareLine = !listenOnly && features.canShare && state.share.kind === 'idle';
   const sharable = shareLine;
-  // What About talking and sharing would show: the talk-key line, the sharing
-  // line. With neither there is nothing to disclose, and no button.
+  // What About talking shows in Voice options: the talk-key line and the
+  // sharing line. The focus warning still follows whether a talk key applies.
   const talkLine = state.mode === 'ptt' && !listenOnly && !state.watchOnly && !coarse;
-  const hasHelp = talkLine || shareLine;
   // Everyone else in the room joined, whose volumes Voice options sets.
   const others = roster.filter((o) => o.principal !== viewer).map((o) => ({ principal: o.principal, name: nameOf(people, o.principal, viewer) }));
   const more = () => {
@@ -779,7 +792,7 @@ export function VoicePanel({
           {stripOpens !== null ? (
             <StripState phase={state.phase} channel={state.channel} camera={state.cameraTrack !== 'none'} sending={talkSending(state, silenced)} onOpen={stripOpens} />
           ) : (
-            <div className="voice-state">
+            <div className="voice-state" tabIndex={inVoice ? 0 : undefined}>
               {/* The talk-key warning is on the state's own line, beside it
                   where there is room, so that it costs the dock no line of its
                   own (issue #2691: a 900 px window watching a share under the
@@ -807,44 +820,41 @@ export function VoicePanel({
             ) : inVoice ? (
               <>
                 <TalkControl voice={voice} silenced={silenced} buttonRef={talkButton} showKey />
-                <ModeToggle voice={voice} />
-                {state.watchOnly && !state.listenOnly && !state.viewer ? (
-                  <button type="button" onClick={() => { void client.useMicrophone(openAudio()); }} disabled={state.phase !== 'connected'}>
-                    Use microphone
+                <div className="voice-media-controls">
+                  <ModeToggle voice={voice} />
+                  {state.watchOnly && !state.listenOnly && !state.viewer ? (
+                    <button type="button" onClick={() => { void client.useMicrophone(openAudio()); }} disabled={state.phase !== 'connected'}>
+                      Use microphone
+                    </button>
+                  ) : null}
+                  <MuteButton voice={voice} />
+                  <button type="button" className="voice-icon" aria-label={state.deafened ? 'Undeafen' : 'Deafen'} aria-pressed={state.deafened} onClick={() => { client.setDeafened(!state.deafened); }}>
+                    <Glyph name={state.deafened ? 'headphonesOff' : 'headphones'} />
+                    <VoiceIconLabel label={state.deafened ? 'Undeafen' : 'Deafen'} />
                   </button>
-                ) : null}
-                <MuteButton voice={voice} />
-                <button type="button" aria-pressed={state.deafened} onClick={() => { client.setDeafened(!state.deafened); }}>
-                  <Glyph name="headphones" />
-                  <span className="label">{state.deafened ? 'Undeafen' : 'Deafen'}</span>
-                </button>
-                {canCamera ? <CameraButton voice={voice} /> : null}
-                {state.viewer ? null : <ShareButton voice={voice} />}
-                {state.viewing ? (
-                  <button type="button" aria-pressed="true" onClick={() => { client.viewVideo(false); }}>
-                    <Glyph name="camera" />
-                    <span className="label">Hide video</span>
+                  {canCamera ? <CameraButton voice={voice} /> : null}
+                  {state.viewer ? null : <ShareButton voice={voice} />}
+                  {state.viewing ? (
+                    <button type="button" className="voice-icon" aria-label="Hide video" aria-pressed="true" onClick={() => { client.viewVideo(false); }}>
+                      <Glyph name="camera" />
+                      <VoiceIconLabel label="Hide video" />
+                    </button>
+                  ) : cameraCount > 0 ? (
+                    <button ref={showVideoButton} type="button" className="voice-icon" aria-label={`Show video (${String(cameraCount)})`} onClick={() => { client.viewVideo(true); }}>
+                      <Glyph name="camera" />
+                      <VoiceIconLabel label={`Show video (${String(cameraCount)})`} />
+                    </button>
+                  ) : null}
+                </div>
+                {/* The detailed talk key, diagnostics and sharing notes are in
+                    Voice options (issue #3185). They start closed on every join. */}
+                <div className="voice-end-controls">
+                  <button type="button" className="quiet voice-icon" aria-label="Voice options" {...optionButton}>
+                    <Glyph name="options" />
+                    <VoiceIconLabel label="Voice options" />
                   </button>
-                ) : cameraCount > 0 ? (
-                  <button ref={showVideoButton} type="button" onClick={() => { client.viewVideo(true); }}>
-                    <Glyph name="camera" />
-                    <span className="label">Show video ({cameraCount})</span>
-                  </button>
-                ) : null}
-                {/* The detailed talk key and sharing notes are behind this
-                    disclosure (issue #2198, UI-talk-6). It starts closed on
-                    every join. */}
-                {hasHelp ? (
-                  <button type="button" className="quiet voice-help-button" aria-expanded={help} aria-controls="voice-notes" aria-label="About talking and sharing" onClick={() => { setHelp(!help); }}>
-                    <span className="voice-help-label">About talking</span>
-                    <span className="voice-help-icon" aria-hidden="true">i</span>
-                  </button>
-                ) : null}
-                <button type="button" className="quiet" {...optionButton}>
-                  <Glyph name="options" />
-                  <span className="label">Voice options</span>
-                </button>
-                <LeaveButton onLeave={leave} />
+                  <LeaveButton onLeave={leave} />
+                </div>
               </>
             ) : (
               <>
@@ -920,12 +930,10 @@ export function VoicePanel({
                 {state.deafened ? 'Hold to talk sends nothing while you are deafened. Undeafen to talk.' : 'Hold to talk sends nothing while you are muted. Unmute to talk.'}
               </p>
             ) : null}
-            {/* Only the notes of a disclosure are behind it; what is
-                happening (a share, why one ended) is not. */}
-            {help && talkLine ? (
-              <p className="hint talk-key-note">{talkKeyNote(voice.talkKey)}</p>
-            ) : null}
-            <ShareNotes voice={voice} onMore={more} othersShare={streams.length > 0} showLine={help && shareLine} />
+            {/* Only live notices remain here; About talking and its sharing
+                line are in Voice options. What is happening (a share, why one
+                ended) is not hidden behind a disclosure. */}
+            <ShareNotes voice={voice} onMore={more} othersShare={streams.length > 0} showLine={false} />
           </>
         ) : (
           <>
@@ -950,22 +958,30 @@ export function VoicePanel({
             {canJoin && micTestShown ? <MicTest /> : null}
           </>
         )}
-        {joined !== null && !strip ? (
-          <VoiceDiagnostics
-            key={joined}
-            client={client}
-            participants={others}
-            sharing={state.share.kind === 'sharing'}
-            watched={theirStreams
-              .filter(({ principal }) => state.watched.has(principal))
-              .map(({ principal }) => ({ principal, name: nameOf(people, principal, viewer) }))}
-          />
-        ) : null}
       </div>
 
       {inVoice ? (
         <Options panel={panel} onClose={onClose} onShrink={onShrink} sheet={sheet} onSheet={onSheet} open={options && !strip}>
-          <BrowserOptions voice={voice} open={options && !strip} sharable={sharable} about={about} others={others} cameraAllowed={cameraAllowed} />
+          <BrowserOptions
+            voice={voice}
+            open={options && !strip}
+            sharable={sharable}
+            about={about}
+            others={others}
+            cameraAllowed={cameraAllowed}
+            onMore={more}
+            diagnostics={joined === null ? null : (
+              <VoiceDiagnostics
+                key={joined}
+                client={client}
+                participants={others}
+                sharing={state.share.kind === 'sharing'}
+                watched={theirStreams
+                  .filter(({ principal }) => state.watched.has(principal))
+                  .map(({ principal }) => ({ principal, name: nameOf(people, principal, viewer) }))}
+              />
+            )}
+          />
         </Options>
       ) : null}
       {staged === null ? stoppedNotice : null}
@@ -1106,7 +1122,6 @@ function TalkControl({ voice, silenced, buttonRef, showKey }: {
         // is shut and sends nothing), but it looks off and says why in the note
         // below (UX-07).
         aria-disabled={silenced ? true : undefined}
-        title={cannot ?? (coarse ? undefined : `Talk key: ${keyLabel(voice.talkKey)}`)}
         aria-describedby={[why ? 'voice-talk-why' : '', description === null ? '' : 'voice-talk-key'].filter((id) => id !== '').join(' ') || undefined}
         onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); client.press(); }}
         onPointerUp={() => { client.release(); }}
@@ -1130,9 +1145,13 @@ function TalkControl({ voice, silenced, buttonRef, showKey }: {
           <span hidden={transmitting}>{showKey ? 'Hold to talk' : 'Talk'}{showKey && fine && cannot === null ? <> <kbd>{key}</kbd></> : null}</span>
           <span hidden={!transmitting}>Talking</span>
         </span>
+        {/* The tooltip says why it cannot send, or names the talk key where
+            a keyboard is (never on a touch screen, F18), as the other voice
+            controls' tooltips do (issue #3185). */}
+        {cannot !== null ? <VoiceTooltip label={cannot} /> : coarse ? null : <VoiceTooltip label="Hold to talk" shortcut={key} />}
       </button>
-      {/* The talk key is in the button's description as well as its title,
-          whether or not the notes behind About talking and sharing are open. */}
+      {/* The talk key is in the button's description as well as its tooltip,
+          whether or not About talking in Voice options is open. */}
       {description === null ? null : <span id="voice-talk-key" hidden>{description}</span>}
     </>
   );
@@ -1150,13 +1169,14 @@ function ModeToggle({ voice }: { readonly voice: VoiceControl }) {
   return (
     <button
       type="button"
-      className="mode-toggle"
+      className="mode-toggle voice-icon"
+      aria-label="Open mic"
       aria-pressed={open && !off}
       disabled={off}
       onClick={() => { client.setMode(open ? 'ptt' : 'open'); }}
     >
       <Glyph name="wave" />
-      <span className="label">Open mic</span>
+      <VoiceIconLabel label="Open mic" />
     </button>
   );
 }
@@ -1171,14 +1191,15 @@ function MuteButton({ voice, compact = false }: { readonly voice: VoiceControl; 
   return (
     <button
       type="button"
-      className={compact ? 'mute strip-mute' : 'mute'}
-      aria-label={compact && state.deafened ? label : undefined}
+      className={compact ? 'mute strip-mute voice-icon' : 'mute voice-icon'}
+      aria-label={label}
       aria-pressed={state.muted || state.deafened}
       disabled={state.deafened}
       onClick={() => { client.setMuted(!state.muted); }}
     >
-      <Glyph name="micOff" />
+      <Glyph name={state.muted || state.deafened ? 'micOff' : 'mic'} />
       <span className="label">{compact && state.deafened ? 'Muted' : label}</span>
+      <span className="voice-tooltip" aria-hidden="true">{label}</span>
     </button>
   );
 }
@@ -1190,14 +1211,15 @@ function LeaveButton({ onLeave, compact = false }: { readonly onLeave: (focused:
   return (
     <button
       type="button"
-      className={compact ? 'danger strip-leave' : 'danger'}
-      aria-label={compact ? 'Leave voice' : undefined}
+      className={compact ? 'danger strip-leave voice-icon' : 'danger voice-icon'}
+      aria-label="Leave voice"
       onClick={(e) => {
         onLeave(document.activeElement === e.currentTarget);
       }}
     >
       <Glyph name="leave" />
       <span className="label">{compact ? 'Leave' : 'Leave voice'}</span>
+      <span className="voice-tooltip" aria-hidden="true">Leave voice</span>
     </button>
   );
 }
@@ -1716,6 +1738,8 @@ function CameraButton({ voice }: { readonly voice: VoiceControl }) {
   return (
     <button
       type="button"
+      className="voice-icon"
+      aria-label="Camera"
       aria-pressed={on}
       disabled={stopping || (!on && state.phase !== 'connected')}
       onClick={() => {
@@ -1724,7 +1748,7 @@ function CameraButton({ voice }: { readonly voice: VoiceControl }) {
       }}
     >
       <Glyph name="camera" />
-      <span className="label">Camera</span>
+      <VoiceIconLabel label="Camera" />
     </button>
   );
 }
@@ -2144,7 +2168,11 @@ export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor
     const el = panel.current;
     const section = el?.parentElement;
     if (!open || !el || !section) return;
-    const controls = anchor?.current?.parentElement ?? undefined;
+    // The whole controls row, not the toggle's own group: that group
+    // (.voice-end-controls) is display: contents on a wide window, so it has
+    // no box, and an all-zero rectangle would read as a row out of view.
+    const toggle = anchor?.current;
+    const controls = toggle?.closest<HTMLElement>('.voice-controls') ?? toggle?.parentElement ?? undefined;
     const dock = section.closest('.dock');
     const lobby = section.closest('.lobby');
     const topbar = lobby?.querySelector(':scope > .top-group > .topbar');
@@ -2244,18 +2272,20 @@ export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor
   );
 }
 
-function BrowserOptions({ voice, open, sharable, about, others, cameraAllowed }: {
+function BrowserOptions({ voice, open, sharable, about, others, cameraAllowed, diagnostics, onMore }: {
   readonly voice: VoiceControl;
   readonly open: boolean;
   readonly cameraAllowed: boolean;
   // Everyone else in the room joined, by name, for their volumes.
   readonly others: readonly { readonly principal: number; readonly name: string }[];
-  // Whether the full share notes are said: while the strip's line about
-  // sharing shows.
+  // Whether the full share notes and the About talking sharing line are said.
   readonly sharable: boolean;
   readonly about: RefObject<HTMLElement | null>;
+  readonly diagnostics: ReactNode;
+  readonly onMore: () => void;
 }) {
   const { state, client, features } = voice;
+  const coarse = useCoarsePointer();
   return (
     <>
       {/* Where the strip no longer says it (issue #2198, UI-talk-3). */}
@@ -2278,12 +2308,6 @@ function BrowserOptions({ voice, open, sharable, about, others, cameraAllowed }:
       </fieldset>
       {state.mode === 'ptt' ? (
         <>
-          <p className="hint talk-key-note">
-            Talk key: {keyLabel(voice.talkKey)}.{' '}
-            <button type="button" onClick={() => { voice.capture(!voice.capturing); }}>
-              {voice.capturing ? 'Press a key or Mouse 4/5 (Escape cancels)' : 'Change talk key'}
-            </button>
-          </p>
           {/* How long the microphone stays open after the key comes up, so
               the last word is not cut (issue #965). */}
           <label className="threshold">
@@ -2374,6 +2398,31 @@ function BrowserOptions({ voice, open, sharable, about, others, cameraAllowed }:
           <p className="hint">{ownPageNote}</p>
         </section>
       ) : null}
+      <section id="voice-talk-key-options" className="voice-option-section" aria-labelledby="voice-talk-key-title">
+        <h3 id="voice-talk-key-title">Talk key</h3>
+        <p className="hint talk-key-note">
+          Talk key: {keyLabel(voice.talkKey)}.{' '}
+          {state.mode === 'ptt' ? (
+            <button type="button" onClick={() => { voice.capture(!voice.capturing); }}>
+              {voice.capturing ? 'Press a key or Mouse 4/5 (Escape cancels)' : 'Change talk key'}
+            </button>
+          ) : 'Open microphone needs no talk key.'}
+        </p>
+      </section>
+      <section id="voice-diagnostics-options" className="voice-option-section" aria-labelledby="voice-diagnostics-title">
+        <h3 id="voice-diagnostics-title">Voice diagnostics</h3>
+        {diagnostics}
+      </section>
+      <section id="voice-about-talking" className="voice-option-section" aria-labelledby="voice-about-talking-title">
+        <h3 id="voice-about-talking-title">About talking</h3>
+        {state.mode === 'ptt' && !state.listenOnly && !state.watchOnly && !coarse ? <p className="hint talk-key-note">{talkKeyNote(voice.talkKey)}</p> : null}
+        {sharable ? (
+          <p className="hint share-line">
+            {shortShareNote(features)}{' '}
+            <button type="button" className="more" aria-controls="voice-share-about" onClick={onMore}>More about sharing</button>
+          </p>
+        ) : null}
+      </section>
     </>
   );
 }
@@ -2390,9 +2439,9 @@ function ShareButton({ voice }: { readonly voice: VoiceControl }) {
   if (state.listenOnly || !features.canShare || share.kind === 'stopping') return null;
   if (share.kind === 'idle') return (
     <span className="share-split">
-      <button type="button" onClick={() => { client.startShare(); }} disabled={state.phase !== 'connected'} aria-describedby={caution === null ? undefined : cautionId}>
+      <button type="button" className="voice-icon" aria-label="Share screen" onClick={() => { client.startShare(); }} disabled={state.phase !== 'connected'} aria-describedby={caution === null ? undefined : cautionId}>
         <Glyph name="screen" />
-        <span className="label">Share screen</span>
+        <VoiceIconLabel label="Share screen" />
       </button>
       {/* Share screen reads the Source 60 caution through its description.
           The menu alone displays it, keeping the strip and menu anchor fixed (#2604). */}
@@ -2401,9 +2450,9 @@ function ShareButton({ voice }: { readonly voice: VoiceControl }) {
     </span>
   );
   return (
-    <button type="button" className="sharing" onClick={() => { client.stopShare(); }}>
+    <button type="button" className="sharing voice-icon" aria-label="Stop sharing" onClick={() => { client.stopShare(); }}>
       <Glyph name="screenStop" />
-      <span className="label">Stop sharing</span>
+      <VoiceIconLabel label="Stop sharing" />
     </button>
   );
 }
@@ -2435,7 +2484,7 @@ function ShareNotes({ voice, onMore, othersShare, showLine = true }: { readonly 
   const share = state.share;
   if (state.listenOnly) return null;
   const inCall = state.phase !== 'idle' && state.phase !== 'stopped';
-  // The one-line sharing note is behind About talking and sharing.
+  // The one-line sharing note is behind About talking in Voice options.
   const line = !showLine ? null : (
     <p className="hint share-line">
       {shortShareNote(features)}{' '}

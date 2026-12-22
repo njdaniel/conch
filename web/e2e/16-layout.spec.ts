@@ -15,7 +15,7 @@ import { listChannelsResponse, type PutChannelMemberRequestV1 } from '../src/sch
 import { voiceOccupancyV1, voicePresenceV2, type VoiceOccupancyV1, type VoicePresenceV2 } from '../src/schema/voice';
 import { createCredentialResponseV1, createPrincipalResponse, loginResponseV1, openDMResponseV1, redeemInviteResponseV1 } from '../src/schema/generated';
 import {
-  accountPassword, channelButton, closeAll, credentialField, drawDesktopRail, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, openCommunityMembers, phoneSizes,
+  accountPassword, channelButton, chooseMicrophone, closeAll, credentialField, drawDesktopRail, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, openCommunityMembers, phoneSizes,
   showView, signIn, signInWithPassword, statusLine, test, useDesktopLayout,
 } from './fixtures';
 import { runV1 } from '../src/schema/run';
@@ -983,14 +983,14 @@ test('P536 at every size the lobby fits, its composer and voice strip are uncove
       // bottom edge, uncovered, under every view.
       await expectUncovered(page, mainNav(page), `${size}: the navigation`);
       await showView(page, 'Voice');
-      await expectUncovered(page, page.getByRole('region', { name: 'Voice' }), `${size}: the voice section`);
+      await expectUncovered(page, page.getByRole('region', { name: 'Voice', exact: true }), `${size}: the voice section`);
       await expectFits(page, `${size}: the Voice view`);
       await showView(page, 'Channels');
       await expectUncovered(page, channelButton(page, channel), `${size}: the long channel's row`);
       await expectFits(page, `${size}: the Channels view with a long channel name`);
       await showView(page, 'Chat');
     } else {
-      await expectUncovered(page, page.getByRole('region', { name: 'Voice' }), `${size}: the voice strip`);
+      await expectUncovered(page, page.getByRole('region', { name: 'Voice', exact: true }), `${size}: the voice strip`);
     }
 
     // Members: a column on a wide window, a panel over the page otherwise.
@@ -1161,7 +1161,7 @@ for (const [size, options] of [phoneSizes[2], ['1440×900', { viewport: { width:
       await signIn(page, world, me.token, me.name);
       await openChannel(page, channel);
       await showView(page, 'Voice');
-      const voice = page.getByRole('region', { name: 'Voice' });
+      const voice = page.getByRole('region', { name: 'Voice', exact: true });
       await voice.getByRole('button', { name: 'Join voice' }).click();
       const share = voice.getByRole('button', { name: 'Share screen' });
       await expect(share).toBeVisible();
@@ -1191,6 +1191,212 @@ for (const [size, options] of [phoneSizes[2], ['1440×900', { viewport: { width:
     }
   });
 }
+
+// Issue #3185: the joined voice controls are one compact bar on desktop, with
+// Talk key, diagnostics and About talking in Voice options. A phone groups the
+// same controls without clipping or reducing their touch targets.
+for (const [size, options, desktopStrip] of [
+  ['1440×900', { viewport: { width: 1440, height: 900 } }, false],
+  ['1215×900 desktop layout', { viewport: { width: 1215, height: 900 } }, true],
+  ['390×844 phone', phoneSizes[2][1], false],
+] as const) {
+  test(`P3185 the voice bar and its moved options fit at ${size}`, async ({ meet, secrets, world }) => {
+    const channel = `p3185-${desktopStrip ? 'desktop' : size.includes('phone') ? 'phone' : 'browser'}-${Date.now().toString(36)}`;
+    await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+    const me = await member(world, channel, `${channel}-me`);
+    secrets.push(me.token);
+    const { page } = await meet(options);
+    await servePresence(page, world, me.token, channel, []);
+    let release = () => {};
+    const grant = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/voice/session', async (route) => {
+      await grant;
+      await route.abort().catch(() => undefined);
+    });
+    const phone = size.includes('phone');
+    try {
+      await signIn(page, world, me.token, me.name);
+      await openChannel(page, channel);
+      if (desktopStrip) await drawDesktopStrip(page);
+      if (phone) await showView(page, 'Voice');
+      const voice = page.getByRole('region', { name: 'Voice', exact: true });
+      await voice.getByRole('button', { name: /^Join voice/ }).click();
+      await expect(voice.getByRole('button', { name: 'Leave voice' })).toBeVisible();
+      await chooseMicrophone(voice, 'push to talk', phone ? 'tap' : 'click');
+      await expect(voice.getByRole('button', { name: 'Hold to talk' })).toBeVisible();
+      await expect(voice.locator('.voice-phase')).toContainText('·');
+
+      const controls = voice.locator('.voice-controls');
+      const geometry = await controls.evaluate((row) => {
+        const buttons = Array.from(row.querySelectorAll('button')).filter((button) => button.getClientRects().length > 0);
+        const boxes = buttons.map((button) => button.getBoundingClientRect());
+        const talk = row.querySelector('.talk')?.getBoundingClientRect();
+        const media = row.querySelector('.voice-media-controls')?.getBoundingClientRect();
+        const end = row.querySelector('.voice-end-controls')?.getBoundingClientRect();
+        return {
+          height: row.getBoundingClientRect().height,
+          tallest: Math.max(...boxes.map((box) => box.height)),
+          tops: [...new Set(boxes.map((box) => Math.round(box.top)))],
+          targets: boxes.map((box) => ({ width: box.width, height: box.height })),
+          talkWidth: talk?.width ?? 0,
+          rowWidth: row.getBoundingClientRect().width,
+          mediaBottom: media?.bottom ?? 0,
+          endTop: end?.top ?? 0,
+        };
+      });
+      if (phone) {
+        expect(geometry.talkWidth, 'Hold to talk is full width').toBeCloseTo(geometry.rowWidth, 0);
+        expect(geometry.endTop, 'Voice options and Leave follow the media row').toBeGreaterThanOrEqual(geometry.mediaBottom);
+        for (const target of geometry.targets) {
+          expect(target.width, 'a phone target is at least 44 px wide').toBeGreaterThanOrEqual(44);
+          expect(target.height, 'a phone target is at least 44 px tall').toBeGreaterThanOrEqual(44);
+        }
+        // Icon names are available to assistive technology without drawing
+        // clipped labels beside the glyphs or widening the media row.
+        const labels = voice.locator('.voice-icon > .label');
+        for (const label of await labels.all()) {
+          expect(await label.evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            return getComputedStyle(el).clipPath === 'inset(50%)' && box.width <= 1 && box.height <= 1;
+          })).toBe(true);
+        }
+        expect(await controls.evaluate((row) => {
+          const outer = row.getBoundingClientRect();
+          return Array.from(row.querySelectorAll('button')).filter((button) => button.getClientRects().length > 0).flatMap((button) => {
+            const box = button.getBoundingClientRect();
+            return box.left >= outer.left - 0.5 && box.right <= outer.right + 0.5 ? [] : [{ name: button.getAttribute('aria-label'), left: box.left, right: box.right, outerLeft: outer.left, outerRight: outer.right }];
+          });
+        }), 'every phone control fits inside the controls row').toEqual([]);
+      } else {
+        expect(geometry.height, `${size}: the controls are one row tall`).toBeLessThanOrEqual(geometry.tallest + 1);
+        expect(geometry.tops, `${size}: every control shares one row`).toHaveLength(1);
+      }
+      await expect(voice.getByRole('button', { name: 'About talking and sharing' })).toHaveCount(0);
+      await expect(voice.locator('.voice-bar').getByRole('button', { name: /^(?:Set talk key|Change talk key|Voice diagnostics|Set a push-to-talk key|Fix push-to-talk key access)$/ })).toHaveCount(0);
+      await expect(voice.locator('.voice-notes').getByRole('button', { name: /^(?:Set talk key|Change talk key|Voice diagnostics|Set a push-to-talk key|Fix push-to-talk key access)$/ })).toHaveCount(0);
+
+      if (!phone) {
+        const dismiss = voice.getByRole('button', { name: 'Dismiss talk key warning' });
+        if (await dismiss.count()) await dismiss.click();
+        await voice.locator('.voice-state').focus();
+        const names = await controls.getByRole('button').evaluateAll((buttons) => buttons
+          .filter((button) => button.getClientRects().length > 0 && !button.matches(':disabled'))
+          .map((button) => button.getAttribute('aria-label') ?? button.textContent.trim()));
+        for (const name of names) {
+          await page.keyboard.press('Tab');
+          await expect(voice.getByRole('button', { name, exact: true })).toBeFocused();
+        }
+        expect(names[0]).toBe('Hold to talk');
+        expect(names.at(-2)).toBe('Voice options');
+        expect(names.at(-1)).toBe('Leave voice');
+      }
+
+      const openMic = voice.getByRole('button', { name: 'Open mic' });
+      await openMic.focus();
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Shift+Tab');
+      await expect(openMic).toBeFocused();
+      await expect(openMic.locator('.voice-tooltip')).toHaveText('Open mic');
+      await expect(openMic.locator('.voice-tooltip')).toBeVisible();
+      expect(await openMic.evaluate((button) => {
+        const style = getComputedStyle(button);
+        return style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0;
+      }), 'the focused icon has a visible ring').toBe(true);
+
+      if (phone) {
+        // A tap leaves no tooltip open: hover shows one only where the
+        // pointer can hover (review of #3188). A phone browser keeps :hover
+        // on what was tapped, which hover() stands in for here.
+        await voice.getByRole('button', { name: 'Mute', exact: true }).tap();
+        const unmute = voice.getByRole('button', { name: 'Unmute', exact: true });
+        await unmute.hover();
+        await expect(unmute.locator('.voice-tooltip')).toBeHidden();
+        await unmute.tap();
+        await expect(voice.getByRole('button', { name: 'Mute', exact: true }).locator('.voice-tooltip')).toBeHidden();
+      } else {
+        // The rightmost control's tooltip opens inward, inside the window.
+        await voice.getByRole('button', { name: 'Voice options' }).focus();
+        await page.keyboard.press('Tab');
+        const leave = voice.getByRole('button', { name: 'Leave voice' });
+        await expect(leave).toBeFocused();
+        await expect(leave.locator('.voice-tooltip')).toBeVisible();
+        expect(await leave.locator('.voice-tooltip').evaluate((tip) => {
+          const box = tip.getBoundingClientRect();
+          return box.left >= 0 && box.right <= document.documentElement.clientWidth;
+        }), `${size}: the Leave voice tooltip is inside the window`).toBe(true);
+      }
+
+      const toggle = voice.getByRole('button', { name: 'Voice options' });
+      if (phone) await toggle.tap();
+      else await toggle.click();
+      const panel = voice.locator('#voice-options');
+      await expect(panel.getByRole('region', { name: 'Talk key' })).toBeVisible();
+      await expect(panel.getByRole('region', { name: 'About talking' })).toBeVisible();
+      await panel.getByRole('button', { name: 'Voice diagnostics' }).click();
+      await expect(panel.locator('.voice-diagnostics')).toBeVisible();
+      await expect(panel.getByRole('region', { name: 'Call quality' })).toBeVisible();
+      await panel.getByRole('button', { name: 'Close', exact: true }).click();
+      await expectFits(page, `P3185 ${size}`);
+    } finally {
+      release();
+    }
+  });
+}
+
+// Review of #3188: at 360 px the phone Voice view's media row holds Watch
+// only's text button "Use microphone" beside Show video. The row wraps: no
+// control is clipped or shrunk below a 44 px target, and no text is cut.
+test('P3185 at 360×740 the phone media row fits Use microphone and Show video', async ({ meet, secrets, world }) => {
+  const channel = `p3185-360-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const me = await member(world, channel, `${channel}-me`);
+  const other = await member(world, channel, `${channel}-cam`);
+  secrets.push(me.token, other.token);
+  const { page } = await meet(phoneSizes[1][1]);
+  const presence = await servePresence(page, world, me.token, channel, []);
+  let release = () => {};
+  const grant = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/voice/session', async (route) => {
+    await grant;
+    await route.abort().catch(() => undefined);
+  });
+  try {
+    await signIn(page, world, me.token, me.name);
+    await openChannel(page, channel);
+    await showView(page, 'Voice');
+    const voice = page.getByRole('region', { name: 'Voice', exact: true });
+    await voice.getByRole('button', { name: /^Watch only/ }).click();
+    await expect(voice.getByRole('button', { name: 'Leave voice' })).toBeVisible();
+    presence.show([me.id, other.id], { id: other.id, camera: true });
+    const media = voice.locator('.voice-media-controls');
+    await expect(media.getByRole('button', { name: 'Use microphone', exact: true })).toBeVisible();
+    await expect(media.getByRole('button', { name: /^Show video \(\d+\)$/ })).toBeVisible();
+
+    // Measured against the whole controls row and the window, not the media
+    // group itself: a group that does not wrap grows past both, and is clipped.
+    const misfits = await media.evaluate((row) => {
+      const outer = (row.closest('.voice-controls') ?? row).getBoundingClientRect();
+      const right = Math.min(outer.right, document.documentElement.clientWidth);
+      return Array.from(row.querySelectorAll('button')).filter((button) => button.getClientRects().length > 0).flatMap((button) => {
+        const box = button.getBoundingClientRect();
+        const name = button.getAttribute('aria-label') ?? button.textContent.trim();
+        const problems = [
+          box.left < outer.left - 0.5 || box.right > right + 0.5 ? 'outside the controls row' : '',
+          box.width < 44 || box.height < 44 ? `a ${String(Math.round(box.width))}×${String(Math.round(box.height))} target` : '',
+          // A text button's words are drawn whole. (An icon's hidden tooltip
+          // overflows its box by design, so only text buttons are measured.)
+          !button.matches('.voice-icon, .share-chooser-button') && button.scrollWidth > button.clientWidth + 1 ? 'its text is cut' : '',
+        ].filter((p) => p !== '');
+        return problems.length === 0 ? [] : [{ name, problems }];
+      });
+    });
+    expect(misfits, 'every media control fits the 360 px row whole').toEqual([]);
+    expect(await media.evaluate((row) => row.getBoundingClientRect().right <= document.documentElement.clientWidth + 0.5), 'the media group stays inside the window').toBe(true);
+    await expectFits(page, 'P3185 360×740 watch only');
+  } finally {
+    release();
+  }
+});
 
 async function addVoiceOptionsOverflow(options: Locator): Promise<void> {
   // Make overflow deterministic independently of which devices and other
@@ -1223,7 +1429,7 @@ for (const [width, desktopStrip] of [[1440, false], [1215, true]] as const) {
       await signIn(page, world, me.token, me.name);
       await openChannel(page, channel);
       if (desktopStrip) await drawDesktopStrip(page);
-      const voice = page.getByRole('region', { name: 'Voice' });
+      const voice = page.getByRole('region', { name: 'Voice', exact: true });
       await voice.getByRole('button', { name: 'Join voice' }).click();
       const toggle = voice.getByRole('button', { name: 'Voice options' });
       await toggle.click();
@@ -1279,7 +1485,7 @@ test('P2693 a late update notice repositions Voice options in an overflowing des
   try {
     await signIn(page, world, me.token, me.name);
     await openChannel(page, channel);
-    const voice = page.getByRole('region', { name: 'Voice' });
+    const voice = page.getByRole('region', { name: 'Voice', exact: true });
     await voice.getByRole('button', { name: 'Join voice' }).click();
     await voice.getByRole('button', { name: 'Voice options' }).click();
     const options = voice.locator('.voice-options.popover:not(.sheet)');
@@ -1341,7 +1547,7 @@ test('P2606 at 390×844 Escape closes Voice options and restores its button', as
     await signIn(page, world, me.token, me.name);
     await openChannel(page, channel);
     await showView(page, 'Voice');
-    const voice = page.getByRole('region', { name: 'Voice' });
+    const voice = page.getByRole('region', { name: 'Voice', exact: true });
     await voice.getByRole('button', { name: 'Join voice' }).click();
     const toggle = voice.getByRole('button', { name: 'Voice options' });
     await toggle.click();
@@ -1416,7 +1622,7 @@ test("P587 the voice roster shows everyone and how many, and the strip's control
     await openChannel(page, channel);
     // On a phone the voice section is the Voice view's.
     if (phone) await showView(page, 'Voice');
-    const strip = page.getByRole('region', { name: 'Voice' });
+    const strip = page.getByRole('region', { name: 'Voice', exact: true });
     const roster = strip.getByRole('list', { name: /in voice$/ });
     await expect(strip.getByRole('heading', { name: '1 in voice' })).toBeVisible();
     await expect(roster).toHaveAccessibleName('1 in voice');
@@ -1509,7 +1715,7 @@ for (const [size, options] of phoneSizes.filter(([, { viewport }]) => viewport.w
     await showView(page, 'Voice');
     presence.show(everyone, { id: publisher.id, camera: true });
 
-    const live = page.getByRole('region', { name: 'Voice' }).getByRole('listitem', { name: `${publisher.name}, sharing their screen` });
+    const live = page.getByRole('region', { name: 'Voice', exact: true }).getByRole('listitem', { name: `${publisher.name}, sharing their screen` });
     await live.scrollIntoViewIfNeeded();
     const remove = live.getByRole('button', { name: `Remove ${publisher.name} from voice` });
     const camera = live.locator('.tag').filter({ hasText: 'camera' });
@@ -1557,7 +1763,7 @@ test('P2512 at 320×640 a sharer with the camera on fits half a row and the name
   await signIn(page, world, me.token, me.name);
   await openChannel(page, channel);
   await showView(page, 'Voice');
-  const roster = page.getByRole('region', { name: 'Voice' }).getByRole('list', { name: '4 in voice' });
+  const roster = page.getByRole('region', { name: 'Voice', exact: true }).getByRole('list', { name: '4 in voice' });
   const chipOf = (who: Member) => roster.getByRole('listitem').filter({ has: page.locator('.who').and(page.getByText(who.name, { exact: true })) });
   await expect(chipOf(publisher)).toBeVisible();
 
@@ -1766,7 +1972,7 @@ for (const [size, options] of phoneSizes) {
       await showView(page, view);
       await expectFits(page, `${size}: the ${view} view`);
       if (view === 'Voice') {
-        const strip = page.getByRole('region', { name: 'Voice' });
+        const strip = page.getByRole('region', { name: 'Voice', exact: true });
         await expect(strip.getByRole('heading', { name: '8 in voice' })).toBeVisible();
         await expect(composer, `${size}: the composer is not drawn in the Voice view`).toBeHidden();
         await expectUncovered(page, strip.getByRole('button', { name: /^Watch only/ }), `${size}: Watch only`);
@@ -2268,7 +2474,7 @@ test('P2725 at the desktop-app size the server rail sits beside the client, clea
     }).toPass({ timeout: 5000 });
     await expectFits(page, where);
     await expectUncovered(page, join, `${where}: Join voice`);
-    await expectUncovered(page, page.getByRole('region', { name: 'Voice' }), `${where}: the voice strip`);
+    await expectUncovered(page, page.getByRole('region', { name: 'Voice', exact: true }), `${where}: the voice strip`);
     await expectUncovered(page, active, `${where}: the active entry`);
     await expectUncovered(page, rail.getByRole('button', { name: 'Manage servers' }), `${where}: Manage servers`);
 
@@ -3476,7 +3682,7 @@ test.describe('P3122 a share on the stage leaves the voice strip in the window',
     stopWorld?.();
   });
 
-  const voice = (page: Page) => page.getByRole('region', { name: 'Voice' });
+  const voice = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
   const leaveButton = (page: Page) => voice(page).getByRole('button', { name: 'Leave voice', exact: true });
 
   // expectStripInWindow: the page does not scroll either way, and every
