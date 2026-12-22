@@ -426,6 +426,11 @@ func createGuestTx(ctx context.Context, tx execer, actor string, g NewGuest, p p
 		if err := admitGuestTx(ctx, tx, actor, ch, pid, 0, via, now); err != nil {
 			return CreatedGuest{}, err
 		}
+		// A private landing channel admitted on standing is announced and
+		// audited with the admission (issue #3208).
+		if err := noticeLandingByStandingTx(ctx, tx, via, ch, pid, g.InviteID, now); err != nil {
+			return CreatedGuest{}, err
+		}
 	}
 	if err := appendAuditEventTx(ctx, tx, actor, "credential_created", principalActor(pid),
 		credentialDetail(cred.ID, cred.Label), now); err != nil {

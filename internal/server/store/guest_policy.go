@@ -1046,7 +1046,9 @@ func addOpenSignupMembershipsTx(ctx context.Context, tx execer, actor string, pi
 // membership is invite when the channel's own rules admit the landing,
 // judged from inviteID, the invite redeemed; a placement by no invite (0:
 // open sign-up's default channels) is operator_standing (issue #3147,
-// landingViaTx).
+// landingViaTx). A landing of a private channel judged as standing is
+// announced to the channel's managers and audited here, in the same
+// transaction (issue #3208, noticeLandingByStandingTx).
 func addJoinerMembershipsTx(ctx context.Context, tx execer, pid int64, addedBy sql.NullInt64, inviteID int64, channels []schema.InviteChannelV1, now time.Time) error {
 	for _, c := range channels {
 		via, err := landingViaTx(ctx, tx, c.ID, inviteID)
@@ -1057,6 +1059,9 @@ func addJoinerMembershipsTx(ctx context.Context, tx execer, pid int64, addedBy s
 			`INSERT INTO channel_members (channel_id, principal_id, added_by, created_at, can_decide, via) VALUES (?, ?, ?, ?, 0, ?)`,
 			c.ID, pid, addedBy, now.UnixMilli(), string(via)); err != nil {
 			return fmt.Errorf("add member: %w", err)
+		}
+		if err := noticeLandingByStandingTx(ctx, tx, via, c.ID, pid, inviteID, now); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -75,6 +75,18 @@ var standingNotices = map[schema.ChannelMembershipVia]standingNotice{
 	},
 }
 
+// standingGrantNotices is standingNotices for a manager grant on an existing
+// member (issue #3208): the kinds of standing that announce one. A grant
+// made on standing records no via of its own (manages_ordinary 0), so it is
+// written as operator_standing; a break-glass grant has no entry, as for a
+// membership.
+var standingGrantNotices = map[schema.ChannelMembershipVia]standingNotice{
+	schema.ChannelMembershipViaOperatorStanding: {
+		kind:   schema.AccountNoticeKindOperatorGrantedManagesByStanding,
+		action: schema.AuditActionChannelManagesGrantedByOperatorStanding,
+	},
+}
+
 // noticeMembershipByStandingTx announces and audits, in the transaction that
 // just wrote memberID's membership of channelID, a membership written on
 // standing: standing is the via the write recorded, actorID the principal
@@ -95,6 +107,122 @@ var standingNotices = map[schema.ChannelMembershipVia]standingNotice{
 // each of whom its recipients can already see: a manager sees the channel
 // and its members, and an owner sees everything.
 func noticeMembershipByStandingTx(ctx context.Context, tx execer, actor string, standing schema.ChannelMembershipVia, channelID, memberID, actorID int64, now time.Time) error {
+	return writeStandingNoticeTx(ctx, tx, actor, standingNotices, standing, channelID, memberID, actorID, func() (int64, bool, error) {
+		return foreignIssuerTx(ctx, tx, actorID)
+	}, now)
+}
+
+// noticeManagesGrantByStandingTx announces and audits, in the transaction
+// that just made memberID, already a member of channelID, one of its
+// managers, a grant made on standing (issue #3208; ADR-014 B6-G): ordinary
+// says whether the grant was made by the channel's own rules
+// (callerOrdinaryManagerTx), actorID who made it and actor its audit actor.
+// It is noticeMembershipByStandingTx's rule and writer with the grant's
+// notice (operator_granted_manages_by_standing) and audit action
+// (channel_manages_granted_by_operator_standing): nothing for an ordinary
+// grant, no principal or a public channel; otherwise a notice to every
+// enabled manager other than the actor and the member granted, or with none
+// to the owners, naming the issuer of an act-as credential. Callers call it
+// only for a grant that changed something; a revoke is not announced.
+func noticeManagesGrantByStandingTx(ctx context.Context, tx execer, actor string, ordinary bool, channelID, memberID, actorID int64, now time.Time) error {
+	if ordinary {
+		return nil
+	}
+	return writeStandingNoticeTx(ctx, tx, actor, standingGrantNotices, schema.ChannelMembershipViaOperatorStanding, channelID, memberID, actorID,
+		func() (int64, bool, error) { return foreignIssuerTx(ctx, tx, actorID) }, now)
+}
+
+// noticeLandingByStandingTx announces and audits, in the transaction of a
+// redemption or a guest admission, a landing of memberID in channelID
+// through invite inviteID that landingViaTx judged as standing (via): the
+// rest of ADR-014 B6-G, issue #3208. It is noticeMembershipByStandingTx's
+// rule and writer, with the standing taken from the link rather than from
+// the request: the landing is the link's, so its actor is the invite's
+// maker (by_name, and principal:<maker> on the audit row), and its issuer is
+// the principal whose credential made the link (invites.credential_issuer),
+// named when that is not the maker. A credential recorded as not the
+// maker's with no issuer on record (0) is foreign with issuer 0, as for an
+// add; an invite from before migration 79 (NULL) recorded none, so it names
+// no issuer.
+//
+// It writes nothing for an ordinary via, for no invite (0: open sign-up's
+// default channels and the open guest address, made by no principal, as for
+// an add with actorID 0), for an invite that is not on record, for a link
+// made on its maker's own credential by a maker who holds no operator
+// standing at the landing (makerHeldStandingTx), and nothing in a public
+// channel. A link made with someone else's credential is announced whatever
+// its maker holds: the issuer's standing may be what it rests on. The landing of the channel's own manager's
+// link is ordinary (invite), so it is not announced. The notice is
+// operator_joined_by_standing, the same as an add's: "<maker> added <member>
+// to #<channel>" is what the landing did.
+func noticeLandingByStandingTx(ctx context.Context, tx execer, via schema.ChannelMembershipVia, channelID, memberID, inviteID int64, now time.Time) error {
+	if via.Ordinary() || inviteID == 0 {
+		return nil
+	}
+	var maker, issuer sql.NullInt64
+	switch err := tx.QueryRowContext(ctx, "SELECT created_by, credential_issuer FROM invites WHERE id = ?", inviteID).Scan(&maker, &issuer); {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("store: standing notice: read invite %d: %w", inviteID, err)
+	}
+	if !maker.Valid || maker.Int64 == 0 {
+		return nil
+	}
+	foreign := issuer.Valid && issuer.Int64 != maker.Int64
+	if !foreign {
+		held, err := makerHeldStandingTx(ctx, tx, channelID, maker.Int64)
+		if err != nil || !held {
+			return err
+		}
+	}
+	return writeStandingNoticeTx(ctx, tx, principalActor(maker.Int64), standingNotices, via, channelID, memberID, maker.Int64, func() (int64, bool, error) {
+		if !foreign {
+			return 0, false, nil
+		}
+		return issuer.Int64, true, nil
+	}, now)
+}
+
+// makerHeldStandingTx reports whether makerID, the maker of a link landing
+// someone in channelID, holds operator standing there at the landing: it
+// holds manage_channels now (judged as a redemption judges the maker,
+// makerRightsTx with standing true), or it is a manager of the channel
+// appointed on standing (manages_ordinary 0). The channel's own ordinary
+// manager holds no standing there: a landing on their link, one from before
+// migration 79 included, is not announced. A plain member holds neither: a legacy
+// invite they made before #1134 still lands its joiner in the private
+// channels they are in, which landingViaTx records as operator_standing, but
+// nobody's operator standing was used, so the landing is not announced as
+// such.
+func makerHeldStandingTx(ctx context.Context, tx execer, channelID, makerID int64) (bool, error) {
+	rights, err := makerRightsTx(ctx, tx, makerID, true)
+	if err != nil {
+		return false, fmt.Errorf("store: standing notice: %w", err)
+	}
+	if rights.channels {
+		return true, nil
+	}
+	var manages bool
+	if err := tx.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM `+liveMembers+` WHERE channel_id = ? AND principal_id = ? AND manages = 1 AND manages_ordinary = 0)`,
+		channelID, makerID).Scan(&manages); err != nil {
+		return false, fmt.Errorf("store: standing notice: check maker %d manages channel %d: %w", makerID, channelID, err)
+	}
+	return manages, nil
+}
+
+// writeStandingNoticeTx is the one writer behind noticeMembershipByStandingTx,
+// noticeLandingByStandingTx and noticeManagesGrantByStandingTx: their rule,
+// for a write made by actorID on standing, with table saying which notice
+// and audit action each kind of standing sends (standingNotices for a
+// membership, standingGrantNotices for a manager grant) and issuerOf
+// whether the credential the write rests on was issued by someone other
+// than actorID, and who (0 when not on record). issuerOf is asked only once
+// the write is to be announced.
+func writeStandingNoticeTx(ctx context.Context, tx execer, actor string, table map[schema.ChannelMembershipVia]standingNotice,
+	standing schema.ChannelMembershipVia, channelID, memberID, actorID int64,
+	issuerOf func() (issuer int64, foreign bool, err error), now time.Time) error {
 	if standing.Ordinary() || actorID == 0 {
 		return nil
 	}
@@ -105,11 +233,11 @@ func noticeMembershipByStandingTx(ctx context.Context, tx execer, actor string, 
 	if visibility != string(schema.ChannelPrivate) {
 		return nil
 	}
-	n, ok := standingNotices[standing]
+	n, ok := table[standing]
 	if !ok {
 		return fmt.Errorf("store: standing notice: no notice for a membership via %q", standing)
 	}
-	issuer, foreign, err := foreignIssuerTx(ctx, tx, actorID)
+	issuer, foreign, err := issuerOf()
 	if err != nil {
 		return err
 	}
