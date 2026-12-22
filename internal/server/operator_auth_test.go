@@ -536,6 +536,7 @@ var reauthDecisions = map[string]reauthDecision{
 	"PUT /v1/channels/{channel}/members/{principal_id}":               {reauthOperators, "grants access, and can_decide (approval-path); a manager's add is a member's write (issue #790)"},
 	"POST /v1/channels/{channel}/members":                             {reauthOperators, "grants access, as the PUT by id; a manager's add is a member's write (issue #790)"},
 	"PUT /v1/principals/{id}/role":                                    {reauthAlways, "makes or unmakes an operator or an owner (issue #790)"},
+	"PUT /v1/principals/{id}/sponsor":                                 {reauthAlways, "moves who answers for an agent, and so whom its pause follows (issue #3148)"},
 	"DELETE /v1/channels/{channel}/members/{principal_id}":            {reauthNone, "narrows access; the person stays"},
 	"POST /v1/channels/{channel}/nets":                                {reauthNone, "a net, as a channel"},
 	"DELETE /v1/channels/{channel}/nets/{net}":                        {reauthNone, "archives a net"},

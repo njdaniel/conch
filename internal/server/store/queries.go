@@ -244,9 +244,12 @@ type AuditEvent struct {
 
 // CreatePrincipal is CreatePrincipalAs without the audit row. It is for
 // seeding a store in tests; no route creates a principal through it
-// (TestCreatesAreAudited in the server package checks).
+// (TestCreatesAreAudited in the server package checks). An agent it makes is
+// sponsored by the lowest-id eligible owner, as the host's are; with none it
+// has no sponsor, and is refused at use until an owner gives it one (issue
+// #3148, setCreatedAgentSponsorTx).
 func (s *Store) CreatePrincipal(ctx context.Context, kind PrincipalKind, name string) (Principal, error) {
-	principal, _, err := s.createPrincipal(ctx, "", kind, name, nil)
+	principal, _, err := s.createPrincipal(ctx, "", kind, name, nil, 0)
 	return principal, err
 }
 
@@ -256,11 +259,30 @@ func (s *Store) CreatePrincipal(ctx context.Context, kind PrincipalKind, name st
 // #441): a name that clashes with an existing one, by case or by look-alike
 // characters, or that is reserved for hidden principals, is ErrDuplicate; a
 // name with nothing a reader can see is ErrNameInvalid.
+//
+// An agent is given its sponsor in the same transaction (issue #3148,
+// setCreatedAgentSponsorTx): the principal actor that creates it, or for the
+// host ("system") the lowest-id eligible owner. No agent is made without
+// one: a creator that may not sponsor, an agent among them, is
+// ErrSponsorNotEligible and nothing is written.
 func (s *Store) CreatePrincipalAs(ctx context.Context, actor string, kind PrincipalKind, name string) (Principal, error) {
 	if actor == "" {
 		return Principal{}, errors.New("store: create principal: an actor is required")
 	}
-	principal, _, err := s.createPrincipal(ctx, actor, kind, name, nil)
+	principal, _, err := s.createPrincipal(ctx, actor, kind, name, nil, 0)
+	return principal, err
+}
+
+// CreateAgentSponsoredAs is CreatePrincipalAs for an agent the host makes
+// with a named sponsor (conchd ai-admin create --sponsor, issue #3148):
+// sponsorID must be eligible now, or the agent is not made
+// (ErrSponsorNotEligible). Only the host ("system") names a sponsor this
+// way; a principal actor sponsors what it creates.
+func (s *Store) CreateAgentSponsoredAs(ctx context.Context, actor, name string, sponsorID int64) (Principal, error) {
+	if actor == "" {
+		return Principal{}, errors.New("store: create principal: an actor is required")
+	}
+	principal, _, err := s.createPrincipal(ctx, actor, PrincipalAgent, name, nil, sponsorID)
 	return principal, err
 }
 
@@ -273,12 +295,13 @@ func (s *Store) CreatePrincipalWithRefAs(ctx context.Context, actor string, kind
 	if actor == "" {
 		return Principal{}, false, errors.New("store: create principal: an actor is required")
 	}
-	return s.createPrincipal(ctx, actor, kind, name, externalRef)
+	return s.createPrincipal(ctx, actor, kind, name, externalRef, 0)
 }
 
 // createPrincipal is CreatePrincipalAs, with no audit row when actor is
-// empty.
-func (s *Store) createPrincipal(ctx context.Context, actor string, kind PrincipalKind, name string, externalRef *string) (Principal, bool, error) {
+// empty. sponsorID is the sponsor the host names for an agent, or 0 for the
+// creation rule's own (setCreatedAgentSponsorTx).
+func (s *Store) createPrincipal(ctx context.Context, actor string, kind PrincipalKind, name string, externalRef *string, sponsorID int64) (Principal, bool, error) {
 	if kind != PrincipalHuman && kind != PrincipalAgent {
 		return Principal{}, false, fmt.Errorf("store: invalid principal kind %q", kind)
 	}
@@ -337,14 +360,21 @@ func (s *Store) createPrincipal(ctx context.Context, actor string, kind Principa
 			return fmt.Errorf("store: create principal %q: %w", name, err)
 		}
 		created = true
-		if actor == "" {
+		if actor != "" {
+			detail := "kind=" + string(kind)
+			if externalRef != nil {
+				detail += " external_ref_set=true"
+			}
+			if err := appendAuditEventTx(ctx, tx, actor, AuditPrincipalCreated, principalActor(principal.ID), detail, now); err != nil {
+				return err
+			}
+		}
+		if kind != PrincipalAgent {
 			return nil
 		}
-		detail := "kind=" + string(kind)
-		if externalRef != nil {
-			detail += " external_ref_set=true"
-		}
-		return appendAuditEventTx(ctx, tx, actor, AuditPrincipalCreated, principalActor(principal.ID), detail, now)
+		// No agent without a sponsor (issue #3148): set here, in the
+		// creating transaction, or the agent is not made.
+		return setCreatedAgentSponsorTx(ctx, tx, actor, principal.ID, sponsorID, now)
 	})
 	if err != nil {
 		return Principal{}, false, err

@@ -99,9 +99,15 @@ type permissionAnswers struct {
 	cells map[permissionCell]bool
 }
 
+// A database from before migration 79 has no agent sponsors, and its
+// answers are read by the rule of its time (heldBeforeSponsors).
 func readPermissionAnswers(t *testing.T, s *Store, ids []int64) permissionAnswers {
 	t.Helper()
 	out := permissionAnswers{held: map[string]bool{}, cells: map[permissionCell]bool{}}
+	var version int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
 	for _, dispatched := range []bool{false, true} {
 		ctx := context.Background()
 		if dispatched {
@@ -110,6 +116,9 @@ func readPermissionAnswers(t *testing.T, s *Store, ids []int64) permissionAnswer
 		for _, id := range ids {
 			for _, perm := range schema.Permissions {
 				ok, err := permittedTx(ctx, s.db, id, perm)
+				if version < agentSponsorsMigrationNumber {
+					ok, err = heldBeforeSponsors(ctx, s, id, perm)
+				}
 				if err != nil {
 					t.Fatalf("permittedTx(%d, %s): %v", id, perm, err)
 				}
@@ -235,7 +244,7 @@ func TestFreezeMigration(t *testing.T) {
 			if slices.Contains(tt.ids, 10) {
 				// The AI administrator's manifest is valid, or the case
 				// would prove nothing about it.
-				if ok, err := permittedTx(WithAdminDispatch(ctx), old.db, 10, schema.PermManageMembers); err != nil || !ok {
+				if ok, err := heldBeforeSponsors(WithAdminDispatch(ctx), old, 10, schema.PermManageMembers); err != nil || !ok {
 					t.Fatalf("the AI administrator holds manage_members under the door = %v, %v; want true", ok, err)
 				}
 			}
@@ -287,8 +296,11 @@ func TestFreezeMigration(t *testing.T) {
 					t.Errorf("pass %d: permissions_frozen rows = %+v,\nwant one with %q", pass, frozen, strings.Join(wantDetail, ";"))
 				}
 				// No cell changed, so no permissions_changed: the freeze is
-				// the one audit row the migration adds.
-				if n := countRows(t, s, "audit_events"); n != beforeAudit+1 {
+				// the one audit row the migration adds. Opening also runs
+				// the later migrations, and the sponsor backfill (79)
+				// writes its own row on a server with agents.
+				backfilled := len(auditRowsOf(t, s, schema.AuditActionAgentSponsorsBackfilled))
+				if n := countRows(t, s, "audit_events"); n != beforeAudit+1+backfilled {
 					t.Errorf("pass %d: %d audit rows, want %d and the freeze", pass, n, beforeAudit)
 				}
 				if changed := auditRowsOf(t, s, AuditPermissionsChanged); len(changed) != 0 {

@@ -33,6 +33,11 @@ func TestTheLargestMCPMessageReachesASubscriber(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// An agent acts only while an owner or operator sponsors it (issue
+	// #3148): the owner is the seeded agent's sponsor.
+	if _, _, _, err := st.BootstrapOperator(ctx, "root"); err != nil {
+		t.Fatal(err)
+	}
 	agent, err := st.CreatePrincipal(ctx, store.PrincipalAgent, "bot")
 	if err != nil {
 		t.Fatal(err)

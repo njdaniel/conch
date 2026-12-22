@@ -1,0 +1,127 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+
+	"github.com/njdaniel/conch/pkg/schema"
+)
+
+// Agents and their sponsors (Permissions V2 B5d, issue #3148). Every agent
+// has one sponsor, the person accountable for it; only an owner moves an
+// agent to another. Both commands are clients of the public API (ADR-001):
+// the listing reads GET /v1/principals, and the move is
+// PUT /v1/principals/{id}/sponsor.
+
+// allPrincipals reads every page of the principal list, what the listing
+// and the name lookups below need.
+func allPrincipals(ctx context.Context, r *adminRun, what string) ([]schema.PrincipalAdminV1, error) {
+	filter := PrincipalListFilter{Limit: schema.MaxListPrincipalsLimit}
+	all := []schema.PrincipalAdminV1{}
+	for n := 0; ; n++ {
+		if n == maxListPages {
+			return nil, fmt.Errorf("cli: admin agents %s: the server's pages do not end", what)
+		}
+		page, err := r.client.ListPrincipals(ctx, filter)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, page.Principals...)
+		if page.NextBefore == 0 {
+			return all, nil
+		}
+		// Pages go down by id; one that does not would never end.
+		if filter.Before != 0 && page.NextBefore >= filter.Before {
+			return nil, fmt.Errorf("cli: admin agents %s: the server's pages do not move forward", what)
+		}
+		filter.Before = page.NextBefore
+	}
+}
+
+// adminAgentsList prints each agent with its sponsor's name: "<id> <state>
+// sponsor <sponsor name> <agent name>", "-" for an agent with none. With
+// --json it prints the agents' admin records, sponsor_id included.
+func adminAgentsList(ctx context.Context, r *adminRun) error {
+	all, err := allPrincipals(ctx, r, "list")
+	if err != nil {
+		return err
+	}
+	names := make(map[int64]string, len(all))
+	agents := []schema.PrincipalAdminV1{}
+	for _, p := range all {
+		names[p.ID] = p.Name
+		if p.Kind == schema.PrincipalAgent {
+			agents = append(agents, p)
+		}
+	}
+	if r.opts.asJSON {
+		return r.printJSON(schema.ListPrincipalsResponseV1{Principals: agents})
+	}
+	for _, a := range agents {
+		sponsor := "-"
+		if a.SponsorID != nil {
+			sponsor = names[*a.SponsorID]
+			if sponsor == "" {
+				sponsor = strconv.FormatInt(*a.SponsorID, 10)
+			}
+		}
+		if _, err := fmt.Fprintf(r.stdout, "%d %s sponsor %s %s\n", a.ID, principalState(a), safeLine(sponsor), safeLine(a.Name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// adminAgentsSponsor moves an agent to another sponsor. Each argument is a
+// principal id or an exact name. The server decides who may (an owner, with
+// recent authentication) and whether the person may sponsor.
+func adminAgentsSponsor(ctx context.Context, r *adminRun) error {
+	all, err := allPrincipals(ctx, r, "sponsor")
+	if err != nil {
+		return err
+	}
+	agentID, err := principalNamed(all, r.pos[0], schema.PrincipalAgent)
+	if err != nil {
+		return fmt.Errorf("cli: admin agents sponsor: %w", err)
+	}
+	sponsorID, err := principalNamed(all, r.pos[1], schema.PrincipalHuman)
+	if err != nil {
+		return fmt.Errorf("cli: admin agents sponsor: %w", err)
+	}
+	resp, err := r.client.PutAgentSponsor(ctx, agentID, sponsorID)
+	if err != nil {
+		return err
+	}
+	if r.opts.asJSON {
+		return r.printJSON(resp)
+	}
+	note := ""
+	if resp.Principal.DisabledAt != nil {
+		note = "; it is still disabled: enable it with conch admin principal enable " + strconv.FormatInt(agentID, 10)
+	}
+	return r.say("agent %d %s is now sponsored by %s%s\n", agentID, safeLine(resp.Principal.Name), safeLine(r.pos[1]), note)
+}
+
+// principalNamed finds the principal of kind that arg names, by id or by
+// exact name, among all.
+func principalNamed(all []schema.PrincipalAdminV1, arg string, kind schema.PrincipalKind) (int64, error) {
+	if id, err := strconv.ParseInt(arg, 10, 64); err == nil {
+		if id <= 0 {
+			return 0, errors.New("an id must be a positive integer")
+		}
+		for _, p := range all {
+			if p.ID == id && p.Kind == kind {
+				return id, nil
+			}
+		}
+		return 0, fmt.Errorf("no %s has id %d", kind, id)
+	}
+	for _, p := range all {
+		if p.Name == arg && p.Kind == kind {
+			return p.ID, nil
+		}
+	}
+	return 0, fmt.Errorf("no %s is named %q", kind, safeLine(arg))
+}

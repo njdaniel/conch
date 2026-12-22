@@ -311,12 +311,17 @@ func withAgentAuthorityTx(ctx context.Context, tx execer, p Principal) (Principa
 // (issue #1326, ai-administrators §3.2 rule 1a). Anyone but an agent is
 // returned unchanged. An agent with no manifest, or one whose stored row does
 // not decode or validate, holds nothing (fail closed, F3 of #1328's
-// review), and only agent-grantable permissions are ever set.
+// review), and only agent-grantable permissions are ever set. Nor does an
+// agent whose sponsor is not eligible now, read in tx (issue #3148, the
+// at-use rule): it holds nothing whether or not the sponsor's loss paused it.
 func withAgentGrantTx(ctx context.Context, tx execer, p Principal) (Principal, error) {
 	if p.Kind != PrincipalAgent {
 		return p, nil
 	}
 	p.agentGrant = 0
+	if ok, err := agentSponsorEligibleTx(ctx, tx, p.ID); err != nil || !ok {
+		return p, err
+	}
 	m, err := agentManifestTx(ctx, tx, p.ID)
 	switch {
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrInvalidManifest):

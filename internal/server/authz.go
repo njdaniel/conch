@@ -106,12 +106,17 @@ func (s *Server) auditAgentDenial(ctx context.Context, principalID int64, subjec
 	}
 }
 
-// agentManifest loads the agent's manifest. It returns a denial reason when
-// there is none or the stored one is invalid, and an error only for a store
+// agentManifest loads the agent's manifest for an act of the agent. It
+// returns a denial reason when the agent's sponsor is not eligible now
+// (sponsor_ceiling, issue #3148: read with the manifest, whatever it grants
+// and whether or not the sponsor's loss paused the agent), when there is no
+// manifest, or when the stored one is invalid; and an error only for a store
 // failure (which callers must also treat as a denial).
 func (s *Server) agentManifest(ctx context.Context, principalID int64) (schema.AgentManifestV1, string, error) {
-	m, err := s.store.AgentManifestByPrincipal(ctx, principalID)
+	m, sponsorOK, err := s.store.AgentManifestForAct(ctx, principalID)
 	switch {
+	case err == nil && !sponsorOK:
+		return schema.AgentManifestV1{}, schema.AccessDeniedReasonSponsorCeiling, nil
 	case err == nil:
 		return m, "", nil
 	case errors.Is(err, store.ErrNotFound):
