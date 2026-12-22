@@ -213,8 +213,8 @@ Flags for serve:
                          never read and every request counts as coming from its connection's
                          peer: behind a proxy, from the proxy.
   --invite-allowance     how many open member links one person who may invite can hold
-                         at once; operators have no allowance (env CONCHD_INVITE_ALLOWANCE,
-                         default 5)
+                         at once, a ceiling the owner can lower; 0 allows none; operators
+                         have no allowance (env CONCHD_INVITE_ALLOWANCE, default 5)
   --server-name          the server's label on its front door, GET /v1/join, at most 64
                          characters; no guest may take it as a label and no account as a
                          name (env CONCHD_SERVER_NAME, default conch). It may not begin with
@@ -403,7 +403,7 @@ func parseServeArgs(args []string) (serveOptions, error) {
 	sessionStale := fs.Duration("session-stale", staleDefault, "how long without a heartbeat before a session shows as stale")
 	sessionOffline := fs.Duration("session-offline", offlineDefault, "how long without a heartbeat before a session shows as offline")
 	trustedProxiesRaw := fs.String("trusted-proxies", os.Getenv("CONCHD_TRUSTED_PROXIES"), "comma-separated CIDRs of reverse proxies whose X-Forwarded-For is believed")
-	inviteAllowance := fs.Int("invite-allowance", store.DefaultPersonalInviteAllowance, "open member links one member may hold at once")
+	inviteAllowance := fs.Int("invite-allowance", store.DefaultPersonalInviteAllowance, "open member links one member may hold at once: a ceiling the owner can lower; 0 allows none")
 	if raw := os.Getenv("CONCHD_INVITE_ALLOWANCE"); raw != "" {
 		v, err := strconv.Atoi(raw)
 		if err != nil {
@@ -496,8 +496,15 @@ func parseServeArgs(args []string) (serveOptions, error) {
 	}
 	agentUploads := fs.Int("agent-uploads-per-hour", agentUploadsDefault, "how many images an hour each agent may upload, when its manifest grants files.upload; 0 lets no agent upload")
 	translateFlags := registerTranslateFlags(fs)
+	// Hosted server bots in private scopes (docs/design/server-chatbots.md
+	// §2.5): the switch exists so an operator's service file is refused
+	// loudly, not ignored, until hosted delivery ships (SB10). A flag only.
+	botsHostedPrivate := fs.Bool("bots-hosted-private", false, "let hosted server bots answer in private channels and whispers (refused: hosted bots are not available yet)")
 	if err := fs.Parse(args); err != nil {
 		return serveOptions{}, err
+	}
+	if *botsHostedPrivate {
+		return serveOptions{}, errors.New("serve: --bots-hosted-private is refused: hosted server bots are not available yet")
 	}
 	translation, err := translateFlags.resolve()
 	if err != nil {
@@ -515,10 +522,11 @@ func parseServeArgs(args []string) (serveOptions, error) {
 	if *agentUploads < 0 {
 		return serveOptions{}, errors.New("serve: --agent-uploads-per-hour must not be negative (0 lets no agent upload)")
 	}
-	// Zero would read as "nobody may invite" but mean the default to the
-	// store, so it is refused rather than reinterpreted.
-	if *inviteAllowance < 1 {
-		return serveOptions{}, errors.New("serve: --invite-allowance must be at least 1")
+	// A ceiling of the limits block (Permissions V2 B6): 0 means none
+	// allowed, as at every layer, never the default. Below 0 cannot be read,
+	// so conchd refuses to start (04-multi-community.md §3.6).
+	if *inviteAllowance < 0 {
+		return serveOptions{}, errors.New("serve: --invite-allowance must be 0 or more")
 	}
 	if *serverName != "" {
 		if err := server.ValidateServerName(*serverName); err != nil {
@@ -759,7 +767,7 @@ func runServe(args []string) error {
 		SessionStale:          opts.sessionStale,
 		SessionOffline:        opts.sessionOffline,
 		TrustedProxies:        opts.trustedProxies,
-		InviteAllowance:       opts.inviteAllowance,
+		InviteAllowance:       store.BoundOf(int64(opts.inviteAllowance)),
 		MetricsListen:         opts.metricsListen,
 		MetricsAllowRemote:    opts.metricsRemote,
 		TestRelaxInviteLimits: opts.relaxInviteLimits,

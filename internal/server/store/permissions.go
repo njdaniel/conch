@@ -35,8 +35,8 @@ const permissionsMigration = 39
 // The server_settings keys of the permissions document.
 const (
 	// settingPermissionsRevision is the document's revision: 1 until the
-	// first change, and one more on every write that changes a cell. An
-	// absent row reads 1.
+	// first change, and one more on every write that changes a cell or a
+	// limit (limits.go). An absent row reads 1.
 	settingPermissionsRevision = "permissions_revision"
 	// settingHideMembers is community-model §13.1's hide_members switch,
 	// which ADR-014 replaces with the member cell of see_member_directory.
@@ -49,9 +49,11 @@ const (
 // always "server".
 const (
 	// AuditPermissionsChanged records a write that changed at least one
-	// cell: actor the caller, detail revision=<n>, then preset=<name> when
-	// the write applied a preset, then each changed cell as
-	// <role>.<permission>=<old>-><new>, all joined by ";".
+	// cell or limit: actor the caller, detail revision=<n>, then
+	// preset=<name> when the write applied a preset, then each changed cell
+	// as <role>.<permission>=<old>-><new>, or each changed limit as
+	// limit.<name>=<old>-><new> (a number, "default" where none is stored,
+	// or "unreadable"; limits.go), all joined by ";".
 	AuditPermissionsChanged = "permissions_changed"
 	// AuditPermissionsInitialized is written once, by the permissions
 	// migration: actor "system", detail revision=1;source=defaults, or
@@ -739,6 +741,9 @@ type PermissionsWrite struct {
 	// before operator; empty for a write that changed nothing, which kept
 	// the revision and wrote no row.
 	Changes []PermissionCellChange
+	// Limits are the limits the write changed (a request with limits sets
+	// no cell), in schema.PermissionLimits order; empty otherwise.
+	Limits []LimitChange
 }
 
 // PutPermissions applies a PUT /v1/permissions (design §4.4, §8.2) for the
@@ -768,9 +773,15 @@ type PermissionsWrite struct {
 //     ErrPermissionDenied naming it. Turning a cell off is never
 //     bounded. An owner holds everything.
 //
-// A write that changes something writes each changed cell, moves the
-// revision on by one and appends one permissions_changed audit row, all in
-// the same transaction.
+// A request with limits (Permissions V2 B6) passes checks 1 to 3 the same
+// way, then sets and clears the limits it names (limitChangesTx): a value
+// above its ceiling is ErrLimitAboveCeiling, for an owner too; raising one
+// up to its ceiling needs nothing more than the guard (ADR-014 amendment
+// D-B6-3).
+//
+// A write that changes something writes each changed cell or limit, moves
+// the revision on by one and appends one permissions_changed audit row, all
+// in the same transaction.
 func (s *Store) PutPermissions(ctx context.Context, actor string, actorID int64, req schema.PutPermissionsRequestV1, now time.Time) (PermissionsWrite, error) {
 	// The change is attributed to the writer who is checked, and to no one
 	// else (the security review of #1013): an audit actor that is not
@@ -795,7 +806,7 @@ func (s *Store) PutPermissions(ctx context.Context, actor string, actorID int64,
 	var out PermissionsWrite
 	err := s.withPrivateCallTx(ctx, func(tx execer) error {
 		var err error
-		out, err = putPermissionsTx(ctx, tx, actor, actorID, req, now)
+		out, err = putPermissionsTx(ctx, tx, s, actor, actorID, req, now)
 		if err != nil {
 			return err
 		}
@@ -812,7 +823,9 @@ func (s *Store) PutPermissions(ctx context.Context, actor string, actorID int64,
 	return out, nil
 }
 
-func putPermissionsTx(ctx context.Context, tx execer, actor string, actorID int64, req schema.PutPermissionsRequestV1, now time.Time) (PermissionsWrite, error) {
+// putPermissionsTx is PutPermissions' transaction; s holds the host's
+// ceilings for a write of limits (limits.go).
+func putPermissionsTx(ctx context.Context, tx execer, s *Store, actor string, actorID int64, req schema.PutPermissionsRequestV1, now time.Time) (PermissionsWrite, error) {
 	writer, found, err := queryPrincipal(ctx, tx, actorID)
 	if err != nil {
 		return PermissionsWrite{}, err
@@ -853,6 +866,9 @@ func putPermissionsTx(ctx context.Context, tx execer, actor string, actorID int6
 	if req.Revision != rev {
 		return PermissionsWrite{}, &PermissionError{Err: ErrPermissionsStale,
 			Reason: fmt.Sprintf("the document is at revision %d, not %d", rev, req.Revision)}
+	}
+	if req.Limits != nil {
+		return s.putLimitsTx(ctx, tx, actor, rev, req.Limits, now)
 	}
 
 	changes, err := cellChanges(d, req)
@@ -904,6 +920,39 @@ func putPermissionsTx(ctx context.Context, tx execer, actor string, actorID int6
 		return PermissionsWrite{}, err
 	}
 	return PermissionsWrite{Document: doc, Changes: changes}, nil
+}
+
+// putLimitsTx is the limits half of putPermissionsTx, after the writer and
+// the revision are checked: it sets and clears the limits, moves the
+// revision on and audits permissions_changed, or, when nothing changes,
+// returns the document as it is with no row.
+func (s *Store) putLimitsTx(ctx context.Context, tx execer, actor string, rev int64, req []schema.PermissionLimitChangeV1, now time.Time) (PermissionsWrite, error) {
+	limits, err := s.limitChangesTx(ctx, tx, req)
+	if err != nil {
+		return PermissionsWrite{}, err
+	}
+	if len(limits) == 0 {
+		doc, err := permissionsDocumentTx(ctx, tx)
+		return PermissionsWrite{Document: doc, Changes: []PermissionCellChange{}, Limits: []LimitChange{}}, err
+	}
+	if err := writeLimitChangesTx(ctx, tx, actor, limits, now); err != nil {
+		return PermissionsWrite{}, err
+	}
+	detail := []string{"revision=" + strconv.FormatInt(rev+1, 10)}
+	for _, c := range limits {
+		detail = append(detail, limitAuditDetail(c))
+	}
+	if err := writePermissionsRevisionTx(ctx, tx, rev+1, now); err != nil {
+		return PermissionsWrite{}, err
+	}
+	if err := appendAuditEventTx(ctx, tx, actor, AuditPermissionsChanged, "server", strings.Join(detail, ";"), now); err != nil {
+		return PermissionsWrite{}, err
+	}
+	doc, err := permissionsDocumentTx(ctx, tx)
+	if err != nil {
+		return PermissionsWrite{}, err
+	}
+	return PermissionsWrite{Document: doc, Changes: []PermissionCellChange{}, Limits: limits}, nil
 }
 
 // cellChanges turns a validated request into the cells it changes against

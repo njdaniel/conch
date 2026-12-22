@@ -643,7 +643,7 @@ func TestSponsorCheckedAtUse(t *testing.T) {
 }
 
 // TestAgentSponsorsMigration is rule 4 on a database from before migration
-// 79: each agent is sponsored by its manifest's last writer if that person
+// 82: each agent is sponsored by its manifest's last writer if that person
 // may sponsor now, and by the lowest-id owner otherwise (a writer since
 // disabled, a member writer, the host, no manifest, an AI administrator);
 // one agent_sponsors_backfilled row lists the pairs; and no permission
@@ -790,10 +790,10 @@ func seedSponsorOwner(t *testing.T, s *Store) Principal {
 	return p
 }
 
-// heldBeforeSponsors is permittedTx as it stood before migration 79, on a
+// heldBeforeSponsors is permittedTx as it stood before migration 82, on a
 // database that has no agent_sponsors table: an agent holds what its
 // manifest grants, under the door, whoever sponsors it. readPermissionAnswers
-// reads a database from before 79 with it, so the migration tests compare
+// reads a database from before 82 with it, so the migration tests compare
 // the answers before with the answers after.
 func heldBeforeSponsors(ctx context.Context, s *Store, id int64, perm schema.Permission) (bool, error) {
 	p, found, err := queryPrincipal(ctx, s.db, id)

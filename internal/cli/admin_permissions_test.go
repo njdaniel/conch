@@ -72,6 +72,10 @@ read_audit_log           off      off        members
 use_camera               on       on         -
 act_as_members: can sign in as, and post as, any member who isn't an owner. It does not reach their direct messages or calls directly; a password set or reset through a link someone else made is recorded in the audit log and the member is told
 read_audit_log: sees every member and every private channel's name in the audit trail
+LIMIT                  SET  DEFAULT  EFFECTIVE  CEILING
+member_link_allowance  -    5        5          5
+member_links_per_hour  -    20       20         20
+channels_per_day       -    10       10         10
 preset: group
 you may change: member, operator
 warning: member_links_while_invite_only
@@ -143,6 +147,26 @@ func TestAdminPermissionsCommands(t *testing.T) {
 			wantOut: "the member column already matches the personal preset; nothing to change\n"},
 		{name: "preset with --yes", who: "owner", args: []string{"permissions", "preset", "--yes", "group"},
 			wantOutHas: []string{"applied the group preset (revision 7)\n"}},
+
+		// The limits block (Permissions V2 B6): lowered under the ceiling,
+		// 0 as none allowed, cleared back to the default; above the ceiling
+		// is the server's refusal.
+		{name: "limits: unknown limit", who: "owner", args: []string{"permissions", "limits", "set", "rooms", "1"}, wantErr: "rooms is not a limit this conch knows"},
+		{name: "limits: not a number", who: "owner", args: []string{"permissions", "limits", "set", "channels_per_day", "few"}, wantErr: "few is not a whole number"},
+		{name: "limits: set without a number", who: "owner", args: []string{"permissions", "limits", "set", "channels_per_day"}, wantErr: "set needs a limit and a number"},
+		{name: "limits: clear with a number", who: "owner", args: []string{"permissions", "limits", "clear", "channels_per_day", "1"}, wantErr: "clear takes a limit and no number"},
+		{name: "limits: negative", who: "owner", args: []string{"permissions", "limits", "set", "channels_per_day", "--", "-1"}, wantErr: "must be from 0 to"},
+		{name: "limits: a member is refused", who: "member", args: []string{"permissions", "limits", "set", "channels_per_day", "1"}, wantErr: "forbidden"},
+		{name: "limits: lower", who: "owner", args: []string{"permissions", "limits", "set", "member_link_allowance", "2"},
+			wantOutHas: []string{"member_link_allowance: 2 (effective 2, ceiling 5; revision 8)\n"}},
+		{name: "limits: 0 is none allowed", who: "owner", args: []string{"permissions", "limits", "set", "channels_per_day", "0"},
+			wantOutHas: []string{"channels_per_day: 0 (effective 0, ceiling 10; revision 9)\n"}},
+		{name: "limits: above the ceiling", who: "owner", args: []string{"permissions", "limits", "set", "member_links_per_hour", "21"},
+			wantErr: "limit_above_ceiling"},
+		{name: "limits: show", who: "owner", args: []string{"permissions", "show"},
+			wantOutHas: []string{"member_link_allowance  2    5        2          5\n", "channels_per_day       0    10       0          10\n"}},
+		{name: "limits: clear", who: "owner", args: []string{"permissions", "limits", "clear", "channels_per_day"},
+			wantOutHas: []string{"channels_per_day: default (effective 10, ceiling 10; revision 10)\n"}},
 	}
 	for _, st := range steps {
 		t.Run(st.name, func(t *testing.T) {
@@ -179,7 +203,7 @@ func TestAdminPermissionsCommands(t *testing.T) {
 		if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
 			t.Fatalf("decode %q: %v", stdout, err)
 		}
-		if doc.Revision != 7 || doc.Preset != schema.PresetGroup || len(doc.Rows) != len(schema.Permissions) {
+		if doc.Revision != 10 || doc.Preset != schema.PresetGroup || len(doc.Rows) != len(schema.Permissions) || len(doc.Limits) != len(schema.PermissionLimits) {
 			t.Errorf("document = revision %d preset %q rows %d", doc.Revision, doc.Preset, len(doc.Rows))
 		}
 	})

@@ -20,6 +20,7 @@ use conch_voice::secrets::Scrubber;
 use conch_voice::transmit::TrackLock;
 use conch_voice_api::Secret;
 use conch_voice_audio::{FRAME_LEN, Frame, GatedFrame, StereoFrame};
+use tokio::runtime::RuntimeFlavor;
 use tokio::sync::{Notify, mpsc};
 
 /// One thing the client did to the SDK.
@@ -238,8 +239,11 @@ impl FakeSdk {
 
     /// Makes the next frame handed to the track stop, after the gate and before the SDK
     /// takes it, until the returned hold is released. It holds the thread it is on, as a
-    /// thread the system has taken away under load would: whatever else that thread was to
-    /// do waits, and what runs elsewhere does not. Dropping the hold releases it, so that a
+    /// thread the system has taken away under load would: the task making the call waits,
+    /// and cannot be cancelled while it does, and what runs elsewhere does not. The other
+    /// tasks queued on that thread are handed to another (see `SdkCallHold::wait`), as the
+    /// system would run them once the thread is back: a hold the test releases only after
+    /// they have run would otherwise never end. Dropping the hold releases it, so that a
     /// test that fails while a frame is held does not leave a thread of its runtime parked.
     pub fn hold_next_send(&self) -> HeldSdkCall {
         let hold = Arc::new(SdkCallHold::default());
@@ -811,7 +815,26 @@ impl SdkCallHold {
         self.changed.notify_all();
     }
 
+    /// Blocks the calling thread until the test releases the hold.
+    ///
+    /// On a multi-threaded runtime the block is made through `block_in_place`: the worker's
+    /// queue moves to another thread first. Without that, a task the held thread had just
+    /// woken (a timer that fired while it parked, a spawn) sits in its LIFO slot, which no
+    /// other worker may steal, until the hold is released; a test that releases the hold
+    /// only after that task has run then waits for ever (#3193: the microphone's transmit
+    /// task, woken by its pace timer, stranded behind a held share frame). The held call
+    /// itself still does not return, and still cannot be cancelled, until it is released.
     fn wait(&self) {
+        let multi_thread = tokio::runtime::Handle::try_current()
+            .is_ok_and(|runtime| runtime.runtime_flavor() == RuntimeFlavor::MultiThread);
+        if multi_thread {
+            tokio::task::block_in_place(|| self.block());
+        } else {
+            self.block();
+        }
+    }
+
+    fn block(&self) {
         let mut state = self.state.lock().unwrap();
         state.0 = true;
         self.entered.notify_one();
@@ -1058,4 +1081,30 @@ impl MicFeed for FakeFeed {
             }
         })
     }
+}
+
+/// A held call strands no task behind it on its thread (#3193). A task spawned from a worker
+/// goes to that worker's LIFO slot, which no other worker steals: blocking the worker with
+/// the task still there would leave it unrun until the hold is released, so a test that
+/// waits for it before releasing would wait for ever. This is that test, made certain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_call_leaves_the_tasks_queued_behind_it_free_to_run() {
+    let hold = HeldSdkCall(Arc::new(SdkCallHold::default()));
+    let ran = Arc::new(Notify::new());
+    let holder = tokio::spawn({
+        let hold = Arc::clone(&hold.0);
+        let ran = Arc::clone(&ran);
+        async move {
+            // Spawned from this worker, the task goes to its LIFO slot.
+            drop(tokio::spawn(async move { ran.notify_one() }));
+            hold.wait();
+        }
+    });
+    hold.entered().await;
+    tokio::time::timeout(Duration::from_secs(5), ran.notified())
+        .await
+        .expect("the task queued behind the held call never ran");
+    assert!(!holder.is_finished(), "the held call has not returned");
+    hold.release();
+    holder.await.unwrap();
 }

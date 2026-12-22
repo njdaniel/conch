@@ -66,14 +66,13 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, schema.CreateChannelResponse{Channel: channelFromStore(channel)})
 }
 
-// The daily bounds on a member's channel creations (issue #981, community
-// model §5): creating is the rename limiter's pattern, as a collision is an
-// existence oracle on private names. A holder of manage_channels is not
-// bounded.
-const (
-	createsPerDay        = 10
-	createAttemptsPerDay = 30
-)
+// The daily bound on a member's tries at creating a channel (issue #981,
+// community model §5): creating is the rename limiter's pattern, as a
+// collision is an existence oracle on private names. The creations
+// themselves are bounded by channels_per_day of the limits block, which the
+// store reads under its write lock (Permissions V2 B6, store/limits.go). A
+// holder of manage_channels is bounded by neither.
+const createAttemptsPerDay = 30
 
 // handleCreateChannelV1 serves POST /v1/channels (issue #981, ADR-013
 // decision 2): a community member makes a public or private channel and is
@@ -109,7 +108,7 @@ func (s *Server) handleCreateChannelV1(w http.ResponseWriter, r *http.Request) {
 		CallerID:   caller.ID,
 		Name:       req.Name,
 		Visibility: req.Visibility,
-		Limits:     store.RenameLimits{Renames: createsPerDay, Attempts: createAttemptsPerDay},
+		Attempts:   createAttemptsPerDay,
 	}
 	channel, err := s.store.CreateChannelV1(ctx, create, s.now())
 	if errors.Is(err, store.ErrDuplicate) {
@@ -130,12 +129,14 @@ func (s *Server) handleCreateChannelV1(w http.ResponseWriter, r *http.Request) {
 		s.denyForbiddenFor(w, r, caller, schema.ErrorCodePermissionDenied, "you may not create a "+string(req.Visibility)+" channel", refusedPermission(caller, denied.Perm))
 		return
 	case errors.As(err, &limited):
-		s.writeChannelCreateLimitError(w, limited)
+		s.writeChannelCreateLimitError(ctx, w, limited)
 		return
 	case errors.Is(err, store.ErrNameInvalid):
 		writeError(w, http.StatusBadRequest, "invalid_request", channelNameInvisibleMessage)
 		return
 	default:
+		// An unreadable channels_per_day lands here: the creation is
+		// refused (fail closed).
 		slog.ErrorContext(ctx, "channels: create failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
@@ -166,12 +167,18 @@ func (s *Server) handleCreateChannelUnowned(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusCreated, schema.CreateChannelResponseV1{Channel: channelFromStore(channel)})
 }
 
-func (s *Server) writeChannelCreateLimitError(w http.ResponseWriter, limited *store.RenameLimitedError) {
+func (s *Server) writeChannelCreateLimitError(ctx context.Context, w http.ResponseWriter, limited *store.RenameLimitedError) {
 	seconds := max(1, int(math.Ceil(limited.Until.Sub(s.now()).Seconds())))
 	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	message := fmt.Sprintf("you may try to create channels at most %d times a day", createAttemptsPerDay)
+	// channels_per_day through its one read (store/limits.go), for the
+	// message only: the refusal stands whatever it reads.
+	if perDay, err := s.store.ChannelsPerDay(ctx); err == nil {
+		message = fmt.Sprintf("you may create channels at most %d times, and try at most %d times, a day", perDay, createAttemptsPerDay)
+	}
 	writeJSON(w, http.StatusTooManyRequests, schema.Error{
 		Code:              schema.ErrorCodeRateLimited,
-		Message:           fmt.Sprintf("you may create channels at most %d times, and try at most %d times, a day", createsPerDay, createAttemptsPerDay),
+		Message:           message,
 		RetryAfterSeconds: seconds,
 	})
 }

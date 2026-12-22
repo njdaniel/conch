@@ -14,33 +14,22 @@ import (
 
 // Server chatbots, slice SB2 (issue #2925, epic #2915; ADR-023,
 // docs/design/server-chatbots.md §2.1, §2.2(3) and §2.5; threat model T5, T6
-// and T13): the bot profile routes, the server-wide bot gate generation, the
-// hub drop, and deny-all.
+// and T13): the bot profile routes, the server-wide bot gate generation and
+// the hub drop.
 //
-// Deny-all. Until SB3 opens the disposition table of design §2.2(1), a
-// principal with a bot profile (a profiled bot) is refused on every route and
-// every MCP tool with bot_route, and a disabled one with bot_disabled, each
-// audited as access_denied. The one exception is GET /v1/bots/me
-// (botAllowedRoutes), which returns the bot's own profile and channel list
-// and no channel content: it is how a worker learns it is a bot at all
-// (design §2.1). The refusal is applied at each identity-resolving dispatch
-// point: the REST route builder (applyBotPolicy), the MCP tool guard
-// (newAgentScope), hook ingest (handleIngestHook and the store's insert), and
-// every socket's admission, after its hub subscription is registered
-// (botSocketRefusal).
-
-// botAllowedRoutes are the routes a profiled, enabled bot may use while SB2's
-// deny-all stands. TestBotDenyAllWalksTheRegistries pins it.
-var botAllowedRoutes = map[string]bool{
-	"GET /v1/bots/me": true,
-}
+// SB2 shipped profiled bots deny-all. SB3 (issue #2926, bot_contract.go)
+// replaced that with the disposition table of design §2.2(1), applied at
+// each identity-resolving dispatch point: the REST route builder
+// (applyBotPolicy), the MCP tool guard (newAgentScope), hook ingest
+// (handleIngestHook and the store's insert), and every socket's admission,
+// after its hub subscription is registered (botSocketRefused).
 
 // botGate is the server-wide bot gate state of design §2.2(3): a generation
 // and a count of changes in flight, updated together under one mutex (a
 // seqlock). A change brackets its transaction with begin and the function
-// begin returns; a frame gate (SB3) takes a snapshot before its store read
-// and sends only while current says its stamp still holds. The zero value is
-// ready to use.
+// begin returns; a frame gate (bot_ws.go) takes a snapshot before its store
+// read and sends only while current says its stamp still holds. The zero
+// value is ready to use.
 type botGate struct {
 	mu       sync.Mutex
 	gen      uint64
@@ -92,10 +81,11 @@ func (g *botGate) current(st botGateStamp) bool {
 }
 
 // dropBotSubscriptions closes every socket a bot holds, on every channel and
-// of every kind (v0, v1, v2, events), after a profile write commits (design
-// §2.2(3)): attaching a profile, changing it, or disabling it. A reconnect
-// meets admission (botSocketRefusal), which refuses a profiled bot until SB3.
-// The write may have ended the bot's sessions, so rosters are told.
+// of every kind (v0, v1, v2, events), after a change to its gate's inputs
+// commits (design §2.2(3)): attaching a profile, changing it, or disabling
+// it, or a channel bot policy change. A reconnect meets admission
+// (botSocketRefused) and the dispositions. The write may have ended the
+// bot's sessions, so rosters are told.
 func (s *Server) dropBotSubscriptions(id int64) {
 	s.hub.DropPrincipalAll(id)
 	s.events.dropPrincipalAll(id)
@@ -104,7 +94,7 @@ func (s *Server) dropBotSubscriptions(id int64) {
 }
 
 // botRefusal is the refusal a principal gets for being a profiled bot on an
-// entry point that refuses one (deny-all): bot_disabled when its profile is
+// entry point that refuses one: bot_disabled when its profile is
 // disabled, bot_route when it is enabled and allowed is false, and nil
 // otherwise. A store failure is an error, and callers refuse on it (fail
 // closed).
@@ -124,32 +114,6 @@ func (s *Server) botRefusal(ctx context.Context, principalID int64, allowed bool
 	return nil, nil
 }
 
-// applyBotPolicy wraps a route's handler with deny-all for profiled bots. It
-// runs after authentication, so the caller is known; with no caller (AuthOff
-// or an exempt route) or a caller who is not an agent it does nothing. A
-// refusal is 403, audited as access_denied with the reason.
-func (s *Server) applyBotPolicy(rt route, next http.Handler) http.Handler {
-	allowed := botAllowedRoutes[rt.pattern]
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		caller, ok := callerFrom(r.Context())
-		if !ok || caller.Kind != store.PrincipalAgent {
-			next.ServeHTTP(w, r)
-			return
-		}
-		refusal, err := s.botRefusal(r.Context(), caller.ID, allowed)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "bots: read bot status failed", "principal", caller.ID, "error", err)
-			writeInternalError(w)
-			return
-		}
-		if refusal != nil {
-			s.refuseBot(w, r, caller.ID, refusal)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
 // refuseBot writes refusal as a 403, audited as access_denied with its code
 // as the reason (TM T13).
 func (s *Server) refuseBot(w http.ResponseWriter, r *http.Request, principalID int64, refusal *schema.Error) {
@@ -164,13 +128,16 @@ func (s *Server) refuseBot(w http.ResponseWriter, r *http.Request, principalID i
 // botSocketRefused is a socket's admission check for profiled bots (design
 // §2.2(3), "Admission"), called after the socket's hub subscription is
 // registered: an upgrade racing a profile write is then either closed by
-// dropBotSubscriptions or refused here. Until SB3 every socket kind refuses
-// a profiled bot. It reports whether it wrote a refusal.
-func (s *Server) botSocketRefused(w http.ResponseWriter, r *http.Request, principalID int64) bool {
+// dropBotSubscriptions or refused here. allowed is true only on /v2/ws for a
+// request applyBotPolicy admitted as a bot's, which then streams through the
+// frame gate (bot_ws.go); every other socket kind, and a /v2/ws upgrade
+// whose caller became a bot after that check, refuses a profiled bot. It
+// reports whether it wrote a refusal.
+func (s *Server) botSocketRefused(w http.ResponseWriter, r *http.Request, principalID int64, allowed bool) bool {
 	if principalID <= 0 {
 		return false
 	}
-	refusal, err := s.botRefusal(r.Context(), principalID, false)
+	refusal, err := s.botRefusal(r.Context(), principalID, allowed)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "bots: read bot status failed", "principal", principalID, "error", err)
 		writeInternalError(w)
@@ -232,6 +199,14 @@ func (s *Server) handlePutBotProfile(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w)
 		return
 	}
+	// System notices (server-chatbots.md §2.5) wait on a pkg/schema shape
+	// for a server-written notice, which does not exist yet (a separate
+	// protocol issue). Once it does, they are written here, after the
+	// commit: one in each channel the bot is a member of when
+	// res.Profile.DisclosureVersion moved (what members are told changed),
+	// and one in each channel of res.VoidedOptIns (its hosted opt-in was
+	// voided by a provider_id change). Until then the audit rows of the
+	// write stand for them.
 	s.dropBotSubscriptions(id)
 	status := http.StatusOK
 	if res.Created {

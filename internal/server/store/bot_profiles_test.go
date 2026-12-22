@@ -463,12 +463,18 @@ func TestBotProfileWriteEndsSessions(t *testing.T) {
 	})
 	t.Run("disable", func(t *testing.T) {
 		w := newBotWorld(t)
-		w.put(t, botProfileRequest())
+		on := w.put(t, botProfileRequest())
 		sess, err := w.s.CreateSession(ctx, "system", SessionParams{PrincipalID: w.bot.ID, CredentialID: w.botCred}, botT0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		run, err := w.s.CreateRun(ctx, "system", RunParams{SessionID: sess.ID, CredentialID: w.botCred, ChannelID: w.channel.ID, Task: "answer"},
+		// A bot's run answers a trigger (issue #2926).
+		trigger, err := w.s.InsertMessageV1(ctx, w.channel.ID, w.person.ID, "@helper answer", nil, PostingAuthenticated)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err := w.s.CreateRun(ctx, "system", RunParams{SessionID: sess.ID, CredentialID: w.botCred, ChannelID: w.channel.ID, Task: "answer",
+			MessageID: trigger.ID, BotRevision: on.Profile.Revision},
 			Reader{PrincipalID: w.bot.ID, Scoped: true}, botT0)
 		if err != nil {
 			t.Fatal(err)

@@ -7,7 +7,7 @@
 // names is shown by its name and never sent anywhere.
 import type { ApiFailure } from '../api';
 import { DESKTOP_UNAVAILABLE, desktopUnavailableLine } from '../appLimit';
-import type { Permission, PermissionsResponseV1, PermissionsWarning } from '../schema/permission';
+import type { KnownPermissionLimit, Permission, PermissionLimitV1, PermissionsResponseV1, PermissionsWarning } from '../schema/permission';
 import type { WhoAmIResponseV1 } from '../schema/principal';
 
 // canDo reports whether whoami says the caller holds permission. The owner
@@ -121,4 +121,35 @@ export function reasonFor(permission: Permission): string {
 // §4.3): the Joining panel's "Who can invite" line says it neutrally there.
 export function shownPermissionsWarnings(doc: Pick<PermissionsResponseV1, 'warnings' | 'setup_choice'>): readonly PermissionsWarning[] {
   return doc.warnings.filter((w) => !(w === 'member_links_while_invite_only' && doc.setup_choice === 'open'));
+}
+
+// The words for each limit of the limits block (Permissions V2 B6) the page
+// knows. A limit a newer server adds is shown by its name.
+const limitWords: Readonly<Record<KnownPermissionLimit, string>> = {
+  member_link_allowance: 'Open member links per person',
+  member_links_per_hour: 'Member links one person makes per hour',
+  channels_per_day: 'Channels one member creates per day',
+};
+
+const limitWordsByName: ReadonlyMap<string, string> = new Map(Object.entries(limitWords));
+
+// limitName is a limit's words, or its name when this page has none.
+export function limitName(limit: string): string {
+  return limitWordsByName.get(limit) ?? limit;
+}
+
+// countText is a limit's number in words: 0 is none allowed, never "no
+// limit".
+function countText(n: number): string {
+  return n === 0 ? 'none allowed' : String(n);
+}
+
+// limitLine is one limit as the read-only block shows it: the bound in force,
+// whether an owner set it or it is the default, and the host's ceiling.
+// Editing is the permissions page's later work (B7a); the server decides
+// every write.
+export function limitLine(l: PermissionLimitV1): { readonly name: string; readonly effective: string; readonly detail: string } {
+  const source = l.value === undefined ? `the default, ${countText(l.default)}` : `set on this server, ${countText(l.value)}; the default is ${countText(l.default)}`;
+  const ceiling = l.ceiling === undefined ? 'the host sets no ceiling' : `the host allows at most ${String(l.ceiling)}`;
+  return { name: limitName(l.limit), effective: countText(l.effective), detail: `${source}; ${ceiling}` };
 }

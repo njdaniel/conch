@@ -107,9 +107,15 @@ func (s *Store) JoinChannel(ctx context.Context, channelID, principalID int64, n
 		if barred {
 			return ErrChannelNotJoinable
 		}
+		// self_join only into a channel public by its own rules (issue
+		// #3147): one made public on standing admits joins on standing.
+		via, err := membershipViaTx(ctx, tx, pathSelfJoin, channelID, principalID)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx,
-			"INSERT INTO channel_members (channel_id, principal_id, added_by, created_at, can_decide, manages) VALUES (?, ?, ?, ?, 0, 0)",
-			channelID, principalID, principalID, now.UnixMilli()); err != nil {
+			"INSERT INTO channel_members (channel_id, principal_id, added_by, created_at, can_decide, manages, via) VALUES (?, ?, ?, ?, 0, 0, ?)",
+			channelID, principalID, principalID, now.UnixMilli(), string(via)); err != nil {
 			return fmt.Errorf("store: join %d to channel %d: %w", principalID, channelID, err)
 		}
 		if err := appendAuditEventTx(ctx, tx, principalActor(principalID), AuditMemberAdded, channelSubject(channelID), memberDetail(principalID), now); err != nil {

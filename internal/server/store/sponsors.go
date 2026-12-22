@@ -126,9 +126,9 @@ const (
 
 // agentSponsorsMigrationNumber is the schema version agentSponsorsMigration
 // produces.
-const agentSponsorsMigrationNumber = 79
+const agentSponsorsMigrationNumber = 82
 
-// agentSponsorsMigration is migration 79 (issue #3148): the agent_sponsors
+// agentSponsorsMigration is migration 82 (issue #3148): the agent_sponsors
 // table, the name an agent notice carries (schema.AccountNoticeV1.AgentName),
 // and the backfill of every existing agent (backfillAgentSponsors).
 //
@@ -490,7 +490,7 @@ func (s *Store) AgentManifestForAct(ctx context.Context, principalID int64) (m s
 	return m, true, nil
 }
 
-// backfillAgentSponsors is migration 79's Go step (rule 4 of #3148; 03 §9
+// backfillAgentSponsors is migration 82's Go step (rule 4 of #3148; 03 §9
 // row B5, 04 §5.3). Each existing agent gets as sponsor the last human writer
 // of its manifest, the actor of its latest manifest_created or
 // manifest_replaced row, if that principal may sponsor now; an AI

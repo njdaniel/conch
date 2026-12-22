@@ -70,10 +70,6 @@ const (
 	linkMember = "member"
 )
 
-// DefaultPersonalInviteAllowance is how many outstanding personal invites one
-// inviter may hold when the caller names no other number. Operators have none.
-const DefaultPersonalInviteAllowance = 5
-
 // settingInvitesPaused is the server_settings key of the pause switch.
 const settingInvitesPaused = "invites_paused"
 
@@ -123,11 +119,10 @@ const (
 	InviteStateExpired InviteState = "expired"
 )
 
-// InviteOptions tunes CreateInvite.
+// InviteOptions tunes CreateInvite. The allowance is not an option: it is
+// the member link allowance of the limits block (memberLinkAllowanceTx,
+// limits.go), read under the write lock.
 type InviteOptions struct {
-	// Allowance is the most outstanding personal invites one non-operator
-	// inviter may hold; zero or less means DefaultPersonalInviteAllowance.
-	Allowance int
 	// WithoutProof is set by the server for an operator's browser session
 	// that holds no recent proof of password and code (issue #2830): the
 	// store makes the member link only if it is a limited link
@@ -136,14 +131,6 @@ type InviteOptions struct {
 	// ErrLinkNeedsProof, and the audit row says the link was made without a
 	// proof. Only CreateMemberLink reads it.
 	WithoutProof bool
-}
-
-// allowance is the per-inviter allowance these options set.
-func (o InviteOptions) allowance() int {
-	if o.Allowance <= 0 {
-		return DefaultPersonalInviteAllowance
-	}
-	return o.Allowance
 }
 
 // InviteFilter selects invites for ListInvites. A zero field matches all.
@@ -577,16 +564,25 @@ func outstandingMemberLinksTx(ctx context.Context, tx execer, creatorID int64, n
 }
 
 // InvitesRemaining reports how many more member links or personal invites principalID may make at
-// now under opts: the allowance less their open member links and personal
+// now: the member link allowance (memberLinkAllowanceTx) less their open member links and personal
 // invites, never below zero (an operator may have lowered the allowance
 // since). It does not ask whether they may invite at all, and operators have
 // no allowance: the caller decides whether the number applies.
-func (s *Store) InvitesRemaining(ctx context.Context, principalID int64, opts InviteOptions, now time.Time) (int, error) {
-	outstanding, err := outstandingMemberLinksTx(ctx, s.db, principalID, now.Truncate(time.Millisecond))
+func (s *Store) InvitesRemaining(ctx context.Context, principalID int64, now time.Time) (int, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return 0, fmt.Errorf("store: invites remaining: %w", err)
 	}
-	return max(opts.allowance()-outstanding, 0), nil
+	defer func() { _ = tx.Rollback() }()
+	outstanding, err := outstandingMemberLinksTx(ctx, tx, principalID, now.Truncate(time.Millisecond))
+	if err != nil {
+		return 0, fmt.Errorf("store: invites remaining: %w", err)
+	}
+	allowance, err := s.memberLinkAllowanceTx(ctx, tx)
+	if err != nil {
+		return 0, fmt.Errorf("store: invites remaining: %w", err)
+	}
+	return max(allowance-outstanding, 0), nil
 }
 
 // CreateInvite makes an invite for creatorID and returns it with its code,
@@ -613,7 +609,6 @@ func (s *Store) CreateInvite(ctx context.Context, actor string, creatorID int64,
 	if err := req.Validate(now); err != nil {
 		return schema.CreateInviteResponseV1{}, fmt.Errorf("%w: %w", ErrInviteRequestInvalid, err)
 	}
-	allowance := opts.allowance()
 	expires := req.EffectiveExpiry(now).Truncate(time.Millisecond)
 	mayInvite := req.EffectiveMayInvite()
 	lifetimeMs := req.EffectiveCredentialLifetime().Milliseconds()
@@ -716,6 +711,10 @@ func (s *Store) CreateInvite(ctx context.Context, actor string, creatorID int64,
 			if err != nil {
 				return fmt.Errorf("store: create invite: %w", err)
 			}
+			allowance, err := s.memberLinkAllowanceTx(ctx, tx)
+			if err != nil {
+				return err
+			}
 			if outstanding >= allowance {
 				return ErrInviteAllowanceExceeded
 			}
@@ -728,11 +727,17 @@ func (s *Store) CreateInvite(ctx context.Context, actor string, creatorID int64,
 		case req.MaxUses != nil:
 			maxUses = *req.MaxUses
 		}
+		// Whose credential made it, so its landings are judged by that
+		// principal too (issue #3147, landingViaTx).
+		issuer, err := inviteCredentialIssuerTx(ctx, tx, creatorID)
+		if err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO invites (kind, code_hash, created_by, created_at, expires_at, max_uses, voice, may_invite, credential_lifetime_ms, join_as)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO invites (kind, code_hash, created_by, created_at, expires_at, max_uses, voice, may_invite, credential_lifetime_ms, join_as, credential_issuer)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			string(req.Kind), HashInviteCode(code), creatorID, now.UnixMilli(), expires.UnixMilli(), maxUses,
-			boolInt(req.Voice), boolInt(mayInvite), lifetimeMs, string(joinAs))
+			boolInt(req.Voice), boolInt(mayInvite), lifetimeMs, string(joinAs), issuer)
 		if err != nil {
 			return fmt.Errorf("store: create invite: insert: %w", err)
 		}
@@ -995,7 +1000,7 @@ func (s *Store) redeemInvite(ctx context.Context, codeHash, name, record string,
 			InvitedBy: r.createdBy, InviteID: r.id, MayInvite: mayInvite, VoiceAllowed: voice,
 		}
 
-		if err := addJoinerMembershipsTx(ctx, tx, pid, sql.NullInt64{Int64: r.createdBy, Valid: true}, kept, now); err != nil {
+		if err := addJoinerMembershipsTx(ctx, tx, pid, sql.NullInt64{Int64: r.createdBy, Valid: true}, r.id, kept, now); err != nil {
 			return fmt.Errorf("store: redeem invite: %w", err)
 		}
 

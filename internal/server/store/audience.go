@@ -2049,6 +2049,22 @@ func (s *Store) ListSessionInterventions(ctx context.Context, sessionID, credent
 		append(append([]any{sessionID, credentialID, reader.PrincipalID, afterID, string(state), string(state)}, args...), limit)...)
 }
 
+// ListSessionCancels is ListSessionInterventions narrowed to cancels: what a
+// profiled bot is shown of the interventions on its own runs (issue #2926,
+// server-chatbots.md §2.2(1), cancel-only). The kind is a condition of the
+// statement, so a page is full of cancels and no other kind moves a cursor.
+func (s *Store) ListSessionCancels(ctx context.Context, sessionID, credentialID int64, reader Reader, state schema.InterventionState, afterID int64, limit int) ([]Intervention, error) {
+	if limit <= 0 {
+		return nil, fmt.Errorf("store: list session cancels: limit must be positive, got %d", limit)
+	}
+	scoped, args, ok := runVisibility(reader)
+	if !ok || credentialID <= 0 {
+		return []Intervention{}, nil
+	}
+	return s.queryInterventions(ctx, sessionInterventionsHead+`iv.kind = 'cancel' AND `+runCond(scoped)+interventionListTail,
+		append(append([]any{sessionID, credentialID, reader.PrincipalID, afterID, string(state), string(state)}, args...), limit)...)
+}
+
 func (s *Store) queryInterventions(ctx context.Context, query string, args ...any) ([]Intervention, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -3697,4 +3713,554 @@ func (s *Store) PutTranslationOutcome(ctx context.Context, key TranslationKey, o
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+// The profiled-bot read contract (issue #2926, server-chatbots.md §2.2 and
+// §2.4). These read messages, so they live here. Each is decided in one
+// transaction, against the bot's own identity: no caller hands in a reader.
+// The bot-and-channel half of the gate is botStandingTx (bot_contract.go).
+
+// botMessageHead selects one message of a channel by id; the visibility
+// condition for the reader is appended.
+const botMessageHead = `SELECT ` + messageColumns + ` FROM messages m WHERE m.id = ? AND m.channel_id = ? AND `
+
+// botMessageTx is message id of channelID as botID may see it, by the
+// visibility rule (audience, live membership, history bound), or
+// ErrBotTriggerNotFound for a message that is unknown, elsewhere, removed or
+// hidden from the bot.
+func botMessageTx(ctx context.Context, tx execer, botID, channelID, id int64) (Message, error) {
+	scoped, args := visibilityArgs(Reader{PrincipalID: botID, Scoped: true})
+	rows, err := tx.QueryContext(ctx, botMessageHead+messageVisible(scoped), append([]any{id, channelID}, args...)...)
+	if err != nil {
+		return Message{}, fmt.Errorf("store: read bot trigger %d: %w", id, err)
+	}
+	msgs, err := scanMessagesWith(ctx, tx, rows)
+	if err != nil {
+		return Message{}, fmt.Errorf("store: read bot trigger %d: %w", id, err)
+	}
+	if len(msgs) != 1 || msgs[0].Removed {
+		return Message{}, ErrBotTriggerNotFound
+	}
+	return msgs[0], nil
+}
+
+// botInvokesTx is the message half of the frame gate (design §2.2(2)), for a
+// message botID may see: nil when m invokes the bot, ErrBotNotInvoked
+// otherwise.
+//
+//   - A net message never does, nor one of the bot's own.
+//   - A whisper does when its recipients are the bot and no other agent.
+//   - A channel-wide message does when it mentions the bot by its current
+//     name (schema.Mentions), when it is a reply in a thread whose root
+//     mentions the bot in its current text, or when the channel is always on
+//     and the bot's trigger is all.
+func botInvokesTx(ctx context.Context, tx execer, botID int64, name string, profile schema.BotProfileV1, policy schema.ChannelBotPolicyV1, m Message) error {
+	if m.AuthorID == botID {
+		return ErrBotNotInvoked
+	}
+	if m.Audience != nil {
+		if m.Audience.Kind != schema.AudienceKindPrincipals {
+			return ErrBotNotInvoked
+		}
+		var others int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM message_recipients r JOIN principals p ON p.id = r.principal_id
+			 WHERE r.message_id = ? AND r.principal_id <> ? AND p.kind = 'agent'`, m.ID, botID).Scan(&others); err != nil {
+			return fmt.Errorf("store: read recipients of message %d: %w", m.ID, err)
+		}
+		if others > 0 {
+			return ErrBotNotInvoked
+		}
+		return nil
+	}
+	if schema.Mentions(m.Body, name) {
+		return nil
+	}
+	if m.ThreadRootID != 0 {
+		// The root's current text (design §2.2(2)): an edit that adds the
+		// mention opts the thread in, and one that removes it stops later
+		// triggers.
+		var body string
+		switch err := tx.QueryRowContext(ctx,
+			`SELECT m.body FROM messages m WHERE m.id = ? AND m.channel_id = ? AND m.audience_kind IS NULL AND `+notRemovedCond,
+			m.ThreadRootID, m.ChannelID).Scan(&body); {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
+			return fmt.Errorf("store: read thread root %d: %w", m.ThreadRootID, err)
+		case schema.Mentions(body, name):
+			return nil
+		}
+	}
+	if policy.AlwaysOn && profile.Trigger == schema.BotTriggerAll {
+		return nil
+	}
+	return ErrBotNotInvoked
+}
+
+// botInvokerTx checks the trigger's author is still its invoker: a live,
+// enabled member of the channel who can see the trigger now
+// (ErrBotInvokerGone otherwise).
+func botInvokerTx(ctx context.Context, tx execer, m Message) error {
+	usable, err := principalUsableInChannelTx(ctx, tx, m.ChannelID, m.AuthorID)
+	if err != nil {
+		return err
+	}
+	if !usable {
+		return ErrBotInvokerGone
+	}
+	scoped, args := visibilityArgs(Reader{PrincipalID: m.AuthorID, Scoped: true})
+	var one int
+	switch err := tx.QueryRowContext(ctx, `SELECT 1 FROM messages m WHERE m.id = ? AND m.channel_id = ? AND `+messageVisible(scoped),
+		append([]any{m.ID, m.ChannelID}, args...)...).Scan(&one); {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrBotInvokerGone
+	case err != nil:
+		return fmt.Errorf("store: check invoker of message %d: %w", m.ID, err)
+	}
+	return nil
+}
+
+// botBoundTx is the check every bound write runs in its own transaction
+// (design §2.2(5)): the bot's standing in the channel, the profile revision
+// the write carries, and the trigger: visible to the bot, invoking it, and
+// with its author still its invoker. It returns the trigger.
+func botBoundTx(ctx context.Context, tx execer, botID, channelID, triggerID, revision int64) (Message, error) {
+	profile, name, policy, err := botStandingTx(ctx, tx, botID, channelID)
+	if err != nil {
+		return Message{}, err
+	}
+	if profile.Revision != revision {
+		return Message{}, ErrBotProfileChanged
+	}
+	m, err := botMessageTx(ctx, tx, botID, channelID, triggerID)
+	if err != nil {
+		return Message{}, err
+	}
+	if err := botInvokesTx(ctx, tx, botID, name, profile, policy, m); err != nil {
+		return Message{}, err
+	}
+	return m, botInvokerTx(ctx, tx, m)
+}
+
+// BotFrame is the frame gate for one live frame (design §2.2(2)): message id
+// of channelID, as it is stored now, if it passes the gate for botID. A
+// message that does not pass is ErrBotNotInvoked, ErrBotTriggerNotFound or
+// ErrBotPolicyOff, and is skipped; any other error (the bot disabled, hosted,
+// no longer a member or granted read) ends the socket.
+func (s *Store) BotFrame(ctx context.Context, botID, channelID, id int64) (Message, error) {
+	var out Message
+	err := s.withReadTx(ctx, func(tx execer) error {
+		profile, name, policy, err := botStandingTx(ctx, tx, botID, channelID)
+		if err != nil {
+			return err
+		}
+		m, err := botMessageTx(ctx, tx, botID, channelID, id)
+		if err != nil {
+			return err
+		}
+		if err := botInvokesTx(ctx, tx, botID, name, profile, policy, m); err != nil {
+			return err
+		}
+		out = m
+		return nil
+	})
+	return out, err
+}
+
+// botSweepHead selects the rows of a channel in (after, upto] a reader may
+// see, ascending; the visibility condition and the tail are appended.
+const botSweepHead = `SELECT ` + messageColumns + ` FROM messages m WHERE m.channel_id = ? AND m.id > ? AND m.id <= ? AND `
+
+// BotSweep is one page of a gated sweep or replay (design §2.4): the rows of
+// channelID in (after, upto] that pass botID's frame gate, ascending, and the
+// id the page examined up to: upto when the page ended the range, or the last
+// row read when it was full. Rows the bot cannot see are never read; a
+// removed or edited message, one older than staleBefore, and one that does
+// not invoke the bot are examined and skipped. When the channel's policy turns the bot
+// away, or the channel is archived, nothing passes and the whole range is
+// examined. Every other refusal of the bot's standing is returned, and ends
+// the socket.
+func (s *Store) BotSweep(ctx context.Context, botID, channelID, after, upto int64, limit int, staleBefore time.Time) (frames []Message, examined int64, err error) {
+	if limit <= 0 {
+		return nil, 0, fmt.Errorf("store: bot sweep: limit must be positive, got %d", limit)
+	}
+	err = s.withReadTx(ctx, func(tx execer) error {
+		frames, examined = nil, after
+		profile, name, policy, err := botStandingTx(ctx, tx, botID, channelID)
+		switch {
+		case errors.Is(err, ErrBotPolicyOff), errors.Is(err, ErrBotNotInvoked):
+			examined = upto
+			return nil
+		case err != nil:
+			return err
+		}
+		scoped, args := visibilityArgs(Reader{PrincipalID: botID, Scoped: true})
+		rows, err := tx.QueryContext(ctx, botSweepHead+messageVisible(scoped)+listTail,
+			append(append([]any{channelID, after, upto}, args...), limit)...)
+		if err != nil {
+			return fmt.Errorf("store: bot sweep of channel %d: %w", channelID, err)
+		}
+		msgs, err := scanMessagesWith(ctx, tx, rows)
+		if err != nil {
+			return fmt.Errorf("store: bot sweep of channel %d: %w", channelID, err)
+		}
+		for _, m := range msgs {
+			// Edits are not delivered (design §2.2(2)): a message edited
+			// since it was posted is not a trigger the sweep finds, so an
+			// edit that adds a mention does not make one of an old message.
+			if m.Removed || !m.EditedAt.IsZero() || m.CreatedAt.Before(staleBefore) {
+				continue
+			}
+			switch err := botInvokesTx(ctx, tx, botID, name, profile, policy, m); {
+			case errors.Is(err, ErrBotNotInvoked):
+			case err != nil:
+				return err
+			default:
+				frames = append(frames, m)
+			}
+		}
+		examined = upto
+		if len(msgs) == limit {
+			examined = msgs[len(msgs)-1].ID
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return frames, examined, nil
+}
+
+// BotTail is the committed tail of channelID: its largest message id, or 0.
+// It is the bootstrap's B and a sweep's upper bound (design §2.4); it is
+// server-internal and never sent to a bot.
+func (s *Store) BotTail(ctx context.Context, channelID int64) (int64, error) {
+	return historyWatermarkTx(ctx, s.db, channelID)
+}
+
+// BotContextResult is what store.BotContext decided: the trigger, the context
+// messages ascending by id, and their authors keyed by decimal id.
+type BotContextResult struct {
+	Trigger  Message
+	Messages []Message
+	Authors  map[string]schema.MessageContextAuthorV1
+}
+
+// The candidate selection of BotContext (design §2.2(4)), before the scope:
+// a channel's messages before the trigger, not removed, within the age bound.
+const botContextHead = `SELECT ` + messageColumns + ` FROM messages m
+		 WHERE m.channel_id = ? AND m.id < ? AND m.created_at >= ? AND ` + notRemovedCond + ` AND `
+
+const (
+	// botScopeMain: a top-level channel-wide trigger's scope, the main
+	// timeline. No arguments.
+	botScopeMain = `m.audience_kind IS NULL AND m.thread_root_id IS NULL`
+	// botScopeThread: a channel-wide reply's scope, its thread. Takes the
+	// root twice.
+	botScopeThread = `m.audience_kind IS NULL AND (m.id = ? OR m.thread_root_id = ?)`
+	// botScopeWhisper: a whisper trigger's scope, whispers to the identical
+	// recipient set. Takes the trigger twice.
+	botScopeWhisper = `m.audience_kind = 'principals'
+		 AND NOT EXISTS (SELECT 1 FROM message_recipients ra WHERE ra.message_id = m.id
+		                 AND ra.principal_id NOT IN (SELECT rb.principal_id FROM message_recipients rb WHERE rb.message_id = ?))
+		 AND NOT EXISTS (SELECT 1 FROM message_recipients rb WHERE rb.message_id = ?
+		                 AND rb.principal_id NOT IN (SELECT ra.principal_id FROM message_recipients ra WHERE ra.message_id = m.id))`
+)
+
+// BotContext is the context route's decision (design §2.2(4)), in one read
+// transaction, for profiled bot botID and trigger triggerID of channelID,
+// under profile revision revision:
+//
+//   - the bot's standing (botStandingTx), then the revision
+//     (ErrBotProfileChanged);
+//   - the trigger, visible to the bot (ErrBotTriggerNotFound), invoking it
+//     now (ErrBotNotInvoked), and its author a live, enabled member who can
+//     see it (ErrBotInvokerGone);
+//   - the candidates in the trigger's scope: for a channel-wide trigger,
+//     channel-wide messages of its thread, or of the main timeline if it is
+//     not a reply; for a whisper, whispers to the identical recipient set;
+//   - only those visible to both the bot and the author under their history
+//     bounds, and only then the newest limit (at most the profile's
+//     context_messages; 0 for the profile's, below 0 for none) within
+//     context_max_age_seconds of now.
+//
+// Authors is built from the messages first (a guest-only author is named by
+// the guest handle), and a principal's current name is read only for an
+// author with a message here that carries no guest attribution.
+func (s *Store) BotContext(ctx context.Context, botID, channelID, triggerID, revision int64, limit int, now time.Time) (BotContextResult, error) {
+	var out BotContextResult
+	err := s.withReadTx(ctx, func(tx execer) error {
+		out = BotContextResult{}
+		trigger, err := botBoundTx(ctx, tx, botID, channelID, triggerID, revision)
+		if err != nil {
+			return err
+		}
+		profile, err := botProfileTx(ctx, tx, botID)
+		if err != nil {
+			return err
+		}
+		n := profile.ContextMessages
+		switch {
+		case limit < 0:
+			n = 0
+		case limit > 0 && limit < n:
+			n = limit
+		}
+		out.Trigger = trigger
+		out.Messages = []Message{}
+		if n > 0 {
+			scope, scopeArgs := botScopeMain, []any(nil)
+			switch {
+			case trigger.Audience != nil:
+				scope, scopeArgs = botScopeWhisper, []any{trigger.ID, trigger.ID}
+			case trigger.ThreadRootID != 0:
+				scope, scopeArgs = botScopeThread, []any{trigger.ThreadRootID, trigger.ThreadRootID}
+			}
+			botScoped, botArgs := visibilityArgs(Reader{PrincipalID: botID, Scoped: true})
+			authorScoped, authorArgs := visibilityArgs(Reader{PrincipalID: trigger.AuthorID, Scoped: true})
+			since := now.Add(-time.Duration(profile.ContextMaxAgeSeconds) * time.Second).UnixMilli()
+			q := botContextHead + scope + ` AND ` + messageVisible(botScoped) + ` AND ` + messageVisible(authorScoped) + listDescTail
+			args := append([]any{channelID, trigger.ID, since}, scopeArgs...)
+			args = append(append(append(args, botArgs...), authorArgs...), n)
+			rows, err := tx.QueryContext(ctx, q, args...)
+			if err != nil {
+				return fmt.Errorf("store: read bot context of %d: %w", triggerID, err)
+			}
+			msgs, err := scanMessagesWith(ctx, tx, rows)
+			if err != nil {
+				return fmt.Errorf("store: read bot context of %d: %w", triggerID, err)
+			}
+			slices.Reverse(msgs)
+			out.Messages = msgs
+		}
+		out.Authors, err = botContextAuthorsTx(ctx, tx, append([]Message{trigger}, out.Messages...))
+		return err
+	})
+	if err != nil {
+		return BotContextResult{}, err
+	}
+	return out, nil
+}
+
+// botContextAuthorsTx is the authors map of a context (schema
+// MessageContextAuthorV1): from the messages first, and a principal's current
+// name and kind only for an author with a message that has no guest
+// attribution.
+func botContextAuthorsTx(ctx context.Context, tx execer, msgs []Message) (map[string]schema.MessageContextAuthorV1, error) {
+	type seen struct {
+		plain  bool
+		handle string
+	}
+	by := map[int64]*seen{}
+	var order []int64
+	for _, m := range msgs {
+		s := by[m.AuthorID]
+		if s == nil {
+			s = &seen{}
+			by[m.AuthorID] = s
+			order = append(order, m.AuthorID)
+		}
+		if m.GuestAuthor == nil {
+			s.plain = true
+		} else if s.handle == "" {
+			s.handle = m.GuestAuthor.Handle
+		}
+	}
+	out := make(map[string]schema.MessageContextAuthorV1, len(by))
+	for _, id := range order {
+		s := by[id]
+		key := strconv.FormatInt(id, 10)
+		if !s.plain {
+			out[key] = schema.MessageContextAuthorV1{ID: id, Name: s.handle, Kind: schema.PrincipalHuman, Guest: true}
+			continue
+		}
+		var name, kind string
+		if err := tx.QueryRowContext(ctx, "SELECT name, kind FROM principals WHERE id = ?", id).Scan(&name, &kind); err != nil {
+			return nil, fmt.Errorf("store: read context author %d: %w", id, err)
+		}
+		out[key] = schema.MessageContextAuthorV1{ID: id, Name: name, Kind: schema.PrincipalKind(kind)}
+	}
+	return out, nil
+}
+
+// BotReply is a profiled bot's reply to its trigger (design §2.2(5)).
+type BotReply struct {
+	BotID     int64
+	ChannelID int64
+	TriggerID int64
+	Revision  int64
+	// ThreadRootID is the thread the request named, or 0. It must be the
+	// trigger's effective root when given.
+	ThreadRootID int64
+	Body         string
+	Payload      *schema.Payload
+}
+
+// InsertBotReply stores a profiled bot's reply in one IMMEDIATE transaction,
+// in which everything that allows it is decided (design §2.2(5)):
+//
+//   - botBoundTx: the bot's standing, the revision, and the trigger invoking
+//     it with its author still its invoker;
+//   - the manifest still granting messages.post with post in the channel, or
+//     whisper for a whisper trigger (ErrBotNoWriteGrant);
+//   - one reply per (bot, trigger) (ErrBotAlreadyReplied), checked under the
+//     write lock and held by the messages_bot_reply index;
+//   - the reply is a thread reply on the trigger's effective root, the
+//     trigger's own root if it is a reply and otherwise the trigger, whose
+//     root must not be removed (ErrBotTriggerNotFound). A request that names
+//     another thread is ErrBotAudience;
+//   - a whisper trigger's reply goes to the trigger's own recipients, less
+//     those who are no longer live, enabled members or cannot see the
+//     trigger under their history bound, never to the root's. So the reply's
+//     readers are within the trigger's readers; a reply the bot alone would
+//     read is ErrBotAudience. A channel-wide reply takes the thread's
+//     visibility, which for the trigger and its reply is the same root's.
+//
+// It returns the reply and, for a whisper, its recipients. A refusal stores
+// nothing.
+func (s *Store) InsertBotReply(ctx context.Context, p BotReply) (Message, []int64, error) {
+	now := time.Now().Truncate(time.Millisecond)
+	var msg Message
+	var recipients []int64
+	err := s.withImmediateTx(ctx, func(tx execer) error {
+		msg, recipients = Message{}, nil
+		trigger, err := botBoundTx(ctx, tx, p.BotID, p.ChannelID, p.TriggerID, p.Revision)
+		if err != nil {
+			return err
+		}
+		// The write grant, re-read under the write lock (security review
+		// S2): the handler's manifest check came before this transaction,
+		// and a manifest write may have revoked it since. botBoundTx
+		// re-reads only the read grant.
+		perm := schema.ChannelPermissionPost
+		if trigger.Audience != nil {
+			perm = schema.ChannelPermissionWhisper
+		}
+		switch m, err := agentManifestTx(ctx, tx, p.BotID); {
+		case errors.Is(err, ErrNotFound):
+			return ErrBotNoWriteGrant
+		case err != nil:
+			return err
+		case !m.Allows(schema.CapabilityMessagesPost) || !m.AllowsChannel(p.ChannelID, perm):
+			return ErrBotNoWriteGrant
+		}
+		var one int
+		switch err := tx.QueryRowContext(ctx,
+			"SELECT 1 FROM messages WHERE author_id = ? AND bot_in_reply_to = ?", p.BotID, trigger.ID).Scan(&one); {
+		case err == nil:
+			return ErrBotAlreadyReplied
+		case !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("store: check bot reply to %d: %w", trigger.ID, err)
+		}
+		root := trigger.ID
+		if trigger.ThreadRootID != 0 {
+			root = trigger.ThreadRootID
+			var removed bool
+			if err := tx.QueryRowContext(ctx, `SELECT `+removedCond+` FROM messages m WHERE m.id = ?`, root).Scan(&removed); err != nil {
+				return fmt.Errorf("store: read thread root %d: %w", root, err)
+			}
+			if removed {
+				return ErrBotTriggerNotFound
+			}
+		}
+		if p.ThreadRootID != 0 && p.ThreadRootID != root {
+			return ErrBotAudience
+		}
+		if trigger.Audience == nil {
+			id, err := insertChannelWideTx(ctx, tx, p.ChannelID, p.BotID, p.Body, p.Payload, root, now, PostingAuthenticated)
+			if err != nil {
+				return err
+			}
+			msg = Message{ID: id, ChannelID: p.ChannelID, AuthorID: p.BotID, Body: p.Body, Payload: p.Payload,
+				CreatedAt: now, ThreadRootID: root}
+		} else {
+			if trigger.Audience.Kind != schema.AudienceKindPrincipals {
+				return ErrBotNotInvoked
+			}
+			stored, err := messageRecipientsTx(ctx, tx, trigger.ID)
+			if err != nil {
+				return err
+			}
+			for _, id := range stored {
+				if err := botInvokerTx(ctx, tx, Message{ID: trigger.ID, ChannelID: trigger.ChannelID, AuthorID: id}); err != nil {
+					if errors.Is(err, ErrBotInvokerGone) {
+						continue
+					}
+					return err
+				}
+				recipients = append(recipients, id)
+			}
+			// The subset assertion: every recipient is one of the trigger's
+			// and sees it now, and someone besides the bot reads it.
+			if len(recipients) < 2 || !slices.Contains(recipients, p.BotID) {
+				return ErrBotAudience
+			}
+			for _, id := range recipients {
+				if !slices.Contains(stored, id) {
+					return ErrBotAudience
+				}
+			}
+			audience := schema.Audience{Kind: schema.AudienceKindPrincipals, PrincipalIDs: append([]int64(nil), recipients...)}
+			msg, err = insertScopedTx(ctx, tx, ScopedPost{ChannelID: p.ChannelID, AuthorID: p.BotID, Body: p.Body,
+				Payload: p.Payload, Audience: audience, Origin: PostingAuthenticated}, root, nil, audience, recipients, now)
+			if err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE messages SET bot_in_reply_to = ? WHERE id = ?", trigger.ID, msg.ID); err != nil {
+			if strings.Contains(err.Error(), "UNIQUE") {
+				return ErrBotAlreadyReplied
+			}
+			return fmt.Errorf("store: bind bot reply %d: %w", msg.ID, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return Message{}, nil, err
+	}
+	return msg, recipients, nil
+}
+
+// botRunBindingTx is the trigger and profile revision run runID was started
+// under, 0 and 0 for a run of no bot.
+func botRunBindingTx(ctx context.Context, tx execer, runID int64) (trigger, revision int64, err error) {
+	var t, r sql.NullInt64
+	if err := tx.QueryRowContext(ctx, "SELECT bot_trigger_id, bot_revision FROM runs WHERE id = ?", runID).Scan(&t, &r); err != nil {
+		return 0, 0, fmt.Errorf("store: read bot binding of run %d: %w", runID, err)
+	}
+	return t.Int64, r.Int64, nil
+}
+
+// botRunExistsTx reports whether botID already started a run for triggerID.
+func botRunExistsTx(ctx context.Context, tx execer, botID, triggerID int64) (bool, error) {
+	var one int
+	switch err := tx.QueryRowContext(ctx,
+		"SELECT 1 FROM runs WHERE principal_id = ? AND bot_trigger_id = ?", botID, triggerID).Scan(&one); {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("store: check bot run for %d: %w", triggerID, err)
+	}
+	return true, nil
+}
+
+// botRunStillBoundTx is the check a report on run (a state change or an
+// activity entry) makes when its agent is a profiled bot (design §2.2(5),
+// "No write survives revocation"): the run's stored trigger must still pass
+// botBoundTx under its stored revision. A bot's run with no trigger is
+// ErrBotUnbound. It is nil for a run of an agent with no profile.
+func botRunStillBoundTx(ctx context.Context, tx execer, run Run) error {
+	bot, err := botStatusTx(ctx, tx, run.PrincipalID)
+	if err != nil || !bot.Profiled {
+		return err
+	}
+	trigger, revision, err := botRunBindingTx(ctx, tx, run.ID)
+	if err != nil {
+		return err
+	}
+	if trigger == 0 {
+		return ErrBotUnbound
+	}
+	_, err = botBoundTx(ctx, tx, run.PrincipalID, run.ChannelID, trigger, revision)
+	return err
 }

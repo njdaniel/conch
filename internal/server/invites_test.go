@@ -112,7 +112,7 @@ func (f *inviteFixture) createInvite(t *testing.T, token string, req schema.Crea
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := f.srv.store.CreateInvite(context.Background(), "system", who.ID, req, store.InviteOptions{Allowance: f.srv.cfg.InviteAllowance}, f.srv.now())
+	resp, err := f.srv.store.CreateInvite(context.Background(), "system", who.ID, req, store.InviteOptions{}, f.srv.now())
 	if err != nil {
 		t.Fatalf("create invite in the store = %v", err)
 	}
@@ -215,7 +215,7 @@ func TestCreateInviteRetiredForEveryone(t *testing.T) {
 // v1 personal invites made before the cut and the v2 links together: an
 // invite made in the store counts against the next link.
 func TestMemberRefusedOnV1InviteAndSharesTheAllowance(t *testing.T) {
-	f := newInviteFixture(t, Config{InviteAllowance: 2})
+	f := newInviteFixture(t, Config{InviteAllowance: store.BoundOf(2)})
 	if _, err := f.srv.store.SetMayInvite(context.Background(), "system", f.alice.ID, true); err != nil {
 		t.Fatal(err)
 	}
@@ -592,7 +592,7 @@ func int64Ptr(n int64) *int64 { return &n }
 // whoami says whether the caller holds voice and, for a person with an
 // allowance, how much of it is left (issue #468).
 func TestWhoAmIVoiceAndInvitesRemaining(t *testing.T) {
-	f := newInviteFixture(t, Config{InviteAllowance: 3})
+	f := newInviteFixture(t, Config{InviteAllowance: store.BoundOf(3)})
 	ctx := context.Background()
 	inviterCode := f.createInvite(t, f.rootTok, schema.CreateInviteRequestV1{Kind: schema.InviteKindOpen, Channels: []string{"red"}, Voice: true, MayInvite: boolPtr(true)}).Code
 	plainCode := f.createInvite(t, f.rootTok, openLink("red")).Code
@@ -653,7 +653,7 @@ func TestWhoAmIVoiceAndInvitesRemaining(t *testing.T) {
 // refused, comes back as invites close or expire, and goes away with the
 // right to invite.
 func TestWhoAmIInvitesRemainingFollowsCreate(t *testing.T) {
-	f := newInviteFixture(t, Config{InviteAllowance: 2})
+	f := newInviteFixture(t, Config{InviteAllowance: store.BoundOf(2)})
 	ctx := context.Background()
 	if _, err := f.srv.store.SetMayInvite(ctx, "system", f.alice.ID, true); err != nil {
 		t.Fatal(err)

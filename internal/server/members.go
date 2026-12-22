@@ -249,9 +249,15 @@ func memberDocs(members []store.ChannelMember, viewer *store.Principal, seesAll 
 // memberDoc is one member as viewer sees it. privileged (the viewer holds
 // manage_channels, manages the channel, or is unconstrained) shows Role and
 // every member's CanDecide; otherwise CanDecide is shown on the viewer's own
-// row only.
+// row only. Via, how the membership was made (issue #3147), is shown on
+// every row, agents' and guests' too, to a privileged viewer who is a person
+// or unconstrained, and never to an agent, whatever its manifest grants.
 func memberDoc(m store.ChannelMember, viewer *store.Principal, privileged bool) schema.ChannelMemberV1 {
 	privileged = privileged || viewer == nil
+	var via schema.ChannelMembershipVia
+	if privileged && (viewer == nil || viewer.Kind == store.PrincipalHuman) {
+		via = m.Via
+	}
 	var canDecide, manages *bool
 	var role schema.PrincipalRole
 	if m.Kind == store.PrincipalHuman {
@@ -279,6 +285,7 @@ func memberDoc(m store.ChannelMember, viewer *store.Principal, privileged bool) 
 		// The store fills it for a human member in the avatar base set
 		// only: never an agent's or a guest's (avatars.md §3.4).
 		AvatarSHA256: m.AvatarSHA256,
+		Via:          via,
 	}
 }
 
