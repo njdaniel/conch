@@ -847,6 +847,21 @@ Agents hold no permission unless an owner grants one, and only an owner can writ
 
 When a sponsor is disabled, hidden or demoted to member, each of their agents is **paused** in the same step: it is disabled as any disable does it (credentials revoked, sessions and sockets ended, out of voice, an AI administrator's grant cleared), audited `agent_paused_sponsor_lost`, and every enabled owner gets a notice to reassign or retire it. Removing only the owner mark leaves an operator, who still may sponsor, and pauses nothing. Re-enabling or re-promoting the sponsor restores nothing. An agent whose sponsor may not sponsor cannot be enabled by anyone (`409 sponsor_not_eligible`): an owner reassigns it first; and an agent paused this way is enabled only by an owner. Independently of the pause, every act of an agent checks its sponsor at that moment and is refused, audited `access_denied` with `reason=sponsor_ceiling`, if the sponsor may not sponsor now.
 
+#### Fixture agent
+
+Automated tests (the multi-user browser and API suites) drive one documented agent over MCP instead of setting one up by hand: the **fixture agent**. Only the host provisions it, offline on the data directory; no REST route and no MCP tool creates one, and a server never makes one on its own.
+
+```sh
+conchd agent fixture --data /var/lib/conch --channels alpha,beta > fixture.cred
+# or: --credential-file fixture.cred, a new file created 0600
+```
+
+It makes an agent named `fixture-agent` (`--name` changes it) holding exactly the manifest checked in at [`e2e/fixtures/fixture-agent-manifest.json`](../e2e/fixtures/fixture-agent-manifest.json): `messages.read` and `messages.post`, no permissions, no admin block, no voice. Each channel `--channels` names, which must exist and not be archived, gets a `read` and `post` grant, and the agent is seated in it. A test asserts that the manifest the server holds is exactly that file. The sponsor is the lowest-id owner, or the operator or owner `--sponsor <name>` names; with no owner who may sponsor it refuses. The write applies directly, as every host write does: it raises no scope re-approval. Everything is audited with the host as actor (`principal_created`, `agent_sponsor_set`, `manifest_created`, `credential_created`).
+
+The agent's credential is printed once, alone on stdout, or written to `--credential-file`, which must not exist yet (the command refuses an existing file or link). It renews on use and lasts 90 days idle, and it is in no log line and no audit row. As with `ai-admin create`, don't run it under `set -x` when it prints to stdout; it refuses when it can see an exported `SHELLOPTS` with `xtrace`.
+
+Running it again for a name that exists is refused unless `--replace` is given: that rewrites the agent's manifest to the checked-in one with the channels now named, revokes all its earlier credentials, and prints a new one. `--replace` rewrites only a fixture agent: it refuses a person, a disabled agent, an AI administrator, a server bot (an agent with a bot profile) and any agent holding a credential, live or revoked, that `agent fixture` did not mint. Without `--sponsor` it keeps the agent's sponsor while they may still sponsor, and otherwise moves the agent to the lowest-id owner, refusing when there is none. `--community <slug>` is accepted for later multi-community servers; on a single-community server only `--community default`, or no flag, is valid.
+
 #### Server bots: bot profiles
 
 A server bot is an ordinary agent with a **bot profile**: a non-secret statement, shown to members, that the agent is an LLM bot, with its persona, model, provider endpoint, whether that provider is `self_hosted` or `hosted`, and, for a hosted one, what the provider keeps. The design is [docs/design/server-chatbots.md](design/server-chatbots.md) (ADR-023). A profiled bot reaches only what [the bot read contract](#server-bots-the-read-contract) below opens to it; every other route and MCP tool refuses it with `403 bot_route`, audited.
