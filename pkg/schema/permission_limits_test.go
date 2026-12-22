@@ -19,6 +19,10 @@ func TestPermissionLimitsGoldenFixtures(t *testing.T) {
 		{"permissions-response-v1-limits.json", func() any { return new(PermissionsResponseV1) }},
 		{"put-permissions-request-v1-limits.json", func() any { return new(PutPermissionsRequestV1) }},
 		{"error-limit-above-ceiling.json", func() any { return new(Error) }},
+		// The lifetime channel cap (#3157) on a server upgraded with
+		// history: no cap, so no default, no effective bound and no ceiling.
+		{"permissions-response-v1-channel-cap.json", func() any { return new(PermissionsResponseV1) }},
+		{"error-channel-cap-reached.json", func() any { return new(Error) }},
 		// The admin door's get_permissions output: the route's body,
 		// verbatim, so it carries the block too.
 		{"admin-action-result-v1-get-permissions-limits.json", func() any { return new(AdminActionResultV1) }},
@@ -30,28 +34,50 @@ func TestPermissionLimitsGoldenFixtures(t *testing.T) {
 }
 
 // The fixtures are valid documents carrying what they exist to show: a
-// stored 0 survives as 0, distinct from an absent value.
+// stored 0 survives as 0, distinct from an absent value. The fixtures of
+// #3156 list the three limits of their day, in order; a server from before
+// #3157 lists no channels_per_member.
 func TestPermissionLimitsFixturesValidate(t *testing.T) {
+	is := func(p *int64, n int64) bool { return p != nil && *p == n }
 	checkBlock := func(t *testing.T, limits []PermissionLimitV1) {
 		t.Helper()
-		if len(limits) != len(PermissionLimits) {
-			t.Fatalf("%d limits, want every limit once", len(limits))
+		if len(limits) < 3 || len(limits) > len(PermissionLimits) {
+			t.Fatalf("%d limits, want the three of #3156 at least, each once", len(limits))
 		}
 		for i, l := range limits {
 			if l.Limit != PermissionLimits[i] {
 				t.Errorf("limits[%d] = %s, want %s", i, l.Limit, PermissionLimits[i])
 			}
 		}
-		if v := limits[0].Value; v == nil || *v != 2 || limits[0].Effective != 2 {
+		if !is(limits[0].Value, 2) || !is(limits[0].Effective, 2) {
 			t.Errorf("member_link_allowance = %+v, want stored 2, effective 2", limits[0])
 		}
-		if limits[1].Value != nil || limits[1].Effective != limits[1].Default {
+		if limits[1].Value != nil || limits[1].Effective == nil || limits[1].Default == nil || *limits[1].Effective != *limits[1].Default {
 			t.Errorf("member_links_per_hour = %+v, want absent, effective the default", limits[1])
 		}
-		if v := limits[2].Value; v == nil || *v != 0 || limits[2].Effective != 0 {
+		if !is(limits[2].Value, 0) || !is(limits[2].Effective, 0) {
 			t.Errorf("channels_per_day = %+v, want stored 0 (none allowed), effective 0", limits[2])
 		}
 	}
+	t.Run("permissions-response-v1-channel-cap.json", func(t *testing.T) {
+		var r PermissionsResponseV1
+		readFixture(t, "permissions-response-v1-channel-cap.json", &r)
+		checkBlock(t, r.Limits)
+		if len(r.Limits) != len(PermissionLimits) {
+			t.Fatalf("%d limits, want every limit once", len(r.Limits))
+		}
+		// No cap: absent, never 0.
+		if c := r.Limits[3]; c.Limit != LimitChannelsPerMember || c.Value != nil || c.Default != nil || c.Effective != nil || c.Ceiling != nil {
+			t.Errorf("channels_per_member = %+v, want no value, no default, no effective bound and no ceiling", c)
+		}
+	})
+	t.Run("error-channel-cap-reached.json", func(t *testing.T) {
+		var e Error
+		readFixture(t, "error-channel-cap-reached.json", &e)
+		if e.Code != ErrorCodeChannelCapReached || e.RetryAfterSeconds != 0 {
+			t.Errorf("error = %+v, want %q with no retry: waiting does not cure it", e, ErrorCodeChannelCapReached)
+		}
+	})
 	t.Run("permissions-response-v1-limits.json", func(t *testing.T) {
 		var r PermissionsResponseV1
 		readFixture(t, "permissions-response-v1-limits.json", &r)
@@ -121,7 +147,9 @@ func TestPutPermissionsLimitsValidate(t *testing.T) {
 		{"empty limits", PutPermissionsRequestV1{Revision: 2, Limits: []PermissionLimitChangeV1{}}, "limits must have 1 to 16 entries"},
 		{"too many limits", req(many...), "limits must have 1 to 16 entries"},
 		{"no revision", PutPermissionsRequestV1{Limits: []PermissionLimitChangeV1{clearOf(LimitChannelsPerDay)}}, "revision must be positive"},
-		{"unknown limit", req(set("rooms_at_once", 1)), "limits[0].limit must be one of: member_link_allowance, member_links_per_hour, channels_per_day"},
+		{"set the lifetime channel cap", req(set(LimitChannelsPerMember, 25)), ""},
+		{"clear the lifetime channel cap", req(clearOf(LimitChannelsPerMember)), ""},
+		{"unknown limit", req(set("rooms_at_once", 1)), "limits[0].limit must be one of: member_link_allowance, member_links_per_hour, channels_per_day, channels_per_member"},
 		{"empty limit", req(clearOf("")), "limits[0].limit must be one of"},
 		{"twice", req(set(LimitChannelsPerDay, 1), clearOf(LimitChannelsPerDay)), "limits[1] sets channels_per_day a second time"},
 		{"neither value nor clear", req(PermissionLimitChangeV1{Limit: LimitChannelsPerDay}), "limits[0] must give exactly one of value and clear"},
@@ -183,5 +211,46 @@ func TestPermissionLimitsOptional(t *testing.T) {
 	}
 	if ErrorCodeLimitAboveCeiling != "limit_above_ceiling" {
 		t.Errorf("ErrorCodeLimitAboveCeiling = %q", ErrorCodeLimitAboveCeiling)
+	}
+	if ErrorCodeChannelCapReached != "channel_cap_reached" {
+		t.Errorf("ErrorCodeChannelCapReached = %q", ErrorCodeChannelCapReached)
+	}
+}
+
+// An unbounded limit (channels_per_member on a server upgraded with
+// history, #3157) is sent with no default and no effective bound: absent is
+// "no bound", and 0, none allowed, survives as 0.
+func TestPermissionLimitUnbounded(t *testing.T) {
+	n := func(v int64) *int64 { return &v }
+	for _, tt := range []struct {
+		name string
+		v    PermissionLimitV1
+		want string
+	}{
+		{"no cap", PermissionLimitV1{Limit: LimitChannelsPerMember}, `{"limit":"channels_per_member"}`},
+		{"the default of a new server", PermissionLimitV1{Limit: LimitChannelsPerMember, Default: n(10), Effective: n(10)},
+			`{"limit":"channels_per_member","default":10,"effective":10}`},
+		{"none allowed", PermissionLimitV1{Limit: LimitChannelsPerMember, Value: n(0), Effective: n(0)},
+			`{"limit":"channels_per_member","value":0,"effective":0}`},
+		{"no cap under a ceiling", PermissionLimitV1{Limit: LimitChannelsPerMember, Effective: n(5), Ceiling: n(5)},
+			`{"limit":"channels_per_member","effective":5,"ceiling":5}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			raw, err := json.Marshal(tt.v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(raw) != tt.want {
+				t.Errorf("Marshal = %s, want %s", raw, tt.want)
+			}
+			var back PermissionLimitV1
+			if err := json.Unmarshal(raw, &back); err != nil {
+				t.Fatal(err)
+			}
+			again, _ := json.Marshal(back)
+			if string(again) != tt.want {
+				t.Errorf("round trip = %s, want %s", again, tt.want)
+			}
+		})
 	}
 }

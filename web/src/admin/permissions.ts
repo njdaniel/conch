@@ -129,6 +129,7 @@ const limitWords: Readonly<Record<KnownPermissionLimit, string>> = {
   member_link_allowance: 'Open member links per person',
   member_links_per_hour: 'Member links one person makes per hour',
   channels_per_day: 'Channels one member creates per day',
+  channels_per_member: 'Channels one member creates in all',
 };
 
 const limitWordsByName: ReadonlyMap<string, string> = new Map(Object.entries(limitWords));
@@ -139,8 +140,12 @@ export function limitName(limit: string): string {
 }
 
 // countText is a limit's number in words: 0 is none allowed, never "no
-// limit".
-function countText(n: number): string {
+// limit". An absent default or bound is no cap, which only the lifetime
+// channel cap of a server upgraded with history can be (#3157).
+function countText(n: number | undefined): string {
+  if (n === undefined) {
+    return 'no cap';
+  }
   return n === 0 ? 'none allowed' : String(n);
 }
 

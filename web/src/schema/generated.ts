@@ -5894,29 +5894,31 @@ export const permissionPresetV1 = object<PermissionPresetV1>({
 export type KnownPermissionLimit =
   | 'member_link_allowance'
   | 'member_links_per_hour'
-  | 'channels_per_day';
+  | 'channels_per_day'
+  | 'channels_per_member';
 export type PermissionLimit = KnownPermissionLimit | (string & {});
 
 export const permissionLimit = tolerant<KnownPermissionLimit>({
   member_link_allowance: true,
   member_links_per_hour: true,
   channels_per_day: true,
+  channels_per_member: true,
 });
 
 // schema.PermissionLimitV1
 export interface PermissionLimitV1 {
   limit: PermissionLimit;
   value?: number;
-  default: number;
-  effective: number;
+  default?: number;
+  effective?: number;
   ceiling?: number;
 }
 
 export const permissionLimitV1 = object<PermissionLimitV1>({
   limit: permissionLimit,
   value: optional(int),
-  default: int,
-  effective: int,
+  default: optional(int),
+  effective: optional(int),
   ceiling: optional(int),
 });
 

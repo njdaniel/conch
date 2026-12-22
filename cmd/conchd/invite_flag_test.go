@@ -76,3 +76,37 @@ func TestParseServeArgsInviteAllowance(t *testing.T) {
 		})
 	}
 }
+
+// --channels-per-member (issue #3157) is unset by default, which is no
+// ceiling, unlike --invite-allowance; 0 allows none; anything that is not a
+// whole number from 0 refuses to start.
+func TestParseServeArgsChannelsPerMember(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		env     string
+		want    store.Bound
+		wantErr bool
+	}{
+		{"default: no ceiling", nil, "", store.Bound{}, false},
+		{"flag", []string{"--channels-per-member", "25"}, "", store.BoundOf(25), false},
+		{"env", nil, "7", store.BoundOf(7), false},
+		{"flag beats env", []string{"--channels-per-member=3"}, "9", store.BoundOf(3), false},
+		{"zero allows none", []string{"--channels-per-member", "0"}, "", store.BoundOf(0), false},
+		{"negative flag", []string{"--channels-per-member", "-1"}, "", store.Bound{}, true},
+		{"negative env", nil, "-1", store.Bound{}, true},
+		{"garbage env", nil, "ten", store.Bound{}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("CONCHD_CHANNELS_PER_MEMBER", tt.env)
+			opts, err := parseServeArgs(append([]string{"--data", t.TempDir()}, tt.args...))
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
+			}
+			if err == nil && opts.channelsPerMember != tt.want {
+				t.Errorf("channelsPerMember = %+v, want %+v", opts.channelsPerMember, tt.want)
+			}
+		})
+	}
+}

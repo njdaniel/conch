@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -61,6 +62,9 @@ func (f *inviteFixture) enforced(l schema.PermissionLimit, most int) (int, error
 			}
 		}
 	case schema.LimitChannelsPerDay:
+		// The lifetime cap out of the way: on a new database its default
+		// equals this one's, and it answers first (#3157).
+		f.storeLimit(schema.LimitChannelsPerMember, int64(1000))
 		for n := 0; n <= most; n++ {
 			_, err := f.s.CreateChannelV1(f.ctx, ChannelCreate{CallerID: f.alice.ID, Name: fmt.Sprintf("made-%d", n),
 				Visibility: schema.ChannelPublic, Attempts: 1000}, f.now)
@@ -74,6 +78,19 @@ func (f *inviteFixture) enforced(l schema.PermissionLimit, most int) (int, error
 		}
 	case schema.LimitMemberLinksPerHour:
 		return f.s.MemberLinksPerHour(f.ctx)
+	case schema.LimitChannelsPerMember:
+		// A day apart, so channels_per_day never answers first.
+		for n := 0; n <= most; n++ {
+			_, err := f.s.CreateChannelV1(f.ctx, ChannelCreate{CallerID: f.alice.ID, Name: fmt.Sprintf("kept-%d", n),
+				Visibility: schema.ChannelPublic, Attempts: 1000}, f.now.Add(time.Duration(n)*25*time.Hour))
+			var capped *ChannelCapError
+			if errors.As(err, &capped) {
+				return n, nil
+			}
+			if err != nil {
+				return n, err
+			}
+		}
 	}
 	return most + 1, nil
 }
@@ -115,8 +132,14 @@ func TestLimitZeroAndAbsent(t *testing.T) {
 					if v.Limit != l {
 						continue
 					}
-					if v.Effective != int64(tt.want) || v.Default != ceiling || v.Ceiling == nil || *v.Ceiling != ceiling {
-						t.Errorf("block entry %+v, want effective %d, default and ceiling %d", v, tt.want, ceiling)
+					// A limit's default is its ceiling, but for the lifetime
+					// channel cap, whose default is its own (#3157).
+					wantDefault := int64(ceiling)
+					if l == schema.LimitChannelsPerMember {
+						wantDefault = DefaultChannelsPerMember
+					}
+					if !isN(v.Effective, int64(tt.want)) || !isN(v.Default, wantDefault) || !isN(v.Ceiling, ceiling) {
+						t.Errorf("block entry %+v, want effective %d, default %d and ceiling %d", v, tt.want, wantDefault, ceiling)
 					}
 					if (v.Value != nil) != (tt.stored != nil) {
 						t.Errorf("block value %v, want stored %v", v.Value, tt.stored)
@@ -127,8 +150,12 @@ func TestLimitZeroAndAbsent(t *testing.T) {
 	}
 }
 
+// isN reports whether a block field is present and n.
+func isN(p *int64, n int64) bool { return p != nil && *p == n }
+
 // A host ceiling of 0 is none allowed too, and an unset one is the compiled
-// bound: what each limit was before the block.
+// bound: what each limit was before the block. The lifetime channel cap has
+// no compiled bound: unset, a new database reads its default.
 func TestLimitHostLayer(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
@@ -142,6 +169,8 @@ func TestLimitHostLayer(t *testing.T) {
 		{"per hour 0", BoundOf(0), schema.LimitMemberLinksPerHour, 0},
 		{"per day unset", Bound{}, schema.LimitChannelsPerDay, DefaultChannelsPerDay},
 		{"per day 0", BoundOf(0), schema.LimitChannelsPerDay, 0},
+		{"per member unset", Bound{}, schema.LimitChannelsPerMember, DefaultChannelsPerMember},
+		{"per member 0", BoundOf(0), schema.LimitChannelsPerMember, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newInviteFixture(t)
@@ -205,7 +234,7 @@ func TestLimitUnreadable(t *testing.T) {
 					t.Fatal(err)
 				}
 				for _, v := range block {
-					if v.Limit == l && (v.Effective != 0 || v.Value != nil) {
+					if v.Limit == l && (!isN(v.Effective, 0) || v.Value != nil) {
 						t.Errorf("block entry %+v, want effective 0 and no value", v)
 					}
 				}
@@ -277,7 +306,9 @@ func TestPutPermissionsLimits(t *testing.T) {
 }
 
 // The migration stores no limit: a new database, and so an upgraded one,
-// has no row, and every limit answers what it did before the block.
+// has no row, and every limit answers what it did before the block. The
+// lifetime channel cap, new in #3157, reads its default of 10 on a new
+// database (its upgrade is TestChannelCapMigration's).
 func TestLimitsMigrationStoresNothing(t *testing.T) {
 	f := newInviteFixture(t)
 	var rows int
@@ -290,12 +321,13 @@ func TestLimitsMigrationStoresNothing(t *testing.T) {
 	}
 	want := map[schema.PermissionLimit]int64{
 		schema.LimitMemberLinkAllowance: 5, schema.LimitMemberLinksPerHour: 20, schema.LimitChannelsPerDay: 10,
+		schema.LimitChannelsPerMember: 10,
 	}
 	if len(block) != len(want) {
 		t.Fatalf("block = %+v", block)
 	}
 	for _, v := range block {
-		if v.Value != nil || v.Effective != want[v.Limit] || v.Default != want[v.Limit] {
+		if v.Value != nil || !isN(v.Effective, want[v.Limit]) || !isN(v.Default, want[v.Limit]) {
 			t.Errorf("%+v, want no value and %d, the bound before B6", v, want[v.Limit])
 		}
 	}

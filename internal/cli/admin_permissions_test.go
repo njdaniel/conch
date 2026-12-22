@@ -76,6 +76,7 @@ LIMIT                  SET  DEFAULT  EFFECTIVE  CEILING
 member_link_allowance  -    5        5          5
 member_links_per_hour  -    20       20         20
 channels_per_day       -    10       10         10
+channels_per_member    -    10       10         -
 preset: group
 you may change: member, operator
 warning: member_links_while_invite_only
@@ -631,6 +632,30 @@ func TestAdminPermissionsPresetJSON(t *testing.T) {
 			out, _, err := e.admin(t, e.operatorToken, "", "permissions", "show")
 			if err != nil || !strings.HasPrefix(out, tt.wantRev) {
 				t.Errorf("show = %q, %v; want %s", out, err, tt.wantRev)
+			}
+		})
+	}
+}
+
+// The lifetime channel cap on a server upgraded with history has no bound
+// (issue #3157): the block sends no default and no effective value, which
+// the table shows as "no cap", never as 0 (none allowed).
+func TestWriteLimitsNoCap(t *testing.T) {
+	n := func(v int64) *int64 { return &v }
+	for _, tt := range []struct {
+		name string
+		l    schema.PermissionLimitV1
+		want string
+	}{
+		{"no cap", schema.PermissionLimitV1{Limit: schema.LimitChannelsPerMember}, "channels_per_member  -    no cap   no cap     -\n"},
+		{"none allowed", schema.PermissionLimitV1{Limit: schema.LimitChannelsPerMember, Value: n(0), Effective: n(0)}, "channels_per_member  0    no cap   0          -\n"},
+		{"under a ceiling", schema.PermissionLimitV1{Limit: schema.LimitChannelsPerMember, Effective: n(4), Ceiling: n(4)}, "channels_per_member  -    no cap   4          4\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var sb strings.Builder
+			writeLimits(&sb, []schema.PermissionLimitV1{tt.l})
+			if got := sb.String(); !strings.HasSuffix(got, tt.want) {
+				t.Errorf("table = %q, want the row %q", got, tt.want)
 			}
 		})
 	}

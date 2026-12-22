@@ -44,8 +44,9 @@ var wantDMTables = []string{
 // dmDropStatements removes objects added by migration 53 and later, children before parents,
 // for tests that exercise migrations from a database older than version 53.
 var dmDropStatements = []string{
-	"DROP TABLE permission_limits", // migration 79 (issue #3156)
-	"DROP TABLE bot_profiles",      // migration 78 (issue #2925); its trigger goes with it
+	"DROP TABLE permission_limit_no_cap", // migration 80 (issue #3157)
+	"DROP TABLE permission_limits",       // migration 79 (issue #3156)
+	"DROP TABLE bot_profiles",            // migration 78 (issue #2925); its trigger goes with it
 	// migration 77 (issue #3100)
 	"ALTER TABLE credentials DROP COLUMN recent_auth_since",
 	"ALTER TABLE hooks DROP COLUMN format",               // migration 76 (issue #3036)

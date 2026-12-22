@@ -225,6 +225,9 @@ var principalReads = []principalRead{
 	{"store/camera_default.go", "pinCameraOff", 1, readOwnOrInternal},
 	// #2674: migration 69 likewise asks only whether any principal exists.
 	{"store/setup_choice_migration.go", "freezePermissions", 1, readOwnOrInternal},
+	// #3157: the lifetime channel cap's migration likewise asks only
+	// whether any principal exists.
+	{"store/channel_cap_migration.go", "recordChannelCapNoCap", 1, readOwnOrInternal},
 	{"store/passwords.go", "Store.PasswordSubject", 1, readOwnOrInternal},
 	{"store/passwords.go", "bumpAuthGenerationTx", 1, readOwnOrInternal},
 	{"store/passwords.go", "callerCredentialTx", 1, readOwnOrInternal},

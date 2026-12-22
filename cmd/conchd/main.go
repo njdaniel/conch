@@ -85,7 +85,7 @@ Usage:
   conchd serve [--data <dir>] [--listen <addr>] [--auth off|required] [--ntfy-server <url>]
                      [--livekit-url <ws-url>] [--livekit-api-url <http-url>]
                      [--web-dir <dir> | --no-web] [--allowed-origins <origin,...>]
-                     [--trusted-proxies <cidr,...>] [--invite-allowance <n>]
+                     [--trusted-proxies <cidr,...>] [--invite-allowance <n>] [--channels-per-member <n>]
                      [--metrics-listen <addr> [--metrics-allow-remote]]
                      [--push-webpush [--push-webpush-allow-private] [--push-vapid-subject <uri>]
                       [--push-max-per-minute <n>] [--push-expire <duration>]]
@@ -215,6 +215,11 @@ Flags for serve:
   --invite-allowance     how many open member links one person who may invite can hold
                          at once, a ceiling the owner can lower; 0 allows none; operators
                          have no allowance (env CONCHD_INVITE_ALLOWANCE, default 5)
+  --channels-per-member  the most channels one member may create over their lifetime on this
+                         server, archived ones included: a ceiling on the owner's limit, which
+                         is 10 on a server created from this release and none on one upgraded
+                         to it; 0 allows none; holders of manage_channels are not bounded
+                         (env CONCHD_CHANNELS_PER_MEMBER, default unset: no ceiling)
   --server-name          the server's label on its front door, GET /v1/join, at most 64
                          characters; no guest may take it as a label and no account as a
                          name (env CONCHD_SERVER_NAME, default conch). It may not begin with
@@ -348,6 +353,7 @@ type serveOptions struct {
 	sessionOffline        time.Duration
 	trustedProxies        []netip.Prefix
 	inviteAllowance       int
+	channelsPerMember     store.Bound
 	metricsListen         string
 	metricsRemote         bool
 	relaxInviteLimits     bool
@@ -411,6 +417,10 @@ func parseServeArgs(args []string) (serveOptions, error) {
 		}
 		*inviteAllowance = v
 	}
+	// Unset by default, unlike --invite-allowance: the lifetime channel cap
+	// has no compiled ceiling (issue #3157), so the flag is read as text and
+	// an absent one bounds nothing.
+	channelsPerMemberRaw := fs.String("channels-per-member", os.Getenv("CONCHD_CHANNELS_PER_MEMBER"), "the most channels one member may create over their lifetime: a ceiling on the owner's limit; 0 allows none; unset, no ceiling")
 	metricsListen := fs.String("metrics-listen", os.Getenv("CONCHD_METRICS_LISTEN"), "address of a second listener serving Prometheus metrics at /metrics (loopback only unless --metrics-allow-remote)")
 	// As with --no-web: a switch set to something unreadable is an error, not
 	// unset.
@@ -521,6 +531,10 @@ func parseServeArgs(args []string) (serveOptions, error) {
 	if *inviteAllowance < 0 {
 		return serveOptions{}, errors.New("serve: --invite-allowance must be 0 or more")
 	}
+	channelsPerMember, err := parseChannelsPerMember(*channelsPerMemberRaw)
+	if err != nil {
+		return serveOptions{}, err
+	}
 	if *serverName != "" {
 		if err := server.ValidateServerName(*serverName); err != nil {
 			return serveOptions{}, fmt.Errorf("serve: --server-name: %w", err)
@@ -609,7 +623,7 @@ func parseServeArgs(args []string) (serveOptions, error) {
 		livekit: lk, livekitRoomPrefix: *livekitRoomPrefix, maxUploadBytes: *maxUpload,
 		maxPendingUploads: *pendingCount, maxPendingUploadBytes: *pendingBytes, maxTotalUploadBytes: *totalBytes, pendingUploadTTL: *pendingTTL, agentUploads: *agentUploads,
 		sessionStale: *sessionStale, sessionOffline: *sessionOffline,
-		trustedProxies: trustedProxies, inviteAllowance: *inviteAllowance,
+		trustedProxies: trustedProxies, inviteAllowance: *inviteAllowance, channelsPerMember: channelsPerMember,
 		metricsListen: *metricsListen, metricsRemote: *metricsRemote, relaxInviteLimits: *relaxInviteLimits,
 		pushWebPush: *pushWebPush, pushAllowPrivate: *pushAllowPrivate,
 		pushSubject: *pushSubject, pushMaxPerMinute: *pushMaxPerMinute, pushExpire: *pushExpire,
@@ -761,6 +775,7 @@ func runServe(args []string) error {
 		SessionOffline:        opts.sessionOffline,
 		TrustedProxies:        opts.trustedProxies,
 		InviteAllowance:       store.BoundOf(int64(opts.inviteAllowance)),
+		ChannelsPerMember:     opts.channelsPerMember,
 		MetricsListen:         opts.metricsListen,
 		MetricsAllowRemote:    opts.metricsRemote,
 		TestRelaxInviteLimits: opts.relaxInviteLimits,
@@ -1039,4 +1054,20 @@ func parseMCPTokens(raw string) (map[string]int64, error) {
 		mappings[strings.TrimSpace(token)] = id
 	}
 	return mappings, nil
+}
+
+// parseChannelsPerMember reads --channels-per-member (or
+// CONCHD_CHANNELS_PER_MEMBER), the host's ceiling on the lifetime channel
+// cap (issue #3157): empty is unset, no ceiling; a whole number from 0 is
+// the ceiling, 0 allowing none. Anything else cannot be read, so conchd
+// refuses to start rather than run without the bound the host meant.
+func parseChannelsPerMember(raw string) (store.Bound, error) {
+	if raw == "" {
+		return store.Bound{}, nil
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 0 {
+		return store.Bound{}, fmt.Errorf("serve: --channels-per-member: %q is not a whole number from 0", raw)
+	}
+	return store.BoundOf(n), nil
 }

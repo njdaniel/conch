@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -429,5 +430,43 @@ func TestChannelsTopicJSONMatchesListElement(t *testing.T) {
 				t.Errorf("topic --json = %q, want the list element %q", topicOut, want)
 			}
 		})
+	}
+}
+
+// TestChannelsCreateAtTheCap (issue #3157): an owner sets the lifetime
+// channel cap from the command line; a member at it gets the command's line
+// with the server's channel_cap_reached underneath, nothing on stdout, and
+// one audited refusal; the owner is not bounded.
+func TestChannelsCreateAtTheCap(t *testing.T) {
+	e := newAdminEnv(t)
+	out, _, err := e.admin(t, e.operatorToken, "", "permissions", "limits", "set", "channels_per_member", "1")
+	if err != nil || !strings.Contains(out, "channels_per_member: 1 (effective 1, ceiling -;") {
+		t.Fatalf("set the cap: %q, %v", out, err)
+	}
+	out, _, err = e.admin(t, e.operatorToken, "", "permissions", "show")
+	if err != nil || !strings.Contains(out, "channels_per_member    1    10       1          -\n") {
+		t.Fatalf("show: %q, %v; want the cap's row", out, err)
+	}
+	if _, _, err := e.cli(t, e.memberToken, "channels", "create", "first"); err != nil {
+		t.Fatalf("under the cap: %v", err)
+	}
+	stdout, _, err := e.cli(t, e.memberToken, "channels", "create", "second")
+	const line = "you have created as many channels as this server allows each member, archived ones included"
+	if err == nil || !strings.Contains(err.Error(), line) || !IsServerCode(err, schema.ErrorCodeChannelCapReached) {
+		t.Fatalf("at the cap: %v, want %q over channel_cap_reached", err, line)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty", stdout)
+	}
+	if _, _, err := e.cli(t, e.operatorToken, "channels", "create", "the-owners"); err != nil {
+		t.Errorf("the owner at the member cap: %v", err)
+	}
+	audit, _, err := e.cli(t, e.operatorToken, "audit", "export")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf(`"actor":"principal:%d","action":"channel_create_refused","subject":"server","detail":"reason=channel_cap_reached cap=1 count=1"`, e.memberID)
+	if strings.Count(audit, `"action":"channel_create_refused"`) != 1 || !strings.Contains(audit, want) {
+		t.Errorf("audit = %s\nwant one refused row: %s", audit, want)
 	}
 }
