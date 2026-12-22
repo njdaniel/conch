@@ -235,6 +235,47 @@ func (e *ChannelCreatePermissionError) Error() string {
 	return "store: creating this channel needs " + string(e.Perm)
 }
 
+// ChannelCapError is a channel creation by a member who holds no
+// manage_channels and has created as many channels as channels_per_member
+// allows (issue #3157): Count channels created, archived and deleted ones
+// included, against Cap. HTTP 409 channel_cap_reached. Nothing was written.
+type ChannelCapError struct{ Cap, Count int64 }
+
+func (e *ChannelCapError) Error() string {
+	return fmt.Sprintf("store: %d channels created, the lifetime cap is %d", e.Count, e.Cap)
+}
+
+// channelsCreatedTx is how many channels actor has created on this server
+// over its lifetime: its channel_created rows. The audit trail is
+// append-only, so archiving or deleting a channel refunds nothing, and the
+// count includes channels made while the actor held manage_channels.
+func channelsCreatedTx(ctx context.Context, tx execer, actor string) (int64, error) {
+	var n int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM audit_events WHERE actor = ? AND action = ?`, actor, AuditChannelCreated).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: count channels created by %s: %w", actor, err)
+	}
+	return n, nil
+}
+
+// channelCapTx is the lifetime cap on a capped creator (issue #3157): nil
+// under it, *ChannelCapError at it. No cap (channelsPerMemberTx unset)
+// lets every creation through; an unreadable one refuses it.
+func (s *Store) channelCapTx(ctx context.Context, tx execer, actor string) error {
+	limit, err := s.channelsPerMemberTx(ctx, tx)
+	if err != nil || !limit.Set {
+		return err
+	}
+	n, err := channelsCreatedTx(ctx, tx, actor)
+	if err != nil {
+		return err
+	}
+	if n >= limit.N {
+		return &ChannelCapError{Cap: limit.N, Count: n}
+	}
+	return nil
+}
+
 // ChannelCreate is a member's channel creation (POST /v1/channels).
 type ChannelCreate struct {
 	// CallerID is the creator, re-read under the write lock.
@@ -273,8 +314,10 @@ func channelCreatePermission(v schema.ChannelVisibility) schema.Permission {
 // decision 2): in one IMMEDIATE transaction it re-reads the caller and
 // refuses one who is not a community member (ErrNotCommunityMember) or no
 // longer holds the create permission for the visibility
-// (ChannelCreatePermissionError); applies the daily bound to a caller not
-// holding manage_channels (RenameLimitedError); claims the name (ErrDuplicate
+// (ChannelCreatePermissionError); applies the lifetime cap
+// (ChannelCapError, recorded by RecordChannelCapRefused after this rolls
+// back) and then the daily bound (RenameLimitedError) to a caller not
+// holding manage_channels; claims the name (ErrDuplicate
 // on any collision, ErrNameInvalid); writes the channel with its visibility,
 // audited channel_created with the creator as actor, the bounded ones marked
 // limited=1; and makes the creator its only member and its manager. A
@@ -290,6 +333,11 @@ func (s *Store) CreateChannelV1(ctx context.Context, req ChannelCreate, now time
 		}
 		detail := ""
 		if capped {
+			// The lifetime cap first: waiting does not cure it, so it is
+			// answered before a daily bound that would only say "later".
+			if err := s.channelCapTx(ctx, tx, actor); err != nil {
+				return err
+			}
 			caps, err := s.channelCreateCapsTx(ctx, tx, req)
 			if err != nil {
 				return err
@@ -324,6 +372,22 @@ func (s *Store) CreateChannelV1(ctx context.Context, req ChannelCreate, now time
 // longer a member, or no longer holds the permission, is refused as
 // CreateChannelV1 refuses it; a holder of manage_channels records nothing.
 func (s *Store) RecordChannelCreateRefused(ctx context.Context, req ChannelCreate, now time.Time) error {
+	return s.recordChannelCreateRefused(ctx, req, "", now)
+}
+
+// RecordChannelCapRefused records a creation CreateChannelV1 refused at the
+// lifetime cap (issue #3157), as RecordChannelCreateRefused records a
+// collision: under the same re-check, as a channel_create_refused row that
+// counts against the caller's daily tries, so a member at the cap cannot
+// grow the audit trail past them (RenameLimitedError once they are spent,
+// nothing written). Its detail is reason=channel_cap_reached cap=<n>
+// count=<n>.
+func (s *Store) RecordChannelCapRefused(ctx context.Context, req ChannelCreate, refused *ChannelCapError, now time.Time) error {
+	return s.recordChannelCreateRefused(ctx, req,
+		fmt.Sprintf("reason=channel_cap_reached cap=%d count=%d", refused.Cap, refused.Count), now)
+}
+
+func (s *Store) recordChannelCreateRefused(ctx context.Context, req ChannelCreate, detail string, now time.Time) error {
 	now = now.Truncate(time.Millisecond)
 	actor := principalActor(req.CallerID)
 	return s.withImmediateTx(ctx, func(tx execer) error {
@@ -338,7 +402,7 @@ func (s *Store) RecordChannelCreateRefused(ctx context.Context, req ChannelCreat
 		if err := channelWriteLimitTx(ctx, tx, actor, AuditChannelCreated, AuditChannelCreateRefused, caps, now); err != nil {
 			return err
 		}
-		return appendAuditEventTx(ctx, tx, actor, AuditChannelCreateRefused, "server", "", now)
+		return appendAuditEventTx(ctx, tx, actor, AuditChannelCreateRefused, "server", detail, now)
 	})
 }
 

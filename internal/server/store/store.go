@@ -1593,6 +1593,12 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// Nothing is backfilled: a row is the sponsor as it was at the write,
 	// and an older row records none. The statement is in audit.go.
 	{name: "audit_sponsor", stmts: auditSponsorMigration},
+	// 84: the lifetime channel cap's upgrade (Permissions V2 B6, issue
+	// #3157, D-B6-1): a database with history gets the "no cap" record, so
+	// no member of an existing server is refused a channel by the new
+	// default; a new one records nothing and reads the default of 10. The
+	// statements and the step are in channel_cap_migration.go.
+	{name: "channels_per_member_no_cap", stmts: channelCapNoCapStatements, step: recordChannelCapNoCap},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of
