@@ -261,6 +261,7 @@ var routeAgentManifest = map[string]bool{
 	"GET /v1/admin/actions":                                                 true,
 	"GET /v1/audit":                                                         true,
 	"GET /v1/channels/{channel}/authors":                                    true,
+	"GET /v1/channels/{channel}/notices":                                    true,
 	"GET /v1/channels/{channel}/members":                                    true,
 	"GET /v1/channels/{channel}/messages":                                   true,
 	"GET /v1/channels/{channel}/nets":                                       true,
@@ -555,6 +556,7 @@ var routeExpectations = map[string]routeExpectation{
 	// member; ghost, id 4, is not), so they change nothing and audit nothing.
 	"GET /v1/channels/{channel}/members":                              {classAuth, "/v1/channels/general/members", "", 200},
 	"GET /v1/channels/{channel}/authors":                              {classAuth, "/v1/channels/general/authors?ids=2", "", 200},
+	"GET /v1/channels/{channel}/notices":                              {classAuth, "/v1/channels/general/notices", "", 200},
 	"PUT /v1/channels/{channel}/members/{principal_id}":               {classManager, "/v1/channels/general/members/2", "", 204},
 	"DELETE /v1/channels/{channel}/members/{principal_id}":            {classManager, "/v1/channels/general/members/4", "", 204},
 	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}": {classManager, "/v1/channels/general/voice/participants/4", "", 204},

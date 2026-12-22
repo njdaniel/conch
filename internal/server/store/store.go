@@ -1569,6 +1569,13 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// and the server-held bot cursors. Nothing is backfilled: a channel with
 	// no policy has its defaults. The statements are in bot_contract.go.
 	{name: "bot_contract", stmts: botContractMigration},
+	// 80: channel notices (issue #3189, server-chatbots.md §2.5): the
+	// server-written lines of a channel, each written beside its change's
+	// audit row, never updated or deleted, and a profiled bot's join
+	// written by a trigger on every membership insert. Nothing is
+	// backfilled: the changes before it are in the audit log. The
+	// statements are in channel_notices.go.
+	{name: "channel_notices", stmts: channelNoticesMigration},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

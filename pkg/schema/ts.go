@@ -838,6 +838,11 @@ var TSTypes = []TSType{
 	{Value: BotHostedOptInV1{}},
 	{Value: PutChannelBotPolicyRequestV1{}, Family: "put-channel-bot-policy-request-v1"},
 	{Value: PutChannelBotPolicyResponseV1{}, Family: "put-channel-bot-policy-response-v1"},
+	// Channel notices (issue #3189, design §2.5): the server-written lines
+	// the message list shows, from GET /v1/channels/{c}/notices and the
+	// events socket.
+	{Value: ChannelNoticeV1{}, Family: "channel-notice-v1", Schema: ChannelNoticeSchemaV1},
+	{Value: ListChannelNoticesResponseV1{}, Family: "list-channel-notices-response-v1"},
 
 	// Signed desktop updates (ADR-022, issue #2972): the feed and the
 	// signature list beside it, for the desktop verifier (#2902). The shape
@@ -1173,6 +1178,9 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	"BotTrigger":          TSStrict,
 	"BotMemory":           TSStrict,
 	"ChannelBotsPolicy":   TSStrict,
+	// Channel notices (channel_notice.go, issue #3189): a later kind of
+	// notice, which a page shows by its body.
+	"ChannelNoticeKind": TSTolerant,
 
 	// Passkeys (passkey.go, issue #3083). Strict: the hand-off's purpose
 	// and return, which the desktop writes itself, and the WebAuthn

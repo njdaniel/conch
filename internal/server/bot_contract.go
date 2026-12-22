@@ -121,6 +121,7 @@ var botRouteDispositions = map[string]botDisposition{
 	"GET /v1/calls/current":                                      botRefuse,
 	"GET /v1/channels":                                           botRefuse,
 	"GET /v1/channels/{channel}/authors":                         botRefuse,
+	"GET /v1/channels/{channel}/notices":                         botRefuse,
 	"GET /v1/channels/{channel}/bans":                            botRefuse,
 	"GET /v1/channels/{channel}/bot-policy":                      botRefuse,
 	"GET /v1/channels/{channel}/members":                         botRefuse,
@@ -818,10 +819,12 @@ func (s *Server) handlePutChannelBotPolicy(w http.ResponseWriter, r *http.Reques
 		writeInternalError(w)
 		return
 	}
-	// The system notice of a policy change (server-chatbots.md §2.5) is
-	// written here, in the channel, when res.Changed, once pkg/schema has a
-	// shape for a server-written notice (a separate protocol issue). Until
-	// then the bot_channel_policy_changed audit row stands for it.
+	// A change wrote its notice in the channel (server-chatbots.md §2.5,
+	// issue #3189), beside its audit row; the channel's events sockets send
+	// it.
+	if res.Changed {
+		s.events.notifyNotices(channel.ID)
+	}
 	for _, id := range res.Bots {
 		s.dropBotSubscriptions(id)
 	}

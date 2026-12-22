@@ -59,14 +59,11 @@ BEGIN SELECT RAISE(ABORT, 'a bot reply answers one trigger'); END`,
 	// across removals so a re-add never reuses an epoch. A membership from
 	// before this migration has epoch 0.
 	//
-	// Every join passes through this trigger, so a profiled bot's join is
-	// where its system notice (design §2.5, "a bot joined") belongs: written
-	// in the joining transaction by the store's membership inserts
-	// (AddChannelMember and the paths beside it in members.go), and by
-	// PutBotProfile for each channel an agent is already in when a profile
-	// is first attached. It waits on a pkg/schema shape for a server-written
-	// notice (a separate protocol issue); the member_added and
-	// bot_profile_created audit rows stand for it until then.
+	// Every join passes through this trigger. A profiled bot's join notice
+	// (design §2.5, "a bot joined"; issue #3189) is written by the
+	// channel_members_bot_joined trigger beside it (migration 80,
+	// channel_notices.go), and by PutBotProfile for each channel an agent
+	// is already in when a profile is first attached.
 	`CREATE TABLE channel_member_epochs (
 	channel_id   INTEGER NOT NULL,
 	principal_id INTEGER NOT NULL,
@@ -196,7 +193,8 @@ func (s *Store) ChannelBotPolicy(ctx context.Context, channelID int64) (schema.C
 type ChannelBotPolicyWrite struct {
 	Policy schema.ChannelBotPolicyV1
 	// Changed is false when the request restated the stored policy; nothing
-	// was written or audited then.
+	// was written, audited or posted as a notice then. When true, one
+	// bot_policy_changed notice was written in the channel.
 	Changed bool
 	// Bots are the profiled bots that are members of the channel: the
 	// sockets a change drops.
@@ -261,6 +259,11 @@ func (s *Store) PutChannelBotPolicy(ctx context.Context, actor string, channelID
 		detail := fmt.Sprintf("fields=%s bots=%s always_on=%t opt_ins=%s",
 			strings.Join(changed, ","), next.Bots, next.AlwaysOn, optInIDs(next.HostedOptIns))
 		if err := appendAuditEventTx(ctx, tx, actor, schema.AuditActionBotChannelPolicyChanged, channelSubject(channelID), detail, now); err != nil {
+			return err
+		}
+		// The channel's notice of the change (issue #3189), beside its
+		// audit row.
+		if err := insertPolicyNoticeTx(ctx, tx, channelID, next.Bots, next.AlwaysOn, now); err != nil {
 			return err
 		}
 		out.Bots, err = channelBotsTx(ctx, tx, channelID)
@@ -332,8 +335,8 @@ func (s *Store) AnyBotProfiles(ctx context.Context) (bool, error) {
 }
 
 // voidBotOptInsTx deletes every hosted opt-in of botID (design §2.5: a
-// provider_id change voids them), auditing each channel's, and returns the
-// channels.
+// provider_id change voids them), auditing each channel's and writing a
+// bot_opt_in_voided notice in it (issue #3189), and returns the channels.
 func voidBotOptInsTx(ctx context.Context, tx execer, actor string, botID int64, now time.Time) ([]int64, error) {
 	rows, err := tx.QueryContext(ctx, "SELECT channel_id FROM channel_bot_opt_ins WHERE bot_id = ? ORDER BY channel_id", botID)
 	if err != nil {
@@ -349,6 +352,9 @@ func voidBotOptInsTx(ctx context.Context, tx execer, actor string, botID int64, 
 	for _, ch := range channels {
 		if err := appendAuditEventTx(ctx, tx, actor, schema.AuditActionBotChannelPolicyChanged, channelSubject(ch),
 			fmt.Sprintf("fields=hosted_opt_ins voided=%d reason=provider_id_changed", botID), now); err != nil {
+			return nil, err
+		}
+		if err := insertBotNoticeTx(ctx, tx, ch, schema.ChannelNoticeBotOptInVoided, botID, 0, now); err != nil {
 			return nil, err
 		}
 	}

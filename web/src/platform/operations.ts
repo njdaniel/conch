@@ -131,6 +131,7 @@ import {
   listMessageRevisionsResponseV1,
   listMessagesResponseV2,
   listNetsResponseV1,
+  listChannelNoticesResponseV1,
   listOwnCredentialsResponseV1,
   listAccountNoticesResponseV1,
   listOwnSignInLinksResponseV1,
@@ -494,6 +495,9 @@ export const operations = {
   removeMessage: op('DELETE', '/v2/channels/{channel}/messages/{id}', 'bearer'),
   removeMember: op('DELETE', '/v1/channels/{channel}/members/{principal}', 'bearer'),
   listNets: op('GET', '/v1/channels/{channel}/nets', 'bearer', { response: reply(listNetsResponseV1) }),
+  // The channel's notices (issue #3189): server-written timeline lines such
+  // as a bot joining, oldest first, paged by after/next_after. Members only.
+  listChannelNotices: op('GET', '/v1/channels/{channel}/notices', 'bearer', { response: reply(listChannelNoticesResponseV1) }),
 
   // Messages and files.
   listMessages: op('GET', '/v2/channels/{channel}/messages', 'bearer', { response: reply(listMessagesResponseV2) }),

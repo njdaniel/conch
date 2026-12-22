@@ -8523,6 +8523,62 @@ export const putChannelBotPolicyResponseV1 = object<PutChannelBotPolicyResponseV
   policy: channelBotPolicyV1,
 });
 
+// schema.ChannelNoticeKind: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownChannelNoticeKind is the known ones.
+export type KnownChannelNoticeKind =
+  | 'bot_joined'
+  | 'bot_disclosure_changed'
+  | 'bot_policy_changed'
+  | 'bot_opt_in_voided';
+export type ChannelNoticeKind = KnownChannelNoticeKind | (string & {});
+
+export const channelNoticeKind = tolerant<KnownChannelNoticeKind>({
+  bot_joined: true,
+  bot_disclosure_changed: true,
+  bot_policy_changed: true,
+  bot_opt_in_voided: true,
+});
+
+// schema.ChannelNoticeV1
+export const channelNoticeV1Schema = 'conch.channel_notice.v1';
+
+export interface ChannelNoticeV1 {
+  schema: typeof channelNoticeV1Schema;
+  id: number;
+  channel_id: number;
+  kind: ChannelNoticeKind;
+  created_at: string;
+  body: string;
+  bot_id?: number;
+  disclosure_version?: number;
+  bots?: ChannelBotsPolicy;
+  always_on?: boolean;
+}
+
+export const channelNoticeV1 = object<ChannelNoticeV1>({
+  schema: vocab<typeof channelNoticeV1Schema>({ [channelNoticeV1Schema]: true }),
+  id: int,
+  channel_id: int,
+  kind: channelNoticeKind,
+  created_at: timestamp,
+  body: str,
+  bot_id: optional(int),
+  disclosure_version: optional(int),
+  bots: optional(channelBotsPolicy),
+  always_on: optional(bool),
+});
+
+// schema.ListChannelNoticesResponseV1
+export interface ListChannelNoticesResponseV1 {
+  notices: ChannelNoticeV1[];
+  next_after?: number;
+}
+
+export const listChannelNoticesResponseV1 = object<ListChannelNoticesResponseV1>({
+  notices: array(channelNoticeV1),
+  next_after: optional(int),
+});
+
 // schema.UpdateFeedType
 export type UpdateFeedType = 'conch-update-feed';
 

@@ -86,6 +86,9 @@ func TestCommunityMigrationApprovalChain(t *testing.T) {
 		// Undo migration 41's DDL (archived_at), then migration 40's: the
 		// database is as a server at 39 held it.
 		// migration 77 (issue #3100)
+		// migration 80 (issue #3189)
+		"DROP TRIGGER channel_members_bot_joined",
+		"DROP TABLE channel_notices", // its triggers and index go with it
 		// migration 79 (issue #2926)
 		"DROP TABLE bot_cursors",
 		"DROP TRIGGER channel_members_epoch",

@@ -199,14 +199,16 @@ func (s *Server) handlePutBotProfile(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w)
 		return
 	}
-	// System notices (server-chatbots.md §2.5) wait on a pkg/schema shape
-	// for a server-written notice, which does not exist yet (a separate
-	// protocol issue). Once it does, they are written here, after the
-	// commit: one in each channel the bot is a member of when
-	// res.Profile.DisclosureVersion moved (what members are told changed),
-	// and one in each channel of res.VoidedOptIns (its hosted opt-in was
-	// voided by a provider_id change). Until then the audit rows of the
-	// write stand for them.
+	// The write's channel notices (server-chatbots.md §2.5, issue #3189)
+	// were written in its transaction, beside its audit rows: bot_joined in
+	// each channel the agent was in when the profile was attached,
+	// bot_disclosure_changed in each channel of the bot when its
+	// disclosure_version moved, bot_opt_in_voided in each channel whose
+	// hosted opt-in a provider_id change voided. Their events sockets send
+	// them.
+	for _, ch := range res.NoticeChannels {
+		s.events.notifyNotices(ch)
+	}
 	s.dropBotSubscriptions(id)
 	status := http.StatusOK
 	if res.Created {
