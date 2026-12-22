@@ -33,6 +33,9 @@ func sponsoredAgent(t *testing.T) (*doorFixture, store.Principal) {
 	ctx := context.Background()
 	d := newDoorFixture(t, schema.PermManageMembers)
 	sponsor, _ := newOperator(t, d.authFixture)
+	// The sponsor is an ordinary member of the approval channel, so the
+	// agent's grants there are within its ceiling (issue #3150).
+	seatOrdinary(t, d.srv, d.approvalCh.ID, sponsor.ID)
 	if _, err := d.srv.store.SetAgentSponsor(ctx, "system", 0, d.agent.ID, sponsor.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +89,7 @@ func TestAgentApprovalAuditNamesSponsorFullChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	promote(t, d.authFixture, second)
+	seatOrdinary(t, d.srv, d.approvalCh.ID, second.ID)
 
 	// Request, over MCP, and notify.
 	requested := mcpTool(t, d.srv, d.agentTok, "request_approval", approvalMCPArguments(d.approvalCh.ID, time.Now().Add(time.Hour)))

@@ -442,6 +442,11 @@ func TestAgentFixtureReplace(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// An operator sponsor holds the agent to its ceiling (issue #3150):
+	// opal joins beta itself, an ordinary membership.
+	if _, err := w.st.JoinChannel(ctx, chs["beta"].ID, opal, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	stdout, stderr, err := w.fixture(t, "--channels", "beta", "--replace", "--sponsor", "opal")
 	if err != nil {
 		t.Fatalf("replace: %v\n%s", err, stderr)
@@ -616,11 +621,15 @@ func TestAgentDispatch(t *testing.T) {
 // a demoted sponsor gives way to the lowest-id eligible owner, and with no
 // eligible owner either the command refuses and writes nothing.
 func TestAgentFixtureReplaceIneligibleSponsor(t *testing.T) {
-	w, _ := fixtureWorld(t)
+	w, chs := fixtureWorld(t)
 	ctx := context.Background()
 	opal := mustCreate(t, w.st, "opal").ID
 	rootActor := fmt.Sprintf("principal:%d", w.root.ID)
 	if _, err := w.st.SetRole(ctx, rootActor, w.root.ID, opal, store.RoleOperator, nil); err != nil {
+		t.Fatal(err)
+	}
+	// An operator sponsor holds the agent to its ceiling (issue #3150).
+	if _, err := w.st.JoinChannel(ctx, chs["alpha"].ID, opal, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := w.fixture(t, "--channels", "alpha", "--sponsor", "opal"); err != nil {

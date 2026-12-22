@@ -74,6 +74,7 @@ func (s *Server) serveChannelBan(w http.ResponseWriter, r *http.Request, write f
 	// request, and the voice entitlement check refuses a token not yet signed.
 	s.hub.DropPrincipal(channel.ID, targetID)
 	s.events.dropPrincipal(channel.ID, targetID)
+	s.ceilingMoved(ctx, targetID)
 	s.events.notifyChannelRoster(channel.ID)
 	if res.Cleaned {
 		s.events.notifyChannelsChanged(targetID)

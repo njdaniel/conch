@@ -73,6 +73,9 @@ func (s *Server) handlePutAgentSponsor(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w)
 		return
 	}
+	// The new sponsor's ceiling may suspend a read grant: its live
+	// subscriptions close now, as every other narrowing trigger's do.
+	s.agentCeilingMoved(ctx, id)
 	writeJSON(w, http.StatusOK, schema.PutAgentSponsorResponseV1{Principal: adm})
 }
 

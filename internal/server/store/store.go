@@ -1593,6 +1593,14 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// Nothing is backfilled: a row is the sponsor as it was at the write,
 	// and an older row records none. The statement is in audit.go.
 	{name: "audit_sponsor", stmts: auditSponsorMigration},
+	// 84: the agent grant ceiling (Permissions V2 B5f, issue #3150, ADR-010
+	// amendment of 2026-12-19 item 2): agent_grant_suspensions, the record
+	// the on-change audit rows and notices are diffed against, and the Go
+	// step of decision D-B5-2, which moves each agent already over its
+	// backfilled sponsor's ceiling to the lowest-id owner, so the upgrade
+	// suspends no grant. The statements and the step are in
+	// sponsor_ceiling.go.
+	{name: "agent_grant_ceiling", stmts: agentGrantSuspensionsMigration, step: reassignOverCeilingAgents},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

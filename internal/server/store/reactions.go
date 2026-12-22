@@ -409,8 +409,9 @@ func (s *Store) SetReaction(ctx context.Context, channelID int64, reader Reader,
 		return ReactionChange{}, err
 	}
 	return s.reactionWrite(ctx, channelID, reader, messageID, clock, func(tx execer, target ReactionTarget, at time.Time) (bool, error) {
-		// An agent that may not act now marks nothing (issue #3148).
-		if err := agentMayActTx(ctx, tx, reader.PrincipalID); err != nil {
+		// An agent that may not act now, or whose grant here is above its
+		// sponsor's ceiling, marks nothing (issues #3148, #3150).
+		if err := agentMayActInChannelTx(ctx, tx, reader.PrincipalID, channelID); err != nil {
 			return false, err
 		}
 		if target.Audience != nil && target.Audience.Kind == schema.AudienceKindNet {

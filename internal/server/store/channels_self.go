@@ -121,6 +121,11 @@ func (s *Store) JoinChannel(ctx context.Context, channelID, principalID int64, n
 		if err := appendAuditEventTx(ctx, tx, principalActor(principalID), AuditMemberAdded, channelSubject(channelID), memberDetail(principalID), now); err != nil {
 			return err
 		}
+		// A sponsor joining may restore its agents' grants here (issue
+		// #3150).
+		if err := reconcileSponsorCeilingTx(ctx, tx, principalActor(principalID), principalID, now); err != nil {
+			return err
+		}
 		m, err := channelMemberTx(ctx, tx, channelID, principalID)
 		if err != nil {
 			return err

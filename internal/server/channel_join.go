@@ -197,6 +197,7 @@ func (s *Server) handleLeaveChannel(w http.ResponseWriter, r *http.Request) {
 	// other sockets are told, and voice lets them go before the answer.
 	s.hub.DropPrincipal(channel.ID, caller.ID)
 	s.events.dropPrincipal(channel.ID, caller.ID)
+	s.ceilingMoved(ctx, caller.ID)
 	s.events.notifyChannelRoster(channel.ID)
 	s.events.notifyChannelsChanged(caller.ID)
 	s.directoryMembershipChanged(ctx, channel.ID, caller.ID)

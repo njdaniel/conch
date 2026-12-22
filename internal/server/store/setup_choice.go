@@ -174,6 +174,13 @@ func (s *Store) ChooseSetup(ctx context.Context, actorID int64, req schema.Permi
 		if err != nil {
 			return err
 		}
+		// The choice's cells move every non-owner sponsor's ceiling (issue
+		// #3150).
+		if len(out.Changes) > 0 {
+			if err := reconcileAllCeilingsTx(ctx, tx, principalActor(actorID), now); err != nil {
+				return err
+			}
+		}
 		for _, change := range out.Changes {
 			if change.Permission == schema.PermUseVoice && !change.Granted {
 				return reconcilePrivateCalls(ctx, tx, now)

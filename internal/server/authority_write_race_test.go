@@ -123,6 +123,11 @@ func TestAuthorityWriteRechecksPermissionInTx(t *testing.T) {
 		{
 			name: "manifest write", method: http.MethodPut, perm: schema.PermManageMembers, off: []schema.Permission{schema.PermActAsMembers, schema.PermManageMembers},
 			setup: func(t *testing.T, f *adminFixture) (string, string, func() bool) {
+				// The writer is the bot's sponsor: only an owner, the
+				// sponsor or the host widens a manifest (issue #3150).
+				if _, err := f.srv.store.SetAgentSponsor(ctx, "system", 0, f.bot.ID, f.op2.ID); err != nil {
+					t.Fatal(err)
+				}
 				return fmt.Sprintf("/v1/principals/%d/manifest", f.bot.ID),
 					`{"display_name":"Raced","tier":"A","capabilities":["messages.read"]}`,
 					func() bool {

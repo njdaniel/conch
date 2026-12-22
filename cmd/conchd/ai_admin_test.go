@@ -700,6 +700,15 @@ func TestAIAdminCreateSponsor(t *testing.T) {
 			if tt.sponsor != "" {
 				args = append([]string{"--sponsor", tt.sponsor}, args...)
 			}
+			if tt.want == "wren" {
+				// An operator sponsor holds the agent to its ceiling (issue
+				// #3150): the approval channel is one wren is an ordinary
+				// member of, its creator.
+				if _, err := w.st.CreateChannelAs(ctx, "system", "ops", wren.ID); err != nil {
+					t.Fatal(err)
+				}
+				args = append([]string{"--channel", "ops"}, args...)
+			}
 			stdout, _, err := w.create(t, args...)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) || stdout != "" {

@@ -71,7 +71,21 @@ func (s *Server) handlePutManifest(w http.ResponseWriter, r *http.Request) {
 	var noChannel *store.ChannelNotFoundError
 	var lacking *store.DeciderLacksManageMembersError
 	var botPolicy *store.BotManifestPolicyError
+	var exceeds *store.DelegationExceedsSponsorError
 	switch {
+	case errors.Is(err, store.ErrManifestWidenNotPermitted):
+		// Only an owner, the agent's sponsor or the host widens (issue
+		// #3150; ADR-010 amendment item 3). Refused before the ceiling is
+		// read, so this says nothing of what the sponsor holds.
+		s.denyForbiddenFor(w, r, caller, "forbidden",
+			"only an owner or the agent's sponsor may widen its manifest; you may narrow it", "")
+		return
+	case errors.As(err, &exceeds):
+		// Said only to an owner, the sponsor or the host, who may widen:
+		// the element as the writer gave it, and no reason.
+		writeError(w, http.StatusConflict, schema.ErrorCodeDelegationExceedsSponsor,
+			"the agent's sponsor may not delegate "+exceeds.Element()+"; nothing was written")
+		return
 	case errors.As(err, &botPolicy):
 		// A profiled bot's manifest is held to the server bot rules
 		// (issue #2925, server-chatbots.md §2.1), so it cannot loosen
@@ -121,11 +135,51 @@ func (s *Server) handlePutManifest(w http.ResponseWriter, r *http.Request) {
 	for _, credID := range revoked {
 		s.credentialRevoked(ctx, credID)
 	}
+	// The sponsor's ceiling may have dropped a grant the write kept, or a
+	// read grant it suspends: close those sockets too (issue #3150).
+	if m, reason, err := s.agentManifest(ctx, id); err == nil && reason == "" {
+		s.dropAgentSubscriptionsRevokedBy(ctx, id, m)
+	}
+	suspended, ok := s.manifestSuspendedFor(w, r, id)
+	if !ok {
+		return
+	}
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
 	}
-	writeJSON(w, status, schema.PutAgentManifestResponseV1{Manifest: manifest})
+	writeJSON(w, status, schema.PutAgentManifestResponseV1{Manifest: manifest, Suspended: suspended})
+}
+
+// manifestSuspendedFor is the suspended list of a manifest answer (issue
+// #3150; GetAgentManifestResponseV1.Suspended): the grants of agentID that
+// its sponsor's ceiling suspends now, for an owner or the agent's own
+// sponsor (and the host, with authentication off), and nil for any other
+// reader, the agent itself included: a reason is a fact about the sponsor.
+// A store failure writes a 500 and reports false.
+func (s *Server) manifestSuspendedFor(w http.ResponseWriter, r *http.Request, agentID int64) ([]schema.SuspendedGrantV1, bool) {
+	ctx := r.Context()
+	if caller, authed := callerFrom(ctx); authed && !caller.IsOwner() {
+		if caller.Kind != store.PrincipalHuman {
+			return nil, true
+		}
+		sponsor, err := s.store.IsAgentSponsor(ctx, agentID, caller.ID)
+		if err != nil {
+			slog.ErrorContext(ctx, "manifests: read sponsor failed", "principal", agentID, "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return nil, false
+		}
+		if !sponsor {
+			return nil, true
+		}
+	}
+	suspended, err := s.store.AgentSuspendedGrants(ctx, agentID)
+	if err != nil {
+		slog.ErrorContext(ctx, "manifests: read suspended grants failed", "principal", agentID, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return nil, false
+	}
+	return suspended, true
 }
 
 func (s *Server) handleGetManifest(w http.ResponseWriter, r *http.Request) {
@@ -159,5 +213,9 @@ func (s *Server) handleGetManifest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	writeJSON(w, http.StatusOK, schema.GetAgentManifestResponseV1{Manifest: manifest})
+	suspended, ok := s.manifestSuspendedFor(w, r, id)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, schema.GetAgentManifestResponseV1{Manifest: manifest, Suspended: suspended})
 }

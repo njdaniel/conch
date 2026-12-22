@@ -90,6 +90,7 @@ func TestSponsorLossFullChain(t *testing.T) {
 			ctx := context.Background()
 			d := newDoorFixture(t, schema.PermManageMembers)
 			sponsor, _ := newOperator(t, d.authFixture)
+			seatOrdinary(t, d.srv, d.approvalCh.ID, sponsor.ID)
 			if _, err := d.srv.store.SetAgentSponsor(ctx, "system", 0, d.agent.ID, sponsor.ID); err != nil {
 				t.Fatal(err)
 			}
@@ -289,6 +290,7 @@ func TestAgentRefusedAtUseWhenSponsorIneligible(t *testing.T) {
 	ctx := context.Background()
 	f := newAuthFixture(t, AuthRequired)
 	op, _ := newOperator(t, f)
+	seatGeneral(t, f, op.ID)
 	if _, err := f.srv.store.SetAgentSponsor(ctx, "system", 0, f.bot.ID, op.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -414,6 +416,7 @@ func TestAgentActRefusedInTheWriteTransaction(t *testing.T) {
 			ctx := context.Background()
 			f := newAuthFixture(t, AuthRequired)
 			sponsor, _ := newOperator(t, f)
+			seatGeneral(t, f, sponsor.ID)
 			if _, err := f.srv.store.SetAgentSponsor(ctx, "system", 0, f.bot.ID, sponsor.ID); err != nil {
 				t.Fatal(err)
 			}

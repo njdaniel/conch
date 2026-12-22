@@ -39,9 +39,11 @@ func (s *Store) CheckChannelPosting(ctx context.Context, channel Channel, author
 
 // channelPostingTx is the posting guard every channel write ends in. It
 // first refuses an agent that may not act now (agentMayActTx, issue #3148),
-// in the same transaction as the write.
+// or whose grant in the channel is above its sponsor's ceiling now
+// (agentMayActInChannelTx, issue #3150), in the same transaction as the
+// write.
 func channelPostingTx(ctx context.Context, tx execer, channelID, authorID int64, origin PostingOrigin) error {
-	if err := agentMayActTx(ctx, tx, authorID); err != nil {
+	if err := agentMayActInChannelTx(ctx, tx, authorID, channelID); err != nil {
 		return err
 	}
 	var mode schema.ChannelPosting

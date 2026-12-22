@@ -423,6 +423,11 @@ func (s *Store) SetRole(ctx context.Context, actor string, actorID, targetID int
 		if err := pauseAgentsOfLostSponsorTx(ctx, tx, actor, targetID, SponsorLostDemoted, now, &runs, &paused); err != nil {
 			return err
 		}
+		// A sponsor who keeps the operator role but gains or loses the
+		// owner mark moves its agents' ceiling (issue #3150).
+		if err := reconcileSponsorCeilingTx(ctx, tx, actor, targetID, now); err != nil {
+			return err
+		}
 		return reconcileHeldPrivateCall(ctx, tx, targetID, now)
 	})
 	if err != nil {

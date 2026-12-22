@@ -883,9 +883,16 @@ func TestHookAndManifestAreNotChannelOracles(t *testing.T) {
 		rec := f.do(t, "POST", "/v1/hooks", f.opTok, string(body))
 		return &httpResult{code: rec.Code, body: rec.Body.Bytes()}
 	}
+	// The operator writes as the agent's sponsor, an ordinary member of
+	// its own channel, and grants only what a sponsor may delegate (issue
+	// #3150): the oracle rule is what is under test here.
+	if _, err := f.srv.store.SetAgentSponsor(context.Background(), "system", 0, f.agent.ID, f.op.ID); err != nil {
+		t.Fatal(err)
+	}
+	seatOrdinary(t, f.srv, f.chanB.ID, f.op.ID)
 	manifest := func(channelID int64) *httpResult {
 		t.Helper()
-		body, err := json.Marshal(schema.PutAgentManifestRequestV1{DisplayName: "agent-1", Tier: schema.AgentTierA, Capabilities: schema.Capabilities(),
+		body, err := json.Marshal(schema.PutAgentManifestRequestV1{DisplayName: "agent-1", Tier: schema.AgentTierA, Capabilities: []schema.Capability{schema.CapabilityMessagesRead},
 			Channels: []schema.ChannelGrant{{ChannelID: channelID, Permissions: []schema.ChannelPermission{schema.ChannelPermissionRead}}}})
 		if err != nil {
 			t.Fatal(err)

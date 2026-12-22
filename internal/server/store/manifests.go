@@ -83,8 +83,11 @@ func (e *ChannelNotFoundError) Error() string {
 //
 // It returns ErrPrincipalNotFound, ErrPrincipalNotAgent, *ChannelNotFoundError,
 // *BotManifestPolicyError (a profiled bot's manifest breaking the store rules
-// of server-chatbots.md §2.1), or the request's validation error without
-// writing anything.
+// of server-chatbots.md §2.1), ErrManifestWidenNotPermitted (a widening write
+// by someone who is neither an owner, the agent's sponsor nor the host),
+// *DelegationExceedsSponsorError (an element added above the sponsor's
+// ceiling; issue #3150), or the request's validation error without writing
+// anything.
 func (s *Store) PutAgentManifest(ctx context.Context, actor string, principalID int64, req schema.PutAgentManifestRequestV1) (schema.AgentManifestV1, bool, error) {
 	m, created, _, err := s.PutAgentManifestRevoking(ctx, actor, principalID, req)
 	return m, created, err
@@ -192,6 +195,22 @@ func (s *Store) PutAgentManifestRevoking(ctx context.Context, actor string, prin
 		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
 			return err
 		}
+		// The grant ceiling (issue #3150, checkManifestCeilingTx): only an
+		// owner, the agent's sponsor or the host widens, and nothing is added
+		// above the sponsor's ceiling. Before any channel is looked up, so a
+		// channel id that names no channel is refused as one the sponsor is
+		// not in.
+		var prev *schema.AgentManifestV1
+		switch stored, err := agentManifestTx(ctx, tx, principalID); {
+		case err == nil:
+			prev = &stored
+		case errors.Is(err, ErrNotFound), errors.Is(err, ErrInvalidManifest):
+		default:
+			return err
+		}
+		if err := checkManifestCeilingTx(ctx, tx, actor, principalID, prev, req); err != nil {
+			return err
+		}
 		for _, g := range req.Channels {
 			var one int
 			switch err := tx.QueryRowContext(ctx, "SELECT 1 FROM channels WHERE id = ?", g.ChannelID).Scan(&one); {
@@ -284,6 +303,12 @@ func (s *Store) PutAgentManifestRevoking(ctx context.Context, actor string, prin
 			if err != nil {
 				return err
 			}
+		}
+
+		// A grant the write dropped leaves the record of suspended grants
+		// (issue #3150); the write adds none above the ceiling.
+		if err := reconcileAgentCeilingTx(ctx, tx, actor, principalID, now); err != nil {
+			return err
 		}
 
 		out = schema.AgentManifestV1{
