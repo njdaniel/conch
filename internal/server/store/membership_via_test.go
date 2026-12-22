@@ -296,6 +296,25 @@ func TestMembershipViaByPath(t *testing.T) {
 		{"a member link's landing channel that is public by its own rules", func(t *testing.T, f *viaFixture) (Channel, Principal) {
 			return f.dock, f.redeem(t, f.owner, "dock")
 		}, schema.ChannelMembershipViaInvite, false},
+		// opal makes bay, so she is its ordinary manager and holds
+		// manage_channels, which a landing channel needs.
+		{"a member link made with someone else's credential", func(t *testing.T, f *viaFixture) (Channel, Principal) {
+			bay := f.create(f.op, "bay", schema.ChannelPrivate)
+			return bay, f.redeemWith(t, f.credentialCtx(f.owner, f.op), f.op, "bay")
+		}, schema.ChannelMembershipViaOperatorStanding, false},
+		{"the same link made with the maker's own credential", func(t *testing.T, f *viaFixture) (Channel, Principal) {
+			bay := f.create(f.op, "bay", schema.ChannelPrivate)
+			return bay, f.redeemWith(t, f.credentialCtx(f.op, f.op), f.op, "bay")
+		}, schema.ChannelMembershipViaInvite, false},
+		{"a link whose credential is unrecorded (made before migration 79)", func(t *testing.T, f *viaFixture) (Channel, Principal) {
+			link := f.link(t, f.owner, "keep")
+			if _, err := f.s.db.Exec("UPDATE invites SET credential_issuer = NULL WHERE id = ?", link.Invite.ID); err != nil {
+				t.Fatal(err)
+			}
+			r, err := f.s.RedeemInvite(f.ctx, HashInviteCode(link.Code), "newbie", f.now)
+			mustDo(t, err)
+			return f.keep, r.Principal
+		}, schema.ChannelMembershipViaOperatorStanding, false},
 		{"guest admission by an invite whose maker manages the channel", func(t *testing.T, f *viaFixture) (Channel, Principal) {
 			link := f.link(t, f.owner, "keep")
 			g, err := f.s.CreateGuest(f.ctx, "system", NewGuest{Origin: schema.GuestOriginInvite, InviteID: link.Invite.ID, InvitedBy: f.owner.ID,
@@ -343,10 +362,26 @@ func TestMembershipViaByPath(t *testing.T) {
 // link is a member link by maker landing in the named channels.
 func (f *viaFixture) link(t *testing.T, maker Principal, landing ...string) schema.CreateInviteResponseV2 {
 	t.Helper()
+	return f.linkWith(t, f.ctx, maker, landing...)
+}
+
+// linkWith is link made with ctx's credential.
+func (f *viaFixture) linkWith(t *testing.T, ctx context.Context, maker Principal, landing ...string) schema.CreateInviteResponseV2 {
+	t.Helper()
 	req := schema.CreateInviteRequestV2{Kind: schema.InviteKindMember, LandingChannels: landing}
-	resp, err := f.s.CreateMemberLink(f.ctx, principalActor(maker.ID), maker.ID, req, InviteOptions{}, f.now)
+	resp, err := f.s.CreateMemberLink(ctx, principalActor(maker.ID), maker.ID, req, InviteOptions{}, f.now)
 	mustDo(t, err)
 	return resp
+}
+
+// redeemWith makes a member link with ctx's credential and redeems it,
+// returning the joiner.
+func (f *viaFixture) redeemWith(t *testing.T, ctx context.Context, maker Principal, landing ...string) Principal {
+	t.Helper()
+	link := f.linkWith(t, ctx, maker, landing...)
+	r, err := f.s.RedeemInvite(f.ctx, HashInviteCode(link.Code), "newbie", f.now)
+	mustDo(t, err)
+	return r.Principal
 }
 
 // redeem makes a member link by maker landing in the named channels and
@@ -444,6 +479,12 @@ func TestMembershipViaBackfill(t *testing.T) {
 	f.keep = f.create(f.owner, "keep", schema.ChannelPrivate)
 	flip := f.create(f.carol, "flip", schema.ChannelPrivate)
 	bay := f.create(f.carol, "bay", schema.ChannelPrivate)
+	// kim has held a credential root issued, so none of her acts can be
+	// shown to be her own: her creator row, her self-join and her add stay
+	// standing.
+	kim, lou := f.human("kim"), f.human("lou")
+	f.credentialCtx(f.owner, kim)
+	glen := f.create(kim, "glen", schema.ChannelPrivate)
 	later := func() { f.now = f.now.Add(time.Second) }
 
 	later()
@@ -461,6 +502,8 @@ func TestMembershipViaBackfill(t *testing.T) {
 		mustDo(t, err)
 	}
 	mustDo(t, f.put(f.carol, bay, ivan, nil)) // rule 6 refused: operator_standing
+	mustDo(t, f.put(kim, glen, lou, nil))     // rule 6, kim unprovable: operator_standing
+	mustDo(t, f.join(f.ctx, f.dock, kim))     // rule 4, kim unprovable: operator_standing
 	// An ambiguous row: added by heidi, who never managed cove.
 	if _, err := s.db.Exec("INSERT INTO channel_members (channel_id, principal_id, added_by, created_at, can_decide, via) VALUES (?, ?, ?, ?, 0, 'added')",
 		f.cove.ID, gina.ID, heidi.ID, f.now.UnixMilli()); err != nil {
@@ -475,6 +518,7 @@ func TestMembershipViaBackfill(t *testing.T) {
 	rewind, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
 	mustDo(t, err)
 	for _, stmt := range []string{
+		"ALTER TABLE invites DROP COLUMN credential_issuer",
 		"ALTER TABLE channels DROP COLUMN visibility_ordinary",
 		"ALTER TABLE channel_members DROP COLUMN manages_ordinary",
 		"ALTER TABLE channel_members DROP COLUMN via",
@@ -509,6 +553,9 @@ func TestMembershipViaBackfill(t *testing.T) {
 		{f.cove, newbie, schema.ChannelMembershipViaOperatorStanding, false},
 		{bay, ivan, schema.ChannelMembershipViaOperatorStanding, false},
 		{f.cove, gina, schema.ChannelMembershipViaOperatorStanding, false},
+		{glen, kim, schema.ChannelMembershipViaOperatorStanding, false},
+		{glen, lou, schema.ChannelMembershipViaOperatorStanding, false},
+		{f.dock, kim, schema.ChannelMembershipViaOperatorStanding, false},
 	} {
 		if via, ordinary := f.via(r.ch, r.p); via != r.want || ordinary != r.wantOrdinary {
 			t.Errorf("%s in %s: via %s, manages_ordinary %t; want %s, %t", r.p.Name, r.ch.Name, via, ordinary, r.want, r.wantOrdinary)
@@ -525,13 +572,13 @@ func TestMembershipViaBackfill(t *testing.T) {
 		}
 	}
 	// One audit row, the counts of every row (the agent-free fixture's
-	// fifteen), and nothing else written.
+	// eighteen), and nothing else written.
 	if n := countRows(t, s, "audit_events"); n != auditBefore+1 {
 		t.Errorf("the migration wrote %d audit rows, want 1", n-auditBefore)
 	}
 	var detail, actor string
 	mustDo(t, s.db.QueryRow("SELECT actor, detail FROM audit_events WHERE action = ?", auditMembershipViaBackfilled).Scan(&actor, &detail))
-	if want := "added=6 invite=1 self_join=1 operator_standing=7"; actor != systemActor || detail != want {
+	if want := "added=6 invite=1 self_join=1 operator_standing=10"; actor != systemActor || detail != want {
 		t.Errorf("backfill audit = %s %q, want system %q", actor, detail, want)
 	}
 	if got := tableDump(t, s, "SELECT key, value FROM server_settings ORDER BY key"); got != settingsBefore {

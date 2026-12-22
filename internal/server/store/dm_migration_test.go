@@ -45,6 +45,7 @@ var wantDMTables = []string{
 // for tests that exercise migrations from a database older than version 53.
 var dmDropStatements = []string{
 	// migration 79 (issue #3147)
+	"ALTER TABLE invites DROP COLUMN credential_issuer",
 	"ALTER TABLE channels DROP COLUMN visibility_ordinary",
 	"ALTER TABLE channel_members DROP COLUMN manages_ordinary",
 	"ALTER TABLE channel_members DROP COLUMN via",

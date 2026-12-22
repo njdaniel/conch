@@ -50,10 +50,9 @@ const (
 	pathCreator membershipPath = iota + 1
 	// pathSelfJoin is a member joining a public channel themselves.
 	pathSelfJoin
-	// pathLanding is a landing channel at an invite's redemption or a
-	// guest's admission: the actor is the link's maker, 0 for none (open
-	// sign-up, the open guest address).
-	pathLanding
+	// A landing channel at an invite's redemption or a guest's admission is
+	// decided by landingViaTx, from the invite.
+
 	// pathAdd is an add through the membership routes, by an operator, a
 	// manager, the AI-admin door or no principal.
 	pathAdd
@@ -159,8 +158,8 @@ func publicByOwnRulesTx(ctx context.Context, tx execer, channelID int64) (bool, 
 }
 
 // membershipViaTx decides the via of a membership about to be written on
-// channelID by path, for actorID (the acting principal, or for pathLanding
-// the link's maker; 0 for none). It reads the state before the write, so a
+// channelID by path, for actorID (the acting principal; 0 for none). It
+// reads the state before the write, so a
 // manager adding themselves is judged without the row being made. Every
 // case it cannot show is ordinary is operator_standing; it never answers
 // break_glass.
@@ -169,10 +168,6 @@ func publicByOwnRulesTx(ctx context.Context, tx execer, channelID int64) (bool, 
 //     with someone else's credential.
 //   - pathSelfJoin: self_join when the channel is public by its own rules
 //     and the joiner's credential passes; else operator_standing.
-//   - pathLanding: invite when the maker is an ordinary manager of the
-//     channel, or the channel is public by its own rules (the joiner could
-//     have joined it themselves); operator_standing for a maker of 0 or any
-//     other landing.
 //   - pathAdd: added when the actor is an ordinary manager of the channel
 //     (callerOrdinaryManagerTx); else operator_standing, which is every add
 //     by an operator or owner on standing, every add through the AI-admin
@@ -197,11 +192,6 @@ func membershipViaTx(ctx context.Context, tx execer, path membershipPath, channe
 		if ok, err = publicByOwnRulesTx(ctx, tx, channelID); err == nil && ok {
 			ok, err = issuerPassesTx(ctx, tx, channelID, actorID)
 		}
-	case pathLanding:
-		ordinary = schema.ChannelMembershipViaInvite
-		if ok, err = ordinaryManagerTx(ctx, tx, channelID, actorID); err == nil && !ok {
-			ok, err = publicByOwnRulesTx(ctx, tx, channelID)
-		}
 	case pathAdd:
 		ordinary = schema.ChannelMembershipViaAdded
 		ok, err = callerOrdinaryManagerTx(ctx, tx, channelID, actorID)
@@ -215,6 +205,64 @@ func membershipViaTx(ctx context.Context, tx execer, path membershipPath, channe
 		return standing, nil
 	}
 	return ordinary, nil
+}
+
+// inviteCredentialIssuerTx is what an invite records about the credential
+// creatorID made it with (invites.credential_issuer): creatorID for its own,
+// or a request with no credential (the host, authentication off); the issuer
+// for one someone else issued; 0 for a credential that is not creatorID's.
+// landingViaTx judges the invite's landings by it as well as by its maker.
+func inviteCredentialIssuerTx(ctx context.Context, tx execer, creatorID int64) (int64, error) {
+	issuer, foreign, err := foreignIssuerTx(ctx, tx, creatorID)
+	if err != nil {
+		return 0, err
+	}
+	if !foreign {
+		return creatorID, nil
+	}
+	return issuer, nil
+}
+
+// landingViaTx decides the via of a landing in channelID at the redemption
+// of invite inviteID, or at a guest's admission through it (0: no invite,
+// which is open sign-up's default channels and the open guest address). It
+// is invite when the channel is public by its own rules (the joiner could
+// have joined it themselves), or when the invite's maker and the principal
+// whose credential made it (invites.credential_issuer) are both ordinary
+// managers of the channel now. It is operator_standing for no invite, an
+// invite whose credential is unrecorded (NULL: made before migration 79) or
+// was not its maker's (0), and every other landing.
+func landingViaTx(ctx context.Context, tx execer, channelID, inviteID int64) (schema.ChannelMembershipVia, error) {
+	standing := schema.ChannelMembershipViaOperatorStanding
+	if inviteID == 0 {
+		return standing, nil
+	}
+	switch ok, err := publicByOwnRulesTx(ctx, tx, channelID); {
+	case err != nil:
+		return "", err
+	case ok:
+		return schema.ChannelMembershipViaInvite, nil
+	}
+	var maker int64
+	var issuer sql.NullInt64
+	switch err := tx.QueryRowContext(ctx, "SELECT created_by, credential_issuer FROM invites WHERE id = ?", inviteID).Scan(&maker, &issuer); {
+	case errors.Is(err, sql.ErrNoRows):
+		return standing, nil
+	case err != nil:
+		return "", fmt.Errorf("store: read invite %d's maker: %w", inviteID, err)
+	}
+	if !issuer.Valid || issuer.Int64 == 0 {
+		return standing, nil
+	}
+	for _, id := range []int64{maker, issuer.Int64} {
+		switch ok, err := ordinaryManagerTx(ctx, tx, channelID, id); {
+		case err != nil:
+			return "", err
+		case !ok:
+			return standing, nil
+		}
+	}
+	return schema.ChannelMembershipViaInvite, nil
 }
 
 // membershipViaMigration is the schema version that adds the provenance
@@ -233,6 +281,10 @@ var membershipViaStatements = []string{
 	CHECK (via IN ('invite', 'self_join', 'added', 'operator_standing', 'break_glass'))`,
 	`ALTER TABLE channel_members ADD COLUMN manages_ordinary INTEGER NOT NULL DEFAULT 0 CHECK (manages_ordinary IN (0, 1))`,
 	`ALTER TABLE channels ADD COLUMN visibility_ordinary INTEGER NOT NULL DEFAULT 0 CHECK (visibility_ordinary IN (0, 1))`,
+	// The principal whose credential made the invite (inviteCredentialIssuerTx):
+	// NULL for every invite made before, which landingViaTx never counts. No
+	// foreign key: 0 records a credential that was not the maker's.
+	`ALTER TABLE invites ADD COLUMN credential_issuer INTEGER`,
 }
 
 type memberKey struct{ channel, principal int64 }
@@ -260,6 +312,12 @@ type memberKey struct{ channel, principal int64 }
 //  6. a row added by someone who is an ordinary manager of the channel by
 //     rule 2, from before the row was made, is added;
 //  7. everything else is operator_standing.
+//
+// A principal who has ever held a credential someone else issued is not
+// provable: their creator rows (2), self-adds (4) and adds (6) stay at the
+// default, and they are no manager for rules 5 and 6. An invite keeps
+// credential_issuer NULL, so a redemption after the migration lands as
+// standing unless the channel is public by its own rules (landingViaTx).
 //
 // It writes one membership_via_backfilled audit row with the counts when the
 // database has any membership, bumps no revision and sends no event.
@@ -360,6 +418,26 @@ func backfillMembershipVia(ctx context.Context, tx *sql.Tx) error {
 	}); err != nil {
 		return fmt.Errorf("read invites: %w", err)
 	}
+	// The audit trail does not say which credential an act was made with,
+	// so an act by anyone who has ever held a credential someone else issued
+	// (issued_by another principal, or a redeemed sign-in link another
+	// principal made) cannot be shown to be their own: rules 2, 4 and 6 do
+	// not count them, as the runtime would not have for an act made with
+	// such a credential (foreignIssuerTx).
+	unprovable := map[int64]bool{}
+	if err := eachRow(ctx, tx,
+		`SELECT principal_id FROM credentials WHERE issued_by IS NOT NULL AND issued_by <> principal_id
+		 UNION SELECT principal_id FROM sign_in_links WHERE credential_id IS NOT NULL AND created_by <> principal_id`,
+		func(scan func(...any) error) error {
+			var id int64
+			if err := scan(&id); err != nil {
+				return err
+			}
+			unprovable[id] = true
+			return nil
+		}); err != nil {
+		return fmt.Errorf("read credentials issued by others: %w", err)
+	}
 	type row struct {
 		key       memberKey
 		addedBy   sql.NullInt64
@@ -386,7 +464,7 @@ func backfillMembershipVia(ctx context.Context, tx *sql.Tx) error {
 	managerSince := map[memberKey]int64{}
 	for _, r := range rows {
 		c := channels[r.key.channel]
-		if c == nil || c.creator == 0 || c.creator != r.key.principal ||
+		if c == nil || c.creator == 0 || c.creator != r.key.principal || unprovable[r.key.principal] ||
 			!r.addedBy.Valid || r.addedBy.Int64 != r.key.principal || r.createdAt != c.createdAt {
 			continue
 		}
@@ -409,7 +487,7 @@ func backfillMembershipVia(ctx context.Context, tx *sql.Tx) error {
 		switch p, by := principals[r.key.principal], r.addedBy.Int64; {
 		case !r.addedBy.Valid: // rule 3
 		case by == r.key.principal: // rule 4
-			if ownRules {
+			if ownRules && !unprovable[by] {
 				r.via = schema.ChannelMembershipViaSelfJoin
 			}
 		case p.inviteID.Valid && inviteMakers[p.inviteID.Int64] == by && r.createdAt == p.createdAt: // rule 5

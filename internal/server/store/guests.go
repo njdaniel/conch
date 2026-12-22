@@ -416,14 +416,10 @@ func createGuestTx(ctx context.Context, tx execer, actor string, g NewGuest, p p
 		case err != nil:
 			return CreatedGuest{}, fmt.Errorf("store: create guest: check channel %d: %w", ch, err)
 		}
-		// A landing channel of the guest's invite, judged by its maker; the
-		// open address has no maker, so its channels are standing (issue
-		// #3147).
-		var maker int64
-		if g.InviteID > 0 {
-			maker = g.InvitedBy
-		}
-		via, err := membershipViaTx(ctx, tx, pathLanding, ch, maker)
+		// A landing channel of the guest's invite, judged from the invite;
+		// the open address has none, so its channels are standing (issue
+		// #3147, landingViaTx).
+		via, err := landingViaTx(ctx, tx, ch, g.InviteID)
 		if err != nil {
 			return CreatedGuest{}, err
 		}
