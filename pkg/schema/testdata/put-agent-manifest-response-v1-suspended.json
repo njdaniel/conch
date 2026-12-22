@@ -1,0 +1,28 @@
+{
+  "manifest": {
+    "schema": "conch.agent_manifest.v1",
+    "principal_id": 9,
+    "display_name": "builder",
+    "tier": "A",
+    "capabilities": [
+      "messages.read"
+    ],
+    "channels": [
+      {
+        "channel_id": 7,
+        "permissions": [
+          "read"
+        ]
+      }
+    ],
+    "created_at": "2026-12-19T12:00:00.000Z",
+    "updated_at": "2026-12-19T12:30:00.000Z"
+  },
+  "suspended": [
+    {
+      "channel_id": 7,
+      "channel_permission": "read",
+      "reason": "sponsor_not_member"
+    }
+  ]
+}

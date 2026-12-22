@@ -1,0 +1,9 @@
+{
+  "schema": "conch.audit_event.v1",
+  "id": 53,
+  "actor": "principal:1",
+  "action": "agent_grant_suspended",
+  "subject": "principal:9",
+  "detail": "channel=7 channel_permission=post reason=sponsor_not_member",
+  "created_at": "2026-12-19T11:30:00.000Z"
+}
