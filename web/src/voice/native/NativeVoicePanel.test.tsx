@@ -1549,6 +1549,32 @@ describe('the talk key line', () => {
     expect(await screen.findByRole('button', { name: talkKeyNotSetUp.label })).toBeTruthy();
   });
 
+  // #3192: the link takes the person to the section, not just the panel.
+  it('Talk key options scrolls to the Talk key section and focuses its heading', async () => {
+    const scroll = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scroll });
+    try {
+      const f = new Fake(running({ ptt: 'not_configured', talkMode: 'push_to_talk' }));
+      render(panel(linuxSource(f)));
+      fireEvent.click(bar().getByRole('button', { name: 'Talk key options' }));
+      const heading = await screen.findByRole('heading', { name: 'Talk key' });
+      await waitFor(() => { expect(document.activeElement).toBe(heading); });
+      expect(document.getElementById('voice-talk-key-options')?.contains(document.activeElement)).toBe(true);
+      expect(scroll).toHaveBeenCalledWith({ block: 'nearest', behavior: 'auto' });
+      expect(scroll.mock.contexts.at(-1)).toBe(heading);
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    }
+  });
+
+  it('opening Voice options with its own button does not jump to the Talk key section', async () => {
+    const f = new Fake(running({ ptt: 'ready', talkMode: 'push_to_talk' }));
+    render(panel(linuxSource(f)));
+    fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
+    const heading = await screen.findByRole('heading', { name: 'Talk key' });
+    expect(document.activeElement).not.toBe(heading);
+  });
+
   it('is said while muted too, when the status line says muted', () => {
     const f = new Fake(running({ ptt: 'not_configured', talkMode: 'push_to_talk', muted: true }));
     render(panel(linuxSource(f)));
