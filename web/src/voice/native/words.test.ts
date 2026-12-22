@@ -324,9 +324,10 @@ describe('the share sound’s words', () => {
 describe('what the share’s sound is (issue #2557)', () => {
   const on: NativeShareAudio = { state: 'on', muted: false, sources: 1 };
 
-  it('names the one application, or the whole computer only when chosen', () => {
+  it('names the one application, or all apps but the call (#3184)', () => {
     expect(shareSoundSelectionWords({ ...on, selection: 'app', app: 'Jellyfin Media Player', apps: ['Jellyfin Media Player'] })).toBe('Sound: Jellyfin Media Player');
-    expect(shareSoundSelectionWords({ ...on, selection: 'system', apps: [] })).toBe('Sound: whole computer (except the call)');
+    expect(shareSoundSelectionWords({ ...on, selection: 'system', apps: [] })).toBe('Sound: all apps except the call');
+    expect(shareSoundSelectionWords({ ...on, sources: 0, selection: 'system', apps: [] })).toBe('Sound: none yet. An app that starts playing sound is shared (all apps except the call).');
   });
 
   it('says "none yet" with no app playing and warns an app may be taken; otherwise asks for a choice', () => {

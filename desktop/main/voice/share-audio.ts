@@ -12,31 +12,30 @@
 //   start:  consent PUT {scope, publisher: person}, its answer validated and
 //           bound to this share, and only then set_share_audio {capturing:
 //           true, scope, application_name, and the window or the app};
-//   source: the person's choice from the strip (issue #2557): a consent PUT
-//           of the new scope first when the scope changes, then the command;
+//   source: the person's choice from the strip (issue #2557, #3184): a stop
+//           and a consent PUT of the new scope first when the scope changes,
+//           then the command;
 //   end:    set_share_audio {capturing: false}, then DELETE, every time.
 // Nothing sends a capture command without a recorded, valid consent of its
-// scope for the share it names. What the sound is (issue #2557, §19): by
-// default the application of the picked window, which the helper matches to
-// the title the portal's pick gave (often none on Wayland: then the helper
-// takes the one application playing, if it is the only one, else captures
-// nothing and lists what plays), with the application scope; the application
-// the person chose before (the profile's remembered one, preselected while it
-// plays and nothing else decided), or now from the helper's own list, with the
-// application scope; or everything but the call, only by the person's
-// explicit choice, never remembered. The application name is main's own registered one; the
-// page supplies no scope, title, process, device or share identifier, and an
-// application only as a name main checks against the helper's list.
+// scope for the share it names. What the sound is (issue #3184, §19.13, Nick
+// 2026-12-21; it replaces #2557's one-application default of §19.10): by
+// default everything but the call and Conch, with the system_excluding_call
+// scope, following the streams as they come and go; the application the
+// person chose before (the profile's remembered one, from the share's start)
+// or now from the helper's own list, with the application scope, which
+// narrows the share to that application's streams. Choosing "all apps" again
+// widens it and forgets the remembered application. The application name is
+// main's own registered one; the page supplies no scope, title, process,
+// device or share identifier, and an application only as a name main checks
+// against the helper's list.
 //
 // What it keeps:
 //  - the switch is read by main once, at startup, and given to this module:
 //    on Linux share sound is on unless CONCH_LINUX_SHARE_AUDIO=0 (issue #2554,
 //    Nick, 2026-12-05). With it off no instance is made, the view says
-//    nothing of sound and no IPC function answers. On does not mean the whole
-//    computer: a window share still starts with one selected application's
-//    sound only, and with no sound until one is matched or chosen (with an
-//    untitled portal pick the fallback can select a different app than the
-//    shared window's);
+//    nothing of sound and no IPC function answers. On means every eligible
+//    application's sound but the call's and Conch's (§19.13), unless the
+//    profile remembers one application, which then narrows the share;
 //  - a request is bound to the live share of the document that asked: a
 //    capture main itself granted (display-capture.ts answered the portal's
 //    pick, captureGranted) while this companion was held, in this document. A
@@ -89,12 +88,12 @@
 // application name: reasons only.
 import type { MainLog } from '../diagnostics.ts';
 import { VOICE_CONTROL_CAPTURE_STOP_MS, voicePresenceV2, voicePresenceV2Schema, type VoiceCompanionAudioRequestV1, type VoiceControlShareAudioProblem, type VoicePresenceV2, type VoiceShareAudioScope } from '../../../web/src/schema/generated.ts';
-import type { NativeShareAudio, NativeVoiceView, ShareSoundChooseResult, ShareSoundChoice, ShareSoundReason, ShareSoundSource, ShareSoundSourceResult, ShareSoundStartResult, ShareSoundView, VoiceCommandResult } from '../../../web/src/platform/desktop/bridge.ts';
+import type { NativeVoiceView, ShareSoundChooseResult, ShareSoundChoice, ShareSoundReason, ShareSoundSource, ShareSoundSourceResult, ShareSoundStartResult, ShareSoundView, VoiceCommandResult } from '../../../web/src/platform/desktop/bridge.ts';
 import { fromServer } from '../../../web/src/schema/validate.ts';
 import type { Exchange, Send } from '../api/client.ts';
 import { currentName, isNotFound, isMoved, type CurrentName } from './channel-follow.ts';
 import { LINUX_SHARE_AUDIO_SCOPE, scopeOf, validApplicationName, type ShareTarget } from './protocol.ts';
-import { shareAudioAppKey, validShareAudioApp, validShareAudioWindow } from '../../shared/share-audio-selection.ts';
+import { shareAudioAppKey, validShareAudioApp } from '../../shared/share-audio-selection.ts';
 import type { CommandResult } from './supervisor.ts';
 import type { Companion, RemoveReason, ShareRef } from './companion.ts';
 
@@ -166,9 +165,11 @@ export interface ShareSoundDeps {
   readonly setChoice: (choice: ShareSoundChoice) => Promise<boolean>;
   // The key of the application the person last chose for a share's sound
   // (shareAudioAppKey; null: none), and keeping a new one after the person's
-  // choice (#2557, Nick 2026-12-06). Absent: nothing is remembered.
+  // choice (#2557, Nick 2026-12-06), and forgetting it when the person widens
+  // the share to all apps again (#3184). Absent: nothing is remembered.
   readonly rememberedApp?: () => string | null;
   readonly rememberApp?: (key: string) => Promise<boolean>;
+  readonly forgetApp?: () => Promise<boolean>;
   // The registered application name (registeredApplicationName).
   readonly applicationName: string;
   readonly log: MainLog;
@@ -218,9 +219,6 @@ class Owned {
   // publish_refused: repeated once, and not shown while the repeat is pending.
   retried = false;
   retrying = false;
-  // The remembered application was tried for this record: it is preselected
-  // once, and never after the person's own choice.
-  preselected = false;
   // The record's waits: woken (cancelled) by its end.
   readonly wakers = new Set<() => void>();
   // The publish_refused repeat's wait: woken by the end, and by the sound
@@ -231,8 +229,9 @@ class Owned {
     readonly share: ShareRef,
     readonly token: number,
     readonly pick: number,
-    // What the sound is to be (issue #2557): the pick's window until the
-    // person chooses from the strip. Its scope is the consent's.
+    // What the sound is to be (issue #3184): all apps but the call, or the
+    // profile's remembered application, until the person chooses from the
+    // strip. Its scope is the consent's.
     public target: ShareTarget,
   ) {}
 }
@@ -258,10 +257,10 @@ export class ShareSound {
   // Bumped by every pick (captureGranted): a read sent before a pick says
   // nothing of the pick after it.
   #pick = 0;
-  // What the live pick's sound is to be (issue #2557): its window (with the
-  // title the pick gave, if a valid one) until the person chooses from the
-  // strip. Every pick starts again from its window.
-  #target: ShareTarget = { kind: 'window' };
+  // What the live pick's sound is to be (issue #3184): everything but the
+  // call until the person chooses from the strip, or the application the
+  // profile remembers. Every pick starts again from that default.
+  #target: ShareTarget = { kind: 'system' };
   // The channel of the live companion as conchd names it now (issue #1880):
   // its id (the grant's when it carried one, ShareRef.channelId, issue #1883;
   // else learned from a presence answer), and the current name once a rename
@@ -302,14 +301,18 @@ export class ShareSound {
   // pick with a source for `document` (the person chose a screen or window):
   // the share the sound may be added to. It is bound to the companion held
   // now; with none held, or one of another document, nothing is recorded.
-  // title is the picked source's name as Electron gave it: on the Wayland
-  // portal nothing (the pick names no window, nor whether it is a screen), on
-  // other routes a window's title. It is kept for the helper's match only,
-  // never logged, and only when it is a valid label.
-  captureGranted(document: number, title?: string): void {
+  // The picked source's name (a window's title on some routes, nothing on the
+  // Wayland portal) no longer picks the sound (#3184, §19.13): the share
+  // carries every eligible application unless the profile remembers one, so
+  // the pick's name is not taken here, kept or sent.
+  captureGranted(document: number): void {
     const share = this.#deps.companion.current();
     this.#capture = share === null || share.document !== document ? null : { companion: share.id, document };
-    this.#target = validShareAudioWindow(title) ? { kind: 'window', title } : { kind: 'window' };
+    // The remembered application narrows the share from its start, in the
+    // application scope that the first consent names. Its key is the name the
+    // helper keeps while the application is not playing, and follows when it is.
+    const remembered = this.#deps.rememberedApp?.() ?? null;
+    this.#target = remembered === null ? { kind: 'system' } : { kind: 'app', name: remembered };
     // A new pick is learned afresh by presence.
     this.#pick++;
     this.#watch = null;
@@ -354,8 +357,9 @@ export class ShareSound {
 
   // route says why no route is available at this moment, or undefined: the
   // server refused `publisher`, or the helper running does not speak v5 (an
-  // older one can carry only everything but the call, which is never the
-  // default: issue #2557), or (during an asked-for sound) it said unavailable.
+  // older one cannot narrow the share to one application, and the share sound
+  // route is v5's: issue #2557, #3184), or (during an asked-for sound) it said
+  // unavailable.
   #route(): ShareSoundReason | undefined {
     if (this.#serverRefused) return 'old-server';
     const view = this.#deps.voice.plain();
@@ -457,7 +461,7 @@ export class ShareSound {
 
   // source is the person's choice of what the live share's sound is, from the
   // strip (issue #2557; the IPC layer has taken the act and the shape): an
-  // application the helper listed now, or the whole computer but the call.
+  // application the helper listed now, or all apps but the call.
   // Only while this document's share has a sound commanded. A name the
   // helper's confirmed list does not hold is refused: the page cannot name an
   // application of its own. The new scope's consent comes first, then the
@@ -476,15 +480,17 @@ export class ShareSound {
     }
     // This pick's sound is this from now on, whatever ends and starts it again.
     if (o.pick === this.#pick) this.#target = target;
-    // The person decided: nothing remembered is preselected over it.
-    o.preselected = true;
     const run = o.chain.then(() => this.#retargetNow(o, target));
     o.chain = run.catch(() => undefined);
     const result = await run.catch(() => ({ ok: false, error: 'failed' }) as const);
     // An application the person chose, and the helper took, is remembered
-    // for the profile by its key (#2557): the whole computer never is.
-    const key = target.kind === 'app' ? shareAudioAppKey(target.name) : null;
-    if (result.ok && key !== null) await this.#deps.rememberApp?.(key).catch(() => false);
+    // for the profile by its key (#2557); all apps again forgets it (#3184), so
+    // the next share starts from the default.
+    if (result.ok) {
+      const key = target.kind === 'app' ? shareAudioAppKey(target.name) : null;
+      if (key !== null) await this.#deps.rememberApp?.(key).catch(() => false);
+      else await this.#deps.forgetApp?.().catch(() => false);
+    }
     return result;
   }
 
@@ -1130,7 +1136,6 @@ export class ShareSound {
       case 'on':
         o.problem = undefined;
         o.retried = false;
-        this.#preselect(o, audio);
         this.#changed();
         return;
       case 'off':
@@ -1150,37 +1155,6 @@ export class ShareSound {
         if (reason !== undefined && o.problem !== reason) this.#fail(o, reason);
       }
     }
-  }
-
-  // #preselect is the remembered application (#2557, Nick 2026-12-06): at the
-  // share's start, when the untitled pick's sound is undecided (more than one
-  // app playing), the application the person last chose, if the helper lists
-  // it as playing, is asked for, as the person's own choice from the strip
-  // would be. It is in the application scope the consent already names, so no
-  // new consent, and never the whole computer. It has one chance per share
-  // (#2557 review): the first undecided state that lists any app, whether or
-  // not the remembered one is among them; a state with nothing playing waits
-  // for the next. A decided state (the helper's lone app), the person's own
-  // choice, or a pick with a title (the helper may be holding the lone app
-  // back for a window that names another one) ends the chance.
-  #preselect(o: Owned, audio: NativeShareAudio): void {
-    if (o.preselected || o.target.kind !== 'window' || o.pick !== this.#pick) return;
-    if (o.target.title !== undefined || audio.selection === 'app' || audio.selection === 'system') {
-      o.preselected = true;
-      return;
-    }
-    if (audio.selection !== 'no_match' && audio.selection !== 'ambiguous') return;
-    const apps = audio.apps ?? [];
-    if (apps.length === 0) return;
-    o.preselected = true;
-    const key = this.#deps.rememberedApp?.() ?? null;
-    if (key === null) return;
-    const name = apps.find((app) => shareAudioAppKey(app) === key);
-    if (name === undefined) return;
-    const target: ShareTarget = { kind: 'app', name };
-    this.#target = target;
-    const run = o.chain.then(() => this.#retargetNow(o, target));
-    o.chain = run.catch(() => undefined);
   }
 
   // #republish repeats the command once after one pass (the publish may have

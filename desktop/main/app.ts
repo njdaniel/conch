@@ -680,15 +680,16 @@ export async function start(): Promise<void> {
       // The application the person last chose (#2557), by its key only.
       rememberedApp: () => profiles.shareSoundApp(),
       rememberApp: (key) => profiles.setShareSoundApp(key),
+      forgetApp: () => profiles.clearShareSoundApp(),
       // The name this app's own audio streams carry, from the app's identity.
       applicationName: registeredApplicationName(app.name),
       log,
     });
     sound = made;
     // A granted capture is the share's, in the document the gate shows now;
-    // the source's name is for the sound's match to an application (#2557).
-    captureGranted = (source) => {
-      made.captureGranted(live.gate.generation, source.name);
+    // the source's name no longer picks the sound (#3184), so it is not passed.
+    captureGranted = () => {
+      made.captureGranted(live.gate.generation);
     };
     voice.attachShareSound(made);
   }

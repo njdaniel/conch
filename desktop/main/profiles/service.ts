@@ -1637,6 +1637,21 @@ export class ProfilesService {
     }
   }
 
+  // Forgets that key for the profile in force, after the person chose all
+  // apps again (#3184); a switch or sign-out that overtook it writes nothing.
+  async clearShareSoundApp(): Promise<boolean> {
+    const activation = this.#switcher.current;
+    const id = activation?.profileId ?? null;
+    const generation = this.#switcher.generation;
+    if (id === null) return false;
+    try {
+      return await this.#deps.store.clearShareSoundApp(id, () => this.#switcher.current === activation && this.#switcher.generation === generation);
+    } catch {
+      this.#deps.log('conch-desktop: could not clear a profile share sound app', { ring: true });
+      return false;
+    }
+  }
+
   // Keeps a choice for the profile in force, after the person's act (the IPC
   // layer has checked the act). The profile and the switch generation are
   // those of this call, and are asked again when the write's turn comes: a

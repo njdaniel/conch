@@ -200,6 +200,21 @@ describe('the remembered application (#2557, Nick 2026-12-06)', () => {
     expect(files.writes).toBe(writes);
   });
 
+  it('is forgotten when the person chooses all apps again (#3184), in the profile in force only', async () => {
+    const { files, store } = await loaded(file({ shareAudioApp: 'mpv' }));
+    expect(await store.clearShareSoundApp(ID_B, () => false)).toBe(false);
+    expect(store.shareSoundApp(ID_B)).toBe('mpv');
+    expect(files.writes).toBe(0);
+    expect(await store.clearShareSoundApp(ID_B, () => true)).toBe(true);
+    expect(store.shareSoundApp(ID_B)).toBeNull();
+    const doc = JSON.parse(files.text ?? '{}') as { profiles: Record<string, unknown>[] };
+    expect(JSON.stringify(doc)).not.toContain('shareAudioApp');
+    // Nothing to forget writes nothing.
+    const writes = files.writes;
+    expect(await store.clearShareSoundApp(ID_B, () => true)).toBe(true);
+    expect(files.writes).toBe(writes);
+  });
+
   it('keeps only a folded key, and refuses a file holding anything else', async () => {
     const { files, store } = await loaded(file());
     for (const bad of ['Firefox', 'mozilla firefox', '', 'a'.repeat(65), `fire${String.fromCodePoint(0x202e)}fox`]) {

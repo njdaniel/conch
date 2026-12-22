@@ -314,6 +314,10 @@ mod tests {
     use tokio::sync::mpsc;
 
     fn running(table: FakeTable) -> Running {
+        running_for(table, Target::App("Player".into()))
+    }
+
+    fn running_for(table: FakeTable, target: Target) -> Running {
         let graph = table.clone();
         let captures = Captures {
             graph: Arc::new(move |_| Some(Box::new(graph.clone()) as Box<dyn Graph>)),
@@ -326,7 +330,7 @@ mod tests {
         let engine = Engine::spawn(
             &captures,
             "Conch".into(),
-            Selector::new(Target::App("Player".into()), "Conch"),
+            Selector::new(target, "Conch"),
             1,
             frames,
             reporting,
@@ -405,6 +409,60 @@ mod tests {
         });
         assert_eq!(table.opened(), [100, 101, 102]);
         assert_eq!(running.counters.open.load(Ordering::SeqCst), 1);
+
+        running.engine.stop();
+        until_report(&mut running, "closed", |reported| {
+            reported.report == Report::Closed
+        });
+        assert_eq!(running.counters.open.load(Ordering::SeqCst), 0);
+    }
+
+    /// #3184 over the fake `NodeTable`: with no application chosen the share carries every
+    /// eligible application (an empty start is on and silent), a late application and a
+    /// replaced stream join, and neither a call client nor Conch's own stream ever does,
+    /// including a call that starts mid-share.
+    #[test]
+    fn the_default_share_takes_all_eligible_apps_late_ones_too_and_never_the_call_or_conch() {
+        let table = FakeTable::default();
+        table.sync();
+        let mut running = running_for(table.clone(), Target::System);
+        let waiting = until_report(&mut running, "the empty default share", |reported| {
+            reported.report == Report::Sources(0)
+        });
+        let selection = waiting.selection.unwrap();
+        assert_eq!(selection.kind, SelectionKind::System);
+        assert_eq!(selection.app, None);
+
+        // Calls and Conch's own playback are there from the start of the share.
+        table.add(1, 90, "Discord", "WEBRTC VoiceEngine");
+        table.add(2, 91, "Chromium", "playStream");
+        table.add(3, 92, "Conch", "Playback");
+        table.add(10, 100, "Player", "First");
+        until_report(&mut running, "the first application", |reported| {
+            reported.report == Report::Sources(1)
+        });
+        assert_eq!(table.opened(), [100]);
+
+        // Another application, started later, and a second stream of the first.
+        table.add(11, 101, "Other", "Playback");
+        until_report(&mut running, "the late application", |reported| {
+            reported.report == Report::Sources(2)
+        });
+        table.add(12, 102, "Player", "Second");
+        until_report(&mut running, "the second stream", |reported| {
+            reported.report == Report::Sources(3)
+        });
+        assert_eq!(table.opened(), [100, 101, 102]);
+
+        // A call client starting mid-share and a replaced stream.
+        table.add(4, 93, "Discord", "Voice");
+        table.add(5, 94, "Other", "WEBRTC VoiceEngine");
+        table.remove(10);
+        table.add(13, 103, "Player", "Replacement");
+        until_report(&mut running, "the replacement stream", |reported| {
+            reported.report == Report::Sources(3)
+        });
+        assert_eq!(table.opened(), [100, 101, 102, 103], "no call, no Conch");
 
         running.engine.stop();
         until_report(&mut running, "closed", |reported| {

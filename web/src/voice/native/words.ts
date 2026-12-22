@@ -383,12 +383,14 @@ export function soundIndicatorWords(channel: string, audio: NativeShareAudio | u
   return `${base} (${notes.join(', ')})`;
 }
 
-// What the share's sound is (issue #2557; linux-share-audio.md §19), from a
-// v5 helper's confirmed word: "Sound: <App>" for the one application, the
-// whole computer but the call only when the person chose it, and for no match
-// or more than one, that nothing is shared and why, before the chooser. The
-// application's name is the helper's display name, shown as text only.
-export const wholeComputerLabel = 'Whole computer (except the call)';
+// What the share's sound is (issue #2557, #3184; linux-share-audio.md §19,
+// §19.13), from a v5 helper's confirmed word: "Sound: all apps except the
+// call" by default, "Sound: <App>" for the one application the person
+// narrowed it to, and for no match or more than one (a helper started with no
+// window or app), that nothing is shared and why, before the chooser. "None
+// yet" is said only while nothing eligible plays. The application's name is
+// the helper's display name, shown as text only.
+export const allAppsLabel = 'All apps (except the call)';
 
 export function shareSoundSelectionWords(audio: NativeShareAudio): string | null {
   switch (audio.selection) {
@@ -397,7 +399,9 @@ export function shareSoundSelectionWords(audio: NativeShareAudio): string | null
     case 'app':
       return `Sound: ${audio.app ?? 'one app'}`;
     case 'system':
-      return `Sound: ${wholeComputerLabel.toLowerCase()}`;
+      return audio.sources === 0
+        ? 'Sound: none yet. An app that starts playing sound is shared (all apps except the call).'
+        : 'Sound: all apps except the call';
     case 'no_match':
       // True whatever comes next: the helper may take the first app to
       // play alone (nothing played at the start), or leave it to the person (they were
