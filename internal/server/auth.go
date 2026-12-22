@@ -796,7 +796,7 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 	unbounded := slices.Contains(perms, schema.PermManageMembers)
 	if resp.MayInvite && !unbounded {
 		ctx := r.Context()
-		n, err := s.store.InvitesRemaining(ctx, caller.ID, store.InviteOptions{Allowance: s.cfg.InviteAllowance}, s.now())
+		n, err := s.store.InvitesRemaining(ctx, caller.ID, s.now())
 		if err != nil {
 			slog.ErrorContext(ctx, "whoami: count invites remaining failed", "principal", caller.ID, "error", err)
 			writeInternalError(w)

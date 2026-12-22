@@ -241,12 +241,19 @@ func (s *Server) handleClaimLinkRequest(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	if limit, ok, retry := s.inviteLimits.takeCreate(caller.ID, s.now()); !ok {
+	// The claim mints a member link: it spends from member links per hour,
+	// read through its function (limits.go); unreadable refuses it.
+	perHour, err := s.memberLinksPerHour(ctx)
+	if err != nil {
+		slog.ErrorContext(ctx, "link requests: read member links per hour failed", "principal", caller.ID, "error", err)
+		writeInternalError(w)
+		return
+	}
+	if limit, ok, retry := s.inviteLimits.takeCreateUnder(caller.ID, perHour, s.now()); !ok {
 		s.refuseInviteRateLimited(w, r, limit, retry, caller.ID, clientAddr(r, s.cfg.TrustedProxies))
 		return
 	}
-	resp, err := s.store.ClaimMemberLinkRequest(ctx, auditActor(ctx), id, caller.ID,
-		store.InviteOptions{Allowance: s.cfg.InviteAllowance}, s.now())
+	resp, err := s.store.ClaimMemberLinkRequest(ctx, auditActor(ctx), id, caller.ID, s.now())
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, schema.ErrorCodeLinkRequestNotFound, "link request not found")

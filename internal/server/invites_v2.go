@@ -68,7 +68,14 @@ func (s *Server) handleCreateMemberLink(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	if limit, ok, retry := s.inviteLimits.takeCreate(caller.ID, s.now()); !ok {
+	perHour, err := s.memberLinksPerHour(ctx)
+	if err != nil {
+		// Unreadable refuses the link (fail closed, limits.go).
+		slog.ErrorContext(ctx, "invites: read member links per hour failed", "principal", caller.ID, "error", err)
+		writeInternalError(w)
+		return
+	}
+	if limit, ok, retry := s.inviteLimits.takeCreateUnder(caller.ID, perHour, s.now()); !ok {
 		s.refuseInviteRateLimited(w, r, limit, retry, caller.ID, clientAddr(r, s.cfg.TrustedProxies))
 		return
 	}
@@ -82,7 +89,7 @@ func (s *Server) handleCreateMemberLink(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	opts := store.InviteOptions{Allowance: s.cfg.InviteAllowance, WithoutProof: proofDeferred(ctx)}
+	opts := store.InviteOptions{WithoutProof: proofDeferred(ctx)}
 	resp, err := s.store.CreateMemberLink(ctx, auditActor(ctx), caller.ID, req, opts, now)
 	// Each refusal that rests on a permission names it to a caller whose role
 	// could hold it (ADR-014 design §7.4).
@@ -95,7 +102,7 @@ func (s *Server) handleCreateMemberLink(w http.ResponseWriter, r *http.Request) 
 	case errors.Is(err, store.ErrLinkNeedsProof):
 		// Nothing was made: the token goes back, so a link that prompts
 		// costs one creation, not two.
-		s.inviteLimits.refundCreate(caller.ID, s.now())
+		s.inviteLimits.refundCreate(caller.ID, perHour, s.now())
 		s.denyRecentAuth(w, r, caller)
 	case errors.Is(err, store.ErrInviteRequestInvalid):
 		// Validated above; the clock moved past a just-valid expiry.

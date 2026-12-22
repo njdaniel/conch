@@ -569,7 +569,7 @@ func (s *Store) ListMemberLinkRequests(ctx context.Context, requesterID int64, n
 // as maker, the approver as approved_by), marks the row claimed, and audits
 // invite_created and link_request_claimed. The code is returned here only.
 // SQLite's single writer lets exactly one claim of a request succeed.
-func (s *Store) ClaimMemberLinkRequest(ctx context.Context, actor string, requestID, requesterID int64, opts InviteOptions, now time.Time) (schema.ClaimMemberLinkRequestResponseV1, error) {
+func (s *Store) ClaimMemberLinkRequest(ctx context.Context, actor string, requestID, requesterID int64, now time.Time) (schema.ClaimMemberLinkRequestResponseV1, error) {
 	now = now.Truncate(time.Millisecond)
 	code, err := NewInviteCode()
 	if err != nil {
@@ -645,7 +645,13 @@ func (s *Store) ClaimMemberLinkRequest(ctx context.Context, actor string, reques
 		if err != nil {
 			return fmt.Errorf("store: claim member link request: %w", err)
 		}
-		if outstanding >= opts.allowance() {
+		// The allowance is re-read here, at the claim, under the write lock
+		// (ADR-014 amendment B6-D): a limit lowered since the approval binds.
+		allowance, err := s.memberLinkAllowanceTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if outstanding >= allowance {
 			return ErrInviteAllowanceExceeded
 		}
 

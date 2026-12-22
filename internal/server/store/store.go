@@ -1563,6 +1563,11 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// agent is a bot before an operator writes its profile. The statements
 	// are in bot_profiles.go.
 	{name: "bot_profiles", stmts: botProfilesMigration},
+	// 79: the limits block's stored values (Permissions V2 B6, issue
+	// #3156, limits.go): lowered (or set) limits only. Nothing is
+	// backfilled: an absent row is the default, so an upgrade changes no
+	// answer.
+	{name: "permission_limits", stmts: permissionLimitsMigration},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of
@@ -1639,6 +1644,9 @@ type Store struct {
 	// principal may take (issue #760); empty reserves nothing. See
 	// SetServerName.
 	serverKeys names.Keys
+	// limitCeilings is the host layer of the limits block (limits.go,
+	// SetLimitCeilings); unset, each limit's ceiling is its compiled bound.
+	limitCeilings limitCeilingsHolder
 }
 
 // EndedRun names a run that ended with its session: the store changed it

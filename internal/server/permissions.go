@@ -112,6 +112,11 @@ func (s *Server) permissionsResponse(ctx context.Context, doc store.PermissionsD
 		return schema.PermissionsResponseV1{}, err
 	}
 	resp.Warnings = warnings
+	// The limits block (Permissions V2 B6): each limit through its one read
+	// in the store, with the host's ceiling.
+	if resp.Limits, err = s.store.PermissionLimits(ctx); err != nil {
+		return schema.PermissionsResponseV1{}, err
+	}
 	return resp, nil
 }
 
@@ -204,9 +209,12 @@ func openSignupOn(join schema.JoinSettingsV1) bool {
 //  5. whatever the store refuses (store.PutPermissions): the stale revision
 //     (409 permissions_stale), precedence and the dependencies (409
 //     permissions_conflict), a member cell the writer does not hold itself
-//     (403 permission_denied).
+//     (403 permission_denied), a limit above its ceiling (409
+//     limit_above_ceiling).
 //
-// A write that changed something tells every human events socket
+// A write that changed a limit (Permissions V2 B6) tells every human events
+// socket (conch.permissions_changed.v1). A write that changed a cell tells
+// every human events socket
 // (conch.permissions_changed.v1), removes from voice everyone whose use_voice
 // is now withheld (voiceWithheld), ends any share whose share_screen is now
 // withheld, and, when it turned act_as_members off for operators, answers
@@ -215,7 +223,7 @@ func (s *Server) handlePutPermissions(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var req schema.PutPermissionsRequestV1
 	if err := decodeJSONBody(w, r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "the body must be one permissions change: revision, and changes or a preset")
+		writeError(w, http.StatusBadRequest, "invalid_request", "the body must be one permissions change: revision, and changes, a preset or limits")
 		return
 	}
 	if err := req.Validate(); err != nil {
@@ -248,6 +256,10 @@ func (s *Server) handlePutPermissions(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writePermissionsRefusal(w, r, caller, err)
 		return
+	}
+	if len(out.Limits) > 0 {
+		// The document is server-wide, as for a cell (design §8.6).
+		s.events.notifyPermissionsChangedAll()
 	}
 	s.answerPermissionsWrite(ctx, w, out.Document, out.Changes)
 }
@@ -377,6 +389,8 @@ func (s *Server) writePermissionsRefusal(w http.ResponseWriter, r *http.Request,
 			"the permissions changed since you read them: read them again and decide again")
 	case errors.Is(err, store.ErrPermissionsConflict):
 		writeError(w, http.StatusConflict, schema.ErrorCodePermissionsConflict, "the change would break a rule of the permissions: "+reason)
+	case errors.Is(err, store.ErrLimitAboveCeiling):
+		writeError(w, http.StatusConflict, schema.ErrorCodeLimitAboveCeiling, reason)
 	case errors.Is(err, store.ErrPermissionsOwnerRequired):
 		s.denyForbidden(w, r, caller, "forbidden", "owner required")
 	case errors.Is(err, store.ErrPermissionDenied):

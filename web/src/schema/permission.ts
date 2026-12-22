@@ -1,6 +1,7 @@
 // The wire types of pkg/schema/permission.go (ADR-014), generated into
 // generated.ts: the permission catalog, the document GET and PUT
-// /v1/permissions carry, and the live signal that it changed. Member links
+// /v1/permissions carry (the limits block too, Permissions V2 B6), and the
+// live signal that it changed. Member links
 // (invites v2) are here too, since the console lists them. The permission
 // vocabularies are client-tolerant (issue #1051): each type is any string,
 // and Known… is the values this bundle has words for.
@@ -17,10 +18,13 @@ export {
   type InviteJoinersResponseV1,
   type InviteV2,
   type KnownPermission,
+  type KnownPermissionLimit,
   type KnownPermissionPreset,
   type ListInvitesResponseV2,
   type Permission,
   type PermissionChangeV1,
+  type PermissionLimit,
+  type PermissionLimitV1,
   type PermissionPreset,
   type PermissionPresetV1,
   type PermissionRowV1,
