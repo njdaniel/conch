@@ -240,6 +240,9 @@ type AuditEvent struct {
 	Subject   string
 	Detail    string
 	CreatedAt time.Time
+	// Sponsor is the agent actor's sponsor when the row was written,
+	// "principal:<id>", or "" (issue #3149, audit.go).
+	Sponsor string
 }
 
 // CreatePrincipal is CreatePrincipalAs without the audit row. It is for
@@ -596,9 +599,9 @@ func insertChannelWideTx(
 	if err != nil {
 		return 0, fmt.Errorf("store: insert message in channel %d: %w", channelID, err)
 	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO audit_events (actor, action, subject, detail, created_at) VALUES (?, ?, ?, '', ?)`,
-		fmt.Sprintf("principal:%d", authorID), "message.post", fmt.Sprintf("message:%d", id), now.UnixMilli()); err != nil {
+	if _, _, err := insertAuditEvent(ctx, tx, auditRow{
+		actor: fmt.Sprintf("principal:%d", authorID), action: "message.post", subject: fmt.Sprintf("message:%d", id), at: now,
+	}); err != nil {
 		return 0, fmt.Errorf("store: audit inserted message %d: %w", id, err)
 	}
 	return id, attachFilesTx(ctx, tx, channelID, authorID, id, payload, now)
@@ -622,17 +625,8 @@ func (s *Store) AppendAuditEvent(ctx context.Context, actor, action, subject, de
 // guaranteed to rise with id: id order is the order of writing, created_at is
 // when the thing happened.
 func (s *Store) AppendAuditEventAt(ctx context.Context, actor, action, subject, detail string, at time.Time) (AuditEvent, error) {
-	res, err := s.db.ExecContext(ctx,
-		"INSERT INTO audit_events (actor, action, subject, detail, created_at) VALUES (?, ?, ?, ?, ?)",
-		actor, action, subject, detail, at.UnixMilli())
-	if err != nil {
-		return AuditEvent{}, fmt.Errorf("store: append audit event %q: %w", action, err)
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return AuditEvent{}, fmt.Errorf("store: append audit event %q: %w", action, err)
-	}
-	return AuditEvent{ID: id, Actor: actor, Action: action, Subject: subject, Detail: detail, CreatedAt: at}, nil
+	ev, _, err := insertAuditEvent(ctx, s.db, auditRow{actor: actor, action: action, subject: subject, detail: detail, at: at})
+	return ev, err
 }
 
 // RecordAuditExport appends the audit row of an export (AuditExported) after
@@ -664,10 +658,10 @@ func (s *Store) LastAuditEvent(ctx context.Context, action string) (AuditEvent, 
 	var e AuditEvent
 	var createdAt int64
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, actor, action, subject, detail, created_at
+		`SELECT id, actor, action, subject, detail, created_at, COALESCE(sponsor, '')
 		 FROM audit_events WHERE action = ?
 		 ORDER BY id DESC LIMIT 1`, action).
-		Scan(&e.ID, &e.Actor, &e.Action, &e.Subject, &e.Detail, &createdAt)
+		Scan(&e.ID, &e.Actor, &e.Action, &e.Subject, &e.Detail, &createdAt, &e.Sponsor)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AuditEvent{}, fmt.Errorf("store: last audit event %q: %w", action, ErrNotFound)
 	}
@@ -694,7 +688,7 @@ func (s *Store) ListAuditEvents(ctx context.Context, afterID int64, limit int) (
 		return nil, fmt.Errorf("store: list audit events: limit must be positive, got %d", limit)
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, actor, action, subject, detail, created_at
+		`SELECT id, actor, action, subject, detail, created_at, COALESCE(sponsor, '')
 		 FROM audit_events WHERE id > ?
 		 ORDER BY id ASC LIMIT ?`,
 		afterID, limit)
@@ -707,7 +701,7 @@ func (s *Store) ListAuditEvents(ctx context.Context, afterID int64, limit int) (
 	for rows.Next() {
 		var e AuditEvent
 		var createdAt int64
-		if err := rows.Scan(&e.ID, &e.Actor, &e.Action, &e.Subject, &e.Detail, &createdAt); err != nil {
+		if err := rows.Scan(&e.ID, &e.Actor, &e.Action, &e.Subject, &e.Detail, &createdAt, &e.Sponsor); err != nil {
 			return nil, fmt.Errorf("store: list audit events: %w", err)
 		}
 		e.CreatedAt = time.UnixMilli(createdAt)
