@@ -496,8 +496,15 @@ func parseServeArgs(args []string) (serveOptions, error) {
 	}
 	agentUploads := fs.Int("agent-uploads-per-hour", agentUploadsDefault, "how many images an hour each agent may upload, when its manifest grants files.upload; 0 lets no agent upload")
 	translateFlags := registerTranslateFlags(fs)
+	// Hosted server bots in private scopes (docs/design/server-chatbots.md
+	// §2.5): the switch exists so an operator's service file is refused
+	// loudly, not ignored, until hosted delivery ships (SB10). A flag only.
+	botsHostedPrivate := fs.Bool("bots-hosted-private", false, "let hosted server bots answer in private channels and whispers (refused: hosted bots are not available yet)")
 	if err := fs.Parse(args); err != nil {
 		return serveOptions{}, err
+	}
+	if *botsHostedPrivate {
+		return serveOptions{}, errors.New("serve: --bots-hosted-private is refused: hosted server bots are not available yet")
 	}
 	translation, err := translateFlags.resolve()
 	if err != nil {

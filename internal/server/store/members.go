@@ -108,6 +108,9 @@ type ChannelMember struct {
 	// AvatarSHA256 is the member's avatar hash (avatarHashSQL): "" for none,
 	// and for an agent, a guest, a disabled or a hidden principal.
 	AvatarSHA256 string
+	// Via is how the membership was made (issue #3147, membershipViaTx),
+	// written at the add and never rewritten.
+	Via schema.ChannelMembershipVia
 }
 
 func channelSubject(id int64) string { return fmt.Sprintf("channel:%d", id) }
@@ -189,11 +192,19 @@ func (s *Store) createChannel(ctx context.Context, actor, name string, creatorID
 // just created, deciding approvals (can_decide = 1), and its manager when
 // manages is set (ADR-013 O9), audited member_added and, for a manager,
 // member_manage_granted. It is the one membership write of channel
-// creation, the place a directory-signal hook joins it (issue #988).
+// creation, the place a directory-signal hook joins it (issue #988). The
+// row is added (issue #3147), and its manager grant is ordinary, unless the
+// creator acted with a credential someone else issued: then both are
+// standing (membershipViaTx).
 func addChannelCreatorTx(ctx context.Context, tx execer, actor string, channelID, creatorID int64, manages bool, now time.Time) error {
+	via, err := membershipViaTx(ctx, tx, pathCreator, channelID, creatorID)
+	if err != nil {
+		return err
+	}
+	ordinary := manages && via.Ordinary()
 	if _, err := tx.ExecContext(ctx,
-		"INSERT INTO channel_members (channel_id, principal_id, added_by, created_at, can_decide, manages) VALUES (?, ?, ?, ?, 1, ?)",
-		channelID, creatorID, creatorID, now.UnixMilli(), boolInt(manages)); err != nil {
+		"INSERT INTO channel_members (channel_id, principal_id, added_by, created_at, can_decide, manages, manages_ordinary, via) VALUES (?, ?, ?, ?, 1, ?, ?, ?)",
+		channelID, creatorID, creatorID, now.UnixMilli(), boolInt(manages), boolInt(ordinary), string(via)); err != nil {
 		return fmt.Errorf("store: add creator %d to channel %d: %w", creatorID, channelID, err)
 	}
 	if err := appendAuditEventTx(ctx, tx, actor, AuditMemberAdded, channelSubject(channelID), memberDetail(creatorID), now); err != nil {
@@ -549,10 +560,16 @@ func (s *Store) putChannelMember(ctx context.Context, actor string, actorID, cha
 			if err := channelNotArchivedTx(ctx, tx, channelID); err != nil {
 				return err
 			}
+			// added only for a manager the channel's own rules made one
+			// (issue #3147): one appointed on standing adds on standing.
+			via, err := membershipViaTx(ctx, tx, pathAdd, channelID, actorID)
+			if err != nil {
+				return err
+			}
 			res, err := tx.ExecContext(ctx,
-				`INSERT INTO channel_members (channel_id, principal_id, added_by, created_at, can_decide, manages) VALUES (?, ?, ?, ?, 0, 0)
+				`INSERT INTO channel_members (channel_id, principal_id, added_by, created_at, can_decide, manages, via) VALUES (?, ?, ?, ?, 0, 0, ?)
 				 ON CONFLICT (channel_id, principal_id) DO NOTHING`,
-				channelID, principalID, nullableID(addedBy), now.UnixMilli())
+				channelID, principalID, nullableID(addedBy), now.UnixMilli(), string(via))
 			if err != nil {
 				return fmt.Errorf("store: add member %d to channel %d: %w", principalID, channelID, err)
 			}
@@ -593,8 +610,18 @@ func (s *Store) putChannelMember(ctx context.Context, actor string, actorID, cha
 		if err != nil {
 			return err
 		}
+		// How the add is admitted (issue #3147), decided before the write:
+		// added only when the actor is an ordinary manager of the channel,
+		// operator_standing for an owner or operator on standing, the
+		// AI-admin door and no principal. A manager grant this write makes
+		// has the same provenance.
+		via, err := membershipViaTx(ctx, tx, pathAdd, channelID, actorID)
+		if err != nil {
+			return err
+		}
+		ordinary := via.Ordinary()
 		if guest {
-			added, err = addGuestMemberTx(ctx, tx, actor, channelID, principalID, addedBy, now)
+			added, err = addGuestMemberTx(ctx, tx, actor, channelID, principalID, addedBy, via, now)
 			return err
 		}
 		if manages != nil && *manages {
@@ -615,9 +642,9 @@ func (s *Store) putChannelMember(ctx context.Context, actor string, actorID, cha
 		}
 		mgr := manages != nil && *manages
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO channel_members (channel_id, principal_id, added_by, created_at, can_decide, manages) VALUES (?, ?, ?, ?, ?, ?)
+			`INSERT INTO channel_members (channel_id, principal_id, added_by, created_at, can_decide, manages, manages_ordinary, via) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT (channel_id, principal_id) DO NOTHING`,
-			channelID, principalID, nullableID(addedBy), now.UnixMilli(), boolInt(decide), boolInt(mgr))
+			channelID, principalID, nullableID(addedBy), now.UnixMilli(), boolInt(decide), boolInt(mgr), boolInt(mgr && ordinary), string(via))
 		if err != nil {
 			return fmt.Errorf("store: add member %d to channel %d: %w", principalID, channelID, err)
 		}
@@ -632,7 +659,7 @@ func (s *Store) putChannelMember(ctx context.Context, actor string, actorID, cha
 				}
 			}
 			if manages != nil {
-				if _, err := setManagesTx(ctx, tx, actor, channelID, target, *manages, now); err != nil {
+				if _, err := setManagesTx(ctx, tx, actor, channelID, target, *manages, ordinary, now); err != nil {
 					return err
 				}
 			}
@@ -758,10 +785,15 @@ func (s *Store) AddChannelMemberIfAbsent(ctx context.Context, actor string, chan
 			return err
 		}
 		decide := canDecide != nil && *canDecide
+		// added only by an ordinary manager of the channel (issue #3147).
+		via, err := membershipViaTx(ctx, tx, pathAdd, channelID, addedBy)
+		if err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO channel_members (channel_id, principal_id, added_by, created_at, can_decide, manages) VALUES (?, ?, ?, ?, ?, 0)
+			`INSERT INTO channel_members (channel_id, principal_id, added_by, created_at, can_decide, manages, via) VALUES (?, ?, ?, ?, ?, 0, ?)
 			 ON CONFLICT (channel_id, principal_id) DO NOTHING`,
-			channelID, targetID, nullableID(addedBy), now.UnixMilli(), boolInt(decide))
+			channelID, targetID, nullableID(addedBy), now.UnixMilli(), boolInt(decide), string(via))
 		if err != nil {
 			return fmt.Errorf("store: add member %d to channel %d: %w", targetID, channelID, err)
 		}
@@ -865,7 +897,13 @@ func (s *Store) SetChannelMemberManages(ctx context.Context, actor string, chann
 		if !found {
 			return ErrPrincipalNotFound
 		}
-		changed, err = setManagesTx(ctx, tx, actor, channelID, target, manages, now)
+		// A grant is ordinary only from an ordinary manager of the channel
+		// (issue #3147); one made on standing stays standing.
+		ordinary, err := callerOrdinaryManagerTx(ctx, tx, channelID, callerID)
+		if err != nil {
+			return err
+		}
+		changed, err = setManagesTx(ctx, tx, actor, channelID, target, manages, ordinary, now)
 		return err
 	})
 	if err != nil {
@@ -907,8 +945,10 @@ func setCanDecideTx(ctx context.Context, tx execer, actor string, channelID, pri
 
 // setManagesTx sets an existing member's channel manager grant and audits a
 // change, inside the caller's transaction. An agent, guest, disabled or hidden
-// principal is never given it.
-func setManagesTx(ctx context.Context, tx execer, actor string, channelID int64, target Principal, manages bool, now time.Time) (bool, error) {
+// principal is never given it. ordinary is whether the actor grants it by the
+// channel's own rules (callerOrdinaryManagerTx); a revoke clears it, so a
+// grant's provenance is always the latest grant's (issue #3147).
+func setManagesTx(ctx context.Context, tx execer, actor string, channelID int64, target Principal, manages, ordinary bool, now time.Time) (bool, error) {
 	if manages {
 		if _, err := guestMemberTx(ctx, tx, target.ID, nil, &manages); err != nil {
 			return false, err
@@ -929,8 +969,8 @@ func setManagesTx(ctx context.Context, tx execer, actor string, channelID int64,
 		return false, nil
 	}
 	if _, err := tx.ExecContext(ctx,
-		"UPDATE channel_members SET manages = ? WHERE channel_id = ? AND principal_id = ?",
-		boolInt(manages), channelID, target.ID); err != nil {
+		"UPDATE channel_members SET manages = ?, manages_ordinary = ? WHERE channel_id = ? AND principal_id = ?",
+		boolInt(manages), boolInt(manages && ordinary), channelID, target.ID); err != nil {
 		return false, fmt.Errorf("store: set manage grant of %d in channel %d: %w", target.ID, channelID, err)
 	}
 	action := AuditMemberManageRevoked
@@ -1087,6 +1127,11 @@ func removeChannelMemberTx(ctx context.Context, tx execer, actor string, channel
 	if err := appendAuditEventTx(ctx, tx, actor, AuditMemberRemoved, channelSubject(channelID), memberDetail(principalID), now); err != nil {
 		return false, err
 	}
+	// A bot's checkpoint goes with its membership (issue #2926,
+	// server-chatbots.md §2.4): a re-add bootstraps fresh at the tail.
+	if err := deleteBotCursorTx(ctx, tx, channelID, principalID); err != nil {
+		return false, err
+	}
 	// A net member must be a channel member (ADR-005), so the net seats go
 	// in the same transaction.
 	return true, removeNetMembershipsTx(ctx, tx, actor, channelID, principalID, now)
@@ -1151,8 +1196,8 @@ func guestMemberTx(ctx context.Context, tx execer, principalID int64, canDecide,
 }
 
 // addGuestMemberTx admits guest principalID to channelID unless it is already
-// a member, reporting whether it was added.
-func addGuestMemberTx(ctx context.Context, tx execer, actor string, channelID, principalID, addedBy int64, now time.Time) (bool, error) {
+// a member, reporting whether it was added. via is the add's provenance.
+func addGuestMemberTx(ctx context.Context, tx execer, actor string, channelID, principalID, addedBy int64, via schema.ChannelMembershipVia, now time.Time) (bool, error) {
 	var one int
 	switch err := tx.QueryRowContext(ctx,
 		"SELECT 1 FROM channel_members WHERE channel_id = ? AND principal_id = ?", channelID, principalID).Scan(&one); {
@@ -1161,7 +1206,7 @@ func addGuestMemberTx(ctx context.Context, tx execer, actor string, channelID, p
 	case !errors.Is(err, sql.ErrNoRows):
 		return false, fmt.Errorf("store: check member %d of channel %d: %w", principalID, channelID, err)
 	}
-	return true, admitGuestTx(ctx, tx, actor, channelID, principalID, addedBy, now)
+	return true, admitGuestTx(ctx, tx, actor, channelID, principalID, addedBy, via, now)
 }
 
 func scanChannelMember(scan func(dest ...any) error) (ChannelMember, error) {
@@ -1170,9 +1215,11 @@ func scanChannelMember(scan func(dest ...any) error) (ChannelMember, error) {
 	var handle, label, avatar sql.NullString
 	var createdAt int64
 	var canDecide, manages int
-	if err := scan(&m.PrincipalID, &addedBy, &createdAt, &m.Name, &m.Kind, &m.Role, &canDecide, &manages, &historyAfter, &handle, &label, &avatar); err != nil {
+	var via string
+	if err := scan(&m.PrincipalID, &addedBy, &createdAt, &m.Name, &m.Kind, &m.Role, &canDecide, &manages, &historyAfter, &handle, &label, &avatar, &via); err != nil {
 		return ChannelMember{}, err
 	}
+	m.Via = schema.ChannelMembershipVia(via)
 	m.AvatarSHA256 = avatar.String
 	m.AddedBy = addedBy.Int64
 	m.HistoryAfter = historyAfter.Int64
@@ -1188,7 +1235,7 @@ func scanChannelMember(scan func(dest ...any) error) (ChannelMember, error) {
 
 func channelMemberTx(ctx context.Context, tx execer, channelID, principalID int64) (ChannelMember, error) {
 	row := tx.QueryRowContext(ctx,
-		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (m.manages AND `+listedManagerSQL+`), m.history_after, v.handle, v.label, `+avatarHashSQL+`
+		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (m.manages AND `+listedManagerSQL+`), m.history_after, v.handle, v.label, `+avatarHashSQL+`, m.via
 		 FROM `+liveMembers+` m
 		 JOIN principals p ON p.id = m.principal_id
 		 LEFT JOIN guest_visits v ON v.principal_id = m.principal_id AND v.state = 'active'
@@ -1206,7 +1253,7 @@ func channelMemberTx(ctx context.Context, tx execer, channelID, principalID int6
 // foreign key, and principals are never deleted.
 func (s *Store) ListChannelMembers(ctx context.Context, channelID int64) ([]ChannelMember, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (m.manages AND `+listedManagerSQL+`), m.history_after, v.handle, v.label, `+avatarHashSQL+`
+		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (m.manages AND `+listedManagerSQL+`), m.history_after, v.handle, v.label, `+avatarHashSQL+`, m.via
 		 FROM `+liveMembers+` m
 		 JOIN principals p ON p.id = m.principal_id
 		 LEFT JOIN guest_visits v ON v.principal_id = m.principal_id AND v.state = 'active'

@@ -72,6 +72,19 @@ func (s *Server) mcpHandler() http.Handler {
 			http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 			return
 		}
+		// A disabled server bot is answered nothing at all, not initialize
+		// or tools/list either (issue #2926, SB2 security review note 3):
+		// 403 bot_disabled, audited. Disabling is not revoking; the tool
+		// guard (agentScope.botGate) refuses each call besides.
+		if refusal, err := s.botRefusal(r.Context(), identity.principalID, true); err != nil || refusal != nil {
+			if err != nil {
+				slog.ErrorContext(r.Context(), "mcp: read bot status failed", "principal", identity.principalID, "error", err)
+				writeInternalError(w)
+				return
+			}
+			s.refuseBot(w, r, identity.principalID, refusal)
+			return
+		}
 		// A request is held to the size a REST post may be (issue #237).
 		// Without a bound an agent could store a message of any size, which
 		// the server would then hold several times over and send to

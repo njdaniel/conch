@@ -238,6 +238,8 @@ var routeAgentRefusals = map[string]agentRefusal{
 	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}":                      {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"GET /v1/channels/{channel}/bans":                                                      {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"PUT /v1/channels/{channel}/bans/{principal_id}":                                       {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+	"GET /v1/channels/{channel}/bot-policy":                                                {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+	"PUT /v1/channels/{channel}/bot-policy":                                                {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"DELETE /v1/channels/{channel}/bans/{principal_id}":                                    {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"DELETE /v2/channels/{channel}/messages/{message_id}":                                  {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"DELETE /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}/{principal_id}": {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
@@ -461,21 +463,22 @@ var routeAgentRefusedElsewhere = map[string]routeAgentElsewhere{
 // routeAgentRefusals, routeAgentManifest, routeAgentRefusedElsewhere and
 // this: none defaults to allowed.
 var routeAgentAllowed = map[string]bool{
-	"DELETE /v1/credentials/current":          true,
-	"DELETE /v1/credentials/mine/{id}":        true,
-	"DELETE /v1/notices/mine/{id}":            true,
-	"GET /get-conch":                          true,
-	"GET /get-conch/style.css":                true,
-	"GET /healthz":                            true,
-	"GET /v1/channels":                        true,
-	"GET /v1/credentials/mine":                true,
-	"GET /v1/join":                            true,
-	"GET /v1/notices/mine":                    true,
-	"GET /v1/password/recovery/instructions":  true,
-	"GET /v1/preview":                         true,
-	"GET /v1/principals/{id}/manifest":        true,
-	"GET /v1/bots/me":                         true,
-	"GET /v1/bots/{id}":                       true,
+	"DELETE /v1/credentials/current":         true,
+	"DELETE /v1/credentials/mine/{id}":       true,
+	"DELETE /v1/notices/mine/{id}":           true,
+	"GET /get-conch":                         true,
+	"GET /get-conch/style.css":               true,
+	"GET /healthz":                           true,
+	"GET /v1/channels":                       true,
+	"GET /v1/credentials/mine":               true,
+	"GET /v1/join":                           true,
+	"GET /v1/notices/mine":                   true,
+	"GET /v1/password/recovery/instructions": true,
+	"GET /v1/preview":                        true,
+	"GET /v1/principals/{id}/manifest":       true,
+	"GET /v1/bots/me":                        true,
+	"GET /v1/bots/{id}":                      true,
+	"GET /v2/channels/{channel}/messages/{message_id}/context": true,
 	"GET /v1/push/config":                     true,
 	"GET /v1/translation/preferences":         true,
 	"GET /v1/translation/settings":            true,
@@ -743,7 +746,15 @@ var routeExpectations = map[string]routeExpectation{
 	"GET /v1/principals/{id}/bot-profile": {classPerm, "/v1/principals/3/bot-profile", "", 404},
 	"GET /v1/bots/me":                     {classAuth, "/v1/bots/me", "", 404},
 	"GET /v1/bots/{id}":                   {classAuth, "/v1/bots/3", "", 404},
-	"PUT /v1/principals/{id}/name":        {classSelf, "/v1/principals/1/name", `{}`, 400},
+	// The read contract (issue #2926): the channel bot policy is the
+	// channel-manager class; the context route answers a server bot only,
+	// and refuses every other caller before any lookup.
+	// #general is private, so self_hosted_only is its default: the PUT
+	// changes, and audits, nothing.
+	"GET /v1/channels/{channel}/bot-policy":                    {classManager, "/v1/channels/general/bot-policy", "", 200},
+	"PUT /v1/channels/{channel}/bot-policy":                    {classManager, "/v1/channels/general/bot-policy", `{"bots":"self_hosted_only"}`, 200},
+	"GET /v2/channels/{channel}/messages/{message_id}/context": {classAuth, "/v2/channels/general/messages/1/context?revision=1", "", 403},
+	"PUT /v1/principals/{id}/name":                             {classSelf, "/v1/principals/1/name", `{}`, 400},
 	// Avatars (issue #2596): the operator (principal 1) asks about its own,
 	// which it has none of: an empty body is not a picture, removing nothing
 	// is a 204, and reading nothing is the one 404.

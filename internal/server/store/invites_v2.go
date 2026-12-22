@@ -284,10 +284,16 @@ func (s *Store) CreateMemberLink(ctx context.Context, actor string, creatorID in
 		if req.MaxUses != nil {
 			maxUses = *req.MaxUses
 		}
+		// Whose credential made it, so its landings are judged by that
+		// principal too (issue #3147, landingViaTx).
+		issuer, err := inviteCredentialIssuerTx(ctx, tx, creatorID)
+		if err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO invites (kind, code_hash, created_by, created_at, expires_at, max_uses, voice, may_invite, credential_lifetime_ms, join_as, link)
-			 VALUES ('open', ?, ?, ?, ?, ?, 0, 0, ?, 'account', 'member')`,
-			HashInviteCode(code), creatorID, now.UnixMilli(), expires, maxUses, lifetimeMs)
+			`INSERT INTO invites (kind, code_hash, created_by, created_at, expires_at, max_uses, voice, may_invite, credential_lifetime_ms, join_as, link, credential_issuer)
+			 VALUES ('open', ?, ?, ?, ?, ?, 0, 0, ?, 'account', 'member', ?)`,
+			HashInviteCode(code), creatorID, now.UnixMilli(), expires, maxUses, lifetimeMs, issuer)
 		if err != nil {
 			return fmt.Errorf("store: create member link: insert: %w", err)
 		}
