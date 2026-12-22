@@ -260,30 +260,43 @@ jobs:
       - name: backup pull script
         run: ./scripts/backup-pull-test.sh
 
-  # go test -race for internal/server, in five jobs. On a hosted runner the
+  # go test -race for internal/server, in seven jobs. On a hosted runner the
   # package alone took 12 minutes and store 5.5, so one job was the run's
   # longest by ten minutes (#471, #1318). Shards 1 to 4 split the package's
   # tests by the letter after "Test" (about 1150 tests, counted 2026-11-05);
   # shard 4 also takes any test whose name continues with something other
   # than a capital letter, so a test can't fall between the shards, and the
   # package's fuzz targets (#1849), whose seed corpora -run runs as tests.
-  # Shard 5 is the subpackages (store, approvals, hub, livekit, names). The
-  # package has no examples, which no shard's pattern would run.
+  # Shards 1 to 4 are 5 to 12 minutes each. The store subpackage grew to
+  # 16 to 25 minutes on its own and hit the 25-minute limit (#3194), so shards
+  # 5 and 6 split it the same way (about 810 tests, counted 2026-12-22): shard
+  # 5 takes A to I and U (U is TestUpgrade*, the migration tests, 23% of the
+  # package's time on its own), shard 6 takes J to T and V to Z, and, like
+  # shard 4, the names continuing in lower case and the fuzz targets. Measured
+  # on a loaded machine the two halves are 50.5% and 49.5% of the package's
+  # time, so about 8 to 12 minutes each on a hosted runner; P (TestP*, 22%)
+  # is the next thing to split if either grows. Shard 7 is the other
+  # subpackages (approvals, hub, livekit, names...). No shard's pattern would
+  # run an example, so the store package and internal/server each fail the
+  # job if they gain one. When a shard's pattern changes, check that the
+  # patterns of shards 5 and 6 still partition `go test -list . ./internal/server/store`.
   go-test-server:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    name: go-test-server (${{ matrix.shard }}/5)
+    name: go-test-server (${{ matrix.shard }}/7)
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { shard: 1, run: "^Test[A-E]" }
-          - { shard: 2, run: "^Test[F-M]" }
-          - { shard: 3, run: "^Test[N-S]" }
-          - { shard: 4, run: "^(Test([T-Z]|[^A-Z])|Fuzz)" }
-          - { shard: 5, run: "" }
+          - { shard: 1, pkg: ".", run: "^Test[A-E]" }
+          - { shard: 2, pkg: ".", run: "^Test[F-M]" }
+          - { shard: 3, pkg: ".", run: "^Test[N-S]" }
+          - { shard: 4, pkg: ".", run: "^(Test([T-Z]|[^A-Z])|Fuzz)" }
+          - { shard: 5, pkg: store, run: "^Test([A-I]|U)" }
+          - { shard: 6, pkg: store, run: "^(Test([J-T]|[V-Z]|[^A-Z])|Fuzz)" }
+          - { shard: 7, pkg: others, run: "" }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -297,21 +310,24 @@ jobs:
       # quarantine.yml workflow runs them.
       - name: go test (internal/server, shard ${{ matrix.shard }})
         env:
+          PKG: ${{ matrix.pkg }}
           RUN: ${{ matrix.run }}
         run: |
           SKIP=$(./scripts/quarantine.sh skip go)
-          if [ -z "$RUN" ]; then
-            # The package's examples would match no shard's pattern (shard 4
-            # takes the fuzz targets): fail here so one gets added when the
-            # first lands, rather than leave it unrun.
-            if go test -list '^Example' ./internal/server | grep -E '^Example'; then
-              echo "internal/server has examples: give them a shard"; exit 1
-            fi
-            pkgs=$(go list ./internal/server/... | grep -v '/internal/server$')
+          if [ "$PKG" = others ]; then
+            # Every subpackage but store, which shards 5 and 6 run.
+            pkgs=$(go list ./internal/server/... | grep -v -e '/internal/server$' -e '/internal/server/store$')
             [ -n "$pkgs" ] || { echo "no internal/server subpackages listed"; exit 1; }
             go test -race -timeout 25m -skip "$SKIP" $pkgs
           else
-            go test -race -timeout 25m -skip "$SKIP" ./internal/server -run "$RUN"
+            if [ "$PKG" = store ]; then dir=./internal/server/store; else dir=./internal/server; fi
+            # An example would match no shard's pattern (the fuzz targets
+            # are in the last shard of each package): fail here so one gets
+            # a shard when the first lands, rather than leave it unrun.
+            if go test -list '^Example' "$dir" | grep -E '^Example'; then
+              echo "$dir has examples: give them a shard"; exit 1
+            fi
+            go test -race -timeout 25m -skip "$SKIP" "$dir" -run "$RUN"
           fi
 
   go-test:
