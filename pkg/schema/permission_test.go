@@ -527,9 +527,9 @@ func TestPutPermissionsRequestV1Validate(t *testing.T) {
 
 		{name: "zero revision", req: PutPermissionsRequestV1{Preset: PresetGroup}, wantErr: "revision must be positive"},
 		{name: "negative revision", req: PutPermissionsRequestV1{Revision: -1, Changes: []PermissionChangeV1{valid}}, wantErr: "revision must be positive"},
-		{name: "both changes and preset", req: PutPermissionsRequestV1{Revision: 1, Changes: []PermissionChangeV1{valid}, Preset: PresetGroup}, wantErr: "exactly one of changes and preset"},
-		{name: "empty changes and preset", req: PutPermissionsRequestV1{Revision: 1, Changes: []PermissionChangeV1{}, Preset: PresetGroup}, wantErr: "exactly one of changes and preset"},
-		{name: "neither", req: PutPermissionsRequestV1{Revision: 1}, wantErr: "exactly one of changes and preset"},
+		{name: "both changes and preset", req: PutPermissionsRequestV1{Revision: 1, Changes: []PermissionChangeV1{valid}, Preset: PresetGroup}, wantErr: "exactly one of changes, preset and limits"},
+		{name: "empty changes and preset", req: PutPermissionsRequestV1{Revision: 1, Changes: []PermissionChangeV1{}, Preset: PresetGroup}, wantErr: "exactly one of changes, preset and limits"},
+		{name: "neither", req: PutPermissionsRequestV1{Revision: 1}, wantErr: "exactly one of changes, preset and limits"},
 		{name: "0 changes", req: PutPermissionsRequestV1{Revision: 1, Changes: []PermissionChangeV1{}}, wantErr: "changes must have 1 to 32 entries"},
 		{name: "33 changes", req: PutPermissionsRequestV1{Revision: 1, Changes: many(33)}, wantErr: "changes must have 1 to 32 entries"},
 		{name: "a duplicate pair", req: patch(valid, change(PermUseVoice, PermissionRoleMember, true), change(PermMakeMemberLinks, PermissionRoleMember, true)),

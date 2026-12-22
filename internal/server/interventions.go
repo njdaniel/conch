@@ -245,12 +245,18 @@ func (s *Server) handleListSessionInterventions(w http.ResponseWriter, r *http.R
 	if !ok {
 		return
 	}
-	list, cerr := s.sessionInterventions(ctx, restCall(r, caller, credentialID), sessionID, state, after, limit)
+	call := restCall(r, caller, credentialID)
+	list, cerr := s.sessionInterventions(ctx, call, sessionID, state, after, limit)
 	if cerr != nil {
 		writeCallError(w, cerr)
 		return
 	}
-	s.writeInterventionList(w, r, list)
+	resp, _, cerr := interventionListFor(ctx, call, list)
+	if cerr != nil {
+		writeCallError(w, cerr)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // sessionInterventions is what is waiting on session sessionID, which must be
@@ -266,12 +272,18 @@ func (s *Server) sessionInterventions(ctx context.Context, call sessionCall, ses
 		slog.ErrorContext(ctx, "interventions: find session failed", "principal", call.caller.ID, "error", err)
 		return nil, callInternal
 	}
-	list, err := s.store.ListSessionInterventions(ctx, sessionID, call.credentialID, call.reader, state, after, limit)
+	list := s.store.ListSessionInterventions
+	if call.bot {
+		// A profiled bot is shown only the cancels on its runs (issue
+		// #2926, server-chatbots.md §2.2(1), cancel-only).
+		list = s.store.ListSessionCancels
+	}
+	page, err := list(ctx, sessionID, call.credentialID, call.reader, state, after, limit)
 	if err != nil {
 		slog.ErrorContext(ctx, "interventions: list session failed", "session", sessionID, "error", err)
 		return nil, callInternal
 	}
-	return list, nil
+	return page, nil
 }
 
 // handleAckIntervention serves POST /v1/interventions/{id}/ack: the owner of
@@ -303,7 +315,12 @@ func (s *Server) handleAckIntervention(w http.ResponseWriter, r *http.Request) {
 		writeCallError(w, cerr)
 		return
 	}
-	writeJSON(w, http.StatusOK, doc)
+	out, cerr := interventionDocFor(r.Context(), call, doc)
+	if cerr != nil {
+		writeCallError(w, cerr)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // ackIntervention records req as the answer to iv, which
@@ -314,6 +331,9 @@ func (s *Server) ackIntervention(ctx context.Context, call sessionCall, iv store
 		return schema.InterventionV1{}, refuse(http.StatusBadRequest, "invalid_request", err.Error())
 	}
 	updated, err := s.store.AckIntervention(ctx, call.actor, iv.ID, call.credentialID, call.reader, req.State, req.Reason, s.now())
+	if cerr, refused := s.botRunRefused(ctx, call, iv.ChannelID, err); refused {
+		return schema.InterventionV1{}, cerr
+	}
 	switch {
 	case errors.Is(err, store.ErrInterventionNotFound):
 		return schema.InterventionV1{}, callInterventionMissing
@@ -344,6 +364,10 @@ func (s *Server) answerableIntervention(ctx context.Context, call sessionCall, i
 	if err != nil {
 		slog.ErrorContext(ctx, "interventions: find intervention failed", "principal", call.caller.ID, "error", err)
 		return store.Intervention{}, callInternal
+	}
+	if call.bot && iv.Kind != schema.InterventionKindCancel {
+		// Cancel-only (issue #2926): any other kind is not there for a bot.
+		return store.Intervention{}, callInterventionMissing
 	}
 	if _, cerr := s.reportableRunFor(ctx, call, iv.RunID, callInterventionMissing); cerr != nil {
 		return store.Intervention{}, cerr

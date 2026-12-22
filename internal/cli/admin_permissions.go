@@ -13,10 +13,10 @@ import (
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
-// `conch admin permissions show|set|preset|setup` (ADR-014, issue #1022;
-// setup is Permissions V2 B1b, issue #2675): the console's permission
-// controls, as a client of GET and PUT /v1/permissions and PUT
-// /v1/permissions/setup.
+// `conch admin permissions show|set|preset|setup|limits` (ADR-014, issue
+// #1022; setup is Permissions V2 B1b, issue #2675; limits is B6, issue
+// #3156): the console's permission controls, as a client of GET and PUT
+// /v1/permissions and PUT /v1/permissions/setup.
 // The CLI decides nothing: it names no more than the schema's own checks, and
 // the server refuses whatever it will not do.
 
@@ -85,6 +85,7 @@ func writePermissions(w interface{ Write([]byte) (int, error) }, doc schema.Perm
 			fmt.Fprintf(&sb, "%s: %s\n", safeLine(string(row.Permission)), text)
 		}
 	}
+	writeLimits(&sb, doc.Limits)
 	if doc.Preset == "" {
 		sb.WriteString("preset: none (the member column matches no preset)\n")
 	} else {
@@ -104,6 +105,30 @@ func writePermissions(w interface{ Write([]byte) (int, error) }, doc schema.Perm
 	}
 	_, err := w.Write([]byte(sb.String()))
 	return err
+}
+
+// writeLimits prints the limits block (Permissions V2 B6), when the server
+// sends one: each limit's stored value ("-" where it reads its default),
+// default, effective bound and ceiling ("-" where the host sets none). A
+// limit this client does not know is shown by its name.
+func writeLimits(sb *strings.Builder, limits []schema.PermissionLimitV1) {
+	if len(limits) == 0 {
+		return
+	}
+	tw := tabwriter.NewWriter(sb, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "LIMIT\tSET\tDEFAULT\tEFFECTIVE\tCEILING")
+	for _, l := range limits {
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\n", safeLine(string(l.Limit)), optionalCount(l.Value), l.Default, l.Effective, optionalCount(l.Ceiling))
+	}
+	_ = tw.Flush()
+}
+
+// optionalCount is n, or "-" when absent. 0 is shown as 0: none allowed.
+func optionalCount(n *int64) string {
+	if n == nil {
+		return "-"
+	}
+	return strconv.FormatInt(*n, 10)
 }
 
 func onOffText(b bool) string { return either(b, "on", "off") }
@@ -236,6 +261,75 @@ func adminPermissionsPreset(ctx context.Context, r *adminRun) error {
 	}
 	if err := r.say("applied the %s preset (revision %d)\n", preset, out.Revision); err != nil {
 		return err
+	}
+	return r.sayPermissionsAftermath(out)
+}
+
+// adminPermissionsLimits is `permissions limits set <limit> <n>` and
+// `permissions limits clear <limit>`: one limit of the limits block
+// (Permissions V2 B6), lowered under its ceiling, or cleared back to its
+// default. 0 is none allowed. The server refuses a value above the ceiling.
+func adminPermissionsLimits(ctx context.Context, r *adminRun) error {
+	const cmd = "admin permissions limits"
+	const usage = "usage: conch admin permissions limits [--server <url>] [--json] set <limit> <n> | clear <limit>"
+	limit := schema.PermissionLimit(r.pos[1])
+	change := schema.PermissionLimitChangeV1{Limit: limit}
+	switch r.pos[0] {
+	case "set":
+		if len(r.pos) != 3 {
+			return fmt.Errorf("cli: %s: set needs a limit and a number (%s)", cmd, usage)
+		}
+		n, err := strconv.ParseInt(r.pos[2], 10, 64)
+		if err != nil {
+			return fmt.Errorf("cli: %s: %s is not a whole number (%s)", cmd, safeLine(r.pos[2]), usage)
+		}
+		change.Value = &n
+	case "clear":
+		if len(r.pos) != 2 {
+			return fmt.Errorf("cli: %s: clear takes a limit and no number (%s)", cmd, usage)
+		}
+		change.Clear = true
+	default:
+		return fmt.Errorf("cli: %s: %s is not set or clear (%s)", cmd, safeLine(r.pos[0]), usage)
+	}
+	if !limit.Valid() {
+		known := make([]string, len(schema.PermissionLimits))
+		for i, l := range schema.PermissionLimits {
+			known[i] = string(l)
+		}
+		return fmt.Errorf("cli: %s: %s is not a limit this conch knows (known: %s)", cmd, safeLine(r.pos[1]), strings.Join(known, ", "))
+	}
+	doc, err := r.client.GetPermissions(ctx)
+	if err != nil {
+		return err
+	}
+	req := schema.PutPermissionsRequestV1{Revision: doc.Revision, Limits: []schema.PermissionLimitChangeV1{change}}
+	// The schema's own checks, so a value that can never be set costs no
+	// request.
+	if err := req.Validate(); err != nil {
+		return fmt.Errorf("cli: %s: %w", cmd, err)
+	}
+	out, err := r.putPermissions(ctx, cmd, req)
+	if IsServerCode(err, schema.ErrorCodeLimitAboveCeiling) {
+		return fmt.Errorf("cli: %s: %w; nothing was changed", cmd, err)
+	}
+	if err != nil {
+		return err
+	}
+	if r.opts.asJSON {
+		return r.printJSON(out)
+	}
+	for _, l := range out.Limits {
+		if l.Limit != limit {
+			continue
+		}
+		set := "default"
+		if l.Value != nil {
+			set = strconv.FormatInt(*l.Value, 10)
+		}
+		if err := r.say("%s: %s (effective %d, ceiling %s; revision %d)\n", safeLine(string(limit)), set, l.Effective, optionalCount(l.Ceiling), out.Revision); err != nil {
+			return err
+		}
 	}
 	return r.sayPermissionsAftermath(out)
 }

@@ -7293,6 +7293,28 @@ button.link {
     border-color: var(--accent);
   }
 
+  /* A window under 700 px with a mouse (a narrow desktop window, not a
+     phone) shows Hold to talk's tooltip: the strip hides the others, which a
+     touch screen has no use for, but this one carries the talk key or why it
+     cannot send, and "title" used to show it (review of #3188). It is a child
+     of the button, so the button's clip would cut it: the clip moves to the
+     label, which is all it was there for. A touch screen gets no such tooltip
+     and keeps the button's own clip. */
+  @media (hover: hover) and (pointer: fine) {
+    .voice.strip .talk {
+      overflow: visible;
+    }
+
+    .voice.strip .talk .voice-tooltip {
+      display: block;
+    }
+
+    .voice.strip .talk-label {
+      max-width: 100%;
+      overflow: hidden;
+    }
+  }
+
   .voice.strip .talk > .icon {
     flex: none;
     width: 0.875rem;

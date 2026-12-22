@@ -302,12 +302,21 @@ func (s *Server) routeTable() []route {
 		// read by a holder of manage_members, never deleted (there is no
 		// DELETE route: a bot is disabled). GET /v1/bots/{id} is the public
 		// disclosure, for anyone who shares a channel with the bot; GET
-		// /v1/bots/me is the bot's own, and the one route deny-all leaves
-		// open to it (botAllowedRoutes).
+		// /v1/bots/me is the bot's own (botRouteDispositions, issue #2926).
 		rt("PUT /v1/principals/{id}/bot-profile", accessPermission, hf(s.handlePutBotProfile)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		rt("GET /v1/principals/{id}/bot-profile", accessPermission, hf(s.handleGetBotProfile)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		rt("GET /v1/bots/me", accessAuthenticated, hf(s.handleGetBotsMe)).policy(agentsAllowed, breakGlassRefused),
 		rt("GET /v1/bots/{id}", accessAuthenticated, hf(s.handleGetBot)).policy(agentsAllowed, breakGlassRefused),
+		// The channel bot policy (issue #2926, server-chatbots.md §2.5): its
+		// own route, for the channel's managers and holders of
+		// manage_channels; the general settings route stays
+		// manage_channels-only.
+		rt("GET /v1/channels/{channel}/bot-policy", accessChannelManager, hf(s.handleGetChannelBotPolicy)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
+		rt("PUT /v1/channels/{channel}/bot-policy", accessChannelManager, hf(s.handlePutChannelBotPolicy)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
+		// A server bot's context for one trigger (issue #2926, design
+		// §2.2(4)): bot-only, decided in the store in one read transaction.
+		// Any other caller is refused in the handler.
+		rt("GET /v2/channels/{channel}/messages/{message_id}/context", accessAuthenticated, hf(s.handleGetBotContext)).policy(agentsAllowed, breakGlassRefused),
 		rt("POST /v1/principals/{id}/credentials", accessPermission, hf(s.handleCreateCredential)).needs(schema.PermActAsMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		rt("GET /v1/principals/{id}/credentials", accessPermission, hf(s.handleListCredentials)).needs(schema.PermManageMembers).policy(agentsManifest, breakGlassRefused),
 		rt("POST /v1/credentials/{credential_id}/rotate", accessPermission, hf(s.handleRotateCredential)).needs(schema.PermActAsMembers).policy(agentsRefusedByClass, breakGlassRefused),

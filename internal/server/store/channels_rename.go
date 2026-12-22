@@ -59,7 +59,8 @@ func insertChannelTx(ctx context.Context, tx execer, name string, now time.Time)
 	if err != nil {
 		return 0, fmt.Errorf("store: create channel %q: %w", name, err)
 	}
-	res, err := tx.ExecContext(ctx, "INSERT INTO channels (name, name_key, name_skel, created_at) VALUES (?, ?, ?, ?)",
+	// A channel's visibility at creation is its own (issue #3147).
+	res, err := tx.ExecContext(ctx, "INSERT INTO channels (name, name_key, name_skel, created_at, visibility_ordinary) VALUES (?, ?, ?, ?, 1)",
 		name, keys.Folded, keys.Skeletal, now.UnixMilli())
 	if isUniqueConstraintErr(err) {
 		// The exact name is held by a channel whose stored keys differ from
@@ -221,24 +222,54 @@ func channelRenameStandingTx(ctx context.Context, tx execer, channelID, callerID
 }
 
 func channelRenameLimitTx(ctx context.Context, tx execer, actor string, lim RenameLimits, now time.Time) error {
-	return channelWriteLimitTx(ctx, tx, actor, AuditChannelRenamed, AuditChannelRenameRefused, lim, now)
+	return channelWriteLimitTx(ctx, tx, actor, AuditChannelRenamed, AuditChannelRenameRefused, renameWriteCaps(lim), now)
+}
+
+// channelWriteCaps are the daily bounds of channel name writes, each applied
+// as given: a bound of 0 refuses every write (or try). A bound that does not
+// apply is left out explicitly (writesBounded or attemptsBounded false),
+// never written as 0 (Permissions V2 B6, finding 9).
+type channelWriteCaps struct {
+	writes, attempts               int
+	writesBounded, attemptsBounded bool
+}
+
+// renameWriteCaps is a manager's rename bounds. RenameLimits keeps its own
+// convention (rename.go: a zero field is no limit, the zero value an
+// operator's), and this is the one place it is read for channel renames.
+// Channel renames are not in the limits block.
+func renameWriteCaps(lim RenameLimits) channelWriteCaps {
+	return channelWriteCaps{
+		writes: lim.Renames, writesBounded: lim.Renames > 0,
+		attempts: lim.Attempts, attemptsBounded: lim.Attempts > 0,
+	}
 }
 
 // channelWriteLimitTx is the daily bound on a channel name write, renaming
 // or creating (issues #791, #981), counted from the audit trail over
-// RenameWindow: lim.Renames counts actor's done rows marked limited=1, and
-// lim.Attempts those plus its refused rows. Over either it answers
-// RenameLimitedError with the time a slot frees. A zero bound is no bound.
-func channelWriteLimitTx(ctx context.Context, tx execer, actor, done, refused string, lim RenameLimits, now time.Time) error {
+// RenameWindow: caps.writes counts actor's done rows marked limited=1, and
+// caps.attempts those plus its refused rows. Over either it answers
+// RenameLimitedError with the time a slot frees. A bound of 0 refuses every
+// write; an unbounded one is skipped.
+func channelWriteLimitTx(ctx context.Context, tx execer, actor, done, refused string, caps channelWriteCaps, now time.Time) error {
 	var until time.Time
 	for _, c := range []struct {
 		limit   int
+		bounded bool
 		attempt bool
 	}{
-		{lim.Renames, false},
-		{lim.Attempts, true},
+		{caps.writes, caps.writesBounded, false},
+		{caps.attempts, caps.attemptsBounded, true},
 	} {
+		if !c.bounded {
+			continue
+		}
 		if c.limit <= 0 {
+			// None allowed: refused until the window has passed, with no
+			// row to count from.
+			if free := now.Add(RenameWindow); free.After(until) {
+				until = free
+			}
 			continue
 		}
 		where := `FROM audit_events WHERE actor = ? AND created_at > ? AND action = ? AND detail LIKE '% limited=1'`

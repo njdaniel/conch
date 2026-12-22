@@ -345,9 +345,10 @@ func TestInviteAllowance(t *testing.T) {
 			t.Fatalf("after expiry: %v", err)
 		}
 	})
-	t.Run("the allowance is a parameter", func(t *testing.T) {
+	t.Run("the allowance is the host's ceiling", func(t *testing.T) {
 		g := newInviteFixture(t)
-		opts := InviteOptions{Allowance: 2}
+		g.s.SetLimitCeilings(LimitCeilings{schema.LimitMemberLinkAllowance: BoundOf(2)})
+		opts := InviteOptions{}
 		for i := 0; i < 2; i++ {
 			if _, err := g.s.CreateInvite(g.ctx, "system", g.alice.ID, personal("general"), opts, g.now); err != nil {
 				t.Fatal(err)
