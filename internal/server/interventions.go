@@ -331,6 +331,9 @@ func (s *Server) ackIntervention(ctx context.Context, call sessionCall, iv store
 		return schema.InterventionV1{}, refuse(http.StatusBadRequest, "invalid_request", err.Error())
 	}
 	updated, err := s.store.AckIntervention(ctx, call.actor, iv.ID, call.credentialID, call.reader, req.State, req.Reason, s.now())
+	if cerr, refused := s.botRunRefused(ctx, call, iv.ChannelID, err); refused {
+		return schema.InterventionV1{}, cerr
+	}
 	switch {
 	case errors.Is(err, store.ErrInterventionNotFound):
 		return schema.InterventionV1{}, callInterventionMissing

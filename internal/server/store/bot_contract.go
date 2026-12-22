@@ -110,6 +110,10 @@ var (
 	// ErrBotNoReadGrant: the bot's manifest does not grant messages.read with
 	// read in the channel.
 	ErrBotNoReadGrant = errors.New("store: the bot may not read the channel")
+	// ErrBotNoWriteGrant: the bot's manifest does not grant messages.post
+	// with the permission its reply needs in the channel (post, or whisper
+	// for a whisper trigger's reply).
+	ErrBotNoWriteGrant = errors.New("store: the bot may not reply in the channel")
 	// ErrBotInvokerGone: the trigger's author has left the channel, is
 	// disabled, or can no longer see the trigger (bot_invoker_gone).
 	ErrBotInvokerGone = errors.New("store: the bot's invoker is gone")

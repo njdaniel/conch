@@ -417,9 +417,10 @@ const (
 	// botInputAlways: every request is a change.
 	botInputAlways botGateInput = iota + 1
 	// botInputWithBots: a request is a change only while some principal has a
-	// bot profile. An edit or a removal changes an input of the gate (a
-	// root's text, a trigger's existence) for profiled bots only, so with no
-	// profiled bot on the server it costs nothing.
+	// bot profile. An edit, a removal or a rename changes an input of the
+	// gate (a root's text, a trigger's existence, the name a mention
+	// matches) for profiled bots only, so with no profiled bot on the server
+	// it costs nothing.
 	botInputWithBots
 )
 
@@ -427,7 +428,8 @@ const (
 // frame gate (design §2.2(3)): the channel turned private or archived, a
 // member removed or banned, a principal disabled or hidden, a manifest
 // written, a credential revoked or rotated, a message edited (a root's
-// mention) or removed. guarded runs each inside the bot gate generation, so
+// mention) or removed, a principal renamed (the mention rule matches the
+// bot's current name). guarded runs each inside the bot gate generation, so
 // a frame gated before or during the change is never sent. The profile and
 // the channel bot policy writes run their own store write inside it
 // (putBotProfileGated, handlePutChannelBotPolicy). TestBotGateInputRoutes
@@ -449,6 +451,7 @@ var botGateInputRoutes = map[string]botGateInput{
 	"PUT /v2/channels/{channel}/messages/{message_id}/body":   botInputWithBots,
 	"DELETE /v2/channels/{channel}/messages/{message_id}":     botInputWithBots,
 	"DELETE /v2/channels/{channel}/messages/{message_id}/own": botInputWithBots,
+	"PUT /v1/principals/{id}/name":                            botInputWithBots,
 }
 
 // botGateInputStep runs next inside the bot gate generation: counted in
@@ -492,7 +495,7 @@ func botRefusalFor(err error) (cerr *callError, reason string, ok bool) {
 		return refuseWith(http.StatusNotFound, errMessageNotFound), schema.ErrorCodeMessageNotFound, true
 	case errors.Is(err, store.ErrNotChannelMember):
 		return callChannelMissing, denyNotMember, true
-	case errors.Is(err, store.ErrBotNoReadGrant):
+	case errors.Is(err, store.ErrBotNoReadGrant), errors.Is(err, store.ErrBotNoWriteGrant):
 		return callForbidden, denyChannelPermission, true
 	case errors.Is(err, store.ErrBotInvokerGone):
 		return refuse(http.StatusConflict, schema.ErrorCodeBotInvokerGone, "the trigger's author has left or can no longer see it"), schema.ErrorCodeBotInvokerGone, true
@@ -593,6 +596,9 @@ func (s *Server) postBotReply(ctx context.Context, p botPost) (schema.MessageV2,
 	}
 	if limited := s.spendAgentBudget(ctx, p.botID, p.subject, m, schema.CapabilityMessagesPost); limited != nil {
 		return schema.MessageV2{}, &callError{limited: limited}
+	}
+	if h := s.botHooks.beforeReply; h != nil {
+		h(req.InReplyTo)
 	}
 	stored, recipients, err := s.store.InsertBotReply(ctx, store.BotReply{
 		BotID: p.botID, ChannelID: channel.ID, TriggerID: req.InReplyTo, Revision: req.BotRevision,

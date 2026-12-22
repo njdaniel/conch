@@ -4101,6 +4101,8 @@ type BotReply struct {
 //
 //   - botBoundTx: the bot's standing, the revision, and the trigger invoking
 //     it with its author still its invoker;
+//   - the manifest still granting messages.post with post in the channel, or
+//     whisper for a whisper trigger (ErrBotNoWriteGrant);
 //   - one reply per (bot, trigger) (ErrBotAlreadyReplied), checked under the
 //     write lock and held by the messages_bot_reply index;
 //   - the reply is a thread reply on the trigger's effective root, the
@@ -4125,6 +4127,22 @@ func (s *Store) InsertBotReply(ctx context.Context, p BotReply) (Message, []int6
 		trigger, err := botBoundTx(ctx, tx, p.BotID, p.ChannelID, p.TriggerID, p.Revision)
 		if err != nil {
 			return err
+		}
+		// The write grant, re-read under the write lock (security review
+		// S2): the handler's manifest check came before this transaction,
+		// and a manifest write may have revoked it since. botBoundTx
+		// re-reads only the read grant.
+		perm := schema.ChannelPermissionPost
+		if trigger.Audience != nil {
+			perm = schema.ChannelPermissionWhisper
+		}
+		switch m, err := agentManifestTx(ctx, tx, p.BotID); {
+		case errors.Is(err, ErrNotFound):
+			return ErrBotNoWriteGrant
+		case err != nil:
+			return err
+		case !m.Allows(schema.CapabilityMessagesPost) || !m.AllowsChannel(p.ChannelID, perm):
+			return ErrBotNoWriteGrant
 		}
 		var one int
 		switch err := tx.QueryRowContext(ctx,

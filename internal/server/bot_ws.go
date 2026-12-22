@@ -29,9 +29,12 @@ const (
 	botSweepPageSize = 100
 )
 
-// botStreamHooks lets a test act at chosen points of a bot stream. Every
-// field is nil outside tests.
+// botStreamHooks lets a test act at chosen points of a bot stream, and of a
+// bot's reply. Every field is nil outside tests.
 type botStreamHooks struct {
+	// beforeReply runs in postBotReply after the handler's manifest check
+	// and before the reply's transaction, with the trigger's id.
+	beforeReply func(triggerID int64)
 	// afterSubscribe runs after the hub subscription is registered and
 	// before the tail is read (the bootstrap's B).
 	afterSubscribe func()

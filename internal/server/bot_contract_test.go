@@ -258,11 +258,32 @@ func TestBotGateInputRoutes(t *testing.T) {
 			t.Errorf("gate input %s is not a route", pattern)
 		}
 	}
-	edit := "/v2/channels/general/messages/9999/body"
-	stamp := f.srv.bots.snapshot()
-	f.do(t, http.MethodPut, edit, f.aliceTok, `{"body":"x"}`)
-	if !f.srv.bots.current(stamp) {
-		t.Fatal("an edit with no profiled bot moved the generation")
+	// Each input of the mention rule is listed (security review N3): the
+	// bot's name, a root's text and a trigger's existence.
+	for _, pattern := range []string{
+		"PUT /v1/principals/{id}/name",
+		"PUT /v2/channels/{channel}/messages/{message_id}/body",
+		"DELETE /v2/channels/{channel}/messages/{message_id}",
+		"DELETE /v2/channels/{channel}/messages/{message_id}/own",
+	} {
+		if botGateInputRoutes[pattern] != botInputWithBots {
+			t.Errorf("%s is not a gate input while bots exist", pattern)
+		}
+	}
+	// With no profiled bot, a botInputWithBots route moves nothing.
+	for pattern, in := range botGateInputRoutes {
+		if in != botInputWithBots {
+			continue
+		}
+		exp, ok := routeExpectations[pattern]
+		if !ok {
+			t.Fatalf("%s has no routeExpectations entry", pattern)
+		}
+		stamp := f.srv.bots.snapshot()
+		f.do(t, routeMethod(pattern), exp.path, f.aliceTok, exp.body)
+		if !f.srv.bots.current(stamp) {
+			t.Fatalf("%s with no profiled bot moved the generation", pattern)
+		}
 	}
 	f.profile(t, true)
 	for pattern, in := range botGateInputRoutes {
@@ -636,6 +657,75 @@ func TestBotWhisperReplyRecipients(t *testing.T) {
 	}
 }
 
+// Security review S2: the write grant is re-read inside the reply's
+// transaction. A manifest write that revokes it, committed after the
+// handler's check and before the transaction (the beforeReply hook), stores
+// no reply: 403, audited as a channel-permission refusal.
+func TestBotReplyGrantRevokedBeforeWrite(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		whisper bool
+		revoke  func(m *schema.PutAgentManifestRequestV1)
+	}{
+		{"post revoked in the channel", false, func(m *schema.PutAgentManifestRequestV1) {
+			m.Channels[0].Permissions = slices.DeleteFunc(m.Channels[0].Permissions, func(p schema.ChannelPermission) bool {
+				return p == schema.ChannelPermissionPost
+			})
+		}},
+		{"whisper revoked, whisper trigger", true, func(m *schema.PutAgentManifestRequestV1) {
+			m.Channels[0].Permissions = slices.DeleteFunc(m.Channels[0].Permissions, func(p schema.ChannelPermission) bool {
+				return p == schema.ChannelPermissionWhisper
+			})
+		}},
+		{"messages.post revoked", false, func(m *schema.PutAgentManifestRequestV1) {
+			m.Capabilities = slices.DeleteFunc(m.Capabilities, func(c schema.Capability) bool {
+				return c == schema.CapabilityMessagesPost
+			})
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			w := newBotWorld(t)
+			req := schema.PostMessageRequestV2{Body: "@helper answer me"}
+			if tt.whisper {
+				req = schema.PostMessageRequestV2{Body: "answer me", Audience: w.whisper(w.alice.ID, w.helper.ID)}
+			}
+			trigger := w.post(t, w.aliceTok, req)
+			before, err := w.srv.store.CountMessages(ctx, w.general.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ran := false
+			w.srv.botHooks.beforeReply = func(id int64) {
+				if id != trigger.ID {
+					return
+				}
+				ran = true
+				m := botTestManifest(w.general.ID)
+				m.Channels[0].Permissions = append(m.Channels[0].Permissions, schema.ChannelPermissionWhisper)
+				tt.revoke(&m)
+				if _, _, err := w.srv.store.PutAgentManifest(ctx, "system", w.helper.ID, m); err != nil {
+					t.Error(err)
+				}
+			}
+			assertErrorBody(t, w.reply(t, trigger.ID, "too late"), http.StatusForbidden, "forbidden")
+			if !ran {
+				t.Fatal("the revocation never ran between the check and the write")
+			}
+			after, err := w.srv.store.CountMessages(ctx, w.general.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after != before {
+				t.Fatalf("the refused reply stored %d messages", after-before)
+			}
+			if !w.denied(t, denyChannelPermission) {
+				t.Fatal("the refusal was not audited")
+			}
+		})
+	}
+}
+
 // Runs are bound like replies: start_run names the trigger and the revision
 // and is one per trigger; update_run and post_activity are refused once the
 // trigger stops passing the gate, so a bot the channel turned off cannot
@@ -762,6 +852,39 @@ func TestBotInterventionsCancelOnly(t *testing.T) {
 	out, err = mcpCallOutcome(w.srv, w.helperTok, "ack_intervention", map[string]any{"intervention_id": cancel, "state": "applied"})
 	if err != nil || out.result() != "ok" || !strings.Contains(out.body, schema.BotInterventionSchemaV1) || strings.Contains(out.body, `"requested_by"`) {
 		t.Fatalf("ack_intervention = %s %s %v", out.result(), out.body, err)
+	}
+
+	// Security review S1: the reason is free text the channel reads, so an
+	// answer is bound like the run's reports. Once the channel turns bots
+	// off, an ack is refused, on either front, and the reason is not stored.
+	late := intervene(schema.CreateInterventionRequestV1{Kind: schema.InterventionKindCancel})
+	if _, err := w.srv.store.PutChannelBotPolicy(context.Background(), "system", w.general.ID,
+		schema.PutChannelBotPolicyRequestV1{Bots: schema.ChannelBotsOff}, w.srv.now()); err != nil {
+		t.Fatal(err)
+	}
+	rec = w.do(t, http.MethodPost, fmt.Sprintf("/v1/interventions/%d/ack", late), w.helperTok,
+		`{"state":"acknowledged","reason":"published after the channel said no"}`)
+	assertErrorBody(t, rec, http.StatusConflict, schema.ErrorCodeBotNotInvoked)
+	out, err = mcpCallOutcome(w.srv, w.helperTok, "ack_intervention", map[string]any{
+		"intervention_id": late, "state": "applied", "reason": "published after the channel said no"})
+	if err != nil || out.result() != schema.ErrorCodeBotNotInvoked {
+		t.Fatalf("ack_intervention after off = %s %s %v", out.result(), out.body, err)
+	}
+	if !w.denied(t, schema.ErrorCodeBotPolicyOff) {
+		t.Fatal("the refused ack was not audited")
+	}
+	rec = w.do(t, http.MethodGet, fmt.Sprintf("/v1/runs/%d/interventions", run.ID), w.aliceTok, "")
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "published after") {
+		t.Fatalf("the run's interventions = %d %s, want the reason not stored", rec.Code, rec.Body)
+	}
+	var stored schema.ListInterventionsResponseV1
+	if err := json.Unmarshal(rec.Body.Bytes(), &stored); err != nil {
+		t.Fatal(err)
+	}
+	for _, iv := range stored.Interventions {
+		if iv.ID == late && iv.State != schema.InterventionStateRequested {
+			t.Fatalf("intervention %d is %s, want it unanswered", late, iv.State)
+		}
 	}
 }
 
