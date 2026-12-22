@@ -218,26 +218,26 @@ test.describe('with a voice session', () => {
     const page = await context.newPage();
     try {
       await signIn(page, vw, vw.alice.token, vw.alice.name);
-      const voice = page.getByRole('region', { name: 'Voice' });
+      const voice = page.getByRole('region', { name: 'Voice', exact: true });
       await voice.getByRole('button', { name: 'Join voice' }).click();
-      await expect(voice).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+      await expect(voice).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
       const before = await voice.innerText();
 
       await blur(page);
       await page.keyboard.press('Control+k');
       await finder(page).fill('other');
       // Browsing a result does nothing to voice.
-      await expect(voice).toContainText(/Connected in #voice-room/);
+      await expect(voice).toContainText(/Connected · #voice-room/);
       await page.keyboard.press('Enter');
       await expect(conversation(page).getByRole('heading', { name: other })).toBeVisible();
       await page.keyboard.press('Alt+ArrowUp');
       await page.keyboard.press('Alt+ArrowDown');
       await page.keyboard.press('Alt+Shift+ArrowDown');
 
-      await expect(voice).toContainText(/Connected in #voice-room/);
+      await expect(voice).toContainText(/Connected · #voice-room/);
       await expect(voice.getByRole('button', { name: 'Leave voice' })).toBeVisible();
       await expect(voice.getByRole('button', { name: 'Join voice' })).toHaveCount(0);
-      expect((await voice.innerText()).includes('Connected in #voice-room')).toBe(before.includes('Connected in #voice-room'));
+      expect((await voice.innerText()).includes('Connected · #voice-room')).toBe(before.includes('Connected · #voice-room'));
     } finally {
       await closeAll(context);
     }

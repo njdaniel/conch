@@ -94,7 +94,7 @@ const vanishedWithin = 22_000 + margin;
 // approvals poll is the one request carol's page makes while offline.
 const offlineFailure = /^GET \/v1\/approvals net::ERR_INTERNET_DISCONNECTED$/;
 
-const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 const roster = (page: Page) => voiceRegion(page).getByRole('list', { name: 'In voice' });
 
 // The signal socket of one page: passed through to LiveKit until cut().
@@ -186,7 +186,7 @@ const text = async (l: Locator): Promise<string> => (await l.textContent({ timeo
 // roster stops naming the people.
 const watching = (p: Someone, names: readonly string[]): Lapses =>
   new Lapses(p.member.name, async () => {
-    if (!/Connected in #/.test(await text(voiceRegion(p.page)))) return 'not Connected';
+    if (!/Connected · #/.test(await text(voiceRegion(p.page)))) return 'not Connected';
     const shown = await text(roster(p.page));
     for (const n of names) if (!shown.includes(n)) return `roster lacks ${n}`;
     return null;
@@ -307,7 +307,7 @@ test.describe('voice recovery', () => {
       // below only says the page is back; the new socket and the unchanged
       // publication are what prove a resume.)
       await expect.poll(() => signal.opened, { timeout: recoverWithin, message: 'bob opens a new signal socket after the cut' }).toBeGreaterThan(openedBefore);
-      await expect(voiceRegion(b.page)).toContainText(/Connected in #voice-room/, { timeout: recoverWithin });
+      await expect(voiceRegion(b.page)).toContainText(/Connected · #voice-room/, { timeout: recoverWithin });
       info.annotations.push({ type: 'signal back after the cut', description: `${String(Date.now() - cutAt)} ms (bound ${String(recoverWithin)} ms)` });
       info.annotations.push({ type: 'signal sockets held during the cut', description: String(signal.held) });
       const bobLapses = await bobSees.stop();
@@ -389,7 +389,7 @@ test.describe('voice recovery', () => {
       // The roster is current: bob left while carol could not hear of it.
       await expect(roster(c.page)).not.toContainText('bob', { timeout: recoverWithin });
       await expect(roster(c.page)).toContainText('alice');
-      await expect(voiceRegion(c.page)).toContainText(/Connected in #voice-room/, { timeout: recoverWithin });
+      await expect(voiceRegion(c.page)).toContainText(/Connected · #voice-room/, { timeout: recoverWithin });
       info.annotations.push({ type: 'carol page while offline', description: (await carolSees.stop()).join('; ') || 'stayed Connected and saw alice' });
       await expect(messages(c.page).getByText(body)).toHaveCount(1);
       await expect(messages(a.page).getByText(body)).toHaveCount(1);
@@ -426,7 +426,7 @@ test.describe('voice recovery', () => {
         vw.unpauseLiveKit();
         frozen = false;
       }
-      for (const p of [a, b, c]) await expect(voiceRegion(p.page)).toContainText(/Connected in #voice-room/, { timeout: reconnectLimit + margin });
+      for (const p of [a, b, c]) await expect(voiceRegion(p.page)).toContainText(/Connected · #voice-room/, { timeout: reconnectLimit + margin });
       info.annotations.push({ type: 'all connected again after unpause', description: `${String(Date.now() - pausedAt - pausedFor)} ms (bound ${String(reconnectLimit + margin)} ms)` });
       const lapses = (await Promise.all(sees.map((l) => l.stop()))).flat();
       info.annotations.push({ type: 'pages during the freeze', description: `${lapses.join('; ') || 'stayed Connected and kept everyone'}; unreadable reads not counted: ${String(sees.reduce((n, l) => n + l.unreadable, 0))}` });
@@ -478,7 +478,7 @@ test.describe('voice recovery', () => {
       info.annotations.push({ type: 'alice and bob rosters dropped carol after LiveKit did', description: `${String(Date.now() - rostersAt)} ms (bound ${String(rosterBound + margin)} ms)` });
       await expect.poll(voicePeople, { timeout: rosterBound + margin, message: "conchd's voice presence drops carol" }).toEqual([vw.alice.id, vw.bob.id].sort((x, y) => x - y));
       for (const p of [a, b]) {
-        await expect(voiceRegion(p.page)).toContainText(/Connected in #voice-room/);
+        await expect(voiceRegion(p.page)).toContainText(/Connected · #voice-room/);
         await expectClean(vw, p);
       }
     } finally {

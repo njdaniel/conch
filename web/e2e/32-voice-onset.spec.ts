@@ -26,7 +26,7 @@ import { burstAudioFailure, burstMeasure, median, p90, pressMeasure, type Sample
 import { recordHeard, startListening, syntheticMicrophone } from './synthetic-mic';
 import { dockerAvailable, startVoiceWorld, type VoiceWorld } from './voice-world';
 
-const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 
 async function heard(page: Page): Promise<Sample[]> {
   return page.evaluate(() => (window as unknown as { __heard: Sample[] }).__heard.slice());

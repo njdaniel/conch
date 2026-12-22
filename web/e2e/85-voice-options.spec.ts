@@ -10,7 +10,7 @@ import { drawDesktopStrip, expect, test } from './fixtures';
 import { enter, joinVoice, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, type VoiceWorld } from './voice-world';
 
-const voice = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voice = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 
 // box is the element's rectangle as the page lays it out now.
 async function box(locator: Locator, what: string) {

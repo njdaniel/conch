@@ -601,8 +601,9 @@ function parseShareSoundChoose(args: readonly unknown[]): readonly unknown[] | n
   return choice === 'system_excluding_call' || choice === 'none' ? [{ choice }] : null;
 }
 
-// The share sound's source (issue #2557) is the whole computer but the call,
-// or an application by a name of the v5 rule; main checks the name against the
+// The share sound's source (issue #2557, #3184) is all apps but the call (the
+// default, which forgets a remembered app), or an application by a name of
+// the v5 rule, which narrows the share to it; main checks the name against the
 // helper's own list. No scope, title, process or identifier rides with it.
 function parseShareSoundSource(args: readonly unknown[]): readonly unknown[] | null {
   const [request] = args;

@@ -241,6 +241,9 @@ type Server struct {
 	limits  agentRateLimiter
 	denials denialCoalescer
 	now     func() time.Time
+	// bots is the server-wide bot gate generation (bot_profiles.go,
+	// server-chatbots.md §2.2(3)): every bot profile write runs inside it.
+	bots botGate
 	// sessionSweepInterval is how often the session sweeper runs. Unexported
 	// so tests can shorten it before serving.
 	sessionSweepInterval time.Duration

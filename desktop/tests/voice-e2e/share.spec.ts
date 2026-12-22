@@ -104,12 +104,12 @@ const test = base.extend<{ shared: Shared; injectedEcho: boolean }, { world: Awa
 
 async function selectWholeComputer(page: Page): Promise<void> {
   const controls = voice(page);
-  const whole = controls.getByRole('button', { name: 'Whole computer (except the call)', exact: true });
+  const whole = controls.getByRole('button', { name: 'All apps (except the call)', exact: true });
   const change = controls.getByRole('button', { name: 'Change', exact: true });
   await expect(whole.or(change)).toBeVisible({ timeout: 20_000 });
   if (!(await whole.isVisible())) await activateDesktopControl(change);
   await activateDesktopControl(whole);
-  await expect(controls.getByText('Sound: whole computer (except the call)', { exact: true })).toBeVisible();
+  await expect(controls.getByText('Sound: all apps except the call', { exact: true })).toBeVisible();
 }
 
 async function startWatching({ desktop, watcher }: Shared, sound = false): Promise<void> {

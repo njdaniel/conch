@@ -1,7 +1,7 @@
-// The same disclosure in the browser dock and the desktop dock. It sits in the
-// dock's notes row (.voice-notes), so it adds no line of its own to a short
-// window (#1813); open, its section takes the row's full width. Closing it
-// unmounts the reader, so it keeps neither a timer nor any previous samples.
+// The same disclosure in the browser and desktop Voice options. It sits in the
+// options' Voice diagnostics section, so it adds no line to the voice strip;
+// open, its readout takes the section's full width. Closing it unmounts the
+// reader, so it keeps neither a timer nor any previous samples.
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { usePhone } from '../phone';
 import type { VoiceClient } from './connection';

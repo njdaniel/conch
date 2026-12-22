@@ -833,6 +833,40 @@
       "status": 200
     }
   },
+  "GET /v1/bots/me": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "bot_not_found",
+      "message": "bot not found"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "bot_not_found",
+      "message": "bot not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "bot_not_found",
+      "message": "bot not found"
+    }
+  },
+  "GET /v1/bots/{id}": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "bot_not_found",
+      "message": "bot not found"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "bot_not_found",
+      "message": "bot not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "bot_not_found",
+      "message": "bot not found"
+    }
+  },
   "GET /v1/calls/current": {
     "agent_no_manifest": {
       "status": 403,
@@ -1731,6 +1765,32 @@
       "status": 404,
       "code": "avatar_not_found",
       "message": "avatar not found"
+    }
+  },
+  "GET /v1/principals/{id}/bot-profile": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/principals/{id}/bot-profile forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/principals/{id}/bot-profile forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/principals/{id}/bot-profile forbidden"
+      ]
     }
   },
   "GET /v1/principals/{id}/credentials": {
@@ -4787,6 +4847,32 @@
       "message": "only the principal itself may set its avatar",
       "denied": [
         "PUT /v1/principals/{id}/avatar forbidden"
+      ]
+    }
+  },
+  "PUT /v1/principals/{id}/bot-profile": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/principals/{id}/bot-profile forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/principals/{id}/bot-profile forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/principals/{id}/bot-profile forbidden"
       ]
     }
   },

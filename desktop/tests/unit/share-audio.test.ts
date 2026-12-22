@@ -18,7 +18,7 @@ import {
   registeredApplicationName,
 } from '../../main/voice/share-audio.ts';
 import { VOICE_CONTROL_CAPTURE_STOP_MS } from '../../../web/src/schema/generated.ts';
-import { ANSWER, DOC, STARTED, consent, deferred, expectNeverWholeComputerUnasked, expectStopThenWithdraw, ok, refusal, rig, settle, trace, type Rig } from './share-audio.support.ts';
+import { ANSWER, DOC, STARTED, consent, deferred, expectNeverNarrowedUnasked, expectStopThenWithdraw, ok, refusal, rig, settle, trace, type Rig } from './share-audio.support.ts';
 import { transcript } from './voice-support.ts';
 
 afterEach(() => {
@@ -132,17 +132,16 @@ describe('the order: consent, then command', () => {
     expect(currentAudio()).not.toHaveProperty('streams');
   });
 
-  it('records the consent for the person with the application scope, and only then tells the helper, with main’s own name', async () => {
+  it('records the consent for the person with the system_excluding_call scope, and only then tells the helper, with main’s own name', async () => {
     const r = rig();
     await r.live();
     expect(await r.sound?.start(DOC)).toMatchObject({ ok: true });
     expect(r.events).toEqual(['http:PUT audio', 'helper:capture on']);
-    expect(r.sends).toEqual([{ op: 'voiceShareAudio', params: { channel: 'general' }, body: { scope: 'application', publisher: 'person' }, timeoutMs: expect.any(Number) as number }]);
-    // The pick gave no title (the Wayland portal's never does): the helper is
-    // asked for the picked window's application with nothing to match, so it
-    // captures nothing and lists what plays (issue #2557).
-    expect(r.sup.wire).toEqual([{ schema: 'conch.voice_control.v5', kind: 'set_share_audio', id: expect.any(Number) as number, capturing: true, scope: 'application', application_name: 'Conch' }]);
-    expectNeverWholeComputerUnasked(r);
+    expect(r.sends).toEqual([{ op: 'voiceShareAudio', params: { channel: 'general' }, body: { scope: 'system_excluding_call', publisher: 'person' }, timeoutMs: expect.any(Number) as number }]);
+    // Nothing is remembered: the helper is asked for all apps but the call and
+    // Conch (issue #3184), with no window and no app.
+    expect(r.sup.wire).toEqual([{ schema: 'conch.voice_control.v5', kind: 'set_share_audio', id: expect.any(Number) as number, capturing: true, scope: 'system_excluding_call', application_name: 'Conch' }]);
+    expectNeverNarrowedUnasked(r);
   });
 
   it('never sends the command before the consent has answered, however slow it is', async () => {
@@ -219,7 +218,7 @@ describe('the order: consent, then command', () => {
   });
 
   it.each([
-    ['another scope', { scope: 'system_excluding_call' }],
+    ['another scope', { scope: 'application' }],
     ['the companion as publisher', { publisher: 'companion' }],
     ['no publisher (an old answer)', { publisher: undefined }],
   ])('a consent answered with %s is not the one asked for: no command, and it is withdrawn at once', async (_name, over) => {
@@ -630,7 +629,7 @@ describe('every end sends the helper’s stop, then the DELETE', () => {
     expect(trace(r, 'helper:capture on')).toEqual([]);
     expect(trace(r, 'http:DELETE audio')).toHaveLength(1);
     expect(r.sound?.view()).toEqual({ choice: 'system_excluding_call' });
-    expectNeverWholeComputerUnasked(r);
+    expectNeverNarrowedUnasked(r);
   });
 
   it('a renderer crash: at once, without waiting for the companion’s removal to finish', async () => {

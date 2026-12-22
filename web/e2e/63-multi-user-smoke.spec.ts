@@ -86,7 +86,7 @@ test.describe('@smoke @cross @voice with LiveKit', () => {
 
       // Each page's roster names the other two.
       for (const p of people) {
-        const roster = p.page.getByRole('region', { name: 'Voice' }).getByRole('list', { name: 'In voice' });
+        const roster = p.page.getByRole('region', { name: 'Voice', exact: true }).getByRole('list', { name: 'In voice' });
         for (const other of members.filter((m) => m !== p.member)) await expect(roster).toContainText(other.name, { timeout: 15_000 });
       }
 

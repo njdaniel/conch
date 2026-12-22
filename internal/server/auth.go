@@ -605,6 +605,9 @@ func (s *Server) guarded(rt route) http.Handler {
 		return s.previewNeedsAuth(inner)
 	}
 	inner = s.applyAgentPolicy(rt, inner)
+	// A profiled bot is refused before the agent decision and the class
+	// check: deny-all until SB3 (bot_profiles.go, issue #2925).
+	inner = s.applyBotPolicy(rt, inner)
 	switch {
 	case rt.pattern == "/mcp":
 		// The one inert case: /mcp admits agents only and never reads the

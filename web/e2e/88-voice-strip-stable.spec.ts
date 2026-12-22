@@ -76,7 +76,7 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
     test.setTimeout(150_000);
     if (vw === undefined) throw new Error('no voice world');
     const people: Someone[] = [];
-    const voice = (page: Page) => page.getByRole('region', { name: 'Voice' });
+    const voice = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
     const sidebar = (page: Page) => page.getByRole('navigation', { name: 'Channels' })
       .getByRole('list', { name: `In voice in #${vw?.channel ?? ''}` });
     const chip = (page: Page, name: string) => voice(page).getByRole('list', { name: / in voice$/ }).getByRole('listitem')
@@ -417,7 +417,7 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
       await joinVoice(phone, 'Join voice');
 
       const { page } = phone;
-      const roster = page.getByRole('region', { name: 'Voice' }).getByRole('list', { name: '2 in voice' });
+      const roster = page.getByRole('region', { name: 'Voice', exact: true }).getByRole('list', { name: '2 in voice' });
       const names = roster.getByRole('listitem').locator('.who');
       await expect(names).toHaveText([vw.alice.name, `Member ${String(member.id)}`], { timeout: 30_000 });
       const labels = ['Hold to talk', ...controls];
@@ -482,7 +482,7 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
       try {
         const { page } = person;
         await showView(page, 'Voice');
-        const voice = page.getByRole('region', { name: 'Voice' });
+        const voice = page.getByRole('region', { name: 'Voice', exact: true });
         const rosterNames = voice.getByRole('list', { name: / in voice$/ }).getByRole('listitem').locator('.who');
         const join = voice.getByRole('button', { name: who === 'viewer' ? 'Watch only' : 'Join voice' });
         await expect(join).toBeEnabled({ timeout: 30_000 });
@@ -547,7 +547,7 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
           await expect(rosterNames).toHaveText([me.name, ...crowdNames], { timeout: 30_000 });
         }
         if (who === 'viewer') {
-          await expect(voice.locator('.voice-phase')).toHaveText(`Connected in #${vw.channel}`, { timeout: 30_000 });
+          await expect(voice.locator('.voice-phase')).toHaveText(`Connected · #${vw.channel}`, { timeout: 30_000 });
           await expect(voice.locator('.voice-sub')).toContainText('Watching beside your voice on another device.');
         }
         await page.waitForFunction(() => ((window as unknown as { __strip: JoinSample[] }).__strip.at(-1)?.t ?? 0) >= 3_000);
@@ -584,7 +584,7 @@ type Boxes = Record<string, readonly number[] | null>;
 async function boxesOf(page: Page, labels: readonly string[]): Promise<Boxes> {
   const out: Boxes = {};
   for (const label of labels) {
-    const box = await page.getByRole('region', { name: 'Voice' }).getByRole('button', { name: label, exact: true }).boundingBox();
+    const box = await page.getByRole('region', { name: 'Voice', exact: true }).getByRole('button', { name: label, exact: true }).boundingBox();
     out[label] = box === null ? null : [box.x, box.y, box.width, box.height];
   }
   return out;
@@ -668,7 +668,7 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
       try {
         const { page } = person;
         await joinVoice(person, 'Join voice');
-        const voice = page.getByRole('region', { name: 'Voice' });
+        const voice = page.getByRole('region', { name: 'Voice', exact: true });
         const talk = voice.getByRole('button', { name: 'Hold to talk' });
         await expect(talk).toBeVisible({ timeout: 30_000 });
         const roster = voice.getByRole('list', { name: / in voice$/ });
@@ -703,7 +703,7 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
     try {
       const { page } = person;
       await joinVoice(person, 'Join voice');
-      const voice = page.getByRole('region', { name: 'Voice' });
+      const voice = page.getByRole('region', { name: 'Voice', exact: true });
       const chip = voice.getByRole('list', { name: / in voice$/ }).getByRole('listitem').first();
       const remove = chip.getByRole('button', { name: /^Remove .* from voice$/ });
       await expect(chip.locator('.state svg')).toBeVisible({ timeout: 15_000 });
@@ -755,7 +755,7 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
           await joinVoice(other, 'Join voice');
         }
         await joinVoice(person, 'Join voice');
-        const voice = page.getByRole('region', { name: 'Voice' });
+        const voice = page.getByRole('region', { name: 'Voice', exact: true });
         const roster = voice.getByRole('list', { name: / in voice$/ });
         const chips = roster.getByRole('listitem');
         await expect(chips).toHaveCount(3, { timeout: 30_000 });
@@ -804,7 +804,7 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
       const sharerName = names[2];
       if (sharer === undefined || sharerName === undefined) throw new Error('no sharer');
       await joinVoice(person, 'Join voice');
-      const voice = page.getByRole('region', { name: 'Voice' });
+      const voice = page.getByRole('region', { name: 'Voice', exact: true });
       const roster = voice.getByRole('list', { name: '4 in voice' });
       await expect(roster.getByRole('listitem').locator('.who')).toHaveText([me.name, ...names], { timeout: 30_000 });
       const name = roster.getByRole('button', { name: sharerName, exact: true });
@@ -852,7 +852,7 @@ test.describe('the roster chips', { tag: '@voice' }, () => {
         expect(await name.evaluate((el) => el.isConnected && el.nextElementSibling?.matches(':popover-open') === true), `${when}: the same name and popover`).toBe(true);
       };
       await name.evaluate((el) => { el.dataset['before'] = 'share'; });
-      const sharerVoice = sharer.page.getByRole('region', { name: 'Voice' });
+      const sharerVoice = sharer.page.getByRole('region', { name: 'Voice', exact: true });
       await sharerVoice.getByRole('button', { name: 'Share screen' }).click();
       await expect(live).toBeVisible({ timeout: 15_000 });
       await page.waitForTimeout(1_000);

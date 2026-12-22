@@ -743,6 +743,19 @@ func coreMatrixRows() []row {
 		operator("GET /v1/principals/{id}/manifest", "reads A's agent's manifest", aAgent, func(_ *world, s subject) probe {
 			return get("/v1/principals/" + id(s.id) + "/manifest")
 		}),
+		// Bot profiles (issue #2925): written and read by a holder of
+		// manage_members; the disclosure is for whoever shares a channel
+		// with the bot, so B is told what an unknown id is told.
+		operator("PUT /v1/principals/{id}/bot-profile", "makes A's agent a server bot", aAgent, func(_ *world, s subject) probe {
+			return put("/v1/principals/"+id(s.id)+"/bot-profile", schema.PutBotProfileRequestV1{Enabled: true,
+				ProviderAdapter: schema.BotAdapterOllama, ProviderEndpoint: "http://127.0.0.1:11434/",
+				ProviderLocality: schema.BotLocalitySelfHosted, Model: "m"})
+		}),
+		operator("GET /v1/principals/{id}/bot-profile", "reads A's agent's bot profile", aAgent, func(_ *world, s subject) probe {
+			return get("/v1/principals/" + id(s.id) + "/bot-profile")
+		}),
+		{route: "GET /v1/bots/{id}", what: "reads A's agent's bot disclosure", pick: aAgent, want: answer{http.StatusNotFound, "bot_not_found"},
+			probe: func(_ *world, s subject) probe { return get("/v1/bots/" + id(s.id)) }},
 		operator("POST /v1/principals/{id}/credentials", "issues a credential for an A member", aMember, func(_ *world, s subject) probe {
 			return post("/v1/principals/"+id(s.id)+"/credentials", schema.CreateCredentialRequestV1{Label: "x"})
 		}),
@@ -1029,6 +1042,8 @@ var exempt = map[string]string{
 	"/mcp": "the agents' surface, with its own bearer authentication and the manifest and membership gates; no B member is an agent, " +
 		"and a guest's credential is refused there (the guests' phase, guestrevoke.go checkMCPClosed: the one 401, the same as for a token nobody was issued; internal/server/mcp_test.go " +
 		"TestMCPRejectsInvalidCredentialsIdentically for a person's credential, TestMCPRejectsDisabledAgent, mcp_audience_test.go TestMCPAudienceAuthorizationMatrix)",
+	"GET /v1/bots/me": "answers only about the caller's own bot profile; a caller with none, as every B member, is told 404 bot_not_found " +
+		"(internal/server/bot_profiles_test.go TestBotRouteAuthzMatrix, TestBotsMe)",
 	"POST /v1/hooks/{token}": "authenticated by the hook's own URL token, which only an operator is shown " +
 		"(internal/server/hooks_test.go TestHookIngestErrors; auth_test.go TestHookIngestExemptUnderRequired)",
 }
