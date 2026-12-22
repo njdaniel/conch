@@ -114,6 +114,9 @@ func (s *Server) auditAgentDenial(ctx context.Context, principalID int64, subjec
 // failure (which callers must also treat as a denial).
 func (s *Server) agentManifest(ctx context.Context, principalID int64) (schema.AgentManifestV1, string, error) {
 	m, sponsorOK, err := s.store.AgentManifestForAct(ctx, principalID)
+	if s.afterAgentGate != nil && err == nil && sponsorOK {
+		s.afterAgentGate(principalID)
+	}
 	switch {
 	case err == nil && !sponsorOK:
 		return schema.AgentManifestV1{}, schema.AccessDeniedReasonSponsorCeiling, nil
@@ -399,6 +402,10 @@ func (g *grantedChannel) insertMessage(ctx context.Context, body string, payload
 	if errors.Is(err, store.ErrChannelAnnouncementOnly) {
 		return store.Message{}, errAnnouncementRefused
 	}
+	if g.scope.s.agentActRefusal(ctx, err, g.scope.identity.principalID, g.scope.subject, schema.CapabilityMessagesPost, g.channel.ID) != nil {
+		// Refused in the insert's own transaction (issue #3148).
+		return store.Message{}, errAgentActRefused
+	}
 	if errors.Is(err, store.ErrChannelArchived) {
 		// The store's archived guard (issue #844): said by the same tools
 		// without reaching into the store themselves.
@@ -503,6 +510,10 @@ func (g *grantedChannel) createApproval(ctx context.Context, req schema.CreateAp
 	}
 	if errors.Is(err, store.ErrChannelAnnouncementOnly) {
 		return store.Approval{}, errAnnouncementRefused
+	}
+	if g.scope.s.agentActRefusal(ctx, err, g.scope.identity.principalID, g.scope.subject, schema.CapabilityApprovalsRequest, g.channel.ID) != nil {
+		// Refused in the approval's own transaction (issue #3148).
+		return store.Approval{}, errAgentActRefused
 	}
 	return a, err
 }

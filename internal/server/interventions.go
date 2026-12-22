@@ -319,6 +319,8 @@ func (s *Server) ackIntervention(ctx context.Context, call sessionCall, iv store
 		return schema.InterventionV1{}, callInterventionMissing
 	case errors.Is(err, store.ErrInvalidTransition):
 		return schema.InterventionV1{}, refuse(http.StatusConflict, schema.ErrorCodeInvalidTransition, "the intervention cannot move from its current state to that one")
+	case errors.Is(err, store.ErrAgentMayNotAct):
+		return schema.InterventionV1{}, refuseWith(http.StatusForbidden, s.agentActRefusal(ctx, err, call.caller.ID, call.subject, schema.CapabilityRunsManage, iv.ChannelID))
 	case err != nil:
 		slog.ErrorContext(ctx, "interventions: answer failed", "principal", call.caller.ID, "intervention", iv.ID, "error", err)
 		return schema.InterventionV1{}, callInternal

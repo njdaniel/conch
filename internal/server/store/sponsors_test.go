@@ -820,3 +820,66 @@ func heldBeforeSponsors(ctx context.Context, s *Store, id int64, perm schema.Per
 	}
 	return principalHolds(p, d, perm), nil
 }
+
+// TestAgentMayActTx is the in-transaction at-use check (the security review
+// of #3148, S1): a person passes; an agent passes while its sponsor may
+// sponsor and it is enabled, and is refused with the cause otherwise. A
+// channel post by a refused agent stores nothing.
+func TestAgentMayActTx(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name    string
+		setup   []string // SQL, %[1]d the agent, %[2]d its sponsor
+		subject func(f *sponsorFixture) int64
+		want    error
+	}{
+		{"a person", nil, func(f *sponsorFixture) int64 { return f.alice.ID }, nil},
+		{"an unknown id", nil, func(*sponsorFixture) int64 { return 9999 }, nil},
+		{"an agent with an eligible sponsor", nil, func(f *sponsorFixture) int64 { return f.agent.ID }, nil},
+		{"an agent whose sponsor was demoted", []string{"UPDATE principals SET role = 'member', owner = 0 WHERE id = %[2]d"},
+			func(f *sponsorFixture) int64 { return f.agent.ID }, ErrAgentSponsorIneligible},
+		// Refused at the gate, never let through to a write (see
+		// agentMayActTx); TestNoAgentWithoutSponsor pins the gate's half.
+		{"an agent with no sponsor row", []string{"DELETE FROM agent_sponsors WHERE agent_id = %[1]d"},
+			func(f *sponsorFixture) int64 { return f.agent.ID }, nil},
+		{"a disabled agent", []string{"UPDATE principals SET disabled_at = 1 WHERE id = %[1]d"},
+			func(f *sponsorFixture) int64 { return f.agent.ID }, ErrAgentDisabled},
+		{"a disabled agent whose sponsor was lost", []string{"UPDATE principals SET disabled_at = 1 WHERE id IN (%[1]d, %[2]d)"},
+			func(f *sponsorFixture) int64 { return f.agent.ID }, ErrAgentSponsorIneligible},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newSponsorFixture(t)
+			sponsor, found, err := f.s.AgentSponsor(ctx, f.agent.ID)
+			if err != nil || !found {
+				t.Fatalf("fixture sponsor = %v, %v", found, err)
+			}
+			for _, stmt := range tt.setup {
+				if _, err := f.s.db.Exec(fmt.Sprintf(stmt, f.agent.ID, sponsor)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err = agentMayActTx(ctx, f.s.db, tt.subject(f))
+			if !errors.Is(err, tt.want) || (tt.want == nil && err != nil) {
+				t.Fatalf("agentMayActTx = %v, want %v", err, tt.want)
+			}
+			if tt.want != nil && !errors.Is(err, ErrAgentMayNotAct) {
+				t.Errorf("%v does not match ErrAgentMayNotAct", err)
+			}
+			if tt.want == nil || tt.subject(f) != f.agent.ID {
+				return
+			}
+			if _, err := f.s.AddChannelMember(ctx, "system", f.admin.ID, f.agent.ID, 0); err != nil && !errors.Is(err, ErrDuplicate) {
+				t.Logf("add member: %v", err)
+			}
+			var before, after int
+			_ = f.s.db.QueryRow("SELECT COUNT(*) FROM messages WHERE author_id = ?", f.agent.ID).Scan(&before)
+			if _, err := f.s.InsertMessage(ctx, f.admin.ID, f.agent.ID, "after the gate"); !errors.Is(err, tt.want) {
+				t.Errorf("InsertMessage = %v, want %v", err, tt.want)
+			}
+			_ = f.s.db.QueryRow("SELECT COUNT(*) FROM messages WHERE author_id = ?", f.agent.ID).Scan(&after)
+			if after != before {
+				t.Errorf("the refused post stored %d messages", after-before)
+			}
+		})
+	}
+}

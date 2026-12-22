@@ -26,11 +26,12 @@ func promote(t *testing.T, f *authFixture, p store.Principal) {
 
 func auditPrincipal(id int64) string { return fmt.Sprintf("principal:%d", id) }
 
-// newOperator makes a person who is an operator, with a credential.
-func newOperator(t *testing.T, f *authFixture, name string) (store.Principal, string) {
+// newOperator makes a person, "sponsor-op", who is an operator, with a
+// credential.
+func newOperator(t *testing.T, f *authFixture) (store.Principal, string) {
 	t.Helper()
 	ctx := context.Background()
-	p, err := f.srv.store.CreatePrincipal(ctx, store.PrincipalHuman, name)
+	p, err := f.srv.store.CreatePrincipal(ctx, store.PrincipalHuman, "sponsor-op")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +89,7 @@ func TestSponsorLossFullChain(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
 			d := newDoorFixture(t, schema.PermManageMembers)
-			sponsor, _ := newOperator(t, d.authFixture, "sponsor-op")
+			sponsor, _ := newOperator(t, d.authFixture)
 			if _, err := d.srv.store.SetAgentSponsor(ctx, "system", 0, d.agent.ID, sponsor.ID); err != nil {
 				t.Fatal(err)
 			}
@@ -236,7 +237,7 @@ func TestPutAgentSponsorRoute(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newAuthFixture(t, AuthRequired)
-			op, opTok := newOperator(t, f, "sponsor-op")
+			op, opTok := newOperator(t, f)
 			// The operator sponsors the bot, so "the sponsor itself" is one.
 			if tt.name == "an operator, the agent's sponsor" {
 				if _, err := f.srv.store.SetAgentSponsor(ctx, "system", 0, f.bot.ID, op.ID); err != nil {
@@ -287,7 +288,7 @@ func TestPutAgentSponsorRoute(t *testing.T) {
 func TestAgentRefusedAtUseWhenSponsorIneligible(t *testing.T) {
 	ctx := context.Background()
 	f := newAuthFixture(t, AuthRequired)
-	op, _ := newOperator(t, f, "sponsor-op")
+	op, _ := newOperator(t, f)
 	if _, err := f.srv.store.SetAgentSponsor(ctx, "system", 0, f.bot.ID, op.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -372,5 +373,130 @@ func TestCreateAgentSponsoredByCreator(t *testing.T) {
 		if p.ID == made.ID && (p.SponsorID == nil || *p.SponsorID != f.root.ID) {
 			t.Errorf("listed sponsor_id = %v, want %d", p.SponsorID, f.root.ID)
 		}
+	}
+}
+
+// TestAgentActRefusedInTheWriteTransaction is the security review's S1 for
+// issue #3148: the at-use check runs again inside the act's own write
+// transaction (store agentMayActTx). A hook between the agent gate
+// (agentManifestCheck) and the write loses the agent's sponsor, or disables
+// the agent itself, in that gap. Over REST and MCP nothing is stored, the
+// answer is the gate's 403, and the refusal is audited with its reason.
+func TestAgentActRefusedInTheWriteTransaction(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		front  string // "rest" or "mcp"
+		lose   func(t *testing.T, f *authFixture, sponsor store.Principal)
+		reason string
+	}{
+		{"REST, the sponsor disabled", "rest", func(t *testing.T, f *authFixture, sp store.Principal) {
+			if _, err := f.srv.store.DisablePrincipal(context.Background(), auditPrincipal(f.root.ID), sp.ID); err != nil {
+				t.Error(err)
+			}
+		}, schema.AccessDeniedReasonSponsorCeiling},
+		{"REST, the agent disabled", "rest", func(t *testing.T, f *authFixture, _ store.Principal) {
+			if _, err := f.srv.store.DisablePrincipal(context.Background(), auditPrincipal(f.root.ID), f.bot.ID); err != nil {
+				t.Error(err)
+			}
+		}, denyAgentDisabled},
+		{"MCP, the sponsor disabled", "mcp", func(t *testing.T, f *authFixture, sp store.Principal) {
+			if _, err := f.srv.store.DisablePrincipal(context.Background(), auditPrincipal(f.root.ID), sp.ID); err != nil {
+				t.Error(err)
+			}
+		}, schema.AccessDeniedReasonSponsorCeiling},
+		{"MCP, the agent disabled", "mcp", func(t *testing.T, f *authFixture, _ store.Principal) {
+			if _, err := f.srv.store.DisablePrincipal(context.Background(), auditPrincipal(f.root.ID), f.bot.ID); err != nil {
+				t.Error(err)
+			}
+		}, denyAgentDisabled},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newAuthFixture(t, AuthRequired)
+			sponsor, _ := newOperator(t, f)
+			if _, err := f.srv.store.SetAgentSponsor(ctx, "system", 0, f.bot.ID, sponsor.ID); err != nil {
+				t.Fatal(err)
+			}
+			general, err := f.srv.store.ChannelByName(ctx, "general")
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored := func() int {
+				msgs, err := f.srv.store.ListVisibleMessages(ctx, general.ID, store.ChannelWideOnly, 0, 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+				n := 0
+				for _, m := range msgs {
+					if m.AuthorID == f.bot.ID {
+						n++
+					}
+				}
+				return n
+			}
+			post := func(body string) (int, string) {
+				t.Helper()
+				if tt.front == "rest" {
+					rec := f.do(t, "POST", "/v1/channels/general/messages", f.botTok, `{"body":"`+body+`"}`)
+					if rec.Code == http.StatusCreated {
+						return rec.Code, "ok"
+					}
+					return rec.Code, rec.Body.String()
+				}
+				out, err := mcpCallOutcome(f.srv, f.botTok, "post_message", map[string]any{"channel": "general", "body": body})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return out.status, out.result()
+			}
+			// A first post counts the gate's reads of the manifest; the
+			// second loses the sponsor (or the agent) after the last of
+			// them, so only the write's own transaction is left to refuse.
+			reads := 0
+			f.srv.afterAgentGate = func(id int64) {
+				if id == f.bot.ID {
+					reads++
+				}
+			}
+			if code, res := post("counted"); res != "ok" {
+				t.Fatalf("the counting post = %d %s", code, res)
+			}
+			if reads == 0 {
+				t.Fatal("the gate read no manifest")
+			}
+			before := stored()
+			seen, fired := 0, false
+			f.srv.afterAgentGate = func(id int64) {
+				if id != f.bot.ID {
+					return
+				}
+				if seen++; seen == reads {
+					fired = true
+					tt.lose(t, f, sponsor)
+				}
+			}
+			code, res := post("in the gap")
+			if !fired {
+				t.Fatalf("the hook did not fire (%d reads, %d counted)", seen, reads)
+			}
+			if tt.front == "rest" && (code != http.StatusForbidden || !strings.Contains(res, `"forbidden"`)) {
+				t.Fatalf("post in the gap = %d %s, want 403 forbidden", code, res)
+			}
+			if tt.front == "mcp" && res != "forbidden" {
+				t.Fatalf("post_message in the gap = %s, want forbidden", res)
+			}
+			if n := stored(); n != before {
+				t.Errorf("messages by the agent = %d after, %d before: the write committed", n, before)
+			}
+			var denied bool
+			for _, e := range f.audit(t) {
+				if e.Action == "access_denied" && e.Actor == auditPrincipal(f.bot.ID) && strings.Contains(e.Detail, "reason="+tt.reason) {
+					denied = true
+				}
+			}
+			if !denied {
+				t.Errorf("no access_denied with reason=%s for the agent", tt.reason)
+			}
+		})
 	}
 }

@@ -434,6 +434,9 @@ func (s *Server) postMessageMCP(ctx context.Context, scope *agentScope, in mcpPo
 	if errors.Is(err, errAnnouncementRefused) {
 		return schema.PostMessageResponseV2{}, errChannelAnnouncementOnly
 	}
+	if errors.Is(err, errAgentActRefused) {
+		return schema.PostMessageResponseV2{}, errForbidden
+	}
 	if errors.Is(err, errArchivedRefused) {
 		return schema.PostMessageResponseV2{}, errChannelArchived
 	}
@@ -558,6 +561,9 @@ func (s *Server) requestApprovalMCP(ctx context.Context, scope *agentScope, in m
 	}
 	if errors.Is(err, errAnnouncementRefused) {
 		return schema.RequestApprovalOutput{}, errChannelAnnouncementOnly
+	}
+	if errors.Is(err, errAgentActRefused) {
+		return schema.RequestApprovalOutput{}, errForbidden
 	}
 	if err != nil {
 		slog.ErrorContext(ctx, "mcp: create approval failed", "error", err)

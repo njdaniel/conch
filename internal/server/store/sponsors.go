@@ -49,7 +49,73 @@ var (
 	// sponsor was lost, by an actor that is not an owner now. Only an owner
 	// enables such an agent, after reassigning it if needed.
 	ErrSponsorPauseOwnerOnly = errors.New("store: only an owner enables an agent paused for its sponsor")
+	// ErrAgentMayNotAct: a write an agent made was refused inside its own
+	// transaction (agentMayActTx), because the agent may not act now. Its
+	// two causes, ErrAgentSponsorIneligible and ErrAgentDisabled, each match
+	// it with errors.Is. Nothing was written.
+	ErrAgentMayNotAct = errors.New("store: the agent may not act now")
+	// ErrAgentSponsorIneligible: the agent's sponsor may not sponsor it now
+	// (audited by the server as access_denied reason=sponsor_ceiling).
+	ErrAgentSponsorIneligible = fmt.Errorf("%w: its sponsor may not sponsor it", ErrAgentMayNotAct)
+	// ErrAgentDisabled: the agent was disabled (a pause among them) after
+	// the server's gate let the request through.
+	ErrAgentDisabled = fmt.Errorf("%w: it is disabled", ErrAgentMayNotAct)
 )
+
+// agentMayActTx is the at-use check inside the act's own transaction
+// (ADR-010 amendment item 1, "read at use, in the act's transaction"; the
+// security review of #3148, S1): when principalID is an agent, its sponsor
+// must be eligible now and the agent itself enabled, or the write is
+// refused with ErrAgentSponsorIneligible or ErrAgentDisabled. The server's
+// gate (AgentManifestForAct) reads the same before the transaction; this
+// closes the gap between that read and the write, so a request let through a
+// moment before a sponsor's loss, or before the agent's own disable, stores
+// nothing. A person, and an id with no principal (left to the caller or the
+// foreign key), passes.
+//
+// It refuses an agent with no sponsor row only through the gate (see the
+// body). It is called by every write transaction an agent's act reaches:
+// channelPostingTx (channel-wide and scoped messages and replies, approval
+// requests, uploads and their attaching, edits of its own message, run
+// creation, intervention acknowledgements), and the reaction, own-removal,
+// run-state, run-activity, session-create and heartbeat writes.
+func agentMayActTx(ctx context.Context, tx execer, principalID int64) error {
+	var kind string
+	var disabled sql.NullInt64
+	switch err := tx.QueryRowContext(ctx, "SELECT kind, disabled_at FROM principals WHERE id = ?", principalID).Scan(&kind, &disabled); {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("store: read principal %d for an agent act: %w", principalID, err)
+	}
+	if kind != string(PrincipalAgent) {
+		return nil
+	}
+	// The sponsor first: a sponsor's loss pauses (disables) its agents in
+	// the same transaction, and the refusal then names the cause. An agent
+	// with no sponsor row (made with no owner to sponsor it, rule 3) is not
+	// refused here: it never passes the gate (AgentManifestForAct reads no
+	// row as ineligible), and a row is never removed, so it cannot have
+	// passed a gate that this transaction then contradicts. Every agent
+	// that did pass has a row, and its sponsor is read again here.
+	sponsor, _, found, err := agentSponsorTx(ctx, tx, principalID)
+	if err != nil {
+		return err
+	}
+	if found {
+		ok, err := sponsorEligibleTx(ctx, tx, sponsor)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrAgentSponsorIneligible
+		}
+	}
+	if disabled.Valid {
+		return ErrAgentDisabled
+	}
+	return nil
+}
 
 // Causes of a sponsor loss, the cause= of an agent_paused_sponsor_lost row.
 const (

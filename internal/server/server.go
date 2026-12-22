@@ -310,6 +310,12 @@ type Server struct {
 	// own membership and right checks and the deciding transaction, so a test
 	// can land a revoke in that gap (issue #453). Nil in conchd.
 	beforeDecide func()
+	// afterAgentGate, when a test sets it, runs after each read of an
+	// agent's manifest for an act (agentManifest) that found the sponsor
+	// eligible, before the act's write, so a test can lose the agent's
+	// sponsor, or disable the agent, in that gap (issue #3148, the security
+	// review's S1). Nil in conchd.
+	afterAgentGate func(principalID int64)
 	// afterPermissionsCommit, when a test sets it, runs after a write of
 	// the permissions document committed and before it is answered, so a
 	// test can cancel the request there. Nil in conchd.

@@ -103,3 +103,43 @@ func (s *Server) agentsPaused(ids []int64) {
 		s.directoryPrincipalChanged(ctx, id, nil)
 	}
 }
+
+// denyAgentDisabled is the access_denied reason of a write refused in its
+// transaction because the agent was disabled after the gate let it through
+// (store.ErrAgentDisabled). A sponsor's loss pauses its agents by disabling
+// them, so this is the reason a write racing that pause is told.
+const denyAgentDisabled = "agent_disabled"
+
+// agentActRefusal answers a write the store refused inside its own
+// transaction because the agent may not act now (store.ErrAgentMayNotAct,
+// agentMayActTx; issue #3148 and its security review, S1). The refusal is
+// audited as access_denied under subject (reason=sponsor_ceiling, or
+// agent_disabled) and answered as the gate answers: 403 forbidden, nothing
+// stored. It returns nil for any other error, which the caller maps as
+// before.
+func (s *Server) agentActRefusal(ctx context.Context, err error, principalID int64, subject string, capability schema.Capability, channelID int64) *schema.Error {
+	if !errors.Is(err, store.ErrAgentMayNotAct) {
+		return nil
+	}
+	reason := schema.AccessDeniedReasonSponsorCeiling
+	if errors.Is(err, store.ErrAgentDisabled) {
+		reason = denyAgentDisabled
+	}
+	if subject == "" {
+		subject = "<unmatched>"
+	}
+	s.auditAgentDenial(ctx, principalID, subject, capability, channelID, reason)
+	return errForbidden
+}
+
+// writeAgentActRefusal is agentActRefusal for a REST handler: it writes the
+// 403 and reports true when err was that refusal. The subject is the route
+// pattern.
+func (s *Server) writeAgentActRefusal(w http.ResponseWriter, r *http.Request, err error, principalID int64, capability schema.Capability, channelID int64) bool {
+	serr := s.agentActRefusal(r.Context(), err, principalID, routeSubject(r), capability, channelID)
+	if serr == nil {
+		return false
+	}
+	writeError(w, http.StatusForbidden, serr.Code, serr.Message)
+	return true
+}

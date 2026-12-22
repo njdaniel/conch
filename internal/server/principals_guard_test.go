@@ -256,6 +256,7 @@ var principalReads = []principalRead{
 	{"store/sponsors.go", "agentSponsorEligibleTx", 1, readOwnOrInternal},
 	{"store/sponsors.go", "backfillAgentSponsors", 1, readOwnOrInternal},
 	{"store/sponsors.go", "pauseAgentsOfLostSponsorTx", 2, readOperatorOrMaker},
+	{"store/sponsors.go", "agentMayActTx", 1, readOwnOrInternal},
 	{"store/runs.go", "principalUsableInChannelTx", 1, readGated},
 	{"store/sessions.go", "Store.CreateSession", 1, readOwnOrInternal},
 	{"store/sessions.go", "Store.ListChannelSessions", 1, readGated},
