@@ -83,6 +83,14 @@ func (c *Cell) JobsRunning() bool { c.jobsMu.Lock(); defer c.jobsMu.Unlock(); re
 
 // OpenCell opens (creating if necessary) the cell rooted at dir.
 func OpenCell(ctx context.Context, id, slug, dir string) (*Cell, error) {
+	return OpenCellConfig(ctx, id, slug, dir, nil)
+}
+
+// OpenCellConfig is OpenCell with a hook that may change the cell's
+// server.Config before the server is built. The benchmark harness
+// (e2e/bench, issue #3206) uses it to give every cell the same LiveKit and
+// upload settings a standalone conchd gets; tweak nil is OpenCell.
+func OpenCellConfig(ctx context.Context, id, slug, dir string, tweak func(*server.Config)) (*Cell, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("cells: cell dir: %w", err)
 	}
@@ -101,14 +109,18 @@ func OpenCell(ctx context.Context, id, slug, dir string) (*Cell, error) {
 		_ = st.Close()
 		return nil, fmt.Errorf("cells: cell side schema: %w", err)
 	}
-	srv := server.New(server.Config{
+	cfg := server.Config{
 		AuthMode:       server.AuthRequired,
 		DataDir:        dir,
 		Listen:         "127.0.0.1:0",
 		Version:        "spike",
 		ServerName:     slug,
 		MaxUploadBytes: 1 << 20,
-	}, st)
+	}
+	if tweak != nil {
+		tweak(&cfg)
+	}
+	srv := server.New(cfg, st)
 	return &Cell{ID: id, Slug: slug, Dir: dir, Store: st, side: side, srv: srv}, nil
 }
 
@@ -119,6 +131,13 @@ func (c *Cell) Close() error {
 
 // Handler is the cell's unmodified HTTP handler.
 func (c *Cell) Handler() http.Handler { return c.srv.Handler() }
+
+// Serve runs the cell's server until ctx ends: its real background jobs
+// (sweepers, approval timers, the voice poller when voice is configured)
+// and a listener on Config.Listen that nothing uses, since requests reach
+// the cell through Handler. The spike's tests never call it; the benchmark
+// harness does, so a cell costs what a standalone conchd's jobs cost.
+func (c *Cell) Serve(ctx context.Context) error { return c.srv.Serve(ctx) }
 
 // SetLinkRef writes the cell's half of a pairwise link.
 func (c *Cell) SetLinkRef(ctx context.Context, principalID int64, ref []byte) error {

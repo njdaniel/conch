@@ -477,3 +477,96 @@ restore. In production that is roughly a P3 identity-store package plus the repa
   - not modelled: per-cell approval-deadline pausing on suspend, hook redemption through
     `/v1/instance/hooks/{token}`, and break-glass's "expiry revokes anything it created"
     beyond its own principal.
+
+## 10. Benchmarks (#3206): the harness, and how to run it on the VM
+
+**Results: pending, VM run.** Only the approved environment's numbers count: a local VM on
+Nick's PC sized like the production droplet (decided 2026-12-22 on #3206), never the
+production droplet. The VM shares the host's disk and CPU, so its numbers are rougher than a
+dedicated machine's, and the results say so.
+
+### 10.1 What the harness is
+
+- `e2e/bench` (the `bench` command): a workload generator. It starts the servers, seeds every
+  community through the public API, drives the load open-loop, samples each server process
+  once a second from `/proc` and writes one JSON result per run and a markdown summary.
+  - **Setup A:** N `conchd serve` processes, each with its own data directory and an operator
+    from `bootstrap-operator`.
+  - **Setup C:** `e2e/bench/cellsd`, one process with N spike cells behind `cells.Router` on
+    one listener. Each cell runs its server's real background jobs (`Cell.Serve`, the one hook
+    added to `internal/cells`, with `OpenCellConfig` for the LiveKit and upload settings).
+    Communities are served at `/c/<slug>/`.
+- **The load mix** is the same for both setups, per community (`e2e/bench/mix.go`; the
+  §8.3 figures where the plan gives them):
+  - 20 members, each with a session and an open `/v2/ws` socket;
+  - 3 posters at one message every 5 s, with post-to-ack latency and post-to-fan-out latency
+    on every other member's socket;
+  - a history page read per member every 60 s, and a session heartbeat (the client's
+    refresh) per member every 30 s;
+  - a sign-in every 30 s: sign in, then the new credential's first request (in C, the one that
+    mints the shadow), then sign out;
+  - an approval every 60 s (a member raises it, the operator decides);
+  - a `whoami` every 10 s (B-10's per-request overhead);
+  - **mixed** adds voice joins in two communities (5 participants, each asking for a session
+    every 60 s; needs `--voice`, which starts the pinned LiveKit from `e2e/internal/lkit`);
+  - **noisy** (B-3) adds a flood in `c00`: 100 posts/s and 5 sign-ins/s.
+- **Recorded:** p50, p95 and p99 per operation, overall and per community; errors; 429s kept
+  apart as "rate limited" (a quota working, not a failure); time to the first failure
+  (any error, a socket ending, a server process exiting, or the driver reaching its in-flight
+  cap); RSS (max, average) and CPU (average, busiest second) per process and in total;
+  fan-out delivery (expected against received).
+- **Limits:** the servers run in a systemd user slice with the droplet's box limits
+  (`CPUQuota=200%`, `MemoryMax=4G`, no swap), and optionally per-process unit limits on each
+  server's own scope (B-11's staging class: `CPUQuota=50%`, `MemoryMax=512M`). The slice is
+  removed at the end of each run.
+
+### 10.2 Running it on the VM
+
+1. Create the VM with **2 vCPUs and 4 GB** (the droplet's size, §8.2), the droplet's OS image,
+   Go from `go.mod`, and a systemd user session with the cpu and memory controllers delegated
+   (`cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers`
+   lists `cpu memory`). Docker only if voice is driven.
+2. Check out `spike/multi-community-p1` and run the unit tests:
+   `go test ./e2e/bench/... ./internal/cells/...`.
+3. Prove the harness on the VM: `go run ./e2e/bench smoke --out /tmp/bench-smoke`.
+4. Run the matrix: `e2e/bench/run.sh --out bench-results/vm-$(date +%F)`
+   (`--voice` to drive voice joins, `--only b1,b3,b10,b11` to choose, `--duration 10m` by
+   default). It builds conchd, cellsd and bench, records the environment (commit, kernel,
+   CPU, memory, disk, OS, `GOMAXPROCS`, `GOMEMLIMIT`, SQLite pragmas) in every result, and
+   runs:
+   - **B-1:** idle, N = 1, 2, 6, 10, A and C;
+   - **B-10:** chat at N = 1, A (the single-mode baseline) against C, then C at N = 10 under
+     mixed;
+   - **B-3:** noisy, N = 10, A and C;
+   - **B-11:** idle and mixed at N = 10: A production class (no unit limits), A staging class
+     (512M, 50% per conchd), C free and C under one `MemoryMax` (`C_MEMMAX`, 3G by default).
+5. Compare against the §8.5 margins: C's per-community p95 fan-out within 25 % or 50 ms
+   (whichever is larger) of A's (B-3); C's `whoami` p95 at most 2 ms above A's at N = 1
+   (B-10). `summary.md` holds the tables; the JSON holds the per-community numbers.
+
+### 10.3 What the harness does not do yet
+
+- **C's sign-in is a stand-in.** The spike has no instance sign-in, so cellsd adds one
+  (`/bench/instance/sign-in`). It does what conchd's member sign-in does: a per-name success
+  limit, Argon2id at production parameters in one pool of two, and one credential write (to
+  `instance.db`). Its password hash is held in memory, not read from a table.
+- **C's sign-out is the spike's** `DELETE /v1/instance/me/sessions/current`, which runs the
+  repair fan-out over every cell. That fan-out is a real cost of the spike as built. A
+  measured gap in sign-out may be the spike's shortcut and not something C has to have.
+- **Not driven:** uploads, reactions, read marks, screen share, LiveKit media (only conchd's
+  voice session issue is driven), and B-11's "LiveKit in one cgroup with conchd or apart"
+  (LiveKit runs in Docker's cgroup).
+- **Voice was not run** in the smoke check: no LiveKit on the development machine. The
+  `--voice` path is unverified.
+- Setup A's servers serve the embedded web client; C's cells serve none.
+
+### 10.4 Smoke check (development machine): not results
+
+This shows the harness works. It is **not a benchmark result**: the machine is shared and
+loaded (16 CPUs, load average about 8). The run used both setups, 2 communities, 5 members,
+2 posters, the chat rates doubled, 30 s each, under the box limits of 200 % CPU and 4G.
+
+| Run | RSS max (MiB) | CPU avg (%) | Errors | post p95 (ms) | fan-out p95 (ms) | sign-in p50 (ms) | fan-out delivered |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| smoke-A | 376.3 | 2.4 | 0 | 3.6 | 2.9 | 123.4 | 192 / 192 |
+| smoke-C | 300.4 | 2.3 | 0 | 2.3 | 3.0 | 103.7 | 192 / 192 |
