@@ -1065,6 +1065,11 @@ func removeChannelMemberTx(ctx context.Context, tx execer, actor string, channel
 	if err := appendAuditEventTx(ctx, tx, actor, AuditMemberRemoved, channelSubject(channelID), memberDetail(principalID), now); err != nil {
 		return false, err
 	}
+	// A bot's checkpoint goes with its membership (issue #2926,
+	// server-chatbots.md §2.4): a re-add bootstraps fresh at the tail.
+	if err := deleteBotCursorTx(ctx, tx, channelID, principalID); err != nil {
+		return false, err
+	}
 	// A net member must be a channel member (ADR-005), so the net seats go
 	// in the same transaction.
 	return true, removeNetMembershipsTx(ctx, tx, actor, channelID, principalID, now)

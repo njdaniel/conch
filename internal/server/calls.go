@@ -32,6 +32,10 @@ type sessionCall struct {
 	subject string
 	// actor is the audit actor of what the call changes.
 	actor string
+	// bot is true for a profiled bot on an entry point its disposition opens
+	// (bot_contract.go): its runs are bound to their triggers and it is shown
+	// only cancels.
+	bot bool
 }
 
 // restCall is the sessionCall of a REST request whose caller and credential
@@ -43,7 +47,14 @@ func restCall(r *http.Request, caller store.Principal, credentialID int64) sessi
 		reader:       readerFor(r, apiV2),
 		subject:      agentSubjectFor(r, caller),
 		actor:        auditActor(r.Context()),
+		bot:          isBotCaller(r.Context()),
 	}
+}
+
+// isBotCaller reports whether the request is a profiled bot's.
+func isBotCaller(ctx context.Context) bool {
+	_, ok := botCallerFrom(ctx)
+	return ok
 }
 
 // sessionCall is the sessionCall of this MCP tool call. MCP authenticates
@@ -66,6 +77,7 @@ func (a *agentScope) sessionCall(ctx context.Context) (sessionCall, *schema.Erro
 		reader:       a.reader(),
 		subject:      a.subject,
 		actor:        fmt.Sprintf("principal:%d", caller.ID),
+		bot:          a.bot,
 	}, nil
 }
 

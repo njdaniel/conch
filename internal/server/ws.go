@@ -158,8 +158,17 @@ func (s *Server) handleWSVersion(w http.ResponseWriter, r *http.Request, version
 	// ?after= is v2 only: v0 and v1 cannot express an audience, so a replay
 	// there could not be told apart from a leak. It is checked here, before
 	// anything is subscribed or upgraded, so a bad value is a plain 400.
+	// A profiled bot (applyBotPolicy admitted it to /v2/ws only) resumes
+	// from the cursor the server holds and never names an after (issue
+	// #2926, server-chatbots.md §2.4).
+	botCaller := version == apiV2 && isBotCaller(ctx)
+	if botCaller {
+		if caller, ok := callerFrom(ctx); ok && s.botStreamRefused(w, r, caller.ID) {
+			return
+		}
+	}
 	var replay *wsReplay
-	if version == apiV2 && r.URL.Query().Has("after") {
+	if version == apiV2 && !botCaller && r.URL.Query().Has("after") {
 		raw := r.URL.Query().Get("after")
 		if raw == "" {
 			// nonNegativeQueryInt64 reads an empty value as its default, which
@@ -234,8 +243,9 @@ func (s *Server) handleWSVersion(w http.ResponseWriter, r *http.Request, version
 	// profile attached or disabled after the route's check but before this
 	// subscription registered would have run dropBotSubscriptions past it.
 	// Checked now, after subscribing, either the drop closes the socket or
-	// this refuses it. Until SB3 every socket kind refuses a profiled bot.
-	if s.botSocketRefused(w, r, principalID) {
+	// this refuses it. Only /v2/ws admits a profiled bot, as applyBotPolicy
+	// admitted it, and then streams through the frame gate (issue #2926).
+	if s.botSocketRefused(w, r, principalID, botCaller) {
 		return
 	}
 	member, err := s.callerIsMember(r, channel.ID)
@@ -253,6 +263,13 @@ func (s *Server) handleWSVersion(w http.ResponseWriter, r *http.Request, version
 	// manifest must allow that here (issue #79).
 	if !s.agentCallerAllowed(w, r, schema.CapabilityMessagesRead, channel.ID, schema.ChannelPermissionRead) {
 		return
+	}
+	var bot *botStream
+	if botCaller {
+		var ok bool
+		if bot, ok = s.botStreamAdmit(w, r, sub2, principalID, channel.ID); !ok {
+			return
+		}
 	}
 	gate := historyGate{r: r, version: version, channelID: channel.ID}
 	if principalID > 0 {
@@ -280,11 +297,14 @@ func (s *Server) handleWSVersion(w http.ResponseWriter, r *http.Request, version
 	// /v2/ws sends heartbeat frames, and only to a client that asked: the
 	// others' readers take every frame for a message.
 	ctx = s.keepAlive(ctx, conn, version == apiV2 && r.URL.Query().Get(schema.HeartbeatQueryParam) == "1")
-	switch version {
-	case apiV2:
+	switch {
+	case bot != nil:
+		bot.run(ctx, conn, credID, recheck)
+		return
+	case version == apiV2:
 		s.streamWSV2(ctx, conn, sub2, replay, gate, principalID, credID, recheck)
 		return
-	case apiV1:
+	case version == apiV1:
 		s.streamWSV1(ctx, conn, sub1, gate, principalID, credID, recheck)
 		return
 	}

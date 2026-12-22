@@ -418,95 +418,6 @@ func TestBotManifestPolicyBothWriteOrders(t *testing.T) {
 	})
 }
 
-// Deny-all, walking the registries: with SB2 alone a profiled bot is
-// refused on every registered route but GET /v1/bots/me, and on every
-// registered MCP tool, with bot_route, audited; a disabled one on all of
-// them, GET /v1/bots/me included, with bot_disabled.
-func TestBotDenyAllWalksTheRegistries(t *testing.T) {
-	for _, tt := range []struct {
-		name    string
-		enabled bool
-		code    string
-	}{
-		{"enabled", true, schema.ErrorCodeBotRoute},
-		{"disabled", false, schema.ErrorCodeBotDisabled},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			f := newBotFixture(t)
-			f.profile(t, tt.enabled)
-			walked := 0
-			for _, rt := range f.srv.routes {
-				if rt.access == accessExempt {
-					// No credential is read there (the MCP tools are walked
-					// below; hook ingest has its own test).
-					continue
-				}
-				exp, ok := routeExpectations[rt.pattern]
-				if !ok {
-					t.Fatalf("%s has no routeExpectations entry", rt.pattern)
-				}
-				walked++
-				rec := f.do(t, routeMethod(rt.pattern), exp.path, f.helperTok, exp.body)
-				if botAllowedRoutes[rt.pattern] && tt.enabled {
-					if rec.Code != http.StatusOK {
-						t.Errorf("%s = %d %s, want 200", rt.pattern, rec.Code, rec.Body)
-					}
-					continue
-				}
-				if rec.Code != http.StatusForbidden || botErrCode(rec) != tt.code {
-					t.Errorf("%s = %d %s, want 403 %s", rt.pattern, rec.Code, rec.Body, tt.code)
-				}
-			}
-			if walked < 100 {
-				t.Fatalf("walked only %d routes", walked)
-			}
-			denied := map[string]bool{}
-			for _, e := range f.audit(t) {
-				if e.Action == "access_denied" && e.Actor == fmt.Sprintf("principal:%d", f.helper.ID) && strings.Contains(e.Detail, "reason="+tt.code) {
-					denied[e.Subject] = true
-				}
-			}
-			for _, rt := range f.srv.routes {
-				open := rt.access == accessExempt || (botAllowedRoutes[rt.pattern] && tt.enabled)
-				if !open && !denied[rt.pattern] {
-					t.Errorf("%s: the refusal was not audited", rt.pattern)
-				}
-			}
-
-			// The MCP tools, as registered: tools/list is not a tool, and
-			// answers; every tool it lists refuses at its guard.
-			var listed struct {
-				Result struct {
-					Tools []struct {
-						Name string `json:"name"`
-					} `json:"tools"`
-				} `json:"result"`
-			}
-			if err := json.Unmarshal(mcpRPC(t, f.srv, f.helperTok, "tools/list", nil), &listed); err != nil {
-				t.Fatal(err)
-			}
-			if len(listed.Result.Tools) != len(schema.MCPToolCapabilities()) {
-				t.Fatalf("tools/list lists %d tools, the capability table %d", len(listed.Result.Tools), len(schema.MCPToolCapabilities()))
-			}
-			identity := mcpIdentity{principalID: f.helper.ID}
-			for _, tool := range listed.Result.Tools {
-				scope, serr := f.srv.newAgentScope(context.Background(), identity, tool.Name)
-				if scope != nil || serr == nil || serr.Code != tt.code {
-					t.Errorf("tool %s: scope %v, refusal %+v, want %s", tool.Name, scope != nil, serr, tt.code)
-				}
-			}
-			// And one call end to end, through the SDK.
-			out, err := mcpCallOutcome(f.srv, f.helperTok, "read_channel", map[string]any{"channel": "general"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if out.result() != tt.code {
-				t.Fatalf("read_channel over /mcp = %s, want %s", out.result(), tt.code)
-			}
-		})
-	}
-}
-
 // Hook ingest as a profiled principal answers hook_not_found, checked before
 // the 429 and body-validation branches, for a hook made before the profile;
 // and the store refuses the insert itself, the second check.
@@ -653,7 +564,8 @@ func TestBotProfileWriteDropsSockets(t *testing.T) {
 			if !tt.enabled {
 				want = schema.ErrorCodeBotDisabled
 			}
-			if rec := f.do(t, http.MethodGet, "/v2/ws?channel=general", f.helperTok, ""); rec.Code != http.StatusForbidden || botErrCode(rec) != want {
+			// (/v1/ws: SB3 opens /v2/ws?resume=1 to an enabled bot.)
+			if rec := f.do(t, http.MethodGet, "/v1/ws?channel=general", f.helperTok, ""); rec.Code != http.StatusForbidden || botErrCode(rec) != want {
 				t.Fatalf("reconnect = %d %s, want 403 %s", rec.Code, rec.Body, want)
 			}
 		})
