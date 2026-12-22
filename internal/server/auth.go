@@ -601,12 +601,18 @@ func (s *Server) guard(rt route) http.Handler {
 // to decide on.
 func (s *Server) guarded(rt route) http.Handler {
 	inner := s.guard(rt)
+	// A route that changes an input of the bot frame gate runs inside the
+	// bot gate generation, around everything it decides and writes
+	// (botGateInputRoutes, issue #2926), in every auth mode.
+	if in, ok := botGateInputRoutes[rt.pattern]; ok {
+		inner = s.botGateInputStep(in, inner)
+	}
 	if !s.cfg.authRequired() {
 		return s.previewNeedsAuth(inner)
 	}
 	inner = s.applyAgentPolicy(rt, inner)
-	// A profiled bot is refused before the agent decision and the class
-	// check: deny-all until SB3 (bot_profiles.go, issue #2925).
+	// A profiled bot meets its disposition before the agent decision and the
+	// class check (botRouteDispositions, bot_contract.go, issue #2926).
 	inner = s.applyBotPolicy(rt, inner)
 	switch {
 	case rt.pattern == "/mcp":

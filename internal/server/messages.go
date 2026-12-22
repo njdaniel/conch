@@ -172,7 +172,9 @@ func (s *Server) storeAndBroadcastMessage(
 	if errors.Is(err, store.ErrHookBotProfiled) {
 		// The second check of a hook posting as a profiled bot, in the
 		// insert transaction (issue #2925): nothing was stored, and the
-		// sender is told what an unknown token is told.
+		// sender is told what an unknown token is told. Audited as the first
+		// check is (issue #2926, TM T13).
+		s.auditAgentDenial(ctx, authorID, r.Pattern, schema.CapabilityMessagesPost, channel.ID, schema.ErrorCodeBotRoute)
 		writeError(w, http.StatusNotFound, "hook_not_found", "hook not found")
 		return store.Message{}, false
 	}
@@ -521,6 +523,16 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 func (s *Server) handlePostMessageV2(w http.ResponseWriter, r *http.Request) {
 	var req schema.PostMessageRequestV2
 	if !s.decodePostRequest(w, r, &req) {
+		return
+	}
+	// A profiled bot's post is bound to its trigger (bot_contract.go, issue
+	// #2926), and only a bot's names one.
+	if isBotCaller(r.Context()) {
+		s.handleBotPostV2(w, r, req)
+		return
+	}
+	if req.InReplyTo != 0 || req.BotRevision != 0 {
+		writeCallError(w, errBotUnbound)
 		return
 	}
 	if req.ThreadRootID != 0 && req.Audience != nil {
