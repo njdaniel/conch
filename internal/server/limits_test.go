@@ -49,6 +49,9 @@ func TestLimitReadsGoThroughTheirFunction(t *testing.T) {
 		{ident: "DefaultChannelsPerDay", selector: true},
 		{ident: "DefaultPersonalInviteAllowance", selector: true},
 		{ident: "MemberLinksPerHour", selector: true, allowed: []string{"limits.go memberLinksPerHour"}},
+		// The lifetime channel cap (#3157): its flag, its default.
+		{ident: "ChannelsPerMember", selector: true, allowed: []string{"limits.go limitCeilings"}},
+		{ident: "DefaultChannelsPerMember", selector: true},
 	}
 	storeRules := []rule{
 		{ident: "DefaultPersonalInviteAllowance", allowed: []string{"limits.go *"}},
@@ -57,6 +60,8 @@ func TestLimitReadsGoThroughTheirFunction(t *testing.T) {
 		{ident: "limitCompiled", allowed: []string{"limits.go *"}},
 		{ident: "storedLimitTx", allowed: []string{"limits.go *"}},
 		{ident: "effectiveLimitTx", allowed: []string{"limits.go *"}},
+		{ident: "DefaultChannelsPerMember", allowed: []string{"limits.go *"}},
+		{ident: "channelCapNoCapTx", allowed: []string{"limits.go *"}},
 	}
 	check := func(dir string, rules []rule, sqlTable bool) {
 		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
@@ -93,6 +98,12 @@ func TestLimitReadsGoThroughTheirFunction(t *testing.T) {
 						if sqlTable && base != "limits.go" && n.Kind == token.STRING && strings.Contains(n.Value, "permission_limits") &&
 							n.Value != `"permission_limits"` { // the migration's name (store.go)
 							t.Errorf("%s: names permission_limits outside store/limits.go", fset.Position(n.Pos()))
+						}
+						// D-B6-1's record is read in limits.go and written
+						// by its migration alone.
+						if sqlTable && base != "limits.go" && base != "channel_cap_migration.go" && n.Kind == token.STRING &&
+							strings.Contains(n.Value, "permission_limit_no_cap") {
+							t.Errorf("%s: names permission_limit_no_cap outside store/limits.go and its migration", fset.Position(n.Pos()))
 						}
 						return true
 					default:
@@ -187,6 +198,9 @@ func limitClear(l schema.PermissionLimit) schema.PermissionLimitChangeV1 {
 	return schema.PermissionLimitChangeV1{Limit: l, Clear: true}
 }
 
+// limitIs reports whether a block field is present and n.
+func limitIs(p *int64, n int64) bool { return p != nil && *p == n }
+
 func limitOf(t *testing.T, doc schema.PermissionsResponseV1, l schema.PermissionLimit) schema.PermissionLimitV1 {
 	t.Helper()
 	for _, v := range doc.Limits {
@@ -233,9 +247,15 @@ func TestPermissionsLimitsDocument(t *testing.T) {
 		{schema.LimitChannelsPerDay, store.DefaultChannelsPerDay},
 	} {
 		v := limitOf(t, doc, tt.limit)
-		if v.Value != nil || v.Default != tt.want || v.Effective != tt.want || v.Ceiling == nil || *v.Ceiling != tt.want {
+		if v.Value != nil || !limitIs(v.Default, tt.want) || !limitIs(v.Effective, tt.want) || !limitIs(v.Ceiling, tt.want) {
 			t.Errorf("%s = %+v, want no value, and %d as default, effective and ceiling", tt.limit, v, tt.want)
 		}
+	}
+	// The lifetime channel cap (#3157) on this new database: its default of
+	// 10, and no ceiling, as the host sets no flag.
+	if v := limitOf(t, doc, schema.LimitChannelsPerMember); v.Value != nil || !limitIs(v.Default, store.DefaultChannelsPerMember) ||
+		!limitIs(v.Effective, store.DefaultChannelsPerMember) || v.Ceiling != nil {
+		t.Errorf("channels_per_member = %+v, want the default 10 and no ceiling", v)
 	}
 	// An older client reads the same document and never sees the block:
 	// every field it knew is as it was.
@@ -257,7 +277,7 @@ func TestPermissionsLimitsWrite(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("lower = %d %+v", code, e)
 	}
-	if v := limitOf(t, doc, schema.LimitMemberLinkAllowance); v.Value == nil || *v.Value != 1 || v.Effective != 1 {
+	if v := limitOf(t, doc, schema.LimitMemberLinkAllowance); !limitIs(v.Value, 1) || !limitIs(v.Effective, 1) {
 		t.Errorf("after lowering, %+v", v)
 	}
 	if n, status, c := f.aliceLinks(t, 4); n != 1 || status != http.StatusForbidden || c != schema.ErrorCodeInviteAllowanceExceeded {
@@ -278,7 +298,7 @@ func TestPermissionsLimitsWrite(t *testing.T) {
 		t.Errorf("at the ceiling = %d %+v", code, e)
 	}
 	code, _, doc = f.putLimits(t, f.rootTok, limitClear(schema.LimitMemberLinkAllowance))
-	if v := limitOf(t, doc, schema.LimitMemberLinkAllowance); code != http.StatusOK || v.Value != nil || v.Effective != 3 || doc.Revision != before+2 {
+	if v := limitOf(t, doc, schema.LimitMemberLinkAllowance); code != http.StatusOK || v.Value != nil || !limitIs(v.Effective, 3) || doc.Revision != before+2 {
 		t.Errorf("clear = %d %+v at revision %d, want the default at %d", code, v, doc.Revision, before+2)
 	}
 	// A member may not write the document.
@@ -386,7 +406,7 @@ func TestAdminSetPermissionsLimitsFullChain(t *testing.T) {
 	if rec.Code != http.StatusOK || result.Status != schema.AdminActionRan || json.Unmarshal(result.Result, &doc) != nil {
 		t.Fatalf("get_permissions = %d %+v", rec.Code, result)
 	}
-	if v := limitOf(t, doc, schema.LimitChannelsPerDay); v.Effective != store.DefaultChannelsPerDay {
+	if v := limitOf(t, doc, schema.LimitChannelsPerDay); !limitIs(v.Effective, store.DefaultChannelsPerDay) {
 		t.Fatalf("the door's block = %+v", v)
 	}
 

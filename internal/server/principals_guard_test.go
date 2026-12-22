@@ -239,6 +239,9 @@ var principalReads = []principalRead{
 	// served to anyone: via is shown only through the member list's gate.
 	{"store/membership_via.go", "ordinaryManagerTx", 1, readOwnOrInternal},
 	{"store/membership_via.go", "backfillMembershipVia", 1, readOwnOrInternal},
+	// #3157: the lifetime channel cap's migration likewise asks only
+	// whether any principal exists.
+	{"store/channel_cap_migration.go", "recordChannelCapNoCap", 1, readOwnOrInternal},
 	{"store/passwords.go", "Store.PasswordSubject", 1, readOwnOrInternal},
 	{"store/passwords.go", "bumpAuthGenerationTx", 1, readOwnOrInternal},
 	{"store/passwords.go", "callerCredentialTx", 1, readOwnOrInternal},

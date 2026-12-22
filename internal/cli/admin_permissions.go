@@ -109,8 +109,9 @@ func writePermissions(w interface{ Write([]byte) (int, error) }, doc schema.Perm
 
 // writeLimits prints the limits block (Permissions V2 B6), when the server
 // sends one: each limit's stored value ("-" where it reads its default),
-// default, effective bound and ceiling ("-" where the host sets none). A
-// limit this client does not know is shown by its name.
+// default and effective bound ("no cap" where none applies, which only
+// channels_per_member can be), and ceiling ("-" where the host sets none).
+// A limit this client does not know is shown by its name.
 func writeLimits(sb *strings.Builder, limits []schema.PermissionLimitV1) {
 	if len(limits) == 0 {
 		return
@@ -118,7 +119,7 @@ func writeLimits(sb *strings.Builder, limits []schema.PermissionLimitV1) {
 	tw := tabwriter.NewWriter(sb, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "LIMIT\tSET\tDEFAULT\tEFFECTIVE\tCEILING")
 	for _, l := range limits {
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\n", safeLine(string(l.Limit)), optionalCount(l.Value), l.Default, l.Effective, optionalCount(l.Ceiling))
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", safeLine(string(l.Limit)), optionalCount(l.Value), boundCount(l.Default), boundCount(l.Effective), optionalCount(l.Ceiling))
 	}
 	_ = tw.Flush()
 }
@@ -127,6 +128,15 @@ func writeLimits(sb *strings.Builder, limits []schema.PermissionLimitV1) {
 func optionalCount(n *int64) string {
 	if n == nil {
 		return "-"
+	}
+	return strconv.FormatInt(*n, 10)
+}
+
+// boundCount is a default or effective bound: n, or "no cap" when absent,
+// which the server sends for no bound. 0 is shown as 0: none allowed.
+func boundCount(n *int64) string {
+	if n == nil {
+		return "no cap"
 	}
 	return strconv.FormatInt(*n, 10)
 }
@@ -327,7 +337,7 @@ func adminPermissionsLimits(ctx context.Context, r *adminRun) error {
 		if l.Value != nil {
 			set = strconv.FormatInt(*l.Value, 10)
 		}
-		if err := r.say("%s: %s (effective %d, ceiling %s; revision %d)\n", safeLine(string(limit)), set, l.Effective, optionalCount(l.Ceiling), out.Revision); err != nil {
+		if err := r.say("%s: %s (effective %s, ceiling %s; revision %d)\n", safeLine(string(limit)), set, boundCount(l.Effective), optionalCount(l.Ceiling), out.Revision); err != nil {
 			return err
 		}
 	}

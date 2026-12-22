@@ -31,6 +31,9 @@ var channelRefusals = map[string]refusalLines{
 	"create": {
 		"forbidden":      communityOnly,
 		"channel_exists": "there is already a channel with that name, perhaps one you are not in; choose another name",
+		// The lifetime cap (issue #3157): the server's message has the
+		// numbers; this line says what cures it.
+		schema.ErrorCodeChannelCapReached: "you have created as many channels as this server allows each member, archived ones included; an owner can raise the limit (channels_per_member)",
 	},
 	"topic": {
 		"forbidden": "only an owner, an operator holding manage_channels, or a channel manager may set the topic",

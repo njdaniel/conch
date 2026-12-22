@@ -19,12 +19,14 @@ import (
 // limitCeilings is the host layer: --invite-allowance for the member link
 // allowance (unset, the compiled bound); the invite limiter's per-person
 // create burst for links per hour (defaultCreatePerPrincipal, or the test
-// relax flag's); and the compiled bound for channels per day, which has no
-// flag.
+// relax flag's); the compiled bound for channels per day, which has no
+// flag; and --channels-per-member for the lifetime channel cap (issue
+// #3157), which has no compiled bound: unset, nothing bounds it.
 func (s *Server) limitCeilings() store.LimitCeilings {
 	return store.LimitCeilings{
 		schema.LimitMemberLinkAllowance: s.cfg.InviteAllowance,
 		schema.LimitMemberLinksPerHour:  store.BoundOf(int64(s.inviteLimits.limits.createPerPrincipal.burst)),
+		schema.LimitChannelsPerMember:   s.cfg.ChannelsPerMember,
 	}
 }
 

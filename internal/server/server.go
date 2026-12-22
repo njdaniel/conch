@@ -106,6 +106,11 @@ type Config struct {
 	// owner can lower. Unset means store.DefaultPersonalInviteAllowance; a
 	// set 0 means none allowed, never the default.
 	InviteAllowance store.Bound
+	// ChannelsPerMember is the host's ceiling on the lifetime channel cap
+	// (--channels-per-member; issue #3157, limits.go): how many channels
+	// one member without manage_channels may create on this server. Unset,
+	// the default, the host does not bound it; a set 0 means none allowed.
+	ChannelsPerMember store.Bound
 	// MetricsListen, when set, is the address of a second listener that
 	// serves Prometheus metrics at /metrics and nothing else (issue #562,
 	// metrics.go). Empty, the default, means no such listener. /metrics is

@@ -22,9 +22,9 @@ import (
 // PermissionLimit names one limit of the limits block. The vocabulary is
 // closed on the server, which refuses an unknown value in a write, and
 // client-tolerant: a client shows a limit it does not know by its name and
-// never sends one. Later phases add values (the lifetime channel cap, #3157;
-// the temporary-room quotas, B3) at the end, in PermissionLimits and in
-// Vocabularies.
+// never sends one. Later phases add values (the lifetime channel cap came
+// with #3157; the temporary-room quotas come with B3) at the end, in
+// PermissionLimits and in Vocabularies.
 type PermissionLimit string
 
 const (
@@ -40,17 +40,27 @@ const (
 	// Its ceiling is the compiled bound, which has no host flag. A holder of
 	// manage_channels is not bounded by it.
 	LimitChannelsPerDay PermissionLimit = "channels_per_day"
+	// LimitChannelsPerMember: how many channels one member may create over
+	// their lifetime on this server, archived channels included (issue
+	// #3157). Its ceiling is the host flag --channels-per-member
+	// (CONCHD_CHANNELS_PER_MEMBER), which is unset by default: then the
+	// host does not bound it and Ceiling is absent. It is the one limit with
+	// an unbounded state: a server that had history when it was upgraded to
+	// B6 has no cap until a writer sets one (ADR-014 amendment D-B6-1), and
+	// then Default and Effective are absent. A holder of manage_channels is
+	// not bounded by it.
+	LimitChannelsPerMember PermissionLimit = "channels_per_member"
 )
 
 // PermissionLimits is every limit, in the order the block lists them.
 var PermissionLimits = []PermissionLimit{
-	LimitMemberLinkAllowance, LimitMemberLinksPerHour, LimitChannelsPerDay,
+	LimitMemberLinkAllowance, LimitMemberLinksPerHour, LimitChannelsPerDay, LimitChannelsPerMember,
 }
 
 // Valid reports whether l is a known limit.
 func (l PermissionLimit) Valid() bool {
 	switch l {
-	case LimitMemberLinkAllowance, LimitMemberLinksPerHour, LimitChannelsPerDay:
+	case LimitMemberLinkAllowance, LimitMemberLinksPerHour, LimitChannelsPerDay, LimitChannelsPerMember:
 		return true
 	default:
 		return false
@@ -72,6 +82,14 @@ const MaxPermissionLimitChanges = 16
 // Nothing was written. The message names the limit and the ceiling.
 const ErrorCodeLimitAboveCeiling = "limit_above_ceiling"
 
+// ErrorCodeChannelCapReached (HTTP 409): a member bounded by
+// channels_per_member (LimitChannelsPerMember) has created as many channels
+// as it allows, archived ones included, so POST /v1/channels made none.
+// Waiting does not cure it: archiving or deleting a channel refunds nothing,
+// and only a writer of the permissions document raising the limit, or
+// clearing it, does. The message names the cap and the count. Issue #3157.
+const ErrorCodeChannelCapReached = "channel_cap_reached"
+
 // PermissionLimitV1 is one limit in the limits block.
 //
 //   - Limit names it.
@@ -79,17 +97,23 @@ const ErrorCodeLimitAboveCeiling = "limit_above_ceiling"
 //     the limit reads its default. 0 is a stored value: none allowed.
 //   - Default is what the limit is when no value is stored. In single mode
 //     it is the host's value (the flag, or the compiled bound where there is
-//     no flag), so that an upgrade, which stores nothing, changes no answer.
+//     no flag), so that an upgrade, which stores nothing, changes no answer;
+//     channels_per_member's is 10, or none (absent) on a server upgraded
+//     with history (LimitChannelsPerMember).
 //   - Effective is the bound the server enforces now: the smaller of Value
-//     (or Default when absent) and Ceiling.
+//     (or Default when absent) and Ceiling. Absent only where neither
+//     bounds the limit: no bound applies.
 //   - Ceiling is the most a writer may set (04-multi-community.md §5.4): the
 //     host flag, or the compiled bound where there is no flag. Absent for a
 //     limit the host does not bound.
+//
+// An absent Default or Effective is "no bound", never 0: 0 is none allowed.
+// Only channels_per_member is ever unbounded.
 type PermissionLimitV1 struct {
 	Limit     PermissionLimit `json:"limit"`
 	Value     *int64          `json:"value,omitempty"`
-	Default   int64           `json:"default"`
-	Effective int64           `json:"effective"`
+	Default   *int64          `json:"default,omitempty"`
+	Effective *int64          `json:"effective,omitempty"`
 	Ceiling   *int64          `json:"ceiling,omitempty"`
 }
 
