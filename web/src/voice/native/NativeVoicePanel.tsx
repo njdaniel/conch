@@ -347,20 +347,24 @@ export function NativeVoicePanel({
   );
   const muteLabel = pending === 'mute' ? 'muting…' : deafened ? 'Muted by deafen' : muted ? 'Unmute' : 'Mute';
   const deafenLabel = pending === 'deafen' ? 'deafening…' : deafened ? 'Undeafen' : 'Deafen';
-  const warning = offerTalkKey && talkProblem !== null
-    ? { text: talkProblem.text, action: 'Talk key options', controls: 'voice-talk-key-options' }
+  // The line under the bar, and the Voice options section its link opens. An
+  // idle note (voice not set up here, not allowed, unreachable) has no link:
+  // Voice options may not be offered then, and nothing there would help.
+  const warning: { readonly text: string; readonly action: { readonly label: string; readonly controls: string } | null } | null = offerTalkKey && talkProblem !== null
+    ? { text: talkProblem.text, action: { label: 'Talk key options', controls: 'voice-talk-key-options' } }
     : view.mutedByLock === true && muted
-      ? { text: lockMutedNote, action: 'Voice options', controls: 'voice-options' }
+      ? { text: lockMutedNote, action: { label: 'Voice options', controls: 'voice-options' } }
       : idle === null
         ? null
-        : { text: idle, action: 'About talking', controls: 'voice-about-talking' };
+        : { text: idle, action: null };
+  const warningAction = warning?.action ?? null;
 
   return (
     <section aria-label="Voice" className={`voice phase-${phase}${transmitting ? ' sending' : ''}`}>
       <div className="voice-bar" inert={covered}>
         {roster.length === 0 ? null : <Roster roster={roster} people={named} viewer={viewer} viewerName={viewerName} elsewhere={duplicate} ownSilence={ownSilence} speaking={noSpeaking} liveStreams={liveStreams} volumes={noVolumes} />}
         <div className="voice-row">
-          <div className="voice-state" tabIndex={session ? 0 : undefined}>
+          <div className="voice-state">
             <p className="voice-phase">
               {session ? live ? 'Connected' : 'In voice' : 'Not in voice'}
               {where}
@@ -435,7 +439,8 @@ export function NativeVoicePanel({
             action opens the matching section, through the Voice view if needed,
             instead of adding setup controls. */}
         <p role="status" className="hint voice-warning talk-key-status">
-          {warning?.text ?? ''}{warning === null ? null : <>{' '}<button type="button" className="more" aria-controls={warning.controls} onClick={() => { setOptions(true); openVoiceView?.(); }}>{warning.action}</button></>}
+          {warning === null ? null : <span className="voice-warning-text">{warning.text}</span>}
+          {warningAction === null ? null : <>{' '}<button type="button" className="more" aria-controls={warningAction.controls} onClick={() => { setOptions(true); openVoiceView?.(); }}>{warningAction.label}</button></>}
         </p>
       </div>
       {unavailable || actions === undefined ? null : (

@@ -1584,6 +1584,22 @@ describe('the talk key line', () => {
     expect(fix.textContent).toBe('Fix');
   });
 
+  // Review of #3188: an idle note has no link, since Voice options may not be
+  // offered then. The state line is plain text, not a focus stop, so a press
+  // on it closes Voice options and gives focus back to the toggle (#2195).
+  it('says an idle note on the bar line with no link', async () => {
+    render(panel(linuxSource(new Fake(idle))));
+    await frame({ ...presence(), configured: false });
+    const line = document.querySelector('.voice-bar > .voice-warning');
+    expect(line?.textContent).toBe('Voice is not set up on this server');
+    expect(within(line as HTMLElement).queryByRole('button')).toBeNull();
+  });
+
+  it('does not make the state line a focus stop in voice', () => {
+    render(panel(linuxSource(new Fake(running({ ptt: 'ready', talkMode: 'push_to_talk' })))));
+    expect(document.querySelector('.voice-state')?.hasAttribute('tabindex')).toBe(false);
+  });
+
   it('is not said in open mic, before the helper has said, or out of voice', () => {
     const f = new Fake(running({ ptt: 'not_configured', talkMode: 'open' }));
     render(panel(linuxSource(f)));

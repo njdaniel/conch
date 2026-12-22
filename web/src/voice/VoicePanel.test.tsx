@@ -329,7 +329,7 @@ describe('controls that cannot act', () => {
     const talk = within(voice).getByRole('button', { name: 'Hold to talk' });
     expect(talk.hasAttribute('aria-disabled')).toBe(false);
     expect(talk.getAttribute('aria-describedby')).toBe('voice-talk-key');
-    expect(talk.getAttribute('title')).toBe('Talk key: ` (backtick)');
+    expect(talk.querySelector('.voice-tooltip')?.textContent).toBe('Hold to talk (`)');
     expect(talk.getAttribute('aria-describedby')).not.toContain('voice-talk-why');
     expect(voice.querySelector('#voice-talk-why')).toBeNull();
   });
@@ -913,10 +913,10 @@ describe('what is sent, as the strip says it', () => {
     expect(within(voice).getByRole('button', { name: 'Undeafen' }).getAttribute('aria-pressed')).toBe('true');
   });
 
-  it('puts the talk key in the title and the description of Hold to talk, with the notes closed', () => {
+  it('puts the talk key in the tooltip and the description of Hold to talk, with the notes closed', () => {
     const { voice } = panel(inVoice('connected', 'c'), 'c');
     const talk = within(voice).getByRole('button', { name: 'Hold to talk', description: 'Talk key: ` (backtick). It works only while this tab has focus, and not while you are typing.' });
-    expect(talk.getAttribute('title')).toBe('Talk key: ` (backtick)');
+    expect(talk.querySelector('.voice-tooltip')?.textContent).toBe('Hold to talk (`)');
   });
 
   // Round 2 (codex review of #2201), updated for the permanent options section.
@@ -975,8 +975,9 @@ describe('what is sent, as the strip says it', () => {
     expect(ids.length).toBeGreaterThan(0);
     for (const id of ids) expect(document.getElementById(id), `#${id} is drawn`).not.toBeNull();
     expect(ids.map((id) => document.getElementById(id)?.textContent).join(' ')).toBe(said);
-    // Where nothing can be sent the key is not advertised, in the title either.
-    if (_what.includes('only')) expect(talk.getAttribute('title')).not.toContain('Talk key');
+    // Where nothing can be sent the key is not advertised, in the tooltip
+    // either: it says why instead.
+    if (_what.includes('only')) expect(talk.querySelector('.voice-tooltip')?.textContent).toBe(said);
   });
 
   // Round 3 (independent review of #2201), with About moved out of the strip.
@@ -989,6 +990,7 @@ describe('what is sent, as the strip says it', () => {
       expect(within(voice).queryByRole('button', { name: 'About talking and sharing' })).toBeNull();
       // No keyboard key is named for Hold to talk either (F18).
       const talk = within(voice).getByRole('button', { name: 'Hold to talk' });
+      expect(talk.querySelector('.voice-tooltip')).toBeNull();
       expect(talk.hasAttribute('title')).toBe(false);
       expect(talk.hasAttribute('aria-describedby')).toBe(false);
       expect(document.getElementById('voice-talk-key')).toBeNull();
@@ -1014,7 +1016,7 @@ describe('what is sent, as the strip says it', () => {
     const { voice } = panel({ ...inVoice('connected', 'c'), watchOnly: true, viewer: true }, 'c');
     const talk = within(voice).getByRole('button', { name: 'Hold to talk' });
     const said = 'Hold to talk is off: you are watching beside your voice on another device.';
-    expect(talk.getAttribute('title')).toBe(said);
+    expect(talk.querySelector('.voice-tooltip')?.textContent).toBe(said);
     expect(document.getElementById('voice-talk-key')?.textContent).toBe(said);
     expect(within(voice).queryByRole('button', { name: 'Use microphone' })).toBeNull();
   });
@@ -1958,7 +1960,7 @@ describe('talk-key capture', () => {
     capturing(talkKey);
     const voice = screen.getByRole('region', { name: 'Voice' });
     expect(voice.querySelector('.talk-key-note')?.textContent).toContain(`Talk key: ${label}.`);
-    expect(within(voice).getByRole('button', { name: 'Hold to talk' }).getAttribute('title')).toBe(`Talk key: ${label}`);
+    expect(within(voice).getByRole('button', { name: 'Hold to talk' }).querySelector('.voice-tooltip')?.textContent).toBe(`Hold to talk (${label})`);
   });
 });
 

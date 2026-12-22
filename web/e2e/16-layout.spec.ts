@@ -1303,6 +1303,29 @@ for (const [size, options, desktopStrip] of [
         return style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0;
       }), 'the focused icon has a visible ring').toBe(true);
 
+      if (phone) {
+        // A tap leaves no tooltip open: hover shows one only where the
+        // pointer can hover (review of #3188). A phone browser keeps :hover
+        // on what was tapped, which hover() stands in for here.
+        await voice.getByRole('button', { name: 'Mute', exact: true }).tap();
+        const unmute = voice.getByRole('button', { name: 'Unmute', exact: true });
+        await unmute.hover();
+        await expect(unmute.locator('.voice-tooltip')).toBeHidden();
+        await unmute.tap();
+        await expect(voice.getByRole('button', { name: 'Mute', exact: true }).locator('.voice-tooltip')).toBeHidden();
+      } else {
+        // The rightmost control's tooltip opens inward, inside the window.
+        await voice.getByRole('button', { name: 'Voice options' }).focus();
+        await page.keyboard.press('Tab');
+        const leave = voice.getByRole('button', { name: 'Leave voice' });
+        await expect(leave).toBeFocused();
+        await expect(leave.locator('.voice-tooltip')).toBeVisible();
+        expect(await leave.locator('.voice-tooltip').evaluate((tip) => {
+          const box = tip.getBoundingClientRect();
+          return box.left >= 0 && box.right <= document.documentElement.clientWidth;
+        }), `${size}: the Leave voice tooltip is inside the window`).toBe(true);
+      }
+
       const toggle = voice.getByRole('button', { name: 'Voice options' });
       if (phone) await toggle.tap();
       else await toggle.click();
@@ -1319,6 +1342,61 @@ for (const [size, options, desktopStrip] of [
     }
   });
 }
+
+// Review of #3188: at 360 px the phone Voice view's media row holds Watch
+// only's text button "Use microphone" beside Show video. The row wraps: no
+// control is clipped or shrunk below a 44 px target, and no text is cut.
+test('P3185 at 360×740 the phone media row fits Use microphone and Show video', async ({ meet, secrets, world }) => {
+  const channel = `p3185-360-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const me = await member(world, channel, `${channel}-me`);
+  const other = await member(world, channel, `${channel}-cam`);
+  secrets.push(me.token, other.token);
+  const { page } = await meet(phoneSizes[1][1]);
+  const presence = await servePresence(page, world, me.token, channel, []);
+  let release = () => {};
+  const grant = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/voice/session', async (route) => {
+    await grant;
+    await route.abort().catch(() => undefined);
+  });
+  try {
+    await signIn(page, world, me.token, me.name);
+    await openChannel(page, channel);
+    await showView(page, 'Voice');
+    const voice = page.getByRole('region', { name: 'Voice', exact: true });
+    await voice.getByRole('button', { name: /^Watch only/ }).click();
+    await expect(voice.getByRole('button', { name: 'Leave voice' })).toBeVisible();
+    presence.show([me.id, other.id], { id: other.id, camera: true });
+    const media = voice.locator('.voice-media-controls');
+    await expect(media.getByRole('button', { name: 'Use microphone', exact: true })).toBeVisible();
+    await expect(media.getByRole('button', { name: /^Show video \(\d+\)$/ })).toBeVisible();
+
+    // Measured against the whole controls row and the window, not the media
+    // group itself: a group that does not wrap grows past both, and is clipped.
+    const misfits = await media.evaluate((row) => {
+      const outer = (row.closest('.voice-controls') ?? row).getBoundingClientRect();
+      const right = Math.min(outer.right, document.documentElement.clientWidth);
+      return Array.from(row.querySelectorAll('button')).filter((button) => button.getClientRects().length > 0).flatMap((button) => {
+        const box = button.getBoundingClientRect();
+        const name = button.getAttribute('aria-label') ?? button.textContent.trim();
+        const problems = [
+          box.left < outer.left - 0.5 || box.right > right + 0.5 ? 'outside the controls row' : '',
+          box.width < 44 || box.height < 44 ? `a ${String(Math.round(box.width))}×${String(Math.round(box.height))} target` : '',
+          // A text button's words are drawn whole. (An icon's hidden tooltip
+          // overflows its box by design, so only text buttons are measured.)
+          !button.matches('.voice-icon, .share-chooser-button') && button.scrollWidth > button.clientWidth + 1 ? 'its text is cut' : '',
+        ].filter((p) => p !== '');
+        return problems.length === 0 ? [] : [{ name, problems }];
+      });
+    });
+    expect(misfits, 'every media control fits the 360 px row whole').toEqual([]);
+    expect(await media.evaluate((row) => row.getBoundingClientRect().right <= document.documentElement.clientWidth + 0.5), 'the media group stays inside the window').toBe(true);
+    await expectFits(page, 'P3185 360×740 watch only');
+  } finally {
+    release();
+  }
+});
 
 async function addVoiceOptionsOverflow(options: Locator): Promise<void> {
   // Make overflow deterministic independently of which devices and other

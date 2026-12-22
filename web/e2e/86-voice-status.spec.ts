@@ -160,9 +160,10 @@ test.describe('the voice strip status', () => {
         const options = strip.getByRole('button', { name: 'Voice options' });
         await expect(options).toHaveClass(/voice-icon/);
         await expect(options.locator('.voice-tooltip')).toHaveText('Voice options');
-        // The talk key is named on a keyboard's screen, and not on a touch one (F18).
-        if (desktop) await expect(strip.getByRole('button', { name: 'Hold to talk' })).toHaveAttribute('title', /^Talk key: /);
-        else await expect(strip.getByRole('button', { name: 'Hold to talk' })).not.toHaveAttribute('title', /Talk key/);
+        // The talk key is named in the tooltip on a keyboard's screen, and not
+        // on a touch one (F18).
+        if (desktop) await expect(strip.getByRole('button', { name: 'Hold to talk' }).locator('.voice-tooltip')).toHaveText(/^Hold to talk \(.+\)$/);
+        else await expect(strip.getByRole('button', { name: 'Hold to talk' }).locator('.voice-tooltip')).toHaveCount(0);
         // Said with Voice options open, where it is visible.
         if (desktop) await options.click();
         else await options.tap();
@@ -419,7 +420,7 @@ test.describe('the voice strip status', () => {
       await expect(strip.getByRole('button', { name: 'Hold to talk' })).toBeVisible();
       await expect(strip.getByRole('button', { name: 'Share screen' })).toHaveCount(0);
       await expect(strip.getByRole('button', { name: 'About talking and sharing' })).toHaveCount(0);
-      await expect(strip.getByRole('button', { name: 'Hold to talk' })).not.toHaveAttribute('title', /Talk key/);
+      await expect(strip.getByRole('button', { name: 'Hold to talk' }).locator('.voice-tooltip')).toHaveCount(0);
     } finally {
       await p?.close();
     }

@@ -93,9 +93,15 @@ export function VoiceIconLabel({ label, shortcut }: { readonly label: string; re
   return (
     <>
       <span className="label">{label}</span>
-      <span className="voice-tooltip" aria-hidden="true">{label}{shortcut === undefined ? '' : ` (${shortcut})`}</span>
+      <VoiceTooltip label={label} {...(shortcut === undefined ? {} : { shortcut })} />
     </>
   );
+}
+
+// VoiceTooltip is the tooltip alone, for a control whose name is already
+// drawn or read some other way (Hold to talk keeps its words and its key).
+export function VoiceTooltip({ label, shortcut }: { readonly label: string; readonly shortcut?: string }) {
+  return <span className="voice-tooltip" aria-hidden="true">{label}{shortcut === undefined ? '' : ` (${shortcut})`}</span>;
 }
 
 const talkFocusWarningKey = 'conch.web.voice.talk-focus-warning.v1';
@@ -1116,7 +1122,6 @@ function TalkControl({ voice, silenced, buttonRef, showKey }: {
         // is shut and sends nothing), but it looks off and says why in the note
         // below (UX-07).
         aria-disabled={silenced ? true : undefined}
-        title={cannot ?? (coarse ? undefined : `Talk key: ${keyLabel(voice.talkKey)}`)}
         aria-describedby={[why ? 'voice-talk-why' : '', description === null ? '' : 'voice-talk-key'].filter((id) => id !== '').join(' ') || undefined}
         onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); client.press(); }}
         onPointerUp={() => { client.release(); }}
@@ -1140,8 +1145,12 @@ function TalkControl({ voice, silenced, buttonRef, showKey }: {
           <span hidden={transmitting}>{showKey ? 'Hold to talk' : 'Talk'}{showKey && fine && cannot === null ? <> <kbd>{key}</kbd></> : null}</span>
           <span hidden={!transmitting}>Talking</span>
         </span>
+        {/* The tooltip says why it cannot send, or names the talk key where
+            a keyboard is (never on a touch screen, F18), as the other voice
+            controls' tooltips do (issue #3185). */}
+        {cannot !== null ? <VoiceTooltip label={cannot} /> : coarse ? null : <VoiceTooltip label="Hold to talk" shortcut={key} />}
       </button>
-      {/* The talk key is in the button's description as well as its title,
+      {/* The talk key is in the button's description as well as its tooltip,
           whether or not About talking in Voice options is open. */}
       {description === null ? null : <span id="voice-talk-key" hidden>{description}</span>}
     </>
@@ -2159,7 +2168,11 @@ export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor
     const el = panel.current;
     const section = el?.parentElement;
     if (!open || !el || !section) return;
-    const controls = anchor?.current?.parentElement ?? undefined;
+    // The whole controls row, not the toggle's own group: that group
+    // (.voice-end-controls) is display: contents on a wide window, so it has
+    // no box, and an all-zero rectangle would read as a row out of view.
+    const toggle = anchor?.current;
+    const controls = toggle?.closest<HTMLElement>('.voice-controls') ?? toggle?.parentElement ?? undefined;
     const dock = section.closest('.dock');
     const lobby = section.closest('.lobby');
     const topbar = lobby?.querySelector(':scope > .top-group > .topbar');

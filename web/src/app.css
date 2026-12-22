@@ -3790,6 +3790,7 @@ dd > .identity-agent {
 }
 
 .voice-icon .voice-tooltip,
+.voice .talk .voice-tooltip,
 .voice-controls .share-chooser-button::after {
   position: absolute;
   bottom: calc(100% + var(--s2));
@@ -3814,7 +3815,8 @@ dd > .identity-agent {
   visibility: hidden;
 }
 
-.voice-controls .share-chooser-button {
+.voice-controls .share-chooser-button,
+.voice .talk {
   position: relative;
 }
 
@@ -3822,15 +3824,34 @@ dd > .identity-agent {
   content: 'Share quality';
 }
 
-.voice-icon:is(:hover, :focus-visible) .voice-tooltip,
-.voice-controls .share-chooser-button:is(:hover, :focus-visible)::after {
+/* Keyboard focus shows a tooltip everywhere. Hover shows it only where the
+   pointer can hover: on a touch screen a tap would leave it stuck open. */
+.voice-icon:focus-visible .voice-tooltip,
+.voice .talk:focus-visible .voice-tooltip,
+.voice-controls .share-chooser-button:focus-visible::after {
   opacity: 1;
   visibility: visible;
 }
 
+@media (hover: hover) {
+  .voice-icon:hover .voice-tooltip,
+  .voice .talk:hover .voice-tooltip,
+  .voice-controls .share-chooser-button:hover::after {
+    opacity: 1;
+    visibility: visible;
+  }
+}
+
+/* The last control (Leave voice) sits at the window's right edge: its
+   tooltip is anchored to the button's right side, so it opens inward. */
+.voice-end-controls > :last-child .voice-tooltip {
+  right: 0;
+  left: auto;
+  transform: none;
+}
+
 .voice-controls .voice-icon:focus-visible,
-.voice-controls .share-chooser-button:focus-visible,
-.voice-state:focus-visible {
+.voice-controls .share-chooser-button:focus-visible {
   outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
@@ -4530,9 +4551,12 @@ dd > .identity-agent {
   text-decoration-thickness: 2px;
 }
 
-/* Push-to-talk that cannot work (issue #2632): one short line under the bar,
-   with a link to the key setup in Voice options. The line is a live region
-   that stays in the page; empty, it takes no room. */
+/* Push-to-talk that cannot work (issue #2632): a line under the bar, with a
+   link to the matching section of Voice options. Its words wrap to two lines
+   at most and the link is never cut, so a narrow window keeps both and the
+   bar grows by two lines at most. The line is a live region that stays in the
+   page and in the accessibility tree; empty, it is visually hidden and out of
+   the bar's grid, so it takes no row and no gap. */
 .voice-bar > .talk-key-status {
   flex-basis: 100%;
   margin: 0;
@@ -4540,16 +4564,38 @@ dd > .identity-agent {
 }
 
 .voice-bar > .talk-key-status:not(:empty) {
+  display: flex;
+  align-items: baseline;
+  gap: 0 var(--s2);
+  min-width: 0;
   padding: var(--s1) var(--s2);
   border-left: 3px solid var(--warn);
+}
+
+.voice-warning-text {
+  display: -webkit-box;
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.voice-warning > .more {
+  flex: none;
   white-space: nowrap;
 }
 
 .voice-bar > .talk-key-status:empty {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
   padding: 0;
+  white-space: nowrap;
 }
 
 .voice-warning .more,
@@ -6478,14 +6524,22 @@ button.link {
 
   /* The full Voice view groups its icons: Hold to talk full width, then the
      media controls, then Voice options and Leave. The compact strip keeps its
-     own established one-row layout below. */
+     own established one-row layout below. A group wraps rather than clips:
+     at 360 px Watch only's "Use microphone", Show video and the share-sound
+     mute need a second line. */
   .voice:not(.strip) .voice-media-controls,
   .voice:not(.strip) .voice-end-controls {
     display: flex;
     flex: 0 0 100%;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: var(--s1);
     min-width: 0;
+  }
+
+  /* Each group's first tooltip opens inward from the left edge. */
+  .voice:not(.strip) :is(.voice-media-controls, .voice-end-controls) > :first-child .voice-tooltip {
+    left: 0;
+    transform: none;
   }
 
   .voice:not(.strip) .voice-media-controls > .voice-icon,
