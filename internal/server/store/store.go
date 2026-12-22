@@ -1588,6 +1588,11 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// pauses and narrows nothing. The statements and the step are in
 	// sponsors.go.
 	{name: "agent_sponsors", stmts: agentSponsorsMigration, step: backfillAgentSponsors},
+	// 83: dual-identity audit (Permissions V2 B5e, issue #3149): the
+	// sponsor of an agent's act, written with each row by insertAuditEvent.
+	// Nothing is backfilled: a row is the sponsor as it was at the write,
+	// and an older row records none. The statement is in audit.go.
+	{name: "audit_sponsor", stmts: auditSponsorMigration},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of
@@ -1612,7 +1617,10 @@ func migrationStepsByNumber(ms []migration) map[int]func(ctx context.Context, tx
 	out := map[int]func(ctx context.Context, tx *sql.Tx) error{}
 	for i, m := range ms {
 		if m.step != nil {
-			out[i+1] = m.step
+			// The step knows its own number, so an audit row it writes
+			// takes the shape audit_events has at it (insertAuditEvent).
+			step, n := m.step, i+1
+			out[n] = func(ctx context.Context, tx *sql.Tx) error { return step(withMigrationNumber(ctx, n), tx) }
 		}
 	}
 	return out
@@ -1903,8 +1911,8 @@ func (s *Store) applyMigration(ctx context.Context, i int) error {
 			return err
 		}
 	}
-	if m.step != nil {
-		if err := m.step(ctx, tx); err != nil {
+	if step := migrationSteps[i+1]; step != nil {
+		if err := step(ctx, tx); err != nil {
 			return err
 		}
 	}

@@ -98,6 +98,8 @@ func (s *Server) handleExportAudit(w http.ResponseWriter, r *http.Request) {
 				Subject:   e.Subject,
 				Detail:    e.Detail,
 				CreatedAt: schema.NewTimestamp(e.CreatedAt),
+				// Stored with the row, never looked up here (issue #3149).
+				Sponsor: e.Sponsor,
 			}
 			if err := enc.Encode(line); err != nil {
 				slog.ErrorContext(ctx, "audit: encode event failed", "event", e.ID, "error", err)

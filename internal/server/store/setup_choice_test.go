@@ -166,17 +166,30 @@ func frozenRows(t *testing.T, s *Store) map[permissionCell]frozenRow {
 	return out
 }
 
+// auditRowsOf returns s's audit rows with action, in id order. It reads the
+// columns every schema has, not through ListAuditEvents, so it
+// serves the migration tests of a store held before migration 80 (the
+// sponsor column, issue #3149).
 func auditRowsOf(t *testing.T, s *Store, action string) []AuditEvent {
 	t.Helper()
-	all, err := s.ListAuditEvents(context.Background(), 0, 1000)
+	rows, err := s.db.Query(`SELECT id, actor, action, subject, detail, created_at FROM audit_events
+		WHERE action = ? ORDER BY id`, action)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = rows.Close() }()
 	var out []AuditEvent
-	for _, e := range all {
-		if e.Action == action {
-			out = append(out, e)
+	for rows.Next() {
+		var e AuditEvent
+		var at int64
+		if err := rows.Scan(&e.ID, &e.Actor, &e.Action, &e.Subject, &e.Detail, &at); err != nil {
+			t.Fatal(err)
 		}
+		e.CreatedAt = time.UnixMilli(at)
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 	return out
 }

@@ -241,15 +241,12 @@ func (s *Store) rollback(ctx context.Context, conn *sql.Conn) bool {
 }
 
 // appendAuditEventTx appends an audit event inside an open transaction, so a
-// state transition and its audit entry commit or roll back together.
+// state transition and its audit entry commit or roll back together. An
+// agent actor's row names its sponsor as read in that transaction
+// (insertAuditEvent, issue #3149).
 func appendAuditEventTx(ctx context.Context, tx execer, actor, action, subject, detail string, at time.Time) error {
-	_, err := tx.ExecContext(ctx,
-		"INSERT INTO audit_events (actor, action, subject, detail, created_at) VALUES (?, ?, ?, ?, ?)",
-		actor, action, subject, detail, at.UnixMilli())
-	if err != nil {
-		return fmt.Errorf("store: append audit event %q: %w", action, err)
-	}
-	return nil
+	_, _, err := insertAuditEvent(ctx, tx, auditRow{actor: actor, action: action, subject: subject, detail: detail, at: at})
+	return err
 }
 
 func approvalSubject(id int64) string { return fmt.Sprintf("approval:%d", id) }
