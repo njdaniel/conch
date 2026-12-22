@@ -63,6 +63,8 @@ func run(args []string) error {
 		return runOperator(args[1:], os.Stdout, os.Stderr)
 	case "ai-admin":
 		return runAIAdmin(args[1:], os.Stdout, os.Stderr)
+	case "agent":
+		return runAgent(args[1:], os.Stdout, os.Stderr)
 	case "restore":
 		return runRestore(args[1:], os.Stdout, os.Stderr)
 	case "version":
@@ -99,6 +101,8 @@ Usage:
   conchd ai-admin create --data <dir> --origin https://<host> [--channel admin]
                      [--grant <permission,...>] [--decider <principal id>]... <name>
   conchd ai-admin revoke --data <dir> <principal id>
+  conchd agent fixture --data <dir> --channels <name,...> [--name fixture-agent]
+                     [--sponsor <person>] [--replace] [--credential-file <path>]
   conchd restore --data <dir> [--force]
   conchd version
 
@@ -137,6 +141,14 @@ holds a few operator permissions and asks the approval channel's deciders
 before anything gated), prints its MCP client entry once on stdout, and
 refuses when no owner is able to sign in; "revoke" disables it. Run
 "conchd ai-admin help" for the flags.
+
+agent fixture works offline too: it provisions the fixture agent for
+automated tests, an agent holding exactly the manifest checked in at
+e2e/fixtures/fixture-agent-manifest.json (read and post) in the channels
+--channels names, and prints its credential once on stdout (or writes it to
+--credential-file, a new file created 0600). It refuses a name that exists
+unless --replace, which rewrites the manifest and revokes the agent's earlier
+credentials. Run "conchd agent help" for the flags.
 
 restore works offline too, on a data directory unpacked from a backup and
 before any conchd serves it: every credential, sign-in link, pending sign-in,
