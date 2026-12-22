@@ -151,6 +151,11 @@ func (s *Server) storeAndBroadcastMessage(
 	}
 
 	stored, err := s.store.InsertMessageV1(ctx, channel.ID, authorID, body, payload, origin)
+	if s.writeAgentActRefusal(w, r, err, authorID, schema.CapabilityMessagesPost, channel.ID) {
+		// An agent that lost its sponsor, or was disabled, after the gate:
+		// the insert's own transaction refused it (issue #3148).
+		return store.Message{}, false
+	}
 	if errors.Is(err, store.ErrFileAttachment) {
 		// Nothing was stored, and the answer is the same whichever file was
 		// at fault (issue #23).
@@ -172,7 +177,9 @@ func (s *Server) storeAndBroadcastMessage(
 	if errors.Is(err, store.ErrHookBotProfiled) {
 		// The second check of a hook posting as a profiled bot, in the
 		// insert transaction (issue #2925): nothing was stored, and the
-		// sender is told what an unknown token is told.
+		// sender is told what an unknown token is told. Audited as the first
+		// check is (issue #2926, TM T13).
+		s.auditAgentDenial(ctx, authorID, r.Pattern, schema.CapabilityMessagesPost, channel.ID, schema.ErrorCodeBotRoute)
 		writeError(w, http.StatusNotFound, "hook_not_found", "hook not found")
 		return store.Message{}, false
 	}
@@ -523,6 +530,16 @@ func (s *Server) handlePostMessageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.decodePostRequest(w, r, &req) {
 		return
 	}
+	// A profiled bot's post is bound to its trigger (bot_contract.go, issue
+	// #2926), and only a bot's names one.
+	if isBotCaller(r.Context()) {
+		s.handleBotPostV2(w, r, req)
+		return
+	}
+	if req.InReplyTo != 0 || req.BotRevision != 0 {
+		writeCallError(w, errBotUnbound)
+		return
+	}
 	if req.ThreadRootID != 0 && req.Audience != nil {
 		// A reply has its root's audience and cannot choose its own, so this is
 		// a malformed request whatever the root is; nothing is looked up.
@@ -710,6 +727,9 @@ func (s *Server) scopedPostRefusal(ctx context.Context, err error, channelID, au
 		return errChannelArchived
 	case errors.Is(err, store.ErrUploadQuota):
 		return errUploadQuota
+	case errors.Is(err, store.ErrAgentMayNotAct):
+		// Refused in the insert's own transaction (issue #3148).
+		return s.agentActRefusal(ctx, err, authorID, agentSubject, schema.CapabilityMessagesPost, channelID)
 	default:
 		slog.ErrorContext(ctx, "messages: insert scoped failed", "error", err)
 		return errInternal

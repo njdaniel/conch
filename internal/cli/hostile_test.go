@@ -202,6 +202,7 @@ func walkCases(t *testing.T) []walkCase {
 		{key: "channels topic", ownWords: true, args: func(u, _ string) []string {
 			return []string{"channels", "topic", "--server", u, "general", "new topic"}
 		}},
+		{key: "channels members", ownWords: true, args: func(u, _ string) []string { return []string{"channels", "members", "--server", u, "general"} }},
 		{key: "react", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string { return []string{"react", "--server", u, "general", "42", "👍"} }},
 		{key: "unreact", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string { return []string{"unreact", "--server", u, "general", "42", "👍"} }},
 		{key: "reactions", ownWords: true, args: func(u, _ string) []string { return []string{"reactions", "--server", u, "general", "42"} }},

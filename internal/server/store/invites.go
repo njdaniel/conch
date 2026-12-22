@@ -727,11 +727,17 @@ func (s *Store) CreateInvite(ctx context.Context, actor string, creatorID int64,
 		case req.MaxUses != nil:
 			maxUses = *req.MaxUses
 		}
+		// Whose credential made it, so its landings are judged by that
+		// principal too (issue #3147, landingViaTx).
+		issuer, err := inviteCredentialIssuerTx(ctx, tx, creatorID)
+		if err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO invites (kind, code_hash, created_by, created_at, expires_at, max_uses, voice, may_invite, credential_lifetime_ms, join_as)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO invites (kind, code_hash, created_by, created_at, expires_at, max_uses, voice, may_invite, credential_lifetime_ms, join_as, credential_issuer)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			string(req.Kind), HashInviteCode(code), creatorID, now.UnixMilli(), expires.UnixMilli(), maxUses,
-			boolInt(req.Voice), boolInt(mayInvite), lifetimeMs, string(joinAs))
+			boolInt(req.Voice), boolInt(mayInvite), lifetimeMs, string(joinAs), issuer)
 		if err != nil {
 			return fmt.Errorf("store: create invite: insert: %w", err)
 		}
@@ -994,7 +1000,7 @@ func (s *Store) redeemInvite(ctx context.Context, codeHash, name, record string,
 			InvitedBy: r.createdBy, InviteID: r.id, MayInvite: mayInvite, VoiceAllowed: voice,
 		}
 
-		if err := addJoinerMembershipsTx(ctx, tx, pid, sql.NullInt64{Int64: r.createdBy, Valid: true}, kept, now); err != nil {
+		if err := addJoinerMembershipsTx(ctx, tx, pid, sql.NullInt64{Int64: r.createdBy, Valid: true}, r.id, kept, now); err != nil {
 			return fmt.Errorf("store: redeem invite: %w", err)
 		}
 

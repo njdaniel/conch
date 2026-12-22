@@ -1086,6 +1086,18 @@ func (c *Client) HidePrincipal(ctx context.Context, id int64) (schema.HidePrinci
 	return result, nil
 }
 
+// PutAgentSponsor moves agent id to the sponsor sponsorID (PUT
+// /v1/principals/{id}/sponsor, owner only; issue #3148). The answer is the
+// agent as it now is.
+func (c *Client) PutAgentSponsor(ctx context.Context, id, sponsorID int64) (schema.PutAgentSponsorResponseV1, error) {
+	endpoint := c.resolve("v1", "principals", strconv.FormatInt(id, 10), "sponsor")
+	var result schema.PutAgentSponsorResponseV1
+	if err := c.roundTrip(ctx, "set agent sponsor", http.MethodPut, endpoint, schema.PutAgentSponsorRequestV1{SponsorID: sponsorID}, &result); err != nil {
+		return schema.PutAgentSponsorResponseV1{}, err
+	}
+	return result, nil
+}
+
 // HidePrincipals hides every principal a request selects, or with a dry run
 // says whom it would.
 func (c *Client) HidePrincipals(ctx context.Context, request schema.HidePrincipalsRequestV1) (schema.HidePrincipalsResponseV1, error) {

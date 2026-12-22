@@ -11,11 +11,11 @@ import (
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
-// `conch channels list|join|leave|create|topic` (ADR-013, issue #994): the
-// channel directory and the community's own channel routes. The server decides
-// who may, and an ordinary refusal is printed in this file's words, by its
-// code (refusal.go). A preview refusal keeps the server's code, message and
-// permission.
+// `conch channels list|join|leave|create|topic|members` (ADR-013, issue
+// #994; members, issue #3147): the channel directory and the community's own
+// channel routes. The server decides who may, and an ordinary refusal is
+// printed in this file's words, by its code (refusal.go). A preview refusal
+// keeps the server's code, message and permission.
 
 var channelRefusals = map[string]refusalLines{
 	"list": {"forbidden": communityOnly},
@@ -38,10 +38,12 @@ var channelRefusals = map[string]refusalLines{
 	"topic": {
 		"forbidden": "only an owner, an operator holding manage_channels, or a channel manager may set the topic",
 	},
+	// The member list answers anyone it refuses with channel_not_found.
+	"members": {},
 }
 
 func runChannels(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	const verbs = "list, join, leave, create, topic"
+	const verbs = "list, join, leave, create, topic, members"
 	if len(args) == 0 {
 		return fmt.Errorf("cli: channels requires a subcommand (%s)", verbs)
 	}
@@ -185,6 +187,12 @@ func runChannels(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		return out.say("left channel %s\n", safeLine(pos[0]))
 	case "topic":
 		return runChannelTopic(ctx, client, out, lines, pos[0], topicRequest, writeTopic)
+	case "members":
+		resp, err := client.ListChannelMembers(ctx, pos[0])
+		if err != nil {
+			return refused(err, lines)
+		}
+		return out.members(resp)
 	default: // create
 		resp, err := client.CreateChannelV1(ctx, request)
 		if err != nil {
@@ -245,11 +253,12 @@ func runChannelTopicJSON(ctx context.Context, client *Client, out channelsOutput
 }
 
 var channelsUsage = map[string]string{
-	"list":   "conch channels list [--server <url>] [--json] [--all] [--preview-as <member>]",
-	"join":   "conch channels join [--server <url>] [--json] <channel>",
-	"leave":  "conch channels leave [--server <url>] [--json] <channel>",
-	"create": "conch channels create [--server <url>] [--json] [--private] <name>",
-	"topic":  "conch channels topic [--server <url>] [--json] [--clear] <channel> [<text>]   (put -- before a <text> that starts with -)",
+	"list":    "conch channels list [--server <url>] [--json] [--all] [--preview-as <member>]",
+	"join":    "conch channels join [--server <url>] [--json] <channel>",
+	"leave":   "conch channels leave [--server <url>] [--json] <channel>",
+	"create":  "conch channels create [--server <url>] [--json] [--private] <name>",
+	"topic":   "conch channels topic [--server <url>] [--json] [--clear] <channel> [<text>]   (put -- before a <text> that starts with -)",
+	"members": "conch channels members [--server <url>] [--json] <channel>",
 }
 
 func channelsArgName(verb string) string {
@@ -296,6 +305,30 @@ func (o channelsOutput) list(resp schema.ChannelDirectoryResponseV1, all bool) e
 		}
 		if err := o.say("%d %s %s %s %s %s %s\n", c.ID, safeLine(string(c.Visibility)),
 			either(c.Default, "default", "-"), either(c.Joined, "joined", "-"), members, either(c.ArchivedAt != nil, "archived", "-"), safeLine(c.Name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// members prints `<id> <kind> <role|-> <manages|-> <via|-> <name>` per
+// member in the server's order, principal id ascending. role and via are
+// what the server shows the caller: an operator or a manager of the channel
+// sees each person's role and how every membership was made (issue #3147);
+// anyone else sees - for both. The name is last because it may contain
+// spaces.
+func (o channelsOutput) members(resp schema.ListChannelMembersResponseV1) error {
+	if o.asJSON {
+		if resp.Members == nil {
+			resp.Members = []schema.ChannelMemberV1{}
+		}
+		return o.json(resp)
+	}
+	for _, m := range resp.Members {
+		manages := m.Manages != nil && *m.Manages
+		if err := o.say("%d %s %s %s %s %s\n", m.PrincipalID, dashIfEmpty(safeLine(string(m.Kind))),
+			dashIfEmpty(safeLine(string(m.Role))), either(manages, "manages", "-"),
+			dashIfEmpty(safeLine(string(m.Via))), safeLine(m.Name)); err != nil {
 			return err
 		}
 	}

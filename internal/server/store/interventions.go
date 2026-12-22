@@ -202,6 +202,8 @@ func (s *Store) CreateIntervention(ctx context.Context, actor string, p Interven
 // rule a run's own reports are under, so an agent that may no longer speak to
 // the run's audience may not answer for it either). The move must be one of
 // InterventionMoveAllowed (ErrInvalidTransition otherwise, writing nothing).
+// A profiled bot's answer is refused, writing nothing, once its run's trigger
+// no longer passes the gate (botRunStillBoundTx's errors).
 // A run that has ended may still have its interventions answered: the adapter
 // reports on the work after it is done. The run itself is never changed here.
 func (s *Store) AckIntervention(ctx context.Context, actor string, id, credentialID int64, reader Reader, to schema.InterventionState, reason string, now time.Time) (Intervention, error) {
@@ -212,10 +214,21 @@ func (s *Store) AckIntervention(ctx context.Context, actor string, id, credentia
 		if err != nil {
 			return err
 		}
-		switch _, err := reportableRunTx(ctx, tx, iv.RunID, credentialID, reader); {
+		// An agent that may not act now answers nothing (issue #3148).
+		if err := agentMayActTx(ctx, tx, reader.PrincipalID); err != nil {
+			return err
+		}
+		run, err := reportableRunTx(ctx, tx, iv.RunID, credentialID, reader)
+		switch {
 		case errors.Is(err, ErrRunNotFound):
 			return ErrInterventionNotFound
 		case err != nil:
+			return err
+		}
+		// No write survives revocation (issue #2926), as for the run's own
+		// reports: the reason is free text the channel reads, so a bot
+		// answers only while its run's trigger passes the gate.
+		if err := botRunStillBoundTx(ctx, tx, run); err != nil {
 			return err
 		}
 		if !InterventionMoveAllowed(iv.State, to) {

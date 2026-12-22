@@ -431,6 +431,12 @@ func TestEveryMessageReadPathIsInTheLeakTest(t *testing.T) {
 	// (message_edit_test.go) asks it for every reader of this fixture and
 	// every message of the corpus, and the isolation matrix has its rows.
 	reactionReads["GET /v2/channels/{channel}/messages/{message_id}/revisions"] = true
+	// The bot context (issue #2926, server-chatbots.md §2.2(4)) answers a
+	// server bot only: every reader of this fixture is refused it before any
+	// lookup. A bot's set, "visible to the bot and the trigger's author, in
+	// the trigger's scope", is pinned by TestBotContextScopes
+	// (bot_contract_test.go), and the isolation matrix has its rows.
+	reactionReads["GET /v2/channels/{channel}/messages/{message_id}/context"] = true
 	for _, rt := range f.srv.routes {
 		// The voice presence socket (issue #127) ends in /ws but carries
 		// presence documents, never messages; it has its own leak-table row

@@ -22,7 +22,7 @@ import (
 
 // agentRows are the rows an agent reaches differently from a person.
 func agentRows() []row {
-	return slices.Concat(coreAgentRows(), reactionAgentRows(), editAgentRows(), dmAgentRows(), translationAgentRows(),
+	return slices.Concat(coreAgentRows(), reactionAgentRows(), editAgentRows(), botAgentRows(), dmAgentRows(), translationAgentRows(),
 		recoveryPublicRows(aRecoveryCodeName), recoveryQueueRows(operatorOnly), credentialManagementRefusals(operatorOnly))
 }
 

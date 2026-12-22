@@ -291,6 +291,11 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 			return nil
 		},
 	})
+	if s.writeAgentActRefusal(w, r, err, caller.ID, schema.CapabilityFilesUpload, channel.ID) {
+		// Refused in the record's own transaction (issue #3148); the
+		// bytes are not kept.
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrUploadQuota):
 		writeUploadQuota(w)

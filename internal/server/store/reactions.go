@@ -409,6 +409,10 @@ func (s *Store) SetReaction(ctx context.Context, channelID int64, reader Reader,
 		return ReactionChange{}, err
 	}
 	return s.reactionWrite(ctx, channelID, reader, messageID, clock, func(tx execer, target ReactionTarget, at time.Time) (bool, error) {
+		// An agent that may not act now marks nothing (issue #3148).
+		if err := agentMayActTx(ctx, tx, reader.PrincipalID); err != nil {
+			return false, err
+		}
 		if target.Audience != nil && target.Audience.Kind == schema.AudienceKindNet {
 			var role string
 			switch err := tx.QueryRowContext(ctx,
@@ -481,6 +485,9 @@ func (s *Store) RemoveReaction(ctx context.Context, channelID int64, reader Read
 		return ReactionChange{}, err
 	}
 	return s.reactionWrite(ctx, channelID, reader, messageID, clock, func(tx execer, _ ReactionTarget, at time.Time) (bool, error) {
+		if err := agentMayActTx(ctx, tx, reader.PrincipalID); err != nil {
+			return false, err
+		}
 		res, err := tx.ExecContext(ctx,
 			"DELETE FROM message_reactions WHERE message_id = ? AND emoji = ? AND principal_id = ? AND channel_id = ?",
 			messageID, key, reader.PrincipalID, channelID)

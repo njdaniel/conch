@@ -463,12 +463,18 @@ func TestBotProfileWriteEndsSessions(t *testing.T) {
 	})
 	t.Run("disable", func(t *testing.T) {
 		w := newBotWorld(t)
-		w.put(t, botProfileRequest())
+		on := w.put(t, botProfileRequest())
 		sess, err := w.s.CreateSession(ctx, "system", SessionParams{PrincipalID: w.bot.ID, CredentialID: w.botCred}, botT0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		run, err := w.s.CreateRun(ctx, "system", RunParams{SessionID: sess.ID, CredentialID: w.botCred, ChannelID: w.channel.ID, Task: "answer"},
+		// A bot's run answers a trigger (issue #2926).
+		trigger, err := w.s.InsertMessageV1(ctx, w.channel.ID, w.person.ID, "@helper answer", nil, PostingAuthenticated)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err := w.s.CreateRun(ctx, "system", RunParams{SessionID: sess.ID, CredentialID: w.botCred, ChannelID: w.channel.ID, Task: "answer",
+			MessageID: trigger.ID, BotRevision: on.Profile.Revision},
 			Reader{PrincipalID: w.bot.ID, Scoped: true}, botT0)
 		if err != nil {
 			t.Fatal(err)
@@ -563,6 +569,15 @@ func TestBotChannelsAndSharing(t *testing.T) {
 		}
 	}
 	if _, _, err := w.s.PutAgentManifest(ctx, "system", w.bot.ID, botManifestRequest(w.channel.ID, private.ID)); err != nil {
+		t.Fatal(err)
+	}
+	// No channel while nobody sponsors the bot (issue #3148): the seeded
+	// bot has no sponsor row. Once an owner sponsors it, its granted ones.
+	if got, err := w.s.BotChannels(ctx, w.bot.ID); err != nil || len(got) != 0 {
+		t.Fatalf("an unsponsored bot's channels = %+v, %v; want none", got, err)
+	}
+	owner := seedSponsorOwner(t, w.s)
+	if _, err := w.s.SetAgentSponsor(ctx, "system", 0, w.bot.ID, owner.ID); err != nil {
 		t.Fatal(err)
 	}
 	got, err := w.s.BotChannels(ctx, w.bot.ID)

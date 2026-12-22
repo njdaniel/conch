@@ -193,6 +193,10 @@ func (s *Server) handleEditMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	edit, err := s.store.EditOwnMessage(ctx, channel.ID, readerFor(r, apiV2), messageID, req.Body, s.now)
+	if caller, _ := callerFrom(ctx); s.writeAgentActRefusal(w, r, err, caller.ID, schema.CapabilityMessagesPost, channel.ID) {
+		// Refused in the edit's own transaction (issue #3148).
+		return
+	}
 	if serr := messageEditStoreError(r, err); serr != nil {
 		writeMessageEditError(w, serr)
 		return

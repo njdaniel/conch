@@ -133,6 +133,19 @@ func checkMessageReads(t *testing.T, fset *token.FileSet, path string, file *ast
 			// is therefore held to the one caller that may use it: the push
 			// sender's source, which hands the answer to the sender and to
 			// nothing else.
+			// The bot read contract's reads (issue #2926) take no reader:
+			// each decides, inside the store, as the bot and against its own
+			// gate (server-chatbots.md §2.2). They are held to the two files
+			// that serve a profiled bot.
+			if recv := types.ExprString(sel.X); recv == "store" || strings.HasSuffix(recv, ".store") {
+				switch name {
+				case "BotFrame", "BotSweep", "BotContext", "InsertBotReply", "BotTail":
+					if base := filepath.Base(path); base != "bot_contract.go" && base != "bot_ws.go" {
+						t.Errorf("%s: %s calls %s outside bot_contract.go and bot_ws.go", path, fset.Position(x.Pos()), name)
+					}
+					return true
+				}
+			}
 			if name == "PushTargets" || name == "DMPushTargets" {
 				if filepath.Base(path) != "push_send.go" {
 					t.Errorf("%s: %s calls PushTargets; only the push sender's source (push_send.go) may", path, fset.Position(x.Pos()))

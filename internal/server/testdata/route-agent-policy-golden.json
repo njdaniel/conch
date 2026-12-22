@@ -946,6 +946,32 @@
       ]
     }
   },
+  "GET /v1/channels/{channel}/bot-policy": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "GET /v1/channels/{channel}/bot-policy capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "GET /v1/channels/{channel}/bot-policy capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or channel manager required",
+      "denied": [
+        "GET /v1/channels/{channel}/bot-policy forbidden"
+      ]
+    }
+  },
   "GET /v1/channels/{channel}/members": {
     "agent_no_manifest": {
       "status": 403,
@@ -2239,6 +2265,23 @@
     },
     "human": {
       "status": 200
+    }
+  },
+  "GET /v2/channels/{channel}/messages/{message_id}/context": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "this route is for server bots only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "this route is for server bots only"
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "this route is for server bots only"
     }
   },
   "GET /v2/channels/{channel}/messages/{message_id}/reactions": {
@@ -4373,6 +4416,32 @@
       ]
     }
   },
+  "PUT /v1/channels/{channel}/bot-policy": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/channels/{channel}/bot-policy capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/channels/{channel}/bot-policy capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or channel manager required",
+      "denied": [
+        "PUT /v1/channels/{channel}/bot-policy forbidden"
+      ]
+    }
+  },
   "PUT /v1/channels/{channel}/members/{principal_id}": {
     "agent_no_manifest": {
       "status": 403,
@@ -5003,6 +5072,32 @@
       "message": "owner required",
       "denied": [
         "PUT /v1/principals/{id}/role forbidden"
+      ]
+    }
+  },
+  "PUT /v1/principals/{id}/sponsor": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or set a sponsor",
+      "denied": [
+        "PUT /v1/principals/{id}/sponsor capability=n/a target=none reason=agents_no_sponsor"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or set a sponsor",
+      "denied": [
+        "PUT /v1/principals/{id}/sponsor capability=n/a target=none reason=agents_no_sponsor"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "owner required",
+      "denied": [
+        "PUT /v1/principals/{id}/sponsor forbidden"
       ]
     }
   },

@@ -329,7 +329,7 @@ func TestChannelsUsageErrors(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"no verb but a flag", []string{"channels"}, `unknown channels subcommand "--server" (want list, join, leave, create, topic)`},
+		{"no verb but a flag", []string{"channels"}, `unknown channels subcommand "--server" (want list, join, leave, create, topic, members)`},
 		{"unknown verb", []string{"channels", "frob"}, `unknown channels subcommand "frob"`},
 		{"list takes nothing", []string{"channels", "list", "general"}, "takes no arguments"},
 		{"join needs a channel", []string{"channels", "join"}, "expected <channel>"},
@@ -468,5 +468,66 @@ func TestChannelsCreateAtTheCap(t *testing.T) {
 	want := fmt.Sprintf(`"actor":"principal:%d","action":"channel_create_refused","subject":"server","detail":"reason=channel_cap_reached cap=1 count=1"`, e.memberID)
 	if strings.Count(audit, `"action":"channel_create_refused"`) != 1 || !strings.Contains(audit, want) {
 		t.Errorf("audit = %s\nwant one refused row: %s", audit, want)
+	}
+}
+
+// TestChannelsMembers: `conch channels members` prints each member's role and
+// how the membership was made (issue #3147) where the server shows them, to
+// an operator and to a manager of the channel, and - for both to anyone
+// else. The operator is 1 and mallory 2.
+func TestChannelsMembers(t *testing.T) {
+	e := newAdminEnv(t)
+	for _, step := range []struct {
+		token string
+		args  []string
+	}{
+		{e.memberToken, []string{"channels", "create", "lounge"}},
+		{e.operatorToken, []string{"channels", "join", "lounge"}},
+		{e.operatorToken, []string{"channels", "create", "ops"}},
+		{e.memberToken, []string{"channels", "join", "ops"}},
+	} {
+		if _, _, err := e.cli(t, step.token, step.args...); err != nil {
+			t.Fatalf("%v: %v", step.args, err)
+		}
+	}
+	tests := []struct {
+		name  string
+		token string
+		args  []string
+		want  string
+	}{
+		{"a manager sees roles and via", e.memberToken, []string{"channels", "members", "lounge"},
+			"1 human operator - self_join root\n2 human member manages added mallory\n"},
+		{"an operator sees them too", e.operatorToken, []string{"channels", "members", "lounge"},
+			"1 human operator - self_join root\n2 human member manages added mallory\n"},
+		{"a plain member sees neither", e.memberToken, []string{"channels", "members", "ops"},
+			"1 human - manages - root\n2 human - - - mallory\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stdout, stderr, err := e.cli(t, tt.token, tt.args...)
+			if err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			if stdout != tt.want || stderr != "" {
+				t.Errorf("stdout = %q, stderr = %q; want %q and nothing", stdout, stderr, tt.want)
+			}
+		})
+	}
+	// --json prints the server's document, via and all.
+	stdout, _, err := e.cli(t, e.memberToken, "channels", "members", "--json", "lounge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc schema.ListChannelMembersResponseV1
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatalf("decode %q: %v", stdout, err)
+	}
+	if len(doc.Members) != 2 || doc.Members[1].Via != schema.ChannelMembershipViaAdded {
+		t.Errorf("--json members = %+v, want mallory's via added", doc.Members)
+	}
+	// A channel the caller is not in is not found.
+	if _, _, err := e.cli(t, e.memberToken, "channels", "members", "nosuch"); err == nil || !strings.Contains(err.Error(), "no such channel") {
+		t.Errorf("unknown channel: err = %v", err)
 	}
 }
