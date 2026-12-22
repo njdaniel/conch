@@ -226,6 +226,9 @@ var Vocabularies = map[string][]string{
 	"HookFormat": values(HookFormatConch, HookFormatDiscord, HookFormatSlack),
 	// The setup choice (Permissions V2 B1, design §4.1).
 	"SetupChoice": values(SetupChoicePending, SetupChoiceOpen, SetupChoiceRestricted, SetupChoiceExisting),
+	// The limits block (Permissions V2 B6, issue #3156), in the block's
+	// order, the order of PermissionLimits.
+	"PermissionLimit": values(LimitMemberLinkAllowance, LimitMemberLinksPerHour, LimitChannelsPerDay, LimitChannelsPerMember),
 
 	// Preview as member (issue #1007, docs/design/permission-preview.md §8):
 	// what kind of nobody a preview answer is the view of.

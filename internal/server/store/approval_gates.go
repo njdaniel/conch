@@ -430,12 +430,10 @@ func (s *Store) auditUnregisteredGate(ctx context.Context, principalID int64, er
 	}
 	actor, subject := principalActor(principalID), approvalSubject(ue.approvalID)
 	detail := fmt.Sprintf("table=%s column=%s", ue.link.Table, ue.link.Column)
-	if _, aerr := s.db.ExecContext(context.WithoutCancel(ctx),
-		`INSERT INTO audit_events (actor, action, subject, detail, created_at)
-		 SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (
-		   SELECT 1 FROM audit_events WHERE action = ? AND actor = ? AND subject = ? AND detail = ?)`,
-		actor, AuditApprovalGateUnregistered, subject, detail, time.Now().UnixMilli(),
-		AuditApprovalGateUnregistered, actor, subject, detail); aerr != nil {
+	if _, _, aerr := insertAuditEvent(context.WithoutCancel(ctx), s.db, auditRow{
+		actor: actor, action: AuditApprovalGateUnregistered, subject: subject, detail: detail,
+		at: time.Now(), once: true,
+	}); aerr != nil {
 		slog.ErrorContext(ctx, "store: could not audit a decision refused for an unregistered approval gate",
 			"approval_id", ue.approvalID, "table", ue.link.Table, "column", ue.link.Column, "error", aerr)
 		return errors.Join(err, fmt.Errorf("store: append audit event %q: %w", AuditApprovalGateUnregistered, aerr))

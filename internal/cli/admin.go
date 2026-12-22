@@ -201,6 +201,9 @@ var adminCommands = []adminCommand{
 		},
 		run: adminManifestPut},
 	{group: "manifest", verb: "get", args: []string{"principal-id"}, idAt: 1, run: adminManifestGet},
+	// Agents and their sponsors (issue #3148), in admin_agents.go.
+	{group: "agents", verb: "list", run: adminAgentsList},
+	{group: "agents", verb: "sponsor", args: []string{"agent", "person"}, run: adminAgentsSponsor},
 	// AI administrators (issue #1332), in admin_ai_admin.go.
 	{group: "ai-admin", verb: "create", args: []string{"name"},
 		flags: "[--channel <name>] [--grant <perm,...>] [--require-approval <action,...>] [--ttl <duration>] [--run-window <duration>] [--quorum <n>] [--max-pending <n>] [--credential-days <n>] [--client json|claude-code] [--entry-name <entry>] ",
@@ -248,6 +251,8 @@ var adminCommands = []adminCommand{
 		bind: bindPermissionsSet, run: adminPermissionsSet},
 	{group: "permissions", verb: "preset", args: []string{"personal|group"}, flags: "[--yes] ",
 		bind: bindYes, run: adminPermissionsPreset},
+	// The limits block (Permissions V2 B6, issue #3156).
+	{group: "permissions", verb: "limits", args: []string{"set|clear", "limit", "n"}, optionalArgs: 1, run: adminPermissionsLimits},
 	// The owner's one-time setup choice (Permissions V2 B1b, issue #2675).
 	{group: "permissions", verb: "setup", args: []string{"open|restricted"}, flags: "[--yes] ",
 		bind: bindYes, run: adminPermissionsSetup, help: permissionsSetupHelp()},
@@ -265,7 +270,7 @@ var adminCommands = []adminCommand{
 	{group: "reports", verb: "file", args: []string{"id", "issue-url"}, idAt: 1, run: adminReportsFile},
 }
 
-const adminGroups = "channel|principal|credential|member|ban|message|manifest|invite|join|guest|reports|sign-in-link|permissions|directory|ai-admin|reaction"
+const adminGroups = "channel|principal|credential|member|ban|message|manifest|invite|join|guest|reports|sign-in-link|permissions|directory|agents|ai-admin|reaction"
 
 func (c adminCommand) name() string { return strings.TrimSpace(c.group + " " + c.verb) }
 

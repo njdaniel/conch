@@ -241,6 +241,9 @@ type BotProfileWrite struct {
 	// Changed names the fields the write changed, in a fixed order; every
 	// field on creation.
 	Changed []string
+	// VoidedOptIns are the channels whose hosted opt-in of the bot the write
+	// voided, because it changed the bot's provider_id (design §2.5).
+	VoidedOptIns []int64
 }
 
 // Session end causes written by a profile write (design §2.2(5)).
@@ -359,6 +362,13 @@ func (s *Store) PutBotProfile(ctx context.Context, actor string, principalID int
 			}
 			next.UpdatedAt = schema.NewTimestamp(updated)
 			out.Disabled = prev.Enabled && !next.Enabled
+			// Consent is bound to the destination (design §2.5): a new
+			// provider_id voids every channel's opt-in of the bot.
+			if prev.ProviderID != next.ProviderID {
+				if out.VoidedOptIns, err = voidBotOptInsTx(ctx, tx, actor, principalID, now); err != nil {
+					return err
+				}
+			}
 		}
 		if err := next.Validate(); err != nil {
 			return fmt.Errorf("store: put bot profile: %w", err)
@@ -500,15 +510,24 @@ func (s *Store) BotSharesChannel(ctx context.Context, botID, viewerID int64) (bo
 
 // BotChannels lists the channels of GET /v1/bots/me for botID: those where it
 // is a live member and its manifest grants read, in id order, with the
-// channel's bot policy. No channel bot policy is stored before SB3, so every
-// channel has its default (design §2.5): any when public, self_hosted_only
-// when private, always_on false, no opt-ins.
+// channel's bot policy (its defaults when none is stored, design §2.5),
+// always_on, and whether the channel's hosted opt-ins hold the bot with its
+// current provider_id. A bot whose sponsor may not sponsor it now lists none
+// (AgentManifestForAct, issue #3148): its manifest grants nothing.
 func (s *Store) BotChannels(ctx context.Context, botID int64) ([]schema.BotChannelV1, error) {
-	m, err := s.AgentManifestByPrincipal(ctx, botID)
+	m, sponsorOK, err := s.AgentManifestForAct(ctx, botID)
 	if errors.Is(err, ErrNotFound) {
 		return []schema.BotChannelV1{}, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	if !sponsorOK {
+		return []schema.BotChannelV1{}, nil
+	}
+	// An agent with no profile holds no opt-in: its provider is "".
+	profile, err := s.BotProfile(ctx, botID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
 	chans, err := s.ListChannelsForPrincipal(ctx, botID)
@@ -520,10 +539,16 @@ func (s *Store) BotChannels(ctx context.Context, botID int64) ([]schema.BotChann
 		if !m.AllowsChannel(c.ID, schema.ChannelPermissionRead) {
 			continue
 		}
+		policy, err := s.ChannelBotPolicy(ctx, c.ID)
+		if err != nil {
+			return nil, err
+		}
 		out = append(out, schema.BotChannelV1{
-			ID:     c.ID,
-			Name:   c.Name,
-			Policy: schema.DefaultChannelBotsPolicy(c.Visibility == schema.ChannelPrivate),
+			ID:       c.ID,
+			Name:     c.Name,
+			Policy:   policy.Bots,
+			AlwaysOn: policy.AlwaysOn,
+			OptIn:    HostedOptInHolds(policy, botID, profile.ProviderID),
 		})
 	}
 	return out, nil

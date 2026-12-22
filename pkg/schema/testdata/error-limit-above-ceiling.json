@@ -1,0 +1,4 @@
+{
+  "code": "limit_above_ceiling",
+  "message": "member_link_allowance can be at most 5 on this server, its ceiling"
+}

@@ -106,12 +106,20 @@ func (s *Server) auditAgentDenial(ctx context.Context, principalID int64, subjec
 	}
 }
 
-// agentManifest loads the agent's manifest. It returns a denial reason when
-// there is none or the stored one is invalid, and an error only for a store
+// agentManifest loads the agent's manifest for an act of the agent. It
+// returns a denial reason when the agent's sponsor is not eligible now
+// (sponsor_ceiling, issue #3148: read with the manifest, whatever it grants
+// and whether or not the sponsor's loss paused the agent), when there is no
+// manifest, or when the stored one is invalid; and an error only for a store
 // failure (which callers must also treat as a denial).
 func (s *Server) agentManifest(ctx context.Context, principalID int64) (schema.AgentManifestV1, string, error) {
-	m, err := s.store.AgentManifestByPrincipal(ctx, principalID)
+	m, sponsorOK, err := s.store.AgentManifestForAct(ctx, principalID)
+	if s.afterAgentGate != nil && err == nil && sponsorOK {
+		s.afterAgentGate(principalID)
+	}
 	switch {
+	case err == nil && !sponsorOK:
+		return schema.AgentManifestV1{}, schema.AccessDeniedReasonSponsorCeiling, nil
 	case err == nil:
 		return m, "", nil
 	case errors.Is(err, store.ErrNotFound):
@@ -241,6 +249,10 @@ type agentScope struct {
 	// the call is one use, not one per poll.
 	spent            bool
 	hasInlineUploads bool
+	// bot is true when the agent is a profiled bot, enabled, on a tool its
+	// disposition (botToolDispositions) opens; the tool then serves it as a
+	// bot (bound writes, cancel-only interventions).
+	bot bool
 }
 
 // newAgentScope checks the capability gate for tool: the tool must be mapped
@@ -264,21 +276,32 @@ func (s *Server) newAgentScope(ctx context.Context, identity mcpIdentity, tool s
 	return a, nil
 }
 
-// botGate is deny-all for a profiled bot on the MCP tools (issue #2925,
-// server-chatbots.md §2.2(1)): until SB3 opens the disposition table, every
-// tool refuses one, with bot_disabled when its profile is disabled and
-// bot_route otherwise, audited. A store failure refuses (fail closed).
+// botGate applies the disposition table to a profiled bot on an MCP tool
+// (issue #2926, server-chatbots.md §2.2(1)): a disabled bot is refused every
+// tool with bot_disabled, a tool its row refuses answers bot_route, each
+// audited; a tool its row opens marks the scope a bot's. A store failure
+// refuses (fail closed).
 func (a *agentScope) botGate(ctx context.Context) *schema.Error {
-	refusal, err := a.s.botRefusal(ctx, a.identity.principalID, false)
+	bot, err := a.s.store.BotStatus(ctx, a.identity.principalID)
 	if err != nil {
 		slog.ErrorContext(ctx, "authz: read bot status failed", "principal", a.identity.principalID, "error", err)
 		return errInternal
 	}
-	if refusal != nil {
-		a.s.auditAgentDenial(ctx, a.identity.principalID, a.subject, a.capability, 0, refusal.Code)
-		return refusal
+	a.bot = false
+	var refusal *schema.Error
+	switch {
+	case !bot.Profiled:
+		return nil
+	case !bot.Enabled:
+		refusal = errBotDisabled
+	case botToolDispositions[a.tool] == botRefuse:
+		refusal = errBotRoute
+	default:
+		a.bot = true
+		return nil
 	}
-	return nil
+	a.s.auditAgentDenial(ctx, a.identity.principalID, a.subject, a.capability, 0, refusal.Code)
+	return refusal
 }
 
 // loadManifest reads the agent's manifest afresh and applies the capability
@@ -394,6 +417,10 @@ func (g *grantedChannel) insertMessage(ctx context.Context, body string, payload
 	if errors.Is(err, store.ErrChannelAnnouncementOnly) {
 		return store.Message{}, errAnnouncementRefused
 	}
+	if g.scope.s.agentActRefusal(ctx, err, g.scope.identity.principalID, g.scope.subject, schema.CapabilityMessagesPost, g.channel.ID) != nil {
+		// Refused in the insert's own transaction (issue #3148).
+		return store.Message{}, errAgentActRefused
+	}
 	if errors.Is(err, store.ErrChannelArchived) {
 		// The store's archived guard (issue #844): said by the same tools
 		// without reaching into the store themselves.
@@ -498,6 +525,10 @@ func (g *grantedChannel) createApproval(ctx context.Context, req schema.CreateAp
 	}
 	if errors.Is(err, store.ErrChannelAnnouncementOnly) {
 		return store.Approval{}, errAnnouncementRefused
+	}
+	if g.scope.s.agentActRefusal(ctx, err, g.scope.identity.principalID, g.scope.subject, schema.CapabilityApprovalsRequest, g.channel.ID) != nil {
+		// Refused in the approval's own transaction (issue #3148).
+		return store.Approval{}, errAgentActRefused
 	}
 	return a, err
 }

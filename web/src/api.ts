@@ -2309,6 +2309,31 @@ export async function memberUploadStorage(signal: AbortSignal): Promise<ApiResul
   }
 }
 
+// agentSponsorName reads the name of agent id's sponsor, the person
+// accountable for it (issue #3148), from the operator list (GET
+// /v1/principals), every page of it: the agent's sponsor_id and the name of
+// the principal it names. null when the agent has none or the list does not
+// name it. Read only: an owner moves a sponsor with conch admin agents sponsor.
+export async function agentSponsorName(id: number, signal?: AbortSignal): Promise<ApiResult<string | null>> {
+  const names = new Map<number, string>();
+  let sponsor: number | undefined;
+  let before: number | undefined;
+  for (let page = 0; page < maxDirectoryPages; page++) {
+    const query = `limit=200${before === undefined ? '' : `&before=${String(before)}`}`;
+    const result = await authed(call('listAdminPrincipals', {}, query), listPrincipalsResponseV1, false, signal);
+    if (!result.ok) return result;
+    for (const p of result.value.principals) {
+      names.set(p.id, p.name);
+      if (p.id === id) sponsor = p.sponsor_id;
+    }
+    const next = result.value.next_before;
+    if (next === undefined) break;
+    if (next <= 0 || (before !== undefined && next >= before)) return { ok: false, failure: 'invalid' };
+    before = next;
+  }
+  return { ok: true, value: sponsor === undefined ? null : (names.get(sponsor) ?? null) };
+}
+
 // as, when given, is the member whose view of the list is asked for (a
 // preview, issue #1517): every page carries the header on its own request.
 async function readDirectoryMembers(as: number | undefined): Promise<ApiResult<ServerMembersResponseV1>> {

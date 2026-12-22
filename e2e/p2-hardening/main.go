@@ -881,6 +881,17 @@ func (h *harness) putManifest(p *person, caps []schema.Capability, limits []sche
 	return nil
 }
 
+// sponsorP1Agent names the gate operator as the sponsor of an agent P1 knew.
+// The upgrade found no owner to sponsor P1's agents (the gate operator is
+// made after the migrations run), so each has no sponsor, and its manifest
+// grants nothing until an owner names one (issue #3148).
+func (h *harness) sponsorP1Agent(p *person) error {
+	if err := h.op().call(http.MethodPut, fmt.Sprintf("/v1/principals/%d/sponsor", p.id), schema.PutAgentSponsorRequestV1{SponsorID: h.operatorID}, nil); err != nil {
+		return fmt.Errorf("sponsor %s: %w", p.name, err)
+	}
+	return nil
+}
+
 func readPost(channelID int64) schema.ChannelGrant {
 	return schema.ChannelGrant{ChannelID: channelID, Permissions: []schema.ChannelPermission{schema.ChannelPermissionRead, schema.ChannelPermissionPost}}
 }

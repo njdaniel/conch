@@ -209,6 +209,18 @@ func TestRenewalGuardAgainstChangesSinceTheRead(t *testing.T) {
 			}
 			return read
 		}},
+		{"the principal is a disabled server bot", func(t *testing.T, f *renewFixture) int64 {
+			// Disabling is not revoking (issue #2926), but a disabled bot's
+			// credential is not kept alive by its use.
+			if _, err := f.s.db.Exec(`INSERT INTO bot_profiles (principal_id, enabled, provider_adapter, provider_endpoint,
+				provider_locality, model, provider_id, disclosure_version, revision, trigger_mode, reply_to_agents,
+				context_messages, context_max_age_seconds, memory, created_at, updated_at)
+				VALUES (?, 0, 'ollama', 'http://127.0.0.1:11434', 'self_hosted', 'm', 'p', 1, 1, 'mention_or_reply', 0, 20, 3600, 'none', 0, 0)`,
+				f.human.ID); err != nil {
+				t.Fatal(err)
+			}
+			return f.expiresAt(t).UnixMilli()
+		}},
 		{"expired by the time of the write", func(t *testing.T, f *renewFixture) int64 {
 			// The read saw an expiry that has passed at the write's now.
 			if _, err := f.s.db.Exec("UPDATE credentials SET expires_at = ? WHERE id = ?", f.now.Add(-time.Second).UnixMilli(), f.id); err != nil {

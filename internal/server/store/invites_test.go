@@ -27,7 +27,14 @@ type inviteFixture struct {
 
 func newInviteFixture(t *testing.T) *inviteFixture {
 	t.Helper()
-	s := openTestStore(t)
+	return newInviteFixtureAt(t, newTestDBPath(t))
+}
+
+// newInviteFixtureAt is newInviteFixture on the database at path, for a
+// test that reopens it.
+func newInviteFixtureAt(t *testing.T, path string) *inviteFixture {
+	t.Helper()
+	s := openTestStoreAt(t, path)
 	ctx := context.Background()
 	f := &inviteFixture{t: t, s: s, ctx: ctx, now: time.Now().Truncate(time.Millisecond)}
 	op, _, _, err := s.BootstrapOperator(ctx, "root")
@@ -345,9 +352,10 @@ func TestInviteAllowance(t *testing.T) {
 			t.Fatalf("after expiry: %v", err)
 		}
 	})
-	t.Run("the allowance is a parameter", func(t *testing.T) {
+	t.Run("the allowance is the host's ceiling", func(t *testing.T) {
 		g := newInviteFixture(t)
-		opts := InviteOptions{Allowance: 2}
+		g.s.SetLimitCeilings(LimitCeilings{schema.LimitMemberLinkAllowance: BoundOf(2)})
+		opts := InviteOptions{}
 		for i := 0; i < 2; i++ {
 			if _, err := g.s.CreateInvite(g.ctx, "system", g.alice.ID, personal("general"), opts, g.now); err != nil {
 				t.Fatal(err)
