@@ -797,6 +797,13 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 	if resp.MayInvite && !unbounded {
 		ctx := r.Context()
 		n, err := s.store.InvitesRemaining(ctx, caller.ID, s.now())
+		if errors.Is(err, store.ErrLimitUnreadable) {
+			// An unreadable allowance refuses every member link (fail
+			// closed, store/limits.go), so none are left: whoami still
+			// answers, and only the link routes refuse.
+			slog.ErrorContext(ctx, "whoami: member link allowance unreadable, reporting none left", "principal", caller.ID, "error", err)
+			n, err = 0, nil
+		}
 		if err != nil {
 			slog.ErrorContext(ctx, "whoami: count invites remaining failed", "principal", caller.ID, "error", err)
 			writeInternalError(w)

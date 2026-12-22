@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
@@ -338,8 +339,10 @@ func TestPermissionsLimitsZeroBinds(t *testing.T) {
 
 // A stored value the server cannot read refuses the act (fail closed), and
 // the owner repairs it with a clear.
-func TestPermissionsLimitsUnreadable(t *testing.T) {
-	f := newLimitsFixture(t)
+// corruptLimit stores a value for limit that no read accepts, behind the
+// store's back, as a damaged or hand-edited database would hold it.
+func (f *inviteFixture) corruptLimit(t *testing.T, limit schema.PermissionLimit) {
+	t.Helper()
 	path, ok := testDBPaths.Load(f.srv)
 	if !ok {
 		t.Fatal("the fixture's database path is not recorded")
@@ -349,9 +352,14 @@ func TestPermissionsLimitsUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if _, err := db.Exec(`INSERT INTO permission_limits (name, value, set_by, set_at) VALUES ('member_links_per_hour', 'lots', 'system', 0)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO permission_limits (name, value, set_by, set_at) VALUES (?, 'lots', 'system', 0)`, string(limit)); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestPermissionsLimitsUnreadable(t *testing.T) {
+	f := newLimitsFixture(t)
+	f.corruptLimit(t, schema.LimitMemberLinksPerHour)
 	if rec := f.do(t, http.MethodPost, "/v2/invites", f.aliceTok, `{"kind":"member"}`); rec.Code != http.StatusInternalServerError {
 		t.Errorf("a link under an unreadable limit = %d %s, want 500", rec.Code, rec.Body)
 	}
@@ -488,6 +496,104 @@ func TestMemberLinkRequestLimitFullChain(t *testing.T) {
 			}
 			if strings.Join(chain, "|") != strings.Join(want, "|") {
 				t.Errorf("audit chain = %q, want %q", chain, want)
+			}
+		})
+	}
+}
+
+// An unreadable member link allowance refuses every member link (fail
+// closed), and whoami, which only reports what is left of it, still answers:
+// none (issue #3156, S2).
+func TestWhoAmIUnderAnUnreadableAllowance(t *testing.T) {
+	f := newLimitsFixture(t)
+	f.corruptLimit(t, schema.LimitMemberLinkAllowance)
+	rec := f.do(t, http.MethodGet, "/v1/whoami", f.aliceTok, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("whoami = %d %s, want 200", rec.Code, rec.Body)
+	}
+	if got := decodeBody[schema.WhoAmIResponseV1](t, rec).InvitesRemaining; got == nil || *got != 0 {
+		t.Errorf("invites_remaining = %v, want 0", got)
+	}
+	if rec := f.do(t, http.MethodPost, "/v2/invites", f.aliceTok, `{"kind":"member"}`); rec.Code != http.StatusInternalServerError {
+		t.Errorf("a link under an unreadable allowance = %d %s, want 500", rec.Code, rec.Body)
+	}
+}
+
+// A lowered member_links_per_hour holds however the other creations that
+// share the per-person create bucket are interleaved with member links:
+// device links (POST /v1/sign-in-links/mine) spend from that bucket at the
+// configured rate, and must not refill the member-link budget (issue #3156,
+// S1). The clock is the limiter's (f.advance), so an hour passes in steps.
+func TestMemberLinksPerHourHoldsBesideDeviceLinks(t *testing.T) {
+	const (
+		link   = "/v2/invites"
+		device = "/v1/sign-in-links/mine"
+	)
+	type step struct {
+		advance time.Duration
+		path    string
+		limited bool // answered 429 rate_limited
+	}
+	tests := []struct {
+		name    string
+		perHour int64
+		steps   []step
+	}{
+		{"lowered to two", 2, []step{
+			{0, link, false},
+			{0, device, false},
+			{time.Second, link, false},
+			{time.Second, device, false},
+			{time.Second, link, true},
+			// Under the old shared bucket each device link refilled it at
+			// the configured rate; now the member-link budget refills at
+			// two an hour whatever else is made.
+			{5 * time.Minute, device, false},
+			{0, link, true},
+			{10 * time.Minute, device, false},
+			{0, link, true},
+			{10 * time.Minute, device, false},
+			{0, link, true},
+			// Thirty minutes in: one link's worth is back, and only one.
+			{5 * time.Minute, link, false},
+			{0, device, false},
+			{0, link, true},
+		}},
+		{"lowered to none", 0, []step{
+			{0, link, true},
+			// The shared bucket is untouched: creations it alone limits go on.
+			{0, device, false},
+			{time.Hour, link, true},
+			{0, device, false},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newLimitsFixture(t)
+			limits := looseInviteLimits()
+			limits.createPerPrincipal = inviteLimit{"create_per_principal", 1000, time.Hour}
+			f.srv.setInviteLimits(limits)
+			if code, e, _ := f.putLimits(t, f.rootTok, limitSet(schema.LimitMemberLinksPerHour, tt.perHour)); code != http.StatusOK {
+				t.Fatalf("lower = %d %+v", code, e)
+			}
+			for i, s := range tt.steps {
+				f.advance(s.advance)
+				body := `{"kind":"member"}`
+				if s.path == device {
+					body = "{}"
+				}
+				rec := f.do(t, http.MethodPost, s.path, f.aliceTok, body)
+				// A device link may be refused after the limiter by the
+				// store (alice's session has no recent proof); the limiter
+				// has spent its token by then, which is all this step needs.
+				if limited := rec.Code == http.StatusTooManyRequests; limited != s.limited {
+					t.Fatalf("step %d: POST %s = %d %s, want limited %v", i, s.path, rec.Code, rec.Body, s.limited)
+				}
+				if s.limited {
+					assertErrorBody(t, rec, http.StatusTooManyRequests, schema.ErrorCodeRateLimited)
+				} else if s.path == link && rec.Code != http.StatusCreated {
+					t.Fatalf("step %d: member link = %d %s, want 201", i, rec.Code, rec.Body)
+				}
 			}
 		})
 	}

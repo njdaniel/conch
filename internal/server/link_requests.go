@@ -249,7 +249,7 @@ func (s *Server) handleClaimLinkRequest(w http.ResponseWriter, r *http.Request) 
 		writeInternalError(w)
 		return
 	}
-	if limit, ok, retry := s.inviteLimits.takeCreateUnder(caller.ID, perHour, s.now()); !ok {
+	if limit, ok, retry := s.inviteLimits.takeMemberLink(caller.ID, perHour, s.now()); !ok {
 		s.refuseInviteRateLimited(w, r, limit, retry, caller.ID, clientAddr(r, s.cfg.TrustedProxies))
 		return
 	}

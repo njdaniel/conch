@@ -75,7 +75,7 @@ func (s *Server) handleCreateMemberLink(w http.ResponseWriter, r *http.Request) 
 		writeInternalError(w)
 		return
 	}
-	if limit, ok, retry := s.inviteLimits.takeCreateUnder(caller.ID, perHour, s.now()); !ok {
+	if limit, ok, retry := s.inviteLimits.takeMemberLink(caller.ID, perHour, s.now()); !ok {
 		s.refuseInviteRateLimited(w, r, limit, retry, caller.ID, clientAddr(r, s.cfg.TrustedProxies))
 		return
 	}
@@ -102,7 +102,7 @@ func (s *Server) handleCreateMemberLink(w http.ResponseWriter, r *http.Request) 
 	case errors.Is(err, store.ErrLinkNeedsProof):
 		// Nothing was made: the token goes back, so a link that prompts
 		// costs one creation, not two.
-		s.inviteLimits.refundCreate(caller.ID, perHour, s.now())
+		s.inviteLimits.refundMemberLink(caller.ID, perHour, s.now())
 		s.denyRecentAuth(w, r, caller)
 	case errors.Is(err, store.ErrInviteRequestInvalid):
 		// Validated above; the clock moved past a just-valid expiry.
