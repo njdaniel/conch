@@ -4874,7 +4874,8 @@ export type KnownAccountNoticeKind =
   | 'agent_grants_over_ceiling'
   | 'agent_sponsor_reassigned'
   | 'two_factor_removed'
-  | 'two_factor_enrolled';
+  | 'two_factor_enrolled'
+  | 'operator_joined_by_standing';
 export type AccountNoticeKind = KnownAccountNoticeKind | (string & {});
 
 export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
@@ -4887,6 +4888,7 @@ export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
   agent_sponsor_reassigned: true,
   two_factor_removed: true,
   two_factor_enrolled: true,
+  operator_joined_by_standing: true,
 });
 
 // schema.AccountNoticeV1
@@ -4897,6 +4899,9 @@ export interface AccountNoticeV1 {
   at: string;
   device_name?: string;
   agent_name?: string;
+  channel_name?: string;
+  member_name?: string;
+  issuer_name?: string;
 }
 
 export const accountNoticeV1 = object<AccountNoticeV1>({
@@ -4906,6 +4911,9 @@ export const accountNoticeV1 = object<AccountNoticeV1>({
   at: timestamp,
   device_name: optional(str),
   agent_name: optional(str),
+  channel_name: optional(str),
+  member_name: optional(str),
+  issuer_name: optional(str),
 });
 
 // schema.ListAccountNoticesResponseV1

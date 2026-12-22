@@ -21,7 +21,7 @@ import (
 
 // memberProfileMigration is the schema version that adds member_profile and
 // labels a server with history (issue #3159).
-const memberProfileMigration = 85
+const memberProfileMigration = 86
 
 // labelMemberProfile is the Go step of migration member_profile. On a
 // database with history (A1's test, as the freeze and the channel cap's

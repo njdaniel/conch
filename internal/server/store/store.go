@@ -1599,7 +1599,13 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// default; a new one records nothing and reads the default of 10. The
 	// statements and the step are in channel_cap_migration.go.
 	{name: "channels_per_member_no_cap", stmts: channelCapNoCapStatements, step: recordChannelCapNoCap},
-	// 85: the member profile (Permissions V2 B6, issue #3159, ADR-014
+	// 85: the names a channel membership notice carries (Permissions V2
+	// B6c, issue #3158): account_notices.channel_name, member_name and
+	// issuer_name, empty on every existing row. Nothing is backfilled: a
+	// membership written on standing before it was not announced. The
+	// statements are in account_notices.go.
+	{name: "standing_notice", stmts: standingNoticeMigration},
+	// 86: the member profile (Permissions V2 B6, issue #3159, ADR-014
 	// amendment B6-C): the stored label, and the upgrade's one labelling of
 	// a database with history by its member cells. It writes no cell, no
 	// limit and no revision. The statements are in profiles.go, the step in

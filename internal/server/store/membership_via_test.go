@@ -517,12 +517,15 @@ func TestMembershipViaBackfill(t *testing.T) {
 	rewind, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
 	mustDo(t, err)
 	for _, stmt := range []string{
-		"DROP TABLE member_profile",                          // migration 85 (issue #3159), after this one
-		"DROP TABLE permission_limit_no_cap",                 // migration 84 (issue #3157), after this one
-		"ALTER TABLE audit_events DROP COLUMN sponsor",       // migration 83 (issue #3149), after this one
-		"DROP TABLE agent_sponsors",                          // migration 82 (issue #3148), after this one
-		"ALTER TABLE account_notices DROP COLUMN agent_name", // migration 82
-		"DROP TABLE permission_limits",                       // migration 81 (issue #3156), after this one
+		"DROP TABLE member_profile",                            // migration 86 (issue #3159), after this one
+		"ALTER TABLE account_notices DROP COLUMN issuer_name",  // migration 85 (issue #3158), after this one
+		"ALTER TABLE account_notices DROP COLUMN member_name",  // migration 85
+		"ALTER TABLE account_notices DROP COLUMN channel_name", // migration 85
+		"DROP TABLE permission_limit_no_cap",                   // migration 84 (issue #3157), after this one
+		"ALTER TABLE audit_events DROP COLUMN sponsor",         // migration 83 (issue #3149), after this one
+		"DROP TABLE agent_sponsors",                            // migration 82 (issue #3148), after this one
+		"ALTER TABLE account_notices DROP COLUMN agent_name",   // migration 82
+		"DROP TABLE permission_limits",                         // migration 81 (issue #3156), after this one
 		"ALTER TABLE invites DROP COLUMN credential_issuer",
 		"ALTER TABLE channels DROP COLUMN visibility_ordinary",
 		"ALTER TABLE channel_members DROP COLUMN manages_ordinary",

@@ -228,6 +228,13 @@ var principalReads = []principalRead{
 	// sets it; the member reads their own notice, which carries only that
 	// name, and no list of principals.
 	{"store/account_notices.go", "noticePasswordSetByLinkTx", 1, readOwnOrInternal},
+	// #3158: the names a standing join notice carries (who added, who was
+	// added, the issuer of the credential used), written into notices for
+	// the channel's managers or, with none, the owners: each already sees
+	// the channel and the write that names them. The recipients query
+	// returns ids for the write and is served to nobody.
+	{"store/account_notices.go", "noticeMembershipByStandingTx", 1, readGated},
+	{"store/account_notices.go", "standingNoticeRecipientsTx", 2, readOwnOrInternal},
 	{"store/passwords.go", "loginCandidate", 1, readOwnOrInternal},
 	// #1361: migration 44 asks only whether any principal exists.
 	{"store/camera_default.go", "pinCameraOff", 1, readOwnOrInternal},

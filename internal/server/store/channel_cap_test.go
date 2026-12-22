@@ -306,7 +306,11 @@ func TestChannelCapMigration(t *testing.T) {
 		// record table, at its version.
 		for _, stmt := range []string{
 			`DELETE FROM permission_limits`,
-			`DROP TABLE member_profile`, // migration 85 (issue #3159), after this one
+			`DROP TABLE member_profile`, // migration 86 (issue #3159), after this one
+			// Migration 85 (issue #3158) is after this one: dropped, and applied again.
+			`ALTER TABLE account_notices DROP COLUMN issuer_name`,
+			`ALTER TABLE account_notices DROP COLUMN member_name`,
+			`ALTER TABLE account_notices DROP COLUMN channel_name`,
 			`DROP TABLE permission_limit_no_cap`,
 			fmt.Sprintf(`PRAGMA user_version = %d`, at),
 		} {
