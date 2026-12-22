@@ -142,6 +142,15 @@ func (s *Server) createRun(ctx context.Context, call sessionCall, sessionID int6
 	if err := req.Validate(); err != nil {
 		return schema.RunV1{}, refuse(http.StatusBadRequest, "invalid_request", err.Error())
 	}
+	// A profiled bot's run answers its trigger under its profile revision
+	// (issue #2926, server-chatbots.md §2.2(5)); no other agent's names a
+	// revision. The store decides the binding itself, in its transaction.
+	if call.bot != (req.BotRevision > 0) || (call.bot && req.MessageID <= 0) {
+		if call.bot {
+			s.auditAgentDenial(ctx, call.caller.ID, call.subject, schema.CapabilityRunsManage, 0, schema.ErrorCodeBotRoute)
+		}
+		return schema.RunV1{}, errBotUnbound
+	}
 	channel, err := s.store.ChannelByName(ctx, req.Channel)
 	if errors.Is(err, store.ErrNotFound) {
 		return schema.RunV1{}, callChannelMissing
@@ -185,8 +194,11 @@ func (s *Server) createRun(ctx context.Context, call sessionCall, sessionID int6
 
 	run, err := s.store.CreateRun(ctx, call.actor, store.RunParams{
 		SessionID: sessionID, CredentialID: call.credentialID, ChannelID: channel.ID, MessageID: req.MessageID,
-		Task: req.Task, Link: req.Link,
+		Task: req.Task, Link: req.Link, BotRevision: req.BotRevision,
 	}, call.reader, s.now())
+	if cerr, refused := s.botRunRefused(ctx, call, channel.ID, err); refused {
+		return schema.RunV1{}, cerr
+	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		// The session ended, or the credential went, since the check above.
@@ -376,6 +388,11 @@ func (s *Server) setRunState(ctx context.Context, call sessionCall, run store.Ru
 		return schema.RunV1{}, refuse(http.StatusBadRequest, "invalid_request", err.Error())
 	}
 	updated, err := s.store.SetRunState(ctx, call.actor, run.ID, call.credentialID, call.reader, req.State, req.Outcome, s.now())
+	// A bot's run moves only while its trigger passes the gate (issue
+	// #2926): its outcome is free text the audience reads.
+	if cerr, refused := s.botRunRefused(ctx, call, run.ChannelID, err); refused {
+		return schema.RunV1{}, cerr
+	}
 	switch {
 	case errors.Is(err, store.ErrRunNotFound):
 		return schema.RunV1{}, callRunMissing
@@ -442,6 +459,9 @@ func (s *Server) appendRunActivity(ctx context.Context, call sessionCall, run st
 	entry, err := s.store.AppendRunActivity(ctx, run.ID, call.credentialID, call.reader, store.ActivityParams{
 		Kind: req.Kind, Summary: req.Summary, Outcome: req.Outcome, Data: data,
 	}, s.now())
+	if cerr, refused := s.botRunRefused(ctx, call, run.ChannelID, err); refused {
+		return schema.AgentActivityV1{}, cerr
+	}
 	switch {
 	case errors.Is(err, store.ErrRunNotFound):
 		return schema.AgentActivityV1{}, callRunMissing
@@ -734,4 +754,15 @@ func activityDoc(a store.Activity) schema.AgentActivityV1 {
 		At:          schema.NewTimestamp(a.At),
 		Data:        a.Data,
 	}
+}
+
+// botRunRefused answers a run write's store error when it is a refusal of the
+// bot contract (issue #2926), audited for the bot. A missing channel
+// membership keeps the answer every agent gets for it below; it is the bot
+// contract's only for a bot's call.
+func (s *Server) botRunRefused(ctx context.Context, call sessionCall, channelID int64, err error) (*callError, bool) {
+	if err == nil || (!call.bot && errors.Is(err, store.ErrNotChannelMember)) {
+		return nil, false
+	}
+	return s.botRefused(ctx, call.caller.ID, call.subject, schema.CapabilityRunsManage, channelID, err)
 }

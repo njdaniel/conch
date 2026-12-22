@@ -389,6 +389,21 @@ func (s *Server) postMessageMCP(ctx context.Context, scope *agentScope, in mcpPo
 	if err := req.Validate(); err != nil {
 		return schema.PostMessageResponseV2{}, &schema.Error{Code: "invalid_request", Message: err.Error()}
 	}
+	// A profiled bot's post is bound to its trigger, as over REST
+	// (postBotReply, issue #2926); only a bot's names one.
+	if scope.bot {
+		if len(in.Attachments) > 0 {
+			return schema.PostMessageResponseV2{}, &schema.Error{Code: "invalid_request", Message: "a server bot's reply is text: it carries no attachments"}
+		}
+		message, cerr := s.postBotReply(ctx, botPost{botID: authorID, subject: scope.subject, channel: in.Channel, req: req})
+		if cerr != nil {
+			return schema.PostMessageResponseV2{}, cerr.schemaError()
+		}
+		return schema.PostMessageResponseV2{Message: message}, nil
+	}
+	if req.InReplyTo != 0 || req.BotRevision != 0 {
+		return schema.PostMessageResponseV2{}, errBotUnbound.err
+	}
 	scope.hasInlineUploads = len(in.Attachments) > 0
 	if in.ThreadRootID > 0 {
 		return s.postReplyMCP(ctx, scope, in.Channel, in.ThreadRootID, in.Body, schemaPayload, in.Attachments)
@@ -945,11 +960,11 @@ func (s *Server) addSessionTools(server *mcp.Server, identity mcpIdentity) {
 			if cerr != nil {
 				return mcpCallError(cerr), nil, nil
 			}
-			resp, cerr := checkedInterventionList(ctx, list)
+			resp, n, cerr := interventionListFor(ctx, call, list)
 			if cerr != nil {
 				return mcpCallError(cerr), nil, nil
 			}
-			return mcpText("%d interventions", len(resp.Interventions)), resp, nil
+			return mcpText("%d interventions", n), resp, nil
 		})
 	addAgentTool(s, server, identity, &mcp.Tool{Name: "ack_intervention", Description: "Answer an intervention on one of the agent's own runs: acknowledged (seen, not yet done), applied (done) or failed (could not, with a reason). Answering never changes the run: after applying a cancel, also move the run to cancelled with update_run. Returns a conch.intervention.v1 document."},
 		func(ctx context.Context, scope *agentScope, in mcpAckInterventionInput) (*mcp.CallToolResult, any, error) {
@@ -968,6 +983,10 @@ func (s *Server) addSessionTools(server *mcp.Server, identity mcpIdentity) {
 			if cerr != nil {
 				return mcpCallError(cerr), nil, nil
 			}
-			return mcpText("intervention %d is %s", doc.ID, doc.State), doc, nil
+			out, cerr := interventionDocFor(ctx, call, doc)
+			if cerr != nil {
+				return mcpCallError(cerr), nil, nil
+			}
+			return mcpText("intervention %d is %s", doc.ID, doc.State), out, nil
 		})
 }

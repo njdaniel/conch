@@ -1343,6 +1343,67 @@ for (const [size, options, desktopStrip] of [
   });
 }
 
+// Review of #3188 (#3192): in a desktop window under 700 px with a mouse, the
+// phone-strip layout is drawn but the pointer hovers, so Hold to talk shows its
+// tooltip. The strip must not clip it.
+test('P3192 at 680×800 with a mouse the Hold to talk tooltip is whole and inside the window', async ({ meet, secrets, world }) => {
+  const channel = `p3192-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const me = await member(world, channel, `${channel}-me`);
+  secrets.push(me.token);
+  const { page } = await meet({ viewport: { width: 680, height: 800 } });
+  await servePresence(page, world, me.token, channel, []);
+  let release = () => {};
+  const grant = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/voice/session', async (route) => {
+    await grant;
+    await route.abort().catch(() => undefined);
+  });
+  try {
+    await signIn(page, world, me.token, me.name);
+    await openChannel(page, channel);
+    await showView(page, 'Voice');
+    const voice = page.getByRole('region', { name: 'Voice', exact: true });
+    await voice.getByRole('button', { name: /^Join voice/ }).click();
+    await expect(voice.getByRole('button', { name: 'Leave voice' })).toBeVisible();
+    await chooseMicrophone(voice, 'push to talk', 'click');
+    const talk = voice.getByRole('button', { name: 'Hold to talk' });
+    await expect(talk).toBeVisible();
+    // Under Chat the section is the strip, which is where the clip was.
+    await showView(page, 'Chat');
+    const strip = page.locator('.voice.strip');
+    await expect(strip).toBeVisible();
+    const stripTalk = strip.getByRole('button', { name: 'Hold to talk' });
+    await stripTalk.hover();
+    const tip = stripTalk.locator('.voice-tooltip');
+    await expect(tip).toBeVisible();
+    const result = await tip.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      // The tooltip is not clipped by an ancestor: every ancestor that clips
+      // contains its box.
+      const clipped = [] as string[];
+      for (let up = el.parentElement; up !== null; up = up.parentElement) {
+        const style = getComputedStyle(up);
+        if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+        const r = up.getBoundingClientRect();
+        if (box.left < r.left - 0.5 || box.right > r.right + 0.5 || box.top < r.top - 0.5 || box.bottom > r.bottom + 0.5) {
+          clipped.push(up.className || up.tagName);
+        }
+      }
+      return {
+        clipped,
+        inside: box.left >= 0 && box.right <= document.documentElement.clientWidth && box.top >= 0,
+        drawn: box.width > 0 && box.height > 0,
+      };
+    });
+    expect(result.drawn, 'the tooltip has a box').toBe(true);
+    expect(result.inside, 'the tooltip is inside the window').toBe(true);
+    expect(result.clipped, 'no clipping ancestor cuts the tooltip').toEqual([]);
+  } finally {
+    release();
+  }
+});
+
 // Review of #3188: at 360 px the phone Voice view's media row holds Watch
 // only's text button "Use microphone" beside Show video. The row wraps: no
 // control is clipped or shrunk below a 44 px target, and no text is cut.

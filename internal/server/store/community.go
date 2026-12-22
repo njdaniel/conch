@@ -417,8 +417,11 @@ func setDefaultChannelTx(ctx context.Context, tx execer, channelID int64, isDefa
 		if archived.Valid {
 			return false, ErrChannelArchiveDefault
 		}
+		// A private channel made public here is not public by its own rules
+		// (issue #3147); a public one keeps what it was.
 		_, err = tx.ExecContext(ctx,
-			"UPDATE channels SET visibility = 'public', is_default = 1, default_listed_by = ? WHERE id = ?",
+			`UPDATE channels SET visibility = 'public', is_default = 1, default_listed_by = ?,
+			 visibility_ordinary = CASE WHEN visibility = 'public' THEN visibility_ordinary ELSE 0 END WHERE id = ?`,
 			nullableID(listedBy), channelID)
 		madePublic = was != string(schema.ChannelPublic)
 	} else {

@@ -1563,13 +1563,32 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// agent is a bot before an operator writes its profile. The statements
 	// are in bot_profiles.go.
 	{name: "bot_profiles", stmts: botProfilesMigration},
-	// 79: agent sponsors (Permissions V2 B5d, issue #3148, ADR-010
+	// 79: the profiled-bot read contract (issue #2926, ADR-023,
+	// server-chatbots.md §2.2, §2.4, §2.5): one reply and one run per (bot,
+	// trigger), channel bot policies and hosted opt-ins, membership epochs
+	// and the server-held bot cursors. Nothing is backfilled: a channel with
+	// no policy has its defaults. The statements are in bot_contract.go.
+	{name: "bot_contract", stmts: botContractMigration},
+	// 80: membership provenance (Permissions V2 B5c, issue #3147, ADR-010
+	// amendment of 2026-12-19, item 3): channel_members.via, how each
+	// membership was made, with manages_ordinary beside it and
+	// channels.visibility_ordinary, the two facts that keep standing from
+	// coming back as an ordinary via. Each column defaults to its
+	// fail-closed value, and the Go step backfills what the database can
+	// show. The statements and the step are in membership_via.go.
+	{name: "membership_via", stmts: membershipViaStatements, step: backfillMembershipVia},
+	// 81: the limits block's stored values (Permissions V2 B6, issue
+	// #3156, limits.go): lowered (or set) limits only. Nothing is
+	// backfilled: an absent row is the default, so an upgrade changes no
+	// answer.
+	{name: "permission_limits", stmts: permissionLimitsMigration},
+	// 82: agent sponsors (Permissions V2 B5d, issue #3148, ADR-010
 	// amendment of 2026-12-19 item 1): one sponsor per agent, the name an
 	// agent notice carries, and the backfill of every existing agent, which
 	// pauses and narrows nothing. The statements and the step are in
 	// sponsors.go.
 	{name: "agent_sponsors", stmts: agentSponsorsMigration, step: backfillAgentSponsors},
-	// 80: dual-identity audit (Permissions V2 B5e, issue #3149): the
+	// 83: dual-identity audit (Permissions V2 B5e, issue #3149): the
 	// sponsor of an agent's act, written with each row by insertAuditEvent.
 	// Nothing is backfilled: a row is the sponsor as it was at the write,
 	// and an older row records none. The statement is in audit.go.
@@ -1656,6 +1675,9 @@ type Store struct {
 	// principal may take (issue #760); empty reserves nothing. See
 	// SetServerName.
 	serverKeys names.Keys
+	// limitCeilings is the host layer of the limits block (limits.go,
+	// SetLimitCeilings); unset, each limit's ceiling is its compiled bound.
+	limitCeilings limitCeilingsHolder
 }
 
 // EndedRun names a run that ended with its session: the store changed it

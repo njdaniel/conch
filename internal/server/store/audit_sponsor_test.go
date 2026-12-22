@@ -211,7 +211,7 @@ func TestAuditOnceRowSponsor(t *testing.T) {
 	}
 }
 
-// TestAuditSponsorMigration: rows from before migration 80 read with no
+// TestAuditSponsorMigration: rows from before migration 83 read with no
 // sponsor, and the column is the only change.
 func TestAuditSponsorMigration(t *testing.T) {
 	ctx := context.Background()

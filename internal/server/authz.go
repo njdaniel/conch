@@ -249,6 +249,10 @@ type agentScope struct {
 	// the call is one use, not one per poll.
 	spent            bool
 	hasInlineUploads bool
+	// bot is true when the agent is a profiled bot, enabled, on a tool its
+	// disposition (botToolDispositions) opens; the tool then serves it as a
+	// bot (bound writes, cancel-only interventions).
+	bot bool
 }
 
 // newAgentScope checks the capability gate for tool: the tool must be mapped
@@ -272,21 +276,32 @@ func (s *Server) newAgentScope(ctx context.Context, identity mcpIdentity, tool s
 	return a, nil
 }
 
-// botGate is deny-all for a profiled bot on the MCP tools (issue #2925,
-// server-chatbots.md §2.2(1)): until SB3 opens the disposition table, every
-// tool refuses one, with bot_disabled when its profile is disabled and
-// bot_route otherwise, audited. A store failure refuses (fail closed).
+// botGate applies the disposition table to a profiled bot on an MCP tool
+// (issue #2926, server-chatbots.md §2.2(1)): a disabled bot is refused every
+// tool with bot_disabled, a tool its row refuses answers bot_route, each
+// audited; a tool its row opens marks the scope a bot's. A store failure
+// refuses (fail closed).
 func (a *agentScope) botGate(ctx context.Context) *schema.Error {
-	refusal, err := a.s.botRefusal(ctx, a.identity.principalID, false)
+	bot, err := a.s.store.BotStatus(ctx, a.identity.principalID)
 	if err != nil {
 		slog.ErrorContext(ctx, "authz: read bot status failed", "principal", a.identity.principalID, "error", err)
 		return errInternal
 	}
-	if refusal != nil {
-		a.s.auditAgentDenial(ctx, a.identity.principalID, a.subject, a.capability, 0, refusal.Code)
-		return refusal
+	a.bot = false
+	var refusal *schema.Error
+	switch {
+	case !bot.Profiled:
+		return nil
+	case !bot.Enabled:
+		refusal = errBotDisabled
+	case botToolDispositions[a.tool] == botRefuse:
+		refusal = errBotRoute
+	default:
+		a.bot = true
+		return nil
 	}
-	return nil
+	a.s.auditAgentDenial(ctx, a.identity.principalID, a.subject, a.capability, 0, refusal.Code)
+	return refusal
 }
 
 // loadManifest reads the agent's manifest afresh and applies the capability

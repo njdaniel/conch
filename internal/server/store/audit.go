@@ -18,16 +18,16 @@ import (
 // the write, read by the inserting statement itself, so it is in the act's
 // own transaction whenever the row is, and a later reassignment rewrites no
 // history. A row whose actor is not an agent never carries one, nor does a
-// row written before migration 80.
+// row written before migration 83.
 //
 // insertAuditEvent is the only code that writes audit_events
 // (TestAuditInsertsGoThroughOneHelper fails on any other INSERT).
 
 // auditSponsorMigrationNumber is the schema version auditSponsorMigration
 // produces.
-const auditSponsorMigrationNumber = 80
+const auditSponsorMigrationNumber = 83
 
-// auditSponsorMigration is migration 80 (issue #3149): the nullable sponsor
+// auditSponsorMigration is migration 83 (issue #3149): the nullable sponsor
 // column. Adding a column is not an UPDATE, so the append-only triggers of
 // migration 1 are untouched; every existing row reads NULL, no sponsor.
 var auditSponsorMigration = []string{
@@ -55,7 +55,7 @@ const (
 )
 
 // legacyInsertAuditSQL is the row as audit_events held it before migration
-// 80, for a migration step that runs before it: it has no sponsor column, and
+// 83, for a migration step that runs before it: it has no sponsor column, and
 // before migration 79 no agent_sponsors either. No agent acts in a migration.
 const legacyInsertAuditSQL = `INSERT INTO audit_events (actor, action, subject, detail, created_at)
 	VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id, NULL`

@@ -45,7 +45,7 @@ func openLimitedLinks(t *testing.T, f *operatorFixture, n int, limited bool, exp
 				req.ExpiresAt = &at
 			}
 		}
-		if _, err := f.srv.store.CreateMemberLink(context.Background(), "system", f.root.ID, req, store.InviteOptions{Allowance: f.srv.cfg.InviteAllowance}, f.srv.now()); err != nil {
+		if _, err := f.srv.store.CreateMemberLink(context.Background(), "system", f.root.ID, req, store.InviteOptions{}, f.srv.now()); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -8,8 +8,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { AdminConsole } from './AdminConsole';
-import { actAsMembersNotEnded, actAsMembersPrivate, actAsMembersSentence, auditSentence, managersBlock, movedCells, ownersLine, PermissionMatrix } from './admin/PermissionsSection';
-import type { IssuedByOperatorV1, KnownPermission, Permission, PermissionsResponseV1 } from './schema/permission';
+import { actAsMembersNotEnded, actAsMembersPrivate, actAsMembersSentence, auditSentence, LimitsList, managersBlock, movedCells, ownersLine, PermissionMatrix } from './admin/PermissionsSection';
+import type { IssuedByOperatorV1, KnownPermission, Permission, PermissionLimitV1, PermissionsResponseV1 } from './schema/permission';
 import type { WhoAmIResponseV1 } from './schema/principal';
 
 const origin = 'http://127.0.0.1:8080';
@@ -328,6 +328,47 @@ describe('the matrix', () => {
     fireEvent.click(input);
     expect(input.checked).toBe(true);
     expect(document.getElementById(input.getAttribute('aria-describedby') ?? '')?.textContent).toContain('no words for this permission');
+  });
+});
+
+// The limits block (Permissions V2 B6), read-only: the bound in force, where
+// it comes from and the host's ceiling; 0 is none allowed; a limit this page
+// has no words for is shown by its name; nothing is offered to edit.
+describe('the limits block', () => {
+  const block: PermissionLimitV1[] = [
+    { limit: 'member_link_allowance', value: 2, default: 5, effective: 2, ceiling: 5 },
+    { limit: 'member_links_per_hour', default: 20, effective: 20, ceiling: 20 },
+    { limit: 'channels_per_day', value: 0, default: 10, effective: 0, ceiling: 10 },
+    { limit: 'rooms_at_once', default: 3, effective: 3 },
+  ];
+
+  it('lists each limit with its effective value, its source and its ceiling', () => {
+    render(<LimitsList limits={block} />);
+    const region = screen.getByRole('region', { name: 'Limits' });
+    const items = within(region)
+      .getAllByRole('listitem')
+      .map((li) => li.textContent);
+    expect(items).toEqual([
+      'Open member links per person: 2 (set on this server, 2; the default is 5; the host allows at most 5)',
+      'Member links one person makes per hour: 20 (the default, 20; the host allows at most 20)',
+      'Channels one member creates per day: none allowed (set on this server, none allowed; the default is 10; the host allows at most 10)',
+      'rooms_at_once: 3 (the default, 3; the host sets no ceiling)',
+    ]);
+    expect(within(region).queryByRole('button')).toBeNull();
+    expect(within(region).queryByRole('textbox')).toBeNull();
+    expect(within(region).queryByRole('spinbutton')).toBeNull();
+  });
+
+  it('is not drawn for a server from before the block', () => {
+    const { container } = render(<LimitsList limits={undefined} />);
+    expect(container.textContent).toBe('');
+  });
+
+  it('shows the server’s block in the section', async () => {
+    serve(owner, { 'GET /v1/permissions': () => json({ ...permissionsDoc(2), limits: block }) });
+    const region = await open(ownerToken);
+    const limits = within(region).getByRole('region', { name: 'Limits' });
+    expect(limits.textContent).toContain('Open member links per person: 2');
   });
 });
 

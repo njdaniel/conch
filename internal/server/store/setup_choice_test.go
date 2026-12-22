@@ -99,7 +99,7 @@ type permissionAnswers struct {
 	cells map[permissionCell]bool
 }
 
-// A database from before migration 79 has no agent sponsors, and its
+// A database from before migration 82 has no agent sponsors, and its
 // answers are read by the rule of its time (heldBeforeSponsors).
 func readPermissionAnswers(t *testing.T, s *Store, ids []int64) permissionAnswers {
 	t.Helper()
@@ -310,7 +310,7 @@ func TestFreezeMigration(t *testing.T) {
 				}
 				// No cell changed, so no permissions_changed: the freeze is
 				// the one audit row the migration adds. Opening also runs
-				// the later migrations, and the sponsor backfill (79)
+				// the later migrations, and the sponsor backfill (82)
 				// writes its own row on a server with agents.
 				backfilled := len(auditRowsOf(t, s, schema.AuditActionAgentSponsorsBackfilled))
 				if n := countRows(t, s, "audit_events"); n != beforeAudit+1+backfilled {
