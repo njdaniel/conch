@@ -109,7 +109,7 @@ export function ShareReadout({ client, direction, principal, prefix = '', asked,
   }, [client, direction, principal]);
   const readout = text === null ? null : (
     <span className="share-readout" role="status" aria-live="off" aria-label="Share quality">
-      {asked === undefined ? null : <span>{askedText(asked)}. </span>}
+      {asked === undefined ? null : <span className="share-asked">{askedText(asked)}. </span>}
       <span>{prefix}{text}</span>
       {reason === null ? null : <span>. {reason}.</span>}
     </span>

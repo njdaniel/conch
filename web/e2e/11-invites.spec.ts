@@ -152,7 +152,7 @@ test('A8 a joiner without voice is told so, and the page asks for no voice route
       if (voiceRoute.test(new URL(ws.url()).pathname)) asked.push(ws.url());
     });
     await signIn(second, world, token, name);
-    const voice = second.getByRole('region', { name: 'Voice' });
+    const voice = second.getByRole('region', { name: 'Voice', exact: true });
     await expect(voice).toContainText('Your account does not include voice. Ask whoever invited you.');
     await expect(voice).not.toContainText('Voice status could not be read.');
     await expect(voice.getByRole('button')).toHaveCount(0);

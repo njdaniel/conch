@@ -28,7 +28,7 @@ import type { VoicePresenceV1 } from '../src/schema/voice';
 import { closeAll, expect, expectFits, openChannel, phoneSizes, rememberPushToTalk, showView, signIn, test } from './fixtures';
 import { dockerAvailable, startVoiceWorld, watchPage, type Member, type VoiceWorld, type Watch } from './voice-world';
 
-const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 const callView = (page: Page) => page.getByRole('region', { name: 'Video call' });
 
 const sizes = phoneSizes.filter(([size]) => size === '320×640' || size === '390×844');
@@ -171,7 +171,7 @@ test.describe('the camera on a phone with LiveKit', () => {
   async function join(p: Someone): Promise<void> {
     await showView(p.page, 'Voice');
     await voiceRegion(p.page).getByRole('button', { name: 'Join voice' }).click();
-    await expect(voiceRegion(p.page)).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+    await expect(voiceRegion(p.page)).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
   }
 
   // The Camera button is in the Voice view.
@@ -355,7 +355,7 @@ test.describe('the camera on a phone with LiveKit', () => {
       await expect(voiceRegion(a.page).getByRole('button', { name: 'Camera', exact: true })).toHaveAttribute('aria-pressed', 'false');
       await expect(voiceRegion(a.page)).not.toContainText('Sending video');
       // The microphone and the call carry on.
-      await expect(voiceRegion(a.page)).toContainText(/Connected in #voice-room/);
+      await expect(voiceRegion(a.page)).toContainText(/Connected · #voice-room/);
       // A tap turns it on again.
       await voiceRegion(a.page).getByRole('button', { name: 'Camera', exact: true }).click();
       await expect(voiceRegion(a.page)).toContainText('Sending video', { timeout: 30_000 });
@@ -373,7 +373,7 @@ test.describe('the camera on a phone with LiveKit', () => {
     const a = await person(browser, member, '1280×900', { viewport: { width: 1280, height: 900 } });
     try {
       await voiceRegion(a.page).getByRole('button', { name: 'Join voice' }).click();
-      await expect(voiceRegion(a.page)).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+      await expect(voiceRegion(a.page)).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
       await voiceRegion(a.page).getByRole('button', { name: 'Camera', exact: true }).click();
       await expect(voiceRegion(a.page)).toContainText('Sending video', { timeout: 30_000 });
       // 1280×720 at 30 fps, as ideals, and no facingMode.

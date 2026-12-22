@@ -19,7 +19,7 @@ import { call, ok, type World } from './world';
 
 const nav = (page: Page) => page.getByRole('navigation', { name: 'Channels' });
 const panel = (page: Page) => page.getByRole('region', { name: 'Members list' });
-const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 
 // The channel a page lands on when nothing it chose names one it can see
 // (issue #556): #general when listed, else the first.
@@ -231,7 +231,7 @@ test.describe('in voice, with LiveKit', () => {
     try {
       for (const p of [a, d]) {
         await voiceRegion(p.page).getByRole('button', { name: 'Join voice' }).click();
-        await expect(voiceRegion(p.page)).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+        await expect(voiceRegion(p.page)).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
       }
       const inVoice = voiceRegion(a.page).getByRole('list', { name: 'In voice' });
       await expect(inVoice).toContainText(a.member.name);
@@ -256,7 +256,7 @@ test.describe('in voice, with LiveKit', () => {
       // The page moves, and voice does not: still connected, the same people,
       // no socket opened again and no new session asked for.
       await expect(channelButton(a.page, to)).toHaveAttribute('aria-current', 'true');
-      await expect(voiceRegion(a.page)).toContainText(`Connected in #${to}`);
+      await expect(voiceRegion(a.page)).toContainText(`Connected · #${to}`);
       await expect(inVoice).toHaveText(roster ?? '');
       expect(a.opened.slice(socketsBefore), 'sockets opened after the rename').toEqual([]);
       expect(a.asked.filter((r) => r.endsWith('/voice/session'))).toHaveLength(sessionsBefore);
@@ -277,7 +277,7 @@ test.describe('in voice, with LiveKit', () => {
       // next session by the new name and is back in voice by itself.
       await vw.disable(dave);
       await expect.poll(() => a.asked.slice(renamedAt).filter((r) => r.endsWith('/voice/session')), { timeout: 30_000 }).toEqual([`POST /v1/channels/${to}/voice/session`]);
-      await expect(voiceRegion(a.page)).toContainText(`Connected in #${to}`, { timeout: 30_000 });
+      await expect(voiceRegion(a.page)).toContainText(`Connected · #${to}`, { timeout: 30_000 });
       expect(a.asked.slice(renamedAt).filter((r) => r.includes(`/${vw.channel}/`))).toEqual([]);
       await a.watch.settled();
     } finally {

@@ -25,7 +25,7 @@ import { drawDesktopStrip, expect, expectFits, openChannel, phones, showView, te
 import { enter, expectClean as expectCleanPage, inbound, joinVoice, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from './voice-world';
 
-const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 const shareView = (page: Page) => page.getByRole('region', { name: 'Shared screen' });
 
 // Record a short-lived share message in the browser, starting before the
@@ -505,7 +505,7 @@ test.describe('screen share with LiveKit', () => {
     try {
       await showView(second.page, 'Voice');
       await voiceRegion(second.page).getByRole('button', { name: 'Watch only' }).click();
-      await expect(voiceRegion(second.page)).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+      await expect(voiceRegion(second.page)).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
       await expect(voiceRegion(second.page)).not.toContainText('Your voice is not connected');
     } finally {
       await second.close();
@@ -984,7 +984,7 @@ test.describe('screen share with LiveKit', () => {
       expect(await kept()).toEqual(before);
       const frames = (await inbound(b.page)).frames;
       await expect.poll(async () => (await inbound(b.page)).frames, { timeout: 15_000 }).toBeGreaterThan(frames);
-      await expect(voiceRegion(b.page)).toContainText('Connected in #voice-room');
+      await expect(voiceRegion(b.page)).toContainText('Connected · #voice-room');
       await expect(voiceRegion(a.page)).toContainText('You are sharing your screen with sound.');
       await voiceRegion(a.page).getByRole('button', { name: 'Stop sharing' }).click();
       await expect(shareView(b.page)).toHaveCount(0, { timeout: 15_000 });
@@ -1285,12 +1285,13 @@ test.describe('screen share with LiveKit', () => {
         await b.page.setViewportSize({ width, height });
         const where = `${String(width)}×${String(height)}, watching under the desktop app's strip`;
         await check("watching, under the desktop app's strip", true);
-        // The visible help label must fit on the same control row (#2710).
+        // The icon controls, with no old help label, fit on one row (#3185).
         const controls = bob.locator('.voice-controls');
-        await expect(controls.getByText('About talking', { exact: true })).toBeVisible();
+        await expect(controls.getByText('About talking', { exact: true })).toHaveCount(0);
+        await expect(controls.getByRole('button', { name: 'Voice options' })).toBeVisible();
         await expect(async () => {
           const extraControlHeight = await controls.evaluate((row) => {
-            const buttons = row.querySelectorAll(':scope > button, :scope > .share-split');
+            const buttons = row.querySelectorAll('.talk, .voice-icon, .share-split');
             const tallest = Math.max(...Array.from(buttons, (button) => button.getBoundingClientRect().height));
             return row.getBoundingClientRect().height - tallest;
           });

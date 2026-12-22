@@ -17,7 +17,7 @@ import type { PostMessageRequestV2 } from '../src/schema/generated';
 import { closeAll, chooseMicrophone, expect, expectFits, mainNav, messages, openChannel, phoneSizes, showView, signIn, test } from './fixtures';
 import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from './voice-world';
 
-const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 const shareView = (page: Page) => page.getByRole('region', { name: 'Shared screen' });
 // A stream tile's Watch, on the stage (voice-multi-share.md §7.1).
 const watchButton = (page: Page) => page.locator('.call-share').getByRole('button', { name: 'Watch stream', exact: true });
@@ -166,7 +166,7 @@ test.describe('the phone voice strip with LiveKit', () => {
   async function join(p: Someone, mode: 'push to talk' | 'open' = 'push to talk'): Promise<void> {
     await showView(p.page, 'Voice');
     await voiceRegion(p.page).getByRole('button', { name: 'Join voice' }).click();
-    await expect(voiceRegion(p.page)).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+    await expect(voiceRegion(p.page)).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
     await chooseMicrophone(voiceRegion(p.page), mode, p.size === '1440×900' ? 'click' : 'tap');
   }
 
@@ -557,7 +557,7 @@ test.describe('the phone voice strip with LiveKit', () => {
         // for it to settle before reaching for one, as this does (the CI
         // flake of issue #1163: a row went while Voice options was tapped).
         await expect(voice.getByRole('list', { name: `${String(3 - turn)} in voice` })).toContainText(p.name, { timeout: 30_000 });
-        await expect(voice).toContainText('Connected in #voice-room');
+        await expect(voice).toContainText('Connected · #voice-room');
         // No amber chip says the microphone is in use (issue #2198); the
         // status phrase says what others hear.
         await expect(voice.getByText('Microphone in use')).toHaveCount(0);

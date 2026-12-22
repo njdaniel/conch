@@ -16,7 +16,7 @@ import { expect, openChannel, test } from './fixtures';
 import { enter, joinVoice, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, type VoiceWorld } from './voice-world';
 
-const voice = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voice = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 const shareView = (page: Page) => page.getByRole('region', { name: 'Shared screen' });
 const tile = (page: Page, name: string) => page.locator('.call-share').filter({ hasText: `${name} · LIVE` });
 
