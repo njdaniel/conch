@@ -4,8 +4,10 @@
 // their sign-in. Check again retries a skipped saved sign-in. A saved sign-in
 // that needs a new process to use the keyring brings a warning and Quit Conch.
 // The operator rule stays visible. The operator's choice appears on the code
-// step with protected storage and starts unchecked. No password passes
-// through here, and nothing is stored by the page.
+// step with protected storage and starts unchecked. Where the server said
+// operators sign in as members (issue #3128), the choice is everyone's: the
+// note names no operator rule and the code step shows nothing of its own. No
+// password passes through here, and nothing is stored by the page.
 import { useEffect, useState } from 'react';
 
 import { bridge } from '../access';
@@ -54,6 +56,10 @@ export function KeepSignIn({ operator = false, checking = false }: { readonly op
       </p>
     );
   }
+  // Operators sign in as members here (issue #3128): the choice made on the
+  // password step is theirs too, and the code step adds none.
+  const asMembers = view.operatorsAsMembers === true;
+  if (operator && asMembers) return null;
   const kept = view.storage.kind === 'protected';
   const keep = clicked ?? view.keep;
   const restartNeeded = view.notice === 'restart-for-keyring';
@@ -88,7 +94,7 @@ export function KeepSignIn({ operator = false, checking = false }: { readonly op
       <p id="keep-signin-status" className="hint" role="status" aria-label="Staying signed in">
         {operator
           ? (kept ? keepText.operatorProtected : keepText.operatorUnavailable)
-          : `${keepText.member} ${memberStatus} ${keepText.operator}`}
+          : asMembers ? memberStatus : `${keepText.member} ${memberStatus} ${keepText.operator}`}
       </p>
       {restartNeeded ? (
         <>

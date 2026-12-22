@@ -294,20 +294,24 @@ as with CONCHD_OPERATOR_TOTP=optional. Unset, empty or normal is a normal
 server; any other value stops serve.
 
 CONCHD_OPERATOR_TOTP, read only from the environment, says whether an
-operator needs an authenticator app to sign in to the browser
-(docs/adr/ADR-012-optional-operator-totp.md). required, the default on a
-normal server, asks every operator for a code. optional, the default on a
-temporary server, lets an operator with no authenticator sign in,
-re-authenticate and change their password with the password alone; one who
-has enrolled is still asked for the code. required with CONCHD_MODE=temporary,
-or any other value, stops serve. Starting with operators' password-only
-sign-in no longer allowed signs out every operator's browser session and ends
-every recent re-authentication, pending sign-in and unfinished setup; script
-credentials keep working.
+operator needs an authenticator app (docs/adr/ADR-012-optional-operator-totp.md).
+optional, the default on every server when the line is unset or empty, makes
+two-factor each operator's choice: operators sign in and stay signed in as
+members do, an operator with no authenticator signs in with the password
+alone, one who has enrolled gives the code at sign-in, to re-authenticate and
+to change the password, and no one is asked to re-authenticate before an
+administrative action. A password alone then controls the server. required asks every operator for a code at
+sign-in and again for sensitive actions; set it before upgrading to keep that
+on a server that had no line. required with CONCHD_MODE=temporary, or any
+other value, stops serve. Starting with required after optional signs out
+every operator's sign-in and kept sign-in and ends every recent
+re-authentication, pending sign-in and unfinished setup; script credentials
+keep working. Starting with optional after required revokes nothing.
 
 CONCHD_OPERATOR_KEEP_SIGNIN defaults to on. Set it to off to disable kept
-desktop operator sign-ins and revoke any already issued. Changing the operator
-TOTP policy also revokes kept operator sign-ins.
+desktop and Android operator sign-ins and revoke any already issued. With
+CONCHD_OPERATOR_TOTP=optional operators keep a sign-in as members do, and
+this setting has nothing to turn off.
 
 Voice (LiveKit) is all or nothing: set none of the LiveKit settings and voice is
 off; set some but not all and serve refuses to start. The signing key pair is
@@ -801,7 +805,7 @@ func logServerMode(mode store.Mode, operatorTOTP store.OperatorTOTP, started sto
 		slog.Info("mode: normal", "mode", mode)
 	}
 	if store.PasswordOnlyAllowed(mode, operatorTOTP) {
-		slog.Warn("operator totp: optional: an operator with no authenticator signs in with a password alone", "operator_totp", operatorTOTP)
+		slog.Warn("operator totp: optional: operators sign in and stay signed in as members do; one with no authenticator signs in with a password alone, and a password alone controls the server (set CONCHD_OPERATOR_TOTP=required to require an authenticator)", "operator_totp", operatorTOTP)
 	} else {
 		slog.Info("operator totp: required", "operator_totp", operatorTOTP)
 	}
@@ -809,6 +813,10 @@ func logServerMode(mode store.Mode, operatorTOTP store.OperatorTOTP, started sto
 		slog.Warn("operator totp: password-only sign-in is no longer allowed; operators' browser sessions, recent re-authentication, pending sign-ins and unfinished setups were ended",
 			"sessions_revoked", started.SessionsRevoked, "proofs_cleared", started.ProofsCleared,
 			"pending_logins_spent", started.PendingLoginsSpent, "setup_credentials_revoked", started.SetupCredentialsRevoked)
+	}
+	if started.Opened {
+		slog.Warn("operator totp: this start moved the server from required to optional; operators with a password and no authenticator now sign in with the password alone; kept sign-ins were left as they are",
+			"operators_password_only", started.OperatorsPasswordOnly)
 	}
 	if started.OperatorsWithoutAuthenticator > 0 {
 		slog.Warn("operator totp: operators with a password and no authenticator cannot sign in to the browser until each is set up again with conchd operator setup",

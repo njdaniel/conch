@@ -16,6 +16,22 @@ export function useReportVoicePhase(phase: Phase): void {
   }, [report]);
 }
 
+// The voice section also reports whether a share is being watched. A watched
+// share fills the call workspace's stage, which then needs every row the
+// window has, so the promotional banner gives way while one is open. Joining
+// and leaving voice do not change it (issue #3127).
+export const VoiceWatching = createContext<(watching: boolean) => void>(() => undefined);
+
+export function useReportVoiceWatching(watching: boolean): void {
+  const report = useContext(VoiceWatching);
+  useEffect(() => {
+    report(watching);
+  }, [watching, report]);
+  useEffect(() => () => {
+    report(false);
+  }, [report]);
+}
+
 export const voicePhaseLabel: Readonly<Record<Phase, string>> = {
   idle: 'Not in voice',
   connecting: 'Connecting',
@@ -136,6 +152,30 @@ export function usePhone(): boolean {
   useEffect(() => {
     if (typeof window.matchMedia !== 'function') return;
     const query = window.matchMedia(phone);
+    const change = () => {
+      setNow(query.matches);
+    };
+    query.addEventListener('change', change);
+    return () => {
+      query.removeEventListener('change', change);
+    };
+  }, []);
+  return now;
+}
+
+// roomForBanner is the window height from which a promotional banner may take a
+// row (issue #3127). It does not follow voice, so joining or leaving moves
+// nothing; below it the banner is not drawn, and a call's stage and the log
+// keep their room in a short window.
+const roomForBanner = '(min-height: 761px)';
+
+// useRoomForBanner follows the window across that height. Where there is no
+// matchMedia (jsdom) it is true.
+export function useRoomForBanner(): boolean {
+  const [now, setNow] = useState(() => typeof window.matchMedia !== 'function' || window.matchMedia(roomForBanner).matches);
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const query = window.matchMedia(roomForBanner);
     const change = () => {
       setNow(query.matches);
     };

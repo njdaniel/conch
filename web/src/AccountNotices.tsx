@@ -32,6 +32,12 @@ export function noticeText(notice: AccountNoticeV1): string {
   if (notice.kind === 'password_reset_with_recovery_code') {
     return `Your password was reset with a recovery code at ${dateTimeOf(notice.at)}.`;
   }
+  if (notice.kind === 'two_factor_enrolled') {
+    return `Two-factor was turned on for your account at ${dateTimeOf(notice.at)}. Your other sign-ins ended. If that was not you, tell the server's operator, and change your password.`;
+  }
+  if (notice.kind === 'two_factor_removed') {
+    return `Two-factor was turned off for your account at ${dateTimeOf(notice.at)}. Your other sign-ins ended. If that was not you, tell the server's operator, and change your password.`;
+  }
   if (notice.kind === 'recovery_requested') return 'A member requested password help. Open Recovery requests in server administration.';
   return `Notice: ${notice.kind}`;
 }

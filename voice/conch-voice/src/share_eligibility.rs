@@ -21,7 +21,11 @@
 //!    with them every process named as this helper is and its descendants (#1999). If a
 //!    matching helper's parent has the same name as this helper's parent, that parent and
 //!    its descendants are included too. A second Conch in the same call plays the call too;
-//! 3. its `application.name` is the one the owner's command named.
+//! 3. its `application.name` is the one the owner's command named;
+//! 4. its application name, process binary or media name marks a voice-call client: Discord
+//!    (by application name or binary only, never by a media title), WebRTC VoiceEngine, or a
+//!    WebRTC `playStream` / `recStream` (#3179). These are excluded
+//!    in every scope, including when the person chose the application carrying the call.
 //!
 //! And two kinds of stream are **deferred**, neither captured nor counted, until the next
 //! evaluation: one whose owning client's pid is not known yet (the client's properties can
@@ -54,10 +58,10 @@ pub struct StreamFacts {
     pub application_name: Option<String>,
     /// The process binary (`application.process.binary`), where the audio system gives it:
     /// advisory, and with the pinned `dmn-audio` known only for a stream with no
-    /// `application.name`. Used to name and match the application (`share_match.rs`), never
-    /// to decide eligibility.
+    /// `application.name`. Used to name and match the application (`share_match.rs`) and to
+    /// exclude a call client.
     pub application_binary: Option<String>,
-    /// `media.name`: display metadata, never used to decide eligibility.
+    /// `media.name`: display metadata, also inspected for WebRTC call-audio markers.
     pub media_name: Option<String>,
 }
 
@@ -404,6 +408,35 @@ pub enum Exclusion {
     ApplicationInTree,
     /// Its application name is the one the owner named.
     ApplicationName,
+    /// Its labels mark Discord, WebRTC call audio, or a Conch voice helper (#3179).
+    CallClient,
+}
+
+/// Whether a label identifies a voice-call client. Punctuation and case are ignored so the
+/// PulseAudio and native PipeWire forms of the same client receive the same verdict. The
+/// `discord` substring is matched only where `app_label` is true (the application name or
+/// binary): a media name is often a title, and a video or tab called "... Discord ..." must
+/// keep its sound.
+fn call_label(label: Option<&str>, app_label: bool) -> bool {
+    let Some(label) = label else { return false };
+    let folded: String = label
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    matches!(
+        folded.as_str(),
+        "conchvoice" | "webrtcvoiceengine" | "playstream" | "recstream"
+    ) || (app_label && folded.contains("discord"))
+}
+
+/// Whether any advisory label marks call playback. These are exclusion evidence only: an
+/// application can hide itself by using one, but cannot make another application's stream
+/// eligible by changing its own labels.
+fn call_client(stream: &StreamFacts) -> bool {
+    call_label(stream.application_name.as_deref(), true)
+        || call_label(stream.application_binary.as_deref(), true)
+        || call_label(stream.media_name.as_deref(), false)
 }
 
 /// Why a stream is not decided on yet.
@@ -458,6 +491,9 @@ pub fn judge(stream: &StreamFacts, rule: Rule<'_>) -> Verdict {
     }
     if stream.application_name.as_deref() == Some(rule.application_name) {
         return Verdict::Excluded(Exclusion::ApplicationName);
+    }
+    if call_client(stream) {
+        return Verdict::Excluded(Exclusion::CallClient);
     }
     if stream.sec_pid.is_none() {
         return Verdict::Deferred(Deferral::NoClientPid);
@@ -710,14 +746,14 @@ mod tests {
                 Verdict::Deferred(Deferral::NoClientPid),
             ),
             (
-                "the helper's own playback before its client's pid is known: deferred, never captured",
+                "the helper's own playback before its client's pid is known: excluded by its label",
                 StreamFacts {
                     sec_pid: None,
                     application_process_id: None,
                     application_name: Some("conch-voice".into()),
                     ..stream(22, OWN)
                 },
-                Verdict::Deferred(Deferral::NoClientPid),
+                Verdict::Excluded(Exclusion::CallClient),
             ),
             (
                 "no serial to capture it by",
@@ -739,6 +775,49 @@ mod tests {
         for (what, facts, want) in cases {
             assert_eq!(judge(&facts, rule), want, "{what}");
         }
+    }
+
+    /// #3179: call clients are excluded by either application or media metadata, even when
+    /// their owning client is not known yet. Ordinary playback labels stay eligible.
+    #[test]
+    fn webrtc_discord_and_helper_labels_are_excluded_before_capture() {
+        let tree = tree();
+        let rule = Rule {
+            own_pid: OWN,
+            tree: &tree,
+            application_name: NAME,
+        };
+        let cases = [
+            (Some("WEBRTC VoiceEngine"), None, None),
+            (Some("Chromium"), None, Some("webrtc voiceengine")),
+            (Some("Discord"), None, None),
+            (Some("Discord Canary"), None, None),
+            (None, Some("discord"), None),
+            (Some("Chromium"), None, Some("playStream")),
+            (Some("Firefox"), None, Some("recStream")),
+            (None, Some("conch-voice"), None),
+        ];
+        for (application_name, application_binary, media_name) in cases {
+            let facts = StreamFacts {
+                serial: Some(100),
+                sec_pid: None,
+                application_process_id: None,
+                application_name: application_name.map(str::to_owned),
+                application_binary: application_binary.map(str::to_owned),
+                media_name: media_name.map(str::to_owned),
+            };
+            assert_eq!(
+                judge(&facts, rule),
+                Verdict::Excluded(Exclusion::CallClient),
+                "{application_name:?} {application_binary:?} {media_name:?}"
+            );
+        }
+        let ordinary = StreamFacts {
+            application_name: Some("Chromium".into()),
+            media_name: Some("YouTube playback".into()),
+            ..stream(101, BROWSER)
+        };
+        assert_eq!(judge(&ordinary, rule), Verdict::Eligible(101));
     }
 
     /// #1999: every Conch client on this computer is Conch's, not only this helper's tree.
@@ -1189,5 +1268,22 @@ mod tests {
         );
         assert!(!shown.contains("Secret"), "{shown}");
         assert!(shown.contains(".."), "{shown}");
+    }
+
+    #[test]
+    fn a_title_naming_discord_keeps_its_sound() {
+        // A media name is often a title: only the application name or binary marks Discord.
+        let titled = StreamFacts {
+            application_name: Some("Jellyfin Media Player".into()),
+            media_name: Some("How to use Discord.mkv".into()),
+            ..stream(31, 31)
+        };
+        assert!(!call_client(&titled));
+        let discord = StreamFacts {
+            application_name: Some("Discord".into()),
+            media_name: Some("Playback".into()),
+            ..stream(32, 32)
+        };
+        assert!(call_client(&discord));
     }
 }

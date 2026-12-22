@@ -59,10 +59,13 @@ import {
   passwordUpdatedResponseV1,
   reauthResponseV1,
   redeemSetupTokenResponseV1,
+  removeTOTPResponseV1,
   totpEnrollmentV1,
   type AuthStateV1,
   type ChangePasswordRequestV1,
   type ConfirmTOTPRequestV1,
+  type RemoveTOTPRequestV1,
+  type RemoveTOTPResponseV1,
   type LoginRequestV1,
   type PasswordUpdatedResponseV1,
   type ReauthRequestV1,
@@ -251,6 +254,7 @@ import type { FeedConnection, Held, Place, PushSubscriptionTarget } from './plat
 import type { FeedSocket, OpenSocket, SocketEvents } from './state/feed';
 import { forget as forgetDiagnostics, record } from './diagnostics';
 import { visitOf } from './guestName';
+import { memberSession, operatorSession } from './state/auth';
 import { keyboardKeys, mouseKeys } from './platform/desktop/evdev';
 import { appearanceAccents, appearanceDensities, appearanceThemes, defaultAppearance, type AppearancePreferences } from './appearance';
 
@@ -498,6 +502,8 @@ function current(): Held | null {
 // diagnostic ring goes with it: the session it describes is over, and the next
 // person to sign in on this browser must not report the last one's events.
 function forget(held: Held): void {
+  // A warning that waited on this credential has nothing left to continue.
+  if (pending === held.token) pending = null;
   if (pinned?.token === held.token && pinned.place === held.place) pin(null);
   platform.credentials.drop(held);
   forgetDiagnostics();
@@ -767,11 +773,13 @@ export async function serverVersion(): Promise<string | null> {
 }
 
 // What the page uses from /healthz: the version, whether this is a temporary
-// server (ADR-011), and whether it advertises a download page.
+// server (ADR-011), whether it advertises a download page, and whether its
+// operators sign in like members (operators_as_members, issue #3093).
 export interface ServerHealth {
   readonly version: string;
   readonly temporary: boolean;
   readonly downloadPage: boolean;
+  readonly operatorsAsMembers?: boolean;
 }
 
 // serverHealth reads GET /healthz; null when the server cannot be reached or
@@ -781,9 +789,9 @@ export async function serverHealth(): Promise<ServerHealth | null> {
     const res = await platform.http.health(call('health'));
     const body: unknown = await res.json();
     if (fromServer(health)(body).length > 0) return null;
-    const { version, server_mode: mode, download_page: downloadPage } = body as Health;
+    const { version, server_mode: mode, download_page: downloadPage, operators_as_members: asMembers } = body as Health;
     pageVersion ??= version;
-    return { version, temporary: mode === 'temporary', downloadPage: downloadPage === true };
+    return { version, temporary: mode === 'temporary', downloadPage: downloadPage === true, operatorsAsMembers: asMembers === true };
   } catch {
     return null;
   }
@@ -846,6 +854,26 @@ export function continueAsOperator(): boolean {
   return true;
 }
 
+// asMemberSession says whether a stored or just-made operator sign-in is the
+// operator's own, kept as a member's is (ADR-012 amendment, issue #3093): it
+// has a member's credential's shape (memberSession) and /healthz says
+// operators_as_members. The shape alone is not enough, because a script's
+// credential with an expiry has it too (issue #3161); an unreachable /healthz
+// is no. One answer decides both the place a sign-in is kept in and whether
+// the page warns about it.
+async function asMemberSession(who: WhoAmIResponseV1): Promise<boolean> {
+  return who.role === 'operator' && memberSession(who) && (await serverHealth())?.operatorsAsMembers === true;
+}
+
+// keepPlaceOf is where a password sign-in is kept: to last, as a member's is,
+// unless it is an operator's, which is this tab's alone (ADR-012). The one
+// operator sign-in kept to last is one that asMemberSession says is a
+// member's. A pasted operator credential never comes here, and a code's
+// session is kept to its tab.
+export function keepPlaceOf(who: WhoAmIResponseV1, asMember: boolean): Place {
+  return who.role === 'operator' && !asMember ? 'tab' : 'lasting';
+}
+
 // What restore found: who the stored credential is, and whether it is an
 // operator's that was kept to last, which must pass the warning first.
 export interface Restored {
@@ -856,7 +884,11 @@ export interface Restored {
 // restore checks the credential left by an earlier load: this tab's own, else
 // the lasting one, and signs in with it. A 401 drops it. An operator's found
 // in the lasting place is never kept there: it is taken out and held back for
-// the operator warning, as signIn holds one.
+// the operator warning, as signIn holds one. The one exception is a
+// member-shaped sign-in (memberSession) on a server whose /healthz says
+// operators_as_members: the shape alone is not enough, because a script's
+// credential with an expiry has it too (issue #3161). A /healthz that cannot
+// be reached, or that lacks the field, leaves the warning.
 export async function restore(): Promise<ApiResult<Restored>> {
   pending = null;
   pin(null);
@@ -869,7 +901,7 @@ export async function restore(): Promise<ApiResult<Restored>> {
     else unchecked = held;
     return result;
   }
-  if (held.place === 'lasting' && result.value.role === 'operator') {
+  if (held.place === 'lasting' && result.value.role === 'operator' && !(await asMemberSession(result.value))) {
     platform.credentials.drop(held);
     // A member made an operator keeps the sign-in, and its registration: but
     // it is no longer a lasting one, which is the only kind push is offered.
@@ -1200,6 +1232,30 @@ export async function enrollAuthenticator(): Promise<InviteResult<TOTPEnrollment
 export async function confirmAuthenticator(code: string): Promise<InviteResult<null>> {
   const request: ConfirmTOTPRequestV1 = { code };
   return readDone(await sendSetup(call('totpConfirm'), request));
+}
+
+// startOwnAuthenticator starts an operator's enrolment from a full sign-in
+// (POST /v1/totp/enroll, ADR-012 amendment, issue #3139): a new secret, shown
+// in this answer and never again, kept pending until confirmed. The caller
+// shows it only when asked to, and never while the tab shares.
+export async function startOwnAuthenticator(): Promise<InviteResult<TOTPEnrollmentV1>> {
+  return readSent(await authedSend(call('totpEnroll')), totpEnrollmentV1);
+}
+
+// confirmOwnAuthenticator proves that enrolment with the operator's current
+// password and a code from the app (POST /v1/totp/confirm). The server ends
+// the operator's other sign-ins and keeps this one.
+export async function confirmOwnAuthenticator(password: string, code: string): Promise<InviteResult<null>> {
+  const request: ConfirmTOTPRequestV1 = { code, password };
+  return readDone(await authedSend(call('totpConfirm'), request));
+}
+
+// removeOwnAuthenticator turns the operator's authenticator off (POST
+// /v1/totp/remove) with their current password and a current code, where the
+// server does not require one. It ends their other sign-ins and keeps this one.
+export async function removeOwnAuthenticator(password: string, code: string): Promise<InviteResult<RemoveTOTPResponseV1>> {
+  const request: RemoveTOTPRequestV1 = { password, code };
+  return readSent(await authedSend(call('totpRemove'), request), removeTOTPResponseV1);
 }
 
 // skipAuthenticator ends the setup credential with the authenticator left
@@ -1730,7 +1786,7 @@ export async function createAccount(name: string, password: string): Promise<Red
 // needs no warning, since it is the operator's sign-in rather than a script's
 // credential.
 async function keepRedeemed(token: string, principal: number, place: Place, operator = false): Promise<RedeemResult> {
-  const made: Held = { token, place: operator ? 'tab' : place };
+  const made: Held = { token, place };
   const held = platform.credentials.write(made.token, made.place);
   if (held === null) {
     // The credential works, but cannot be kept here: it is revoked (if the
@@ -1760,6 +1816,10 @@ async function keepRedeemed(token: string, principal: number, place: Place, oper
 // yet, and signInWithCode is the second step, until expiresAt.
 export type PasswordSignInResult =
   | RedeemResult
+  // asMember: an operator's sign-in the server issued as a member's (see
+  // asMemberSession), kept to last and not warned about.
+  | { readonly ok: true; readonly value: WhoAmIResponseV1; readonly asMember: boolean }
+  | { readonly ok: false; readonly failure: 'unchecked'; readonly asMember: boolean }
   | { readonly ok: false; readonly failure: 'stored' }
   | { readonly ok: false; readonly failure: 'totp'; readonly expiresAt: string };
 
@@ -1818,7 +1878,17 @@ export async function signInWithPassword(name: string, password: string): Promis
     await sendAs({ token, place: 'tab' }, call('logout'));
     return { ok: false, failure: who.failure === 'network' ? 'network' : 'invalid' };
   }
-  return keepRedeemed(token, answer.value.principal.id, 'lasting', who.value.role === 'operator');
+  const asMember = await asMemberSession(who.value);
+  const kept = await keepRedeemed(token, answer.value.principal.id, keepPlaceOf(who.value, asMember), who.value.role === 'operator');
+  if (!kept.ok && kept.failure !== 'unchecked') return kept;
+  // An operator's sign-in that will be warned about (not a member's, and not
+  // a code-like session with an idle bound, which never is) leaves its token
+  // pending, so the warning's Continue keeps it (it is already pinned and
+  // stored in this tab). Without this it would have nothing to continue.
+  const who2 = kept.ok ? kept.value : who.value;
+  if (who2.role === 'operator' && !asMember && !operatorSession(who2)) pending = token;
+  // unchecked: whoami could not be asked again, but the answer above stands.
+  return kept.ok ? { ok: true, value: kept.value, asMember } : { ok: false, failure: 'unchecked', asMember };
 }
 
 // What the code's step gave besides an answer: over is a sign-in that has

@@ -100,7 +100,7 @@ func (s *Server) previewNeedsAuth(next http.Handler) http.Handler {
 func (s *Server) previewStep(rt route, next http.Handler) http.Handler {
 	// An agent is refused as on every human-only route, and a guest as on
 	// every route that is not a guest's; both before the permission test.
-	checked := s.humansOnlyBecause(denyAgentPreview, "agents cannot preview a member's view",
+	checked := s.refuseAgentCaller(agentRefusal{code: errForbidden.Code, reason: denyAgentPreview, message: "agents cannot preview a member's view"},
 		s.membersOnly(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			s.previewTarget(w, r, next)
 		})))

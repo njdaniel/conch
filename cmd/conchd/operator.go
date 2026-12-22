@@ -129,7 +129,7 @@ func printSetupToken(stdout, stderr io.Writer, name string, t store.SetupToken, 
 		_, _ = fmt.Fprintf(stderr, "It works once, until %s (%d minutes), over HTTPS only: redeem it on the server's setup page, or with POST /v1/setup/redeem, then set a password and enrol an authenticator app.\n",
 			t.ExpiresAt.UTC().Format(time.RFC3339), schema.SetupTokenLifetimeSeconds/60)
 	}
-	_, _ = fmt.Fprintln(stderr, "The authenticator is required unless serve runs with CONCHD_OPERATOR_TOTP=optional or CONCHD_MODE=temporary; there the password completes setup, and the authenticator step may be skipped.")
+	_, _ = fmt.Fprintln(stderr, "The authenticator is optional unless serve runs with CONCHD_OPERATOR_TOTP=required: the password completes setup, and the authenticator step may be skipped.")
 }
 
 // setupLink is the web client's setup address for token at origin. The token

@@ -383,9 +383,9 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Where password-only is allowed the code is asked for only when one is enrolled
-	// (ADR-011 item 2.1); a code sent by an operator who has none is not
-	// looked at.
+	// Where password-only is allowed an operator with no authenticator
+	// changes it with the current password alone, as a member does; an
+	// enrolled operator gives the code (issue #3093).
 	passwordOnly := s.passwordOnlyOperator(caller, subj)
 	if isOperator(caller) && req.Code == "" && !passwordOnly {
 		s.secondFactorMissing(w, r, caller, passwordFailureViaChange)
@@ -589,8 +589,8 @@ func (s *Server) handleReauth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// As for a change: where password-only is allowed, an operator with no
-	// authenticator proves the password alone (ADR-011 item 2.1), which
-	// covers ADR-010's role route and owner mark too.
+	// authenticator proves the password alone, on a kept sign-in too; an
+	// enrolled one gives the code (issue #3093).
 	passwordOnly := s.passwordOnlyOperator(caller, subj)
 	if isOperator(caller) && req.Code == "" && !passwordOnly {
 		s.secondFactorMissing(w, r, caller, passwordFailureViaReauth)
@@ -659,14 +659,16 @@ func (s *Server) handleReauth(w http.ResponseWriter, r *http.Request) {
 }
 
 // passwordOnlyOperator reports whether caller is an operator who, on a
-// server that allows password-only, proves themself with a password alone:
-// one with no confirmed authenticator as subj read it (ADR-011 item 2.1,
-// ADR-012). Both the configuration and the stored flag, as subj read it,
-// must allow it, so the two cannot disagree into a weaker answer; the store
-// reads the flag and the enrolment again in the transaction that writes, and
-// asks for the code if either says so.
+// server that allows password-only, proves themself with a password alone,
+// as a member does: one with no confirmed authenticator, on any sign-in,
+// kept ones included (issue #3093). An enrolled operator gives the code to
+// re-authenticate and to change the password on every server. Both the
+// configuration and the stored flag, as subj read it, must allow it, so the
+// two cannot disagree into a weaker answer; the store reads the flag and the
+// enrolment again in the transaction that writes, and asks for the code if
+// either says so.
 func (s *Server) passwordOnlyOperator(caller store.Principal, subj store.PasswordSubject) bool {
-	return isOperator(caller) && s.passwordOnlyAllowedFor(subj) && !subj.TOTPEnrolled && !subj.Kept
+	return isOperator(caller) && s.passwordOnlyAllowedFor(subj) && !subj.TOTPEnrolled
 }
 
 // passwordOnlyAllowedFor reports whether password-only is allowed for what a
