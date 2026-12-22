@@ -1571,6 +1571,12 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// fail-closed value, and the Go step backfills what the database can
 	// show. The statements and the step are in membership_via.go.
 	{name: "membership_via", stmts: membershipViaStatements, step: backfillMembershipVia},
+	// 80: the names a channel membership notice carries (Permissions V2
+	// B6c, issue #3158): account_notices.channel_name, member_name and
+	// issuer_name, empty on every existing row. Nothing is backfilled: a
+	// membership written on standing before it was not announced. The
+	// statements are in account_notices.go.
+	{name: "standing_notice", stmts: standingNoticeMigration},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

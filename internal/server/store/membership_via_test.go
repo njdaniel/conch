@@ -518,6 +518,10 @@ func TestMembershipViaBackfill(t *testing.T) {
 	rewind, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
 	mustDo(t, err)
 	for _, stmt := range []string{
+		// Migration 80 (issue #3158) is after this one: dropped, and applied again.
+		"ALTER TABLE account_notices DROP COLUMN issuer_name",
+		"ALTER TABLE account_notices DROP COLUMN member_name",
+		"ALTER TABLE account_notices DROP COLUMN channel_name",
 		"ALTER TABLE invites DROP COLUMN credential_issuer",
 		"ALTER TABLE channels DROP COLUMN visibility_ordinary",
 		"ALTER TABLE channel_members DROP COLUMN manages_ordinary",
