@@ -733,7 +733,7 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 	}
 	// The bot profile admission check, after subscribing, as on the message
 	// sockets (issue #2925, server-chatbots.md §2.2(3)).
-	if s.botSocketRefused(w, r, caller.ID) {
+	if s.botSocketRefused(w, r, caller.ID, false) {
 		return
 	}
 	member, err := s.store.IsChannelMember(ctx, channel.ID, caller.ID)
@@ -944,6 +944,10 @@ func (s *Server) keepSessionAlive(ctx context.Context, id, credID int64) keepAli
 		// Offline, and the credential holds as many live sessions as it may.
 		// It stays offline; the next tick tries again.
 		return sessionKept
+	case errors.Is(err, store.ErrAgentMayNotAct):
+		// The agent may not act now (issue #3148): the socket keeps nothing
+		// alive for it; the pause's disable closes the socket itself.
+		return sessionGone
 	case ctx.Err() == nil:
 		slog.ErrorContext(ctx, "events ws: keep session alive failed", "session", id, "error", err)
 	}

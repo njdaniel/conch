@@ -96,6 +96,21 @@ func (s *Server) handleCreateHook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "principal_disabled", "principal is disabled")
 		return
 	}
+	// Nor can a profiled bot (issue #2926, server-chatbots.md §2.2(1)): a
+	// hook never posts as one, so one that could never work is not issued.
+	// The refusal is audited (TM T13).
+	if principal.Kind == store.PrincipalAgent {
+		bot, err := s.store.BotStatus(ctx, principal.ID)
+		if err != nil {
+			slog.ErrorContext(ctx, "hooks: read bot status failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+		if bot.Profiled {
+			s.denyForbidden(w, r, caller, schema.ErrorCodeBotRoute, "a hook cannot post as a server bot")
+			return
+		}
+	}
 	tokenBytes := make([]byte, hookTokenBytes)
 	if _, err := rand.Read(tokenBytes); err != nil {
 		slog.ErrorContext(ctx, "hooks: generate token failed", "error", err)

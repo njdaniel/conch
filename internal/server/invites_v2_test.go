@@ -336,7 +336,7 @@ func withholdOperator(t *testing.T, f *inviteFixture, perms ...schema.Permission
 // The allowance, over REST: counted on member links, an uncapped link counting
 // as open; a refused create is audited as the others are.
 func TestMemberLinkAllowanceRoute(t *testing.T) {
-	f := newInviteFixture(t, Config{InviteAllowance: 2})
+	f := newInviteFixture(t, Config{InviteAllowance: store.BoundOf(2)})
 	c := f.linkCallers(t)
 	first := f.createMemberLink(t, c.member, schema.CreateInviteRequestV2{Kind: schema.InviteKindMember}) // uncapped
 	one := int64(1)

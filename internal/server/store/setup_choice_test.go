@@ -99,9 +99,15 @@ type permissionAnswers struct {
 	cells map[permissionCell]bool
 }
 
+// A database from before migration 82 has no agent sponsors, and its
+// answers are read by the rule of its time (heldBeforeSponsors).
 func readPermissionAnswers(t *testing.T, s *Store, ids []int64) permissionAnswers {
 	t.Helper()
 	out := permissionAnswers{held: map[string]bool{}, cells: map[permissionCell]bool{}}
+	var version int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
 	for _, dispatched := range []bool{false, true} {
 		ctx := context.Background()
 		if dispatched {
@@ -110,6 +116,9 @@ func readPermissionAnswers(t *testing.T, s *Store, ids []int64) permissionAnswer
 		for _, id := range ids {
 			for _, perm := range schema.Permissions {
 				ok, err := permittedTx(ctx, s.db, id, perm)
+				if version < agentSponsorsMigrationNumber {
+					ok, err = heldBeforeSponsors(ctx, s, id, perm)
+				}
 				if err != nil {
 					t.Fatalf("permittedTx(%d, %s): %v", id, perm, err)
 				}
@@ -157,17 +166,30 @@ func frozenRows(t *testing.T, s *Store) map[permissionCell]frozenRow {
 	return out
 }
 
+// auditRowsOf returns s's audit rows with action, in id order. It reads the
+// columns every schema has, not through ListAuditEvents, so it
+// serves the migration tests of a store held before migration 80 (the
+// sponsor column, issue #3149).
 func auditRowsOf(t *testing.T, s *Store, action string) []AuditEvent {
 	t.Helper()
-	all, err := s.ListAuditEvents(context.Background(), 0, 1000)
+	rows, err := s.db.Query(`SELECT id, actor, action, subject, detail, created_at FROM audit_events
+		WHERE action = ? ORDER BY id`, action)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = rows.Close() }()
 	var out []AuditEvent
-	for _, e := range all {
-		if e.Action == action {
-			out = append(out, e)
+	for rows.Next() {
+		var e AuditEvent
+		var at int64
+		if err := rows.Scan(&e.ID, &e.Actor, &e.Action, &e.Subject, &e.Detail, &at); err != nil {
+			t.Fatal(err)
 		}
+		e.CreatedAt = time.UnixMilli(at)
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 	return out
 }
@@ -235,7 +257,7 @@ func TestFreezeMigration(t *testing.T) {
 			if slices.Contains(tt.ids, 10) {
 				// The AI administrator's manifest is valid, or the case
 				// would prove nothing about it.
-				if ok, err := permittedTx(WithAdminDispatch(ctx), old.db, 10, schema.PermManageMembers); err != nil || !ok {
+				if ok, err := heldBeforeSponsors(WithAdminDispatch(ctx), old, 10, schema.PermManageMembers); err != nil || !ok {
 					t.Fatalf("the AI administrator holds manage_members under the door = %v, %v; want true", ok, err)
 				}
 			}
@@ -287,8 +309,11 @@ func TestFreezeMigration(t *testing.T) {
 					t.Errorf("pass %d: permissions_frozen rows = %+v,\nwant one with %q", pass, frozen, strings.Join(wantDetail, ";"))
 				}
 				// No cell changed, so no permissions_changed: the freeze is
-				// the one audit row the migration adds.
-				if n := countRows(t, s, "audit_events"); n != beforeAudit+1 {
+				// the one audit row the migration adds. Opening also runs
+				// the later migrations, and the sponsor backfill (82)
+				// writes its own row on a server with agents.
+				backfilled := len(auditRowsOf(t, s, schema.AuditActionAgentSponsorsBackfilled))
+				if n := countRows(t, s, "audit_events"); n != beforeAudit+1+backfilled {
 					t.Errorf("pass %d: %d audit rows, want %d and the freeze", pass, n, beforeAudit)
 				}
 				if changed := auditRowsOf(t, s, AuditPermissionsChanged); len(changed) != 0 {

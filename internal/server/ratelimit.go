@@ -26,6 +26,7 @@ import (
 //   - MCP: agentScope.channel (after both gates) and authorizeScopedPost.
 //   - REST and WebSocket: agentCallerAllowed and authorizeScopedPost.
 //   - Webhooks: handleIngestHook, for a hook bound to an agent.
+//   - Server bots: postBotReply (bot_contract.go), for a bound reply.
 //
 // Whatever checks an agent's manifest (agentManifestCheck) must go on to spend
 // (spendAgentBudget); a new entry point that does one and not the other is a

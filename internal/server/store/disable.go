@@ -178,11 +178,16 @@ func principalState(ctx context.Context, tx execer, principalID int64) (role Rol
 // nothing, if the target is the only enabled operator. The guard runs inside
 // the same BEGIN IMMEDIATE transaction as the update, so two concurrent
 // disables of the last two operators serialize and exactly one succeeds.
+//
+// Disabling an agent's sponsor pauses each of its agents in the same
+// transaction (issue #3148, pauseAgentsOfLostSponsorTx); the paused agents
+// are announced to OnAgentsPaused after the commit.
 func (s *Store) DisablePrincipal(ctx context.Context, actor string, principalID int64, forbidOwner ...bool) (changed bool, err error) {
 	var runs []EndedRun
 	var guests []EndedGuest
+	var paused []int64
 	err = s.withPrivateCallTx(ctx, func(tx execer) error {
-		runs, guests = nil, nil
+		runs, guests, paused = nil, nil, nil
 		// The route guard asked manage_members; ask again under the write
 		// lock, so a permission removed since is seen (G04).
 		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
@@ -196,6 +201,11 @@ func (s *Store) DisablePrincipal(ctx context.Context, actor string, principalID 
 		if changed, err = disablePrincipalTx(ctx, tx, actor, principalID, now, &runs, forbid); err != nil {
 			return err
 		}
+		if changed {
+			if err := pauseAgentsOfLostSponsorTx(ctx, tx, actor, principalID, SponsorLostDisabled, now, &runs, &paused); err != nil {
+				return err
+			}
+		}
 		// Disabling a guest ends its visit for good (issue #705): enabling
 		// it later revives nothing.
 		return endIfGuestTx(ctx, tx, actor, principalID, schema.GuestEndOperator, now, &runs, &guests)
@@ -205,6 +215,7 @@ func (s *Store) DisablePrincipal(ctx context.Context, actor string, principalID 
 	}
 	s.announceRunsEnded(runs)
 	s.announceGuestsEnded(guests)
+	s.announceAgentsPaused(paused)
 	return changed, nil
 }
 
@@ -314,6 +325,12 @@ func disablePrincipalTx(ctx context.Context, tx execer, actor string, principalI
 // its memberships are not restored. Idempotent: enabling an enabled principal
 // writes nothing and reports changed == false. It returns
 // ErrPrincipalNotFound for an unknown id.
+//
+// An agent is enabled only while its sponsor is eligible, by anyone
+// (ErrSponsorNotEligible: an owner reassigns it first), and one paused for
+// its sponsor only by an owner (ErrSponsorPauseOwnerOnly); issue #3148,
+// enableAgentSponsorTx. Enabling the sponsor itself enables none of its
+// agents.
 func (s *Store) EnablePrincipal(ctx context.Context, actor string, principalID int64, forbidOwner ...bool) (changed bool, err error) {
 	err = s.withImmediateTx(ctx, func(tx execer) error {
 		// manage_members again, under the write lock (G04).
@@ -333,6 +350,11 @@ func (s *Store) EnablePrincipal(ctx context.Context, actor string, principalID i
 		}
 		if p.DisabledAt == nil {
 			return nil
+		}
+		if p.Kind == PrincipalAgent {
+			if err := enableAgentSponsorTx(ctx, tx, actor, principalID); err != nil {
+				return err
+			}
 		}
 		now := credentialNow().Truncate(time.Millisecond)
 		res, err := tx.ExecContext(ctx,

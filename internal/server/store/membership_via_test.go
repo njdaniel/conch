@@ -83,8 +83,7 @@ func (f *viaFixture) human(name string) Principal {
 
 func (f *viaFixture) create(by Principal, name string, v schema.ChannelVisibility) Channel {
 	f.t.Helper()
-	ch, err := f.s.CreateChannelV1(f.ctx, ChannelCreate{CallerID: by.ID, Name: name, Visibility: v,
-		Limits: RenameLimits{Renames: 10, Attempts: 30}}, f.now)
+	ch, err := f.s.CreateChannelV1(f.ctx, ChannelCreate{CallerID: by.ID, Name: name, Visibility: v, Attempts: 30}, f.now)
 	if err != nil {
 		f.t.Fatalf("create %s: %v", name, err)
 	}
@@ -162,7 +161,7 @@ func TestMembershipViaByPath(t *testing.T) {
 			schema.ChannelMembershipViaAdded, true},
 		{"creator acting with someone else's credential", func(t *testing.T, f *viaFixture) (Channel, Principal) {
 			ch, err := f.s.CreateChannelV1(f.credentialCtx(f.op, f.dave), ChannelCreate{CallerID: f.dave.ID, Name: "den",
-				Visibility: schema.ChannelPrivate, Limits: RenameLimits{Renames: 10, Attempts: 30}}, f.now)
+				Visibility: schema.ChannelPrivate, Attempts: 30}, f.now)
 			mustDo(t, err)
 			return ch, f.dave
 		}, schema.ChannelMembershipViaOperatorStanding, false},
@@ -306,7 +305,7 @@ func TestMembershipViaByPath(t *testing.T) {
 			bay := f.create(f.op, "bay", schema.ChannelPrivate)
 			return bay, f.redeemWith(t, f.credentialCtx(f.op, f.op), f.op, "bay")
 		}, schema.ChannelMembershipViaInvite, false},
-		{"a link whose credential is unrecorded (made before migration 79)", func(t *testing.T, f *viaFixture) (Channel, Principal) {
+		{"a link whose credential is unrecorded (made before migration 80)", func(t *testing.T, f *viaFixture) (Channel, Principal) {
 			link := f.link(t, f.owner, "keep")
 			if _, err := f.s.db.Exec("UPDATE invites SET credential_issuer = NULL WHERE id = ?", link.Invite.ID); err != nil {
 				t.Fatal(err)
@@ -396,7 +395,7 @@ func (f *viaFixture) redeem(t *testing.T, maker Principal, landing ...string) Pr
 
 // TestMembershipViaEveryInsert is the source check of the acceptance
 // criteria: every INSERT INTO channel_members in the store names via, but
-// the two written before migration 79 adds the column (migration 8's
+// the two written before migration 80 adds the column (migration 8's
 // backfill and migration 40's default-channel step), and no store file
 // writes break_glass: the value appears only in the column's CHECK.
 func TestMembershipViaEveryInsert(t *testing.T) {
@@ -457,7 +456,7 @@ func TestMembershipViaColumnRefusesUnknown(t *testing.T) {
 	}
 }
 
-// TestMembershipViaBackfill runs migration 79 over a database holding each
+// TestMembershipViaBackfill runs migration 80 over a database holding each
 // case the backfill tells apart, the columns rewound away, and checks what
 // every row reads, the one audit row and that nothing else changed.
 func TestMembershipViaBackfill(t *testing.T) {
@@ -518,10 +517,14 @@ func TestMembershipViaBackfill(t *testing.T) {
 	rewind, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
 	mustDo(t, err)
 	for _, stmt := range []string{
-		// Migration 80 (issue #3158) is after this one: dropped, and applied again.
-		"ALTER TABLE account_notices DROP COLUMN issuer_name",
-		"ALTER TABLE account_notices DROP COLUMN member_name",
-		"ALTER TABLE account_notices DROP COLUMN channel_name",
+		"ALTER TABLE account_notices DROP COLUMN issuer_name",  // migration 85 (issue #3158), after this one
+		"ALTER TABLE account_notices DROP COLUMN member_name",  // migration 85
+		"ALTER TABLE account_notices DROP COLUMN channel_name", // migration 85
+		"DROP TABLE permission_limit_no_cap",                   // migration 84 (issue #3157), after this one
+		"ALTER TABLE audit_events DROP COLUMN sponsor",         // migration 83 (issue #3149), after this one
+		"DROP TABLE agent_sponsors",                            // migration 82 (issue #3148), after this one
+		"ALTER TABLE account_notices DROP COLUMN agent_name",   // migration 82
+		"DROP TABLE permission_limits",                         // migration 81 (issue #3156), after this one
 		"ALTER TABLE invites DROP COLUMN credential_issuer",
 		"ALTER TABLE channels DROP COLUMN visibility_ordinary",
 		"ALTER TABLE channel_members DROP COLUMN manages_ordinary",

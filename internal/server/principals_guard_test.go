@@ -55,6 +55,14 @@ type principalRead struct {
 }
 
 var principalReads = []principalRead{
+	// #2926: the bot read contract. A bot's own name and disabled state,
+	// for the mention rule and its standing; whether a whisper's recipients
+	// include another agent, which is never shown; and the authors of the
+	// context a bot is answered, each the author of a message the bot and
+	// the trigger's author can both see.
+	{"store/bot_contract.go", "botStandingTx", 1, readOwnOrInternal},
+	{"store/audience.go", "botInvokesTx", 1, readOwnOrInternal},
+	{"store/audience.go", "botContextAuthorsTx", 1, readGated},
 	// #1330: the admin door's target name, read only after the caller is
 	// found to hold the catalog permission (an operator's, or an AI
 	// administrator's grant), and at the run by the agent that asked.
@@ -234,11 +242,14 @@ var principalReads = []principalRead{
 	// #2674: migration 69 likewise asks only whether any principal exists.
 	{"store/setup_choice_migration.go", "freezePermissions", 1, readOwnOrInternal},
 	// #3147: whether a membership's actor is an ordinary manager of the
-	// channel, for the via a write records; and migration 79's backfill,
+	// channel, for the via a write records; and migration 80's backfill,
 	// which reads each principal's creation time and invite. Neither is
 	// served to anyone: via is shown only through the member list's gate.
 	{"store/membership_via.go", "ordinaryManagerTx", 1, readOwnOrInternal},
 	{"store/membership_via.go", "backfillMembershipVia", 1, readOwnOrInternal},
+	// #3157: the lifetime channel cap's migration likewise asks only
+	// whether any principal exists.
+	{"store/channel_cap_migration.go", "recordChannelCapNoCap", 1, readOwnOrInternal},
 	{"store/passwords.go", "Store.PasswordSubject", 1, readOwnOrInternal},
 	{"store/passwords.go", "bumpAuthGenerationTx", 1, readOwnOrInternal},
 	{"store/passwords.go", "callerCredentialTx", 1, readOwnOrInternal},
@@ -261,6 +272,16 @@ var principalReads = []principalRead{
 	{"store/restore.go", "Store.InvalidateRestored", 1, readOwnOrInternal},
 	{"store/roles.go", "Store.BootstrapOperatorWith", 1, readOwnOrInternal},
 	{"store/roles.go", "reportPromotedOwners", 1, readOperatorOrMaker},
+	// #3148: agent sponsors. Eligibility and the owner fallback decide a
+	// sponsor and serve no row; the backfill is the migration's; the pause
+	// lists a lost sponsor's agents and the owners to tell, from the
+	// owner-only and operator routes that change a principal.
+	{"store/sponsors.go", "sponsorEligibleTx", 1, readOwnOrInternal},
+	{"store/sponsors.go", "lowestEligibleOwnerTx", 1, readOwnOrInternal},
+	{"store/sponsors.go", "agentSponsorEligibleTx", 1, readOwnOrInternal},
+	{"store/sponsors.go", "backfillAgentSponsors", 1, readOwnOrInternal},
+	{"store/sponsors.go", "pauseAgentsOfLostSponsorTx", 2, readOperatorOrMaker},
+	{"store/sponsors.go", "agentMayActTx", 1, readOwnOrInternal},
 	{"store/runs.go", "principalUsableInChannelTx", 1, readGated},
 	{"store/sessions.go", "Store.CreateSession", 1, readOwnOrInternal},
 	{"store/sessions.go", "Store.ListChannelSessions", 1, readGated},

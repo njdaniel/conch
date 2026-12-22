@@ -63,6 +63,8 @@ func run(args []string) error {
 		return runOperator(args[1:], os.Stdout, os.Stderr)
 	case "ai-admin":
 		return runAIAdmin(args[1:], os.Stdout, os.Stderr)
+	case "agent":
+		return runAgent(args[1:], os.Stdout, os.Stderr)
 	case "restore":
 		return runRestore(args[1:], os.Stdout, os.Stderr)
 	case "version":
@@ -85,7 +87,7 @@ Usage:
   conchd serve [--data <dir>] [--listen <addr>] [--auth off|required] [--ntfy-server <url>]
                      [--livekit-url <ws-url>] [--livekit-api-url <http-url>]
                      [--web-dir <dir> | --no-web] [--allowed-origins <origin,...>]
-                     [--trusted-proxies <cidr,...>] [--invite-allowance <n>]
+                     [--trusted-proxies <cidr,...>] [--invite-allowance <n>] [--channels-per-member <n>]
                      [--metrics-listen <addr> [--metrics-allow-remote]]
                      [--push-webpush [--push-webpush-allow-private] [--push-vapid-subject <uri>]
                       [--push-max-per-minute <n>] [--push-expire <duration>]]
@@ -99,6 +101,8 @@ Usage:
   conchd ai-admin create --data <dir> --origin https://<host> [--channel admin]
                      [--grant <permission,...>] [--decider <principal id>]... <name>
   conchd ai-admin revoke --data <dir> <principal id>
+  conchd agent fixture --data <dir> --channels <name,...> [--name fixture-agent]
+                     [--sponsor <person>] [--replace] [--credential-file <path>]
   conchd restore --data <dir> [--force]
   conchd version
 
@@ -137,6 +141,14 @@ holds a few operator permissions and asks the approval channel's deciders
 before anything gated), prints its MCP client entry once on stdout, and
 refuses when no owner is able to sign in; "revoke" disables it. Run
 "conchd ai-admin help" for the flags.
+
+agent fixture works offline too: it provisions the fixture agent for
+automated tests, an agent holding exactly the manifest checked in at
+e2e/fixtures/fixture-agent-manifest.json (read and post) in the channels
+--channels names, and prints its credential once on stdout (or writes it to
+--credential-file, a new file created 0600). It refuses a name that exists
+unless --replace, which rewrites the manifest and revokes the agent's earlier
+credentials. Run "conchd agent help" for the flags.
 
 restore works offline too, on a data directory unpacked from a backup and
 before any conchd serves it: every credential, sign-in link, pending sign-in,
@@ -213,8 +225,13 @@ Flags for serve:
                          never read and every request counts as coming from its connection's
                          peer: behind a proxy, from the proxy.
   --invite-allowance     how many open member links one person who may invite can hold
-                         at once; operators have no allowance (env CONCHD_INVITE_ALLOWANCE,
-                         default 5)
+                         at once, a ceiling the owner can lower; 0 allows none; operators
+                         have no allowance (env CONCHD_INVITE_ALLOWANCE, default 5)
+  --channels-per-member  the most channels one member may create over their lifetime on this
+                         server, archived ones included: a ceiling on the owner's limit, which
+                         is 10 on a server created from this release and none on one upgraded
+                         to it; 0 allows none; holders of manage_channels are not bounded
+                         (env CONCHD_CHANNELS_PER_MEMBER, default unset: no ceiling)
   --server-name          the server's label on its front door, GET /v1/join, at most 64
                          characters; no guest may take it as a label and no account as a
                          name (env CONCHD_SERVER_NAME, default conch). It may not begin with
@@ -348,6 +365,7 @@ type serveOptions struct {
 	sessionOffline        time.Duration
 	trustedProxies        []netip.Prefix
 	inviteAllowance       int
+	channelsPerMember     store.Bound
 	metricsListen         string
 	metricsRemote         bool
 	relaxInviteLimits     bool
@@ -403,7 +421,7 @@ func parseServeArgs(args []string) (serveOptions, error) {
 	sessionStale := fs.Duration("session-stale", staleDefault, "how long without a heartbeat before a session shows as stale")
 	sessionOffline := fs.Duration("session-offline", offlineDefault, "how long without a heartbeat before a session shows as offline")
 	trustedProxiesRaw := fs.String("trusted-proxies", os.Getenv("CONCHD_TRUSTED_PROXIES"), "comma-separated CIDRs of reverse proxies whose X-Forwarded-For is believed")
-	inviteAllowance := fs.Int("invite-allowance", store.DefaultPersonalInviteAllowance, "open member links one member may hold at once")
+	inviteAllowance := fs.Int("invite-allowance", store.DefaultPersonalInviteAllowance, "open member links one member may hold at once: a ceiling the owner can lower; 0 allows none")
 	if raw := os.Getenv("CONCHD_INVITE_ALLOWANCE"); raw != "" {
 		v, err := strconv.Atoi(raw)
 		if err != nil {
@@ -411,6 +429,10 @@ func parseServeArgs(args []string) (serveOptions, error) {
 		}
 		*inviteAllowance = v
 	}
+	// Unset by default, unlike --invite-allowance: the lifetime channel cap
+	// has no compiled ceiling (issue #3157), so the flag is read as text and
+	// an absent one bounds nothing.
+	channelsPerMemberRaw := fs.String("channels-per-member", os.Getenv("CONCHD_CHANNELS_PER_MEMBER"), "the most channels one member may create over their lifetime: a ceiling on the owner's limit; 0 allows none; unset, no ceiling")
 	metricsListen := fs.String("metrics-listen", os.Getenv("CONCHD_METRICS_LISTEN"), "address of a second listener serving Prometheus metrics at /metrics (loopback only unless --metrics-allow-remote)")
 	// As with --no-web: a switch set to something unreadable is an error, not
 	// unset.
@@ -496,8 +518,15 @@ func parseServeArgs(args []string) (serveOptions, error) {
 	}
 	agentUploads := fs.Int("agent-uploads-per-hour", agentUploadsDefault, "how many images an hour each agent may upload, when its manifest grants files.upload; 0 lets no agent upload")
 	translateFlags := registerTranslateFlags(fs)
+	// Hosted server bots in private scopes (docs/design/server-chatbots.md
+	// §2.5): the switch exists so an operator's service file is refused
+	// loudly, not ignored, until hosted delivery ships (SB10). A flag only.
+	botsHostedPrivate := fs.Bool("bots-hosted-private", false, "let hosted server bots answer in private channels and whispers (refused: hosted bots are not available yet)")
 	if err := fs.Parse(args); err != nil {
 		return serveOptions{}, err
+	}
+	if *botsHostedPrivate {
+		return serveOptions{}, errors.New("serve: --bots-hosted-private is refused: hosted server bots are not available yet")
 	}
 	translation, err := translateFlags.resolve()
 	if err != nil {
@@ -515,10 +544,15 @@ func parseServeArgs(args []string) (serveOptions, error) {
 	if *agentUploads < 0 {
 		return serveOptions{}, errors.New("serve: --agent-uploads-per-hour must not be negative (0 lets no agent upload)")
 	}
-	// Zero would read as "nobody may invite" but mean the default to the
-	// store, so it is refused rather than reinterpreted.
-	if *inviteAllowance < 1 {
-		return serveOptions{}, errors.New("serve: --invite-allowance must be at least 1")
+	// A ceiling of the limits block (Permissions V2 B6): 0 means none
+	// allowed, as at every layer, never the default. Below 0 cannot be read,
+	// so conchd refuses to start (04-multi-community.md §3.6).
+	if *inviteAllowance < 0 {
+		return serveOptions{}, errors.New("serve: --invite-allowance must be 0 or more")
+	}
+	channelsPerMember, err := parseChannelsPerMember(*channelsPerMemberRaw)
+	if err != nil {
+		return serveOptions{}, err
 	}
 	if *serverName != "" {
 		if err := server.ValidateServerName(*serverName); err != nil {
@@ -608,7 +642,7 @@ func parseServeArgs(args []string) (serveOptions, error) {
 		livekit: lk, livekitRoomPrefix: *livekitRoomPrefix, maxUploadBytes: *maxUpload,
 		maxPendingUploads: *pendingCount, maxPendingUploadBytes: *pendingBytes, maxTotalUploadBytes: *totalBytes, pendingUploadTTL: *pendingTTL, agentUploads: *agentUploads,
 		sessionStale: *sessionStale, sessionOffline: *sessionOffline,
-		trustedProxies: trustedProxies, inviteAllowance: *inviteAllowance,
+		trustedProxies: trustedProxies, inviteAllowance: *inviteAllowance, channelsPerMember: channelsPerMember,
 		metricsListen: *metricsListen, metricsRemote: *metricsRemote, relaxInviteLimits: *relaxInviteLimits,
 		pushWebPush: *pushWebPush, pushAllowPrivate: *pushAllowPrivate,
 		pushSubject: *pushSubject, pushMaxPerMinute: *pushMaxPerMinute, pushExpire: *pushExpire,
@@ -759,7 +793,8 @@ func runServe(args []string) error {
 		SessionStale:          opts.sessionStale,
 		SessionOffline:        opts.sessionOffline,
 		TrustedProxies:        opts.trustedProxies,
-		InviteAllowance:       opts.inviteAllowance,
+		InviteAllowance:       store.BoundOf(int64(opts.inviteAllowance)),
+		ChannelsPerMember:     opts.channelsPerMember,
 		MetricsListen:         opts.metricsListen,
 		MetricsAllowRemote:    opts.metricsRemote,
 		TestRelaxInviteLimits: opts.relaxInviteLimits,
@@ -1038,4 +1073,20 @@ func parseMCPTokens(raw string) (map[string]int64, error) {
 		mappings[strings.TrimSpace(token)] = id
 	}
 	return mappings, nil
+}
+
+// parseChannelsPerMember reads --channels-per-member (or
+// CONCHD_CHANNELS_PER_MEMBER), the host's ceiling on the lifetime channel
+// cap (issue #3157): empty is unset, no ceiling; a whole number from 0 is
+// the ceiling, 0 allowing none. Anything else cannot be read, so conchd
+// refuses to start rather than run without the bound the host meant.
+func parseChannelsPerMember(raw string) (store.Bound, error) {
+	if raw == "" {
+		return store.Bound{}, nil
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 0 {
+		return store.Bound{}, fmt.Errorf("serve: --channels-per-member: %q is not a whole number from 0", raw)
+	}
+	return store.BoundOf(n), nil
 }

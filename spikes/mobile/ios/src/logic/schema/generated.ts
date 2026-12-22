@@ -5899,6 +5899,52 @@ export const permissionPresetV1 = object<PermissionPresetV1>({
   member: array(permission),
 });
 
+// schema.PermissionLimit: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownPermissionLimit is the known ones.
+export type KnownPermissionLimit =
+  | 'member_link_allowance'
+  | 'member_links_per_hour'
+  | 'channels_per_day'
+  | 'channels_per_member';
+export type PermissionLimit = KnownPermissionLimit | (string & {});
+
+export const permissionLimit = tolerant<KnownPermissionLimit>({
+  member_link_allowance: true,
+  member_links_per_hour: true,
+  channels_per_day: true,
+  channels_per_member: true,
+});
+
+// schema.PermissionLimitV1
+export interface PermissionLimitV1 {
+  limit: PermissionLimit;
+  value?: number;
+  default?: number;
+  effective?: number;
+  ceiling?: number;
+}
+
+export const permissionLimitV1 = object<PermissionLimitV1>({
+  limit: permissionLimit,
+  value: optional(int),
+  default: optional(int),
+  effective: optional(int),
+  ceiling: optional(int),
+});
+
+// schema.PermissionLimitChangeV1
+export interface PermissionLimitChangeV1 {
+  limit: PermissionLimit;
+  value?: number;
+  clear?: boolean;
+}
+
+export const permissionLimitChangeV1 = object<PermissionLimitChangeV1>({
+  limit: permissionLimit,
+  value: optional(int),
+  clear: optional(bool),
+});
+
 // schema.PermissionRole: closed on the server and client-tolerant, so a value this
 // bundle does not know is kept and shown by its name; KnownPermissionRole is the known ones.
 export type KnownPermissionRole = 'member' | 'operator';
@@ -5943,6 +5989,7 @@ export interface PermissionsResponseV1 {
   updated_at: string;
   issued_to_others?: IssuedByOperatorV1[];
   setup_choice?: SetupChoice;
+  limits?: PermissionLimitV1[];
 }
 
 export const permissionsResponseV1 = object<PermissionsResponseV1>({
@@ -5955,6 +6002,7 @@ export const permissionsResponseV1 = object<PermissionsResponseV1>({
   updated_at: timestamp,
   issued_to_others: optional(array(issuedByOperatorV1)),
   setup_choice: optional(setupChoice),
+  limits: optional(array(permissionLimitV1)),
 });
 
 // schema.PermissionChangeV1
@@ -5975,12 +6023,14 @@ export interface PutPermissionsRequestV1 {
   revision: number;
   changes?: PermissionChangeV1[];
   preset?: PermissionPreset;
+  limits?: PermissionLimitChangeV1[];
 }
 
 export const putPermissionsRequestV1 = object<PutPermissionsRequestV1>({
   revision: int,
   changes: optional(array(permissionChangeV1)),
   preset: optional(permissionPreset),
+  limits: optional(array(permissionLimitChangeV1)),
 });
 
 // schema.PermissionsChangedV1

@@ -3,7 +3,9 @@
 // holds ("AI administrator: manage members, manage channels") and Remove
 // access, which disables the principal: its credentials, sessions and sockets
 // end. Read from the agent's manifest, which operators may read; an agent with
-// no grant draws nothing. The server decides every request again.
+// no grant draws nothing. The card also names the agent's sponsor, the person
+// accountable for it (issue #3148), read only. The server decides every
+// request again.
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import * as api from '../api';
 import type { ServerMemberV1, WhoAmIResponseV1 } from '../schema/principal';
@@ -60,6 +62,9 @@ export function AIAdminCard({ who, person, onChanged, onUnauthorized }: AIAdminC
   const [removed, setRemoved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [line, setLine] = useState<string | null>(null);
+  // The sponsor's name, read once the agent is known to hold a grant; null
+  // until then, and when the list does not name one.
+  const [sponsor, setSponsor] = useState<string | null>(null);
   const live = useRef(true);
   const unauthorized = useRef(onUnauthorized);
   unauthorized.current = onUnauthorized;
@@ -87,6 +92,21 @@ export function AIAdminCard({ who, person, onChanged, onUnauthorized }: AIAdminC
   // Read again whenever the list is (person is a new object each time), so a
   // grant made or removed since shows, unless the directory or a 404 ended it.
   }, [reads, person, manifest.stop, manifest.generation]);
+
+  const holds = reads && grant.length > 0;
+  useEffect(() => {
+    if (!holds) return;
+    const controller = new AbortController();
+    void api.agentSponsorName(person.id, controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      if (result.ok) setSponsor(result.value);
+      else if (result.failure === 'unauthorized') unauthorized.current();
+      else setSponsor(null);
+    });
+    return () => {
+      controller.abort();
+    };
+  }, [holds, person]);
 
   if (!reads || (grant.length === 0 && !removed)) return null;
   const name = person.name;
@@ -123,6 +143,7 @@ export function AIAdminCard({ who, person, onChanged, onUnauthorized }: AIAdminC
       ) : (
         <p>{`AI administrator: ${grant.map(permissionName).join(', ')}`}</p>
       )}
+      {sponsor === null || removed ? null : <p>{`Sponsor: ${sponsor}`}</p>}
       {may && !removed ? (
         asking ? (
           <div role="group" aria-label={`Remove access from ${name}`} className="member-confirm">

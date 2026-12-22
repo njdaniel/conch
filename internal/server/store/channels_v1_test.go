@@ -21,7 +21,6 @@ func TestCreateChannelV1Standing(t *testing.T) {
 	if _, err := s.db.ExecContext(ctx, "UPDATE principals SET disabled_at = 1, hidden_at = 1 WHERE id = ?", hidden.ID); err != nil {
 		t.Fatal(err)
 	}
-	lim := RenameLimits{Renames: 10, Attempts: 30}
 	tests := []struct {
 		name    string
 		caller  int64
@@ -36,7 +35,7 @@ func TestCreateChannelV1Standing(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ch, err := s.CreateChannelV1(ctx, ChannelCreate{CallerID: tt.caller, Name: "room-" + string(tt.vis) + "-" + tt.name, Visibility: tt.vis, Limits: lim}, time.Now())
+			ch, err := s.CreateChannelV1(ctx, ChannelCreate{CallerID: tt.caller, Name: "room-" + string(tt.vis) + "-" + tt.name, Visibility: tt.vis, Attempts: 30}, time.Now())
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
@@ -171,7 +172,8 @@ func (s *Store) OwnedSession(ctx context.Context, id, credentialID int64) (Sessi
 // holds MaxLiveSessionsPerCredential sessions that are online or stale, and
 // ErrBotDisabled for a profiled bot whose profile is disabled. A profiled
 // bot's client, runtime, model and host are the server's (BotSessionClient,
-// the profile's adapter and model, no host), whatever p says.
+// the profile's adapter and model, no host), whatever p says, and of the
+// interventions it declares it keeps cancel alone (issue #2926).
 func (s *Store) CreateSession(ctx context.Context, actor string, p SessionParams, now time.Time) (Session, error) {
 	now = now.Truncate(time.Millisecond)
 	interventions := p.Interventions
@@ -202,6 +204,11 @@ func (s *Store) CreateSession(ctx context.Context, actor string, p SessionParams
 			(expiresAt.Valid && expiresAt.Int64 <= credentialNow().UnixMilli()) {
 			return ErrCredentialInvalid
 		}
+		// An agent whose sponsor may not sponsor it now registers no
+		// session (issue #3148), decided under the write lock.
+		if err := agentMayActTx(ctx, tx, p.PrincipalID); err != nil {
+			return err
+		}
 		// A profiled bot (issue #2925, server-chatbots.md §2.2(5)): a
 		// disabled one gets no session, decided here under the write lock,
 		// so a registration racing a disable cannot leave a live session
@@ -220,6 +227,16 @@ func (s *Store) CreateSession(ctx context.Context, actor string, p SessionParams
 				return err
 			}
 			p.Client, p.Runtime, p.Model, p.Host = BotSessionClient, string(profile.ProviderAdapter), profile.Model, ""
+			// A bot acts on cancels and nothing else (issue #2926, design
+			// §2.2(1), cancel-only): a session declaring more takes cancel
+			// alone, so no other kind can be asked of its runs.
+			kept := []schema.InterventionKind{}
+			if slices.Contains(interventions, schema.InterventionKindCancel) {
+				kept = append(kept, schema.InterventionKindCancel)
+			}
+			if encoded, err = json.Marshal(kept); err != nil {
+				return fmt.Errorf("store: encode interventions: %w", err)
+			}
 		}
 		var live int
 		if err := tx.QueryRowContext(ctx,
@@ -270,6 +287,18 @@ func (s *Store) HeartbeatSession(ctx context.Context, id, credentialID int64, no
 	now = now.Truncate(time.Millisecond)
 	var out Session
 	err := s.withImmediateTx(ctx, func(tx execer) error {
+		// An agent that may not act now keeps no session alive (issue
+		// #3148). An unknown credential is left to the reads below.
+		var holder int64
+		switch err := tx.QueryRowContext(ctx, "SELECT principal_id FROM credentials WHERE id = ?", credentialID).Scan(&holder); {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
+			return fmt.Errorf("store: heartbeat session: read credential: %w", err)
+		default:
+			if err := agentMayActTx(ctx, tx, holder); err != nil {
+				return err
+			}
+		}
 		// A revival counts against the bound as a new session would;
 		// otherwise a credential could hold any number online by letting
 		// sessions go offline, creating more, then reviving the old ones.

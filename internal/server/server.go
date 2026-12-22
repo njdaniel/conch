@@ -100,10 +100,17 @@ type Config struct {
 	// clientaddr.go). Empty, the header is never read and the client is the
 	// connection's peer.
 	TrustedProxies []netip.Prefix
-	// InviteAllowance is how many open member links one maker
-	// who is not an operator may hold. Zero or less means
-	// store.DefaultPersonalInviteAllowance.
-	InviteAllowance int
+	// InviteAllowance is the host's ceiling on the member link allowance
+	// (--invite-allowance; Permissions V2 B6, limits.go): how many open
+	// member links one maker without manage_members may hold, which an
+	// owner can lower. Unset means store.DefaultPersonalInviteAllowance; a
+	// set 0 means none allowed, never the default.
+	InviteAllowance store.Bound
+	// ChannelsPerMember is the host's ceiling on the lifetime channel cap
+	// (--channels-per-member; issue #3157, limits.go): how many channels
+	// one member without manage_channels may create on this server. Unset,
+	// the default, the host does not bound it; a set 0 means none allowed.
+	ChannelsPerMember store.Bound
 	// MetricsListen, when set, is the address of a second listener that
 	// serves Prometheus metrics at /metrics and nothing else (issue #562,
 	// metrics.go). Empty, the default, means no such listener. /metrics is
@@ -306,10 +313,22 @@ type Server struct {
 	// point of a replay. Both are unexported and set by tests before serving.
 	replayPageSize int
 	replayHooks    wsReplayHooks
+	// botSweepInterval is how often a profiled bot's socket sweeps its
+	// channel (bot_ws.go); zero means defaultBotSweepInterval. botHooks lets
+	// a test act at chosen points of a bot stream. Both are set by tests
+	// before serving.
+	botSweepInterval time.Duration
+	botHooks         botStreamHooks
 	// beforeDecide, when a test sets it, runs between the decision handler's
 	// own membership and right checks and the deciding transaction, so a test
 	// can land a revoke in that gap (issue #453). Nil in conchd.
 	beforeDecide func()
+	// afterAgentGate, when a test sets it, runs after each read of an
+	// agent's manifest for an act (agentManifest) that found the sponsor
+	// eligible, before the act's write, so a test can lose the agent's
+	// sponsor, or disable the agent, in that gap (issue #3148, the security
+	// review's S1). Nil in conchd.
+	afterAgentGate func(principalID int64)
 	// afterPermissionsCommit, when a test sets it, runs after a write of
 	// the permissions document committed and before it is answered, so a
 	// test can cancel the request there. Nil in conchd.
@@ -459,6 +478,9 @@ func New(cfg Config, st *store.Store) *Server {
 	// The server's name is a permanent name nobody may take (issue #760):
 	// the store refuses it on every write of a name from here on.
 	st.SetServerName(s.serverName())
+	// The host's ceilings on the limits block (limits.go): from here on
+	// every limit is read through its one function in the store.
+	st.SetLimitCeilings(s.limitCeilings())
 	s.removeStaleUploads()
 	s.voice = newVoicePoller(s)
 	s.events = newEventsHub()
@@ -479,6 +501,10 @@ func New(cfg Config, st *store.Store) *Server {
 	// revoke, a disable); the store reports each after its commit (issue
 	// #705), and what follows is the same whichever it was.
 	st.OnGuestsEnded(s.guestsEnded)
+	// A sponsor's disable, hide or demotion pauses its agents in the same
+	// transaction (issue #3148); the store reports them after the commit,
+	// and each is dropped as a disabled principal is.
+	st.OnAgentsPaused(s.agentsPaused)
 	// Decision-time authority (issue #2287): a decision on an approval that
 	// gates a catalog action needs that action's permission. The store's
 	// admin_actions gate resolves through it (issue #2672).

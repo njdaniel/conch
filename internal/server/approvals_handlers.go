@@ -120,6 +120,12 @@ func (s *Server) handleCreateApproval(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, errChannelAnnouncementOnly.Code, errChannelAnnouncementOnly.Message)
 		return
 	}
+	if s.writeAgentActRefusal(w, r, err, req.RequesterID, schema.CapabilityApprovalsRequest, req.ChannelID) {
+		// Refused in the approval's own transaction (issue #3148): agents
+		// are refused this route, so only a requester named under
+		// --auth=off reaches it.
+		return
+	}
 	if err != nil {
 		slog.ErrorContext(ctx, "approvals: create failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
@@ -132,6 +133,10 @@ type RunParams struct {
 	MessageID    int64
 	Task         string
 	Link         string
+	// BotRevision is the profile revision a profiled bot's run is started
+	// under (issue #2926, server-chatbots.md §2.2(5)); MessageID is then its
+	// trigger. Zero for an agent with no profile.
+	BotRevision int64
 }
 
 func runSubject(id int64) string { return fmt.Sprintf("run:%d", id) }
@@ -156,6 +161,10 @@ func storedTime(t time.Time) time.Time { return time.UnixMilli(t.UnixMilli()) }
 //   - a message the run answers must be in the channel and visible to reader
 //     by the message rule (ErrRunAnchorNotFound);
 //   - the agent must be allowed to post in the channel;
+//   - a profiled bot's run must answer its trigger under its profile
+//     revision, the trigger passing the bot's gate now, and be its first for
+//     that trigger (ErrBotUnbound, the store's bot errors,
+//     ErrBotAlreadyReplied); another agent's carries no revision;
 //   - the session must hold fewer than MaxOpenRunsPerSession runs that have
 //     not ended (ErrTooManyRuns). The count and the insert share this
 //     transaction, so concurrent creates cannot pass the bound together;
@@ -204,6 +213,31 @@ func (s *Store) CreateRun(ctx context.Context, actor string, p RunParams, reader
 		if err := channelPostingTx(ctx, tx, p.ChannelID, principalID, PostingAuthenticated); err != nil {
 			return err
 		}
+		// A profiled bot's run is bound to its trigger (issue #2926,
+		// server-chatbots.md §2.2(5)): the trigger passes the gate now under
+		// the revision the run names, and the bot has none for it yet. Any
+		// other agent's run binds nothing.
+		var botTrigger, botRevision any
+		switch bot, err := botStatusTx(ctx, tx, principalID); {
+		case err != nil:
+			return err
+		case bot.Profiled:
+			if p.MessageID <= 0 || p.BotRevision <= 0 {
+				return ErrBotUnbound
+			}
+			if _, err := botBoundTx(ctx, tx, principalID, p.ChannelID, p.MessageID, p.BotRevision); err != nil {
+				return err
+			}
+			switch exists, err := botRunExistsTx(ctx, tx, principalID, p.MessageID); {
+			case err != nil:
+				return err
+			case exists:
+				return ErrBotAlreadyReplied
+			}
+			botTrigger, botRevision = p.MessageID, p.BotRevision
+		case p.BotRevision != 0:
+			return ErrBotUnbound
+		}
 		open, err := countOpenRunsTx(ctx, tx, p.SessionID)
 		if err != nil {
 			return err
@@ -219,10 +253,14 @@ func (s *Store) CreateRun(ctx context.Context, actor string, p RunParams, reader
 			return ErrTooManyCredentialRuns
 		}
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO runs (session_id, principal_id, channel_id, message_id, state, task, link, started_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			p.SessionID, principalID, p.ChannelID, message, string(schema.RunStateQueued), p.Task, p.Link, now.UnixMilli())
+			`INSERT INTO runs (session_id, principal_id, channel_id, message_id, state, task, link, started_at, bot_trigger_id, bot_revision)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			p.SessionID, principalID, p.ChannelID, message, string(schema.RunStateQueued), p.Task, p.Link, now.UnixMilli(),
+			botTrigger, botRevision)
 		if err != nil {
+			if strings.Contains(err.Error(), "UNIQUE") {
+				return ErrBotAlreadyReplied
+			}
 			return fmt.Errorf("store: create run: insert: %w", err)
 		}
 		id, err := res.LastInsertId()
@@ -263,13 +301,23 @@ func (s *Store) SetRunState(ctx context.Context, actor string, runID, credential
 		if err != nil {
 			return err
 		}
+		// No write survives revocation (issue #2926): a bot's run moves only
+		// while its trigger passes the gate. Its outcome is free text the
+		// audience reads.
+		if err := botRunStillBoundTx(ctx, tx, run); err != nil {
+			return err
+		}
 		if !schema.RunTransitionAllowed(run.State, to) {
 			return ErrInvalidTransition
 		}
 		// Ending a run is how an agent cleans up, so a terminal state is
-		// allowed on an offline session; any other change is not.
+		// allowed on an offline session, and to an agent that may not act
+		// now (issue #3148: ending narrows); any other change is not.
 		if !schema.RunStateTerminal(to) {
 			if err := refuseOfflineSessionTx(ctx, tx, run.SessionID); err != nil {
+				return err
+			}
+			if err := agentMayActTx(ctx, tx, reader.PrincipalID); err != nil {
 				return err
 			}
 		}
@@ -335,10 +383,16 @@ func (s *Store) AppendRunActivity(ctx context.Context, runID, credentialID int64
 		if err != nil {
 			return err
 		}
+		if err := botRunStillBoundTx(ctx, tx, run); err != nil {
+			return err
+		}
 		if schema.RunStateTerminal(run.State) {
 			return ErrInvalidTransition
 		}
 		if err := refuseOfflineSessionTx(ctx, tx, run.SessionID); err != nil {
+			return err
+		}
+		if err := agentMayActTx(ctx, tx, reader.PrincipalID); err != nil {
 			return err
 		}
 		held, err := countRunActivityTx(ctx, tx, run.ID)
