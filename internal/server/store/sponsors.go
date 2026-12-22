@@ -183,6 +183,22 @@ func lowestEligibleOwnerTx(ctx context.Context, tx execer) (int64, bool, error) 
 	return id, true, nil
 }
 
+// LowestEligibleOwner is lowestEligibleOwnerTx read outside a transaction,
+// for a host command that must refuse before it writes when no owner may
+// sponsor (conchd agent fixture, issue #3153). The answer is advisory: the
+// creating transaction checks the sponsor's eligibility again.
+func (s *Store) LowestEligibleOwner(ctx context.Context) (id int64, found bool, err error) {
+	return lowestEligibleOwnerTx(ctx, s.db)
+}
+
+// AgentSponsorEligible is agentSponsorEligibleTx read outside a
+// transaction, for a host command deciding before it writes whether an
+// agent's sponsor still may sponsor it (conchd agent fixture --replace,
+// issue #3153). An agent with no sponsor row answers false.
+func (s *Store) AgentSponsorEligible(ctx context.Context, agentID int64) (bool, error) {
+	return agentSponsorEligibleTx(ctx, s.db, agentID)
+}
+
 // agentSponsorEligibleTx reports whether agentID's sponsor may sponsor it
 // now, read inside tx: the at-use check (ADR-010 amendment item 1,
 // "Eligibility is read at use"). An agent with no sponsor row answers false,

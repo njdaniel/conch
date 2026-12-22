@@ -1,0 +1,8 @@
+{
+  "display_name": "fixture-agent",
+  "tier": "A",
+  "capabilities": [
+    "messages.read",
+    "messages.post"
+  ]
+}
