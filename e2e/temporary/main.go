@@ -13,10 +13,11 @@
 //     password with no code. The second operator sets a password, then takes
 //     the authenticator step that stays on offer, and from then on is asked
 //     for the code. Left behind on purpose: the first operator's browser
-//     session with a recent-authentication proof, the second's session with
-//     the proof its sign-in with a code made (issue #1033), a
+//     session with a recent-authentication proof, the second's sign-in (a
+//     member's credential, with no proof of its own since issue #3093), a
 //     pending sign-in of the second's, and an unfinished setup credential.
-//   - The same data restarted in normal mode (CONCHD_MODE unset): /healthz
+//   - The same data restarted in normal mode (CONCHD_MODE unset,
+//     CONCHD_OPERATOR_TOTP=required): /healthz
 //     says nothing of a mode; every one of those is dead; a password-only
 //     sign-in is refused as setup incomplete; the script credential still
 //     works; the audit trail has the server_mode rows with the counts; and
@@ -318,8 +319,8 @@ func (r *run) temporaryPart() error {
 		return err
 	}
 	if err := first.whoami(func(w schema.WhoAmIResponseV1) error {
-		if w.Auth == nil || w.Auth.RecentAuthUntil == nil || w.Auth.IdleExpiresAt == nil {
-			return fmt.Errorf("whoami of the operator's session = %+v, want a recent-auth proof and an idle bound", w.Auth)
+		if w.Auth == nil || w.Auth.RecentAuthUntil == nil || w.Auth.IdleExpiresAt != nil {
+			return fmt.Errorf("whoami of the operator's sign-in = %+v, want a recent-auth proof and a member's bounds (no idle bound)", w.Auth)
 		}
 		return nil
 	}); err != nil {
@@ -414,7 +415,9 @@ func (r *run) temporaryPart() error {
 func (r *run) normalPart() error {
 	r.proc.stop()
 	r.proc = nil
-	if err := r.start(); err != nil {
+	// conchd's own default is optional since issue #3093: the switch back
+	// to the strict rules is CONCHD_OPERATOR_TOTP=required.
+	if err := r.start("CONCHD_OPERATOR_TOTP=required"); err != nil {
 		return err
 	}
 	if err := r.healthMode(""); err != nil {
@@ -468,7 +471,7 @@ func (r *run) normalPart() error {
 	}
 	wantModes := []string{
 		"mode=temporary password_only=true first_start=true",
-		"mode=temporary->normal password_only=true->false sessions_revoked=2 proofs_cleared=2 pending_logins_spent=1 setup_credentials_revoked=1 operators_without_authenticator=1",
+		"mode=temporary->normal password_only=true->false sessions_revoked=2 proofs_cleared=1 pending_logins_spent=1 setup_credentials_revoked=1 operators_without_authenticator=1",
 	}
 	if strings.Join(modes, "\n") != strings.Join(wantModes, "\n") {
 		return fmt.Errorf("server_mode rows %q, want %q", modes, wantModes)
@@ -624,15 +627,15 @@ func tokenOfLink(link string) (string, error) {
 }
 
 // passwordSignIn signs name in with a password alone and returns the
-// session, which must be the operator's browser session.
+// sign-in, which must be a member's renewable one (issue #3093).
 func (r *run) passwordSignIn(name, password string) (api, error) {
 	var resp schema.LoginResponseV1
 	if err := r.api("").call(http.MethodPost, "/v1/login", schema.LoginRequestV1{Name: name, Password: password}, &resp); err != nil {
 		return api{}, err
 	}
 	r.secret("a browser session", resp.Token)
-	if resp.Next != schema.LoginNextSignedIn || resp.Credential == nil || resp.Credential.IdleExpiresAt == nil || resp.Credential.Renews {
-		return api{}, fmt.Errorf("a password-only sign-in answered next=%s credential %+v, want the operator's browser session", resp.Next, resp.Credential)
+	if resp.Next != schema.LoginNextSignedIn || resp.Credential == nil || resp.Credential.IdleExpiresAt != nil || !resp.Credential.Renews {
+		return api{}, fmt.Errorf("a password-only sign-in answered next=%s credential %+v, want a member's renewable sign-in", resp.Next, resp.Credential)
 	}
 	return r.api(resp.Token), nil
 }

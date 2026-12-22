@@ -1371,7 +1371,9 @@ Operator-assisted requests and recovery codes work without a mail service.
   `conchd operator recover --data <dir> <id>` on the server. It revokes
   every sign-in and script credential, clears the authenticator and
   invalidates the recovery codes. Redeem the printed setup token to set
-  a password and enroll the authenticator again.
+  a password and enroll the authenticator again. On a server that is not
+  `required`, the old password still signs in until then (#3175): to lock
+  an account out, demote or disable it.
   [Host command and setup steps](deploy.md#an-operator-who-lost-their-password-or-authenticator).
 
 ### Administering invites

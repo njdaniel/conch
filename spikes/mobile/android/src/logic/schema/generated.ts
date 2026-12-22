@@ -4791,10 +4791,32 @@ export const totpEnrollmentV1 = object<TOTPEnrollmentV1>({
 // schema.ConfirmTOTPRequestV1
 export interface ConfirmTOTPRequestV1 {
   code: string;
+  password?: string;
 }
 
 export const confirmTOTPRequestV1 = object<ConfirmTOTPRequestV1>({
   code: str,
+  password: optional(str),
+});
+
+// schema.RemoveTOTPRequestV1
+export interface RemoveTOTPRequestV1 {
+  password: string;
+  code: string;
+}
+
+export const removeTOTPRequestV1 = object<RemoveTOTPRequestV1>({
+  password: str,
+  code: str,
+});
+
+// schema.RemoveTOTPResponseV1
+export interface RemoveTOTPResponseV1 {
+  revoked: number;
+}
+
+export const removeTOTPResponseV1 = object<RemoveTOTPResponseV1>({
+  revoked: int,
 });
 
 // schema.RedeemSetupTokenRequestV1
@@ -4850,7 +4872,9 @@ export type KnownAccountNoticeKind =
   | 'password_reset_with_recovery_code'
   | 'agent_paused_sponsor_lost'
   | 'agent_grants_over_ceiling'
-  | 'agent_sponsor_reassigned';
+  | 'agent_sponsor_reassigned'
+  | 'two_factor_removed'
+  | 'two_factor_enrolled';
 export type AccountNoticeKind = KnownAccountNoticeKind | (string & {});
 
 export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
@@ -4861,6 +4885,8 @@ export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
   agent_paused_sponsor_lost: true,
   agent_grants_over_ceiling: true,
   agent_sponsor_reassigned: true,
+  two_factor_removed: true,
+  two_factor_enrolled: true,
 });
 
 // schema.AccountNoticeV1
@@ -5448,6 +5474,7 @@ export interface Health {
   server_mode?: ServerMode;
   download_page?: boolean;
   passkeys?: boolean;
+  operators_as_members?: boolean;
 }
 
 export const health = object<Health>({
@@ -5458,6 +5485,7 @@ export const health = object<Health>({
   server_mode: optional(serverMode),
   download_page: optional(bool),
   passkeys: optional(bool),
+  operators_as_members: optional(bool),
 });
 
 // schema.ProblemReportClientV1

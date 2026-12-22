@@ -513,7 +513,6 @@ export function NativeStreams({
       {mine ? <SelfShareView client={client} quality={own === undefined ? null : qualityLabel(own.quality)} stop={false} /> : null}
       {theirs.map((stream) => {
         const name = nameOf(people, stream.principal, viewer);
-        const quality = qualityLabel(stream.quality);
         if (!state.watched.has(stream.principal)) {
           return (
             <StreamPreview
@@ -521,7 +520,7 @@ export function NativeStreams({
               client={client}
               principal={stream.principal}
               name={name}
-              quality={quality}
+              quality={qualityLabel(stream.quality)}
               audio={stream.sharingAudio}
               preview={previewing.has(stream.principal)}
               still={mode === 'still'}
@@ -539,7 +538,6 @@ export function NativeStreams({
             principal={stream.principal}
             name={name}
             audio={stream.sharingAudio}
-            quality={quality}
             volume={volumes.current.get(stream.principal) ?? 1}
             onVolumeChange={(volume) => {
               volumes.current.set(stream.principal, volume);

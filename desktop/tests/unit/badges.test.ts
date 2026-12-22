@@ -462,6 +462,41 @@ describe('ProfilesService: who is polled (issue #2727)', () => {
     expect(s.verified.length).toBe(before + 3);
   });
 
+  // Issue #3128: where /healthz says operators_as_members, an operator's
+  // sign-in is a member's, polled as one; on a server that then requires an
+  // authenticator, the poll flips it as it flips a promoted member.
+  it('polls an operator as a member where the server says operators sign in as members, and stops where it no longer does', async () => {
+    const OP: Account = { id: 1, name: 'op', lasting: false, guest: false, operator: 'password', memberShaped: true };
+    let health: HealthResult = { kind: 'answered', version: 'v1.0.0', operatorsAsMembers: true };
+    const s = await service({ health: () => Promise.resolve(health), verify: () => ({ kind: 'account', account: OP }) });
+    const { a, b } = await signInOnAThenLeave(s, OP, 'tok-op');
+    expect(s.vault.secrets.get(a)).toBe('tok-op');
+    expect(s.svc.badgeTargets()).toEqual([a]);
+    expect((await s.svc.badgePoll(a)).kind).toBe('counts');
+    expect(s.reads).toEqual([[ORIGIN_A, 'tok-op', 1]]);
+    // In force again, then left: the poll asks the release (and the mode) afresh.
+    await s.switchTo(a);
+    health = { kind: 'answered', version: 'v1.0.0' };
+    await s.switchTo(b);
+    expect(await s.svc.badgePoll(a)).toEqual({ kind: 'ineligible' });
+    expect(s.reads).toHaveLength(1);
+  });
+
+  // Issue #3128 with #3161's rule: the server's word alone is not enough. An
+  // operator's credential without a member's sign-in's shape (a script's,
+  // say) is never polled as a member's, and is flipped as an operator's.
+  it('never polls an operator credential without a member sign-in shape as a member, even where operators sign in as members', async () => {
+    const OP: Account = { id: 1, name: 'op', lasting: false, guest: false, operator: 'password', memberShaped: true };
+    const SCRIPT: Account = { id: 1, name: 'op', lasting: false, guest: false, operator: 'password' };
+    let account = OP;
+    const s = await service({ health: () => Promise.resolve({ kind: 'answered', version: 'v1.0.0', operatorsAsMembers: true }), verify: () => ({ kind: 'account', account }) });
+    const { a } = await signInOnAThenLeave(s, OP, 'tok-op');
+    expect(s.svc.badgeTargets()).toEqual([a]);
+    account = SCRIPT;
+    expect(await s.svc.badgePoll(a)).toEqual({ kind: 'ineligible' });
+    expect(s.reads).toEqual([]);
+  });
+
   it('never polls the profile in force', async () => {
     const s = await service();
     const a = await s.add(ORIGIN_A);

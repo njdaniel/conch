@@ -555,6 +555,8 @@ var TSTypes = []TSType{
 	{Value: AuthStateV1{}, Family: "auth-state-v1"},
 	{Value: TOTPEnrollmentV1{}, Family: "totp-enrollment-v1"},
 	{Value: ConfirmTOTPRequestV1{}, Family: "confirm-totp-request-v1"},
+	{Value: RemoveTOTPRequestV1{}, Family: "remove-totp-request-v1"},
+	{Value: RemoveTOTPResponseV1{}, Family: "remove-totp-response-v1"},
 	{Value: RedeemSetupTokenRequestV1{}, Family: "redeem-setup-token-request-v1"},
 	{Value: RedeemSetupTokenResponseV1{}, Family: "redeem-setup-token-response-v1"},
 	{Value: CreateDeviceLinkRequestV1{}, Family: "create-device-link-request-v1"},

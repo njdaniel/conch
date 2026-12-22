@@ -160,9 +160,9 @@ func TestStartModeTransitions(t *testing.T) {
 		{"temporary again", []setting{temporary, temporary},
 			[]string{"system server mode=temporary password_only=true first_start=true"}},
 		{"normal to temporary", []setting{normalRequired, temporary},
-			[]string{"system server mode=normal password_only=false first_start=true", "system server mode=normal->temporary password_only=false->true"}},
+			[]string{"system server mode=normal password_only=false first_start=true", "system server mode=normal->temporary password_only=false->true operators_password_only=1"}},
 		{"turning password-only on", []setting{normalRequired, normalOptional},
-			[]string{"system server mode=normal password_only=false first_start=true", "system server mode=normal->normal password_only=false->true"}},
+			[]string{"system server mode=normal password_only=false first_start=true", "system server mode=normal->normal password_only=false->true operators_password_only=1"}},
 		{"temporary to normal+optional", []setting{temporary, normalOptional},
 			[]string{"system server mode=temporary password_only=true first_start=true", "system server mode=temporary->normal password_only=true->true"}},
 		{"normal+optional to temporary", []setting{normalOptional, temporary},
@@ -473,26 +473,28 @@ func TestStartModeAllOrNothing(t *testing.T) {
 	}
 }
 
-// The store's half of ADR-011 item 2.1: a password-only proof, session or
-// change is let through only on a store whose flag allows password-only
-// (temporary, or normal+optional), for an operator with no authenticator. An
-// enrolled operator, a store that requires the authenticator and a store no
-// server has started on are all asked for the code.
+// The store's half of ADR-011 item 2.1, as issue #3093 extends it: a
+// password-only sign-in is let through only on a store whose flag allows
+// password-only (temporary, or normal+optional), for an operator with no
+// authenticator, and so is a password-only proof or change; an enrolled
+// operator gives the code on every store. A store that requires the
+// authenticator and a store no server has started on ask for the code.
 func TestPasswordOnlyOperatorStore(t *testing.T) {
 	ctx := context.Background()
 	tests := []struct {
 		name     string
 		start    *setting // nil is a store nobody started
 		enrolled bool
-		want     bool
+		want     bool // the password-only sign-in
+		stepUp   bool // the password-only proof and change
 	}{
-		{"temporary, no authenticator", &temporary, false, true},
-		{"temporary, enrolled", &temporary, true, false},
-		{"normal+optional, no authenticator", &normalOptional, false, true},
-		{"normal+optional, enrolled", &normalOptional, true, false},
-		{"normal, no authenticator", &normalRequired, false, false},
-		{"normal, enrolled", &normalRequired, true, false},
-		{"never started, no authenticator", nil, false, false},
+		{"temporary, no authenticator", &temporary, false, true, true},
+		{"temporary, enrolled", &temporary, true, false, false},
+		{"normal+optional, no authenticator", &normalOptional, false, true, true},
+		{"normal+optional, enrolled", &normalOptional, true, false, false},
+		{"normal, no authenticator", &normalRequired, false, false, false},
+		{"normal, enrolled", &normalRequired, true, false, false},
+		{"never started, no authenticator", nil, false, false, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -509,8 +511,8 @@ func TestPasswordOnlyOperatorStore(t *testing.T) {
 			}
 			cred, _ := w.session(t, w.olga.ID)
 			_, err = w.s.RecordPasswordOnlyOperatorRecentAuth(ctx, w.issue(t, w.olga), cred, w.now)
-			if (err == nil) != tt.want || (!tt.want && !errors.Is(err, ErrSecondFactorRequired)) {
-				t.Errorf("RecordPasswordOnlyOperatorRecentAuth = %v, want allowed %v", err, tt.want)
+			if (err == nil) != tt.stepUp || (!tt.stepUp && !errors.Is(err, ErrSecondFactorRequired)) {
+				t.Errorf("RecordPasswordOnlyOperatorRecentAuth = %v, want allowed %v", err, tt.stepUp)
 			}
 			// The code-checking route is unchanged: a nil check is still
 			// refused there, whatever the mode.
@@ -520,8 +522,8 @@ func TestPasswordOnlyOperatorStore(t *testing.T) {
 			issue := w.issue(t, w.olga)
 			_, err = w.s.ChangePassword(ctx, "system", PasswordChange{PrincipalID: w.olga.ID, CredentialID: cred,
 				AuthGeneration: issue.AuthGeneration, Record: issue.Record, NewRecord: testRecord("olga-new")}, w.now)
-			if (err == nil) != tt.want || (!tt.want && !errors.Is(err, ErrSecondFactorRequired)) {
-				t.Errorf("ChangePassword with no code = %v, want allowed %v", err, tt.want)
+			if (err == nil) != tt.stepUp || (!tt.stepUp && !errors.Is(err, ErrSecondFactorRequired)) {
+				t.Errorf("ChangePassword with no code = %v, want allowed %v", err, tt.stepUp)
 			}
 			if tt.enrolled {
 				// An enrolled operator's code is still taken, in any mode.

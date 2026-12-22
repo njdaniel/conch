@@ -56,7 +56,13 @@ export interface SettledQuality {
   readonly resolution: SettledResolution;
   readonly frameRate: ShareFrameRate;
 }
-export const defaultShareQuality: ShareQuality = { resolution: 'source', frameRate: 60 };
+// The browser's default: 1080p at 30 fps, which most computers encode and most
+// uplinks carry. A saved choice is kept; only what a fresh browser starts at
+// changed (issue #3127).
+export const defaultShareQuality: ShareQuality = { resolution: '1080p', frameRate: 30 };
+// The desktop app's screen companion keeps its own default (Source at 60 fps,
+// #2591); the browser's change above does not reach it.
+export const companionShareQuality: ShareQuality = { resolution: 'source', frameRate: 60 };
 
 export function extendedResolution(resolution: ShareResolution): boolean {
   return resolution === '480p' || resolution === '1440p';

@@ -226,7 +226,7 @@ export function healthReader(options: { readonly strict?: boolean } = {}): (orig
     if (exchange.kind !== 'answer' || exchange.status !== 200) return { kind: 'unreachable' };
     // The health operation has already validated the response against schema.Health.
     const body = exchange.body as Health;
-    return { kind: 'answered', version: body.version };
+    return { kind: 'answered', version: body.version, ...(body.operators_as_members === true && { operatorsAsMembers: true }) };
   };
 }
 

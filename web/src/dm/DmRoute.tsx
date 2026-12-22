@@ -17,11 +17,13 @@ export type DmConversationView = (props: DmConversationViewProps) => ReactNode;
 
 export const transcriptView: DmConversationView = (props) => <DmTranscript {...props} />;
 
-export function DmRoute({ conversationId, view, onClose, viewing = true }: {
+export function DmRoute({ conversationId, view, onClose, viewing = true, viewerName, viewerAvatar }: {
   readonly conversationId: number;
   readonly view?: DmConversationView;
   readonly onClose?: () => void;
   readonly viewing?: boolean;
+  readonly viewerName?: string;
+  readonly viewerAvatar?: string | null;
 }) {
   const dm = useDm();
   const missed = useContext(DmMissedCalls);
@@ -47,6 +49,8 @@ export function DmRoute({ conversationId, view, onClose, viewing = true }: {
     api,
     scope,
     viewer: me,
+    viewerName,
+    viewerAvatar,
     draft: drafts.get(conversationId),
     onDraft: (conversation, text) => { drafts.set(conversation, text); },
     pendingSends: sendsFor(conversationId),
