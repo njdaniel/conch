@@ -81,4 +81,6 @@
 81 permission_limits unreleased
 82 agent_sponsors unreleased
 83 audit_sponsor unreleased
-84 agent_grant_ceiling unreleased
+84 channels_per_member_no_cap unreleased
+85 standing_notice unreleased
+86 agent_grant_ceiling unreleased

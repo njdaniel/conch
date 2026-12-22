@@ -1593,7 +1593,19 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// Nothing is backfilled: a row is the sponsor as it was at the write,
 	// and an older row records none. The statement is in audit.go.
 	{name: "audit_sponsor", stmts: auditSponsorMigration},
-	// 84: the agent grant ceiling (Permissions V2 B5f, issue #3150, ADR-010
+	// 84: the lifetime channel cap's upgrade (Permissions V2 B6, issue
+	// #3157, D-B6-1): a database with history gets the "no cap" record, so
+	// no member of an existing server is refused a channel by the new
+	// default; a new one records nothing and reads the default of 10. The
+	// statements and the step are in channel_cap_migration.go.
+	{name: "channels_per_member_no_cap", stmts: channelCapNoCapStatements, step: recordChannelCapNoCap},
+	// 85: the names a channel membership notice carries (Permissions V2
+	// B6c, issue #3158): account_notices.channel_name, member_name and
+	// issuer_name, empty on every existing row. Nothing is backfilled: a
+	// membership written on standing before it was not announced. The
+	// statements are in account_notices.go.
+	{name: "standing_notice", stmts: standingNoticeMigration},
+	// 86: the agent grant ceiling (Permissions V2 B5f, issue #3150, ADR-010
 	// amendment of 2026-12-19 item 2): agent_grant_suspensions, the record
 	// the on-change audit rows and notices are diffed against, and the Go
 	// step of decision D-B5-2, which moves each agent already over its

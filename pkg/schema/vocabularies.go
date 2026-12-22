@@ -16,7 +16,7 @@ var Vocabularies = map[string][]string{
 	"AccountNoticeKind": values(
 		AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested, AccountNoticeKindPasswordResetWithRecoveryCode,
 		AccountNoticeKindAgentPausedSponsorLost, AccountNoticeKindAgentGrantsOverCeiling, AccountNoticeKindAgentSponsorReassigned,
-		AccountNoticeKindTwoFactorRemoved, AccountNoticeKindTwoFactorEnrolled,
+		AccountNoticeKindTwoFactorRemoved, AccountNoticeKindTwoFactorEnrolled, AccountNoticeKindOperatorJoinedByStanding,
 	),
 	"ActivityKind": values(
 		ActivityKindRunStarted, ActivityKindCommandStarted, ActivityKindCommandFinished,
@@ -228,7 +228,7 @@ var Vocabularies = map[string][]string{
 	"SetupChoice": values(SetupChoicePending, SetupChoiceOpen, SetupChoiceRestricted, SetupChoiceExisting),
 	// The limits block (Permissions V2 B6, issue #3156), in the block's
 	// order, the order of PermissionLimits.
-	"PermissionLimit": values(LimitMemberLinkAllowance, LimitMemberLinksPerHour, LimitChannelsPerDay),
+	"PermissionLimit": values(LimitMemberLinkAllowance, LimitMemberLinksPerHour, LimitChannelsPerDay, LimitChannelsPerMember),
 
 	// Preview as member (issue #1007, docs/design/permission-preview.md §8):
 	// what kind of nobody a preview answer is the view of.

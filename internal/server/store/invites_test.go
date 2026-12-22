@@ -27,7 +27,14 @@ type inviteFixture struct {
 
 func newInviteFixture(t *testing.T) *inviteFixture {
 	t.Helper()
-	s := openTestStore(t)
+	return newInviteFixtureAt(t, newTestDBPath(t))
+}
+
+// newInviteFixtureAt is newInviteFixture on the database at path, for a
+// test that reopens it.
+func newInviteFixtureAt(t *testing.T, path string) *inviteFixture {
+	t.Helper()
+	s := openTestStoreAt(t, path)
 	ctx := context.Background()
 	f := &inviteFixture{t: t, s: s, ctx: ctx, now: time.Now().Truncate(time.Millisecond)}
 	op, _, _, err := s.BootstrapOperator(ctx, "root")

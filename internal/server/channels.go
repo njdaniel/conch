@@ -118,6 +118,16 @@ func (s *Server) handleCreateChannelV1(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// The lifetime cap (issue #3157) is recorded as a collision is, against
+	// the caller's daily tries: once those are spent the answer is the 429
+	// below and nothing more is written.
+	if capped := (*store.ChannelCapError)(nil); errors.As(err, &capped) {
+		err = s.store.RecordChannelCapRefused(context.WithoutCancel(ctx), create, capped, s.now())
+		if err == nil {
+			writeChannelCapError(w, capped)
+			return
+		}
+	}
 	var limited *store.RenameLimitedError
 	var denied *store.ChannelCreatePermissionError
 	switch {
@@ -135,8 +145,8 @@ func (s *Server) handleCreateChannelV1(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", channelNameInvisibleMessage)
 		return
 	default:
-		// An unreadable channels_per_day lands here: the creation is
-		// refused (fail closed).
+		// An unreadable channels_per_day or channels_per_member lands here:
+		// the creation is refused (fail closed).
 		slog.ErrorContext(ctx, "channels: create failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
@@ -165,6 +175,17 @@ func (s *Server) handleCreateChannelUnowned(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusCreated, schema.CreateChannelResponseV1{Channel: channelFromStore(channel)})
+}
+
+// writeChannelCapError is the lifetime cap's refusal (issue #3157): 409
+// channel_cap_reached with the cap and the count. It has no Retry-After:
+// waiting does not cure it, and archiving a channel refunds nothing.
+func writeChannelCapError(w http.ResponseWriter, capped *store.ChannelCapError) {
+	message := fmt.Sprintf("you have created %d channels, archived ones included, and this server allows each member at most %d", capped.Count, capped.Cap)
+	if capped.Cap == 0 {
+		message = fmt.Sprintf("this server allows each member to create no channels: the cap is 0, and you have created %d", capped.Count)
+	}
+	writeError(w, http.StatusConflict, schema.ErrorCodeChannelCapReached, message)
 }
 
 func (s *Server) writeChannelCreateLimitError(ctx context.Context, w http.ResponseWriter, limited *store.RenameLimitedError) {

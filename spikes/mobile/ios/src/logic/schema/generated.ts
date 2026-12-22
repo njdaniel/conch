@@ -4874,7 +4874,8 @@ export type KnownAccountNoticeKind =
   | 'agent_grants_over_ceiling'
   | 'agent_sponsor_reassigned'
   | 'two_factor_removed'
-  | 'two_factor_enrolled';
+  | 'two_factor_enrolled'
+  | 'operator_joined_by_standing';
 export type AccountNoticeKind = KnownAccountNoticeKind | (string & {});
 
 export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
@@ -4887,6 +4888,7 @@ export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
   agent_sponsor_reassigned: true,
   two_factor_removed: true,
   two_factor_enrolled: true,
+  operator_joined_by_standing: true,
 });
 
 // schema.AccountNoticeV1
@@ -4897,6 +4899,9 @@ export interface AccountNoticeV1 {
   at: string;
   device_name?: string;
   agent_name?: string;
+  channel_name?: string;
+  member_name?: string;
+  issuer_name?: string;
 }
 
 export const accountNoticeV1 = object<AccountNoticeV1>({
@@ -4906,6 +4911,9 @@ export const accountNoticeV1 = object<AccountNoticeV1>({
   at: timestamp,
   device_name: optional(str),
   agent_name: optional(str),
+  channel_name: optional(str),
+  member_name: optional(str),
+  issuer_name: optional(str),
 });
 
 // schema.ListAccountNoticesResponseV1
@@ -5894,29 +5902,31 @@ export const permissionPresetV1 = object<PermissionPresetV1>({
 export type KnownPermissionLimit =
   | 'member_link_allowance'
   | 'member_links_per_hour'
-  | 'channels_per_day';
+  | 'channels_per_day'
+  | 'channels_per_member';
 export type PermissionLimit = KnownPermissionLimit | (string & {});
 
 export const permissionLimit = tolerant<KnownPermissionLimit>({
   member_link_allowance: true,
   member_links_per_hour: true,
   channels_per_day: true,
+  channels_per_member: true,
 });
 
 // schema.PermissionLimitV1
 export interface PermissionLimitV1 {
   limit: PermissionLimit;
   value?: number;
-  default: number;
-  effective: number;
+  default?: number;
+  effective?: number;
   ceiling?: number;
 }
 
 export const permissionLimitV1 = object<PermissionLimitV1>({
   limit: permissionLimit,
   value: optional(int),
-  default: int,
-  effective: int,
+  default: optional(int),
+  effective: optional(int),
   ceiling: optional(int),
 });
 
