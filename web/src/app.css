@@ -6536,6 +6536,14 @@ button.link {
     min-width: 0;
   }
 
+  /* The sharer's readout ticks every second, and its bitrate arrives with
+     the second sample. On a phone "Asked …" keeps a line of its own, so the
+     numbers that follow fit one line and never wrap onto another as they
+     change: the call view above keeps its height (#2197, review of #3188). */
+  .voice-supplemental .share-asked {
+    display: block;
+  }
+
   /* Each group's first tooltip opens inward from the left edge. */
   .voice:not(.strip) :is(.voice-media-controls, .voice-end-controls) > :first-child .voice-tooltip {
     left: 0;

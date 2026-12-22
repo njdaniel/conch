@@ -1103,7 +1103,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       await showView(a.page, 'Voice');
       await expectFits(a.page, `${size}: the Voice view before joining`);
       await voice.getByRole('button', { name: 'Join voice' }).tap();
-      await expect(voice).toContainText('Connected in', { timeout: 30_000 });
+      await expect(voice).toContainText('Connected · #', { timeout: 30_000 });
       // The open microphone is the default (issue #1244); this phone is of
       // push to talk first, so it taps the switch.
       await chooseMicrophone(voice, 'push to talk', 'tap');
@@ -2168,7 +2168,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
     try {
       const voice = voiceRegion(a.page);
       await voice.getByRole('button', { name: 'Join voice' }).click();
-      await expect(voice).toContainText('Connected in', { timeout: 60_000 });
+      await expect(voice).toContainText('Connected · #', { timeout: 60_000 });
       await a.watch.settled();
       const join = conchdJoinToken(a);
       if (join === undefined) throw new Error('no join token was captured from the session answers');
@@ -2340,11 +2340,11 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       await voice.getByRole('button', { name: 'Join voice' }).click();
       await expect(voice).toContainText('Connected', { timeout: 30_000 });
       vw.stopLiveKit();
-      await expect(voice).not.toContainText('Connected in', { timeout: 60_000 });
+      await expect(voice).not.toContainText('Connected · #', { timeout: 60_000 });
       // Presence reports voice down while this page is joined (issue #644).
       await expect(voice).toContainText('Voice server unreachable. You may be cut off.', { timeout: 60_000 });
       await vw.startLiveKit();
-      await expect(voice).toContainText('Connected in', { timeout: 120_000 });
+      await expect(voice).toContainText('Connected · #', { timeout: 120_000 });
       await expect(voice).not.toContainText('Voice server unreachable');
       // While LiveKit was down the SDK's retries made Chromium log "WebSocket
       // connection to 'ws://<livekit>/rtc/v1?access_token=<join token>...'
@@ -2381,7 +2381,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       try {
         const voice = voiceRegion(a.page);
         await voice.getByRole('button', { name: 'Join voice' }).click();
-        await expect(voice).toContainText('Connected in', { timeout: 60_000 });
+        await expect(voice).toContainText('Connected · #', { timeout: 60_000 });
         await a.watch.settled();
         const join = conchdJoinToken(a);
         if (join === undefined) throw new Error('no join token was captured from the session answers');
