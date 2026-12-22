@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/njdaniel/conch/e2e/fixtures"
 	"github.com/njdaniel/conch/internal/server"
@@ -299,6 +300,32 @@ func TestAgentFixtureRefusals(t *testing.T) {
 	if _, _, err := w.st.PutAgentManifest(ctx, "system", admin.ID, aiAdminManifest("boss", chs["alpha"].ID, []schema.Permission{schema.PermManageMembers}, schema.AgentAdminV1{})); err != nil {
 		t.Fatal(err)
 	}
+	// An agent with a credential this command did not mint, and a server
+	// bot whose only credential carries the fixture label.
+	prod, err := w.st.CreatePrincipalAs(ctx, "system", store.PrincipalAgent, "prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := w.st.PutAgentManifest(ctx, "system", prod.ID, schema.PutAgentManifestRequestV1{DisplayName: "prod", Tier: schema.AgentTierA,
+		Capabilities: []schema.Capability{schema.CapabilityMessagesRead, schema.CapabilityMessagesPost, schema.CapabilityFilesUpload}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := w.st.CreateCredential(ctx, "system", prod.ID, "deploy", nil); err != nil {
+		t.Fatal(err)
+	}
+	bot, err := w.st.CreatePrincipalAs(ctx, "system", store.PrincipalAgent, "bot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.st.PutBotProfile(ctx, "system", bot.ID, schema.PutBotProfileRequestV1{
+		Enabled: true, Persona: "Answers questions.", ProviderAdapter: schema.BotAdapterOllama,
+		ProviderEndpoint: "HTTP://127.0.0.1:11434", ProviderLocality: schema.BotLocalitySelfHosted, Model: "llama3.1:8b",
+	}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := w.st.CreateCredential(ctx, "system", bot.ID, agentFixtureCredentialLabel, nil); err != nil {
+		t.Fatal(err)
+	}
 	disabled, err := w.st.CreatePrincipalAs(ctx, "system", store.PrincipalAgent, "sleepy")
 	if err != nil {
 		t.Fatal(err)
@@ -319,6 +346,8 @@ func TestAgentFixtureRefusals(t *testing.T) {
 		{"a person's name", []string{"--channels", "alpha", "--name", "mia", "--replace"}, "is a person"},
 		{"an AI administrator", []string{"--channels", "alpha", "--name", "boss", "--replace"}, "AI administrator"},
 		{"a disabled agent", []string{"--channels", "alpha", "--name", "sleepy", "--replace"}, "is disabled"},
+		{"an agent with a non-fixture credential", []string{"--channels", "alpha", "--name", "prod", "--replace"}, `labelled "deploy"`},
+		{"a server bot", []string{"--channels", "alpha", "--name", "bot", "--replace"}, "bot profile"},
 		{"a sponsor nobody is", []string{"--channels", "alpha", "--name", "fx2", "--sponsor", "nobody"}, "names no person"},
 		{"a member sponsor", []string{"--channels", "alpha", "--name", "fx2", "--sponsor", "mia"}, "enabled operator or owner"},
 		{"another community", []string{"--channels", "alpha", "--name", "fx2", "--community", "games"}, "only the default community"},
@@ -339,6 +368,13 @@ func TestAgentFixtureRefusals(t *testing.T) {
 				t.Errorf("refused run changed %s -> %s", before, after)
 			}
 		})
+	}
+	// The refused --replace left prod's manifest and credential alone.
+	if m, err := w.st.AgentManifestByPrincipal(ctx, prod.ID); err != nil || len(m.Capabilities) != 3 {
+		t.Errorf("prod manifest = %+v, %v", m, err)
+	}
+	if creds, err := w.st.ListCredentials(ctx, prod.ID); err != nil || len(creds) != 1 || creds[0].RevokedAt != nil {
+		t.Errorf("prod credentials = %+v, %v", creds, err)
 	}
 	// The default community, named, is accepted.
 	if _, _, err := w.fixture(t, "--channels", "alpha", "--name", "fx3", "--community", defaultCommunitySlug); err != nil {
@@ -390,8 +426,8 @@ func TestAgentFixtureReplace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A second credential issued by hand, and a manifest widened by hand.
-	_, handToken, err := w.st.CreateCredential(ctx, "system", who.ID, "by-hand", nil)
+	// A second fixture credential, and a manifest widened by hand.
+	_, handToken, err := w.st.CreateCredential(ctx, "system", who.ID, agentFixtureCredentialLabel, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -573,5 +609,73 @@ func TestAgentDispatch(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 			t.Errorf("%v: err = %v", tt.args, err)
 		}
+	}
+}
+
+// --replace with no --sponsor keeps a sponsor only while they may sponsor:
+// a demoted sponsor gives way to the lowest-id eligible owner, and with no
+// eligible owner either the command refuses and writes nothing.
+func TestAgentFixtureReplaceIneligibleSponsor(t *testing.T) {
+	w, _ := fixtureWorld(t)
+	ctx := context.Background()
+	opal := mustCreate(t, w.st, "opal").ID
+	rootActor := fmt.Sprintf("principal:%d", w.root.ID)
+	if _, err := w.st.SetRole(ctx, rootActor, w.root.ID, opal, store.RoleOperator, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := w.fixture(t, "--channels", "alpha", "--sponsor", "opal"); err != nil {
+		t.Fatal(err)
+	}
+	agent := w.agentID(t, agentFixtureDefaultName)
+	// Demoting opal pauses the agent (B5d); an owner enables it again under
+	// a still-ineligible sponsor only by writing the row back by hand, so
+	// the at-use rule is what --replace meets.
+	if _, err := w.st.SetRole(ctx, rootActor, w.root.ID, opal, store.RoleMember, nil); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(w.dir, "conch.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.ExecContext(ctx, "UPDATE principals SET disabled_at = NULL WHERE id = ?", agent); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := w.st.AgentSponsorEligible(ctx, agent); err != nil || ok {
+		t.Fatalf("sponsor eligible = %v, %v; want an ineligible sponsor", ok, err)
+	}
+
+	// No eligible owner either: root is made a plain operator by hand.
+	if _, err := db.ExecContext(ctx, "UPDATE principals SET owner = 0 WHERE id = ?", w.root.ID); err != nil {
+		t.Fatal(err)
+	}
+	before := w.counts(t)
+	creds, _ := w.st.ListCredentials(ctx, agent)
+	if _, _, err := w.fixture(t, "--channels", "alpha", "--replace"); err == nil || !strings.Contains(err.Error(), "no owner may") {
+		t.Errorf("no eligible owner: err = %v", err)
+	}
+	if after := w.counts(t); after != before {
+		t.Errorf("refused run changed %s -> %s", before, after)
+	}
+	if again, _ := w.st.ListCredentials(ctx, agent); !reflect.DeepEqual(again, creds) {
+		t.Errorf("refused run changed the credentials: %+v -> %+v", creds, again)
+	}
+
+	// With root an owner again, the sponsor moves to root.
+	if _, err := db.ExecContext(ctx, "UPDATE principals SET owner = 1 WHERE id = ?", w.root.ID); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := w.fixture(t, "--channels", "alpha", "--replace")
+	if err != nil {
+		t.Fatalf("replace: %v\n%s", err, stderr)
+	}
+	if sp, _, _ := w.st.AgentSponsor(ctx, agent); sp != w.root.ID {
+		t.Errorf("sponsor = %d, want root %d", sp, w.root.ID)
+	}
+	if ok, _ := w.st.AgentSponsorEligible(ctx, agent); !ok {
+		t.Error("the sponsor is still ineligible")
+	}
+	if _, err := w.st.ResolveCredential(ctx, strings.TrimSpace(stdout)); err != nil {
+		t.Errorf("the new credential does not resolve: %v", err)
 	}
 }

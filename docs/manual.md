@@ -858,7 +858,7 @@ It makes an agent named `fixture-agent` (`--name` changes it) holding exactly th
 
 The agent's credential is printed once, alone on stdout, or written to `--credential-file`, which must not exist yet (the command refuses an existing file or link). It renews on use and lasts 90 days idle, and it is in no log line and no audit row. As with `ai-admin create`, don't run it under `set -x` when it prints to stdout; it refuses when it can see an exported `SHELLOPTS` with `xtrace`.
 
-Running it again for a name that exists is refused unless `--replace` is given: that rewrites the agent's manifest to the checked-in one with the channels now named, revokes all its earlier credentials, and prints a new one. `--replace` refuses a person, a disabled agent and an AI administrator. `--community <slug>` is accepted for later multi-community servers; on a single-community server only `--community default`, or no flag, is valid.
+Running it again for a name that exists is refused unless `--replace` is given: that rewrites the agent's manifest to the checked-in one with the channels now named, revokes all its earlier credentials, and prints a new one. `--replace` rewrites only a fixture agent: it refuses a person, a disabled agent, an AI administrator, a server bot (an agent with a bot profile) and any agent holding a credential, live or revoked, that `agent fixture` did not mint. Without `--sponsor` it keeps the agent's sponsor while they may still sponsor, and otherwise moves the agent to the lowest-id owner, refusing when there is none. `--community <slug>` is accepted for later multi-community servers; on a single-community server only `--community default`, or no flag, is valid.
 
 #### Server bots: bot profiles
 

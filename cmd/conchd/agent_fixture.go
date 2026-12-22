@@ -244,6 +244,9 @@ func runAgentFixture(args []string, stdout, stderr io.Writer) error {
 		case err != nil && !errors.Is(err, store.ErrNotFound):
 			return fmt.Errorf("%s: %w", cmd, err)
 		}
+		if err := agentFixtureReplaceable(ctx, st, existing.ID); err != nil {
+			return fmt.Errorf("%s: agent %q (principal %d) %w; --replace rewrites only a fixture agent; nothing changed", cmd, *name, existing.ID, err)
+		}
 	}
 	var sponsorID int64
 	switch {
@@ -260,6 +263,25 @@ func runAgentFixture(args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("%s: no owner may sponsor the agent (an enabled owner who is not a guest); finish an owner's setup first, or name an operator with --sponsor; nothing changed", cmd)
 		}
 		sponsorID = id
+	default:
+		// --replace with no --sponsor keeps the agent's sponsor only while
+		// that sponsor may sponsor now (B5d's rule, read by the store);
+		// otherwise the host's default, the lowest-id eligible owner, takes
+		// over, and with none the command refuses here, before any write.
+		ok, err := st.AgentSponsorEligible(ctx, existing.ID)
+		if err != nil {
+			return fmt.Errorf("%s: %w", cmd, err)
+		}
+		if !ok {
+			id, found, err := st.LowestEligibleOwner(ctx)
+			if err != nil {
+				return fmt.Errorf("%s: %w", cmd, err)
+			}
+			if !found {
+				return fmt.Errorf("%s: agent %q's sponsor may not sponsor it now and no owner may; name an operator with --sponsor; nothing changed", cmd, *name)
+			}
+			sponsorID = id
+		}
 	}
 
 	// The credential's destination is opened before anything is written, so
@@ -341,13 +363,41 @@ func agentFixtureExisting(ctx context.Context, st *store.Store, name string) (*s
 	return nil, nil
 }
 
+// agentFixtureReplaceable refuses --replace on an agent that is not a
+// fixture agent: one holding a credential, live or revoked, that this command
+// did not mint (a production agent, a posting agent, an agent given a
+// credential by hand), or one with a bot profile (a server chatbot). Such an
+// agent is never narrowed or signed out by this command. An agent with no
+// credential at all, as a failed earlier run leaves it, passes. The returned
+// error completes the sentence "agent X (principal N) ...".
+func agentFixtureReplaceable(ctx context.Context, st *store.Store, agentID int64) error {
+	bot, err := st.BotStatus(ctx, agentID)
+	if err != nil {
+		return err
+	}
+	if bot.Profiled {
+		return errors.New("is a server bot (it has a bot profile), not a fixture agent")
+	}
+	creds, err := st.ListCredentials(ctx, agentID)
+	if err != nil {
+		return err
+	}
+	for _, c := range creds {
+		if c.Label != agentFixtureCredentialLabel {
+			return fmt.Errorf("holds credential %d, labelled %q, which agent fixture did not mint", c.ID, c.Label)
+		}
+	}
+	return nil
+}
+
 // agentFixturePlan is everything agent fixture has decided before it writes.
 type agentFixturePlan struct {
 	cmd, name string
 	// existing is the agent --replace rewrites, or nil to create one.
 	existing *schema.PrincipalAdminV1
-	// sponsorID is the sponsor to set: on create always, on replace only
-	// when --sponsor named one (0 keeps the agent's sponsor).
+	// sponsorID is the sponsor to set: on create always; on replace when
+	// --sponsor named one or the agent's sponsor may no longer sponsor it
+	// (0 keeps the agent's sponsor).
 	sponsorID  int64
 	channelIDs []int64
 	req        schema.PutAgentManifestRequestV1
@@ -357,7 +407,9 @@ type agentFixturePlan struct {
 // seats it in its channels, writes its manifest, revokes its earlier
 // credentials and mints one, in that order, so no credential exists unless
 // everything else does. A failure after the agent exists revokes its
-// credentials, so nothing is left that anyone could use. The token is in
+// credentials, so nothing is left that anyone could use; on --replace those
+// are fixture credentials only, since agentFixtureReplaceable refused any
+// agent holding another. The token is in
 // nothing it returns but the token itself: no error wraps it.
 func agentFixtureWrite(ctx context.Context, st *store.Store, pl agentFixturePlan) (int64, string, error) {
 	const actor = "system"
@@ -386,21 +438,6 @@ func agentFixtureWrite(ctx context.Context, st *store.Store, pl agentFixturePlan
 				if errors.Is(err, store.ErrSponsorNotEligible) {
 					return 0, "", fmt.Errorf("%s: the sponsor must be an enabled operator or owner; nothing changed", pl.cmd)
 				}
-				return 0, "", fmt.Errorf("%s: set the sponsor: %w", pl.cmd, err)
-			}
-		} else if _, found, err := st.AgentSponsor(ctx, agentID); err != nil {
-			return 0, "", fmt.Errorf("%s: %w", pl.cmd, err)
-		} else if !found {
-			// An agent with no sponsor holds nothing at use; give it the
-			// default the host's creations get.
-			id, ok, err := st.LowestEligibleOwner(ctx)
-			if err != nil {
-				return 0, "", fmt.Errorf("%s: %w", pl.cmd, err)
-			}
-			if !ok {
-				return 0, "", fmt.Errorf("%s: agent %q has no sponsor and no owner may sponsor it; name one with --sponsor; nothing changed", pl.cmd, pl.name)
-			}
-			if _, err := st.SetAgentSponsor(ctx, actor, 0, agentID, id); err != nil {
 				return 0, "", fmt.Errorf("%s: set the sponsor: %w", pl.cmd, err)
 			}
 		}
