@@ -70,7 +70,14 @@ func (s *Server) handlePutManifest(w http.ResponseWriter, r *http.Request) {
 	}
 	var noChannel *store.ChannelNotFoundError
 	var lacking *store.DeciderLacksManageMembersError
+	var botPolicy *store.BotManifestPolicyError
 	switch {
+	case errors.As(err, &botPolicy):
+		// A profiled bot's manifest is held to the server bot rules
+		// (issue #2925, server-chatbots.md §2.1), so it cannot loosen
+		// what its profile was written against.
+		writeError(w, http.StatusBadRequest, schema.ErrorCodeBotManifestPolicy, "a server bot's manifest breaks the server bot rules: "+botPolicy.Reason)
+		return
 	case errors.Is(err, store.ErrPrincipalNotFound):
 		writeError(w, http.StatusNotFound, "principal_not_found", "principal not found")
 		return

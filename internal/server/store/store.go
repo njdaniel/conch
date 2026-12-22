@@ -1558,6 +1558,11 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	{name: "recent_auth_since", stmts: []string{
 		`ALTER TABLE credentials ADD COLUMN recent_auth_since INTEGER`,
 	}},
+	// 78: bot profiles (issue #2925, ADR-023, server-chatbots.md §2.1):
+	// one row per profiled agent, never deleted. Nothing is backfilled: no
+	// agent is a bot before an operator writes its profile. The statements
+	// are in bot_profiles.go.
+	{name: "bot_profiles", stmts: botProfilesMigration},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

@@ -10035,7 +10035,7 @@ button.reaction-chip[aria-disabled="true"] {
   display: block;
 }
 
-/* The share sound's chooser (issue #2557): the whole computer first, set apart
+/* The share sound's chooser (issue #2557, #3184): all apps first, set apart
    so that app buttons coming and going never move it (#2561), then one button
    per application playing; open while nothing is decided, or after Change. */
 .share-sound-choices {

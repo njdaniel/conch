@@ -109,6 +109,7 @@ var agentDenialFiles = map[string]string{
 	"admin_handlers.go":     "the admin door: no grant, a lesser issuer, a static token",
 	"agent_uploads.go":      "the upload grant (files.upload in the channel)",
 	"authz.go":              "the manifest gates and auditAgentDenial itself",
+	"bot_profiles.go":       "deny-all for a profiled bot (bot_route, bot_disabled; issue #2925)",
 	"hooks.go":              "a hook whose agent is not a member",
 	"invites.go":            "invites are for people (agents_no_invites)",
 	"messages.go":           "the post gates",

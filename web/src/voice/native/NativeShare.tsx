@@ -43,7 +43,7 @@ import {
   silentShareBefore,
   silentShareWhile,
   soundIndicatorWords,
-  wholeComputerLabel,
+  allAppsLabel,
 } from './words';
 
 // Why Share is not offered now, in words, or null when it is. Share is for
@@ -149,13 +149,13 @@ function ShareSoundStreams({ sound }: { readonly sound: ShareSoundUi }) {
 
 // ShareSoundSource says what the live share's sound is (issue #2557;
 // linux-share-audio.md §19), from the helper's confirmed word only: "Sound:
-// <App>" (the window's application, the one app playing, or the app the
-// person chose before), "Sound: whole computer", "Sound: none yet", or why
-// nothing is shared. The chooser is open while nothing is decided (Nick,
-// 2026-12-06); once something is, Change opens it, since the automatic choice
-// may be wrong (a whole-screen share cannot be told from a window on COSMIC).
+// <App>" (the one application the person chose, now or before), "Sound: all
+// apps except the call" (the default, #3184), "Sound: none yet" while nothing
+// eligible plays, or why nothing is shared. The chooser is open while nothing
+// is decided (Nick, 2026-12-06); once something is, Change opens it, to narrow
+// the share to one app or widen it again.
 // Change itself sends nothing; the chooser closes after a choice, or with
-// Escape. It lists the whole computer but the call, first, so that an app
+// Escape. It lists all apps but the call, first, so that an app
 // button vanishing as its app stops playing never moves it under the pointer
 // (#2561), then the applications the helper says are playing. Nothing is ever
 // chosen for the person here. Each choice is a button, so the click or the
@@ -222,7 +222,7 @@ export function ShareSoundSource({ sound }: { readonly sound: ShareSoundUi }) {
               pick({ kind: 'system' });
             }}
           >
-            {wholeComputerLabel}
+            {allAppsLabel}
           </button>
           {(audio.apps ?? []).map((name) => (
             <button

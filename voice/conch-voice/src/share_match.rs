@@ -2,8 +2,8 @@
 //! the applications playing sound, or the application the person chose
 //! (`docs/design/linux-share-audio.md` §19, Nick's decision of 2026-12-05 on issue #2557).
 //!
-//! Input: the owner's [`Target`] (a window title to match, an application chosen by name,
-//! everything but the call, or nothing), the owner's own application name, and the streams the
+//! Input: the owner's [`Target`] (everything but the call, the default; an application chosen
+//! by name; a window title to match; or nothing), the owner's own application name, and the streams the
 //! eligibility rule already let through (`share_eligibility.rs`: the call's playback and the
 //! Conch process tree are gone before anything here sees them), each with its serial and
 //! [`StreamFacts`]. Output: the serials to capture and a [`Selection`] for the state (what the
@@ -38,8 +38,12 @@
 //!   application that starts playing later cannot make the share ambiguous or take it over.
 //! - **Conch is never a candidate.** Besides the eligibility rule, an application whose key is
 //!   the owner's own application name's is neither listed nor captured, whatever is asked.
-//! - **Everything but the call only when asked.** [`Target::System`] is the one target that
-//!   captures every eligible stream, unidentified ones included.
+//! - **Everything but the call is the default (#3184, `docs/design/linux-share-audio.md`
+//!   §19.13).** [`Target::System`] is the one target that captures every eligible stream,
+//!   unidentified ones included, and takes new ones as they appear. The desktop asks for it
+//!   unless the person narrowed the share to one application ([`Target::App`]). The window
+//!   match and the lone application above remain for a command that names a window or
+//!   nothing, which the desktop no longer sends by default.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -964,6 +968,28 @@ mod tests {
             let mut selector = Selector::new(target.clone(), "Conch");
             assert!(select(&mut selector, &streams()).0.is_empty(), "{target:?}");
         }
+    }
+
+    /// #3184: the default share is the whole set of eligible applications, taken as they
+    /// come; once narrowed to one application, no other joins, whenever it starts.
+    #[test]
+    fn the_default_takes_every_app_as_it_starts_and_a_narrowed_share_takes_one() {
+        let mut system = Selector::new(Target::System, "Conch");
+        let mut narrowed = Selector::new(Target::App("Firefox".into()), "Conch");
+        let mut now: Vec<(u64, StreamFacts)> = vec![(1, named("Firefox", 100))];
+        assert_eq!(select(&mut system, &now).0, [1]);
+        assert_eq!(select(&mut narrowed, &now).0, [1]);
+        // A late application, and a replaced stream of the first.
+        now.push((2, named("mpv", 200)));
+        now.push((3, named("Firefox", 100)));
+        now.remove(0);
+        let (serials, selection) = select(&mut system, &now);
+        assert_eq!(serials, [2, 3]);
+        assert_eq!(selection.kind, SelectionKind::System);
+        let (serials, selection) = select(&mut narrowed, &now);
+        assert_eq!(serials, [3]);
+        assert_eq!(selection.app.as_deref(), Some("Firefox"));
+        assert_eq!(selection.apps, ["Firefox", "mpv"]);
     }
 
     #[test]
