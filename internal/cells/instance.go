@@ -28,14 +28,15 @@ var ErrInvalid = errors.New("cells: credential invalid")
 
 // instanceSchema is the spike's instance.db: accounts, the single credential
 // resolver, the community registry, membership links and the terminal
-// shadow-revocation record (04 §4.1). MFA, the code index, claims, break-glass
-// and the instance audit are out of the slice.
+// shadow-revocation record (04 §4.1). Slice 2 adds the tables the §4.5
+// write-order rows need (writeOrderSchema). MFA is out of the slice.
 const instanceSchema = `
 CREATE TABLE IF NOT EXISTS accounts (
 	id INTEGER PRIMARY KEY,
 	username TEXT NOT NULL UNIQUE,
 	auth_generation INTEGER NOT NULL DEFAULT 1,
-	disabled_at INTEGER
+	disabled_at INTEGER,
+	state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'deleting', 'deleted'))
 );
 CREATE TABLE IF NOT EXISTS credentials (
 	id INTEGER PRIMARY KEY,
@@ -61,7 +62,7 @@ CREATE TABLE IF NOT EXISTS membership_links (
 	community_id TEXT NOT NULL REFERENCES communities(id),
 	principal_id INTEGER NOT NULL,
 	link_ref BLOB NOT NULL UNIQUE,
-	state TEXT NOT NULL,
+	state TEXT NOT NULL CHECK (state IN ('live', 'suspended', 'removing', 'removed')),
 	PRIMARY KEY (account_id, community_id)
 );
 CREATE TABLE IF NOT EXISTS shadow_revocations (
@@ -70,7 +71,7 @@ CREATE TABLE IF NOT EXISTS shadow_revocations (
 	revoked_at INTEGER NOT NULL,
 	PRIMARY KEY (instance_credential_id, community_id)
 );
-`
+` + writeOrderSchema
 
 // sqliteDSN is the DSN store.Open uses, so instance.db and the cells run
 // under the same pragmas.
@@ -84,7 +85,11 @@ func sqliteDSN(path string, foreignKeys bool) string {
 		"&_pragma=foreign_keys(" + fk + ")" +
 		"&_pragma=busy_timeout(5000)" +
 		"&_pragma=synchronous(NORMAL)" +
-		"&_pragma=secure_delete(1)"
+		"&_pragma=secure_delete(1)" +
+		// Every write transaction takes the write lock at BEGIN, as the
+		// store's own transactions do, so a read-then-write never fails
+		// with SQLITE_BUSY on the upgrade.
+		"&_txlock=immediate"
 }
 
 // Instance is instance.db: the only place a bearer is resolved.
@@ -241,7 +246,7 @@ func (in *Instance) resolveWhere(ctx context.Context, where string, arg any) (Cr
 	err := in.db.QueryRowContext(ctx,
 		`SELECT c.id, c.account_id, c.audience, c.created_at, c.expires_at
 		 FROM credentials c JOIN accounts a ON a.id = c.account_id
-		 WHERE `+where+` AND c.revoked_at IS NULL AND a.disabled_at IS NULL
+		 WHERE `+where+` AND c.revoked_at IS NULL AND a.disabled_at IS NULL AND a.state = 'active'
 		   AND c.auth_generation = a.auth_generation
 		   AND (c.expires_at IS NULL OR c.expires_at > ?)`, arg, now, // #nosec G202 -- where is a constant of this file
 	).Scan(&c.ID, &c.AccountID, &c.Audience, &created, &exp)
@@ -388,7 +393,15 @@ func (in *Instance) LinksOfCommunity(ctx context.Context, communityID string) ([
 // community). It is idempotent and authoritative: the router reads it before
 // it mints, and nothing deletes it.
 func (in *Instance) RecordShadowRevocation(ctx context.Context, credentialID int64, communityID string) error {
-	_, err := in.db.ExecContext(ctx,
+	return in.recordShadowRevocation(ctx, in.db, credentialID, communityID)
+}
+
+// recordShadowRevocation is RecordShadowRevocation on any executor.
+func (in *Instance) recordShadowRevocation(ctx context.Context, db execer, credentialID int64, communityID string) error {
+	if err := instanceWriteAllowed(ctx); err != nil {
+		return err
+	}
+	_, err := db.ExecContext(ctx,
 		`INSERT OR IGNORE INTO shadow_revocations (instance_credential_id, community_id, revoked_at) VALUES (?, ?, ?)`,
 		credentialID, communityID, in.now().UnixMilli())
 	if err != nil {
@@ -418,7 +431,7 @@ func (in *Instance) ShadowRevoked(ctx context.Context, credentialID int64, commu
 func (in *Instance) LiveCredentialIDs(ctx context.Context, accountID int64, communityID string) ([]int64, error) {
 	rows, err := in.db.QueryContext(ctx,
 		`SELECT c.id FROM credentials c JOIN accounts a ON a.id = c.account_id
-		 WHERE c.account_id = ? AND c.revoked_at IS NULL AND a.disabled_at IS NULL
+		 WHERE c.account_id = ? AND c.revoked_at IS NULL AND a.disabled_at IS NULL AND a.state = 'active'
 		   AND c.auth_generation = a.auth_generation
 		   AND (c.expires_at IS NULL OR c.expires_at > ?)
 		   AND (c.audience = 'instance' OR c.audience = ?)
@@ -454,4 +467,19 @@ func (in *Instance) CredentialLiveIn(ctx context.Context, credentialID int64, co
 	}
 	revoked, err := in.ShadowRevoked(ctx, credentialID, communityID)
 	return !revoked, err
+}
+
+// ownerAbleToSignIn is the instance half of the owner guard: a live link
+// with this ref, on an account that can sign in. A read, so a cell
+// transaction may call it.
+func (in *Instance) ownerAbleToSignIn(ctx context.Context, communityID string, ref []byte) (bool, error) {
+	var n int
+	err := in.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM membership_links l JOIN accounts a ON a.id = l.account_id
+		 WHERE l.community_id = ? AND l.link_ref = ? AND l.state = 'live' AND a.state = 'active' AND a.disabled_at IS NULL`,
+		communityID, ref).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("cells: owner able: %w", err)
+	}
+	return n > 0, nil
 }

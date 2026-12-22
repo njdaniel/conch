@@ -3,12 +3,15 @@ package cells
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -26,8 +29,12 @@ const CommunityHeader = "Conch-Community"
 //   - /c/<slug>/...    : community routes.
 //   - everything else  : the root, scoped to the default community.
 type Router struct {
-	inst  *Instance
-	cells map[string]*Cell // by community id
+	inst *Instance
+
+	cellsMu sync.RWMutex
+	cells   map[string]*Cell // by community id; restore swaps an entry
+
+	inject atomic.Pointer[Injector]
 
 	mu      sync.Mutex
 	bearers map[bearerKey]string // shadow bearers, memory only
@@ -48,6 +55,62 @@ func NewRouter(inst *Instance, cells ...*Cell) *Router {
 	}
 	r.buildInstanceMux()
 	return r
+}
+
+// cell returns the cell of a community, or nil.
+func (rt *Router) cell(id string) *Cell {
+	rt.cellsMu.RLock()
+	defer rt.cellsMu.RUnlock()
+	return rt.cells[id]
+}
+
+// Cell returns the cell of a community, or nil (a restore replaces it).
+func (rt *Router) Cell(id string) *Cell { return rt.cell(id) }
+
+func (rt *Router) setCell(c *Cell) {
+	rt.cellsMu.Lock()
+	rt.cells[c.ID] = c
+	rt.cellsMu.Unlock()
+}
+
+func (rt *Router) removeCell(id string) *Cell {
+	rt.cellsMu.Lock()
+	defer rt.cellsMu.Unlock()
+	c := rt.cells[id]
+	delete(rt.cells, id)
+	return c
+}
+
+// cellList returns every cell, ordered by community id, so fan-outs and
+// repair run in a fixed order.
+func (rt *Router) cellList() []*Cell {
+	rt.cellsMu.RLock()
+	out := make([]*Cell, 0, len(rt.cells))
+	for _, c := range rt.cells {
+		out = append(out, c)
+	}
+	rt.cellsMu.RUnlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// Start is what a (re)started router does before it serves: the start-up
+// repair pass, then the background jobs of every active community. A cell's
+// jobs therefore never run against state the repair has not seen.
+func (rt *Router) Start(ctx context.Context) error {
+	if _, err := rt.RepairPass(ctx, true); err != nil {
+		return err
+	}
+	for _, c := range rt.cellList() {
+		com, ok, err := rt.inst.communityWhere(ctx, `id = ?`, c.ID)
+		if err != nil {
+			return err
+		}
+		if ok && com.State == "active" {
+			c.StartJobs()
+		}
+	}
+	return nil
 }
 
 // The uniform refusals. Every unauthenticated answer is the same bytes, and
@@ -142,7 +205,7 @@ func (rt *Router) serveCommunity(w http.ResponseWriter, r *http.Request, slug, r
 		writeErr(w, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
-	cell := rt.cells[com.ID]
+	cell := rt.cell(com.ID)
 	// Unknown, suspended, wrong audience and non-member: one answer.
 	if !ok || com.State != "active" || cell == nil ||
 		(cred.Audience != audienceInstance && cred.Audience != com.ID) {
@@ -165,7 +228,10 @@ func (rt *Router) serveCommunity(w http.ResponseWriter, r *http.Request, slug, r
 	// "Sign out of this community": write the terminal record first, then
 	// let the cell revoke its shadow (§4.5 shadow revocation row).
 	if r.Method == http.MethodDelete && rest == "/v1/credentials/current" {
-		if err := rt.inst.RecordShadowRevocation(ctx, cred.ID, com.ID); err != nil {
+		if err := rt.instStep(ctx, "signout/1", func(ctx context.Context, tx *sql.Tx) error {
+			err := rt.inst.recordShadowRevocation(ctx, tx, cred.ID, com.ID)
+			return err
+		}); err != nil {
 			slog.Error("cells: shadow revocation failed", "error", err)
 			writeErr(w, http.StatusInternalServerError, "internal", "internal error")
 			return
@@ -186,6 +252,16 @@ func (rt *Router) shadowBearer(ctx context.Context, cred Credential, com Communi
 	if err != nil {
 		return "", Shadow{}, err
 	}
+	breakGlass := false
+	if !ok {
+		// An instance admin's open break-glass grant stands in for a link
+		// (§4.5 break-glass row). Expiry is enforced here as well as by
+		// the cell's disable at expiry.
+		if link, ok, err = rt.breakGlassLink(ctx, cred.AccountID, com.ID, cell); err != nil {
+			return "", Shadow{}, err
+		}
+		breakGlass = ok
+	}
 	if !ok || link.State != "live" {
 		return "", Shadow{}, errNotMember
 	}
@@ -196,6 +272,13 @@ func (rt *Router) shadowBearer(ctx context.Context, cred Credential, com Communi
 		return "", Shadow{}, err
 	}
 	if !ok || !bytes.Equal(ref, link.Ref) {
+		// A mismatch fails closed and suspends the link for an instance
+		// admin to review. It is never rebound from cell data (04 §4.2).
+		if !breakGlass {
+			if err := rt.inst.suspendLink(ctx, link.AccountID, com.ID, link.Ref); err != nil {
+				slog.Error("cells: suspend mismatched link failed", "community", com.ID, "error", err)
+			}
+		}
 		return "", Shadow{}, errNotMember
 	}
 	terminal, err := rt.inst.ShadowRevoked(ctx, cred.ID, com.ID)
@@ -219,11 +302,17 @@ func (rt *Router) shadowBearer(ctx context.Context, cred Credential, com Communi
 	if found && sh.Revoked {
 		// Revoked inside the cell (an operator revoke, a role change, a
 		// disable): record it so it stays terminal whatever the cell file
-		// becomes, and refuse. Never re-mint.
-		if err := rt.inst.RecordShadowRevocation(ctx, cred.ID, com.ID); err != nil {
-			return "", Shadow{}, err
-		}
+		// becomes, and refuse. Never re-mint. This is the second writer of
+		// the terminal record (the repair pass is the first). If the write
+		// fails, the answer is still a refusal: the cell refuses the
+		// shadow itself, and the repair pass writes the row.
 		rt.forget(com.ID, sh.ID)
+		if err := rt.instStep(ctx, "lazy/1", func(ctx context.Context, tx *sql.Tx) error {
+			err := rt.inst.recordShadowRevocation(ctx, tx, cred.ID, com.ID)
+			return err
+		}); err != nil {
+			slog.Error("cells: lazy shadow revocation failed", "community", com.ID, "error", err)
+		}
 		return "", Shadow{}, errRefused
 	}
 	if found && sh.PrincipalID != link.PrincipalID {
@@ -265,7 +354,11 @@ func (rt *Router) forget(community string, shadow int64) {
 // stripped. The instance token never reaches a cell: Authorization is
 // replaced by the shadow bearer, or removed.
 func (rt *Router) forward(w http.ResponseWriter, r *http.Request, communityID, rest, bearer string) {
-	cell := rt.cells[communityID]
+	cell := rt.cell(communityID)
+	if cell == nil {
+		writeNotFound(w)
+		return
+	}
 	r2 := r.Clone(r.Context())
 	r2.URL.Path = rest
 	r2.URL.RawPath = ""
@@ -358,46 +451,4 @@ func (rt *Router) serveInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rt.instanceMux.ServeHTTP(w, r)
-}
-
-// Repair is the shadow half of the §4.5 repair pass, over every cell:
-//   - a SHADOW_REVOCATION row whose shadow is live: revoke it in the cell;
-//   - a shadow revoked in the cell with no SHADOW_REVOCATION row: write it;
-//   - a shadow whose instance credential is dead: revoke it.
-//
-// It never mints and never un-revokes.
-func (rt *Router) Repair(ctx context.Context) error {
-	var errs []error
-	for id, cell := range rt.cells {
-		shadows, err := cell.Shadows(ctx)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		for _, sh := range shadows {
-			if sh.Revoked {
-				errs = append(errs, rt.inst.RecordShadowRevocation(ctx, sh.InstanceCredentialID, id))
-				continue
-			}
-			terminal, err := rt.inst.ShadowRevoked(ctx, sh.InstanceCredentialID, id)
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			_, err = rt.inst.CredentialByID(ctx, sh.InstanceCredentialID)
-			dead := errors.Is(err, ErrInvalid)
-			if err != nil && !dead {
-				errs = append(errs, err)
-				continue
-			}
-			if terminal || dead {
-				if !terminal {
-					errs = append(errs, rt.inst.RecordShadowRevocation(ctx, sh.InstanceCredentialID, id))
-				}
-				errs = append(errs, cell.RevokeShadow(ctx, sh.ID))
-				rt.forget(id, sh.ID)
-			}
-		}
-	}
-	return errors.Join(errs...)
 }

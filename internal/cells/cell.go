@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/njdaniel/conch/internal/server"
@@ -30,6 +31,22 @@ CREATE TABLE IF NOT EXISTS authority_epochs (
 	principal_id INTEGER PRIMARY KEY REFERENCES principals(id),
 	epoch INTEGER NOT NULL DEFAULT 0
 );
+-- The join ticket the cell commits with the principal (§4.5 join row, step 2),
+-- so the repair pass can ask which principal holds a pending ticket.
+CREATE TABLE IF NOT EXISTS instance_join_ticket (
+	ticket BLOB PRIMARY KEY,
+	principal_id INTEGER NOT NULL UNIQUE REFERENCES principals(id)
+);
+-- The role-change row commits the epoch bump in the same transaction as the
+-- role (§4.5). today's SetRole is one store transaction, so the spike bumps
+-- the epoch with a trigger rather than change the store; P3 moves it into
+-- setRoleTx.
+CREATE TRIGGER IF NOT EXISTS authority_epoch_on_role AFTER UPDATE OF role, owner ON principals
+WHEN OLD.role IS NOT NEW.role OR OLD.owner IS NOT NEW.owner
+BEGIN
+	INSERT INTO authority_epochs (principal_id, epoch) VALUES (NEW.id, 1)
+	ON CONFLICT (principal_id) DO UPDATE SET epoch = epoch + 1;
+END;
 `
 
 // Cell is one community: its own conch.db (today's schema plus the side
@@ -45,7 +62,24 @@ type Cell struct {
 	// shadow rows the store has no method for.
 	side *sql.DB
 	srv  *server.Server
+
+	// jobs stands for the cell's background jobs and timers (the push
+	// sender, the voice poller, sweepers). The spike never starts the real
+	// ones; the suspend and restore rows stop and start this flag, and the
+	// tests read it.
+	jobsMu sync.Mutex
+	jobs   bool
 }
+
+// StartJobs starts the cell's background jobs. The router does it only for
+// an active community, after the start-up repair pass.
+func (c *Cell) StartJobs() { c.jobsMu.Lock(); c.jobs = true; c.jobsMu.Unlock() }
+
+// StopJobs stops them. It is idempotent.
+func (c *Cell) StopJobs() { c.jobsMu.Lock(); c.jobs = false; c.jobsMu.Unlock() }
+
+// JobsRunning reports whether the cell's jobs run.
+func (c *Cell) JobsRunning() bool { c.jobsMu.Lock(); defer c.jobsMu.Unlock(); return c.jobs }
 
 // OpenCell opens (creating if necessary) the cell rooted at dir.
 func OpenCell(ctx context.Context, id, slug, dir string) (*Cell, error) {
@@ -88,6 +122,9 @@ func (c *Cell) Handler() http.Handler { return c.srv.Handler() }
 
 // SetLinkRef writes the cell's half of a pairwise link.
 func (c *Cell) SetLinkRef(ctx context.Context, principalID int64, ref []byte) error {
+	if err := cellCallAllowed(ctx); err != nil {
+		return err
+	}
 	_, err := c.side.ExecContext(ctx,
 		`INSERT INTO instance_link (principal_id, link_ref) VALUES (?, ?)
 		 ON CONFLICT (principal_id) DO UPDATE SET link_ref = excluded.link_ref`, principalID, ref)
@@ -99,6 +136,9 @@ func (c *Cell) SetLinkRef(ctx context.Context, principalID int64, ref []byte) er
 
 // LinkRef returns the cell's half of a principal's link.
 func (c *Cell) LinkRef(ctx context.Context, principalID int64) ([]byte, bool, error) {
+	if err := cellCallAllowed(ctx); err != nil {
+		return nil, false, err
+	}
 	var ref []byte
 	err := c.side.QueryRowContext(ctx, `SELECT link_ref FROM instance_link WHERE principal_id = ?`, principalID).Scan(&ref)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -120,6 +160,9 @@ type Shadow struct {
 
 // ShadowFor finds the shadow of an instance credential in this cell.
 func (c *Cell) ShadowFor(ctx context.Context, instanceCredentialID int64) (Shadow, bool, error) {
+	if err := cellCallAllowed(ctx); err != nil {
+		return Shadow{}, false, err
+	}
 	s := Shadow{InstanceCredentialID: instanceCredentialID}
 	var revoked sql.NullInt64
 	err := c.side.QueryRowContext(ctx,
@@ -138,6 +181,9 @@ func (c *Cell) ShadowFor(ctx context.Context, instanceCredentialID int64) (Shado
 
 // Shadows lists every shadow in the cell, for the repair pass.
 func (c *Cell) Shadows(ctx context.Context) ([]Shadow, error) {
+	if err := cellCallAllowed(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := c.side.QueryContext(ctx,
 		`SELECT cr.id, r.instance_credential_id, cr.principal_id, cr.revoked_at FROM instance_credential_ref r
 		 JOIN credentials cr ON cr.id = r.shadow_credential_id ORDER BY cr.id`)
@@ -167,6 +213,9 @@ func (c *Cell) Shadows(ctx context.Context) ([]Shadow, error) {
 //
 // This is a store path approach (a) adds: in P3 it moves into store.
 func (c *Cell) MintShadow(ctx context.Context, instanceCredentialID, principalID int64, expiresAt *time.Time) (Shadow, error) {
+	if err := cellCallAllowed(ctx); err != nil {
+		return Shadow{}, err
+	}
 	tok, err := newToken()
 	if err != nil {
 		return Shadow{}, err
@@ -209,6 +258,9 @@ func (c *Cell) MintShadow(ctx context.Context, instanceCredentialID, principalID
 // lives only in the router's memory and goes only to this cell's handler; a
 // restarted router rekeys on first use. It refuses a revoked shadow.
 func (c *Cell) RekeyShadow(ctx context.Context, shadowID int64) (string, error) {
+	if err := cellCallAllowed(ctx); err != nil {
+		return "", err
+	}
 	tok, err := newToken()
 	if err != nil {
 		return "", err
@@ -238,6 +290,9 @@ func (c *Cell) RekeyShadow(ctx context.Context, shadowID int64) (string, error) 
 // them). In P3 this is a guard-free "revoke shadow" store path: one of the
 // store changes approach (a) cannot avoid.
 func (c *Cell) RevokeShadow(ctx context.Context, shadowID int64) error {
+	if err := cellCallAllowed(ctx); err != nil {
+		return err
+	}
 	err := c.Store.RevokeCredential(ctx, "system", shadowID)
 	switch {
 	case errors.Is(err, store.ErrCredentialNotFound):
@@ -251,4 +306,68 @@ func (c *Cell) RevokeShadow(ctx context.Context, shadowID int64) error {
 		return nil
 	}
 	return err
+}
+
+// ErrLastOwner refuses to disable the last owner of a community able to
+// sign in.
+var ErrLastOwner = errors.New("cells: last owner able to sign in")
+
+// DisableGuarded disables a principal under an owner guard that counts from
+// the instance: the other enabled owners whose link is live and whose
+// account can sign in. It is the fix slice 1 found the owner count needs
+// (the cell's own guard counts credentials and passwords that now live in
+// instance.db), and the case the lock-order rule was written for: a cell
+// transaction that reads instance.db. between, if set, runs inside the
+// transaction after the count (tests use it to interleave).
+func (c *Cell) DisableGuarded(ctx context.Context, in *Instance, principalID int64, between func()) error {
+	return c.tx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		var owner int
+		err := tx.QueryRowContext(ctx, `SELECT owner FROM principals WHERE id = ? AND disabled_at IS NULL`, principalID).Scan(&owner)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("cells: guarded disable: %w", err)
+		}
+		if owner == 1 {
+			rows, err := tx.QueryContext(ctx,
+				`SELECT l.link_ref FROM principals p JOIN instance_link l ON l.principal_id = p.id
+				 WHERE p.owner = 1 AND p.disabled_at IS NULL AND p.id != ?`, principalID)
+			if err != nil {
+				return fmt.Errorf("cells: guarded disable: %w", err)
+			}
+			var refs [][]byte
+			for rows.Next() {
+				var ref []byte
+				if err := rows.Scan(&ref); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				refs = append(refs, ref)
+			}
+			_ = rows.Close()
+			able := 0
+			for _, ref := range refs {
+				ok, err := in.ownerAbleToSignIn(ctx, c.ID, ref)
+				if err != nil {
+					return err
+				}
+				if ok {
+					able++
+				}
+			}
+			if between != nil {
+				between()
+			}
+			if able == 0 {
+				return ErrLastOwner
+			}
+		}
+		now := time.Now().UnixMilli()
+		if _, err := tx.ExecContext(ctx, `UPDATE principals SET disabled_at = ? WHERE id = ?`, now, principalID); err != nil {
+			return fmt.Errorf("cells: guarded disable: %w", err)
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE credentials SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL`, now, principalID)
+		return err
+	})
 }

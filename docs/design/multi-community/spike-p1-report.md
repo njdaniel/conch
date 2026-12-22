@@ -1,15 +1,19 @@
-# Multi-community P1 spike: report (slice 1 of 2)
+# Multi-community P1 spike: report (slices 1 and 2)
 
 - **Issue:** #3205 (epic #3017, ADR-024). Branch `spike/multi-community-p1` only; nothing
   here merges to `main`.
 - **Slice 1 covers:** two cells behind a router, both D2b approaches on the slice
   (sessions, push, voice holders, owner protection), root versus `/v1/instance` routing,
   and isolation with colliding ids.
-- **Slice 2 will cover:** the §4.5 write-order table with crash injection (I-42), and the
-  terminal-shadow rule across a real restore.
-- **Not covered:** benchmarks (#3206), the D12 wire shapes, MFA and step-up, codes and hooks,
-  approvals.
-- **Code:** `internal/cells/` (not `internal/server/cells/`; see §5 item 7), about 1,400 lines of code and 1,200 lines of tests.
+- **Slice 2 covers** (§9): every row of the §4.5 write-order table, with crash injection
+  (I-42), both writers of the terminal record, a restore with a real file swap, router
+  restart, the lock-order rule and the fan-out bound.
+- **Not covered:** benchmarks (#3206), the D12 wire shapes, MFA and step-up, approvals, and
+  hook redemption (hooks are only indexed).
+- **Code:** `internal/cells/` (not `internal/server/cells/`; see §5 item 7). Slice 1: about
+  1,400 lines of code and 1,200 of tests. Slice 2 adds about 1,900 lines of code
+  (`writeorder.go`, `repair.go`, `restore.go`, `inject.go`, `lockorder.go`) and 1,300 of
+  tests (`writeorder_test.go`, `slice2_test.go`).
   There are **no changes** to `internal/server`, `internal/server/store` or `pkg/schema`.
 - **Facts as of:** `main` at `e7881fbc`.
 
@@ -303,4 +307,173 @@ community code.
 ```
 go test -race ./internal/cells/...
 go test -v -run TestCredentialPathCensus ./internal/cells/
+go test -v -run TestWriteOrderCrashMatrix ./internal/cells/   # prints each row's points
 ```
+
+## 9. Slice 2: the write-order table under crash injection
+
+### 9.1 How the crashes are made
+
+- Every write of a row goes through one of three step helpers (`inject.go`). Each names a
+  point `p`, during the write (the work is done, the commit is not), and a point `p+`, after
+  the commit and before the next step.
+  - `instStep` is one `instance.db` transaction, and `cellStep` is one cell transaction.
+  - `callStep` wraps one atomic store method, such as `DisablePrincipal`, `SetRole`,
+    `RevokeCredential` or `InvalidateRestored`. Its `p` runs just before the call, which
+    leaves the file as a kill inside the store's uncommitted transaction would.
+- Each row is first run once with a recorder. The recorder lists every point the row
+  reaches, so no step can be left out of the matrix.
+- For each point except the last (the last is "done"), the row is run in two modes:
+  - **fail:** the point returns an error, the process carries on, the clock is moved past
+    the runtime repair grace, and the runtime repair pass runs;
+  - **kill:** the point panics, and deferred rollbacks run, which is what SQLite's atomic
+    commit makes of a dead process's open transaction. The test then **abandons the process
+    state**: router memory, cached bearers, cell jobs and every handle. It reopens
+    `instance.db` and every cell's `conch.db` from disk, builds a new router, and runs
+    `Router.Start` (the start-up repair pass, then the jobs). There are no mocks.
+- Each case asserts four things:
+  1. **The intermediate state fails closed.** Before repair, a grant row grants nothing.
+     A revoke row refuses as soon as any of its writes has committed.
+  2. **Repair converges.** A second pass takes zero actions.
+  3. **The row's outcome is decided by the point.** From the row's commit point on, repair
+     rolls the row forward; before it, the row did not happen. Each row's own checks then
+     look for orphan and resurrected rows.
+  4. **A row that did not happen can be run again** and then takes effect. For a join, that
+     shows the code stayed unspent.
+- **Totals: 20 rows (the 13 operations of §4.5, with each variant as its own row), 95
+  points, 190 cases, all passing.**
+- **The checks catch bugs.** Two mutations were tried:
+  - dropping the router's terminal-record check fails `shadow_revocation` as fail-open;
+  - dropping the expiry of join tickets fails `join` with orphan tickets.
+
+### 9.2 The table, row by row
+
+| §4.5 row | Spike rows (points) | Result | Changed in the row |
+| --- | --- | --- | --- |
+| Invite or link redemption (join) | `join` (5) | Pass. Before `join/2+` nothing exists after repair: no principal, the invite unspent, no ticket. From there repair finalizes. The cell transaction reads the ticket from `instance.db`, as the lock order allows, and refuses an expired one | The **link_ref is chosen by the instance at step 1** and kept with the ticket, so finalizing never takes a ref from the cell alone. Tickets carry a TTL (`repairGrace`, 1 min): the runtime pass expires only past it, and the start-up pass expires all. An **orphan sweep** disables a cell principal whose ticket has no pending row and no link. It reads pending before link, so it cannot race step 3 |
+| Removal or ban | `remove` (5) | Pass. From `remove/1+` there is no access, and repair finishes. The removed shadow is terminal | **A new link state, `removing`.** The design uses `suspended`, which is also the state of a link that failed the two-way check (DR skew, I-38). Repair re-runs step 2 for "suspended with an enabled principal", and for a skewed link that would **disable whoever now holds the reused principal id**. Step 1 also writes the terminal record for every credential of the account in X, in the same instance transaction |
+| Leave | `leave` (5) | Pass. The other community is untouched | As removal |
+| Password change, sign out everywhere, recovery reset, account disable | `auth_password`, `auth_signout_everywhere`, `auth_reset`, `auth_disable` (5 each) | Pass. From `auth/1+` every old credential is refused in both cells. Repair revokes every stale shadow and ends its push. A new sign-in works, except after disable | None. The fan-out is per cell, in a fixed order |
+| Role change in X | `role_change` (3) | Pass. Today's `SetRole` revokes the push-holding shadow (#2875). The epoch is bumped exactly once, and repair writes no second bump. Step 2 and repair write the terminal record, and the shadow is never re-minted | The **epoch bump is a trigger** on `principals(role, owner)`, so it commits in `SetRole`'s own transaction without changing the store. P3 moves it into `setRoleTx` |
+| Shadow revocation in X | `shadow_revocation` (3); `cell_revoke_lazy_terminal` (3); `cell_revoke_repair_terminal` (1); the HTTP sign-out route (`signout/1+`, §9.4) | Pass. **Both writers of the terminal record are crash-injected:** the router's lazy write when it meets a shadow the cell revoked, and the repair pass. Either survives a crash, and the other finishes the job. If the lazy write fails, the answer is still a refusal | None |
+| Community suspend, delete | `suspend_community`, `delete_community` (5 each) | Pass. Access is refused from `*/1+`. Jobs are stopped, exactly one audit note is written in the cell, and the state is `suspended` or `deleting` | **A journal row** (`community_ops`) says whether a `suspending` community is heading for `suspended` or `deleting`. The state alone cannot tell repair. Approval deadlines are not modelled: only the audit note is written |
+| Community restore | `restore` (16) | Pass at every point, with a **real swap** of the cell's file from a `VACUUM INTO` backup. After it, I-50 holds (§9.3) | **Step 2 read the outgoing file inside the instance transaction,** which breaks the lock order. The spike stops the cell's jobs and reads the revoked shadows first; the community already refuses requests from step 1. Step 4 and the issued-after rule cover a shadow revoked in between. **A journal** with the snapshot path and phase lets repair roll forward; steps 3–5 are idempotent and re-run whole. The swap deletes the old WAL and SHM files before it renames the copy in, so a stale WAL is never applied to the restored file |
+| Second community created | `second_community` (3) | Pass. The reset link is refused from `create/1+`, whatever the cell says. Repair closes the cell's link. Invites are untouched | **"Index rows and link rows marked closed" cannot be one instance transaction:** the link rows are in the cell. Step 1 closes the index rows; step 2 and repair close the cell rows |
+| Code creation | `code_creation` (3) | Pass. After repair every index row has a code in the cell, and every cell code has an index row | **Dropping an index row with no code** happens at start, or at runtime only past the grace, so it cannot race an in-flight creation. The start-up rebuild adds a cell code missing from the index (a restored file brings its codes). A reset or enrollment code it adds is indexed closed while two or more communities exist |
+| Account delete | `account_delete` (7) | Pass. Access is refused from `delete_account/1+`; repair disables the principal in every cell and tombstones the account. Other accounts are unaffected | None |
+| Link claim (import) | `link_claim` (5) | Pass. A crash before `claim/1+` leaves the claim material, and no cell ref or link. From there repair links and wipes it | **The ref is chosen at step 1 and kept in the claim.** Repair redoes steps 2 and 3; the design's "finish 3" after a crash between 1 and 2 would make a link live with no cell half. Step 2 never overwrites another ref; a conflict marks the claim refused |
+| Break-glass | `break_glass_open` (3), `break_glass_expiry` (3) | Pass. Access needs both the open instance row and the cell principal. Repair closes an open row whose principal never appeared, and **never creates one**. At expiry both sides refuse; repair disables the principal and closes the row | The router treats an open, unexpired row as the link, checked both ways like any other |
+| DR with skewed snapshots | `TestRestoreSkewedSnapshot` (no write order) | Pass. After a restore from a divergent file where carol's principal id is now mallory's: carol's link is suspended, she gets 404, nobody holds a live link to the reused id, and repeated repairs never rebind | **The router now suspends a link on a two-way mismatch**, as 04 §4.2 says. Slice 1 only refused it. The repair pass checks every live link both ways too |
+
+### 9.3 Restore, the terminal rule and the issued-after rule (decision 6, I-50)
+
+All of this runs at every crash point of the restore row:
+- The bravo file is replaced by a backup taken before credentials K and L existed.
+  - K was used in bravo and its shadow revoked by the cell alone.
+  - L was used and never revoked.
+- After the restore:
+  - K, L and Ben's old credential get 401 in bravo.
+  - K's terminal record survives: step 2 copied it from the outgoing file.
+  - K mints no shadow in the restored file.
+  - K and L still work in alpha.
+  - Every shadow in the restored file is revoked.
+  - The restore generation is 1.
+  - A credential issued after the restore enters.
+
+### 9.4 Items 3–8 of the brief
+
+- **"Terminal record written, cell revoke refused."** `TestTerminalWrittenCellRevokeRefused`
+  covers the sole owner signing out of alpha.
+  - The cell answers `409 last_operator`, but the router has already written the terminal
+    record, so access is gone.
+  - Repair finishes the cell side through the guard-free revoke, converges, and never brings
+    the pair back. A new sign-in enters again.
+  - This is tested without a crash, and with fail and kill at `signout/1+`.
+  - **The same guard breaks removal:** removing the sole owner leaves the link `removing`.
+    That fails closed, but every repair pass retries and fails. Removal's step 2 must use
+    an owner guard counted from the instance (`Cell.DisableGuarded`, below), not today's
+    `DisablePrincipal`.
+- **The router restarts cleanly** (`TestRestartedRouterRekeys`). The new router rekeys each
+  pair on first use: one cell write, the same shadow, nothing re-minted. The old process's
+  bearer gets 401 from the cell.
+- **The lock-order rule** (`lockorder.go`): a cell transaction may read `instance.db`. An
+  instance transaction never calls into a cell, and a cell transaction never writes the
+  instance.
+  - It is enforced at run time through the context, and every violation fails closed with
+    `ErrLockOrder` (`TestLockOrderRule`, six cases).
+  - `TestLockOrderConcurrent` runs concurrent joins, revokes, generation bumps with their
+    fan-out, guarded owner disables, requests and repair passes under `-race`. It completes
+    with no deadlock and no `SQLITE_BUSY`; the spike's pools use `_txlock=immediate`.
+- **A finding the lock order does not fix: write skew in the owner guard**
+  (`TestOwnerGuardWriteSkew`).
+  - `Cell.DisableGuarded` counts the other owners who can sign in by reading the instance
+    inside the cell transaction. That is the fix slice 1 asked for.
+  - If the instance disables that other owner's account between the count and the commit,
+    both commits land, and the community has **no owner who can sign in**.
+  - Making it atomic would need an instance transaction that reads a cell, which the rule
+    forbids. **D4b break-glass** (disabling an account that holds owner authority, then
+    transferring ownership) is the recovery, and P3 should say so rather than promise an
+    atomic guard.
+- **The fan-out bound** (`RepairInterval`, `TestFanOutWindowBound`): how long a cell's
+  background jobs can see a revoked shadow as live.
+  - **0** after a synchronous fan-out that succeeded. The gap is only between the instance
+    commit and the cell commit, inside one request.
+  - **At most one `RepairInterval` (30 s) plus one pass** after a fan-out that failed. The
+    test drives the loop with a hand-fed tick: one pass closes the window, in under 1 ms on
+    the fixture.
+  - **None at start.** `Router.Start` repairs before any cell's jobs run, and the test checks
+    this after a kill in the middle of the fan-out.
+  - The request path is refused at once in every case.
+
+### 9.5 What this changes in slice 1's recommendations
+
+- **D2b = shadow credentials (a) still holds,** and is stronger.
+  - Every §4.5 row was built over the unmodified store and server with shadows.
+  - Store changes found: a principal-creating join path (the name keys, no cell credential),
+    the epoch bump in `setRoleTx`, `DisableGuarded` on the removal path, and the guard-free
+    shadow revoke slice 1 already listed. That is still a handful.
+  - Under (b), every one of these rows would also need its own cross-database
+    check-then-write for each credential path it touches.
+- **Routing (Decision 9 as written) holds.** One change is added to slice 1's list: the
+  router suspends a link on a two-way mismatch.
+- **Design text to amend (04 §4.5)**, all from §9.2:
+  - `removing` as distinct from `suspended`;
+  - the instance chooses the ref, for joins and claims;
+  - claims repair by redoing steps 2 and 3;
+  - restore reads the outgoing file before step 2's transaction;
+  - a journal for suspend, delete and restore;
+  - the second-community row as two steps;
+  - TTL-gated runtime repair beside the unbounded start-up pass;
+  - the owner-guard write skew handed to break-glass.
+- **ADR-024 decision 10 ("every intermediate state fails closed; repair never widens
+  access") holds as measured,** with one stated exception: repair finishes a grant whose
+  proof is already committed (a join the cell committed, a proved claim). That exception is
+  how the design's own rows are written.
+
+### 9.6 Refined estimate for P2–P8 (still pre-benchmark)
+
+Slice 2 cost about 1,900 lines of spike code for all 13 rows, the repair pass and the
+restore. In production that is roughly a P3 identity-store package plus the repair job.
+
+| Phase | Plan | Slice 1 read | Slice 2 read | Why |
+| --- | --- | --- | --- | --- |
+| P2 cells | 6–10 | 6–10 | **6–10** | Unchanged. Jobs, the approvals manager and fan-out are still unmeasured |
+| P3 identity plane | 8–14 | 7–11 | **8–12** | The rows were straightforward, but the repair pass (nine phases), the community-operation journal, the TTL rules and the eight design amendments add about a week over the early read |
+| P4–P8 | as planned | unchanged | **unchanged** | The spike did not touch them |
+| **C overall** | 43–73 | ~40–65 | **~41–66** | The low half holds; nothing found pushes the top end up. The #3206 benchmarks can still move it |
+
+### 9.7 What is left for P1's exit, besides the benchmarks
+
+- **Done, as measured:**
+  - every §4.5 row passes crash injection with no orphan or resurrected row (I-42);
+  - a revoked shadow stays terminal after a real restore (decision 6, I-50);
+  - the routing and D2b recommendations.
+- **Still open before D0:**
+  - Nick's decision on D2b, and the 04 §4.5 amendments in §9.5, in their own PR;
+  - a recorded choice on the owner-guard write skew (break-glass recovery, §9.4);
+  - the issue's acceptance item "existing suites pass in single mode on the branch". The
+    spike changes nothing outside `internal/cells`, and `go test ./internal/server/...`
+    passes on the branch;
+  - not modelled: per-cell approval-deadline pausing on suspend, hook redemption through
+    `/v1/instance/hooks/{token}`, and break-glass's "expiry revokes anything it created"
+    beyond its own principal.

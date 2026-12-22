@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,36 +31,57 @@ type fixture struct {
 	alpha, bravo *Cell
 	rt           *Router
 
-	ann, ben, dora          Account
-	annTok, benTok, doraTok string
-	annCred, benCred        Credential
+	dir     string
+	clockMu sync.Mutex
+	clock   time.Time
+	offset  time.Duration
+
+	ann, ben, dora             Account
+	annTok, benTok, doraTok    string
+	annCred, benCred, doraCred Credential
 	// principal ids
 	annA, doraA, benB, annB int64
 	generalA, generalB      int64
 }
 
-func newFixture(t *testing.T) *fixture {
+func newFixture(t *testing.T) *fixture { return newFixtureOpts(t, true) }
+
+// newFixtureOpts builds the fixture; without bravo it is a single-community
+// instance (alpha with ann and dora), for the second-community row.
+func newFixtureOpts(t *testing.T, withBravo bool) *fixture {
 	t.Helper()
 	ctx := context.Background()
-	dir := t.TempDir()
-	f := &fixture{t: t, ctx: ctx}
+	f := &fixture{t: t, ctx: ctx, dir: t.TempDir(), clock: time.Now()}
 	var err error
-	if f.inst, err = OpenInstance(ctx, filepath.Join(dir, "instance.db")); err != nil {
+	if f.inst, err = OpenInstance(ctx, filepath.Join(f.dir, "instance.db")); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = f.inst.Close() })
+	f.inst.now = f.now
+	t.Cleanup(f.abandon)
 	open := func(id, slug string, isDefault bool) *Cell {
-		c, err := OpenCell(ctx, id, slug, filepath.Join(dir, "communities", slug))
+		c, err := OpenCell(ctx, id, slug, f.cellDir(slug))
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = c.Close() })
 		if err := f.inst.RegisterCommunity(ctx, id, slug, isDefault); err != nil {
 			t.Fatal(err)
 		}
 		return c
 	}
 	f.alpha = open("c-alpha", "alpha", true)
+	if !withBravo {
+		f.rt = NewRouter(f.inst, f.alpha)
+		f.annA = f.principal(f.alpha, "ann")
+		f.doraA = f.principal(f.alpha, "dora")
+		f.ann = f.account("ann")
+		f.dora = f.account("dora")
+		f.link(f.ann, f.alpha, f.annA)
+		f.link(f.dora, f.alpha, f.doraA)
+		f.annCred, f.annTok = f.issue(f.ann, audienceInstance)
+		f.doraCred, f.doraTok = f.issue(f.dora, audienceInstance)
+		f.generalA = f.channel(f.alpha, "general", f.annA)
+		return f
+	}
 	f.bravo = open("c-bravo", "bravo", false)
 	f.rt = NewRouter(f.inst, f.alpha, f.bravo)
 
@@ -79,7 +101,7 @@ func newFixture(t *testing.T) *fixture {
 	f.link(f.dora, f.alpha, f.doraA)
 	f.annCred, f.annTok = f.issue(f.ann, audienceInstance)
 	f.benCred, f.benTok = f.issue(f.ben, audienceInstance)
-	_, f.doraTok = f.issue(f.dora, audienceInstance)
+	f.doraCred, f.doraTok = f.issue(f.dora, audienceInstance)
 
 	f.generalA = f.channel(f.alpha, "general", f.annA)
 	f.generalB = f.channel(f.bravo, "general", f.benB)
@@ -98,6 +120,83 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatalf("message ids do not collide")
 	}
 	return f
+}
+
+func (f *fixture) cellDir(slug string) string { return filepath.Join(f.dir, "communities", slug) }
+
+// now is the instance clock: real time plus the offset tests advance.
+func (f *fixture) now() time.Time {
+	f.clockMu.Lock()
+	defer f.clockMu.Unlock()
+	return time.Now().Add(f.offset)
+}
+
+// advance moves the instance clock on.
+func (f *fixture) advance(d time.Duration) {
+	f.clockMu.Lock()
+	f.offset += d
+	f.clockMu.Unlock()
+}
+
+// abandon drops the process state: router memory, cell jobs and every open
+// handle. Committed data is in the files; an open transaction was rolled
+// back when its goroutine unwound, as a dead process's is.
+func (f *fixture) abandon() {
+	if f.rt != nil {
+		for _, c := range f.rt.cellList() {
+			_ = c.Close()
+		}
+	}
+	for _, c := range []*Cell{f.alpha, f.bravo} {
+		if c != nil {
+			_ = c.Close()
+		}
+	}
+	if f.inst != nil {
+		_ = f.inst.Close()
+	}
+}
+
+// reopen is a process start without the start-up pass: new instance handle,
+// new cells from the files of every registered community, a new router
+// with empty memory. The caller runs the repair (Router.Start).
+func (f *fixture) reopen() {
+	f.t.Helper()
+	f.abandon()
+	var err error
+	if f.inst, err = OpenInstance(f.ctx, filepath.Join(f.dir, "instance.db")); err != nil {
+		f.t.Fatal(err)
+	}
+	f.inst.now = f.now
+	coms, err := f.inst.Communities(f.ctx)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var cells []*Cell
+	for _, com := range coms {
+		c, err := OpenCell(f.ctx, com.ID, com.Slug, f.cellDir(com.Slug))
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		cells = append(cells, c)
+	}
+	f.rt = NewRouter(f.inst, cells...)
+	f.refresh()
+}
+
+// restart is reopen plus the start-up pass.
+func (f *fixture) restart() {
+	f.t.Helper()
+	f.reopen()
+	if err := f.rt.Start(f.ctx); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// refresh re-reads the cell pointers (a restore replaces a cell).
+func (f *fixture) refresh() {
+	f.alpha = f.rt.Cell("c-alpha")
+	f.bravo = f.rt.Cell("c-bravo")
 }
 
 func (f *fixture) principal(c *Cell, name string) int64 {
