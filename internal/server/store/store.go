@@ -1599,6 +1599,12 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// default; a new one records nothing and reads the default of 10. The
 	// statements and the step are in channel_cap_migration.go.
 	{name: "channels_per_member_no_cap", stmts: channelCapNoCapStatements, step: recordChannelCapNoCap},
+	// 85: the member profile (Permissions V2 B6, issue #3159, ADR-014
+	// amendment B6-C): the stored label, and the upgrade's one labelling of
+	// a database with history by its member cells. It writes no cell, no
+	// limit and no revision. The statements are in profiles.go, the step in
+	// profile_migration.go.
+	{name: "member_profile", stmts: memberProfileStatements, step: labelMemberProfile},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

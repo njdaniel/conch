@@ -222,6 +222,12 @@ var authorityAllowlist = []authorityAllowed{
 	{"store/operator_auth.go", "Store.RedeemSetupToken", kindRoleHelper, 1, whySignIn},
 	{"store/permissions.go", "brakeWithholds", kindRoleHelper, 1, whyHelper + ": the may_invite brake binds the member column only (design §5)"},
 	{"store/permissions.go", "putPermissionsTx", kindRoleCompare, 1, whyHelper + ": a change's column, not a principal's role: the operator column is owner-only (§4.3)"},
+	// Member profiles (Permissions V2 B6, #3159): a profile names member
+	// cells only, so the custom rule and the upgrade's labelling read the
+	// document's member column, never a principal's role, and grant nothing.
+	{"store/profiles.go", "markProfileCustomTx", kindRoleCompare, 1, whyHelper + ": a change's column, not a principal's role: only a member cell the profile names makes it custom (ADR-014 amendment B6-A)"},
+	{"store/profile_migration.go", "labelMemberProfile", kindRoleCompare, 1, whyHelper + ": the member column of B1's literal snapshot, not a principal's role (ADR-014 amendment B6-C)"},
+	{"store/profile_migration.go", "labelMemberProfile", kindRoleSQL, 1, whyHelper + ": the stored member cells, not a principal's role; the label grants nothing (ADR-014 amendment B6-C)"},
 	{"store/sign_in_links.go", "Store.CreateConversionPermit", kindRoleHelper, 1, whyPermit},
 	{"store/sign_in_links.go", "usableConversionPermitTx", kindRoleHelper, 1, whyPermit},
 	{"auth.go", "refusedPermission", kindRoleHelper, 1, "a refusal's wording (design §7.4): whether the caller's column could hold the permission it lacks, so a member is never named an operator permission; decides nothing"},

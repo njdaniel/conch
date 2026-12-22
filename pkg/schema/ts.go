@@ -650,6 +650,9 @@ var TSTypes = []TSType{
 	// document, and one set or clear of a PUT.
 	{Value: PermissionLimitV1{}},
 	{Value: PermissionLimitChangeV1{}},
+	// Member profiles (Permissions V2 B6, issue #3159): one profile as the
+	// server defines it, in the answer and in a PUT's profile_values.
+	{Value: MemberProfileV1{}},
 	{Value: PermissionsResponseV1{}, Family: "permissions-response-v1"},
 	{Value: PermissionChangeV1{}},
 	{Value: PutPermissionsRequestV1{}, Family: "put-permissions-request-v1"},
@@ -981,6 +984,9 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	// limit (the lifetime channel cap, the temporary-room quotas), which the
 	// page lists by name.
 	"PermissionLimit": TSTolerant,
+	// Member profiles (member_profile.go, Permissions V2 B6): a later
+	// profile, which the page shows by name.
+	"MemberProfile": TSTolerant,
 	// Account notices (account_notice.go): a later kind of notice.
 	"AccountNoticeKind": TSTolerant,
 	// Joining and the community model (guest.go, invite_v2.go, ADR-013):

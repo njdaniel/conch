@@ -141,9 +141,9 @@ func TestPutPermissionsLimitsValidate(t *testing.T) {
 		{"set and clear", req(set(LimitMemberLinkAllowance, 1), clearOf(LimitChannelsPerDay)), ""},
 
 		{"limits with changes", PutPermissionsRequestV1{Revision: 1, Limits: []PermissionLimitChangeV1{clearOf(LimitChannelsPerDay)},
-			Changes: []PermissionChangeV1{{Permission: PermUseVoice, Role: PermissionRoleMember}}}, "exactly one of changes, preset and limits"},
+			Changes: []PermissionChangeV1{{Permission: PermUseVoice, Role: PermissionRoleMember}}}, "exactly one of changes, preset, limits and profile"},
 		{"limits with a preset", PutPermissionsRequestV1{Revision: 1, Limits: []PermissionLimitChangeV1{clearOf(LimitChannelsPerDay)},
-			Preset: PresetGroup}, "exactly one of changes, preset and limits"},
+			Preset: PresetGroup}, "exactly one of changes, preset, limits and profile"},
 		{"empty limits", PutPermissionsRequestV1{Revision: 2, Limits: []PermissionLimitChangeV1{}}, "limits must have 1 to 16 entries"},
 		{"too many limits", req(many...), "limits must have 1 to 16 entries"},
 		{"no revision", PutPermissionsRequestV1{Limits: []PermissionLimitChangeV1{clearOf(LimitChannelsPerDay)}}, "revision must be positive"},

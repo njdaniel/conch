@@ -56,7 +56,7 @@ func TestAdminPermissionsSetup(t *testing.T) {
 		{name: "an operator who is not an owner is refused", who: "operator-1", args: []string{"permissions", "setup", "--yes", "restricted"},
 			wantErr: "owner required", wantChoice: schema.SetupChoicePending},
 		{name: "declined after the description", who: "owner", stdin: "n\n", args: []string{"permissions", "setup", "restricted"},
-			wantOutHas: []string{restricted, setupchoice.DirectorySentence, "it changes the member column:\n",
+			wantOutHas: []string{restricted, setupchoice.DirectorySentence, "it changes:\n",
 				"  see_member_directory: members on -> off", "  make_member_links: members on -> off"},
 			wantOutNot: []string{"chose", "use_voice"},
 			wantErr:    "not chosen", wantChoice: schema.SetupChoicePending},
@@ -107,11 +107,14 @@ func TestAdminPermissionsSetupJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
 		t.Fatalf("decode %q: %v", stdout, err)
 	}
-	if doc.SetupChoice != schema.SetupChoiceOpen || doc.Revision != 1 || doc.Preset != schema.PresetGroup {
-		t.Errorf("document = choice %q revision %d preset %q; want open, 1, group", doc.SetupChoice, doc.Revision, doc.Preset)
+	// Open stores the Community profile (D-B6-2), which turns private
+	// channels off on a default server; the cap's default is already 10.
+	if doc.SetupChoice != schema.SetupChoiceOpen || doc.Revision != 2 || doc.Profile != schema.ProfileCommunity {
+		t.Errorf("document = choice %q revision %d profile %q; want open, 2, community", doc.SetupChoice, doc.Revision, doc.Profile)
 	}
-	if !strings.Contains(stderr, setupchoice.Description(schema.SetupChoiceOpen)) || !strings.Contains(stderr, "it changes no cell") {
-		t.Errorf("stderr = %q, want the description and that open changes no cell here", stderr)
+	if !strings.Contains(stderr, setupchoice.Description(schema.SetupChoiceOpen)) ||
+		!strings.Contains(stderr, "  create_private_channels: members on -> off") || strings.Contains(stderr, "channels_per_member") {
+		t.Errorf("stderr = %q, want the description and the one cell open changes here", stderr)
 	}
 }
 

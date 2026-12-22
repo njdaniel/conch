@@ -347,6 +347,9 @@ func walkCases(t *testing.T) []walkCase {
 		{key: "admin permissions preset", args: func(u, _ string) []string {
 			return []string{"admin", "permissions", "preset", "--server", u, "--yes", "personal"}
 		}},
+		{key: "admin permissions profile", args: func(u, _ string) []string {
+			return []string{"admin", "permissions", "profile", "--server", u, "--yes", "private"}
+		}},
 		{key: "admin permissions setup", args: func(u, _ string) []string {
 			return []string{"admin", "permissions", "setup", "--server", u, "--yes", "restricted"}
 		}},
@@ -779,7 +782,7 @@ func hostileLinkRequest(ts schema.Timestamp) schema.MemberLinkRequestV1 {
 }
 
 // hostilePermissions is a permissions document whose every name is hostile:
-// an unknown permission, preset, warning and role, and issued items with
+// an unknown permission, preset, warning, role and member profile, and issued items with
 // bogus ids and kinds.
 func hostilePermissions(ts schema.Timestamp) schema.PermissionsResponseV1 {
 	return schema.PermissionsResponseV1{
@@ -789,10 +792,15 @@ func hostilePermissions(ts schema.Timestamp) schema.PermissionsResponseV1 {
 			{Permission: schema.PermUseVoice, Member: true, Operator: true},
 			{Permission: schema.PermActAsMembers, Operator: true, MemberFixed: true},
 		},
-		Preset:    schema.PermissionPreset(hostile),
-		Presets:   []schema.PermissionPresetV1{{Preset: schema.PresetPersonal, Member: []schema.Permission{schema.Permission(hostile)}}, {Preset: schema.PresetGroup, Member: []schema.Permission{schema.PermUseVoice}}},
-		Editable:  []schema.PermissionRole{schema.PermissionRole(hostile)},
-		Warnings:  []schema.PermissionsWarning{schema.PermissionsWarning(hostile), schema.PermissionsWarningOpenSignupOn},
+		Preset:   schema.PermissionPreset(hostile),
+		Presets:  []schema.PermissionPresetV1{{Preset: schema.PresetPersonal, Member: []schema.Permission{schema.Permission(hostile)}}, {Preset: schema.PresetGroup, Member: []schema.Permission{schema.PermUseVoice}}},
+		Editable: []schema.PermissionRole{schema.PermissionRole(hostile)},
+		Warnings: []schema.PermissionsWarning{schema.PermissionsWarning(hostile), schema.PermissionsWarningOpenSignupOn},
+		// Member profiles (Permissions V2 B6): a label, a cell and a limit
+		// this client does not know.
+		Profile: schema.MemberProfile(hostile),
+		Profiles: []schema.MemberProfileV1{{Profile: schema.ProfilePrivate, Member: []schema.Permission{schema.Permission(hostile)},
+			Limits: []schema.PermissionLimitChangeV1{{Limit: schema.PermissionLimit(hostile), Value: new(int64)}}}},
 		UpdatedAt: ts,
 		IssuedToOthers: []schema.IssuedByOperatorV1{
 			{Kind: schema.IssuedKind(hostile), ID: 7, PrincipalID: 9, IssuedBy: 42, IssuedAt: ts},

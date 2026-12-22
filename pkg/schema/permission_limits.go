@@ -156,5 +156,5 @@ func validateLimitChanges(cs []PermissionLimitChangeV1) error {
 }
 
 // errNoPermissionsChange is Validate's refusal of a PUT that names none, or
-// more than one, of its three kinds of change.
-var errNoPermissionsChange = errors.New("schema: exactly one of changes, preset and limits must be set")
+// more than one, of its four kinds of change.
+var errNoPermissionsChange = errors.New("schema: exactly one of changes, preset, limits and profile must be set")

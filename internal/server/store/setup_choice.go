@@ -125,10 +125,15 @@ type SetupChoiceWrite struct {
 	// Document is the permissions document after the choice.
 	Document PermissionsDocument
 	// Changes are the cells whose value the choice changed, in catalog
-	// order, member before operator; empty when it changed none (open on a
-	// default server), which kept the revision and wrote no
-	// permissions_changed row.
+	// order, member before operator; empty when it changed none. Never nil.
 	Changes []PermissionCellChange
+	// Limits are the limits whose stored value the choice changed (the
+	// profile's lifetime channel cap), in schema.PermissionLimits order.
+	// Never nil.
+	Limits []LimitChange
+	// Profile is the member profile the choice stored (setupProfile): open
+	// stores Community, restricted Private (ADR-014 amendment D-B6-2).
+	Profile schema.MemberProfile
 	// TurnedOff are the member cells that were on and that the choice
 	// turned off, in catalog order.
 	TurnedOff []schema.Permission
@@ -136,23 +141,13 @@ type SetupChoiceWrite struct {
 	// turned on, in catalog order. Only open turns a member cell on:
 	// restricted never does (design §4.1). Never nil.
 	TurnedOn []schema.Permission
-	// Clamped are the member cells the choice's preset turns on but that it
+	// Clamped are the member cells the choice's profile turns on but that it
 	// left off because the operator cell is off (members never exceed
 	// operators), in catalog order. Never nil.
 	Clamped []schema.Permission
-}
-
-// setupPreset is the preset each choice applies to the member column
-// (design §4.1): open is group, today's defaults; restricted is personal.
-func setupPreset(choice schema.SetupChoice) (schema.PermissionPreset, bool) {
-	switch choice {
-	case schema.SetupChoiceOpen:
-		return schema.PresetGroup, true
-	case schema.SetupChoiceRestricted:
-		return schema.PresetPersonal, true
-	default:
-		return "", false
-	}
+	// ClampedLimits are the limits the profile sets above the host's
+	// ceiling, which the choice stored at the ceiling instead. Never nil.
+	ClampedLimits []schema.PermissionLimit
 }
 
 // ChooseSetup makes the setup choice req.Choice for the principal actorID
@@ -170,7 +165,7 @@ func (s *Store) ChooseSetup(ctx context.Context, actorID int64, req schema.Permi
 	var out SetupChoiceWrite
 	err := s.withPrivateCallTx(ctx, func(tx execer) error {
 		var err error
-		out, err = chooseSetupTx(ctx, tx, actorID, req.Choice, &revision, now)
+		out, err = chooseSetupTx(ctx, tx, s, actorID, req.Choice, &revision, now)
 		if err != nil {
 			return err
 		}
@@ -188,7 +183,8 @@ func (s *Store) ChooseSetup(ctx context.Context, actorID int64, req schema.Permi
 }
 
 // chooseSetupTx makes the setup choice in tx, for the principal actorID, in
-// this order (design §4.1, the security review of 2026-12-08):
+// this order (design §4.1, the security review of 2026-12-08); s holds the
+// host's ceilings:
 //
 //  1. the caller, re-read here: an enabled, visible human who is not a guest
 //     and is an owner now, in a context the admin door did not dispatch;
@@ -201,25 +197,40 @@ func (s *Store) ChooseSetup(ctx context.Context, actorID int64, req schema.Permi
 //     it is the current one. The bootstrap commands pass nil: they run
 //     offline, before anyone has read a revision;
 //  4. every configurable cell gets an explicit row: the member column the
-//     choice's preset, each cell clamped to the operator cell as it stands
-//     (members never exceed operators), and the operator column as it
-//     stands. Restricted never turns a member cell on: its member value is
-//     the preset's AND the cell as it stands AND the operator cell, so a
-//     cell an owner turned off before choosing stays off. Open may turn a
-//     member cell on (to today's defaults) and lists those in on=. A later change of a default then cannot move a server whose
-//     owner answered.
+//     choice's member profile (setupProfile; ADR-014 amendment D-B6-2:
+//     open is Community, restricted is Private), each cell clamped to the
+//     operator cell as it stands (members never exceed operators), and the
+//     operator column as it stands. Restricted never turns a member cell
+//     on: its member value is the profile's AND the cell as it stands AND
+//     the operator cell, so a cell an owner turned off before choosing
+//     stays off. Open may turn a member cell on and lists those in on=. A
+//     later change of a default then cannot move a server whose owner
+//     answered;
+//  5. every limit the profile sets is stored explicitly, at the profile's
+//     value or, where the host's ceiling is lower, at the ceiling (listed
+//     in ClampedLimits). Unlike a profile chosen through PUT
+//     /v1/permissions, the setup choice clamps rather than refuses: it is
+//     the owner's one answer to a new server, and a clamp only narrows;
+//  6. the label: the choice's profile, set by the owner now. The setup
+//     card's clamps only narrow, so the label never claims more than the
+//     cells give.
 //
 // It always appends setup_chosen (actor the owner; detail the choice,
 // chosen_by, chosen_at, the member cells turned off, those turned on and
-// those clamped), and,
-// only when a cell's value changed, moves the revision on by one and
-// appends permissions_changed and the link suspension rows, as
-// putPermissionsTx does. Any refusal returns before anything is kept: the
-// caller's transaction rolls back.
-func chooseSetupTx(ctx context.Context, tx execer, actorID int64, choice schema.SetupChoice, wantRevision *int64, now time.Time) (SetupChoiceWrite, error) {
-	preset, ok := setupPreset(choice)
+// those clamped, the profile and the limits clamped) and profile_chosen,
+// and moves the revision on by one (the label always changes: the choice
+// was pending). Only when a cell's value or a limit changed does it append
+// permissions_changed and the link suspension rows, as putPermissionsTx
+// does. Any refusal returns before anything is kept: the caller's
+// transaction rolls back.
+func chooseSetupTx(ctx context.Context, tx execer, s *Store, actorID int64, choice schema.SetupChoice, wantRevision *int64, now time.Time) (SetupChoiceWrite, error) {
+	profile, ok := setupProfile(choice)
 	if !ok {
 		return SetupChoiceWrite{}, &PermissionError{Err: ErrPermissionsInvalid, Reason: fmt.Sprintf("%q is not a setup choice an owner can make", choice)}
+	}
+	table, ok := profileTableOf(profile)
+	if !ok {
+		return SetupChoiceWrite{}, fmt.Errorf("store: no table for the %s profile", profile)
 	}
 	// 1. The owner mark, as this transaction reads it.
 	if adminDispatched(ctx) {
@@ -250,8 +261,13 @@ func chooseSetupTx(ctx context.Context, tx execer, actorID int64, choice schema.
 	if err != nil {
 		return SetupChoiceWrite{}, err
 	}
-	member, _ := presetCells(preset)
-	out := SetupChoiceWrite{Changes: []PermissionCellChange{}, TurnedOff: []schema.Permission{}, TurnedOn: []schema.Permission{}, Clamped: []schema.Permission{}}
+	member := make(map[schema.Permission]bool, len(table.member))
+	for _, c := range table.member {
+		member[schema.Permission(c.permission)] = c.granted
+	}
+	out := SetupChoiceWrite{Profile: profile, Changes: []PermissionCellChange{}, Limits: []LimitChange{},
+		TurnedOff: []schema.Permission{}, TurnedOn: []schema.Permission{}, Clamped: []schema.Permission{},
+		ClampedLimits: []schema.PermissionLimit{}}
 	var write []PermissionCellChange
 	for _, perm := range schema.Permissions {
 		for _, r := range permissionColumns {
@@ -286,26 +302,52 @@ func chooseSetupTx(ctx context.Context, tx execer, actorID int64, choice schema.
 	if err := checkPermissionDoc(after); err != nil {
 		return SetupChoiceWrite{}, err
 	}
-	for _, c := range write {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO role_permissions (role, permission, granted, updated_at) VALUES (?, ?, ?, ?)
-			 ON CONFLICT (role, permission) DO UPDATE SET granted = excluded.granted, updated_at = excluded.updated_at`,
-			string(c.Role), string(c.Permission), boolInt(c.Granted), now.UnixMilli()); err != nil {
-			return SetupChoiceWrite{}, fmt.Errorf("store: write permission %s.%s: %w", c.Role, c.Permission, err)
+	// 5. The profile's limits, at most their ceilings.
+	var limitReq []schema.PermissionLimitChangeV1
+	for _, l := range table.limits {
+		limit, n := schema.PermissionLimit(l.limit), l.value
+		ceiling, err := s.ceiling(limit)
+		if err != nil {
+			return SetupChoiceWrite{}, err
 		}
+		if ceiling.Set && n > ceiling.N {
+			n = ceiling.N
+			out.ClampedLimits = append(out.ClampedLimits, limit)
+		}
+		limitReq = append(limitReq, schema.PermissionLimitChangeV1{Limit: limit, Value: &n})
 	}
-	actor := principalActor(actorID)
-	if err := appendAuditEventTx(ctx, tx, actor, schema.AuditActionSetupChosen, "server",
-		setupChosenDetail(choice, actor, now, out.TurnedOff, out.TurnedOn, out.Clamped), now); err != nil {
+	limits, err := s.limitChangesTx(ctx, tx, limitReq)
+	if err != nil {
 		return SetupChoiceWrite{}, err
 	}
-	if len(out.Changes) > 0 {
-		detail := []string{"revision=" + strconv.FormatInt(rev+1, 10), "preset=" + string(preset), "setup=" + string(choice)}
+	if limits != nil {
+		out.Limits = limits
+	}
+	if err := writeMemberCellsTx(ctx, tx, write, now); err != nil {
+		return SetupChoiceWrite{}, err
+	}
+	actor := principalActor(actorID)
+	if err := writeLimitChangesTx(ctx, tx, actor, out.Limits, now); err != nil {
+		return SetupChoiceWrite{}, err
+	}
+	// 6. The label.
+	if err := writeMemberProfileTx(ctx, tx, profile, actorID, now); err != nil {
+		return SetupChoiceWrite{}, err
+	}
+	if err := appendAuditEventTx(ctx, tx, actor, schema.AuditActionSetupChosen, "server",
+		setupChosenDetail(choice, actor, now, out), now); err != nil {
+		return SetupChoiceWrite{}, err
+	}
+	if err := writePermissionsRevisionTx(ctx, tx, rev+1, now); err != nil {
+		return SetupChoiceWrite{}, err
+	}
+	if len(out.Changes) > 0 || len(out.Limits) > 0 {
+		detail := []string{"revision=" + strconv.FormatInt(rev+1, 10), "profile=" + string(profile), "setup=" + string(choice)}
 		for _, c := range out.Changes {
 			detail = append(detail, fmt.Sprintf("%s.%s=%t->%t", c.Role, c.Permission, !c.Granted, c.Granted))
 		}
-		if err := writePermissionsRevisionTx(ctx, tx, rev+1, now); err != nil {
-			return SetupChoiceWrite{}, err
+		for _, c := range out.Limits {
+			detail = append(detail, limitAuditDetail(c))
 		}
 		if err := appendAuditEventTx(ctx, tx, actor, AuditPermissionsChanged, "server", strings.Join(detail, ";"), now); err != nil {
 			return SetupChoiceWrite{}, err
@@ -314,6 +356,10 @@ func chooseSetupTx(ctx context.Context, tx execer, actorID int64, choice schema.
 			return SetupChoiceWrite{}, err
 		}
 	}
+	if err := appendAuditEventTx(ctx, tx, actor, schema.AuditActionProfileChosen, "server",
+		profileChosenDetail(profile, "setup:"+string(choice), actor, now), now); err != nil {
+		return SetupChoiceWrite{}, err
+	}
 	if out.Document, err = permissionsDocumentTx(ctx, tx); err != nil {
 		return SetupChoiceWrite{}, err
 	}
@@ -321,9 +367,10 @@ func chooseSetupTx(ctx context.Context, tx execer, actorID int64, choice schema.
 }
 
 // setupChosenDetail is the setup_chosen audit detail:
-// choice=<c>;chosen_by=<actor>;chosen_at=<unix ms>;off=<cells>;on=<cells>;clamped=<cells>,
-// each list member.<permission> joined by "," and empty when there is none.
-func setupChosenDetail(choice schema.SetupChoice, actor string, at time.Time, off, on, clamped []schema.Permission) string {
+// choice=<c>;chosen_by=<actor>;chosen_at=<unix ms>;off=<cells>;on=<cells>;clamped=<cells>;profile=<p>;clamped_limits=<limits>,
+// each cell list member.<permission> joined by ",", the limits by name
+// joined by ",", and a list empty when there is none.
+func setupChosenDetail(choice schema.SetupChoice, actor string, at time.Time, w SetupChoiceWrite) string {
 	cells := func(perms []schema.Permission) string {
 		out := make([]string, 0, len(perms))
 		for _, p := range perms {
@@ -331,12 +378,18 @@ func setupChosenDetail(choice schema.SetupChoice, actor string, at time.Time, of
 		}
 		return strings.Join(out, ",")
 	}
+	limits := make([]string, 0, len(w.ClampedLimits))
+	for _, l := range w.ClampedLimits {
+		limits = append(limits, string(l))
+	}
 	return strings.Join([]string{
 		"choice=" + string(choice),
 		"chosen_by=" + actor,
 		"chosen_at=" + strconv.FormatInt(at.UnixMilli(), 10),
-		"off=" + cells(off),
-		"on=" + cells(on),
-		"clamped=" + cells(clamped),
+		"off=" + cells(w.TurnedOff),
+		"on=" + cells(w.TurnedOn),
+		"clamped=" + cells(w.Clamped),
+		"profile=" + string(w.Profile),
+		"clamped_limits=" + strings.Join(limits, ","),
 	}, ";")
 }
