@@ -683,10 +683,30 @@ func (r PutAgentManifestRequestV1) Validate() error {
 // or replaced. It embeds the full AgentManifestV1 as stored.
 type PutAgentManifestResponseV1 struct {
 	Manifest AgentManifestV1 `json:"manifest"`
+	// Suspended lists the grants of Manifest that the sponsor's ceiling
+	// suspends now; see GetAgentManifestResponseV1.Suspended, whose rules
+	// are this field's.
+	Suspended []SuspendedGrantV1 `json:"suspended,omitempty"`
 }
 
 // GetAgentManifestResponseV1 is the response body for reading one agent
 // principal's manifest (GET /v1/principals/{id}/manifest).
 type GetAgentManifestResponseV1 struct {
 	Manifest AgentManifestV1 `json:"manifest"`
+	// Suspended lists the grants of Manifest that the sponsor's ceiling
+	// suspends now, each with its reason (SuspendedGrantV1; Permissions V2
+	// B5, issue #3146, docs/design/permissions-v2/03-design.md §5.3 item 2).
+	// The manifest still lists a suspended grant; the agent cannot use it.
+	// Absent when none is suspended, and from a server that predates the
+	// ceiling. It is worked out when the answer is written: the manifest
+	// does not store it, and no request carries it.
+	//
+	// A reason is a fact about the sponsor: what they hold, which channels
+	// they are in and how they came to be there. So the list is for the two
+	// the design lists a suspended grant to, an owner and the agent's
+	// sponsor, who know those facts already. Any other reader of this
+	// answer gets the manifest alone, and so does the agent reading its own
+	// manifest: it is not shown its sponsor's standing, nor a membership's
+	// provenance (ChannelMemberV1.Via). Additive.
+	Suspended []SuspendedGrantV1 `json:"suspended,omitempty"`
 }
