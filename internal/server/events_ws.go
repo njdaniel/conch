@@ -733,7 +733,7 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 	}
 	// The bot profile admission check, after subscribing, as on the message
 	// sockets (issue #2925, server-chatbots.md §2.2(3)).
-	if s.botSocketRefused(w, r, caller.ID) {
+	if s.botSocketRefused(w, r, caller.ID, false) {
 		return
 	}
 	member, err := s.store.IsChannelMember(ctx, channel.ID, caller.ID)

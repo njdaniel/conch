@@ -299,7 +299,7 @@ export function VoiceOptions({
       {note === null ? null : <p role="status" className="hint">{note}</p>}
       {onKeySetup === undefined ? null : (
         <section id="voice-talk-key-options" className="voice-option-section" aria-labelledby="voice-talk-key-title">
-          <h3 id="voice-talk-key-title">Talk key</h3>
+          <h3 id="voice-talk-key-title" tabIndex={-1}>Talk key</h3>
           <p className="hint">{binding === undefined || binding === '' ? 'No talk key chosen.' : `Talk key: ${binding}.`}</p>
           <p role="status" className="hint talk-key-status">{talkStatus}</p>
           <button

@@ -230,7 +230,7 @@ func inviteCredentialIssuerTx(ctx context.Context, tx execer, creatorID int64) (
 // have joined it themselves), or when the invite's maker and the principal
 // whose credential made it (invites.credential_issuer) are both ordinary
 // managers of the channel now. It is operator_standing for no invite, an
-// invite whose credential is unrecorded (NULL: made before migration 79) or
+// invite whose credential is unrecorded (NULL: made before migration 80) or
 // was not its maker's (0), and every other landing.
 func landingViaTx(ctx context.Context, tx execer, channelID, inviteID int64) (schema.ChannelMembershipVia, error) {
 	standing := schema.ChannelMembershipViaOperatorStanding
@@ -267,7 +267,7 @@ func landingViaTx(ctx context.Context, tx execer, channelID, inviteID int64) (sc
 
 // membershipViaMigration is the schema version that adds the provenance
 // columns and backfills them (issue #3147).
-const membershipViaMigration = 79
+const membershipViaMigration = 80
 
 // auditMembershipViaBackfilled records the backfill's counts: actor system,
 // subject server, detail <via>=<count> for each value, space-separated.
@@ -289,7 +289,7 @@ var membershipViaStatements = []string{
 
 type memberKey struct{ channel, principal int64 }
 
-// backfillMembershipVia is migration 79's Go step. It decides each existing
+// backfillMembershipVia is migration 80's Go step. It decides each existing
 // row from what the database can show, and anything it cannot show stays at
 // the fail-closed default (operator_standing, manages_ordinary 0,
 // visibility_ordinary 0):

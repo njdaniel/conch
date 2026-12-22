@@ -306,6 +306,12 @@ type Server struct {
 	// point of a replay. Both are unexported and set by tests before serving.
 	replayPageSize int
 	replayHooks    wsReplayHooks
+	// botSweepInterval is how often a profiled bot's socket sweeps its
+	// channel (bot_ws.go); zero means defaultBotSweepInterval. botHooks lets
+	// a test act at chosen points of a bot stream. Both are set by tests
+	// before serving.
+	botSweepInterval time.Duration
+	botHooks         botStreamHooks
 	// beforeDecide, when a test sets it, runs between the decision handler's
 	// own membership and right checks and the deciding transaction, so a test
 	// can land a revoke in that gap (issue #453). Nil in conchd.

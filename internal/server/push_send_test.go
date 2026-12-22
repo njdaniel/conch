@@ -52,6 +52,8 @@ func TestNewMessagesReachPushThroughOneHelper(t *testing.T) {
 		// (issue #3036).
 		"Server.storeAndBroadcastMessage": true, "Server.storeScopedPost": true, "Server.postReply": true,
 		"grantedChannel.insertMessage": true, "Server.postReplyMCP": true,
+		// A server bot's reply, from REST and MCP alike (issue #2926).
+		"Server.postBotReply": true,
 	}
 	callers := map[string]int{}
 	dmCallers := 0

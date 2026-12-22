@@ -552,6 +552,7 @@ var reauthDecisions = map[string]reauthDecision{
 	"DELETE /v1/principals/{id}/avatar":                               {reauthNone, "reduce-only: removing a picture ends nobody (moderation §3.1)"},
 	"PUT /v1/channels/{id}/name":                                      {reauthNone, "a rename grants and ends nothing"},
 	"PUT /v1/channels/{id}/topic":                                     {reauthNone, "a topic grants and ends nothing"},
+	"PUT /v1/channels/{channel}/bot-policy":                           {reauthNone, "a channel's bot policy grants and ends no access: it says which bots a channel answers to, as a setting its managers keep"},
 	"POST /v1/principals/{id}/credentials":                            {reauthAlways, "creates a credential"},
 	"GET /v1/principals/{id}/credentials":                             {reauthNone, "a list"},
 	"POST /v1/credentials/{credential_id}/rotate":                     {reauthAlways, "creates a credential"},

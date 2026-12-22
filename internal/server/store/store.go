@@ -1563,7 +1563,13 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// agent is a bot before an operator writes its profile. The statements
 	// are in bot_profiles.go.
 	{name: "bot_profiles", stmts: botProfilesMigration},
-	// 79: membership provenance (Permissions V2 B5c, issue #3147, ADR-010
+	// 79: the profiled-bot read contract (issue #2926, ADR-023,
+	// server-chatbots.md §2.2, §2.4, §2.5): one reply and one run per (bot,
+	// trigger), channel bot policies and hosted opt-ins, membership epochs
+	// and the server-held bot cursors. Nothing is backfilled: a channel with
+	// no policy has its defaults. The statements are in bot_contract.go.
+	{name: "bot_contract", stmts: botContractMigration},
+	// 80: membership provenance (Permissions V2 B5c, issue #3147, ADR-010
 	// amendment of 2026-12-19, item 3): channel_members.via, how each
 	// membership was made, with manages_ordinary beside it and
 	// channels.visibility_ordinary, the two facts that keep standing from

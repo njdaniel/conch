@@ -55,6 +55,14 @@ type principalRead struct {
 }
 
 var principalReads = []principalRead{
+	// #2926: the bot read contract. A bot's own name and disabled state,
+	// for the mention rule and its standing; whether a whisper's recipients
+	// include another agent, which is never shown; and the authors of the
+	// context a bot is answered, each the author of a message the bot and
+	// the trigger's author can both see.
+	{"store/bot_contract.go", "botStandingTx", 1, readOwnOrInternal},
+	{"store/audience.go", "botInvokesTx", 1, readOwnOrInternal},
+	{"store/audience.go", "botContextAuthorsTx", 1, readGated},
 	// #1330: the admin door's target name, read only after the caller is
 	// found to hold the catalog permission (an operator's, or an AI
 	// administrator's grant), and at the run by the agent that asked.
@@ -226,7 +234,7 @@ var principalReads = []principalRead{
 	// #2674: migration 69 likewise asks only whether any principal exists.
 	{"store/setup_choice_migration.go", "freezePermissions", 1, readOwnOrInternal},
 	// #3147: whether a membership's actor is an ordinary manager of the
-	// channel, for the via a write records; and migration 79's backfill,
+	// channel, for the via a write records; and migration 80's backfill,
 	// which reads each principal's creation time and invite. Neither is
 	// served to anyone: via is shown only through the member list's gate.
 	{"store/membership_via.go", "ordinaryManagerTx", 1, readOwnOrInternal},

@@ -306,7 +306,7 @@ func TestMembershipViaByPath(t *testing.T) {
 			bay := f.create(f.op, "bay", schema.ChannelPrivate)
 			return bay, f.redeemWith(t, f.credentialCtx(f.op, f.op), f.op, "bay")
 		}, schema.ChannelMembershipViaInvite, false},
-		{"a link whose credential is unrecorded (made before migration 79)", func(t *testing.T, f *viaFixture) (Channel, Principal) {
+		{"a link whose credential is unrecorded (made before migration 80)", func(t *testing.T, f *viaFixture) (Channel, Principal) {
 			link := f.link(t, f.owner, "keep")
 			if _, err := f.s.db.Exec("UPDATE invites SET credential_issuer = NULL WHERE id = ?", link.Invite.ID); err != nil {
 				t.Fatal(err)
@@ -396,7 +396,7 @@ func (f *viaFixture) redeem(t *testing.T, maker Principal, landing ...string) Pr
 
 // TestMembershipViaEveryInsert is the source check of the acceptance
 // criteria: every INSERT INTO channel_members in the store names via, but
-// the two written before migration 79 adds the column (migration 8's
+// the two written before migration 80 adds the column (migration 8's
 // backfill and migration 40's default-channel step), and no store file
 // writes break_glass: the value appears only in the column's CHECK.
 func TestMembershipViaEveryInsert(t *testing.T) {
@@ -457,7 +457,7 @@ func TestMembershipViaColumnRefusesUnknown(t *testing.T) {
 	}
 }
 
-// TestMembershipViaBackfill runs migration 79 over a database holding each
+// TestMembershipViaBackfill runs migration 80 over a database holding each
 // case the backfill tells apart, the columns rewound away, and checks what
 // every row reads, the one audit row and that nothing else changed.
 func TestMembershipViaBackfill(t *testing.T) {
