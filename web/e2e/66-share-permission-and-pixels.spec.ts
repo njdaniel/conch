@@ -60,7 +60,7 @@ const settleWithin = 3000;
 // this long: at the fake screen's frame rate that is many frames missed.
 const stillFor = 1000;
 
-const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 const shareView = (page: Page) => page.getByRole('region', { name: 'Shared screen' });
 
 test.describe('@smoke screen share permission and pixels with LiveKit', () => {

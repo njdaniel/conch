@@ -24,7 +24,7 @@ import type { VoicePresence } from '../../schema/voice';
 import { SelfShareView, ShareCaptureWarning, ShareReadout, ShareView } from '../ShareView';
 import { StreamPreview } from '../StreamPreview';
 import { provisionalQuality, qualityLaterNote } from '../share';
-import { nameOf } from '../VoicePanel';
+import { nameOf, VoiceIconLabel } from '../VoicePanel';
 import type { Companion } from './useCompanion';
 import type { ShareSoundUi } from './useShareSound';
 import {
@@ -100,17 +100,20 @@ export function ShareSoundToggle({ sound }: { readonly sound: ShareSoundUi }) {
 export function ShareSoundMute({ sound }: { readonly sound: ShareSoundUi }) {
   const audio = sound.audio;
   if (!sound.live || audio?.state !== 'on') return null;
+  const label = shareSoundMuteLabel(audio.muted);
   return (
     <button
       type="button"
+      className="voice-icon"
+      aria-label={label}
       aria-pressed={audio.muted}
       disabled={sound.busy}
       onClick={() => {
         sound.mute(!audio.muted);
       }}
     >
-      <Glyph name="speaker" />
-      <span className="label">{shareSoundMuteLabel(audio.muted)}</span>
+      <Glyph name={audio.muted ? 'speakerOff' : 'speaker'} />
+      <VoiceIconLabel label={label} />
     </button>
   );
 }
@@ -248,17 +251,17 @@ export function ShareButton({ companion, joined, reason }: { readonly companion:
   const share = state.share;
   if (share.kind === 'stopping') {
     return (
-      <button type="button" className="sharing" disabled>
+      <button type="button" className="sharing voice-icon" aria-label="Stopping…" disabled>
         <Glyph name="screenStop" />
-        <span className="label">Stopping…</span>
+        <VoiceIconLabel label="Stopping…" />
       </button>
     );
   }
   if (share.kind !== 'idle') {
     return (
-      <button type="button" className="sharing" onClick={() => { client.stopShare(); }}>
+      <button type="button" className="sharing voice-icon" aria-label="Stop sharing" onClick={() => { client.stopShare(); }}>
         <Glyph name="screenStop" />
-        <span className="label">Stop sharing</span>
+        <VoiceIconLabel label="Stop sharing" />
       </button>
     );
   }
@@ -267,6 +270,8 @@ export function ShareButton({ companion, joined, reason }: { readonly companion:
   return (
     <button
       type="button"
+      className="voice-icon"
+      aria-label="Share screen"
       disabled={reason !== null || joined === null}
       aria-describedby={description}
       onClick={() => {
@@ -274,7 +279,7 @@ export function ShareButton({ companion, joined, reason }: { readonly companion:
       }}
     >
       <Glyph name="screen" />
-      <span className="label">Share screen</span>
+      <VoiceIconLabel label="Share screen" />
     </button>
   );
 }

@@ -209,7 +209,7 @@ describe('native Voice options disclosure (#2195)', () => {
     expect(document.activeElement).toBe(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
 
-    const last = screen.getByRole('radio', { name: 'Push to talk' });
+    const last = screen.getByRole('button', { name: 'Voice diagnostics' });
     last.focus();
     fireEvent.keyDown(last, { key: 'Tab' });
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Leave voice' }));
@@ -475,7 +475,7 @@ describe('NativeVoicePanel', () => {
     const fake = new Fake(running());
     const s = strip(fake, 'general');
     await frame(presence([1, '2026-01-01T00:00:00Z']));
-    expect(screen.getByText(/In voice/).textContent).toContain('in #general');
+    expect(screen.getByText(/Connected/).textContent).toContain('· #general');
     s.show('random');
     expect(screen.getByRole('button', { name: '#general' })).toBeTruthy();
     expect(fake.calls).toEqual([]);
@@ -641,16 +641,18 @@ describe('NativeVoicePanel', () => {
     const fake = new Fake({ ...running({ muted: true }), mutedByLock: true });
     strip(fake);
     await frame(presence([1, '2026-01-01T00:00:00Z']));
-    expect(screen.getByText(note)).toBeTruthy();
+    const bar = document.querySelector('.voice-bar');
+    if (bar === null) throw new Error('no voice bar');
+    expect(within(bar as HTMLElement).getByText(note)).toBeTruthy();
     // Unmuted (main drops the marker with the mute): the note is gone.
     fake.set(running({ muted: false }));
-    expect(screen.queryByText(note)).toBeNull();
+    expect(within(bar as HTMLElement).queryByText(note)).toBeNull();
     // A marker with no mute in force is not shown either.
     fake.set({ ...running({ muted: false }), mutedByLock: true });
-    expect(screen.queryByText(note)).toBeNull();
+    expect(within(bar as HTMLElement).queryByText(note)).toBeNull();
     // Left: gone.
     fake.set(idle);
-    expect(screen.queryByText(note)).toBeNull();
+    expect(within(bar as HTMLElement).queryByText(note)).toBeNull();
   });
 
   it('says why an unmute was refused while the screen is locked', async () => {
@@ -951,6 +953,7 @@ describe('NativeVoicePanel', () => {
       withCompanion(new Fake(running()), c.companion);
       await frame(presence([1, '2026-01-01T00:00:00Z']));
       expect(sources).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
       fireEvent.click(screen.getByRole('button', { name: 'Voice diagnostics' }));
       expect(screen.getByText('Call quality isn’t shown in the desktop app yet')).toBeTruthy();
       expect(await screen.findByText(/Your share .* Resolution 1280×720 · Limit cpu/)).toBeTruthy();
@@ -1163,6 +1166,17 @@ function activate(button: HTMLElement, code: 'Enter' | 'Space' = 'Enter') {
   fireEvent.click(button, { detail: 0 });
 }
 
+function openTalkKey(keyboard = true) {
+  const options = screen.getByRole('button', { name: 'Voice options' });
+  if (options.getAttribute('aria-expanded') !== 'true') {
+    if (keyboard) activate(options);
+    else fireEvent.click(options, { detail: 1 });
+  }
+  const setup = screen.getByRole('button', { name: /^(?:Set|Change) talk key$/ });
+  if (keyboard) activate(setup);
+  else fireEvent.click(setup, { detail: 1 });
+}
+
 function keySetupSource(fake: Fake, platform: 'linux' | 'win32') {
   const saveTalkBinding = vi.fn<NonNullable<NativeVoice['saveTalkBinding']>>().mockResolvedValue({ ok: true });
   const source: NativeVoice = { ...fake.nv,
@@ -1181,7 +1195,7 @@ it('keeps the active Linux Talk key label across a save and shows the new one af
   }
   render(<Panel />);
   expect(screen.getByText(/hold F9 to talk/)).toBeTruthy();
-  activate(screen.getByRole('button', { name: 'Talk key' }));
+  openTalkKey();
   const picker = await screen.findByRole('combobox', { name: 'Or pick one' });
   fireEvent.change(picker, { target: { value: 'F12' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -1202,7 +1216,7 @@ it.each(['linux', 'win32'] as const)('keeps letters in the composer during %s di
     <input aria-label="Chat message" />
     <NativeVoicePanel source={{ ...source, keyDevices }} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />
   </>);
-  activate(screen.getByRole('button', { name: 'Talk key' }));
+  openTalkKey();
   expect(screen.getByText('Reading what is available…')).toBeTruthy();
   const chat = screen.getByRole<HTMLInputElement>('textbox', { name: 'Chat message' });
   const clickChat = () => {
@@ -1257,7 +1271,7 @@ it.each(['linux', 'win32'] as const)('keeps focus on an outside input across %s 
   </>);
   const chat = screen.getByRole('textbox', { name: 'Chat message' });
   chat.focus();
-  fireEvent.click(screen.getByRole('button', { name: 'Talk key' }));
+  openTalkKey(false);
   expect(document.activeElement).toBe(chat);
   const picker = await screen.findByRole('combobox', { name: 'Or pick one' });
   expect(document.activeElement).toBe(chat);
@@ -1300,9 +1314,12 @@ describe.each(['talk', 'mute'] as const)('%s key setup focus (#2220)', (binding)
     const { source, saveTalkBinding } = keySetupSource(fake, platform);
     render(<NativeVoicePanel source={source} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />);
     const toggle = screen.getByRole('button', { name: 'Voice options' });
-    if (fromOptions) activate(toggle);
-    activate(screen.getByRole('button', { name: fromOptions ? `Set up ${binding} key` : 'Talk key' }));
-    const setup = screen.getByRole('region', { name: fromOptions && binding === 'mute' ? 'Mute key' : 'Talk key' });
+    if (!fromOptions) openTalkKey();
+    else {
+      activate(toggle);
+      activate(screen.getByRole('button', { name: binding === 'talk' ? /^(?:Set|Change) talk key$/ : 'Set up mute key' }));
+    }
+    const setup = screen.getByRole('region', { name: binding === 'mute' ? 'Mute key' : 'Talk key' });
     return { toggle, setup, saveTalkBinding, fake };
   }
 
@@ -1395,7 +1412,9 @@ describe.each(['talk', 'mute'] as const)('%s key setup focus (#2220)', (binding)
     const picker = await within(setup).findByRole<HTMLSelectElement>('combobox');
     fireEvent.change(picker, { target: { value: 'F13' } });
     activate(toggle);
-    activate(screen.getByRole('button', { name: `Set up ${binding} key` }));
+    const options = document.querySelector('#voice-options');
+    if (options === null) throw new Error('no Voice options');
+    activate(within(options as HTMLElement).getByRole('button', { name: binding === 'talk' ? /^(?:Set|Change) talk key$/ : 'Set up mute key' }));
     expect(document.activeElement).toBe(within(setup).getByRole('button', { name: `Set ${binding} key` }));
     expect(picker.value).toBe('F13');
   });
@@ -1441,10 +1460,10 @@ describe.each(['talk', 'mute'] as const)('%s key setup focus (#2220)', (binding)
   });
 
   if (binding === 'talk') {
-    it('restores the Talk key shortcut when it reappears', () => {
+    it('restores Voice options after closing Talk key setup opened from its section', () => {
       const { setup } = open(false);
       activate(within(setup).getByRole('button', { name: 'Close' }));
-      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Talk key' }));
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Voice options' }));
     });
   }
 });
@@ -1463,7 +1482,7 @@ it.each(['linux', 'win32'] as const)('keeps a successful %s save when the voice 
     </>;
   }
   const ui = render(<Dock open />);
-  activate(screen.getByRole('button', { name: 'Talk key' }));
+  openTalkKey();
   fireEvent.change(await screen.findByRole('combobox'), { target: { value: 'F12' } });
   activate(screen.getByRole('button', { name: 'Save' }));
   const chat = screen.getByRole('button', { name: 'Chat' });
@@ -1479,51 +1498,76 @@ it.each(['linux', 'win32'] as const)('keeps a successful %s save when the voice 
   expect(screen.getByText('mic on · hold F12 to talk')).toBeTruthy();
 });
 
-it('keeps the Talk key label in open mode when the helper loses the key', async () => {
+it('keeps the Talk key section in open mode and shows a lost key after switching', async () => {
   const lost = { ptt: 'lost', pttProblem: 'read_failed' } as const;
   const f = new Fake(running({ ...lost, talkMode: 'open' }));
   const source: NativeVoice = { ...f.nv, keyDevices: () => Promise.resolve({ ok: true, platform: 'win32', devices: [], disclosure: [] }) };
   render(<NativeVoicePanel source={source} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />);
-  expect(screen.getByRole('button', { name: 'Talk key' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Talk key' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
+  expect(screen.getByText('Open microphone needs no talk key.')).toBeTruthy();
   f.set(running({ ...lost, talkMode: 'push_to_talk', blocked: ['key_device_lost'] }));
   expect(await screen.findByRole('button', { name: talkKeyUnreadable.label })).toBeTruthy();
-  expect(screen.getByText(talkKeyUnreadable.text)).toBeTruthy();
+  expect(screen.getAllByText(talkKeyUnreadable.text).length).toBeGreaterThan(0);
 });
 
 // Push-to-talk that cannot work is never silent (issue #2632).
 describe('the talk key line', () => {
   const linuxSource = (f: Fake): NativeVoice => ({ ...f.nv, keyDevices: () => Promise.resolve({ ok: true, devices: [], disclosure: [] }) });
   const panel = (source: NativeVoice) => <NativeVoicePanel source={source} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />;
+  const bar = () => {
+    const element = document.querySelector('.voice-bar');
+    if (element === null) throw new Error('no voice bar');
+    return within(element as HTMLElement);
+  };
 
-  it('says push-to-talk is not set up on join, with a Set talk key button that opens the setup', async () => {
+  it('says push-to-talk is not set up on join, with a Set talk key button in Voice options', async () => {
     const f = new Fake(running({ ptt: 'not_configured', talkMode: 'push_to_talk' }));
     render(panel(linuxSource(f)));
-    expect(screen.getByText(talkKeyNotSetUp.text)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Talk key' })).toBeNull();
+    expect(bar().getByText(talkKeyNotSetUp.text, { exact: false })).toBeTruthy();
+    expect(bar().queryByRole('button', { name: 'Talk key' })).toBeNull();
+    fireEvent.click(bar().getByRole('button', { name: 'Talk key options' }));
     fireEvent.click(screen.getByRole('button', { name: talkKeyNotSetUp.label }));
     expect(await screen.findByRole('heading', { name: 'Talk key' })).toBeTruthy();
     // The setup is the fix: the line steps aside while it is open.
-    expect(screen.queryByText(talkKeyNotSetUp.text)).toBeNull();
+    expect(bar().queryByText(talkKeyNotSetUp.text)).toBeNull();
+  });
+
+  it('opens the Voice view and Voice options from a warning outside that view', async () => {
+    const f = new Fake(running({ ptt: 'not_configured', talkMode: 'push_to_talk' }));
+    function Dock() {
+      const [chat, setChat] = useState(true);
+      return (
+        <VoiceStrip.Provider value={chat ? () => { setChat(false); } : null}>
+          {panel(linuxSource(f))}
+        </VoiceStrip.Provider>
+      );
+    }
+    render(<Dock />);
+    fireEvent.click(bar().getByRole('button', { name: 'Talk key options' }));
+    expect(screen.getByRole('button', { name: 'Voice options' }).getAttribute('aria-expanded')).toBe('true');
+    expect(await screen.findByRole('button', { name: talkKeyNotSetUp.label })).toBeTruthy();
   });
 
   it('is said while muted too, when the status line says muted', () => {
     const f = new Fake(running({ ptt: 'not_configured', talkMode: 'push_to_talk', muted: true }));
     render(panel(linuxSource(f)));
     expect(screen.getByText('muted')).toBeTruthy();
-    expect(screen.getByText(talkKeyNotSetUp.text)).toBeTruthy();
+    expect(bar().getByText(talkKeyNotSetUp.text, { exact: false })).toBeTruthy();
   });
 
-  it('follows the helper live: unreadable says Fix, ready takes the line away', async () => {
+  it('follows the helper live: unreadable links to Fix, ready takes the bar line away', async () => {
     const f = new Fake(running({ ptt: 'ready', talkMode: 'push_to_talk' }));
     render(panel(linuxSource(f)));
-    expect(screen.queryByRole('button', { name: talkKeyUnreadable.label })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Talk key' })).toBeTruthy();
+    expect(bar().queryByRole('button', { name: talkKeyUnreadable.label })).toBeNull();
+    expect(bar().queryByRole('button', { name: 'Talk key' })).toBeNull();
     f.set(running({ ptt: 'unavailable', pttProblem: 'cannot_open', talkMode: 'push_to_talk' }));
-    expect(await screen.findByRole('button', { name: talkKeyUnreadable.label })).toBeTruthy();
-    expect(screen.getByText(talkKeyUnreadable.text)).toBeTruthy();
+    expect(await bar().findByText(talkKeyUnreadable.text, { exact: false })).toBeTruthy();
+    fireEvent.click(bar().getByRole('button', { name: 'Talk key options' }));
+    expect(screen.getByRole('button', { name: talkKeyUnreadable.label })).toBeTruthy();
     f.set(running({ ptt: 'ready', talkMode: 'push_to_talk' }));
-    await waitFor(() => { expect(screen.queryByText(talkKeyUnreadable.text)).toBeNull(); });
-    expect(screen.getByRole('button', { name: 'Talk key' })).toBeTruthy();
+    await waitFor(() => { expect(bar().queryByText(talkKeyUnreadable.text)).toBeNull(); });
+    expect(screen.getByRole('button', { name: 'Set talk key' })).toBeTruthy();
   });
 
   it('the line is a live region already in the page before the first warning, and the button says what it fixes', async () => {
@@ -1534,7 +1578,8 @@ describe('the talk key line', () => {
     expect(region?.textContent).toBe('');
     f.set(running({ ptt: 'unavailable', pttProblem: 'cannot_open', talkMode: 'push_to_talk' }));
     await waitFor(() => { expect(document.querySelector('.talk-key-status')).toBe(region); });
-    expect(region?.textContent).toBe(talkKeyUnreadable.text);
+    expect(region?.textContent).toContain(talkKeyUnreadable.text);
+    fireEvent.click(bar().getByRole('button', { name: 'Talk key options' }));
     const fix = screen.getByRole('button', { name: 'Fix push-to-talk key access' });
     expect(fix.textContent).toBe('Fix');
   });
@@ -1561,7 +1606,7 @@ it('keeps the active Windows binding label until a new helper generation, even w
   const onBound = vi.fn();
   const panel = (binding: string, channel = 'general') => <NativeVoicePanel source={source} binding={binding} onBound={onBound} signedIn channel={channel} viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />;
   const ui = render(panel('Left Ctrl'));
-  fireEvent.click(screen.getByRole('button', { name: 'Talk key' }));
+  openTalkKey(false);
   await screen.findByText('none chosen');
   fireEvent.change(screen.getByRole('combobox', { name: 'Or pick one' }), { target: { value: 'Mouse5' } });
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));

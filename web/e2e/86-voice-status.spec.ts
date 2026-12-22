@@ -13,7 +13,7 @@ import { enter, joinVoice, leaveVoice, type Someone } from './people';
 import { syntheticMicrophone } from './synthetic-mic';
 import { dockerAvailable, startVoiceWorld, type VoiceWorld } from './voice-world';
 
-const voice = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voice = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 const sizes = [
   ['desktop 1440×900', 1440, 900, true],
   ['desktop 1215×900', 1215, 900, true],
@@ -152,37 +152,23 @@ test.describe('the voice strip status', () => {
         // The open microphone says its own mode.
         await chooseMicrophone(strip, 'open', desktop ? 'click' : 'tap');
         await expect(phrase).toHaveText('Open mic: not sending');
-        // The talk key and sharing notes are behind the info button, which
-        // opens and closes them; the page's hold on the microphone is said in
-        // Voice options.
+        // The talk key and sharing notes are behind About talking in Voice
+        // options; the page's hold on the microphone is said there too.
         await chooseMicrophone(strip, 'push to talk', desktop ? 'click' : 'tap');
-        const about = strip.getByRole('button', { name: 'About talking and sharing' });
-        const helpLabel = about.getByText('About talking', { exact: true });
-        if (desktop) {
-          await expect(helpLabel).toBeVisible();
-          const buttonBox = await about.boundingBox();
-          const labelBox = await helpLabel.boundingBox();
-          if (buttonBox === null || labelBox === null) throw new Error('the help button and its label must have boxes');
-          expect(labelBox.x).toBeGreaterThanOrEqual(buttonBox.x);
-          expect(labelBox.x + labelBox.width).toBeLessThanOrEqual(buttonBox.x + buttonBox.width);
-        } else {
-          await expect(helpLabel).toBeHidden();
-          await expect(about.locator('.voice-help-icon')).toBeVisible();
-        }
-        await expect(about).toHaveAttribute('aria-expanded', 'false');
-        await expect(strip.locator('.share-line')).toHaveCount(0);
-        if (desktop) await about.click();
-        else await about.tap();
-        await expect(about).toHaveAttribute('aria-expanded', 'true');
-        await expect(strip.locator('.share-line')).toBeVisible();
+        await expect(strip.getByRole('button', { name: 'About talking and sharing' })).toHaveCount(0);
+        await expect(strip.locator('.voice-notes .share-line')).toHaveCount(0);
+        const options = strip.getByRole('button', { name: 'Voice options' });
+        await expect(options).toHaveClass(/voice-icon/);
+        await expect(options.locator('.voice-tooltip')).toHaveText('Voice options');
         // The talk key is named on a keyboard's screen, and not on a touch one (F18).
         if (desktop) await expect(strip.getByRole('button', { name: 'Hold to talk' })).toHaveAttribute('title', /^Talk key: /);
         else await expect(strip.getByRole('button', { name: 'Hold to talk' })).not.toHaveAttribute('title', /Talk key/);
         // Said with Voice options open, where it is visible.
-        const options = strip.getByRole('button', { name: 'Voice options' });
         if (desktop) await options.click();
         else await options.tap();
         await expect(page.locator('#voice-options')).toBeVisible();
+        await expect(page.locator('#voice-about-talking')).toBeVisible();
+        await expect(page.locator('#voice-options .share-line')).toBeVisible();
         await expect(page.locator('#voice-options').getByText('This page is using your microphone.')).toBeVisible();
       } finally {
         await p?.close();
@@ -345,9 +331,9 @@ test.describe('the voice strip status', () => {
     }
   });
 
-  // In a compact call the notes behind About talking and sharing show when it
-  // is open (aria-expanded true must mean they are there).
-  test('P2198 in a compact call, About talking and sharing shows its notes', async ({ browser }) => {
+  // In a compact call the notes behind About talking show when Voice options
+  // is open (aria-expanded true must mean the panel is there).
+  test('P2198 in a compact call, Voice options shows About talking and its notes', async ({ browser }) => {
     test.setTimeout(120_000);
     let a: Someone | undefined;
     let b: Someone | undefined;
@@ -362,12 +348,12 @@ test.describe('the voice strip status', () => {
       await expect(b.page.getByRole('region', { name: 'Shared screen' })).toContainText('alice · LIVE');
       await b.page.getByRole('region', { name: 'Video call' }).getByRole('button', { name: 'Compact', exact: true }).click();
       await expect(b.page.getByRole('region', { name: 'Video call' })).toHaveClass(/compact/);
-      const about = voice(b.page).getByRole('button', { name: 'About talking and sharing' });
+      const options = voice(b.page).getByRole('button', { name: 'Voice options' });
       await expect(voice(b.page).locator('.voice-notes .talk-key-note')).toHaveCount(0);
-      await about.click();
-      await expect(about).toHaveAttribute('aria-expanded', 'true');
-      await expect(voice(b.page).locator('.voice-notes .talk-key-note')).toBeVisible();
-      await expect(voice(b.page).locator('.voice-notes .share-line')).toBeVisible();
+      await options.click();
+      await expect(options).toHaveAttribute('aria-expanded', 'true');
+      await expect(voice(b.page).locator('#voice-about-talking .talk-key-note')).toBeVisible();
+      await expect(voice(b.page).locator('#voice-about-talking .share-line')).toBeVisible();
     } finally {
       await a?.close();
       await b?.close();
@@ -411,9 +397,9 @@ test.describe('the voice strip status', () => {
     }
   });
 
-  // Round 3: a phone's browser cannot share a screen, and has no talk key, so
-  // there is nothing for About talking and sharing to open: no button.
-  test('P2198 a touch phone that cannot share has no About talking and sharing, and names no key', async ({ browser }) => {
+  // Round 3: a phone's browser cannot share a screen and has no talk key; the
+  // strip has no stray About control, and Hold to talk names no key.
+  test('P2198 a touch phone that cannot share has no stray About control, and names no key', async ({ browser }) => {
     let p: Someone | undefined;
     try {
       p = await enter(browser, vw, vw.alice, {
