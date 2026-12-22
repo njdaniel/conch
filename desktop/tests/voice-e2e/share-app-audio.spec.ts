@@ -20,6 +20,9 @@ interface Shared {
   readonly desktop: Page;
   readonly watcher: Page;
   readonly samples: Samples;
+  // The virtual microphone, fed (silence until a tone is asked for) from before
+  // the helper joins until after it has gone.
+  readonly microphone: ReturnType<typeof startMicrophoneInput>;
 }
 
 const test = base.extend<{ shared: Shared }, { world: Awaited<ReturnType<typeof startServer>> }>({
@@ -32,6 +35,7 @@ const test = base.extend<{ shared: Shared }, { world: Awaited<ReturnType<typeof 
     let pattern: Browser | undefined;
     let app: ReturnType<typeof launchSharer> | undefined;
     let cdp: Browser | undefined;
+    let microphone: ReturnType<typeof startMicrophoneInput> | undefined;
     const userData = mkdtempSync('/tmp/conch-voice-app-audio-');
     let setupFailed = false;
     try {
@@ -54,6 +58,13 @@ const test = base.extend<{ shared: Shared }, { world: Awaited<ReturnType<typeof 
         await signIn(page, world.server.other);
         await showVoice(page);
       }, { timeout: 15_000 });
+      // A real microphone always delivers samples. The CI one is a PipeWire
+      // pipe-source on a FIFO that delivers none while nothing writes to it, and
+      // the helper linking its capture to it then, at join, has wedged the graph
+      // for that source: no frame until the helper left, so the Voice panel said
+      // "no microphone" for the whole test (#3193). push-to-talk.spec.ts feeds it
+      // from before any join and has never shown this; so does this file now.
+      microphone = startMicrophoneInput();
       await voiceStep('Join voice in the packaged desktop and wait for Share screen', async () => {
         await desktop.evaluate(keepConnections, true);
         await showVoice(desktop, activateDesktopControl);
@@ -63,7 +74,7 @@ const test = base.extend<{ shared: Shared }, { world: Awaited<ReturnType<typeof 
         await expect(voice(desktop).getByRole('button', { name: 'Share screen' }), 'the native voice join enables the Share screen button').toBeEnabled({ timeout: 20_000 });
       }, { timeout: 30_000 });
       pattern = await openPattern();
-      await use({ desktop, watcher: page, samples });
+      await use({ desktop, watcher: page, samples, microphone });
       if (info.status === 'passed') {
         const stop = voice(desktop).getByRole('button', { name: 'Stop sharing' });
         if (await stop.isVisible()) {
@@ -86,6 +97,7 @@ const test = base.extend<{ shared: Shared }, { world: Awaited<ReturnType<typeof 
           if (app !== undefined) await stopSharer(app, info, cdp);
         } finally {
           try {
+            microphone?.stop();
             await pattern?.close();
           } finally {
             rmSync(userData, { recursive: true, force: true });
@@ -141,10 +153,9 @@ async function startWatching({ desktop, watcher }: Shared): Promise<void> {
 // Both tests play two applications and send the call's tone back through the
 // sharer's speakers; `narrow` chooses application A first.
 async function twoApplications({ shared, info, narrow }: { shared: Shared; info: TestInfo; narrow: boolean }): Promise<void> {
-  const { desktop, watcher } = shared;
+  const { desktop, watcher, microphone } = shared;
   const application = startApplicationTone(applicationName, applicationHz);
   const otherApplication = startApplicationTone(otherApplicationName, otherApplicationHz);
-  const microphone = startMicrophoneInput();
   const speakers = monitorSpeakers();
   const micReady = voice(desktop).getByText('mic on · open mic', { exact: true });
   try {
@@ -198,7 +209,6 @@ async function twoApplications({ shared, info, narrow }: { shared: Shared; info:
     expect(Math.max(...windows.map(({ share }) => share.mic)), 'the returned call tone is absent from the application share (#1999)').toBeLessThan(0.01);
   } finally {
     speakers.stop();
-    microphone.stop();
     await Promise.all([application.stop(), otherApplication.stop()]);
     await watcher.keyboard.up('Space');
   }
