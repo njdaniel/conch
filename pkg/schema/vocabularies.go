@@ -13,7 +13,11 @@ import "regexp"
 // constants, its Valid() switch or its …Names() string disagree with the list
 // here, so a value added to Go and not here fails go test.
 var Vocabularies = map[string][]string{
-	"AccountNoticeKind": values(AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested, AccountNoticeKindPasswordResetWithRecoveryCode, AccountNoticeKindTwoFactorRemoved, AccountNoticeKindTwoFactorEnrolled),
+	"AccountNoticeKind": values(
+		AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested, AccountNoticeKindPasswordResetWithRecoveryCode,
+		AccountNoticeKindAgentPausedSponsorLost, AccountNoticeKindAgentGrantsOverCeiling, AccountNoticeKindAgentSponsorReassigned,
+		AccountNoticeKindTwoFactorRemoved, AccountNoticeKindTwoFactorEnrolled,
+	),
 	"ActivityKind": values(
 		ActivityKindRunStarted, ActivityKindCommandStarted, ActivityKindCommandFinished,
 		ActivityKindReplyPosted, ActivityKindApprovalRequested, ActivityKindApprovalResolved,
@@ -237,6 +241,19 @@ var Vocabularies = map[string][]string{
 	"MemberLinkRequestState": values(MemberLinkRequestPending, MemberLinkRequestApproved, MemberLinkRequestRefused,
 		MemberLinkRequestExpired, MemberLinkRequestClaimed),
 	"DirectoryScope": values(DirectoryScopeEveryone, DirectoryScopeSharedChannels),
+
+	// Agent sponsors and the grant ceiling (Permissions V2 B5, issue #3146):
+	// how a membership was made, and why a grant is suspended. Both closed
+	// and client-tolerant. break_glass is in the first from its first
+	// version (04-multi-community.md §7.1).
+	"ChannelMembershipVia": values(
+		ChannelMembershipViaInvite, ChannelMembershipViaSelfJoin, ChannelMembershipViaAdded,
+		ChannelMembershipViaOperatorStanding, ChannelMembershipViaBreakGlass,
+	),
+	"SuspendedGrantReason": values(
+		SuspendedGrantSponsorLacksPermission, SuspendedGrantSponsorNotMember,
+		SuspendedGrantSponsorMembershipByOperatorStanding,
+	),
 
 	// AI administrators (issue #1326, docs/design/ai-administrators.md §3.3
 	// to §3.6). AdminAction is in catalog order, the order of AdminActions.
