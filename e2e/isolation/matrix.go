@@ -770,6 +770,10 @@ func coreMatrixRows() []row {
 		operator("GET /v1/principals/{id}/manifest", "reads A's agent's manifest", aAgent, func(_ *world, s subject) probe {
 			return get("/v1/principals/" + id(s.id) + "/manifest")
 		}),
+		// Agent sponsors (issue #3148): only an owner moves one.
+		operator("PUT /v1/principals/{id}/sponsor", "moves A's agent's sponsor", aAgent, func(w *world, s subject) probe {
+			return put("/v1/principals/"+id(s.id)+"/sponsor", schema.PutAgentSponsorRequestV1{SponsorID: w.a.people[0].id})
+		}),
 		// Bot profiles (issue #2925): written and read by a holder of
 		// manage_members; the disclosure is for whoever shares a channel
 		// with the bot, so B is told what an unknown id is told.

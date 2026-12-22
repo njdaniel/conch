@@ -87,6 +87,9 @@ func (s *Server) routeTable() []route {
 		rt("GET /v1/principals/{id}/avatar", accessAuthenticated, s.avatarRoute(hf(s.handleGetAvatar))).policy(refuseAgentsAvatar, breakGlassRefused),
 		// Role and owner-mark administration (issue #790, ADR-010 §6).
 		rt("PUT /v1/principals/{id}/role", accessOwner, hf(s.handleSetRole)).policy(agentsRefusedByClass, breakGlassRefused),
+		// An agent's sponsor (issue #3148): only an owner moves it, and no
+		// agent reads or sets one, the door's dispatch included.
+		rt("PUT /v1/principals/{id}/sponsor", accessOwner, hf(s.handlePutAgentSponsor)).policy(refuseAgentsSponsor, breakGlassRefused),
 		rt("POST /v0/channels/{channel}/messages", accessAuthenticated, hf(s.handlePostMessage)).policy(agentsManifest, breakGlassRefused),
 		rt("GET /v0/channels/{channel}/messages", accessAuthenticated, hf(s.handleListMessages)).policy(agentsManifest, breakGlassRefused),
 		rt("POST /v1/channels/{channel}/messages", accessAuthenticated, hf(s.handlePostMessageV1)).policy(agentsManifest, breakGlassRefused),
@@ -576,6 +579,7 @@ var setupTOTPOnlyRoutes = map[string]bool{
 var recentAuthRoutes = map[string]reauthRule{
 	"POST /v0/principals":                                          reauthAlways,
 	"PUT /v1/principals/{id}/role":                                 reauthAlways,
+	"PUT /v1/principals/{id}/sponsor":                              reauthAlways,
 	"POST /v1/channels/{channel}/members":                          reauthOperators,
 	"PUT /v1/channels/{channel}/members/{principal_id}":            reauthOperators,
 	"PUT /v1/channels/{channel}/nets/{net}/members/{principal_id}": reauthAlways,

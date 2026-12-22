@@ -228,6 +228,8 @@ var routeAgentRefusals = map[string]agentRefusal{
 	"GET /v1/principals/{id}/avatar":    {"agents_no_avatar", "agents_no_avatar", "agents have no avatar: they cannot set, remove or fetch one"},
 	"PUT /v1/principals/{id}/avatar":    {"agents_no_avatar", "agents_no_avatar", "agents have no avatar: they cannot set, remove or fetch one"},
 	"DELETE /v1/principals/{id}/avatar": {"agents_no_avatar", "agents_no_avatar", "agents have no avatar: they cannot set, remove or fetch one"},
+	// An agent never reads or sets a sponsor (issue #3148).
+	"PUT /v1/principals/{id}/sponsor": {"forbidden", "agents_no_sponsor", "agents cannot read or set a sponsor"},
 	// The channel-manager class (every classManager route) refused agents
 	// itself before #3145; the table refuses them now, in the same place.
 	"PUT /v1/channels/{id}/name":                                                           {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
@@ -943,6 +945,9 @@ var routeExpectations = map[string]routeExpectation{
 	// Changing a role or the owner mark (issue #790): an empty body is a 400
 	// before the target is looked up.
 	"PUT /v1/principals/{id}/role": {classOwner, "/v1/principals/1/role", `{}`, 400},
+	// Moving an agent's sponsor (issue #3148): an empty body is a 400
+	// before the target is looked up.
+	"PUT /v1/principals/{id}/sponsor": {classOwner, "/v1/principals/1/sponsor", `{}`, 400},
 	// Revoking everything a principal issued to others (issue #1024): an
 	// unknown principal is a 404 for the owner.
 	"POST /v1/principals/{id}/issued/revoke-all": {classOwner, "/v1/principals/9999/issued/revoke-all", "", 404},

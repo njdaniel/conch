@@ -25,6 +25,11 @@ func TestDMMCPIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
+	// An agent acts only while an owner or operator sponsors it (issue
+	// #3148): the owner is the seeded agent's sponsor.
+	if _, _, _, err := st.BootstrapOperator(ctx, "root"); err != nil {
+		t.Fatal(err)
+	}
 	agent, err := st.CreatePrincipal(ctx, store.PrincipalAgent, "test-agent")
 	if err != nil {
 		t.Fatal(err)

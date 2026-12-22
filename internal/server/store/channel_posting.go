@@ -37,7 +37,13 @@ func (s *Store) CheckChannelPosting(ctx context.Context, channel Channel, author
 	return checkPostingStanding(ctx, s.db, channel.ID, channel.Posting, authorID, origin)
 }
 
+// channelPostingTx is the posting guard every channel write ends in. It
+// first refuses an agent that may not act now (agentMayActTx, issue #3148),
+// in the same transaction as the write.
 func channelPostingTx(ctx context.Context, tx execer, channelID, authorID int64, origin PostingOrigin) error {
+	if err := agentMayActTx(ctx, tx, authorID); err != nil {
+		return err
+	}
 	var mode schema.ChannelPosting
 	var archived sql.NullInt64
 	switch err := tx.QueryRowContext(ctx, "SELECT posting, archived_at FROM channels WHERE id = ?", channelID).Scan(&mode, &archived); {

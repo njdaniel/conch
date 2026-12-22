@@ -512,14 +512,18 @@ func (s *Store) BotSharesChannel(ctx context.Context, botID, viewerID int64) (bo
 // is a live member and its manifest grants read, in id order, with the
 // channel's bot policy (its defaults when none is stored, design §2.5),
 // always_on, and whether the channel's hosted opt-ins hold the bot with its
-// current provider_id.
+// current provider_id. A bot whose sponsor may not sponsor it now lists none
+// (AgentManifestForAct, issue #3148): its manifest grants nothing.
 func (s *Store) BotChannels(ctx context.Context, botID int64) ([]schema.BotChannelV1, error) {
-	m, err := s.AgentManifestByPrincipal(ctx, botID)
+	m, sponsorOK, err := s.AgentManifestForAct(ctx, botID)
 	if errors.Is(err, ErrNotFound) {
 		return []schema.BotChannelV1{}, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if !sponsorOK {
+		return []schema.BotChannelV1{}, nil
 	}
 	// An agent with no profile holds no opt-in: its provider is "".
 	profile, err := s.BotProfile(ctx, botID)

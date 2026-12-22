@@ -1582,6 +1582,12 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// backfilled: an absent row is the default, so an upgrade changes no
 	// answer.
 	{name: "permission_limits", stmts: permissionLimitsMigration},
+	// 82: agent sponsors (Permissions V2 B5d, issue #3148, ADR-010
+	// amendment of 2026-12-19 item 1): one sponsor per agent, the name an
+	// agent notice carries, and the backfill of every existing agent, which
+	// pauses and narrows nothing. The statements and the step are in
+	// sponsors.go.
+	{name: "agent_sponsors", stmts: agentSponsorsMigration, step: backfillAgentSponsors},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of
@@ -1643,6 +1649,9 @@ type Store struct {
 	// runsEnded, when set, is told which runs a committed transaction failed
 	// because their session ended (issue #405).
 	runsEnded func([]EndedRun)
+	// agentsPaused, when set, is told which agents a committed transaction
+	// paused because their sponsor was lost (issue #3148).
+	agentsPaused func([]int64)
 	// guestsEnded, when set, is told which guest visits a committed
 	// transaction ended (issue #705).
 	guestsEnded func([]EndedGuest)

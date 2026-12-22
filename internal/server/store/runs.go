@@ -311,9 +311,13 @@ func (s *Store) SetRunState(ctx context.Context, actor string, runID, credential
 			return ErrInvalidTransition
 		}
 		// Ending a run is how an agent cleans up, so a terminal state is
-		// allowed on an offline session; any other change is not.
+		// allowed on an offline session, and to an agent that may not act
+		// now (issue #3148: ending narrows); any other change is not.
 		if !schema.RunStateTerminal(to) {
 			if err := refuseOfflineSessionTx(ctx, tx, run.SessionID); err != nil {
+				return err
+			}
+			if err := agentMayActTx(ctx, tx, reader.PrincipalID); err != nil {
 				return err
 			}
 		}
@@ -386,6 +390,9 @@ func (s *Store) AppendRunActivity(ctx context.Context, runID, credentialID int64
 			return ErrInvalidTransition
 		}
 		if err := refuseOfflineSessionTx(ctx, tx, run.SessionID); err != nil {
+			return err
+		}
+		if err := agentMayActTx(ctx, tx, reader.PrincipalID); err != nil {
 			return err
 		}
 		held, err := countRunActivityTx(ctx, tx, run.ID)

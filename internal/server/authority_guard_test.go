@@ -212,6 +212,7 @@ var authorityAllowlist = []authorityAllowed{
 	{"store/roles.go", "reportPromotedOwners", kindRoleSQL, 1, whyRoleAdmin + ": the migration's report of owners"},
 	{"store/roles.go", "setRoleTx", kindRoleCompare, 11, whyRoleAdmin},
 	{"store/issued.go", "<package>", kindRoleSQL, 2, whyOwnerMark + ": the issuer and holder predicates (issuerNotOwnerSQL, holderNotOwnerSQL) shared by the issued list and the sweep; an owner's issues are never listed, an owner's credentials and hooks never swept (ADR-014 O13, the security review of #1024 NB-1); neither grants anything"},
+	{"store/sponsors.go", "<package>", kindRoleSQL, 1, "sponsor eligibility (sponsorEligibleSQL; Permissions V2 D-B5-4, ADR-010 amendment): who may answer for an agent is defined by the operator role itself, not by a configurable permission; it only narrows (an agent without an eligible sponsor holds nothing) and grants nothing"},
 	{"store/hide.go", "Store.ListPrincipals", kindRoleCompare, 1, whyFilter},
 	{"store/passwords.go", "recheckLoginTx", kindRoleCompare, 1, whySignIn + ": a login finishes only for the role it began under, so a promotion mid-login cannot skip the operator's second factor"},
 	{"store/operator_auth.go", "Store.BeginTOTPEnrollment", kindRoleHelper, 1, whySignIn},

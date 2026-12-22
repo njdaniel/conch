@@ -318,6 +318,12 @@ type Server struct {
 	// own membership and right checks and the deciding transaction, so a test
 	// can land a revoke in that gap (issue #453). Nil in conchd.
 	beforeDecide func()
+	// afterAgentGate, when a test sets it, runs after each read of an
+	// agent's manifest for an act (agentManifest) that found the sponsor
+	// eligible, before the act's write, so a test can lose the agent's
+	// sponsor, or disable the agent, in that gap (issue #3148, the security
+	// review's S1). Nil in conchd.
+	afterAgentGate func(principalID int64)
 	// afterPermissionsCommit, when a test sets it, runs after a write of
 	// the permissions document committed and before it is answered, so a
 	// test can cancel the request there. Nil in conchd.
@@ -490,6 +496,10 @@ func New(cfg Config, st *store.Store) *Server {
 	// revoke, a disable); the store reports each after its commit (issue
 	// #705), and what follows is the same whichever it was.
 	st.OnGuestsEnded(s.guestsEnded)
+	// A sponsor's disable, hide or demotion pauses its agents in the same
+	// transaction (issue #3148); the store reports them after the commit,
+	// and each is dropped as a disabled principal is.
+	st.OnAgentsPaused(s.agentsPaused)
 	// Decision-time authority (issue #2287): a decision on an approval that
 	// gates a catalog action needs that action's permission. The store's
 	// admin_actions gate resolves through it (issue #2672).

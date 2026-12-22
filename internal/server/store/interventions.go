@@ -214,6 +214,10 @@ func (s *Store) AckIntervention(ctx context.Context, actor string, id, credentia
 		if err != nil {
 			return err
 		}
+		// An agent that may not act now answers nothing (issue #3148).
+		if err := agentMayActTx(ctx, tx, reader.PrincipalID); err != nil {
+			return err
+		}
 		run, err := reportableRunTx(ctx, tx, iv.RunID, credentialID, reader)
 		switch {
 		case errors.Is(err, ErrRunNotFound):

@@ -217,6 +217,8 @@ func (s *Server) createRun(ctx context.Context, call sessionCall, sessionID int6
 		return schema.RunV1{}, callChannelArchived
 	case errors.Is(err, store.ErrChannelAnnouncementOnly):
 		return schema.RunV1{}, refuseWith(http.StatusForbidden, errChannelAnnouncementOnly)
+	case errors.Is(err, store.ErrAgentMayNotAct):
+		return schema.RunV1{}, refuseWith(http.StatusForbidden, s.agentActRefusal(ctx, err, call.caller.ID, call.subject, schema.CapabilityRunsManage, channel.ID))
 	case err != nil:
 		slog.ErrorContext(ctx, "runs: create failed", "principal", call.caller.ID, "error", err)
 		return schema.RunV1{}, callInternal
@@ -398,6 +400,8 @@ func (s *Server) setRunState(ctx context.Context, call sessionCall, run store.Ru
 		return schema.RunV1{}, refuse(http.StatusConflict, schema.ErrorCodeInvalidTransition, "the run cannot move from its current state to that one")
 	case errors.Is(err, store.ErrSessionOffline):
 		return schema.RunV1{}, callSessionOffline
+	case errors.Is(err, store.ErrAgentMayNotAct):
+		return schema.RunV1{}, refuseWith(http.StatusForbidden, s.agentActRefusal(ctx, err, call.caller.ID, call.subject, schema.CapabilityRunsManage, run.ChannelID))
 	case err != nil:
 		slog.ErrorContext(ctx, "runs: set state failed", "principal", call.caller.ID, "error", err)
 		return schema.RunV1{}, callInternal
@@ -467,6 +471,8 @@ func (s *Server) appendRunActivity(ctx context.Context, call sessionCall, run st
 		return schema.AgentActivityV1{}, callSessionOffline
 	case errors.Is(err, store.ErrInvalidTransition):
 		return schema.AgentActivityV1{}, refuse(http.StatusConflict, schema.ErrorCodeInvalidTransition, "the run has ended and takes no more activity")
+	case errors.Is(err, store.ErrAgentMayNotAct):
+		return schema.AgentActivityV1{}, refuseWith(http.StatusForbidden, s.agentActRefusal(ctx, err, call.caller.ID, call.subject, schema.CapabilityRunsManage, run.ChannelID))
 	case err != nil:
 		slog.ErrorContext(ctx, "runs: append activity failed", "principal", call.caller.ID, "error", err)
 		return schema.AgentActivityV1{}, callInternal

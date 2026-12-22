@@ -5075,6 +5075,32 @@
       ]
     }
   },
+  "PUT /v1/principals/{id}/sponsor": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or set a sponsor",
+      "denied": [
+        "PUT /v1/principals/{id}/sponsor capability=n/a target=none reason=agents_no_sponsor"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or set a sponsor",
+      "denied": [
+        "PUT /v1/principals/{id}/sponsor capability=n/a target=none reason=agents_no_sponsor"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "owner required",
+      "denied": [
+        "PUT /v1/principals/{id}/sponsor forbidden"
+      ]
+    }
+  },
   "PUT /v1/principals/{id}/voice-permission": {
     "agent_no_manifest": {
       "status": 403,

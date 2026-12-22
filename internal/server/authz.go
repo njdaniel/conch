@@ -106,12 +106,20 @@ func (s *Server) auditAgentDenial(ctx context.Context, principalID int64, subjec
 	}
 }
 
-// agentManifest loads the agent's manifest. It returns a denial reason when
-// there is none or the stored one is invalid, and an error only for a store
+// agentManifest loads the agent's manifest for an act of the agent. It
+// returns a denial reason when the agent's sponsor is not eligible now
+// (sponsor_ceiling, issue #3148: read with the manifest, whatever it grants
+// and whether or not the sponsor's loss paused the agent), when there is no
+// manifest, or when the stored one is invalid; and an error only for a store
 // failure (which callers must also treat as a denial).
 func (s *Server) agentManifest(ctx context.Context, principalID int64) (schema.AgentManifestV1, string, error) {
-	m, err := s.store.AgentManifestByPrincipal(ctx, principalID)
+	m, sponsorOK, err := s.store.AgentManifestForAct(ctx, principalID)
+	if s.afterAgentGate != nil && err == nil && sponsorOK {
+		s.afterAgentGate(principalID)
+	}
 	switch {
+	case err == nil && !sponsorOK:
+		return schema.AgentManifestV1{}, schema.AccessDeniedReasonSponsorCeiling, nil
 	case err == nil:
 		return m, "", nil
 	case errors.Is(err, store.ErrNotFound):
@@ -409,6 +417,10 @@ func (g *grantedChannel) insertMessage(ctx context.Context, body string, payload
 	if errors.Is(err, store.ErrChannelAnnouncementOnly) {
 		return store.Message{}, errAnnouncementRefused
 	}
+	if g.scope.s.agentActRefusal(ctx, err, g.scope.identity.principalID, g.scope.subject, schema.CapabilityMessagesPost, g.channel.ID) != nil {
+		// Refused in the insert's own transaction (issue #3148).
+		return store.Message{}, errAgentActRefused
+	}
 	if errors.Is(err, store.ErrChannelArchived) {
 		// The store's archived guard (issue #844): said by the same tools
 		// without reaching into the store themselves.
@@ -513,6 +525,10 @@ func (g *grantedChannel) createApproval(ctx context.Context, req schema.CreateAp
 	}
 	if errors.Is(err, store.ErrChannelAnnouncementOnly) {
 		return store.Approval{}, errAnnouncementRefused
+	}
+	if g.scope.s.agentActRefusal(ctx, err, g.scope.identity.principalID, g.scope.subject, schema.CapabilityApprovalsRequest, g.channel.ID) != nil {
+		// Refused in the approval's own transaction (issue #3148).
+		return store.Approval{}, errAgentActRefused
 	}
 	return a, err
 }

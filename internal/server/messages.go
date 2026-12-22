@@ -151,6 +151,11 @@ func (s *Server) storeAndBroadcastMessage(
 	}
 
 	stored, err := s.store.InsertMessageV1(ctx, channel.ID, authorID, body, payload, origin)
+	if s.writeAgentActRefusal(w, r, err, authorID, schema.CapabilityMessagesPost, channel.ID) {
+		// An agent that lost its sponsor, or was disabled, after the gate:
+		// the insert's own transaction refused it (issue #3148).
+		return store.Message{}, false
+	}
 	if errors.Is(err, store.ErrFileAttachment) {
 		// Nothing was stored, and the answer is the same whichever file was
 		// at fault (issue #23).
@@ -722,6 +727,9 @@ func (s *Server) scopedPostRefusal(ctx context.Context, err error, channelID, au
 		return errChannelArchived
 	case errors.Is(err, store.ErrUploadQuota):
 		return errUploadQuota
+	case errors.Is(err, store.ErrAgentMayNotAct):
+		// Refused in the insert's own transaction (issue #3148).
+		return s.agentActRefusal(ctx, err, authorID, agentSubject, schema.CapabilityMessagesPost, channelID)
 	default:
 		slog.ErrorContext(ctx, "messages: insert scoped failed", "error", err)
 		return errInternal

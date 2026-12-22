@@ -173,6 +173,8 @@ func (s *Server) createSession(ctx context.Context, call sessionCall, req schema
 		// A bot disabled between its gate and the insert (issue #2925): the
 		// store decided under the write lock, and stored nothing.
 		return schema.SessionV1{}, refuse(http.StatusForbidden, schema.ErrorCodeBotDisabled, "this bot is disabled")
+	case errors.Is(err, store.ErrAgentMayNotAct):
+		return schema.SessionV1{}, refuseWith(http.StatusForbidden, s.agentActRefusal(ctx, err, call.caller.ID, call.subject, schema.CapabilitySessionsManage, 0))
 	case err != nil:
 		slog.ErrorContext(ctx, "sessions: create failed", "principal", call.caller.ID, "error", err)
 		return schema.SessionV1{}, callInternal
@@ -210,6 +212,8 @@ func (s *Server) heartbeatSession(ctx context.Context, call sessionCall, id int6
 		return schema.SessionV1{}, callSessionMissing
 	case errors.Is(err, store.ErrTooManySessions):
 		return schema.SessionV1{}, callTooManySess
+	case errors.Is(err, store.ErrAgentMayNotAct):
+		return schema.SessionV1{}, refuseWith(http.StatusForbidden, s.agentActRefusal(ctx, err, call.caller.ID, call.subject, schema.CapabilitySessionsManage, 0))
 	case err != nil:
 		slog.ErrorContext(ctx, "sessions: heartbeat failed", "principal", call.caller.ID, "error", err)
 		return schema.SessionV1{}, callInternal

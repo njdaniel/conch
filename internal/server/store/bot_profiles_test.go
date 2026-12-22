@@ -571,6 +571,15 @@ func TestBotChannelsAndSharing(t *testing.T) {
 	if _, _, err := w.s.PutAgentManifest(ctx, "system", w.bot.ID, botManifestRequest(w.channel.ID, private.ID)); err != nil {
 		t.Fatal(err)
 	}
+	// No channel while nobody sponsors the bot (issue #3148): the seeded
+	// bot has no sponsor row. Once an owner sponsors it, its granted ones.
+	if got, err := w.s.BotChannels(ctx, w.bot.ID); err != nil || len(got) != 0 {
+		t.Fatalf("an unsponsored bot's channels = %+v, %v; want none", got, err)
+	}
+	owner := seedSponsorOwner(t, w.s)
+	if _, err := w.s.SetAgentSponsor(ctx, "system", 0, w.bot.ID, owner.ID); err != nil {
+		t.Fatal(err)
+	}
 	got, err := w.s.BotChannels(ctx, w.bot.ID)
 	if err != nil {
 		t.Fatal(err)

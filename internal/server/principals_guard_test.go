@@ -261,6 +261,16 @@ var principalReads = []principalRead{
 	{"store/restore.go", "Store.InvalidateRestored", 1, readOwnOrInternal},
 	{"store/roles.go", "Store.BootstrapOperatorWith", 1, readOwnOrInternal},
 	{"store/roles.go", "reportPromotedOwners", 1, readOperatorOrMaker},
+	// #3148: agent sponsors. Eligibility and the owner fallback decide a
+	// sponsor and serve no row; the backfill is the migration's; the pause
+	// lists a lost sponsor's agents and the owners to tell, from the
+	// owner-only and operator routes that change a principal.
+	{"store/sponsors.go", "sponsorEligibleTx", 1, readOwnOrInternal},
+	{"store/sponsors.go", "lowestEligibleOwnerTx", 1, readOwnOrInternal},
+	{"store/sponsors.go", "agentSponsorEligibleTx", 1, readOwnOrInternal},
+	{"store/sponsors.go", "backfillAgentSponsors", 1, readOwnOrInternal},
+	{"store/sponsors.go", "pauseAgentsOfLostSponsorTx", 2, readOperatorOrMaker},
+	{"store/sponsors.go", "agentMayActTx", 1, readOwnOrInternal},
 	{"store/runs.go", "principalUsableInChannelTx", 1, readGated},
 	{"store/sessions.go", "Store.CreateSession", 1, readOwnOrInternal},
 	{"store/sessions.go", "Store.ListChannelSessions", 1, readGated},

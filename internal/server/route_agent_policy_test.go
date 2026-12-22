@@ -119,6 +119,7 @@ var agentDenialFiles = map[string]string{
 	"reports.go":            "problem reports are for people (agents_no_reports)",
 	"route_agent_policy.go": "the table's refusal (refuseAgentCaller)",
 	"runs.go":               "the runs gate",
+	"sponsors.go":           "an act its own write transaction refused (agentActRefusal: sponsor_ceiling, agent_disabled; issue #3148)",
 	"voice.go":              "voice, before B4 (agents_no_voice)",
 	"voice_occupancy.go":    "voice occupancy, before B4 (agents_no_voice)",
 	"voice_preferences.go":  "voice preferences, before B4 (agents_no_voice)",
