@@ -459,10 +459,14 @@ mod tests {
         table.add(5, 94, "Other", "WEBRTC VoiceEngine");
         table.remove(10);
         table.add(13, 103, "Player", "Replacement");
+        // The count is three before the removal and the replacement are seen too (a report
+        // also follows the calls' arrival), so the wait is for the replacement's capture.
+        let seen = table.clone();
         until_report(&mut running, "the replacement stream", |reported| {
-            reported.report == Report::Sources(3)
+            reported.report == Report::Sources(3) && seen.opened().contains(&103)
         });
         assert_eq!(table.opened(), [100, 101, 102, 103], "no call, no Conch");
+        assert_eq!(running.counters.open.load(Ordering::SeqCst), 3);
 
         running.engine.stop();
         until_report(&mut running, "closed", |reported| {

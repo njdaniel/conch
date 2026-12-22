@@ -248,4 +248,19 @@ describe('the application remembered for the profile (#2557, #3184)', () => {
     expect(r.prefs.forgets).toBe(0);
     expect(r.prefs.app).toBe('mpv');
   });
+
+  it('an application whose name folds to no key is not remembered, and forgets nothing either', async () => {
+    const r = rig({ app: 'mpv' });
+    await picked(r);
+    r.put.push(application());
+    await r.sound?.start(DOC);
+    helperSays(r, 'app', ['mpv', '♪ ♪'], 'mpv');
+    // Already narrowed: the same scope needs no new consent.
+    expect(await r.sound?.source({ kind: 'app', name: '♪ ♪' }, DOC)).toEqual({ ok: true });
+    expect(r.sup.targets.at(-1)).toEqual({ kind: 'app', name: '♪ ♪' });
+    // Only the choice of all apps forgets; a name with no letter or digit has no key to keep.
+    expect(r.prefs.apps).toEqual([]);
+    expect(r.prefs.forgets).toBe(0);
+    expect(r.prefs.app).toBe('mpv');
+  });
 });

@@ -310,7 +310,8 @@ export class ShareSound {
     this.#capture = share === null || share.document !== document ? null : { companion: share.id, document };
     // The remembered application narrows the share from its start, in the
     // application scope that the first consent names. Its key is the name the
-    // helper keeps while the application is not playing, and follows when it is.
+    // helper keeps while the application is not playing, and follows when it is
+    // (the strip shows it then as the app chosen last time, never the key).
     const remembered = this.#deps.rememberedApp?.() ?? null;
     this.#target = remembered === null ? { kind: 'system' } : { kind: 'app', name: remembered };
     // A new pick is learned afresh by presence.
@@ -485,11 +486,16 @@ export class ShareSound {
     const result = await run.catch(() => ({ ok: false, error: 'failed' }) as const);
     // An application the person chose, and the helper took, is remembered
     // for the profile by its key (#2557); all apps again forgets it (#3184), so
-    // the next share starts from the default.
+    // the next share starts from the default. Only the choice of all apps
+    // forgets: an application whose name folds to no key (no letter or digit)
+    // is not remembered, and leaves the remembered one as it was.
     if (result.ok) {
-      const key = target.kind === 'app' ? shareAudioAppKey(target.name) : null;
-      if (key !== null) await this.#deps.rememberApp?.(key).catch(() => false);
-      else await this.#deps.forgetApp?.().catch(() => false);
+      if (target.kind === 'system') {
+        await this.#deps.forgetApp?.().catch(() => false);
+      } else {
+        const key = shareAudioAppKey(target.name);
+        if (key !== null) await this.#deps.rememberApp?.(key).catch(() => false);
+      }
     }
     return result;
   }

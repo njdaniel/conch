@@ -1125,6 +1125,18 @@ describe('what the share’s sound is, and the chooser', () => {
     expect(calls).toEqual([]);
   });
 
+  it('before the remembered app plays, says it is the app chosen last time, never its key, and keeps Change (#3184)', () => {
+    const { sound, calls } = sourceUi({ ...on, sources: 0, selection: 'app', app: 'mozillafirefox', apps: ['mpv'] });
+    withSound(sharingState(), sound);
+    expect(screen.getByText('Sound: the app you chose last time (not playing yet)')).toBeTruthy();
+    expect(screen.queryByText(/mozillafirefox/)).toBeNull();
+    expect(chooser()).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }));
+    expect(choices()).toEqual(['All apps (except the call)', 'mpv']);
+    fireEvent.click(screen.getByRole('button', { name: 'All apps (except the call)' }));
+    expect(calls).toEqual(['source system']);
+  });
+
   it('a choice from Change asks for it once and closes the chooser; the one in force asks nothing', () => {
     const { sound, calls } = sourceUi({ ...on, sources: 1, selection: 'app', app: 'Firefox', apps: ['Firefox', 'mpv'] });
     withSound(sharingState(), sound);
@@ -1152,7 +1164,7 @@ describe('what the share’s sound is, and the chooser', () => {
     expect(calls).toEqual([]);
   });
 
-  it('Whole computer keeps its place when an app stops playing (#2561)', () => {
+  it('All apps keeps its place when an app stops playing (#2561)', () => {
     const { sound } = sourceUi({ ...on, sources: 0, selection: 'no_match', apps: ['Firefox', 'Jellyfin Media Player', 'mpv'] });
     const { rerender } = withSound(sharingState(), sound);
     const whole = (): HTMLElement => screen.getByRole('button', { name: 'All apps (except the call)' });
@@ -1171,7 +1183,7 @@ describe('what the share’s sound is, and the chooser', () => {
     expect(whole().previousElementSibling).toBeNull();
   });
 
-  it('with more than one app playing and none decided says no sound is shared, offers each app and the whole computer as buttons, and chooses nothing itself', () => {
+  it('with more than one app playing and none decided says no sound is shared, offers each app and all apps as buttons, and chooses nothing itself', () => {
     const { sound, calls } = sourceUi({ ...on, sources: 0, selection: 'no_match', apps: ['Firefox', 'Jellyfin Media Player'] });
     withSound(sharingState(), sound);
     expect(screen.getByText(/No sound is shared yet\. Choose/)).toBeTruthy();

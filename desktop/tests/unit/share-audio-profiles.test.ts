@@ -181,6 +181,29 @@ describe('through the profiles service', () => {
     expect(s.svc.shareSoundApp()).toBe('mpv');
     expect(JSON.stringify(s.svc.view())).not.toMatch(/shareAudioApp|mpv|firefox/);
   });
+
+  it('forgets the remembered application of the profile in force only, and none without one (#3184)', async () => {
+    const s = await service(file({ shareAudioApp: 'mpv' }, null));
+    // No profile is active until one is switched to.
+    expect(await s.svc.clearShareSoundApp()).toBe(false);
+    expect(s.store.shareSoundApp(ID_B)).toBe('mpv');
+    expect(await s.svc.switchTo(ID_B)).toBe(true);
+    expect(await s.svc.clearShareSoundApp()).toBe(true);
+    expect(s.svc.shareSoundApp()).toBeNull();
+  });
+
+  it('a switch that overtakes the forgetting writes nothing for either profile (#3184)', async () => {
+    const s = await service(file({ shareAudioApp: 'mpv' }));
+    await s.svc.switchTo(ID_B);
+    const writes = s.files.writes;
+    const clear = s.svc.clearShareSoundApp();
+    void s.svc.switchTo(ID_A);
+    expect(await clear).toBe(false);
+    // The old profile keeps its application; the new one was not written for either.
+    expect(s.store.shareSoundApp(ID_B)).toBe('mpv');
+    expect(s.store.shareSoundApp(ID_A)).toBeNull();
+    expect(s.files.writes).toBe(writes);
+  });
 });
 
 describe('the remembered application (#2557, Nick 2026-12-06)', () => {

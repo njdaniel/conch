@@ -330,6 +330,18 @@ describe('what the share’s sound is (issue #2557)', () => {
     expect(shareSoundSelectionWords({ ...on, sources: 0, selection: 'system', apps: [] })).toBe('Sound: none yet. An app that starts playing sound is shared (all apps except the call).');
   });
 
+  it('never shows the remembered key: until the remembered app plays it is "the app you chose last time" (#3184)', () => {
+    // The helper names the remembered application by its folded key until it plays.
+    expect(shareSoundSelectionWords({ ...on, sources: 0, selection: 'app', app: 'mozillafirefox', apps: [] })).toBe('Sound: the app you chose last time (not playing yet)');
+    expect(shareSoundSelectionWords({ ...on, sources: 0, selection: 'app', app: 'mozillafirefox', apps: ['mpv'] })).toBe('Sound: the app you chose last time (not playing yet)');
+    expect(shareSoundSelectionWords({ ...on, sources: 0, selection: 'app', app: 'mozillafirefox', apps: [] })).not.toContain('mozillafirefox');
+    // Once it plays it is named by its own display name, even one that is key-shaped.
+    expect(shareSoundSelectionWords({ ...on, selection: 'app', app: 'Mozilla Firefox', apps: ['Mozilla Firefox'] })).toBe('Sound: Mozilla Firefox');
+    expect(shareSoundSelectionWords({ ...on, selection: 'app', app: 'mpv', apps: ['mpv'] })).toBe('Sound: mpv');
+    // A display name that is not a key is shown as it is, playing or not.
+    expect(shareSoundSelectionWords({ ...on, sources: 0, selection: 'app', app: 'Mozilla Firefox', apps: [] })).toBe('Sound: Mozilla Firefox');
+  });
+
   it('says "none yet" with no app playing and warns an app may be taken; otherwise asks for a choice', () => {
     expect(shareSoundSelectionWords({ ...on, sources: 0, selection: 'no_match', apps: ['Firefox', 'mpv'] })).toBe("No sound is shared yet. Choose which app's sound to share.");
     expect(shareSoundSelectionWords({ ...on, sources: 0, selection: 'no_match', apps: ['mpv'] })).toBe("No sound is shared yet. Choose which app's sound to share.");
