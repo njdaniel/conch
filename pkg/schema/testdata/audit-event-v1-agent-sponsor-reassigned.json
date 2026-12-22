@@ -1,0 +1,9 @@
+{
+  "schema": "conch.audit_event.v1",
+  "id": 51,
+  "actor": "principal:1",
+  "action": "agent_sponsor_reassigned",
+  "subject": "principal:9",
+  "detail": "from=principal:2 to=principal:5",
+  "created_at": "2026-12-19T11:10:00.000Z"
+}
