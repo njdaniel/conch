@@ -801,9 +801,29 @@ func runNotices(ctx context.Context, args []string, stdout io.Writer) error {
 			line = fmt.Sprintf("%d your password was reset with a recovery code at %s (conch notices dismiss %d)",
 				n.ID, formatTimestamp(n.At), n.ID)
 		}
+		if n.Kind == schema.AccountNoticeKindOperatorJoinedByStanding {
+			line = fmt.Sprintf("%d %s (conch notices dismiss %d)", n.ID, standingNoticeLine(n), n.ID)
+		}
 		if _, err := fmt.Fprintln(stdout, line); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// standingNoticeLine is the words for a membership of a private channel
+// written on operator standing (issue #3158): who made it, whom it added (the
+// same person for a self-add), the channel, when, and the issuer of the
+// credential it was made with when someone else issued it. Every name is
+// the server's, so each goes through safeLine.
+func standingNoticeLine(n schema.AccountNoticeV1) string {
+	what := fmt.Sprintf("%s joined #%s", safeLine(n.ByName), safeLine(n.ChannelName))
+	if n.MemberName != "" && n.MemberName != n.ByName {
+		what = fmt.Sprintf("%s added %s to #%s", safeLine(n.ByName), safeLine(n.MemberName), safeLine(n.ChannelName))
+	}
+	line := fmt.Sprintf("%s using operator standing, at %s", what, formatTimestamp(n.At))
+	if n.IssuerName != "" {
+		line += fmt.Sprintf(", with a credential %s issued", safeLine(n.IssuerName))
+	}
+	return line
 }
