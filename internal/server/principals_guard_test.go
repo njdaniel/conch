@@ -233,6 +233,12 @@ var principalReads = []principalRead{
 	{"store/camera_default.go", "pinCameraOff", 1, readOwnOrInternal},
 	// #2674: migration 69 likewise asks only whether any principal exists.
 	{"store/setup_choice_migration.go", "freezePermissions", 1, readOwnOrInternal},
+	// #3147: whether a membership's actor is an ordinary manager of the
+	// channel, for the via a write records; and migration 80's backfill,
+	// which reads each principal's creation time and invite. Neither is
+	// served to anyone: via is shown only through the member list's gate.
+	{"store/membership_via.go", "ordinaryManagerTx", 1, readOwnOrInternal},
+	{"store/membership_via.go", "backfillMembershipVia", 1, readOwnOrInternal},
 	{"store/passwords.go", "Store.PasswordSubject", 1, readOwnOrInternal},
 	{"store/passwords.go", "bumpAuthGenerationTx", 1, readOwnOrInternal},
 	{"store/passwords.go", "callerCredentialTx", 1, readOwnOrInternal},

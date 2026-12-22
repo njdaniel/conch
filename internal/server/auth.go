@@ -163,8 +163,11 @@ type credentialIDKey struct{}
 // withCredentialID returns ctx carrying the id of the credential the request
 // authenticated with, so later code can re-check that one credential without
 // a second token lookup. The token itself is never stored in the context.
+// The store is given the same id (store.WithActingCredential), so a
+// membership write judges an add made with a credential someone else issued
+// as the issuer's as well (issue #3147).
 func withCredentialID(ctx context.Context, id int64) context.Context {
-	return context.WithValue(ctx, credentialIDKey{}, id)
+	return context.WithValue(store.WithActingCredential(ctx, id), credentialIDKey{}, id)
 }
 
 // credentialIDFrom returns the authenticating credential's id. It reports

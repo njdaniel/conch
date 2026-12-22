@@ -650,12 +650,18 @@ func (s *Store) ClaimMemberLinkRequest(ctx context.Context, actor string, reques
 		}
 
 		expires := now.Add(time.Duration(r.expiresIn) * time.Second).UnixMilli()
+		// Whose credential claimed it, so its landings are judged by that
+		// principal too (issue #3147, landingViaTx).
+		issuer, err := inviteCredentialIssuerTx(ctx, tx, requesterID)
+		if err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
 			`INSERT INTO invites (kind, code_hash, created_by, created_at, expires_at, max_uses, voice, may_invite,
-			   credential_lifetime_ms, join_as, link, approved_by, request_id)
-			 VALUES ('open', ?, ?, ?, ?, ?, 0, 0, ?, 'account', 'member', ?, ?)`,
+			   credential_lifetime_ms, join_as, link, approved_by, request_id, credential_issuer)
+			 VALUES ('open', ?, ?, ?, ?, ?, 0, 0, ?, 'account', 'member', ?, ?, ?)`,
 			HashInviteCode(code), requesterID, now.UnixMilli(), expires, r.maxUses,
-			schema.DefaultInviteCredentialLifetimeSeconds*1000, approver, r.id)
+			schema.DefaultInviteCredentialLifetimeSeconds*1000, approver, r.id, issuer)
 		if err != nil {
 			return fmt.Errorf("store: claim member link request: insert link: %w", err)
 		}

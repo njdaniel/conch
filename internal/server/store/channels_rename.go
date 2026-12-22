@@ -59,7 +59,8 @@ func insertChannelTx(ctx context.Context, tx execer, name string, now time.Time)
 	if err != nil {
 		return 0, fmt.Errorf("store: create channel %q: %w", name, err)
 	}
-	res, err := tx.ExecContext(ctx, "INSERT INTO channels (name, name_key, name_skel, created_at) VALUES (?, ?, ?, ?)",
+	// A channel's visibility at creation is its own (issue #3147).
+	res, err := tx.ExecContext(ctx, "INSERT INTO channels (name, name_key, name_skel, created_at, visibility_ordinary) VALUES (?, ?, ?, ?, 1)",
 		name, keys.Folded, keys.Skeletal, now.UnixMilli())
 	if isUniqueConstraintErr(err) {
 		// The exact name is held by a channel whose stored keys differ from
