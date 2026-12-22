@@ -77,6 +77,18 @@ are listed only to their members in that directory. A channel manager or someone
 with `manage_channels` adds people to a private channel. Reading messages and files and joining voice still need membership,
 including for operators. Members can create public and private channels by default.
 
+An add to a private channel that rests on `manage_channels` rather than on the
+channel's own manager is announced. That covers an operator or owner adding
+themselves or someone else, and an AI administrator's `add_channel_member`.
+Each of the channel's managers gets an account notice naming who was added,
+by whom and when. When nobody else manages the channel, every owner gets it.
+If the add was made with a credential another person issued, the notice names
+them too. The audit log records the add as `channel_joined_by_operator_standing`.
+Adds by the channel's own manager, and joins of public channels, are not
+announced. The web client shows the notice in Settings, and `conch notices`
+lists it. Nothing about the add itself changes: the new member's right to decide
+approvals and manage the channel is what it was before.
+
 The member directory lists the community's members and agents. Owners can narrow
 what members see through `see_member_directory`. See
 [hiding members](deploy.md#hiding-members-from-each-other) for its limits.

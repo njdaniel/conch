@@ -12,7 +12,9 @@
 // server; the notice stays until it succeeds. It carries the name of whoever
 // made the link and nothing about anyone else. The text is the page's own,
 // the name is shown as text (never as markup).
-// Recovery requests also leave an account notice for eligible operators.
+// Recovery requests also leave an account notice for eligible operators, and
+// a membership of a private channel written on operator standing leaves one
+// for the channel's managers (issue #3158).
 import { useCallback, useEffect, useId, useState } from 'react';
 import * as api from './api';
 import { dateTimeOf } from './time';
@@ -38,8 +40,27 @@ export function noticeText(notice: AccountNoticeV1): string {
   if (notice.kind === 'two_factor_removed') {
     return `Two-factor was turned off for your account at ${dateTimeOf(notice.at)}. Your other sign-ins ended. If that was not you, tell the server's operator, and change your password.`;
   }
+  if (notice.kind === 'operator_joined_by_standing') return standingNoticeText(notice);
   if (notice.kind === 'recovery_requested') return 'A member requested password help. Open Recovery requests in server administration.';
   return `Notice: ${notice.kind}`;
+}
+
+// standingNoticeText is the sentence for a membership of a private channel
+// written on operator standing (issue #3158): who made it, whom it added
+// (the same person for a self-add), the channel, and the issuer of the
+// credential it was made with when someone else issued it. The reader is one
+// of the channel's managers, or an owner when it has none.
+function standingNoticeText(notice: AccountNoticeV1): string {
+  const by = notice.by_name === '' ? 'Someone' : notice.by_name;
+  const channel = notice.channel_name === undefined || notice.channel_name === '' ? 'a private channel' : `#${notice.channel_name}`;
+  const member = notice.member_name ?? '';
+  const what = member === '' || member === notice.by_name
+    ? `${by} joined ${channel} using operator standing`
+    : `${by} added ${member} to ${channel} using operator standing`;
+  const issuer = notice.issuer_name === undefined || notice.issuer_name === ''
+    ? ''
+    : ` The request used a credential ${notice.issuer_name} issued.`;
+  return `${what}, at ${dateTimeOf(notice.at)}.${issuer} You are told because you manage the channel, or because it has no other manager.`;
 }
 
 export interface AccountNoticesState {

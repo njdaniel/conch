@@ -84,14 +84,39 @@ const (
 	// password; ADR-012 amendment "Operators sign in like members", item
 	// 3), which ended every other sign-in. ByName is empty. Additive.
 	AccountNoticeKindTwoFactorEnrolled AccountNoticeKind = "two_factor_enrolled"
+
+	// AccountNoticeKindOperatorJoinedByStanding (Permissions V2 B6c, issue
+	// #3158; ADR-014 amendment of 2026-12-19, B6-G;
+	// docs/design/permissions-v2/03-design.md §3.7) tells a manager of a
+	// private channel that a membership of it was written on operator
+	// standing (manage_channels), not by the channel's own manager: an
+	// operator, an owner or a granted agent (the AI-admin door) added
+	// themselves or someone else. ByName is whoever made the add,
+	// MemberName who was added (the same name for a self-add), ChannelName
+	// the channel, and IssuerName, when present, the principal who issued
+	// the credential the add was made with (an act-as credential). It goes
+	// to every enabled manager of the channel other than the actor and the
+	// person added; a channel with none sends it to every enabled owner
+	// other than the actor. The audit log records the same add under
+	// AuditActionChannelJoinedByOperatorStanding. Additive.
+	AccountNoticeKindOperatorJoinedByStanding AccountNoticeKind = "operator_joined_by_standing"
 )
+
+// AuditActionChannelJoinedByOperatorStanding (issue #3158) records a
+// membership of a private channel written on operator standing, beside the
+// add's own member_added row, so a permission audit view can filter it:
+// actor the principal who made the add, subject the channel
+// (channel:<id>), detail "principal=<added id> standing=operator_standing",
+// then " issuer=<id>" when the add was made with a credential another
+// principal issued (0 when that issuer is not on record).
+const AuditActionChannelJoinedByOperatorStanding = "channel_joined_by_operator_standing"
 
 // Valid reports whether k is a recognized kind.
 func (k AccountNoticeKind) Valid() bool {
 	switch k {
 	case AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested, AccountNoticeKindPasswordResetWithRecoveryCode,
 		AccountNoticeKindAgentPausedSponsorLost, AccountNoticeKindAgentGrantsOverCeiling, AccountNoticeKindAgentSponsorReassigned,
-		AccountNoticeKindTwoFactorRemoved, AccountNoticeKindTwoFactorEnrolled:
+		AccountNoticeKindTwoFactorRemoved, AccountNoticeKindTwoFactorEnrolled, AccountNoticeKindOperatorJoinedByStanding:
 		return true
 	default:
 		return false
@@ -109,6 +134,14 @@ func (k AccountNoticeKind) aboutAgent() bool {
 	default:
 		return false
 	}
+}
+
+// aboutChannel reports whether k is a notice about a channel's membership,
+// the kinds that may name a channel, the person added and a credential's
+// issuer (ChannelName, MemberName, IssuerName). It lists them, so a kind
+// added later names no channel until it is listed here.
+func (k AccountNoticeKind) aboutChannel() bool {
+	return k == AccountNoticeKindOperatorJoinedByStanding
 }
 
 // AccountNoticeV1 is one notice of the caller's own. ID is what
@@ -139,6 +172,17 @@ type AccountNoticeV1 struct {
 	At         Timestamp         `json:"at"`
 	DeviceName string            `json:"device_name,omitempty"`
 	AgentName  string            `json:"agent_name,omitempty"`
+	// ChannelName, MemberName and IssuerName are carried by the channel
+	// membership notice (AccountNoticeKindOperatorJoinedByStanding) alone,
+	// each the name it had when the notice was written: the channel, the
+	// person added, and the issuer of an act-as credential the add was made
+	// with (absent for a credential of the actor's own). The notice goes
+	// only to the channel's managers, or to the owners, each of whom can
+	// already see the channel and its members. Optional on the wire.
+	// Additive (issue #3158).
+	ChannelName string `json:"channel_name,omitempty"`
+	MemberName  string `json:"member_name,omitempty"`
+	IssuerName  string `json:"issuer_name,omitempty"`
 }
 
 // Validate reports whether the notice is well-formed: a positive id, a known
@@ -161,6 +205,10 @@ func (n AccountNoticeV1) Validate() error {
 		return fmt.Errorf("schema: account notice %d of kind %q must not carry by_name: an agent notice names its agent alone", n.ID, n.Kind)
 	case n.Kind.aboutAgent() && n.DeviceName != "":
 		return fmt.Errorf("schema: account notice %d of kind %q must not carry device_name: an agent notice names its agent alone", n.ID, n.Kind)
+	case !n.Kind.aboutChannel() && (n.ChannelName != "" || n.MemberName != "" || n.IssuerName != ""):
+		return fmt.Errorf("schema: account notice %d of kind %q must not carry channel_name, member_name or issuer_name: only a channel membership notice names them", n.ID, n.Kind)
+	case n.Kind.aboutChannel() && n.DeviceName != "":
+		return fmt.Errorf("schema: account notice %d of kind %q must not carry device_name", n.ID, n.Kind)
 	}
 	return nil
 }
