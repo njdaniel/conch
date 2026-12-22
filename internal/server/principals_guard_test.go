@@ -196,6 +196,9 @@ var principalReads = []principalRead{
 	// to the writer of a manifest (an operator, or the host).
 	{"store/manifests.go", "decidersHoldManageMembersTx", 1, readOperatorOrMaker},
 	{"store/manifests.go", "Store.PutAgentManifestRevoking", 1, readOwnOrInternal},
+	// #2925: the kind of the agent a bot profile is written for, behind
+	// manage_members, as the manifest's.
+	{"store/bot_profiles.go", "Store.PutBotProfile", 1, readOperatorOrMaker},
 	// #2286: the subset rule reads a target's kind and an issuer's owner mark
 	// to decide a refusal; neither is returned to anyone.
 	{"store/act_as_subset.go", "agentGrantTx", 1, readOwnOrInternal},
