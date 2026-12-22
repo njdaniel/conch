@@ -358,6 +358,24 @@ export function NativeVoicePanel({
         ? null
         : { text: idle, action: null };
   const warningAction = warning?.action ?? null;
+  // The bar's "Talk key options" link asks for the Talk key section itself:
+  // once Voice options is drawn (through the Voice view if need be), the
+  // section is scrolled into view and its heading takes focus, so a tall panel
+  // does not leave the person at the top. The jump is instant, never smooth,
+  // which also honours prefers-reduced-motion.
+  const wantTalkKey = useRef(false);
+  const optionsShown = options && !hideOptions;
+  useEffect(() => {
+    if (!optionsShown || !wantTalkKey.current) return;
+    const heading = panel.current?.querySelector<HTMLElement>('#voice-talk-key-title');
+    if (!heading) return;
+    wantTalkKey.current = false;
+    heading.focus({ preventScroll: true });
+    if (typeof heading.scrollIntoView === 'function') heading.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+  }, [optionsShown, panel]);
+  useEffect(() => {
+    if (!options) wantTalkKey.current = false;
+  }, [options]);
 
   return (
     <section aria-label="Voice" className={`voice phase-${phase}${transmitting ? ' sending' : ''}`}>
@@ -440,7 +458,7 @@ export function NativeVoicePanel({
             instead of adding setup controls. */}
         <p role="status" className="hint voice-warning talk-key-status">
           {warning === null ? null : <span className="voice-warning-text">{warning.text}</span>}
-          {warningAction === null ? null : <>{' '}<button type="button" className="more" aria-controls={warningAction.controls} onClick={() => { setOptions(true); openVoiceView?.(); }}>{warningAction.label}</button></>}
+          {warningAction === null ? null : <>{' '}<button type="button" className="more" aria-controls={warningAction.controls} onClick={() => { wantTalkKey.current = warningAction.controls === 'voice-talk-key-options'; setOptions(true); openVoiceView?.(); }}>{warningAction.label}</button></>}
         </p>
       </div>
       {unavailable || actions === undefined ? null : (
