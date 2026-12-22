@@ -86,6 +86,7 @@ func TestCommunityMigrationApprovalChain(t *testing.T) {
 		// Undo migration 41's DDL (archived_at), then migration 40's: the
 		// database is as a server at 39 held it.
 		// migration 77 (issue #3100)
+		"DROP TABLE permission_limits",                             // migration 81 (issue #3156)
 		"ALTER TABLE invites DROP COLUMN credential_issuer",        // migration 80 (issue #3147)
 		"ALTER TABLE channels DROP COLUMN visibility_ordinary",     // migration 80
 		"ALTER TABLE channel_members DROP COLUMN manages_ordinary", // migration 80

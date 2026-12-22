@@ -58,7 +58,8 @@ func TestParseServeArgsInviteAllowance(t *testing.T) {
 		{"flag", []string{"--invite-allowance", "2"}, "", 2, false},
 		{"env", nil, "9", 9, false},
 		{"flag beats env", []string{"--invite-allowance=3"}, "9", 3, false},
-		{"zero", []string{"--invite-allowance", "0"}, "", 0, true},
+		{"zero allows none", []string{"--invite-allowance", "0"}, "", 0, false},
+		{"negative flag", []string{"--invite-allowance", "-1"}, "", 0, true},
 		{"negative env", nil, "-1", 0, true},
 		{"garbage env", nil, "five", 0, true},
 	}

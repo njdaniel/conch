@@ -19,9 +19,9 @@ import * as api from '../api';
 import { SettingsOpen } from '../joiningSettings';
 import { isOwner } from '../memberActions';
 import { usePhone } from '../phone';
-import type { IssuedByOperatorV1, KnownPermission, KnownPermissionPreset, Permission, PermissionChangeV1, PermissionPreset, PermissionRowV1, PermissionsResponseV1, PermissionsWarning, PutPermissionsRequestV1 } from '../schema/permission';
+import type { IssuedByOperatorV1, KnownPermission, KnownPermissionPreset, Permission, PermissionChangeV1, PermissionLimitV1, PermissionPreset, PermissionRowV1, PermissionsResponseV1, PermissionsWarning, PutPermissionsRequestV1 } from '../schema/permission';
 import type { WhoAmIResponseV1 } from '../schema/principal';
-import { canDo, reasonFor, refusalLine, shownPermissionsWarnings } from './permissions';
+import { canDo, limitLine, reasonFor, refusalLine, shownPermissionsWarnings } from './permissions';
 import { presetChanges } from './ServerSection';
 import { dateTimeOf } from '../time';
 
@@ -330,6 +330,29 @@ export function PermissionMatrix(props: MatrixProps) {
 }
 
 type Line = { readonly text: string; readonly refused: boolean } | null;
+
+// LimitsList is the limits block (Permissions V2 B6), read-only: each limit's
+// bound in force, where it comes from and the host's ceiling. Nothing here
+// writes; a server from before the block sends none and the list is not
+// drawn.
+export function LimitsList({ limits }: { readonly limits: readonly PermissionLimitV1[] | undefined }) {
+  if (limits === undefined || limits.length === 0) return null;
+  return (
+    <section className="limits-list" aria-label="Limits">
+      <h4>Limits</h4>
+      <ul>
+        {limits.map((l) => {
+          const line = limitLine(l);
+          return (
+            <li key={l.limit}>
+              <strong>{line.name}</strong>: <span className="limit-effective">{line.effective}</span> <span className="hint">({line.detail})</span>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
 
 export interface PermissionsSectionProps {
   readonly who: WhoAmIResponseV1;
@@ -651,6 +674,8 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
       <PermissionMatrix doc={doc} who={who} phone={phone} column={column} edits={edits} stale={stale} flagged={flagged} busy={busy} onToggle={toggle} />
 
       <p className="managers-block">{managersBlock}</p>
+
+      <LimitsList limits={doc.limits} />
 
       <div className="actions">
         <button type="button" disabled={!dirty || !canWrite || busy} aria-busy={busy} onClick={save}>

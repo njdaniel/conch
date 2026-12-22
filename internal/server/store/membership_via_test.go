@@ -83,8 +83,7 @@ func (f *viaFixture) human(name string) Principal {
 
 func (f *viaFixture) create(by Principal, name string, v schema.ChannelVisibility) Channel {
 	f.t.Helper()
-	ch, err := f.s.CreateChannelV1(f.ctx, ChannelCreate{CallerID: by.ID, Name: name, Visibility: v,
-		Limits: RenameLimits{Renames: 10, Attempts: 30}}, f.now)
+	ch, err := f.s.CreateChannelV1(f.ctx, ChannelCreate{CallerID: by.ID, Name: name, Visibility: v, Attempts: 30}, f.now)
 	if err != nil {
 		f.t.Fatalf("create %s: %v", name, err)
 	}
@@ -162,7 +161,7 @@ func TestMembershipViaByPath(t *testing.T) {
 			schema.ChannelMembershipViaAdded, true},
 		{"creator acting with someone else's credential", func(t *testing.T, f *viaFixture) (Channel, Principal) {
 			ch, err := f.s.CreateChannelV1(f.credentialCtx(f.op, f.dave), ChannelCreate{CallerID: f.dave.ID, Name: "den",
-				Visibility: schema.ChannelPrivate, Limits: RenameLimits{Renames: 10, Attempts: 30}}, f.now)
+				Visibility: schema.ChannelPrivate, Attempts: 30}, f.now)
 			mustDo(t, err)
 			return ch, f.dave
 		}, schema.ChannelMembershipViaOperatorStanding, false},
@@ -518,6 +517,7 @@ func TestMembershipViaBackfill(t *testing.T) {
 	rewind, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
 	mustDo(t, err)
 	for _, stmt := range []string{
+		"DROP TABLE permission_limits", // migration 81 (issue #3156), after this one
 		"ALTER TABLE invites DROP COLUMN credential_issuer",
 		"ALTER TABLE channels DROP COLUMN visibility_ordinary",
 		"ALTER TABLE channel_members DROP COLUMN manages_ordinary",

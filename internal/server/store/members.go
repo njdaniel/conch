@@ -241,9 +241,23 @@ type ChannelCreate struct {
 	CallerID   int64
 	Name       string
 	Visibility schema.ChannelVisibility
-	// Limits bounds a creator who does not hold manage_channels, decided
-	// under the write lock; a holder is not bounded.
-	Limits RenameLimits
+	// Attempts is how many creations a day a creator who does not hold
+	// manage_channels may try, collisions included; 0 refuses every try.
+	// Its creations are bounded by channels_per_day of the limits block
+	// (channelsPerDayTx), read under the write lock. A holder of
+	// manage_channels is bounded by neither.
+	Attempts int
+}
+
+// channelCreateCapsTx is a capped creator's daily bounds: channels_per_day
+// for creations, req.Attempts for tries. An unreadable limit refuses the
+// creation.
+func (s *Store) channelCreateCapsTx(ctx context.Context, tx execer, req ChannelCreate) (channelWriteCaps, error) {
+	perDay, err := s.channelsPerDayTx(ctx, tx)
+	if err != nil {
+		return channelWriteCaps{}, err
+	}
+	return channelWriteCaps{writes: perDay, writesBounded: true, attempts: req.Attempts, attemptsBounded: true}, nil
 }
 
 // channelCreatePermission is the permission creating a channel of
@@ -276,7 +290,11 @@ func (s *Store) CreateChannelV1(ctx context.Context, req ChannelCreate, now time
 		}
 		detail := ""
 		if capped {
-			if err := channelWriteLimitTx(ctx, tx, actor, AuditChannelCreated, AuditChannelCreateRefused, req.Limits, now); err != nil {
+			caps, err := s.channelCreateCapsTx(ctx, tx, req)
+			if err != nil {
+				return err
+			}
+			if err := channelWriteLimitTx(ctx, tx, actor, AuditChannelCreated, AuditChannelCreateRefused, caps, now); err != nil {
 				return err
 			}
 			detail = channelRenameLimitedDetail
@@ -313,7 +331,11 @@ func (s *Store) RecordChannelCreateRefused(ctx context.Context, req ChannelCreat
 		if err != nil || !capped {
 			return err
 		}
-		if err := channelWriteLimitTx(ctx, tx, actor, AuditChannelCreated, AuditChannelCreateRefused, req.Limits, now); err != nil {
+		caps, err := s.channelCreateCapsTx(ctx, tx, req)
+		if err != nil {
+			return err
+		}
+		if err := channelWriteLimitTx(ctx, tx, actor, AuditChannelCreated, AuditChannelCreateRefused, caps, now); err != nil {
 			return err
 		}
 		return appendAuditEventTx(ctx, tx, actor, AuditChannelCreateRefused, "server", "", now)

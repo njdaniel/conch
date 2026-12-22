@@ -474,8 +474,8 @@ func (p PermissionPresetV1) MarshalJSON() ([]byte, error) {
 // PermissionsResponseV1 is the body of GET /v1/permissions (any operator)
 // and the answer to PUT /v1/permissions.
 //
-//   - Revision increases by one on every change that changes a cell; a
-//     server that has never changed one answers 1.
+//   - Revision increases by one on every change that changes a cell or a
+//     limit; a server that has never changed one answers 1.
 //   - Rows lists every permission once, in catalog order.
 //   - Preset is the preset the member column equals, omitted when it equals
 //     none.
@@ -484,10 +484,14 @@ func (p PermissionPresetV1) MarshalJSON() ([]byte, error) {
 //     ["member"] for an operator holding change_server_settings, []
 //     otherwise.
 //   - Warnings are conditions to show, never refusals.
-//   - UpdatedAt is when a cell last changed.
+//   - UpdatedAt is when a cell or a limit last changed.
 //   - SetupChoice is how the server's permissions began (Permissions V2
 //     B1): pending until the owner answers, so a client knows whether to
 //     ask. It decides nothing. Omitted by a server from before B1.
+//   - Limits is the limits block (Permissions V2 B6, permission_limits.go):
+//     every limit once, in PermissionLimits order, with what an owner
+//     stored, the default, the ceiling and the effective bound. Omitted by
+//     a server from before B6.
 //
 // Rows, Presets, Editable and Warnings are never null.
 type PermissionsResponseV1 struct {
@@ -508,6 +512,9 @@ type PermissionsResponseV1 struct {
 	// SetupChoice is the stored setup choice (SetupChoice). Optional: a
 	// server from before Permissions V2 B1 omits it.
 	SetupChoice SetupChoice `json:"setup_choice,omitempty"`
+	// Limits is the limits block (PermissionLimitV1). Optional: a server
+	// from before Permissions V2 B6 omits it.
+	Limits []PermissionLimitV1 `json:"limits,omitempty"`
 }
 
 // MarshalJSON writes Rows, Presets, Editable and Warnings as [] when nil,
@@ -562,16 +569,21 @@ type PermissionChangeV1 struct {
 // cell, so a client that does not know a later permission never clears it.
 // Preset sets the member column to that preset (PresetMemberPermissions),
 // expanded by the server into cell changes and checked as they would be.
-// Exactly one of Changes and Preset is set. Revision is the revision the
-// caller read; a stale one is 409 permissions_stale.
+// Limits sets or clears the limits it names (PermissionLimitChangeV1,
+// Permissions V2 B6) and leaves every other limit. Exactly one of Changes,
+// Preset and Limits is set. Revision is the revision the caller read; a
+// stale one is 409 permissions_stale.
 type PutPermissionsRequestV1 struct {
 	Revision int64                `json:"revision"`
 	Changes  []PermissionChangeV1 `json:"changes,omitempty"`
 	Preset   PermissionPreset     `json:"preset,omitempty"`
+	// Limits is optional: a client from before B6 never sends it.
+	Limits []PermissionLimitChangeV1 `json:"limits,omitempty"`
 }
 
 // Validate reports whether the request is well-formed on its own: revision
-// positive; exactly one of changes and preset; changes with 1 to
+// positive; exactly one of changes, preset and limits; limits as
+// validateLimitChanges says; changes with 1 to
 // MaxPermissionChanges entries, no (permission, role) pair twice; every
 // value known; no member grant of an operator-only permission; no change to
 // a fixed cell. Precedence, the dependencies and what the caller may write
@@ -581,11 +593,19 @@ func (r PutPermissionsRequestV1) Validate() error {
 	if r.Revision <= 0 {
 		return errors.New("schema: revision must be positive")
 	}
-	hasChanges, hasPreset := r.Changes != nil, r.Preset != ""
-	if hasChanges == hasPreset {
-		return errors.New("schema: exactly one of changes and preset must be set")
+	set := 0
+	for _, has := range []bool{r.Changes != nil, r.Preset != "", r.Limits != nil} {
+		if has {
+			set++
+		}
 	}
-	if hasPreset {
+	if set != 1 {
+		return errNoPermissionsChange
+	}
+	if r.Limits != nil {
+		return validateLimitChanges(r.Limits)
+	}
+	if r.Preset != "" {
 		if !r.Preset.Valid() {
 			return fmt.Errorf("schema: preset must be one of: %s", strings.Join(Vocabularies["PermissionPreset"], ", "))
 		}
