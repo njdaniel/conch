@@ -144,7 +144,7 @@ func (s *Server) previewTarget(w http.ResponseWriter, r *http.Request, next http
 	ctx := r.Context()
 	caller, _ := callerFrom(ctx)
 	id, _ := ctx.Value(previewIDKey{}).(int64)
-	target, ok := s.lookAtTarget(w, r, caller, id, fmt.Sprintf("preview_as=%d", id), "preview", s.store.IsCommunityMember)
+	target, ok := s.lookAtTarget(w, r, caller, id, fmt.Sprintf("preview_as=%d", id), "preview", previewAIAdminRefusal)
 	if !ok {
 		return
 	}
@@ -163,10 +163,13 @@ func (s *Server) previewTarget(w http.ResponseWriter, r *http.Request, next http
 // a caller that is a human and not a guest: the caller holds manage_members
 // and manage_channels, re-read now, and the first one missing in catalog
 // order is the one named; an owner target is refused to a caller that is
-// not an owner; and a target that is unknown, or that admits does not
-// accept, is the uniform 404. as is the audit detail of a refusal. It writes
-// the response and returns false when the request may not go on.
-func (s *Server) lookAtTarget(w http.ResponseWriter, r *http.Request, caller store.Principal, id int64, as, what string, admits func(context.Context, int64) (bool, error)) (store.Principal, bool) {
+// not an owner; a target that is unknown, or is neither a member of the
+// community nor an enabled agent that is not hidden (IsPreviewTarget), is
+// the uniform 404; and an AI administrator is refused to a caller that is
+// not an owner (issue #3252), with aiAdminRefusal. as is the audit detail
+// of a refusal. It writes the response and returns false when the request
+// may not go on.
+func (s *Server) lookAtTarget(w http.ResponseWriter, r *http.Request, caller store.Principal, id int64, as, what, aiAdminRefusal string) (store.Principal, bool) {
 	ctx := r.Context()
 	fail := func(err error, step string) {
 		slog.ErrorContext(ctx, what+": "+step+" failed", "principal", caller.ID, "error", err)
@@ -201,7 +204,9 @@ func (s *Server) lookAtTarget(w http.ResponseWriter, r *http.Request, caller sto
 		fail(err, "find target")
 		return store.Principal{}, false
 	}
-	member, err := admits(ctx, id)
+	// A member of the community, or an enabled agent that is not hidden
+	// (issue #3252).
+	member, err := s.store.IsPreviewTarget(ctx, id)
 	if err != nil {
 		fail(err, "member check")
 		return store.Principal{}, false
@@ -214,6 +219,16 @@ func (s *Server) lookAtTarget(w http.ResponseWriter, r *http.Request, caller sto
 	}
 	if !found || !member {
 		writeError(w, http.StatusNotFound, "principal_not_found", "principal not found")
+		return store.Principal{}, false
+	}
+	// An AI administrator is looked at by an owner only (issue #3252).
+	refused, err := s.previewAgentOwnerOnly(ctx, caller, target)
+	if err != nil {
+		fail(err, "AI administrator check")
+		return store.Principal{}, false
+	}
+	if refused {
+		s.denyForbiddenAudited(w, r, caller.ID, "forbidden", aiAdminRefusal, "", as)
 		return store.Principal{}, false
 	}
 	return target, true
@@ -229,6 +244,10 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := pv.Target
+	if target.Kind == store.PrincipalAgent {
+		s.handlePreviewAgent(w, r, pv)
+		return
+	}
 	perms, revision, err := s.store.EffectivePermissions(ctx, target.ID)
 	if err != nil {
 		slog.ErrorContext(ctx, "preview: read permissions failed", "principal", pv.Actor.ID, "error", err)

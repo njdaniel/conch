@@ -816,28 +816,62 @@ type PermissionsWrite struct {
 // stored member profile names, the label becomes custom in that transaction
 // too (markProfileCustomTx).
 func (s *Store) PutPermissions(ctx context.Context, actor string, actorID int64, req schema.PutPermissionsRequestV1, now time.Time) (PermissionsWrite, error) {
+	out, _, err := s.putPermissions(ctx, actor, actorID, req, now, false)
+	return out, err
+}
+
+// PermissionsDryRun is the outcome of PutPermissionsDry.
+type PermissionsDryRun struct {
+	// PermissionsWrite is what the write would return: the document after
+	// it, and the cells and limits it would change.
+	PermissionsWrite
+	// Limits is the limits block as the write would leave it, read in its
+	// transaction (PermissionLimits).
+	Limits []schema.PermissionLimitV1
+	// Consequences is what the write would change for whom.
+	Consequences DryRunConsequences
+}
+
+// PutPermissionsDry is PutPermissions, run to the end of its transaction
+// and rolled back (Permissions V2 B7a, permissions_dry_run.go): every check
+// is the real write's, so is every refusal, and nothing is committed. The
+// consequences name only the principals actorID may see now.
+func (s *Store) PutPermissionsDry(ctx context.Context, actor string, actorID int64, req schema.PutPermissionsRequestV1, now time.Time) (PermissionsDryRun, error) {
+	out, dry, err := s.putPermissions(ctx, actor, actorID, req, now, true)
+	if err != nil {
+		return PermissionsDryRun{}, err
+	}
+	dry.PermissionsWrite = out
+	return dry, nil
+}
+
+// putPermissions is PutPermissions and its dry run: with dry set, the
+// transaction runs the same write between the dry run's snapshots and is
+// rolled back.
+func (s *Store) putPermissions(ctx context.Context, actor string, actorID int64, req schema.PutPermissionsRequestV1, now time.Time, dry bool) (PermissionsWrite, PermissionsDryRun, error) {
+	var result PermissionsDryRun
 	// The change is attributed to the writer who is checked, and to no one
 	// else (the security review of #1013): an audit actor that is not
 	// actorID's is refused before anything is read. Actor 0 has no audit
 	// actor of its own and no row, and is refused below as before.
 	if actorID != 0 && actor != principalActor(actorID) {
-		return PermissionsWrite{}, &PermissionError{Err: ErrPermissionsInvalid, Reason: "the audit actor is not the writer"}
+		return PermissionsWrite{}, result, &PermissionError{Err: ErrPermissionsInvalid, Reason: "the audit actor is not the writer"}
 	}
 	if err := req.Validate(); err != nil {
-		return PermissionsWrite{}, &PermissionError{Err: ErrPermissionsInvalid, Reason: strings.TrimPrefix(err.Error(), "schema: ")}
+		return PermissionsWrite{}, result, &PermissionError{Err: ErrPermissionsInvalid, Reason: strings.TrimPrefix(err.Error(), "schema: ")}
 	}
 	for _, c := range req.Changes {
 		if !c.Permission.Valid() || !c.Role.Valid() {
-			return PermissionsWrite{}, &PermissionError{Err: ErrPermissionsInvalid, Reason: "unknown permission or role"}
+			return PermissionsWrite{}, result, &PermissionError{Err: ErrPermissionsInvalid, Reason: "unknown permission or role"}
 		}
 		if fixed, _ := c.Permission.Fixed(c.Role); fixed {
-			return PermissionsWrite{}, &PermissionError{Err: ErrPermissionsInvalid, Permission: c.Permission, Role: c.Role,
+			return PermissionsWrite{}, result, &PermissionError{Err: ErrPermissionsInvalid, Permission: c.Permission, Role: c.Role,
 				Reason: fmt.Sprintf("the %s cell of %s is fixed", c.Role, c.Permission)}
 		}
 	}
 	now = now.Truncate(time.Millisecond)
 	var out PermissionsWrite
-	err := s.withPrivateCallTx(ctx, func(tx execer) error {
+	write := func(tx execer) error {
 		var err error
 		out, err = putPermissionsTx(ctx, tx, s, actor, actorID, req, now)
 		if err != nil {
@@ -856,11 +890,26 @@ func (s *Store) PutPermissions(ctx context.Context, actor string, actorID int64,
 			}
 		}
 		return nil
-	})
-	if err != nil {
-		return PermissionsWrite{}, err
 	}
-	return out, nil
+	err := s.withPrivateCallTx(ctx, func(tx execer) error {
+		if !dry {
+			return write(tx)
+		}
+		var err error
+		result.Consequences, err = s.dryRunTx(ctx, tx, actorID, now, func() error {
+			if err := write(tx); err != nil {
+				return err
+			}
+			var err error
+			result.Limits, err = s.permissionLimitsTx(ctx, tx)
+			return err
+		})
+		return err
+	})
+	if err = finishDryRun(err); err != nil {
+		return PermissionsWrite{}, PermissionsDryRun{}, err
+	}
+	return out, result, nil
 }
 
 // putPermissionsTx is PutPermissions' transaction; s holds the host's

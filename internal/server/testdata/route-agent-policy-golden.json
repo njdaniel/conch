@@ -865,6 +865,32 @@
       ]
     }
   },
+  "GET /v1/audit/permissions": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/audit/permissions forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/audit/permissions forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/audit/permissions forbidden"
+      ]
+    }
+  },
   "GET /v1/blocks": {
     "agent_no_manifest": {
       "status": 403,

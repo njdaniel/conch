@@ -342,6 +342,9 @@ func walkCases(t *testing.T) []walkCase {
 		{key: "admin hook list", ownWords: true, args: func(u, _ string) []string { return []string{"admin", "hook", "list", "--server", u} }},
 		{key: "admin hook revoke", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string { return []string{"admin", "hook", "revoke", "--server", u, "9"} }},
 		{key: "admin permissions show", args: func(u, _ string) []string { return []string{"admin", "permissions", "show", "--server", u} }},
+		{key: "admin audit permissions", ownWords: true, args: func(u, _ string) []string {
+			return []string{"admin", "audit", "permissions", "--server", u, "--category", "agents"}
+		}},
 		{key: "admin permissions set", args: func(u, _ string) []string {
 			return []string{"admin", "permissions", "set", "--server", u, "--members", "off", "use_voice"}
 		}},
@@ -631,6 +634,13 @@ func hostileServer(t *testing.T, ok, whoamiOK bool) *httptest.Server {
 			w.WriteHeader(http.StatusOK)
 		case "POST /v1/reports":
 			write(w, http.StatusCreated, schema.CreateProblemReportResponseV1{ID: 9, CreatedAt: ts})
+		case "GET /v1/audit/permissions":
+			write(w, http.StatusOK, schema.PermissionAuditPageV1{
+				Category: schema.PermissionAuditCategory(hostile),
+				Events: []schema.AuditEventV1{{Schema: schema.AuditEventSchemaV1, ID: 9, Actor: hostile, Action: hostile,
+					Subject: hostile, Detail: hostile, CreatedAt: ts}},
+				NextBefore: 9, Activity: &schema.PermissionAuditActivityV1{MemberChannelsCreated7d: 3},
+			})
 		case "GET /v1/reports":
 			write(w, http.StatusOK, schema.ListProblemReportsResponseV1{Reports: []schema.ProblemReportSummaryV1{{
 				ID: 9, State: schema.ProblemReportState(hostile), CreatedAt: ts, PrincipalID: 42, ClientName: hostile, ClientVersion: hostile,

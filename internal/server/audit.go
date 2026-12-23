@@ -7,8 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-
-	"github.com/njdaniel/conch/pkg/schema"
 )
 
 // auditExportPage is how many rows one query reads and one flush sends. The
@@ -90,18 +88,7 @@ func (s *Server) handleExportAudit(w http.ResponseWriter, r *http.Request) {
 		page.Reset()
 		enc := json.NewEncoder(&page) // one object and one "\n" per Encode
 		for _, e := range events {
-			line := schema.AuditEventV1{
-				Schema:    schema.AuditEventSchemaV1,
-				ID:        e.ID,
-				Actor:     e.Actor,
-				Action:    e.Action,
-				Subject:   e.Subject,
-				Detail:    e.Detail,
-				CreatedAt: schema.NewTimestamp(e.CreatedAt),
-				// Stored with the row, never looked up here (issue #3149).
-				Sponsor: e.Sponsor,
-			}
-			if err := enc.Encode(line); err != nil {
+			if err := enc.Encode(auditEventWire(e)); err != nil {
 				slog.ErrorContext(ctx, "audit: encode event failed", "event", e.ID, "error", err)
 				panic(http.ErrAbortHandler)
 			}

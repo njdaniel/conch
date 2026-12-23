@@ -920,6 +920,9 @@ func coreMatrixRows() []row {
 			return post("/v1/principals/"+id(s.id)+"/issued/revoke-all", nil)
 		}),
 		operator("GET /v1/audit", "reads the audit log", nil, func(*world, subject) probe { return get("/v1/audit") }),
+		// The permission audit view (issue #3253) has the audit export's
+		// guard: a member is refused as on the export.
+		operator("GET /v1/audit/permissions", "reads the permission audit view", nil, func(*world, subject) probe { return get("/v1/audit/permissions") }),
 		// The permissions document (issue #1015): a member neither reads the
 		// matrix nor changes it (ADR-014 O10); the restricted operator's
 		// rows are restricted.go's.

@@ -175,6 +175,7 @@ var routePermissions = map[string]schema.Permission{
 	"PUT /v1/translation/settings":                                    schema.PermChangeServerSettings,
 	"PUT /v1/permissions":                                             schema.PermChangeServerSettings,
 	"GET /v1/audit":                                                   schema.PermReadAuditLog,
+	"GET /v1/audit/permissions":                                       schema.PermReadAuditLog,
 }
 
 // authTestPushBody is a valid Web Push registration request, for the route
@@ -277,6 +278,7 @@ var routeAgentManifest = map[string]bool{
 	"GET /v0/ws":                                                            true,
 	"GET /v1/admin/actions":                                                 true,
 	"GET /v1/audit":                                                         true,
+	"GET /v1/audit/permissions":                                             true,
 	"GET /v1/channels/{channel}/authors":                                    true,
 	"GET /v1/channels/{channel}/notices":                                    true,
 	"GET /v1/channels/{channel}/members":                                    true,
@@ -820,6 +822,9 @@ var routeExpectations = map[string]routeExpectation{
 	// limit=0 is a 400 before anything is exported or recorded, so the AuthOff
 	// audit count below is unaffected by a route that audits every success.
 	"GET /v1/audit": {classPerm, "/v1/audit?limit=0", "", 400},
+	// The permission audit view (issue #3253) writes nothing; limit=0 is its
+	// 400 too.
+	"GET /v1/audit/permissions": {classPerm, "/v1/audit/permissions?limit=0", "", 400},
 	// A ticket is for a credential: AuthOff gets 400 tickets_require_auth
 	// (special-cased below). Issuing one writes no audit row.
 	"POST /v1/ws-tickets": {classAuth, "/v1/ws-tickets", "", 201},

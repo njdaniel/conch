@@ -1551,76 +1551,101 @@ func (s *Store) SetInvitesPaused(ctx context.Context, actor string, paused bool)
 // reason=permission_revoked (issue #438): giving the right back does not
 // revive them. It returns ErrPrincipalNotFound for an unknown id.
 func (s *Store) SetMayInvite(ctx context.Context, actor string, principalID int64, may bool, forbidOwner ...bool) (changed bool, err error) {
+	changed, _, err = s.setMayInvite(ctx, actor, 0, principalID, may, len(forbidOwner) > 0 && forbidOwner[0], false)
+	return changed, err
+}
+
+// SetMayInviteDry is SetMayInvite, run to the end of its transaction and
+// rolled back (Permissions V2 B7a, permissions_dry_run.go): the same checks
+// and refusals, nothing committed, and the consequences, naming only the
+// principals callerID may see now (0, no caller: nobody is named).
+func (s *Store) SetMayInviteDry(ctx context.Context, actor string, callerID, principalID int64, may, forbidOwner bool) (changed bool, c DryRunConsequences, err error) {
+	return s.setMayInvite(ctx, actor, callerID, principalID, may, forbidOwner, true)
+}
+
+func (s *Store) setMayInvite(ctx context.Context, actor string, callerID, principalID int64, may, forbidOwner, dry bool) (changed bool, c DryRunConsequences, err error) {
 	now := time.Now().Truncate(time.Millisecond)
 	err = s.withImmediateTx(ctx, func(tx execer) error {
-		changed = false
-		// manage_members again under the write lock, and the actor's owner
-		// mark as this transaction reads it (G04): granting the right to
-		// invite loosens admission.
-		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
-			return err
+		if !dry {
+			return setMayInviteTx(ctx, tx, actor, principalID, may, forbidOwner, now, &changed)
 		}
-		forbid, err := forbidOwnerTx(ctx, tx, actor, len(forbidOwner) > 0 && forbidOwner[0])
-		if err != nil {
-			return err
-		}
-		if err := ownerProtectedTx(ctx, tx, principalID, forbid); err != nil {
-			return err
-		}
-		var (
-			kind string
-			cur  bool
-		)
-		switch err := tx.QueryRowContext(ctx, "SELECT kind, may_invite FROM principals WHERE id = ?", principalID).Scan(&kind, &cur); {
-		case errors.Is(err, sql.ErrNoRows):
-			return ErrPrincipalNotFound
-		case err != nil:
-			return fmt.Errorf("store: set may_invite: find principal: %w", err)
-		}
-		if PrincipalKind(kind) != PrincipalHuman {
-			return fmt.Errorf("%w: only a person may invite", ErrInviteNotAllowed)
-		}
-		// A guest holds no durable right while it is a guest, not even one an
-		// operator grants (issue #706, design §4.3). Clearing is allowed: it
-		// grants nothing.
-		if may {
-			var guest int
-			if err := tx.QueryRowContext(ctx,
-				`SELECT COUNT(*) FROM principals p WHERE p.id = ? AND `+activeGuestSQL, principalID).Scan(&guest); err != nil {
-				return fmt.Errorf("store: set may_invite: read guest state: %w", err)
-			}
-			if guest > 0 {
-				return ErrGuestNotAllowed
-			}
-		}
-		if cur == may {
-			return nil
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE principals SET may_invite = ? WHERE id = ?", boolInt(may), principalID); err != nil {
-			return fmt.Errorf("store: set may_invite: %w", err)
-		}
-		changed = true
-		if err := appendAuditEventTx(ctx, tx, actor, AuditInvitePermissionChanged, principalActor(principalID),
-			fmt.Sprintf("may_invite=%t", may), now); err != nil {
-			return err
-		}
-		if may {
-			return nil
-		}
-		// The flag is a brake on make_member_links for members only (ADR-014
-		// design §5): an operator's or an owner's invites stand. Whether the
-		// brake binds is asked alone, not whether the principal holds the
-		// permission now: a permission the document switched off suspends
-		// invites (reversible) and must not be taken for the brake, which
-		// closes them for good.
-		binds, err := mayInviteBrakeBindsTx(ctx, tx, principalID)
-		if err != nil || !binds {
-			return err
-		}
-		return closeCreatorInvitesTx(ctx, tx, actor, principalID, selectBrakedInvites, InviteClosePermissionRevoked, now)
+		var err error
+		c, err = s.dryRunTx(ctx, tx, callerID, now, func() error {
+			return setMayInviteTx(ctx, tx, actor, principalID, may, forbidOwner, now, &changed)
+		})
+		return err
 	})
-	if err != nil {
-		return false, err
+	if err = finishDryRun(err); err != nil {
+		return false, DryRunConsequences{}, err
 	}
-	return changed, nil
+	return changed, c, nil
+}
+
+// setMayInviteTx is SetMayInvite's transaction; it sets *changed.
+func setMayInviteTx(ctx context.Context, tx execer, actor string, principalID int64, may, forbidOwner bool, now time.Time, changed *bool) error {
+	*changed = false
+	// manage_members again under the write lock, and the actor's owner
+	// mark as this transaction reads it (G04): granting the right to
+	// invite loosens admission.
+	if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
+		return err
+	}
+	forbid, err := forbidOwnerTx(ctx, tx, actor, forbidOwner)
+	if err != nil {
+		return err
+	}
+	if err := ownerProtectedTx(ctx, tx, principalID, forbid); err != nil {
+		return err
+	}
+	var (
+		kind string
+		cur  bool
+	)
+	switch err := tx.QueryRowContext(ctx, "SELECT kind, may_invite FROM principals WHERE id = ?", principalID).Scan(&kind, &cur); {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrPrincipalNotFound
+	case err != nil:
+		return fmt.Errorf("store: set may_invite: find principal: %w", err)
+	}
+	if PrincipalKind(kind) != PrincipalHuman {
+		return fmt.Errorf("%w: only a person may invite", ErrInviteNotAllowed)
+	}
+	// A guest holds no durable right while it is a guest, not even one an
+	// operator grants (issue #706, design §4.3). Clearing is allowed: it
+	// grants nothing.
+	if may {
+		var guest int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM principals p WHERE p.id = ? AND `+activeGuestSQL, principalID).Scan(&guest); err != nil {
+			return fmt.Errorf("store: set may_invite: read guest state: %w", err)
+		}
+		if guest > 0 {
+			return ErrGuestNotAllowed
+		}
+	}
+	if cur == may {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE principals SET may_invite = ? WHERE id = ?", boolInt(may), principalID); err != nil {
+		return fmt.Errorf("store: set may_invite: %w", err)
+	}
+	*changed = true
+	if err := appendAuditEventTx(ctx, tx, actor, AuditInvitePermissionChanged, principalActor(principalID),
+		fmt.Sprintf("may_invite=%t", may), now); err != nil {
+		return err
+	}
+	if may {
+		return nil
+	}
+	// The flag is a brake on make_member_links for members only (ADR-014
+	// design §5): an operator's or an owner's invites stand. Whether the
+	// brake binds is asked alone, not whether the principal holds the
+	// permission now: a permission the document switched off suspends
+	// invites (reversible) and must not be taken for the brake, which
+	// closes them for good.
+	binds, err := mayInviteBrakeBindsTx(ctx, tx, principalID)
+	if err != nil || !binds {
+		return err
+	}
+	return closeCreatorInvitesTx(ctx, tx, actor, principalID, selectBrakedInvites, InviteClosePermissionRevoked, now)
 }

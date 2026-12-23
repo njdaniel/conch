@@ -33,25 +33,6 @@ import (
 // allowed: a bug in this file. It says nothing about the route's decision.
 var errWhyDisagrees = errors.New("store: who-can-and-why: the chain disagrees with its own answer")
 
-// IsWhyTarget reports whether principalID may be asked about by
-// who-can-and-why: a member of the community (isMemberTx, the preview's
-// test), or an agent that is neither disabled nor hidden. An unknown
-// principal is not one.
-func (s *Store) IsWhyTarget(ctx context.Context, principalID int64) (bool, error) {
-	member, err := isMemberTx(ctx, s.db, principalID)
-	if err != nil || member {
-		return member, err
-	}
-	var agent bool
-	err = s.db.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM principals p WHERE p.id = ? AND p.kind = 'agent' AND p.disabled_at IS NULL AND p.hidden_at IS NULL)`,
-		principalID).Scan(&agent)
-	if err != nil {
-		return false, fmt.Errorf("store: is why target: %w", err)
-	}
-	return agent, nil
-}
-
 // whyChain builds a chain and its conjunction.
 type whyChain []schema.PermissionWhyLinkV1
 

@@ -153,10 +153,10 @@ var principalReads = []principalRead{
 	// #1150: the last-member count, never served to anyone.
 	{"store/channels_self.go", "Store.LeaveChannel", 1, readOwnOrInternal},
 	{"store/community.go", "isMemberTx", 1, readOwnOrInternal},
-	// #3251: who-can-and-why's target test, asked only after the caller
-	// is found to hold manage_members and manage_channels (lookAtTarget),
-	// and answering a yes or no that the uniform 404 hides.
-	{"store/permissions_why.go", "Store.IsWhyTarget", 1, readOperatorOrMaker},
+	// #3252: whether an id may be previewed, a person or an enabled agent;
+	// reached only by the preview step, after the caller holds
+	// manage_members and manage_channels.
+	{"store/preview.go", "Store.IsPreviewTarget", 1, readOperatorOrMaker},
 	{"store/community.go", "migrateToCommunity", 1, readOwnOrInternal},
 	{"store/credentials.go", "Store.ListCredentials", 1, readOwnOrInternal},
 	{"store/credentials.go", "Store.ListLiveCredentials", 1, readOwnOrInternal},
@@ -197,7 +197,7 @@ var principalReads = []principalRead{
 	{"store/invites.go", "Store.InviteJoiners", 1, readOperatorOrMaker},
 	{"store/invites.go", "Store.Invitees", 1, readOperatorOrMaker},
 	{"store/invites.go", "Store.ListInvites", 1, readOperatorOrMaker},
-	{"store/invites.go", "Store.SetMayInvite", 2, readOperatorOrMaker},
+	{"store/invites.go", "setMayInviteTx", 2, readOperatorOrMaker},
 	{"store/invites.go", "Store.invitedBy", 1, readOperatorOrMaker},
 	{"store/invites.go", "usableInviteTx", 1, readOperatorOrMaker},
 	{"store/invites_v2.go", "Store.CreateMemberLink", 1, readOperatorOrMaker},
@@ -231,7 +231,7 @@ var principalReads = []principalRead{
 	{"store/act_as_subset.go", "Store.CredentialMayUseAgentGrant", 1, readOwnOrInternal},
 	{"store/members.go", "Store.AddChannelMemberIfAbsent", 1, readGated},
 	{"store/members.go", "Store.CanDecideApprovals", 1, readGated},
-	{"store/members.go", "Store.ListChannelMembers", 1, readGated},
+	{"store/members.go", "Store.ListChannelMembersBare", 1, readGated},
 	{"store/members.go", "Store.ManagesChannel", 1, readGated},
 	{"store/members.go", "Store.RemoveChannelMember", 1, readGated},
 	{"store/members.go", "channelMemberTx", 1, readGated},
@@ -325,7 +325,12 @@ var principalReads = []principalRead{
 	{"store/sign_in_links.go", "liveSignInLinkTx", 1, readOwnOrInternal},
 	{"store/sign_in_links.go", "signInLinkCredentialLifetimeTx", 1, readOwnOrInternal},
 	{"store/voice.go", "Store.invalidVoiceRooms", 1, readOperatorOrMaker},
-	{"store/voice_permission.go", "Store.SetVoiceAllowed", 2, readOperatorOrMaker},
+	{"store/voice_permission.go", "setVoiceAllowedTx", 2, readOperatorOrMaker},
+	// #3250: a permission write's dry run. The snapshot reads every
+	// person's holdings and the links' makers, by id, never served; the
+	// names it may give go through the caller's may-know view.
+	{"store/permissions_dry_run.go", "Store.dryRunSnapshotTx", 2, readOwnOrInternal},
+	{"store/permissions_dry_run.go", "dryRunViewTx", 1, readPredicate},
 }
 
 // predicateNames are the identifiers a readPredicate function must use.
@@ -341,6 +346,7 @@ var predicateNames = map[string][]string{
 	"pendingMissedCallCandidates":       {"knownPrincipalsSQL"},
 	"dmPeerFormerTx":                    {"knownPrincipalsSQL"},
 	"dmFillPeerTx":                      {"knownPrincipalsSQL"},
+	"dryRunViewTx":                      {"knownPrincipalsSQL"},
 }
 
 var selectsPrincipals = regexp.MustCompile(`(?i)\b(from|join)\s+principals\b`)

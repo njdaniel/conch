@@ -246,6 +246,12 @@ var Vocabularies = map[string][]string{
 		PermissionWhyLinkRoomOwnerStanding, PermissionWhyLinkManifestGrant, PermissionWhyLinkSponsorCeiling,
 		PermissionWhyLinkSuspendedGrant,
 	),
+	// The permission audit view's categories (Permissions V2 B7a-4, issue
+	// #3253): closed and client-tolerant.
+	"PermissionAuditCategory": values(
+		PermissionAuditPermissions, PermissionAuditBrakes, PermissionAuditAgents, PermissionAuditMemberLinks,
+		PermissionAuditOperatorStanding, PermissionAuditTemporaryRooms, PermissionAuditAll,
+	),
 
 	// Preview as member (issue #1007, docs/design/permission-preview.md §8):
 	// what kind of nobody a preview answer is the view of.

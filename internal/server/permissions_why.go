@@ -46,6 +46,10 @@ const AuditPermissionsExplained = "permissions_explained"
 // why.
 const denyAgentWhy = "agents_no_why"
 
+// whyAIAdminRefusal refuses a caller who is not an owner asking about an
+// AI administrator, as preview refuses previewing one (issue #3252).
+const whyAIAdminRefusal = "only an owner may ask why about an AI administrator"
+
 // whyQuery is a parsed who-can-and-why request.
 type whyQuery struct {
 	principal int64 // 0: the caller
@@ -144,7 +148,7 @@ func (s *Server) handlePermissionsWhy(w http.ResponseWriter, r *http.Request) {
 	target := caller
 	if req.principal != 0 && req.principal != caller.ID {
 		var ok bool
-		if target, ok = s.lookAtTarget(w, r, caller, req.principal, fmt.Sprintf("why_about=%d", req.principal), "why", s.store.IsWhyTarget); !ok {
+		if target, ok = s.lookAtTarget(w, r, caller, req.principal, fmt.Sprintf("why_about=%d", req.principal), "why", whyAIAdminRefusal); !ok {
 			return
 		}
 	}
