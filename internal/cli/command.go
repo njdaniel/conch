@@ -181,10 +181,10 @@ Usage:
   conch admin invite close|joiners [--server <url>] [--json] <id>
   conch admin invite disable-joiners [--server <url>] [--json] [--yes] <id>
   conch admin invite pause|resume|status [--server <url>] [--json]
-  conch admin principal invite-permission [--server <url>] [--json] <id> on|off
+  conch admin principal invite-permission [--server <url>] [--json] [--dry-run] <id> on|off
   conch admin principal disable-invitees [--server <url>] [--json] [--all] [--yes] <id>
   conch admin principal sign-in-link [--server <url>] [--json] [--purpose sign_in|reset|enrollment] [--expires <duration|RFC3339>] <id>
-  conch admin principal voice [--server <url>] [--json] <id> on|off
+  conch admin principal voice [--server <url>] [--json] [--dry-run] <id> on|off
   conch admin sign-in-link close [--server <url>] [--json] <id>
   conch admin join status [--server <url>] [--json]
   conch admin join set [--server <url>] [--json] [--open-signup on|off] [--link-expiry <duration|0>] [--open-joining off|account] [--guests off] [--paused on|off] [--voice on] [--max-guests <n>] [--max-guests-per-address <n>] [--guest-idle <duration>] [--guest-lifetime <duration>] [--open-channel <name>... | --no-open-channels]
@@ -193,10 +193,11 @@ Usage:
   conch admin guest end-all [--server <url>] [--json] [--origin address|invite] [--invite <id>] [--dry-run | --yes]
   conch admin guest permit [--server <url>] [--json] [--expires <duration|RFC3339>] <id>
   conch admin permissions show [--server <url>] [--json]
-  conch admin permissions set [--server <url>] [--json] [--members on|off] [--operators on|off] <permission>
-  conch admin permissions preset [--server <url>] [--json] [--yes] personal|group
-  conch admin permissions profile [--server <url>] [--json] [--yes] private|community|workplace
+  conch admin permissions set [--server <url>] [--json] [--members on|off] [--operators on|off] [--dry-run] <permission>
+  conch admin permissions preset [--server <url>] [--json] [--yes] [--dry-run] personal|group
+  conch admin permissions profile [--server <url>] [--json] [--yes] [--dry-run] private|community|workplace
   conch admin permissions setup [--server <url>] [--json] [--yes] open|restricted
+  conch admin audit permissions [--server <url>] [--json] [--category <category>] [--before <id>] [--limit <n>]
   conch admin directory members [--server <url>] [--json] [--preview-as <member>]
   conch admin reaction remove [--server <url>] [--json] [--yes] <channel> <message-id> <principal-id> [<emoji-or-shortcode>]
   conch admin hook list [--server <url>] [--json]

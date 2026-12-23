@@ -567,6 +567,7 @@ var reauthDecisions = map[string]reauthDecision{
 	"POST /v1/principals/{id}/credentials/revoke-all":                 {reauthOnOthers, "bulk revoke of someone else; signing oneself out is not"},
 	"POST /v1/principals/{id}/issued/revoke-all":                      {reauthAlways, "bulk revoke of what someone issued to others, always other people's (issue #1024)"},
 	"GET /v1/audit":                                                   {reauthNonOwners, "audit export: names every member and private channel; an owner read it without a proof before ADR-014 and still does on an ordinary session (#1015), not on a kept sign-in (ADR-012 step-up amendment, item 2)"},
+	"GET /v1/audit/permissions":                                       {reauthNonOwners, "the permission audit view (issue #3253): the export's rows, so the export's rule"},
 	"GET /v1/permissions":                                             {reauthNone, "a read of the permissions document"},
 	"GET /v1/admin/actions":                                           {reauthNone, "the admin catalog as it applies to the caller (issue #1330)"},
 	"POST /v1/admin/actions":                                          {reauthNone, "the admin door: the dispatched route carries its own rule"},

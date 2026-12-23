@@ -306,6 +306,12 @@ func (s *Store) PermissionLimits(ctx context.Context) ([]schema.PermissionLimitV
 		return nil, fmt.Errorf("store: permission limits: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	return s.permissionLimitsTx(ctx, tx)
+}
+
+// permissionLimitsTx is PermissionLimits read in tx: a dry run's write
+// (PutPermissionsDry) reads the block it would leave.
+func (s *Store) permissionLimitsTx(ctx context.Context, tx execer) ([]schema.PermissionLimitV1, error) {
 	out := make([]schema.PermissionLimitV1, 0, len(schema.PermissionLimits))
 	for _, l := range schema.PermissionLimits {
 		r, err := s.readLimitTx(ctx, tx, l)

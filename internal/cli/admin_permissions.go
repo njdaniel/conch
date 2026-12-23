@@ -43,6 +43,7 @@ type permissionsOpts struct {
 func bindPermissionsSet(fs *flag.FlagSet, o *adminOpts) {
 	fs.StringVar(&o.permissions.members, "members", "", "on or off: the members' cell")
 	fs.StringVar(&o.permissions.operators, "operators", "", "on or off: the operators' cell (owners only)")
+	bindDryRun(fs, o)
 }
 
 // adminPermissionsShow prints the permission table, the preset the member
@@ -203,6 +204,9 @@ func adminPermissionsSet(ctx context.Context, r *adminRun) error {
 	if err := req.Validate(); err != nil {
 		return fmt.Errorf("cli: %s: %w", cmd, err)
 	}
+	if r.opts.dryRun {
+		return r.dryRunPermissions(ctx, cmd, req)
+	}
 	out, err := r.putPermissions(ctx, cmd, req)
 	if err != nil {
 		return err
@@ -266,6 +270,9 @@ func adminPermissionsPreset(ctx context.Context, r *adminRun) error {
 		}
 	} else if err := r.say("%s", preview); err != nil {
 		return err
+	}
+	if r.opts.dryRun {
+		return r.dryRunPermissions(ctx, cmd, schema.PutPermissionsRequestV1{Revision: doc.Revision, Preset: preset})
 	}
 	if !r.opts.invite.yes {
 		ok, err := r.prompt.confirm(fmt.Sprintf("Apply the %s preset?", preset))
@@ -398,6 +405,9 @@ func (r *adminRun) chooseProfile(ctx context.Context, cmd string, doc schema.Per
 	} else if err := r.say("%s", sb.String()); err != nil {
 		return err
 	}
+	if r.opts.dryRun {
+		return r.dryRunPermissions(ctx, cmd, req)
+	}
 	if !r.opts.invite.yes {
 		question, refusal := fmt.Sprintf("Choose the %s profile?", v.Profile), "not chosen"
 		if req.Preset != "" {
@@ -474,6 +484,9 @@ func adminPermissionsLimits(ctx context.Context, r *adminRun) error {
 	// request.
 	if err := req.Validate(); err != nil {
 		return fmt.Errorf("cli: %s: %w", cmd, err)
+	}
+	if r.opts.dryRun {
+		return r.dryRunPermissions(ctx, cmd, req)
 	}
 	out, err := r.putPermissions(ctx, cmd, req)
 	if IsServerCode(err, schema.ErrorCodeLimitAboveCeiling) {
