@@ -119,6 +119,10 @@ type ChannelMember struct {
 	// Via is how the membership was made (issue #3147, membershipViaTx),
 	// written at the add and never rewritten.
 	Via schema.ChannelMembershipVia
+	// Creator is whether the member made the channel, as the channel's first
+	// channel_created audit record names it (issue #3257, D-B7-7). Only
+	// ListChannelMembers fills it; false when the audit does not say.
+	Creator bool
 }
 
 func channelSubject(id int64) string { return fmt.Sprintf("channel:%d", id) }
@@ -1519,6 +1523,25 @@ func channelMemberTx(ctx context.Context, tx execer, channelID, principalID int6
 // when there are none. The join cannot drop a member: principal_id is a
 // foreign key, and principals are never deleted.
 func (s *Store) ListChannelMembers(ctx context.Context, channelID int64) ([]ChannelMember, error) {
+	members, err := s.ListChannelMembersBare(ctx, channelID)
+	if err != nil {
+		return nil, err
+	}
+	creator, err := s.ChannelCreator(ctx, channelID)
+	if err != nil {
+		return nil, err
+	}
+	if creator > 0 {
+		for i := range members {
+			members[i].Creator = members[i].PrincipalID == creator
+		}
+	}
+	return members, nil
+}
+
+// ListChannelMembersBare is ListChannelMembers without Creator, for a caller
+// that does not show it.
+func (s *Store) ListChannelMembersBare(ctx context.Context, channelID int64) ([]ChannelMember, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (m.manages AND `+listedManagerSQL+`), m.history_after, v.handle, v.label, `+avatarHashSQL+`, m.via
 		 FROM `+liveMembers+` m
@@ -1541,6 +1564,49 @@ func (s *Store) ListChannelMembers(ctx context.Context, channelID int64) ([]Chan
 		return nil, fmt.Errorf("store: list members of channel %d: %w", channelID, err)
 	}
 	return members, nil
+}
+
+// ChannelCreator is the principal the channel's first channel_created audit
+// record names as its actor (issue #3257, D-B7-7), or 0 when there is none
+// or it names no principal (a channel made with authentication off, or one
+// from before the audit). The channel row carries no creator column; the
+// audit is the record, as the membership-provenance backfill reads it.
+//
+// The answer is cached per channel: audit_events has no index to find it by,
+// and the creation record is written in the channel's own transaction and
+// never changes, so "none" is final too.
+func (s *Store) ChannelCreator(ctx context.Context, channelID int64) (int64, error) {
+	s.creatorMu.Lock()
+	id, ok := s.creators[channelID]
+	s.creatorMu.Unlock()
+	if ok {
+		return id, nil
+	}
+	id, err := s.scanChannelCreator(ctx, channelID)
+	if err != nil {
+		return 0, err
+	}
+	s.creatorMu.Lock()
+	if s.creators == nil {
+		s.creators = map[int64]int64{}
+	}
+	s.creators[channelID] = id
+	s.creatorMu.Unlock()
+	return id, nil
+}
+
+func (s *Store) scanChannelCreator(ctx context.Context, channelID int64) (int64, error) {
+	var actor string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT actor FROM audit_events WHERE action = ? AND subject = ? ORDER BY id ASC LIMIT 1`,
+		AuditChannelCreated, channelSubject(channelID)).Scan(&actor)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, nil
+	case err != nil:
+		return 0, fmt.Errorf("store: read creator of channel %d: %w", channelID, err)
+	}
+	return parsePrincipalActor(actor), nil
 }
 
 // ListChannelsForPrincipal returns the channels principalID is a member of,

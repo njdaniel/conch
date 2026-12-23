@@ -152,6 +152,18 @@ type ChannelMemberV1 struct {
 	// never counts toward an agent's grant ceiling
 	// (ChannelMembershipVia.Ordinary). Additive.
 	Via ChannelMembershipVia `json:"via,omitempty"`
+	// Creator is true on the row of the person who made the channel (issue
+	// #3257, Permissions V2 B7a-8, D-B7-7; docs/design/permissions-v2/
+	// 03-design.md §3.4): the creator decides the channel's ordinary
+	// approvals from the start, and a manager sees that here, with the
+	// reason. It is present (true) only on that row, and only for the viewers
+	// Via is shown to: a person who holds manage_channels or manages the
+	// channel; a plain member and an agent never receive it. It is read from
+	// the channel's creation record, so it is absent where that does not
+	// name a person. It marks provenance only: it does not change can_decide,
+	// which a manager may still remove. A client shows "approver since they
+	// created it" when it and can_decide are both true. Additive.
+	Creator bool `json:"creator,omitempty"`
 }
 
 // Validate checks the row's avatar_sha256 alone (issue #974): absent or
@@ -236,6 +248,9 @@ func (d ChannelMembersV1) Validate() error {
 		}
 		if m.Kind == PrincipalAgent && m.Role != "" {
 			return fmt.Errorf("schema: channel member %d is an agent and must not carry role", m.PrincipalID)
+		}
+		if m.Kind == PrincipalAgent && m.Creator {
+			return fmt.Errorf("schema: channel member %d is an agent and must not carry creator", m.PrincipalID)
 		}
 		if m.Role != "" && !m.Role.Valid() {
 			return fmt.Errorf("schema: channel member %d role %q is not one of operator, member", m.PrincipalID, m.Role)

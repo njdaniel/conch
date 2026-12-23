@@ -227,7 +227,7 @@ var principalReads = []principalRead{
 	{"store/act_as_subset.go", "Store.CredentialMayUseAgentGrant", 1, readOwnOrInternal},
 	{"store/members.go", "Store.AddChannelMemberIfAbsent", 1, readGated},
 	{"store/members.go", "Store.CanDecideApprovals", 1, readGated},
-	{"store/members.go", "Store.ListChannelMembers", 1, readGated},
+	{"store/members.go", "Store.ListChannelMembersBare", 1, readGated},
 	{"store/members.go", "Store.ManagesChannel", 1, readGated},
 	{"store/members.go", "Store.RemoveChannelMember", 1, readGated},
 	{"store/members.go", "channelMemberTx", 1, readGated},
