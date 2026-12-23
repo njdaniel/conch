@@ -1,0 +1,37 @@
+{
+  "category": "all",
+  "events": [
+    {
+      "schema": "conch.audit_event.v1",
+      "id": 812,
+      "actor": "principal:7",
+      "action": "agent_scope_requested",
+      "subject": "principal:7",
+      "detail": "request=4",
+      "created_at": "2026-12-23T15:00:00.000Z",
+      "sponsor": "principal:3"
+    },
+    {
+      "schema": "conch.audit_event.v1",
+      "id": 790,
+      "actor": "principal:5",
+      "action": "invite_created",
+      "subject": "invite:12",
+      "detail": "invite=12 kind=open link=member channels=none expires=2026-12-30T14:00:00Z max_uses=none",
+      "created_at": "2026-12-23T14:00:00.000Z"
+    },
+    {
+      "schema": "conch.audit_event.v1",
+      "id": 777,
+      "actor": "principal:1",
+      "action": "permissions_changed",
+      "subject": "server",
+      "detail": "member.make_member_links=off",
+      "created_at": "2026-12-22T09:30:00.000Z"
+    }
+  ],
+  "next_before": 777,
+  "activity": {
+    "member_channels_created_7d": 4
+  }
+}

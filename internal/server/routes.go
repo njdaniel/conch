@@ -383,6 +383,10 @@ func (s *Server) routeTable() []route {
 		// owner (reauthNonOwners): the trail names every member and every
 		// private channel.
 		rt("GET /v1/audit", accessPermission, hf(s.handleExportAudit)).wasOwnerRoute().needs(schema.PermReadAuditLog).policy(agentsManifest, breakGlassRefused),
+		// The permission audit view (Permissions V2 B7a-4, issue #3253): a
+		// page of the trail narrowed to a category, newest first, with the
+		// export's guard. See audit_permissions.go.
+		rt("GET /v1/audit/permissions", accessPermission, hf(s.handlePermissionAudit)).needs(schema.PermReadAuditLog).policy(agentsManifest, breakGlassRefused),
 		// The permissions document (ADR-014, docs/design/admin-roles.md
 		// §8.2): any operator reads it; changing it needs
 		// change_server_settings, and the operator column an owner (checked in
@@ -666,4 +670,7 @@ var recentAuthRoutes = map[string]reauthRule{
 	// session, but does on a kept sign-in (ADR-012 step-up amendment, item
 	// 2; recentAuthGate).
 	"GET /v1/audit": reauthNonOwners,
+	// The permission audit view shows the export's rows, so it has the
+	// export's proof rule (issue #3253).
+	"GET /v1/audit/permissions": reauthNonOwners,
 }

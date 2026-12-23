@@ -1,0 +1,14 @@
+{
+  "category": "member_links",
+  "events": [
+    {
+      "schema": "conch.audit_event.v1",
+      "id": 41,
+      "actor": "system",
+      "action": "invite_suspended",
+      "subject": "invite:9",
+      "detail": "reason=permission permission=make_member_links maker=5",
+      "created_at": "2026-12-20T08:00:00.000Z"
+    }
+  ]
+}
