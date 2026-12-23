@@ -153,6 +153,10 @@ var principalReads = []principalRead{
 	// #1150: the last-member count, never served to anyone.
 	{"store/channels_self.go", "Store.LeaveChannel", 1, readOwnOrInternal},
 	{"store/community.go", "isMemberTx", 1, readOwnOrInternal},
+	// #3251: who-can-and-why's target test, asked only after the caller
+	// is found to hold manage_members and manage_channels (lookAtTarget),
+	// and answering a yes or no that the uniform 404 hides.
+	{"store/permissions_why.go", "Store.IsWhyTarget", 1, readOperatorOrMaker},
 	{"store/community.go", "migrateToCommunity", 1, readOwnOrInternal},
 	{"store/credentials.go", "Store.ListCredentials", 1, readOwnOrInternal},
 	{"store/credentials.go", "Store.ListLiveCredentials", 1, readOwnOrInternal},

@@ -1,0 +1,27 @@
+{
+  "allowed": false,
+  "action": "share_screen",
+  "principal": 7,
+  "chain": [
+    {
+      "kind": "role_cell",
+      "holds": true,
+      "detail": "the member column of share_screen is on"
+    },
+    {
+      "kind": "brake",
+      "holds": false,
+      "detail": "voice is switched off for this person, which withholds share_screen"
+    },
+    {
+      "kind": "role_cell",
+      "holds": true,
+      "detail": "the member column of use_voice is on"
+    },
+    {
+      "kind": "brake",
+      "holds": false,
+      "detail": "voice is switched off for this person, which withholds use_voice"
+    }
+  ]
+}

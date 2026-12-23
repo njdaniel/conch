@@ -175,6 +175,22 @@ func aHidden(w *world) subject     { return subject{kind: "principal", id: w.a.h
 func aHiddenName(w *world) subject { return subject{kind: "principal", name: w.a.hidden.name} }
 func aWord(w *world) subject       { return subject{name: w.aName("word-root")} }
 
+// checkWhyNotMember is the answer of who-can-and-why about the prober in a
+// channel she is not in: refused, by one membership link, and nothing more.
+func checkWhyNotMember(_ *world, _ api, body []byte) error {
+	var r schema.PermissionWhyResponseV1
+	if err := json.Unmarshal(body, &r); err != nil {
+		return err
+	}
+	if err := r.Validate(); err != nil {
+		return err
+	}
+	if r.Allowed || len(r.Chain) != 1 || r.Chain[0].Kind != schema.PermissionWhyLinkChannelMembership || r.Chain[0].Holds {
+		return fmt.Errorf("who can and why in a channel she is not in = %s, want one failing membership link", body)
+	}
+	return nil
+}
+
 // checkMembersVia is the member list of B's first channel as the prober
 // reads it: how each membership was made (via, issue #3147) is shown to a
 // manager of the channel, bea, on every row, and to a plain member, ola, on
@@ -308,6 +324,18 @@ func coreMatrixRows() []row {
 			probe: func(_ *world, s subject) probe {
 				return probe{method: http.MethodGet, path: "/v1/preview", headers: map[string]string{previewHeader: id(s.id)}}
 			}},
+		// Who can, and why (issue #3251): about someone else it is the
+		// preview's rule, refused before the target is looked up; about
+		// herself it needs nothing, and A's private channel answers exactly
+		// as a channel that never existed (one failing membership link, and
+		// no name).
+		{route: "GET /v1/permissions/why", what: "asks who can and why about an A member", pick: aMember, want: operatorOnly,
+			probe: func(_ *world, s subject) probe {
+				return get("/v1/permissions/why?action=use_voice&principal=" + id(s.id))
+			}},
+		{route: "GET /v1/permissions/why", what: "asks who can and why about herself in A's channel", pick: aChannel, own: true,
+			inspect: checkWhyNotMember,
+			probe:   func(_ *world, s subject) probe { return get("/v1/permissions/why?action=read&channel=" + id(s.id)) }},
 		own("GET /v1/channels", "lists her channels", func(*world, subject) probe { return get("/v1/channels") }),
 		operator("POST /v0/channels", "makes a channel with A's channel's name", aChannel, func(_ *world, s subject) probe {
 			return post("/v0/channels", schema.CreateChannelRequest{Name: s.name})

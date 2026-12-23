@@ -231,6 +231,7 @@ var authorityAllowlist = []authorityAllowed{
 	{"store/profile_migration.go", "labelMemberProfile", kindRoleSQL, 1, whyHelper + ": the stored member cells, not a principal's role; the label grants nothing (ADR-014 amendment B6-C)"},
 	{"store/sign_in_links.go", "Store.CreateConversionPermit", kindRoleHelper, 1, whyPermit},
 	{"store/sign_in_links.go", "usableConversionPermitTx", kindRoleHelper, 1, whyPermit},
+	{"store/permissions_why.go", "personPermissionLinks", kindRoleHelper, 1, "who-can-and-why's wording (issue #3251): which column of the document a link reports; the decision is principalHolds's, and the chain is checked against it"},
 	{"auth.go", "refusedPermission", kindRoleHelper, 1, "a refusal's wording (design §7.4): whether the caller's column could hold the permission it lacks, so a member is never named an operator permission; decides nothing"},
 	{"store/sign_in_links.go", "Store.CloseSignInLink", kindRoleCompare, 1, whyTarget + ": an owner's link"},
 	{"store/sign_in_links.go", "makerIsOperatorTx", kindRoleCompare, 1, whyPermit},

@@ -6092,6 +6092,112 @@ export const permissionsSetupRequestV1 = object<PermissionsSetupRequestV1>({
   revision: int,
 });
 
+// schema.PermissionWhyLinkKind: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownPermissionWhyLinkKind is the known ones.
+export type KnownPermissionWhyLinkKind =
+  | 'role_cell'
+  | 'owner'
+  | 'brake'
+  | 'channel_membership'
+  | 'posting_rule'
+  | 'manager_standing'
+  | 'room_owner_standing'
+  | 'manifest_grant'
+  | 'sponsor_ceiling'
+  | 'suspended_grant';
+export type PermissionWhyLinkKind = KnownPermissionWhyLinkKind | (string & {});
+
+export const permissionWhyLinkKind = tolerant<KnownPermissionWhyLinkKind>({
+  role_cell: true,
+  owner: true,
+  brake: true,
+  channel_membership: true,
+  posting_rule: true,
+  manager_standing: true,
+  room_owner_standing: true,
+  manifest_grant: true,
+  sponsor_ceiling: true,
+  suspended_grant: true,
+});
+
+// schema.PermissionWhyLinkV1
+export interface PermissionWhyLinkV1 {
+  kind: PermissionWhyLinkKind;
+  holds: boolean;
+  detail: string;
+}
+
+export const permissionWhyLinkV1 = object<PermissionWhyLinkV1>({
+  kind: permissionWhyLinkKind,
+  holds: bool,
+  detail: str,
+});
+
+// schema.PermissionWhyAction: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownPermissionWhyAction is the known ones.
+export type KnownPermissionWhyAction =
+  | 'create_public_channels'
+  | 'create_private_channels'
+  | 'make_member_links'
+  | 'see_member_directory'
+  | 'use_voice'
+  | 'share_screen'
+  | 'manage_members'
+  | 'act_as_members'
+  | 'manage_channels'
+  | 'change_server_settings'
+  | 'read_audit_log'
+  | 'use_camera'
+  | 'read'
+  | 'post'
+  | 'join_voice'
+  | 'talk'
+  | 'share_screen_in'
+  | 'use_camera_in'
+  | 'manage_channel'
+  | 'decide_approvals';
+export type PermissionWhyAction = KnownPermissionWhyAction | (string & {});
+
+export const permissionWhyAction = tolerant<KnownPermissionWhyAction>({
+  create_public_channels: true,
+  create_private_channels: true,
+  make_member_links: true,
+  see_member_directory: true,
+  use_voice: true,
+  share_screen: true,
+  manage_members: true,
+  act_as_members: true,
+  manage_channels: true,
+  change_server_settings: true,
+  read_audit_log: true,
+  use_camera: true,
+  read: true,
+  post: true,
+  join_voice: true,
+  talk: true,
+  share_screen_in: true,
+  use_camera_in: true,
+  manage_channel: true,
+  decide_approvals: true,
+});
+
+// schema.PermissionWhyResponseV1
+export interface PermissionWhyResponseV1 {
+  allowed: boolean;
+  action: PermissionWhyAction;
+  principal: number;
+  channel?: number;
+  chain: PermissionWhyLinkV1[];
+}
+
+export const permissionWhyResponseV1 = object<PermissionWhyResponseV1>({
+  allowed: bool,
+  action: permissionWhyAction,
+  principal: int,
+  channel: optional(int),
+  chain: array(permissionWhyLinkV1),
+});
+
 // schema.PreviewSimulation
 export type PreviewSimulation = 'role';
 

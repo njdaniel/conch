@@ -661,6 +661,10 @@ var TSTypes = []TSType{
 	// the answer is PermissionsResponseV1, whose setup_choice says whether
 	// to ask.
 	{Value: PermissionsSetupRequestV1{}, Family: "permissions-setup-request-v1"},
+	// Who can, and why (Permissions V2 B7a-2, issue #3251): whether a
+	// person or an agent may do one action now, and the chain behind it.
+	{Value: PermissionWhyLinkV1{}},
+	{Value: PermissionWhyResponseV1{}, Family: "permission-why-response-v1"},
 
 	// Preview as member (issue #1007, docs/design/permission-preview.md
 	// §6.1): the entry read's answer, the previewed member's standing and
@@ -1002,6 +1006,10 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	// Member profiles (member_profile.go, Permissions V2 B6): a later
 	// profile, which the page shows by name.
 	"MemberProfile": TSTolerant,
+	// Who can, and why (permission_why.go, Permissions V2 B7a-2): a later
+	// action or link kind, which the page shows by name.
+	"PermissionWhyAction":   TSTolerant,
+	"PermissionWhyLinkKind": TSTolerant,
 	// Account notices (account_notice.go): a later kind of notice.
 	"AccountNoticeKind": TSTolerant,
 	// Joining and the community model (guest.go, invite_v2.go, ADR-013):

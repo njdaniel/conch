@@ -102,6 +102,8 @@ func RunWithStdin(ctx context.Context, args []string, stdin io.Reader, stdout, s
 		return runDeviceLink(ctx, args[1:], stdin, stdout, stderr)
 	case "whoami":
 		return runWhoAmI(ctx, args[1:], stdout, stderr)
+	case "why":
+		return runWhy(ctx, args[1:], stdout, stderr)
 	case "avatar":
 		return runAvatar(ctx, args[1:], stdout, stderr)
 	case "notices":
@@ -154,6 +156,7 @@ Usage:
   conch channels topic [--server <url>] [--json] [--clear] <channel> [<text>]   (put -- before a <text> that starts with -)
   conch channels members [--server <url>] [--json] <channel>
   conch admin preview [--server <url>] [--json] <member>
+  conch admin why [--server <url>] [--json] [--channel <c>] <member|agent> <action>
   conch admin channel create [--server <url>] [--json] <name>
   conch admin channel settings [--server <url>] [--json] [--public|--private] [--default on|off] [--archive|--restore] <channel>
   conch admin principal create [--server <url>] [--json] --kind human|agent <name>
@@ -221,6 +224,7 @@ Usage:
   conch login --link [--server <url>] [--yes]
   conch logout [--server <url>]
   conch whoami [--server <url>]
+  conch why [--server <url>] [--json] [--channel <c>] <action>
   conch avatar set [--server <url>] [--json] <file>
   conch avatar remove [--server <url>]
   conch avatar show [--server <url>] --out <file>
@@ -358,6 +362,12 @@ Scope:
   acting as them; --json writes those three response documents as JSON Lines.
   channels list and admin directory members accept --preview-as for the same
   read-only view; other commands refuse that flag before sending a request.
+  why says whether you may do one action now, and the rules behind it, one
+  line each: "yes" or "no", the rule, and why; admin why asks the same about
+  a member or an agent (an operator holding manage_members and
+  manage_channels). The action is a server permission, or a channel act
+  (read, post, join_voice, talk, share_screen_in, use_camera_in,
+  manage_channel, decide_approvals), which needs --channel.
 
   Joining and signing in: every password, authenticator code and link or
   token code is asked for, never taken as an argument or from the

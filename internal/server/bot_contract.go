@@ -114,6 +114,7 @@ var botRouteDispositions = map[string]botDisposition{
 	"GET /v1/admin/actions":                                      botRefuse,
 	"GET /v1/approvals":                                          botRefuse,
 	"GET /v1/approvals/{id}":                                     botRefuse,
+	"GET /v1/permissions/why":                                    botRefuse,
 	"GET /v1/audit":                                              botRefuse,
 	"GET /v1/blocks":                                             botRefuse,
 	"GET /v1/bots/me":                                            botAllow,

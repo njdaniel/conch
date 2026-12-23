@@ -388,6 +388,13 @@ func (s *Server) routeTable() []route {
 		// change_server_settings, and the operator column an owner (checked in
 		// the handler and the store). See permissions.go.
 		rt("GET /v1/permissions", accessOperator, hf(s.handleGetPermissions)).policy(agentsManifest, breakGlassRefused),
+		// Who can, and why (Permissions V2 B7a-2, issue #3251): whether a
+		// person or an agent may do one action now, and the chain behind
+		// it. Any human but a guest asks about themselves; asking about
+		// someone else is the preview's rule (lookAtTarget). Agents are
+		// refused (agents_no_why). A read: not previewable, no proof. See
+		// permissions_why.go.
+		rt("GET /v1/permissions/why", accessAuthenticated, s.membersOnly(hf(s.handlePermissionsWhy))).policy(agentsRefused(denyAgentWhy, "agents cannot ask who can and why"), breakGlassRefused),
 		// The admin door (issue #1326, ai-administrators §3.4): humans and
 		// agents alike. What it may run is the catalog's, each action
 		// judged by its own route's class, handler and store once

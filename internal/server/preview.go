@@ -144,53 +144,8 @@ func (s *Server) previewTarget(w http.ResponseWriter, r *http.Request, next http
 	ctx := r.Context()
 	caller, _ := callerFrom(ctx)
 	id, _ := ctx.Value(previewIDKey{}).(int64)
-	as := fmt.Sprintf("preview_as=%d", id)
-	fail := func(err error, what string) {
-		slog.ErrorContext(ctx, "preview: "+what+" failed", "principal", caller.ID, "error", err)
-		writeInternalError(w)
-	}
-
-	// 2. The caller holds both permissions, re-read on every request. The
-	// first one missing, in catalog order, is the one named.
-	for _, perm := range []schema.Permission{schema.PermManageMembers, schema.PermManageChannels} {
-		allowed, err := s.can(ctx, caller, perm)
-		if err != nil {
-			fail(err, "permission check")
-			return
-		}
-		if allowed {
-			continue
-		}
-		if named := refusedPermission(caller, perm); named != "" {
-			s.denyForbiddenAudited(w, r, caller.ID, schema.ErrorCodePermissionDenied,
-				fmt.Sprintf("this needs the %s permission, which you do not hold on this server", named), named, as)
-			return
-		}
-		s.denyForbiddenAudited(w, r, caller.ID, "forbidden", "operator role required", "", as)
-		return
-	}
-
-	// 3. The target. Both reads run whatever the first answer is, so an
-	// unknown id and a hidden one cost the same.
-	target, err := s.store.PrincipalByID(ctx, id)
-	found := err == nil
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		fail(err, "find target")
-		return
-	}
-	member, err := s.store.IsCommunityMember(ctx, id)
-	if err != nil {
-		fail(err, "member check")
-		return
-	}
-	// Owner protection comes before the member test, so an owner id gets
-	// the honest 403 rather than a 404 that could be probed.
-	if found && target.IsOwner() && !caller.IsOwner() {
-		s.denyForbiddenAudited(w, r, caller.ID, "forbidden", "only an owner may act on an owner", "", as)
-		return
-	}
-	if !found || !member {
-		writeError(w, http.StatusNotFound, "principal_not_found", "principal not found")
+	target, ok := s.lookAtTarget(w, r, caller, id, fmt.Sprintf("preview_as=%d", id), "preview", s.store.IsCommunityMember)
+	if !ok {
 		return
 	}
 	if target.ID == caller.ID {
@@ -201,6 +156,67 @@ func (s *Server) previewTarget(w http.ResponseWriter, r *http.Request, next http
 	// 4. The swap. The credential in the context stays the administrator's.
 	ctx = withPreview(withCaller(ctx, target), previewContext{Actor: caller, Target: target})
 	next.ServeHTTP(w, r.WithContext(ctx))
+}
+
+// lookAtTarget is the one rule of who may look at whom (design §4.2 steps 2
+// and 3), shared by the preview step and who-can-and-why (issue #3251), for
+// a caller that is a human and not a guest: the caller holds manage_members
+// and manage_channels, re-read now, and the first one missing in catalog
+// order is the one named; an owner target is refused to a caller that is
+// not an owner; and a target that is unknown, or that admits does not
+// accept, is the uniform 404. as is the audit detail of a refusal. It writes
+// the response and returns false when the request may not go on.
+func (s *Server) lookAtTarget(w http.ResponseWriter, r *http.Request, caller store.Principal, id int64, as, what string, admits func(context.Context, int64) (bool, error)) (store.Principal, bool) {
+	ctx := r.Context()
+	fail := func(err error, step string) {
+		slog.ErrorContext(ctx, what+": "+step+" failed", "principal", caller.ID, "error", err)
+		writeInternalError(w)
+	}
+
+	// 2. The caller holds both permissions, re-read on every request. The
+	// first one missing, in catalog order, is the one named.
+	for _, perm := range []schema.Permission{schema.PermManageMembers, schema.PermManageChannels} {
+		allowed, err := s.can(ctx, caller, perm)
+		if err != nil {
+			fail(err, "permission check")
+			return store.Principal{}, false
+		}
+		if allowed {
+			continue
+		}
+		if named := refusedPermission(caller, perm); named != "" {
+			s.denyForbiddenAudited(w, r, caller.ID, schema.ErrorCodePermissionDenied,
+				fmt.Sprintf("this needs the %s permission, which you do not hold on this server", named), named, as)
+			return store.Principal{}, false
+		}
+		s.denyForbiddenAudited(w, r, caller.ID, "forbidden", "operator role required", "", as)
+		return store.Principal{}, false
+	}
+
+	// 3. The target. Both reads run whatever the first answer is, so an
+	// unknown id and a hidden one cost the same.
+	target, err := s.store.PrincipalByID(ctx, id)
+	found := err == nil
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		fail(err, "find target")
+		return store.Principal{}, false
+	}
+	member, err := admits(ctx, id)
+	if err != nil {
+		fail(err, "member check")
+		return store.Principal{}, false
+	}
+	// Owner protection comes before the member test, so an owner id gets
+	// the honest 403 rather than a 404 that could be probed.
+	if found && target.IsOwner() && !caller.IsOwner() {
+		s.denyForbiddenAudited(w, r, caller.ID, "forbidden", "only an owner may act on an owner", "", as)
+		return store.Principal{}, false
+	}
+	if !found || !member {
+		writeError(w, http.StatusNotFound, "principal_not_found", "principal not found")
+		return store.Principal{}, false
+	}
+	return target, true
 }
 
 // handlePreview serves GET /v1/preview: the target's standing and effective

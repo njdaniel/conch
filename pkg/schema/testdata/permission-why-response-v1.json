@@ -1,0 +1,18 @@
+{
+  "allowed": true,
+  "action": "post",
+  "principal": 5,
+  "channel": 3,
+  "chain": [
+    {
+      "kind": "channel_membership",
+      "holds": true,
+      "detail": "is a member of this channel"
+    },
+    {
+      "kind": "posting_rule",
+      "holds": true,
+      "detail": "may post under this channel's posting rule"
+    }
+  ]
+}
