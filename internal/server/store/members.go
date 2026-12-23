@@ -730,8 +730,14 @@ func (s *Store) putChannelMember(ctx context.Context, actor string, actorID, cha
 				}
 			}
 			if manages != nil {
-				if _, err := setManagesTx(ctx, tx, actor, channelID, target, *manages, ordinary, now); err != nil {
+				changed, err := setManagesTx(ctx, tx, actor, channelID, target, *manages, ordinary, now)
+				if err != nil {
 					return err
+				}
+				// A grant on an existing member made on standing is
+				// announced and audited (issue #3208).
+				if changed && *manages {
+					return noticeManagesGrantByStandingTx(ctx, tx, actor, ordinary, channelID, principalID, actorID, now)
 				}
 			}
 			return nil
@@ -951,7 +957,11 @@ func (s *Store) SetChannelMemberCanDecide(ctx context.Context, actor string, cha
 // ErrGuestEnded). It returns changed=false and writes nothing when the member
 // already has that setting, ErrNotMember when the principal is not a member,
 // and the errors of AddChannelMember for an unknown channel or principal. A
-// change writes AuditMemberManageGranted or AuditMemberManageRevoked.
+// change writes AuditMemberManageGranted or AuditMemberManageRevoked. A grant
+// made on standing in a private channel also notifies the channel's other
+// managers (or, with none, the owners) and writes
+// channel_manages_granted_by_operator_standing (issue #3208,
+// noticeManagesGrantByStandingTx).
 func (s *Store) SetChannelMemberManages(ctx context.Context, actor string, channelID, principalID int64, manages bool, actorID ...int64) (changed bool, err error) {
 	var callerID int64
 	if len(actorID) > 0 {
@@ -982,8 +992,12 @@ func (s *Store) SetChannelMemberManages(ctx context.Context, actor string, chann
 		if err != nil {
 			return err
 		}
-		changed, err = setManagesTx(ctx, tx, actor, channelID, target, manages, ordinary, now)
-		return err
+		if changed, err = setManagesTx(ctx, tx, actor, channelID, target, manages, ordinary, now); err != nil || !changed || !manages {
+			return err
+		}
+		// A grant made on standing is announced to the channel's other
+		// managers and audited, in this transaction (issue #3208).
+		return noticeManagesGrantByStandingTx(ctx, tx, actor, ordinary, channelID, principalID, callerID, now)
 	})
 	if err != nil {
 		return false, err

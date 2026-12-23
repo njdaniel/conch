@@ -4875,7 +4875,8 @@ export type KnownAccountNoticeKind =
   | 'agent_sponsor_reassigned'
   | 'two_factor_removed'
   | 'two_factor_enrolled'
-  | 'operator_joined_by_standing';
+  | 'operator_joined_by_standing'
+  | 'operator_granted_manages_by_standing';
 export type AccountNoticeKind = KnownAccountNoticeKind | (string & {});
 
 export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
@@ -4889,6 +4890,7 @@ export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
   two_factor_removed: true,
   two_factor_enrolled: true,
   operator_joined_by_standing: true,
+  operator_granted_manages_by_standing: true,
 });
 
 // schema.AccountNoticeV1
