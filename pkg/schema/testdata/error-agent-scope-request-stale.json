@@ -1,0 +1,4 @@
+{
+  "code": "agent_scope_request_stale",
+  "message": "the request was voided (stale): nothing was applied; write the manifest again"
+}

@@ -265,8 +265,10 @@ var validators = map[string]func(string) bool{
 	"DirectoryScope":         validOf[DirectoryScope](),
 
 	// Agent sponsors and the grant ceiling (Permissions V2 B5, issue #3146).
-	"ChannelMembershipVia": validOf[ChannelMembershipVia](),
-	"SuspendedGrantReason": validOf[SuspendedGrantReason](),
+	"ChannelMembershipVia":   validOf[ChannelMembershipVia](),
+	"SuspendedGrantReason":   validOf[SuspendedGrantReason](),
+	"AgentScopeRequestState": validOf[AgentScopeRequestState](),
+	"AgentScopeVoidReason":   validOf[AgentScopeVoidReason](),
 
 	// Phone push and notification preferences (issue #1712).
 	"NotificationKind":          validOf[NotificationKind](),

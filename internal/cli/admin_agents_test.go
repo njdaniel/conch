@@ -93,3 +93,103 @@ func TestAdminAgents(t *testing.T) {
 		})
 	}
 }
+
+// scopeServer is a fake conchd for the agent scope commands (issue #3151),
+// recording each request it is sent.
+func scopeServer(t *testing.T, seen *[]string) *httptest.Server {
+	t.Helper()
+	ch := int64(11)
+	req := schema.AgentScopeRequestV1{ID: 7, ApprovalID: 40, AgentID: 5, AgentName: "helper", RequestedBy: 2, RequestedByName: "opal",
+		SponsorID: 2, ChannelID: ch, State: schema.AgentScopeRequestApproved}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		*seen = append(*seen, strings.TrimSpace(r.Method+" "+r.URL.Path+" "+string(body)))
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/agents/scope-requests":
+			voided := req
+			voided.ID, voided.State, voided.VoidReason = 6, schema.AgentScopeRequestVoided, schema.AgentScopeVoidStale
+			_ = json.NewEncoder(w).Encode(schema.AgentScopeRequestListV1{Requests: []schema.AgentScopeRequestV1{req, voided}, RequestsOn: true})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/agents/scope-requests/7/apply":
+			applied := req
+			applied.State = schema.AgentScopeRequestApplied
+			_ = json.NewEncoder(w).Encode(applied)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/agents/scope-requests/8/apply":
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(schema.Error{Code: schema.ErrorCodeAgentScopeRequestStale, Message: "voided"})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/agents/settings":
+			_ = json.NewEncoder(w).Encode(schema.AgentSettingsV1{ScopeRequestChannelID: &ch})
+		case r.Method == http.MethodPut && r.URL.Path == "/v1/agents/settings":
+			var in schema.PutAgentSettingsRequestV1
+			_ = json.Unmarshal(body, &in)
+			out := schema.AgentSettingsV1{}
+			if in.ScopeRequestChannelID != nil && *in.ScopeRequestChannelID != 0 {
+				out.ScopeRequestChannelID = in.ScopeRequestChannelID
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		case r.Method == http.MethodPut && r.URL.Path == "/v1/principals/5/manifest":
+			w.WriteHeader(http.StatusAccepted)
+			pending := req
+			pending.State = schema.AgentScopeRequestPending
+			_ = json.NewEncoder(w).Encode(schema.PutAgentManifestResponseV1{
+				Manifest: schema.AgentManifestV1{PrincipalID: 5}, ScopeRequest: &pending})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+// TestAdminAgentsScope is the CLI half of #3151's parity: each command is
+// one call of the public API, and a held manifest write says it wrote
+// nothing.
+func TestAdminAgentsScope(t *testing.T) {
+	manifest := `{"display_name":"helper","tier":"A","capabilities":["messages.read"]}`
+	for _, tt := range []struct {
+		name     string
+		args     []string
+		stdin    string
+		wantSeen []string
+		wantOut  string
+		wantErr  string
+	}{
+		{name: "requests", args: []string{"agents", "requests"}, wantSeen: []string{"GET /v1/agents/scope-requests"},
+			wantOut: "7 approved agent 5 helper by opal approval 40\n6 voided (stale) agent 5 helper by opal approval 40\n"},
+		{name: "apply", args: []string{"agents", "apply", "7"}, wantSeen: []string{"POST /v1/agents/scope-requests/7/apply"},
+			wantOut: "applied scope request 7: agent 5 helper has its new manifest\n"},
+		{name: "apply refused", args: []string{"agents", "apply", "8"}, wantSeen: []string{"POST /v1/agents/scope-requests/8/apply"},
+			wantErr: schema.ErrorCodeAgentScopeRequestStale},
+		{name: "settings", args: []string{"agents", "settings"}, wantSeen: []string{"GET /v1/agents/settings"},
+			wantOut: "agent scope requests: decided in channel 11\n"},
+		{name: "scope-channel names one", args: []string{"agents", "scope-channel", "11"},
+			wantSeen: []string{`PUT /v1/agents/settings {"scope_request_channel_id":11}`}, wantOut: "agent scope requests are decided in channel 11\n"},
+		{name: "scope-channel none", args: []string{"agents", "scope-channel", "none"},
+			wantSeen: []string{`PUT /v1/agents/settings {"scope_request_channel_id":0}`}, wantOut: "agent scope requests are off: an operator's widening is now refused\n"},
+		{name: "scope-channel refuses a name", args: []string{"agents", "scope-channel", "general"}, wantErr: "not a channel id or none"},
+		{name: "a held manifest write", args: []string{"manifest", "put", "5"}, stdin: manifest,
+			wantSeen: []string{"PUT /v1/principals/5/manifest " + manifest},
+			wantOut:  "held for approval: scope request 7 (approval 40) for principal 5; nothing was written yet; once approved, apply it with conch admin agents apply 7\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateConfig(t)
+			var seen []string
+			ts := scopeServer(t, &seen)
+			t.Setenv("CONCH_TOKEN", "conch_"+strings.Repeat("A", 43))
+			stdout, _, err := runCLI(t, tt.stdin, append(append([]string{"admin"}, tt.args...), "--server", ts.URL)...)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if tt.wantOut != "" && stdout != tt.wantOut {
+				t.Errorf("stdout = %q, want %q", stdout, tt.wantOut)
+			}
+			if strings.Join(seen, "|") != strings.Join(tt.wantSeen, "|") {
+				t.Errorf("requests = %q, want %q", seen, tt.wantSeen)
+			}
+		})
+	}
+}

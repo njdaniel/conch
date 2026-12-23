@@ -857,16 +857,17 @@ func TestAgentSponsorNames(t *testing.T) {
 // The authority facts ride only on the shapes documented to carry them: via
 // on a channel member's row, sponsor_id on the operator's record of a
 // principal and in the owner's reassignment body, suspended on the two
-// manifest answers, agent_name on a person's own account notice. No shape a
-// plain member reads (whoami, the member directory, a message's author)
-// gained one.
+// manifest answers, agent_name on a person's own account notice; and
+// sponsor_id and agent_name on an agent scope request (issue #3151), which
+// only its requester and holders of manage_members read. No shape a plain
+// member reads (whoami, the member directory, a message's author) gained one.
 func TestAgentSponsorFieldsOnlyWhereDocumented(t *testing.T) {
 	allowed := map[string][]string{
 		"via":        {"ChannelMemberV1"},
-		"sponsor_id": {"PrincipalAdminV1", "PutAgentSponsorRequestV1"},
+		"sponsor_id": {"AgentScopeRequestV1", "PrincipalAdminV1", "PutAgentSponsorRequestV1"},
 		"sponsor":    {"AuditEventV1"},
 		"suspended":  {"GetAgentManifestResponseV1", "PutAgentManifestResponseV1"},
-		"agent_name": {"AccountNoticeV1"},
+		"agent_name": {"AccountNoticeV1", "AgentScopeRequestV1"},
 	}
 	types := []reflect.Type{reflect.TypeOf(AuditEventV1{}), reflect.TypeOf(PutAgentManifestResponseV1{})}
 	for _, row := range TSTypes {

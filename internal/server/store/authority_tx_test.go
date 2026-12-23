@@ -131,6 +131,12 @@ func TestAuthorityWritesRequirePermissionInTx(t *testing.T) {
 					DisplayName: "Leviathan", Tier: schema.AgentTierA,
 					Capabilities: []schema.Capability{schema.CapabilityMessagesRead},
 				})
+				// The sponsor's widening passed every check, the permission
+				// among them, and is held for approval (issue #3151); with
+				// no agent-scope approval channel named it is refused so.
+				if errors.Is(err, ErrAgentScopeRequestsOff) {
+					return nil
+				}
 				return err
 			}},
 		{"audit export", schema.PermReadAuditLog, []schema.Permission{schema.PermReadAuditLog}, true,

@@ -368,6 +368,11 @@ func (s *Store) SetAgentSponsor(ctx context.Context, actor string, actorID, agen
 			if err := reconcileAgentCeilingTx(ctx, tx, actor, agentID, now); err != nil {
 				return err
 			}
+			// A reassignment voids the agent's open scope requests: each
+			// was raised under the sponsor it replaced (issue #3151).
+			if err := voidAgentScopeRequestsTx(ctx, tx, actor, agentID, schema.AgentScopeVoidSponsorChanged, now); err != nil {
+				return err
+			}
 		}
 		out, err = principalAdminTx(ctx, tx, agentID, now)
 		return err

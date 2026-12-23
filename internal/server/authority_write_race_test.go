@@ -128,6 +128,15 @@ func TestAuthorityWriteRechecksPermissionInTx(t *testing.T) {
 				if _, err := f.srv.store.SetAgentSponsor(ctx, "system", 0, f.bot.ID, f.op2.ID); err != nil {
 					t.Fatal(err)
 				}
+				// The host writes the grant first, so the raced write only
+				// renames: the sponsor's own widening would be held for
+				// approval (issue #3151), and the permission check in the
+				// transaction is what is under test here.
+				if _, _, err := f.srv.store.PutAgentManifest(ctx, "system", f.bot.ID, schema.PutAgentManifestRequestV1{
+					DisplayName: "Seeded", Tier: schema.AgentTierA, Capabilities: []schema.Capability{schema.CapabilityMessagesRead},
+				}); err != nil {
+					t.Fatal(err)
+				}
 				return fmt.Sprintf("/v1/principals/%d/manifest", f.bot.ID),
 					`{"display_name":"Raced","tier":"A","capabilities":["messages.read"]}`,
 					func() bool {
