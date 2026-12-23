@@ -17,6 +17,7 @@
 import { useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject, type SyntheticEvent } from 'react';
 import * as api from '../api';
 import { memberActions, voiceOffLine, voiceRoleOff, type MemberAction, type MemberActionId } from '../memberActions';
+import { OperatorJoinConfirm } from '../OperatorJoinConfirm';
 import { ActionsMenu, type MenuItem } from '../MessageMenu';
 import { deviceLink } from '../route';
 import type { IssuedByOperatorV1, PermissionRowV1 } from '../schema/permission';
@@ -136,6 +137,35 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
   const [secret, setSecret] = useState<{ readonly id: MemberActionId; readonly label: string; readonly value: string; readonly note: string } | null>(null);
   const [channels, setChannels] = useState<Channels>(null);
   const sending = useRef(false);
+  // The channel an add the server asked to have confirmed was for (issue
+  // #3160: joining a private channel on operator standing), or null.
+  const [joinAsk, setJoinAsk] = useState<string | null>(null);
+  const joinTarget = useRef<string | null>(null);
+  const refocusAdd = useRef(false);
+
+  // A question belongs to the panel it was asked in: when the panel changes,
+  // it goes.
+  useEffect(() => {
+    setJoinAsk(null);
+  }, [panel?.kind]);
+
+  // After Cancel, focus returns to the form that started the add.
+  useEffect(() => {
+    if (joinAsk !== null || !refocusAdd.current) return;
+    refocusAdd.current = false;
+    group.current?.querySelector<HTMLElement>('select, button[type="submit"]')?.focus();
+  }, [joinAsk]);
+
+  function addToChannel(channel: string, confirmed: boolean) {
+    joinTarget.current = channel;
+    setJoinAsk(null);
+    send(
+      'channel',
+      () => (confirmed ? api.addChannelMemberById(channel, person.id, false, true) : api.addChannelMemberById(channel, person.id, false)),
+      'Nothing was sent.',
+      (result) => (result.added ? `${name} is in ${channel}.` : `${name} is already in that channel. Nothing changed.`),
+    );
+  }
   const live = useRef(true);
   const group = useRef<HTMLDivElement>(null);
   const channelReads = useRef(0);
@@ -236,6 +266,10 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
         // read, the list's status line takes it (Members.tsx).
         button.current?.focus();
         onChanged(text);
+        return;
+      }
+      if (id === 'channel' && result.failure !== 'network' && result.code === api.operatorJoinNeedsConfirmation && joinTarget.current !== null) {
+        setJoinAsk(joinTarget.current);
         return;
       }
       setLine({ text: personRefusal(result, nothing), refused: true });
@@ -423,7 +457,20 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
               }}
             />
           ) : null}
-          {panel.kind === 'channel' ? (
+          {panel.kind === 'channel' && joinAsk !== null ? (
+            <OperatorJoinConfirm
+              channel={joinAsk}
+              busy={busy}
+              onConfirm={() => {
+                addToChannel(joinAsk, true);
+              }}
+              onCancel={() => {
+                refocusAdd.current = true;
+                setJoinAsk(null);
+              }}
+            />
+          ) : null}
+          {panel.kind === 'channel' && joinAsk === null ? (
             <ChannelForm
               name={name}
               channels={channels}
@@ -433,12 +480,7 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
                 // The server's add-if-absent form: someone already in the channel is
                 // left as they were, so their right to decide approvals is never
                 // changed. A new member does not decide approvals.
-                send(
-                  'channel',
-                  () => api.addChannelMemberById(channel, person.id, false),
-                  'Nothing was sent.',
-                  (result) => (result.added ? `${name} is in ${channel}.` : `${name} is already in that channel. Nothing changed.`),
-                );
+                addToChannel(channel, false);
               }}
             />
           ) : null}

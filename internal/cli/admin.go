@@ -36,9 +36,13 @@ type adminOpts struct {
 	// revokes a membership right (issue #450).
 	noDecide bool
 	off      bool
-	name     string
-	owner    bool
-	noOwner  bool
+	// confirm confirms the caller's own join of a private channel by
+	// operator standing on a Private-profile server (`member add
+	// --confirm`, issue #3160).
+	confirm bool
+	name    string
+	owner   bool
+	noOwner bool
 	// invite holds the flags of `invite` and of the principal commands that
 	// administer invites (issue #438).
 	invite inviteOpts
@@ -162,10 +166,11 @@ var adminCommands = []adminCommand{
 		run: adminCredentialIssue},
 	{group: "credential", verb: "list", args: []string{"principal-id"}, idAt: 1, run: adminCredentialList},
 	{group: "credential", verb: "revoke", args: []string{"credential-id"}, idAt: 1, run: adminCredentialRevoke},
-	{group: "member", verb: "add", args: []string{"channel", "principal-id"}, idAt: 2, optionalArgs: 1, flags: "[--name <name>] [--no-decide] ",
+	{group: "member", verb: "add", args: []string{"channel", "principal-id"}, idAt: 2, optionalArgs: 1, flags: "[--name <name>] [--no-decide] [--confirm] ",
 		bind: func(fs *flag.FlagSet, o *adminOpts) {
 			fs.StringVar(&o.name, "name", "", "add the person with this exact name instead of a principal id")
 			fs.BoolVar(&o.noDecide, "no-decide", false, "with an id, add the member without the right to decide the channel's approvals")
+			fs.BoolVar(&o.confirm, "confirm", false, "confirm adding yourself to a private channel by operator standing on a server with the Private member profile; its managers are told")
 		},
 		run: adminMemberAdd},
 	{group: "member", verb: "manage", args: []string{"channel", "principal-id"}, idAt: 2, flags: "[--off] ",
@@ -678,6 +683,23 @@ func adminCredentialRevoke(ctx context.Context, r *adminRun) error {
 	return r.say("revoked credential %d\n", r.id)
 }
 
+// operatorJoinRefusal is the line for a server that asks for the operator-join
+// confirmation (issue #3160). Only that refusal is put in this file's words;
+// every other one of member add prints as it always has.
+var operatorJoinRefusal = refusalLines{
+	schema.ErrorCodeOperatorJoinNeedsConfirmation: "this server uses the Private member profile: adding yourself to a private channel by operator standing needs confirming, and its managers are told. Run it again with --confirm",
+}
+
+// confirmRefusal puts the operator-join refusal in words and returns any
+// other error unchanged.
+func confirmRefusal(err error) error {
+	var se *ServerError
+	if errors.As(err, &se) && se.Code == schema.ErrorCodeOperatorJoinNeedsConfirmation {
+		return refused(err, operatorJoinRefusal)
+	}
+	return err
+}
+
 func adminMemberAdd(ctx context.Context, r *adminRun) error {
 	byName := r.given["name"]
 	if (r.id > 0) == byName {
@@ -687,13 +709,13 @@ func adminMemberAdd(ctx context.Context, r *adminRun) error {
 		if r.opts.noDecide {
 			return errors.New("cli: admin member add: --no-decide requires <principal-id>; adding by name already withholds that right")
 		}
-		req := schema.AddChannelMemberRequestV1{Name: r.opts.name}
+		req := schema.AddChannelMemberRequestV1{Name: r.opts.name, ConfirmOperatorStanding: r.opts.confirm}
 		if err := req.Validate(); err != nil {
 			return fmt.Errorf("cli: admin member add: %w", err)
 		}
-		member, err := r.client.AddChannelMember(ctx, r.pos[0], req.Name)
+		member, err := r.client.AddChannelMemberV1(ctx, r.pos[0], req)
 		if err != nil {
-			return err
+			return confirmRefusal(err)
 		}
 		if r.opts.asJSON {
 			return r.printJSON(member)
@@ -702,13 +724,20 @@ func adminMemberAdd(ctx context.Context, r *adminRun) error {
 	}
 	if r.opts.noDecide {
 		no := false
-		if err := r.client.PutChannelMemberDecide(ctx, r.pos[0], r.id, &no); err != nil {
-			return err
+		if err := r.client.PutChannelMemberV1(ctx, r.pos[0], r.id, schema.PutChannelMemberRequestV1{CanDecide: &no, ConfirmOperatorStanding: r.opts.confirm}); err != nil {
+			return confirmRefusal(err)
 		}
 		return r.say("added %d to %s, without the right to decide its approvals\n", r.id, safeLine(r.pos[0]))
 	}
-	if err := r.client.PutChannelMember(ctx, r.pos[0], r.id); err != nil {
-		return err
+	// Without --confirm the request is the bodiless PUT it has always been.
+	var err error
+	if r.opts.confirm {
+		err = r.client.PutChannelMemberV1(ctx, r.pos[0], r.id, schema.PutChannelMemberRequestV1{ConfirmOperatorStanding: true})
+	} else {
+		err = r.client.PutChannelMember(ctx, r.pos[0], r.id)
+	}
+	if err != nil {
+		return confirmRefusal(err)
 	}
 	return r.say("added %d to %s\n", r.id, safeLine(r.pos[0]))
 }

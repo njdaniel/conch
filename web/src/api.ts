@@ -2622,8 +2622,13 @@ export async function channelAuthors(channel: string, ids: readonly number[]): P
   return { ok: true, value: [...named.values()] };
 }
 
-export async function addChannelMember(channel: string, name: string): Promise<InviteResult<ChannelMemberV1>> {
-  const request: AddChannelMemberRequestV1 = { name };
+// The server answers 409 operator_join_needs_confirmation when the caller adds
+// themself to a private channel on operator standing; confirmOperatorStanding
+// repeats the call once the person has agreed (issue #3160).
+export const operatorJoinNeedsConfirmation = 'operator_join_needs_confirmation';
+
+export async function addChannelMember(channel: string, name: string, confirmOperatorStanding = false): Promise<InviteResult<ChannelMemberV1>> {
+  const request: AddChannelMemberRequestV1 = confirmOperatorStanding ? { name, confirm_operator_standing: true } : { name };
   return readSent(await authedPost(call('addMember', { channel }), request), channelMemberV1);
 }
 
@@ -2637,8 +2642,8 @@ export interface MemberAddition {
 // addChannelMemberById is the server's add-if-absent form (POST
 // /v1/channels/{channel}/members {id, can_decide}): it can never change an
 // existing member's right to decide approvals, so it needs no read first.
-export async function addChannelMemberById(channel: string, id: number, canDecide: boolean): Promise<InviteResult<MemberAddition>> {
-  const request: AddChannelMemberRequestV1 = { id, can_decide: canDecide };
+export async function addChannelMemberById(channel: string, id: number, canDecide: boolean, confirmOperatorStanding = false): Promise<InviteResult<MemberAddition>> {
+  const request: AddChannelMemberRequestV1 = confirmOperatorStanding ? { id, can_decide: canDecide, confirm_operator_standing: true } : { id, can_decide: canDecide };
   const reply = await authedPost(call('addMember', { channel }), request);
   const result = await readSent(reply, channelMemberV1);
   if (!result.ok) return result;
