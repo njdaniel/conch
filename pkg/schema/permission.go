@@ -474,8 +474,9 @@ func (p PermissionPresetV1) MarshalJSON() ([]byte, error) {
 // PermissionsResponseV1 is the body of GET /v1/permissions (any operator)
 // and the answer to PUT /v1/permissions.
 //
-//   - Revision increases by one on every change that changes a cell or a
-//     limit; a server that has never changed one answers 1.
+//   - Revision increases by one on every change that changes a cell, a
+//     limit or the stored member profile; a server that has never changed
+//     one answers 1.
 //   - Rows lists every permission once, in catalog order.
 //   - Preset is the preset the member column equals, omitted when it equals
 //     none.
@@ -492,6 +493,13 @@ func (p PermissionPresetV1) MarshalJSON() ([]byte, error) {
 //     every limit once, in PermissionLimits order, with what an owner
 //     stored, the default, the ceiling and the effective bound. Omitted by
 //     a server from before B6.
+//   - Profile is the stored member profile (Permissions V2 B6,
+//     member_profile.go): private, community, workplace or custom. It
+//     decides no authorization. Omitted by a server from before B6, and by
+//     one that has stored none yet (a new server whose owner has not made
+//     the setup choice).
+//   - Profiles is every profile an owner may choose, as the server defines
+//     it. Omitted by a server from before B6.
 //
 // Rows, Presets, Editable and Warnings are never null.
 type PermissionsResponseV1 struct {
@@ -515,6 +523,13 @@ type PermissionsResponseV1 struct {
 	// Limits is the limits block (PermissionLimitV1). Optional: a server
 	// from before Permissions V2 B6 omits it.
 	Limits []PermissionLimitV1 `json:"limits,omitempty"`
+	// Profile is the stored member profile (MemberProfile). Optional: a
+	// server from before Permissions V2 B6 omits it, and so does one that
+	// has stored none.
+	Profile MemberProfile `json:"profile,omitempty"`
+	// Profiles is every choosable profile (MemberProfileV1), in
+	// MemberProfiles order. Optional: a server from before B6 omits it.
+	Profiles []MemberProfileV1 `json:"profiles,omitempty"`
 }
 
 // MarshalJSON writes Rows, Presets, Editable and Warnings as [] when nil,
@@ -570,20 +585,34 @@ type PermissionChangeV1 struct {
 // Preset sets the member column to that preset (PresetMemberPermissions),
 // expanded by the server into cell changes and checked as they would be.
 // Limits sets or clears the limits it names (PermissionLimitChangeV1,
-// Permissions V2 B6) and leaves every other limit. Exactly one of Changes,
-// Preset and Limits is set. Revision is the revision the caller read; a
-// stale one is 409 permissions_stale.
+// Permissions V2 B6) and leaves every other limit. Profile chooses a member
+// profile (MemberProfile, Permissions V2 B6): the server writes every member
+// cell and limit the profile names, checked as those changes sent by hand,
+// and stores the label; custom cannot be chosen. A preset now chooses the
+// nearest profile (PermissionPreset.Profile, ADR-014 amendment D-B6-2).
+// Exactly one of Changes, Preset, Limits and Profile is set. Revision is the
+// revision the caller read; a stale one is 409 permissions_stale.
+//
+// ProfileValues, optional and only with Profile, is the profile's expansion
+// as the writer saw it (the admin door stores it with the request, so a
+// decider sees what is applied): when it no longer equals the server's
+// table, the write is 409 permissions_stale and nothing is written.
 type PutPermissionsRequestV1 struct {
 	Revision int64                `json:"revision"`
 	Changes  []PermissionChangeV1 `json:"changes,omitempty"`
 	Preset   PermissionPreset     `json:"preset,omitempty"`
 	// Limits is optional: a client from before B6 never sends it.
 	Limits []PermissionLimitChangeV1 `json:"limits,omitempty"`
+	// Profile is optional: a client from before B6 never sends it.
+	Profile MemberProfile `json:"profile,omitempty"`
+	// ProfileValues is optional, and only with Profile.
+	ProfileValues *MemberProfileV1 `json:"profile_values,omitempty"`
 }
 
 // Validate reports whether the request is well-formed on its own: revision
-// positive; exactly one of changes, preset and limits; limits as
-// validateLimitChanges says; changes with 1 to
+// positive; exactly one of changes, preset, limits and profile; limits as
+// validateLimitChanges says; a profile that may be chosen (never custom),
+// with profile_values, when given, for the same profile; changes with 1 to
 // MaxPermissionChanges entries, no (permission, role) pair twice; every
 // value known; no member grant of an operator-only permission; no change to
 // a fixed cell. Precedence, the dependencies and what the caller may write
@@ -594,13 +623,28 @@ func (r PutPermissionsRequestV1) Validate() error {
 		return errors.New("schema: revision must be positive")
 	}
 	set := 0
-	for _, has := range []bool{r.Changes != nil, r.Preset != "", r.Limits != nil} {
+	for _, has := range []bool{r.Changes != nil, r.Preset != "", r.Limits != nil, r.Profile != ""} {
 		if has {
 			set++
 		}
 	}
 	if set != 1 {
 		return errNoPermissionsChange
+	}
+	if r.ProfileValues != nil && r.Profile == "" {
+		return errors.New("schema: profile_values is given only with profile")
+	}
+	if r.Profile != "" {
+		if !r.Profile.Choosable() {
+			return fmt.Errorf("schema: profile must be one of: %s", strings.Join(values(MemberProfiles...), ", "))
+		}
+		if r.ProfileValues != nil {
+			if r.ProfileValues.Profile != r.Profile {
+				return errors.New("schema: profile_values.profile must be the profile chosen")
+			}
+			return r.ProfileValues.validate()
+		}
+		return nil
 	}
 	if r.Limits != nil {
 		return validateLimitChanges(r.Limits)

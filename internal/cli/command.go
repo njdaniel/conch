@@ -195,6 +195,7 @@ Usage:
   conch admin permissions show [--server <url>] [--json]
   conch admin permissions set [--server <url>] [--json] [--members on|off] [--operators on|off] <permission>
   conch admin permissions preset [--server <url>] [--json] [--yes] personal|group
+  conch admin permissions profile [--server <url>] [--json] [--yes] private|community|workplace
   conch admin permissions setup [--server <url>] [--json] [--yes] open|restricted
   conch admin directory members [--server <url>] [--json] [--preview-as <member>]
   conch admin reaction remove [--server <url>] [--json] [--yes] <channel> <message-id> <principal-id> [<emoji-or-shortcode>]

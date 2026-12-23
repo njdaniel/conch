@@ -1,0 +1,123 @@
+{
+  "issue": 3159,
+  "comment": "Hand-written: the member profiles of Permissions V2 B6 (ADR-014 amendment B6-B, docs/design/permissions-v2/03-design.md section 4.4), every member cell and limit each one names. create_temporary_rooms waits for B3 (D-B6-4). Never generated, never edited to make a test pass.",
+  "profiles": [
+    {
+      "profile": "private",
+      "member": [
+        {
+          "permission": "create_public_channels",
+          "granted": false
+        },
+        {
+          "permission": "create_private_channels",
+          "granted": false
+        },
+        {
+          "permission": "make_member_links",
+          "granted": false
+        },
+        {
+          "permission": "see_member_directory",
+          "granted": false
+        },
+        {
+          "permission": "use_voice",
+          "granted": true
+        },
+        {
+          "permission": "share_screen",
+          "granted": true
+        },
+        {
+          "permission": "use_camera",
+          "granted": true
+        }
+      ],
+      "limits": [
+        {
+          "limit": "channels_per_member",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "profile": "community",
+      "member": [
+        {
+          "permission": "create_public_channels",
+          "granted": true
+        },
+        {
+          "permission": "create_private_channels",
+          "granted": false
+        },
+        {
+          "permission": "make_member_links",
+          "granted": true
+        },
+        {
+          "permission": "see_member_directory",
+          "granted": true
+        },
+        {
+          "permission": "use_voice",
+          "granted": true
+        },
+        {
+          "permission": "share_screen",
+          "granted": true
+        },
+        {
+          "permission": "use_camera",
+          "granted": true
+        }
+      ],
+      "limits": [
+        {
+          "limit": "channels_per_member",
+          "value": 10
+        }
+      ]
+    },
+    {
+      "profile": "workplace",
+      "member": [
+        {
+          "permission": "create_public_channels",
+          "granted": true
+        },
+        {
+          "permission": "create_private_channels",
+          "granted": true
+        },
+        {
+          "permission": "make_member_links",
+          "granted": false
+        },
+        {
+          "permission": "see_member_directory",
+          "granted": true
+        },
+        {
+          "permission": "use_voice",
+          "granted": true
+        },
+        {
+          "permission": "share_screen",
+          "granted": true
+        },
+        {
+          "permission": "use_camera",
+          "granted": true
+        }
+      ],
+      "limits": [
+        {
+          "limit": "channels_per_member",
+          "value": 25
+        }
+      ]
+    }
+  ]
+}

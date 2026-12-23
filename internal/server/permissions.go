@@ -80,7 +80,8 @@ func (s *Server) handleGetPermissions(w http.ResponseWriter, r *http.Request) {
 }
 
 // permissionsResponse is the document as the routes answer it: the store's
-// part, with the presets, what the caller may edit and the warnings.
+// part, with the presets, the member profiles, what the caller may edit and
+// the warnings.
 func (s *Server) permissionsResponse(ctx context.Context, doc store.PermissionsDocument) (schema.PermissionsResponseV1, error) {
 	resp := schema.PermissionsResponseV1{
 		Revision:  doc.Revision,
@@ -92,6 +93,10 @@ func (s *Server) permissionsResponse(ctx context.Context, doc store.PermissionsD
 		// Reported so a client knows whether to ask the owner (Permissions
 		// V2 B1); nothing here or in any check decides on it.
 		SetupChoice: doc.SetupChoice,
+		// The stored member profile and every choosable one (Permissions V2
+		// B6): reported, and decided on by no authorization check.
+		Profile:  doc.Profile,
+		Profiles: store.MemberProfiles(),
 	}
 	if caller, ok := callerFrom(ctx); ok {
 		switch {
@@ -212,8 +217,11 @@ func openSignupOn(join schema.JoinSettingsV1) bool {
 //     (403 permission_denied), a limit above its ceiling (409
 //     limit_above_ceiling).
 //
-// A write that changed a limit (Permissions V2 B6) tells every human events
-// socket (conch.permissions_changed.v1). A write that changed a cell tells
+// A write that changed a limit (Permissions V2 B6), or chose a member
+// profile, tells every human events socket (conch.permissions_changed.v1).
+// A profile, or a preset, which chooses the nearest profile (D-B6-2), is
+// checked as the cells and limits it expands into. A write that changed a
+// cell tells
 // every human events socket
 // (conch.permissions_changed.v1), removes from voice everyone whose use_voice
 // is now withheld (voiceWithheld), ends any share whose share_screen is now
@@ -223,7 +231,7 @@ func (s *Server) handlePutPermissions(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var req schema.PutPermissionsRequestV1
 	if err := decodeJSONBody(w, r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "the body must be one permissions change: revision, and changes, a preset or limits")
+		writeError(w, http.StatusBadRequest, "invalid_request", "the body must be one permissions change: revision, and changes, a preset, limits or a profile")
 		return
 	}
 	if err := req.Validate(); err != nil {
@@ -257,8 +265,9 @@ func (s *Server) handlePutPermissions(w http.ResponseWriter, r *http.Request) {
 		s.writePermissionsRefusal(w, r, caller, err)
 		return
 	}
-	if len(out.Limits) > 0 {
-		// The document is server-wide, as for a cell (design §8.6).
+	if len(out.Changes) == 0 && (len(out.Limits) > 0 || req.Profile != "" || req.Preset != "") {
+		// The document is server-wide, as for a cell (design §8.6). A write
+		// that changed a cell says so in permissionsWritten.
 		s.events.notifyPermissionsChangedAll()
 	}
 	s.answerPermissionsWrite(ctx, w, out.Document, out.Changes)
@@ -352,14 +361,20 @@ func (s *Server) unenforcedChange(w http.ResponseWriter, r *http.Request, req sc
 		return perm.Default(role)
 	}
 	changes := req.Changes
+	profile := req.Profile
 	if req.Preset != "" {
-		on := schema.PresetMemberPermissions[req.Preset]
+		profile = req.Preset.Profile()
+	}
+	if profile != "" {
+		// A profile (or a preset, which chooses one) as the member cells it
+		// writes (store.MemberProfileValues).
+		values, _ := store.MemberProfileValues(profile)
 		changes = nil
 		for _, perm := range schema.Permissions {
 			if fixed, _ := perm.Fixed(schema.PermissionRoleMember); fixed {
 				continue
 			}
-			changes = append(changes, schema.PermissionChangeV1{Permission: perm, Role: schema.PermissionRoleMember, Granted: slices.Contains(on, perm)})
+			changes = append(changes, schema.PermissionChangeV1{Permission: perm, Role: schema.PermissionRoleMember, Granted: slices.Contains(values.Member, perm)})
 		}
 	}
 	for _, c := range changes {

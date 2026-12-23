@@ -5945,6 +5945,31 @@ export const permissionLimitChangeV1 = object<PermissionLimitChangeV1>({
   clear: optional(bool),
 });
 
+// schema.MemberProfile: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownMemberProfile is the known ones.
+export type KnownMemberProfile = 'private' | 'community' | 'workplace' | 'custom';
+export type MemberProfile = KnownMemberProfile | (string & {});
+
+export const memberProfile = tolerant<KnownMemberProfile>({
+  private: true,
+  community: true,
+  workplace: true,
+  custom: true,
+});
+
+// schema.MemberProfileV1
+export interface MemberProfileV1 {
+  profile: MemberProfile;
+  member: Permission[];
+  limits: PermissionLimitChangeV1[];
+}
+
+export const memberProfileV1 = object<MemberProfileV1>({
+  profile: memberProfile,
+  member: array(permission),
+  limits: array(permissionLimitChangeV1),
+});
+
 // schema.PermissionRole: closed on the server and client-tolerant, so a value this
 // bundle does not know is kept and shown by its name; KnownPermissionRole is the known ones.
 export type KnownPermissionRole = 'member' | 'operator';
@@ -5990,6 +6015,8 @@ export interface PermissionsResponseV1 {
   issued_to_others?: IssuedByOperatorV1[];
   setup_choice?: SetupChoice;
   limits?: PermissionLimitV1[];
+  profile?: MemberProfile;
+  profiles?: MemberProfileV1[];
 }
 
 export const permissionsResponseV1 = object<PermissionsResponseV1>({
@@ -6003,6 +6030,8 @@ export const permissionsResponseV1 = object<PermissionsResponseV1>({
   issued_to_others: optional(array(issuedByOperatorV1)),
   setup_choice: optional(setupChoice),
   limits: optional(array(permissionLimitV1)),
+  profile: optional(memberProfile),
+  profiles: optional(array(memberProfileV1)),
 });
 
 // schema.PermissionChangeV1
@@ -6024,6 +6053,8 @@ export interface PutPermissionsRequestV1 {
   changes?: PermissionChangeV1[];
   preset?: PermissionPreset;
   limits?: PermissionLimitChangeV1[];
+  profile?: MemberProfile;
+  profile_values?: MemberProfileV1;
 }
 
 export const putPermissionsRequestV1 = object<PutPermissionsRequestV1>({
@@ -6031,6 +6062,8 @@ export const putPermissionsRequestV1 = object<PutPermissionsRequestV1>({
   changes: optional(array(permissionChangeV1)),
   preset: optional(permissionPreset),
   limits: optional(array(permissionLimitChangeV1)),
+  profile: optional(memberProfile),
+  profile_values: optional(memberProfileV1),
 });
 
 // schema.PermissionsChangedV1

@@ -230,6 +230,10 @@ var Vocabularies = map[string][]string{
 	// The limits block (Permissions V2 B6, issue #3156), in the block's
 	// order, the order of PermissionLimits.
 	"PermissionLimit": values(LimitMemberLinkAllowance, LimitMemberLinksPerHour, LimitChannelsPerDay, LimitChannelsPerMember),
+	// Member profiles (Permissions V2 B6, issue #3159): the three a writer
+	// may choose, in MemberProfiles order, then custom, which only the
+	// server stores.
+	"MemberProfile": values(ProfilePrivate, ProfileCommunity, ProfileWorkplace, ProfileCustom),
 
 	// Preview as member (issue #1007, docs/design/permission-preview.md §8):
 	// what kind of nobody a preview answer is the view of.

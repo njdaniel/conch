@@ -251,6 +251,9 @@ var adminCommands = []adminCommand{
 		bind: bindPermissionsSet, run: adminPermissionsSet},
 	{group: "permissions", verb: "preset", args: []string{"personal|group"}, flags: "[--yes] ",
 		bind: bindYes, run: adminPermissionsPreset},
+	// Member profiles (Permissions V2 B6, issue #3159).
+	{group: "permissions", verb: "profile", args: []string{"private|community|workplace"}, flags: "[--yes] ",
+		bind: bindYes, run: adminPermissionsProfile},
 	// The limits block (Permissions V2 B6, issue #3156).
 	{group: "permissions", verb: "limits", args: []string{"set|clear", "limit", "n"}, optionalArgs: 1, run: adminPermissionsLimits},
 	// The owner's one-time setup choice (Permissions V2 B1b, issue #2675).

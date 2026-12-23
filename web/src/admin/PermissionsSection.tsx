@@ -19,7 +19,7 @@ import * as api from '../api';
 import { SettingsOpen } from '../joiningSettings';
 import { isOwner } from '../memberActions';
 import { usePhone } from '../phone';
-import type { IssuedByOperatorV1, KnownPermission, KnownPermissionPreset, Permission, PermissionChangeV1, PermissionLimitV1, PermissionPreset, PermissionRowV1, PermissionsResponseV1, PermissionsWarning, PutPermissionsRequestV1 } from '../schema/permission';
+import type { IssuedByOperatorV1, KnownMemberProfile, KnownPermission, KnownPermissionPreset, MemberProfile, Permission, PermissionChangeV1, PermissionLimitV1, PermissionPreset, PermissionRowV1, PermissionsResponseV1, PermissionsWarning, PutPermissionsRequestV1 } from '../schema/permission';
 import type { WhoAmIResponseV1 } from '../schema/principal';
 import { canDo, limitLine, reasonFor, refusalLine, shownPermissionsWarnings } from './permissions';
 import { presetChanges } from './ServerSection';
@@ -354,6 +354,44 @@ export function LimitsList({ limits }: { readonly limits: readonly PermissionLim
   );
 }
 
+// The member profiles' words (Permissions V2 B6, ADR-014 amendment B6-B).
+const profileNames: Readonly<Record<KnownMemberProfile, string>> = {
+  private: 'Private',
+  community: 'Community',
+  workplace: 'Workplace',
+  custom: 'Custom',
+};
+const profileHints: Readonly<Record<KnownMemberProfile, string>> = {
+  private: 'friends and family: members talk and share, and only you and your operators create channels and invite',
+  community: 'clubs and gaming: members create public channels and invite people',
+  workplace: 'teams: members create public and private channels; admins invite',
+  custom: 'the member column or the channel cap was edited after a profile was stored',
+};
+
+function knownProfile(profile: string): profile is KnownMemberProfile {
+  return Object.hasOwn(profileNames, profile);
+}
+
+// ProfileLabel is the stored member profile (Permissions V2 B6), read-only:
+// choosing one here is the permissions page's (B7a); `conch admin
+// permissions profile` chooses one today. The label decides nothing; the
+// cells below do. A server from before profiles, or one that has stored
+// none yet, sends no label and nothing is drawn. A profile this bundle does
+// not know is shown by its name.
+export function ProfileLabel({ profile }: { readonly profile: MemberProfile | undefined }) {
+  if (profile === undefined || profile === '') return null;
+  const name = knownProfile(profile) ? profileNames[profile] : profile;
+  const hint = knownProfile(profile) ? profileHints[profile] : null;
+  return (
+    <section className="member-profile" aria-label="Member profile">
+      <p>
+        Member profile: <strong>{name}</strong>
+        {hint === null ? null : <span className="hint"> ({hint})</span>}
+      </p>
+    </section>
+  );
+}
+
 export interface PermissionsSectionProps {
   readonly who: WhoAmIResponseV1;
   // Counts the times the server said the permissions changed.
@@ -604,6 +642,8 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
         </p>
       )}
       {writeReason === null ? null : <p className="hint">{writeReason}</p>}
+
+      <ProfileLabel profile={doc.profile} />
 
       <div className="preset-cards">
         {doc.presets.map((p) => {

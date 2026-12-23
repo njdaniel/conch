@@ -186,7 +186,7 @@ func (s *Store) BootstrapOperatorWith(ctx context.Context, name string, opts Boo
 		}
 		// The new owner's setup choice, by the route's rules, in this
 		// transaction: a refusal undoes the bootstrap too.
-		res.SetupChoice, err = chooseSetupTx(ctx, tx, id, opts.Members, nil, now)
+		res.SetupChoice, err = chooseSetupTx(ctx, tx, s, id, opts.Members, nil, now)
 		return err
 	})
 	if err != nil {

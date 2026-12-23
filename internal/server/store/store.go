@@ -1605,6 +1605,12 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// membership written on standing before it was not announced. The
 	// statements are in account_notices.go.
 	{name: "standing_notice", stmts: standingNoticeMigration},
+	// 86: the member profile (Permissions V2 B6, issue #3159, ADR-014
+	// amendment B6-C): the stored label, and the upgrade's one labelling of
+	// a database with history by its member cells. It writes no cell, no
+	// limit and no revision. The statements are in profiles.go, the step in
+	// profile_migration.go.
+	{name: "member_profile", stmts: memberProfileStatements, step: labelMemberProfile},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of
