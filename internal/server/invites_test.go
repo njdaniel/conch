@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -113,10 +114,53 @@ func (f *inviteFixture) createInvite(t *testing.T, token string, req schema.Crea
 		t.Fatal(err)
 	}
 	resp, err := f.srv.store.CreateInvite(context.Background(), "system", who.ID, req, store.InviteOptions{}, f.srv.now())
+	if errors.Is(err, store.ErrInviteGrantExceedsInviter) {
+		// A member's invite into a private channel needs the member to
+		// manage it (issue #3213), as redeeming it does to land there.
+		// Only the private channels the maker is already in are appointed:
+		// one they are not in still fails the test below.
+		appointForLegacyInvite(t, f.srv.store, who.ID, req.Channels...)
+		resp, err = f.srv.store.CreateInvite(context.Background(), "system", who.ID, req, store.InviteOptions{}, f.srv.now())
+	}
 	if err != nil {
 		t.Fatalf("create invite in the store = %v", err)
 	}
 	return resp
+}
+
+// appointForLegacyInvite makes principalID a manager of each private channel
+// named that they are already in, as an operator would, so a v1 invite they
+// make in the store names it and lands its joiner there: without
+// manage_channels a maker invites into, and lands a joiner in, only a public
+// channel they are in or a private one they manage (issue #3213,
+// store.legacyLandingTx). A channel they are not in, or one that does not
+// exist, is left alone, so an invite naming it is still refused.
+func appointForLegacyInvite(t *testing.T, st *store.Store, principalID int64, channels ...string) {
+	t.Helper()
+	ctx := context.Background()
+	yes := true
+	for _, name := range channels {
+		ch, err := st.ChannelByName(ctx, name)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ch.Visibility != schema.ChannelPrivate {
+			continue
+		}
+		in, err := st.IsChannelMember(ctx, ch.ID, principalID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !in {
+			continue
+		}
+		if _, err := st.PutChannelMember(ctx, "system", ch.ID, principalID, 0, nil, &yes); err != nil {
+			t.Fatalf("appoint %d to manage %s: %v", principalID, name, err)
+		}
+	}
 }
 
 func (f *inviteFixture) preview(t *testing.T, code string) *httptest.ResponseRecorder {

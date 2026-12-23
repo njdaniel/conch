@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -278,10 +280,11 @@ func TestLandingStandingNoticeRollback(t *testing.T) {
 }
 
 // TestLandingStandingNoticeLegacyInvite: a legacy (v1) invite a plain member
-// made before #1134 still lands its joiner in the private channels the
-// member is in. landingViaTx records that as operator_standing, but no
-// operator standing was used, so it is not announced; the same invite by an
-// operator is.
+// made before #1134 used to land its joiner in the private channels the
+// member is in, recorded by landingViaTx as operator_standing though no
+// operator standing was used. Since issue #3213 it lands nobody there
+// (legacyLandingTx), so nothing is announced; the same invite by an operator,
+// or by a manager appointed on standing, lands, and is announced.
 func TestLandingStandingNoticeLegacyInvite(t *testing.T) {
 	tests := []struct {
 		name string
@@ -296,17 +299,36 @@ func TestLandingStandingNoticeLegacyInvite(t *testing.T) {
 			return f.dave
 		}, false},
 		{"an operator who does not manage the channel", func(_ *testing.T, f *viaFixture) Principal { return f.op }, true},
+		{"a manager appointed on standing", func(t *testing.T, f *viaFixture) Principal {
+			// The appointment written as stored, so its own standing notice
+			// is not among those this test counts.
+			mustDo(t, f.put(f.carol, f.cove, f.dave, nil))
+			_, err := f.s.db.Exec("UPDATE channel_members SET manages = 1, manages_ordinary = 0 WHERE channel_id = ? AND principal_id = ?", f.cove.ID, f.dave.ID)
+			mustDo(t, err)
+			_, err = f.s.SetMayInvite(f.ctx, "system", f.dave.ID, true)
+			mustDo(t, err)
+			return f.dave
+		}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newViaFixture(t)
 			maker := tt.maker(t, f)
-			inv, err := f.s.CreateInvite(f.ctx, principalActor(maker.ID), maker.ID, personal("cove"), InviteOptions{}, f.now)
-			mustDo(t, err)
-			r, err := f.s.RedeemInvite(f.ctx, HashInviteCode(inv.Code), "newbie", f.now)
-			mustDo(t, err)
-			if via, _ := f.via(f.cove, r.Principal); via != schema.ChannelMembershipViaOperatorStanding {
-				t.Errorf("via = %s, want operator_standing", via)
+			// Stored as an invite from before #1134: CreateInvite now refuses
+			// the plain member's (issue #3213).
+			issuer := sql.NullInt64{Int64: maker.ID, Valid: true}
+			code := insertLegacyInvite(t, f.s, maker, issuer, f.now, f.cove)
+			r, err := f.s.RedeemInvite(f.ctx, HashInviteCode(code), "newbie", f.now)
+			if !tt.want {
+				// cove was its only channel, and it is dropped.
+				if !errors.Is(err, ErrInviteInvalid) {
+					t.Errorf("redeem = %v, want ErrInviteInvalid", err)
+				}
+			} else {
+				mustDo(t, err)
+				if via, _ := f.via(f.cove, r.Principal); via != schema.ChannelMembershipViaOperatorStanding {
+					t.Errorf("via = %s, want operator_standing", via)
+				}
 			}
 			want := map[string][]standingNoticeOf{}
 			var wantRows []string

@@ -147,7 +147,9 @@ type RedeemedInvite struct {
 	// Token is the credential's plaintext token, shown once.
 	Token string
 	// DroppedChannels are the ids of channels a personal invite named that its
-	// maker had left by redemption, so the joiner was not added to them.
+	// maker had left by redemption, or no longer stands behind (a private
+	// channel it does not manage, issue #3213; an archived one), so the
+	// joiner was not added to them. The audit row says why (droppedDetail).
 	DroppedChannels []int64
 }
 
@@ -397,10 +399,12 @@ func inviteChannelsTx(ctx context.Context, tx execer, inviteID int64) ([]schema.
 }
 
 // effectiveChannelsTx splits the channels an invite names into those a joiner
-// is added to and those dropped. While its maker holds manage_channels
-// (r.maker, loaded by loadMakerTx) an invite keeps every named channel that
-// exists. Otherwise it keeps only the channels its maker is still a member
-// of, so an invite never outlives its maker's access (ADR-014 design §7.3).
+// is added to and those dropped, each dropped one with why. While its maker
+// holds manage_channels (r.maker, loaded by loadMakerTx) an invite keeps
+// every named channel that exists. Otherwise it keeps only the channels its
+// maker is still a member of, so an invite never outlives its maker's access
+// (ADR-014 design §7.3), and of those a private channel only while its maker
+// manages it (issue #3213, legacyLandingTx).
 //
 // A member link has no per-channel grant: it lands its joiner in the default
 // channels as they are now, which may be none. A link whose maker named
@@ -411,7 +415,7 @@ func inviteChannelsTx(ctx context.Context, tx execer, inviteID int64) ([]schema.
 // An archived channel is dropped as one a joiner may not enter (issue #844):
 // the redemption still succeeds for the others, and an invite left with no
 // channel fails as one whose maker lost access does.
-func effectiveChannelsTx(ctx context.Context, tx execer, r inviteRow) (kept, dropped []schema.InviteChannelV1, err error) {
+func effectiveChannelsTx(ctx context.Context, tx execer, r inviteRow) (kept []schema.InviteChannelV1, dropped []droppedChannel, err error) {
 	kept, dropped, err = permittedChannelsTx(ctx, tx, r)
 	if err != nil {
 		return nil, nil, err
@@ -420,7 +424,7 @@ func effectiveChannelsTx(ctx context.Context, tx execer, r inviteRow) (kept, dro
 	for _, c := range kept {
 		switch err := channelNotArchivedTx(ctx, tx, c.ID); {
 		case errors.Is(err, ErrChannelArchived):
-			dropped = append(dropped, c)
+			dropped = append(dropped, droppedChannel{c, dropArchived})
 		case err != nil:
 			return nil, nil, err
 		default:
@@ -430,9 +434,48 @@ func effectiveChannelsTx(ctx context.Context, tx execer, r inviteRow) (kept, dro
 	return live, dropped, nil
 }
 
+// droppedChannel is a channel an invite names that a redemption left out,
+// with why (one of the drop* reasons), for the invite_redeemed audit row
+// (droppedDetail).
+type droppedChannel struct {
+	schema.InviteChannelV1
+	reason string
+}
+
+// Why a redemption left a named channel out. Each is a word for the audit
+// row and says nothing about the code.
+const (
+	// dropNoManageChannels: a member link's landing channel, whose maker no
+	// longer holds manage_channels.
+	dropNoManageChannels = "maker_lacks_manage_channels"
+	// dropNotMember: a legacy invite's channel its maker is no longer in.
+	dropNotMember = "maker_not_member"
+	// dropNotManager: a legacy invite's private channel its maker is in but
+	// does not manage, and holds no manage_channels for (issue #3213).
+	dropNotManager = "maker_not_manager"
+	// dropArchived: a channel archived since (issue #844).
+	dropArchived = "archived"
+)
+
+// droppedDetail is the dropped part of an invite_redeemed detail:
+// dropped_channels=<ids> (or none), as it always read, then, when anything
+// was dropped, dropped_why=<id>:<reason>,... in the same order.
+func droppedDetail(dropped []droppedChannel) string {
+	if len(dropped) == 0 {
+		return "dropped_channels=none"
+	}
+	ids := make([]string, len(dropped))
+	why := make([]string, len(dropped))
+	for i, c := range dropped {
+		ids[i] = strconv.FormatInt(c.ID, 10)
+		why[i] = ids[i] + ":" + c.reason
+	}
+	return "dropped_channels=" + strings.Join(ids, ",") + " dropped_why=" + strings.Join(why, ",")
+}
+
 // permittedChannelsTx is effectiveChannelsTx before the archived filter: the
 // split by what the invite's maker still stands behind.
-func permittedChannelsTx(ctx context.Context, tx execer, r inviteRow) (kept, dropped []schema.InviteChannelV1, err error) {
+func permittedChannelsTx(ctx context.Context, tx execer, r inviteRow) (kept []schema.InviteChannelV1, dropped []droppedChannel, err error) {
 	all, err := inviteChannelsTx(ctx, tx, r.id)
 	if err != nil {
 		return nil, nil, err
@@ -445,37 +488,75 @@ func permittedChannelsTx(ctx context.Context, tx execer, r inviteRow) (kept, dro
 		case r.maker.channels:
 			return all, nil, nil
 		default:
-			return nil, all, nil
+			return nil, dropAll(all, dropNoManageChannels), nil
 		}
 	}
 	if r.maker.channels {
 		return all, nil, nil
 	}
-	rows, err := tx.QueryContext(ctx,
-		`SELECT channel_id FROM `+liveMembers+` WHERE principal_id = ?`, r.createdBy)
-	if err != nil {
-		return nil, nil, fmt.Errorf("store: invite maker memberships: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	member := map[int64]bool{}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, nil, fmt.Errorf("store: invite maker memberships: scan: %w", err)
-		}
-		member[id] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, fmt.Errorf("store: invite maker memberships: %w", err)
-	}
 	for _, c := range all {
-		if member[c.ID] {
+		reason, err := legacyLandingTx(ctx, tx, c.ID, r.createdBy)
+		switch {
+		case err != nil:
+			return nil, nil, err
+		case reason == "":
 			kept = append(kept, c)
-		} else {
-			dropped = append(dropped, c)
+		default:
+			dropped = append(dropped, droppedChannel{c, reason})
 		}
 	}
 	return kept, dropped, nil
+}
+
+// dropAll is every channel of all, dropped for reason.
+func dropAll(all []schema.InviteChannelV1, reason string) []droppedChannel {
+	out := make([]droppedChannel, len(all))
+	for i, c := range all {
+		out[i] = droppedChannel{c, reason}
+	}
+	return out
+}
+
+// legacyLandingTx says whether a legacy (v1, not member link) invite made by
+// makerID, who holds no manage_channels now (the caller has asked), may land
+// a joiner in channelID: "" when it may, else why not (dropNotMember,
+// dropNotManager). It is the rule CreateInvite applies too, so an invite is
+// judged by what its maker may do now, as a member link's landing is
+// (issue #3213): the maker must be a member of the channel, and of a private
+// one also a manager, ordinary or on standing. A plain member's legacy
+// invite, made before #1134, no longer lands its joiner in a private channel
+// without its manager. A public channel the joiner could join themselves,
+// so membership is enough there, as it always was.
+func legacyLandingTx(ctx context.Context, tx execer, channelID, makerID int64) (string, error) {
+	var manages bool
+	var visibility string
+	switch err := tx.QueryRowContext(ctx,
+		`SELECT m.manages, c.visibility FROM `+liveMembers+` m JOIN channels c ON c.id = m.channel_id
+		 WHERE m.channel_id = ? AND m.principal_id = ?`, channelID, makerID).Scan(&manages, &visibility); {
+	case errors.Is(err, sql.ErrNoRows):
+		return dropNotMember, nil
+	case err != nil:
+		return "", fmt.Errorf("store: invite maker membership of channel %d: %w", channelID, err)
+	}
+	if visibility == string(schema.ChannelPublic) || manages {
+		return "", nil
+	}
+	return dropNotManager, nil
+}
+
+// notLanded is dropped without the channels landed holds.
+func notLanded(dropped []droppedChannel, landed []schema.InviteChannelV1) []droppedChannel {
+	in := make(map[int64]bool, len(landed))
+	for _, c := range landed {
+		in[c.ID] = true
+	}
+	out := dropped[:0:0]
+	for _, d := range dropped {
+		if !in[d.ID] {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 // unionChannels is a with each channel of b it does not hold already
@@ -513,7 +594,7 @@ func invitesPausedTx(ctx context.Context, tx execer) (bool, error) {
 // with the channels a joiner would get, or ErrInviteInvalid. The caller has
 // already checked the pause switch. The stored hash is compared in constant
 // time even though the row was found by it, as for credentials.
-func usableInviteTx(ctx context.Context, tx execer, codeHash string, now time.Time) (inviteRow, []schema.InviteChannelV1, []schema.InviteChannelV1, error) {
+func usableInviteTx(ctx context.Context, tx execer, codeHash string, now time.Time) (inviteRow, []schema.InviteChannelV1, []droppedChannel, error) {
 	r, err := scanInvite(tx.QueryRowContext(ctx,
 		`SELECT `+inviteColumns+` FROM invites i JOIN principals p ON p.id = i.created_by WHERE i.code_hash = ?`, codeHash))
 	switch {
@@ -595,7 +676,8 @@ func (s *Store) InvitesRemaining(ctx context.Context, principalID int64, now tim
 //     make_member_links (an operator, or a member with the right to invite),
 //     an open link needs manage_members (ErrInviteNotAllowed);
 //   - an invite grants only what its maker holds: without manage_channels
-//     the maker must be a member of every channel named; voice needs
+//     the maker must be a member of every channel named, and a manager of
+//     each private one (issue #3213); voice needs
 //     voice_allowed; only a holder of manage_members grants the right to
 //     invite, issue #457 (ErrInviteGrantExceedsInviter; a channel that does
 //     not exist is the same answer without manage_channels, and ErrNotFound
@@ -686,14 +768,17 @@ func (s *Store) CreateInvite(ctx context.Context, actor string, creatorID int64,
 			case err != nil:
 				return fmt.Errorf("store: create invite: find channel: %w", err)
 			}
+			// Without manage_channels the creator must be in the channel,
+			// and manage it when it is private: the rule redemption judges
+			// the invite by (legacyLandingTx, issue #3213).
 			if !rights.channels {
-				var one int
-				switch err := tx.QueryRowContext(ctx,
-					"SELECT 1 FROM "+liveMembers+" WHERE channel_id = ? AND principal_id = ?", id, creatorID).Scan(&one); {
-				case errors.Is(err, sql.ErrNoRows):
-					return inviteRefusal(ErrInviteGrantExceedsInviter, schema.PermManageChannels, "a channel you are not in")
+				switch reason, err := legacyLandingTx(ctx, tx, id, creatorID); {
 				case err != nil:
-					return fmt.Errorf("store: create invite: check membership: %w", err)
+					return fmt.Errorf("store: create invite: %w", err)
+				case reason == dropNotMember:
+					return inviteRefusal(ErrInviteGrantExceedsInviter, schema.PermManageChannels, "a channel you are not in")
+				case reason != "":
+					return inviteRefusal(ErrInviteGrantExceedsInviter, schema.PermManageChannels, "a private channel you do not manage")
 				}
 			}
 			// The archived guard of an invite naming the channel (issue
@@ -843,8 +928,10 @@ func (s *Store) PreviewInvite(ctx context.Context, codeHash string, now time.Tim
 // nothing is written. A name already taken is ErrDuplicate, found only after
 // the invite proved good, so a name is never probed without a valid code.
 //
-// A personal invite adds the joiner only to the channels its maker is still in;
-// the rest are dropped and named in the invite_redeemed detail. Two concurrent
+// A personal invite adds the joiner only to the channels its maker is still in,
+// and of those the private ones only while its maker manages them or holds
+// manage_channels (issue #3213); the rest are dropped and named, each with
+// why, in the invite_redeemed detail (droppedDetail). Two concurrent
 // redemptions of a personal invite serialize on the write lock: one wins.
 //
 // All audit rows are attributed to "invite:<id>": the joiner has no identity
@@ -974,6 +1061,10 @@ func (s *Store) redeemInvite(ctx context.Context, codeHash, name, record string,
 				return err
 			}
 			kept = unionChannels(kept, defaults)
+			// A channel the invite names that is also a default is landed
+			// as a default, so it is not dropped (issue #3213): a private
+			// default its maker does not manage included.
+			dropped = notLanded(dropped, kept)
 		}
 		// A name that clashes with another by case or look-alike
 		// characters is taken (issue #441).
@@ -1017,17 +1108,11 @@ func (s *Store) redeemInvite(ctx context.Context, codeHash, name, record string,
 		}
 		out.Credential = cred
 
-		droppedIDs := make([]string, len(dropped))
-		for i, c := range dropped {
-			droppedIDs[i] = strconv.FormatInt(c.ID, 10)
+		for _, c := range dropped {
 			out.DroppedChannels = append(out.DroppedChannels, c.ID)
 		}
-		droppedText := "none"
-		if len(droppedIDs) > 0 {
-			droppedText = strings.Join(droppedIDs, ",")
-		}
 		if err := appendAuditEventTx(ctx, tx, actor, AuditInviteRedeemed, inviteSubject(r.id),
-			fmt.Sprintf("invite=%d principal=%d uses=%d dropped_channels=%s", r.id, pid, r.uses+1, droppedText), now); err != nil {
+			fmt.Sprintf("invite=%d principal=%d uses=%d %s", r.id, pid, r.uses+1, droppedDetail(dropped)), now); err != nil {
 			return err
 		}
 		if err := appendAuditEventTx(ctx, tx, actor, AuditPrincipalCreated, principalActor(pid),

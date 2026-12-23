@@ -396,6 +396,7 @@ func TestPermissionsSetupPostWriteEffects(t *testing.T) {
 	if _, err := f.srv.store.SetMayInvite(ctx, fmt.Sprintf("principal:%d", f.root.ID), f.bob.ID, true); err != nil {
 		t.Fatal(err)
 	}
+	appointForLegacyInvite(t, f.srv.store, f.bob.ID, f.chB.Name) // a private channel (issue #3213)
 	inv, err := f.srv.store.CreateInvite(ctx, fmt.Sprintf("principal:%d", f.bob.ID), f.bob.ID,
 		schema.CreateInviteRequestV1{Kind: schema.InviteKindPersonal, Channels: []string{f.chB.Name}}, store.InviteOptions{}, time.Now())
 	if err != nil {

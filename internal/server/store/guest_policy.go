@@ -1144,16 +1144,8 @@ func (s *Store) RedeemInviteGuest(ctx context.Context, codeHash string, e GuestE
 		if err != nil {
 			return err
 		}
-		droppedIDs := make([]string, len(dropped))
-		for i, c := range dropped {
-			droppedIDs[i] = strconv.FormatInt(c.ID, 10)
-		}
-		droppedText := "none"
-		if len(droppedIDs) > 0 {
-			droppedText = strings.Join(droppedIDs, ",")
-		}
 		if err := appendAuditEventTx(ctx, tx, actor, AuditInviteRedeemed, inviteSubject(r.id),
-			fmt.Sprintf("invite=%d principal=%d uses=%d dropped_channels=%s guest=1", r.id, created.Principal.ID, r.uses+1, droppedText), vnow); err != nil {
+			fmt.Sprintf("invite=%d principal=%d uses=%d %s guest=1", r.id, created.Principal.ID, r.uses+1, droppedDetail(dropped)), vnow); err != nil {
 			return err
 		}
 		out = AdmittedGuest{CreatedGuest: created, Channels: kept}

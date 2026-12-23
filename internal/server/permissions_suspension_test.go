@@ -44,6 +44,7 @@ func TestRoleChangeSuspendsMemberLinks(t *testing.T) {
 	}
 	mk := func(maker store.Principal) (id int64, hash string) {
 		t.Helper()
+		appointForLegacyInvite(t, f.srv.store, maker.ID, "channel-b") // a private channel (issue #3213)
 		inv, err := f.srv.store.CreateInvite(ctx, fmt.Sprintf("principal:%d", maker.ID), maker.ID,
 			schema.CreateInviteRequestV1{Kind: schema.InviteKindPersonal, Channels: []string{"channel-b"}}, store.InviteOptions{}, now)
 		if err != nil {
