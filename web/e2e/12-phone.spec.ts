@@ -796,7 +796,7 @@ for (const [size, options] of phoneSizes) {
 }
 
 // Issue #1018, #1019: an operator's Settings, on a phone, lists the administration
-// sections that exist (Server, Roles and permissions, Members, Channels, Recovery requests, Reports); each opens as its own page with a
+// sections that exist (Requests, Server, Roles and permissions, Members, Channels, Recovery requests, Reports, Permission history; issue #3256 added the first and last); each opens as its own page with a
 // Back control, nothing scrolls sideways, and every target is at least 44 px
 // high. One case for each built section.
 for (const [size, options] of phones) {
@@ -812,7 +812,7 @@ for (const [size, options] of phones) {
       const dialog = page.getByRole('dialog', { name: 'Settings' });
       // The sections that exist are a list; the page of one is not drawn yet.
       const list = dialog.getByRole('list', { name: 'Server administration' });
-      await expect(list.getByRole('button')).toHaveText(['Server', 'Roles and permissions', 'Members', 'Channels', 'Recovery requests', 'Reports']);
+      await expect(list.getByRole('button')).toHaveText(['Requests', 'Server', 'Roles and permissions', 'Members', 'Channels', 'Recovery requests', 'Reports', 'Permission history']);
       await expect(dialog.getByRole('group', { name: 'Server settings' })).toHaveCount(0);
       await expectFits(page, `${size}: the list of administration sections`);
       await expectTargets(dialog, `${size}: the list of administration sections`);
