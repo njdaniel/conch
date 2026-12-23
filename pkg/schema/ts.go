@@ -737,6 +737,15 @@ var TSTypes = []TSType{
 	{Value: GetAgentManifestResponseV1{}, Family: "get-agent-manifest-response-v1"},
 	{Value: PutAgentSponsorRequestV1{}, Family: "put-agent-sponsor-request-v1"},
 	{Value: PutAgentSponsorResponseV1{}, Family: "put-agent-sponsor-response-v1"},
+	// Agent scope re-approval (Permissions V2 B5g, issue #3151): a held
+	// widening, the list of them, and the agent settings that name the
+	// channel they are raised in, after the manifest write's answer, whose
+	// additive scope_request a held write's 202 carries.
+	{Value: PutAgentManifestResponseV1{}, Family: "put-agent-manifest-response-v1"},
+	{Value: AgentScopeRequestV1{}, Family: "agent-scope-request-v1"},
+	{Value: AgentScopeRequestListV1{}, Family: "agent-scope-request-list-v1"},
+	{Value: AgentSettingsV1{}, Family: "agent-settings-v1"},
+	{Value: PutAgentSettingsRequestV1{}, Family: "put-agent-settings-request-v1"},
 
 	// Phone push and notification preferences (issue #1712,
 	// docs/design/mobile-notifications.md §9.1): the wake, a credential's
@@ -1003,6 +1012,11 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	// which the page shows by name. The page decides nothing by either.
 	"ChannelMembershipVia": TSTolerant,
 	"SuspendedGrantReason": TSTolerant,
+	// Agent scope re-approval (agent_scope_request.go, issue #3151): a
+	// later state of a request, or a later reason one was voided, which the
+	// page shows by its value.
+	"AgentScopeRequestState": TSTolerant,
+	"AgentScopeVoidReason":   TSTolerant,
 	// AI administrators (admin_action.go, issue #1326): a later catalog row,
 	// and a later kind of thing one acts on, which the page shows by name.
 	"AdminAction":     TSTolerant,

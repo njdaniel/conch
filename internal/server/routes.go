@@ -305,6 +305,14 @@ func (s *Server) routeTable() []route {
 		rt("PUT /v1/principals/{id}/manifest", accessPermission, hf(s.handlePutManifest)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		// Operators, or the agent the manifest belongs to (checked in the handler).
 		rt("GET /v1/principals/{id}/manifest", accessOperatorOrSelf, hf(s.handleGetManifest)).policy(agentsAllowed, breakGlassRefused),
+		// Agent scope re-approval (issue #3151): the settings naming the
+		// agent-scope approval channel, the held widenings and their one-shot
+		// apply. Every one is agent: refused, has no MCP tool and is outside
+		// the admin door's catalog.
+		rt("GET /v1/agents/settings", accessPermission, hf(s.handleGetAgentSettings)).needs(schema.PermManageMembers).policy(refuseAgentsScope, breakGlassRefused),
+		rt("PUT /v1/agents/settings", accessPermission, hf(s.handlePutAgentSettings)).needs(schema.PermChangeServerSettings).policy(refuseAgentsScope, breakGlassRefused),
+		rt("GET /v1/agents/scope-requests", accessAuthenticated, s.membersOnly(hf(s.handleListAgentScopeRequests))).policy(refuseAgentsScope, breakGlassRefused),
+		rt("POST /v1/agents/scope-requests/{id}/apply", accessAuthenticated, s.membersOnly(hf(s.handleApplyAgentScopeRequest))).policy(refuseAgentsScope, breakGlassRefused),
 		// Bot profiles (issue #2925, server-chatbots.md §2.1): written and
 		// read by a holder of manage_members, never deleted (there is no
 		// DELETE route: a bot is disabled). GET /v1/bots/{id} is the public
@@ -591,6 +599,8 @@ var recentAuthRoutes = map[string]reauthRule{
 	"PUT /v1/channels/{channel}/members/{principal_id}":            reauthOperators,
 	"PUT /v1/channels/{channel}/nets/{net}/members/{principal_id}": reauthAlways,
 	"PUT /v1/principals/{id}/manifest":                             reauthAlways,
+	"PUT /v1/agents/settings":                                      reauthAlways,    // names the channel that decides what agents may gain (issue #3151)
+	"POST /v1/agents/scope-requests/{id}/apply":                    reauthOperators, // an approved widening grants an agent access: an operator's apply, as an operator's claim of a link request
 	"PUT /v1/principals/{id}/bot-profile":                          reauthAlways,
 	"POST /v1/principals/{id}/credentials":                         reauthAlways,
 	"POST /v1/credentials/{credential_id}/rotate":                  reauthAlways,

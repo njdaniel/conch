@@ -205,7 +205,14 @@ var principalReads = []principalRead{
 	// #2307: the deciders named when a manifest write is refused, shown only
 	// to the writer of a manifest (an operator, or the host).
 	{"store/manifests.go", "decidersHoldManageMembersTx", 1, readOperatorOrMaker},
-	{"store/manifests.go", "Store.PutAgentManifestRevoking", 1, readOwnOrInternal},
+	// The kind of the agent a manifest is written for (moved here from
+	// PutAgentManifestRevoking by issue #3151, which runs it for the write
+	// and again for a scope request's own transaction).
+	{"store/manifests.go", "prepareManifestWriteTx", 1, readOwnOrInternal},
+	// The FROM clause of every agent scope request read (issue #3151): the
+	// agent's and the writer's names, shown to the writer of their own
+	// requests, or to a holder of manage_members reading all.
+	{"store/agent_scope_requests.go", "agentScopeRequestFromSQL", 1, readOperatorOrMaker},
 	// #2925: the kind of the agent a bot profile is written for, behind
 	// manage_members, as the manifest's.
 	{"store/bot_profiles.go", "Store.PutBotProfile", 1, readOperatorOrMaker},

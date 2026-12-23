@@ -44,15 +44,23 @@ type approvalGate struct {
 	table      string
 	column     string
 	permission func(ctx context.Context, s *Store, tx execer, approvalID int64) (schema.Permission, error)
+	// parties, when set, names the principals besides the approval's
+	// requester who may not decide an approval a row links unless an
+	// owner, and whose act-as credentials decide nothing (agent scope
+	// requests: the writer, the issuer of the writer's credential and the
+	// agent's sponsor; ADR-010 amendment item 4). found is false when no
+	// row links approvalID.
+	parties func(ctx context.Context, tx execer, approvalID int64) (ids []int64, found bool, err error)
 }
 
 // approvalGates is the registry. A phase that adds a kind of approval whose
 // resolution makes the server act adds its gate table here in the same
 // change (member link requests in B2b, issue #2949; agent scope requests in
-// B5), and a row for it in TestGatedApprovalSelfDecisionRefused.
+// B5g, issue #3151), and a row for it in TestGatedApprovalSelfDecisionRefused.
 var approvalGates = []approvalGate{
 	{table: "admin_actions", column: "approval_id", permission: adminActionGatePermission},
 	{table: "member_link_requests", column: "approval_id", permission: memberLinkRequestGatePermission},
+	{table: "agent_scope_requests", column: "approval_id", permission: agentScopeRequestGatePermission, parties: agentScopeRequestPartiesTx},
 }
 
 // nonGatingApprovalLinks is the allowlist: tables that refer to an approval
@@ -91,6 +99,31 @@ func adminActionGatePermission(ctx context.Context, s *Store, tx execer, approva
 		return "", fmt.Errorf("store: approval %d gates unknown action %q: %w", approvalID, action, ErrDecisionNeedsPermission)
 	}
 	return perm, nil
+}
+
+// approvalPartiesTx is the parties of approvalID by every registered gate
+// that names them (approvalGate.parties), deduplicated: the principals who
+// may not decide it unless an owner. None for a gate without parties.
+func (s *Store) approvalPartiesTx(ctx context.Context, tx execer, approvalID int64) ([]int64, error) {
+	var out []int64
+	for _, g := range approvalGates {
+		if g.parties == nil {
+			continue
+		}
+		ids, found, err := g.parties(ctx, tx, approvalID)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			continue
+		}
+		for _, id := range ids {
+			if id > 0 && !slices.Contains(out, id) {
+				out = append(out, id)
+			}
+		}
+	}
+	return out, nil
 }
 
 // approvalLink is one column of the schema that can hold an approval's id:

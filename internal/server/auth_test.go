@@ -130,6 +130,8 @@ const (
 var routePermissions = map[string]schema.Permission{
 	"POST /v0/principals":                                             schema.PermManageMembers,
 	"PUT /v1/principals/{id}/manifest":                                schema.PermManageMembers,
+	"GET /v1/agents/settings":                                         schema.PermManageMembers,
+	"PUT /v1/agents/settings":                                         schema.PermChangeServerSettings,
 	"PUT /v1/principals/{id}/bot-profile":                             schema.PermManageMembers,
 	"GET /v1/principals/{id}/bot-profile":                             schema.PermManageMembers,
 	"GET /v1/principals/{id}/credentials":                             schema.PermManageMembers,
@@ -226,6 +228,12 @@ var routeAgentRefusals = map[string]agentRefusal{
 	"DELETE /v1/principals/{id}/avatar": {"agents_no_avatar", "agents_no_avatar", "agents have no avatar: they cannot set, remove or fetch one"},
 	// An agent never reads or sets a sponsor (issue #3148).
 	"PUT /v1/principals/{id}/sponsor": {"forbidden", "agents_no_sponsor", "agents cannot read or set a sponsor"},
+	// An agent never reads or changes agent scope requests or settings
+	// (issue #3151; ADR-010 amendment item 5).
+	"GET /v1/agents/settings":                   {"forbidden", "agents_no_scope_requests", "agents cannot read or change agent scope requests or settings"},
+	"PUT /v1/agents/settings":                   {"forbidden", "agents_no_scope_requests", "agents cannot read or change agent scope requests or settings"},
+	"GET /v1/agents/scope-requests":             {"forbidden", "agents_no_scope_requests", "agents cannot read or change agent scope requests or settings"},
+	"POST /v1/agents/scope-requests/{id}/apply": {"forbidden", "agents_no_scope_requests", "agents cannot read or change agent scope requests or settings"},
 	// The channel-manager class (every classManager route) refused agents
 	// itself before #3145; the table refuses them now, in the same place.
 	"PUT /v1/channels/{id}/name":                                                           {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
@@ -838,6 +846,14 @@ var routeExpectations = map[string]routeExpectation{
 	"POST /v2/invites/requests":            {classAuth, "/v2/invites/requests", `{}`, 409},
 	"GET /v2/invites/requests":             {classAuth, "/v2/invites/requests", "", 200},
 	"POST /v2/invites/requests/{id}/claim": {classAuth, "/v2/invites/requests/9999/claim", "", 404},
+	// Agent scope re-approval (issue #3151): the settings read and write
+	// (an empty body is a 400 before anything is read); the list is the
+	// caller's own, or all for manage_members; an apply of a request that
+	// does not exist is 404.
+	"GET /v1/agents/settings":                   {classPerm, "/v1/agents/settings", "", 200},
+	"PUT /v1/agents/settings":                   {classPerm, "/v1/agents/settings", `{}`, 400},
+	"GET /v1/agents/scope-requests":             {classAuth, "/v1/agents/scope-requests", "", 200},
+	"POST /v1/agents/scope-requests/{id}/apply": {classAuth, "/v1/agents/scope-requests/9999/apply", "", 404},
 	// Guest entry (issue #710). The front door is open to anyone. Join as
 	// guest and the guest redemption answer a bearer token, so they are 403
 	// https_required to this fixture's plain HTTP from a test address before
@@ -1286,6 +1302,11 @@ func TestRoleMatrix(t *testing.T) {
 				agentWant = http.StatusForbidden
 			}
 			if (isInviteRoute(rt.pattern) && !inviteRetired) || rt.pattern == "POST /v1/reports" || rt.pattern == "POST /v1/channels" || isSelfMembershipRoute(rt.pattern) || isMessageEditRoute(rt.pattern) {
+				agentWant = http.StatusForbidden
+			}
+			// Agent scope requests and settings (issue #3151) are refused
+			// to agents by the table, before anything is read.
+			if strings.HasPrefix(exp.path, "/v1/agents/") {
 				agentWant = http.StatusForbidden
 			}
 			// The admin door (issue #1330): an agent with no grant is refused

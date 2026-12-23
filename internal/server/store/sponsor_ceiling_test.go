@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -156,6 +157,20 @@ func TestSponsorCeilingTable(t *testing.T) {
 					writer = f.ownerA
 				}
 				_, _, err := f.s.PutAgentManifest(ctx, writer, agent.ID, el.req(f, ch))
+				// Within the ceiling, a sponsor who is not an owner is held
+				// for approval (issue #3151): this server names no
+				// agent-scope approval channel, so the write is refused
+				// requests-off, after the ceiling let it through.
+				current, perr := f.s.PrincipalByID(ctx, sponsor.ID)
+				if perr != nil {
+					t.Fatal(perr)
+				}
+				if !over && writer != f.ownerA && !current.IsOwner() {
+					if !errors.Is(err, ErrAgentScopeRequestsOff) {
+						t.Fatalf("err = %v, want the held write refused requests-off", err)
+					}
+					return
+				}
 				var exceeds *DelegationExceedsSponsorError
 				switch {
 				case over && !errors.As(err, &exceeds):
@@ -235,7 +250,9 @@ func TestSuspendedGrantAloneAndRestored(t *testing.T) {
 	ctx := context.Background()
 	f := newCeilingFixture(t)
 	agent := f.agentOf(t, "bot", f.op.ID)
-	if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), agent.ID, grantReq(rw(f.c.ID), rw(f.d.ID))); err != nil {
+	// The host writes the grant: a sponsor's own widening is held for
+	// approval since issue #3151, and this test is about the ceiling.
+	if _, _, err := f.s.PutAgentManifest(ctx, "system", agent.ID, grantReq(rw(f.c.ID), rw(f.d.ID))); err != nil {
 		t.Fatal(err)
 	}
 	if v := f.via(t, f.c.ID, f.op.ID); v != schema.ChannelMembershipViaAdded {
@@ -326,7 +343,7 @@ func TestCeilingAtUseInTheWriteTransaction(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), agent.ID, grantReq(rw(f.c.ID), rw(f.d.ID))); err != nil {
+	if _, _, err := f.s.PutAgentManifest(ctx, "system", agent.ID, grantReq(rw(f.c.ID), rw(f.d.ID))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.s.InsertMessageV1(ctx, f.c.ID, agent.ID, "before", nil, PostingAuthenticated); err != nil {
@@ -349,8 +366,12 @@ func TestCeilingAtUseInTheWriteTransaction(t *testing.T) {
 }
 
 // TestCeilingRace: the sponsor's removal from c races the agent's posts
-// there. Each post is refused, or lands before the removal's commit; none
-// lands after it.
+// there. Each post is refused, or commits before the removal does; none
+// commits after it. Commit order is read from a sequence the test's own
+// triggers write inside each writing transaction (SQLite serializes
+// writers, so the sequence is commit order), never from created_at: both
+// writes take their timestamp before BEGIN IMMEDIATE, so a post stamped
+// later than the removal may still, correctly, commit first.
 func TestCeilingRace(t *testing.T) {
 	ctx := context.Background()
 	for round := 0; round < 10; round++ {
@@ -359,12 +380,23 @@ func TestCeilingRace(t *testing.T) {
 		if _, err := f.s.AddChannelMember(ctx, "system", f.c.ID, agent.ID, 0); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), agent.ID, grantReq(rw(f.c.ID))); err != nil {
+		if _, _, err := f.s.PutAgentManifest(ctx, "system", agent.ID, grantReq(rw(f.c.ID))); err != nil {
 			t.Fatal(err)
+		}
+		for _, stmt := range []string{
+			"CREATE TABLE test_commit_seq (seq INTEGER PRIMARY KEY AUTOINCREMENT, what TEXT NOT NULL, ref INTEGER NOT NULL)",
+			fmt.Sprintf(`CREATE TRIGGER test_seq_message AFTER INSERT ON messages WHEN NEW.channel_id = %d
+				BEGIN INSERT INTO test_commit_seq (what, ref) VALUES ('message', NEW.id); END`, f.c.ID),
+			fmt.Sprintf(`CREATE TRIGGER test_seq_removed AFTER DELETE ON channel_members WHEN OLD.channel_id = %d AND OLD.principal_id = %d
+				BEGIN INSERT INTO test_commit_seq (what, ref) VALUES ('removed', OLD.principal_id); END`, f.c.ID, f.op.ID),
+		} {
+			if _, err := f.s.db.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
 		}
 		var wg sync.WaitGroup
 		var mu sync.Mutex
-		var landed []int64
+		landed := map[int64]bool{}
 		for i := 0; i < 4; i++ {
 			wg.Add(1)
 			go func() {
@@ -373,7 +405,7 @@ func TestCeilingRace(t *testing.T) {
 				switch {
 				case err == nil:
 					mu.Lock()
-					landed = append(landed, msg.ID)
+					landed[msg.ID] = true
 					mu.Unlock()
 				case !errors.Is(err, ErrAgentOverCeiling):
 					t.Errorf("post = %v", err)
@@ -388,22 +420,38 @@ func TestCeilingRace(t *testing.T) {
 			}
 		}()
 		wg.Wait()
-		// After the removal every post is refused; so the highest message id
-		// that landed precedes the first refused one, and a post now fails.
 		if _, err := f.s.InsertMessageV1(ctx, f.c.ID, agent.ID, "late", nil, PostingAuthenticated); !errors.Is(err, ErrAgentOverCeiling) {
 			t.Fatalf("post after the race = %v", err)
 		}
-		var removedAt, lastAt int64
-		if err := f.s.db.QueryRow(`SELECT MAX(created_at) FROM audit_events WHERE action = ? AND subject = ?`, AuditMemberRemoved, channelSubject(f.c.ID)).Scan(&removedAt); err != nil {
+		rows, err := f.s.db.Query("SELECT what, ref FROM test_commit_seq ORDER BY seq")
+		if err != nil {
 			t.Fatal(err)
 		}
-		for _, id := range landed {
-			if err := f.s.db.QueryRow("SELECT created_at FROM messages WHERE id = ?", id).Scan(&lastAt); err != nil {
+		removed := false
+		var order []string
+		seen := map[int64]bool{}
+		for rows.Next() {
+			var what string
+			var ref int64
+			if err := rows.Scan(&what, &ref); err != nil {
 				t.Fatal(err)
 			}
-			if lastAt > removedAt {
-				t.Errorf("message %d at %d landed after the removal at %d", id, lastAt, removedAt)
+			order = append(order, fmt.Sprintf("%s:%d", what, ref))
+			switch {
+			case what == "removed":
+				removed = true
+			case removed:
+				t.Errorf("message %d committed after the removal (commit order %v)", ref, order)
+			default:
+				seen[ref] = true
 			}
+		}
+		_ = rows.Close()
+		if !removed {
+			t.Fatal("the removal was never recorded")
+		}
+		if !reflect.DeepEqual(seen, landed) {
+			t.Errorf("messages committed before the removal %v, posts that answered stored %v", seen, landed)
 		}
 	}
 }
@@ -458,7 +506,7 @@ func TestNarrowDelegation(t *testing.T) {
 			return err
 		}, func(err error) bool { return errors.Is(err, ErrManifestWidenNotPermitted) }},
 		{"another operator narrows", func(t *testing.T, f *ceilingFixture, a Principal) error {
-			if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), a.ID, grantReq(rw(f.c.ID), rw(f.d.ID))); err != nil {
+			if _, _, err := f.s.PutAgentManifest(ctx, "system", a.ID, grantReq(rw(f.c.ID), rw(f.d.ID))); err != nil {
 				t.Fatal(err)
 			}
 			_, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op2.ID), a.ID, grantReq(rw(f.c.ID)))
@@ -467,7 +515,7 @@ func TestNarrowDelegation(t *testing.T) {
 		{"another operator loosens a rate limit", func(t *testing.T, f *ceilingFixture, a Principal) error {
 			req := grantReq(rw(f.c.ID))
 			req.RateLimits = []schema.RateLimit{{Capability: schema.CapabilityMessagesPost, Max: 5, WindowSeconds: 60}}
-			if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), a.ID, req); err != nil {
+			if _, _, err := f.s.PutAgentManifest(ctx, "system", a.ID, req); err != nil {
 				t.Fatal(err)
 			}
 			req.RateLimits[0].Max = 6
@@ -782,7 +830,7 @@ func TestCeilingHeldAtTheLaterChecks(t *testing.T) {
 	t.Run("translation reader", func(t *testing.T) {
 		f := newCeilingFixture(t)
 		agent := f.agentOf(t, "bot", f.op.ID)
-		if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), agent.ID, grantReq(rw(f.c.ID), rw(f.d.ID))); err != nil {
+		if _, _, err := f.s.PutAgentManifest(ctx, "system", agent.ID, grantReq(rw(f.c.ID), rw(f.d.ID))); err != nil {
 			t.Fatal(err)
 		}
 		stands := func(ch Channel) bool {

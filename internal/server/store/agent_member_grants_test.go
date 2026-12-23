@@ -113,8 +113,8 @@ func TestMemberLikeCeilingRows(t *testing.T) {
 			}
 
 			// Within it: stored, nothing suspended.
-			if _, _, err := f.s.PutAgentManifest(ctx, principalActor(sponsor.ID), agent.ID, memberGrantReq([]schema.Capability{tt.cap})); err != nil {
-				t.Fatalf("the sponsor's write: %v", err)
+			if _, _, err := f.s.PutAgentManifest(ctx, f.ownerA, agent.ID, memberGrantReq([]schema.Capability{tt.cap})); err != nil {
+				t.Fatalf("the owner's write: %v", err)
 			}
 			if list, err := f.s.AgentSuspendedGrants(ctx, agent.ID); err != nil || len(list) != 0 {
 				t.Fatalf("suspended after the write = %+v, %v", list, err)
@@ -167,7 +167,7 @@ func newOwnedFixture(t *testing.T) *ownedFixture {
 		id      int64
 		sponsor int64
 	}{{f.bot.ID, f.op.ID}, {f.ownerBot.ID, f.owner2.ID}} {
-		if _, _, err := f.s.PutAgentManifest(ctx, principalActor(a.sponsor), a.id, memberGrantReq(caps)); err != nil {
+		if _, _, err := f.s.PutAgentManifest(ctx, f.ownerA, a.id, memberGrantReq(caps)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -200,7 +200,7 @@ func TestAgentCreatesOwnedChannel(t *testing.T) {
 		{name: "owner-sponsored, private", agent: func(f *ownedFixture) Principal { return f.ownerBot }, vis: schema.ChannelPrivate},
 		{name: "without the capability", vis: schema.ChannelPublic, wantErr: ErrAgentGrantMissing,
 			setup: func(t *testing.T, f *ownedFixture) {
-				if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), f.bot.ID, memberGrantReq(nil)); err != nil {
+				if _, _, err := f.s.PutAgentManifest(ctx, f.ownerA, f.bot.ID, memberGrantReq(nil)); err != nil {
 					t.Fatal(err)
 				}
 			}},
@@ -467,7 +467,7 @@ func TestOwnedChannelAccessFollowsTheCeiling(t *testing.T) {
 	}
 
 	// A narrowing write that drops the capability ends it too.
-	if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), f.bot.ID, memberGrantReq(nil)); err != nil {
+	if _, _, err := f.s.PutAgentManifest(ctx, f.ownerA, f.bot.ID, memberGrantReq(nil)); err != nil {
 		t.Fatal(err)
 	}
 	if allows(schema.ChannelPermissionPost) {
@@ -479,7 +479,7 @@ func TestOwnedChannelAccessFollowsTheCeiling(t *testing.T) {
 
 	// The access never raises a ceiling: the sponsor is not in the channel,
 	// so an explicit grant there is still above it.
-	if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), f.bot.ID, memberGrantReq(nil, rw(ch.ID))); err == nil {
+	if _, _, err := f.s.PutAgentManifest(ctx, f.ownerA, f.bot.ID, memberGrantReq(nil, rw(ch.ID))); err == nil {
 		t.Error("the sponsor delegated a grant in a channel it is not in")
 	}
 }
@@ -544,7 +544,7 @@ func TestAgentAddsOnlySameSponsorAgents(t *testing.T) {
 		})
 	}
 	// The added agent has no implicit access: that is the creator's alone.
-	if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), sibling.ID, memberGrantReq([]schema.Capability{schema.CapabilityChannelsCreateOwned})); err != nil {
+	if _, _, err := f.s.PutAgentManifest(ctx, f.ownerA, sibling.ID, memberGrantReq([]schema.Capability{schema.CapabilityChannelsCreateOwned})); err != nil {
 		t.Fatal(err)
 	}
 	m, _, _, err := f.s.AgentManifestForActCeiling(ctx, sibling.ID)
@@ -552,7 +552,7 @@ func TestAgentAddsOnlySameSponsorAgents(t *testing.T) {
 		t.Errorf("the added agent reads the creator's channel: %v", err)
 	}
 	// Without the capability the creator adds nobody.
-	if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), f.bot.ID, memberGrantReq(nil)); err != nil {
+	if _, _, err := f.s.PutAgentManifest(ctx, f.ownerA, f.bot.ID, memberGrantReq(nil)); err != nil {
 		t.Fatal(err)
 	}
 	other := f.agentOf(t, "late", f.op.ID)
@@ -650,7 +650,7 @@ func TestAgentJoinsPublicChannels(t *testing.T) {
 			if tt.held {
 				caps = []schema.Capability{schema.CapabilityChannelsJoinPublic}
 			}
-			if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), agent.ID, memberGrantReq(caps)); err != nil {
+			if _, _, err := f.s.PutAgentManifest(ctx, f.ownerA, agent.ID, memberGrantReq(caps)); err != nil {
 				t.Fatal(err)
 			}
 			ch := tt.channel(f)
@@ -695,7 +695,7 @@ func TestAgentLeavesOnlyItsOwnMemberships(t *testing.T) {
 	if err := f.s.LeaveChannel(ctx, f.c.ID, agent.ID, time.Now()); !errors.Is(err, ErrAgentGrantMissing) {
 		t.Fatalf("leave without the capability: %v, want ErrAgentGrantMissing", err)
 	}
-	if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), agent.ID, memberGrantReq([]schema.Capability{schema.CapabilityChannelsJoinPublic})); err != nil {
+	if _, _, err := f.s.PutAgentManifest(ctx, f.ownerA, agent.ID, memberGrantReq([]schema.Capability{schema.CapabilityChannelsJoinPublic})); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.s.LeaveChannel(ctx, f.c.ID, agent.ID, time.Now()); !errors.Is(err, ErrAgentNotOwnMembership) {
@@ -720,7 +720,7 @@ func TestManagerRemovesSelfJoinedAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	joiner := f.agentOf(t, "joiner", f.op.ID)
-	if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), joiner.ID, memberGrantReq([]schema.Capability{schema.CapabilityChannelsJoinPublic})); err != nil {
+	if _, _, err := f.s.PutAgentManifest(ctx, f.ownerA, joiner.ID, memberGrantReq([]schema.Capability{schema.CapabilityChannelsJoinPublic})); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.s.JoinChannel(ctx, room.ID, joiner.ID, time.Now()); err != nil {
@@ -783,7 +783,7 @@ func TestAgentDirectoryIsItsSponsorsView(t *testing.T) {
 			if _, err := f.s.ListDirectoryForAgent(ctx, agent.ID, 0, 100); !errors.Is(err, ErrAgentGrantMissing) {
 				t.Fatalf("without the capability: %v, want ErrAgentGrantMissing", err)
 			}
-			if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), agent.ID, memberGrantReq([]schema.Capability{schema.CapabilityDirectoryRead})); err != nil {
+			if _, _, err := f.s.PutAgentManifest(ctx, f.ownerA, agent.ID, memberGrantReq([]schema.Capability{schema.CapabilityDirectoryRead})); err != nil {
 				t.Fatal(err)
 			}
 			got, err := f.s.ListDirectoryForAgent(ctx, agent.ID, 0, 100)

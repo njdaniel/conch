@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -65,67 +66,31 @@ func (s *Server) handlePutManifest(w http.ResponseWriter, r *http.Request) {
 
 	manifest, created, revoked, err := s.store.PutAgentManifestRevoking(ctx, auditActor(ctx), id, req)
 	caller, _ := callerFrom(ctx)
-	if s.refuseLostPermission(w, r, caller, err) {
+	if errors.Is(err, store.ErrAgentScopeRequestNeeded) {
+		// A widening by someone who is neither an owner nor the host is
+		// held for approval (issue #3151): nothing was written.
+		s.holdManifestWrite(w, r, caller, id, req)
 		return
 	}
-	var noChannel *store.ChannelNotFoundError
-	var lacking *store.DeciderLacksManageMembersError
-	var botPolicy *store.BotManifestPolicyError
-	var exceeds *store.DelegationExceedsSponsorError
-	switch {
-	case errors.Is(err, store.ErrManifestWidenNotPermitted):
-		// Only an owner, the agent's sponsor or the host widens (issue
-		// #3150; ADR-010 amendment item 3). Refused before the ceiling is
-		// read, so this says nothing of what the sponsor holds.
-		s.denyForbiddenFor(w, r, caller, "forbidden",
-			"only an owner or the agent's sponsor may widen its manifest; you may narrow it", "")
-		return
-	case errors.As(err, &exceeds):
-		// Said only to an owner, the sponsor or the host, who may widen:
-		// the element as the writer gave it, and no reason.
-		writeError(w, http.StatusConflict, schema.ErrorCodeDelegationExceedsSponsor,
-			"the agent's sponsor may not delegate "+exceeds.Element()+"; nothing was written")
-		return
-	case errors.As(err, &botPolicy):
-		// A profiled bot's manifest is held to the server bot rules
-		// (issue #2925, server-chatbots.md §2.1), so it cannot loosen
-		// what its profile was written against.
-		writeError(w, http.StatusBadRequest, schema.ErrorCodeBotManifestPolicy, "a server bot's manifest breaks the server bot rules: "+botPolicy.Reason)
-		return
-	case errors.Is(err, store.ErrPrincipalNotFound):
-		writeError(w, http.StatusNotFound, "principal_not_found", "principal not found")
-		return
-	case errors.Is(err, store.ErrPrincipalNotAgent):
-		writeError(w, http.StatusConflict, "principal_not_agent", "principal is not an agent")
-		return
-	case errors.As(err, &noChannel):
-		writeError(w, http.StatusBadRequest, "channel_not_found", "channel "+strconv.FormatInt(noChannel.ChannelID, 10)+" not found")
-		return
-	case errors.As(err, &lacking):
-		// G06: the names are people's own, shown to the person writing the
-		// manifest, who is an operator or the host.
-		names := make([]string, len(lacking.Principals))
-		for i, p := range lacking.Principals {
-			names[i] = p.Name
-		}
-		writeError(w, http.StatusConflict, "decider_lacks_manage_members",
-			"the approval channel has deciders who do not hold manage_members: "+strings.Join(names, ", ")+"; remove their can_decide there or grant them the permission")
-		return
-	case errors.Is(err, store.ErrNotOwner):
-		// Granting an agent permissions is an owner's act (issue #1326).
-		writeError(w, http.StatusForbidden, "forbidden", "owner required: only an owner grants an agent permissions")
-		return
-	case errors.Is(err, store.ErrManifestActorNotHuman):
-		writeError(w, http.StatusForbidden, "forbidden", "only a person writes an agent's manifest")
-		return
-	case errors.Is(err, store.ErrAdminChannelNotGranted):
-		writeError(w, http.StatusBadRequest, "invalid_manifest", "the admin approval channel must be one of the manifest's channels, granted read")
-		return
-	case err != nil:
-		slog.ErrorContext(ctx, "manifests: put failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+	if s.writeManifestRefusal(w, r, caller, err) {
 		return
 	}
+	s.afterManifestWrite(ctx, id, manifest, revoked)
+	suspended, ok := s.manifestSuspendedFor(w, r, id)
+	if !ok {
+		return
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, schema.PutAgentManifestResponseV1{Manifest: manifest, Suspended: suspended})
+}
+
+// afterManifestWrite is what follows a manifest written for agent id, by a
+// direct write or by the apply of a scope request (issue #3151), once the
+// store has committed it.
+func (s *Server) afterManifestWrite(ctx context.Context, id int64, manifest schema.AgentManifestV1, revoked []int64) {
 	// A WebSocket subscription was authorized against the manifest as it was
 	// when the socket opened; close the ones the new manifest no longer
 	// permits, or a revoked read grant would keep streaming (issue #79).
@@ -140,15 +105,71 @@ func (s *Server) handlePutManifest(w http.ResponseWriter, r *http.Request) {
 	if m, reason, err := s.agentManifest(ctx, id); err == nil && reason == "" {
 		s.dropAgentSubscriptionsRevokedBy(ctx, id, m)
 	}
-	suspended, ok := s.manifestSuspendedFor(w, r, id)
-	if !ok {
-		return
+}
+
+// writeManifestRefusal answers a manifest write the store refused, for the
+// write itself and for the request a held write raises, and reports whether
+// it wrote anything: err nil writes nothing and reports false.
+func (s *Server) writeManifestRefusal(w http.ResponseWriter, r *http.Request, caller store.Principal, err error) bool {
+	ctx := r.Context()
+	if err == nil {
+		return false
 	}
-	status := http.StatusOK
-	if created {
-		status = http.StatusCreated
+	if s.refuseLostPermission(w, r, caller, err) {
+		return true
 	}
-	writeJSON(w, status, schema.PutAgentManifestResponseV1{Manifest: manifest, Suspended: suspended})
+	var noChannel *store.ChannelNotFoundError
+	var lacking *store.DeciderLacksManageMembersError
+	var botPolicy *store.BotManifestPolicyError
+	var exceeds *store.DelegationExceedsSponsorError
+	switch {
+	case errors.Is(err, store.ErrAgentScopeRequestsOff):
+		// A held write with no agent-scope approval channel named (issue
+		// #3151): refused, nothing written, no request raised.
+		writeAgentScopeRequestsOff(w)
+	case errors.Is(err, store.ErrManifestWidenNotPermitted):
+		// Only an owner, the agent's sponsor or the host widens (issue
+		// #3150; ADR-010 amendment item 3). Refused before the ceiling is
+		// read, so this says nothing of what the sponsor holds.
+		s.denyForbiddenFor(w, r, caller, "forbidden",
+			"only an owner or the agent's sponsor may widen its manifest; you may narrow it", "")
+	case errors.As(err, &exceeds):
+		// Said only to an owner, the sponsor or the host, who may widen:
+		// the element as the writer gave it, and no reason.
+		writeError(w, http.StatusConflict, schema.ErrorCodeDelegationExceedsSponsor,
+			"the agent's sponsor may not delegate "+exceeds.Element()+"; nothing was written")
+	case errors.As(err, &botPolicy):
+		// A profiled bot's manifest is held to the server bot rules
+		// (issue #2925, server-chatbots.md §2.1), so it cannot loosen
+		// what its profile was written against.
+		writeError(w, http.StatusBadRequest, schema.ErrorCodeBotManifestPolicy, "a server bot's manifest breaks the server bot rules: "+botPolicy.Reason)
+	case errors.Is(err, store.ErrPrincipalNotFound):
+		writeError(w, http.StatusNotFound, "principal_not_found", "principal not found")
+	case errors.Is(err, store.ErrPrincipalNotAgent):
+		writeError(w, http.StatusConflict, "principal_not_agent", "principal is not an agent")
+	case errors.As(err, &noChannel):
+		writeError(w, http.StatusBadRequest, "channel_not_found", "channel "+strconv.FormatInt(noChannel.ChannelID, 10)+" not found")
+	case errors.As(err, &lacking):
+		// G06: the names are people's own, shown to the person writing the
+		// manifest, who is an operator or the host.
+		names := make([]string, len(lacking.Principals))
+		for i, p := range lacking.Principals {
+			names[i] = p.Name
+		}
+		writeError(w, http.StatusConflict, "decider_lacks_manage_members",
+			"the approval channel has deciders who do not hold manage_members: "+strings.Join(names, ", ")+"; remove their can_decide there or grant them the permission")
+	case errors.Is(err, store.ErrNotOwner):
+		// Granting an agent permissions is an owner's act (issue #1326).
+		writeError(w, http.StatusForbidden, "forbidden", "owner required: only an owner grants an agent permissions")
+	case errors.Is(err, store.ErrManifestActorNotHuman):
+		writeError(w, http.StatusForbidden, "forbidden", "only a person writes an agent's manifest")
+	case errors.Is(err, store.ErrAdminChannelNotGranted):
+		writeError(w, http.StatusBadRequest, "invalid_manifest", "the admin approval channel must be one of the manifest's channels, granted read")
+	default:
+		slog.ErrorContext(ctx, "manifests: put failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+	}
+	return true
 }
 
 // manifestSuspendedFor is the suspended list of a manifest answer (issue

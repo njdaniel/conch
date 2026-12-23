@@ -264,6 +264,11 @@ func disablePrincipalTx(ctx context.Context, tx execer, actor string, principalI
 	if err := appendAuditEventTx(ctx, tx, actor, "principal_disabled", principalActor(principalID), "", now); err != nil {
 		return false, err
 	}
+	// A pause, or any disable, of an agent voids its open scope requests
+	// (issue #3151; ADR-010 amendment item 4 (e)). A person has none.
+	if err := voidAgentScopeRequestsTx(ctx, tx, actor, principalID, schema.AgentScopeVoidPaused, now); err != nil {
+		return false, err
+	}
 	// Disabling an AI administrator revokes it (issue #1326,
 	// ai-administrators §3.1, §4.5): its grant is cleared here, so enabling
 	// the agent again gives it nothing back, and only an owner can grant

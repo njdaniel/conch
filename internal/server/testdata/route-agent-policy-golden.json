@@ -748,6 +748,53 @@
       "status": 200
     }
   },
+  "GET /v1/agents/scope-requests": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or change agent scope requests or settings",
+      "denied": [
+        "GET /v1/agents/scope-requests capability=n/a target=none reason=agents_no_scope_requests"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or change agent scope requests or settings",
+      "denied": [
+        "GET /v1/agents/scope-requests capability=n/a target=none reason=agents_no_scope_requests"
+      ]
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/agents/settings": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or change agent scope requests or settings",
+      "denied": [
+        "GET /v1/agents/settings capability=n/a target=none reason=agents_no_scope_requests"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or change agent scope requests or settings",
+      "denied": [
+        "GET /v1/agents/settings capability=n/a target=none reason=agents_no_scope_requests"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/agents/settings forbidden"
+      ]
+    }
+  },
   "GET /v1/approvals": {
     "agent_no_manifest": {
       "status": 403,
@@ -2637,6 +2684,29 @@
       "message": "approval not found"
     }
   },
+  "POST /v1/agents/scope-requests/{id}/apply": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or change agent scope requests or settings",
+      "denied": [
+        "POST /v1/agents/scope-requests/{id}/apply capability=n/a target=none reason=agents_no_scope_requests"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or change agent scope requests or settings",
+      "denied": [
+        "POST /v1/agents/scope-requests/{id}/apply capability=n/a target=none reason=agents_no_scope_requests"
+      ]
+    },
+    "human": {
+      "status": 404,
+      "code": "agent_scope_request_not_found",
+      "message": "scope request not found"
+    }
+  },
   "POST /v1/approvals": {
     "agent_no_manifest": {
       "status": 403,
@@ -4354,6 +4424,32 @@
       "status": 404,
       "code": "link_request_not_found",
       "message": "link request not found"
+    }
+  },
+  "PUT /v1/agents/settings": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or change agent scope requests or settings",
+      "denied": [
+        "PUT /v1/agents/settings capability=n/a target=none reason=agents_no_scope_requests"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or change agent scope requests or settings",
+      "denied": [
+        "PUT /v1/agents/settings capability=n/a target=none reason=agents_no_scope_requests"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/agents/settings forbidden"
+      ]
     }
   },
   "PUT /v1/blocks/{principal_id}": {

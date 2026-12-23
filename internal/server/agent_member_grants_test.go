@@ -66,8 +66,8 @@ func (f *memberGrantFixture) putManifest(t *testing.T, agentID int64, caps ...sc
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec := f.do(t, "PUT", fmt.Sprintf("/v1/principals/%d/manifest", agentID), f.sponsorTok, string(body)); rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
-		t.Fatalf("the sponsor's manifest = %d %s", rec.Code, rec.Body)
+	if rec := f.do(t, "PUT", fmt.Sprintf("/v1/principals/%d/manifest", agentID), f.rootTok, string(body)); rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
+		t.Fatalf("the owner's manifest = %d %s", rec.Code, rec.Body)
 	}
 }
 
@@ -452,8 +452,8 @@ func TestOwnedChannelSocketsCloseWhenTheGrantEnds(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if rec := f.do(t, "PUT", fmt.Sprintf("/v1/principals/%d/manifest", f.agent.ID), f.sponsorTok, string(raw)); rec.Code != http.StatusOK {
-				t.Fatalf("the sponsor's manifest = %d %s", rec.Code, rec.Body)
+			if rec := f.do(t, "PUT", fmt.Sprintf("/v1/principals/%d/manifest", f.agent.ID), f.rootTok, string(raw)); rec.Code != http.StatusOK {
+				t.Fatalf("the owner's manifest = %d %s", rec.Code, rec.Body)
 			}
 			if tt.before != nil {
 				tt.before(t, f, ch)

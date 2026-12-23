@@ -1619,7 +1619,14 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// suspends no grant. The statements and the step are in
 	// sponsor_ceiling.go.
 	{name: "agent_grant_ceiling", stmts: agentGrantSuspensionsMigration, step: reassignOverCeilingAgents},
-	// The member-like agent grants (Permissions V2 B5h, issue #3152, ADR-010
+	// 88: agent scope re-approval (Permissions V2 B5g, issue #3151, ADR-010
+	// amendment of 2026-12-19 item 4): agent_scope_requests, the gate table
+	// of a held widening, registered in approval_gates.go. No rows are
+	// written: nothing was held before it. The agent-scope approval channel
+	// is a server_settings row, absent until an owner names one. The
+	// statements are in agent_scope_requests.go.
+	{name: "agent_scope_requests", stmts: agentScopeRequestsMigration},
+	// 89: the member-like agent grants (Permissions V2 B5h, issue #3152, ADR-010
 	// amendment of 2026-12-19 item 7): agent_owned_channels, which agent
 	// created each channel an agent created. No row is written: no agent
 	// created one before. The statements are in agent_member_grants.go.

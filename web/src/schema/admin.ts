@@ -1,12 +1,14 @@
 // The wire types of the actions the Members section takes on a person (issue
 // #1020), generated into generated.ts: role changes (pkg/schema/role.go), the
-// voice and link brakes, hiding, and binding a hook (pkg/schema/hook.go).
+// voice and link brakes, hiding, and binding a hook (pkg/schema/hook.go); and
+// an agent's manifest, whose write may be held for approval (issue #3151).
 export {
   adminActionV1,
   adminActionV1PayloadSchema,
   agentManifestV1,
   getAgentManifestResponseV1,
   putAgentManifestRequestV1,
+  putAgentManifestResponseV1,
   createHookRequest,
   createHookResponse,
   hidePrincipalResponseV1,
@@ -27,6 +29,7 @@ export {
   type GetAgentManifestResponseV1,
   type PrincipalAdminV1,
   type PutAgentManifestRequestV1,
+  type PutAgentManifestResponseV1,
   type RoleChangeRequestV1,
   type RoleChangeResponseV1,
   type UploadStorageV1,

@@ -724,6 +724,13 @@ type PutAgentManifestResponseV1 struct {
 	// suspends now; see GetAgentManifestResponseV1.Suspended, whose rules
 	// are this field's.
 	Suspended []SuspendedGrantV1 `json:"suspended,omitempty"`
+	// ScopeRequest is set only on the 202 answer of a held write
+	// (Permissions V2 B5g, issue #3151; agent_scope_request.go): the write
+	// widened the manifest, so nothing was written and this request was
+	// raised in the agent-scope approval channel. Manifest is then the
+	// manifest as stored, which the write did not change; for an agent with
+	// none yet, a manifest granting nothing. Additive.
+	ScopeRequest *AgentScopeRequestV1 `json:"scope_request,omitempty"`
 }
 
 // GetAgentManifestResponseV1 is the response body for reading one agent

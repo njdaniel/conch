@@ -51,7 +51,13 @@ import {
   type VoicePermissionResponseV1,
 } from './schema/admin';
 import { createCredentialResponseV1, createPrincipalResponse, listOwnCredentialsResponseV1, revokeAllCredentialsResponseV1, type CreateCredentialRequestV1, type CreatePrincipalRequest, type OwnCredentialV1 } from './schema/credential';
-import { getAgentManifestResponseV1, type AgentManifestV1, type PutAgentManifestRequestV1 } from './schema/admin';
+import {
+  getAgentManifestResponseV1,
+  putAgentManifestResponseV1,
+  type AgentManifestV1,
+  type PutAgentManifestRequestV1,
+  type PutAgentManifestResponseV1,
+} from './schema/admin';
 import { getApprovalResponseV1, listApprovalsResponseV1, type ApprovalV1, type CastDecisionRequestV1, type GetApprovalResponseV1 } from './schema/approval';
 import { errorV0, type ErrorV0 } from './schema/error';
 import {
@@ -1530,9 +1536,12 @@ export async function createAgent(name: string): Promise<InviteResult<PrincipalV
 
 // putAgentManifest replaces an agent's manifest (PUT
 // /v1/principals/{id}/manifest). A grant in it is the owner's alone: anyone
-// else is refused with forbidden.
-export async function putAgentManifest(id: number, request: PutAgentManifestRequestV1): Promise<InviteResult<null>> {
-  return readDone(await authedSend(call('putManifest', { id }), request));
+// else is refused with forbidden. A widening by anyone but an owner is held
+// for approval (issue #3151): the answer is then a 202 whose scope_request is
+// set, and nothing was written, so a caller reads scope_request before taking
+// the write as done.
+export async function putAgentManifest(id: number, request: PutAgentManifestRequestV1): Promise<InviteResult<PutAgentManifestResponseV1>> {
+  return readSent(await authedSend(call('putManifest', { id }), request), putAgentManifestResponseV1);
 }
 
 // agentManifest reads an agent's manifest (GET /v1/principals/{id}/manifest;

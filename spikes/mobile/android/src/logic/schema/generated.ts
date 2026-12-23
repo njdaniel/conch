@@ -6994,6 +6994,115 @@ export const putAgentSponsorResponseV1 = object<PutAgentSponsorResponseV1>({
   principal: principalAdminV1,
 });
 
+// schema.AgentScopeRequestState: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownAgentScopeRequestState is the known ones.
+export type KnownAgentScopeRequestState =
+  | 'pending'
+  | 'approved'
+  | 'refused'
+  | 'expired'
+  | 'applied'
+  | 'voided';
+export type AgentScopeRequestState = KnownAgentScopeRequestState | (string & {});
+
+export const agentScopeRequestState = tolerant<KnownAgentScopeRequestState>({
+  pending: true,
+  approved: true,
+  refused: true,
+  expired: true,
+  applied: true,
+  voided: true,
+});
+
+// schema.AgentScopeVoidReason: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownAgentScopeVoidReason is the known ones.
+export type KnownAgentScopeVoidReason = 'stale' | 'sponsor_changed' | 'paused' | 'over_ceiling';
+export type AgentScopeVoidReason = KnownAgentScopeVoidReason | (string & {});
+
+export const agentScopeVoidReason = tolerant<KnownAgentScopeVoidReason>({
+  stale: true,
+  sponsor_changed: true,
+  paused: true,
+  over_ceiling: true,
+});
+
+// schema.AgentScopeRequestV1
+export interface AgentScopeRequestV1 {
+  id: number;
+  approval_id: number;
+  agent_id: number;
+  agent_name: string;
+  requested_by: number;
+  requested_by_name: string;
+  sponsor_id: number;
+  channel_id: number;
+  manifest: PutAgentManifestRequestV1;
+  state: AgentScopeRequestState;
+  created_at: string;
+  applied_at?: string;
+  voided_at?: string;
+  void_reason?: AgentScopeVoidReason;
+}
+
+export const agentScopeRequestV1 = object<AgentScopeRequestV1>({
+  id: int,
+  approval_id: int,
+  agent_id: int,
+  agent_name: str,
+  requested_by: int,
+  requested_by_name: str,
+  sponsor_id: int,
+  channel_id: int,
+  manifest: putAgentManifestRequestV1,
+  state: agentScopeRequestState,
+  created_at: timestamp,
+  applied_at: optional(timestamp),
+  voided_at: optional(timestamp),
+  void_reason: optional(agentScopeVoidReason),
+});
+
+// schema.PutAgentManifestResponseV1
+export interface PutAgentManifestResponseV1 {
+  manifest: AgentManifestV1;
+  suspended?: SuspendedGrantV1[];
+  scope_request?: AgentScopeRequestV1;
+}
+
+export const putAgentManifestResponseV1 = object<PutAgentManifestResponseV1>({
+  manifest: agentManifestV1,
+  suspended: optional(array(suspendedGrantV1)),
+  scope_request: optional(agentScopeRequestV1),
+});
+
+// schema.AgentScopeRequestListV1
+export interface AgentScopeRequestListV1 {
+  requests: AgentScopeRequestV1[];
+  requests_on: boolean;
+}
+
+export const agentScopeRequestListV1 = object<AgentScopeRequestListV1>({
+  requests: array(agentScopeRequestV1),
+  requests_on: bool,
+});
+
+// schema.AgentSettingsV1
+export interface AgentSettingsV1 {
+  scope_request_channel_id?: number;
+}
+
+export const agentSettingsV1 = object<AgentSettingsV1>({
+  scope_request_channel_id: optional(int),
+});
+
+// schema.PutAgentSettingsRequestV1
+export interface PutAgentSettingsRequestV1 {
+  scope_request_channel_id?: number;
+}
+
+export const putAgentSettingsRequestV1 = object<PutAgentSettingsRequestV1>({
+  scope_request_channel_id: optional(int),
+});
+
 // schema.PushWakeV1
 export const pushWakeV1Schema = 'conch.push_wake.v1';
 
