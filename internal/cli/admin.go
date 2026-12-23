@@ -62,9 +62,12 @@ type adminOpts struct {
 	community communityOpts
 	// aiAdmin holds the flags of `ai-admin create` (issue #1332), in
 	// admin_ai_admin.go.
-	aiAdmin       aiAdminOpts
-	reactionYes   bool
-	moderationYes bool
+	aiAdmin aiAdminOpts
+	// permissionAudit holds the flags of `audit permissions` (issue
+	// #3253), in audit.go.
+	permissionAudit permissionAuditOpts
+	reactionYes     bool
+	moderationYes   bool
 }
 
 // principalOpts holds the flags of the principal list, hide and sign-in-link
@@ -277,13 +280,17 @@ var adminCommands = []adminCommand{
 	// Webhook hooks (issue #1228), in admin_hook.go.
 	{group: "hook", verb: "list", run: adminHookList},
 	{group: "hook", verb: "revoke", args: []string{"hook-id"}, idAt: 1, run: adminHookRevoke},
+	// The permission audit view (Permissions V2 B7a-4, issue #3253), in
+	// audit.go.
+	{group: "audit", verb: "permissions", flags: "[--category <category>] [--before <id>] [--limit <n>] ",
+		bind: bindPermissionAudit, run: adminAuditPermissions},
 	// Problem reports (issue #446), in admin_report.go.
 	{group: "reports", verb: "list", flags: "[--limit <n>] ", bind: bindReportsList, run: adminReportsList},
 	{group: "reports", verb: "show", args: []string{"id"}, idAt: 1, flags: "[--markdown] ", bind: bindReportsShow, run: adminReportsShow},
 	{group: "reports", verb: "file", args: []string{"id", "issue-url"}, idAt: 1, run: adminReportsFile},
 }
 
-const adminGroups = "channel|principal|credential|member|ban|message|manifest|invite|join|guest|reports|sign-in-link|permissions|directory|agents|ai-admin|reaction"
+const adminGroups = "channel|principal|credential|member|ban|message|manifest|invite|join|guest|reports|sign-in-link|permissions|audit|directory|agents|ai-admin|reaction"
 
 func (c adminCommand) name() string { return strings.TrimSpace(c.group + " " + c.verb) }
 

@@ -9,6 +9,10 @@ import { array, bool, int, intBetween, json, object, optional, str, tagged, time
 
 // Constants of pkg/schema the client must agree with the server on.
 export const MAX_RECOVERY_INSTRUCTIONS_BYTES = 2048;
+export const DEFAULT_PERMISSION_AUDIT_LIMIT = 50;
+export const MAX_PERMISSION_AUDIT_LIMIT = 200;
+export const PERMISSION_AUDIT_ACTIVITY_WINDOW_SECONDS = 604800;
+export const PERMISSION_AUDIT_AGENTS_HELP = 'Agent manifests, scope requests, sponsors, and grants the sponsor ceiling suspends or restores.';
 export const SIGN_IN_CLIENT_DESKTOP = 'desktop';
 export const SIGN_IN_CLIENT_ANDROID = 'android';
 export const KEPT_OPERATOR_SIGN_IN_HARD_SECONDS = 2592000;
@@ -6090,6 +6094,77 @@ export interface PermissionsSetupRequestV1 {
 export const permissionsSetupRequestV1 = object<PermissionsSetupRequestV1>({
   choice: setupChoice,
   revision: int,
+});
+
+// schema.AuditEventV1
+export const auditEventV1Schema = 'conch.audit_event.v1';
+
+export interface AuditEventV1 {
+  schema: typeof auditEventV1Schema;
+  id: number;
+  actor: string;
+  action: string;
+  subject: string;
+  detail: string;
+  created_at: string;
+  sponsor?: string;
+}
+
+export const auditEventV1 = object<AuditEventV1>({
+  schema: vocab<typeof auditEventV1Schema>({ [auditEventV1Schema]: true }),
+  id: int,
+  actor: str,
+  action: str,
+  subject: str,
+  detail: str,
+  created_at: timestamp,
+  sponsor: optional(str),
+});
+
+// schema.PermissionAuditActivityV1
+export interface PermissionAuditActivityV1 {
+  member_channels_created_7d: number;
+}
+
+export const permissionAuditActivityV1 = object<PermissionAuditActivityV1>({
+  member_channels_created_7d: int,
+});
+
+// schema.PermissionAuditCategory: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownPermissionAuditCategory is the known ones.
+export type KnownPermissionAuditCategory =
+  | 'permissions'
+  | 'brakes'
+  | 'agents'
+  | 'member_links'
+  | 'operator_standing'
+  | 'temporary_rooms'
+  | 'all';
+export type PermissionAuditCategory = KnownPermissionAuditCategory | (string & {});
+
+export const permissionAuditCategory = tolerant<KnownPermissionAuditCategory>({
+  permissions: true,
+  brakes: true,
+  agents: true,
+  member_links: true,
+  operator_standing: true,
+  temporary_rooms: true,
+  all: true,
+});
+
+// schema.PermissionAuditPageV1
+export interface PermissionAuditPageV1 {
+  category: PermissionAuditCategory;
+  events: AuditEventV1[];
+  next_before?: number;
+  activity?: PermissionAuditActivityV1;
+}
+
+export const permissionAuditPageV1 = object<PermissionAuditPageV1>({
+  category: permissionAuditCategory,
+  events: array(auditEventV1),
+  next_before: optional(int),
+  activity: optional(permissionAuditActivityV1),
 });
 
 // schema.PreviewSimulation

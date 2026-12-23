@@ -182,6 +182,7 @@ var authorityAllowlist = []authorityAllowed{
 	{"store/account_notices.go", "standingNoticeRecipientsTx", kindRoleSQL, 1, "the standing join notice falls back to the owners (the owner mark) when a channel has no other manager (#3158); the notice grants nothing"},
 	{"store/directory.go", "directoryKnowersTx", kindRoleSQL, 1, "the operator cell of see_member_directory is fixed on (schema.Permission.Fixed), so every operator and the owner is in the audience of the directory signal (design §13.6); it addresses a frame and grants nothing"},
 	{"store/directory.go", "Store.DirectoryMembershipAudience", kindRoleSQL, 1, "the operator cell of see_member_directory is fixed on (schema.Permission.Fixed), so every operator and the owner is in the audience of the directory signal (design §13.6); it addresses a frame and grants nothing"},
+	{"store/audit_permissions.go", "<package>", kindRoleSQL, 2, "the permission audit view says who made a link or a channel (a member, not an operator or an owner: Q11, D-B7-6, issue #3253) to filter and count rows a read_audit_log holder already reads; it grants nothing"},
 	{"store/credentials.go", "Store.RotateCredential", kindRoleCompare, 1, whyTarget + ": an owner's credential"},
 	{"store/credentials.go", "Store.RenewCredential", kindRoleCompare, 1, whyTarget + ": an owner's credential"},
 	{"store/credentials.go", "Store.revokeCredential", kindRoleCompare, 2, whyTarget + ": an owner's credential, and the last owner's sign-in"},
@@ -973,6 +974,7 @@ var routeNotReadInTx = map[string]string{
 	"GET /v1/invites/{id}/principals":     whyReadRoute,
 	"GET /v1/principals/{id}/bot-profile": whyReadRoute,
 	"GET /v1/agents/settings":             whyReadRoute,
+	"GET /v1/audit/permissions":           "a read: its one write is its own throttled audit row (permission_audit_viewed), which grants nothing",
 }
 
 const whyReadRoute = "a read: no write transaction"
