@@ -193,7 +193,7 @@ var principalReads = []principalRead{
 	{"store/invites.go", "Store.InviteJoiners", 1, readOperatorOrMaker},
 	{"store/invites.go", "Store.Invitees", 1, readOperatorOrMaker},
 	{"store/invites.go", "Store.ListInvites", 1, readOperatorOrMaker},
-	{"store/invites.go", "Store.SetMayInvite", 2, readOperatorOrMaker},
+	{"store/invites.go", "setMayInviteTx", 2, readOperatorOrMaker},
 	{"store/invites.go", "Store.invitedBy", 1, readOperatorOrMaker},
 	{"store/invites.go", "usableInviteTx", 1, readOperatorOrMaker},
 	{"store/invites_v2.go", "Store.CreateMemberLink", 1, readOperatorOrMaker},
@@ -321,7 +321,12 @@ var principalReads = []principalRead{
 	{"store/sign_in_links.go", "liveSignInLinkTx", 1, readOwnOrInternal},
 	{"store/sign_in_links.go", "signInLinkCredentialLifetimeTx", 1, readOwnOrInternal},
 	{"store/voice.go", "Store.invalidVoiceRooms", 1, readOperatorOrMaker},
-	{"store/voice_permission.go", "Store.SetVoiceAllowed", 2, readOperatorOrMaker},
+	{"store/voice_permission.go", "setVoiceAllowedTx", 2, readOperatorOrMaker},
+	// #3250: a permission write's dry run. The snapshot reads every
+	// person's holdings and the links' makers, by id, never served; the
+	// names it may give go through the caller's may-know view.
+	{"store/permissions_dry_run.go", "Store.dryRunSnapshotTx", 2, readOwnOrInternal},
+	{"store/permissions_dry_run.go", "dryRunViewTx", 1, readPredicate},
 }
 
 // predicateNames are the identifiers a readPredicate function must use.
@@ -337,6 +342,7 @@ var predicateNames = map[string][]string{
 	"pendingMissedCallCandidates":       {"knownPrincipalsSQL"},
 	"dmPeerFormerTx":                    {"knownPrincipalsSQL"},
 	"dmFillPeerTx":                      {"knownPrincipalsSQL"},
+	"dryRunViewTx":                      {"knownPrincipalsSQL"},
 }
 
 var selectsPrincipals = regexp.MustCompile(`(?i)\b(from|join)\s+principals\b`)

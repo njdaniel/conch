@@ -83,6 +83,12 @@ func (s *Server) handleGetPermissions(w http.ResponseWriter, r *http.Request) {
 // part, with the presets, the member profiles, what the caller may edit and
 // the warnings.
 func (s *Server) permissionsResponse(ctx context.Context, doc store.PermissionsDocument) (schema.PermissionsResponseV1, error) {
+	return s.permissionsResponseWith(ctx, doc, nil)
+}
+
+// permissionsResponseWith is permissionsResponse with the limits block
+// given, as a dry run read it in its transaction; nil reads it now.
+func (s *Server) permissionsResponseWith(ctx context.Context, doc store.PermissionsDocument, limits []schema.PermissionLimitV1) (schema.PermissionsResponseV1, error) {
 	resp := schema.PermissionsResponseV1{
 		Revision:  doc.Revision,
 		Rows:      doc.Rows,
@@ -119,6 +125,10 @@ func (s *Server) permissionsResponse(ctx context.Context, doc store.PermissionsD
 	resp.Warnings = warnings
 	// The limits block (Permissions V2 B6): each limit through its one read
 	// in the store, with the host's ceiling.
+	if limits != nil {
+		resp.Limits = limits
+		return resp, nil
+	}
 	if resp.Limits, err = s.store.PermissionLimits(ctx); err != nil {
 		return schema.PermissionsResponseV1{}, err
 	}
@@ -227,8 +237,18 @@ func openSignupOn(join schema.JoinSettingsV1) bool {
 // is now withheld (voiceWithheld), ends any share whose share_screen is now
 // withheld, and, when it turned act_as_members off for operators, answers
 // issued_to_others.
+//
+// With ?dry_run=1 (Permissions V2 B7a, permissions_dry_run.go) every check
+// above runs the same, the store's write runs in its transaction and is
+// rolled back, and none of the effects of a committed write run: the answer
+// is PermissionsDryRunResponseV1. A malformed query is 400 invalid_request
+// before the body is read.
 func (s *Server) handlePutPermissions(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	dry, ok := dryRunQuery(w, r)
+	if !ok {
+		return
+	}
 	var req schema.PutPermissionsRequestV1
 	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "the body must be one permissions change: revision, and changes, a preset, limits or a profile")
@@ -260,6 +280,10 @@ func (s *Server) handlePutPermissions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if dry {
+		s.dryRunPermissions(w, r, caller, req)
+		return
+	}
 	out, err := s.store.PutPermissions(ctx, auditActor(ctx), caller.ID, req, s.now())
 	if err != nil {
 		s.writePermissionsRefusal(w, r, caller, err)
@@ -271,6 +295,37 @@ func (s *Server) handlePutPermissions(w http.ResponseWriter, r *http.Request) {
 		s.events.notifyPermissionsChangedAll()
 	}
 	s.answerPermissionsWrite(ctx, w, out.Document, out.Changes)
+}
+
+// dryRunPermissions answers PUT /v1/permissions?dry_run=1 once the
+// handler's own checks have passed: the store's dry run, refused exactly as
+// the write would be, or the document it would leave with its consequences.
+// issued_to_others is read as the real answer reads it, from the trail as it
+// stands. No effect of a committed write runs.
+func (s *Server) dryRunPermissions(w http.ResponseWriter, r *http.Request, caller store.Principal, req schema.PutPermissionsRequestV1) {
+	ctx := r.Context()
+	out, err := s.store.PutPermissionsDry(ctx, auditActor(ctx), caller.ID, req, s.now())
+	if err != nil {
+		s.writePermissionsRefusal(w, r, caller, err)
+		return
+	}
+	doc, err := s.permissionsResponseWith(ctx, out.Document, out.Limits)
+	if err != nil {
+		slog.ErrorContext(ctx, "permissions: build the dry run's answer failed", "error", err)
+		writeInternalError(w)
+		return
+	}
+	if turnedOff(out.Changes, schema.PermissionRoleOperator, schema.PermActAsMembers) {
+		issued, err := s.store.IssuedToOthers(ctx, s.now())
+		if err != nil {
+			slog.ErrorContext(ctx, "permissions: list what operators issued to others failed", "error", err)
+		} else if len(issued) > 0 {
+			doc.IssuedToOthers = issued
+		}
+	}
+	writeJSON(w, http.StatusOK, schema.PermissionsDryRunResponseV1{
+		DryRun: true, Document: doc, Consequences: s.dryRunConsequences(out.Consequences),
+	})
 }
 
 // answerPermissionsWrite answers a committed write of the permissions
