@@ -63,6 +63,7 @@ func TestAdminCatalogMatchesRouteTable(t *testing.T) {
 	// What is never dispatched (§3.3), pinned by route.
 	for _, p := range []string{
 		"PUT /v1/principals/{id}/role",
+		"PUT /v1/principals/{id}/sponsor",
 		"PUT /v1/principals/{id}/manifest",
 		"GET /v1/principals/{id}/manifest",
 		"PUT /v1/principals/{id}/bot-profile",

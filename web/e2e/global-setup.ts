@@ -36,14 +36,23 @@ function must(what: string, result: ReturnType<typeof spawnSync>): void {
 // answerSetupChoice records the shared community's setup choice as open
 // (Permissions V2 B1, issue #2676): its operator was made by a script, which
 // leaves the choice pending, and an owner of a pending server is asked "What
-// can members do?" on every page. Open is today's defaults and changes no
-// cell, so the specs run on the server they always had; the card itself is
-// 96-setup-choice.spec.ts's, against servers of its own.
+// can members do?" on every page. Open chooses the Community profile
+// (Permissions V2 B6, issue #3159), which turns members' private channels
+// off (its cap of 10 is the fresh server's default already); the specs were
+// written for the defaults, where members make private channels, so the cell
+// is put back on through the real PUT (the label then reads custom). The card
+// itself is 96-setup-choice.spec.ts's, against servers of its own.
 async function answerSetupChoice(world: World): Promise<void> {
   const doc = await ok(world, world.tokens.operator, 'GET', '/v1/permissions', permissionsResponseV1);
   if (doc.setup_choice !== 'pending') return;
   const put = await call(world, world.tokens.operator, 'PUT', '/v1/permissions/setup', { choice: 'open', revision: doc.revision });
   if (put.status !== 200) throw new Error(`choosing open for the suite's community: ${String(put.status)} ${JSON.stringify(put.body)}`);
+  const open = await ok(world, world.tokens.operator, 'GET', '/v1/permissions', permissionsResponseV1);
+  const cell = await call(world, world.tokens.operator, 'PUT', '/v1/permissions', {
+    revision: open.revision,
+    changes: [{ permission: 'create_private_channels', role: 'member', granted: true }],
+  });
+  if (cell.status !== 200) throw new Error(`giving the suite's members private channels: ${String(cell.status)} ${JSON.stringify(cell.body)}`);
 }
 
 export default async function globalSetup(): Promise<void> {

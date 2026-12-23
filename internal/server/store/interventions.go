@@ -214,6 +214,10 @@ func (s *Store) AckIntervention(ctx context.Context, actor string, id, credentia
 		if err != nil {
 			return err
 		}
+		// An agent that may not act now answers nothing (issue #3148).
+		if err := agentMayActTx(ctx, tx, reader.PrincipalID); err != nil {
+			return err
+		}
 		run, err := reportableRunTx(ctx, tx, iv.RunID, credentialID, reader)
 		switch {
 		case errors.Is(err, ErrRunNotFound):
@@ -225,6 +229,12 @@ func (s *Store) AckIntervention(ctx context.Context, actor string, id, credentia
 		// reports: the reason is free text the channel reads, so a bot
 		// answers only while its run's trigger passes the gate.
 		if err := botRunStillBoundTx(ctx, tx, run); err != nil {
+			return err
+		}
+		// The answer is a write in the run's channel: the agent's grant
+		// there must be within its sponsor's ceiling, as for the run's own
+		// reports (issue #3150).
+		if err := agentMayActInChannelTx(ctx, tx, reader.PrincipalID, run.ChannelID); err != nil {
 			return err
 		}
 		if !InterventionMoveAllowed(iv.State, to) {

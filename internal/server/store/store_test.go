@@ -588,10 +588,11 @@ func TestOwnerMarkMigration(t *testing.T) {
 	var auditCount int
 	// The permissions migration (39) audits permissions_initialized, the
 	// community migration (40) community_migrated and the setup-choice
-	// migration (69) permissions_frozen on an upgraded database; this
-	// migration audits nothing.
-	if err := s.db.QueryRow("SELECT COUNT(*) FROM audit_events WHERE action NOT IN (?, ?, ?)",
-		AuditPermissionsInitialized, AuditCommunityMigrated, auditPermissionsFrozen).Scan(&auditCount); err != nil || auditCount != 0 {
+	// migration (69) permissions_frozen, and the sponsor migration (82)
+	// agent_sponsors_backfilled, on an upgraded database; this migration
+	// audits nothing.
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM audit_events WHERE action NOT IN (?, ?, ?, ?)",
+		AuditPermissionsInitialized, AuditCommunityMigrated, auditPermissionsFrozen, schema.AuditActionAgentSponsorsBackfilled).Scan(&auditCount); err != nil || auditCount != 0 {
 		t.Errorf("audit_events count = %d (%v), want 0", auditCount, err)
 	}
 }

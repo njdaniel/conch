@@ -16,7 +16,8 @@ var Vocabularies = map[string][]string{
 	"AccountNoticeKind": values(
 		AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested, AccountNoticeKindPasswordResetWithRecoveryCode,
 		AccountNoticeKindAgentPausedSponsorLost, AccountNoticeKindAgentGrantsOverCeiling, AccountNoticeKindAgentSponsorReassigned,
-		AccountNoticeKindTwoFactorRemoved, AccountNoticeKindTwoFactorEnrolled,
+		AccountNoticeKindTwoFactorRemoved, AccountNoticeKindTwoFactorEnrolled, AccountNoticeKindOperatorJoinedByStanding,
+		AccountNoticeKindOperatorGrantedManagesByStanding,
 	),
 	"ActivityKind": values(
 		ActivityKindRunStarted, ActivityKindCommandStarted, ActivityKindCommandFinished,
@@ -32,6 +33,7 @@ var Vocabularies = map[string][]string{
 		CapabilityApprovalsRequest, CapabilityApprovalsAwait, CapabilityApprovalsCheck,
 		CapabilitySessionsManage, CapabilityRunsManage, CapabilityAdminAct,
 		CapabilityFilesUpload,
+		CapabilityChannelsCreateOwned, CapabilityChannelsJoinPublic, CapabilityDirectoryRead,
 	),
 	"ChannelPermission": values(
 		ChannelPermissionRead, ChannelPermissionPost, ChannelPermissionPostNet,
@@ -226,6 +228,13 @@ var Vocabularies = map[string][]string{
 	"HookFormat": values(HookFormatConch, HookFormatDiscord, HookFormatSlack),
 	// The setup choice (Permissions V2 B1, design §4.1).
 	"SetupChoice": values(SetupChoicePending, SetupChoiceOpen, SetupChoiceRestricted, SetupChoiceExisting),
+	// The limits block (Permissions V2 B6, issue #3156), in the block's
+	// order, the order of PermissionLimits.
+	"PermissionLimit": values(LimitMemberLinkAllowance, LimitMemberLinksPerHour, LimitChannelsPerDay, LimitChannelsPerMember),
+	// Member profiles (Permissions V2 B6, issue #3159): the three a writer
+	// may choose, in MemberProfiles order, then custom, which only the
+	// server stores.
+	"MemberProfile": values(ProfilePrivate, ProfileCommunity, ProfileWorkplace, ProfileCustom),
 
 	// Preview as member (issue #1007, docs/design/permission-preview.md §8):
 	// what kind of nobody a preview answer is the view of.
@@ -253,6 +262,16 @@ var Vocabularies = map[string][]string{
 	"SuspendedGrantReason": values(
 		SuspendedGrantSponsorLacksPermission, SuspendedGrantSponsorNotMember,
 		SuspendedGrantSponsorMembershipByOperatorStanding,
+	),
+	// Agent scope re-approval (Permissions V2 B5g, issue #3151): where a
+	// held widening is, and why one was voided. Both closed and
+	// client-tolerant.
+	"AgentScopeRequestState": values(
+		AgentScopeRequestPending, AgentScopeRequestApproved, AgentScopeRequestRefused,
+		AgentScopeRequestExpired, AgentScopeRequestApplied, AgentScopeRequestVoided,
+	),
+	"AgentScopeVoidReason": values(
+		AgentScopeVoidStale, AgentScopeVoidSponsorChanged, AgentScopeVoidPaused, AgentScopeVoidOverCeiling,
 	),
 
 	// AI administrators (issue #1326, docs/design/ai-administrators.md §3.3

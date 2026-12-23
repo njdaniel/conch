@@ -61,7 +61,7 @@ BEGIN SELECT RAISE(ABORT, 'a bot reply answers one trigger'); END`,
 	//
 	// Every join passes through this trigger. A profiled bot's join notice
 	// (design §2.5, "a bot joined"; issue #3189) is written by the
-	// channel_members_bot_joined trigger beside it (migration 80,
+	// channel_members_bot_joined trigger beside it (migration 90,
 	// channel_notices.go), and by PutBotProfile for each channel an agent
 	// is already in when a profile is first attached.
 	`CREATE TABLE channel_member_epochs (

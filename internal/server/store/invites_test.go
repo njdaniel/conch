@@ -27,7 +27,14 @@ type inviteFixture struct {
 
 func newInviteFixture(t *testing.T) *inviteFixture {
 	t.Helper()
-	s := openTestStore(t)
+	return newInviteFixtureAt(t, newTestDBPath(t))
+}
+
+// newInviteFixtureAt is newInviteFixture on the database at path, for a
+// test that reopens it.
+func newInviteFixtureAt(t *testing.T, path string) *inviteFixture {
+	t.Helper()
+	s := openTestStoreAt(t, path)
 	ctx := context.Background()
 	f := &inviteFixture{t: t, s: s, ctx: ctx, now: time.Now().Truncate(time.Millisecond)}
 	op, _, _, err := s.BootstrapOperator(ctx, "root")
@@ -54,6 +61,15 @@ func newInviteFixture(t *testing.T) *inviteFixture {
 			t.Fatal(err)
 		}
 		*c.dst = ch
+	}
+	// general and lobby are public, private is private: a legacy invite
+	// from a member who manages no channel lands its joiner only in public
+	// channels the member is in (issue #3213, legacyLandingTx).
+	for _, ch := range []*Channel{&f.general, &f.lobby} {
+		if _, err := s.db.ExecContext(ctx, "UPDATE channels SET visibility = 'public' WHERE id = ?", ch.ID); err != nil {
+			t.Fatal(err)
+		}
+		ch.Visibility = schema.ChannelPublic
 	}
 	for _, m := range []struct {
 		ch Channel
@@ -345,9 +361,10 @@ func TestInviteAllowance(t *testing.T) {
 			t.Fatalf("after expiry: %v", err)
 		}
 	})
-	t.Run("the allowance is a parameter", func(t *testing.T) {
+	t.Run("the allowance is the host's ceiling", func(t *testing.T) {
 		g := newInviteFixture(t)
-		opts := InviteOptions{Allowance: 2}
+		g.s.SetLimitCeilings(LimitCeilings{schema.LimitMemberLinkAllowance: BoundOf(2)})
+		opts := InviteOptions{}
 		for i := 0; i < 2; i++ {
 			if _, err := g.s.CreateInvite(g.ctx, "system", g.alice.ID, personal("general"), opts, g.now); err != nil {
 				t.Fatal(err)
@@ -1103,6 +1120,11 @@ func TestInvitesMigrationFromSchema23(t *testing.T) {
 				t.Errorf("PrincipalByID = %+v, %v", ada, err)
 			}
 			// Link-making is on for an existing member since migration 40.
+			// general is made public first: a member who manages no channel
+			// invites into a public one only (issue #3213).
+			if _, err := s.db.ExecContext(ctx, "UPDATE channels SET visibility = 'public' WHERE id = 1"); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := s.CreateInvite(ctx, "system", 2, personal("general"), InviteOptions{}, time.Now()); err != nil {
 				t.Errorf("an existing member could not make an invite: %v", err)
 			}

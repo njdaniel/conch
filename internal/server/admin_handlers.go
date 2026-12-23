@@ -205,6 +205,17 @@ func (s *Server) submitAdminAction(ctx context.Context, p store.Principal, req s
 			fmt.Sprintf("%s needs the %s permission, which you do not hold on this server", entry.action, named))
 		r.err.Permission = named
 		r.audit = schema.ErrorCodePermissionDenied + " permission=" + string(named)
+		// The agent's manifest lists it, and its sponsor's ceiling
+		// suspends it (issue #3150): said in the trail, not to the agent.
+		if c.agent {
+			over, err := s.store.AgentPermissionOverCeiling(ctx, p.ID, required)
+			if err != nil {
+				slog.ErrorContext(ctx, "admin door: read the ceiling failed", "principal", p.ID, "error", err)
+			}
+			if over {
+				r.audit += " reason=" + schema.AccessDeniedReasonSponsorCeiling
+			}
+		}
 		s.auditDenied(ctx, p, subject, r.audit)
 		return schema.AdminActionResultV1{}, 0, r
 	}
@@ -260,8 +271,9 @@ type builtAdminRequest struct {
 }
 
 // buildAdminRequest checks the target against the catalog, refuses what the
-// agent may never do (itself as target, its approval channel), and builds the
-// request with the catalog's clamps.
+// agent may never do (itself as target, its approval channel), refuses params
+// whose keys collide under case folding, and builds the request with the
+// catalog's clamps.
 func (s *Server) buildAdminRequest(ctx context.Context, c adminCaller, entry adminCatalogEntry, target *schema.AdminTargetV1, params json.RawMessage) (builtAdminRequest, *adminRefusal) {
 	switch {
 	case entry.target == "" && target != nil:
@@ -285,6 +297,13 @@ func (s *Server) buildAdminRequest(ctx context.Context, c adminCaller, entry adm
 			return b, doorRefuse(http.StatusInternalServerError, errInternal.Code, errInternal.Message)
 		}
 		b.target = &schema.AdminTargetV1{Kind: target.Kind, ID: target.ID, Name: name}
+	}
+	// Keys that are one field to the route's decoder are refused for every
+	// action, at submit and again at run on the stored body (issue #3201).
+	if first, second, ok := paramKeyCollision(params); ok {
+		r := badParams(entry.action, fmt.Sprintf("keys %q and %q differ only in case; send each field once", first, second))
+		r.audit = "invalid_request reason=param_key_collision"
+		return b, r
 	}
 	in := adminBuildInput{caller: c, target: b.target, params: params}
 	built, touches, refusal := entry.build(context.WithValue(ctx, adminBuildingKey{}, entry), s, in)
@@ -389,6 +408,12 @@ func (s *Server) requestAdminAction(ctx context.Context, c adminCaller, entry ad
 	})
 	var pending *store.AdminActionPendingError
 	switch {
+	case errors.Is(err, store.ErrAgentMayNotAct):
+		// Refused in the approval's own transaction (issues #3148, #3150):
+		// the agent's sponsor, or its grant in the approval channel, failed
+		// the ceiling there. Audited as the gate audits it.
+		serr := s.agentActRefusal(ctx, err, c.p.ID, "door:"+string(entry.action), schema.CapabilityAdminAct, c.admin.ApprovalChannelID)
+		return schema.AdminActionResultV1{}, 0, doorRefuse(http.StatusForbidden, serr.Code, serr.Message)
 	case errors.As(err, &pending):
 		return schema.AdminActionResultV1{}, 0, doorRefuse(http.StatusConflict, schema.ErrorCodeAdminActionPending,
 			fmt.Sprintf("the same action is already awaiting a decision as approval %d", pending.ApprovalID))

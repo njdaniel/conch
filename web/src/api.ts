@@ -52,7 +52,13 @@ import {
   type VoicePermissionResponseV1,
 } from './schema/admin';
 import { createCredentialResponseV1, createPrincipalResponse, listOwnCredentialsResponseV1, revokeAllCredentialsResponseV1, type CreateCredentialRequestV1, type CreatePrincipalRequest, type OwnCredentialV1 } from './schema/credential';
-import { getAgentManifestResponseV1, type AgentManifestV1, type PutAgentManifestRequestV1 } from './schema/admin';
+import {
+  getAgentManifestResponseV1,
+  putAgentManifestResponseV1,
+  type AgentManifestV1,
+  type PutAgentManifestRequestV1,
+  type PutAgentManifestResponseV1,
+} from './schema/admin';
 import { getApprovalResponseV1, listApprovalsResponseV1, type ApprovalV1, type CastDecisionRequestV1, type GetApprovalResponseV1 } from './schema/approval';
 import { errorV0, type ErrorV0 } from './schema/error';
 import {
@@ -150,6 +156,7 @@ import {
   type ChannelV0,
   type ChannelListingV1,
   type CreateChannelRequestV1,
+  type JoinChannelRequestV1,
   type JoinChannelResponseV1,
   type ChannelVisibility,
   type PutChannelMemberRequestV1,
@@ -1531,9 +1538,12 @@ export async function createAgent(name: string): Promise<InviteResult<PrincipalV
 
 // putAgentManifest replaces an agent's manifest (PUT
 // /v1/principals/{id}/manifest). A grant in it is the owner's alone: anyone
-// else is refused with forbidden.
-export async function putAgentManifest(id: number, request: PutAgentManifestRequestV1): Promise<InviteResult<null>> {
-  return readDone(await authedSend(call('putManifest', { id }), request));
+// else is refused with forbidden. A widening by anyone but an owner is held
+// for approval (issue #3151): the answer is then a 202 whose scope_request is
+// set, and nothing was written, so a caller reads scope_request before taking
+// the write as done.
+export async function putAgentManifest(id: number, request: PutAgentManifestRequestV1): Promise<InviteResult<PutAgentManifestResponseV1>> {
+  return readSent(await authedSend(call('putManifest', { id }), request), putAgentManifestResponseV1);
 }
 
 // agentManifest reads an agent's manifest (GET /v1/principals/{id}/manifest;
@@ -2269,9 +2279,13 @@ export async function channelDirectoryAll(): Promise<ApiResult<ChannelListingV1[
 
 // joinChannel joins a public channel (POST /v1/channels/{channel}/join, issue
 // #982). A private channel the caller is not in is the same channel_not_found
-// as one that never was.
-export async function joinChannel(name: string): Promise<InviteResult<JoinChannelResponseV1>> {
-  return readSent(await authedPost(call('joinChannel', { channel: name })), joinChannelResponseV1);
+// as one that never was. On a Private-profile server an operator's join of a
+// channel made public on operator standing is 409
+// operator_join_needs_confirmation; confirmOperatorStanding repeats it once
+// the person has agreed (issue #3220). Unconfirmed, it sends no body, as before.
+export async function joinChannel(name: string, confirmOperatorStanding = false): Promise<InviteResult<JoinChannelResponseV1>> {
+  const request: JoinChannelRequestV1 | undefined = confirmOperatorStanding ? { confirm_operator_standing: true } : undefined;
+  return readSent(await authedPost(call('joinChannel', { channel: name }), request), joinChannelResponseV1);
 }
 
 // leaveChannel leaves a channel (POST /v1/channels/{channel}/leave). The last
@@ -2308,6 +2322,31 @@ export async function memberUploadStorage(signal: AbortSignal): Promise<ApiResul
     if (next <= 0 || (before !== undefined && next >= before)) return { ok: false, failure: 'invalid' };
     before = next;
   }
+}
+
+// agentSponsorName reads the name of agent id's sponsor, the person
+// accountable for it (issue #3148), from the operator list (GET
+// /v1/principals), every page of it: the agent's sponsor_id and the name of
+// the principal it names. null when the agent has none or the list does not
+// name it. Read only: an owner moves a sponsor with conch admin agents sponsor.
+export async function agentSponsorName(id: number, signal?: AbortSignal): Promise<ApiResult<string | null>> {
+  const names = new Map<number, string>();
+  let sponsor: number | undefined;
+  let before: number | undefined;
+  for (let page = 0; page < maxDirectoryPages; page++) {
+    const query = `limit=200${before === undefined ? '' : `&before=${String(before)}`}`;
+    const result = await authed(call('listAdminPrincipals', {}, query), listPrincipalsResponseV1, false, signal);
+    if (!result.ok) return result;
+    for (const p of result.value.principals) {
+      names.set(p.id, p.name);
+      if (p.id === id) sponsor = p.sponsor_id;
+    }
+    const next = result.value.next_before;
+    if (next === undefined) break;
+    if (next <= 0 || (before !== undefined && next >= before)) return { ok: false, failure: 'invalid' };
+    before = next;
+  }
+  return { ok: true, value: sponsor === undefined ? null : (names.get(sponsor) ?? null) };
 }
 
 // as, when given, is the member whose view of the list is asked for (a
@@ -2622,8 +2661,13 @@ export async function channelAuthors(channel: string, ids: readonly number[]): P
   return { ok: true, value: [...named.values()] };
 }
 
-export async function addChannelMember(channel: string, name: string): Promise<InviteResult<ChannelMemberV1>> {
-  const request: AddChannelMemberRequestV1 = { name };
+// The server answers 409 operator_join_needs_confirmation when the caller adds
+// themself to a private channel on operator standing; confirmOperatorStanding
+// repeats the call once the person has agreed (issue #3160).
+export const operatorJoinNeedsConfirmation = 'operator_join_needs_confirmation';
+
+export async function addChannelMember(channel: string, name: string, confirmOperatorStanding = false): Promise<InviteResult<ChannelMemberV1>> {
+  const request: AddChannelMemberRequestV1 = confirmOperatorStanding ? { name, confirm_operator_standing: true } : { name };
   return readSent(await authedPost(call('addMember', { channel }), request), channelMemberV1);
 }
 
@@ -2637,8 +2681,8 @@ export interface MemberAddition {
 // addChannelMemberById is the server's add-if-absent form (POST
 // /v1/channels/{channel}/members {id, can_decide}): it can never change an
 // existing member's right to decide approvals, so it needs no read first.
-export async function addChannelMemberById(channel: string, id: number, canDecide: boolean): Promise<InviteResult<MemberAddition>> {
-  const request: AddChannelMemberRequestV1 = { id, can_decide: canDecide };
+export async function addChannelMemberById(channel: string, id: number, canDecide: boolean, confirmOperatorStanding = false): Promise<InviteResult<MemberAddition>> {
+  const request: AddChannelMemberRequestV1 = confirmOperatorStanding ? { id, can_decide: canDecide, confirm_operator_standing: true } : { id, can_decide: canDecide };
   const reply = await authedPost(call('addMember', { channel }), request);
   const result = await readSent(reply, channelMemberV1);
   if (!result.ok) return result;

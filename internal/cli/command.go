@@ -148,10 +148,11 @@ Usage:
   conch invites requests [--server <url>] [--json]
   conch invites claim [--server <url>] [--json] <request-id>
   conch channels list [--server <url>] [--json] [--all] [--preview-as <member>]
-  conch channels join [--server <url>] [--json] <channel>
+  conch channels join [--server <url>] [--json] [--confirm] <channel>
   conch channels leave [--server <url>] [--json] <channel>
   conch channels create [--server <url>] [--json] [--private] <name>
   conch channels topic [--server <url>] [--json] [--clear] <channel> [<text>]   (put -- before a <text> that starts with -)
+  conch channels members [--server <url>] [--json] <channel>
   conch admin preview [--server <url>] [--json] <member>
   conch admin channel create [--server <url>] [--json] <name>
   conch admin channel settings [--server <url>] [--json] [--public|--private] [--default on|off] [--archive|--restore] <channel>
@@ -194,6 +195,7 @@ Usage:
   conch admin permissions show [--server <url>] [--json]
   conch admin permissions set [--server <url>] [--json] [--members on|off] [--operators on|off] <permission>
   conch admin permissions preset [--server <url>] [--json] [--yes] personal|group
+  conch admin permissions profile [--server <url>] [--json] [--yes] private|community|workplace
   conch admin permissions setup [--server <url>] [--json] [--yes] open|restricted
   conch admin directory members [--server <url>] [--json] [--preview-as <member>]
   conch admin reaction remove [--server <url>] [--json] [--yes] <channel> <message-id> <principal-id> [<emoji-or-shortcode>]

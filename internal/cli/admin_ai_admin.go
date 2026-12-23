@@ -445,26 +445,36 @@ func isNotFound(err error) bool {
 // holdsGrant reads the manifest of the principal and refuses one that is not
 // an AI administrator, so these verbs do not act on anyone else.
 func holdsGrant(ctx context.Context, r *adminRun, verb string) (schema.AgentManifestV1, error) {
-	m, err := r.client.GetManifest(ctx, r.id)
+	answer, err := holdsGrantAnswer(ctx, r, verb)
+	return answer.Manifest, err
+}
+
+// holdsGrantAnswer is holdsGrant with the whole manifest answer, the
+// suspended grants included (issue #3150).
+func holdsGrantAnswer(ctx context.Context, r *adminRun, verb string) (schema.GetAgentManifestResponseV1, error) {
+	answer, err := r.client.GetManifestAnswer(ctx, r.id)
 	if err != nil {
 		if isNotFound(err) || routeMissing(err) {
-			return schema.AgentManifestV1{}, fmt.Errorf("cli: admin ai-admin %s: principal %d is not an AI administrator (no manifest)", verb, r.id)
+			return schema.GetAgentManifestResponseV1{}, fmt.Errorf("cli: admin ai-admin %s: principal %d is not an AI administrator (no manifest)", verb, r.id)
 		}
-		return schema.AgentManifestV1{}, err
+		return schema.GetAgentManifestResponseV1{}, err
 	}
-	if len(m.Permissions) == 0 {
-		return schema.AgentManifestV1{}, fmt.Errorf("cli: admin ai-admin %s: principal %d is not an AI administrator (its manifest grants no permission)", verb, r.id)
+	if len(answer.Manifest.Permissions) == 0 {
+		return schema.GetAgentManifestResponseV1{}, fmt.Errorf("cli: admin ai-admin %s: principal %d is not an AI administrator (its manifest grants no permission)", verb, r.id)
 	}
-	return m, nil
+	return answer, nil
 }
 
 func adminAIAdminShow(ctx context.Context, r *adminRun) error {
-	m, err := holdsGrant(ctx, r, "show")
+	// The answer carries the suspended grants (issue #3150), which the
+	// server lists to an owner and the agent's sponsor only.
+	answer, err := holdsGrantAnswer(ctx, r, "show")
 	if err != nil {
 		return err
 	}
+	m := answer.Manifest
 	if r.opts.asJSON {
-		return r.printJSON(schema.GetAgentManifestResponseV1{Manifest: m})
+		return r.printJSON(answer)
 	}
 	lines := []string{
 		fmt.Sprintf("principal %d %s", m.PrincipalID, safeLine(m.DisplayName)),
@@ -486,6 +496,9 @@ func adminAIAdminShow(ctx context.Context, r *adminRun) error {
 		caps[i] = safeLine(string(c))
 	}
 	lines = append(lines, "capabilities "+strings.Join(caps, ","))
+	if len(answer.Suspended) > 0 {
+		lines = append(lines, "suspended "+suspendedNames(answer.Suspended))
+	}
 	for _, l := range lines {
 		if _, err := fmt.Fprintln(r.stdout, l); err != nil {
 			return err

@@ -204,6 +204,11 @@ func (s *Store) CreateSession(ctx context.Context, actor string, p SessionParams
 			(expiresAt.Valid && expiresAt.Int64 <= credentialNow().UnixMilli()) {
 			return ErrCredentialInvalid
 		}
+		// An agent whose sponsor may not sponsor it now registers no
+		// session (issue #3148), decided under the write lock.
+		if err := agentMayActTx(ctx, tx, p.PrincipalID); err != nil {
+			return err
+		}
 		// A profiled bot (issue #2925, server-chatbots.md §2.2(5)): a
 		// disabled one gets no session, decided here under the write lock,
 		// so a registration racing a disable cannot leave a live session
@@ -282,6 +287,18 @@ func (s *Store) HeartbeatSession(ctx context.Context, id, credentialID int64, no
 	now = now.Truncate(time.Millisecond)
 	var out Session
 	err := s.withImmediateTx(ctx, func(tx execer) error {
+		// An agent that may not act now keeps no session alive (issue
+		// #3148). An unknown credential is left to the reads below.
+		var holder int64
+		switch err := tx.QueryRowContext(ctx, "SELECT principal_id FROM credentials WHERE id = ?", credentialID).Scan(&holder); {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
+			return fmt.Errorf("store: heartbeat session: read credential: %w", err)
+		default:
+			if err := agentMayActTx(ctx, tx, holder); err != nil {
+				return err
+			}
+		}
 		// A revival counts against the bound as a new session would;
 		// otherwise a credential could hold any number online by letting
 		// sessions go offline, creating more, then reviving the old ones.

@@ -75,6 +75,7 @@ func newAuthzFixture(t *testing.T) *authzFixture {
 		if _, _, err := srv.store.PutAgentManifest(ctx, "system", f.agents[name].ID, req); err != nil {
 			t.Fatal(err)
 		}
+		ensureTestSponsor(t, srv, f.agents[name].ID)
 	}
 	all := schema.Capabilities()
 	put(agFull, all, schema.ChannelGrant{ChannelID: f.alpha.ID, Permissions: both})

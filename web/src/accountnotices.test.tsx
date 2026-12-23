@@ -65,6 +65,29 @@ describe('account notices', () => {
     expect(text).toContain('Your sign-ins');
   });
 
+  it('names who joined a private channel on operator standing, and when', () => {
+    const at = '2026-12-22T12:00:00.000Z';
+    const self = noticeText({ id: 7, kind: 'operator_joined_by_standing', by_name: 'opal', at, channel_name: 'cove', member_name: 'opal' });
+    expect(self).toContain('opal joined #cove using operator standing');
+    expect(self).toContain(dateTimeOf(at));
+    expect(self).not.toContain('credential');
+    const other = noticeText({ id: 8, kind: 'operator_joined_by_standing', by_name: 'opal', at, channel_name: 'cove', member_name: 'dave', issuer_name: 'root' });
+    expect(other).toContain('opal added dave to #cove using operator standing');
+    expect(other).toContain('The request used a credential root issued.');
+  });
+
+  it('names who was made a manager of a private channel on operator standing', () => {
+    const at = '2026-12-22T12:00:00.000Z';
+    const other = noticeText({ id: 9, kind: 'operator_granted_manages_by_standing', by_name: 'opal', at, channel_name: 'cove', member_name: 'dave', issuer_name: 'root' });
+    expect(other).toContain('opal made dave a manager of #cove using operator standing');
+    expect(other).toContain(dateTimeOf(at));
+    expect(other).toContain('The request used a credential root issued.');
+    expect(other).not.toContain('added');
+    const self = noticeText({ id: 10, kind: 'operator_granted_manages_by_standing', by_name: 'opal', at, channel_name: 'cove', member_name: 'opal' });
+    expect(self).toContain('opal made themselves a manager of #cove using operator standing');
+    expect(self).not.toContain('credential');
+  });
+
   it('shows the notice after sign-in and dismisses it on the member’s click', async () => {
     const calls = serve({ notices: [notice] });
     signIn();

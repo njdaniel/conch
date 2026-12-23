@@ -10,8 +10,9 @@ import (
 
 // handlePutPermissionsSetup serves PUT /v1/permissions/setup (Permissions V2
 // B1b, issue #2675, docs/design/permissions-v2/03-design.md §4.1): an
-// owner's one-time setup choice, open (the group preset, today's defaults)
-// or restricted (the personal preset, which hides the member directory).
+// owner's one-time setup choice, open (the Community member profile) or
+// restricted (the Private member profile, which hides the member
+// directory); ADR-014 amendment D-B6-2.
 // The route is accessOwner and reauthAlways. It refuses, in this order:
 //
 //  1. a body that is not one well-formed request: 400 invalid_request;
@@ -20,7 +21,7 @@ import (
 //  3. a caller who is not a human owner as the guard read it (an operator,
 //     a member, an agent; the admin door does not dispatch this route):
 //     403 forbidden "owner required", audited;
-//  4. a preset cell this server does not enforce yet (enforcedPermissions):
+//  4. a profile cell this server does not enforce yet (enforcedPermissions):
 //     409 permissions_conflict;
 //  5. whatever the store refuses (store.ChooseSetup), which re-reads the
 //     owner mark and the stored choice inside its own IMMEDIATE write
@@ -51,11 +52,11 @@ func (s *Server) handlePutPermissionsSetup(w http.ResponseWriter, r *http.Reques
 		s.denyForbidden(w, r, caller, "forbidden", "owner required")
 		return
 	}
-	preset := schema.PresetGroup
+	profile := schema.ProfileCommunity
 	if req.Choice == schema.SetupChoiceRestricted {
-		preset = schema.PresetPersonal
+		profile = schema.ProfilePrivate
 	}
-	if perm, unenforced, ok := s.unenforcedChange(w, r, schema.PutPermissionsRequestV1{Revision: req.Revision, Preset: preset}); !ok {
+	if perm, unenforced, ok := s.unenforcedChange(w, r, schema.PutPermissionsRequestV1{Revision: req.Revision, Profile: profile}); !ok {
 		return
 	} else if unenforced {
 		writeError(w, http.StatusConflict, schema.ErrorCodePermissionsConflict,
@@ -76,6 +77,11 @@ func (s *Server) handlePutPermissionsSetup(w http.ResponseWriter, r *http.Reques
 	default:
 		s.writePermissionsRefusal(w, r, caller, err)
 		return
+	}
+	if len(out.Changes) == 0 {
+		// The label (and any limit) changed though no cell did: the
+		// document is server-wide, as for a cell (design §8.6).
+		s.events.notifyPermissionsChangedAll()
 	}
 	s.answerPermissionsWrite(ctx, w, out.Document, out.Changes)
 }

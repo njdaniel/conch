@@ -30,7 +30,7 @@ func TestAddChannelMemberIfAbsent(t *testing.T) {
 	}
 	for _, tc := range adds {
 		t.Run("new member "+tc.name, func(t *testing.T) {
-			cm, added, err := f.s.AddChannelMemberIfAbsent(ctx, owner, ch.ID, f.owner.ID, tc.target, tc.canDecide)
+			cm, added, err := f.s.AddChannelMemberIfAbsent(ctx, owner, ch.ID, f.owner.ID, tc.target, tc.canDecide, false)
 			if err != nil || !added || cm.PrincipalID != tc.target.ID || cm.CanDecide != tc.want || cm.Manages {
 				t.Fatalf("AddChannelMemberIfAbsent = %+v, %v, %v; want added with CanDecide=%v, Manages=false", cm, added, err, tc.want)
 			}
@@ -52,7 +52,7 @@ func TestAddChannelMemberIfAbsent(t *testing.T) {
 	for _, tc := range existing {
 		t.Run("existing member "+tc.name, func(t *testing.T) {
 			before := countRows(t, f.s, "audit_events")
-			cm, added, err := f.s.AddChannelMemberIfAbsent(ctx, owner, ch.ID, f.owner.ID, tc.target, tc.canDecide)
+			cm, added, err := f.s.AddChannelMemberIfAbsent(ctx, owner, ch.ID, f.owner.ID, tc.target, tc.canDecide, false)
 			if err != nil || added || cm.CanDecide != tc.want {
 				t.Fatalf("AddChannelMemberIfAbsent = %+v, %v, %v; want unchanged with CanDecide=%v", cm, added, err, tc.want)
 			}
@@ -67,12 +67,12 @@ func TestAddChannelMemberIfAbsent(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, decide := range []bool{true, false} {
-		if _, _, err := f.s.AddChannelMemberIfAbsent(ctx, principalActor(f.manager.ID), ch.ID, f.manager.ID, MemberTarget{ID: f.disabled.ID}, boolPtr(decide)); !errors.Is(err, ErrManagerRefused) {
+		if _, _, err := f.s.AddChannelMemberIfAbsent(ctx, principalActor(f.manager.ID), ch.ID, f.manager.ID, MemberTarget{ID: f.disabled.ID}, boolPtr(decide), false); !errors.Is(err, ErrManagerRefused) {
 			t.Errorf("manager with can_decide %v = %v, want ErrManagerRefused", decide, err)
 		}
 	}
 	// A plain operator may not set an owner's decide right.
-	if _, _, err := f.s.AddChannelMemberIfAbsent(ctx, principalActor(f.operator.ID), f.ch1.ID, f.operator.ID, MemberTarget{ID: f.owner.ID}, boolPtr(false)); !errors.Is(err, ErrOwnerProtected) {
+	if _, _, err := f.s.AddChannelMemberIfAbsent(ctx, principalActor(f.operator.ID), f.ch1.ID, f.operator.ID, MemberTarget{ID: f.owner.ID}, boolPtr(false), false); !errors.Is(err, ErrOwnerProtected) {
 		t.Errorf("operator setting an owner's can_decide = %v, want ErrOwnerProtected", err)
 	}
 
@@ -89,7 +89,7 @@ func TestAddChannelMemberIfAbsent(t *testing.T) {
 		{"hidden human", f.hidden.ID},
 	} {
 		t.Run("refused "+tc.label, func(t *testing.T) {
-			_, added, err := f.s.AddChannelMemberIfAbsent(ctx, owner, ch.ID, f.owner.ID, MemberTarget{ID: tc.id}, nil)
+			_, added, err := f.s.AddChannelMemberIfAbsent(ctx, owner, ch.ID, f.owner.ID, MemberTarget{ID: tc.id}, nil, false)
 			if added || !errors.Is(err, ErrNotAddable) || err.Error() != ErrNotAddable.Error() {
 				t.Fatalf("AddChannelMemberIfAbsent(%s) = %v, %v; want ErrNotAddable", tc.label, added, err)
 			}

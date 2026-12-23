@@ -44,9 +44,26 @@ var wantDMTables = []string{
 // dmDropStatements removes objects added by migration 53 and later, children before parents,
 // for tests that exercise migrations from a database older than version 53.
 var dmDropStatements = []string{
-	// migration 80 (issue #3189)
+	// migration 90 (issue #3189)
 	"DROP TRIGGER channel_members_bot_joined",
-	"DROP TABLE channel_notices", // its triggers and index go with it
+	"DROP TABLE channel_notices",                           // its triggers and index go with it
+	"DROP TABLE agent_owned_channels",                      // migration 89 (issue #3152)
+	"DROP TABLE agent_scope_requests",                      // migration 88 (issue #3151)
+	"DROP TABLE agent_grant_suspensions",                   // migration 87 (issue #3150)
+	"DROP TABLE member_profile",                            // migration 86 (issue #3159)
+	"ALTER TABLE account_notices DROP COLUMN issuer_name",  // migration 85 (issue #3158)
+	"ALTER TABLE account_notices DROP COLUMN member_name",  // migration 85
+	"ALTER TABLE account_notices DROP COLUMN channel_name", // migration 85
+	"DROP TABLE permission_limit_no_cap",                   // migration 84 (issue #3157)
+	"ALTER TABLE audit_events DROP COLUMN sponsor",         // migration 83 (issue #3149)
+	"DROP TABLE agent_sponsors",                            // migration 82 (issue #3148)
+	"ALTER TABLE account_notices DROP COLUMN agent_name",   // migration 82
+	"DROP TABLE permission_limits",                         // migration 81 (issue #3156)
+	// migration 80 (issue #3147)
+	"ALTER TABLE invites DROP COLUMN credential_issuer",
+	"ALTER TABLE channels DROP COLUMN visibility_ordinary",
+	"ALTER TABLE channel_members DROP COLUMN manages_ordinary",
+	"ALTER TABLE channel_members DROP COLUMN via",
 	// migration 79 (issue #2926)
 	"DROP TABLE bot_cursors",
 	"DROP TRIGGER channel_members_epoch",

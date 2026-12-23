@@ -31,7 +31,7 @@ import (
 // notifications read the messages table only). It is never updated or
 // deleted; triggers refuse both.
 
-// channelNoticesMigration is migration 80.
+// channelNoticesMigration is migration 90.
 var channelNoticesMigration = []string{
 	// The kind-specific columns follow the kind, as ChannelNoticeV1.Validate
 	// says: a bot and its name for the bot kinds, a disclosure version for

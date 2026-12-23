@@ -146,6 +146,15 @@ func (h *harness) identity() error {
 	if err := h.putManifest(h.leviathan, schema.Capabilities(), nil, readPost(h.opsID)); err != nil {
 		return err
 	}
+	// The upgrade found no owner to sponsor leviathan (the gate operator is
+	// made after the migrations run), so it has no sponsor, and its manifest
+	// grants nothing until an owner names one (issue #3148).
+	if _, err := toolRefused(h.leviathan, "a P1 agent with a manifest but no sponsor must not read", "read_channel", map[string]any{"channel": "ops"}, "forbidden"); err != nil {
+		return err
+	}
+	if err := h.sponsorP1Agent(h.leviathan); err != nil {
+		return err
+	}
 	messagesOnly := []schema.Capability{schema.CapabilityMessagesRead, schema.CapabilityMessagesPost}
 	if err := h.putManifest(h.courier, messagesOnly, nil, readPost(h.labID)); err != nil {
 		return err
@@ -1079,6 +1088,9 @@ func (h *harness) webhook() error {
 	}
 	if err := h.putManifest(h.scout, []schema.Capability{schema.CapabilityMessagesPost}, nil,
 		schema.ChannelGrant{ChannelID: h.opsID, Permissions: []schema.ChannelPermission{schema.ChannelPermissionPost}}); err != nil {
+		return err
+	}
+	if err := h.sponsorP1Agent(h.scout); err != nil {
 		return err
 	}
 	const alert = "alert from the webhook P1 handed out"

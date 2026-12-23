@@ -646,6 +646,13 @@ var TSTypes = []TSType{
 	{Value: PermissionRowV1{}},
 	{Value: PermissionPresetV1{}},
 	{Value: IssuedByOperatorV1{}},
+	// The limits block (Permissions V2 B6, issue #3156): one limit of the
+	// document, and one set or clear of a PUT.
+	{Value: PermissionLimitV1{}},
+	{Value: PermissionLimitChangeV1{}},
+	// Member profiles (Permissions V2 B6, issue #3159): one profile as the
+	// server defines it, in the answer and in a PUT's profile_values.
+	{Value: MemberProfileV1{}},
 	{Value: PermissionsResponseV1{}, Family: "permissions-response-v1"},
 	{Value: PermissionChangeV1{}},
 	{Value: PutPermissionsRequestV1{}, Family: "put-permissions-request-v1"},
@@ -677,6 +684,7 @@ var TSTypes = []TSType{
 	{Value: CreateChannelResponseV1{}, Family: "create-channel-response-v1"},
 	{Value: ChannelListingV1{}, Family: "channel-listing-v1"},
 	{Value: ChannelDirectoryResponseV1{}, Family: "channel-directory-response-v1"},
+	{Value: JoinChannelRequestV1{}, Family: "join-channel-request-v1"},
 	{Value: JoinChannelResponseV1{}, Family: "join-channel-response-v1"},
 	{Value: ChannelSettingsRequestV1{}, Family: "channel-settings-request-v1"},
 	{Value: ChannelSettingsResponseV1{}, Family: "channel-settings-response-v1"},
@@ -730,6 +738,15 @@ var TSTypes = []TSType{
 	{Value: GetAgentManifestResponseV1{}, Family: "get-agent-manifest-response-v1"},
 	{Value: PutAgentSponsorRequestV1{}, Family: "put-agent-sponsor-request-v1"},
 	{Value: PutAgentSponsorResponseV1{}, Family: "put-agent-sponsor-response-v1"},
+	// Agent scope re-approval (Permissions V2 B5g, issue #3151): a held
+	// widening, the list of them, and the agent settings that name the
+	// channel they are raised in, after the manifest write's answer, whose
+	// additive scope_request a held write's 202 carries.
+	{Value: PutAgentManifestResponseV1{}, Family: "put-agent-manifest-response-v1"},
+	{Value: AgentScopeRequestV1{}, Family: "agent-scope-request-v1"},
+	{Value: AgentScopeRequestListV1{}, Family: "agent-scope-request-list-v1"},
+	{Value: AgentSettingsV1{}, Family: "agent-settings-v1"},
+	{Value: PutAgentSettingsRequestV1{}, Family: "put-agent-settings-request-v1"},
 
 	// Phone push and notification preferences (issue #1712,
 	// docs/design/mobile-notifications.md §9.1): the wake, a credential's
@@ -978,6 +995,13 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	// The setup choice (permission.go, Permissions V2 B1): a later way a
 	// server began, which the page shows by name; it asks only on pending.
 	"SetupChoice": TSTolerant,
+	// The limits block (permission_limits.go, Permissions V2 B6): a later
+	// limit (the lifetime channel cap, the temporary-room quotas), which the
+	// page lists by name.
+	"PermissionLimit": TSTolerant,
+	// Member profiles (member_profile.go, Permissions V2 B6): a later
+	// profile, which the page shows by name.
+	"MemberProfile": TSTolerant,
 	// Account notices (account_notice.go): a later kind of notice.
 	"AccountNoticeKind": TSTolerant,
 	// Joining and the community model (guest.go, invite_v2.go, ADR-013):
@@ -994,6 +1018,11 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	// which the page shows by name. The page decides nothing by either.
 	"ChannelMembershipVia": TSTolerant,
 	"SuspendedGrantReason": TSTolerant,
+	// Agent scope re-approval (agent_scope_request.go, issue #3151): a
+	// later state of a request, or a later reason one was voided, which the
+	// page shows by its value.
+	"AgentScopeRequestState": TSTolerant,
+	"AgentScopeVoidReason":   TSTolerant,
 	// AI administrators (admin_action.go, issue #1326): a later catalog row,
 	// and a later kind of thing one acts on, which the page shows by name.
 	"AdminAction":     TSTolerant,

@@ -984,6 +984,10 @@ func (s *Server) keepSessionAlive(ctx context.Context, id, credID int64) keepAli
 		// Offline, and the credential holds as many live sessions as it may.
 		// It stays offline; the next tick tries again.
 		return sessionKept
+	case errors.Is(err, store.ErrAgentMayNotAct):
+		// The agent may not act now (issue #3148): the socket keeps nothing
+		// alive for it; the pause's disable closes the socket itself.
+		return sessionGone
 	case ctx.Err() == nil:
 		slog.ErrorContext(ctx, "events ws: keep session alive failed", "session", id, "error", err)
 	}

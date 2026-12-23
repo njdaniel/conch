@@ -936,8 +936,9 @@ func TestListChannelMembersNameAndKind(t *testing.T) {
 				for k := range m {
 					switch k {
 					// can_decide is a person's right to decide approvals (#450).
-					// manages and role are shown per viewer (#790).
-					case "principal_id", "added_by", "created_at", "name", "kind", "can_decide", "manages", "role":
+					// manages and role are shown per viewer (#790), and
+					// via with role, to people (#3147).
+					case "principal_id", "added_by", "created_at", "name", "kind", "can_decide", "manages", "role", "via":
 					default:
 						t.Errorf("unexpected key %q in member entry", k)
 					}

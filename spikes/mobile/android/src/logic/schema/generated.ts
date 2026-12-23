@@ -538,11 +538,13 @@ export const channelMembersV1 = object<ChannelMembersV1>({
 export interface PutChannelMemberRequestV1 {
   can_decide?: boolean;
   manages?: boolean;
+  confirm_operator_standing?: boolean;
 }
 
 export const putChannelMemberRequestV1 = object<PutChannelMemberRequestV1>({
   can_decide: optional(bool),
   manages: optional(bool),
+  confirm_operator_standing: optional(bool),
 });
 
 // schema.AddChannelMemberRequestV1
@@ -550,12 +552,14 @@ export interface AddChannelMemberRequestV1 {
   name?: string;
   id?: number;
   can_decide?: boolean;
+  confirm_operator_standing?: boolean;
 }
 
 export const addChannelMemberRequestV1 = object<AddChannelMemberRequestV1>({
   name: optional(str),
   id: optional(int),
   can_decide: optional(bool),
+  confirm_operator_standing: optional(bool),
 });
 
 // schema.ChannelBanV1
@@ -4874,7 +4878,9 @@ export type KnownAccountNoticeKind =
   | 'agent_grants_over_ceiling'
   | 'agent_sponsor_reassigned'
   | 'two_factor_removed'
-  | 'two_factor_enrolled';
+  | 'two_factor_enrolled'
+  | 'operator_joined_by_standing'
+  | 'operator_granted_manages_by_standing';
 export type AccountNoticeKind = KnownAccountNoticeKind | (string & {});
 
 export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
@@ -4887,6 +4893,8 @@ export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
   agent_sponsor_reassigned: true,
   two_factor_removed: true,
   two_factor_enrolled: true,
+  operator_joined_by_standing: true,
+  operator_granted_manages_by_standing: true,
 });
 
 // schema.AccountNoticeV1
@@ -4897,6 +4905,9 @@ export interface AccountNoticeV1 {
   at: string;
   device_name?: string;
   agent_name?: string;
+  channel_name?: string;
+  member_name?: string;
+  issuer_name?: string;
 }
 
 export const accountNoticeV1 = object<AccountNoticeV1>({
@@ -4906,6 +4917,9 @@ export const accountNoticeV1 = object<AccountNoticeV1>({
   at: timestamp,
   device_name: optional(str),
   agent_name: optional(str),
+  channel_name: optional(str),
+  member_name: optional(str),
+  issuer_name: optional(str),
 });
 
 // schema.ListAccountNoticesResponseV1
@@ -5889,6 +5903,77 @@ export const permissionPresetV1 = object<PermissionPresetV1>({
   member: array(permission),
 });
 
+// schema.PermissionLimit: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownPermissionLimit is the known ones.
+export type KnownPermissionLimit =
+  | 'member_link_allowance'
+  | 'member_links_per_hour'
+  | 'channels_per_day'
+  | 'channels_per_member';
+export type PermissionLimit = KnownPermissionLimit | (string & {});
+
+export const permissionLimit = tolerant<KnownPermissionLimit>({
+  member_link_allowance: true,
+  member_links_per_hour: true,
+  channels_per_day: true,
+  channels_per_member: true,
+});
+
+// schema.PermissionLimitV1
+export interface PermissionLimitV1 {
+  limit: PermissionLimit;
+  value?: number;
+  default?: number;
+  effective?: number;
+  ceiling?: number;
+}
+
+export const permissionLimitV1 = object<PermissionLimitV1>({
+  limit: permissionLimit,
+  value: optional(int),
+  default: optional(int),
+  effective: optional(int),
+  ceiling: optional(int),
+});
+
+// schema.PermissionLimitChangeV1
+export interface PermissionLimitChangeV1 {
+  limit: PermissionLimit;
+  value?: number;
+  clear?: boolean;
+}
+
+export const permissionLimitChangeV1 = object<PermissionLimitChangeV1>({
+  limit: permissionLimit,
+  value: optional(int),
+  clear: optional(bool),
+});
+
+// schema.MemberProfile: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownMemberProfile is the known ones.
+export type KnownMemberProfile = 'private' | 'community' | 'workplace' | 'custom';
+export type MemberProfile = KnownMemberProfile | (string & {});
+
+export const memberProfile = tolerant<KnownMemberProfile>({
+  private: true,
+  community: true,
+  workplace: true,
+  custom: true,
+});
+
+// schema.MemberProfileV1
+export interface MemberProfileV1 {
+  profile: MemberProfile;
+  member: Permission[];
+  limits: PermissionLimitChangeV1[];
+}
+
+export const memberProfileV1 = object<MemberProfileV1>({
+  profile: memberProfile,
+  member: array(permission),
+  limits: array(permissionLimitChangeV1),
+});
+
 // schema.PermissionRole: closed on the server and client-tolerant, so a value this
 // bundle does not know is kept and shown by its name; KnownPermissionRole is the known ones.
 export type KnownPermissionRole = 'member' | 'operator';
@@ -5933,6 +6018,9 @@ export interface PermissionsResponseV1 {
   updated_at: string;
   issued_to_others?: IssuedByOperatorV1[];
   setup_choice?: SetupChoice;
+  limits?: PermissionLimitV1[];
+  profile?: MemberProfile;
+  profiles?: MemberProfileV1[];
 }
 
 export const permissionsResponseV1 = object<PermissionsResponseV1>({
@@ -5945,6 +6033,9 @@ export const permissionsResponseV1 = object<PermissionsResponseV1>({
   updated_at: timestamp,
   issued_to_others: optional(array(issuedByOperatorV1)),
   setup_choice: optional(setupChoice),
+  limits: optional(array(permissionLimitV1)),
+  profile: optional(memberProfile),
+  profiles: optional(array(memberProfileV1)),
 });
 
 // schema.PermissionChangeV1
@@ -5965,12 +6056,18 @@ export interface PutPermissionsRequestV1 {
   revision: number;
   changes?: PermissionChangeV1[];
   preset?: PermissionPreset;
+  limits?: PermissionLimitChangeV1[];
+  profile?: MemberProfile;
+  profile_values?: MemberProfileV1;
 }
 
 export const putPermissionsRequestV1 = object<PutPermissionsRequestV1>({
   revision: int,
   changes: optional(array(permissionChangeV1)),
   preset: optional(permissionPreset),
+  limits: optional(array(permissionLimitChangeV1)),
+  profile: optional(memberProfile),
+  profile_values: optional(memberProfileV1),
 });
 
 // schema.PermissionsChangedV1
@@ -6120,6 +6217,15 @@ export interface ChannelDirectoryResponseV1 {
 
 export const channelDirectoryResponseV1 = object<ChannelDirectoryResponseV1>({
   channels: array(channelListingV1),
+});
+
+// schema.JoinChannelRequestV1
+export interface JoinChannelRequestV1 {
+  confirm_operator_standing?: boolean;
+}
+
+export const joinChannelRequestV1 = object<JoinChannelRequestV1>({
+  confirm_operator_standing: optional(bool),
 });
 
 // schema.JoinChannelResponseV1
@@ -6751,7 +6857,10 @@ export type Capability =
   | 'sessions.manage'
   | 'runs.manage'
   | 'admin.act'
-  | 'files.upload';
+  | 'files.upload'
+  | 'channels.create_owned'
+  | 'channels.join_public'
+  | 'directory.read';
 
 export const capability = vocab<Capability>({
   'messages.read': true,
@@ -6763,6 +6872,9 @@ export const capability = vocab<Capability>({
   'runs.manage': true,
   'admin.act': true,
   'files.upload': true,
+  'channels.create_owned': true,
+  'channels.join_public': true,
+  'directory.read': true,
 });
 
 // schema.RateLimit
@@ -6893,6 +7005,115 @@ export interface PutAgentSponsorResponseV1 {
 
 export const putAgentSponsorResponseV1 = object<PutAgentSponsorResponseV1>({
   principal: principalAdminV1,
+});
+
+// schema.AgentScopeRequestState: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownAgentScopeRequestState is the known ones.
+export type KnownAgentScopeRequestState =
+  | 'pending'
+  | 'approved'
+  | 'refused'
+  | 'expired'
+  | 'applied'
+  | 'voided';
+export type AgentScopeRequestState = KnownAgentScopeRequestState | (string & {});
+
+export const agentScopeRequestState = tolerant<KnownAgentScopeRequestState>({
+  pending: true,
+  approved: true,
+  refused: true,
+  expired: true,
+  applied: true,
+  voided: true,
+});
+
+// schema.AgentScopeVoidReason: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownAgentScopeVoidReason is the known ones.
+export type KnownAgentScopeVoidReason = 'stale' | 'sponsor_changed' | 'paused' | 'over_ceiling';
+export type AgentScopeVoidReason = KnownAgentScopeVoidReason | (string & {});
+
+export const agentScopeVoidReason = tolerant<KnownAgentScopeVoidReason>({
+  stale: true,
+  sponsor_changed: true,
+  paused: true,
+  over_ceiling: true,
+});
+
+// schema.AgentScopeRequestV1
+export interface AgentScopeRequestV1 {
+  id: number;
+  approval_id: number;
+  agent_id: number;
+  agent_name: string;
+  requested_by: number;
+  requested_by_name: string;
+  sponsor_id: number;
+  channel_id: number;
+  manifest: PutAgentManifestRequestV1;
+  state: AgentScopeRequestState;
+  created_at: string;
+  applied_at?: string;
+  voided_at?: string;
+  void_reason?: AgentScopeVoidReason;
+}
+
+export const agentScopeRequestV1 = object<AgentScopeRequestV1>({
+  id: int,
+  approval_id: int,
+  agent_id: int,
+  agent_name: str,
+  requested_by: int,
+  requested_by_name: str,
+  sponsor_id: int,
+  channel_id: int,
+  manifest: putAgentManifestRequestV1,
+  state: agentScopeRequestState,
+  created_at: timestamp,
+  applied_at: optional(timestamp),
+  voided_at: optional(timestamp),
+  void_reason: optional(agentScopeVoidReason),
+});
+
+// schema.PutAgentManifestResponseV1
+export interface PutAgentManifestResponseV1 {
+  manifest: AgentManifestV1;
+  suspended?: SuspendedGrantV1[];
+  scope_request?: AgentScopeRequestV1;
+}
+
+export const putAgentManifestResponseV1 = object<PutAgentManifestResponseV1>({
+  manifest: agentManifestV1,
+  suspended: optional(array(suspendedGrantV1)),
+  scope_request: optional(agentScopeRequestV1),
+});
+
+// schema.AgentScopeRequestListV1
+export interface AgentScopeRequestListV1 {
+  requests: AgentScopeRequestV1[];
+  requests_on: boolean;
+}
+
+export const agentScopeRequestListV1 = object<AgentScopeRequestListV1>({
+  requests: array(agentScopeRequestV1),
+  requests_on: bool,
+});
+
+// schema.AgentSettingsV1
+export interface AgentSettingsV1 {
+  scope_request_channel_id?: number;
+}
+
+export const agentSettingsV1 = object<AgentSettingsV1>({
+  scope_request_channel_id: optional(int),
+});
+
+// schema.PutAgentSettingsRequestV1
+export interface PutAgentSettingsRequestV1 {
+  scope_request_channel_id?: number;
+}
+
+export const putAgentSettingsRequestV1 = object<PutAgentSettingsRequestV1>({
+  scope_request_channel_id: optional(int),
 });
 
 // schema.PushWakeV1

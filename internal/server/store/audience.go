@@ -1188,8 +1188,9 @@ func insertScopedTx(
 		return Message{}, ErrReservedPayload
 	}
 	// The archived guard of every scoped post and reply (issue #844): the
-	// other of the two INSERT INTO messages.
-	if err := channelPostingTx(ctx, tx, p.ChannelID, p.AuthorID, p.Origin); err != nil {
+	// other of the two INSERT INTO messages. A scoped post needs its
+	// audience's permission, which no implicit grant gives (issue #3152).
+	if err := channelWriteTx(ctx, tx, p.ChannelID, p.AuthorID, p.Origin, scopedPostPermission(audience)); err != nil {
 		return Message{}, err
 	}
 	var payloadSchema, payloadJSON, thread any
@@ -2607,7 +2608,8 @@ func visibleMessageTx(ctx context.Context, tx execer, channelID int64, reader Re
 //     rule and their history bound (ErrMessageNotFound for every other case:
 //     unknown, another channel, a whisper or net message they are not on,
 //     before their bound). Owners and operators get no exemption. A
-//     dispatched agent also needs the manifest grant to read the channel;
+//     dispatched agent also needs the manifest grant to read the channel,
+//     its sponsor's ceiling applied (issue #3150);
 //  4. already removed: nothing is written (Changed false);
 //  5. the removal row and the message_removed audit row, including approval
 //     attribution when approvalID is nonzero.
@@ -2648,7 +2650,9 @@ func (s *Store) removeMessage(ctx context.Context, channelID int64, reader Reade
 				return err
 			}
 			if !human {
-				m, err := agentManifestTx(ctx, tx, reader.PrincipalID)
+				// The agent's manifest as at use: a read grant its
+				// sponsor's ceiling suspends reads nothing (issue #3150).
+				m, err := agentManifestWithinCeilingTx(ctx, tx, reader.PrincipalID)
 				if err != nil {
 					return err
 				}
@@ -3610,7 +3614,10 @@ func (s *Store) AdmitTranslation(ctx context.Context, a TranslationAdmission) (T
 
 // translationReaderStandsTx reports whether principalID is an enabled,
 // visible principal and, for an agent, one whose manifest still lets it read
-// channelID: what channelForCaller checked at the request, asked again.
+// channelID: what channelForCaller checked at the request, asked again. An
+// agent's manifest is read as at use, its sponsor's ceiling applied (issue
+// #3150), so a translation finished after a grant was suspended is not
+// delivered.
 func translationReaderStandsTx(ctx context.Context, tx execer, principalID, channelID int64) (bool, error) {
 	var kind string
 	err := tx.QueryRowContext(ctx,
@@ -3624,7 +3631,7 @@ func translationReaderStandsTx(ctx context.Context, tx execer, principalID, chan
 	if PrincipalKind(kind) == PrincipalHuman {
 		return true, nil
 	}
-	m, err := agentManifestTx(ctx, tx, principalID)
+	m, err := agentManifestWithinCeilingTx(ctx, tx, principalID)
 	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}

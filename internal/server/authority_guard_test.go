@@ -179,6 +179,7 @@ var authorityAllowlist = []authorityAllowed{
 	{"store/recovery_codes.go", "recoveryCodeTarget", kindRoleCompare, 1, whySignIn + ": recovering an operator requires their enrolled second factor"},
 	{"store/recovery_requests.go", "Store.RecordRecoveryRequest", kindRoleCompare, 1, whyTarget + ": operators use host recovery and cannot be queued"},
 	{"store/recovery_requests.go", "noticeRecoveryRequestTx", kindRoleSQL, 1, "the recovery notice audience is where the operator column of act_as_members and the owner mark apply; the notice grants nothing"},
+	{"store/account_notices.go", "standingNoticeRecipientsTx", kindRoleSQL, 1, "the standing join notice falls back to the owners (the owner mark) when a channel has no other manager (#3158); the notice grants nothing"},
 	{"store/directory.go", "directoryKnowersTx", kindRoleSQL, 1, "the operator cell of see_member_directory is fixed on (schema.Permission.Fixed), so every operator and the owner is in the audience of the directory signal (design §13.6); it addresses a frame and grants nothing"},
 	{"store/directory.go", "Store.DirectoryMembershipAudience", kindRoleSQL, 1, "the operator cell of see_member_directory is fixed on (schema.Permission.Fixed), so every operator and the owner is in the audience of the directory signal (design §13.6); it addresses a frame and grants nothing"},
 	{"store/credentials.go", "Store.RotateCredential", kindRoleCompare, 1, whyTarget + ": an owner's credential"},
@@ -212,6 +213,7 @@ var authorityAllowlist = []authorityAllowed{
 	{"store/roles.go", "reportPromotedOwners", kindRoleSQL, 1, whyRoleAdmin + ": the migration's report of owners"},
 	{"store/roles.go", "setRoleTx", kindRoleCompare, 11, whyRoleAdmin},
 	{"store/issued.go", "<package>", kindRoleSQL, 2, whyOwnerMark + ": the issuer and holder predicates (issuerNotOwnerSQL, holderNotOwnerSQL) shared by the issued list and the sweep; an owner's issues are never listed, an owner's credentials and hooks never swept (ADR-014 O13, the security review of #1024 NB-1); neither grants anything"},
+	{"store/sponsors.go", "<package>", kindRoleSQL, 1, "sponsor eligibility (sponsorEligibleSQL; Permissions V2 D-B5-4, ADR-010 amendment): who may answer for an agent is defined by the operator role itself, not by a configurable permission; it only narrows (an agent without an eligible sponsor holds nothing) and grants nothing"},
 	{"store/hide.go", "Store.ListPrincipals", kindRoleCompare, 1, whyFilter},
 	{"store/passwords.go", "recheckLoginTx", kindRoleCompare, 1, whySignIn + ": a login finishes only for the role it began under, so a promotion mid-login cannot skip the operator's second factor"},
 	{"store/operator_auth.go", "Store.BeginTOTPEnrollment", kindRoleHelper, 1, whySignIn},
@@ -221,6 +223,12 @@ var authorityAllowlist = []authorityAllowed{
 	{"store/operator_auth.go", "Store.RedeemSetupToken", kindRoleHelper, 1, whySignIn},
 	{"store/permissions.go", "brakeWithholds", kindRoleHelper, 1, whyHelper + ": the may_invite brake binds the member column only (design §5)"},
 	{"store/permissions.go", "putPermissionsTx", kindRoleCompare, 1, whyHelper + ": a change's column, not a principal's role: the operator column is owner-only (§4.3)"},
+	// Member profiles (Permissions V2 B6, #3159): a profile names member
+	// cells only, so the custom rule and the upgrade's labelling read the
+	// document's member column, never a principal's role, and grant nothing.
+	{"store/profiles.go", "markProfileCustomTx", kindRoleCompare, 1, whyHelper + ": a change's column, not a principal's role: only a member cell the profile names makes it custom (ADR-014 amendment B6-A)"},
+	{"store/profile_migration.go", "labelMemberProfile", kindRoleCompare, 1, whyHelper + ": the member column of B1's literal snapshot, not a principal's role (ADR-014 amendment B6-C)"},
+	{"store/profile_migration.go", "labelMemberProfile", kindRoleSQL, 1, whyHelper + ": the stored member cells, not a principal's role; the label grants nothing (ADR-014 amendment B6-C)"},
 	{"store/sign_in_links.go", "Store.CreateConversionPermit", kindRoleHelper, 1, whyPermit},
 	{"store/sign_in_links.go", "usableConversionPermitTx", kindRoleHelper, 1, whyPermit},
 	{"auth.go", "refusedPermission", kindRoleHelper, 1, "a refusal's wording (design §7.4): whether the caller's column could hold the permission it lacks, so a member is never named an operator permission; decides nothing"},
@@ -964,6 +972,7 @@ var routeNotReadInTx = map[string]string{
 	"GET /v1/guests":                      whyReadRoute,
 	"GET /v1/invites/{id}/principals":     whyReadRoute,
 	"GET /v1/principals/{id}/bot-profile": whyReadRoute,
+	"GET /v1/agents/settings":             whyReadRoute,
 }
 
 const whyReadRoute = "a read: no write transaction"

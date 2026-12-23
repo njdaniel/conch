@@ -6,12 +6,12 @@
 //
 // The suite shares one server and these specs change its permissions document
 // (the Personal preset), so every test reads the document first and puts every
-// cell it touched back in a `finally`. The people and channels made here have
+// cell it touched, and the channel cap, back in a `finally`. The people and channels made here have
 // names no other spec uses.
 import type { BrowserContextOptions, Page } from '@playwright/test';
 import { channelDirectoryResponseV1, listChannelMembersResponseV1 } from '../src/schema/channel';
 import { createPrincipalResponse, type CreatePrincipalRequest } from '../src/schema/credential';
-import { permissionsResponseV1, type PermissionChangeV1, type PermissionsResponseV1 } from '../src/schema/permission';
+import { permissionsResponseV1, type PermissionChangeV1, type PermissionsResponseV1, type PutPermissionsRequestV1 } from '../src/schema/permission';
 import { credentialField, expect, expectFits, statusLine, test } from './fixtures';
 import { call, ok, type World } from './world';
 
@@ -19,9 +19,19 @@ const stamp = Date.now().toString(36).slice(-6);
 
 const read = (world: World) => ok(world, world.tokens.operator, 'GET', '/v1/permissions', permissionsResponseV1);
 
-// restore puts back every cell that differs from before, by patch.
+// restore puts back every cell that differs from before, by patch, and the
+// lifetime channel cap the Personal preset sets (it chooses the Private
+// profile, whose cap is 0: Permissions V2 B6, issue #3159).
 async function restore(world: World, before: PermissionsResponseV1): Promise<void> {
-  const now = await read(world);
+  const cap = (d: PermissionsResponseV1) => d.limits?.find((l) => l.limit === 'channels_per_member')?.value;
+  const was = cap(before);
+  let now = await read(world);
+  if (cap(now) !== was) {
+    const limits: NonNullable<PutPermissionsRequestV1['limits']> = [was === undefined ? { limit: 'channels_per_member', clear: true } : { limit: 'channels_per_member', value: was }];
+    const put = await call(world, world.tokens.operator, 'PUT', '/v1/permissions', { revision: now.revision, limits });
+    expect(put.status, `restoring the channel cap: ${JSON.stringify(put.body)}`).toBeLessThan(300);
+    now = await read(world);
+  }
   const changes: PermissionChangeV1[] = [];
   for (const row of now.rows) {
     const was = before.rows.find((r) => r.permission === row.permission);

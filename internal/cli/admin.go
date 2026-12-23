@@ -36,9 +36,13 @@ type adminOpts struct {
 	// revokes a membership right (issue #450).
 	noDecide bool
 	off      bool
-	name     string
-	owner    bool
-	noOwner  bool
+	// confirm confirms the caller's own join of a private channel by
+	// operator standing on a Private-profile server (`member add
+	// --confirm`, issue #3160).
+	confirm bool
+	name    string
+	owner   bool
+	noOwner bool
 	// invite holds the flags of `invite` and of the principal commands that
 	// administer invites (issue #438).
 	invite inviteOpts
@@ -162,10 +166,11 @@ var adminCommands = []adminCommand{
 		run: adminCredentialIssue},
 	{group: "credential", verb: "list", args: []string{"principal-id"}, idAt: 1, run: adminCredentialList},
 	{group: "credential", verb: "revoke", args: []string{"credential-id"}, idAt: 1, run: adminCredentialRevoke},
-	{group: "member", verb: "add", args: []string{"channel", "principal-id"}, idAt: 2, optionalArgs: 1, flags: "[--name <name>] [--no-decide] ",
+	{group: "member", verb: "add", args: []string{"channel", "principal-id"}, idAt: 2, optionalArgs: 1, flags: "[--name <name>] [--no-decide] [--confirm] ",
 		bind: func(fs *flag.FlagSet, o *adminOpts) {
 			fs.StringVar(&o.name, "name", "", "add the person with this exact name instead of a principal id")
 			fs.BoolVar(&o.noDecide, "no-decide", false, "with an id, add the member without the right to decide the channel's approvals")
+			fs.BoolVar(&o.confirm, "confirm", false, "confirm adding yourself to a private channel by operator standing on a server with the Private member profile; its managers are told")
 		},
 		run: adminMemberAdd},
 	{group: "member", verb: "manage", args: []string{"channel", "principal-id"}, idAt: 2, flags: "[--off] ",
@@ -201,6 +206,14 @@ var adminCommands = []adminCommand{
 		},
 		run: adminManifestPut},
 	{group: "manifest", verb: "get", args: []string{"principal-id"}, idAt: 1, run: adminManifestGet},
+	// Agents and their sponsors (issue #3148), in admin_agents.go.
+	{group: "agents", verb: "list", run: adminAgentsList},
+	{group: "agents", verb: "sponsor", args: []string{"agent", "person"}, run: adminAgentsSponsor},
+	// Agent scope re-approval (issue #3151), in admin_agents.go.
+	{group: "agents", verb: "requests", run: adminAgentsRequests},
+	{group: "agents", verb: "apply", args: []string{"request-id"}, idAt: 1, run: adminAgentsApply},
+	{group: "agents", verb: "settings", run: adminAgentsSettings},
+	{group: "agents", verb: "scope-channel", args: []string{"channel-id|none"}, run: adminAgentsScopeChannel},
 	// AI administrators (issue #1332), in admin_ai_admin.go.
 	{group: "ai-admin", verb: "create", args: []string{"name"},
 		flags: "[--channel <name>] [--grant <perm,...>] [--require-approval <action,...>] [--ttl <duration>] [--run-window <duration>] [--quorum <n>] [--max-pending <n>] [--credential-days <n>] [--client json|claude-code] [--entry-name <entry>] ",
@@ -248,6 +261,11 @@ var adminCommands = []adminCommand{
 		bind: bindPermissionsSet, run: adminPermissionsSet},
 	{group: "permissions", verb: "preset", args: []string{"personal|group"}, flags: "[--yes] ",
 		bind: bindYes, run: adminPermissionsPreset},
+	// Member profiles (Permissions V2 B6, issue #3159).
+	{group: "permissions", verb: "profile", args: []string{"private|community|workplace"}, flags: "[--yes] ",
+		bind: bindYes, run: adminPermissionsProfile},
+	// The limits block (Permissions V2 B6, issue #3156).
+	{group: "permissions", verb: "limits", args: []string{"set|clear", "limit", "n"}, optionalArgs: 1, run: adminPermissionsLimits},
 	// The owner's one-time setup choice (Permissions V2 B1b, issue #2675).
 	{group: "permissions", verb: "setup", args: []string{"open|restricted"}, flags: "[--yes] ",
 		bind: bindYes, run: adminPermissionsSetup, help: permissionsSetupHelp()},
@@ -265,7 +283,7 @@ var adminCommands = []adminCommand{
 	{group: "reports", verb: "file", args: []string{"id", "issue-url"}, idAt: 1, run: adminReportsFile},
 }
 
-const adminGroups = "channel|principal|credential|member|ban|message|manifest|invite|join|guest|reports|sign-in-link|permissions|directory|ai-admin|reaction"
+const adminGroups = "channel|principal|credential|member|ban|message|manifest|invite|join|guest|reports|sign-in-link|permissions|directory|agents|ai-admin|reaction"
 
 func (c adminCommand) name() string { return strings.TrimSpace(c.group + " " + c.verb) }
 
@@ -670,6 +688,23 @@ func adminCredentialRevoke(ctx context.Context, r *adminRun) error {
 	return r.say("revoked credential %d\n", r.id)
 }
 
+// operatorJoinRefusal is the line for a server that asks for the operator-join
+// confirmation (issue #3160). Only that refusal is put in this file's words;
+// every other one of member add prints as it always has.
+var operatorJoinRefusal = refusalLines{
+	schema.ErrorCodeOperatorJoinNeedsConfirmation: "this server uses the Private member profile: adding yourself by operator standing to a private channel, or to one made public by operator standing, needs confirming, and its managers are told. Run it again with --confirm",
+}
+
+// confirmRefusal puts the operator-join refusal in words and returns any
+// other error unchanged.
+func confirmRefusal(err error) error {
+	var se *ServerError
+	if errors.As(err, &se) && se.Code == schema.ErrorCodeOperatorJoinNeedsConfirmation {
+		return refused(err, operatorJoinRefusal)
+	}
+	return err
+}
+
 func adminMemberAdd(ctx context.Context, r *adminRun) error {
 	byName := r.given["name"]
 	if (r.id > 0) == byName {
@@ -679,13 +714,13 @@ func adminMemberAdd(ctx context.Context, r *adminRun) error {
 		if r.opts.noDecide {
 			return errors.New("cli: admin member add: --no-decide requires <principal-id>; adding by name already withholds that right")
 		}
-		req := schema.AddChannelMemberRequestV1{Name: r.opts.name}
+		req := schema.AddChannelMemberRequestV1{Name: r.opts.name, ConfirmOperatorStanding: r.opts.confirm}
 		if err := req.Validate(); err != nil {
 			return fmt.Errorf("cli: admin member add: %w", err)
 		}
-		member, err := r.client.AddChannelMember(ctx, r.pos[0], req.Name)
+		member, err := r.client.AddChannelMemberV1(ctx, r.pos[0], req)
 		if err != nil {
-			return err
+			return confirmRefusal(err)
 		}
 		if r.opts.asJSON {
 			return r.printJSON(member)
@@ -694,13 +729,20 @@ func adminMemberAdd(ctx context.Context, r *adminRun) error {
 	}
 	if r.opts.noDecide {
 		no := false
-		if err := r.client.PutChannelMemberDecide(ctx, r.pos[0], r.id, &no); err != nil {
-			return err
+		if err := r.client.PutChannelMemberV1(ctx, r.pos[0], r.id, schema.PutChannelMemberRequestV1{CanDecide: &no, ConfirmOperatorStanding: r.opts.confirm}); err != nil {
+			return confirmRefusal(err)
 		}
 		return r.say("added %d to %s, without the right to decide its approvals\n", r.id, safeLine(r.pos[0]))
 	}
-	if err := r.client.PutChannelMember(ctx, r.pos[0], r.id); err != nil {
-		return err
+	// Without --confirm the request is the bodiless PUT it has always been.
+	var err error
+	if r.opts.confirm {
+		err = r.client.PutChannelMemberV1(ctx, r.pos[0], r.id, schema.PutChannelMemberRequestV1{ConfirmOperatorStanding: true})
+	} else {
+		err = r.client.PutChannelMember(ctx, r.pos[0], r.id)
+	}
+	if err != nil {
+		return confirmRefusal(err)
 	}
 	return r.say("added %d to %s\n", r.id, safeLine(r.pos[0]))
 }
@@ -894,25 +936,61 @@ func adminManifestPut(ctx context.Context, r *adminRun) error {
 	if err := req.Validate(); err != nil {
 		return fmt.Errorf("cli: admin manifest put: invalid manifest: %w", err)
 	}
-	m, err := r.client.PutManifest(ctx, r.id, req)
+	answer, err := r.client.PutManifestAnswer(ctx, r.id, req)
 	if err != nil {
 		return err
 	}
 	if r.opts.asJSON {
-		return r.printJSON(schema.PutAgentManifestResponseV1{Manifest: m})
+		return r.printJSON(answer)
 	}
-	return r.say("stored manifest for principal %d\n", m.PrincipalID)
+	// A widening held for approval (issue #3151) wrote nothing: say so, and
+	// how to apply it once it is approved.
+	if sr := answer.ScopeRequest; sr != nil {
+		return r.say("held for approval: scope request %d (approval %d) for principal %d; nothing was written yet; once approved, apply it with conch admin agents apply %d\n",
+			sr.ID, sr.ApprovalID, sr.AgentID, sr.ID)
+	}
+	// A suspended grant (issue #3150) is named, so whoever wrote it knows it
+	// does not work yet.
+	if len(answer.Suspended) > 0 {
+		return r.say("stored manifest for principal %d; suspended %s\n", answer.Manifest.PrincipalID, suspendedNames(answer.Suspended))
+	}
+	return r.say("stored manifest for principal %d\n", answer.Manifest.PrincipalID)
 }
 
-// adminManifestGet prints `<principal-id> tier <T> capabilities <c,...> channels <id:perm,perm ...> <name>`.
+// suspendedNames spells the grants the sponsor's ceiling suspends, each with
+// its reason: "channel:<id>/<perm>(<reason>)", "permission:<name>(<reason>)"
+// or "capability:<name>(<reason>)", comma-separated. An entry of a kind this
+// client does not know is shown by its reason alone.
+func suspendedNames(list []schema.SuspendedGrantV1) string {
+	out := make([]string, len(list))
+	for i, g := range list {
+		var name string
+		switch {
+		case g.ChannelID != 0:
+			name = "channel:" + strconv.FormatInt(g.ChannelID, 10) + "/" + safeLine(string(g.ChannelPermission))
+		case g.Permission != "":
+			name = "permission:" + safeLine(string(g.Permission))
+		case g.Capability != "":
+			name = "capability:" + safeLine(string(g.Capability))
+		default:
+			name = "grant"
+		}
+		out[i] = name + "(" + safeLine(string(g.Reason)) + ")"
+	}
+	return strings.Join(out, ",")
+}
+
+// adminManifestGet prints `<principal-id> tier <T> capabilities <c,...> channels <id:perm,perm ...> <name>`,
+// with `permissions ...`, `approvals-in <id>` and `suspended <grant(reason),...>` before the name when there are any.
 func adminManifestGet(ctx context.Context, r *adminRun) error {
-	m, err := r.client.GetManifest(ctx, r.id)
+	answer, err := r.client.GetManifestAnswer(ctx, r.id)
 	if err != nil {
 		return err
 	}
 	if r.opts.asJSON {
-		return r.printJSON(schema.GetAgentManifestResponseV1{Manifest: m})
+		return r.printJSON(answer)
 	}
+	m := answer.Manifest
 	caps := make([]string, len(m.Capabilities))
 	for i, c := range m.Capabilities {
 		caps[i] = safeLine(string(c))
@@ -933,6 +1011,11 @@ func adminManifestGet(ctx context.Context, r *adminRun) error {
 		if m.Admin != nil {
 			granted += " approvals-in " + strconv.FormatInt(m.Admin.ApprovalChannelID, 10)
 		}
+	}
+	// So is a suspended grant (issue #3150), listed only to an owner and
+	// the agent's sponsor.
+	if len(answer.Suspended) > 0 {
+		granted += " suspended " + suspendedNames(answer.Suspended)
 	}
 	_, err = fmt.Fprintf(r.stdout, "%d tier %s capabilities %s channels %s%s %s\n",
 		m.PrincipalID, safeLine(string(m.Tier)), dashIfEmpty(strings.Join(caps, ",")), dashIfEmpty(strings.Join(grants, " ")), granted, safeLine(m.DisplayName))

@@ -1569,7 +1569,69 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// and the server-held bot cursors. Nothing is backfilled: a channel with
 	// no policy has its defaults. The statements are in bot_contract.go.
 	{name: "bot_contract", stmts: botContractMigration},
-	// 80: channel notices (issue #3189, server-chatbots.md §2.5): the
+	// 80: membership provenance (Permissions V2 B5c, issue #3147, ADR-010
+	// amendment of 2026-12-19, item 3): channel_members.via, how each
+	// membership was made, with manages_ordinary beside it and
+	// channels.visibility_ordinary, the two facts that keep standing from
+	// coming back as an ordinary via. Each column defaults to its
+	// fail-closed value, and the Go step backfills what the database can
+	// show. The statements and the step are in membership_via.go.
+	{name: "membership_via", stmts: membershipViaStatements, step: backfillMembershipVia},
+	// 81: the limits block's stored values (Permissions V2 B6, issue
+	// #3156, limits.go): lowered (or set) limits only. Nothing is
+	// backfilled: an absent row is the default, so an upgrade changes no
+	// answer.
+	{name: "permission_limits", stmts: permissionLimitsMigration},
+	// 82: agent sponsors (Permissions V2 B5d, issue #3148, ADR-010
+	// amendment of 2026-12-19 item 1): one sponsor per agent, the name an
+	// agent notice carries, and the backfill of every existing agent, which
+	// pauses and narrows nothing. The statements and the step are in
+	// sponsors.go.
+	{name: "agent_sponsors", stmts: agentSponsorsMigration, step: backfillAgentSponsors},
+	// 83: dual-identity audit (Permissions V2 B5e, issue #3149): the
+	// sponsor of an agent's act, written with each row by insertAuditEvent.
+	// Nothing is backfilled: a row is the sponsor as it was at the write,
+	// and an older row records none. The statement is in audit.go.
+	{name: "audit_sponsor", stmts: auditSponsorMigration},
+	// 84: the lifetime channel cap's upgrade (Permissions V2 B6, issue
+	// #3157, D-B6-1): a database with history gets the "no cap" record, so
+	// no member of an existing server is refused a channel by the new
+	// default; a new one records nothing and reads the default of 10. The
+	// statements and the step are in channel_cap_migration.go.
+	{name: "channels_per_member_no_cap", stmts: channelCapNoCapStatements, step: recordChannelCapNoCap},
+	// 85: the names a channel membership notice carries (Permissions V2
+	// B6c, issue #3158): account_notices.channel_name, member_name and
+	// issuer_name, empty on every existing row. Nothing is backfilled: a
+	// membership written on standing before it was not announced. The
+	// statements are in account_notices.go.
+	{name: "standing_notice", stmts: standingNoticeMigration},
+	// 86: the member profile (Permissions V2 B6, issue #3159, ADR-014
+	// amendment B6-C): the stored label, and the upgrade's one labelling of
+	// a database with history by its member cells. It writes no cell, no
+	// limit and no revision. The statements are in profiles.go, the step in
+	// profile_migration.go.
+	{name: "member_profile", stmts: memberProfileStatements, step: labelMemberProfile},
+	// 87: the agent grant ceiling (Permissions V2 B5f, issue #3150, ADR-010
+	// amendment of 2026-12-19 item 2): agent_grant_suspensions, the record
+	// the on-change audit rows and notices are diffed against, and the Go
+	// step of decision D-B5-2, which moves each agent already over its
+	// backfilled sponsor's ceiling to the lowest-id owner, so the upgrade
+	// suspends no grant. The statements and the step are in
+	// sponsor_ceiling.go.
+	{name: "agent_grant_ceiling", stmts: agentGrantSuspensionsMigration, step: reassignOverCeilingAgents},
+	// 88: agent scope re-approval (Permissions V2 B5g, issue #3151, ADR-010
+	// amendment of 2026-12-19 item 4): agent_scope_requests, the gate table
+	// of a held widening, registered in approval_gates.go. No rows are
+	// written: nothing was held before it. The agent-scope approval channel
+	// is a server_settings row, absent until an owner names one. The
+	// statements are in agent_scope_requests.go.
+	{name: "agent_scope_requests", stmts: agentScopeRequestsMigration},
+	// 89: the member-like agent grants (Permissions V2 B5h, issue #3152, ADR-010
+	// amendment of 2026-12-19 item 7): agent_owned_channels, which agent
+	// created each channel an agent created. No row is written: no agent
+	// created one before. The statements are in agent_member_grants.go.
+	{name: "agent_owned_channels", stmts: agentOwnedChannelsMigration},
+	// 90: channel notices (issue #3189, server-chatbots.md §2.5): the
 	// server-written lines of a channel, each written beside its change's
 	// audit row, never updated or deleted, and a profiled bot's join
 	// written by a trigger on every membership insert. Nothing is
@@ -1600,7 +1662,10 @@ func migrationStepsByNumber(ms []migration) map[int]func(ctx context.Context, tx
 	out := map[int]func(ctx context.Context, tx *sql.Tx) error{}
 	for i, m := range ms {
 		if m.step != nil {
-			out[i+1] = m.step
+			// The step knows its own number, so an audit row it writes
+			// takes the shape audit_events has at it (insertAuditEvent).
+			step, n := m.step, i+1
+			out[n] = func(ctx context.Context, tx *sql.Tx) error { return step(withMigrationNumber(ctx, n), tx) }
 		}
 	}
 	return out
@@ -1637,6 +1702,9 @@ type Store struct {
 	// runsEnded, when set, is told which runs a committed transaction failed
 	// because their session ended (issue #405).
 	runsEnded func([]EndedRun)
+	// agentsPaused, when set, is told which agents a committed transaction
+	// paused because their sponsor was lost (issue #3148).
+	agentsPaused func([]int64)
 	// guestsEnded, when set, is told which guest visits a committed
 	// transaction ended (issue #705).
 	guestsEnded func([]EndedGuest)
@@ -1652,6 +1720,9 @@ type Store struct {
 	// principal may take (issue #760); empty reserves nothing. See
 	// SetServerName.
 	serverKeys names.Keys
+	// limitCeilings is the host layer of the limits block (limits.go,
+	// SetLimitCeilings); unset, each limit's ceiling is its compiled bound.
+	limitCeilings limitCeilingsHolder
 }
 
 // EndedRun names a run that ended with its session: the store changed it
@@ -1885,8 +1956,8 @@ func (s *Store) applyMigration(ctx context.Context, i int) error {
 			return err
 		}
 	}
-	if m.step != nil {
-		if err := m.step(ctx, tx); err != nil {
+	if step := migrationSteps[i+1]; step != nil {
+		if err := step(ctx, tx); err != nil {
 			return err
 		}
 	}

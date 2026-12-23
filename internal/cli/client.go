@@ -1086,6 +1086,18 @@ func (c *Client) HidePrincipal(ctx context.Context, id int64) (schema.HidePrinci
 	return result, nil
 }
 
+// PutAgentSponsor moves agent id to the sponsor sponsorID (PUT
+// /v1/principals/{id}/sponsor, owner only; issue #3148). The answer is the
+// agent as it now is.
+func (c *Client) PutAgentSponsor(ctx context.Context, id, sponsorID int64) (schema.PutAgentSponsorResponseV1, error) {
+	endpoint := c.resolve("v1", "principals", strconv.FormatInt(id, 10), "sponsor")
+	var result schema.PutAgentSponsorResponseV1
+	if err := c.roundTrip(ctx, "set agent sponsor", http.MethodPut, endpoint, schema.PutAgentSponsorRequestV1{SponsorID: sponsorID}, &result); err != nil {
+		return schema.PutAgentSponsorResponseV1{}, err
+	}
+	return result, nil
+}
+
 // HidePrincipals hides every principal a request selects, or with a dry run
 // says whom it would.
 func (c *Client) HidePrincipals(ctx context.Context, request schema.HidePrincipalsRequestV1) (schema.HidePrincipalsResponseV1, error) {
@@ -1143,6 +1155,14 @@ func (c *Client) PutChannelMemberDecide(ctx context.Context, channel string, pri
 	return c.roundTrip(ctx, "add channel member", http.MethodPut, endpoint, schema.PutChannelMemberRequestV1{CanDecide: canDecide}, nil)
 }
 
+// PutChannelMemberV1 is PutChannelMember with a request body: can_decide,
+// manages, and confirm_operator_standing for the caller's own join of a
+// private channel on a Private-profile server (issue #3160).
+func (c *Client) PutChannelMemberV1(ctx context.Context, channel string, principalID int64, request schema.PutChannelMemberRequestV1) error {
+	endpoint := c.resolve("v1", "channels", channel, "members", strconv.FormatInt(principalID, 10))
+	return c.roundTrip(ctx, "add channel member", http.MethodPut, endpoint, request, nil)
+}
+
 // RemoveChannelMember takes principalID off channel. It is idempotent.
 func (c *Client) RemoveChannelMember(ctx context.Context, channel string, principalID int64) error {
 	endpoint := c.resolve("v1", "channels", channel, "members", strconv.FormatInt(principalID, 10))
@@ -1151,22 +1171,83 @@ func (c *Client) RemoveChannelMember(ctx context.Context, channel string, princi
 
 // PutManifest creates or replaces an agent's manifest.
 func (c *Client) PutManifest(ctx context.Context, principalID int64, request schema.PutAgentManifestRequestV1) (schema.AgentManifestV1, error) {
+	result, err := c.PutManifestAnswer(ctx, principalID, request)
+	return result.Manifest, err
+}
+
+// PutManifestAnswer is PutManifest with the whole answer, including the
+// grants the sponsor's ceiling suspends (issue #3150), which the server
+// lists to an owner and the agent's sponsor only, and, for a widening held
+// for approval (202, issue #3151), the scope request it raised. PutManifest
+// alone cannot tell a held write from a stored one.
+func (c *Client) PutManifestAnswer(ctx context.Context, principalID int64, request schema.PutAgentManifestRequestV1) (schema.PutAgentManifestResponseV1, error) {
 	endpoint := c.resolve("v1", "principals", strconv.FormatInt(principalID, 10), "manifest")
 	var result schema.PutAgentManifestResponseV1
 	if err := c.roundTrip(ctx, "put manifest", http.MethodPut, endpoint, request, &result); err != nil {
-		return schema.AgentManifestV1{}, err
+		return schema.PutAgentManifestResponseV1{}, err
 	}
-	return result.Manifest, nil
+	return result, nil
+}
+
+// ListAgentScopeRequests reads the agent scope requests (GET
+// /v1/agents/scope-requests; issue #3151): the caller's own, or every one
+// for a holder of manage_members, newest first.
+func (c *Client) ListAgentScopeRequests(ctx context.Context) (schema.AgentScopeRequestListV1, error) {
+	var result agentScopeRequestsDoc
+	if err := c.roundTrip(ctx, "list agent scope requests", http.MethodGet, c.resolve("v1", "agents", "scope-requests"), nil, &result); err != nil {
+		return schema.AgentScopeRequestListV1{}, err
+	}
+	return result.AgentScopeRequestListV1, nil
+}
+
+// ApplyAgentScopeRequest applies an approved agent scope request, once
+// (POST /v1/agents/scope-requests/{id}/apply). The answer is the request as
+// it now is.
+func (c *Client) ApplyAgentScopeRequest(ctx context.Context, id int64) (schema.AgentScopeRequestV1, error) {
+	endpoint := c.resolve("v1", "agents", "scope-requests", strconv.FormatInt(id, 10), "apply")
+	var result schema.AgentScopeRequestV1
+	if err := c.roundTrip(ctx, "apply agent scope request", http.MethodPost, endpoint, nil, &result); err != nil {
+		return schema.AgentScopeRequestV1{}, err
+	}
+	return result, nil
+}
+
+// AgentSettings reads the agent settings (GET /v1/agents/settings): which
+// channel decides agent scope requests.
+func (c *Client) AgentSettings(ctx context.Context) (schema.AgentSettingsV1, error) {
+	var result schema.AgentSettingsV1
+	if err := c.roundTrip(ctx, "get agent settings", http.MethodGet, c.resolve("v1", "agents", "settings"), nil, &result); err != nil {
+		return schema.AgentSettingsV1{}, err
+	}
+	return result, nil
+}
+
+// PutAgentSettings names the agent-scope approval channel, or none with 0
+// (PUT /v1/agents/settings, change_server_settings).
+func (c *Client) PutAgentSettings(ctx context.Context, channelID int64) (schema.AgentSettingsV1, error) {
+	var result schema.AgentSettingsV1
+	req := schema.PutAgentSettingsRequestV1{ScopeRequestChannelID: &channelID}
+	if err := c.roundTrip(ctx, "put agent settings", http.MethodPut, c.resolve("v1", "agents", "settings"), req, &result); err != nil {
+		return schema.AgentSettingsV1{}, err
+	}
+	return result, nil
 }
 
 // GetManifest returns an agent's manifest.
 func (c *Client) GetManifest(ctx context.Context, principalID int64) (schema.AgentManifestV1, error) {
+	result, err := c.GetManifestAnswer(ctx, principalID)
+	return result.Manifest, err
+}
+
+// GetManifestAnswer is GetManifest with the whole answer, including the
+// suspended grants (issue #3150).
+func (c *Client) GetManifestAnswer(ctx context.Context, principalID int64) (schema.GetAgentManifestResponseV1, error) {
 	endpoint := c.resolve("v1", "principals", strconv.FormatInt(principalID, 10), "manifest")
 	var result schema.GetAgentManifestResponseV1
 	if err := c.roundTrip(ctx, "get manifest", http.MethodGet, endpoint, nil, &result); err != nil {
-		return schema.AgentManifestV1{}, err
+		return schema.GetAgentManifestResponseV1{}, err
 	}
-	return result.Manifest, nil
+	return result, nil
 }
 
 // CreateSession opens a session for the caller's credential. A session that

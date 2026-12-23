@@ -43,7 +43,8 @@ func TestJoinChannelStanding(t *testing.T) {
 		{"member, public", alice.ID, pub.ID, nil},
 		{"member, private", alice.ID, priv.ID, ErrNotFound},
 		{"member, no such channel", alice.ID, 9999, ErrNotFound},
-		{"agent", bot.ID, pub.ID, ErrChannelNotJoinable},
+		// An agent without channels.join_public (issue #3152): no manifest.
+		{"agent", bot.ID, pub.ID, ErrAgentGrantMissing},
 		{"hidden human", hidden.ID, pub.ID, ErrChannelNotJoinable},
 		{"unknown principal", 9999, pub.ID, ErrChannelNotJoinable},
 	}

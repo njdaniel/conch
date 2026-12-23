@@ -1,0 +1,17 @@
+{
+  "revision": 3,
+  "limits": [
+    {
+      "limit": "member_link_allowance",
+      "value": 2
+    },
+    {
+      "limit": "channels_per_day",
+      "value": 0
+    },
+    {
+      "limit": "member_links_per_hour",
+      "clear": true
+    }
+  ]
+}

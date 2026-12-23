@@ -169,7 +169,9 @@ var principalReads = []principalRead{
 	{"store/avatars.go", "Store.AvatarHash", 1, readOwnOrInternal},
 	{"store/directory.go", "directoryKnowersTx", 1, readPredicate},
 	{"store/directory.go", "Store.DirectoryMembershipAudience", 2, readPredicate},
-	{"store/directory.go", "Store.ListDirectory", 1, readPredicate},
+	// Store.ListDirectory and Store.ListDirectoryForAgent (issue #3152)
+	// both read through it.
+	{"store/directory.go", "listDirectoryTx", 1, readPredicate},
 	{"store/directory.go", "mayKnowTx", 1, readPredicate},
 	{"store/disable.go", "liveOperatorCredentialsTx", 2, readOwnOrInternal},
 	{"store/disable.go", "principalState", 1, readOperatorOrMaker},
@@ -208,7 +210,14 @@ var principalReads = []principalRead{
 	// #2307: the deciders named when a manifest write is refused, shown only
 	// to the writer of a manifest (an operator, or the host).
 	{"store/manifests.go", "decidersHoldManageMembersTx", 1, readOperatorOrMaker},
-	{"store/manifests.go", "Store.PutAgentManifestRevoking", 1, readOwnOrInternal},
+	// The kind of the agent a manifest is written for (moved here from
+	// PutAgentManifestRevoking by issue #3151, which runs it for the write
+	// and again for a scope request's own transaction).
+	{"store/manifests.go", "prepareManifestWriteTx", 1, readOwnOrInternal},
+	// The FROM clause of every agent scope request read (issue #3151): the
+	// agent's and the writer's names, shown to the writer of their own
+	// requests, or to a holder of manage_members reading all.
+	{"store/agent_scope_requests.go", "agentScopeRequestFromSQL", 1, readOperatorOrMaker},
 	// #2925: the kind of the agent a bot profile is written for, behind
 	// manage_members, as the manifest's.
 	{"store/bot_profiles.go", "Store.PutBotProfile", 1, readOperatorOrMaker},
@@ -233,11 +242,32 @@ var principalReads = []principalRead{
 	// sets it; the member reads their own notice, which carries only that
 	// name, and no list of principals.
 	{"store/account_notices.go", "noticePasswordSetByLinkTx", 1, readOwnOrInternal},
+	// #3158: the names a standing join notice carries (who added, who was
+	// added, the issuer of the credential used), written into notices for
+	// the channel's managers or, with none, the owners: each already sees
+	// the channel and the write that names them. The recipients query
+	// returns ids for the write and is served to nobody. The writer is
+	// writeStandingNoticeOnTx (behind writeStandingNoticeTx), shared by adds,
+	// landings (#3208) and self-joins on standing (#3220).
+	{"store/account_notices.go", "writeStandingNoticeOnTx", 1, readGated},
+	{"store/account_notices.go", "standingNoticeRecipientsTx", 2, readOwnOrInternal},
 	{"store/passwords.go", "loginCandidate", 1, readOwnOrInternal},
 	// #1361: migration 44 asks only whether any principal exists.
 	{"store/camera_default.go", "pinCameraOff", 1, readOwnOrInternal},
 	// #2674: migration 69 likewise asks only whether any principal exists.
 	{"store/setup_choice_migration.go", "freezePermissions", 1, readOwnOrInternal},
+	// #3147: whether a membership's actor is an ordinary manager of the
+	// channel, for the via a write records; and migration 80's backfill,
+	// which reads each principal's creation time and invite. Neither is
+	// served to anyone: via is shown only through the member list's gate.
+	{"store/membership_via.go", "ordinaryManagerTx", 1, readOwnOrInternal},
+	{"store/membership_via.go", "backfillMembershipVia", 1, readOwnOrInternal},
+	// #3157: the lifetime channel cap's migration likewise asks only
+	// whether any principal exists.
+	{"store/channel_cap_migration.go", "recordChannelCapNoCap", 1, readOwnOrInternal},
+	// #3159: the member profile's labelling likewise asks only whether any
+	// principal exists.
+	{"store/profile_migration.go", "labelMemberProfile", 1, readOwnOrInternal},
 	{"store/passwords.go", "Store.PasswordSubject", 1, readOwnOrInternal},
 	{"store/passwords.go", "bumpAuthGenerationTx", 1, readOwnOrInternal},
 	{"store/passwords.go", "callerCredentialTx", 1, readOwnOrInternal},
@@ -260,6 +290,24 @@ var principalReads = []principalRead{
 	{"store/restore.go", "Store.InvalidateRestored", 1, readOwnOrInternal},
 	{"store/roles.go", "Store.BootstrapOperatorWith", 1, readOwnOrInternal},
 	{"store/roles.go", "reportPromotedOwners", 1, readOperatorOrMaker},
+	// #3148: agent sponsors. Eligibility and the owner fallback decide a
+	// sponsor and serve no row; the backfill is the migration's; the pause
+	// lists a lost sponsor's agents and the owners to tell, from the
+	// owner-only and operator routes that change a principal.
+	{"store/sponsors.go", "sponsorEligibleTx", 1, readOwnOrInternal},
+	{"store/sponsors.go", "lowestEligibleOwnerTx", 1, readOwnOrInternal},
+	{"store/sponsors.go", "agentSponsorEligibleTx", 1, readOwnOrInternal},
+	{"store/sponsors.go", "backfillAgentSponsors", 1, readOwnOrInternal},
+	{"store/sponsors.go", "pauseAgentsOfLostSponsorTx", 2, readOperatorOrMaker},
+	{"store/sponsors.go", "agentMayActTx", 1, readOwnOrInternal},
+	// #3150: the grant ceiling. The agent's sponsor and whether it is an
+	// eligible owner, for the at-use and at-write checks; the agent's name
+	// on the notice to the owners and the sponsor, who may each read it,
+	// never served to the change's actor; and the upgrade's moves, written
+	// by the migration.
+	{"store/sponsor_ceiling.go", "agentCeilingSponsorTx", 2, readOwnOrInternal},
+	{"store/sponsor_ceiling.go", "reconcileAgentCeilingTx", 2, readOwnOrInternal},
+	{"store/sponsor_ceiling.go", "reassignOverCeilingAgents", 2, readOwnOrInternal},
 	{"store/runs.go", "principalUsableInChannelTx", 1, readGated},
 	{"store/sessions.go", "Store.CreateSession", 1, readOwnOrInternal},
 	{"store/sessions.go", "Store.ListChannelSessions", 1, readGated},
@@ -278,7 +326,7 @@ var principalReads = []principalRead{
 
 // predicateNames are the identifiers a readPredicate function must use.
 var predicateNames = map[string][]string{
-	"Store.ListDirectory":               {"knownPrincipalsSQL"},
+	"listDirectoryTx":                   {"knownPrincipalsSQL"},
 	"avatarVisibleTx":                   {"knownPrincipalsSQL", "authoredReadableSQL"},
 	"mayKnowTx":                         {"knownPrincipalsSQL"},
 	"directoryKnowersTx":                {"knowsCond"},

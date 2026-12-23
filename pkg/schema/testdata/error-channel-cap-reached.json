@@ -1,0 +1,4 @@
+{
+  "code": "channel_cap_reached",
+  "message": "you have created 10 channels, archived ones included, and this server allows each member at most 10"
+}
