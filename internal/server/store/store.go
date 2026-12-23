@@ -1626,6 +1626,11 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// is a server_settings row, absent until an owner names one. The
 	// statements are in agent_scope_requests.go.
 	{name: "agent_scope_requests", stmts: agentScopeRequestsMigration},
+	// 89: the member-like agent grants (Permissions V2 B5h, issue #3152, ADR-010
+	// amendment of 2026-12-19 item 7): agent_owned_channels, which agent
+	// created each channel an agent created. No row is written: no agent
+	// created one before. The statements are in agent_member_grants.go.
+	{name: "agent_owned_channels", stmts: agentOwnedChannelsMigration},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

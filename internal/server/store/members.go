@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
@@ -62,6 +63,13 @@ func (notAddableError) Is(target error) bool { return target == ErrPrincipalNotF
 // an operator, owner, agent, or member holding can_decide (issue #789, ADR-010
 // §3.2). Mapped to 403 forbidden by the server.
 var ErrManagerRefused = errors.New("store: channel manager action not permitted")
+
+// ErrOperatorJoinNeedsConfirmation is returned when, on a server whose
+// stored member profile is Private, a write would add its own actor to a
+// private channel on operator standing and the caller did not confirm it
+// (Permissions V2 B6e, issue #3160; operatorJoinConfirmationTx). Nothing is
+// written. Mapped to 409 operator_join_needs_confirmation by the server.
+var ErrOperatorJoinNeedsConfirmation = errors.New("store: joining a private channel by operator standing needs confirmation on this server")
 
 // ErrOwnerProtected is returned when a non-owner operator attempts to remove
 // an owner from a channel or change an owner's can_decide (issue #789, ADR-010
@@ -258,16 +266,94 @@ func channelsCreatedTx(ctx context.Context, tx execer, actor string) (int64, err
 	return n, nil
 }
 
+// sharedChannelBudgetTx is the creators whose channels count against
+// callerID's lifetime cap besides its own (issue #3152): a sponsor and the
+// agents it sponsors share one budget, so an agent never creates more than
+// its sponsor could. For an agent, that is its sponsor and the sponsor's
+// agents, when the sponsor is itself capped (it does not hold
+// manage_channels; an uncapped sponsor leaves its agent its own cap only).
+// For a person, that is the person and the agents they sponsor. Nil when
+// there is no one to share with.
+func sharedChannelBudgetTx(ctx context.Context, tx execer, callerID int64) ([]string, error) {
+	sponsorID := callerID
+	agent, err := principalIsAgentTx(ctx, tx, callerID)
+	if err != nil {
+		return nil, err
+	}
+	if agent {
+		sp, err := agentCeilingSponsorTx(ctx, tx, callerID)
+		if err != nil || !sp.found {
+			return nil, err
+		}
+		p, err := principalByIDTx(ctx, tx, sp.id)
+		if err != nil {
+			return nil, err
+		}
+		manager, err := principalPermittedTx(ctx, tx, p, schema.PermManageChannels)
+		if err != nil || manager {
+			return nil, err
+		}
+		sponsorID = sp.id
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT agent_id FROM agent_sponsors WHERE sponsor_id = ? ORDER BY agent_id", sponsorID)
+	if err != nil {
+		return nil, fmt.Errorf("store: list the agents of %d: %w", sponsorID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []string{principalActor(sponsorID)}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("store: list the agents of %d: %w", sponsorID, err)
+		}
+		out = append(out, principalActor(id))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list the agents of %d: %w", sponsorID, err)
+	}
+	if len(out) == 1 && !agent {
+		return nil, nil
+	}
+	return out, nil
+}
+
+// channelsCreatedByTx is channelsCreatedTx for several creators together.
+func channelsCreatedByTx(ctx context.Context, tx execer, actors []string) (int64, error) {
+	args := make([]any, 0, len(actors)+1)
+	args = append(args, AuditChannelCreated)
+	for _, a := range actors {
+		args = append(args, a)
+	}
+	var n int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM audit_events WHERE action = ? AND actor IN (?`+strings.Repeat(",?", len(actors)-1)+`)`, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: count channels created by %d creators: %w", len(actors), err)
+	}
+	return n, nil
+}
+
 // channelCapTx is the lifetime cap on a capped creator (issue #3157): nil
 // under it, *ChannelCapError at it. No cap (channelsPerMemberTx unset)
-// lets every creation through; an unreadable one refuses it.
-func (s *Store) channelCapTx(ctx context.Context, tx execer, actor string) error {
+// lets every creation through; an unreadable one refuses it. The cap holds
+// for callerID's own creations and, since issue #3152, for those of the
+// sponsor and agents it shares a budget with (sharedChannelBudgetTx).
+func (s *Store) channelCapTx(ctx context.Context, tx execer, callerID int64) error {
 	limit, err := s.channelsPerMemberTx(ctx, tx)
 	if err != nil || !limit.Set {
 		return err
 	}
-	n, err := channelsCreatedTx(ctx, tx, actor)
+	n, err := channelsCreatedTx(ctx, tx, principalActor(callerID))
 	if err != nil {
+		return err
+	}
+	if n >= limit.N {
+		return &ChannelCapError{Cap: limit.N, Count: n}
+	}
+	shared, err := sharedChannelBudgetTx(ctx, tx, callerID)
+	if err != nil || len(shared) == 0 {
+		return err
+	}
+	if n, err = channelsCreatedByTx(ctx, tx, shared); err != nil {
 		return err
 	}
 	if n >= limit.N {
@@ -322,6 +408,15 @@ func channelCreatePermission(v schema.ChannelVisibility) schema.Permission {
 // audited channel_created with the creator as actor, the bounded ones marked
 // limited=1; and makes the creator its only member and its manager. A
 // collision is recorded by RecordChannelCreateRefused, after this rolls back.
+//
+// An agent creator (channels.create_owned, issue #3152) is held to the same
+// steps with its own standing (agentCreateStandingTx: the capability within
+// its sponsor's ceiling, the member cell, the sponsor's permission) and is
+// always capped, so its creations count against channels_per_member and
+// channels_per_day as a member's do. It is the channel's only member but not
+// its manager: its row has can_decide and manages off, the channel is
+// recorded as its own (agent_owned_channels), and channel_created carries
+// agent_owned=1.
 func (s *Store) CreateChannelV1(ctx context.Context, req ChannelCreate, now time.Time) (Channel, error) {
 	now = now.Truncate(time.Millisecond)
 	actor := principalActor(req.CallerID)
@@ -335,7 +430,7 @@ func (s *Store) CreateChannelV1(ctx context.Context, req ChannelCreate, now time
 		if capped {
 			// The lifetime cap first: waiting does not cure it, so it is
 			// answered before a daily bound that would only say "later".
-			if err := s.channelCapTx(ctx, tx, actor); err != nil {
+			if err := s.channelCapTx(ctx, tx, req.CallerID); err != nil {
 				return err
 			}
 			caps, err := s.channelCreateCapsTx(ctx, tx, req)
@@ -354,10 +449,20 @@ func (s *Store) CreateChannelV1(ctx context.Context, req ChannelCreate, now time
 		if _, err := tx.ExecContext(ctx, "UPDATE channels SET visibility = ? WHERE id = ?", string(req.Visibility), id); err != nil {
 			return fmt.Errorf("store: create channel %d: set visibility: %w", id, err)
 		}
-		ch = Channel{ID: id, Name: req.Name, CreatedAt: now, Visibility: req.Visibility, Manages: true, Posting: schema.ChannelPostingEveryone}
+		agent, err := principalIsAgentTx(ctx, tx, req.CallerID)
+		if err != nil {
+			return err
+		}
+		if agent {
+			detail += " agent_owned=1"
+		}
+		ch = Channel{ID: id, Name: req.Name, CreatedAt: now, Visibility: req.Visibility, Manages: !agent, Posting: schema.ChannelPostingEveryone}
 		if err := appendAuditEventTx(ctx, tx, actor, AuditChannelCreated, channelSubject(id),
 			fmt.Sprintf("name=%q visibility=%s", req.Name, req.Visibility)+detail, now); err != nil {
 			return err
+		}
+		if agent {
+			return addAgentChannelCreatorTx(ctx, tx, actor, id, req.CallerID, now)
 		}
 		return addChannelCreatorTx(ctx, tx, actor, id, req.CallerID, true, now)
 	})
@@ -408,8 +513,15 @@ func (s *Store) recordChannelCreateRefused(ctx context.Context, req ChannelCreat
 
 // channelCreatorStandingTx decides, under the write lock, whether callerID
 // may create a channel of visibility v, and whether the daily bound applies
-// to it (it does not hold manage_channels).
+// to it (it does not hold manage_channels). An agent is decided by
+// agentCreateStandingTx (issue #3152) and is always capped.
 func channelCreatorStandingTx(ctx context.Context, tx execer, callerID int64, v schema.ChannelVisibility) (capped bool, err error) {
+	switch agent, err := principalIsAgentTx(ctx, tx, callerID); {
+	case err != nil:
+		return false, err
+	case agent:
+		return true, agentCreateStandingTx(ctx, tx, callerID, v)
+	}
 	member, err := isMemberTx(ctx, tx, callerID)
 	if err != nil {
 		return false, err
@@ -579,7 +691,7 @@ func checkManageTarget(target Principal) error {
 // and writes nothing, including no audit event. It returns ErrNotFound for an
 // unknown channel and ErrPrincipalNotFound for an unknown principal.
 func (s *Store) AddChannelMember(ctx context.Context, actor string, channelID, principalID, addedBy int64) (added bool, err error) {
-	return s.putChannelMember(ctx, actor, 0, channelID, principalID, addedBy, nil, nil)
+	return s.putChannelMember(ctx, actor, 0, channelID, principalID, addedBy, nil, nil, false)
 }
 
 // PutChannelMember adds principalID to channelID or updates its membership
@@ -593,15 +705,29 @@ func (s *Store) AddChannelMember(ctx context.Context, actor string, channelID, p
 // (ErrManagerRefused otherwise), the target must satisfy the manager-add bound
 // (ErrNotAddable otherwise), and a new member is added with can_decide = 0 and
 // manages = 0.
+//
+// It never confirms an operator's own join (issue #3160): on a Private-profile
+// server, adding addedBy itself to a private channel on standing returns
+// ErrOperatorJoinNeedsConfirmation. PutChannelMemberConfirmed is the call
+// that carries the request's confirmation.
 func (s *Store) PutChannelMember(ctx context.Context, actor string, channelID, principalID, addedBy int64, canDecide *bool, manages ...*bool) (added bool, err error) {
 	var m *bool
 	if len(manages) > 0 {
 		m = manages[0]
 	}
-	return s.putChannelMember(ctx, actor, addedBy, channelID, principalID, addedBy, canDecide, m)
+	return s.putChannelMember(ctx, actor, addedBy, channelID, principalID, addedBy, canDecide, m, false)
 }
 
-func (s *Store) putChannelMember(ctx context.Context, actor string, actorID, channelID, principalID, addedBy int64, canDecide, manages *bool) (added bool, err error) {
+// PutChannelMemberConfirmed is PutChannelMember with the request's
+// confirm_operator_standing (issue #3160): confirmStanding true admits the
+// actor's own join of a private channel on standing on a Private-profile
+// server, which is then announced and audited like any membership written on
+// standing (issue #3158). Everywhere else it changes nothing.
+func (s *Store) PutChannelMemberConfirmed(ctx context.Context, actor string, channelID, principalID, addedBy int64, canDecide, manages *bool, confirmStanding bool) (added bool, err error) {
+	return s.putChannelMember(ctx, actor, addedBy, channelID, principalID, addedBy, canDecide, manages, confirmStanding)
+}
+
+func (s *Store) putChannelMember(ctx context.Context, actor string, actorID, channelID, principalID, addedBy int64, canDecide, manages *bool, confirmStanding bool) (added bool, err error) {
 	now := time.Now().Truncate(time.Millisecond)
 	put := func(tx execer) error {
 		standing, err := memberActorStandingTx(ctx, tx, channelID, actorID)
@@ -686,6 +812,13 @@ func (s *Store) putChannelMember(ctx context.Context, actor string, actorID, cha
 		// has the same provenance.
 		via, err := membershipViaTx(ctx, tx, pathAdd, channelID, actorID)
 		if err != nil {
+			return err
+		}
+		// An operator's own join on standing on a Private-profile server
+		// waits for its confirmation (issue #3160), before anything is
+		// written. The manager branch above needs no such check: a manager
+		// is in the channel already, so never joins it.
+		if err := operatorJoinConfirmationTx(ctx, tx, via, channelID, principalID, actorID, confirmStanding); err != nil {
 			return err
 		}
 		ordinary := via.Ordinary()
@@ -789,7 +922,7 @@ func principalIsAgentTx(ctx context.Context, tx execer, id int64) (bool, error) 
 // can_decide = 0 and manages = 0, whoever calls it (issue #789, ADR-010 §3.3).
 // It is AddChannelMemberIfAbsent by name, with no decide right.
 func (s *Store) AddChannelMemberByName(ctx context.Context, actor string, channelID, addedBy int64, name string) (ChannelMember, bool, error) {
-	return s.AddChannelMemberIfAbsent(ctx, actor, channelID, addedBy, MemberTarget{Name: name}, nil)
+	return s.AddChannelMemberIfAbsent(ctx, actor, channelID, addedBy, MemberTarget{Name: name}, nil, false)
 }
 
 // MemberTarget names the person an add is for: by Name or by ID, exactly one.
@@ -811,7 +944,12 @@ type MemberTarget struct {
 // take a decide right away. Any target that is unknown, hidden, disabled, an
 // agent, a guest, or (for a manager actor) one the manager may not add
 // returns ErrNotAddable, the same for a name and an id.
-func (s *Store) AddChannelMemberIfAbsent(ctx context.Context, actor string, channelID, addedBy int64, target MemberTarget, canDecide *bool) (ChannelMember, bool, error) {
+//
+// confirmStanding is the request's confirm_operator_standing (issue #3160):
+// on a Private-profile server, adding addedBy itself to a private channel on
+// standing without it returns ErrOperatorJoinNeedsConfirmation and writes
+// nothing. It changes nothing anywhere else.
+func (s *Store) AddChannelMemberIfAbsent(ctx context.Context, actor string, channelID, addedBy int64, target MemberTarget, canDecide *bool, confirmStanding bool) (ChannelMember, bool, error) {
 	now := time.Now().Truncate(time.Millisecond)
 	var member ChannelMember
 	var added bool
@@ -877,6 +1015,11 @@ func (s *Store) AddChannelMemberIfAbsent(ctx context.Context, actor string, chan
 		// added only by an ordinary manager of the channel (issue #3147).
 		via, err := membershipViaTx(ctx, tx, pathAdd, channelID, addedBy)
 		if err != nil {
+			return err
+		}
+		// An operator's own join on standing on a Private-profile server
+		// waits for its confirmation (issue #3160).
+		if err := operatorJoinConfirmationTx(ctx, tx, via, channelID, targetID, addedBy, confirmStanding); err != nil {
 			return err
 		}
 		res, err := tx.ExecContext(ctx,
@@ -1158,7 +1301,11 @@ func (s *Store) DecidingChannels(ctx context.Context, principalID int64) (map[in
 // manager checks target membership in channelID FIRST (returning removed=false,
 // nil for any non-member regardless of role or whether the principal exists),
 // and is refused (ErrManagerRefused) if the current member is an operator, an
-// owner, an agent, or holds can_decide = 1. The caller must close the
+// owner, an agent, or holds can_decide = 1. The one agent a manager may
+// remove is one that made its own membership by joining (issue #3152,
+// ADR-010 amendment item 7): its row's added_by is the agent itself and the
+// channel is not one the agent created. An agent a person added, or another
+// agent added, stays unremovable by a manager. The caller must close the
 // principal's live subscriptions after this returns.
 func (s *Store) RemoveChannelMember(ctx context.Context, actor string, channelID, principalID int64, actorID ...int64) (removed bool, err error) {
 	var callerID int64
@@ -1186,7 +1333,15 @@ func (s *Store) RemoveChannelMember(ctx context.Context, actor string, channelID
 			case err != nil:
 				return fmt.Errorf("store: check member %d of channel %d: %w", principalID, channelID, err)
 			}
-			if PrincipalKind(kind) != PrincipalHuman || Role(role) == RoleOperator || owner == 1 || canDecide == 1 {
+			selfJoinedAgent := false
+			if PrincipalKind(kind) == PrincipalAgent && canDecide == 0 {
+				made, owned, err := agentMadeMembershipTx(ctx, tx, channelID, principalID)
+				if err != nil {
+					return err
+				}
+				selfJoinedAgent = made && !owned
+			}
+			if !selfJoinedAgent && (PrincipalKind(kind) != PrincipalHuman || Role(role) == RoleOperator || owner == 1 || canDecide == 1) {
 				return ErrManagerRefused
 			}
 			removed, err = removeChannelMemberTx(ctx, tx, actor, channelID, principalID, now)

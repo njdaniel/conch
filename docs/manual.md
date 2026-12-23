@@ -89,6 +89,19 @@ announced. The web client shows the notice in Settings, and `conch notices`
 lists it. Nothing about the add itself changes: the new member's right to decide
 approvals and manage the channel is what it was before.
 
+On a server whose stored member profile is **Private**, an operator, owner or
+AI administrator who adds *themselves* to a private channel this way must
+confirm it first. Without the confirmation the add is refused with
+`409 operator_join_needs_confirmation` and nothing is written; sending it
+again with `"confirm_operator_standing": true` in the body of
+`PUT /v1/channels/{channel}/members/{id}` or `POST /v1/channels/{channel}/members`
+adds them, and the add is announced and audited as above. From the command
+line that is `conch admin member add --confirm <channel> <id>` (or
+`--name <name>`). The confirmation is keyed on the stored profile alone:
+Community, Workplace and custom servers never ask for it, and neither does an
+add of someone else, an add by the channel's own manager, a write on someone
+already in the channel, or a public channel.
+
 The member directory lists the community's members and agents. Owners can narrow
 what members see through `see_member_directory`. See
 [hiding members](deploy.md#hiding-members-from-each-other) for its limits.
@@ -873,6 +886,8 @@ Agents hold no permission unless an owner grants one, and only an owner can writ
 When a sponsor is disabled, hidden or demoted to member, each of their agents is **paused** in the same step: it is disabled as any disable does it (credentials revoked, sessions and sockets ended, out of voice, an AI administrator's grant cleared), audited `agent_paused_sponsor_lost`, and every enabled owner gets a notice to reassign or retire it. Removing only the owner mark leaves an operator, who still may sponsor, and pauses nothing. Re-enabling or re-promoting the sponsor restores nothing. An agent whose sponsor may not sponsor cannot be enabled by anyone (`409 sponsor_not_eligible`): an owner reassigns it first; and an agent paused this way is enabled only by an owner. Independently of the pause, every act of an agent checks its sponsor at that moment and is refused, audited `access_denied` with `reason=sponsor_ceiling`, if the sponsor may not sponsor now.
 
 **The grant ceiling.** An agent never holds more than its sponsor could do now. If the sponsor is an owner, anything goes. Otherwise each grant of the manifest needs the sponsor to hold it too: a grant in a channel needs the sponsor to be a member of that channel by an ordinary path (invited, joined it themselves, created it, or added by one of its own managers; an add an operator or owner made on their own standing does not count), and a permission granted to an AI administrator needs the sponsor to hold that permission. A grant the sponsor no longer covers is **suspended** on its own: the agent keeps everything else, the refusal is audited `access_denied` with `reason=sponsor_ceiling`, the change is audited `agent_grant_suspended`, and every owner and the sponsor get a notice. It works again, audited `agent_grant_restored`, as soon as the sponsor regains it (for example by joining the channel again), or is gone for good once someone writes a manifest without it. An owner or the sponsor sees what is suspended, and why, in `conch admin manifest get <id>` (`suspended channel:<id>/<permission>(<reason>)`), `conch admin ai-admin show` and the `suspended` field of `GET /v1/principals/{id}/manifest`; nobody else, the agent included, is shown it.
+
+**Member-like grants.** An agent can also be given three member-like capabilities, each within its sponsor's ceiling: `channels.create_owned` lets it make a public or private channel of its own (when the server lets members create that kind and the sponsor may too), where it reads and posts but does not manage or moderate, and add agents of the same sponsor to it; `channels.join_public` lets it list the channel directory as a member sees it, join a public channel and leave one it joined or made; `directory.read` lets it read the member directory as its sponsor sees it, without the operator fields. Without the capability each of these is `403 forbidden`; above the ceiling it is refused and audited `reason=sponsor_ceiling`, and it works again once the sponsor regains what it needs. An agent's channels count against its own channel limits and against its sponsor's: a sponsor and the agents they sponsor share one lifetime channel cap (unless the sponsor holds `manage_channels`, which has none). A same-sponsor agent that an agent added to its channel can be removed only by an operator. A channel manager can remove an agent that joined their channel itself.
 
 Who may write a manifest changed with the ceiling: only an owner or the agent's sponsor may **widen** it (add a capability, a channel, a channel permission or a permission, loosen or remove a rate limit, change the tier). Any other operator who holds `manage_members` may only narrow it, and is refused a widening with `403 forbidden`. A widening above the sponsor's ceiling is refused `409 delegation_exceeds_sponsor` for everyone, an owner included, naming the grant; a sponsor who is not an owner may grant only the channel capabilities (`messages.*`, `approvals.*`, `sessions.manage`, `runs.manage`, `files.upload`), never `admin.act`. On upgrade, an agent whose grants were already above its sponsor's ceiling is moved to the lowest-id owner (audited `agent_sponsor_reassigned` with `reason=upgrade_over_ceiling`, and the owners get one notice per agent); nothing is suspended by the upgrade.
 

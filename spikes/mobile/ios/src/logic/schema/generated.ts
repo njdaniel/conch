@@ -538,11 +538,13 @@ export const channelMembersV1 = object<ChannelMembersV1>({
 export interface PutChannelMemberRequestV1 {
   can_decide?: boolean;
   manages?: boolean;
+  confirm_operator_standing?: boolean;
 }
 
 export const putChannelMemberRequestV1 = object<PutChannelMemberRequestV1>({
   can_decide: optional(bool),
   manages: optional(bool),
+  confirm_operator_standing: optional(bool),
 });
 
 // schema.AddChannelMemberRequestV1
@@ -550,12 +552,14 @@ export interface AddChannelMemberRequestV1 {
   name?: string;
   id?: number;
   can_decide?: boolean;
+  confirm_operator_standing?: boolean;
 }
 
 export const addChannelMemberRequestV1 = object<AddChannelMemberRequestV1>({
   name: optional(str),
   id: optional(int),
   can_decide: optional(bool),
+  confirm_operator_standing: optional(bool),
 });
 
 // schema.ChannelBanV1
@@ -6844,7 +6848,10 @@ export type Capability =
   | 'sessions.manage'
   | 'runs.manage'
   | 'admin.act'
-  | 'files.upload';
+  | 'files.upload'
+  | 'channels.create_owned'
+  | 'channels.join_public'
+  | 'directory.read';
 
 export const capability = vocab<Capability>({
   'messages.read': true,
@@ -6856,6 +6863,9 @@ export const capability = vocab<Capability>({
   'runs.manage': true,
   'admin.act': true,
   'files.upload': true,
+  'channels.create_owned': true,
+  'channels.join_public': true,
+  'directory.read': true,
 });
 
 // schema.RateLimit

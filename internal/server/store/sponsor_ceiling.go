@@ -32,7 +32,16 @@ import (
 //     never suspended on its own, and nor are admin.act and the Admin block:
 //     an AI administrator's door does only what its in-ceiling Permissions
 //     let it. At write, a sponsor who is not an owner delegates only the
-//     channel-scoped capabilities (capabilityDelegable).
+//     channel-scoped capabilities and the member-like ones
+//     (capabilityDelegable).
+//   - a member-like capability (issue #3152, agent_member_grants.go): it
+//     acts without a channel grant, so it has a row of its own and is
+//     suspended on its own (capabilityWithinCeilingTx):
+//     channels.create_owned while the sponsor holds create_public_channels
+//     or create_private_channels, channels.join_public while the sponsor is
+//     eligible (a non-guest human who could self-join), directory.read
+//     while the sponsor holds see_member_directory. Each act asks again of
+//     the channel it names (ownedChannelWithinCeilingTx, agentJoinCeilingTx).
 //
 // Each kind has one function, so the multi-community mode extends them
 // rather than adding a second implementation (04 §6 rule 3).
@@ -106,13 +115,16 @@ func (e *DelegationExceedsSponsorError) Element() string {
 }
 
 // sponsorDelegableCapabilities is what a sponsor who is not an owner may
-// delegate (ADR-010 amendment item 3): the channel-scoped capabilities. A
+// delegate (ADR-010 amendment item 3): the channel-scoped capabilities and
+// the three member-like capabilities of item 7 (issue #3152), each of which
+// is also held to its own ceiling row (capabilityWithinCeilingTx). A
 // capability added later is not delegable until this list names it, and
 // admin.act never is.
 var sponsorDelegableCapabilities = []schema.Capability{
 	schema.CapabilityMessagesRead, schema.CapabilityMessagesPost,
 	schema.CapabilityApprovalsRequest, schema.CapabilityApprovalsAwait, schema.CapabilityApprovalsCheck,
 	schema.CapabilitySessionsManage, schema.CapabilityRunsManage, schema.CapabilityFilesUpload,
+	schema.CapabilityChannelsCreateOwned, schema.CapabilityChannelsJoinPublic, schema.CapabilityDirectoryRead,
 }
 
 // ceilingSponsor is the sponsor an agent's grants are held to, read inside
@@ -222,17 +234,80 @@ func permissionWithinCeilingTx(ctx context.Context, tx execer, sp ceilingSponsor
 
 // capabilityDelegable is the capability row of the ceiling for a write by a
 // sponsor who is not an owner: c is one of sponsorDelegableCapabilities. At
-// use a capability is never suspended on its own: it is within the ceiling
-// while it has an in-ceiling channel grant to apply to, and one with none
-// does nothing, so the channel grant's suspension is what refuses it. The
-// member-like capabilities of #3152 get their rows here.
+// use a channel-scoped capability is never suspended on its own: it is
+// within the ceiling while it has an in-ceiling channel grant to apply to,
+// and one with none does nothing, so the channel grant's suspension is what
+// refuses it. The member-like capabilities of #3152 act without a channel
+// grant and have their own rows (capabilityWithinCeilingTx).
 func capabilityDelegable(c schema.Capability) bool {
 	return slices.Contains(sponsorDelegableCapabilities, c)
 }
 
+// capabilityWithinCeilingTx is the row of a member-like capability (issue
+// #3152, agent_member_grants.go): whether capability c is within sp's
+// ceiling now, and the reason when it is not. Any other capability answers
+// true: it is never suspended on its own (capabilityDelegable). A sponsor
+// that is missing or not eligible holds nothing (fail closed); an owner has
+// no ceiling.
+//
+//   - channels.create_owned: the sponsor holds create_public_channels or
+//     create_private_channels now (permittedTx). Each creation and each use
+//     of an owned channel asks the one its visibility needs
+//     (ownedChannelWithinCeilingTx).
+//   - channels.join_public: the sponsor is eligible, so a non-guest human
+//     who could self-join. Each join asks again of its channel
+//     (agentJoinCeilingTx).
+//   - directory.read: the sponsor holds see_member_directory now. The view
+//     itself is the sponsor's (ListDirectoryForAgent).
+func capabilityWithinCeilingTx(ctx context.Context, tx execer, sp ceilingSponsor, c schema.Capability) (bool, schema.SuspendedGrantReason, error) {
+	if !isMemberLike(c) || sp.unbounded() {
+		return true, "", nil
+	}
+	if !sp.found || !sp.eligible {
+		return false, schema.SuspendedGrantSponsorLacksPermission, nil
+	}
+	var perms []schema.Permission
+	switch c {
+	case schema.CapabilityChannelsCreateOwned:
+		perms = []schema.Permission{schema.PermCreatePublicChannels, schema.PermCreatePrivateChannels}
+	case schema.CapabilityChannelsJoinPublic:
+		return true, "", nil
+	case schema.CapabilityDirectoryRead:
+		perms = []schema.Permission{schema.PermSeeMemberDirectory}
+	default:
+		return false, schema.SuspendedGrantSponsorLacksPermission, nil
+	}
+	for _, p := range perms {
+		ok, err := permittedTx(ctx, tx, sp.id, p)
+		if err != nil {
+			return false, "", err
+		}
+		if ok {
+			return true, "", nil
+		}
+	}
+	return false, schema.SuspendedGrantSponsorLacksPermission, nil
+}
+
+// ownedChannelWithinCeilingTx is channels.create_owned's row for one
+// channel of visibility v, at its creation and at each use of the creator's
+// implicit grant: sp holds the permission creating such a channel needs
+// (create_public_channels or create_private_channels) now. An owner has no
+// ceiling; a missing or ineligible sponsor holds nothing.
+func ownedChannelWithinCeilingTx(ctx context.Context, tx execer, sp ceilingSponsor, v schema.ChannelVisibility) (bool, error) {
+	if sp.unbounded() {
+		return true, nil
+	}
+	if !sp.found || !sp.eligible {
+		return false, nil
+	}
+	return permittedTx(ctx, tx, sp.id, channelCreatePermission(v))
+}
+
 // suspendedGrantsTx lists the elements of manifest m, agentID's, that its
 // sponsor's ceiling suspends now, read inside tx: one entry per channel
-// permission and per catalog permission, in the manifest's order. An agent
+// permission, per catalog permission and per member-like capability, in the
+// manifest's order. An agent
 // whose sponsor is an owner, or is missing or not eligible, lists none: the
 // first has no ceiling, and the others are refused everything at use
 // (agentSponsorEligibleTx), which is reported as the pause, not as
@@ -264,6 +339,15 @@ func suspendedGrantsTx(ctx context.Context, tx execer, agentID int64, m schema.A
 		}
 		if !ok {
 			out = append(out, schema.SuspendedGrantV1{Permission: perm, Reason: reason})
+		}
+	}
+	for _, c := range m.Capabilities {
+		ok, reason, err := capabilityWithinCeilingTx(ctx, tx, sp, c)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			out = append(out, schema.SuspendedGrantV1{Capability: c, Reason: reason})
 		}
 	}
 	return out, nil
@@ -302,9 +386,11 @@ func withoutSuspended(m schema.AgentManifestV1, suspended []schema.SuspendedGran
 
 // AgentManifestForActCeiling is AgentManifestForAct that also returns the
 // grants the ceiling suspends now, read in the same snapshot; m is the
-// manifest with them removed. The server's gate uses the list to audit a
-// refusal of a suspended grant as sponsor_ceiling rather than as a grant the
-// manifest lacks.
+// manifest with them removed, and with the implicit read and post of each
+// channel the agent created and may use now added (withOwnedChannelGrantsTx,
+// issue #3152). The server's gate uses the list to audit a refusal of a
+// suspended grant as sponsor_ceiling rather than as a grant the manifest
+// lacks.
 func (s *Store) AgentManifestForActCeiling(ctx context.Context, principalID int64) (m schema.AgentManifestV1, suspended []schema.SuspendedGrantV1, sponsorEligible bool, err error) {
 	err = s.withReadTx(ctx, func(tx execer) error {
 		var rerr error
@@ -314,17 +400,31 @@ func (s *Store) AgentManifestForActCeiling(ctx context.Context, principalID int6
 		if sponsorEligible, rerr = agentSponsorEligibleTx(ctx, tx, principalID); rerr != nil || !sponsorEligible {
 			return rerr
 		}
-		suspended, rerr = suspendedGrantsTx(ctx, tx, principalID, m)
+		if suspended, rerr = suspendedGrantsTx(ctx, tx, principalID, m); rerr != nil {
+			return rerr
+		}
+		stored := m
+		if m, rerr = withOwnedChannelGrantsTx(ctx, tx, principalID, withoutSuspended(m, suspended)); rerr != nil {
+			return rerr
+		}
+		// The implicit grant of an owned channel the ceiling withholds is
+		// listed too (issue #3152), so the gate's refusal there is audited
+		// sponsor_ceiling as a suspended explicit grant's is. It is not one
+		// of suspendedGrantsTx's: the stored manifest never held it, so no
+		// suspension is recorded or noticed for it.
+		withheld, rerr := withheldOwnedChannelGrantsTx(ctx, tx, principalID, stored, m)
+		suspended = append(suspended, withheld...)
 		return rerr
 	})
 	if err != nil || !sponsorEligible {
 		return schema.AgentManifestV1{}, nil, false, err
 	}
-	return withoutSuspended(m, suspended), suspended, true, nil
+	return m, suspended, true, nil
 }
 
 // agentManifestWithinCeilingTx is AgentManifestForActCeiling inside tx: the
-// manifest agentID may use now, its suspended grants removed. An agent
+// manifest agentID may use now, its suspended grants removed and its owned
+// channels' implicit grant added. An agent
 // whose sponsor may not sponsor it now answers an empty manifest, which
 // allows nothing (fail closed). agentManifestTx's errors are returned as
 // they are.
@@ -341,7 +441,7 @@ func agentManifestWithinCeilingTx(ctx context.Context, tx execer, agentID int64)
 	if err != nil {
 		return schema.AgentManifestV1{}, err
 	}
-	return withoutSuspended(m, suspended), nil
+	return withOwnedChannelGrantsTx(ctx, tx, agentID, withoutSuspended(m, suspended))
 }
 
 // AgentSuspendedGrants lists the grants of agentID's stored manifest that
@@ -387,9 +487,21 @@ func (s *Store) IsAgentSponsor(ctx context.Context, agentID, principalID int64) 
 // agent may act now, and its grant in channelID is within its sponsor's
 // ceiling, read inside the write's own transaction (ErrAgentOverCeiling).
 // The ceiling of a channel write is the post row's: an ordinary membership
-// and the posting rule. A person passes. An agent with no sponsor row is
-// refused by the gate, as agentMayActTx says, and passes here.
+// and the posting rule; or, in a channel the agent created, its implicit
+// grant's (ownedChannelInCeilingTx, issue #3152). A person passes. An agent
+// with no sponsor row is refused by the gate, as agentMayActTx says, and
+// passes here. It is agentMayWriteInChannelTx for a write that needs post.
 func agentMayActInChannelTx(ctx context.Context, tx execer, principalID, channelID int64) error {
+	return agentMayWriteInChannelTx(ctx, tx, principalID, channelID, schema.ChannelPermissionPost)
+}
+
+// agentMayWriteInChannelTx is agentMayActInChannelTx for a write that needs
+// permission in channelID. The explicit grant's ceiling is the post row's
+// whatever the write, as agentMayActInChannelTx says; the implicit grant of
+// a channel the agent created passes only a write its read and post cover
+// (ownedChannelGrant, issue #3152): a net post, a whisper or an upload is
+// never one, and needs an explicit grant within the ceiling.
+func agentMayWriteInChannelTx(ctx context.Context, tx execer, principalID, channelID int64, permission schema.ChannelPermission) error {
 	if err := agentMayActTx(ctx, tx, principalID); err != nil {
 		return err
 	}
@@ -400,6 +512,11 @@ func agentMayActInChannelTx(ctx context.Context, tx execer, principalID, channel
 	ok, _, err := channelGrantWithinCeilingTx(ctx, tx, sp, channelID, schema.ChannelPermissionPost)
 	if err != nil {
 		return err
+	}
+	if !ok && slices.Contains(ownedChannelGrant, permission) {
+		if ok, err = ownedChannelInCeilingTx(ctx, tx, principalID, channelID); err != nil {
+			return err
+		}
 	}
 	if !ok {
 		return ErrAgentOverCeiling
@@ -472,8 +589,10 @@ func adminEqual(a, b schema.AgentAdminV1) bool {
 //     narrowing writes go on.
 //  2. What may be added: each element the write adds (one not in prev) must
 //     be within the sponsor's ceiling now, or the write is refused with a
-//     *DelegationExceedsSponsorError naming it, whoever writes. A sponsor who
-//     is not an owner may add only sponsorDelegableCapabilities. Elements
+//     *DelegationExceedsSponsorError naming it, whoever writes: a channel
+//     grant, a catalog permission and a member-like capability by their
+//     rows. A sponsor who is not an owner may add only
+//     sponsorDelegableCapabilities. Elements
 //     prev already holds are not asked again: a suspended one stays
 //     suspended until the sponsor regains it or a narrowing write drops it.
 //
@@ -506,10 +625,19 @@ func checkManifestCeilingTx(ctx context.Context, tx execer, actor string, agentI
 		was = *prev
 	}
 	for _, c := range req.Capabilities {
-		if was.Allows(c) || host || owner {
+		if was.Allows(c) {
 			continue
 		}
-		if !capabilityDelegable(c) {
+		if !host && !owner && !capabilityDelegable(c) {
+			return &DelegationExceedsSponsorError{Grant: schema.SuspendedGrantV1{Capability: c}}
+		}
+		// A member-like capability's own row, whoever writes (issue
+		// #3152), as a channel grant's is below.
+		ok, _, err := capabilityWithinCeilingTx(ctx, tx, sp, c)
+		if err != nil {
+			return err
+		}
+		if !ok {
 			return &DelegationExceedsSponsorError{Grant: schema.SuspendedGrantV1{Capability: c}}
 		}
 	}
@@ -685,8 +813,9 @@ func reconcileAgentCeilingTx(ctx context.Context, tx execer, actor string, agent
 }
 
 // manifestKeyOrder is the position of grant key k in m's order (channel
-// grants, then permissions), or past the end when m no longer lists it, so
-// restored grants are audited in the order suspended ones are.
+// grants, then permissions, then capabilities), or past the end when m no
+// longer lists it, so restored grants are audited in the order suspended
+// ones are.
 func manifestKeyOrder(m schema.AgentManifestV1, k string) int {
 	i := 0
 	for _, g := range m.Channels {
@@ -699,6 +828,12 @@ func manifestKeyOrder(m schema.AgentManifestV1, k string) int {
 	}
 	for _, p := range m.Permissions {
 		if suspensionKey(schema.SuspendedGrantV1{Permission: p}) == k {
+			return i
+		}
+		i++
+	}
+	for _, c := range m.Capabilities {
+		if suspensionKey(schema.SuspendedGrantV1{Capability: c}) == k {
 			return i
 		}
 		i++

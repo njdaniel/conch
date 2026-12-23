@@ -323,6 +323,11 @@ func (s *Server) permissionsWritten(ctx context.Context, changes []store.Permiss
 	if lostCamera(changes) {
 		s.endWithheldCameras(ctx)
 	}
+	// Any cell may move a sponsor's ceiling: the create cells end an agent's
+	// implicit grant in the channels it created (issue #3152), the posting
+	// and role cells its channel grants (issue #3150). Every sponsored
+	// agent's subscriptions are checked again, before the answer.
+	s.ceilingMoved(ctx, 0)
 	if turnedOff(changes, schema.PermissionRoleOperator, schema.PermActAsMembers) {
 		issued, err := s.store.IssuedToOthers(ctx, s.now())
 		if err != nil {

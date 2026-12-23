@@ -23,9 +23,13 @@ func TestChannelMemberGoldenFixtures(t *testing.T) {
 		{"channel-member-v1-avatar.json", func() any { return new(ChannelMemberV1) }},
 		{"put-channel-member-request-v1.json", func() any { return new(PutChannelMemberRequestV1) }},
 		{"put-channel-member-request-v1-manages.json", func() any { return new(PutChannelMemberRequestV1) }},
+		// The operator-join confirmation of a Private-profile server (issue #3160).
+		{"put-channel-member-request-v1-confirm.json", func() any { return new(PutChannelMemberRequestV1) }},
 		{"add-channel-member-request-v1.json", func() any { return new(AddChannelMemberRequestV1) }},
 		// By id, with a decide right for a new member (issue #1206).
 		{"add-channel-member-request-v1-id.json", func() any { return new(AddChannelMemberRequestV1) }},
+		// The caller's own add, with the operator-join confirmation (issue #3160).
+		{"add-channel-member-request-v1-confirm.json", func() any { return new(AddChannelMemberRequestV1) }},
 		{"list-channel-members-response-v1.json", func() any { return new(ListChannelMembersResponseV1) }},
 		{"list-channel-members-response-v1-empty.json", func() any { return new(ListChannelMembersResponseV1) }},
 	}

@@ -738,7 +738,17 @@ func buildMemberPath(rights bool) adminBuilder {
 		method, path := fillPath(e.pattern, in.target, p.PrincipalID)
 		var body []byte
 		if rights {
-			body, _ = json.Marshal(schema.PutChannelMemberRequestV1{CanDecide: p.CanDecide, Manages: p.Manages})
+			// A person's approval is the confirmation (issue #3160): a join
+			// on standing through set_channel_member_rights on a
+			// Private-profile server runs once approved, announced and
+			// audited like any add on standing. It is confirmed only when
+			// this caller's submit raises an approval (adminCaller.gated:
+			// an agent, never a human at the door, who is gated by nothing
+			// and so must confirm as on the REST route; the entry has no
+			// per-request gate, so no body is needed to decide it). A run
+			// that executes no approval confirms nothing.
+			body, _ = json.Marshal(schema.PutChannelMemberRequestV1{CanDecide: p.CanDecide, Manages: p.Manages,
+				ConfirmOperatorStanding: in.caller.gated(e, nil)})
 		}
 		stored, _ := json.Marshal(p)
 		return adminRequest{method: method, path: path, body: body}, adminTouches{channels: targetChannels(in), member: p.PrincipalID, params: stored}, nil

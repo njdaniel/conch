@@ -480,6 +480,74 @@ describe('add by exact name', () => {
   });
 });
 
+describe('joining a private channel on operator standing (issue #3160)', () => {
+  const needs = { ok: false, failure: 'invalid', code: 'operator_join_needs_confirmation', message: 'confirm' } as const;
+
+  it('opens a dialog on the 409, and confirm retries by name with the flag', async () => {
+    vi.mocked(api.addChannelMember).mockResolvedValueOnce(needs).mockResolvedValueOnce({ ok: true, value: memberList[0] as ChannelMemberV1 });
+    draw(props('operator'));
+    fireEvent.change(screen.getByLabelText('Exact name'), { target: { value: 'olivia' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add by name' }));
+    const dialog = await screen.findByRole('group', { name: /operator standing/ });
+    expect(dialog.textContent).toMatch(/managers will be told/);
+    expect(dialog.textContent).toMatch(/audited/);
+    expect(refreshMembers).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Join anyway' }));
+    await waitFor(() => {
+      expect(api.addChannelMember).toHaveBeenLastCalledWith('general', 'olivia', true);
+    });
+    await waitFor(() => {
+      expect(refreshMembers).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByRole('group', { name: /operator standing/ })).toBeNull();
+  });
+
+  it('confirms the name the question was raised for, even if the field was emptied, and closes', async () => {
+    vi.mocked(api.addChannelMember).mockResolvedValueOnce(needs).mockResolvedValueOnce({ ok: true, value: memberList[0] as ChannelMemberV1 });
+    draw(props('operator'));
+    const field = screen.getByLabelText<HTMLInputElement>('Exact name');
+    fireEvent.change(field, { target: { value: 'olivia' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add by name' }));
+    const dialog = await screen.findByRole('group', { name: /operator standing/ });
+    fireEvent.change(field, { target: { value: '' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Join anyway' }));
+    await waitFor(() => {
+      expect(api.addChannelMember).toHaveBeenLastCalledWith('general', 'olivia', true);
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('group', { name: /operator standing/ })).toBeNull();
+    });
+  });
+
+  it('cancel sends nothing more', async () => {
+    vi.mocked(api.addChannelMember).mockResolvedValue(needs);
+    draw(props('operator'));
+    fireEvent.change(screen.getByLabelText('Exact name'), { target: { value: 'olivia' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add by name' }));
+    const dialog = await screen.findByRole('group', { name: /operator standing/ });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('group', { name: /operator standing/ })).toBeNull();
+    expect(api.addChannelMember).toHaveBeenCalledTimes(1);
+    expect(refreshMembers).not.toHaveBeenCalled();
+  });
+
+  it('confirms a picker add with the flag in the PUT body', async () => {
+    const cara: ChannelMemberV1 = { principal_id: 6, created_at: at, name: 'cara', kind: 'human', can_decide: false };
+    vi.mocked(api.listMembers).mockResolvedValue({ ok: true, value: [cara] });
+    vi.mocked(api.putChannelMember).mockResolvedValueOnce(needs).mockResolvedValueOnce({ ok: true, value: null });
+    draw(props('operator'));
+    fireEvent.click(screen.getByRole('button', { name: 'Add from another channel' }));
+    const form = await screen.findByRole('form', { name: 'Add person from another channel' });
+    await within(form).findByRole('option', { name: 'cara' });
+    fireEvent.change(within(form).getByLabelText('Person from another channel'), { target: { value: '6' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'Add selected person' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Join anyway' }));
+    await waitFor(() => {
+      expect(api.putChannelMember).toHaveBeenLastCalledWith('general', 6, { confirm_operator_standing: true });
+    });
+  });
+});
+
 describe('the shared-channel picker', () => {
   it('reads only other channels, excludes current people, guests and agents, deduplicates and adds by id', async () => {
     const cara: ChannelMemberV1 = { principal_id: 6, created_at: at, name: 'cara', kind: 'human', can_decide: false };

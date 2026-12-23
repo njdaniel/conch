@@ -76,13 +76,29 @@ const createAttemptsPerDay = 30
 
 // handleCreateChannelV1 serves POST /v1/channels (issue #981, ADR-013
 // decision 2): a community member makes a public or private channel and is
-// its only member and its manager (O9). Agents and guests are refused before
-// the handler runs (the route policy refuseAgentsChannelCreate, membersOnly); the store decides membership
-// and the create permission again under its write lock. Every collision is
-// the one 409 channel_exists, recorded without the name and counted against
-// the caller's attempts.
+// its only member and its manager (O9). Guests are refused before the
+// handler runs (membersOnly); the store decides membership and the create
+// permission again under its write lock. Every collision is the one 409
+// channel_exists, recorded without the name and counted against the
+// caller's attempts.
+//
+// An agent creates on channels.create_owned (issue #3152): the manifest gate
+// first (agentMemberGrantAllowed, 403 forbidden without it, before the name
+// is looked at), then the store's own standing (its sponsor's ceiling, the
+// member cell) and the member's limits. It is the channel's only member and
+// not its manager, and the answer says manages=false.
+//
+// None of the admin door's catalog dispatches this route. The gate passes a
+// dispatched agent (ownAgentCall), but the store still decides any agent
+// caller by its member-like grant and its sponsor's ceiling, so adding the
+// route to the catalog would change what the door's action does: decide
+// that in the PR that adds it.
 func (s *Server) handleCreateChannelV1(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	// An agent's gate before the body is read (issue #3152).
+	if !s.agentMemberGrantAllowed(w, r, schema.CapabilityChannelsCreateOwned) {
+		return
+	}
 	var req schema.CreateChannelRequestV1
 	if err := decodeJSONBody(w, r, &req); err != nil {
 		var tooLarge *http.MaxBytesError
@@ -127,6 +143,9 @@ func (s *Server) handleCreateChannelV1(w http.ResponseWriter, r *http.Request) {
 			writeChannelCapError(w, capped)
 			return
 		}
+	}
+	if caller.Kind == store.PrincipalAgent && s.writeAgentMemberGrantRefusal(w, r, err, caller.ID, schema.CapabilityChannelsCreateOwned, 0) {
+		return
 	}
 	var limited *store.RenameLimitedError
 	var denied *store.ChannelCreatePermissionError
@@ -285,6 +304,14 @@ func (s *Server) handleChannelSettings(w http.ResponseWriter, r *http.Request) {
 		// now is, and its members' channel lists carry the new fields.
 		s.events.notifyChannel(id, eventRef{kind: eventChannel, id: id})
 		s.channelRenamedLists(ctx, id)
+	}
+	if res.Changed {
+		// The implicit grant of the agent that created the channel follows
+		// its sponsor's create permission for the visibility it has now
+		// (issue #3152): its subscriptions are checked again. Any change,
+		// not only a visibility request: marking a private channel default
+		// makes it public too (setDefaultChannelTx).
+		s.ownedChannelCeilingMoved(ctx, id)
 	}
 	resp := schema.ChannelSettingsResponseV1{Channel: channelFromStore(res.Channel), OpenSignupTurnedOff: res.OpenSignupTurnedOff}
 	// Marking a channel default while members cannot see the directory is

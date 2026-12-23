@@ -170,7 +170,7 @@ func TestMembershipViaByPath(t *testing.T) {
 			return f.cove, f.dave
 		}, schema.ChannelMembershipViaAdded, false},
 		{"ordinary manager adds by name", func(t *testing.T, f *viaFixture) (Channel, Principal) {
-			_, _, err := f.s.AddChannelMemberIfAbsent(f.ctx, principalActor(f.carol.ID), f.cove.ID, f.carol.ID, MemberTarget{Name: "dave"}, nil)
+			_, _, err := f.s.AddChannelMemberIfAbsent(f.ctx, principalActor(f.carol.ID), f.cove.ID, f.carol.ID, MemberTarget{Name: "dave"}, nil, false)
 			mustDo(t, err)
 			return f.cove, f.dave
 		}, schema.ChannelMembershipViaAdded, false},
@@ -187,14 +187,14 @@ func TestMembershipViaByPath(t *testing.T) {
 			return f.cove, f.dave
 		}, schema.ChannelMembershipViaOperatorStanding, false},
 		{"owner adds themselves by name on standing", func(t *testing.T, f *viaFixture) (Channel, Principal) {
-			_, _, err := f.s.AddChannelMemberIfAbsent(f.ctx, principalActor(f.owner.ID), f.cove.ID, f.owner.ID, MemberTarget{ID: f.owner.ID}, nil)
+			_, _, err := f.s.AddChannelMemberIfAbsent(f.ctx, principalActor(f.owner.ID), f.cove.ID, f.owner.ID, MemberTarget{ID: f.owner.ID}, nil, false)
 			mustDo(t, err)
 			return f.cove, f.owner
 		}, schema.ChannelMembershipViaOperatorStanding, false},
 		// A member-manager may not add an operator (ADR-010 §3.2), so the
 		// manager here is root, keep's creator.
 		{"the same operator added by a manager", func(t *testing.T, f *viaFixture) (Channel, Principal) {
-			_, _, err := f.s.AddChannelMemberIfAbsent(f.ctx, principalActor(f.owner.ID), f.keep.ID, f.owner.ID, MemberTarget{ID: f.op.ID}, nil)
+			_, _, err := f.s.AddChannelMemberIfAbsent(f.ctx, principalActor(f.owner.ID), f.keep.ID, f.owner.ID, MemberTarget{ID: f.op.ID}, nil, false)
 			mustDo(t, err)
 			return f.keep, f.op
 		}, schema.ChannelMembershipViaAdded, false},
@@ -517,6 +517,7 @@ func TestMembershipViaBackfill(t *testing.T) {
 	rewind, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
 	mustDo(t, err)
 	for _, stmt := range []string{
+		"DROP TABLE agent_owned_channels",                      // migration 89 (issue #3152), after this one
 		"DROP TABLE agent_scope_requests",                      // migration 88 (issue #3151), after this one
 		"DROP TABLE agent_grant_suspensions",                   // migration 87 (issue #3150), after this one
 		"DROP TABLE member_profile",                            // migration 86 (issue #3159), after this one

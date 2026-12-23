@@ -24,7 +24,8 @@ import (
 // (permissionsDocumentTx), to turn it into custom when an edit departs from
 // it (markProfileCustomTx), and to say what a choice replaced
 // (putProfileTx); the one behaviour keyed on it is the Private operator-join
-// confirmation of #3160. TestMemberProfileDecidesNothing and
+// confirmation of #3160 (operatorJoinConfirmationTx), which removes no right
+// and only asks for a confirmation. TestMemberProfileDecidesNothing and
 // TestMemberProfileReaders pin both.
 //
 // The table is a literal (memberProfilesB6), as B1's freeze is
@@ -223,6 +224,81 @@ func memberProfileTx(ctx context.Context, tx execer) (MemberProfileRecord, error
 		return MemberProfileRecord{}, fmt.Errorf("store: the stored member profile %q is not one this build knows", profile)
 	}
 	return r, nil
+}
+
+// operatorJoinConfirmationTx decides, in the write transaction and before
+// anything is written, whether a membership about to be written needs the
+// operator-join confirmation (Permissions V2 B6e, issue #3160; design 03
+// §3.7, §4.4; D-B6-5). via is the provenance membershipViaTx decided for the
+// write, memberID the principal to be added, actorID who adds them and
+// confirmed the request's confirm_operator_standing.
+//
+// It returns ErrOperatorJoinNeedsConfirmation exactly when the actor adds
+// itself (memberID == actorID, a principal, or memberID is the issuer of the
+// credential the actor acts with), the write is not ordinary (its
+// via is operator_standing: an owner, an operator holding manage_channels
+// or a granted agent who does not manage the channel by its rules), the
+// channel is not public, the member is not in the channel already (the
+// write would join no one), the stored member profile is Private, and the
+// request did not confirm. Every other write passes unchanged: another
+// profile, custom or no stored profile, an add of someone else, an ordinary
+// add, a public channel, no principal (authentication off, the host).
+//
+// It keys on the stored label alone (D-B6-5), never on the setup choice or
+// the cells: the confirmation is the Private profile's "confirm and notify".
+// It removes no right: the confirmed write is the same write, and it is
+// announced and audited as every membership on standing is
+// (noticeMembershipByStandingTx). An unreadable profile is an error, so the
+// add fails closed rather than going unconfirmed.
+func operatorJoinConfirmationTx(ctx context.Context, tx execer, via schema.ChannelMembershipVia, channelID, memberID, actorID int64, confirmed bool) error {
+	if confirmed || actorID == 0 || via.Ordinary() {
+		return nil
+	}
+	// A self-add is the actor's own, or one made for the issuer of the
+	// credential the actor acts with (act-as): the issuer's join through
+	// another's hands is still the issuer's join, so it is confirmed too.
+	if memberID != actorID {
+		issuer, foreign, err := foreignIssuerTx(ctx, tx, actorID)
+		if err != nil {
+			return err
+		}
+		// An issuer not on record (ErrActAsDecision: foreign, issuer 0)
+		// is no one, so the add is of someone else and needs no confirming.
+		if !foreign || issuer == 0 || issuer != memberID {
+			return nil
+		}
+	}
+	var visibility string
+	switch err := tx.QueryRowContext(ctx, "SELECT visibility FROM channels WHERE id = ?", channelID).Scan(&visibility); {
+	case errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("store: channel %d: %w", channelID, ErrNotFound)
+	case err != nil:
+		return fmt.Errorf("store: operator join confirmation: read channel %d: %w", channelID, err)
+	}
+	if visibility == string(schema.ChannelPublic) {
+		return nil
+	}
+	// The raw table, not liveMembers: this is the INSERT's own ON CONFLICT
+	// test, so "already a member" means exactly "the write would add no
+	// row". A banned row is never reached here, as refuseBannedTx has
+	// refused the add before.
+	var member bool
+	if err := tx.QueryRowContext(ctx,
+		"SELECT EXISTS (SELECT 1 FROM channel_members WHERE channel_id = ? AND principal_id = ?)",
+		channelID, memberID).Scan(&member); err != nil {
+		return fmt.Errorf("store: operator join confirmation: check member %d of channel %d: %w", memberID, channelID, err)
+	}
+	if member {
+		return nil
+	}
+	rec, err := memberProfileTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if rec.Profile != schema.ProfilePrivate {
+		return nil
+	}
+	return ErrOperatorJoinNeedsConfirmation
 }
 
 // MemberProfile reads the stored label, in one read transaction.
