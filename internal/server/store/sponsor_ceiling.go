@@ -544,9 +544,9 @@ func checkManifestCeilingTx(ctx context.Context, tx execer, actor string, agentI
 
 // agentGrantSuspensionsMigrationNumber is the schema version
 // agentGrantSuspensionsMigration produces.
-const agentGrantSuspensionsMigrationNumber = 86
+const agentGrantSuspensionsMigrationNumber = 87
 
-// agentGrantSuspensionsMigration is migration 86 (issue #3150): the record of
+// agentGrantSuspensionsMigration is migration 87 (issue #3150): the record of
 // each agent's grants that its sponsor's ceiling suspends, as the last
 // change saw them. It is what reconcileAgentCeilingTx diffs against to write
 // agent_grant_suspended and agent_grant_restored once each; nothing decides
@@ -774,7 +774,7 @@ func reconcileAgentsWhereTx(ctx context.Context, tx execer, actor, where string,
 	return nil
 }
 
-// reassignOverCeilingAgents is migration 86's Go step, decision D-B5-2 (ADR-010
+// reassignOverCeilingAgents is migration 87's Go step, decision D-B5-2 (ADR-010
 // amendment item 1; 03 §9 row B5, "an upgrade never silently changes who
 // can do what"). Each agent with any element above its backfilled sponsor's
 // ceiling is moved to the lowest-id eligible owner, whose ceiling is

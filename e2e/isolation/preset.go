@@ -30,8 +30,13 @@ import (
 //     she reads, carol is known through her link, the authors route names
 //     the departed author alone, and conch.directory_changed.v1 reaches
 //     only the viewers whose answer changed;
-//  5. applies preset group, after which link and channel creation work again,
-//     the directory widens and the signal arrives.
+//  5. applies preset group, which chooses the Community profile (Permissions
+//     V2 B6, issue #3159, D-B6-2), after which link and public channel
+//     creation work again, private channel creation stays refused (Community
+//     leaves it off), the directory widens and the signal arrives.
+//
+// The member profiles themselves, each with the matrix run under it, are
+// the profile phase (profiles.go).
 //
 // Both applications are signalled to the four sockets the phase holds open.
 
@@ -39,8 +44,9 @@ import (
 // real PUT /v1/permissions/setup (Permissions V2 B1b, issue #2675): the
 // personal preset, applied once, with every cell written. The choice must
 // still be pending here (the harness bootstraps with no terminal and no
-// --members), the answer must be the personal column, and a second choice
-// is refused 409 setup_already_chosen.
+// --members), the answer must be the personal column and the Private
+// profile (issue #3159), and a second choice is refused 409
+// setup_already_chosen.
 func (w *world) chooseRestricted() error {
 	var doc schema.PermissionsResponseV1
 	if err := w.op.call(http.MethodGet, "/v1/permissions", nil, &doc); err != nil {
@@ -54,8 +60,8 @@ func (w *world) chooseRestricted() error {
 		schema.PermissionsSetupRequestV1{Choice: schema.SetupChoiceRestricted, Revision: doc.Revision}, &out); err != nil {
 		return err
 	}
-	if out.SetupChoice != schema.SetupChoiceRestricted || out.Preset != schema.PresetPersonal {
-		return fmt.Errorf("the restricted choice answered setup_choice %q preset %q, want restricted and personal", out.SetupChoice, out.Preset)
+	if out.SetupChoice != schema.SetupChoiceRestricted || out.Preset != schema.PresetPersonal || out.Profile != schema.ProfilePrivate {
+		return fmt.Errorf("the restricted choice answered setup_choice %q preset %q profile %q, want restricted, personal and private", out.SetupChoice, out.Preset, out.Profile)
 	}
 	status, body, err := w.op.do(http.MethodPut, "/v1/permissions/setup",
 		schema.PermissionsSetupRequestV1{Choice: schema.SetupChoiceOpen, Revision: out.Revision})
@@ -68,7 +74,9 @@ func (w *world) chooseRestricted() error {
 	return nil
 }
 
-// applyPreset applies a preset as the owner, through the real PUT.
+// applyPreset applies a preset as the owner, through the real PUT. A preset
+// chooses its member profile (issue #3159): group Community, personal
+// Private.
 func (w *world) applyPreset(p schema.PermissionPreset) error {
 	var doc schema.PermissionsResponseV1
 	if err := w.op.call(http.MethodGet, "/v1/permissions", nil, &doc); err != nil {
@@ -192,7 +200,9 @@ func (w *world) presetPhase() (int, error) {
 		return rows, fmt.Errorf("the directory under personal: %w", err)
 	}
 
-	// 5. Group: the column is back, and what was refused works.
+	// 5. Group: it chooses Community (issue #3159), so links and public
+	// channels come back and private channels stay the owner's and the
+	// operators'.
 	if err := hw.signalStep("the owner applies group",
 		func() error { return w.applyPreset(schema.PresetGroup) },
 		hw.aliceF, hw.bobF, hw.zedF, hw.ownerF); err != nil {
@@ -202,12 +212,16 @@ func (w *world) presetPhase() (int, error) {
 	if err := wantCreated("a member's member link after group", status, body, err); err != nil {
 		return rows, err
 	}
-	status, body, err = createChannel(schema.ChannelPrivate, "back")
-	if err := wantCreated("a member creates a private channel after group", status, body, err); err != nil {
+	status, body, err = createChannel(schema.ChannelPublic, "back")
+	if err := wantCreated("a member creates a public channel after group", status, body, err); err != nil {
 		return rows, err
 	}
-	rows += 2
-	// Group is the defaults, and use_camera is on in them (#1361).
+	status, body, err = createChannel(schema.ChannelPrivate, "still-denied")
+	if err := refusedNaming("a member creates a private channel after group (Community)", status, body, err, schema.ErrorCodePermissionDenied, schema.PermCreatePrivateChannels); err != nil {
+		return rows, err
+	}
+	rows += 3
+	// Community keeps use_camera, as the defaults do (#1361).
 	if w.lk != nil {
 		if err := cameraNotRefused(m, room, "group"); err != nil {
 			return rows, err

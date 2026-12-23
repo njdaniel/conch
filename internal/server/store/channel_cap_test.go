@@ -299,12 +299,16 @@ func TestChannelCapMigration(t *testing.T) {
 				}
 			}
 		}
+		// The revision as it reads before the rewind (reading it after would
+		// need member_profile, which the rewind drops).
+		revBefore := f.s.mustRevision(t)
 		// Back to the schema before the migration: no stored limit and no
 		// record table, at its version.
 		for _, stmt := range []string{
 			`DELETE FROM permission_limits`,
-			// Migration 86 (issue #3150) is after this one too.
+			// Migration 87 (issue #3150) is after this one too.
 			`DROP TABLE agent_grant_suspensions`,
+			`DROP TABLE member_profile`, // migration 86 (issue #3159), after this one
 			// Migration 85 (issue #3158) is after this one: dropped, and applied again.
 			`ALTER TABLE account_notices DROP COLUMN issuer_name`,
 			`ALTER TABLE account_notices DROP COLUMN member_name`,
@@ -316,7 +320,6 @@ func TestChannelCapMigration(t *testing.T) {
 				t.Fatalf("%s: %v", stmt, err)
 			}
 		}
-		revBefore := f.s.mustRevision(t)
 		wantAudit := countRows(t, f.s, "audit_events")
 		if err := f.s.Close(); err != nil {
 			t.Fatal(err)

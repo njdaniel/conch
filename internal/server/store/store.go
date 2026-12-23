@@ -1605,7 +1605,13 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// membership written on standing before it was not announced. The
 	// statements are in account_notices.go.
 	{name: "standing_notice", stmts: standingNoticeMigration},
-	// 86: the agent grant ceiling (Permissions V2 B5f, issue #3150, ADR-010
+	// 86: the member profile (Permissions V2 B6, issue #3159, ADR-014
+	// amendment B6-C): the stored label, and the upgrade's one labelling of
+	// a database with history by its member cells. It writes no cell, no
+	// limit and no revision. The statements are in profiles.go, the step in
+	// profile_migration.go.
+	{name: "member_profile", stmts: memberProfileStatements, step: labelMemberProfile},
+	// 87: the agent grant ceiling (Permissions V2 B5f, issue #3150, ADR-010
 	// amendment of 2026-12-19 item 2): agent_grant_suspensions, the record
 	// the on-change audit rows and notices are diffed against, and the Go
 	// step of decision D-B5-2, which moves each agent already over its

@@ -100,6 +100,21 @@ const (
 	// other than the actor. The audit log records the same add under
 	// AuditActionChannelJoinedByOperatorStanding. Additive.
 	AccountNoticeKindOperatorJoinedByStanding AccountNoticeKind = "operator_joined_by_standing"
+
+	// AccountNoticeKindOperatorGrantedManagesByStanding (Permissions V2 B6c
+	// follow-up, issue #3208; ADR-014 amendment of 2026-12-19, B6-G) tells a
+	// manager of a private channel that an existing member of it was made a
+	// manager on operator standing (manage_channels), not by the channel's
+	// own manager. ByName is whoever made the grant, MemberName the member
+	// made a manager, ChannelName the channel, and IssuerName, when present,
+	// the principal who issued the credential the grant was made with (an
+	// act-as credential). It goes to the same recipients as
+	// AccountNoticeKindOperatorJoinedByStanding: every enabled manager of the
+	// channel other than the actor and the member granted, or, with none,
+	// every enabled owner other than the actor. The audit log records the
+	// grant under AuditActionChannelManagesGrantedByOperatorStanding.
+	// Additive.
+	AccountNoticeKindOperatorGrantedManagesByStanding AccountNoticeKind = "operator_granted_manages_by_standing"
 )
 
 // AuditActionChannelJoinedByOperatorStanding (issue #3158) records a
@@ -111,12 +126,22 @@ const (
 // principal issued (0 when that issuer is not on record).
 const AuditActionChannelJoinedByOperatorStanding = "channel_joined_by_operator_standing"
 
+// AuditActionChannelManagesGrantedByOperatorStanding (issue #3208) records a
+// manager grant on an existing member of a private channel made on operator
+// standing, beside the grant's own member_manage_granted row: actor the
+// principal who made the grant, subject the channel (channel:<id>), detail
+// "principal=<granted id> standing=operator_standing", then " issuer=<id>"
+// when the grant was made with a credential another principal issued (0
+// when that issuer is not on record).
+const AuditActionChannelManagesGrantedByOperatorStanding = "channel_manages_granted_by_operator_standing"
+
 // Valid reports whether k is a recognized kind.
 func (k AccountNoticeKind) Valid() bool {
 	switch k {
 	case AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested, AccountNoticeKindPasswordResetWithRecoveryCode,
 		AccountNoticeKindAgentPausedSponsorLost, AccountNoticeKindAgentGrantsOverCeiling, AccountNoticeKindAgentSponsorReassigned,
-		AccountNoticeKindTwoFactorRemoved, AccountNoticeKindTwoFactorEnrolled, AccountNoticeKindOperatorJoinedByStanding:
+		AccountNoticeKindTwoFactorRemoved, AccountNoticeKindTwoFactorEnrolled, AccountNoticeKindOperatorJoinedByStanding,
+		AccountNoticeKindOperatorGrantedManagesByStanding:
 		return true
 	default:
 		return false
@@ -137,11 +162,11 @@ func (k AccountNoticeKind) aboutAgent() bool {
 }
 
 // aboutChannel reports whether k is a notice about a channel's membership,
-// the kinds that may name a channel, the person added and a credential's
-// issuer (ChannelName, MemberName, IssuerName). It lists them, so a kind
-// added later names no channel until it is listed here.
+// the kinds that may name a channel, the member added or granted and a
+// credential's issuer (ChannelName, MemberName, IssuerName). It lists them,
+// so a kind added later names no channel until it is listed here.
 func (k AccountNoticeKind) aboutChannel() bool {
-	return k == AccountNoticeKindOperatorJoinedByStanding
+	return k == AccountNoticeKindOperatorJoinedByStanding || k == AccountNoticeKindOperatorGrantedManagesByStanding
 }
 
 // AccountNoticeV1 is one notice of the caller's own. ID is what
@@ -173,10 +198,11 @@ type AccountNoticeV1 struct {
 	DeviceName string            `json:"device_name,omitempty"`
 	AgentName  string            `json:"agent_name,omitempty"`
 	// ChannelName, MemberName and IssuerName are carried by the channel
-	// membership notice (AccountNoticeKindOperatorJoinedByStanding) alone,
-	// each the name it had when the notice was written: the channel, the
-	// person added, and the issuer of an act-as credential the add was made
-	// with (absent for a credential of the actor's own). The notice goes
+	// membership notices (AccountNoticeKindOperatorJoinedByStanding and
+	// AccountNoticeKindOperatorGrantedManagesByStanding) alone, each the
+	// name it had when the notice was written: the channel, the person added
+	// or made a manager, and the issuer of an act-as credential the write
+	// was made with (absent for a credential of the actor's own). The notice goes
 	// only to the channel's managers, or to the owners, each of whom can
 	// already see the channel and its members. Optional on the wire.
 	// Additive (issue #3158).

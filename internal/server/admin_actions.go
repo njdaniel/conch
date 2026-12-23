@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
@@ -241,7 +243,7 @@ var adminCatalog = []adminCatalogEntry{
 	{action: schema.AdminActionGetJoinSettings, pattern: "GET /v1/join/settings", permission: pSettings, gate: direct, build: noBody},
 	{action: schema.AdminActionSetJoinSettings, pattern: "PUT /v1/join/settings", permission: pSettings, gate: approval, build: buildJoinSettings},
 	{action: schema.AdminActionGetPermissions, pattern: "GET /v1/permissions", permission: pSettings, gate: direct, build: noBody},
-	{action: schema.AdminActionSetPermissions, pattern: "PUT /v1/permissions", permission: pSettings, gate: approval, build: passBody("")},
+	{action: schema.AdminActionSetPermissions, pattern: "PUT /v1/permissions", permission: pSettings, gate: approval, build: buildSetPermissions},
 
 	{action: schema.AdminActionListReports, pattern: "GET /v1/reports", permission: pMembers, gate: direct, build: queryParams("limit")},
 	{action: schema.AdminActionGetReport, pattern: "GET /v1/reports/{id}", permission: pMembers, gate: direct, target: tReport, build: noBody},
@@ -329,11 +331,17 @@ func fillPath(pattern string, target *schema.AdminTargetV1, secondaryID int64) (
 	}
 }
 
-// canonicalJSON re-encodes a JSON value: keys sorted, duplicates collapsed to
-// the last (as the route's decoder takes them), numbers kept as written. What
-// the decider is shown, what is stored and what runs are these same bytes
-// (security review of #1339).
+// canonicalJSON re-encodes a JSON value: keys sorted, exact duplicates
+// collapsed to the last (as the route's decoder takes them), numbers kept as
+// written. What the decider is shown, what is stored and what runs are these
+// same bytes (security review of #1339). Two different keys of one object
+// that are one key under case folding, at any depth, are refused (issue
+// #3201): the route's decoder would read them as one field, the last
+// winning, while the decider was shown both.
 func canonicalJSON(raw json.RawMessage) (json.RawMessage, error) {
+	if a, b, ok := paramKeyCollision(raw); ok {
+		return nil, fmt.Errorf("keys %q and %q differ only in case", a, b)
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var v any
@@ -344,6 +352,100 @@ func canonicalJSON(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, errors.New("trailing data")
 	}
 	return json.Marshal(v)
+}
+
+// paramKeyCollision reports the first two different keys of one object in
+// raw, at any depth, that are equal under the case folding encoding/json
+// uses to match a struct field (bytes.EqualFold, so "Value" and "value", or
+// "kind" and "\u212aind" with the Kelvin sign). The route's decoder would
+// take them as one field, the last in the document winning, so a decider
+// shown both could not tell which applies (issue #3201). Exact duplicates are
+// not a collision: canonicalJSON collapses them before the decider sees the
+// body. raw that is not one JSON value reports none: the builder refuses it,
+// as it always has.
+//
+// It reads tokens with an explicit stack, not recursion, so a deeply nested
+// body costs memory in proportion to its size and no goroutine stack.
+func paramKeyCollision(raw json.RawMessage) (first, second string, found bool) {
+	type frame struct {
+		object  bool
+		wantKey bool
+		seen    map[string]string // folded key to the key as written
+	}
+	if !json.Valid(raw) {
+		return "", "", false
+	}
+	var stack []*frame
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			// io.EOF at the end: raw is one valid value.
+			return "", "", false
+		}
+		var top *frame
+		if len(stack) > 0 {
+			top = stack[len(stack)-1]
+		}
+		if top != nil && top.object && top.wantKey {
+			if key, ok := tok.(string); ok {
+				folded := string(foldJSONKey(key))
+				if prev, dup := top.seen[folded]; dup && prev != key {
+					return prev, key, true
+				}
+				top.seen[folded] = key
+				top.wantKey = false
+				continue
+			}
+		}
+		ended := false
+		switch tok {
+		case json.Delim('{'):
+			stack = append(stack, &frame{object: true, wantKey: true, seen: map[string]string{}})
+		case json.Delim('['):
+			stack = append(stack, &frame{})
+		case json.Delim('}'), json.Delim(']'):
+			stack = stack[:len(stack)-1]
+			ended = true
+		default:
+			ended = true
+		}
+		if ended && len(stack) > 0 {
+			if parent := stack[len(stack)-1]; parent.object {
+				parent.wantKey = true
+			}
+		}
+	}
+}
+
+// foldJSONKey folds a key as encoding/json's foldName does: ASCII letters to
+// upper case, any other rune to the smallest rune of its case-fold orbit, so
+// foldJSONKey(x) == foldJSONKey(y) exactly when bytes.EqualFold(x, y).
+func foldJSONKey(key string) []byte {
+	out := make([]byte, 0, len(key))
+	for i := 0; i < len(key); {
+		if c := key[i]; c < utf8.RuneSelf {
+			if 'a' <= c && c <= 'z' {
+				c -= 'a' - 'A'
+			}
+			out = append(out, c)
+			i++
+			continue
+		}
+		r, n := utf8.DecodeRuneInString(key[i:])
+		i += n
+		for {
+			r2 := unicode.SimpleFold(r)
+			if r2 <= r {
+				r = r2
+				break
+			}
+			r = r2
+		}
+		out = utf8.AppendRune(out, r)
+	}
+	return out
 }
 
 func emptyParams(p json.RawMessage) bool {
@@ -703,6 +805,43 @@ func buildMemberLink(ctx context.Context, s *Server, in adminBuildInput) (adminR
 		return adminRequest{}, adminTouches{}, doorRefuse(http.StatusInternalServerError, errInternal.Code, errInternal.Message)
 	}
 	return adminRequest{method: http.MethodPost, path: "/v2/invites", body: body}, adminTouches{channels: touched, params: body}, nil
+}
+
+// buildSetPermissions is set_permissions: the route's body, as passBody
+// gives it, except that a profile choice, or a preset, which chooses the
+// nearest profile (ADR-014 amendment D-B6-2), is stored as the profile's
+// name and its expansion (profile_values, store.MemberProfileValues), so
+// what a decider sees is what is applied. The run sends both, and the route
+// refuses it as stale if the profile's table changed since the request was
+// raised (ADR-014 amendment B6-A). Params that are not one
+// PutPermissionsRequestV1 pass as they are, and the route refuses them.
+func buildSetPermissions(ctx context.Context, s *Server, in adminBuildInput) (adminRequest, adminTouches, *adminRefusal) {
+	pass := passBody("")
+	if emptyParams(in.params) {
+		return pass(ctx, s, in)
+	}
+	var req schema.PutPermissionsRequestV1
+	if decodeRouteBody(in.params, &req) != nil {
+		return pass(ctx, s, in)
+	}
+	profile := req.Profile
+	if profile == "" && req.Preset != "" && req.Changes == nil && req.Limits == nil {
+		profile = req.Preset.Profile()
+	}
+	values, ok := store.MemberProfileValues(profile)
+	if !ok || req.ProfileValues != nil || (req.Profile != "" && req.Preset != "") {
+		return pass(ctx, s, in)
+	}
+	req.Profile, req.Preset, req.ProfileValues = profile, "", &values
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return adminRequest{}, adminTouches{}, doorRefuse(http.StatusInternalServerError, errInternal.Code, errInternal.Message)
+	}
+	canon, err := canonicalJSON(raw)
+	if err != nil {
+		return adminRequest{}, adminTouches{}, doorRefuse(http.StatusInternalServerError, errInternal.Code, errInternal.Message)
+	}
+	return adminRequest{method: http.MethodPut, path: "/v1/permissions", body: canon}, adminTouches{params: canon}, nil
 }
 
 // buildJoinSettings passes the body, refusing the approval channel among

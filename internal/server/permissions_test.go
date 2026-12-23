@@ -331,8 +331,14 @@ func TestPermissionsPutUseCamera(t *testing.T) {
 				if !op || !mem {
 					t.Errorf("after %s: operator %t member %t, want both on (both presets keep the camera, issue #1361)", preset, op, mem)
 				}
-				if p != preset {
-					t.Errorf("after %s the document matches preset %q", preset, p)
+				// The preset chose its member profile (D-B6-2); personal's
+				// column is Private's, and no preset equals Community.
+				want := preset
+				if preset == schema.PresetGroup {
+					want = ""
+				}
+				if p != want {
+					t.Errorf("after %s the document matches preset %q, want %q", preset, p, want)
 				}
 			})
 		}
@@ -361,9 +367,11 @@ func TestPermissionsPut(t *testing.T) {
 		{"owner patch", false, false, func(rev int64) schema.PutPermissionsRequestV1 {
 			return schema.PutPermissionsRequestV1{Revision: rev, Changes: []schema.PermissionChangeV1{member(schema.PermCreatePrivateChannels, false)}}
 		}, http.StatusOK, "", true},
-		{"owner preset group, already the document", false, false, func(rev int64) schema.PutPermissionsRequestV1 {
+		// Group chooses Community (D-B6-2), which turns private channels
+		// off on a server at the defaults.
+		{"owner preset group, Community from the defaults", false, false, func(rev int64) schema.PutPermissionsRequestV1 {
 			return schema.PutPermissionsRequestV1{Revision: rev, Preset: schema.PresetGroup}
-		}, http.StatusOK, "", false},
+		}, http.StatusOK, "", true},
 		// A4 (#1016) enforces make_member_links, so the personal preset applies.
 		{"owner preset personal", false, false, func(rev int64) schema.PutPermissionsRequestV1 {
 			return schema.PutPermissionsRequestV1{Revision: rev, Preset: schema.PresetPersonal}

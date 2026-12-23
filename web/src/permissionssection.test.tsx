@@ -8,7 +8,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { AdminConsole } from './AdminConsole';
-import { actAsMembersNotEnded, actAsMembersPrivate, actAsMembersSentence, auditSentence, LimitsList, managersBlock, movedCells, ownersLine, PermissionMatrix } from './admin/PermissionsSection';
+import { actAsMembersNotEnded, actAsMembersPrivate, actAsMembersSentence, auditSentence, LimitsList, managersBlock, movedCells, ownersLine, PermissionMatrix, ProfileLabel } from './admin/PermissionsSection';
 import type { IssuedByOperatorV1, KnownPermission, Permission, PermissionLimitV1, PermissionsResponseV1 } from './schema/permission';
 import type { WhoAmIResponseV1 } from './schema/principal';
 
@@ -384,6 +384,29 @@ describe('the limits block', () => {
     const region = await open(ownerToken);
     const limits = within(region).getByRole('region', { name: 'Limits' });
     expect(limits.textContent).toContain('Open member links per person: 2');
+  });
+});
+
+// The stored member profile (Permissions V2 B6, issue #3159), read-only:
+// choosing one is B7a's.
+describe('ProfileLabel', () => {
+  it.each<[string, string]>([
+    ['private', 'Member profile: Private (friends and family: members talk and share, and only you and your operators create channels and invite)'],
+    ['community', 'Member profile: Community (clubs and gaming: members create public channels and invite people)'],
+    ['workplace', 'Member profile: Workplace (teams: members create public and private channels; admins invite)'],
+    ['custom', 'Member profile: Custom (the member column or the channel cap was edited after a profile was stored)'],
+    // A profile a newer server added is shown by its name.
+    ['studio', 'Member profile: studio'],
+  ])('shows %s by its words, with nothing to press', (profile, want) => {
+    render(<ProfileLabel profile={profile} />);
+    const region = screen.getByRole('region', { name: 'Member profile' });
+    expect(region.textContent).toBe(want);
+    expect(within(region).queryByRole('button')).toBeNull();
+  });
+
+  it('is not drawn when no profile is stored, or by a server from before profiles', () => {
+    const { container } = render(<ProfileLabel profile={undefined} />);
+    expect(container.textContent).toBe('');
   });
 });
 

@@ -232,8 +232,9 @@ var principalReads = []principalRead{
 	// added, the issuer of the credential used), written into notices for
 	// the channel's managers or, with none, the owners: each already sees
 	// the channel and the write that names them. The recipients query
-	// returns ids for the write and is served to nobody.
-	{"store/account_notices.go", "noticeMembershipByStandingTx", 1, readGated},
+	// returns ids for the write and is served to nobody. The writer is
+	// writeStandingNoticeTx, shared by adds and landings (#3208).
+	{"store/account_notices.go", "writeStandingNoticeTx", 1, readGated},
 	{"store/account_notices.go", "standingNoticeRecipientsTx", 2, readOwnOrInternal},
 	{"store/passwords.go", "loginCandidate", 1, readOwnOrInternal},
 	// #1361: migration 44 asks only whether any principal exists.
@@ -249,6 +250,9 @@ var principalReads = []principalRead{
 	// #3157: the lifetime channel cap's migration likewise asks only
 	// whether any principal exists.
 	{"store/channel_cap_migration.go", "recordChannelCapNoCap", 1, readOwnOrInternal},
+	// #3159: the member profile's labelling likewise asks only whether any
+	// principal exists.
+	{"store/profile_migration.go", "labelMemberProfile", 1, readOwnOrInternal},
 	{"store/passwords.go", "Store.PasswordSubject", 1, readOwnOrInternal},
 	{"store/passwords.go", "bumpAuthGenerationTx", 1, readOwnOrInternal},
 	{"store/passwords.go", "callerCredentialTx", 1, readOwnOrInternal},

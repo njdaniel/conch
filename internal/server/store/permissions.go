@@ -50,10 +50,13 @@ const (
 const (
 	// AuditPermissionsChanged records a write that changed at least one
 	// cell or limit: actor the caller, detail revision=<n>, then
-	// preset=<name> when the write applied a preset, then each changed cell
-	// as <role>.<permission>=<old>-><new>, or each changed limit as
-	// limit.<name>=<old>-><new> (a number, "default" where none is stored,
-	// or "unreadable"; limits.go), all joined by ";".
+	// profile=<name> when the write chose a member profile (and
+	// preset=<name> when it was asked for by a preset; profiles.go), then
+	// each changed cell as <role>.<permission>=<old>-><new>, and each
+	// changed limit as limit.<name>=<old>-><new> (a number, "default" where
+	// none is stored, or "unreadable"; limits.go), then
+	// profile=<old>->custom when an edit ended the stored profile, all
+	// joined by ";".
 	AuditPermissionsChanged = "permissions_changed"
 	// AuditPermissionsInitialized is written once, by the permissions
 	// migration: actor "system", detail revision=1;source=defaults, or
@@ -653,6 +656,10 @@ type PermissionsDocument struct {
 	// same transaction, for the answer to say whether to ask the owner. It
 	// is reported, never decided on: no check in the store reads it.
 	SetupChoice schema.SetupChoice
+	// Profile is the stored member profile (profiles.go), or "" when none
+	// is stored. Reported, never decided on: no authorization check reads
+	// it.
+	Profile schema.MemberProfile
 }
 
 func permissionsDocumentTx(ctx context.Context, tx execer) (PermissionsDocument, error) {
@@ -668,7 +675,12 @@ func permissionsDocumentTx(ctx context.Context, tx execer) (PermissionsDocument,
 	if err != nil {
 		return PermissionsDocument{}, err
 	}
-	return PermissionsDocument{Revision: rev, Rows: d.rows(), Preset: d.matchedPreset(), UpdatedAt: at, SetupChoice: choice.Choice}, nil
+	profile, err := memberProfileTx(ctx, tx)
+	if err != nil {
+		return PermissionsDocument{}, err
+	}
+	return PermissionsDocument{Revision: rev, Rows: d.rows(), Preset: d.matchedPreset(), UpdatedAt: at, SetupChoice: choice.Choice,
+		Profile: profile.Profile}, nil
 }
 
 // rows builds the document's rows in catalog order.
@@ -777,10 +789,12 @@ type PermissionsWrite struct {
 //     ErrPermissionDenied naming change_server_settings). Actor 0 has no
 //     row and is refused;
 //  3. the revision: ErrPermissionsStale unless it is the current one;
-//  4. a preset expands into the member cells it changes against the column
-//     as it stands, and from here is checked exactly as those changes sent
-//     by hand would be. A write that changes no cell returns the document
-//     as it is: no row, no audit, the same revision;
+//  4. a profile (Permissions V2 B6), or a preset, which chooses the nearest
+//     profile (D-B6-2), is putProfileTx's: it expands into every member cell
+//     and limit the profile names and is checked exactly as those changes
+//     sent by hand would be, with nothing clamped. A patch that changes no
+//     cell returns the document as it is: no row, no audit, the same
+//     revision;
 //  5. the document the write would leave: in both columns every
 //     dependency holds, and every member cell that is on is on for
 //     operators too (ErrPermissionsConflict, naming the permission);
@@ -798,7 +812,9 @@ type PermissionsWrite struct {
 //
 // A write that changes something writes each changed cell or limit, moves
 // the revision on by one and appends one permissions_changed audit row, all
-// in the same transaction.
+// in the same transaction. When it changed a member cell or a limit the
+// stored member profile names, the label becomes custom in that transaction
+// too (markProfileCustomTx).
 func (s *Store) PutPermissions(ctx context.Context, actor string, actorID int64, req schema.PutPermissionsRequestV1, now time.Time) (PermissionsWrite, error) {
 	// The change is attributed to the writer who is checked, and to no one
 	// else (the security review of #1013): an audit actor that is not
@@ -892,7 +908,19 @@ func putPermissionsTx(ctx context.Context, tx execer, s *Store, actor string, ac
 			Reason: fmt.Sprintf("the document is at revision %d, not %d", rev, req.Revision)}
 	}
 	if req.Limits != nil {
-		return s.putLimitsTx(ctx, tx, actor, rev, req.Limits, now)
+		return s.putLimitsTx(ctx, tx, actor, actorID, rev, req.Limits, now)
+	}
+	// A profile, or a preset, which chooses the nearest profile (ADR-014
+	// amendment D-B6-2).
+	if req.Profile != "" {
+		return s.putProfileTx(ctx, tx, writer, d, actor, rev, req.Profile, "request", req.ProfileValues, now)
+	}
+	if req.Preset != "" {
+		profile := req.Preset.Profile()
+		if profile == "" {
+			return PermissionsWrite{}, &PermissionError{Err: ErrPermissionsInvalid, Reason: fmt.Sprintf("unknown preset %q", req.Preset)}
+		}
+		return s.putProfileTx(ctx, tx, writer, d, actor, rev, profile, "preset:"+string(req.Preset), nil, now)
 	}
 
 	changes, err := cellChanges(d, req)
@@ -917,9 +945,6 @@ func putPermissionsTx(ctx context.Context, tx execer, s *Store, actor string, ac
 	}
 
 	detail := []string{"revision=" + strconv.FormatInt(rev+1, 10)}
-	if req.Preset != "" {
-		detail = append(detail, "preset="+string(req.Preset))
-	}
 	for _, c := range changes {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO role_permissions (role, permission, granted, updated_at) VALUES (?, ?, ?, ?)
@@ -928,6 +953,14 @@ func putPermissionsTx(ctx context.Context, tx execer, s *Store, actor string, ac
 			return PermissionsWrite{}, fmt.Errorf("store: write permission %s.%s: %w", c.Role, c.Permission, err)
 		}
 		detail = append(detail, fmt.Sprintf("%s.%s=%t->%t", c.Role, c.Permission, !c.Granted, c.Granted))
+	}
+	// A member cell the stored profile names makes the label custom.
+	custom, err := markProfileCustomTx(ctx, tx, actorID, changes, nil, now)
+	if err != nil {
+		return PermissionsWrite{}, err
+	}
+	if custom != "" {
+		detail = append(detail, custom)
 	}
 	if err := writePermissionsRevisionTx(ctx, tx, rev+1, now); err != nil {
 		return PermissionsWrite{}, err
@@ -950,7 +983,7 @@ func putPermissionsTx(ctx context.Context, tx execer, s *Store, actor string, ac
 // the revision are checked: it sets and clears the limits, moves the
 // revision on and audits permissions_changed, or, when nothing changes,
 // returns the document as it is with no row.
-func (s *Store) putLimitsTx(ctx context.Context, tx execer, actor string, rev int64, req []schema.PermissionLimitChangeV1, now time.Time) (PermissionsWrite, error) {
+func (s *Store) putLimitsTx(ctx context.Context, tx execer, actor string, actorID, rev int64, req []schema.PermissionLimitChangeV1, now time.Time) (PermissionsWrite, error) {
 	limits, err := s.limitChangesTx(ctx, tx, req)
 	if err != nil {
 		return PermissionsWrite{}, err
@@ -966,6 +999,14 @@ func (s *Store) putLimitsTx(ctx context.Context, tx execer, actor string, rev in
 	for _, c := range limits {
 		detail = append(detail, limitAuditDetail(c))
 	}
+	// A limit the stored profile names makes the label custom.
+	custom, err := markProfileCustomTx(ctx, tx, actorID, nil, limits, now)
+	if err != nil {
+		return PermissionsWrite{}, err
+	}
+	if custom != "" {
+		detail = append(detail, custom)
+	}
 	if err := writePermissionsRevisionTx(ctx, tx, rev+1, now); err != nil {
 		return PermissionsWrite{}, err
 	}
@@ -979,24 +1020,14 @@ func (s *Store) putLimitsTx(ctx context.Context, tx execer, actor string, rev in
 	return PermissionsWrite{Document: doc, Changes: []PermissionCellChange{}, Limits: limits}, nil
 }
 
-// cellChanges turns a validated request into the cells it changes against
-// d, in catalog order, member before operator. A preset expands into the
-// member cells it sets; a patch keeps the cells it names whose value it
-// changes. Cells already at the requested value are left out.
+// cellChanges turns a validated patch into the cells it changes against d,
+// in catalog order, member before operator: the cells it names whose value
+// it changes. Cells already at the requested value are left out. A preset
+// or a profile is putProfileTx's, never this.
 func cellChanges(d permissionDoc, req schema.PutPermissionsRequestV1) ([]PermissionCellChange, error) {
 	want := make(map[permissionCell]bool)
-	if req.Preset != "" {
-		cells, ok := presetCells(req.Preset)
-		if !ok {
-			return nil, &PermissionError{Err: ErrPermissionsInvalid, Reason: fmt.Sprintf("unknown preset %q", req.Preset)}
-		}
-		for p, v := range cells {
-			want[permissionCell{schema.PermissionRoleMember, p}] = v
-		}
-	} else {
-		for _, c := range req.Changes {
-			want[permissionCell{c.Role, c.Permission}] = c.Granted
-		}
+	for _, c := range req.Changes {
+		want[permissionCell{c.Role, c.Permission}] = c.Granted
 	}
 	var out []PermissionCellChange
 	for _, p := range schema.Permissions {
