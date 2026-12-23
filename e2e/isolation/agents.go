@@ -494,8 +494,11 @@ func (w *world) memberGrantPhase() error {
 	req := schema.PutAgentManifestRequestV1{DisplayName: created.Principal.Name, Tier: schema.AgentTierA,
 		Capabilities: []schema.Capability{schema.CapabilityMessagesRead, schema.CapabilityMessagesPost,
 			schema.CapabilityChannelsCreateOwned, schema.CapabilityChannelsJoinPublic, schema.CapabilityDirectoryRead}}
-	if err := sponsor.api.call(http.MethodPut, fmt.Sprintf("/v1/principals/%d/manifest", created.Principal.ID), req, nil); err != nil {
-		return fmt.Errorf("the sponsor's grant: %w", err)
+	// The owner writes the grant: since issue #3151 a sponsor's widening
+	// waits for an agent-scope approval, and this server names no channel
+	// for one. The sponsor stays the agent's sponsor, so the ceiling is its.
+	if err := w.op.call(http.MethodPut, fmt.Sprintf("/v1/principals/%d/manifest", created.Principal.ID), req, nil); err != nil {
+		return fmt.Errorf("the owner's grant: %w", err)
 	}
 	agent := &member{name: created.Principal.Name, id: created.Principal.ID, token: cred.Token, credID: cred.Credential.ID}
 	agent.api = w.as(agent)
