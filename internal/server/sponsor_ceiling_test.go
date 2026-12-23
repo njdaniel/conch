@@ -96,11 +96,14 @@ func newCeilingChain(t *testing.T) *ceilingChain {
 		fmt.Sprintf(`{"sponsor_id":%d}`, f.sponsor.ID)); rec.Code != http.StatusOK {
 		t.Fatalf("reassign = %d %s", rec.Code, rec.Body)
 	}
-	// The sponsor narrows the door fixture's manifest away and grants what
-	// it may delegate, in its own channels.
-	rec := f.putManifestAs(t, f.sponsorTok, f.chainManifest())
+	// The owner replaces the door fixture's manifest with what the sponsor
+	// may delegate, in the sponsor's own channels. The owner writes it: the
+	// write widens, and since issue #3151 the sponsor's own widening is held
+	// for approval (agent_scope_requests_test.go has that chain), while an
+	// owner's applies directly, held to the sponsor's ceiling all the same.
+	rec := f.putManifestAs(t, f.rootTok, f.chainManifest())
 	if rec.Code != http.StatusOK {
-		t.Fatalf("the sponsor's manifest = %d %s", rec.Code, rec.Body)
+		t.Fatalf("the owner's manifest = %d %s", rec.Code, rec.Body)
 	}
 	if got := decodeBody[schema.PutAgentManifestResponseV1](t, rec); len(got.Suspended) != 0 {
 		t.Fatalf("suspended at the start: %+v", got.Suspended)

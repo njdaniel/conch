@@ -309,6 +309,24 @@ describe('the action', () => {
     expect(screen.queryByRole('group', { name: 'MCP entry for deploy-admin' })).toBeNull();
   });
 
+  it('disables the new agent when the grant is held for approval, and makes no credential', async () => {
+    const held = {
+      ...manifest(9, []),
+      scope_request: {
+        id: 3, approval_id: 30, agent_id: 9, agent_name: 'deploy-admin', requested_by: 1, requested_by_name: 'root',
+        sponsor_id: 1, channel_id: 5, manifest: manifestFor('deploy-admin', 5, ['manage_members']), state: 'pending', created_at: '2026-12-22T00:00:00Z',
+      },
+    };
+    const calls = serve(owner, { routes: goodRoutes({ 'PUT /v1/principals/9/manifest': () => json(held, 202) }) });
+    const region = await openMembers('conch_owner_session_token');
+    await fill(region, 'deploy-admin');
+    fireEvent.click(within(region).getByRole('button', { name: 'Add AI administrator' }));
+    await within(region).findByText(/held the grant for approval/);
+    expect(calls.some((c) => c.path === '/v1/principals/9/credentials')).toBe(false);
+    expect(calls.filter((c) => c.path === '/v1/principals/9/disable')).toHaveLength(1);
+    expect(screen.queryByRole('group', { name: 'MCP entry for deploy-admin' })).toBeNull();
+  });
+
   it('says so when the rollback itself fails', async () => {
     serve(owner, { routes: goodRoutes({ 'POST /v1/principals/9/credentials': () => refusal(500, 'internal'), 'POST /v1/principals/9/disable': () => refusal(500, 'internal') }) });
     const region = await openMembers('conch_owner_session_token');

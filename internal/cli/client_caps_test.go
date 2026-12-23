@@ -49,6 +49,10 @@ func TestListReadsRefuseOversizedBody(t *testing.T) {
 			_, err := c.DirectoryMembers(ctx, 0, 200)
 			return err
 		}, ""},
+		{"agent scope requests", "requests", maxAgentScopeRequestsBody, func(c *Client) error {
+			_, err := c.ListAgentScopeRequests(ctx)
+			return err
+		}, ""},
 		{"member links", "invites", maxMemberLinksBody, func(c *Client) error {
 			_, err := c.ListMemberLinks(ctx)
 			return err
