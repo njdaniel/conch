@@ -215,16 +215,12 @@ var routePreviewable = map[string]bool{
 // wrappers and the channel-manager class answered before the table declared
 // them. TestRouteTable pins route.agent against it.
 var routeAgentRefusals = map[string]agentRefusal{
-	"POST /v1/channels":                 {"forbidden", "agents_no_channel_create", "agents cannot create channels"},
-	"GET /v1/directory/channels":        {"forbidden", "agents_no_directory", "agents cannot list the channel directory"},
-	"POST /v1/channels/{channel}/leave": {"forbidden", "agents_no_leave", "an agent's channels are its operator's to change"},
 	"GET /v2/files/{id}/meta":           {"forbidden", "agents_no_files", "agents cannot use files"},
 	"GET /v2/files/{id}":                {"forbidden", "agents_no_files", "agents cannot use files"},
 	"POST /v1/approvals":                {"forbidden", "agents_use_mcp", "agents use the MCP endpoint for approvals"},
 	"GET /v1/approvals":                 {"forbidden", "agents_use_mcp", "agents use the MCP endpoint for approvals"},
 	"GET /v1/approvals/{id}":            {"forbidden", "agents_use_mcp", "agents use the MCP endpoint for approvals"},
 	"POST /v1/approvals/{id}/decisions": {"forbidden", "agents_use_mcp", "agents use the MCP endpoint for approvals"},
-	"GET /v1/directory/members":         {"forbidden", "agents_use_mcp", "agents cannot read the member directory"},
 	"GET /v1/principals/{id}/avatar":    {"agents_no_avatar", "agents_no_avatar", "agents have no avatar: they cannot set, remove or fetch one"},
 	"PUT /v1/principals/{id}/avatar":    {"agents_no_avatar", "agents_no_avatar", "agents have no avatar: they cannot set, remove or fetch one"},
 	"DELETE /v1/principals/{id}/avatar": {"agents_no_avatar", "agents_no_avatar", "agents have no avatar: they cannot set, remove or fetch one"},
@@ -235,7 +231,6 @@ var routeAgentRefusals = map[string]agentRefusal{
 	"PUT /v1/channels/{id}/name":                                                           {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"PUT /v1/channels/{id}/topic":                                                          {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"POST /v1/channels/{channel}/members":                                                  {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
-	"PUT /v1/channels/{channel}/members/{principal_id}":                                    {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"DELETE /v1/channels/{channel}/members/{principal_id}":                                 {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}":                      {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"GET /v1/channels/{channel}/bans":                                                      {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
@@ -252,6 +247,16 @@ var routeAgentRefusals = map[string]agentRefusal{
 // manifest decides, by a scoped grant the handler checks or by the admin
 // grant the door dispatches the route with.
 var routeAgentManifest = map[string]bool{
+	// The routes of the member-like agent grants (issue #3152; ADR-010
+	// amendment item 5: "the routes an agent uses for the member-like
+	// grants of item 7 are agent: manifest"). Each refused every agent
+	// before.
+	"POST /v1/channels":                                 true,
+	"GET /v1/directory/channels":                        true,
+	"POST /v1/channels/{channel}/join":                  true,
+	"POST /v1/channels/{channel}/leave":                 true,
+	"GET /v1/directory/members":                         true,
+	"PUT /v1/channels/{channel}/members/{principal_id}": true,
 	"/mcp":                                   true,
 	"DELETE /v1/credentials/{credential_id}": true,
 	"DELETE /v1/hooks/{id}":                  true,
@@ -436,7 +441,6 @@ var routeAgentRefusedElsewhere = map[string]routeAgentElsewhere{
 	"GET /v2/invites/requests":                                   {refusedByHandler, "agents_no_invites"},
 	"GET /v2/notifications/pending":                              {refusedByHandler, "human_required"},
 	"PATCH /v1/notifications/channels/{channel_id}":              {refusedByHandler, "human_required"},
-	"POST /v1/channels/{channel}/join":                           {refusedByHandler, "channel_not_joinable"},
 	"POST /v1/channels/{channel}/voice/camera":                   {refusedByHandler, "agents_no_voice"},
 	"POST /v1/channels/{channel}/voice/companion":                {refusedByHandler, "agents_no_voice"},
 	"POST /v1/channels/{channel}/voice/session":                  {refusedByHandler, "agents_no_voice"},
@@ -1107,8 +1111,11 @@ func TestRouteTable(t *testing.T) {
 			t.Errorf("route %q break-glass policy = %d, want refused: no route admits break-glass before multi-community P4", rt.pattern, rt.breakGlass)
 		}
 		// The channel-manager class no longer refuses agents itself, so
-		// every route of it must be refused by the table.
-		if rt.access == accessChannelManager && rt.agent.kind != agentRefused {
+		// every route of it must be refused by the table, but for the one
+		// an agent adds a same-sponsor agent on (issue #3152), whose class
+		// hands an agent's own call to the handler.
+		if rt.access == accessChannelManager && rt.agent.kind != agentRefused &&
+			(rt.pattern != "PUT /v1/channels/{channel}/members/{principal_id}" || rt.agent.kind != agentManifest) {
 			t.Errorf("channel-manager route %q must refuse agents in the table", rt.pattern)
 		}
 		// A route the admin door dispatches is reached by an agent's admin

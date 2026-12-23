@@ -410,8 +410,14 @@ func (s *Store) SetReaction(ctx context.Context, channelID int64, reader Reader,
 	}
 	return s.reactionWrite(ctx, channelID, reader, messageID, clock, func(tx execer, target ReactionTarget, at time.Time) (bool, error) {
 		// An agent that may not act now, or whose grant here is above its
-		// sponsor's ceiling, marks nothing (issues #3148, #3150).
-		if err := agentMayActInChannelTx(ctx, tx, reader.PrincipalID, channelID); err != nil {
+		// sponsor's ceiling, marks nothing (issues #3148, #3150). A scoped
+		// message's reaction needs its audience's permission, which no
+		// implicit grant gives (issue #3152).
+		permission := schema.ChannelPermissionPost
+		if target.Audience != nil {
+			permission = scopedPostPermission(*target.Audience)
+		}
+		if err := agentMayWriteInChannelTx(ctx, tx, reader.PrincipalID, channelID, permission); err != nil {
 			return false, err
 		}
 		if target.Audience != nil && target.Audience.Kind == schema.AudienceKindNet {

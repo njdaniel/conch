@@ -306,7 +306,8 @@ func TestChannelCapMigration(t *testing.T) {
 		// record table, at its version.
 		for _, stmt := range []string{
 			`DELETE FROM permission_limits`,
-			// Migration 87 (issue #3150) is after this one too.
+			// Migrations 87 (issue #3150) and 88 (issue #3152) are after this one too.
+			`DROP TABLE agent_owned_channels`,
 			`DROP TABLE agent_grant_suspensions`,
 			`DROP TABLE member_profile`, // migration 86 (issue #3159), after this one
 			// Migration 85 (issue #3158) is after this one: dropped, and applied again.

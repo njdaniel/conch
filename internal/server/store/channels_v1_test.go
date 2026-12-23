@@ -29,7 +29,8 @@ func TestCreateChannelV1Standing(t *testing.T) {
 	}{
 		{"member, public", alice.ID, schema.ChannelPublic, nil},
 		{"member, private", alice.ID, schema.ChannelPrivate, nil},
-		{"agent", bot.ID, schema.ChannelPublic, ErrNotCommunityMember},
+		// An agent without channels.create_owned (issue #3152): no manifest.
+		{"agent", bot.ID, schema.ChannelPublic, ErrAgentGrantMissing},
 		{"hidden human", hidden.ID, schema.ChannelPublic, ErrNotCommunityMember},
 		{"unknown principal", 9999, schema.ChannelPublic, ErrNotCommunityMember},
 	}

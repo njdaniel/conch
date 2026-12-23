@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
@@ -258,16 +259,94 @@ func channelsCreatedTx(ctx context.Context, tx execer, actor string) (int64, err
 	return n, nil
 }
 
+// sharedChannelBudgetTx is the creators whose channels count against
+// callerID's lifetime cap besides its own (issue #3152): a sponsor and the
+// agents it sponsors share one budget, so an agent never creates more than
+// its sponsor could. For an agent, that is its sponsor and the sponsor's
+// agents, when the sponsor is itself capped (it does not hold
+// manage_channels; an uncapped sponsor leaves its agent its own cap only).
+// For a person, that is the person and the agents they sponsor. Nil when
+// there is no one to share with.
+func sharedChannelBudgetTx(ctx context.Context, tx execer, callerID int64) ([]string, error) {
+	sponsorID := callerID
+	agent, err := principalIsAgentTx(ctx, tx, callerID)
+	if err != nil {
+		return nil, err
+	}
+	if agent {
+		sp, err := agentCeilingSponsorTx(ctx, tx, callerID)
+		if err != nil || !sp.found {
+			return nil, err
+		}
+		p, err := principalByIDTx(ctx, tx, sp.id)
+		if err != nil {
+			return nil, err
+		}
+		manager, err := principalPermittedTx(ctx, tx, p, schema.PermManageChannels)
+		if err != nil || manager {
+			return nil, err
+		}
+		sponsorID = sp.id
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT agent_id FROM agent_sponsors WHERE sponsor_id = ? ORDER BY agent_id", sponsorID)
+	if err != nil {
+		return nil, fmt.Errorf("store: list the agents of %d: %w", sponsorID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []string{principalActor(sponsorID)}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("store: list the agents of %d: %w", sponsorID, err)
+		}
+		out = append(out, principalActor(id))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list the agents of %d: %w", sponsorID, err)
+	}
+	if len(out) == 1 && !agent {
+		return nil, nil
+	}
+	return out, nil
+}
+
+// channelsCreatedByTx is channelsCreatedTx for several creators together.
+func channelsCreatedByTx(ctx context.Context, tx execer, actors []string) (int64, error) {
+	args := make([]any, 0, len(actors)+1)
+	args = append(args, AuditChannelCreated)
+	for _, a := range actors {
+		args = append(args, a)
+	}
+	var n int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM audit_events WHERE action = ? AND actor IN (?`+strings.Repeat(",?", len(actors)-1)+`)`, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: count channels created by %d creators: %w", len(actors), err)
+	}
+	return n, nil
+}
+
 // channelCapTx is the lifetime cap on a capped creator (issue #3157): nil
 // under it, *ChannelCapError at it. No cap (channelsPerMemberTx unset)
-// lets every creation through; an unreadable one refuses it.
-func (s *Store) channelCapTx(ctx context.Context, tx execer, actor string) error {
+// lets every creation through; an unreadable one refuses it. The cap holds
+// for callerID's own creations and, since issue #3152, for those of the
+// sponsor and agents it shares a budget with (sharedChannelBudgetTx).
+func (s *Store) channelCapTx(ctx context.Context, tx execer, callerID int64) error {
 	limit, err := s.channelsPerMemberTx(ctx, tx)
 	if err != nil || !limit.Set {
 		return err
 	}
-	n, err := channelsCreatedTx(ctx, tx, actor)
+	n, err := channelsCreatedTx(ctx, tx, principalActor(callerID))
 	if err != nil {
+		return err
+	}
+	if n >= limit.N {
+		return &ChannelCapError{Cap: limit.N, Count: n}
+	}
+	shared, err := sharedChannelBudgetTx(ctx, tx, callerID)
+	if err != nil || len(shared) == 0 {
+		return err
+	}
+	if n, err = channelsCreatedByTx(ctx, tx, shared); err != nil {
 		return err
 	}
 	if n >= limit.N {
@@ -322,6 +401,15 @@ func channelCreatePermission(v schema.ChannelVisibility) schema.Permission {
 // audited channel_created with the creator as actor, the bounded ones marked
 // limited=1; and makes the creator its only member and its manager. A
 // collision is recorded by RecordChannelCreateRefused, after this rolls back.
+//
+// An agent creator (channels.create_owned, issue #3152) is held to the same
+// steps with its own standing (agentCreateStandingTx: the capability within
+// its sponsor's ceiling, the member cell, the sponsor's permission) and is
+// always capped, so its creations count against channels_per_member and
+// channels_per_day as a member's do. It is the channel's only member but not
+// its manager: its row has can_decide and manages off, the channel is
+// recorded as its own (agent_owned_channels), and channel_created carries
+// agent_owned=1.
 func (s *Store) CreateChannelV1(ctx context.Context, req ChannelCreate, now time.Time) (Channel, error) {
 	now = now.Truncate(time.Millisecond)
 	actor := principalActor(req.CallerID)
@@ -335,7 +423,7 @@ func (s *Store) CreateChannelV1(ctx context.Context, req ChannelCreate, now time
 		if capped {
 			// The lifetime cap first: waiting does not cure it, so it is
 			// answered before a daily bound that would only say "later".
-			if err := s.channelCapTx(ctx, tx, actor); err != nil {
+			if err := s.channelCapTx(ctx, tx, req.CallerID); err != nil {
 				return err
 			}
 			caps, err := s.channelCreateCapsTx(ctx, tx, req)
@@ -354,10 +442,20 @@ func (s *Store) CreateChannelV1(ctx context.Context, req ChannelCreate, now time
 		if _, err := tx.ExecContext(ctx, "UPDATE channels SET visibility = ? WHERE id = ?", string(req.Visibility), id); err != nil {
 			return fmt.Errorf("store: create channel %d: set visibility: %w", id, err)
 		}
-		ch = Channel{ID: id, Name: req.Name, CreatedAt: now, Visibility: req.Visibility, Manages: true, Posting: schema.ChannelPostingEveryone}
+		agent, err := principalIsAgentTx(ctx, tx, req.CallerID)
+		if err != nil {
+			return err
+		}
+		if agent {
+			detail += " agent_owned=1"
+		}
+		ch = Channel{ID: id, Name: req.Name, CreatedAt: now, Visibility: req.Visibility, Manages: !agent, Posting: schema.ChannelPostingEveryone}
 		if err := appendAuditEventTx(ctx, tx, actor, AuditChannelCreated, channelSubject(id),
 			fmt.Sprintf("name=%q visibility=%s", req.Name, req.Visibility)+detail, now); err != nil {
 			return err
+		}
+		if agent {
+			return addAgentChannelCreatorTx(ctx, tx, actor, id, req.CallerID, now)
 		}
 		return addChannelCreatorTx(ctx, tx, actor, id, req.CallerID, true, now)
 	})
@@ -408,8 +506,15 @@ func (s *Store) recordChannelCreateRefused(ctx context.Context, req ChannelCreat
 
 // channelCreatorStandingTx decides, under the write lock, whether callerID
 // may create a channel of visibility v, and whether the daily bound applies
-// to it (it does not hold manage_channels).
+// to it (it does not hold manage_channels). An agent is decided by
+// agentCreateStandingTx (issue #3152) and is always capped.
 func channelCreatorStandingTx(ctx context.Context, tx execer, callerID int64, v schema.ChannelVisibility) (capped bool, err error) {
+	switch agent, err := principalIsAgentTx(ctx, tx, callerID); {
+	case err != nil:
+		return false, err
+	case agent:
+		return true, agentCreateStandingTx(ctx, tx, callerID, v)
+	}
 	member, err := isMemberTx(ctx, tx, callerID)
 	if err != nil {
 		return false, err
@@ -1158,7 +1263,11 @@ func (s *Store) DecidingChannels(ctx context.Context, principalID int64) (map[in
 // manager checks target membership in channelID FIRST (returning removed=false,
 // nil for any non-member regardless of role or whether the principal exists),
 // and is refused (ErrManagerRefused) if the current member is an operator, an
-// owner, an agent, or holds can_decide = 1. The caller must close the
+// owner, an agent, or holds can_decide = 1. The one agent a manager may
+// remove is one that made its own membership by joining (issue #3152,
+// ADR-010 amendment item 7): its row's added_by is the agent itself and the
+// channel is not one the agent created. An agent a person added, or another
+// agent added, stays unremovable by a manager. The caller must close the
 // principal's live subscriptions after this returns.
 func (s *Store) RemoveChannelMember(ctx context.Context, actor string, channelID, principalID int64, actorID ...int64) (removed bool, err error) {
 	var callerID int64
@@ -1186,7 +1295,15 @@ func (s *Store) RemoveChannelMember(ctx context.Context, actor string, channelID
 			case err != nil:
 				return fmt.Errorf("store: check member %d of channel %d: %w", principalID, channelID, err)
 			}
-			if PrincipalKind(kind) != PrincipalHuman || Role(role) == RoleOperator || owner == 1 || canDecide == 1 {
+			selfJoinedAgent := false
+			if PrincipalKind(kind) == PrincipalAgent && canDecide == 0 {
+				made, owned, err := agentMadeMembershipTx(ctx, tx, channelID, principalID)
+				if err != nil {
+					return err
+				}
+				selfJoinedAgent = made && !owned
+			}
+			if !selfJoinedAgent && (PrincipalKind(kind) != PrincipalHuman || Role(role) == RoleOperator || owner == 1 || canDecide == 1) {
 				return ErrManagerRefused
 			}
 			removed, err = removeChannelMemberTx(ctx, tx, actor, channelID, principalID, now)

@@ -517,6 +517,7 @@ func TestMembershipViaBackfill(t *testing.T) {
 	rewind, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
 	mustDo(t, err)
 	for _, stmt := range []string{
+		"DROP TABLE agent_owned_channels",                      // migration 88 (issue #3152), after this one
 		"DROP TABLE agent_grant_suspensions",                   // migration 87 (issue #3150), after this one
 		"DROP TABLE member_profile",                            // migration 86 (issue #3159), after this one
 		"ALTER TABLE account_notices DROP COLUMN issuer_name",  // migration 85 (issue #3158), after this one

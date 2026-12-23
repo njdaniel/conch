@@ -1188,8 +1188,9 @@ func insertScopedTx(
 		return Message{}, ErrReservedPayload
 	}
 	// The archived guard of every scoped post and reply (issue #844): the
-	// other of the two INSERT INTO messages.
-	if err := channelPostingTx(ctx, tx, p.ChannelID, p.AuthorID, p.Origin); err != nil {
+	// other of the two INSERT INTO messages. A scoped post needs its
+	// audience's permission, which no implicit grant gives (issue #3152).
+	if err := channelWriteTx(ctx, tx, p.ChannelID, p.AuthorID, p.Origin, scopedPostPermission(audience)); err != nil {
 		return Message{}, err
 	}
 	var payloadSchema, payloadJSON, thread any

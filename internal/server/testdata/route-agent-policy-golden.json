@@ -1056,18 +1056,13 @@
     "agent_no_manifest": {
       "status": 403,
       "code": "forbidden",
-      "message": "agents cannot list the channel directory",
+      "message": "the agent's manifest does not permit this",
       "denied": [
-        "GET /v1/directory/channels capability=n/a target=none reason=agents_no_directory"
+        "GET /v1/directory/channels capability=channels.join_public target=none reason=no_manifest"
       ]
     },
     "agent_manifest": {
-      "status": 403,
-      "code": "forbidden",
-      "message": "agents cannot list the channel directory",
-      "denied": [
-        "GET /v1/directory/channels capability=n/a target=none reason=agents_no_directory"
-      ]
+      "status": 200
     },
     "human": {
       "status": 200
@@ -1077,18 +1072,13 @@
     "agent_no_manifest": {
       "status": 403,
       "code": "forbidden",
-      "message": "agents cannot read the member directory",
+      "message": "the agent's manifest does not permit this",
       "denied": [
-        "GET /v1/directory/members capability=n/a target=none reason=agents_use_mcp"
+        "GET /v1/directory/members capability=directory.read target=none reason=no_manifest"
       ]
     },
     "agent_manifest": {
-      "status": 403,
-      "code": "forbidden",
-      "message": "agents cannot read the member directory",
-      "denied": [
-        "GET /v1/directory/members capability=n/a target=none reason=agents_use_mcp"
-      ]
+      "status": 200
     },
     "human": {
       "status": 200
@@ -2827,18 +2817,15 @@
     "agent_no_manifest": {
       "status": 403,
       "code": "forbidden",
-      "message": "agents cannot create channels",
+      "message": "the agent's manifest does not permit this",
       "denied": [
-        "POST /v1/channels capability=n/a target=none reason=agents_no_channel_create"
+        "POST /v1/channels capability=channels.create_owned target=none reason=no_manifest"
       ]
     },
     "agent_manifest": {
-      "status": 403,
-      "code": "forbidden",
-      "message": "agents cannot create channels",
-      "denied": [
-        "POST /v1/channels capability=n/a target=none reason=agents_no_channel_create"
-      ]
+      "status": 400,
+      "code": "invalid_request",
+      "message": "schema: channel name must not be empty"
     },
     "human": {
       "status": 400,
@@ -2849,19 +2836,16 @@
   "POST /v1/channels/{channel}/join": {
     "agent_no_manifest": {
       "status": 403,
-      "code": "channel_not_joinable",
-      "message": "only a member of the community may join a channel",
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
       "denied": [
-        "POST /v1/channels/{channel}/join channel_not_joinable"
+        "POST /v1/channels/{channel}/join capability=channels.join_public target=none reason=no_manifest"
       ]
     },
     "agent_manifest": {
-      "status": 403,
-      "code": "channel_not_joinable",
-      "message": "only a member of the community may join a channel",
-      "denied": [
-        "POST /v1/channels/{channel}/join channel_not_joinable"
-      ]
+      "status": 404,
+      "code": "channel_not_found",
+      "message": "channel not found"
     },
     "human": {
       "status": 404,
@@ -2873,18 +2857,15 @@
     "agent_no_manifest": {
       "status": 403,
       "code": "forbidden",
-      "message": "an agent's channels are its operator's to change",
+      "message": "the agent's manifest does not permit this",
       "denied": [
-        "POST /v1/channels/{channel}/leave capability=n/a target=none reason=agents_no_leave"
+        "POST /v1/channels/{channel}/leave capability=channels.join_public target=none reason=no_manifest"
       ]
     },
     "agent_manifest": {
-      "status": 403,
-      "code": "forbidden",
-      "message": "an agent's channels are its operator's to change",
-      "denied": [
-        "POST /v1/channels/{channel}/leave capability=n/a target=none reason=agents_no_leave"
-      ]
+      "status": 404,
+      "code": "channel_not_found",
+      "message": "channel not found"
     },
     "human": {
       "status": 404,
@@ -4446,17 +4427,17 @@
     "agent_no_manifest": {
       "status": 403,
       "code": "forbidden",
-      "message": "agents cannot administer channels",
+      "message": "the agent's manifest does not permit this",
       "denied": [
-        "PUT /v1/channels/{channel}/members/{principal_id} capability=n/a target=none reason=agents_use_mcp"
+        "PUT /v1/channels/{channel}/members/{principal_id} capability=channels.create_owned target=none reason=no_manifest"
       ]
     },
     "agent_manifest": {
       "status": 403,
       "code": "forbidden",
-      "message": "agents cannot administer channels",
+      "message": "an agent adds members only to a channel it created",
       "denied": [
-        "PUT /v1/channels/{channel}/members/{principal_id} capability=n/a target=none reason=agents_use_mcp"
+        "PUT /v1/channels/{channel}/members/{principal_id} forbidden"
       ]
     },
     "human": {

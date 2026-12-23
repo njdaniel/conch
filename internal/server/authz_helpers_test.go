@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -58,7 +59,11 @@ func ensureTestSponsor(t *testing.T, srv *Server, agentID int64) {
 func setAgentManifest(t *testing.T, srv *Server, agentID int64, caps []schema.Capability, channelIDs ...int64) {
 	t.Helper()
 	if caps == nil {
-		caps = schema.Capabilities()
+		// Every capability but the member-like ones (issue #3152): the
+		// fixtures' agents prove those routes refuse an agent without
+		// them, and agent_member_grants_test.go is the agent that holds
+		// them.
+		caps = withoutMemberLike(schema.Capabilities())
 	}
 	req := schema.PutAgentManifestRequestV1{DisplayName: "test agent", Tier: schema.AgentTierC, Capabilities: caps}
 	for _, id := range channelIDs {
@@ -71,6 +76,14 @@ func setAgentManifest(t *testing.T, srv *Server, agentID int64, caps []schema.Ca
 		t.Fatalf("PutAgentManifest: %v", err)
 	}
 	ensureTestSponsor(t, srv, agentID)
+}
+
+// withoutMemberLike is caps without channels.create_owned,
+// channels.join_public and directory.read.
+func withoutMemberLike(caps []schema.Capability) []schema.Capability {
+	return slices.DeleteFunc(slices.Clone(caps), func(c schema.Capability) bool {
+		return c == schema.CapabilityChannelsCreateOwned || c == schema.CapabilityChannelsJoinPublic || c == schema.CapabilityDirectoryRead
+	})
 }
 
 // grantAgent gives an agent everything it needs to use one channel through

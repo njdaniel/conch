@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/njdaniel/conch/internal/server/store"
@@ -57,14 +58,12 @@ const (
 	denyNetNotOn          = "net_not_on"
 	denyAgentOnHumanRoute = "agents_use_mcp"
 	denyAgentVoice        = "agents_no_voice"
-	// denyAgentChannelCreate: channels are made by community members
-	// (issue #981); an agent is never one.
-	denyAgentChannelCreate = "agents_no_channel_create"
-	// denyAgentDirectory and denyAgentLeave: the channel directory and
-	// leaving are a community member's (issue #982); an agent's channels
-	// are set by its operator.
-	denyAgentDirectory = "agents_no_directory"
-	denyAgentLeave     = "agents_no_leave"
+	// The reasons agents_no_channel_create (issue #981), agents_no_directory
+	// and agents_no_leave (issue #982) were the refusals of channel creation,
+	// the channel directory and leaving, before an agent could hold the
+	// member-like grants of issue #3152. Audit rows written before then still
+	// carry them; an agent without the grant is now refused
+	// capability_not_granted.
 )
 
 var (
@@ -244,6 +243,82 @@ func (s *Server) agentSelfAllowed(w http.ResponseWriter, r *http.Request, capabi
 		return false
 	}
 	return true
+}
+
+// agentMemberGrantAllowed is the manifest gate of a member-like route (issue
+// #3152; ADR-010 amendment item 7): an agent caller's manifest, with what its
+// sponsor's ceiling suspends removed, must grant capability, one of
+// channels.create_owned, channels.join_public and directory.read. It asks
+// no channel: each of those routes names its channel, or none, and the store
+// decides the channel, the ceiling's row for it and the member's own rules
+// again in the act's transaction (store/agent_member_grants.go), so this
+// gate is never the only check. A refusal is 403 forbidden, audited with
+// capability_not_granted, or sponsor_ceiling when the stored manifest grants
+// the capability and the ceiling suspends it. Last, the capability's
+// rate-limit budget is spent (issue #80). It reports true for a caller that
+// is not an agent, or is one the admin door dispatched (that call is the
+// door's, decided by the agent's admin grant; ownAgentCall), and when it
+// reports false it has written the response.
+func (s *Server) agentMemberGrantAllowed(w http.ResponseWriter, r *http.Request, capability schema.Capability) bool {
+	caller, ok := ownAgentCall(r)
+	if !ok {
+		return true
+	}
+	ctx := r.Context()
+	subject := routeSubject(r)
+	m, suspended, reason, err := s.agentManifestCeiling(ctx, caller.ID)
+	if err != nil {
+		slog.ErrorContext(ctx, "authz: load manifest failed", "principal", caller.ID, "error", err)
+		writeError(w, http.StatusInternalServerError, errInternal.Code, errInternal.Message)
+		return false
+	}
+	if reason == "" && !m.Allows(capability) {
+		reason = denyCapability
+		if slices.ContainsFunc(suspended, func(g schema.SuspendedGrantV1) bool { return g.Capability == capability }) {
+			reason = schema.AccessDeniedReasonSponsorCeiling
+		}
+	}
+	if reason != "" {
+		s.auditAgentDenial(ctx, caller.ID, subject, capability, 0, reason)
+		writeError(w, http.StatusForbidden, errForbidden.Code, errForbidden.Message)
+		return false
+	}
+	if limited := s.spendAgentBudget(ctx, caller.ID, subject, m, capability); limited != nil {
+		writeRateLimited(w, limited)
+		return false
+	}
+	return true
+}
+
+// ownAgentCall reports the caller when it is an agent calling on its own
+// credential, not through the admin door (issue #3152): a dispatched call
+// (dispatchedHere) is the door's, decided by the agent's admin grant, and a
+// member-like route answers it as it did before there were member-like
+// grants.
+func ownAgentCall(r *http.Request) (store.Principal, bool) {
+	caller, ok := callerFrom(r.Context())
+	if !ok || caller.Kind != store.PrincipalAgent {
+		return store.Principal{}, false
+	}
+	if _, dispatched := dispatchedHere(r); dispatched {
+		return store.Principal{}, false
+	}
+	return caller, true
+}
+
+// writeAgentMemberGrantRefusal answers a member-like act the store refused
+// for the agent's grant inside its own transaction (issue #3152):
+// store.ErrAgentGrantMissing is 403 forbidden audited capability_not_granted,
+// and store.ErrAgentMayNotAct (the sponsor, the agent's own disable, or the
+// ceiling: ErrAgentOverCeiling) is writeAgentActRefusal's. It reports
+// whether it wrote a response.
+func (s *Server) writeAgentMemberGrantRefusal(w http.ResponseWriter, r *http.Request, err error, principalID int64, capability schema.Capability, channelID int64) bool {
+	if errors.Is(err, store.ErrAgentGrantMissing) {
+		s.auditAgentDenial(r.Context(), principalID, routeSubject(r), capability, channelID, denyCapability)
+		writeError(w, http.StatusForbidden, errForbidden.Code, errForbidden.Message)
+		return true
+	}
+	return s.writeAgentActRefusal(w, r, err, principalID, capability, channelID)
 }
 
 // isAudiencePermission reports whether permission grants an audience for a
@@ -895,9 +970,12 @@ func (s *Server) dropAgentSubscriptionsRevokedBy(ctx context.Context, agentID in
 
 // ceilingMoved closes the subscriptions the ceiling no longer lets the agents
 // of sponsorID read (issue #3150), after a committed change to that sponsor's
-// memberships or role, or, with sponsorID 0, to the permission cells, which
-// can move every sponsor's ceiling. Each agent's manifest is read as at use,
-// its suspended grants removed. It runs after the commit, never inside a
+// memberships or role. With sponsorID 0 it checks every agent that has a
+// sponsor row (store.SponsoredAgents), after a committed change to the
+// permission cells (permissionsWritten), which can move every sponsor's
+// ceiling. Each agent's manifest is read as at use: its suspended grants
+// removed and the implicit grant of each channel it created added only while
+// that is within the ceiling (issue #3152). It runs after the commit, never inside a
 // transaction; a failure to list closes nothing and is logged, and the next
 // event delivery re-checks (agentMayNoLongerRead).
 func (s *Server) ceilingMoved(ctx context.Context, sponsorID int64) {
@@ -928,6 +1006,23 @@ func (s *Server) agentCeilingMoved(ctx context.Context, agentID int64) {
 		m = schema.AgentManifestV1{}
 	}
 	s.dropAgentSubscriptionsRevokedBy(ctx, agentID, m)
+}
+
+// ownedChannelCeilingMoved is agentCeilingMoved for the agent that created
+// channelID, if one did (issue #3152), after a committed change to the
+// channel that can move its implicit grant there: its visibility. A failure
+// to read the creator closes nothing and is logged; the next event delivery
+// re-checks (agentMayNoLongerRead).
+func (s *Server) ownedChannelCeilingMoved(ctx context.Context, channelID int64) {
+	ctx = context.WithoutCancel(ctx)
+	agentID, found, err := s.store.ChannelCreatorAgent(ctx, channelID)
+	if err != nil {
+		slog.ErrorContext(ctx, "authz: read the agent that created a channel failed", "channel", channelID, "error", err)
+		return
+	}
+	if found {
+		s.agentCeilingMoved(ctx, agentID)
+	}
 }
 
 // agentMayNoLongerRead reports whether principalID is an agent whose manifest

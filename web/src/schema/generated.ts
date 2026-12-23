@@ -6844,7 +6844,10 @@ export type Capability =
   | 'sessions.manage'
   | 'runs.manage'
   | 'admin.act'
-  | 'files.upload';
+  | 'files.upload'
+  | 'channels.create_owned'
+  | 'channels.join_public'
+  | 'directory.read';
 
 export const capability = vocab<Capability>({
   'messages.read': true,
@@ -6856,6 +6859,9 @@ export const capability = vocab<Capability>({
   'runs.manage': true,
   'admin.act': true,
   'files.upload': true,
+  'channels.create_owned': true,
+  'channels.join_public': true,
+  'directory.read': true,
 });
 
 // schema.RateLimit
