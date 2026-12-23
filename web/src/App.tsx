@@ -41,6 +41,7 @@ import { SetupChoiceCard } from './admin/SetupChoiceCard';
 import { AddDevice } from './AddDevice';
 import { AdminConsole } from './AdminConsole';
 import { canDo, memberLine } from './admin/permissions';
+import { OwnWhy } from './admin/WhyPanel';
 import { ManifestReads } from './admin/AIAdminCard';
 import { useManifestReadControl } from './admin/manifestReads';
 import { Reauth } from './Reauth';
@@ -97,7 +98,6 @@ import { PreviewBanner } from './PreviewBanner';
 import { leaveVoiceFirst, PreviewEntry } from './preview/entry';
 import { PreviewControls, PreviewConversation, PreviewPanel, PreviewVoice } from './preview/PreviewParts';
 import { usePreview } from './preview/usePreview';
-import type { ServerMemberV1 } from './schema/principal';
 import { AppearanceSettings } from './AppearanceSettings';
 import { applyAppearance, defaultAppearance, type AppearancePreferences } from './appearance';
 import { forgetFileNames, storedName } from './spoilerFiles';
@@ -660,7 +660,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const previewSignal = preview.signal;
   const startPreview = preview.start;
   const previewEntry = useMemo(
-    () => (mayPreview ? { start: (person: ServerMemberV1) => { startPreview({ id: person.id, name: person.name }); }, blocked: inVoice ? leaveVoiceFirst : null } : null),
+    () => (mayPreview ? { start: (person: { readonly id: number; readonly name: string }) => { startPreview({ id: person.id, name: person.name }); }, blocked: inVoice ? leaveVoiceFirst : null } : null),
     [mayPreview, startPreview, inVoice],
   );
   const refreshOwnChannels = useChannelRefresh({
@@ -2081,6 +2081,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 {auth.principal.role === 'member' && visit === null && memberLine(auth.principal) !== null ? (
                   <p className="hint">{memberLine(auth.principal)}</p>
                 ) : null}
+                {/* Each denied item, with a "Why?" about themselves (issue #3255). */}
+                {auth.principal.role === 'member' && visit === null && auth.principal.kind === 'human' ? <OwnWhy who={auth.principal} onUnauthorized={onUnauthorized} /> : null}
               </div>
               <NotificationSettings
                 policy={notifications.policy}

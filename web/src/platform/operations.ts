@@ -42,6 +42,7 @@ import {
   createMemberLinkRequestRequestV1,
   memberLinkRequestListV1,
   memberLinkRequestV1,
+  permissionWhyResponseV1,
 } from '../schema/generated';
 import { reactionSummaryV1, reactionSummariesResponseV1, listReactorsResponseV1 } from '../schema/reaction';
 // The operation table: every request the client makes of conchd, keyed by a
@@ -422,6 +423,10 @@ export const operations = {
   putPermissions: op('PUT', '/v1/permissions', 'bearer', { request: check(putPermissionsRequestV1), response: reply(permissionsResponseV1) }),
   // The owner's one setup choice (Permissions V2 B1): owner only, once.
   putPermissionsSetup: op('PUT', '/v1/permissions/setup', 'bearer', { request: check(permissionsSetupRequestV1), response: reply(permissionsResponseV1) }),
+  // Who can, and why (Permissions V2 B7a, issue #3251): yes or no for one
+  // action, with the chain of rules behind it. Every answer is audited, so it
+  // is asked only when a person asks, never on render.
+  permissionWhy: op('GET', '/v1/permissions/why', 'bearer', { response: reply(permissionWhyResponseV1) }),
   closeInvite: op('DELETE', '/v1/invites/{id}', 'bearer'),
   previewInvite: op('POST', '/v1/invites/preview', 'none', { request: check(invitePreviewRequestV1), response: reply(invitePreviewV1) }),
   redeemInvite: op('POST', '/v2/invites/redeem', 'none', { request: check(redeemInviteRequestV2), response: reply(redeemInviteResponseV1), renderer: false, credentials: token }),

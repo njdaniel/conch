@@ -27,6 +27,7 @@ import { PermissionsSection } from './admin/PermissionsSection';
 import { ReportsSection } from './admin/ReportsSection';
 import { RecoveryRequests, useRecoveryQueue } from './admin/RecoveryRequests';
 import { ServerSection } from './admin/ServerSection';
+import { WhoCanPanel } from './admin/WhyPanel';
 
 interface Section {
   readonly id: string;
@@ -105,6 +106,13 @@ export function AdminConsole({ who, origin, channels, names, permissionsChanged,
           onUnauthorized={onUnauthorized}
         />
       ),
+    },
+    // Who can, and why (Permissions V2 B7a, #3255): a person's or an agent's
+    // yes or no for one action, and the chain behind it.
+    {
+      id: 'why',
+      label: 'Who can, and why',
+      render: () => <WhoCanPanel who={who} channels={channels} onUnauthorized={onUnauthorized} />,
     },
     // Members (A8, #1020): the directory with the operator fields, and the
     // one menu of what the viewer may do to each person.

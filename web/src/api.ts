@@ -2,6 +2,7 @@ import { disablePrincipalResponseV1, listChannelBansResponseV1, listBlocksRespon
 import { claimMemberLinkRequestResponseV1, memberLinkRequestListV1, memberLinkRequestV1, type ClaimMemberLinkRequestResponseV1, type CreateMemberLinkRequestRequestV1, type MemberLinkRequestListV1, type MemberLinkRequestV1 } from './schema/generated';
 import { listPendingNotificationsResponseV2, type ListPendingNotificationsResponseV2 } from './schema/generated';
 import { listChannelNoticesResponseV1, type ChannelNoticeV1 } from './schema/generated';
+import { permissionWhyResponseV1, type PermissionWhyAction, type PermissionWhyResponseV1 } from './schema/generated';
 import { listOwnPushRegistrationsResponseV1, notificationPreferencesV1, pushConfigV1, pushRegistrationV1, type CreatePushRegistrationRequestV1, type NotificationPreferencesV1, type PushConfigV1, type PushRegistrationV1, type PutNotificationPreferencesRequestV1 } from './schema/generated';
 import {
   listRecoveryRequestsResponseV1,
@@ -4134,4 +4135,17 @@ export type DmCall = Call;
 export function newClientNonce(): string {
   const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+// permissionWhy asks who can, and why (GET /v1/permissions/why, Permissions
+// V2 B7a, issue #3251): whether principal may do action now, in channel for a
+// channel act, and the chain of rules behind the answer. principal absent is
+// the caller, which needs no permission; anyone else needs manage_members and
+// manage_channels. The server audits every answer, so this is called only
+// when the person asks. A refusal carries the server's code and permission.
+export function permissionWhy(action: PermissionWhyAction, principal?: number, channel?: number): Promise<ApiResult<PermissionWhyResponseV1>> {
+  const query: Record<string, string> = { action };
+  if (principal !== undefined) query.principal = String(principal);
+  if (channel !== undefined) query.channel = String(channel);
+  return authed(call('permissionWhy', {}, queryOf(query)), permissionWhyResponseV1);
 }

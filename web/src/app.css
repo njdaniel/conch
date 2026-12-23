@@ -9737,6 +9737,107 @@ button.reaction-chip[aria-disabled="true"] {
   overflow-wrap: anywhere;
 }
 
+/* An agent's preview: its grants as a list of terms, each term over its
+   value, so the narrow channel column breaks no word (issue #3255). */
+.preview-agent dl {
+  display: grid;
+  gap: var(--s1);
+  margin: 0;
+}
+
+.preview-agent dt {
+  font-weight: 600;
+}
+
+.preview-agent dd {
+  margin: 0 0 var(--s1);
+  overflow-wrap: break-word;
+}
+
+/* Who can, and why (issue #3255): the asking form, then the answer, one line
+   per link of the chain. Nothing scrolls sideways; a phone stacks the fields. */
+.why-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--s2) var(--s3);
+}
+
+.why-form label {
+  display: grid;
+  gap: var(--s1);
+  min-width: 0;
+  flex: 1 1 12rem;
+}
+
+.why-form select {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.why-answer {
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.why-verdict.yes strong {
+  color: var(--accent);
+}
+
+.why-verdict.no strong {
+  color: var(--danger);
+}
+
+.why-chain {
+  display: grid;
+  gap: var(--s2);
+  margin: 0;
+  padding-left: var(--s4);
+}
+
+.why-chain li {
+  overflow-wrap: anywhere;
+}
+
+.why-mark {
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.why-chain .fails .why-mark {
+  color: var(--danger);
+}
+
+.why-detail {
+  display: block;
+}
+
+.why-own-list {
+  display: grid;
+  gap: var(--s1);
+  margin: var(--s2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.why-own {
+  display: inline;
+}
+
+.why-own .why-answer {
+  margin-top: var(--s1);
+}
+
+@media (max-width: 699px) {
+  .why-form button,
+  .why-own button,
+  .preview-agent-start {
+    min-height: 44px;
+  }
+}
+
 /* The quick channel switcher (issue #1492). */
 .channel-nav {
   display: grid;

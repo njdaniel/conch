@@ -22,6 +22,7 @@ import { usePhone } from '../phone';
 import type { IssuedByOperatorV1, KnownMemberProfile, KnownPermission, KnownPermissionPreset, MemberProfile, Permission, PermissionChangeV1, PermissionLimitV1, PermissionPreset, PermissionRowV1, PermissionsResponseV1, PermissionsWarning, PutPermissionsRequestV1 } from '../schema/permission';
 import type { WhoAmIResponseV1 } from '../schema/principal';
 import { canDo, limitLine, reasonFor, refusalLine, shownPermissionsWarnings } from './permissions';
+import { WhyButton } from './WhyPanel';
 import { presetChanges } from './ServerSection';
 import { dateTimeOf } from '../time';
 
@@ -641,7 +642,18 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
           {readLine}
         </p>
       )}
-      {writeReason === null ? null : <p className="hint">{writeReason}</p>}
+      {writeReason === null ? null : (
+        <div className="hint">
+          {writeReason}
+          {/* The caller's own denied item, and its "Why?" (issue #3255). */}
+          {canWrite ? null : (
+            <>
+              {' '}
+              <WhyButton action="change_server_settings" label="change server settings" onUnauthorized={onUnauthorized} />
+            </>
+          )}
+        </div>
+      )}
 
       <ProfileLabel profile={doc.profile} />
 
