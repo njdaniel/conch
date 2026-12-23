@@ -278,6 +278,12 @@ type PutChannelMemberRequestV1 struct {
 	// sending Manages (true or false) is refused with 403. When absent, a
 	// new member does not manage and an existing member keeps what it has.
 	Manages *bool `json:"manages,omitempty"`
+	// ConfirmOperatorStanding confirms an operator's join of a private
+	// channel by operator standing on a server whose stored member profile
+	// is Private (Permissions V2 B6e, issue #3160; D-B6-5): see
+	// ErrorCodeOperatorJoinNeedsConfirmation. It is ignored on every other
+	// write. Additive.
+	ConfirmOperatorStanding bool `json:"confirm_operator_standing,omitempty"`
 }
 
 // AddChannelMemberRequestV1 is the body of POST /v1/channels/{channel}/members
@@ -299,7 +305,27 @@ type AddChannelMemberRequestV1 struct {
 	Name      string `json:"name,omitempty"`
 	ID        int64  `json:"id,omitempty"`
 	CanDecide *bool  `json:"can_decide,omitempty"`
+	// ConfirmOperatorStanding is PutChannelMemberRequestV1's: it confirms
+	// the caller's own join of a private channel by operator standing on a
+	// Private-profile server (issue #3160), and is ignored on every other
+	// add. Additive.
+	ConfirmOperatorStanding bool `json:"confirm_operator_standing,omitempty"`
 }
+
+// ErrorCodeOperatorJoinNeedsConfirmation (HTTP 409): on a server whose
+// stored member profile is Private, a PUT or POST to a private channel's
+// members would add the caller themselves on operator standing (via
+// operator_standing: the caller does not manage the channel by its own
+// rules, and holds manage_channels or is an owner), and the request did not
+// carry confirm_operator_standing true (Permissions V2 B6e, issue #3160;
+// docs/design/permissions-v2/03-design.md §3.7, §4.4; D-B6-5). Nothing was
+// written. Sending the request again with the confirmation adds the caller,
+// and the channel's managers (or, with none, the owners) are told, as for
+// every membership written on standing (issue #3158). The confirmation is
+// keyed on the stored profile alone: Community, Workplace, custom and no
+// stored profile need none, nor does an add of someone else, an ordinary
+// join, or a public channel.
+const ErrorCodeOperatorJoinNeedsConfirmation = "operator_join_needs_confirmation"
 
 // Validate reports whether exactly one of Name and ID is given, and Name, when
 // it is, meets the person-name rule.

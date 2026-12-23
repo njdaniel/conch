@@ -538,11 +538,13 @@ export const channelMembersV1 = object<ChannelMembersV1>({
 export interface PutChannelMemberRequestV1 {
   can_decide?: boolean;
   manages?: boolean;
+  confirm_operator_standing?: boolean;
 }
 
 export const putChannelMemberRequestV1 = object<PutChannelMemberRequestV1>({
   can_decide: optional(bool),
   manages: optional(bool),
+  confirm_operator_standing: optional(bool),
 });
 
 // schema.AddChannelMemberRequestV1
@@ -550,12 +552,14 @@ export interface AddChannelMemberRequestV1 {
   name?: string;
   id?: number;
   can_decide?: boolean;
+  confirm_operator_standing?: boolean;
 }
 
 export const addChannelMemberRequestV1 = object<AddChannelMemberRequestV1>({
   name: optional(str),
   id: optional(int),
   can_decide: optional(bool),
+  confirm_operator_standing: optional(bool),
 });
 
 // schema.ChannelBanV1

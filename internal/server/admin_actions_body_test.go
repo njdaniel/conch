@@ -32,6 +32,9 @@ func TestAdminDispatchedBodies(t *testing.T) {
 		{"add member zero", schema.AdminActionAddChannelMember, channel, `{"principal_id":0}`, "", true},
 		{"rights: decides", schema.AdminActionSetChannelMemberRights, channel, `{"principal_id":7,"can_decide":true}`, `{"can_decide":true}`, false},
 		{"rights: manages", schema.AdminActionSetChannelMemberRights, channel, `{"principal_id":7,"manages":false}`, `{"manages":false}`, false},
+		// The rows above are a human's at the door, gated by nothing, so
+		// they confirm no operator join (issue #3160); an agent's are in
+		// TestAdminDispatchedRightsConfirm.
 		{"rights: both", schema.AdminActionSetChannelMemberRights, channel, `{"principal_id":7,"can_decide":false,"manages":true}`, `{"can_decide":false,"manages":true}`, false},
 		// set_channel_topic (issue #1523): exactly {"topic":…}; "" clears it,
 		// a missing topic is not a clear, and the topic is validated here.
@@ -57,6 +60,33 @@ func TestAdminDispatchedBodies(t *testing.T) {
 				}
 				return
 			}
+			if refusal != nil {
+				t.Fatalf("refused: %+v", refusal)
+			}
+			if string(req.body) != tt.want {
+				t.Errorf("dispatched body = %s, want %s", req.body, tt.want)
+			}
+		})
+	}
+}
+
+// TestAdminDispatchedRightsConfirm (issue #3160): set_channel_member_rights
+// carries confirm_operator_standing exactly when this caller's submit raises
+// an approval, which is then the confirmation: an agent's, never a human's.
+func TestAdminDispatchedRightsConfirm(t *testing.T) {
+	channel := &schema.AdminTargetV1{Kind: schema.AdminTargetChannel, ID: 2, Name: "old"}
+	entry := adminCatalogByAction[schema.AdminActionSetChannelMemberRights]
+	for _, tt := range []struct {
+		name   string
+		caller adminCaller
+		want   string
+	}{
+		{"a human at the door", adminCaller{}, `{"manages":false}`},
+		{"an agent, gated by the catalog", adminCaller{agent: true}, `{"manages":false,"confirm_operator_standing":true}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.WithValue(context.Background(), adminBuildingKey{}, entry)
+			req, _, refusal := entry.build(ctx, nil, adminBuildInput{caller: tt.caller, target: channel, params: json.RawMessage(`{"principal_id":7,"manages":false}`)})
 			if refusal != nil {
 				t.Fatalf("refused: %+v", refusal)
 			}

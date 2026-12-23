@@ -148,7 +148,7 @@ func TestStandingNotice(t *testing.T) {
 			return map[string][]standingNoticeOf{"carol": {{"dave", "cove", "erin", ""}}}
 		}, &audit{func(f *viaFixture) Principal { return f.dave }, func(*viaFixture) string { return "cove" }, func(f *viaFixture) Principal { return f.erin }, nil}},
 		{"AI-admin door adds by id", func(t *testing.T, f *viaFixture) {
-			_, _, err := f.s.AddChannelMemberIfAbsent(WithAdminDispatch(f.ctx), principalActor(f.agent.ID), f.cove.ID, f.agent.ID, MemberTarget{ID: f.dave.ID}, nil)
+			_, _, err := f.s.AddChannelMemberIfAbsent(WithAdminDispatch(f.ctx), principalActor(f.agent.ID), f.cove.ID, f.agent.ID, MemberTarget{ID: f.dave.ID}, nil, false)
 			mustDo(t, err)
 		}, func(*viaFixture) map[string][]standingNoticeOf {
 			return map[string][]standingNoticeOf{"carol": {{"helper", "cove", "dave", ""}}}
@@ -186,7 +186,7 @@ func TestStandingNotice(t *testing.T) {
 		}, nil, nil},
 		{"an existing member is not added again", func(t *testing.T, f *viaFixture) {
 			mustDo(t, f.put(f.carol, f.cove, f.dave, nil))
-			_, _, err := f.s.AddChannelMemberIfAbsent(f.ctx, principalActor(f.op.ID), f.cove.ID, f.op.ID, MemberTarget{ID: f.dave.ID}, nil)
+			_, _, err := f.s.AddChannelMemberIfAbsent(f.ctx, principalActor(f.op.ID), f.cove.ID, f.op.ID, MemberTarget{ID: f.dave.ID}, nil, false)
 			mustDo(t, err)
 			mustDo(t, f.put(f.op, f.cove, f.dave, nil))
 		}, nil, nil},
@@ -316,11 +316,11 @@ func TestStandingNoticeAddUnchanged(t *testing.T) {
 			return f.dave, added, err
 		}, outcome{added: true, via: "operator_standing", memberAdded: 1}},
 		{"POST with the right to decide", func(f *viaFixture, ch Channel) (Principal, bool, error) {
-			_, added, err := f.s.AddChannelMemberIfAbsent(f.ctx, principalActor(f.op.ID), ch.ID, f.op.ID, MemberTarget{ID: f.dave.ID}, yes)
+			_, added, err := f.s.AddChannelMemberIfAbsent(f.ctx, principalActor(f.op.ID), ch.ID, f.op.ID, MemberTarget{ID: f.dave.ID}, yes, false)
 			return f.dave, added, err
 		}, outcome{added: true, canDecide: true, via: "operator_standing", memberAdded: 1}},
 		{"the door", func(f *viaFixture, ch Channel) (Principal, bool, error) {
-			_, added, err := f.s.AddChannelMemberIfAbsent(WithAdminDispatch(f.ctx), principalActor(f.agent.ID), ch.ID, f.agent.ID, MemberTarget{ID: f.dave.ID}, nil)
+			_, added, err := f.s.AddChannelMemberIfAbsent(WithAdminDispatch(f.ctx), principalActor(f.agent.ID), ch.ID, f.agent.ID, MemberTarget{ID: f.dave.ID}, nil, false)
 			return f.dave, added, err
 		}, outcome{added: true, via: "operator_standing", memberAdded: 1}},
 	}

@@ -867,6 +867,43 @@ describe('adding to a channel never changes who decides approvals', () => {
     noReadNoPut(calls);
   });
 
+  it('asks before joining on operator standing (issue #3160), and confirm retries with the flag', async () => {
+    let n = 0;
+    const calls = serve(owner, { routes: { 'POST /v1/channels/channel-p/members': () => (++n === 1 ? refusal(409, 'operator_join_needs_confirmation') : json(addedMember(3), 201)) } });
+    const region = await open();
+    const row = rowOf(region, 'member-1');
+    await submit(row);
+    const ask = await within(row).findByRole('group', { name: /operator standing/ });
+    expect(ask.textContent).toMatch(/managers will be told/);
+    expect(ask.textContent).toMatch(/audited/);
+    expect(sent(calls, 'POST', /channel-p\/members$/).length).toBe(1);
+    fireEvent.click(within(ask).getByRole('button', { name: 'Join anyway' }));
+    expect(await within(region).findByText('member-1 is in channel-p.')).toBeTruthy();
+    expect(sent(calls, 'POST', /channel-p\/members$/).map((c) => c.body)).toEqual([{ id: 3, can_decide: false }, { id: 3, can_decide: false, confirm_operator_standing: true }]);
+  });
+
+  it('drops a pending question when the panel changes', async () => {
+    serve(owner, { routes: { 'POST /v1/channels/channel-p/members': () => refusal(409, 'operator_join_needs_confirmation') } });
+    const region = await open();
+    const row = rowOf(region, 'member-1');
+    await submit(row);
+    await within(row).findByRole('group', { name: /operator standing/ });
+    await choose(row, 'member-1', 'Change role…');
+    await choose(row, 'member-1', 'Add to a channel…');
+    expect(within(row).queryByRole('group', { name: /operator standing/ })).toBeNull();
+  });
+
+  it('sends nothing more when the confirmation is cancelled', async () => {
+    const calls = serve(owner, { routes: { 'POST /v1/channels/channel-p/members': () => refusal(409, 'operator_join_needs_confirmation') } });
+    const region = await open();
+    const row = rowOf(region, 'member-1');
+    await submit(row);
+    const ask = await within(row).findByRole('group', { name: /operator standing/ });
+    fireEvent.click(within(ask).getByRole('button', { name: 'Cancel' }));
+    expect(within(row).queryByRole('group', { name: /operator standing/ })).toBeNull();
+    expect(sent(calls, 'POST', /channel-p\/members$/).length).toBe(1);
+  });
+
   it('says nothing changed on a 200, because they were already in it', async () => {
     const calls = serve(owner, { routes: { 'POST /v1/channels/channel-p/members': () => json(addedMember(3, true), 200) } });
     const region = await open();

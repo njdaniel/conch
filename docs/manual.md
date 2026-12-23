@@ -89,6 +89,19 @@ announced. The web client shows the notice in Settings, and `conch notices`
 lists it. Nothing about the add itself changes: the new member's right to decide
 approvals and manage the channel is what it was before.
 
+On a server whose stored member profile is **Private**, an operator, owner or
+AI administrator who adds *themselves* to a private channel this way must
+confirm it first. Without the confirmation the add is refused with
+`409 operator_join_needs_confirmation` and nothing is written; sending it
+again with `"confirm_operator_standing": true` in the body of
+`PUT /v1/channels/{channel}/members/{id}` or `POST /v1/channels/{channel}/members`
+adds them, and the add is announced and audited as above. From the command
+line that is `conch admin member add --confirm <channel> <id>` (or
+`--name <name>`). The confirmation is keyed on the stored profile alone:
+Community, Workplace and custom servers never ask for it, and neither does an
+add of someone else, an add by the channel's own manager, a write on someone
+already in the channel, or a public channel.
+
 The member directory lists the community's members and agents. Owners can narrow
 what members see through `see_member_directory`. See
 [hiding members](deploy.md#hiding-members-from-each-other) for its limits.
