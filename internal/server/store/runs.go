@@ -317,7 +317,7 @@ func (s *Store) SetRunState(ctx context.Context, actor string, runID, credential
 			if err := refuseOfflineSessionTx(ctx, tx, run.SessionID); err != nil {
 				return err
 			}
-			if err := agentMayActTx(ctx, tx, reader.PrincipalID); err != nil {
+			if err := agentMayActInChannelTx(ctx, tx, reader.PrincipalID, run.ChannelID); err != nil {
 				return err
 			}
 		}
@@ -392,7 +392,7 @@ func (s *Store) AppendRunActivity(ctx context.Context, runID, credentialID int64
 		if err := refuseOfflineSessionTx(ctx, tx, run.SessionID); err != nil {
 			return err
 		}
-		if err := agentMayActTx(ctx, tx, reader.PrincipalID); err != nil {
+		if err := agentMayActInChannelTx(ctx, tx, reader.PrincipalID, run.ChannelID); err != nil {
 			return err
 		}
 		held, err := countRunActivityTx(ctx, tx, run.ID)

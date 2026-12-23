@@ -665,6 +665,10 @@ func TestAgentSponsorsMigration(t *testing.T) {
 			(24, 'agent', 'no-manifest', 'no-manifest', 'no-manifest', 'member', 0, 1, 0, 24),
 			(25, 'agent', 'by-member', 'by-member', 'by-member', 'member', 0, 1, 0, 25)`,
 		`INSERT INTO channels (id, name, name_key, name_skel, created_at) VALUES (1, 'ops', 'ops', 'ops', 1)`,
+		// operator-1, agent 20's sponsor, is an ordinary member of ops, so
+		// agent 20's grant there is within its ceiling (issue #3150) and
+		// the manifest at use is the one stored.
+		`INSERT INTO channel_members (channel_id, principal_id, created_at, via) VALUES (1, 2, 1, 'added')`,
 		`INSERT INTO agent_manifests (principal_id, display_name, tier, capabilities, channels, rate_limits, permissions, admin, created_at, updated_at) VALUES
 			(20, 'a', 'A', '["messages.read"]', '[{"channel_id":1,"permissions":["read"]}]', '[]', '[]', '', 20, 20),
 			(21, 'b', 'A', '["messages.read"]', '[]', '[]', '[]', '', 21, 21),

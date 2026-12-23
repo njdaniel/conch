@@ -363,6 +363,11 @@ func (s *Store) SetAgentSponsor(ctx context.Context, actor string, actorID, agen
 				"from="+from+" to="+principalActor(sponsorID), now); err != nil {
 				return err
 			}
+			// The agent's grants are held to the new sponsor's ceiling
+			// from this transaction on (issue #3150).
+			if err := reconcileAgentCeilingTx(ctx, tx, actor, agentID, now); err != nil {
+				return err
+			}
 		}
 		out, err = principalAdminTx(ctx, tx, agentID, now)
 		return err
@@ -491,19 +496,13 @@ func enableAgentSponsorTx(ctx context.Context, tx execer, actor string, agentID 
 // a manifest, the server's agent gate refuses the act, audited
 // sponsor_ceiling, when sponsorEligible is false, whatever the manifest
 // grants: m is then empty with a nil error.
+//
+// m is the manifest the agent may use now: every grant its sponsor's ceiling
+// suspends is removed (issue #3150, AgentManifestForActCeiling), read in the
+// same snapshot.
 func (s *Store) AgentManifestForAct(ctx context.Context, principalID int64) (m schema.AgentManifestV1, sponsorEligible bool, err error) {
-	err = s.withReadTx(ctx, func(tx execer) error {
-		var rerr error
-		if m, rerr = agentManifestTx(ctx, tx, principalID); rerr != nil {
-			return rerr
-		}
-		sponsorEligible, rerr = agentSponsorEligibleTx(ctx, tx, principalID)
-		return rerr
-	})
-	if err != nil || !sponsorEligible {
-		return schema.AgentManifestV1{}, false, err
-	}
-	return m, true, nil
+	m, _, sponsorEligible, err = s.AgentManifestForActCeiling(ctx, principalID)
+	return m, sponsorEligible, err
 }
 
 // backfillAgentSponsors is migration 82's Go step (rule 4 of #3148; 03 §9

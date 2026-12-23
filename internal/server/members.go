@@ -517,6 +517,8 @@ func (s *Server) handleDeleteChannelMember(w http.ResponseWriter, r *http.Reques
 	// The events sockets: theirs close, and the rest are told the roster
 	// and the member list lost them (events_ws.go).
 	s.events.dropPrincipal(channel.ID, principalID)
+	// A sponsor's agents lose a read grant the ceiling now suspends.
+	s.ceilingMoved(ctx, principalID)
 	s.events.notifyChannelRoster(channel.ID)
 	// Their sockets on other channels, now that the one on this channel is
 	// gone, are told their channel list changed (issue #1027). A removal

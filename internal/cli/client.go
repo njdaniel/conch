@@ -1163,22 +1163,37 @@ func (c *Client) RemoveChannelMember(ctx context.Context, channel string, princi
 
 // PutManifest creates or replaces an agent's manifest.
 func (c *Client) PutManifest(ctx context.Context, principalID int64, request schema.PutAgentManifestRequestV1) (schema.AgentManifestV1, error) {
+	result, err := c.PutManifestAnswer(ctx, principalID, request)
+	return result.Manifest, err
+}
+
+// PutManifestAnswer is PutManifest with the whole answer, including the
+// grants the sponsor's ceiling suspends (issue #3150), which the server
+// lists to an owner and the agent's sponsor only.
+func (c *Client) PutManifestAnswer(ctx context.Context, principalID int64, request schema.PutAgentManifestRequestV1) (schema.PutAgentManifestResponseV1, error) {
 	endpoint := c.resolve("v1", "principals", strconv.FormatInt(principalID, 10), "manifest")
 	var result schema.PutAgentManifestResponseV1
 	if err := c.roundTrip(ctx, "put manifest", http.MethodPut, endpoint, request, &result); err != nil {
-		return schema.AgentManifestV1{}, err
+		return schema.PutAgentManifestResponseV1{}, err
 	}
-	return result.Manifest, nil
+	return result, nil
 }
 
 // GetManifest returns an agent's manifest.
 func (c *Client) GetManifest(ctx context.Context, principalID int64) (schema.AgentManifestV1, error) {
+	result, err := c.GetManifestAnswer(ctx, principalID)
+	return result.Manifest, err
+}
+
+// GetManifestAnswer is GetManifest with the whole answer, including the
+// suspended grants (issue #3150).
+func (c *Client) GetManifestAnswer(ctx context.Context, principalID int64) (schema.GetAgentManifestResponseV1, error) {
 	endpoint := c.resolve("v1", "principals", strconv.FormatInt(principalID, 10), "manifest")
 	var result schema.GetAgentManifestResponseV1
 	if err := c.roundTrip(ctx, "get manifest", http.MethodGet, endpoint, nil, &result); err != nil {
-		return schema.AgentManifestV1{}, err
+		return schema.GetAgentManifestResponseV1{}, err
 	}
-	return result.Manifest, nil
+	return result, nil
 }
 
 // CreateSession opens a session for the caller's credential. A session that

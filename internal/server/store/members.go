@@ -603,7 +603,7 @@ func (s *Store) PutChannelMember(ctx context.Context, actor string, channelID, p
 
 func (s *Store) putChannelMember(ctx context.Context, actor string, actorID, channelID, principalID, addedBy int64, canDecide, manages *bool) (added bool, err error) {
 	now := time.Now().Truncate(time.Millisecond)
-	err = s.withImmediateTx(ctx, func(tx execer) error {
+	put := func(tx execer) error {
 		standing, err := memberActorStandingTx(ctx, tx, channelID, actorID)
 		if err != nil {
 			return err
@@ -760,6 +760,15 @@ func (s *Store) putChannelMember(ctx context.Context, actor string, actorID, cha
 		// owner's included, is announced to its managers and audited
 		// (issue #3158), in this transaction.
 		return noticeMembershipByStandingTx(ctx, tx, actor, via, channelID, principalID, actorID, now)
+	}
+	err = s.withImmediateTx(ctx, func(tx execer) error {
+		added = false
+		if err := put(tx); err != nil || !added {
+			return err
+		}
+		// A sponsor's new membership may restore its agents' grants there
+		// (issue #3150).
+		return reconcileSponsorCeilingTx(ctx, tx, actor, principalID, now)
 	})
 	if err != nil {
 		return false, err
@@ -894,6 +903,11 @@ func (s *Store) AddChannelMemberIfAbsent(ctx context.Context, actor string, chan
 			// Announced and audited when written on standing (issue #3158):
 			// this is the AI-admin door's add_channel_member too.
 			if err := noticeMembershipByStandingTx(ctx, tx, actor, via, channelID, targetID, addedBy, now); err != nil {
+				return err
+			}
+			// A sponsor's new membership may restore its agents' grants
+			// there (issue #3150).
+			if err := reconcileSponsorCeilingTx(ctx, tx, actor, targetID, now); err != nil {
 				return err
 			}
 		}
@@ -1227,7 +1241,12 @@ func removeChannelMemberTx(ctx context.Context, tx execer, actor string, channel
 	}
 	// A net member must be a channel member (ADR-005), so the net seats go
 	// in the same transaction.
-	return true, removeNetMembershipsTx(ctx, tx, actor, channelID, principalID, now)
+	if err := removeNetMembershipsTx(ctx, tx, actor, channelID, principalID, now); err != nil {
+		return false, err
+	}
+	// A sponsor's lost membership suspends its agents' grants there, in
+	// this transaction (issue #3150).
+	return true, reconcileSponsorCeilingTx(ctx, tx, actor, principalID, now)
 }
 
 // IsChannelMember reports whether principalID is a member of channelID.

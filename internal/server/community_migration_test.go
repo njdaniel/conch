@@ -85,6 +85,7 @@ func TestCommunityMigrationApprovalChain(t *testing.T) {
 	for _, stmt := range []string{
 		// Undo migration 41's DDL (archived_at), then migration 40's: the
 		// database is as a server at 39 held it.
+		"DROP TABLE agent_grant_suspensions",                   // migration 87 (issue #3150)
 		"DROP TABLE member_profile",                            // migration 86 (issue #3159)
 		"ALTER TABLE account_notices DROP COLUMN issuer_name",  // migration 85 (issue #3158)
 		"ALTER TABLE account_notices DROP COLUMN member_name",  // migration 85

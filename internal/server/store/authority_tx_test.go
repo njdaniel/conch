@@ -112,9 +112,18 @@ func TestAuthorityWritesRequirePermissionInTx(t *testing.T) {
 				return err
 			}},
 		{"manifest write", schema.PermManageMembers, []schema.Permission{schema.PermActAsMembers, schema.PermManageMembers}, false,
-			func(t *testing.T, e env, actor string, _ int64) error {
+			func(t *testing.T, e env, actor string, id int64) error {
 				seq++
-				agent, err := e.f.s.CreatePrincipal(e.f.ctx, PrincipalAgent, fmt.Sprintf("agent-%d", seq))
+				// The operator writes for an agent it sponsors: only an
+				// owner, the sponsor or the host widens a manifest (issue
+				// #3150), and this is a widening write.
+				var agent Principal
+				var err error
+				if id == e.f.op.ID {
+					agent, err = e.f.s.CreateAgentSponsoredAs(e.f.ctx, "system", fmt.Sprintf("agent-%d", seq), id)
+				} else {
+					agent, err = e.f.s.CreatePrincipal(e.f.ctx, PrincipalAgent, fmt.Sprintf("agent-%d", seq))
+				}
 				if err != nil {
 					t.Fatal(err)
 				}

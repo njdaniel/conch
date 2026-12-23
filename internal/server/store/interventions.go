@@ -231,6 +231,12 @@ func (s *Store) AckIntervention(ctx context.Context, actor string, id, credentia
 		if err := botRunStillBoundTx(ctx, tx, run); err != nil {
 			return err
 		}
+		// The answer is a write in the run's channel: the agent's grant
+		// there must be within its sponsor's ceiling, as for the run's own
+		// reports (issue #3150).
+		if err := agentMayActInChannelTx(ctx, tx, reader.PrincipalID, run.ChannelID); err != nil {
+			return err
+		}
 		if !InterventionMoveAllowed(iv.State, to) {
 			return ErrInvalidTransition
 		}

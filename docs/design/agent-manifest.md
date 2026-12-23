@@ -156,6 +156,26 @@ Errors use the existing `schema.Error` body (`{code, message}`); a failed `Valid
 - Any MCP tool for reading or writing manifests. Agents do not administer their own permissions: the manifest route is not in the admin catalog, so an AI administrator cannot widen its own grant, and only an owner can write one that grants anything ([ai-administrators.md](ai-administrators.md) §3.1).
 - How a granted agent holds a permission in the store, the admin door, the catalog table, the gate and the one-shot run. Those are [ai-administrators.md](ai-administrators.md) §3.2 to §3.5; this note owns only the manifest's shape.
 
+## 10. The grant ceiling
+
+Permissions V2 B5f ([#3150](https://github.com/njdaniel/conch/issues/3150); ADR-010 amendment of 2026-12-19, items 2 and 3; [03-design.md](permissions-v2/03-design.md) §5.0 and §5.3). An agent's grants never exceed what its sponsor (§5.3 item 1, [#3148](https://github.com/njdaniel/conch/issues/3148)) could do now. An agent sponsored by an owner has no ceiling. For any other sponsor, each element is within the ceiling when the sponsor, now:
+
+| Element | Within the ceiling when the sponsor… | Suspended entry |
+| --- | --- | --- |
+| a channel grant (one channel permission in channel C) | is a member of C by an ordinary path (`via` `invite`, `self_join` or `added`; never `operator_standing` or `break_glass`), unbanned; and for any permission but `read`, may write in C as a person under its posting rule | `channel_id` + `channel_permission` |
+| a catalog permission (`permissions`) | holds it now (`permittedTx`: role cell, brakes and requirements) | `permission` |
+| a capability, `admin.act`, the `admin` block | holds an in-ceiling grant it applies to; never suspended on its own | none |
+
+It is held at three moments, all in the store (`internal/server/store/sponsor_ceiling.go`, one function per element kind):
+
+- **At write** (`PUT /v1/principals/{id}/manifest`). Only an owner, the agent's sponsor or the host widens a manifest (added capability, channel permission or permission; a rate limit removed or loosened; a changed tier or admin block). Anyone else who holds `manage_members` may narrow it and is refused a widening with `403 forbidden`, before the ceiling is read. An element a write adds above the ceiling is refused `409 delegation_exceeds_sponsor`, naming the element and giving no reason, whoever writes (an owner and the host included); a channel id that names no channel is answered alike. A sponsor who is not an owner delegates only `messages.read`, `messages.post`, `approvals.request`, `approvals.await`, `approvals.check`, `sessions.manage`, `runs.manage` and `files.upload`. Elements the stored manifest already holds are not asked again.
+- **At use.** The server's gate reads the manifest with its suspended elements removed, in one snapshot with the sponsor (`AgentManifestForActCeiling`); `permittedTx` drops a suspended permission; and every channel write (posts, replies, approvals, uploads, reactions, run updates) re-reads the channel's ceiling inside its own transaction. A refusal is audited `access_denied` with `reason=sponsor_ceiling`.
+- **On change.** A sponsor's removal, leave, ban, join or add, a role or owner-mark change, a reassignment and a change of the permission cells record the agent's newly suspended and restored grants (`agent_grant_suspensions`), audited `agent_grant_suspended` (`grant=…`, `reason=…`, `sponsor=…`) and `agent_grant_restored`, and tell every enabled owner and the sponsor with one `agent_grants_over_ceiling` notice, in the change's transaction. The record is only what the rows are diffed against; access is always worked out from the live rows.
+
+A suspended grant stays in the manifest. It is listed in the manifest answers' `suspended` field, to an owner and the agent's sponsor only; it works again once the sponsor holds what it needs, and is gone for good when a narrowing write drops it. Losing the sponsor altogether still pauses the agent (#3148).
+
+**Upgrade (D-B5-2).** Migration 84 moves each agent already above its backfilled sponsor's ceiling to the lowest-id eligible owner (`agent_sponsor_reassigned`, `reason=upgrade_over_ceiling`, and one `agent_sponsor_reassigned` notice per agent to the owners). No grant is suspended by the upgrade.
+
 ## Open questions
 
 Each has a default taken in this slice, so nothing blocks; the dispatcher should confirm or overrule.

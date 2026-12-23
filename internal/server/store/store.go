@@ -1611,6 +1611,14 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// limit and no revision. The statements are in profiles.go, the step in
 	// profile_migration.go.
 	{name: "member_profile", stmts: memberProfileStatements, step: labelMemberProfile},
+	// 87: the agent grant ceiling (Permissions V2 B5f, issue #3150, ADR-010
+	// amendment of 2026-12-19 item 2): agent_grant_suspensions, the record
+	// the on-change audit rows and notices are diffed against, and the Go
+	// step of decision D-B5-2, which moves each agent already over its
+	// backfilled sponsor's ceiling to the lowest-id owner, so the upgrade
+	// suspends no grant. The statements and the step are in
+	// sponsor_ceiling.go.
+	{name: "agent_grant_ceiling", stmts: agentGrantSuspensionsMigration, step: reassignOverCeilingAgents},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

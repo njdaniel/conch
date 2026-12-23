@@ -205,6 +205,17 @@ func (s *Server) submitAdminAction(ctx context.Context, p store.Principal, req s
 			fmt.Sprintf("%s needs the %s permission, which you do not hold on this server", entry.action, named))
 		r.err.Permission = named
 		r.audit = schema.ErrorCodePermissionDenied + " permission=" + string(named)
+		// The agent's manifest lists it, and its sponsor's ceiling
+		// suspends it (issue #3150): said in the trail, not to the agent.
+		if c.agent {
+			over, err := s.store.AgentPermissionOverCeiling(ctx, p.ID, required)
+			if err != nil {
+				slog.ErrorContext(ctx, "admin door: read the ceiling failed", "principal", p.ID, "error", err)
+			}
+			if over {
+				r.audit += " reason=" + schema.AccessDeniedReasonSponsorCeiling
+			}
+		}
 		s.auditDenied(ctx, p, subject, r.audit)
 		return schema.AdminActionResultV1{}, 0, r
 	}
@@ -397,6 +408,12 @@ func (s *Server) requestAdminAction(ctx context.Context, c adminCaller, entry ad
 	})
 	var pending *store.AdminActionPendingError
 	switch {
+	case errors.Is(err, store.ErrAgentMayNotAct):
+		// Refused in the approval's own transaction (issues #3148, #3150):
+		// the agent's sponsor, or its grant in the approval channel, failed
+		// the ceiling there. Audited as the gate audits it.
+		serr := s.agentActRefusal(ctx, err, c.p.ID, "door:"+string(entry.action), schema.CapabilityAdminAct, c.admin.ApprovalChannelID)
+		return schema.AdminActionResultV1{}, 0, doorRefuse(http.StatusForbidden, serr.Code, serr.Message)
 	case errors.As(err, &pending):
 		return schema.AdminActionResultV1{}, 0, doorRefuse(http.StatusConflict, schema.ErrorCodeAdminActionPending,
 			fmt.Sprintf("the same action is already awaiting a decision as approval %d", pending.ApprovalID))

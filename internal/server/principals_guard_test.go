@@ -285,6 +285,14 @@ var principalReads = []principalRead{
 	{"store/sponsors.go", "backfillAgentSponsors", 1, readOwnOrInternal},
 	{"store/sponsors.go", "pauseAgentsOfLostSponsorTx", 2, readOperatorOrMaker},
 	{"store/sponsors.go", "agentMayActTx", 1, readOwnOrInternal},
+	// #3150: the grant ceiling. The agent's sponsor and whether it is an
+	// eligible owner, for the at-use and at-write checks; the agent's name
+	// on the notice to the owners and the sponsor, who may each read it,
+	// never served to the change's actor; and the upgrade's moves, written
+	// by the migration.
+	{"store/sponsor_ceiling.go", "agentCeilingSponsorTx", 2, readOwnOrInternal},
+	{"store/sponsor_ceiling.go", "reconcileAgentCeilingTx", 2, readOwnOrInternal},
+	{"store/sponsor_ceiling.go", "reassignOverCeilingAgents", 2, readOwnOrInternal},
 	{"store/runs.go", "principalUsableInChannelTx", 1, readGated},
 	{"store/sessions.go", "Store.CreateSession", 1, readOwnOrInternal},
 	{"store/sessions.go", "Store.ListChannelSessions", 1, readGated},

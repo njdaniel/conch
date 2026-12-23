@@ -319,6 +319,9 @@ func withAgentAuthorityTx(ctx context.Context, tx execer, p Principal) (Principa
 // review), and only agent-grantable permissions are ever set. Nor does an
 // agent whose sponsor is not eligible now, read in tx (issue #3148, the
 // at-use rule): it holds nothing whether or not the sponsor's loss paused it.
+// And of what it lists, it holds only what is within its sponsor's ceiling
+// now (issue #3150, permissionWithinCeilingTx): a permission the sponsor
+// does not hold is suspended alone.
 func withAgentGrantTx(ctx context.Context, tx execer, p Principal) (Principal, error) {
 	if p.Kind != PrincipalAgent {
 		return p, nil
@@ -334,8 +337,22 @@ func withAgentGrantTx(ctx context.Context, tx execer, p Principal) (Principal, e
 	case err != nil:
 		return p, err
 	}
+	// The ceiling (issue #3150): a permission the sponsor does not hold now
+	// is suspended, and the agent holds the rest.
+	sp, err := agentCeilingSponsorTx(ctx, tx, p.ID)
+	if err != nil {
+		return p, err
+	}
 	for _, perm := range m.Permissions {
-		if m.HoldsPermission(perm) {
+		if !m.HoldsPermission(perm) {
+			continue
+		}
+		within, _, err := permissionWithinCeilingTx(ctx, tx, sp, perm)
+		if err != nil {
+			p.agentGrant = 0
+			return p, err
+		}
+		if within {
 			p.agentGrant |= agentGrantBit(perm)
 		}
 	}
@@ -825,6 +842,13 @@ func (s *Store) PutPermissions(ctx context.Context, actor string, actorID int64,
 		out, err = putPermissionsTx(ctx, tx, s, actor, actorID, req, now)
 		if err != nil {
 			return err
+		}
+		// A changed cell moves every non-owner sponsor's ceiling (issue
+		// #3150): the agents' grants are suspended or restored here.
+		if len(out.Changes) > 0 {
+			if err := reconcileAllCeilingsTx(ctx, tx, actor, now); err != nil {
+				return err
+			}
 		}
 		for _, change := range out.Changes {
 			if change.Permission == schema.PermUseVoice && !change.Granted {

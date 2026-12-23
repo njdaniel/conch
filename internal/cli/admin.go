@@ -902,25 +902,55 @@ func adminManifestPut(ctx context.Context, r *adminRun) error {
 	if err := req.Validate(); err != nil {
 		return fmt.Errorf("cli: admin manifest put: invalid manifest: %w", err)
 	}
-	m, err := r.client.PutManifest(ctx, r.id, req)
+	answer, err := r.client.PutManifestAnswer(ctx, r.id, req)
 	if err != nil {
 		return err
 	}
 	if r.opts.asJSON {
-		return r.printJSON(schema.PutAgentManifestResponseV1{Manifest: m})
+		return r.printJSON(answer)
 	}
-	return r.say("stored manifest for principal %d\n", m.PrincipalID)
+	// A suspended grant (issue #3150) is named, so whoever wrote it knows it
+	// does not work yet.
+	if len(answer.Suspended) > 0 {
+		return r.say("stored manifest for principal %d; suspended %s\n", answer.Manifest.PrincipalID, suspendedNames(answer.Suspended))
+	}
+	return r.say("stored manifest for principal %d\n", answer.Manifest.PrincipalID)
 }
 
-// adminManifestGet prints `<principal-id> tier <T> capabilities <c,...> channels <id:perm,perm ...> <name>`.
+// suspendedNames spells the grants the sponsor's ceiling suspends, each with
+// its reason: "channel:<id>/<perm>(<reason>)", "permission:<name>(<reason>)"
+// or "capability:<name>(<reason>)", comma-separated. An entry of a kind this
+// client does not know is shown by its reason alone.
+func suspendedNames(list []schema.SuspendedGrantV1) string {
+	out := make([]string, len(list))
+	for i, g := range list {
+		var name string
+		switch {
+		case g.ChannelID != 0:
+			name = "channel:" + strconv.FormatInt(g.ChannelID, 10) + "/" + safeLine(string(g.ChannelPermission))
+		case g.Permission != "":
+			name = "permission:" + safeLine(string(g.Permission))
+		case g.Capability != "":
+			name = "capability:" + safeLine(string(g.Capability))
+		default:
+			name = "grant"
+		}
+		out[i] = name + "(" + safeLine(string(g.Reason)) + ")"
+	}
+	return strings.Join(out, ",")
+}
+
+// adminManifestGet prints `<principal-id> tier <T> capabilities <c,...> channels <id:perm,perm ...> <name>`,
+// with `permissions ...`, `approvals-in <id>` and `suspended <grant(reason),...>` before the name when there are any.
 func adminManifestGet(ctx context.Context, r *adminRun) error {
-	m, err := r.client.GetManifest(ctx, r.id)
+	answer, err := r.client.GetManifestAnswer(ctx, r.id)
 	if err != nil {
 		return err
 	}
 	if r.opts.asJSON {
-		return r.printJSON(schema.GetAgentManifestResponseV1{Manifest: m})
+		return r.printJSON(answer)
 	}
+	m := answer.Manifest
 	caps := make([]string, len(m.Capabilities))
 	for i, c := range m.Capabilities {
 		caps[i] = safeLine(string(c))
@@ -941,6 +971,11 @@ func adminManifestGet(ctx context.Context, r *adminRun) error {
 		if m.Admin != nil {
 			granted += " approvals-in " + strconv.FormatInt(m.Admin.ApprovalChannelID, 10)
 		}
+	}
+	// So is a suspended grant (issue #3150), listed only to an owner and
+	// the agent's sponsor.
+	if len(answer.Suspended) > 0 {
+		granted += " suspended " + suspendedNames(answer.Suspended)
 	}
 	_, err = fmt.Fprintf(r.stdout, "%d tier %s capabilities %s channels %s%s %s\n",
 		m.PrincipalID, safeLine(string(m.Tier)), dashIfEmpty(strings.Join(caps, ",")), dashIfEmpty(strings.Join(grants, " ")), granted, safeLine(m.DisplayName))
