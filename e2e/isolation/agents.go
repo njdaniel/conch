@@ -332,20 +332,35 @@ func (w *world) openAgentSession() error {
 
 // ceilingPhase is the agent grant ceiling's rows (issue #3150): an agent of
 // B's sponsored by an operator, granted read and post in two channels the
-// operator made, is refused in the one the operator was then removed from
+// operator made (ordinary memberships, as its creator), is refused in the one the operator was then removed from
 // (sponsor_ceiling) and keeps the other; the owner sees the suspended grants
 // and the agent is not shown them.
+// ceilingChannelVisibility is the visibility of the sponsor's two channels,
+// made while it is a member of B: public, since the Community preset turns
+// members' private channels off (create_private_channels).
+const ceilingChannelVisibility = schema.ChannelPublic
+
 func (w *world) ceilingPhase() (err error) {
-	sponsor, err := w.newPerson(w.bName("ceiling-sponsor"), w.b.main())
+	// The sponsor's memberships must be ordinary (B5c): a channel made with
+	// a credential someone else issued, as newPerson's is (the operator's),
+	// seats its creator by operator standing, and a sponsor in by standing
+	// delegates nothing there. So the sponsor joins through an invite, with
+	// a credential of its own, and makes both channels itself while still a
+	// member; then the owner promotes it, which ends that sign-in, and does
+	// the rest: makes the agent, seats it, moves it to the sponsor and
+	// writes its grant, which the ceiling holds against the sponsor's
+	// memberships, not the writer's.
+	inv, err := w.invite(w.op, schema.CreateInviteRequestV1{Kind: schema.InviteKindPersonal, Channels: []string{w.b.main()}})
 	if err != nil {
-		return err
+		return fmt.Errorf("the sponsor's invite: %w", err)
 	}
-	if err := w.op.call(http.MethodPut, "/v1/principals/"+itoa(sponsor.id)+"/role", schema.RoleChangeRequestV1{Role: schema.RoleOperator}, nil); err != nil {
-		return fmt.Errorf("promoting the sponsor: %w", err)
+	sponsor, err := w.redeem(inv.Code, w.bName("ceiling-sponsor"))
+	if err != nil {
+		return fmt.Errorf("the sponsor joins: %w", err)
 	}
 	mk := func(name string) (schema.ChannelV0, error) {
 		var resp schema.CreateChannelResponse
-		err := sponsor.api.call(http.MethodPost, "/v1/channels", schema.CreateChannelRequestV1{Name: name, Visibility: schema.ChannelPrivate}, &resp)
+		err := sponsor.api.call(http.MethodPost, "/v1/channels", schema.CreateChannelRequestV1{Name: name, Visibility: ceilingChannelVisibility}, &resp)
 		return resp.Channel, err
 	}
 	kept, err := mk(w.bName("ceiling-kept"))
@@ -356,28 +371,32 @@ func (w *world) ceilingPhase() (err error) {
 	if err != nil {
 		return fmt.Errorf("the sponsor's second channel: %w", err)
 	}
-	// The sponsor makes the agent, so is its sponsor, and mints its
-	// credential before any grant.
+	if err := w.op.call(http.MethodPut, "/v1/principals/"+itoa(sponsor.id)+"/role", schema.RoleChangeRequestV1{Role: schema.RoleOperator}, nil); err != nil {
+		return fmt.Errorf("promoting the sponsor: %w", err)
+	}
 	var created schema.CreatePrincipalResponse
-	if err := sponsor.api.call(http.MethodPost, "/v0/principals", schema.CreatePrincipalRequest{Kind: schema.PrincipalAgent, Name: w.bName("ceiling-agent")}, &created); err != nil {
-		return fmt.Errorf("the sponsor makes its agent: %w", err)
+	if err := w.op.call(http.MethodPost, "/v0/principals", schema.CreatePrincipalRequest{Kind: schema.PrincipalAgent, Name: w.bName("ceiling-agent")}, &created); err != nil {
+		return fmt.Errorf("making the agent: %w", err)
 	}
 	var cred schema.CreateCredentialResponseV1
-	if err := sponsor.api.call(http.MethodPost, fmt.Sprintf("/v1/principals/%d/credentials", created.Principal.ID), schema.CreateCredentialRequestV1{Label: "ceiling"}, &cred); err != nil {
+	if err := w.op.call(http.MethodPost, fmt.Sprintf("/v1/principals/%d/credentials", created.Principal.ID), schema.CreateCredentialRequestV1{Label: "ceiling"}, &cred); err != nil {
 		return fmt.Errorf("the agent's credential: %w", err)
 	}
 	w.h.secret("the ceiling agent's credential", cred.Token)
 	rwGrant := []schema.ChannelPermission{schema.ChannelPermissionRead, schema.ChannelPermissionPost}
 	for _, ch := range []schema.ChannelV0{kept, lost} {
-		if err := sponsor.api.call(http.MethodPut, fmt.Sprintf("/v1/channels/%s/members/%d", ch.Name, created.Principal.ID), nil, nil); err != nil {
+		if err := w.op.call(http.MethodPut, fmt.Sprintf("/v1/channels/%s/members/%d", ch.Name, created.Principal.ID), nil, nil); err != nil {
 			return fmt.Errorf("seating the agent in %s: %w", ch.Name, err)
 		}
+	}
+	if err := w.op.call(http.MethodPut, fmt.Sprintf("/v1/principals/%d/sponsor", created.Principal.ID), schema.PutAgentSponsorRequestV1{SponsorID: sponsor.id}, nil); err != nil {
+		return fmt.Errorf("moving the agent to the sponsor: %w", err)
 	}
 	req := schema.PutAgentManifestRequestV1{DisplayName: created.Principal.Name, Tier: schema.AgentTierA,
 		Capabilities: []schema.Capability{schema.CapabilityMessagesRead, schema.CapabilityMessagesPost},
 		Channels:     []schema.ChannelGrant{{ChannelID: kept.ID, Permissions: rwGrant}, {ChannelID: lost.ID, Permissions: rwGrant}}}
-	if err := sponsor.api.call(http.MethodPut, fmt.Sprintf("/v1/principals/%d/manifest", created.Principal.ID), req, nil); err != nil {
-		return fmt.Errorf("the sponsor's grant: %w", err)
+	if err := w.op.call(http.MethodPut, fmt.Sprintf("/v1/principals/%d/manifest", created.Principal.ID), req, nil); err != nil {
+		return fmt.Errorf("the grant, within the sponsor's ceiling: %w", err)
 	}
 	if err := w.op.call(http.MethodDelete, fmt.Sprintf("/v1/channels/%s/members/%d", lost.Name, sponsor.id), nil, nil); err != nil {
 		return fmt.Errorf("removing the sponsor: %w", err)
