@@ -251,31 +251,59 @@ func memberProfileTx(ctx context.Context, tx execer) (MemberProfileRecord, error
 // (noticeMembershipByStandingTx). An unreadable profile is an error, so the
 // add fails closed rather than going unconfirmed.
 func operatorJoinConfirmationTx(ctx context.Context, tx execer, via schema.ChannelMembershipVia, channelID, memberID, actorID int64, confirmed bool) error {
+	return joinConfirmationTx(ctx, tx, via, channelID, memberID, actorID, confirmed)
+}
+
+// selfJoinConfirmationTx is operatorJoinConfirmationTx for a self-join
+// (issue #3220), whose joiner is both member and actor. The caller judges
+// first that the joiner used standing (selfJoinUsedStandingTx).
+func selfJoinConfirmationTx(ctx context.Context, tx execer, via schema.ChannelMembershipVia, channelID, joinerID int64, confirmed bool) error {
+	return joinConfirmationTx(ctx, tx, via, channelID, joinerID, joinerID, confirmed)
+}
+
+// ownAddTx reports whether actorID's write of memberID's membership is the
+// actor's own join: memberID is actorID (a principal), or memberID is the
+// issuer of the credential the actor acts with (act-as: the issuer's join
+// through another's hands is still the issuer's join). An issuer not on
+// record (ErrActAsDecision: foreign, issuer 0) is no one, so such an add is
+// of someone else.
+func ownAddTx(ctx context.Context, tx execer, memberID, actorID int64) (bool, error) {
+	if actorID == 0 {
+		return false, nil
+	}
+	if memberID == actorID {
+		return true, nil
+	}
+	issuer, foreign, err := foreignIssuerTx(ctx, tx, actorID)
+	if err != nil {
+		return false, err
+	}
+	return foreign && issuer != 0 && issuer == memberID, nil
+}
+
+// joinConfirmationTx is the rule behind operatorJoinConfirmationTx and
+// selfJoinConfirmationTx. "Not public" is "not public by its own rules"
+// (issue #3220): a channel made public on standing (visibility_ordinary 0)
+// is still private as far as its own rules go, so an own join of it on
+// standing waits for the same confirmation, by the add routes and by
+// self-join alike. That closes the flip-public, join, flip-back path around
+// B6e. A channel public by its own rules passes unchanged.
+func joinConfirmationTx(ctx context.Context, tx execer, via schema.ChannelMembershipVia, channelID, memberID, actorID int64, confirmed bool) error {
 	if confirmed || actorID == 0 || via.Ordinary() {
 		return nil
 	}
-	// A self-add is the actor's own, or one made for the issuer of the
-	// credential the actor acts with (act-as): the issuer's join through
-	// another's hands is still the issuer's join, so it is confirmed too.
-	if memberID != actorID {
-		issuer, foreign, err := foreignIssuerTx(ctx, tx, actorID)
-		if err != nil {
-			return err
-		}
-		// An issuer not on record (ErrActAsDecision: foreign, issuer 0)
-		// is no one, so the add is of someone else and needs no confirming.
-		if !foreign || issuer == 0 || issuer != memberID {
-			return nil
-		}
+	if own, err := ownAddTx(ctx, tx, memberID, actorID); err != nil || !own {
+		return err
 	}
 	var visibility string
-	switch err := tx.QueryRowContext(ctx, "SELECT visibility FROM channels WHERE id = ?", channelID).Scan(&visibility); {
+	var ordinaryVisibility bool
+	switch err := tx.QueryRowContext(ctx, "SELECT visibility, visibility_ordinary FROM channels WHERE id = ?", channelID).Scan(&visibility, &ordinaryVisibility); {
 	case errors.Is(err, sql.ErrNoRows):
 		return fmt.Errorf("store: channel %d: %w", channelID, ErrNotFound)
 	case err != nil:
 		return fmt.Errorf("store: operator join confirmation: read channel %d: %w", channelID, err)
 	}
-	if visibility == string(schema.ChannelPublic) {
+	if visibility == string(schema.ChannelPublic) && ordinaryVisibility {
 		return nil
 	}
 	// The raw table, not liveMembers: this is the INSERT's own ON CONFLICT

@@ -692,7 +692,7 @@ func adminCredentialRevoke(ctx context.Context, r *adminRun) error {
 // confirmation (issue #3160). Only that refusal is put in this file's words;
 // every other one of member add prints as it always has.
 var operatorJoinRefusal = refusalLines{
-	schema.ErrorCodeOperatorJoinNeedsConfirmation: "this server uses the Private member profile: adding yourself to a private channel by operator standing needs confirming, and its managers are told. Run it again with --confirm",
+	schema.ErrorCodeOperatorJoinNeedsConfirmation: "this server uses the Private member profile: adding yourself by operator standing to a private channel, or to one made public by operator standing, needs confirming, and its managers are told. Run it again with --confirm",
 }
 
 // confirmRefusal puts the operator-join refusal in words and returns any

@@ -148,7 +148,7 @@ Usage:
   conch invites requests [--server <url>] [--json]
   conch invites claim [--server <url>] [--json] <request-id>
   conch channels list [--server <url>] [--json] [--all] [--preview-as <member>]
-  conch channels join [--server <url>] [--json] <channel>
+  conch channels join [--server <url>] [--json] [--confirm] <channel>
   conch channels leave [--server <url>] [--json] <channel>
   conch channels create [--server <url>] [--json] [--private] <name>
   conch channels topic [--server <url>] [--json] [--clear] <channel> [<text>]   (put -- before a <text> that starts with -)

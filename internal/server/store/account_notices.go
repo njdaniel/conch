@@ -112,6 +112,25 @@ func noticeMembershipByStandingTx(ctx context.Context, tx execer, actor string, 
 	}, now)
 }
 
+// noticeAddByStandingTx is noticeMembershipByStandingTx for the add routes
+// (issue #3220): an own add (ownAddTx: the actor adds themselves, or the
+// issuer of the credential they act with) is announced in a channel public
+// only on standing (visibility_ordinary 0) as in a private one, matching
+// operatorJoinConfirmationTx. An add of someone else is announced in a
+// private channel alone, as before.
+func noticeAddByStandingTx(ctx context.Context, tx execer, actor string, standing schema.ChannelMembershipVia, channelID, memberID, actorID int64, now time.Time) error {
+	if standing.Ordinary() || actorID == 0 {
+		return nil
+	}
+	own, err := ownAddTx(ctx, tx, memberID, actorID)
+	if err != nil {
+		return err
+	}
+	return writeStandingNoticeOnTx(ctx, tx, actor, standingNotices, standing, channelID, memberID, actorID, func() (int64, bool, error) {
+		return foreignIssuerTx(ctx, tx, actorID)
+	}, own, now)
+}
+
 // noticeManagesGrantByStandingTx announces and audits, in the transaction
 // that just made memberID, already a member of channelID, one of its
 // managers, a grant made on standing (issue #3208; ADR-014 B6-G): ordinary
@@ -184,6 +203,38 @@ func noticeLandingByStandingTx(ctx context.Context, tx execer, via schema.Channe
 	}, now)
 }
 
+// selfJoinUsedStandingTx reports whether joinerID's self-join of channelID
+// rests on someone's standing (issue #3220), judged before the write as
+// noticeLandingByStandingTx judges a link's maker: the request's credential
+// was issued by someone other than the joiner (foreignIssuerTx; the issuer's
+// standing may be what it rests on), or the joiner holds operator standing
+// there (makerHeldStandingTx). A plain member's join of a channel made
+// public on standing is recorded operator_standing as well, since the
+// channel admitted it only on standing, but nobody's standing was used by
+// the join, so it is neither confirmed nor announced: the visibility change
+// that made it possible is audited where it was made.
+func selfJoinUsedStandingTx(ctx context.Context, tx execer, channelID, joinerID int64) (bool, error) {
+	_, foreign, err := foreignIssuerTx(ctx, tx, joinerID)
+	if err != nil || foreign {
+		return foreign, err
+	}
+	return makerHeldStandingTx(ctx, tx, channelID, joinerID)
+}
+
+// noticeSelfJoinByStandingTx announces and audits, in the transaction that
+// just wrote joinerID's self-join of channelID, a join recorded on standing
+// (via) by a joiner selfJoinUsedStandingTx found using it (issue #3220):
+// noticeMembershipByStandingTx's notice and audit action, with the joiner as
+// actor and member, in a private channel (never reached: a self-join needs
+// a public one) or in one public only on standing (visibility_ordinary 0).
+// A channel public by its own rules is announced as it was before: never,
+// since anyone may join it.
+func noticeSelfJoinByStandingTx(ctx context.Context, tx execer, via schema.ChannelMembershipVia, channelID, joinerID int64, now time.Time) error {
+	return writeStandingNoticeOnTx(ctx, tx, principalActor(joinerID), standingNotices, via, channelID, joinerID, joinerID, func() (int64, bool, error) {
+		return foreignIssuerTx(ctx, tx, joinerID)
+	}, true, now)
+}
+
 // makerHeldStandingTx reports whether makerID, the maker of a link landing
 // someone in channelID, holds operator standing there at the landing: it
 // holds manage_channels now (judged as a redemption judges the maker,
@@ -224,14 +275,29 @@ func makerHeldStandingTx(ctx context.Context, tx execer, channelID, makerID int6
 func writeStandingNoticeTx(ctx context.Context, tx execer, actor string, table map[schema.ChannelMembershipVia]standingNotice,
 	standing schema.ChannelMembershipVia, channelID, memberID, actorID int64,
 	issuerOf func() (issuer int64, foreign bool, err error), now time.Time) error {
+	return writeStandingNoticeOnTx(ctx, tx, actor, table, standing, channelID, memberID, actorID, issuerOf, false, now)
+}
+
+// writeStandingNoticeOnTx is writeStandingNoticeTx with publicOnStanding
+// saying whether a channel public only on standing (visibility_ordinary 0)
+// is announced as a private one is: true for an own join on standing (issue
+// #3220: a self-join, or an own add through the add routes); false for every
+// other write, which is announced in a private channel alone.
+func writeStandingNoticeOnTx(ctx context.Context, tx execer, actor string, table map[schema.ChannelMembershipVia]standingNotice,
+	standing schema.ChannelMembershipVia, channelID, memberID, actorID int64,
+	issuerOf func() (issuer int64, foreign bool, err error), publicOnStanding bool, now time.Time) error {
 	if standing.Ordinary() || actorID == 0 {
 		return nil
 	}
 	var visibility string
-	if err := tx.QueryRowContext(ctx, "SELECT visibility FROM channels WHERE id = ?", channelID).Scan(&visibility); err != nil {
+	var ordinaryVisibility bool
+	if err := tx.QueryRowContext(ctx, "SELECT visibility, visibility_ordinary FROM channels WHERE id = ?", channelID).Scan(&visibility, &ordinaryVisibility); err != nil {
 		return fmt.Errorf("store: standing notice: read channel %d: %w", channelID, err)
 	}
-	if visibility != string(schema.ChannelPrivate) {
+	switch {
+	case visibility == string(schema.ChannelPrivate):
+	case visibility == string(schema.ChannelPublic) && publicOnStanding && !ordinaryVisibility:
+	default:
 		return nil
 	}
 	n, ok := table[standing]

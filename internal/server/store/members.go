@@ -826,7 +826,7 @@ func (s *Store) putChannelMember(ctx context.Context, actor string, actorID, cha
 			if added, err = addGuestMemberTx(ctx, tx, actor, channelID, principalID, addedBy, via, now); err != nil || !added {
 				return err
 			}
-			return noticeMembershipByStandingTx(ctx, tx, actor, via, channelID, principalID, actorID, now)
+			return noticeAddByStandingTx(ctx, tx, actor, via, channelID, principalID, actorID, now)
 		}
 		if manages != nil && *manages {
 			if err := checkManageTarget(target); err != nil {
@@ -892,7 +892,7 @@ func (s *Store) putChannelMember(ctx context.Context, actor string, actorID, cha
 		// A membership of a private channel written on standing, an
 		// owner's included, is announced to its managers and audited
 		// (issue #3158), in this transaction.
-		return noticeMembershipByStandingTx(ctx, tx, actor, via, channelID, principalID, actorID, now)
+		return noticeAddByStandingTx(ctx, tx, actor, via, channelID, principalID, actorID, now)
 	}
 	err = s.withImmediateTx(ctx, func(tx execer) error {
 		added = false
@@ -1045,7 +1045,7 @@ func (s *Store) AddChannelMemberIfAbsent(ctx context.Context, actor string, chan
 			}
 			// Announced and audited when written on standing (issue #3158):
 			// this is the AI-admin door's add_channel_member too.
-			if err := noticeMembershipByStandingTx(ctx, tx, actor, via, channelID, targetID, addedBy, now); err != nil {
+			if err := noticeAddByStandingTx(ctx, tx, actor, via, channelID, targetID, addedBy, now); err != nil {
 				return err
 			}
 			// A sponsor's new membership may restore its agents' grants
