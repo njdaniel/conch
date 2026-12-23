@@ -96,3 +96,42 @@ func TestAdminDispatchedRightsConfirm(t *testing.T) {
 		})
 	}
 }
+
+// TestAdminDoorOffersNoDryRun (issue #3250, Permissions V2 B7a): the door's
+// requests for the three writes that take ?dry_run=1 carry no query, whatever
+// the params say, so an AI administrator cannot dry-run through the door and
+// set_permissions stays gated.
+func TestAdminDoorOffersNoDryRun(t *testing.T) {
+	person := &schema.AdminTargetV1{Kind: schema.AdminTargetPrincipal, ID: 7, Name: "alice"}
+	tests := []struct {
+		name   string
+		action schema.AdminAction
+		target *schema.AdminTargetV1
+		params string
+		path   string
+	}{
+		{"set_permissions", schema.AdminActionSetPermissions, nil, `{"revision":1,"changes":[{"permission":"use_camera","role":"member","granted":false}]}`, "/v1/permissions"},
+		{"set_permissions, a profile", schema.AdminActionSetPermissions, nil, `{"revision":1,"profile":"private"}`, "/v1/permissions"},
+		{"set_voice_permission", schema.AdminActionSetVoicePermission, person, `{"voice_allowed":false}`, "/v1/principals/7/voice-permission"},
+		{"set_invite_permission", schema.AdminActionSetInvitePermission, person, `{"may_invite":false}`, "/v1/principals/7/invite-permission"},
+		// A dry_run field is the body's, never the query: the route's
+		// decoder refuses it as an unknown field.
+		{"a dry_run param", schema.AdminActionSetVoicePermission, person, `{"voice_allowed":false,"dry_run":true}`, "/v1/principals/7/voice-permission"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entry, ok := adminCatalogByAction[tt.action]
+			if !ok {
+				t.Fatalf("no catalog entry for %s", tt.action)
+			}
+			ctx := context.WithValue(context.Background(), adminBuildingKey{}, entry)
+			req, _, refusal := entry.build(ctx, nil, adminBuildInput{target: tt.target, params: json.RawMessage(tt.params)})
+			if refusal != nil {
+				t.Fatalf("refused: %+v", refusal)
+			}
+			if req.query != "" || strings.Contains(req.path, "?") || req.path != tt.path {
+				t.Errorf("dispatched %s %s?%s, want %s with no query", req.method, req.path, req.query, tt.path)
+			}
+		})
+	}
+}
