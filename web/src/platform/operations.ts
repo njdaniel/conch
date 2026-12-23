@@ -1,4 +1,6 @@
 import {
+  agentScopeRequestListV1,
+  agentScopeRequestV1,
   disablePrincipalResponseV1,
   dmConversationV1,
   dmFileV1,
@@ -18,6 +20,7 @@ import {
   listRecoveryRequestsResponseV1,
   openDMRequestV1,
   openDMResponseV1,
+  permissionAuditPageV1,
   postDMMessageRequestV1,
   postDMMessageResponseV1,
   privateCallActionRequestV1,
@@ -451,6 +454,16 @@ export const operations = {
   createPrincipal: op('POST', '/v0/principals', 'bearer', { request: check(createPrincipalRequest), response: reply(createPrincipalResponse) }),
   getManifest: op('GET', '/v1/principals/{id}/manifest', 'bearer', { response: reply(getAgentManifestResponseV1) }),
   putManifest: op('PUT', '/v1/principals/{id}/manifest', 'bearer', { request: check(putAgentManifestRequestV1) }),
+  // Agent scope re-approval (Permissions V2 B5g, issue #3151): the held
+  // widenings, the caller's own or every one for a holder of manage_members,
+  // and the apply of an approved one (recent auth for an operator). Read by
+  // the console's Requests section (issue #3256).
+  listAgentScopeRequests: op('GET', '/v1/agents/scope-requests', 'bearer', { response: reply(agentScopeRequestListV1) }),
+  applyAgentScopeRequest: op('POST', '/v1/agents/scope-requests/{id}/apply', 'bearer', { response: reply(agentScopeRequestV1) }),
+  // The permission audit view (Permissions V2 B7a-4, issue #3253): one page
+  // of a category, newest first, for a holder of read_audit_log. It needs a
+  // recent proof from anyone but an owner, as the export does.
+  permissionAudit: op('GET', '/v1/audit/permissions', 'bearer', { response: reply(permissionAuditPageV1) }),
   // A decision on an approval, cast from an admin-action card.
   listApprovals: op('GET', '/v1/approvals', 'bearer', { response: reply(listApprovalsResponseV1) }),
   // One approval in any state, with the server's resolution once it is

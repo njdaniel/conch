@@ -88,7 +88,8 @@ function stateLine(request: MemberLinkRequestV1): string {
 }
 
 // limitsOf says what the request asked for, from what the server kept of it.
-function limitsOf(request: MemberLinkRequestV1): string {
+// The console's Requests section (issue #3256) says it in the same words.
+export function limitsOf(request: Pick<MemberLinkRequestV1, 'max_uses' | 'expires_in_seconds'>): string {
   const people = request.max_uses === 1 ? '1 person' : `${String(request.max_uses)} people`;
   const days = request.expires_in_seconds / day;
   const lasts = Number.isInteger(days) && days >= 1 ? `${String(days)} ${days === 1 ? 'day' : 'days'}` : `${String(Math.round(request.expires_in_seconds / 3600))} hours`;
