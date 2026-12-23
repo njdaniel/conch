@@ -45,6 +45,11 @@ const (
 	maxMemberLinksBody = listRowCeiling*inviteRowBound + listSlack
 	// A link request carries a 500-character note and a few names.
 	maxMemberLinkRequestsBody = listRowCeiling*(8<<10) + listSlack
+	// An agent scope request (issue #3151) carries the manifest it asks
+	// for, which a server takes up to maxManifestInput of, and a few names;
+	// the server answers at most its 200 newest.
+	maxAgentScopeRequestsBody = agentScopeRequestRows*(maxManifestInput+(4<<10)) + listSlack
+	agentScopeRequestRows     = 200
 	maxJoinersBody            = listRowCeiling*listRowBound + listSlack
 	maxChannelAuthorsBody     = schema.MaxChannelAuthorIDs*listRowBound + listSlack
 	maxDirectoryMembersBody   = schema.MaxListPrincipalsLimit*listRowBound + listSlack
@@ -145,6 +150,7 @@ type (
 	}
 	memberLinksDoc        struct{ schema.ListInvitesResponseV2 }
 	memberLinkRequestsDoc struct{ schema.MemberLinkRequestListV1 }
+	agentScopeRequestsDoc struct{ schema.AgentScopeRequestListV1 }
 	channelAuthorsDoc     struct {
 		schema.ChannelAuthorsResponseV1
 	}
@@ -220,6 +226,7 @@ func (channelMembersDoc) maxBody() int64     { return maxChannelMembersBody }
 func (channelBansDoc) maxBody() int64        { return maxChannelBansBody }
 func (memberLinksDoc) maxBody() int64        { return maxMemberLinksBody }
 func (memberLinkRequestsDoc) maxBody() int64 { return maxMemberLinkRequestsBody }
+func (agentScopeRequestsDoc) maxBody() int64 { return maxAgentScopeRequestsBody }
 func (channelAuthorsDoc) maxBody() int64     { return maxChannelAuthorsBody }
 func (joinersDoc) maxBody() int64            { return maxJoinersBody }
 func (directoryMembersDoc) maxBody() int64   { return maxDirectoryMembersBody }

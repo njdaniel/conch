@@ -262,6 +262,16 @@ var Vocabularies = map[string][]string{
 		SuspendedGrantSponsorLacksPermission, SuspendedGrantSponsorNotMember,
 		SuspendedGrantSponsorMembershipByOperatorStanding,
 	),
+	// Agent scope re-approval (Permissions V2 B5g, issue #3151): where a
+	// held widening is, and why one was voided. Both closed and
+	// client-tolerant.
+	"AgentScopeRequestState": values(
+		AgentScopeRequestPending, AgentScopeRequestApproved, AgentScopeRequestRefused,
+		AgentScopeRequestExpired, AgentScopeRequestApplied, AgentScopeRequestVoided,
+	),
+	"AgentScopeVoidReason": values(
+		AgentScopeVoidStale, AgentScopeVoidSponsorChanged, AgentScopeVoidPaused, AgentScopeVoidOverCeiling,
+	),
 
 	// AI administrators (issue #1326, docs/design/ai-administrators.md §3.3
 	// to §3.6). AdminAction is in catalog order, the order of AdminActions.

@@ -157,6 +157,20 @@ func TestSponsorCeilingTable(t *testing.T) {
 					writer = f.ownerA
 				}
 				_, _, err := f.s.PutAgentManifest(ctx, writer, agent.ID, el.req(f, ch))
+				// Within the ceiling, a sponsor who is not an owner is held
+				// for approval (issue #3151): this server names no
+				// agent-scope approval channel, so the write is refused
+				// requests-off, after the ceiling let it through.
+				current, perr := f.s.PrincipalByID(ctx, sponsor.ID)
+				if perr != nil {
+					t.Fatal(perr)
+				}
+				if !over && writer != f.ownerA && !current.IsOwner() {
+					if !errors.Is(err, ErrAgentScopeRequestsOff) {
+						t.Fatalf("err = %v, want the held write refused requests-off", err)
+					}
+					return
+				}
 				var exceeds *DelegationExceedsSponsorError
 				switch {
 				case over && !errors.As(err, &exceeds):
@@ -236,7 +250,9 @@ func TestSuspendedGrantAloneAndRestored(t *testing.T) {
 	ctx := context.Background()
 	f := newCeilingFixture(t)
 	agent := f.agentOf(t, "bot", f.op.ID)
-	if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), agent.ID, grantReq(rw(f.c.ID), rw(f.d.ID))); err != nil {
+	// The host writes the grant: a sponsor's own widening is held for
+	// approval since issue #3151, and this test is about the ceiling.
+	if _, _, err := f.s.PutAgentManifest(ctx, "system", agent.ID, grantReq(rw(f.c.ID), rw(f.d.ID))); err != nil {
 		t.Fatal(err)
 	}
 	if v := f.via(t, f.c.ID, f.op.ID); v != schema.ChannelMembershipViaAdded {
@@ -327,7 +343,7 @@ func TestCeilingAtUseInTheWriteTransaction(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), agent.ID, grantReq(rw(f.c.ID), rw(f.d.ID))); err != nil {
+	if _, _, err := f.s.PutAgentManifest(ctx, "system", agent.ID, grantReq(rw(f.c.ID), rw(f.d.ID))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.s.InsertMessageV1(ctx, f.c.ID, agent.ID, "before", nil, PostingAuthenticated); err != nil {
@@ -364,7 +380,7 @@ func TestCeilingRace(t *testing.T) {
 		if _, err := f.s.AddChannelMember(ctx, "system", f.c.ID, agent.ID, 0); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), agent.ID, grantReq(rw(f.c.ID))); err != nil {
+		if _, _, err := f.s.PutAgentManifest(ctx, "system", agent.ID, grantReq(rw(f.c.ID))); err != nil {
 			t.Fatal(err)
 		}
 		for _, stmt := range []string{
@@ -490,7 +506,7 @@ func TestNarrowDelegation(t *testing.T) {
 			return err
 		}, func(err error) bool { return errors.Is(err, ErrManifestWidenNotPermitted) }},
 		{"another operator narrows", func(t *testing.T, f *ceilingFixture, a Principal) error {
-			if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), a.ID, grantReq(rw(f.c.ID), rw(f.d.ID))); err != nil {
+			if _, _, err := f.s.PutAgentManifest(ctx, "system", a.ID, grantReq(rw(f.c.ID), rw(f.d.ID))); err != nil {
 				t.Fatal(err)
 			}
 			_, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op2.ID), a.ID, grantReq(rw(f.c.ID)))
@@ -499,7 +515,7 @@ func TestNarrowDelegation(t *testing.T) {
 		{"another operator loosens a rate limit", func(t *testing.T, f *ceilingFixture, a Principal) error {
 			req := grantReq(rw(f.c.ID))
 			req.RateLimits = []schema.RateLimit{{Capability: schema.CapabilityMessagesPost, Max: 5, WindowSeconds: 60}}
-			if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), a.ID, req); err != nil {
+			if _, _, err := f.s.PutAgentManifest(ctx, "system", a.ID, req); err != nil {
 				t.Fatal(err)
 			}
 			req.RateLimits[0].Max = 6
@@ -814,7 +830,7 @@ func TestCeilingHeldAtTheLaterChecks(t *testing.T) {
 	t.Run("translation reader", func(t *testing.T) {
 		f := newCeilingFixture(t)
 		agent := f.agentOf(t, "bot", f.op.ID)
-		if _, _, err := f.s.PutAgentManifest(ctx, principalActor(f.op.ID), agent.ID, grantReq(rw(f.c.ID), rw(f.d.ID))); err != nil {
+		if _, _, err := f.s.PutAgentManifest(ctx, "system", agent.ID, grantReq(rw(f.c.ID), rw(f.d.ID))); err != nil {
 			t.Fatal(err)
 		}
 		stands := func(ch Channel) bool {

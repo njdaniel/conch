@@ -935,8 +935,11 @@ func TestHookAndManifestAreNotChannelOracles(t *testing.T) {
 	if ghost.code != private.code || string(ghost.body) != string(private.body) {
 		t.Errorf("a manifest granting no channel = %d %s, granting channel-a = %d %s: they must be alike", ghost.code, ghost.body, private.code, private.body)
 	}
-	if res := manifest(f.chanB.ID); res.code != http.StatusOK && res.code != http.StatusCreated {
-		t.Errorf("a manifest granting its own channel = %d %s", res.code, res.body)
+	// Past the oracle check, the sponsor's own widening is held for
+	// approval (issue #3151); this server names no agent-scope approval
+	// channel, so it is refused requests-off, which is no oracle answer.
+	if res := manifest(f.chanB.ID); res.code != http.StatusConflict || res.errorCode(t) != schema.ErrorCodeAgentScopeRequestsOff {
+		t.Errorf("a manifest granting its own channel = %d %s, want 409 agent_scope_requests_off", res.code, res.body)
 	}
 }
 

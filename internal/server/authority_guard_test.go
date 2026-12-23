@@ -972,6 +972,7 @@ var routeNotReadInTx = map[string]string{
 	"GET /v1/guests":                      whyReadRoute,
 	"GET /v1/invites/{id}/principals":     whyReadRoute,
 	"GET /v1/principals/{id}/bot-profile": whyReadRoute,
+	"GET /v1/agents/settings":             whyReadRoute,
 }
 
 const whyReadRoute = "a read: no write transaction"

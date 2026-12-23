@@ -1,0 +1,44 @@
+{
+  "requests": [
+    {
+      "id": 4,
+      "approval_id": 52,
+      "agent_id": 9,
+      "agent_name": "helper",
+      "requested_by": 5,
+      "requested_by_name": "sam",
+      "sponsor_id": 5,
+      "channel_id": 11,
+      "manifest": {
+        "display_name": "helper",
+        "tier": "A",
+        "capabilities": [
+          "messages.read",
+          "messages.post",
+          "approvals.request",
+          "approvals.await",
+          "approvals.check"
+        ],
+        "channels": [
+          {
+            "channel_id": 7,
+            "permissions": [
+              "read",
+              "post"
+            ]
+          },
+          {
+            "channel_id": 9,
+            "permissions": [
+              "read",
+              "post"
+            ]
+          }
+        ]
+      },
+      "state": "approved",
+      "created_at": "2026-12-22T10:00:00.000Z"
+    }
+  ],
+  "requests_on": true
+}
