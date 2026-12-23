@@ -9,6 +9,11 @@
     technical review (CHANGES REQUESTED) and security review (ACCEPTABLE WITH CHANGES) on
     PR #3022, and again for both rev-2 re-reviews (design §6.1). Moved from
     `docs/adr/drafts/` on acceptance.
+- **Amended 2026-12-23 ([#3017](https://github.com/njdaniel/conch/issues/3017)), proposed:**
+  the P1 spike's results and Nick's decisions of 2026-12-23 (D0, D2b, the owner-guard skew,
+  two managed-host requirements). See
+  [the amendment at the end of this ADR](#amendment-2026-12-23-3017-p1-spike-results-and-decisions-proposed).
+  Nothing above is edited.
 - **Date:** 2026-12-16 (proposed), 2026-12-18 (accepted)
 - **Decider:** Nick (Tier-H)
 - **Epic:** [#3017](https://github.com/njdaniel/conch/issues/3017)
@@ -255,3 +260,96 @@ and the locked row it relies on, change scope from server to community.
 | D. Shared PostgreSQL and workers | Violates the deployment invariant if required, and adds a second storage engine. No evidence of need at 1–10 communities. |
 | Supersede ADR-013 | Reopens accepted decisions unrelated to tenancy. |
 | Make multi mode the default | Changes every install for a feature most hosts do not need. |
+
+## Amendment 2026-12-23 (#3017): P1 spike results and decisions (Proposed)
+
+- **Status:** Proposed. **It is accepted only when Nick merges the PR that adds it; that
+  merge is the acceptance.** The decisions it records (items 3 to 6) are Nick's, made on
+  #3017 on 2026-12-23; the text is his to accept or edit.
+- **Date:** 2026-12-23
+- **Decider:** Nick (Tier-H)
+- **Issue:** [#3017](https://github.com/njdaniel/conch/issues/3017); spike #3205 and
+  benchmarks #3206, on the branch `spike/multi-community-p1` (not merged).
+- **Design:** revision 5 of the design, [§6.3](../design/multi-community-instances.md), with
+  [04 §4.2, §4.5–§4.5.3](../design/multi-community/04-data-model-threats.md),
+  [03 §3.5, §3.9, §3.12](../design/multi-community/03-identity-authz.md),
+  [06 §6.1](../design/multi-community/06-clients-api.md),
+  [07 §7.3.1](../design/multi-community/07-migration.md),
+  [08 §8.5](../design/multi-community/08-benchmarks-ops.md) and
+  [09 §9.2](../design/multi-community/09-roadmap.md).
+- **Settles:** Decision 1 (build: yes) and Decision 6's open choice (D2b).
+- **Narrows:** Decision 9's last line ("Every response carries `Conch-Community`").
+- **Stands unchanged:** Decisions 2–5, 7, 8 and 10–16, except as items below add to them.
+
+### Context
+
+P1 built two in-process cells behind a router over the unmodified server and store. It
+compared shadow credentials with the store rewrite on a slice, ran every row of the design's
+write-order table under crash injection (20 rows, 95 crash points, 190 cases, all passing),
+and ran benchmarks B-1, B-3, B-10 and B-11. The benchmarks ran on a shared desktop host
+under heavy unrelated load, one run per configuration, so their figures are noisy. Nick
+decided the open questions on 2026-12-23.
+
+### Decision
+
+1. **The write order (Decision 10)** holds as measured, and the design's table gains the
+   eight amendments the spike found (04 §4.5):
+   - `removing` is a link state distinct from `suspended`;
+   - the instance chooses the link ref, for joins and claims;
+   - claims repair by redoing steps 2 and 3;
+   - restore reads the outgoing file before step 2's transaction;
+   - a journal for suspend, delete and restore;
+   - the second-community row is two steps;
+   - TTL-gated runtime repair beside the unbounded start-up pass;
+   - the owner-guard write skew is handed to break-glass (item 5).
+
+   Its one stated exception: repair finishes a grant whose proof is already committed (a
+   join the cell committed, a proved claim). A cell transaction may read the instance
+   database; it never writes it, and an instance transaction never calls into a cell.
+2. **Routing (Decision 9)** holds as written, with two changes:
+   - `Conch-Community` is on **every response that reached a community**. A refusal given
+     before one was reached carries none, because a refusal that names a community is an
+     existence oracle;
+   - the router **suspends** a link on a two-way mismatch, not only refuses the request.
+3. **D0 (Decision 1): build multi-community (C).**
+   - The first build phase (P2) must include **per-cell admission** (a request share and a
+     CPU share per cell) and a **per-community share of the instance sign-in pool**. C failed
+     the noisy-neighbour benchmark B-3 without them.
+   - P2's exit check includes **B-3 rerun on a quiet host**.
+   - The refined estimate is about **41–66 worker-PR-weeks** (spike report §9.6), replacing
+     the Consequences' 43–73.
+4. **D2b (Decision 6): shadow credentials, option (a).** A sign-in is copied into each
+   community it is used in. The spike measured about 4–6 store functions changed, against 72
+   functions and 10 table rebuilds for the rewrite, and all 13 cross-database operations
+   survived crash injection. The rewrite is not carried forward.
+5. **The owner-guard write skew is accepted (Decision 8).** The guard against leaving a
+   community with no owner who can sign in reads the instance inside the cell transaction,
+   so a concurrent instance-side disable can defeat it. **D4b break-glass** (the one
+   ownership transfer) is the documented recovery. P3 says so instead of promising an atomic
+   guard.
+6. **Two managed-host requirements join the design before the build (Decision 16).** Both
+   are design requirements; their mechanisms are for the implementing issues.
+   - **Externally managed grants.** Opt-in. A grant made on an external manager's
+     instruction is marked. Its freshness is checked at direct sign-in, credential renewal,
+     WebSocket reconnect and media admission, and new access under it is refused when
+     freshness cannot be confirmed, including when the manager is unreachable. Grants issued
+     in the instance are unaffected.
+   - **Full-instance restore.** The restored instance is held closed until access is
+     rechecked (roles, grants, invitations, sign-in factors, enrollment settings). Restored
+     recovery codes and reset and enrollment links are invalidated, and a restored recovery
+     email is rechecked before it is used.
+   - The other managed-host gaps raised on #3017 (management automation, media limits and
+     attribution, usage records and quotas, the rest of portability) are deferred to a
+     managed-host phase.
+
+### Consequences
+
+- The P2 and P3 implementation issues are groomed after this merges, with items 1, 3 and 5
+  in their acceptance criteria. Separate issues carry item 6.
+- The isolation suite gains I-52 and I-53 (threats T35 and T36); the required range becomes
+  I-1 to I-53.
+- B-3's margin is unchanged. If the quiet-host rerun still fails with per-cell admission in
+  place, that is a finding for Nick before P3, not a margin to move.
+- Unchanged: the deployment invariant, single mode as the byte-identical default, the build
+  staying off on every existing server until `communities enable`, and the approval-path and
+  security-review rules of the Consequences above.

@@ -46,9 +46,16 @@ Revision 2 changes:
 - **Aggregated pending feed:** `/v1/instance/notifications/pending`. Items are tagged with
   the community. A wake read does not renew the credential, like
   `ResolveRequestCredentialWithoutRenewal` (S-M8).
-- **Echo header (T-F3):** every response under `/c/` and the root carries
-  `Conch-Community: <id>`, files and avatars included. JSON community documents also carry
-  the id.
+- **Echo header (T-F3):** every response under `/c/` and the root that reached a community
+  (revision 5; it said "every response") carries `Conch-Community: <id>`, files and avatars included. JSON community
+  documents also carry the id.
+  - **Revision 5 (P1 spike, report §3).** A refusal given before a community was reached
+    carries no header: the uniform 401 without a credential, and the uniform 404 for an
+    unknown, suspended or non-member community (§3.4 of part 3, T10). A refusal that names
+    a community is an existence oracle. The spike puts the header only on answers the
+    router forwarded to a cell, and that is the rule.
+  - A client that gets no header treats the answer as not from the community it asked, as
+    it does for a mismatch.
 
 ### 6.1.1 Wire shapes that embed a principal at instance level (T-M4, decision D12)
 

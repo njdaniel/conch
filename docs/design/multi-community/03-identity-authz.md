@@ -5,6 +5,11 @@ proposed; nothing is implemented. Revision 2 adds the security review's must-fix
 S-M6, S-M11 and follow-ups F1, F4, F6, F10 and F11, and the technical review's T-M1, T-M2,
 T-M3 and T-M7.
 
+Revision 5 (2026-12-23, after the P1 spike and Nick's decisions on #3017):
+- D2b is decided: shadow credentials, option (a) (§3.5);
+- the owner-guard write skew is handed to break-glass (§3.9);
+- a new §3.12 states the requirements for externally managed grants (managed-host gap 1).
+
 ## 3.1 Trust boundaries
 
 | Boundary | Protects | Does not protect |
@@ -84,6 +89,17 @@ relation to each, and the order of phases B3–B7.
 
 **Decision for the P1 spike to confirm (T-M1, S-M5): per-community shadow credentials.**
 
+> **Confirmed, and decided 2026-12-23 (Nick): D2b = shadow credentials, option (a).** The
+> P1 spike measured about 4–6 existing store functions changed under (a), no table rebuilds
+> and no `internal/server` changes on the slice, against 72 state functions, 10 table
+> rebuilds and 115 `internal/server` functions for the rewrite. Under (a) a check and its
+> write stay in one cell transaction; under the rewrite every state path would need a
+> cross-database check-then-write. All 13 cross-database operations of 04 §4.5 survived
+> crash injection with shadows (spike report §2.3, §9.5). The store changes it found are
+> folded into P3: the owner count, a guard-free shadow revoke, mint, attribute sync, a
+> principal-creating join path, the epoch bump in `setRoleTx`, and an owner guard counted
+> from the instance on the removal path (04 §4.5.3).
+
 - **One resolver.** Every bearer is resolved in `instance.db`. Its row holds the hash, scope,
   kept flag, expiry, idle limit, `auth_generation`, the **audience** (`instance` or one
   community id) and the **session class** (§3.6).
@@ -152,7 +168,8 @@ relation to each, and the order of phases B3–B7.
   fan out to the shadows.
 - **Fallback (option a).** If the spike shows shadow rows cost more than rewriting the 21
   store files that query credentials to take a credential context, the spike's report says
-  so and D2b decides.
+  so and D2b decides. *(Revision 5: it did not; D2b chose shadows, above. The rewrite is not
+  carried forward.)*
 
 **Audience rules (S-M2), all fail-closed:**
 1. **A community-audience credential is refused on every instance route.** That includes
@@ -305,6 +322,13 @@ the account.
 - Its full action list goes to both audits and to every owner and operator of the community.
 - The community's admin pages show a banner while it is active.
 
+**The recovery for the owner-guard write skew** (revision 5, decided 2026-12-23). The guard
+that stops a removal or disable from leaving a community with no owner who can sign in is
+read from `instance.db` inside the cell transaction, and is not atomic with an instance-side
+disable of the other owner (04 §4.5.3). When both land, the community has no owner who can
+sign in. Break-glass is the documented recovery for that state: an instance admin enters
+and makes the one ownership transfer. P3 says so, and does not promise an atomic guard.
+
 ## 3.10 What each community owner is told
 
 The community settings page says:
@@ -364,3 +388,34 @@ Footnotes:
   A) proof after A's authority epoch (§3.6).
 - g. Once a second community exists, this files a recovery request to the instance admins and
   always answers "forwarded" (§3.5 rule 3).
+
+## 3.12 Externally managed grants (revision 5, managed-host gap 1)
+
+Decided 2026-12-23 (Nick) as a design requirement before the build. ADR-024 Decision 16's
+tenancy contract lets a managed host run a multi-community instance. Local revocation
+already works once the instance learns of a removal. What was missing is how the instance
+shows that a grant it did not issue is **still current** when someone uses it. This section
+states the requirement. The mechanism, and the rest of the managed-host work (management
+automation, media limits, usage records, the export format), are deferred to a managed-host
+phase.
+
+**Requirements:**
+1. **Opt-in.** Nothing here applies to an instance that has no external manager. Standalone
+   self-hosting and the build gate are unchanged.
+2. **Marked.** A grant made on an external manager's instruction (a membership link, and the
+   role it carries) is marked as externally managed, naming its manager
+   (`MEMBERSHIP_LINK.managed_by`, 04 §4.1). Grants issued independently in the instance
+   carry no mark and keep working exactly as without a manager, whatever the manager's state.
+3. **Checked for freshness** at each point where access starts or is extended:
+   - direct sign-in;
+   - credential renewal;
+   - WebSocket reconnect;
+   - media admission (the issue of a LiveKit token).
+4. **Refused when not confirmed.** When the instance cannot show that a marked grant is
+   current, new access under that grant is refused, fail closed. That includes the manager
+   being unreachable. A refusal is per grant: the same account's unmarked grants in other
+   communities are unaffected.
+5. **Existing safeguards kept.** Media and recovery protections of ADR-024 and ADR-018 apply
+   unchanged to marked grants.
+
+**Isolation:** T35, I-52 (04).
