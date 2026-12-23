@@ -392,3 +392,108 @@ func TestAdminPreviewRealServer(t *testing.T) {
 		t.Errorf("previewed directory = %q, %v; want the member's fields", stdout, err)
 	}
 }
+
+func agentPreviewFixture() schema.PreviewResponseV1 {
+	return schema.PreviewResponseV1{
+		ID: 9, Kind: schema.PrincipalAgent, Name: "helper", Role: schema.RoleMember, Permissions: []schema.Permission{}, PermissionsRevision: 3,
+		Agent: &schema.PreviewAgentV1{
+			Manifest:            true,
+			Capabilities:        []schema.Capability{schema.CapabilityMessagesRead, schema.CapabilityMessagesPost},
+			ChannelGrants:       []schema.ChannelGrant{{ChannelID: 2, Permissions: []schema.ChannelPermission{schema.ChannelPermissionRead, schema.ChannelPermissionPost}}},
+			HiddenChannelGrants: 1,
+			Sponsor:             &schema.PreviewSponsorV1{PrincipalID: 5, Name: "carol"},
+			Suspended:           []schema.SuspendedGrantV1{{ChannelID: 2, ChannelPermission: schema.ChannelPermissionPost, Reason: schema.SuspendedGrantSponsorNotMember}},
+		},
+	}
+}
+
+// TestAdminPreviewAgent: `conch admin preview <agent>` prints the agent
+// block (issue #3252), and an agent refused the directory, as it would be
+// on its own credential, is shown so rather than failing the command.
+func TestAdminPreviewAgent(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		directoryOK bool
+		json        bool
+		want        string
+	}{
+		{"directory read", true, false, "" +
+			"agent: helper (id 9)\nrole: member\nowner: false\npermissions: -\nchannels:\n2 private manages default ops\n" +
+			"manifest: true\ncapabilities: messages.read, messages.post\nchannel grants:\n2 read, post\n" +
+			"hidden channel grants: 1\nagent permissions: -\nvoice: off\nsponsor: carol (principal:5)\nsuspended:\n" +
+			"channel 2 post sponsor_not_member\n" +
+			"directory: shared_channels\nmembers:\n" +
+			"7 human member - created 2026-11-07T12:00:00.000Z voice - may-invite - invited-by - alice\n"},
+		{"directory refused", false, false, "" +
+			"agent: helper (id 9)\nrole: member\nowner: false\npermissions: -\nchannels:\n2 private manages default ops\n" +
+			"manifest: true\ncapabilities: messages.read, messages.post\nchannel grants:\n2 read, post\n" +
+			"hidden channel grants: 1\nagent permissions: -\nvoice: off\nsponsor: carol (principal:5)\nsuspended:\n" +
+			"channel 2 post sponsor_not_member\n" +
+			"directory: refused (forbidden)\n"},
+		{"directory refused, JSON", false, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := previewTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/preview":
+					writePreviewJSON(t, w, agentPreviewFixture())
+				case "/v1/channels":
+					writePreviewJSON(t, w, channelPreviewFixture())
+				case "/v1/directory/members":
+					if !tc.directoryOK {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = io.WriteString(w, `{"code":"forbidden","message":"forbidden"}`)
+						return
+					}
+					writePreviewJSON(t, w, directoryPreviewFixture())
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			args := []string{"admin", "preview", "9"}
+			if tc.json {
+				args = append(args, "--json")
+			}
+			stdout, stderr, err := runPreviewTest(t, srv, args...)
+			if err != nil {
+				t.Fatalf("run: %v (stderr %q)", err, stderr)
+			}
+			if tc.json {
+				lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
+				var preview schema.PreviewResponseV1
+				var refusal schema.Error
+				if len(lines) != 3 || json.Unmarshal([]byte(lines[0]), &preview) != nil || json.Unmarshal([]byte(lines[2]), &refusal) != nil {
+					t.Fatalf("stdout = %q, want three JSON documents", stdout)
+				}
+				if preview.Agent == nil || preview.Agent.HiddenChannelGrants != 1 || refusal.Code != "forbidden" {
+					t.Errorf("documents = %+v, %+v", preview, refusal)
+				}
+				return
+			}
+			if stdout != tc.want || stderr != "" {
+				t.Errorf("stdout = %q, stderr = %q; want %q", stdout, stderr, tc.want)
+			}
+		})
+	}
+}
+
+// TestAdminPreviewMemberDirectoryRefusalStillFails: only an agent's view
+// shows a directory refusal; for a person it is a failure, as before.
+func TestAdminPreviewMemberDirectoryRefusalStillFails(t *testing.T) {
+	srv, _ := previewTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/preview":
+			writePreviewJSON(t, w, previewFixture())
+		case "/v1/channels":
+			writePreviewJSON(t, w, channelPreviewFixture())
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"code":"forbidden","message":"forbidden"}`)
+		}
+	})
+	if _, _, err := runPreviewTest(t, srv, "admin", "preview", "7"); err == nil {
+		t.Fatal("a person's directory refusal did not fail the command")
+	}
+}

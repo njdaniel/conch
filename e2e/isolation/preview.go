@@ -36,7 +36,9 @@ import (
 //     answers 403 preview_read_only, the same bytes from each, before it looks
 //     at the target and with nothing written; only /mcp ignores the header.
 //   - The rules: owner protection, agents and guests refused as caller and
-//     target, a malformed id, and the restricted operator's two permissions.
+//     a guest as target, a malformed id, and the restricted operator's two
+//     permissions. An agent is a target (issue #3252): its reads are its
+//     own bytes and name none of the private rooms it is not in.
 //   - Audit: every row the preview wrote names the administrator, never the
 //     target.
 
@@ -368,6 +370,9 @@ func (w *world) previewPhase(table []routetable.Route) (int, error) {
 
 	if err := p.rules(pp); err != nil {
 		return p.requests, fmt.Errorf("the rules: %w", err)
+	}
+	if err := p.unchanged(pp, func() error { return p.agentTarget(pp) }); err != nil {
+		return p.requests, fmt.Errorf("an agent target: %w", err)
 	}
 	if err := p.restricted(pp); err != nil {
 		return p.requests, fmt.Errorf("the restricted operator: %w", err)
@@ -730,15 +735,16 @@ func (p *preview) rules(pp *previewPeople) error {
 		return fmt.Errorf("the owner previews alice's channels = %d %s, want her own %s", byOwner.status, byOwner.body, ownAlice.body)
 	}
 
-	// Agents and guests, as target: not members of the community, so the
-	// answer is the one an id nobody has gets, byte for byte.
-	// The guest is a visit started beside the server, as the guests' phase
-	// does (no route starts one), still live.
+	// A guest, as target: not a member of the community, so the answer is
+	// the one an id nobody has gets, byte for byte. (An agent is a target
+	// since issue #3252: agentTarget.) The guest is a visit started beside
+	// the server, as the guests' phase does (no route starts one), still
+	// live.
 	guest, err := w.seedVisit(w.newcomer("a guest who is previewed"), "Preview", nil)
 	if err != nil {
 		return err
 	}
-	for _, t := range []*member{w.b.agent, guest} {
+	for _, t := range []*member{guest} {
 		res, err := p.asID(pp.admin.api, "/v1/preview", t.id)
 		if err != nil {
 			return err
@@ -807,6 +813,76 @@ func (p *preview) rules(pp *previewPeople) error {
 		return err
 	}
 	return p.departed(pp, ghost)
+}
+
+// agentTarget is the preview of an agent (issue #3252): B's agent, previewed
+// by the operator, is answered with its agent block, and each of the four
+// reads is the agent's own answer byte for byte, refusals included. None of
+// them names alice, bob or their private rooms, which the agent is not in:
+// no hidden private-channel marker reaches the administrator through the
+// agent. The run is wrapped in unchanged: nothing is written but audit rows.
+func (p *preview) agentTarget(pp *previewPeople) error {
+	w := p.w
+	agent := w.b.agent
+	register := func() *markers {
+		m := previewRegister(pp.alice, pp.roomA, pp.idA, true)
+		m.str("the other room's name", pp.roomB)
+		m.id("channel", "the other room's id", pp.idB)
+		m.str("the other person's name", pp.bob.name)
+		m.id("principal", "the other person's id", pp.bob.id)
+		return m
+	}
+	res, err := p.asID(pp.admin.api, "/v1/preview", agent.id)
+	if err != nil {
+		return err
+	}
+	if res.status != http.StatusOK {
+		return fmt.Errorf("GET /v1/preview of the agent = %d %s", res.status, w.h.redact(string(res.body)))
+	}
+	var pv schema.PreviewResponseV1
+	if err := decodeStrict(res.body, &pv); err != nil {
+		return fmt.Errorf("GET /v1/preview of the agent: %w", err)
+	}
+	if err := pv.Validate(); err != nil {
+		return err
+	}
+	if pv.ID != agent.id || pv.Kind != schema.PrincipalAgent || pv.Agent == nil || pv.MayInvite || pv.VoiceAllowed || !pv.Agent.Manifest {
+		return fmt.Errorf("GET /v1/preview of the agent = %s, want its standing and agent block", w.h.redact(string(res.body)))
+	}
+	if pv.Agent.Suspended != nil {
+		return fmt.Errorf("GET /v1/preview of the agent shows an operator who is neither an owner nor the sponsor its suspended grants: %s", w.h.redact(string(res.body)))
+	}
+	if leaks := register().leaks(res.body, asked{}); len(leaks) > 0 {
+		return fmt.Errorf("GET /v1/preview of the agent holds %s", strings.Join(leaks, "; "))
+	}
+	for _, path := range pp.reads(pp.roomA) {
+		prev, err := p.asID(pp.admin.api, path, agent.id)
+		if err != nil {
+			return err
+		}
+		own, err := p.plain(agent.api, http.MethodGet, path, "", nil)
+		if err != nil {
+			return err
+		}
+		if prev.status != own.status || !bytes.Equal(prev.body, own.body) {
+			return fmt.Errorf("previewed %s as the agent = %d %s, but its own token gets %d %s", path, prev.status, w.h.redact(string(prev.body)), own.status, w.h.redact(string(own.body)))
+		}
+		if leaks := register().leaks(prev.body, asked{}); len(leaks) > 0 {
+			return fmt.Errorf("previewed %s as the agent holds %s", path, strings.Join(leaks, "; "))
+		}
+		if prev.status == http.StatusOK {
+			if err := p.within(pp, path, prev.body); err != nil {
+				return err
+			}
+		}
+	}
+	// Writes refuse the header for an agent target as for a person.
+	refused, err := p.as(pp.admin.api, http.MethodPost, "/v1/channels", itoa(agent.id), nil)
+	if err != nil {
+		return err
+	}
+	_, err = mustRefuse("POST /v1/channels previewing the agent", refused, previewRefusal)
+	return err
 }
 
 // departed: a target who was disabled is no member of the community, and is
@@ -1051,8 +1127,9 @@ func (p *preview) audit(pp *previewPeople) error {
 		return fmt.Errorf("%d preview_viewed rows, but %d previews were answered", len(viewed), p.viewed)
 	}
 	admins := map[string]bool{"principal:" + itoa(pp.admin.id): true, "principal:" + itoa(pp.ownerID): true}
+	targets := map[string]bool{"principal:" + itoa(pp.alice.id): true, "principal:" + itoa(pp.bob.id): true, "principal:" + itoa(w.b.agent.id): true}
 	for _, e := range viewed {
-		if !admins[e.Actor] || e.Actor == e.Subject || (e.Subject != "principal:"+itoa(pp.alice.id) && e.Subject != "principal:"+itoa(pp.bob.id)) {
+		if !admins[e.Actor] || e.Actor == e.Subject || !targets[e.Subject] {
 			return fmt.Errorf("a preview_viewed row has actor %q and subject %q: the actor must be an administrator and the subject the target", e.Actor, e.Subject)
 		}
 	}

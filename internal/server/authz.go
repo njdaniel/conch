@@ -91,6 +91,14 @@ func (s *Server) auditAgentDenial(ctx context.Context, principalID int64, subjec
 		named = "n/a"
 	}
 	detail := fmt.Sprintf("capability=%s target=%s reason=%s", named, target, reason)
+	// Under preview of an agent (issue #3252) the refusal is the
+	// administrator's read, not the agent's act: the actor is the
+	// administrator and the agent is named in the detail, as denyForbiddenFor
+	// does for a person's preview.
+	if pv, ok := previewFrom(ctx); ok {
+		principalID = pv.Actor.ID
+		detail += fmt.Sprintf(" preview_as=%d", pv.Target.ID)
+	}
 	// The caller may already be gone; the denial must still be recorded.
 	actx := context.WithoutCancel(ctx)
 	// Repeated identical denials from one principal are thinned out; the
