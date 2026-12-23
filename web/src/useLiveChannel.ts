@@ -135,6 +135,17 @@ export function useLiveChannel({
       setMonitored(new Set(result.value.filter((n) => n.members.some((m) => m.principal_id === meId && m.role === 'monitor')).map((n) => n.id)));
     });
 
+    // The channel's notices (issue #3189), read with its history and again
+    // after a reconnect, since a frame may have been missed meanwhile. They are
+    // optional: a read that fails draws nothing more and asks nothing, and the
+    // messages are shown as they are. Held notices are kept and deduplicated.
+    function readNotices() {
+      void api.loadChannelNotices(name()).then((result) => {
+        if (!live || !result.ok) return;
+        dispatchChat({ type: 'noticesLoaded', channel: name(), channelId: id, notices: result.value });
+      });
+    }
+
     function refresh(tries: number, asked = connection) {
       if (retryRefresh !== null) realClock.clearTimeout(retryRefresh);
       retryRefresh = null;
@@ -142,6 +153,7 @@ export function useLiveChannel({
         if (!live || asked !== connection) return;
         if (result.ok) {
           dispatchChat({ type: 'historyRefreshed', channel: name(), messages: result.value, more: result.value.length >= api.historyLimit });
+          readNotices();
           setStatus('open');
           return;
         }
@@ -238,6 +250,7 @@ export function useLiveChannel({
         return;
       }
       dispatchChat({ type: 'historyLoaded', channel: name(), messages: result.value, more: result.value.length >= api.historyLimit });
+      readNotices();
       feed = new Feed({
         channel: opened,
         // Each attempt names the channel as it is called then.

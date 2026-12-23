@@ -517,6 +517,8 @@ func TestMembershipViaBackfill(t *testing.T) {
 	rewind, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
 	mustDo(t, err)
 	for _, stmt := range []string{
+		"DROP TRIGGER channel_members_bot_joined",              // migration 90 (issue #3189), after this one
+		"DROP TABLE channel_notices",                           // migration 90, its triggers and index go with it
 		"DROP TABLE agent_owned_channels",                      // migration 89 (issue #3152), after this one
 		"DROP TABLE agent_scope_requests",                      // migration 88 (issue #3151), after this one
 		"DROP TABLE agent_grant_suspensions",                   // migration 87 (issue #3150), after this one

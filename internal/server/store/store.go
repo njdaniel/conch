@@ -1631,6 +1631,13 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// created each channel an agent created. No row is written: no agent
 	// created one before. The statements are in agent_member_grants.go.
 	{name: "agent_owned_channels", stmts: agentOwnedChannelsMigration},
+	// 90: channel notices (issue #3189, server-chatbots.md §2.5): the
+	// server-written lines of a channel, each written beside its change's
+	// audit row, never updated or deleted, and a profiled bot's join
+	// written by a trigger on every membership insert. Nothing is
+	// backfilled: the changes before it are in the audit log. The
+	// statements are in channel_notices.go.
+	{name: "channel_notices", stmts: channelNoticesMigration},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

@@ -152,6 +152,9 @@ func TestChannelContentLeak(t *testing.T) {
 		{"member list", "GET", "/v1/channels/%s/members", "", false, [4]int{ok, notFound, notFound, ok}},
 		// Naming authors (design §13.5) sits behind the same gate.
 		{"authors", "GET", "/v1/channels/%s/authors?ids=1", "", false, [4]int{ok, notFound, notFound, ok}},
+		// Channel notices (issue #3189) sit behind the history's gate: a
+		// member only, an operator in no channel included.
+		{"notices", "GET", "/v1/channels/%s/notices", "", false, [4]int{ok, notFound, notFound, notFound}},
 		// The membership writes (issue #790) are an operator's or a manager's:
 		// an agent is refused before any lookup (the same 403 for an unknown
 		// channel), a member who does not manage gets 403, and a non-member

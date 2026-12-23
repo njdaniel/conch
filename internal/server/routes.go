@@ -117,6 +117,8 @@ func (s *Server) routeTable() []route {
 		// Who wrote what the caller may read here (design §13.5): behind the
 		// member list's gate, through the message visibility.
 		rt("GET /v1/channels/{channel}/authors", accessAuthenticated, hf(s.handleListChannelAuthors)).policy(agentsManifest, breakGlassRefused),
+		// The channel's server-written notices (issue #3189).
+		rt("GET /v1/channels/{channel}/notices", accessAuthenticated, hf(s.handleListChannelNotices)).policy(agentsManifest, breakGlassRefused),
 		rt("POST /v1/channels/{channel}/members", accessChannelManager, hf(s.handleAddChannelMemberByName)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
 		// An agent adds here only on channels.create_owned, only in a
 		// channel it created and only an agent with its sponsor (issue

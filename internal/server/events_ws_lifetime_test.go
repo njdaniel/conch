@@ -217,7 +217,10 @@ func TestEventsHub(t *testing.T) {
 		wantRefs   [2]int
 	}{
 		{"rosters reach everyone", func(h *eventsHub) { h.notifyRosters() }, [2]bool{true, true}, [2]int{0, 0}},
-		{"a channel's roster reaches that channel", func(h *eventsHub) { h.notifyChannelRoster(general) }, [2]bool{true, false}, [2]int{0, 0}},
+		// A membership change may have written a bot_joined notice (issue
+		// #3189): that channel's subscribers are owed one notices read.
+		{"a channel's roster reaches that channel", func(h *eventsHub) { h.notifyChannelRoster(general) }, [2]bool{true, false}, [2]int{1, 0}},
+		{"notices reach their channel once", func(h *eventsHub) { h.notifyNotices(general); h.notifyChannelRoster(general) }, [2]bool{true, false}, [2]int{1, 0}},
 		{"a run reaches its channel, its status everyone's roster", func(h *eventsHub) { h.notifyRun(general, 7) }, [2]bool{true, true}, [2]int{1, 0}},
 		{"a run is queued once", func(h *eventsHub) { h.notifyRun(general, 7); h.notifyRun(general, 7) }, [2]bool{true, true}, [2]int{1, 0}},
 		{"two runs are two", func(h *eventsHub) { h.notifyRun(general, 7); h.notifyRun(general, 8) }, [2]bool{true, true}, [2]int{2, 0}},

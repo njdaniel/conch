@@ -373,6 +373,9 @@ var Vocabularies = map[string][]string{
 	"BotTrigger":          values(BotTriggerMentionOrReply, BotTriggerAll),
 	"BotMemory":           values(BotMemoryNone),
 	"ChannelBotsPolicy":   values(ChannelBotsOff, ChannelBotsSelfHostedOnly, ChannelBotsAny),
+	// Channel notices (issue #3189, design §2.5): what a server-written
+	// line in a channel says.
+	"ChannelNoticeKind": values(ChannelNoticeBotJoined, ChannelNoticeBotDisclosureChanged, ChannelNoticeBotPolicyChanged, ChannelNoticeBotOptInVoided),
 
 	// Signed desktop updates (ADR-022, issue #2972, design §3.2): what each
 	// update document says it is, and the feed's coordinates.

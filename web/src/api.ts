@@ -1,6 +1,7 @@
 import { disablePrincipalResponseV1, listChannelBansResponseV1, listBlocksResponseV1, blockV1, channelNotificationsV1, listChannelNotificationsResponseV1, type PatchChannelNotificationsRequestV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
 import { claimMemberLinkRequestResponseV1, memberLinkRequestListV1, memberLinkRequestV1, type ClaimMemberLinkRequestResponseV1, type CreateMemberLinkRequestRequestV1, type MemberLinkRequestListV1, type MemberLinkRequestV1 } from './schema/generated';
 import { listPendingNotificationsResponseV2, type ListPendingNotificationsResponseV2 } from './schema/generated';
+import { listChannelNoticesResponseV1, type ChannelNoticeV1 } from './schema/generated';
 import { listOwnPushRegistrationsResponseV1, notificationPreferencesV1, pushConfigV1, pushRegistrationV1, type CreatePushRegistrationRequestV1, type NotificationPreferencesV1, type PushConfigV1, type PushRegistrationV1, type PutNotificationPreferencesRequestV1 } from './schema/generated';
 import {
   listRecoveryRequestsResponseV1,
@@ -2601,6 +2602,30 @@ export async function loadMessagesAscending(channel: string, after = 0): Promise
     from = next;
   }
   return { ok: true, complete: false, value: all };
+}
+
+// The most notices one read asks for (the server's own most), and the most
+// pages the client reads: a channel has few notices, and a server that keeps
+// answering with more is not followed for ever.
+export const noticesLimit = 200;
+export const maxNoticePages = 20;
+
+// loadChannelNotices reads a channel's notices (issue #3189), oldest first,
+// following next_after until the server has no more. A next_after that does
+// not move forward ends the read with what came.
+export async function loadChannelNotices(channel: string): Promise<ApiResult<ChannelNoticeV1[]>> {
+  const all: ChannelNoticeV1[] = [];
+  let after = 0;
+  for (let page = 0; page < maxNoticePages; page++) {
+    const request = call('listChannelNotices', { channel }, queryOf({ after: String(after), limit: String(noticesLimit) }));
+    const result = await authed(request, listChannelNoticesResponseV1);
+    if (!result.ok) return result;
+    all.push(...result.value.notices);
+    const next = result.value.next_after;
+    if (next === undefined || !Number.isSafeInteger(next) || next <= after || result.value.notices.length === 0) break;
+    after = next;
+  }
+  return { ok: true, value: all };
 }
 
 export async function listMembers(channel: string): Promise<ApiResult<ChannelMemberV1[]>> {

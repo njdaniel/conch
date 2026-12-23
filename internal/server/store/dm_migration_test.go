@@ -44,6 +44,9 @@ var wantDMTables = []string{
 // dmDropStatements removes objects added by migration 53 and later, children before parents,
 // for tests that exercise migrations from a database older than version 53.
 var dmDropStatements = []string{
+	// migration 90 (issue #3189)
+	"DROP TRIGGER channel_members_bot_joined",
+	"DROP TABLE channel_notices",                           // its triggers and index go with it
 	"DROP TABLE agent_owned_channels",                      // migration 89 (issue #3152)
 	"DROP TABLE agent_scope_requests",                      // migration 88 (issue #3151)
 	"DROP TABLE agent_grant_suspensions",                   // migration 87 (issue #3150)

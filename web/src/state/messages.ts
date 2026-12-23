@@ -4,6 +4,8 @@
 import { messageV2, type Audience, type MessageV2, type Payload } from '../schema/message';
 import { attachmentPayload, type DraftAttachment } from './attachments';
 import { fromServer } from '../schema/validate';
+import type { ChannelNoticeV1 } from '../schema/generated';
+import { mergeNotices } from './notices';
 
 // The most messages held per channel. Messages arriving live push the oldest
 // out (a pending send of our own is kept apart and never dropped). Loading
@@ -80,6 +82,11 @@ export interface ChannelChat {
   // Messages a refusal has ended (the edit limit, the window or not editable):
   // never offered Edit again for the page's life.
   readonly final: ReadonlySet<number>;
+  // The channel's notices (issue #3189), by their own id: server-written
+  // lines drawn between the messages, never a message. Kept across history
+  // reloads, since a notice is never edited or removed. Absent until the
+  // first is read or arrives.
+  readonly channelNotices?: ReadonlyMap<number, ChannelNoticeV1>;
 }
 
 export interface ChatState {
@@ -124,6 +131,11 @@ export type ChatAction =
   | { readonly type: 'editFinal'; readonly channel: string; readonly id: number }
   // A frame that was not a message of this schema or channel.
   | { readonly type: 'dropped'; readonly channel: string }
+  // The channel's notices, read (GET /v1/channels/{channel}/notices) or one
+  // live from the events socket (conch.channel_notice.v1). channelId is the
+  // channel the read or socket is for: a notice of another channel is
+  // ignored. A notice already held is ignored too.
+  | { readonly type: 'noticesLoaded'; readonly channel: string; readonly channelId: number; readonly notices: readonly ChannelNoticeV1[] }
   | {
       readonly type: 'sending';
       readonly channel: string;
@@ -342,6 +354,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return known(state, action.channel, (c) => (c.final.has(action.id) ? c : { ...c, final: new Set(c.final).add(action.id) }));
     case 'dropped':
       return update(state, action.channel, (c) => ({ ...c, dropped: c.dropped + 1 }));
+    case 'noticesLoaded': {
+      const mine = action.notices.filter((notice) => notice.channel_id === action.channelId);
+      const held = state.channels[action.channel]?.channelNotices;
+      const channelNotices = mergeNotices(held, mine);
+      if (mine.length === 0 || channelNotices === held) return state;
+      return update(state, action.channel, (c) => ({ ...c, channelNotices: mergeNotices(c.channelNotices, mine) }));
+    }
     case 'sending':
       return update(state, action.channel, (c) => {
         const attachments = action.attachments ?? [];

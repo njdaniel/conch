@@ -2279,6 +2279,23 @@ label {
   border-top: 1px solid var(--border);
 }
 
+/* A line the server wrote into the channel (issue #3189), such as a bot
+   joining: no one's message, so quieter than one, centred, with no picture,
+   name or actions. */
+.channel-notice-row {
+  list-style: none;
+}
+
+.channel-notice {
+  margin: var(--s1) auto;
+  padding: var(--s1) var(--s3);
+  max-width: 40rem;
+  color: var(--muted);
+  font-size: var(--small);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
 .message {
   display: grid;
   grid-template-columns: 2.25rem minmax(0, 1fr);

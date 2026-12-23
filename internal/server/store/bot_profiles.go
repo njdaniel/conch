@@ -244,6 +244,12 @@ type BotProfileWrite struct {
 	// VoidedOptIns are the channels whose hosted opt-in of the bot the write
 	// voided, because it changed the bot's provider_id (design §2.5).
 	VoidedOptIns []int64
+	// NoticeChannels are the channels the write posted a notice in (issue
+	// #3189), each once, ascending: every channel of VoidedOptIns, and each
+	// channel the bot is in when the write attached the profile
+	// (bot_joined) or moved its disclosure_version
+	// (bot_disclosure_changed).
+	NoticeChannels []int64
 }
 
 // Session end causes written by a profile write (design §2.2(5)).
@@ -411,6 +417,29 @@ func (s *Store) PutBotProfile(ctx context.Context, actor string, principalID int
 				return err
 			}
 		}
+
+		// The channels' notices (issue #3189), in the transaction of the
+		// write's audit rows: the bot joined each channel it is already in,
+		// or what it discloses there changed.
+		noticeKind := schema.ChannelNoticeKind("")
+		switch {
+		case out.Created:
+			noticeKind = schema.ChannelNoticeBotJoined
+		case next.DisclosureVersion != prev.DisclosureVersion:
+			noticeKind = schema.ChannelNoticeBotDisclosureChanged
+		}
+		var joined []int64
+		if noticeKind != "" {
+			if joined, err = principalChannelsTx(ctx, tx, principalID); err != nil {
+				return err
+			}
+			for _, ch := range joined {
+				if err := insertBotNoticeTx(ctx, tx, ch, noticeKind, principalID, next.DisclosureVersion, now); err != nil {
+					return err
+				}
+			}
+		}
+		out.NoticeChannels = slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(out.VoidedOptIns), joined...))))
 
 		action := schema.AuditActionBotProfileReplaced
 		if out.Created {

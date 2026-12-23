@@ -314,6 +314,7 @@ var validators = map[string]func(string) bool{
 	"BotTrigger":          validOf[BotTrigger](),
 	"BotMemory":           validOf[BotMemory](),
 	"ChannelBotsPolicy":   validOf[ChannelBotsPolicy](),
+	"ChannelNoticeKind":   validOf[ChannelNoticeKind](),
 
 	// Signed desktop updates (issue #2972).
 	"UpdateFeedType":           validOf[UpdateFeedType](),

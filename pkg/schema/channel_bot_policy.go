@@ -106,7 +106,8 @@ func (p ChannelBotPolicyV1) Validate() error {
 // a full replacement. bots is required; always_on omitted is false and
 // hosted_opt_ins omitted is none. A bot may be listed once: a request that
 // lists one twice is invalid. Each change is audited
-// (bot_channel_policy_changed), posted as a system notice in the channel, and
+// (bot_channel_policy_changed), posted as a system notice in the channel
+// (conch.channel_notice.v1, kind bot_policy_changed; issue #3189), and
 // drops the bots' sockets.
 type PutChannelBotPolicyRequestV1 struct {
 	Bots         ChannelBotsPolicy  `json:"bots"`

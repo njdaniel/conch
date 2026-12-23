@@ -1067,6 +1067,22 @@
       "status": 200
     }
   },
+  "GET /v1/channels/{channel}/notices": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "GET /v1/channels/{channel}/notices capability=messages.read target=channel:1 reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
   "GET /v1/channels/{channel}/voice": {
     "agent_no_manifest": {
       "status": 403,

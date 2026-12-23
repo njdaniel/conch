@@ -63,6 +63,11 @@ var principalReads = []principalRead{
 	{"store/bot_contract.go", "botStandingTx", 1, readOwnOrInternal},
 	{"store/audience.go", "botInvokesTx", 1, readOwnOrInternal},
 	{"store/audience.go", "botContextAuthorsTx", 1, readGated},
+	// #3189: channel notices. A notice keeps the name its bot had when it
+	// was written, a principal a channel write names, served only behind
+	// the channel gate; and the reader's own disabled state.
+	{"store/channel_notices.go", "insertBotNoticeTx", 1, readGated},
+	{"store/channel_notices.go", "Store.ListChannelNotices", 1, readOwnOrInternal},
 	// #1330: the admin door's target name, read only after the caller is
 	// found to hold the catalog permission (an operator's, or an AI
 	// administrator's grant), and at the run by the agent that asked.

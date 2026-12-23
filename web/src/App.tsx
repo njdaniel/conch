@@ -30,6 +30,7 @@ import { DmContext, DmMissedCalls, useDmValue, type DmMissedCallMarks } from './
 import { scopeKey } from './dm/keys';
 import { channelFromHash, messageFromHash, forgetChannel, hashForChannel, rememberChannel, rememberedChannel, showChannelInAddress, takeLinkFromAddress } from './route';
 import type { ChannelDocV1 } from './schema/channel';
+import type { ChannelNoticeV1 } from './schema/generated';
 import type { WhoAmIResponseV1 } from './schema/principal';
 import type { ReadStateV1 } from './schema/readstate';
 import { SignIn, SignInComplete } from './SignIn';
@@ -711,6 +712,13 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const editFinal = useCallback((id: number) => {
     if (selected !== null) dispatchChat({ type: 'editFinal', channel: selected, id });
   }, [selected, dispatchChat]);
+  // A notice the server wrote into the open channel (issue #3189): held with
+  // its messages and drawn between them. It is not a message, so it reaches
+  // neither the notification hook nor the unread count.
+  const onChannelNotice = useCallback((notice: ChannelNoticeV1) => {
+    const name = nameOf(notice.channel_id);
+    if (name !== null) dispatchChat({ type: 'noticesLoaded', channel: name, channelId: notice.channel_id, notices: [notice] });
+  }, [nameOf, dispatchChat]);
   const onMessageEdited = useCallback((message: MessageV2) => {
     setEditEvent(message);
     edited(message);
@@ -758,6 +766,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     // moves past a frame the slot overwrote before a render (issue #1824).
     onMessage: onMessageFrame,
     onMessageEdited,
+    onChannelNotice,
     onChannelsChanged: refreshChannels,
     onPermissionsChanged: permissionsChanged,
     onDirectoryChanged: directoryChanged,
