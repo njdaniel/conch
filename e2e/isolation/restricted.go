@@ -401,6 +401,48 @@ func (w *world) restrictedPhase() (int, error) {
 		return rows, fmt.Errorf("the restricted operator's refused removal took the member's picture: %d", status)
 	}
 	rows++
+	// Who can, and why (issue #3251) has the preview's caller rule: about
+	// anyone else it needs manage_members, refused naming it, the same for
+	// its own member, A's member and an id nobody has. About itself it
+	// needs nothing, and without manage_channels A's channel answers as a
+	// channel that never existed: not a member, and nothing more.
+	why := func(q string) (int, []byte, error) { return r.api.do(http.MethodGet, "/v1/permissions/why?"+q, nil) }
+	var firstWhy []byte
+	for _, about := range []int64{rmember.id, w.a.people[0].id, w.ghost().id} {
+		status, body, err := why("action=use_voice&principal=" + itoa(about))
+		if err := refusedNaming("the restricted operator asks who can and why about someone else", status, body, err, schema.ErrorCodePermissionDenied, schema.PermManageMembers); err != nil {
+			return rows, err
+		}
+		if firstWhy == nil {
+			firstWhy = body
+		} else if err := sameAnswer("the restricted operator asks who can and why about someone else", status, body, status, firstWhy); err != nil {
+			return rows, err
+		}
+	}
+	ws1, wb1, err := why("action=read&channel=" + itoa(w.a.chanIDs[0]))
+	if err != nil {
+		return rows, err
+	}
+	ws2, wb2, err := why("action=read&channel=" + itoa(w.ghost().id))
+	if err != nil {
+		return rows, err
+	}
+	if ws1 != http.StatusOK {
+		return rows, fmt.Errorf("the restricted operator asks who can and why about itself in A's channel = %d %s, want 200", ws1, wb1)
+	}
+	var mineWhy schema.PermissionWhyResponseV1
+	if err := json.Unmarshal(wb1, &mineWhy); err != nil {
+		return rows, err
+	}
+	if mineWhy.Allowed || len(mineWhy.Chain) != 1 || mineWhy.Chain[0].Kind != schema.PermissionWhyLinkChannelMembership {
+		return rows, fmt.Errorf("who can and why about itself in A's channel = %s, want one failing membership link", wb1)
+	}
+	if err := sameAnswer("the restricted operator asks who can and why in A's channel", ws1,
+		bytes.Replace(wb1, []byte(`"channel":`+itoa(w.a.chanIDs[0])), []byte(`"channel":C`), 1), ws2,
+		bytes.Replace(wb2, []byte(`"channel":`+itoa(w.ghost().id)), []byte(`"channel":C`), 1)); err != nil {
+		return rows, err
+	}
+	rows += 4
 
 	// The channel's settings: the handler refuses before it reads the id, so
 	// R's own channel, A's and one that never existed are one answer.

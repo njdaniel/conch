@@ -26,9 +26,11 @@ type adminOpts struct {
 	server    string
 	asJSON    bool
 	previewAs string
-	kind      string
-	label     string
-	expiresAt string
+	// whyChannel is the --channel of `why` (issue #3251), in admin_why.go.
+	whyChannel string
+	kind       string
+	label      string
+	expiresAt  string
 	// renewDays, when given, issues a renewable credential (issue #439).
 	renewDays *int64
 	file      string
@@ -130,6 +132,8 @@ type adminCommand struct {
 // lists the groups.
 var adminCommands = []adminCommand{
 	{group: "preview", args: []string{"member"}, run: adminPreview},
+	// Who can, and why (issue #3251), in admin_why.go.
+	{group: "why", args: []string{"member|agent", "action"}, flags: "[--channel <c>] ", bind: bindWhyChannel, run: adminWhy},
 	{group: "channel", verb: "create", args: []string{"name"}, run: adminChannelCreate},
 	// The community model (ADR-013, issue #994), in admin_community.go.
 	{group: "channel", verb: "settings", args: []string{"channel"}, flags: "[--public|--private] [--default on|off] [--archive|--restore] ",
@@ -319,7 +323,7 @@ func runAdmin(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return fmt.Errorf("cli: admin: usage: conch admin <%s> <subcommand>", adminGroups)
 	}
 	group := args[0]
-	if group == "preview" {
+	if group == "preview" || group == "why" {
 		for _, c := range adminCommands {
 			if c.group == group && c.verb == "" {
 				return runAdminCommand(ctx, c, args[1:], stdin, stdout, stderr)

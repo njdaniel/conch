@@ -377,6 +377,10 @@ type Server struct {
 	// memory only; its clock is now. Tests replace it with
 	// setAgentUploadsPerHour before serving.
 	agentUploadLimits *agentUploadLimiter
+	// whySelfAudits thins who-can-and-why's audit rows for self-asks
+	// (permissions_why.go), in memory only; its clock is now. Its zero
+	// value is ready.
+	whySelfAudits whyAuditThrottle
 	// mcpLargeSlots holds one token for each /mcp request over
 	// schema.MaxPostRequestBytes being handled (mcp_auth.go); its capacity is
 	// how many the server takes at once. Tests replace it before serving.

@@ -254,6 +254,8 @@ var validators = map[string]func(string) bool{
 	"PermissionLimit":         validOf[PermissionLimit](),
 	"MemberProfile":           validOf[MemberProfile](),
 	"PermissionAuditCategory": validOf[PermissionAuditCategory](),
+	"PermissionWhyAction":     validOf[PermissionWhyAction](),
+	"PermissionWhyLinkKind":   validOf[PermissionWhyLinkKind](),
 	"IssuedKind":              validOf[IssuedKind](),
 
 	// Preview as member (issue #1007).

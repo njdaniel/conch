@@ -220,6 +220,7 @@ func walkCases(t *testing.T) []walkCase {
 			return []string{"admin", "directory", "members", "--server", u, "--preview-as", "9"}
 		}},
 		{key: "admin preview", args: func(u, _ string) []string { return []string{"admin", "preview", "--server", u, "9"} }},
+		{key: "admin why [--server", args: func(u, _ string) []string { return []string{"admin", "why", "--server", u, "9", "use_voice"} }},
 		{key: "admin channel create", args: func(u, _ string) []string { return []string{"admin", "channel", "create", "--server", u, "general"} }},
 		{key: "admin principal create", args: func(u, _ string) []string {
 			return []string{"admin", "principal", "create", "--server", u, "--kind", "human", "bob"}
@@ -357,6 +358,7 @@ func walkCases(t *testing.T) []walkCase {
 			return []string{"admin", "permissions", "setup", "--server", u, "--yes", "restricted"}
 		}},
 		{key: "whoami", args: func(u, _ string) []string { return []string{"whoami", "--server", u} }},
+		{key: "why", args: func(u, _ string) []string { return []string{"why", "--server", u, "use_voice"} }},
 		{key: "avatar set", quietWhenOK: true, whoamiOK: true, args: func(u, dir string) []string {
 			return []string{"avatar", "set", "--server", u, filepath.Join(dir, "note.txt")}
 		}},
@@ -646,6 +648,9 @@ func hostileServer(t *testing.T, ok, whoamiOK bool) *httptest.Server {
 			}}})
 		case "GET /v1/reports/9", "PUT /v1/reports/9":
 			write(w, http.StatusOK, hostileReport(ts))
+		case "GET /v1/permissions/why":
+			write(w, http.StatusOK, schema.PermissionWhyResponseV1{Action: schema.PermissionWhyUseVoice, Principal: 9,
+				Chain: []schema.PermissionWhyLinkV1{{Kind: schema.PermissionWhyLinkKind(hostile), Detail: hostile}}})
 		case "GET /v1/preview":
 			write(w, http.StatusOK, schema.PreviewResponseV1{ID: 9, Kind: schema.PrincipalHuman, Name: hostile, Role: schema.RoleMember,
 				Permissions: []schema.Permission{schema.Permission(hostile), schema.PermUseVoice}, PermissionsRevision: 1})

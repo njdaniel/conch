@@ -1806,6 +1806,29 @@
       ]
     }
   },
+  "GET /v1/permissions/why": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot ask who can and why",
+      "denied": [
+        "GET /v1/permissions/why capability=n/a target=none reason=agents_no_why"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot ask who can and why",
+      "denied": [
+        "GET /v1/permissions/why capability=n/a target=none reason=agents_no_why"
+      ]
+    },
+    "human": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "action must be one of: create_public_channels, create_private_channels, make_member_links, see_member_directory, use_voice, share_screen, manage_members, act_as_members, manage_channels, change_server_settings, read_audit_log, use_camera, read, post, join_voice, talk, share_screen_in, use_camera_in, manage_channel, decide_approvals"
+    }
+  },
   "GET /v1/preview": {
     "agent_no_manifest": {
       "status": 400,
