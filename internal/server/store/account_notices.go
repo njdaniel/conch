@@ -191,10 +191,11 @@ func noticeLandingByStandingTx(ctx context.Context, tx execer, via schema.Channe
 // appointed on standing (manages_ordinary 0). The channel's own ordinary
 // manager holds no standing there: a landing on their link, one from before
 // migration 79 included, is not announced. A plain member holds neither: a legacy
-// invite they made before #1134 still lands its joiner in the private
+// invite they made before #1134 used to land its joiner in the private
 // channels they are in, which landingViaTx records as operator_standing, but
 // nobody's operator standing was used, so the landing is not announced as
-// such.
+// such. Since issue #3213 such a landing no longer happens: redemption drops
+// a private channel the maker does not manage (legacyLandingTx).
 func makerHeldStandingTx(ctx context.Context, tx execer, channelID, makerID int64) (bool, error) {
 	rights, err := makerRightsTx(ctx, tx, makerID, true)
 	if err != nil {

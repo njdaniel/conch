@@ -833,6 +833,12 @@ func TestSetRoleDemotionClosesInvitesAndSignInLinks(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Public, so the demoted deputy's personal invite still lands
+			// there: a private channel they do not manage would be dropped
+			// (issue #3213), and this test is about the may_invite rule.
+			if _, err := s.db.ExecContext(ctx, "UPDATE channels SET visibility = 'public' WHERE id = ?", ch.ID); err != nil {
+				t.Fatal(err)
+			}
 			deputy, err := s.CreatePrincipal(ctx, PrincipalHuman, "deputy")
 			if err != nil {
 				t.Fatal(err)
