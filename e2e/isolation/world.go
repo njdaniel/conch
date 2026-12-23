@@ -494,7 +494,10 @@ func (w *world) newAgent(name string, g *group) (*member, error) {
 	if err := w.op.call(http.MethodPut, fmt.Sprintf("/v1/channels/%s/members/%d", g.main(), m.id), nil, nil); err != nil {
 		return nil, err
 	}
-	req := schema.PutAgentManifestRequestV1{DisplayName: name, Tier: schema.AgentTierA, Capabilities: schema.Capabilities(),
+	// Every capability but the member-like ones (issue #3152), so the
+	// matrix's agent rows prove the routes refuse an agent without them;
+	// memberGrantPhase is an agent that holds them.
+	req := schema.PutAgentManifestRequestV1{DisplayName: name, Tier: schema.AgentTierA, Capabilities: withoutMemberLike(schema.Capabilities()),
 		Channels: []schema.ChannelGrant{{ChannelID: g.chanIDs[0], Permissions: []schema.ChannelPermission{schema.ChannelPermissionRead, schema.ChannelPermissionPost}}}}
 	if err := w.op.call(http.MethodPut, fmt.Sprintf("/v1/principals/%d/manifest", m.id), req, nil); err != nil {
 		return nil, err

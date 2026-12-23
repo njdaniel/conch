@@ -54,17 +54,20 @@ func (s *Server) routeTable() []route {
 		// refuses an agent (agents_no_preview) before the handler.
 		rt("GET /v1/preview", accessAuthenticated, hf(s.handlePreview)).asPreviewable().policy(agentsAllowed, breakGlassRefused),
 		rt("POST /v0/channels", accessPermission, hf(s.handleCreateChannel)).needs(schema.PermManageChannels).policy(agentsManifest, breakGlassRefused),
-		// Member channel creation (issue #981): community members only; an
-		// agent and a guest are refused before the handler runs.
-		rt("POST /v1/channels", accessAuthenticated, s.membersOnly(hf(s.handleCreateChannelV1))).policy(refuseAgentsChannelCreate, breakGlassRefused),
+		// Member channel creation (issue #981): community members only; a
+		// guest is refused before the handler runs. An agent creates on
+		// channels.create_owned (issue #3152), its manifest deciding.
+		rt("POST /v1/channels", accessAuthenticated, s.membersOnly(hf(s.handleCreateChannelV1))).policy(agentsManifest, breakGlassRefused),
 		rt("GET /v1/channels", accessAuthenticated, hf(s.handleListChannels)).asPreviewable().policy(agentsAllowed, breakGlassRefused),
 		// The channel directory, self-join and leave (issue #982). The
-		// directory and leave are for community members: an agent and a
-		// guest are refused before the handler runs. Join refuses them in
-		// the handler, with its own code, before any lookup.
-		rt("GET /v1/directory/channels", accessAuthenticated, s.membersOnly(hf(s.handleChannelDirectory))).asPreviewable().policy(refuseAgentsChannelDirectory, breakGlassRefused),
-		rt("POST /v1/channels/{channel}/join", accessAuthenticated, hf(s.handleJoinChannel)).policy(agentsRefusedByHandler(schema.ErrorCodeChannelNotJoinable), breakGlassRefused),
-		rt("POST /v1/channels/{channel}/leave", accessAuthenticated, s.membersOnly(hf(s.handleLeaveChannel))).policy(refuseAgentsLeave, breakGlassRefused),
+		// directory and leave are for community members: a guest is
+		// refused before the handler runs, and join refuses one in the
+		// handler, with its own code, before any lookup. An agent lists,
+		// joins and leaves on channels.join_public (issue #3152), its
+		// manifest deciding.
+		rt("GET /v1/directory/channels", accessAuthenticated, s.membersOnly(hf(s.handleChannelDirectory))).asPreviewable().policy(agentsManifest, breakGlassRefused),
+		rt("POST /v1/channels/{channel}/join", accessAuthenticated, hf(s.handleJoinChannel)).policy(agentsManifest, breakGlassRefused),
+		rt("POST /v1/channels/{channel}/leave", accessAuthenticated, s.membersOnly(hf(s.handleLeaveChannel))).policy(agentsManifest, breakGlassRefused),
 		// Channel settings (issue #981, ADR-013 O5): visibility and the
 		// default mark. manage_channels, refused before any lookup, so a
 		// caller without it learns nothing of which ids exist.
@@ -115,7 +118,11 @@ func (s *Server) routeTable() []route {
 		// member list's gate, through the message visibility.
 		rt("GET /v1/channels/{channel}/authors", accessAuthenticated, hf(s.handleListChannelAuthors)).policy(agentsManifest, breakGlassRefused),
 		rt("POST /v1/channels/{channel}/members", accessChannelManager, hf(s.handleAddChannelMemberByName)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
-		rt("PUT /v1/channels/{channel}/members/{principal_id}", accessChannelManager, hf(s.handlePutChannelMember)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
+		// An agent adds here only on channels.create_owned, only in a
+		// channel it created and only an agent with its sponsor (issue
+		// #3152): the class lets an agent through to the handler, which
+		// takes it down that one path (handleAgentAddOwnedChannelMember).
+		rt("PUT /v1/channels/{channel}/members/{principal_id}", accessChannelManager, hf(s.handlePutChannelMember)).policy(agentsManifest, breakGlassRefused),
 		rt("DELETE /v1/channels/{channel}/members/{principal_id}", accessChannelManager, hf(s.handleDeleteChannelMember)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
 		// Channel entry bans (issue #851, moderation.md §6): reduce-only, the
 		// same class as a membership removal. The store applies the target
@@ -360,7 +367,7 @@ func (s *Server) routeTable() []route {
 		rt("POST /v1/principals/hide", accessPermission, hf(s.handleHidePrincipals)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		// The community's member list (issue #983): any member; see_member_directory
 		// decides everyone versus the may-know list, manage_members the operator fields.
-		rt("GET /v1/directory/members", accessAuthenticated, s.directoryRoute(hf(s.handleListDirectoryMembers))).asPreviewable().policy(refuseAgentsMemberDirectory, breakGlassRefused),
+		rt("GET /v1/directory/members", accessAuthenticated, s.directoryRoute(hf(s.handleListDirectoryMembers))).asPreviewable().policy(agentsManifest, breakGlassRefused),
 		rt("GET /v1/principals", accessPermission, hf(s.handleListPrincipals)).needs(schema.PermManageMembers).policy(agentsManifest, breakGlassRefused),
 		// Operators, or the principal itself: "sign out everywhere" (issue
 		// #439; checked in the handler).

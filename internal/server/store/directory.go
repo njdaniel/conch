@@ -94,13 +94,59 @@ type DirectoryViewer struct {
 // when more follow, and is the id of the last row returned. The operator
 // fields are filled for an Operator viewer and for no one else.
 func (s *Store) ListDirectory(ctx context.Context, viewer DirectoryViewer, after int64, limit int) (schema.ServerMembersResponseV1, error) {
+	return listDirectoryTx(ctx, s.db, viewer, after, limit)
+}
+
+// ListDirectoryForAgent is the member directory for agentID (directory.read,
+// issue #3152; ADR-010 amendment item 7; ADR-013 decision 9): its sponsor's
+// may-know view, read in one snapshot with the grant. The agent must hold
+// directory.read within its sponsor's ceiling (agentMemberGrantTx:
+// ErrAgentGrantMissing, ErrAgentOverCeiling, ErrAgentMayNotAct). The page is
+// ListDirectory's for a viewer who is the sponsor, with:
+//
+//   - SeeAll only when both the member cell of see_member_directory is on
+//     and the sponsor holds it now: the agent is held to a member's view, so
+//     a sponsor who sees everyone because they operate the server gives the
+//     agent only the people they may know (knowsCond, of the sponsor) while
+//     members may not see the directory;
+//   - never the operator fields, whatever the sponsor holds.
+//
+// So the answer never lists anyone the sponsor may not know, and never more
+// than the member cell lets a member see.
+func (s *Store) ListDirectoryForAgent(ctx context.Context, agentID, after int64, limit int) (schema.ServerMembersResponseV1, error) {
+	var out schema.ServerMembersResponseV1
+	err := s.withReadTx(ctx, func(tx execer) error {
+		sp, err := agentMemberGrantTx(ctx, tx, agentID, schema.CapabilityDirectoryRead)
+		if err != nil {
+			return err
+		}
+		doc, err := readPermissionDocTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		sponsorSees, err := permittedTx(ctx, tx, sp.id, schema.PermSeeMemberDirectory)
+		if err != nil {
+			return err
+		}
+		viewer := DirectoryViewer{ID: sp.id, SeeAll: sponsorSees && doc.roleHolds(schema.PermissionRoleMember, schema.PermSeeMemberDirectory)}
+		out, err = listDirectoryTx(ctx, tx, viewer, after, limit)
+		return err
+	})
+	if err != nil {
+		return schema.ServerMembersResponseV1{Members: []schema.ServerMemberV1{}}, err
+	}
+	return out, nil
+}
+
+// listDirectoryTx is ListDirectory read through q.
+func listDirectoryTx(ctx context.Context, q execer, viewer DirectoryViewer, after int64, limit int) (schema.ServerMembersResponseV1, error) {
 	out := schema.ServerMembersResponseV1{Members: []schema.ServerMemberV1{}}
 	if limit <= 0 {
 		return out, fmt.Errorf("store: list directory: limit must be positive, got %d", limit)
 	}
 	cond, args, scope := knownPrincipalsSQL(viewer.ID, viewer.SeeAll)
 	out.Scope = scope
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := q.QueryContext(ctx,
 		`SELECT p.id, p.kind, p.name, p.role, p.owner, p.created_at, p.voice_allowed, p.may_invite, p.invited_by, `+avatarHashSQL+`
 		 FROM principals p
 		 WHERE p.id > ? AND (`+cond+`)

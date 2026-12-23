@@ -164,7 +164,9 @@ var principalReads = []principalRead{
 	{"store/avatars.go", "Store.AvatarHash", 1, readOwnOrInternal},
 	{"store/directory.go", "directoryKnowersTx", 1, readPredicate},
 	{"store/directory.go", "Store.DirectoryMembershipAudience", 2, readPredicate},
-	{"store/directory.go", "Store.ListDirectory", 1, readPredicate},
+	// Store.ListDirectory and Store.ListDirectoryForAgent (issue #3152)
+	// both read through it.
+	{"store/directory.go", "listDirectoryTx", 1, readPredicate},
 	{"store/directory.go", "mayKnowTx", 1, readPredicate},
 	{"store/disable.go", "liveOperatorCredentialsTx", 2, readOwnOrInternal},
 	{"store/disable.go", "principalState", 1, readOperatorOrMaker},
@@ -318,7 +320,7 @@ var principalReads = []principalRead{
 
 // predicateNames are the identifiers a readPredicate function must use.
 var predicateNames = map[string][]string{
-	"Store.ListDirectory":               {"knownPrincipalsSQL"},
+	"listDirectoryTx":                   {"knownPrincipalsSQL"},
 	"avatarVisibleTx":                   {"knownPrincipalsSQL", "authoredReadableSQL"},
 	"mayKnowTx":                         {"knownPrincipalsSQL"},
 	"directoryKnowersTx":                {"knowsCond"},

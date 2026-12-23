@@ -124,16 +124,11 @@ var (
 	// refuseAgentsChannelAdmin: the channel-manager routes administer a
 	// channel, which an agent never does but through the door.
 	refuseAgentsChannelAdmin = agentsRefused(denyAgentOnHumanRoute, "agents cannot administer channels")
-	// refuseAgentsChannelCreate: channels are made by community members
-	// (issue #981).
-	refuseAgentsChannelCreate = agentsRefused(denyAgentChannelCreate, "agents cannot create channels")
-	// refuseAgentsChannelDirectory and refuseAgentsLeave: the channel
-	// directory and leaving are a community member's (issue #982).
-	refuseAgentsChannelDirectory = agentsRefused(denyAgentDirectory, "agents cannot list the channel directory")
-	refuseAgentsLeave            = agentsRefused(denyAgentLeave, "an agent's channels are its operator's to change")
-	// refuseAgentsMemberDirectory: an agent asks who is on the server
-	// through MCP, or not at all (issue #983).
-	refuseAgentsMemberDirectory = agentsRefused(denyAgentOnHumanRoute, "agents cannot read the member directory")
+	// Channel creation (issue #981), the channel directory, self-join and
+	// leave (issue #982) and the member directory (issue #983) refused every
+	// agent until the member-like grants of issue #3152: those routes are
+	// agentsManifest now, decided by channels.create_owned,
+	// channels.join_public and directory.read.
 	// refuseAgentsFiles: no capability lets an agent read a file, so the
 	// refusal comes before the handler looks at the file, and it is the same
 	// for an agent that may upload (issues #23, #1798).

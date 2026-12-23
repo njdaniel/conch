@@ -527,11 +527,21 @@ func (s *Server) guard(rt route) http.Handler {
 		})
 	case accessChannelManager:
 		// An agent is refused before this by the route's declared policy
-		// (refuseAgentsChannelAdmin), unless the door dispatched it.
+		// (refuseAgentsChannelAdmin), unless the door dispatched it. On the
+		// one channel-manager route whose policy is agentsManifest (PUT
+		// .../members/{principal_id}, issue #3152) an agent's own call is not
+		// a manager's: it goes to the handler, which takes it down the
+		// owned-channel path and asks its manifest first. An agent never
+		// holds manager standing, so no other answer of this class is its.
+		agentToHandler := rt.agent.kind == agentManifest
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			caller, ok := callerFrom(r.Context())
 			if !ok {
 				writeUnauthenticated(w)
+				return
+			}
+			if _, dispatched := dispatchedHere(r); agentToHandler && !dispatched && caller.Kind == store.PrincipalAgent {
+				handler.ServeHTTP(w, r)
 				return
 			}
 			var channel store.Channel

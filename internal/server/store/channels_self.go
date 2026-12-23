@@ -53,16 +53,36 @@ func selfJoinBarredTx(_ context.Context, _ execer, _, _ int64) (bool, error) {
 // (ErrChannelNotJoinable), and writes the membership with can_decide = 0,
 // manages = 0 and no history bound (ADR-013 O12, decision 4), audited
 // member_added with the member themselves as actor.
+//
+// An agent joins on channels.join_public (issue #3152) in place of being a
+// community member: it must hold the capability within its sponsor's
+// ceiling (agentMemberGrantTx: ErrAgentGrantMissing, ErrAgentOverCeiling,
+// ErrAgentMayNotAct), and its sponsor must be able to join the channel now
+// (agentJoinCeilingTx): a sponsor banned from it bars the agent with the
+// same ErrChannelNotJoinable as the agent's own ban. Everything else is a
+// member's join. Joining writes no channel grant, so it gives the agent no
+// read or post there.
 func (s *Store) JoinChannel(ctx context.Context, channelID, principalID int64, now time.Time) (SelfJoin, error) {
 	now = now.Truncate(time.Millisecond)
 	var res SelfJoin
 	err := s.withImmediateTx(ctx, func(tx execer) error {
-		member, err := isMemberTx(ctx, tx, principalID)
+		agent, err := principalIsAgentTx(ctx, tx, principalID)
 		if err != nil {
 			return err
 		}
-		if !member {
-			return ErrChannelNotJoinable
+		var sp ceilingSponsor
+		if agent {
+			if sp, err = agentMemberGrantTx(ctx, tx, principalID, schema.CapabilityChannelsJoinPublic); err != nil {
+				return err
+			}
+		} else {
+			member, err := isMemberTx(ctx, tx, principalID)
+			if err != nil {
+				return err
+			}
+			if !member {
+				return ErrChannelNotJoinable
+			}
 		}
 		ch, err := scanChannel(tx.QueryRowContext(ctx,
 			"SELECT "+channelColumns+" FROM channels WHERE id = ?", channelID).Scan)
@@ -103,6 +123,13 @@ func (s *Store) JoinChannel(ctx context.Context, channelID, principalID int64, n
 			return err
 		} else if banned {
 			barred = true
+		}
+		if agent && !barred {
+			ok, err := agentJoinCeilingTx(ctx, tx, sp, channelID)
+			if err != nil {
+				return err
+			}
+			barred = !ok
 		}
 		if barred {
 			return ErrChannelNotJoinable
@@ -152,9 +179,23 @@ func (s *Store) JoinChannel(ctx context.Context, channelID, principalID int64, n
 // deciders (store/approvals.go), and an approval that can no longer meet
 // it expires at its final deadline. The caller must close the principal's
 // live subscriptions after this returns.
+//
+// An agent leaves on channels.join_public (issue #3152), and only a
+// membership it made itself: one it joined, or the channel it created
+// (ErrAgentNotOwnMembership for any other, after the uniform not-found). A
+// membership a person gave it is theirs to end.
 func (s *Store) LeaveChannel(ctx context.Context, channelID, principalID int64, now time.Time) error {
 	now = now.Truncate(time.Millisecond)
 	return s.withImmediateTx(ctx, func(tx execer) error {
+		agent, err := principalIsAgentTx(ctx, tx, principalID)
+		if err != nil {
+			return err
+		}
+		if agent {
+			if _, err := agentMemberGrantTx(ctx, tx, principalID, schema.CapabilityChannelsJoinPublic); err != nil {
+				return err
+			}
+		}
 		var visibility string
 		switch err := tx.QueryRowContext(ctx, "SELECT visibility FROM channels WHERE id = ?", channelID).Scan(&visibility); {
 		case errors.Is(err, sql.ErrNoRows):
@@ -168,6 +209,15 @@ func (s *Store) LeaveChannel(ctx context.Context, channelID, principalID int64, 
 		}
 		if !in {
 			return fmt.Errorf("store: channel %d: %w", channelID, ErrNotFound)
+		}
+		if agent {
+			made, _, err := agentMadeMembershipTx(ctx, tx, channelID, principalID)
+			if err != nil {
+				return err
+			}
+			if !made {
+				return ErrAgentNotOwnMembership
+			}
 		}
 		if schema.ChannelVisibility(visibility) != schema.ChannelPublic {
 			var others int
@@ -220,7 +270,34 @@ func (s *Store) ChannelDirectory(ctx context.Context, viewerID int64, all bool) 
 	if all {
 		return s.channelDirectoryAll(ctx, viewerID)
 	}
-	rows, err := s.db.QueryContext(ctx,
+	return channelDirectoryTx(ctx, s.db, viewerID)
+}
+
+// ChannelDirectoryForAgent is ChannelDirectory's member view for agentID
+// (channels.join_public, issue #3152), read in one snapshot with the grant:
+// the agent must hold the capability within its sponsor's ceiling
+// (agentMemberGrantTx: ErrAgentGrantMissing, ErrAgentOverCeiling,
+// ErrAgentMayNotAct). It lists what a member sees, every public channel and
+// the private channels the agent is in, and never the scope=all listing.
+func (s *Store) ChannelDirectoryForAgent(ctx context.Context, agentID int64) ([]ChannelListing, error) {
+	var listing []ChannelListing
+	err := s.withReadTx(ctx, func(tx execer) error {
+		if _, err := agentMemberGrantTx(ctx, tx, agentID, schema.CapabilityChannelsJoinPublic); err != nil {
+			return err
+		}
+		var err error
+		listing, err = channelDirectoryTx(ctx, tx, agentID)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return listing, nil
+}
+
+// channelDirectoryTx is ChannelDirectory's member view read through q.
+func channelDirectoryTx(ctx context.Context, q execer, viewerID int64) ([]ChannelListing, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT c.id, c.name, c.created_at, c.visibility, c.is_default, c.archived_at, c.topic, c.posting,
 		        m.principal_id IS NOT NULL, COALESCE(m.manages, 0)
 		 FROM channels c
