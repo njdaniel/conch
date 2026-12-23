@@ -131,6 +131,7 @@ func TestCommunityChannelGoldenFixtures(t *testing.T) {
 		{"channel-directory-response-v1.json", func() any { return new(ChannelDirectoryResponseV1) }},
 		{"channel-directory-response-v1-empty.json", func() any { return new(ChannelDirectoryResponseV1) }},
 		{"channel-directory-response-v1-scope-all.json", func() any { return new(ChannelDirectoryResponseV1) }},
+		{"join-channel-request-v1-confirm.json", func() any { return new(JoinChannelRequestV1) }},
 		{"join-channel-response-v1.json", func() any { return new(JoinChannelResponseV1) }},
 		{"channel-settings-request-v1.json", func() any { return new(ChannelSettingsRequestV1) }},
 		{"channel-settings-request-v1-default.json", func() any { return new(ChannelSettingsRequestV1) }},

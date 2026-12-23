@@ -325,6 +325,12 @@ type AddChannelMemberRequestV1 struct {
 // keyed on the stored profile alone: Community, Workplace, custom and no
 // stored profile need none, nor does an add of someone else, an ordinary
 // join, or a public channel.
+//
+// POST /v1/channels/{channel}/join answers it too (issue #3220): the
+// caller's own join, on operator standing, of a channel public only on
+// standing (made public by an operator rather than by its own manager), on a
+// Private-profile server, without JoinChannelRequestV1's
+// confirm_operator_standing. A channel public by its own rules needs none.
 const ErrorCodeOperatorJoinNeedsConfirmation = "operator_join_needs_confirmation"
 
 // Validate reports whether exactly one of Name and ID is given, and Name, when

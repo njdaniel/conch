@@ -6219,6 +6219,15 @@ export const channelDirectoryResponseV1 = object<ChannelDirectoryResponseV1>({
   channels: array(channelListingV1),
 });
 
+// schema.JoinChannelRequestV1
+export interface JoinChannelRequestV1 {
+  confirm_operator_standing?: boolean;
+}
+
+export const joinChannelRequestV1 = object<JoinChannelRequestV1>({
+  confirm_operator_standing: optional(bool),
+});
+
 // schema.JoinChannelResponseV1
 export interface JoinChannelResponseV1 {
   channel: ChannelV0;

@@ -684,6 +684,7 @@ var TSTypes = []TSType{
 	{Value: CreateChannelResponseV1{}, Family: "create-channel-response-v1"},
 	{Value: ChannelListingV1{}, Family: "channel-listing-v1"},
 	{Value: ChannelDirectoryResponseV1{}, Family: "channel-directory-response-v1"},
+	{Value: JoinChannelRequestV1{}, Family: "join-channel-request-v1"},
 	{Value: JoinChannelResponseV1{}, Family: "join-channel-response-v1"},
 	{Value: ChannelSettingsRequestV1{}, Family: "channel-settings-request-v1"},
 	{Value: ChannelSettingsResponseV1{}, Family: "channel-settings-response-v1"},

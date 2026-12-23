@@ -242,8 +242,9 @@ var principalReads = []principalRead{
 	// the channel's managers or, with none, the owners: each already sees
 	// the channel and the write that names them. The recipients query
 	// returns ids for the write and is served to nobody. The writer is
-	// writeStandingNoticeTx, shared by adds and landings (#3208).
-	{"store/account_notices.go", "writeStandingNoticeTx", 1, readGated},
+	// writeStandingNoticeOnTx (behind writeStandingNoticeTx), shared by adds,
+	// landings (#3208) and self-joins on standing (#3220).
+	{"store/account_notices.go", "writeStandingNoticeOnTx", 1, readGated},
 	{"store/account_notices.go", "standingNoticeRecipientsTx", 2, readOwnOrInternal},
 	{"store/passwords.go", "loginCandidate", 1, readOwnOrInternal},
 	// #1361: migration 44 asks only whether any principal exists.

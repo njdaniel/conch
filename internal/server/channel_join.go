@@ -1,7 +1,10 @@
 package server
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 
@@ -127,6 +130,12 @@ func channelDirectoryResponse(listing []store.ChannelListing, all bool) schema.C
 // nothing of which channels exist; a private channel the caller is not in is
 // the same 404 channel_not_found as one that never existed.
 //
+// The body is empty or a JoinChannelRequestV1 (issue #3220). An operator's
+// own join on standing of a channel public only on standing is announced to
+// its managers and audited, and on a Private-profile server is 409
+// operator_join_needs_confirmation without confirm_operator_standing, with
+// nothing written (store.JoinChannelConfirmed).
+//
 // An agent joins on channels.join_public (issue #3152): without it, 403
 // forbidden before the channel is looked up; with it, the store decides the
 // rest (its sponsor's ceiling for the channel, a member's rules) in the
@@ -164,7 +173,11 @@ func (s *Server) handleJoinChannel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "joining a channel needs a signed-in member")
 		return
 	}
-	res, err := s.store.JoinChannel(ctx, channel.ID, caller.ID, s.now())
+	req, ok := decodeOptionalJoinBody(w, r)
+	if !ok {
+		return
+	}
+	res, err := s.store.JoinChannelConfirmed(ctx, channel.ID, caller.ID, req.ConfirmOperatorStanding, s.now())
 	if caller.Kind == store.PrincipalAgent && s.writeAgentMemberGrantRefusal(w, r, err, caller.ID, schema.CapabilityChannelsJoinPublic, channel.ID) {
 		return
 	}
@@ -180,6 +193,14 @@ func (s *Server) handleJoinChannel(w http.ResponseWriter, r *http.Request) {
 		// The store's archived guard (issue #844), after the private
 		// channel's uniform not-found.
 		writeError(w, http.StatusConflict, errChannelArchived.Code, errChannelArchived.Message)
+		return
+	case errors.Is(err, store.ErrOperatorJoinNeedsConfirmation):
+		// The Private profile's operator-join confirmation (issues #3160,
+		// #3220): the caller's own join on standing of a channel public
+		// only on standing. Said only to a caller who may join it, after
+		// the private channel's uniform not-found. Nothing was written.
+		writeError(w, http.StatusConflict, schema.ErrorCodeOperatorJoinNeedsConfirmation,
+			"this server uses the Private member profile: this channel was made public by operator standing, so joining it by operator standing needs confirm_operator_standing, and the channel's managers are told")
 		return
 	default:
 		slog.ErrorContext(ctx, "channels: join failed", "channel", channel.ID, "error", err)
@@ -270,4 +291,30 @@ func (s *Server) handleLeaveChannel(w http.ResponseWriter, r *http.Request) {
 	s.directoryMembershipChanged(ctx, channel.ID, caller.ID)
 	s.voiceMemberRemoved(ctx, channel.ID, caller.ID)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// maxJoinBodyBytes bounds POST .../join's optional body.
+const maxJoinBodyBytes = 1 << 10
+
+// decodeOptionalJoinBody reads POST .../join's body, which may be empty (the
+// request as it has always been made) or a JoinChannelRequestV1 (issue
+// #3220). It writes a 400 and returns false for anything else.
+func decodeOptionalJoinBody(w http.ResponseWriter, r *http.Request) (schema.JoinChannelRequestV1, bool) {
+	var req schema.JoinChannelRequestV1
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxJoinBodyBytes))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "request body is too large or unreadable")
+		return req, false
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return req, true
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	var extra any
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || decoder.Decode(&req) != nil || !errors.Is(decoder.Decode(&extra), io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be one JSON object with only confirm_operator_standing")
+		return req, false
+	}
+	return req, true
 }

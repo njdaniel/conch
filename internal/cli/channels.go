@@ -21,6 +21,8 @@ var channelRefusals = map[string]refusalLines{
 	"list": {"forbidden": communityOnly},
 	"join": {
 		schema.ErrorCodeChannelNotJoinable: "you cannot join this channel: only a person in the community can, and not one removed from it",
+		// The Private profile's operator-join confirmation (issue #3220).
+		schema.ErrorCodeOperatorJoinNeedsConfirmation: "this server uses the Private member profile: this channel was made public by operator standing, so joining it by operator standing needs confirming, and its managers are told. Run it again with --confirm",
 	},
 	"leave": {
 		"forbidden":                       communityOnly,
@@ -54,7 +56,7 @@ func runChannels(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	fs := newFlagSet("channels "+verb, stderr)
 	server := fs.String("server", serverEnvOr(), "conchd HTTP URL")
 	asJSON := fs.Bool("json", false, "print the server's response document")
-	var all, private, clear *bool
+	var all, private, clear, confirm *bool
 	var previewAs *string
 	switch verb {
 	case "list":
@@ -64,6 +66,8 @@ func runChannels(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		private = fs.Bool("private", false, "make a private channel: only its members see it (the default is public)")
 	case "topic":
 		clear = fs.Bool("clear", false, "clear the channel's topic")
+	case "join":
+		confirm = fs.Bool("confirm", false, "confirm joining, by operator standing, a channel made public by operator standing on a server with the Private member profile; its managers are told")
 	}
 	// Flags may follow positionals. Parse one at a time so -- stays a hard stop.
 	var pos []string
@@ -175,7 +179,13 @@ func runChannels(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		}
 		return out.list(resp, *all)
 	case "join":
-		resp, err := client.JoinChannel(ctx, pos[0])
+		// Without --confirm the request is the bodiless POST it has always been.
+		var resp schema.JoinChannelResponseV1
+		if *confirm {
+			resp, err = client.JoinChannelV1(ctx, pos[0], schema.JoinChannelRequestV1{ConfirmOperatorStanding: true})
+		} else {
+			resp, err = client.JoinChannel(ctx, pos[0])
+		}
 		if err != nil {
 			return refused(err, lines)
 		}
@@ -254,7 +264,7 @@ func runChannelTopicJSON(ctx context.Context, client *Client, out channelsOutput
 
 var channelsUsage = map[string]string{
 	"list":    "conch channels list [--server <url>] [--json] [--all] [--preview-as <member>]",
-	"join":    "conch channels join [--server <url>] [--json] <channel>",
+	"join":    "conch channels join [--server <url>] [--json] [--confirm] <channel>",
 	"leave":   "conch channels leave [--server <url>] [--json] <channel>",
 	"create":  "conch channels create [--server <url>] [--json] [--private] <name>",
 	"topic":   "conch channels topic [--server <url>] [--json] [--clear] <channel> [<text>]   (put -- before a <text> that starts with -)",

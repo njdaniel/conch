@@ -62,7 +62,26 @@ func selfJoinBarredTx(_ context.Context, _ execer, _, _ int64) (bool, error) {
 // same ErrChannelNotJoinable as the agent's own ban. Everything else is a
 // member's join. Joining writes no channel grant, so it gives the agent no
 // read or post there.
+//
+// JoinChannel never confirms a join on standing: it is
+// JoinChannelConfirmed with confirmStanding false.
 func (s *Store) JoinChannel(ctx context.Context, channelID, principalID int64, now time.Time) (SelfJoin, error) {
+	return s.JoinChannelConfirmed(ctx, channelID, principalID, false, now)
+}
+
+// JoinChannelConfirmed is JoinChannel with the request's
+// confirm_operator_standing (issue #3220). A join that rests on standing
+// (via operator_standing, and selfJoinUsedStandingTx: the joiner holds
+// manage_channels or acts with someone else's credential) into a channel
+// public only on standing (visibility_ordinary 0, as after an operator made
+// a private channel public) is the operator's own join of a channel not
+// public by its own rules: on a Private-profile server it returns
+// ErrOperatorJoinNeedsConfirmation and writes nothing unless confirmStanding
+// (selfJoinConfirmationTx), and once written it is announced to the
+// channel's managers and audited as an add on standing is
+// (noticeSelfJoinByStandingTx). A join of a channel public by its own rules
+// is unchanged, confirmed or not.
+func (s *Store) JoinChannelConfirmed(ctx context.Context, channelID, principalID int64, confirmStanding bool, now time.Time) (SelfJoin, error) {
 	now = now.Truncate(time.Millisecond)
 	var res SelfJoin
 	err := s.withImmediateTx(ctx, func(tx execer) error {
@@ -140,6 +159,20 @@ func (s *Store) JoinChannel(ctx context.Context, channelID, principalID int64, n
 		if err != nil {
 			return err
 		}
+		// A join on someone's standing into a channel public only on
+		// standing is confirmed before anything is written, and announced
+		// after (issue #3220).
+		usedStanding := false
+		if !via.Ordinary() {
+			if usedStanding, err = selfJoinUsedStandingTx(ctx, tx, channelID, principalID); err != nil {
+				return err
+			}
+		}
+		if usedStanding {
+			if err := selfJoinConfirmationTx(ctx, tx, via, channelID, principalID, confirmStanding); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx,
 			"INSERT INTO channel_members (channel_id, principal_id, added_by, created_at, can_decide, manages, via) VALUES (?, ?, ?, ?, 0, 0, ?)",
 			channelID, principalID, principalID, now.UnixMilli(), string(via)); err != nil {
@@ -147,6 +180,11 @@ func (s *Store) JoinChannel(ctx context.Context, channelID, principalID int64, n
 		}
 		if err := appendAuditEventTx(ctx, tx, principalActor(principalID), AuditMemberAdded, channelSubject(channelID), memberDetail(principalID), now); err != nil {
 			return err
+		}
+		if usedStanding {
+			if err := noticeSelfJoinByStandingTx(ctx, tx, via, channelID, principalID, now); err != nil {
+				return err
+			}
 		}
 		// A sponsor joining may restore its agents' grants here (issue
 		// #3150).

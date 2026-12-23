@@ -155,6 +155,7 @@ import {
   type ChannelV0,
   type ChannelListingV1,
   type CreateChannelRequestV1,
+  type JoinChannelRequestV1,
   type JoinChannelResponseV1,
   type ChannelVisibility,
   type PutChannelMemberRequestV1,
@@ -2277,9 +2278,13 @@ export async function channelDirectoryAll(): Promise<ApiResult<ChannelListingV1[
 
 // joinChannel joins a public channel (POST /v1/channels/{channel}/join, issue
 // #982). A private channel the caller is not in is the same channel_not_found
-// as one that never was.
-export async function joinChannel(name: string): Promise<InviteResult<JoinChannelResponseV1>> {
-  return readSent(await authedPost(call('joinChannel', { channel: name })), joinChannelResponseV1);
+// as one that never was. On a Private-profile server an operator's join of a
+// channel made public on operator standing is 409
+// operator_join_needs_confirmation; confirmOperatorStanding repeats it once
+// the person has agreed (issue #3220). Unconfirmed, it sends no body, as before.
+export async function joinChannel(name: string, confirmOperatorStanding = false): Promise<InviteResult<JoinChannelResponseV1>> {
+  const request: JoinChannelRequestV1 | undefined = confirmOperatorStanding ? { confirm_operator_standing: true } : undefined;
+  return readSent(await authedPost(call('joinChannel', { channel: name }), request), joinChannelResponseV1);
 }
 
 // leaveChannel leaves a channel (POST /v1/channels/{channel}/leave). The last

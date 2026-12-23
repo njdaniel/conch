@@ -102,6 +102,18 @@ Community, Workplace and custom servers never ask for it, and neither does an
 add of someone else, an add by the channel's own manager, a write on someone
 already in the channel, or a public channel.
 
+A private channel made public by `manage_channels` rather than by its own
+manager is still treated as private for an operator's or owner's *own* join.
+That covers a join from **Browse channels** (`POST /v1/channels/{channel}/join`)
+and an add of themselves through the member routes. The join is announced
+and audited as an add on standing. On a Private-profile server it also needs
+`{"confirm_operator_standing": true}` in its body; the web client asks first,
+and from the command line it is `conch channels join --confirm <channel>`. An
+add of someone else into such a channel is not announced, as for any public
+channel. A member without `manage_channels` who joins it is not asked, and the
+join is not announced. A channel its own manager made public is joined as
+before.
+
 The member directory lists the community's members and agents. Owners can narrow
 what members see through `see_member_directory`. See
 [hiding members](deploy.md#hiding-members-from-each-other) for its limits.

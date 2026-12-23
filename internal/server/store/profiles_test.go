@@ -641,10 +641,12 @@ func TestMemberProfileReaders(t *testing.T) {
 		}
 	}
 	allowed := map[string]bool{"permissionsDocumentTx": true, "MemberProfile": true, "markProfileCustomTx": true, "putProfileTx": true,
-		"operatorJoinConfirmationTx": true}
+		// The confirmation's rule, behind operatorJoinConfirmationTx
+		// (#3160) and selfJoinConfirmationTx (#3220).
+		"joinConfirmationTx": true}
 	for fn := range callers {
 		if !allowed[fn] {
-			t.Errorf("%s reads the member profile; no authorization check may (allowlist it here by name only for #3160's confirmation)", fn)
+			t.Errorf("%s reads the member profile; no authorization check may (allowlist it here by name only for the #3160 confirmation)", fn)
 		}
 	}
 	for fn := range allowed {
