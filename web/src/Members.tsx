@@ -456,9 +456,13 @@ export function MemberRow({
 // server marked them its creator (issue #3257, D-B7-7). The server sends the
 // marker to the channel's managers only, so nothing else shows it. A manager
 // can still take the standing away with "Stop deciding approvals".
+const CREATOR_NOTE = 'approver since they created it';
+
 export function CreatorNote({ member }: { readonly member: ChannelMemberV1 }) {
   if (member.creator !== true || member.can_decide !== true) return null;
-  return <span className="ag-badge">approver since they created it</span>;
+  // The row is two lines, so the badge says only "Creator"; the full reason is
+  // its accessible name and tooltip.
+  return <span className="ag-badge" role="note" aria-label={CREATOR_NOTE} title={CREATOR_NOTE}>Creator</span>;
 }
 
 function PeopleGroup({ title, people, controls }: { readonly title?: string; readonly people: readonly Entry[]; readonly controls: MemberControlsProps }) {
