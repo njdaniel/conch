@@ -408,7 +408,12 @@ export function MemberRow({
   return (
     <li className={`${className} member-row${items.length > 0 ? ' has-actions' : ''}`} {...openers}>
       {children}
-      {showIdentity && member !== undefined ? <IdentityMarks {...member} id={member.principal_id} viewer={viewer.id} /> : null}
+      {showIdentity && member !== undefined ? (
+        <>
+          <IdentityMarks {...member} id={member.principal_id} viewer={viewer.id} />
+          <CreatorNote member={member} />
+        </>
+      ) : null}
       {after}
       {items.length === 0 || member === undefined ? null : (
         <ActionsMenu label={`Actions for ${displayName(member)}`} items={items} open={menuOpen} onOpenChange={setMenuOpen} button={more} />
@@ -447,6 +452,19 @@ export function MemberRow({
   );
 }
 
+// CreatorNote says why a person decides the channel's approvals when the
+// server marked them its creator (issue #3257, D-B7-7). The server sends the
+// marker to the channel's managers only, so nothing else shows it. A manager
+// can still take the standing away with "Stop deciding approvals".
+const CREATOR_NOTE = 'approver since they created it';
+
+export function CreatorNote({ member }: { readonly member: ChannelMemberV1 }) {
+  if (member.creator !== true || member.can_decide !== true) return null;
+  // The row is two lines, so the badge says only "Creator"; the full reason is
+  // its accessible name and tooltip.
+  return <span className="ag-badge" role="note" aria-label={CREATOR_NOTE} title={CREATOR_NOTE}>Creator</span>;
+}
+
 function PeopleGroup({ title, people, controls }: { readonly title?: string; readonly people: readonly Entry[]; readonly controls: MemberControlsProps }) {
   if (people.length === 0) return null;
   const label = title === undefined ? 'Your channel membership' : `${title} — ${String(people.length)}`;
@@ -477,7 +495,12 @@ function PeopleGroup({ title, people, controls }: { readonly title?: string; rea
               <MessageAction reserve compact id={person.id} name={person.name} person={{ ...person, guest: member?.guest }} viewer={controls.viewer.id} />
               <div className="member-details">
                 <span className="ag-status">{person.state}</span>
-                {member === undefined ? null : <IdentityMarks {...member} id={member.principal_id} viewer={controls.viewer.id} />}
+                {member === undefined ? null : (
+                  <>
+                    <IdentityMarks {...member} id={member.principal_id} viewer={controls.viewer.id} />
+                    <CreatorNote member={member} />
+                  </>
+                )}
                 {sessions === null ? null : <span className="member-sessions" title={sessions}>{sessions}</span>}
               </div>
             </MemberRow>
