@@ -8,7 +8,7 @@
 - **Slice 2 covers** (§9): every row of the §4.5 write-order table, with crash injection
   (I-42), both writers of the terminal record, a restore with a real file swap, router
   restart, the lock-order rule and the fan-out bound.
-- **Not covered:** benchmarks (#3206), the D12 wire shapes, MFA and step-up, approvals, and
+- **Benchmarks** (#3206) are §10. **Not covered:** the D12 wire shapes, MFA and step-up, approvals, and
   hook redemption (hooks are only indexed).
 - **Code:** `internal/cells/` (not `internal/server/cells/`; see §5 item 7). Slice 1: about
   1,400 lines of code and 1,200 of tests. Slice 2 adds about 1,900 lines of code
@@ -480,10 +480,10 @@ restore. In production that is roughly a P3 identity-store package plus the repa
 
 ## 10. Benchmarks (#3206): the harness, and how to run it on the VM
 
-**Results: pending, VM run.** Only the approved environment's numbers count: a local VM on
-Nick's PC sized like the production droplet (decided 2026-12-22 on #3206), never the
-production droplet. The VM shares the host's disk and CPU, so its numbers are rougher than a
-dedicated machine's, and the results say so.
+**Results: §10.5–10.11, the VM run of 2026-12-22.** Only the approved environment's numbers
+count: a local VM on Nick's PC sized like the production droplet (decided 2026-12-22 on
+#3206), never the production droplet. The VM shares the host's disk and CPU, so its numbers
+are rougher than a dedicated machine's (§10.11).
 
 ### 10.1 What the harness is
 
@@ -570,3 +570,159 @@ loaded (16 CPUs, load average about 8). The run used both setups, 2 communities,
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | smoke-A | 376.3 | 2.4 | 0 | 3.6 | 2.9 | 123.4 | 192 / 192 |
 | smoke-C | 300.4 | 2.3 | 0 | 2.3 | 3.0 | 103.7 | 192 / 192 |
+
+### 10.5 The VM run (2026-12-22): what ran
+
+- **Where:** the libvirt VM `conch-bench` (2 vCPUs, 4 GB, no swap, 20 GB qcow2, Ubuntu
+  24.04.5 LTS, kernel 6.8, Go 1.25.0) on Nick's desktop PC (8 cores, 16 threads). Branch
+  `spike/multi-community-p1` at 7996b88d, plus the cellsd seeding fix of §10.6 for every run
+  from `b1-C-n10` on (each result's `environment` says so). The VM was deleted after the run.
+- **What:** the whole `run.sh` matrix (B-1, B-10, B-3, B-11), 10 minutes measured per run
+  after a 30 s warm-up, under the box limits (`CPUQuota=200%`, `MemoryMax=4G`), **without
+  `--voice`**: there was no LiveKit, so mixed ran without voice joins. B-10 at N = 1 was run
+  a second time (§10.8).
+- **Results:** 23 JSON files and `summary.md`, kept outside the repository (the raw
+  per-community numbers are there). The tables below are from them.
+
+### 10.6 The seed failure at b1-C-n10, its cause and fix
+
+The first pass stopped at `b1-C-n10` while seeding:
+`bench: seed: c05: credential for c05-m008: status 500 internal`, and `run.sh` exited.
+
+- **Cause: a harness bug, not the spike.** cellsd's admin seeding route (`link`) hashed each
+  seeded member's password through the same bounded pool as the measured sign-in (conchd's
+  shape: 2 running, 8 queued, 5 s longest wait, else `errBusy`). The driver seeds all N
+  communities at once, so at N = 10 ten seeders shared one pool of two Argon2id slots (in A
+  each conchd has its own pool). On a loaded host a wait passed 5 s, or the queue reached
+  8, and `link` returned `errBusy` as a 500. N ≤ 6 never crossed it. Reproduced on the VM with
+  the box CPU cut to 40 %: the same 500, and cellsd (with a new log line) said
+  `cellsd: link community=c-04 name=c04-m011 error="password work is at capacity"`.
+- **Fix** (`e2e/bench/cellsd/main.go`): seeding waits for a pool slot for as long as it
+  takes (still two at a time) instead of meeting the sign-in's queue cap and 5 s wait, and
+  `linkRoute` logs the error before its 500. The measured sign-in is unchanged. With the fix
+  the 40 % reproduction seeded cleanly, and so did every N = 10 run in C.
+
+### 10.7 B-1: idle cost per community (figures only)
+
+Total over the server processes. RSS max is the peak, which comes from seeding (Argon2id
+uses 64 MiB per hash); RSS average is the steadier figure.
+
+| N | A RSS avg (MiB) | C RSS avg (MiB) | A RSS max (MiB) | C RSS max (MiB) | A CPU avg (%) | C CPU avg (%) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 65.6 | 67.0 | 161.8 | 163.0 | 0.1 | 0.1 |
+| 2 | 132.1 | 104.8 | 324.3 | 293.0 | 0.3 | 0.2 |
+| 6 | 394.0 | 149.6 | 970.9 | 383.0 | 1.0 | 0.4 |
+| 10 | 659.1 | 134.8 | 1618.7 | 339.3 | 1.3 | 0.7 |
+
+- **A** grows linearly: about 66 MiB average (160 MiB peak) per extra community, one whole
+  conchd each.
+- **C** is nearly flat: from 67 MiB at N = 1 to 135 MiB at N = 10, about 7.5 MiB per extra
+  community, and half A's idle CPU at N = 10. (C at N = 6 above N = 10 is within this VM's
+  noise; Go's heap is not returned promptly.) No errors in any B-1 run.
+
+### 10.8 B-10: router and identity overhead (margin: C's p95 at most 2 ms above A's at N = 1)
+
+| Run | whoami p50 / p95 / p99 (ms) | post p95 | fan-out p95 | sign-in p95 | sign-out p95 | Errors |
+| --- | --- | --- | --- | --- | --- | --- |
+| A, N = 1, chat (first) | 1.1 / 2.1 / 5.5 | 6.7 | 7.0 | 337.9 | 2.2 | 0 |
+| C, N = 1, chat (first) | 1.3 / 21710.9 / 22974.6 | 24.8 | 11.1 | 26891.4 | 6.0 | 92 |
+| A, N = 1, chat (rerun) | 1.0 / 1.3 / 1.7 | 1.9 | 2.0 | 103.5 | 1.0 | 0 |
+| C, N = 1, chat (rerun) | 1.0 / 1.3 / 1.6 | 2.0 | 2.1 | 136.1 | 2.8 | 0 |
+| C, N = 10, mixed (no voice) | 1.2 / 2.1 / 5.9 | 3.6 | 3.9 | 195.6 | 28.8 | 0 |
+
+- **The first C run stalled** for about 23 s at 567 s into its 10 minutes: every operation
+  (post, read, heartbeat, whoami, approval, sign-in) waited past the driver's 30 s client
+  timeout or close to it, 92 errors in all, then it recovered. cellsd's CPU stayed low over
+  the run (12.98 s in all), and logs were not kept for that run, so the cause is not known.
+  The VM's load average at that run's start was 3.47, against about 0 for every other run,
+  which points at the host rather than C, but that is not shown. Both N = 1 runs were then run
+  again with logs kept (C first, then A); neither stalled.
+- **Verdict: pass, on the rerun.** C's `whoami` p95 is 1.3 ms against A's 1.3 ms at N = 1
+  (+0.0 ms, margin 2 ms); under mixed at N = 10 it is 2.1 ms, +0.8 ms over A at N = 1. The
+  first C run is a fail if counted; it is recorded and not dropped, and needs a repeat on a
+  quiet host to settle (a stall of the whole process is the one thing that would matter).
+- **Not measured separately:** `instance.db` write p99. The harness drives the writes
+  (sign-in's credential write, shadow minting) but times only whole requests; C's sign-in
+  p95 (136 ms at N = 1, 196 ms at N = 10 mixed) is dominated by Argon2id, as A's is.
+- **Sign-out** in C is 2.8 ms at N = 1 and 28.8 ms p95 at N = 10, against about 1 ms in A: the
+  spike's sign-out runs the repair fan-out over every cell (§10.3). That grows with N and is
+  the spike's shortcut, not a cost C must have.
+
+### 10.9 B-3: noisy neighbour (margin: each other community's fan-out p95 at most 25 % or 50 ms above A's, whichever is larger)
+
+`c00` floods (100 posts/s, 5 sign-ins/s) while c01–c09 run chat. Fan-out p95 per quiet
+community:
+
+| Community | A p95 (ms) | Limit (ms) | C p95 (ms) | Verdict |
+| --- | --- | --- | --- | --- |
+| c01 | 5.1 | 55.1 | 70.3 | fail |
+| c02 | 4.7 | 54.7 | 68.3 | fail |
+| c03 | 6.6 | 56.6 | 83.2 | fail |
+| c04 | 4.1 | 54.1 | 69.9 | fail |
+| c05 | 4.0 | 54.0 | 107.6 | fail |
+| c06 | 4.5 | 54.5 | 68.8 | fail |
+| c07 | 4.7 | 54.7 | 91.5 | fail |
+| c08 | 4.3 | 54.3 | 58.3 | fail |
+| c09 | 5.3 | 55.3 | 56.0 | fail |
+
+- **Verdict: C fails B-3**, in all nine quiet communities, by 0.7 ms to 54 ms over the
+  limit. The other operations of the quiet communities show the same: `whoami` p95 20–144 ms
+  in C against 1.3–2.7 ms in A, and sign-in p95 537–1072 ms against 186–706 ms.
+- **Why:** in A the flooder is one conchd (32 % CPU average, 157 % in its busiest second)
+  and the others are separate processes the kernel schedules apart; the flood saturates its
+  own process. In C the flood and the quiet communities share one Go runtime, its scheduler,
+  its GC and the instance-plane work on every request; cellsd averaged 56 % CPU against A's
+  39 % total for the same load, and the quiet communities queue behind the flood. The spike
+  has no per-cell CPU or request quota, so nothing limits the flooder to its own share.
+- **Sign-in is shared too:** C's instance sign-in has one Argon2id pool for the instance, so
+  the flooder's 5 sign-ins/s took it to capacity: 7 sign-ins answered `503 busy` (all
+  `c00`, the run's first failure at 117.7 s) and the quiet communities' sign-ins slowed. In A
+  each conchd's pool is its own.
+- **Both setups** hit the driver's in-flight cap (512) in the flood, A from 6 s, C later:
+  422 errors in A, 455 in C, nearly all of them the driver skipping ticks (counted as
+  failures by design, §10.1), plus the 7 sign-ins in C, and flooder posts answered
+  `500 internal_error`: 7 in C, 1 in A (the same failure in both, not investigated further;
+  the server logs were not kept for these runs). Every fan-out
+  frame was delivered in both (1 201 123 of 1 201 123 in A, 1 177 468 of 1 177 468 in C).
+  The flood was rate-limited by its own per-name sign-in limit in both (about 2 350 429s).
+- **What this means:** C at P2 needs per-cell admission (request and CPU share), and the
+  instance sign-in pool needs a per-community share, before B-3 can pass. This is a design
+  finding for P2's cells issue, not a spike bug to fix here.
+
+### 10.10 B-11: A versus C at N = 10 under the real limits
+
+| Run | Scenario | RSS avg (MiB) | RSS max (MiB) | CPU avg (%) | CPU max (%) | fan-out p95 (ms) | sign-in p95 | sign-out p95 | Errors |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A production class | idle | 661.9 | 1618.4 | 1.4 | 22 | - | - | - | 0 |
+| A staging class (512M, 50 % each) | idle | 659.1 | 1619.9 | 1.5 | 37 | - | - | - | 0 |
+| C free | idle | 134.8 | 337.4 | 0.9 | 7 | - | - | - | 0 |
+| C one `MemoryMax=3G` | idle | 134.1 | 328.8 | 0.8 | 8 | - | - | - | 0 |
+| A production class | mixed | 1767.1 | 1808.0 | 8.2 | 37 | 3.2 | 158.7 | 1.3 | 0 |
+| A staging class | mixed | 1769.3 | 1802.8 | 9.0 | 52 | 5.0 | 393.3 | 2.3 | 0 |
+| C free | mixed | 264.5 | 405.6 | 8.2 | 68 | 3.0 | 141.8 | 19.7 | 0 |
+| C one `MemoryMax=3G` | mixed | 264.5 | 329.1 | 7.7 | 36 | 2.9 | 137.0 | 20.6 | 0 |
+
+(Mixed here is without voice joins.) Figures only, against D0:
+
+- **Memory:** C holds 10 communities in about 15 % of A's RSS under mixed (265 MiB against
+  1 767 MiB); A at N = 10 uses 44 % of the droplet's 4 GB before LiveKit, C 7 %.
+- **CPU and latency** are the same under mixed: about 8 % CPU average in both, fan-out p95
+  about 3 ms in both. The staging class costs A latency (fan-out p95 5.0 ms, sign-in p95
+  393 ms) from its 50 % per-unit CPU cap.
+- **Failure behaviour:** no errors, no first failure, every fan-out frame delivered, in all
+  eight runs. Neither limit was reached (no conchd near 512M; cellsd far from 3G), so this run
+  does not show how either fails at its limit.
+- **Sign-out** in C is 20 ms p95 against 1–2 ms: the repair fan-out (§10.8).
+
+### 10.11 Caveats on all of the above
+
+- **A shared, loaded host.** The VM ran on Nick's desktop PC, sharing its disk and CPU with
+  other builds and tests: host load average about 12 at the start, up to about 33–43 at times
+  (6–9 at the end). Numbers are noisy; differences of a few milliseconds are not results.
+  The unexplained 23 s stall in the first C N = 1 run (§10.8) is the clearest sign.
+- **The droplet's OS** (Ubuntu 24.04.5) is an assumption; it was not read from the droplet.
+- **Voice was not run:** no LiveKit, so mixed has no voice joins and B-8 nothing.
+- **C's sign-in is a stand-in** (cellsd's, §10.3): conchd's work, but not the instance
+  sign-in P2 will build.
+- **C's sign-out runs the repair pass** over every cell, which costs it 20–30 ms at N = 10.
+- One run per configuration (two for B-10 at N = 1); no repeats to give a spread.

@@ -257,9 +257,17 @@ func (d *daemon) link(ctx context.Context, c *cells.Cell, principalID int64, nam
 		if _, err := rand.Read(acct.salt); err != nil {
 			return "", err
 		}
-		if err := d.hashed(ctx, func() { acct.hash = argonKey(password, acct.salt) }); err != nil {
-			return "", err
+		// Seeding is set-up, not the measured sign-in: it waits for a slot
+		// in the pool however long that takes, rather than meeting the
+		// sign-in's queue cap and five-second wait. Ten communities seeding
+		// at once on a loaded host otherwise got errBusy, a 500 (#3206).
+		select {
+		case d.pool <- struct{}{}:
+		case <-ctx.Done():
+			return "", ctx.Err()
 		}
+		acct.hash = argonKey(password, acct.salt)
+		<-d.pool
 	}
 	d.mu.Lock()
 	d.accounts[name] = acct
@@ -397,6 +405,7 @@ func (d *daemon) linkRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	tok, err := d.link(r.Context(), cell, req.PrincipalID, req.Name, req.Password)
 	if err != nil {
+		slog.Error("cellsd: link", "community", req.CommunityID, "name", req.Name, "error", err)
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
