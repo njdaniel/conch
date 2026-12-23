@@ -459,7 +459,7 @@ func TestAgentApprovalChannelProtected(t *testing.T) {
 			return err
 		}, ErrManagerRefused},
 		{"add a member if absent", func() error {
-			_, _, err := f.s.AddChannelMemberIfAbsent(ctx, agentA, f.admin.ID, f.agent.ID, MemberTarget{ID: f.alice.ID}, nil)
+			_, _, err := f.s.AddChannelMemberIfAbsent(ctx, agentA, f.admin.ID, f.agent.ID, MemberTarget{ID: f.alice.ID}, nil, false)
 			return err
 		}, ErrManagerRefused},
 		{"take the owner's right to decide", func() error {
@@ -479,7 +479,7 @@ func TestAgentApprovalChannelProtected(t *testing.T) {
 			return err
 		}, ErrManageChannelsRequired},
 		{"seat a decider elsewhere by adding one", func() error {
-			_, _, err := f.s.AddChannelMemberIfAbsent(ctx, agentA, f.ops.ID, f.agent.ID, MemberTarget{ID: f.op.ID}, &yes)
+			_, _, err := f.s.AddChannelMemberIfAbsent(ctx, agentA, f.ops.ID, f.agent.ID, MemberTarget{ID: f.op.ID}, &yes, false)
 			return err
 		}, ErrManagerRefused},
 	}
@@ -503,7 +503,7 @@ func TestAgentApprovalChannelProtected(t *testing.T) {
 	if ok, err := f.s.CanDecideApprovals(context.Background(), f.ops.ID, f.alice.ID); err != nil || ok {
 		t.Errorf("alice, added by the agent, decides in ops = %v, %v; want false", ok, err)
 	}
-	if _, _, err := f.s.AddChannelMemberIfAbsent(ctx, agentA, f.ops.ID, f.agent.ID, MemberTarget{ID: f.op.ID}, &no); err != nil {
+	if _, _, err := f.s.AddChannelMemberIfAbsent(ctx, agentA, f.ops.ID, f.agent.ID, MemberTarget{ID: f.op.ID}, &no, false); err != nil {
 		t.Errorf("agent adding opal to ops without the right: %v", err)
 	}
 	if _, err := f.s.RenameChannel(ctx, agentA, f.ops.ID, "ops", "ops2", time.Now(), opt); err != nil {

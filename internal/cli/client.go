@@ -1155,6 +1155,14 @@ func (c *Client) PutChannelMemberDecide(ctx context.Context, channel string, pri
 	return c.roundTrip(ctx, "add channel member", http.MethodPut, endpoint, schema.PutChannelMemberRequestV1{CanDecide: canDecide}, nil)
 }
 
+// PutChannelMemberV1 is PutChannelMember with a request body: can_decide,
+// manages, and confirm_operator_standing for the caller's own join of a
+// private channel on a Private-profile server (issue #3160).
+func (c *Client) PutChannelMemberV1(ctx context.Context, channel string, principalID int64, request schema.PutChannelMemberRequestV1) error {
+	endpoint := c.resolve("v1", "channels", channel, "members", strconv.FormatInt(principalID, 10))
+	return c.roundTrip(ctx, "add channel member", http.MethodPut, endpoint, request, nil)
+}
+
 // RemoveChannelMember takes principalID off channel. It is idempotent.
 func (c *Client) RemoveChannelMember(ctx context.Context, channel string, principalID int64) error {
 	endpoint := c.resolve("v1", "channels", channel, "members", strconv.FormatInt(principalID, 10))

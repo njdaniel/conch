@@ -374,7 +374,10 @@ func (s *Server) handlePutChannelMember(w http.ResponseWriter, r *http.Request) 
 		if authed {
 			addedBy = caller.ID
 		}
-		added, err = s.store.PutChannelMember(ctx, auditActor(ctx), channel.ID, principalID, addedBy, req.CanDecide, req.Manages)
+		// confirm_operator_standing confirms the caller's own join of a
+		// private channel on standing on a Private-profile server (issue
+		// #3160); the store ignores it everywhere else.
+		added, err = s.store.PutChannelMemberConfirmed(ctx, auditActor(ctx), channel.ID, principalID, addedBy, req.CanDecide, req.Manages, req.ConfirmOperatorStanding)
 	}
 	if s.writeMemberError(w, r, err) {
 		return
@@ -441,7 +444,7 @@ func (s *Server) handleAddChannelMemberByName(w http.ResponseWriter, r *http.Req
 		}
 	}
 	target := store.MemberTarget{Name: req.Name, ID: req.ID}
-	member, added, err := s.store.AddChannelMemberIfAbsent(ctx, auditActor(ctx), channel.ID, addedBy, target, req.CanDecide)
+	member, added, err := s.store.AddChannelMemberIfAbsent(ctx, auditActor(ctx), channel.ID, addedBy, target, req.CanDecide, req.ConfirmOperatorStanding)
 	if errors.Is(err, store.ErrNotAddable) || errors.Is(err, store.ErrPrincipalNotFound) {
 		if manager {
 			if rerr := s.store.RecordMemberAddRefusedFor(context.WithoutCancel(ctx), caller.ID, channel.ID, refused, renameAttemptsPerDay, now); rerr != nil {
@@ -556,6 +559,12 @@ func (s *Server) writeMemberError(w http.ResponseWriter, r *http.Request, err er
 		} else {
 			writeError(w, http.StatusForbidden, "forbidden", err.Error())
 		}
+	case errors.Is(err, store.ErrOperatorJoinNeedsConfirmation):
+		// The Private profile's operator-join confirmation (issue #3160):
+		// said after the actor's standing is known, to someone who may
+		// join the channel on it. Nothing was written.
+		writeError(w, http.StatusConflict, schema.ErrorCodeOperatorJoinNeedsConfirmation,
+			"this server uses the Private member profile: joining a private channel by operator standing needs confirm_operator_standing, and the channel's managers are told")
 	case errors.Is(err, store.ErrChannelArchived):
 		// The store's archived guard (issue #844): said after the actor's
 		// standing is known, so only to someone who may see the channel.
@@ -576,7 +585,7 @@ func (s *Server) writeMemberError(w http.ResponseWriter, r *http.Request, err er
 	return true
 }
 
-// maxMemberBodyBytes bounds PUT member's optional body, a two-field object.
+// maxMemberBodyBytes bounds PUT member's optional body, a three-field object.
 const maxMemberBodyBytes = 1 << 10
 
 // decodeOptionalMemberBody reads PUT member's body, which may be empty (the
@@ -596,7 +605,7 @@ func decodeOptionalMemberBody(w http.ResponseWriter, r *http.Request) (schema.Pu
 	decoder.DisallowUnknownFields()
 	var extra any
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || decoder.Decode(&req) != nil || !errors.Is(decoder.Decode(&extra), io.EOF) {
-		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be one JSON object with only can_decide and manages")
+		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be one JSON object with only can_decide, manages and confirm_operator_standing")
 		return req, false
 	}
 	return req, true

@@ -640,7 +640,8 @@ func TestMemberProfileReaders(t *testing.T) {
 			t.Errorf("%s names the member_profile table; only profiles.go and the migration may", file)
 		}
 	}
-	allowed := map[string]bool{"permissionsDocumentTx": true, "MemberProfile": true, "markProfileCustomTx": true, "putProfileTx": true}
+	allowed := map[string]bool{"permissionsDocumentTx": true, "MemberProfile": true, "markProfileCustomTx": true, "putProfileTx": true,
+		"operatorJoinConfirmationTx": true}
 	for fn := range callers {
 		if !allowed[fn] {
 			t.Errorf("%s reads the member profile; no authorization check may (allowlist it here by name only for #3160's confirmation)", fn)

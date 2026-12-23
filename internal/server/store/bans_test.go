@@ -514,12 +514,12 @@ func TestBanRefusedAdmissions(t *testing.T) {
 			return err
 		}},
 		{"AddChannelMemberIfAbsent by id, manager", func(f *banFixture, target string) error {
-			_, _, err := f.s.AddChannelMemberIfAbsent(f.ctx, "system", f.ch.ID, f.ids["mgr"], MemberTarget{ID: f.ids[target]}, nil)
+			_, _, err := f.s.AddChannelMemberIfAbsent(f.ctx, "system", f.ch.ID, f.ids["mgr"], MemberTarget{ID: f.ids[target]}, nil, false)
 			return err
 		}},
 		{"AddChannelMemberIfAbsent by id, operator with can_decide", func(f *banFixture, target string) error {
 			yes := true
-			_, _, err := f.s.AddChannelMemberIfAbsent(f.ctx, "system", f.ch.ID, f.ids["opr"], MemberTarget{ID: f.ids[target]}, &yes)
+			_, _, err := f.s.AddChannelMemberIfAbsent(f.ctx, "system", f.ch.ID, f.ids["opr"], MemberTarget{ID: f.ids[target]}, &yes, false)
 			return err
 		}},
 		{"JoinChannel (self-join) of a public channel", func(f *banFixture, target string) error {
