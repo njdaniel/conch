@@ -497,6 +497,7 @@ export interface ChannelMemberV1 {
   guest?: GuestAttributionV1;
   avatar_sha256?: string;
   via?: ChannelMembershipVia;
+  creator?: boolean;
 }
 
 export const channelMemberV1 = object<ChannelMemberV1>({
@@ -512,6 +513,7 @@ export const channelMemberV1 = object<ChannelMemberV1>({
   guest: optional(guestAttributionV1),
   avatar_sha256: optional(str),
   via: optional(channelMembershipVia),
+  creator: optional(bool),
 });
 
 // schema.ListChannelMembersResponseV1

@@ -1695,6 +1695,12 @@ type Store struct {
 	// it to a statement that fails, to exercise the path where a transaction
 	// cannot be ended and the connection must be discarded.
 	rollbackSQL string
+	// creators caches channelCreator by channel id: the creator's id, or 0
+	// for none. The creation record is written in the channel's own
+	// transaction and never changes, so an answer read after the commit is
+	// final.
+	creatorMu sync.Mutex
+	creators  map[int64]int64
 	// adminActionPermission, when set, maps an administrative catalog action
 	// to the permission it needs, for decision-time authority (issue #2287;
 	// OnAdminActionPermission).

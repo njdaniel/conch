@@ -493,7 +493,7 @@ func (s *Server) handleSetChannelTopic(w http.ResponseWriter, r *http.Request) {
 // the new name. A failed read is logged and does not fail the rename; the
 // member's next re-read of the list catches up.
 func (s *Server) channelRenamedLists(ctx context.Context, channelID int64) {
-	members, err := s.store.ListChannelMembers(ctx, channelID)
+	members, err := s.store.ListChannelMembersBare(ctx, channelID)
 	if err != nil {
 		slog.ErrorContext(ctx, "channels: list members after rename failed", "channel", channelID, "error", err)
 		return

@@ -497,11 +497,11 @@ func TestChannelsMembers(t *testing.T) {
 		want  string
 	}{
 		{"a manager sees roles and via", e.memberToken, []string{"channels", "members", "lounge"},
-			"1 human operator - self_join root\n2 human member manages added mallory\n"},
+			"1 human operator - self_join - root\n2 human member manages added creator-approver mallory\n"},
 		{"an operator sees them too", e.operatorToken, []string{"channels", "members", "lounge"},
-			"1 human operator - self_join root\n2 human member manages added mallory\n"},
+			"1 human operator - self_join - root\n2 human member manages added creator-approver mallory\n"},
 		{"a plain member sees neither", e.memberToken, []string{"channels", "members", "ops"},
-			"1 human - manages - root\n2 human - - - mallory\n"},
+			"1 human - manages - - root\n2 human - - - - mallory\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
