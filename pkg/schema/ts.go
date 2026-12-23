@@ -667,17 +667,38 @@ var TSTypes = []TSType{
 	// the answer is PermissionsResponseV1, whose setup_choice says whether
 	// to ask.
 	{Value: PermissionsSetupRequestV1{}, Family: "permissions-setup-request-v1"},
+	// Who can, and why (Permissions V2 B7a-2, issue #3251): whether a
+	// person or an agent may do one action now, and the chain behind it.
+	{Value: PermissionWhyLinkV1{}},
+	{Value: PermissionWhyResponseV1{}, Family: "permission-why-response-v1"},
 	// The permission audit view (Permissions V2 B7a-4, issue #3253): one
 	// page of the audit trail narrowed to a category, newest first, with the
 	// activity counts; its rows are the export's own.
 	{Value: AuditEventV1{}, Family: "audit-event-v1", Schema: AuditEventSchemaV1},
 	{Value: PermissionAuditActivityV1{}},
 	{Value: PermissionAuditPageV1{}, Family: "permission-audit-page-v1"},
+	// Dry runs of permission writes (Permissions V2 B7a, issue #3250): the
+	// consequences, the dry run of PUT /v1/permissions and of the two brake
+	// routes.
+	{Value: PermissionPersonV1{}},
+	{Value: PermissionPeopleV1{}},
+	{Value: PermissionLinksConsequenceV1{}},
+	{Value: PermissionGrantsConsequenceV1{}},
+	{Value: PermissionProfileChangeV1{}},
+	{Value: PermissionLimitConsequenceV1{}},
+	{Value: PermissionConsequencesV1{}},
+	{Value: PermissionsDryRunResponseV1{}, Family: "permissions-dry-run-response-v1"},
+	{Value: PrincipalBrakeDryRunResponseV1{}, Family: "principal-brake-dry-run-response-v1"},
 
 	// Preview as member (issue #1007, docs/design/permission-preview.md
 	// §6.1): the entry read's answer, the previewed member's standing and
 	// effective permissions, which the page feeds to the same controls it
 	// keys on whoami. The other preview reads answer existing shapes.
+	// The agent block of an agent target's answer (issue #3252,
+	// permissions-v2 03 §5.6, D-B7-5).
+	{Value: PreviewAgentBrakesV1{}},
+	{Value: PreviewSponsorV1{}},
+	{Value: PreviewAgentV1{}},
 	{Value: PreviewResponseV1{}, Family: "preview-response-v1"},
 	// What an operator issued to others, on disable and on the owner's
 	// revoke-all of it (issue #1024, ADR-014 O13); the demotion answer is
@@ -1014,6 +1035,10 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	// Member profiles (member_profile.go, Permissions V2 B6): a later
 	// profile, which the page shows by name.
 	"MemberProfile": TSTolerant,
+	// Who can, and why (permission_why.go, Permissions V2 B7a-2): a later
+	// action or link kind, which the page shows by name.
+	"PermissionWhyAction":   TSTolerant,
+	"PermissionWhyLinkKind": TSTolerant,
 	// The permission audit view (audit_permissions.go, Permissions V2
 	// B7a-4): a later category (temporary_rooms filling, a later phase's
 	// own), which the page lists by name.

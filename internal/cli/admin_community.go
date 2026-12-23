@@ -171,6 +171,13 @@ func adminPrincipalVoice(ctx context.Context, r *adminRun) error {
 	default:
 		return errors.New("cli: admin principal voice: the second argument must be on or off")
 	}
+	if r.opts.dryRun {
+		out, err := r.client.SetVoicePermissionDryRun(ctx, r.id, allowed)
+		if err != nil {
+			return refused(err, principalVoiceRefusals)
+		}
+		return r.sayBrakeDryRun(out)
+	}
 	resp, err := r.client.SetVoicePermission(ctx, r.id, allowed)
 	if err != nil {
 		return refused(err, principalVoiceRefusals)

@@ -170,7 +170,7 @@ var permissionAuditCategories = map[schema.PermissionAuditCategory]permissionAud
 // them all. An action belongs here only when it changes no one's authority.
 var notPermissionAuditActions = []string{
 	// The trail itself, reads and refusals.
-	store.AuditExported, AuditPermissionAuditViewed, "access_denied", AuditPreviewViewed, store.AuditAgentRateLimited,
+	store.AuditExported, AuditPermissionAuditViewed, "access_denied", AuditPreviewViewed, AuditPermissionsExplained, store.AuditAgentRateLimited,
 	// The approvals manager's own rows (internal/server/approvals).
 	approvals.AuditNotifySent, approvals.AuditNotifyFailed, approvals.AuditApprovalsStarted,
 	// Messages, reactions and files.

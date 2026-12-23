@@ -30,67 +30,92 @@ var ErrNotAPerson = errors.New("store: not a person")
 // lock, from callerID, never from the request's snapshot of them. Losing voice
 // revokes the person's private call. The caller runs the media hook after commit.
 func (s *Store) SetVoiceAllowed(ctx context.Context, actor string, callerID, principalID int64, allowed bool) (changed bool, err error) {
+	changed, _, err = s.setVoiceAllowed(ctx, actor, callerID, principalID, allowed, false)
+	return changed, err
+}
+
+// SetVoiceAllowedDry is SetVoiceAllowed, run to the end of its
+// transaction and rolled back (Permissions V2 B7a, permissions_dry_run.go):
+// the same checks and refusals, nothing committed, and the consequences,
+// naming only the principals callerID may see now.
+func (s *Store) SetVoiceAllowedDry(ctx context.Context, actor string, callerID, principalID int64, allowed bool) (changed bool, c DryRunConsequences, err error) {
+	return s.setVoiceAllowed(ctx, actor, callerID, principalID, allowed, true)
+}
+
+func (s *Store) setVoiceAllowed(ctx context.Context, actor string, callerID, principalID int64, allowed, dry bool) (changed bool, c DryRunConsequences, err error) {
 	now := time.Now().Truncate(time.Millisecond)
 	err = s.withPrivateCallTx(ctx, func(tx execer) error {
-		changed = false
-		forbidOwner := false // no caller (authentication off): no owner protection
-		// The caller's authority is asked again under the write lock, before
-		// the target is touched (admin-roles §7.1): a caller who lost
-		// manage_members since the route guard brakes nobody. callerID 0 is
-		// authentication off, which has no caller to ask.
-		if callerID != 0 {
-			held, err := permittedTx(ctx, tx, callerID, schema.PermManageMembers)
-			if err != nil {
-				return err
-			}
-			if !held {
-				return &PermissionError{Err: ErrPermissionDenied, Permission: schema.PermManageMembers,
-					Reason: "switching a person's voice needs manage_members"}
-			}
-			var role string
-			var owner bool
-			if err := tx.QueryRowContext(ctx, "SELECT role, owner FROM principals WHERE id = ?", callerID).Scan(&role, &owner); err != nil {
-				return fmt.Errorf("store: set voice_allowed: read caller: %w", err)
-			}
-			forbidOwner = Role(role) != RoleOperator || !owner
+		if !dry {
+			return setVoiceAllowedTx(ctx, tx, actor, callerID, principalID, allowed, now, &changed)
 		}
-		var (
-			kind   string
-			cur    bool
-			hidden sql.NullInt64
-		)
-		switch err := tx.QueryRowContext(ctx, "SELECT kind, voice_allowed, hidden_at FROM principals WHERE id = ?", principalID).Scan(&kind, &cur, &hidden); {
-		case errors.Is(err, sql.ErrNoRows):
-			return ErrPrincipalNotFound
-		case err != nil:
-			return fmt.Errorf("store: set voice_allowed: find principal: %w", err)
-		}
-		if hidden.Valid {
-			return ErrPrincipalNotFound
-		}
-		if err := ownerProtectedTx(ctx, tx, principalID, forbidOwner); err != nil {
+		var err error
+		c, err = s.dryRunTx(ctx, tx, callerID, now, func() error {
+			return setVoiceAllowedTx(ctx, tx, actor, callerID, principalID, allowed, now, &changed)
+		})
+		return err
+	})
+	if err = finishDryRun(err); err != nil {
+		return false, DryRunConsequences{}, err
+	}
+	return changed, c, nil
+}
+
+// setVoiceAllowedTx is SetVoiceAllowed's transaction; it sets *changed.
+func setVoiceAllowedTx(ctx context.Context, tx execer, actor string, callerID, principalID int64, allowed bool, now time.Time, changed *bool) error {
+	*changed = false
+	forbidOwner := false // no caller (authentication off): no owner protection
+	// The caller's authority is asked again under the write lock, before
+	// the target is touched (admin-roles §7.1): a caller who lost
+	// manage_members since the route guard brakes nobody. callerID 0 is
+	// authentication off, which has no caller to ask.
+	if callerID != 0 {
+		held, err := permittedTx(ctx, tx, callerID, schema.PermManageMembers)
+		if err != nil {
 			return err
 		}
-		if PrincipalKind(kind) != PrincipalHuman {
-			return ErrNotAPerson
+		if !held {
+			return &PermissionError{Err: ErrPermissionDenied, Permission: schema.PermManageMembers,
+				Reason: "switching a person's voice needs manage_members"}
 		}
-		if cur == allowed {
-			return nil
+		var role string
+		var owner bool
+		if err := tx.QueryRowContext(ctx, "SELECT role, owner FROM principals WHERE id = ?", callerID).Scan(&role, &owner); err != nil {
+			return fmt.Errorf("store: set voice_allowed: read caller: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE principals SET voice_allowed = ? WHERE id = ?", boolInt(allowed), principalID); err != nil {
-			return fmt.Errorf("store: set voice_allowed: %w", err)
-		}
-		if !allowed {
-			if err := revokeHeldPrivateCall(ctx, tx, principalID, 0, 0, now); err != nil {
-				return err
-			}
-		}
-		changed = true
-		return appendAuditEventTx(ctx, tx, actor, AuditVoicePermissionChanged, principalActor(principalID),
-			fmt.Sprintf("voice_allowed=%t", allowed), now)
-	})
-	if err != nil {
-		return false, err
+		forbidOwner = Role(role) != RoleOperator || !owner
 	}
-	return changed, nil
+	var (
+		kind   string
+		cur    bool
+		hidden sql.NullInt64
+	)
+	switch err := tx.QueryRowContext(ctx, "SELECT kind, voice_allowed, hidden_at FROM principals WHERE id = ?", principalID).Scan(&kind, &cur, &hidden); {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrPrincipalNotFound
+	case err != nil:
+		return fmt.Errorf("store: set voice_allowed: find principal: %w", err)
+	}
+	if hidden.Valid {
+		return ErrPrincipalNotFound
+	}
+	if err := ownerProtectedTx(ctx, tx, principalID, forbidOwner); err != nil {
+		return err
+	}
+	if PrincipalKind(kind) != PrincipalHuman {
+		return ErrNotAPerson
+	}
+	if cur == allowed {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE principals SET voice_allowed = ? WHERE id = ?", boolInt(allowed), principalID); err != nil {
+		return fmt.Errorf("store: set voice_allowed: %w", err)
+	}
+	if !allowed {
+		if err := revokeHeldPrivateCall(ctx, tx, principalID, 0, 0, now); err != nil {
+			return err
+		}
+	}
+	*changed = true
+	return appendAuditEventTx(ctx, tx, actor, AuditVoicePermissionChanged, principalActor(principalID),
+		fmt.Sprintf("voice_allowed=%t", allowed), now)
 }

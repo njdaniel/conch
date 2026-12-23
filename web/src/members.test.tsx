@@ -388,6 +388,18 @@ describe('identity marks', () => {
     expect(presence.parentElement?.contains(person.getByRole('button', { name: 'avery' }))).toBe(false);
   });
 
+  it.each([
+    { name: 'creator who decides', member: { creator: true, can_decide: true }, shown: true },
+    { name: 'creator whose deciding was removed', member: { creator: true, can_decide: false }, shown: false },
+    { name: 'a member the server did not mark', member: { can_decide: true }, shown: false },
+  ])('marks a creator-approver on the members panel: $name', ({ member, shown }) => {
+    const ada: ChannelMemberV1 = { principal_id: 2, created_at: at, name: 'ada', kind: 'human', role: 'member', manages: true, ...member };
+    draw({ ...props('operator'), members: memberList.map((m) => (m.principal_id === 2 ? ada : m)) });
+    const note = within(row('ada')).queryByRole('note', { name: 'approver since they created it' });
+    expect(note !== null).toBe(shown);
+    expect(within(row('avery')).queryByRole('note', { name: 'approver since they created it' })).toBeNull();
+  });
+
   it('draws MemberRow marks through the shared component in wire order', () => {
     draw({ ...props('operator'), viewer: { id: 1, role: 'operator', guest: false } });
     const olivia = row('olivia');
