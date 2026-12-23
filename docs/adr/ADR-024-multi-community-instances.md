@@ -278,8 +278,10 @@ and the locked row it relies on, change scope from server to community.
   [08 §8.5](../design/multi-community/08-benchmarks-ops.md) and
   [09 §9.2](../design/multi-community/09-roadmap.md).
 - **Settles:** Decision 1 (build: yes) and Decision 6's open choice (D2b).
-- **Narrows:** Decision 9's last line ("Every response carries `Conch-Community`").
-- **Stands unchanged:** Decisions 2–5, 7, 8 and 10–16, except as items below add to them.
+- **Narrows:**
+  - Decision 9's last line ("Every response carries `Conch-Community`");
+  - Decision 10's "Repair never widens access", which gains one stated exception (item 1).
+- **Stands unchanged:** Decisions 2–5, 7, 8 and 11–16, except as items below add to them.
 
 ### Context
 

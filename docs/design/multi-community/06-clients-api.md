@@ -54,8 +54,6 @@ Revision 2 changes:
     unknown, suspended or non-member community (§3.4 of part 3, T10). A refusal that names
     a community is an existence oracle. The spike puts the header only on answers the
     router forwarded to a cell, and that is the rule.
-  - A client that gets no header treats the answer as not from the community it asked, as
-    it does for a mismatch.
 
 ### 6.1.1 Wire shapes that embed a principal at instance level (T-M4, decision D12)
 

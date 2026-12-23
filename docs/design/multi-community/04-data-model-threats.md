@@ -87,7 +87,7 @@ erDiagram
     int principal_id "hint only"
     blob link_ref "random 256-bit; also stored in the community's instance_link"
     text state "pending|live|removing|suspended|removed"
-    text managed_by "rev 5: null, or the external manager of this grant (03 §3.12)"
+    text managed_by "rev 5, indicative: null, or the external manager of this grant (03 §3.12); the mechanism is left to #3260"
   }
   PENDING_JOIN {
     blob ticket PK "random; written before the cell commit"
@@ -253,7 +253,7 @@ Adversaries:
 | --- | --- | --- | --- |
 | T1 | Confused deputy through shared state | Three classes of state (§2.8); a lint on unclassified package state | Missed state, during refactor |
 | T2 | Colliding ids, stale clients | Paths carry the community. A `Conch-Community` response header on every response that reached a community, including files and avatars (T-F3). Revision 5: a refusal given before a community was reached (the uniform 401 and 404 of T10) carries no header, because a refusal that names a community is an existence oracle. Caches keyed by community. Discarding a mismatched response is defence in depth only; **writes are guarded server-side (T12)** | Client bugs (I-3) |
-| T3 | Stale grants | Removal revokes the shadow and suspends the link before the cell's removal commits (§4.5). Sockets closed by the cell. The router rechecks the link on every request | One in-flight request |
+| T3 | Stale grants | Removal revokes the shadow and moves the link to `removing` (revision 5; it said "suspends the link") before the cell's removal commits (§4.5). Sockets closed by the cell. The router rechecks the link on every request | One in-flight request |
 | T4 | Races across the two databases | §4.5 write-order table; state machines; fail-closed reads; the repair pass | The repair window (fails closed) |
 | T5 | Attachment URLs | Bearer plus `FileVisibleTo`, per community | — |
 | T6 | Cross-community fan-out | Hubs per cell. The instance summary stream (§6.2) carries counters for the account's own communities only | Timing via shared CPU |

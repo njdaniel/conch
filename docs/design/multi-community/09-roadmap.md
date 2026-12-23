@@ -40,7 +40,7 @@ the estimate is refined to about 41–66, and two managed-host requirements get 
 | **P5** | Clients | Web scope, switcher, cache keys, echo handling; summary stream; desktop grouping, voice across switches, path suffix, compat list; CLI/TUI `--community` and qualified approvals; MCP per community; conch-voice base path | 9–15 | `ui-pass`; compat list |
 | **P6** | Media | Per-cell namespaces; safe sweeps; quotas; optional per-community LiveKit; negative E2E | 2–4 | security review |
 | **P7** | Portability and ops | Per-community backup, restore, export; import hardening; claim store and claims; pending approvals at import; multi-mode ops scripts; runbook; rehearsals | 6–10 | security review; **approval-path** (membership writes; approvals expired at import) |
-| **P8** | Validation | `e2e/communities` (I-1…I-51) under root, `/c/` and `/v1/instance/` for every route (285 today); benchmarks B-1…B-12; report | 5–8 | Nick reviews before any production use |
+| **P8** | Validation | `e2e/communities` (I-1…I-53) under root, `/c/` and `/v1/instance/` for every route (285 today); benchmarks B-1…B-12; report | 5–8 | Nick reviews before any production use |
 | **P9** | Consolidation | One instance at a time | ops time | Nick, per instance |
 
 **C total (P1–P8): 43–73 worker-PR-weeks**, re-baselined after P1. *Revision 5: about
@@ -133,7 +133,7 @@ Blocked-by** (CLAUDE.md rule 7, `issue-writer`). The sketches below are scope on
     (I-21, I-39). **Approval-path.**
 26. **Ops: scripts in multi mode (P7).** `conch-backup@`, `conch-restore.sh`,
     `conch-upgrade.sh` (all-or-nothing rollback), Litestream entries, runbook (I-41).
-27. **E2E: `e2e/communities` (P8).** I-1…I-51 under three route families; I-25 regression
+27. **E2E: `e2e/communities` (P8).** I-1…I-53 under three route families; I-25 regression
     with the clients on the compat list.
 28. **Docs: operator guide and owner disclosure (P8).** §3.10 text; enabling, importing,
     restoring, quotas.

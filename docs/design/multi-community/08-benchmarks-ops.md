@@ -103,6 +103,7 @@ Nick on #3017, 2026-12-23).
 - **P2 requirements:** **per-cell admission** (a request share and a CPU share per cell) and
   a **per-community share of the instance sign-in pool**.
 - **P2's exit check:** B-3 rerun on a quiet host, against the margin above.
+
 Quotas, unlike margins, are derived from the results. Cloud economics (packing, hibernation,
 pricing) is Cloud's question (Cloud #16, #78), and Cloud can reuse B-1, B-5, B-7 and B-11.
 

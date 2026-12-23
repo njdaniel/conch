@@ -404,7 +404,7 @@ phase.
    self-hosting and the build gate are unchanged.
 2. **Marked.** A grant made on an external manager's instruction (a membership link, and the
    role it carries) is marked as externally managed, naming its manager
-   (`MEMBERSHIP_LINK.managed_by`, 04 §4.1). Grants issued independently in the instance
+   (indicatively `MEMBERSHIP_LINK.managed_by`, 04 §4.1; the mechanism is left to #3260). Grants issued independently in the instance
    carry no mark and keep working exactly as without a manager, whatever the manager's state.
 3. **Checked for freshness** at each point where access starts or is extended:
    - direct sign-in;
