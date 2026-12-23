@@ -19,6 +19,9 @@ func TestPreviewGoldenFixtures(t *testing.T) {
 		{"preview-response-v1-operator.json", func() any { return new(PreviewResponseV1) }},
 		// A role simulation (§8, issue #1519): nobody's view, marked so.
 		{"preview-response-v1-simulation.json", func() any { return new(PreviewResponseV1) }},
+		// An agent target (issue #3252): the agent block, with a sponsor,
+		// a hidden grant and a suspended one.
+		{"preview-response-v1-agent.json", func() any { return new(PreviewResponseV1) }},
 		// The refusal of the header on a route that is not previewable (§6.2).
 		{"error-preview-read-only.json", func() any { return new(Error) }},
 	}
@@ -35,6 +38,7 @@ func TestPreviewFixturesValidate(t *testing.T) {
 		"preview-response-v1.json",
 		"preview-response-v1-operator.json",
 		"preview-response-v1-simulation.json",
+		"preview-response-v1-agent.json",
 	} {
 		t.Run(file, func(t *testing.T) {
 			var r PreviewResponseV1
@@ -170,5 +174,54 @@ func TestPreviewSimulationValid(t *testing.T) {
 func TestErrorCodePreviewReadOnly(t *testing.T) {
 	if ErrorCodePreviewReadOnly != "preview_read_only" {
 		t.Errorf("ErrorCodePreviewReadOnly = %q, want preview_read_only", ErrorCodePreviewReadOnly)
+	}
+}
+
+// TestPreviewAgentV1 pins the agent block (issue #3252): its lists are []
+// when empty, never null, sponsor and suspended are omitted when absent, and
+// Validate refuses a block on a person's answer or a simulation and a
+// malformed block.
+func TestPreviewAgentV1(t *testing.T) {
+	raw, err := json.Marshal(PreviewAgentV1{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"manifest":false,"capabilities":[],"channel_grants":[],"hidden_channel_grants":0,"permissions":[],"brakes":{"voice_allowed":false}}`; string(raw) != want {
+		t.Errorf("empty agent block = %s, want %s", raw, want)
+	}
+	agent := PreviewResponseV1{ID: 9, Kind: PrincipalAgent, Name: "helper", Role: RoleMember, PermissionsRevision: 1, Agent: &PreviewAgentV1{Manifest: true}}
+	tests := []struct {
+		name    string
+		mutate  func(*PreviewResponseV1)
+		wantErr bool
+	}{
+		{"an agent", func(*PreviewResponseV1) {}, false},
+		{"an agent without the block", func(r *PreviewResponseV1) { r.Agent = nil }, false},
+		{"a person with the block", func(r *PreviewResponseV1) { r.Kind = PrincipalHuman }, true},
+		{"a simulation with the block", func(r *PreviewResponseV1) { r.Simulation = PreviewSimulationRole }, true},
+		{"an unknown capability", func(r *PreviewResponseV1) { r.Agent.Capabilities = []Capability{"fly"} }, true},
+		{"a known capability", func(r *PreviewResponseV1) { r.Agent.Capabilities = []Capability{CapabilityDirectoryRead} }, false},
+		{"a grant with no permission", func(r *PreviewResponseV1) { r.Agent.ChannelGrants = []ChannelGrant{{ChannelID: 4}} }, true},
+		{"a channel twice", func(r *PreviewResponseV1) {
+			g := ChannelGrant{ChannelID: 4, Permissions: []ChannelPermission{ChannelPermissionRead}}
+			r.Agent.ChannelGrants = []ChannelGrant{g, g}
+		}, true},
+		{"a negative hidden count", func(r *PreviewResponseV1) { r.Agent.HiddenChannelGrants = -1 }, true},
+		{"a sponsor without an id", func(r *PreviewResponseV1) { r.Agent.Sponsor = &PreviewSponsorV1{Name: "alice"} }, true},
+		{"a malformed suspension", func(r *PreviewResponseV1) {
+			r.Agent.Suspended = []SuspendedGrantV1{{Reason: SuspendedGrantSponsorNotMember}}
+		}, true},
+		{"an unknown permission is tolerated", func(r *PreviewResponseV1) { r.Agent.Permissions = []Permission{"fly_the_server"} }, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := agent
+			block := *agent.Agent
+			r.Agent = &block
+			tt.mutate(&r)
+			if err := r.Validate(); (err != nil) != tt.wantErr {
+				t.Errorf("Validate() = %v, want error %v", err, tt.wantErr)
+			}
+		})
 	}
 }

@@ -6092,6 +6092,139 @@ export const permissionsSetupRequestV1 = object<PermissionsSetupRequestV1>({
   revision: int,
 });
 
+// schema.PreviewAgentBrakesV1
+export interface PreviewAgentBrakesV1 {
+  voice_allowed: boolean;
+}
+
+export const previewAgentBrakesV1 = object<PreviewAgentBrakesV1>({
+  voice_allowed: bool,
+});
+
+// schema.PreviewSponsorV1
+export interface PreviewSponsorV1 {
+  principal_id: number;
+  name: string;
+}
+
+export const previewSponsorV1 = object<PreviewSponsorV1>({
+  principal_id: int,
+  name: str,
+});
+
+// schema.Capability
+export type Capability =
+  | 'messages.read'
+  | 'messages.post'
+  | 'approvals.request'
+  | 'approvals.await'
+  | 'approvals.check'
+  | 'sessions.manage'
+  | 'runs.manage'
+  | 'admin.act'
+  | 'files.upload'
+  | 'channels.create_owned'
+  | 'channels.join_public'
+  | 'directory.read';
+
+export const capability = vocab<Capability>({
+  'messages.read': true,
+  'messages.post': true,
+  'approvals.request': true,
+  'approvals.await': true,
+  'approvals.check': true,
+  'sessions.manage': true,
+  'runs.manage': true,
+  'admin.act': true,
+  'files.upload': true,
+  'channels.create_owned': true,
+  'channels.join_public': true,
+  'directory.read': true,
+});
+
+// schema.ChannelPermission
+export type ChannelPermission =
+  | 'read'
+  | 'post'
+  | 'post_net'
+  | 'whisper'
+  | 'whisper_agent'
+  | 'attach';
+
+export const channelPermission = vocab<ChannelPermission>({
+  read: true,
+  post: true,
+  post_net: true,
+  whisper: true,
+  whisper_agent: true,
+  attach: true,
+});
+
+// schema.ChannelGrant
+export interface ChannelGrant {
+  channel_id: number;
+  permissions: ChannelPermission[];
+}
+
+export const channelGrant = object<ChannelGrant>({
+  channel_id: int,
+  permissions: array(channelPermission),
+});
+
+// schema.SuspendedGrantReason: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownSuspendedGrantReason is the known ones.
+export type KnownSuspendedGrantReason =
+  | 'sponsor_lacks_permission'
+  | 'sponsor_not_member'
+  | 'sponsor_membership_by_operator_standing';
+export type SuspendedGrantReason = KnownSuspendedGrantReason | (string & {});
+
+export const suspendedGrantReason = tolerant<KnownSuspendedGrantReason>({
+  sponsor_lacks_permission: true,
+  sponsor_not_member: true,
+  sponsor_membership_by_operator_standing: true,
+});
+
+// schema.SuspendedGrantV1
+export interface SuspendedGrantV1 {
+  capability?: Capability;
+  channel_id?: number;
+  channel_permission?: ChannelPermission;
+  permission?: Permission;
+  reason: SuspendedGrantReason;
+}
+
+export const suspendedGrantV1 = object<SuspendedGrantV1>({
+  capability: optional(capability),
+  channel_id: optional(int),
+  channel_permission: optional(channelPermission),
+  permission: optional(permission),
+  reason: suspendedGrantReason,
+});
+
+// schema.PreviewAgentV1
+export interface PreviewAgentV1 {
+  manifest: boolean;
+  capabilities: Capability[];
+  channel_grants: ChannelGrant[];
+  hidden_channel_grants: number;
+  permissions: Permission[];
+  brakes: PreviewAgentBrakesV1;
+  sponsor?: PreviewSponsorV1;
+  suspended?: SuspendedGrantV1[];
+}
+
+export const previewAgentV1 = object<PreviewAgentV1>({
+  manifest: bool,
+  capabilities: array(capability),
+  channel_grants: array(channelGrant),
+  hidden_channel_grants: int,
+  permissions: array(permission),
+  brakes: previewAgentBrakesV1,
+  sponsor: optional(previewSponsorV1),
+  suspended: optional(array(suspendedGrantV1)),
+});
+
 // schema.PreviewSimulation
 export type PreviewSimulation = 'role';
 
@@ -6109,6 +6242,7 @@ export interface PreviewResponseV1 {
   may_invite: boolean;
   voice_allowed: boolean;
   simulation?: PreviewSimulation;
+  agent?: PreviewAgentV1;
 }
 
 export const previewResponseV1 = object<PreviewResponseV1>({
@@ -6122,6 +6256,7 @@ export const previewResponseV1 = object<PreviewResponseV1>({
   may_invite: bool,
   voice_allowed: bool,
   simulation: optional(previewSimulation),
+  agent: optional(previewAgentV1),
 });
 
 // schema.DisablePrincipalResponseV1
@@ -6818,65 +6953,6 @@ export const adminActionV1 = object<AdminActionV1>({
   requested_at: timestamp,
 });
 
-// schema.ChannelPermission
-export type ChannelPermission =
-  | 'read'
-  | 'post'
-  | 'post_net'
-  | 'whisper'
-  | 'whisper_agent'
-  | 'attach';
-
-export const channelPermission = vocab<ChannelPermission>({
-  read: true,
-  post: true,
-  post_net: true,
-  whisper: true,
-  whisper_agent: true,
-  attach: true,
-});
-
-// schema.ChannelGrant
-export interface ChannelGrant {
-  channel_id: number;
-  permissions: ChannelPermission[];
-}
-
-export const channelGrant = object<ChannelGrant>({
-  channel_id: int,
-  permissions: array(channelPermission),
-});
-
-// schema.Capability
-export type Capability =
-  | 'messages.read'
-  | 'messages.post'
-  | 'approvals.request'
-  | 'approvals.await'
-  | 'approvals.check'
-  | 'sessions.manage'
-  | 'runs.manage'
-  | 'admin.act'
-  | 'files.upload'
-  | 'channels.create_owned'
-  | 'channels.join_public'
-  | 'directory.read';
-
-export const capability = vocab<Capability>({
-  'messages.read': true,
-  'messages.post': true,
-  'approvals.request': true,
-  'approvals.await': true,
-  'approvals.check': true,
-  'sessions.manage': true,
-  'runs.manage': true,
-  'admin.act': true,
-  'files.upload': true,
-  'channels.create_owned': true,
-  'channels.join_public': true,
-  'directory.read': true,
-});
-
 // schema.RateLimit
 export interface RateLimit {
   capability: Capability;
@@ -6945,37 +7021,6 @@ export const putAgentManifestRequestV1 = object<PutAgentManifestRequestV1>({
   rate_limits: optional(array(rateLimit)),
   permissions: optional(array(permission)),
   admin: optional(agentAdminV1),
-});
-
-// schema.SuspendedGrantReason: closed on the server and client-tolerant, so a value this
-// bundle does not know is kept and shown by its name; KnownSuspendedGrantReason is the known ones.
-export type KnownSuspendedGrantReason =
-  | 'sponsor_lacks_permission'
-  | 'sponsor_not_member'
-  | 'sponsor_membership_by_operator_standing';
-export type SuspendedGrantReason = KnownSuspendedGrantReason | (string & {});
-
-export const suspendedGrantReason = tolerant<KnownSuspendedGrantReason>({
-  sponsor_lacks_permission: true,
-  sponsor_not_member: true,
-  sponsor_membership_by_operator_standing: true,
-});
-
-// schema.SuspendedGrantV1
-export interface SuspendedGrantV1 {
-  capability?: Capability;
-  channel_id?: number;
-  channel_permission?: ChannelPermission;
-  permission?: Permission;
-  reason: SuspendedGrantReason;
-}
-
-export const suspendedGrantV1 = object<SuspendedGrantV1>({
-  capability: optional(capability),
-  channel_id: optional(int),
-  channel_permission: optional(channelPermission),
-  permission: optional(permission),
-  reason: suspendedGrantReason,
 });
 
 // schema.GetAgentManifestResponseV1

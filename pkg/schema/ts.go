@@ -666,6 +666,11 @@ var TSTypes = []TSType{
 	// §6.1): the entry read's answer, the previewed member's standing and
 	// effective permissions, which the page feeds to the same controls it
 	// keys on whoami. The other preview reads answer existing shapes.
+	// The agent block of an agent target's answer (issue #3252,
+	// permissions-v2 03 §5.6, D-B7-5).
+	{Value: PreviewAgentBrakesV1{}},
+	{Value: PreviewSponsorV1{}},
+	{Value: PreviewAgentV1{}},
 	{Value: PreviewResponseV1{}, Family: "preview-response-v1"},
 	// What an operator issued to others, on disable and on the owner's
 	// revoke-all of it (issue #1024, ADR-014 O13); the demotion answer is

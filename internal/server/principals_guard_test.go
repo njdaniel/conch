@@ -153,6 +153,10 @@ var principalReads = []principalRead{
 	// #1150: the last-member count, never served to anyone.
 	{"store/channels_self.go", "Store.LeaveChannel", 1, readOwnOrInternal},
 	{"store/community.go", "isMemberTx", 1, readOwnOrInternal},
+	// #3252: whether an id may be previewed, a person or an enabled agent;
+	// reached only by the preview step, after the caller holds
+	// manage_members and manage_channels.
+	{"store/preview.go", "Store.IsPreviewTarget", 1, readOperatorOrMaker},
 	{"store/community.go", "migrateToCommunity", 1, readOwnOrInternal},
 	{"store/credentials.go", "Store.ListCredentials", 1, readOwnOrInternal},
 	{"store/credentials.go", "Store.ListLiveCredentials", 1, readOwnOrInternal},

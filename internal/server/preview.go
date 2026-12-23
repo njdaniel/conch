@@ -178,7 +178,9 @@ func (s *Server) previewTarget(w http.ResponseWriter, r *http.Request, next http
 		fail(err, "find target")
 		return
 	}
-	member, err := s.store.IsCommunityMember(ctx, id)
+	// A member of the community, or an enabled agent that is not hidden
+	// (issue #3252).
+	member, err := s.store.IsPreviewTarget(ctx, id)
 	if err != nil {
 		fail(err, "member check")
 		return
@@ -197,6 +199,16 @@ func (s *Server) previewTarget(w http.ResponseWriter, r *http.Request, next http
 		writeError(w, http.StatusBadRequest, "invalid_request", "cannot preview yourself")
 		return
 	}
+	// An AI administrator is previewed by an owner only (issue #3252).
+	refused, err := s.previewAgentOwnerOnly(ctx, caller, target)
+	if err != nil {
+		fail(err, "AI administrator check")
+		return
+	}
+	if refused {
+		s.denyForbiddenAudited(w, r, caller.ID, "forbidden", previewAIAdminRefusal, "", as)
+		return
+	}
 
 	// 4. The swap. The credential in the context stays the administrator's.
 	ctx = withPreview(withCaller(ctx, target), previewContext{Actor: caller, Target: target})
@@ -213,6 +225,10 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := pv.Target
+	if target.Kind == store.PrincipalAgent {
+		s.handlePreviewAgent(w, r, pv)
+		return
+	}
 	perms, revision, err := s.store.EffectivePermissions(ctx, target.ID)
 	if err != nil {
 		slog.ErrorContext(ctx, "preview: read permissions failed", "principal", pv.Actor.ID, "error", err)
