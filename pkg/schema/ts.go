@@ -673,6 +673,18 @@ var TSTypes = []TSType{
 	{Value: AuditEventV1{}, Family: "audit-event-v1", Schema: AuditEventSchemaV1},
 	{Value: PermissionAuditActivityV1{}},
 	{Value: PermissionAuditPageV1{}, Family: "permission-audit-page-v1"},
+	// Dry runs of permission writes (Permissions V2 B7a, issue #3250): the
+	// consequences, the dry run of PUT /v1/permissions and of the two brake
+	// routes.
+	{Value: PermissionPersonV1{}},
+	{Value: PermissionPeopleV1{}},
+	{Value: PermissionLinksConsequenceV1{}},
+	{Value: PermissionGrantsConsequenceV1{}},
+	{Value: PermissionProfileChangeV1{}},
+	{Value: PermissionLimitConsequenceV1{}},
+	{Value: PermissionConsequencesV1{}},
+	{Value: PermissionsDryRunResponseV1{}, Family: "permissions-dry-run-response-v1"},
+	{Value: PrincipalBrakeDryRunResponseV1{}, Family: "principal-brake-dry-run-response-v1"},
 
 	// Preview as member (issue #1007, docs/design/permission-preview.md
 	// §6.1): the entry read's answer, the previewed member's standing and

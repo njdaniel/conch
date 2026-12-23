@@ -57,6 +57,9 @@ type adminOpts struct {
 	join joinOpts
 	// permissions holds the flags of `permissions set` (issue #1022).
 	permissions permissionsOpts
+	// dryRun sends a permission write as a dry run (Permissions V2 B7a,
+	// issue #3250): `permissions set|preset|profile|limits` and the brakes.
+	dryRun bool
 	// community holds the flags of `channel settings` (issue #994), in
 	// admin_community.go.
 	community communityOpts
@@ -239,14 +242,16 @@ var adminCommands = []adminCommand{
 	// What a principal issued to others (issue #1463).
 	{group: "principal", verb: "revoke-issued", args: []string{"id"}, idAt: 1, flags: "[--yes] ",
 		bind: bindIssuedYes, run: adminPrincipalRevokeIssued},
-	{group: "principal", verb: "invite-permission", args: []string{"id", "on|off"}, idAt: 1, run: adminPrincipalInvitePermission},
+	{group: "principal", verb: "invite-permission", args: []string{"id", "on|off"}, idAt: 1, flags: "[--dry-run] ",
+		bind: bindDryRun, run: adminPrincipalInvitePermission},
 	{group: "principal", verb: "disable-invitees", args: []string{"id"}, idAt: 1, flags: "[--all] [--yes] ",
 		bind: bindDisableInvitees, run: adminPrincipalDisableInvitees},
 	// A one-time link back into a member's account (issue #493), in
 	// admin_invite.go.
 	{group: "principal", verb: "sign-in-link", args: []string{"id"}, idAt: 1, flags: "[--purpose sign_in|reset|enrollment] [--expires <duration|RFC3339>] ",
 		bind: bindSignInLink, run: adminPrincipalSignInLink},
-	{group: "principal", verb: "voice", args: []string{"id", "on|off"}, idAt: 1, run: adminPrincipalVoice},
+	{group: "principal", verb: "voice", args: []string{"id", "on|off"}, idAt: 1, flags: "[--dry-run] ",
+		bind: bindDryRun, run: adminPrincipalVoice},
 	// Closing one that leaked, by the link's id (the id `principal
 	// sign-in-link` prints), without disabling its person.
 	{group: "sign-in-link", verb: "close", args: []string{"id"}, idAt: 1, run: adminSignInLinkClose},
@@ -260,15 +265,16 @@ var adminCommands = []adminCommand{
 	{group: "guest", verb: "permit", args: []string{"id"}, idAt: 1, flags: "[--expires <duration|RFC3339>] ", bind: bindGuestPermit, run: adminGuestPermit},
 	// The permissions document (ADR-014, issue #1022), in admin_permissions.go.
 	{group: "permissions", verb: "show", run: adminPermissionsShow},
-	{group: "permissions", verb: "set", args: []string{"permission"}, flags: "[--members on|off] [--operators on|off] ",
+	{group: "permissions", verb: "set", args: []string{"permission"}, flags: "[--members on|off] [--operators on|off] [--dry-run] ",
 		bind: bindPermissionsSet, run: adminPermissionsSet},
-	{group: "permissions", verb: "preset", args: []string{"personal|group"}, flags: "[--yes] ",
-		bind: bindYes, run: adminPermissionsPreset},
+	{group: "permissions", verb: "preset", args: []string{"personal|group"}, flags: "[--yes] [--dry-run] ",
+		bind: bindYesDryRun, run: adminPermissionsPreset},
 	// Member profiles (Permissions V2 B6, issue #3159).
-	{group: "permissions", verb: "profile", args: []string{"private|community|workplace"}, flags: "[--yes] ",
-		bind: bindYes, run: adminPermissionsProfile},
+	{group: "permissions", verb: "profile", args: []string{"private|community|workplace"}, flags: "[--yes] [--dry-run] ",
+		bind: bindYesDryRun, run: adminPermissionsProfile},
 	// The limits block (Permissions V2 B6, issue #3156).
-	{group: "permissions", verb: "limits", args: []string{"set|clear", "limit", "n"}, optionalArgs: 1, run: adminPermissionsLimits},
+	{group: "permissions", verb: "limits", args: []string{"set|clear", "limit", "n"}, optionalArgs: 1, flags: "[--dry-run] ",
+		bind: bindDryRun, run: adminPermissionsLimits},
 	// The owner's one-time setup choice (Permissions V2 B1b, issue #2675).
 	{group: "permissions", verb: "setup", args: []string{"open|restricted"}, flags: "[--yes] ",
 		bind: bindYes, run: adminPermissionsSetup, help: permissionsSetupHelp()},

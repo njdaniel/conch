@@ -6169,6 +6169,139 @@ export const permissionAuditPageV1 = object<PermissionAuditPageV1>({
   activity: optional(permissionAuditActivityV1),
 });
 
+// schema.PermissionPersonV1
+export interface PermissionPersonV1 {
+  id: number;
+  name: string;
+}
+
+export const permissionPersonV1 = object<PermissionPersonV1>({
+  id: int,
+  name: str,
+});
+
+// schema.PermissionPeopleV1
+export interface PermissionPeopleV1 {
+  count: number;
+  named: PermissionPersonV1[];
+  others: number;
+}
+
+export const permissionPeopleV1 = object<PermissionPeopleV1>({
+  count: int,
+  named: array(permissionPersonV1),
+  others: int,
+});
+
+// schema.PermissionLinksConsequenceV1
+export interface PermissionLinksConsequenceV1 {
+  links: number;
+  makers: PermissionPeopleV1;
+}
+
+export const permissionLinksConsequenceV1 = object<PermissionLinksConsequenceV1>({
+  links: int,
+  makers: permissionPeopleV1,
+});
+
+// schema.PermissionGrantsConsequenceV1
+export interface PermissionGrantsConsequenceV1 {
+  grants: number;
+  agents: PermissionPeopleV1;
+}
+
+export const permissionGrantsConsequenceV1 = object<PermissionGrantsConsequenceV1>({
+  grants: int,
+  agents: permissionPeopleV1,
+});
+
+// schema.PermissionProfileChangeV1
+export interface PermissionProfileChangeV1 {
+  from?: MemberProfile;
+  to?: MemberProfile;
+}
+
+export const permissionProfileChangeV1 = object<PermissionProfileChangeV1>({
+  from: optional(memberProfile),
+  to: optional(memberProfile),
+});
+
+// schema.PermissionLimitConsequenceV1
+export interface PermissionLimitConsequenceV1 {
+  limit: PermissionLimit;
+  old?: number;
+  new?: number;
+}
+
+export const permissionLimitConsequenceV1 = object<PermissionLimitConsequenceV1>({
+  limit: permissionLimit,
+  old: optional(int),
+  new: optional(int),
+});
+
+// schema.PermissionConsequencesV1
+export interface PermissionConsequencesV1 {
+  member_links_suspended: PermissionLinksConsequenceV1;
+  sign_in_links_suspended: PermissionLinksConsequenceV1;
+  lose_voice: PermissionPeopleV1;
+  lose_share: PermissionPeopleV1;
+  lose_camera: PermissionPeopleV1;
+  voice_sessions_ended: PermissionPeopleV1;
+  shares_ended: PermissionPeopleV1;
+  cameras_ended: PermissionPeopleV1;
+  directory_narrowed: PermissionPeopleV1;
+  agent_grants_suspended: PermissionGrantsConsequenceV1;
+  profile?: PermissionProfileChangeV1;
+  limits: PermissionLimitConsequenceV1[];
+}
+
+export const permissionConsequencesV1 = object<PermissionConsequencesV1>({
+  member_links_suspended: permissionLinksConsequenceV1,
+  sign_in_links_suspended: permissionLinksConsequenceV1,
+  lose_voice: permissionPeopleV1,
+  lose_share: permissionPeopleV1,
+  lose_camera: permissionPeopleV1,
+  voice_sessions_ended: permissionPeopleV1,
+  shares_ended: permissionPeopleV1,
+  cameras_ended: permissionPeopleV1,
+  directory_narrowed: permissionPeopleV1,
+  agent_grants_suspended: permissionGrantsConsequenceV1,
+  profile: optional(permissionProfileChangeV1),
+  limits: array(permissionLimitConsequenceV1),
+});
+
+// schema.PermissionsDryRunResponseV1
+export interface PermissionsDryRunResponseV1 {
+  dry_run: boolean;
+  document: PermissionsResponseV1;
+  consequences: PermissionConsequencesV1;
+}
+
+export const permissionsDryRunResponseV1 = object<PermissionsDryRunResponseV1>({
+  dry_run: bool,
+  document: permissionsResponseV1,
+  consequences: permissionConsequencesV1,
+});
+
+// schema.PrincipalBrakeDryRunResponseV1
+export interface PrincipalBrakeDryRunResponseV1 {
+  dry_run: boolean;
+  principal_id: number;
+  voice_allowed?: boolean;
+  may_invite?: boolean;
+  changed: boolean;
+  consequences: PermissionConsequencesV1;
+}
+
+export const principalBrakeDryRunResponseV1 = object<PrincipalBrakeDryRunResponseV1>({
+  dry_run: bool,
+  principal_id: int,
+  voice_allowed: optional(bool),
+  may_invite: optional(bool),
+  changed: bool,
+  consequences: permissionConsequencesV1,
+});
+
 // schema.PreviewSimulation
 export type PreviewSimulation = 'role';
 
