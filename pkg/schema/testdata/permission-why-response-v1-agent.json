@@ -1,0 +1,28 @@
+{
+  "allowed": false,
+  "action": "read",
+  "principal": 9,
+  "channel": 3,
+  "chain": [
+    {
+      "kind": "channel_membership",
+      "holds": true,
+      "detail": "is a member of this channel"
+    },
+    {
+      "kind": "sponsor_ceiling",
+      "holds": true,
+      "detail": "the agent's sponsor may sponsor it now"
+    },
+    {
+      "kind": "manifest_grant",
+      "holds": true,
+      "detail": "the agent's manifest grants messages.read with read in this channel"
+    },
+    {
+      "kind": "suspended_grant",
+      "holds": false,
+      "detail": "the sponsor's ceiling suspends this grant: the sponsor is not a member of this channel"
+    }
+  ]
+}

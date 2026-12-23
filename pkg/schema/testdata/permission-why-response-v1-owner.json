@@ -1,0 +1,12 @@
+{
+  "allowed": true,
+  "action": "change_server_settings",
+  "principal": 1,
+  "chain": [
+    {
+      "kind": "owner",
+      "holds": true,
+      "detail": "an owner holds every permission, and no brake applies to an owner"
+    }
+  ]
+}

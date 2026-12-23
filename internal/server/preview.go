@@ -144,9 +144,35 @@ func (s *Server) previewTarget(w http.ResponseWriter, r *http.Request, next http
 	ctx := r.Context()
 	caller, _ := callerFrom(ctx)
 	id, _ := ctx.Value(previewIDKey{}).(int64)
-	as := fmt.Sprintf("preview_as=%d", id)
-	fail := func(err error, what string) {
-		slog.ErrorContext(ctx, "preview: "+what+" failed", "principal", caller.ID, "error", err)
+	target, ok := s.lookAtTarget(w, r, caller, id, fmt.Sprintf("preview_as=%d", id), "preview", previewAIAdminRefusal)
+	if !ok {
+		return
+	}
+	if target.ID == caller.ID {
+		writeError(w, http.StatusBadRequest, "invalid_request", "cannot preview yourself")
+		return
+	}
+
+	// 4. The swap. The credential in the context stays the administrator's.
+	ctx = withPreview(withCaller(ctx, target), previewContext{Actor: caller, Target: target})
+	next.ServeHTTP(w, r.WithContext(ctx))
+}
+
+// lookAtTarget is the one rule of who may look at whom (design §4.2 steps 2
+// and 3), shared by the preview step and who-can-and-why (issue #3251), for
+// a caller that is a human and not a guest: the caller holds manage_members
+// and manage_channels, re-read now, and the first one missing in catalog
+// order is the one named; an owner target is refused to a caller that is
+// not an owner; a target that is unknown, or is neither a member of the
+// community nor an enabled agent that is not hidden (IsPreviewTarget), is
+// the uniform 404; and an AI administrator is refused to a caller that is
+// not an owner (issue #3252), with aiAdminRefusal. as is the audit detail
+// of a refusal. It writes the response and returns false when the request
+// may not go on.
+func (s *Server) lookAtTarget(w http.ResponseWriter, r *http.Request, caller store.Principal, id int64, as, what, aiAdminRefusal string) (store.Principal, bool) {
+	ctx := r.Context()
+	fail := func(err error, step string) {
+		slog.ErrorContext(ctx, what+": "+step+" failed", "principal", caller.ID, "error", err)
 		writeInternalError(w)
 	}
 
@@ -156,7 +182,7 @@ func (s *Server) previewTarget(w http.ResponseWriter, r *http.Request, next http
 		allowed, err := s.can(ctx, caller, perm)
 		if err != nil {
 			fail(err, "permission check")
-			return
+			return store.Principal{}, false
 		}
 		if allowed {
 			continue
@@ -164,10 +190,10 @@ func (s *Server) previewTarget(w http.ResponseWriter, r *http.Request, next http
 		if named := refusedPermission(caller, perm); named != "" {
 			s.denyForbiddenAudited(w, r, caller.ID, schema.ErrorCodePermissionDenied,
 				fmt.Sprintf("this needs the %s permission, which you do not hold on this server", named), named, as)
-			return
+			return store.Principal{}, false
 		}
 		s.denyForbiddenAudited(w, r, caller.ID, "forbidden", "operator role required", "", as)
-		return
+		return store.Principal{}, false
 	}
 
 	// 3. The target. Both reads run whatever the first answer is, so an
@@ -176,43 +202,36 @@ func (s *Server) previewTarget(w http.ResponseWriter, r *http.Request, next http
 	found := err == nil
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		fail(err, "find target")
-		return
+		return store.Principal{}, false
 	}
 	// A member of the community, or an enabled agent that is not hidden
 	// (issue #3252).
 	member, err := s.store.IsPreviewTarget(ctx, id)
 	if err != nil {
 		fail(err, "member check")
-		return
+		return store.Principal{}, false
 	}
 	// Owner protection comes before the member test, so an owner id gets
 	// the honest 403 rather than a 404 that could be probed.
 	if found && target.IsOwner() && !caller.IsOwner() {
 		s.denyForbiddenAudited(w, r, caller.ID, "forbidden", "only an owner may act on an owner", "", as)
-		return
+		return store.Principal{}, false
 	}
 	if !found || !member {
 		writeError(w, http.StatusNotFound, "principal_not_found", "principal not found")
-		return
+		return store.Principal{}, false
 	}
-	if target.ID == caller.ID {
-		writeError(w, http.StatusBadRequest, "invalid_request", "cannot preview yourself")
-		return
-	}
-	// An AI administrator is previewed by an owner only (issue #3252).
+	// An AI administrator is looked at by an owner only (issue #3252).
 	refused, err := s.previewAgentOwnerOnly(ctx, caller, target)
 	if err != nil {
 		fail(err, "AI administrator check")
-		return
+		return store.Principal{}, false
 	}
 	if refused {
-		s.denyForbiddenAudited(w, r, caller.ID, "forbidden", previewAIAdminRefusal, "", as)
-		return
+		s.denyForbiddenAudited(w, r, caller.ID, "forbidden", aiAdminRefusal, "", as)
+		return store.Principal{}, false
 	}
-
-	// 4. The swap. The credential in the context stays the administrator's.
-	ctx = withPreview(withCaller(ctx, target), previewContext{Actor: caller, Target: target})
-	next.ServeHTTP(w, r.WithContext(ctx))
+	return target, true
 }
 
 // handlePreview serves GET /v1/preview: the target's standing and effective

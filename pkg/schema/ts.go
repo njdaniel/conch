@@ -667,6 +667,10 @@ var TSTypes = []TSType{
 	// the answer is PermissionsResponseV1, whose setup_choice says whether
 	// to ask.
 	{Value: PermissionsSetupRequestV1{}, Family: "permissions-setup-request-v1"},
+	// Who can, and why (Permissions V2 B7a-2, issue #3251): whether a
+	// person or an agent may do one action now, and the chain behind it.
+	{Value: PermissionWhyLinkV1{}},
+	{Value: PermissionWhyResponseV1{}, Family: "permission-why-response-v1"},
 	// The permission audit view (Permissions V2 B7a-4, issue #3253): one
 	// page of the audit trail narrowed to a category, newest first, with the
 	// activity counts; its rows are the export's own.
@@ -1031,6 +1035,10 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	// Member profiles (member_profile.go, Permissions V2 B6): a later
 	// profile, which the page shows by name.
 	"MemberProfile": TSTolerant,
+	// Who can, and why (permission_why.go, Permissions V2 B7a-2): a later
+	// action or link kind, which the page shows by name.
+	"PermissionWhyAction":   TSTolerant,
+	"PermissionWhyLinkKind": TSTolerant,
 	// The permission audit view (audit_permissions.go, Permissions V2
 	// B7a-4): a later category (temporary_rooms filling, a later phase's
 	// own), which the page lists by name.
