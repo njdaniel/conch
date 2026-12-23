@@ -17,6 +17,7 @@ var Vocabularies = map[string][]string{
 		AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested, AccountNoticeKindPasswordResetWithRecoveryCode,
 		AccountNoticeKindAgentPausedSponsorLost, AccountNoticeKindAgentGrantsOverCeiling, AccountNoticeKindAgentSponsorReassigned,
 		AccountNoticeKindTwoFactorRemoved, AccountNoticeKindTwoFactorEnrolled, AccountNoticeKindOperatorJoinedByStanding,
+		AccountNoticeKindOperatorGrantedManagesByStanding,
 	),
 	"ActivityKind": values(
 		ActivityKindRunStarted, ActivityKindCommandStarted, ActivityKindCommandFinished,
