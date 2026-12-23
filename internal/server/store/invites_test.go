@@ -62,6 +62,15 @@ func newInviteFixtureAt(t *testing.T, path string) *inviteFixture {
 		}
 		*c.dst = ch
 	}
+	// general and lobby are public, private is private: a legacy invite
+	// from a member who manages no channel lands its joiner only in public
+	// channels the member is in (issue #3213, legacyLandingTx).
+	for _, ch := range []*Channel{&f.general, &f.lobby} {
+		if _, err := s.db.ExecContext(ctx, "UPDATE channels SET visibility = 'public' WHERE id = ?", ch.ID); err != nil {
+			t.Fatal(err)
+		}
+		ch.Visibility = schema.ChannelPublic
+	}
 	for _, m := range []struct {
 		ch Channel
 		p  Principal
@@ -1111,6 +1120,11 @@ func TestInvitesMigrationFromSchema23(t *testing.T) {
 				t.Errorf("PrincipalByID = %+v, %v", ada, err)
 			}
 			// Link-making is on for an existing member since migration 40.
+			// general is made public first: a member who manages no channel
+			// invites into a public one only (issue #3213).
+			if _, err := s.db.ExecContext(ctx, "UPDATE channels SET visibility = 'public' WHERE id = 1"); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := s.CreateInvite(ctx, "system", 2, personal("general"), InviteOptions{}, time.Now()); err != nil {
 				t.Errorf("an existing member could not make an invite: %v", err)
 			}
