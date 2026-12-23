@@ -321,12 +321,14 @@ func (o channelsOutput) list(resp schema.ChannelDirectoryResponseV1, all bool) e
 	return nil
 }
 
-// members prints `<id> <kind> <role|-> <manages|-> <via|-> <name>` per
-// member in the server's order, principal id ascending. role and via are
+// members prints `<id> <kind> <role|-> <manages|-> <via|-> <creator|-> <name>`
+// per member in the server's order, principal id ascending. role and via are
 // what the server shows the caller: an operator or a manager of the channel
 // sees each person's role and how every membership was made (issue #3147);
-// anyone else sees - for both. The name is last because it may contain
-// spaces.
+// anyone else sees - for both. creator is "creator-approver" for the person
+// who made the channel and still decides its approvals ("approver since they
+// created it", issue #3257), shown to the same viewers; - otherwise. The name
+// is last because it may contain spaces.
 func (o channelsOutput) members(resp schema.ListChannelMembersResponseV1) error {
 	if o.asJSON {
 		if resp.Members == nil {
@@ -336,9 +338,10 @@ func (o channelsOutput) members(resp schema.ListChannelMembersResponseV1) error 
 	}
 	for _, m := range resp.Members {
 		manages := m.Manages != nil && *m.Manages
-		if err := o.say("%d %s %s %s %s %s\n", m.PrincipalID, dashIfEmpty(safeLine(string(m.Kind))),
+		creator := m.Creator && m.CanDecide != nil && *m.CanDecide
+		if err := o.say("%d %s %s %s %s %s %s\n", m.PrincipalID, dashIfEmpty(safeLine(string(m.Kind))),
 			dashIfEmpty(safeLine(string(m.Role))), either(manages, "manages", "-"),
-			dashIfEmpty(safeLine(string(m.Via))), safeLine(m.Name)); err != nil {
+			dashIfEmpty(safeLine(string(m.Via))), either(creator, "creator-approver", "-"), safeLine(m.Name)); err != nil {
 			return err
 		}
 	}
