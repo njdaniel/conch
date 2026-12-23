@@ -91,9 +91,10 @@ func TestEveryApprovalLinkIsAGate(t *testing.T) {
 				t.Errorf("uncovered approval links = %v, want %v", got, tc.want)
 			}
 			if tc.ddl == nil {
-				// Today's schema has exactly the four known links.
+				// Today's schema has exactly the five known links.
 				wantLinks := []approvalLink{
 					{Table: "admin_actions", Column: "approval_id"},
+					{Table: "agent_scope_requests", Column: "approval_id"},
 					{Table: "approval_decisions", Column: "approval_id"},
 					{Table: "approval_resolutions", Column: "approval_id"},
 					{Table: "member_link_requests", Column: "approval_id"},
@@ -118,6 +119,60 @@ func TestEveryApprovalLinkIsAGate(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestAgentScopeRequestGateRegistered (issue #3151): agent_scope_requests is
+// a registered gate, so the structural scan and the startup check pass with
+// it, and both fail, naming it, when the registry leaves it out.
+func TestAgentScopeRequestGateRegistered(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	links, err := approvalLinksTx(ctx, s.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	without := slices.DeleteFunc(slices.Clone(approvalGates), func(g approvalGate) bool { return g.table == "agent_scope_requests" })
+	if len(without) != len(approvalGates)-1 {
+		t.Fatalf("agent_scope_requests is not in the registry: %v", ApprovalGateTables())
+	}
+	for _, tt := range []struct {
+		name    string
+		gates   []approvalGate
+		wantErr bool
+	}{
+		{"registered", approvalGates, false},
+		{"left out of the registry", without, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for _, l := range uncoveredApprovalLinks(links, tt.gates) {
+				got = append(got, l.String())
+			}
+			want := []string(nil)
+			if tt.wantErr {
+				want = []string{"agent_scope_requests.approval_id"}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("uncovered = %v, want %v", got, want)
+			}
+			err := checkApprovalGateCoverage(ctx, s.db, tt.gates)
+			if (err != nil) != tt.wantErr || (err != nil && !strings.Contains(err.Error(), "agent_scope_requests.approval_id")) {
+				t.Errorf("startup check = %v, want error %v naming the table", err, tt.wantErr)
+			}
+		})
+	}
+	// The gate resolves to manage_members, and it names parties.
+	for _, g := range approvalGates {
+		if g.table != "agent_scope_requests" {
+			continue
+		}
+		if perm, err := g.permission(ctx, s, s.db, 1); err != nil || perm != schema.PermManageMembers {
+			t.Errorf("permission = %q, %v; want manage_members", perm, err)
+		}
+		if g.parties == nil {
+			t.Error("the gate names no parties: its sponsor clause would not run")
+		}
 	}
 }
 

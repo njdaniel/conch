@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -160,6 +161,9 @@ type ApprovalParams struct {
 	// makes this a member link request's approval: see
 	// MemberLinkRequestParams.
 	MemberLinkRequest *MemberLinkRequestParams
+	// AgentScopeRequest, set only by the manifest route (issue #3151),
+	// makes this a held widening's approval: see AgentScopeRequestParams.
+	AgentScopeRequest *AgentScopeRequestParams
 }
 
 // execer is the subset of *sql.Conn / *sql.DB used inside a transaction body.
@@ -294,7 +298,24 @@ func (s *Store) CreateApproval(ctx context.Context, p ApprovalParams) (Approval,
 
 	err = s.withImmediateTx(ctx, func(tx execer) error {
 		var linkFacts MemberLinkRequestFacts
-		if p.MemberLinkRequest != nil {
+		var scopeRow agentScopeRequestRow
+		if p.AgentScopeRequest != nil {
+			// A held widening's approval is the server's, composed from what
+			// this transaction reads, like a member link request's, and is
+			// raised in the agent-scope approval channel, which the writer
+			// need not be in: only the archived guard applies
+			// (checkAgentScopeRequestTx), with every rule of the write.
+			if p.Payload != nil || p.AdminAction != nil || p.MemberLinkRequest != nil || p.AgentScopeRequest.Compose == nil {
+				return ErrAdminPayloadReserved
+			}
+			row, err := checkAgentScopeRequestTx(ctx, tx, &p)
+			if err != nil {
+				return err
+			}
+			scopeRow = row
+			a.Title, a.Body = p.AgentScopeRequest.Compose(row.facts)
+			p.Title, p.Body = a.Title, a.Body
+		} else if p.MemberLinkRequest != nil {
 			// A request's approval is the server's, composed from what this
 			// transaction reads, and carries no payload; it is raised in the
 			// link-request channel, which the requester need not be in, so
@@ -369,6 +390,11 @@ func (s *Store) CreateApproval(ctx context.Context, p ApprovalParams) (Approval,
 		// link_requested follows approval_created in the trail.
 		if p.MemberLinkRequest != nil {
 			return insertMemberLinkRequestTx(ctx, tx, id, &p, linkFacts, now)
+		}
+		// Likewise the held widening's gate row (issue #3151):
+		// agent_scope_requested follows approval_created.
+		if p.AgentScopeRequest != nil {
+			return insertAgentScopeRequestTx(ctx, tx, id, &p, scopeRow, now)
 		}
 		return nil
 	})
@@ -637,6 +663,10 @@ func (s *Store) castDecision(ctx context.Context, approvalID, principalID int64,
 //     explicit issuer other than the holder counts as act-as, so
 //     credentials that predate provenance (migration 52 marked them "not
 //     self-made" without an issuer) keep working.
+//   - for a gate whose rows name parties (agent scope requests, issue
+//     #3151): none of them decides unless an owner, and a credential one of
+//     them issued decides nothing unless that issuer is an owner
+//     (approvalPartiesTx).
 //   - An ordinary approval, which grants nothing its requester could not
 //     do, keeps today's rule: any member with the decide right, the
 //     requester included, with any of their credentials (operators issue
@@ -664,6 +694,12 @@ func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approv
 			return keptProof{}, fmt.Errorf("store: decide approval %d: %w", a.ID, ErrNoDecidingCredential)
 		}
 	}
+	var parties []int64
+	if gated {
+		if parties, err = s.approvalPartiesTx(ctx, tx, a.ID); err != nil {
+			return keptProof{}, err
+		}
+	}
 	if gated {
 		if hasCred {
 			issuer, foreign, err := credentialIssuerTx(ctx, tx, cred.id, principalID)
@@ -684,6 +720,33 @@ func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approv
 				if !ok {
 					return keptProof{}, fmt.Errorf("store: decide approval %d with a credential principal %d made without %s: %w", a.ID, issuer, perm, ErrActAsDecision)
 				}
+				// For a gate with parties (agent scope requests, issue
+				// #3151; ADR-010 amendment item 4), "its issuer could
+				// decide" means the issuer passes clause (c) too: a
+				// credential a requester or the sponsor issued decides
+				// nothing, unless that issuer is an owner.
+				if slices.Contains(parties, issuer) {
+					owner, err := principalIsOwnerTx(ctx, tx, issuer)
+					if err != nil {
+						return keptProof{}, err
+					}
+					if !owner {
+						return keptProof{}, fmt.Errorf("store: decide approval %d with a credential a party to it made: %w", a.ID, ErrActAsDecision)
+					}
+				}
+			}
+		}
+		// Clause (c): the requester, and for a gate with parties each of
+		// them (the writer, the issuer of the writer's credential, and the
+		// agent's sponsor), may not decide unless an owner. Being the
+		// sponsor gives no standing (ADR-010 amendment item 1).
+		if slices.Contains(parties, principalID) && a.RequesterID != principalID {
+			owner, err := principalIsOwnerTx(ctx, tx, principalID)
+			if err != nil {
+				return keptProof{}, err
+			}
+			if !owner {
+				return keptProof{}, fmt.Errorf("store: decide approval %d as a party to it: %w", a.ID, ErrSelfDecision)
 			}
 		}
 		if a.RequesterID == principalID {

@@ -288,6 +288,12 @@ var botRouteDispositions = map[string]botDisposition{
 	"POST /v2/invites/redeem":                                            botRefuse,
 	"POST /v2/invites/requests":                                          botRefuse,
 	"POST /v2/invites/requests/{id}/claim":                               botRefuse,
+	// Agent scope re-approval (issue #3151) is refused to every agent by
+	// the table; a bot is no exception.
+	"GET /v1/agents/settings":                                            botRefuse,
+	"PUT /v1/agents/settings":                                            botRefuse,
+	"GET /v1/agents/scope-requests":                                      botRefuse,
+	"POST /v1/agents/scope-requests/{id}/apply":                          botRefuse,
 	"PUT /v1/blocks/{principal_id}":                                      botRefuse,
 	"PUT /v1/channels/{channel}/bans/{principal_id}":                     botRefuse,
 	"PUT /v1/channels/{channel}/bot-policy":                              botRefuse,
@@ -454,6 +460,7 @@ var botGateInputRoutes = map[string]botGateInput{
 	"DELETE /v2/channels/{channel}/messages/{message_id}":     botInputWithBots,
 	"DELETE /v2/channels/{channel}/messages/{message_id}/own": botInputWithBots,
 	"PUT /v1/principals/{id}/name":                            botInputWithBots,
+	"POST /v1/agents/scope-requests/{id}/apply":               botInputAlways, // a scope request's apply writes the manifest (issue #3151)
 }
 
 // botGateInputStep runs next inside the bot gate generation: counted in

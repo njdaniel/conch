@@ -14,6 +14,13 @@ import (
 // agent to another. Both commands are clients of the public API (ADR-001):
 // the listing reads GET /v1/principals, and the move is
 // PUT /v1/principals/{id}/sponsor.
+//
+// Agent scope re-approval (B5g, issue #3151): a widening by anyone but an
+// owner is held for approval. `agents requests` lists the requests (GET
+// /v1/agents/scope-requests), `agents apply` applies an approved one once
+// (POST /v1/agents/scope-requests/{id}/apply), and `agents settings` and
+// `agents scope-channel` read and name the channel that decides them
+// (GET and PUT /v1/agents/settings).
 
 // allPrincipals reads every page of the principal list, what the listing
 // and the name lookups below need.
@@ -124,4 +131,85 @@ func principalNamed(all []schema.PrincipalAdminV1, arg string, kind schema.Princ
 		}
 	}
 	return 0, fmt.Errorf("no %s is named %q", kind, safeLine(arg))
+}
+
+// adminAgentsRequests prints each scope request: "<id> <state> agent <id>
+// <name> by <writer> approval <id>", newest first. With --json it prints the
+// list as the server answered it.
+func adminAgentsRequests(ctx context.Context, r *adminRun) error {
+	list, err := r.client.ListAgentScopeRequests(ctx)
+	if err != nil {
+		return err
+	}
+	if r.opts.asJSON {
+		return r.printJSON(list)
+	}
+	if !list.RequestsOn {
+		if err := r.say("agent scope requests are off: name a channel with conch admin agents scope-channel\n"); err != nil {
+			return err
+		}
+	}
+	for _, q := range list.Requests {
+		state := string(q.State)
+		if q.VoidReason != "" {
+			state += " (" + string(q.VoidReason) + ")"
+		}
+		if _, err := fmt.Fprintf(r.stdout, "%d %s agent %d %s by %s approval %d\n", q.ID, state, q.AgentID,
+			safeLine(q.AgentName), safeLine(q.RequestedByName), q.ApprovalID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// adminAgentsApply applies an approved scope request, once. The server
+// writes what the request stored, never anything the CLI sends.
+func adminAgentsApply(ctx context.Context, r *adminRun) error {
+	got, err := r.client.ApplyAgentScopeRequest(ctx, r.id)
+	if err != nil {
+		return err
+	}
+	if r.opts.asJSON {
+		return r.printJSON(got)
+	}
+	return r.say("applied scope request %d: agent %d %s has its new manifest\n", got.ID, got.AgentID, safeLine(got.AgentName))
+}
+
+// adminAgentsSettings prints which channel decides agent scope requests.
+func adminAgentsSettings(ctx context.Context, r *adminRun) error {
+	st, err := r.client.AgentSettings(ctx)
+	if err != nil {
+		return err
+	}
+	if r.opts.asJSON {
+		return r.printJSON(st)
+	}
+	if st.ScopeRequestChannelID == nil {
+		return r.say("agent scope requests: off (no channel named)\n")
+	}
+	return r.say("agent scope requests: decided in channel %d\n", *st.ScopeRequestChannelID)
+}
+
+// adminAgentsScopeChannel names the agent-scope approval channel by id, or
+// none ("none" or 0), which turns held widenings into refusals.
+func adminAgentsScopeChannel(ctx context.Context, r *adminRun) error {
+	var id int64
+	if arg := r.pos[0]; arg != "none" {
+		n, err := strconv.ParseInt(arg, 10, 64)
+		if err != nil || n < 0 {
+			return fmt.Errorf("cli: admin agents scope-channel: %q is not a channel id or none", safeLine(arg))
+		}
+		id = n
+	}
+	st, err := r.client.PutAgentSettings(ctx, id)
+	if err != nil {
+		return err
+	}
+	if r.opts.asJSON {
+		return r.printJSON(st)
+	}
+	if st.ScopeRequestChannelID == nil {
+		return r.say("agent scope requests are off: an operator's widening is now refused\n")
+	}
+	return r.say("agent scope requests are decided in channel %d\n", *st.ScopeRequestChannelID)
 }

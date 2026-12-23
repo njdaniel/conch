@@ -204,6 +204,11 @@ var adminCommands = []adminCommand{
 	// Agents and their sponsors (issue #3148), in admin_agents.go.
 	{group: "agents", verb: "list", run: adminAgentsList},
 	{group: "agents", verb: "sponsor", args: []string{"agent", "person"}, run: adminAgentsSponsor},
+	// Agent scope re-approval (issue #3151), in admin_agents.go.
+	{group: "agents", verb: "requests", run: adminAgentsRequests},
+	{group: "agents", verb: "apply", args: []string{"request-id"}, idAt: 1, run: adminAgentsApply},
+	{group: "agents", verb: "settings", run: adminAgentsSettings},
+	{group: "agents", verb: "scope-channel", args: []string{"channel-id|none"}, run: adminAgentsScopeChannel},
 	// AI administrators (issue #1332), in admin_ai_admin.go.
 	{group: "ai-admin", verb: "create", args: []string{"name"},
 		flags: "[--channel <name>] [--grant <perm,...>] [--require-approval <action,...>] [--ttl <duration>] [--run-window <duration>] [--quorum <n>] [--max-pending <n>] [--credential-days <n>] [--client json|claude-code] [--entry-name <entry>] ",
@@ -908,6 +913,12 @@ func adminManifestPut(ctx context.Context, r *adminRun) error {
 	}
 	if r.opts.asJSON {
 		return r.printJSON(answer)
+	}
+	// A widening held for approval (issue #3151) wrote nothing: say so, and
+	// how to apply it once it is approved.
+	if sr := answer.ScopeRequest; sr != nil {
+		return r.say("held for approval: scope request %d (approval %d) for principal %d; nothing was written yet; once approved, apply it with conch admin agents apply %d\n",
+			sr.ID, sr.ApprovalID, sr.AgentID, sr.ID)
 	}
 	// A suspended grant (issue #3150) is named, so whoever wrote it knows it
 	// does not work yet.

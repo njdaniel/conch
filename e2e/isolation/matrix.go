@@ -774,6 +774,19 @@ func coreMatrixRows() []row {
 		operator("PUT /v1/principals/{id}/sponsor", "moves A's agent's sponsor", aAgent, func(w *world, s subject) probe {
 			return put("/v1/principals/"+id(s.id)+"/sponsor", schema.PutAgentSponsorRequestV1{SponsorID: w.a.people[0].id})
 		}),
+		// Agent scope re-approval (issue #3151). The settings are an
+		// operator's (manage_members to read, change_server_settings to
+		// write); the list is the caller's own; and an apply names a request
+		// that is not the prober's, which reads as none
+		// (internal/server/agent_scope_requests_test.go has the real chain).
+		operator("GET /v1/agents/settings", "reads the agent-scope settings", nil, func(*world, subject) probe { return get("/v1/agents/settings") }),
+		operator("PUT /v1/agents/settings", "names A's channel as the agent-scope approval channel", aChannel, func(_ *world, s subject) probe {
+			ch := s.id
+			return put("/v1/agents/settings", schema.PutAgentSettingsRequestV1{ScopeRequestChannelID: &ch})
+		}),
+		own("GET /v1/agents/scope-requests", "lists her agent scope requests", func(*world, subject) probe { return get("/v1/agents/scope-requests") }),
+		{route: "POST /v1/agents/scope-requests/{id}/apply", what: "applies a scope request that is not hers", want: answer{http.StatusNotFound, schema.ErrorCodeAgentScopeRequestNotFound},
+			probe: func(*world, subject) probe { return post("/v1/agents/scope-requests/1/apply", nil) }},
 		// Bot profiles (issue #2925): written and read by a holder of
 		// manage_members; the disclosure is for whoever shares a channel
 		// with the bot, so B is told what an unknown id is told.
