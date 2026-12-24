@@ -4,7 +4,7 @@ Part of [multi-community-instances.md](../multi-community-instances.md). Added
 2026-12-23 by issue #3277 (epic #3017, phase P2), after the ADR-024 amendment of
 2026-12-23 (PR #3262). **Facts as of:** `main` at `824d1231`.
 
-**Status: design.** Nothing here is built yet. Every package, type and flag marked
+**Status: design, being built.** Part B (admission) is built by #3285; §10.3.7 records how. Every package, type and flag marked
 *(proposed)* is a contract for the P2 issues that build it: #3279 (`Server.Run`,
 `Config.Host`), #3281 (the cell host), #3283 (approvals per cell), #3284 (the
 fair-share primitive and the hash pools), #3285 (admission), #3286 (the other
@@ -445,6 +445,40 @@ refusal never names a community and carries no `Conch-Community`.
   the client resumes with replay. That can now happen to the flooding cell's own
   members. The quiet cells' delivery must stay complete (#3290 counts it per cell).
 - With `Config.Host` nil there are no tokens, and the writers are unchanged.
+
+### 10.3.7 As built (#3285)
+
+Admission is `internal/cellhost/admission.go` (the scheduler), `routeclass.go` (the
+route-class table) and `dispatch.go` (the slot, its deadlines and the `Hijack`
+release). It follows §10.3 and §10.4.2 with Q15 to Q17. Where the build departs from
+the text above, or settles what it left open:
+
+| Item | As built | Why |
+| --- | --- | --- |
+| Fan-out tokens | reached through the request's `server.Admission` (its `FanOut` method), not a `HostServices.FanOut` field | `HostServices` is one pointer every cell shares (#3279), and the tokens are per cell; the socket's context already names its cell's slot. With no admission in the context (single mode, a one-cell host, `--admission off`) no token is taken. |
+| Sockets that take a token | `/v0/ws`, `/v1/ws`, `/v2/ws` (with its replay and the bot stream), `/v1/events/ws`, `/v1/events/person/ws` | the voice sockets (`/v1/voice/ws`, `/v1/voice/occupancy/ws`) take none: their frames are few, and the voice freeze (#2641) holds their code. Their handshakes are admitted like every socket's. |
+| Token span | from the frame leaving the subscription (or the wake) to just before the connection's `Write`; under a host the v0–v2 frames are encoded into a buffer first, the same bytes `wsjson.Write` sends | so encoding counts and the network write does not |
+| Route classes | `request/bounded`; `request/unbounded`, as upload or long read; `upgrade`; `long_wait` (`/mcp` only). `TestRouteClassTable` fails on any route without a row and any row without a route | |
+| Slot deadlines (Q15a) | bounded: body 10 s, write 30 s; upload: body 2 min, write 3 min; long read: body 10 s, write 5 min; upgrade: body 10 s, write 10 s, both cleared at `Hijack`; `/mcp`: body 10 s (a large body keeps its own 2 min), write 4 min | each write deadline covers the class's own work: an upload's body, a long read's response, `await_decision`'s 60 s cap |
+| Body deadline | set only on a request that has a body, and cleared when the body is read to its end, not when the handler returns | after the body, net/http's background read would meet the deadline and cancel the request's context, however long its legitimate work; a body left unread keeps it, so net/http's discard of the rest cannot hang on a trickling client |
+| `/mcp` | unbounded: never borrows | a large body is read for up to 2 minutes |
+| A host with one cell | builds no admission at all | the pass-through of §10.1, pinned by `TestAdmissionOneCellIdentical` |
+| Arrival | the request joins its cell's FIFO and the grant of §10.4.2 runs at once | the arrival rule and the release rule are then one rule; a tier-2 borrower may borrow while another cell waits at its own cap, as tier 2 says |
+| Refusal headers | the 503 also carries the deny-all `Permissions-Policy`, as the host's 404 does | |
+| Activity | A counts slots held, waiters and releases within W; fan-out tokens count toward busy time only | |
+| Close handshake | `closeWS` gives the socket's fan-out token back before `conn.Close` | the close waits on the peer (up to about 25 s for a dead one); holding the token there would stall the cell's whole fan-out (security review of #3285) |
+
+**Known gap, for #3290 and P3.** At A = 1 the share is s = B, so one cell alone can fill
+all B slots with unbounded work (uploads, long reads), which §10.4.2 allows: only
+borrowing above s is closed to it. A cell idle for longer than W that then arrives
+finds no slot free, and is refused 503 until those holders end, up to their deadlines
+(about 5 minutes for a long read). This follows §10.4.2 as written and is not changed
+by #3285. **Proposed remedy:** cap unbounded work at about B − 1 when A = 1, so one slot
+always stays free for a newly active cell. #3290 should watch for it; P3 decides.
+
+The refusal is `schema.ErrorCodeServerBusy`: no new wire shape. `Park`'s change to
+`pollDecision` is the approval-path change of §10.3.3, with its E2E
+`TestMCPAwaitDecisionParkFullChain`.
 
 ## 10.4 C. The fair-share rule
 

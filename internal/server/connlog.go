@@ -78,6 +78,11 @@ func noteClose(ctx context.Context, reason schema.SocketCloseReason) {
 // closeWS closes conn with code and text, after recording reason for the
 // connection log. Every close of a socket goes through it.
 func closeWS(ctx context.Context, conn *websocket.Conn, reason schema.SocketCloseReason, code websocket.StatusCode, text string) {
+	// The close handshake waits on the peer (up to about 25 s for a dead
+	// one), so it never runs holding the cell's fan-out token (host.go): a
+	// dead peer must not stall its cell's other sockets. A no-op in single
+	// mode.
+	fanOutGive(ctx)
 	// A write or a read that failed because the reader had already seen the
 	// peer go is the client leaving, not a fault.
 	if reason == schema.SocketCloseError && ctx.Err() != nil {
@@ -122,8 +127,12 @@ func (s *Server) acceptSocket(w http.ResponseWriter, r *http.Request) (conn *web
 	}
 	t.credID, _ = credentialIDFrom(r.Context())
 	ctx = context.WithValue(r.Context(), socketTraceKey{}, t)
+	// Under a cell host, the socket's frames are built holding its cell's
+	// fan-out token (host.go); in single mode this changes nothing.
+	ctx = withFanOutTurn(ctx)
 	s.socketOpened(ctx, t)
 	return conn, ctx, func() {
+		fanOutGive(ctx)
 		// Logged before the count is given back, so that once the count
 		// shows the socket gone its line is written.
 		s.socketClosed(ctx, t)

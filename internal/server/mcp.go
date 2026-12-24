@@ -654,13 +654,26 @@ func (s *Server) pollDecision(ctx, waitCtx context.Context, scope *agentScope, a
 		if s.awaitPolled != nil {
 			s.awaitPolled()
 		}
-		select {
-		case <-waitCtx.Done():
-			if ctx.Err() != nil {
-				return schema.AwaitDecisionOutput{}, &schema.Error{Code: "request_cancelled", Message: "tool call cancelled"}
+		// Between polls the request holds no admission slot when a cell
+		// host admitted it (park; design 10-p2-cells.md §10.3.3). With no
+		// host, park waits directly, exactly as before.
+		timedOut := false
+		err := park(ctx, func(context.Context) error {
+			select {
+			case <-waitCtx.Done():
+				timedOut = true
+			case <-ticker.C:
 			}
+			return nil
+		})
+		if ctx.Err() != nil {
+			return schema.AwaitDecisionOutput{}, &schema.Error{Code: "request_cancelled", Message: "tool call cancelled"}
+		}
+		// Timed out, or refused a slot on the way back: either way the
+		// answer is the last state this call actually read, never one made
+		// up. The agent polls again, as after any timeout.
+		if timedOut || err != nil {
 			return schema.AwaitDecisionOutput{State: checked.State, EffectiveTimeoutMS: effectiveMS}, nil
-		case <-ticker.C:
 		}
 	}
 }
