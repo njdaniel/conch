@@ -153,6 +153,10 @@ type Participant struct {
 	Identity string  `json:"identity"`
 	State    any     `json:"state"`
 	Tracks   []Track `json:"tracks"`
+	// Name and Attributes are the participant's name and attributes as
+	// LiveKit holds them: the join token's, unless changed since.
+	Name       string            `json:"name"`
+	Attributes map[string]string `json:"attributes"`
 	// Permission is what LiveKit says the connection may do now: the join
 	// token's grant, or what conchd last set with UpdateParticipant.
 	Permission map[string]any `json:"permission"`

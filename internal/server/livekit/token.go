@@ -31,6 +31,16 @@ type JoinParams struct {
 	// Metadata is set by conchd for channel voice connections. The join
 	// grant forbids the participant from changing it.
 	Metadata string
+	// Name, when set, becomes the token's "name": the participant name
+	// LiveKit shows the room API and every other participant. Attributes,
+	// when set, become its "attributes". Either one, like Metadata, makes the
+	// grant forbid the participant from changing its own name, metadata and
+	// attributes (canUpdateOwnMetadata false; measured on 1.13.7, issue
+	// #3239). Both are for marking an agent's connection (Permissions V2 B4,
+	// docs/design/permissions-v2/03-design.md §5.2); no route sets them yet,
+	// and when both are unset the token is exactly what it was without them.
+	Name       string
+	Attributes map[string]string
 	// Lifetime sets "exp". LiveKit checks a token only when a connection
 	// starts, and it allows 60 seconds of leeway (measured on 1.13.7: accepted
 	// 55 s past exp, refused at 65 s), so a token can start a connection for
@@ -96,6 +106,11 @@ type claims struct {
 	Expires   int64  `json:"exp"`
 	Video     any    `json:"video"`
 	Metadata  string `json:"metadata,omitempty"`
+	// Name and Attributes come after every older claim, and are omitted when
+	// empty, so a token that sets neither is byte for byte what it was before
+	// they existed (pinned by TestJoinTokenUnchangedWithoutMarks).
+	Name       string            `json:"name,omitempty"`
+	Attributes map[string]string `json:"attributes,omitempty"`
 }
 
 // PresenceOwner is a room-scoped marker for the credential that obtained a
@@ -122,6 +137,9 @@ func (c *Client) JoinToken(p JoinParams) (string, error) {
 	if p.Companion != nil && p.CanPublish {
 		return "", errors.New("livekit: a companion join token takes its publish rights from Companion alone")
 	}
+	if _, empty := p.Attributes[""]; empty {
+		return "", errors.New("livekit: join token attributes need non-empty keys")
+	}
 	var id [12]byte
 	if _, err := rand.Read(id[:]); err != nil {
 		return "", errors.New("livekit: generate token id")
@@ -134,7 +152,7 @@ func (c *Client) JoinToken(p JoinParams) (string, error) {
 		CanPublishData:    false,
 		CanPublishSources: []string{"microphone"},
 	}
-	if p.Metadata != "" {
+	if p.Metadata != "" || p.Name != "" || len(p.Attributes) > 0 {
 		canUpdate := false
 		grant.CanUpdateOwnMetadata = &canUpdate
 	}
@@ -150,13 +168,15 @@ func (c *Client) JoinToken(p JoinParams) (string, error) {
 	}
 	now := c.now()
 	return c.sign(claims{
-		Issuer:    c.cfg.APIKey,
-		Subject:   p.Identity,
-		ID:        base64.RawURLEncoding.EncodeToString(id[:]),
-		NotBefore: now.Add(-p.BackdateNotBefore).Unix(),
-		Expires:   now.Add(p.Lifetime).Unix(),
-		Video:     grant,
-		Metadata:  p.Metadata,
+		Issuer:     c.cfg.APIKey,
+		Subject:    p.Identity,
+		ID:         base64.RawURLEncoding.EncodeToString(id[:]),
+		NotBefore:  now.Add(-p.BackdateNotBefore).Unix(),
+		Expires:    now.Add(p.Lifetime).Unix(),
+		Video:      grant,
+		Metadata:   p.Metadata,
+		Name:       p.Name,
+		Attributes: p.Attributes,
 	})
 }
 
