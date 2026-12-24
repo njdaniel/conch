@@ -38,6 +38,10 @@ type Options struct {
 	// StopTimeout is how long a stopping cell's requests may drain before
 	// its Run is cancelled, which closes its sockets. Zero means 10 s.
 	StopTimeout time.Duration
+	// Admission is per-cell admission (§10.3, issue #3285); the zero value
+	// is on, at the defaults. A host with one cell has none: it is a
+	// pass-through (§10.1).
+	Admission AdmissionOptions
 	// Now is the clock of Status.Since. Nil means time.Now.
 	Now func() time.Time
 }
@@ -117,6 +121,9 @@ type Host struct {
 	log *slog.Logger
 	// hooks are the crash-test kill points; all nil outside the tests.
 	hooks hooks
+	// admission is the per-cell admission of §10.3, built in New; nil when
+	// it is disabled or the host has one cell.
+	admission *admission
 
 	// mu guards base, running and closing.
 	mu sync.Mutex
@@ -135,7 +142,8 @@ type Host struct {
 // New checks the specs (non-empty unique ids, valid unique slugs, non-empty
 // directories) and builds the host's shared services. It opens nothing.
 func New(specs []CellSpec, opts Options) (*Host, error) {
-	if opts.OpenConcurrency < 0 || opts.StopTimeout < 0 {
+	if opts.OpenConcurrency < 0 || opts.StopTimeout < 0 ||
+		opts.Admission.InFlight < 0 || opts.Admission.Queued < 0 || opts.Admission.MaxWait < 0 {
 		return nil, errors.New("cellhost: negative option")
 	}
 	if opts.OpenConcurrency == 0 {
@@ -187,6 +195,11 @@ func New(specs []CellSpec, opts Options) (*Host, error) {
 		h.byID[spec.ID] = c
 		h.bySlug[spec.Slug] = c
 	}
+	ids := make([]CellID, 0, len(specs))
+	for _, c := range h.cells {
+		ids = append(ids, c.spec.ID)
+	}
+	h.admission = newAdmission(ids, opts.Admission, realClock{})
 	return h, nil
 }
 

@@ -850,6 +850,9 @@ func (e *eventsStream) run(ctx context.Context, recheck <-chan time.Time) {
 	// The first roster is owed by subscribe and goes out on the first wake,
 	// through flush. A change after the subscription is queued behind it.
 	for {
+		// Frames are built holding the cell's fan-out token and written
+		// without it (write; host.go). Without a cell host these do nothing.
+		fanOutGive(ctx)
 		select {
 		case <-ctx.Done():
 			closeWS(ctx, e.conn, schema.SocketCloseClient, websocket.StatusNormalClosure, "")
@@ -877,10 +880,12 @@ func (e *eventsStream) run(ctx context.Context, recheck <-chan time.Time) {
 				return
 			}
 		case <-e.sub.wake:
+			fanOutTake(ctx)
 			if !e.flush(ctx) {
 				return
 			}
 		case <-e.rosterLater:
+			fanOutTake(ctx)
 			e.rosterLater = nil
 			// select picks at random among ready cases: a drop that is
 			// ready too (a disabled member keeps their place on the list,
@@ -895,6 +900,7 @@ func (e *eventsStream) run(ctx context.Context, recheck <-chan time.Time) {
 				return
 			}
 		case <-e.readStateLater:
+			fanOutTake(ctx)
 			e.readStateLater = nil
 			select {
 			case <-e.sub.dropped:
@@ -906,6 +912,7 @@ func (e *eventsStream) run(ctx context.Context, recheck <-chan time.Time) {
 				return
 			}
 		case <-e.channelsLater:
+			fanOutTake(ctx)
 			e.channelsLater = nil
 			// As for the roster: a drop that is ready too wins, and the
 			// socket closes with its reason and no frame.
@@ -919,6 +926,7 @@ func (e *eventsStream) run(ctx context.Context, recheck <-chan time.Time) {
 				return
 			}
 		case <-e.permissionsLater:
+			fanOutTake(ctx)
 			e.permissionsLater = nil
 			select {
 			case <-e.sub.dropped:
@@ -930,6 +938,7 @@ func (e *eventsStream) run(ctx context.Context, recheck <-chan time.Time) {
 				return
 			}
 		case <-e.directoryLater:
+			fanOutTake(ctx)
 			e.directoryLater = nil
 			select {
 			case <-e.sub.dropped:
@@ -941,6 +950,7 @@ func (e *eventsStream) run(ctx context.Context, recheck <-chan time.Time) {
 				return
 			}
 		case <-e.blocksLater:
+			fanOutTake(ctx)
 			e.blocksLater = nil
 			select {
 			case <-e.sub.dropped:
@@ -1474,11 +1484,15 @@ func (e *eventsStream) write(ctx context.Context, raw []byte) bool {
 	}
 	wctx, cancel := context.WithTimeout(ctx, wsWriteTimeout)
 	defer cancel()
+	// Never held across the network write, so a dead peer cannot pin the
+	// cell's token; taken again for whatever the turn builds next.
+	fanOutGive(ctx)
 	if err := countFrame(ctx, e.conn.Write(wctx, websocket.MessageText, raw)); err != nil {
 		closeWS(ctx, e.conn, schema.SocketCloseError, websocket.StatusInternalError, "write failed")
 		_ = e.conn.CloseNow()
 		return false
 	}
+	fanOutTake(ctx)
 	return true
 }
 

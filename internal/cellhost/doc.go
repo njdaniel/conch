@@ -22,7 +22,10 @@
 // The package needs no SQL of its own and imports no database/sql, so the
 // message-visibility guard of internal/server (issue #116) is untouched.
 //
-// Out of this package for now: admission (#3285), the approvals manager in
+// Dispatch runs every request through per-cell admission (admission.go,
+// §10.3, issue #3285) unless the host has one cell or admission is disabled.
+//
+// Out of this package for now: the approvals manager in
 // the cell lifecycle (#3283), the shared hash pools and budgets (#3284,
 // #3286) and metrics (#3287).
 package cellhost

@@ -1,8 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -313,6 +316,9 @@ func (s *Server) handleWSVersion(w http.ResponseWriter, r *http.Request, version
 	// The stream is server-to-client only; keepAlive's reader discards client
 	// frames and cancels the context when the peer closes or errors.
 	for {
+		// A frame is built holding the cell's fan-out token, never written
+		// holding it (host.go); without a cell host both calls do nothing.
+		fanOutGive(ctx)
 		select {
 		case <-ctx.Done():
 			closeWS(ctx, conn, schema.SocketCloseClient, websocket.StatusNormalClosure, "")
@@ -322,6 +328,7 @@ func (s *Server) handleWSVersion(w http.ResponseWriter, r *http.Request, version
 				return
 			}
 		case msg, ok := <-sub.Messages():
+			fanOutTake(ctx)
 			if !ok {
 				// The hub dropped us — tell the client whether to blame
 				// itself (too slow) or the server (shutdown), so a client
@@ -351,6 +358,9 @@ func (s *Server) handleWSVersion(w http.ResponseWriter, r *http.Request, version
 func (s *Server) streamWSV1(ctx context.Context, conn *websocket.Conn, sub *hub.SubscriptionV1, gate historyGate, principalID, credID int64, recheck <-chan time.Time) {
 	channelID := gate.channelID
 	for {
+		// A frame is built holding the cell's fan-out token, never written
+		// holding it (host.go); without a cell host both calls do nothing.
+		fanOutGive(ctx)
 		select {
 		case <-ctx.Done():
 			closeWS(ctx, conn, schema.SocketCloseClient, websocket.StatusNormalClosure, "")
@@ -360,6 +370,7 @@ func (s *Server) streamWSV1(ctx context.Context, conn *websocket.Conn, sub *hub.
 				return
 			}
 		case msg, ok := <-sub.Messages():
+			fanOutTake(ctx)
 			if !ok {
 				s.closeDropped(ctx, conn, channelID, principalID, credID)
 				return
@@ -419,6 +430,9 @@ func (s *Server) streamWSV2(ctx context.Context, conn *websocket.Conn, sub *hub.
 		}
 	}
 	for {
+		// A frame is built holding the cell's fan-out token, never written
+		// holding it (host.go); without a cell host both calls do nothing.
+		fanOutGive(ctx)
 		select {
 		case <-ctx.Done():
 			closeWS(ctx, conn, schema.SocketCloseClient, websocket.StatusNormalClosure, "")
@@ -428,6 +442,7 @@ func (s *Server) streamWSV2(ctx context.Context, conn *websocket.Conn, sub *hub.
 				return
 			}
 		case msg, ok := <-sub.Messages():
+			fanOutTake(ctx)
 			if !ok {
 				s.closeDropped(ctx, conn, channelID, principalID, credID)
 				return
@@ -509,6 +524,9 @@ func (s *Server) replayWSV2(ctx context.Context, conn *websocket.Conn, sub *hub.
 		if hook := s.replayHooks.beforePage; hook != nil {
 			hook(page)
 		}
+		// The page read is the socket's own fan-out work; each frame's
+		// write gives the token back (writeWSJSON).
+		fanOutTake(ctx)
 		msgs, err := s.store.ListVisibleMessages(ctx, channelID, readerFor(replay.r, apiV2), cursor, size)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -555,21 +573,34 @@ func (s *Server) replayWSV2(ctx context.Context, conn *websocket.Conn, sub *hub.
 }
 
 func writeWSMessage(ctx context.Context, conn *websocket.Conn, msg schema.MessageV0) error {
-	wctx, cancel := context.WithTimeout(ctx, wsWriteTimeout)
-	defer cancel()
-	return countFrame(ctx, wsjson.Write(wctx, conn, msg))
+	return writeWSJSON(ctx, conn, msg)
 }
 
 func writeWSMessageV2(ctx context.Context, conn *websocket.Conn, msg schema.MessageV2) error {
-	wctx, cancel := context.WithTimeout(ctx, wsWriteTimeout)
-	defer cancel()
-	return countFrame(ctx, wsjson.Write(wctx, conn, msg))
+	return writeWSJSON(ctx, conn, msg)
 }
 
 func writeWSMessageV1(ctx context.Context, conn *websocket.Conn, msg schema.MessageV1) error {
+	return writeWSJSON(ctx, conn, msg)
+}
+
+// writeWSJSON writes v as one text frame, under wsWriteTimeout. Under a cell
+// host it encodes v while the socket still holds its fan-out token, gives the
+// token back, and only then writes (design 10-p2-cells.md §10.3.6), the same
+// bytes wsjson.Write sends; with no host it is wsjson.Write, as always.
+func writeWSJSON(ctx context.Context, conn *websocket.Conn, v any) error {
 	wctx, cancel := context.WithTimeout(ctx, wsWriteTimeout)
 	defer cancel()
-	return countFrame(ctx, wsjson.Write(wctx, conn, msg))
+	if !hasFanOutTurn(ctx) {
+		return countFrame(ctx, wsjson.Write(wctx, conn, v))
+	}
+	var b bytes.Buffer
+	err := json.NewEncoder(&b).Encode(v)
+	fanOutGive(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to marshal JSON: %w", err)
+	}
+	return countFrame(ctx, conn.Write(wctx, websocket.MessageText, b.Bytes()))
 }
 
 // credentialStillValid re-reads the credential the connection authenticated

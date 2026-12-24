@@ -379,6 +379,8 @@ func TestStateClassBudgetRows(t *testing.T) {
 	}
 	sort.Strings(got)
 	want := []string{
+		// The admission budget (design 10 section 10.6, issue #3285).
+		"cellhost.Host.admission",
 		"server.Server.avatarSlots",
 		"server.Server.connLogs",
 		"server.Server.inviteLimits",
