@@ -1,8 +1,22 @@
-# State-class table for internal/server (issue #3278; ADR-024 Decision 5, design 02 section 2.8).
-# One row per package-level var and per server.Server field:
-#   <package>.<name> <class> <reason>      (a Server field is server.Server.<field>)
+# State-class table for internal/server and internal/cellhost (issues #3278, #3281; ADR-024 Decision 5, design 02 section 2.8).
+# One row per package-level var, per server.Server field and per cellhost.Host field:
+#   <package>.<name> <class> <reason>      (a field is server.Server.<field> or cellhost.Host.<field>)
 # class: per_cell | shared | instance_budget | immutable | test_hook
 # Error sentinels and regexp.MustCompile values need no row. The lint is stateclass_test.go.
+cellhost.Host.base shared the host's context without its cancellation, the values-only parent of every cell's Run; holds no community data
+cellhost.Host.byID immutable the cells by id, built in New; never written after
+cellhost.Host.bySlug immutable the cells by slug, built in New; never written after
+cellhost.Host.cells immutable the cells in spec order, built in New; each cell's own state is per cell, under its own lock
+cellhost.Host.closing shared the host lifecycle flag (Run is stopping); holds no community data
+cellhost.Host.hooks test_hook crash-test kill points; set only by the package's tests
+cellhost.Host.log immutable the host's logger, set in New
+cellhost.Host.mu shared guards the host lifecycle fields; holds no community data
+cellhost.Host.openSlots shared the bound on cells opened at once (OpenConcurrency); unkeyed, holds no community data
+cellhost.Host.opts immutable the host's options, defaulted in New; never written after
+cellhost.Host.running shared the host lifecycle flag (Run has begun); holds no community data
+cellhost.Host.services shared the HostServices every cell's Config.Host points at; each service in it has its own row in server
+cellhost.Host.wg shared counts the host's goroutines so none outlives Run; holds no community data
+cellhost.notFoundBody immutable the one refusal body, encoded once at init; read-only
 avatar.ErrTooCostly immutable error value or refusal built once at init; read-only
 avatar.ErrTooLarge immutable error value or refusal built once at init; read-only
 avatar.jpegSignature immutable constant lookup table or value built at init; never written
@@ -175,6 +189,7 @@ server.slackEntities immutable constant lookup table or value built at init; nev
 server.totpBase32 immutable constant lookup table or value built at init; never written
 server.voiceShareQualityLimit immutable constant lookup table or value built at init; never written
 server.wakeReadRoutes immutable constant lookup table or value built at init; never written
+store.DefaultCellOpenOptions immutable the cell host's provisional open options (#3280), a value built at init; never written
 store.agentGrantSuspensionsMigration immutable schema migration statements; read-only
 store.agentOwnedChannelsMigration immutable schema migration statements; read-only
 store.agentScopeRequestsMigration immutable schema migration statements; read-only
