@@ -113,7 +113,10 @@ import {
   inviteSettingsV1,
   inviteJoinersResponseV1,
   listInvitesResponseV2,
+  permissionAuditPageV1,
+  permissionsDryRunResponseV1,
   permissionsResponseV1,
+  principalBrakeDryRunResponseV1,
   permissionsSetupRequestV1,
   previewResponseV1,
   putPermissionsRequestV1,
@@ -281,6 +284,17 @@ const shareReply: Validator<never> = check((value: unknown, path?: string) => {
   return withQuality.length === 0 ? withQuality : fromServer(voiceShareV1)(value, path);
 });
 
+// orDryRun accepts a write's dry-run answer (?dry_run=1, Permissions V2 B7a,
+// #3250) or, failing that, its real answer, or for a write answered by its
+// status alone (real undefined) nothing else. The dry run is tried first: it
+// declares every key a real answer has and more, and a validator strips the
+// keys it does not declare from a value it passes (see shareReply).
+const orDryRun = <D, T>(dry: Validator<D>, real?: Validator<T>): Validator<never> =>
+  check((value: unknown, path?: string) => {
+    const asDry = fromServer(dry)(value, path);
+    return asDry.length === 0 || real === undefined ? asDry : fromServer(real)(value, path);
+  });
+
 const presenceReply: Validator<never> = check((value: unknown, path?: string) => {
   const asV3 = fromServer(voicePresenceV3)(value, path);
   return asV3.length === 0 ? asV3 : fromServer(voicePresenceV2)(value, path);
@@ -422,7 +436,10 @@ export const operations = {
   previewMemberLink: op('POST', '/v2/invites/preview', 'none', { request: check(invitePreviewRequestV1), response: reply(invitePreviewV2) }),
   disableJoiners: op('POST', '/v1/invites/{id}/disable-joiners', 'bearer', { request: check(disableJoinersRequestV1), response: reply(disableJoinersResponseV1) }),
   getPermissions: op('GET', '/v1/permissions', 'bearer', { response: reply(permissionsResponseV1) }),
-  putPermissions: op('PUT', '/v1/permissions', 'bearer', { request: check(putPermissionsRequestV1), response: reply(permissionsResponseV1) }),
+  putPermissions: op('PUT', '/v1/permissions', 'bearer', { request: check(putPermissionsRequestV1), response: orDryRun(permissionsDryRunResponseV1, permissionsResponseV1) }),
+  // The permission audit view (Permissions V2 B7a-4, #3253): one page of
+  // the trail and the activity counts.
+  permissionAudit: op('GET', '/v1/audit/permissions', 'bearer', { response: reply(permissionAuditPageV1) }),
   // The owner's one setup choice (Permissions V2 B1): owner only, once.
   putPermissionsSetup: op('PUT', '/v1/permissions/setup', 'bearer', { request: check(permissionsSetupRequestV1), response: reply(permissionsResponseV1) }),
   closeInvite: op('DELETE', '/v1/invites/{id}', 'bearer'),
@@ -440,9 +457,9 @@ export const operations = {
   // #1020). The answers that hold a link's code or a token are kept out of the
   // desktop renderer's hands, as every credential is.
   setRole: op('PUT', '/v1/principals/{id}/role', 'bearer', { request: check(roleChangeRequestV1), response: reply(roleChangeResponseV1) }),
-  setVoicePermission: op('PUT', '/v1/principals/{id}/voice-permission', 'bearer', { request: check(voicePermissionRequestV1), response: reply(voicePermissionResponseV1) }),
+  setVoicePermission: op('PUT', '/v1/principals/{id}/voice-permission', 'bearer', { request: check(voicePermissionRequestV1), response: orDryRun(principalBrakeDryRunResponseV1, voicePermissionResponseV1) }),
   setDmPermission: op('PUT', '/v1/principals/{id}/dm-permission', 'bearer', { request: check(dmPermissionRequestV1), response: reply(dmPermissionResponseV1) }),
-  setInvitePermission: op('PUT', '/v1/principals/{id}/invite-permission', 'bearer', { request: check(invitePermissionRequestV1) }),
+  setInvitePermission: op('PUT', '/v1/principals/{id}/invite-permission', 'bearer', { request: check(invitePermissionRequestV1), response: orDryRun(principalBrakeDryRunResponseV1) }),
   hidePrincipal: op('POST', '/v1/principals/{id}/hide', 'bearer', { response: reply(hidePrincipalResponseV1) }),
   // 200 with what the person issued to others (issue #1464), or 204 from an older server.
   disablePrincipal: op('POST', '/v1/principals/{id}/disable', 'bearer', { response: reply(disablePrincipalResponseV1) }),

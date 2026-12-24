@@ -3,6 +3,7 @@ import { claimMemberLinkRequestResponseV1, memberLinkRequestListV1, memberLinkRe
 import { listPendingNotificationsResponseV2, type ListPendingNotificationsResponseV2 } from './schema/generated';
 import { agentScopeRequestListV1, agentScopeRequestV1, permissionAuditPageV1, type AgentScopeRequestListV1, type AgentScopeRequestV1, type PermissionAuditCategory, type PermissionAuditPageV1 } from './schema/generated';
 import { listChannelNoticesResponseV1, type ChannelNoticeV1 } from './schema/generated';
+import { permissionAuditPageV1, permissionsDryRunResponseV1, principalBrakeDryRunResponseV1, type PermissionAuditActivityV1, type PermissionsDryRunResponseV1, type PrincipalBrakeDryRunResponseV1 } from './schema/permission';
 import { listOwnPushRegistrationsResponseV1, notificationPreferencesV1, pushConfigV1, pushRegistrationV1, type CreatePushRegistrationRequestV1, type NotificationPreferencesV1, type PushConfigV1, type PushRegistrationV1, type PutNotificationPreferencesRequestV1 } from './schema/generated';
 import {
   listRecoveryRequestsResponseV1,
@@ -1387,6 +1388,43 @@ export async function putPermissions(request: PutPermissionsRequestV1): Promise<
 // (reauth_required), as authedSend asks for. The answer is the document.
 export async function putPermissionsSetup(request: PermissionsSetupRequestV1): Promise<InviteResult<PermissionsResponseV1>> {
   return readSent(await authedSend(call('putPermissionsSetup'), request), permissionsResponseV1);
+}
+
+// The dry runs of the permission writes (Permissions V2 B7a, #3250): the
+// same route and body with ?dry_run=1. The server runs the write's guard and
+// checks and rolls the write back, so a refusal is the real write's, and the
+// answer is what would change. A dry run that needs a recent proof asks for
+// it as the write does (authedSend), and the proof then stands for the write.
+const dryRun = queryOf({ dry_run: '1' });
+
+// dryRunPermissions is putPermissions as a dry run: the document the write
+// would leave and its consequences.
+export async function dryRunPermissions(request: PutPermissionsRequestV1): Promise<InviteResult<PermissionsDryRunResponseV1>> {
+  return readSent(await authedSend(call('putPermissions', undefined, dryRun), request), permissionsDryRunResponseV1);
+}
+
+// dryRunVoicePermission is setVoicePermission as a dry run.
+export async function dryRunVoicePermission(id: number, voiceAllowed: boolean): Promise<InviteResult<PrincipalBrakeDryRunResponseV1>> {
+  const request: VoicePermissionRequestV1 = { voice_allowed: voiceAllowed };
+  return readSent(await authedSend(call('setVoicePermission', { id }, dryRun), request), principalBrakeDryRunResponseV1);
+}
+
+// dryRunInvitePermission is setInvitePermission as a dry run.
+export async function dryRunInvitePermission(id: number, mayInvite: boolean): Promise<InviteResult<PrincipalBrakeDryRunResponseV1>> {
+  const request: InvitePermissionRequestV1 = { may_invite: mayInvite };
+  return readSent(await authedSend(call('setInvitePermission', { id }, dryRun), request), principalBrakeDryRunResponseV1);
+}
+
+// permissionActivity reads the activity counts of the permission audit view
+// (GET /v1/audit/permissions, #3253), with the smallest page: the
+// permissions page shows them as warnings. Each read the server records in
+// the audit trail, so the page reads it when it opens, not on each render.
+// It needs read_audit_log and, from anyone but an owner, a recent proof; a
+// GET never asks for one, so without it the answer is a refusal and the
+// page shows no count. Null when the server sends none.
+export async function permissionActivity(): Promise<ApiResult<PermissionAuditActivityV1 | null>> {
+  const result = await authed(call('permissionAudit', undefined, queryOf({ category: 'permissions', limit: '1' })), permissionAuditPageV1);
+  return result.ok ? { ok: true, value: result.value.activity ?? null } : result;
 }
 
 // signOutPrincipalEverywhere revokes every credential of another person
