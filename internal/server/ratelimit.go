@@ -231,6 +231,12 @@ func (s *Server) spendAgentBudget(ctx context.Context, principalID int64, subjec
 	if !ok {
 		return nil
 	}
+	// A preview of the agent (issue #3252) is an administrator's read, not
+	// a use: it spends nothing of the agent's budget, so previewing cannot
+	// starve the agent, and it is never refused for the agent's own use.
+	if _, previewing := previewFrom(ctx); previewing {
+		return nil
+	}
 	d := s.limits.take(agentLimitKey{principalID, capability}, limit, s.now())
 	if d.allowed {
 		return nil

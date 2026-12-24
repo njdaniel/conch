@@ -144,6 +144,26 @@ interface Options {
   readonly routes?: Record<string, Route>;
 }
 
+// A brake's dry run that changes nobody but the person.
+const nobody = { count: 0, named: [], others: 0 };
+const noConsequences = {
+  member_links_suspended: { links: 0, makers: nobody },
+  sign_in_links_suspended: { links: 0, makers: nobody },
+  lose_voice: nobody,
+  lose_share: nobody,
+  lose_camera: nobody,
+  voice_sessions_ended: nobody,
+  shares_ended: nobody,
+  cameras_ended: nobody,
+  directory_narrowed: nobody,
+  agent_grants_suspended: { grants: 0, agents: nobody },
+  limits: [],
+};
+function brakeDryRun(id: number, body: unknown, consequences: Record<string, unknown> = {}) {
+  return { dry_run: true, principal_id: id, ...(typeof body === 'object' ? body : {}), changed: true, consequences: { ...noConsequences, ...consequences } };
+}
+const dryRunsOf = (calls: readonly Call[], path: RegExp) => calls.filter((c) => c.method === 'PUT' && path.test(c.path) && c.query === '?dry_run=1');
+
 function serve(who: WhoAmIResponseV1 | (() => WhoAmIResponseV1), opts: Options = {}): Call[] {
   const calls: Call[] = [];
   vi.stubGlobal('WebSocket', FakeSocket);
@@ -156,6 +176,14 @@ function serve(who: WhoAmIResponseV1 | (() => WhoAmIResponseV1), opts: Options =
       const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
       const call = { method, path: url.pathname, query: url.search, body };
       calls.push(call);
+      // A brake's dry run (?dry_run=1, Permissions V2 B7a): its own route
+      // when the test gives one, else an answer that changes nobody else.
+      if (url.searchParams.get('dry_run') === '1') {
+        const dry = opts.routes?.[`${method} ${url.pathname}?dry_run=1`];
+        if (dry !== undefined) return dry(call);
+        const brake = /^\/v1\/principals\/(\d+)\/(voice|invite)-permission$/.exec(url.pathname);
+        if (method === 'PUT' && brake !== null) return json(brakeDryRun(Number(brake[1]), body));
+      }
       const route = opts.routes?.[`${method} ${url.pathname}`];
       if (route !== undefined) return route(call);
       const path = url.pathname;
@@ -219,8 +247,18 @@ async function choose(row: HTMLElement, name: string, item: string): Promise<voi
   fireEvent.click(within(m).getByRole('menuitem', { name: item }));
 }
 
-const sent = (calls: readonly Call[], method: string, pattern: RegExp) => calls.filter((c) => c.method === method && pattern.test(c.path));
-const writes = (calls: readonly Call[]) => calls.filter((c) => c.method !== 'GET' && !/ws-tickets|sessions|read-state/.test(c.path));
+// The writes sent, without the dry runs before them.
+const sent = (calls: readonly Call[], method: string, pattern: RegExp) => calls.filter((c) => c.method === method && pattern.test(c.path) && c.query !== '?dry_run=1');
+const writes = (calls: readonly Call[]) => calls.filter((c) => c.method !== 'GET' && !/ws-tickets|sessions|read-state/.test(c.path) && c.query !== '?dry_run=1');
+
+// yes waits for a brake's dry run, then answers its question yes.
+async function yes(row: HTMLElement, name: string): Promise<void> {
+  const button = await within(row).findByRole<HTMLButtonElement>('button', { name });
+  await waitFor(() => {
+    expect(button.disabled).toBe(false);
+  });
+  fireEvent.click(button);
+}
 
 beforeEach(() => {
   FakeSocket.all = [];
@@ -428,6 +466,7 @@ describe('the actions send their requests', () => {
     const calls = serve(owner, { routes: { 'PUT /v1/principals/3/voice-permission': (c) => json({ principal_id: 3, voice_allowed: (c.body as { voice_allowed: boolean }).voice_allowed, changed: true }) } });
     const region = await open();
     await choose(rowOf(region, 'member-1'), 'member-1', 'Turn voice off');
+    await yes(rowOf(region, 'member-1'), 'Yes, turn voice off');
     await waitFor(() => {
       expect(sent(calls, 'PUT', /voice-permission$/).map((c) => c.body)).toEqual([{ voice_allowed: false }]);
     });
@@ -438,6 +477,7 @@ describe('the actions send their requests', () => {
     const calls = serve(owner, { routes: { 'PUT /v1/principals/3/invite-permission': noContent } });
     const region = await open();
     await choose(rowOf(region, 'member-1'), 'member-1', 'Stop member links');
+    await yes(rowOf(region, 'member-1'), 'Yes, stop member links');
     await waitFor(() => {
       expect(sent(calls, 'PUT', /invite-permission$/).map((c) => c.body)).toEqual([{ may_invite: false }]);
     });
@@ -650,12 +690,64 @@ describe('what acts as a person shows its secret once', () => {
   });
 });
 
+// The brakes' dry run (Permissions V2 B7a, #3250, #3254): the question shows
+// what the change would do, and Yes waits for that answer.
+describe('the brakes’ dry run', () => {
+  it('asks with the consequences, offers Yes only once they are in, and sends the same body', async () => {
+    let answer: (r: Response) => void = () => undefined;
+    const calls = serve(owner, {
+      routes: {
+        'PUT /v1/principals/3/voice-permission?dry_run=1': () =>
+          new Promise<Response>((resolve) => {
+            answer = resolve;
+          }),
+        'PUT /v1/principals/3/voice-permission': (c) => json({ principal_id: 3, voice_allowed: (c.body as { voice_allowed: boolean }).voice_allowed, changed: true }),
+      },
+    });
+    const region = await open();
+    const row = rowOf(region, 'member-1');
+    await choose(row, 'member-1', 'Turn voice off');
+    const ask = within(row).getByRole('group', { name: 'Turn voice off for member-1?' });
+    const yesButton = within(ask).getByRole<HTMLButtonElement>('button', { name: 'Yes, turn voice off' });
+    expect(yesButton.disabled).toBe(true);
+    expect(ask.textContent).toContain('Checking what this changes…');
+    expect(document.activeElement).toBe(within(ask).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(dryRunsOf(calls, /voice-permission$/)).toHaveLength(1);
+    });
+    expect(sent(calls, 'PUT', /voice-permission$/)).toHaveLength(0);
+    answer(json(brakeDryRun(3, { voice_allowed: false }, { lose_voice: { count: 1, named: [{ id: 3, name: 'member-1' }], others: 0 }, voice_sessions_ended: { count: 1, named: [{ id: 3, name: 'member-1' }], others: 0 } })));
+    await waitFor(() => {
+      expect(yesButton.disabled).toBe(false);
+    });
+    expect(within(ask).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['1 person (member-1) loses voice.', '1 person (member-1) in voice now is taken out of it.']);
+    fireEvent.click(yesButton);
+    expect(await within(region).findByText('Voice is off for member-1.')).toBeTruthy();
+    expect(sent(calls, 'PUT', /voice-permission$/).map((c) => c.body)).toEqual(dryRunsOf(calls, /voice-permission$/).map((c) => c.body));
+  });
+
+  it('shows a refused dry run in its own words and sends nothing', async () => {
+    const calls = serve(owner, { routes: { 'PUT /v1/principals/3/invite-permission?dry_run=1': () => refusal(403, 'permission_denied', { permission: 'manage_members' }) } });
+    const region = await open();
+    const row = rowOf(region, 'member-1');
+    await choose(row, 'member-1', 'Stop member links');
+    const ask = within(row).getByRole('group', { name: 'Stop member links for member-1?' });
+    expect(await within(ask).findByText('You need the permission to manage members for that. Member links were not changed.')).toBeTruthy();
+    expect(within(ask).getByRole<HTMLButtonElement>('button', { name: 'Yes, stop member links' }).disabled).toBe(true);
+    fireEvent.click(within(ask).getByRole('button', { name: 'Cancel' }));
+    expect(within(row).queryByRole('group', { name: 'Stop member links for member-1?' })).toBeNull();
+    expect(sent(calls, 'PUT', /invite-permission$/)).toHaveLength(0);
+    expect(region.textContent).not.toContain(leak);
+  });
+});
+
 describe('refusals', () => {
   it('shows a refusal by its permission, never the server’s message', async () => {
     serve(owner, { routes: { 'PUT /v1/principals/3/invite-permission': () => refusal(403, 'permission_denied', { permission: 'manage_members' }) } });
     const region = await open();
     const row = rowOf(region, 'member-1');
     await choose(row, 'member-1', 'Stop member links');
+    await yes(row, 'Yes, stop member links');
     expect(await within(row).findByText('You need the permission to manage members for that. Member links were not changed.')).toBeTruthy();
     expect(region.textContent).not.toContain(leak);
   });
@@ -679,6 +771,7 @@ describe('refusals', () => {
     const region = await open();
     const row = rowOf(region, 'member-1');
     await choose(row, 'member-1', 'Turn voice off');
+    await yes(row, 'Yes, turn voice off');
     expect(await within(row).findByText('Cannot reach the server. Voice was not changed.')).toBeTruthy();
   });
 });
@@ -937,6 +1030,7 @@ describe('after an action', () => {
     const region = await open();
     const row = rowOf(region, 'member-1');
     await choose(row, 'member-1', 'Stop member links');
+    await yes(row, 'Yes, stop member links');
     await waitFor(() => {
       expect(document.activeElement).toBe(within(rowOf(region, 'member-1')).getByRole('button', { name: 'Actions for member-1' }));
     });

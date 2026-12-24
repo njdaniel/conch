@@ -377,6 +377,10 @@ type Server struct {
 	// memory only; its clock is now. Tests replace it with
 	// setAgentUploadsPerHour before serving.
 	agentUploadLimits *agentUploadLimiter
+	// whySelfAudits thins who-can-and-why's audit rows for self-asks
+	// (permissions_why.go), in memory only; its clock is now. Its zero
+	// value is ready.
+	whySelfAudits whyAuditThrottle
 	// mcpLargeSlots holds one token for each /mcp request over
 	// schema.MaxPostRequestBytes being handled (mcp_auth.go); its capacity is
 	// how many the server takes at once. Tests replace it before serving.
@@ -395,6 +399,9 @@ type Server struct {
 	// guestAddrs is which address each guest visit came from, for the
 	// per-address cap (join.go), in memory only.
 	guestAddrs guestAddressBook
+	// permissionAuditViews throttles the permission audit view's read rows
+	// (audit_permissions.go), in memory only.
+	permissionAuditViews permissionAuditViews
 	// converting is the guests with a conversion in flight (conversion.go):
 	// one at a time each, so duplicates cost no hashing.
 	converting principalSet

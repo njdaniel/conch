@@ -22,3 +22,11 @@ export const JoiningSettings = createContext<JoiningRequest | null>(null);
 // the panel. Null where there is no lobby or the person cannot make member
 // links: the section then offers no such button.
 export const AddPerson = createContext<(() => void) | null>(null);
+
+// A way to open an approval's card from the console's Requests section
+// (Permissions V2 B7a-7, issue #3256): the lobby closes Settings and the page
+// opens the channel the approval is in, with its card in view. The inbox
+// decides nothing itself; the card is where a request is decided. Null where
+// there is no lobby: the section then offers no such button.
+export type OpenApprovalCard = (approval: number, channel: number) => void;
+export const OpenApproval = createContext<OpenApprovalCard | null>(null);

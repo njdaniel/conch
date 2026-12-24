@@ -38,4 +38,16 @@ export {
   type KnownMemberProfile,
   type MemberProfile,
   type MemberProfileV1,
+  // The dry runs of the permission writes (Permissions V2 B7a, #3250) and
+  // the permission audit view's activity counts (#3253).
+  permissionsDryRunResponseV1,
+  principalBrakeDryRunResponseV1,
+  permissionAuditPageV1,
+  type PermissionsDryRunResponseV1,
+  type PrincipalBrakeDryRunResponseV1,
+  type PermissionConsequencesV1,
+  type PermissionPeopleV1,
+  type PermissionLimitChangeV1,
+  type PermissionAuditActivityV1,
+  type PermissionAuditPageV1,
 } from './generated';

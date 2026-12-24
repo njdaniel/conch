@@ -102,6 +102,8 @@ func RunWithStdin(ctx context.Context, args []string, stdin io.Reader, stdout, s
 		return runDeviceLink(ctx, args[1:], stdin, stdout, stderr)
 	case "whoami":
 		return runWhoAmI(ctx, args[1:], stdout, stderr)
+	case "why":
+		return runWhy(ctx, args[1:], stdout, stderr)
 	case "avatar":
 		return runAvatar(ctx, args[1:], stdout, stderr)
 	case "notices":
@@ -154,6 +156,7 @@ Usage:
   conch channels topic [--server <url>] [--json] [--clear] <channel> [<text>]   (put -- before a <text> that starts with -)
   conch channels members [--server <url>] [--json] <channel>
   conch admin preview [--server <url>] [--json] <member>
+  conch admin why [--server <url>] [--json] [--channel <c>] <member|agent> <action>
   conch admin channel create [--server <url>] [--json] <name>
   conch admin channel settings [--server <url>] [--json] [--public|--private] [--default on|off] [--archive|--restore] <channel>
   conch admin principal create [--server <url>] [--json] --kind human|agent <name>
@@ -181,10 +184,10 @@ Usage:
   conch admin invite close|joiners [--server <url>] [--json] <id>
   conch admin invite disable-joiners [--server <url>] [--json] [--yes] <id>
   conch admin invite pause|resume|status [--server <url>] [--json]
-  conch admin principal invite-permission [--server <url>] [--json] <id> on|off
+  conch admin principal invite-permission [--server <url>] [--json] [--dry-run] <id> on|off
   conch admin principal disable-invitees [--server <url>] [--json] [--all] [--yes] <id>
   conch admin principal sign-in-link [--server <url>] [--json] [--purpose sign_in|reset|enrollment] [--expires <duration|RFC3339>] <id>
-  conch admin principal voice [--server <url>] [--json] <id> on|off
+  conch admin principal voice [--server <url>] [--json] [--dry-run] <id> on|off
   conch admin sign-in-link close [--server <url>] [--json] <id>
   conch admin join status [--server <url>] [--json]
   conch admin join set [--server <url>] [--json] [--open-signup on|off] [--link-expiry <duration|0>] [--open-joining off|account] [--guests off] [--paused on|off] [--voice on] [--max-guests <n>] [--max-guests-per-address <n>] [--guest-idle <duration>] [--guest-lifetime <duration>] [--open-channel <name>... | --no-open-channels]
@@ -193,10 +196,11 @@ Usage:
   conch admin guest end-all [--server <url>] [--json] [--origin address|invite] [--invite <id>] [--dry-run | --yes]
   conch admin guest permit [--server <url>] [--json] [--expires <duration|RFC3339>] <id>
   conch admin permissions show [--server <url>] [--json]
-  conch admin permissions set [--server <url>] [--json] [--members on|off] [--operators on|off] <permission>
-  conch admin permissions preset [--server <url>] [--json] [--yes] personal|group
-  conch admin permissions profile [--server <url>] [--json] [--yes] private|community|workplace
+  conch admin permissions set [--server <url>] [--json] [--members on|off] [--operators on|off] [--dry-run] <permission>
+  conch admin permissions preset [--server <url>] [--json] [--yes] [--dry-run] personal|group
+  conch admin permissions profile [--server <url>] [--json] [--yes] [--dry-run] private|community|workplace
   conch admin permissions setup [--server <url>] [--json] [--yes] open|restricted
+  conch admin audit permissions [--server <url>] [--json] [--category <category>] [--before <id>] [--limit <n>]
   conch admin directory members [--server <url>] [--json] [--preview-as <member>]
   conch admin reaction remove [--server <url>] [--json] [--yes] <channel> <message-id> <principal-id> [<emoji-or-shortcode>]
   conch admin hook list [--server <url>] [--json]
@@ -221,6 +225,7 @@ Usage:
   conch login --link [--server <url>] [--yes]
   conch logout [--server <url>]
   conch whoami [--server <url>]
+  conch why [--server <url>] [--json] [--channel <c>] <action>
   conch avatar set [--server <url>] [--json] <file>
   conch avatar remove [--server <url>]
   conch avatar show [--server <url>] --out <file>
@@ -358,6 +363,12 @@ Scope:
   acting as them; --json writes those three response documents as JSON Lines.
   channels list and admin directory members accept --preview-as for the same
   read-only view; other commands refuse that flag before sending a request.
+  why says whether you may do one action now, and the rules behind it, one
+  line each: "yes" or "no", the rule, and why; admin why asks the same about
+  a member or an agent (an operator holding manage_members and
+  manage_channels). The action is a server permission, or a channel act
+  (read, post, join_voice, talk, share_screen_in, use_camera_in,
+  manage_channel, decide_approvals), which needs --channel.
 
   Joining and signing in: every password, authenticator code and link or
   token code is asked for, never taken as an argument or from the

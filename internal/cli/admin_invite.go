@@ -364,6 +364,13 @@ func adminPrincipalInvitePermission(ctx context.Context, r *adminRun) error {
 	default:
 		return errors.New("cli: admin principal invite-permission: the second argument must be on or off")
 	}
+	if r.opts.dryRun {
+		out, err := r.client.SetInvitePermissionDryRun(ctx, r.id, may)
+		if err != nil {
+			return err
+		}
+		return r.sayBrakeDryRun(out)
+	}
 	if err := r.client.SetInvitePermission(ctx, r.id, may); err != nil {
 		return err
 	}

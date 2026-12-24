@@ -235,6 +235,23 @@ var Vocabularies = map[string][]string{
 	// may choose, in MemberProfiles order, then custom, which only the
 	// server stores.
 	"MemberProfile": values(ProfilePrivate, ProfileCommunity, ProfileWorkplace, ProfileCustom),
+	// Who can, and why (Permissions V2 B7a-2, issue #3251, D-B7-2): the
+	// actions, the catalog in its order then the channel acts, with no DM
+	// or call action; and the kinds of link of the chain. Both closed and
+	// client-tolerant.
+	"PermissionWhyAction": values(PermissionWhyActions()...),
+	"PermissionWhyLinkKind": values(
+		PermissionWhyLinkRoleCell, PermissionWhyLinkOwner, PermissionWhyLinkBrake,
+		PermissionWhyLinkChannelMembership, PermissionWhyLinkPostingRule, PermissionWhyLinkManagerStanding,
+		PermissionWhyLinkRoomOwnerStanding, PermissionWhyLinkManifestGrant, PermissionWhyLinkSponsorCeiling,
+		PermissionWhyLinkSuspendedGrant,
+	),
+	// The permission audit view's categories (Permissions V2 B7a-4, issue
+	// #3253): closed and client-tolerant.
+	"PermissionAuditCategory": values(
+		PermissionAuditPermissions, PermissionAuditBrakes, PermissionAuditAgents, PermissionAuditMemberLinks,
+		PermissionAuditOperatorStanding, PermissionAuditTemporaryRooms, PermissionAuditAll,
+	),
 
 	// Preview as member (issue #1007, docs/design/permission-preview.md §8):
 	// what kind of nobody a preview answer is the view of.

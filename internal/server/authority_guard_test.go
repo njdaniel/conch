@@ -182,6 +182,7 @@ var authorityAllowlist = []authorityAllowed{
 	{"store/account_notices.go", "standingNoticeRecipientsTx", kindRoleSQL, 1, "the standing join notice falls back to the owners (the owner mark) when a channel has no other manager (#3158); the notice grants nothing"},
 	{"store/directory.go", "directoryKnowersTx", kindRoleSQL, 1, "the operator cell of see_member_directory is fixed on (schema.Permission.Fixed), so every operator and the owner is in the audience of the directory signal (design §13.6); it addresses a frame and grants nothing"},
 	{"store/directory.go", "Store.DirectoryMembershipAudience", kindRoleSQL, 1, "the operator cell of see_member_directory is fixed on (schema.Permission.Fixed), so every operator and the owner is in the audience of the directory signal (design §13.6); it addresses a frame and grants nothing"},
+	{"store/audit_permissions.go", "<package>", kindRoleSQL, 2, "the permission audit view says who made a link or a channel (a member, not an operator or an owner: Q11, D-B7-6, issue #3253) to filter and count rows a read_audit_log holder already reads; it grants nothing"},
 	{"store/credentials.go", "Store.RotateCredential", kindRoleCompare, 1, whyTarget + ": an owner's credential"},
 	{"store/credentials.go", "Store.RenewCredential", kindRoleCompare, 1, whyTarget + ": an owner's credential"},
 	{"store/credentials.go", "Store.revokeCredential", kindRoleCompare, 2, whyTarget + ": an owner's credential, and the last owner's sign-in"},
@@ -207,7 +208,7 @@ var authorityAllowlist = []authorityAllowed{
 	{"store/permissions.go", "principalHolds", kindRoleSwitch, 1, whyHelper},
 	{"store/queries.go", "Principal.IsOwner", kindRoleCompare, 1, whyOwnerMark},
 	{"store/queries.go", "ownerProtectedTx", kindRoleCompare, 1, whyTarget + ": nobody but an owner acts on an owner"},
-	{"store/voice_permission.go", "Store.SetVoiceAllowed", kindRoleCompare, 1, whyOwnerMark + ": the caller side of owner protection, read under the write lock"},
+	{"store/voice_permission.go", "setVoiceAllowedTx", kindRoleCompare, 1, whyOwnerMark + ": the caller side of owner protection, read under the write lock"},
 	{"store/dm_policy.go", "Store.SetDMAllowed", kindRoleCompare, 1, whyOwnerMark + ": the caller side of owner protection, read under the write lock (#2018, as SetVoiceAllowed)"},
 	{"store/roles.go", "Store.BootstrapOperatorWith", kindRoleSQL, 1, whyRoleAdmin + ": the first operator"},
 	{"store/roles.go", "reportPromotedOwners", kindRoleSQL, 1, whyRoleAdmin + ": the migration's report of owners"},
@@ -231,6 +232,7 @@ var authorityAllowlist = []authorityAllowed{
 	{"store/profile_migration.go", "labelMemberProfile", kindRoleSQL, 1, whyHelper + ": the stored member cells, not a principal's role; the label grants nothing (ADR-014 amendment B6-C)"},
 	{"store/sign_in_links.go", "Store.CreateConversionPermit", kindRoleHelper, 1, whyPermit},
 	{"store/sign_in_links.go", "usableConversionPermitTx", kindRoleHelper, 1, whyPermit},
+	{"store/permissions_why.go", "personPermissionLinks", kindRoleHelper, 1, "who-can-and-why's wording (issue #3251): which column of the document a link reports; the decision is principalHolds's, and the chain is checked against it"},
 	{"auth.go", "refusedPermission", kindRoleHelper, 1, "a refusal's wording (design §7.4): whether the caller's column could hold the permission it lacks, so a member is never named an operator permission; decides nothing"},
 	{"store/sign_in_links.go", "Store.CloseSignInLink", kindRoleCompare, 1, whyTarget + ": an owner's link"},
 	{"store/sign_in_links.go", "makerIsOperatorTx", kindRoleCompare, 1, whyPermit},
@@ -973,6 +975,7 @@ var routeNotReadInTx = map[string]string{
 	"GET /v1/invites/{id}/principals":     whyReadRoute,
 	"GET /v1/principals/{id}/bot-profile": whyReadRoute,
 	"GET /v1/agents/settings":             whyReadRoute,
+	"GET /v1/audit/permissions":           "a read: its one write is its own throttled audit row (permission_audit_viewed), which grants nothing",
 }
 
 const whyReadRoute = "a read: no write transaction"

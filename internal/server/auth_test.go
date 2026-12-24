@@ -175,6 +175,7 @@ var routePermissions = map[string]schema.Permission{
 	"PUT /v1/translation/settings":                                    schema.PermChangeServerSettings,
 	"PUT /v1/permissions":                                             schema.PermChangeServerSettings,
 	"GET /v1/audit":                                                   schema.PermReadAuditLog,
+	"GET /v1/audit/permissions":                                       schema.PermReadAuditLog,
 }
 
 // authTestPushBody is a valid Web Push registration request, for the route
@@ -228,6 +229,8 @@ var routeAgentRefusals = map[string]agentRefusal{
 	"DELETE /v1/principals/{id}/avatar": {"agents_no_avatar", "agents_no_avatar", "agents have no avatar: they cannot set, remove or fetch one"},
 	// An agent never reads or sets a sponsor (issue #3148).
 	"PUT /v1/principals/{id}/sponsor": {"forbidden", "agents_no_sponsor", "agents cannot read or set a sponsor"},
+	// An agent never asks who can and why (issue #3251).
+	"GET /v1/permissions/why": {"forbidden", "agents_no_why", "agents cannot ask who can and why"},
 	// An agent never reads or changes agent scope requests or settings
 	// (issue #3151; ADR-010 amendment item 5).
 	"GET /v1/agents/settings":                   {"forbidden", "agents_no_scope_requests", "agents cannot read or change agent scope requests or settings"},
@@ -275,6 +278,7 @@ var routeAgentManifest = map[string]bool{
 	"GET /v0/ws":                                                            true,
 	"GET /v1/admin/actions":                                                 true,
 	"GET /v1/audit":                                                         true,
+	"GET /v1/audit/permissions":                                             true,
 	"GET /v1/channels/{channel}/authors":                                    true,
 	"GET /v1/channels/{channel}/notices":                                    true,
 	"GET /v1/channels/{channel}/members":                                    true,
@@ -545,8 +549,11 @@ var routeExpectations = map[string]routeExpectation{
 	"POST /v1/calls/{call}/session":     {classAuth, "/v1/calls/abcdefghijklmnopqrstuv/session", "", 404},
 	// Preview as member (issue #1515). Without the header it answers 400
 	// "preview target required"; the status is the same with AuthOff.
-	"GET /v1/preview":   {classAuth, "/v1/preview", "", 400},
-	"POST /v0/channels": {classPerm, "/v0/channels", `{}`, 400},
+	"GET /v1/preview": {classAuth, "/v1/preview", "", 400},
+	// Who can, and why (issue #3251): without an action it is 400 for
+	// everyone, as preview without its header, and writes nothing.
+	"GET /v1/permissions/why": {classAuth, "/v1/permissions/why", "", 400},
+	"POST /v0/channels":       {classPerm, "/v0/channels", `{}`, 400},
 	// The permissions document (issue #1015): any operator reads it; a PUT
 	// of nothing is refused as malformed.
 	"GET /v1/permissions": {classOp, "/v1/permissions", "", 200},
@@ -815,6 +822,9 @@ var routeExpectations = map[string]routeExpectation{
 	// limit=0 is a 400 before anything is exported or recorded, so the AuthOff
 	// audit count below is unaffected by a route that audits every success.
 	"GET /v1/audit": {classPerm, "/v1/audit?limit=0", "", 400},
+	// The permission audit view (issue #3253) writes nothing; limit=0 is its
+	// 400 too.
+	"GET /v1/audit/permissions": {classPerm, "/v1/audit/permissions?limit=0", "", 400},
 	// A ticket is for a credential: AuthOff gets 400 tickets_require_auth
 	// (special-cased below). Issuing one writes no audit row.
 	"POST /v1/ws-tickets": {classAuth, "/v1/ws-tickets", "", 201},
@@ -1309,6 +1319,10 @@ func TestRoleMatrix(t *testing.T) {
 			// Agent scope requests and settings (issue #3151) are refused
 			// to agents by the table, before anything is read.
 			if strings.HasPrefix(exp.path, "/v1/agents/") {
+				agentWant = http.StatusForbidden
+			}
+			// So is who-can-and-why (issue #3251).
+			if rt.pattern == "GET /v1/permissions/why" {
 				agentWant = http.StatusForbidden
 			}
 			// The admin door (issue #1330): an agent with no grant is refused

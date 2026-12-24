@@ -23,7 +23,7 @@ import { DmInbox } from './dm/DmInbox';
 import { DmOpened, useDm } from './dm/DmContext';
 import { DmRoute } from './dm/DmRoute';
 import { ServerVersion, TemporaryBanner, useServerHealth } from './ServerVersion';
-import { AddPerson, JoiningSettings, SettingsOpen, type JoiningRequest } from './joiningSettings';
+import { AddPerson, JoiningSettings, OpenApproval, SettingsOpen, type JoiningRequest, type OpenApprovalCard } from './joiningSettings';
 import { DrawerOver, LeaveDrawer, OverlayReport, setPageModal, usePageModal } from './pageModal';
 import { ShowConversation } from './NotificationCenter';
 import { MicTestShown, phoneViews, phoneVoiceLabel, ShowChat, useAppHeight, usePhone, useRoomForBanner, VoicePhase, VoiceWatching, VoiceSheet, VoiceStrip, type PhoneView } from './phone';
@@ -140,6 +140,7 @@ export function Lobby({
   channelNotifications,
   onUnauthorized,
   onAddPerson,
+  onOpenApproval,
   account,
   profilePicture,
   accountSecurity,
@@ -221,6 +222,9 @@ export function Lobby({
   // The console's Members section asks for the member-link panel (issue
   // #1020, "Add a person"): Settings closes, then the page opens it.
   readonly onAddPerson?: () => void;
+  // The console's Requests section opens an approval's card (issue #3256):
+  // Settings closes, then the page opens the channel with the card in view.
+  readonly onOpenApproval?: OpenApprovalCard;
   // The caller's standing and preferences, in Settings.
   readonly account?: ReactNode;
   // The profile picture sits beside the name, above Account and security.
@@ -795,6 +799,11 @@ export function Lobby({
     closeSettings();
     onAddPerson?.();
   }
+  function openApproval(approval: number, channel: number) {
+    closeSettings();
+    showChat();
+    onOpenApproval?.(approval, channel);
+  }
   function closeMembers() {
     setPanelOpen(false);
     membersClosed.current = true;
@@ -850,6 +859,7 @@ export function Lobby({
     <OverlayReport.Provider value={reportOverlay}>
     <DmOpened.Provider value={openDirect}>
     <AddPerson.Provider value={onAddPerson === undefined ? null : addPerson}>
+    <OpenApproval.Provider value={onOpenApproval === undefined ? null : openApproval}>
       <div ref={lobbyEl} inert={callConfirmation || shortcutsOpen} className={`${phone ? `lobby phone view-${view}${live ? ' in-voice' : ''}` : 'lobby'}${hasBand ? ' has-band' : ''}`}>
         {/* While Settings is open the rest of the page is inert: the panel is
             modal, and focus cannot wander behind its backdrop. */}
@@ -1244,6 +1254,7 @@ export function Lobby({
           onClose={() => { setShortcutsOpen(false); }}
         />
       ) : null}
+    </OpenApproval.Provider>
     </AddPerson.Provider>
     </DmOpened.Provider>
     </OverlayReport.Provider>

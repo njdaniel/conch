@@ -859,14 +859,17 @@ func TestAgentSponsorNames(t *testing.T) {
 // principal and in the owner's reassignment body, suspended on the two
 // manifest answers, agent_name on a person's own account notice; and
 // sponsor_id and agent_name on an agent scope request (issue #3151), which
-// only its requester and holders of manage_members read. No shape a plain
+// only its requester and holders of manage_members read; and sponsor and
+// suspended on an agent's preview (issue #3252), which only a holder of
+// manage_members and manage_channels reads, suspended for an owner or the
+// sponsor alone, as on the manifest answers. No shape a plain
 // member reads (whoami, the member directory, a message's author) gained one.
 func TestAgentSponsorFieldsOnlyWhereDocumented(t *testing.T) {
 	allowed := map[string][]string{
 		"via":        {"ChannelMemberV1"},
 		"sponsor_id": {"AgentScopeRequestV1", "PrincipalAdminV1", "PutAgentSponsorRequestV1"},
-		"sponsor":    {"AuditEventV1"},
-		"suspended":  {"GetAgentManifestResponseV1", "PutAgentManifestResponseV1"},
+		"sponsor":    {"AuditEventV1", "PreviewAgentV1"},
+		"suspended":  {"GetAgentManifestResponseV1", "PreviewAgentV1", "PutAgentManifestResponseV1"},
 		"agent_name": {"AccountNoticeV1", "AgentScopeRequestV1"},
 	}
 	types := []reflect.Type{reflect.TypeOf(AuditEventV1{}), reflect.TypeOf(PutAgentManifestResponseV1{})}

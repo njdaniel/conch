@@ -258,6 +258,9 @@ func memberDoc(m store.ChannelMember, viewer *store.Principal, privileged bool) 
 	if privileged && (viewer == nil || viewer.Kind == store.PrincipalHuman) {
 		via = m.Via
 	}
+	// Creator is provenance, shown with Via: to a privileged person viewer
+	// only, on a human row.
+	creator := privileged && (viewer == nil || viewer.Kind == store.PrincipalHuman) && m.Kind == store.PrincipalHuman && m.Creator
 	var canDecide, manages *bool
 	var role schema.PrincipalRole
 	if m.Kind == store.PrincipalHuman {
@@ -286,6 +289,7 @@ func memberDoc(m store.ChannelMember, viewer *store.Principal, privileged bool) 
 		// only: never an agent's or a guest's (avatars.md §3.4).
 		AvatarSHA256: m.AvatarSHA256,
 		Via:          via,
+		Creator:      creator,
 	}
 }
 
