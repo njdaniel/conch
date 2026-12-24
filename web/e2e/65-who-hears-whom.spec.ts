@@ -57,7 +57,7 @@ const minFloorDb = -60;
 // The highest an idle page may measure: anything louder is a blip, or a tone
 // that leaked while nobody had pressed a key.
 const maxIdleDb = -60;
-const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 const roster = (page: Page) => voiceRegion(page).getByRole('list', { name: 'In voice' });
 
 // @cross @voice (#1707): Firefox's analyser read silence on a runner with no

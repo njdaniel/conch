@@ -68,7 +68,7 @@ It writes no new tool dependency, and it is scripted so that it can be rerun.
 | --- | --- | --- |
 | B-1 | Idle cost per extra community, Ind. vs Cons., N = 1, 2, 6, 10 | the curve recorded; no pass/fail |
 | B-2 | Mixed load, Ind. vs Cons. | Cons. p95 per community ≤ Ind. p95 + an agreed margin |
-| B-3 | **Noisy neighbour.** One community floods (100 msgs/s, uploads at quota, join storm) while the others run Chat | the others' p95 within the B-2 margin; the flooder is limited by its own quota |
+| B-3 | **Noisy neighbour.** One community floods (100 msgs/s, uploads at quota, join storm) while the others run Chat | the others' p95 within the B-2 margin; the flooder is limited by its own quota. **Revision 5:** P1's run failed it in all nine quiet communities, on a shared desktop host (below) |
 | B-4 | **Failure isolation.** Corrupt one cell's DB; fail one migration; panic in one handler; fill one community's disk quota | the other cells keep serving; the failed one is `quarantined` with a clear log; a handler panic is recovered per request as today |
 | B-5 | Process crash, with all cells | restart time for N = 10; repair pass clean |
 | B-6 | Per-community backup and restore during Mixed | other communities' p95 within margin; restore time recorded |
@@ -88,6 +88,27 @@ contradicted itself on this). They are:
   5 minutes.
 
 The margins are revised only by a recorded decision, never quietly after the fact.
+
+**Revision 5: B-3 in P1, and what P2 must add** (spike report §10.9, §10.11; decided by
+Nick on #3017, 2026-12-23).
+- **Result.** C failed B-3: every quiet community's fan-out p95 was above the margin, and
+  `whoami` and sign-in slowed too. Every fan-out frame was still delivered. The margin is
+  unchanged.
+- **Cause.** In C the flood and the quiet communities share one Go runtime, its scheduler
+  and GC, and the instance-plane work on every request; nothing limited the flooder to its
+  own share. The instance sign-in has one Argon2id pool, which the flooder's sign-ins filled
+  (`503 busy`).
+- **Caveat.** The run was on a shared desktop host under heavy unrelated load, one run per
+  configuration. Differences of a few milliseconds are not results.
+- **P2 requirements:** **per-cell admission** (a request share and a CPU share per cell) and
+  a **per-community share of the instance sign-in pool**.
+- **P2's exit check:** B-3 rerun on a quiet host, against the margin above. The
+  mechanisms and the quiet-host protocol (load below 1.0 before each run, sampled every
+  15 s, void above 2.0 at any sample, 3 runs, median) are in
+  [part 10](10-p2-cells.md), §10.3–§10.7. P2's B-3 excludes the identity plane's
+  per-request work; a B-3 and B-10 rerun with the router is added to P3's gate
+  (decision Q2, 10 §10.8).
+
 Quotas, unlike margins, are derived from the results. Cloud economics (packing, hibernation,
 pricing) is Cloud's question (Cloud #16, #78), and Cloud can reuse B-1, B-5, B-7 and B-11.
 
@@ -99,6 +120,9 @@ sets:
   unboundedly on one disk.
 
 The benchmarks record the values used.
+
+Provisional values (`store.DefaultCellOpenOptions`, the one place they live): `MaxOpenConns` 32,
+`CacheSizeKiB` 8192, `WALAutocheckpointPages` 1000; `secure_delete(1)` stays on in every mode.
 
 ## 8.6 Operational validation (before any real migration)
 

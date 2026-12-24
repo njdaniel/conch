@@ -37,8 +37,8 @@ type routeAnswer struct {
 type routeAnswers struct {
 	// AgentNoManifest is an agent in "general" with no manifest.
 	AgentNoManifest routeAnswer `json:"agent_no_manifest"`
-	// AgentManifest is the fixture agent: every capability, and read and
-	// post in "general", which it belongs to.
+	// AgentManifest is the fixture agent: every capability (the member-like
+	// ones included), and read and post in "general", which it belongs to.
 	AgentManifest routeAnswer `json:"agent_manifest"`
 	// Human is alice, a human member of "general".
 	Human routeAnswer `json:"human"`
@@ -76,6 +76,10 @@ func TestRouteAgentPolicyGolden(t *testing.T) {
 		if _, err := f.srv.store.AddChannelMember(ctx, "system", general.ID, bare.ID, 0); err != nil {
 			t.Fatalf("AddChannelMember bare: %v", err)
 		}
+		// The fixture agent holds every capability here, the member-like
+		// ones of issue #3152 included, so the golden records what the
+		// manifest grants on their routes.
+		setAgentManifest(t, f.srv, f.bot.ID, schema.Capabilities(), general.ID)
 		call := func(token string) routeAnswer {
 			before := len(f.audit(t))
 			rec := f.do(t, routeMethod(pattern), exp.path, token, exp.body)

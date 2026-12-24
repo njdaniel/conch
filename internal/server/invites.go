@@ -687,8 +687,18 @@ func (s *Server) finishBulkDisable(w http.ResponseWriter, r *http.Request, disab
 // the route table's operator class is what keeps everyone else out. Taking
 // the right away closes the person's open personal invites in the same
 // transaction.
+//
+// With ?dry_run=1 (Permissions V2 B7a, permissions_dry_run.go) the same
+// checks run, the store's write runs in its transaction and is rolled back,
+// and no notice is sent: the answer is 200 PrincipalBrakeDryRunResponseV1,
+// where the write answers 204. A malformed query is 400 invalid_request
+// before anything else.
 func (s *Server) handleInvitePermission(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	dry, ok := dryRunQuery(w, r)
+	if !ok {
+		return
+	}
 	caller, ok := s.inviteCaller(w, r)
 	if !ok {
 		return
@@ -704,7 +714,16 @@ func (s *Server) handleInvitePermission(w http.ResponseWriter, r *http.Request) 
 	if !decodeInviteBody(w, r, &req) {
 		return
 	}
-	changed, err := s.store.SetMayInvite(ctx, auditActor(ctx), id, req.MayInvite, !isOwner(caller))
+	var (
+		changed bool
+		cons    store.DryRunConsequences
+		err     error
+	)
+	if dry {
+		changed, cons, err = s.store.SetMayInviteDry(ctx, auditActor(ctx), caller.ID, id, req.MayInvite, !isOwner(caller))
+	} else {
+		changed, err = s.store.SetMayInvite(ctx, auditActor(ctx), id, req.MayInvite, !isOwner(caller))
+	}
 	if s.refuseLostPermission(w, r, caller, err) {
 		return
 	}
@@ -720,6 +739,12 @@ func (s *Server) handleInvitePermission(w http.ResponseWriter, r *http.Request) 
 	case err != nil:
 		slog.ErrorContext(ctx, "invites: set invite permission failed", "principal", id, "error", err)
 		writeInternalError(w)
+	case dry:
+		may := req.MayInvite
+		writeJSON(w, http.StatusOK, schema.PrincipalBrakeDryRunResponseV1{
+			DryRun: true, PrincipalID: id, MayInvite: &may, Changed: changed,
+			Consequences: s.dryRunConsequences(cons),
+		})
 	default:
 		// A brake changes one person's permissions: they alone are told
 		// (ADR-014 design §8.6).

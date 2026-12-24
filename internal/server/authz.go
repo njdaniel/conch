@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/njdaniel/conch/internal/server/store"
@@ -57,14 +58,12 @@ const (
 	denyNetNotOn          = "net_not_on"
 	denyAgentOnHumanRoute = "agents_use_mcp"
 	denyAgentVoice        = "agents_no_voice"
-	// denyAgentChannelCreate: channels are made by community members
-	// (issue #981); an agent is never one.
-	denyAgentChannelCreate = "agents_no_channel_create"
-	// denyAgentDirectory and denyAgentLeave: the channel directory and
-	// leaving are a community member's (issue #982); an agent's channels
-	// are set by its operator.
-	denyAgentDirectory = "agents_no_directory"
-	denyAgentLeave     = "agents_no_leave"
+	// The reasons agents_no_channel_create (issue #981), agents_no_directory
+	// and agents_no_leave (issue #982) were the refusals of channel creation,
+	// the channel directory and leaving, before an agent could hold the
+	// member-like grants of issue #3152. Audit rows written before then still
+	// carry them; an agent without the grant is now refused
+	// capability_not_granted.
 )
 
 var (
@@ -92,6 +91,14 @@ func (s *Server) auditAgentDenial(ctx context.Context, principalID int64, subjec
 		named = "n/a"
 	}
 	detail := fmt.Sprintf("capability=%s target=%s reason=%s", named, target, reason)
+	// Under preview of an agent (issue #3252) the refusal is the
+	// administrator's read, not the agent's act: the actor is the
+	// administrator and the agent is named in the detail, as denyForbiddenFor
+	// does for a person's preview.
+	if pv, ok := previewFrom(ctx); ok {
+		principalID = pv.Actor.ID
+		detail += fmt.Sprintf(" preview_as=%d", pv.Target.ID)
+	}
 	// The caller may already be gone; the denial must still be recorded.
 	actx := context.WithoutCancel(ctx)
 	// Repeated identical denials from one principal are thinned out; the
@@ -106,21 +113,53 @@ func (s *Server) auditAgentDenial(ctx context.Context, principalID int64, subjec
 	}
 }
 
-// agentManifest loads the agent's manifest. It returns a denial reason when
-// there is none or the stored one is invalid, and an error only for a store
+// agentManifest loads the agent's manifest for an act of the agent. It
+// returns a denial reason when the agent's sponsor is not eligible now
+// (sponsor_ceiling, issue #3148: read with the manifest, whatever it grants
+// and whether or not the sponsor's loss paused the agent), when there is no
+// manifest, or when the stored one is invalid; and an error only for a store
 // failure (which callers must also treat as a denial).
+//
+// The manifest it returns is the one the agent may use now: every grant its
+// sponsor's ceiling suspends is removed (issue #3150), so a gate that asks
+// it refuses a suspended grant as one the manifest lacks.
 func (s *Server) agentManifest(ctx context.Context, principalID int64) (schema.AgentManifestV1, string, error) {
-	m, err := s.store.AgentManifestByPrincipal(ctx, principalID)
-	switch {
-	case err == nil:
-		return m, "", nil
-	case errors.Is(err, store.ErrNotFound):
-		return schema.AgentManifestV1{}, denyNoManifest, nil
-	case errors.Is(err, store.ErrInvalidManifest):
-		return schema.AgentManifestV1{}, denyInvalidManifest, nil
-	default:
-		return schema.AgentManifestV1{}, "", err
+	m, _, reason, err := s.agentManifestCeiling(ctx, principalID)
+	return m, reason, err
+}
+
+// agentManifestCeiling is agentManifest that also returns the grants the
+// ceiling suspends now, read in the same snapshot, so a gate can audit the
+// refusal of one as sponsor_ceiling (ceilingReason).
+func (s *Server) agentManifestCeiling(ctx context.Context, principalID int64) (schema.AgentManifestV1, []schema.SuspendedGrantV1, string, error) {
+	m, suspended, sponsorOK, err := s.store.AgentManifestForActCeiling(ctx, principalID)
+	if s.afterAgentGate != nil && err == nil && sponsorOK {
+		s.afterAgentGate(principalID)
 	}
+	switch {
+	case err == nil && !sponsorOK:
+		return schema.AgentManifestV1{}, nil, schema.AccessDeniedReasonSponsorCeiling, nil
+	case err == nil:
+		return m, suspended, "", nil
+	case errors.Is(err, store.ErrNotFound):
+		return schema.AgentManifestV1{}, nil, denyNoManifest, nil
+	case errors.Is(err, store.ErrInvalidManifest):
+		return schema.AgentManifestV1{}, nil, denyInvalidManifest, nil
+	default:
+		return schema.AgentManifestV1{}, nil, "", err
+	}
+}
+
+// ceilingReason is the access_denied reason of a channel grant the gate
+// refused: sponsor_ceiling when the stored manifest grants permission in
+// channelID and the ceiling suspends it (issue #3150), else fallback.
+func ceilingReason(suspended []schema.SuspendedGrantV1, channelID int64, permission schema.ChannelPermission, fallback string) string {
+	for _, g := range suspended {
+		if g.ChannelID == channelID && g.ChannelPermission == permission {
+			return schema.AccessDeniedReasonSponsorCeiling
+		}
+	}
+	return fallback
 }
 
 // agentManifestCheck is the manifest gate alone: does the agent's manifest
@@ -133,7 +172,7 @@ func (s *Server) agentManifest(ctx context.Context, principalID int64) (schema.A
 // limit from the same read (issue #80). Every caller does: a check that is not
 // followed by spendAgentBudget is a way round the agent's limit.
 func (s *Server) agentManifestCheck(ctx context.Context, principalID int64, subject string, capability schema.Capability, channelID int64, permission schema.ChannelPermission) (schema.AgentManifestV1, bool, error) {
-	m, reason, err := s.agentManifest(ctx, principalID)
+	m, suspended, reason, err := s.agentManifestCeiling(ctx, principalID)
 	if err != nil {
 		return schema.AgentManifestV1{}, false, err
 	}
@@ -146,6 +185,7 @@ func (s *Server) agentManifestCheck(ctx context.Context, principalID int64, subj
 		if isAudiencePermission(permission) {
 			reason = denyAudienceGrant
 		}
+		reason = ceilingReason(suspended, channelID, permission, reason)
 	}
 	if reason != "" {
 		s.auditAgentDenial(ctx, principalID, subject, capability, channelID, reason)
@@ -213,6 +253,82 @@ func (s *Server) agentSelfAllowed(w http.ResponseWriter, r *http.Request, capabi
 	return true
 }
 
+// agentMemberGrantAllowed is the manifest gate of a member-like route (issue
+// #3152; ADR-010 amendment item 7): an agent caller's manifest, with what its
+// sponsor's ceiling suspends removed, must grant capability, one of
+// channels.create_owned, channels.join_public and directory.read. It asks
+// no channel: each of those routes names its channel, or none, and the store
+// decides the channel, the ceiling's row for it and the member's own rules
+// again in the act's transaction (store/agent_member_grants.go), so this
+// gate is never the only check. A refusal is 403 forbidden, audited with
+// capability_not_granted, or sponsor_ceiling when the stored manifest grants
+// the capability and the ceiling suspends it. Last, the capability's
+// rate-limit budget is spent (issue #80). It reports true for a caller that
+// is not an agent, or is one the admin door dispatched (that call is the
+// door's, decided by the agent's admin grant; ownAgentCall), and when it
+// reports false it has written the response.
+func (s *Server) agentMemberGrantAllowed(w http.ResponseWriter, r *http.Request, capability schema.Capability) bool {
+	caller, ok := ownAgentCall(r)
+	if !ok {
+		return true
+	}
+	ctx := r.Context()
+	subject := routeSubject(r)
+	m, suspended, reason, err := s.agentManifestCeiling(ctx, caller.ID)
+	if err != nil {
+		slog.ErrorContext(ctx, "authz: load manifest failed", "principal", caller.ID, "error", err)
+		writeError(w, http.StatusInternalServerError, errInternal.Code, errInternal.Message)
+		return false
+	}
+	if reason == "" && !m.Allows(capability) {
+		reason = denyCapability
+		if slices.ContainsFunc(suspended, func(g schema.SuspendedGrantV1) bool { return g.Capability == capability }) {
+			reason = schema.AccessDeniedReasonSponsorCeiling
+		}
+	}
+	if reason != "" {
+		s.auditAgentDenial(ctx, caller.ID, subject, capability, 0, reason)
+		writeError(w, http.StatusForbidden, errForbidden.Code, errForbidden.Message)
+		return false
+	}
+	if limited := s.spendAgentBudget(ctx, caller.ID, subject, m, capability); limited != nil {
+		writeRateLimited(w, limited)
+		return false
+	}
+	return true
+}
+
+// ownAgentCall reports the caller when it is an agent calling on its own
+// credential, not through the admin door (issue #3152): a dispatched call
+// (dispatchedHere) is the door's, decided by the agent's admin grant, and a
+// member-like route answers it as it did before there were member-like
+// grants.
+func ownAgentCall(r *http.Request) (store.Principal, bool) {
+	caller, ok := callerFrom(r.Context())
+	if !ok || caller.Kind != store.PrincipalAgent {
+		return store.Principal{}, false
+	}
+	if _, dispatched := dispatchedHere(r); dispatched {
+		return store.Principal{}, false
+	}
+	return caller, true
+}
+
+// writeAgentMemberGrantRefusal answers a member-like act the store refused
+// for the agent's grant inside its own transaction (issue #3152):
+// store.ErrAgentGrantMissing is 403 forbidden audited capability_not_granted,
+// and store.ErrAgentMayNotAct (the sponsor, the agent's own disable, or the
+// ceiling: ErrAgentOverCeiling) is writeAgentActRefusal's. It reports
+// whether it wrote a response.
+func (s *Server) writeAgentMemberGrantRefusal(w http.ResponseWriter, r *http.Request, err error, principalID int64, capability schema.Capability, channelID int64) bool {
+	if errors.Is(err, store.ErrAgentGrantMissing) {
+		s.auditAgentDenial(r.Context(), principalID, routeSubject(r), capability, channelID, denyCapability)
+		writeError(w, http.StatusForbidden, errForbidden.Code, errForbidden.Message)
+		return true
+	}
+	return s.writeAgentActRefusal(w, r, err, principalID, capability, channelID)
+}
+
 // isAudiencePermission reports whether permission grants an audience for a
 // scoped post rather than access to the channel as a whole.
 func isAudiencePermission(permission schema.ChannelPermission) bool {
@@ -236,11 +352,18 @@ type agentScope struct {
 	tool       string
 	capability schema.Capability
 	manifest   schema.AgentManifestV1
+	// suspended is what the ceiling suspended when manifest was read (issue
+	// #3150): a refusal of one of these is audited sponsor_ceiling.
+	suspended []schema.SuspendedGrantV1
 	// spent says this call has already used its rate-limit budget. A scope is
 	// one tool call, and await_decision looks the approval up on every poll;
 	// the call is one use, not one per poll.
 	spent            bool
 	hasInlineUploads bool
+	// bot is true when the agent is a profiled bot, enabled, on a tool its
+	// disposition (botToolDispositions) opens; the tool then serves it as a
+	// bot (bound writes, cancel-only interventions).
+	bot bool
 }
 
 // newAgentScope checks the capability gate for tool: the tool must be mapped
@@ -255,16 +378,47 @@ func (s *Server) newAgentScope(ctx context.Context, identity mcpIdentity, tool s
 		return nil, errForbidden
 	}
 	a.capability = capability
+	if serr := a.botGate(ctx); serr != nil {
+		return nil, serr
+	}
 	if serr := a.loadManifest(ctx); serr != nil {
 		return nil, serr
 	}
 	return a, nil
 }
 
+// botGate applies the disposition table to a profiled bot on an MCP tool
+// (issue #2926, server-chatbots.md §2.2(1)): a disabled bot is refused every
+// tool with bot_disabled, a tool its row refuses answers bot_route, each
+// audited; a tool its row opens marks the scope a bot's. A store failure
+// refuses (fail closed).
+func (a *agentScope) botGate(ctx context.Context) *schema.Error {
+	bot, err := a.s.store.BotStatus(ctx, a.identity.principalID)
+	if err != nil {
+		slog.ErrorContext(ctx, "authz: read bot status failed", "principal", a.identity.principalID, "error", err)
+		return errInternal
+	}
+	a.bot = false
+	var refusal *schema.Error
+	switch {
+	case !bot.Profiled:
+		return nil
+	case !bot.Enabled:
+		refusal = errBotDisabled
+	case botToolDispositions[a.tool] == botRefuse:
+		refusal = errBotRoute
+	default:
+		a.bot = true
+		return nil
+	}
+	a.s.auditAgentDenial(ctx, a.identity.principalID, a.subject, a.capability, 0, refusal.Code)
+	return refusal
+}
+
 // loadManifest reads the agent's manifest afresh and applies the capability
 // gate to it.
 func (a *agentScope) loadManifest(ctx context.Context) *schema.Error {
-	m, reason, err := a.s.agentManifest(ctx, a.identity.principalID)
+	m, suspended, reason, err := a.s.agentManifestCeiling(ctx, a.identity.principalID)
 	if err != nil {
 		slog.ErrorContext(ctx, "authz: load manifest failed", "principal", a.identity.principalID, "error", err)
 		return errInternal
@@ -276,7 +430,7 @@ func (a *agentScope) loadManifest(ctx context.Context) *schema.Error {
 		a.s.auditAgentDenial(ctx, a.identity.principalID, a.subject, a.capability, 0, reason)
 		return errForbidden
 	}
-	a.manifest = m
+	a.manifest, a.suspended = m, suspended
 	return nil
 }
 
@@ -294,6 +448,10 @@ func (a *agentScope) refresh(ctx context.Context) *schema.Error {
 	if !live {
 		return errUnauthenticated
 	}
+	// A profile attached or disabled while the tool waits ends it too.
+	if serr := a.botGate(ctx); serr != nil {
+		return serr
+	}
 	return a.loadManifest(ctx)
 }
 
@@ -310,7 +468,8 @@ func (a *agentScope) channel(ctx context.Context, channel store.Channel, permiss
 		return notFound
 	}
 	if !a.manifest.AllowsChannel(channel.ID, permission) {
-		a.s.auditAgentDenial(ctx, a.identity.principalID, a.subject, a.capability, channel.ID, denyChannelPermission)
+		a.s.auditAgentDenial(ctx, a.identity.principalID, a.subject, a.capability, channel.ID,
+			ceilingReason(a.suspended, channel.ID, permission, denyChannelPermission))
 		return errForbidden
 	}
 	return a.spend(ctx)
@@ -369,6 +528,10 @@ func (g *grantedChannel) insertMessage(ctx context.Context, body string, payload
 	}
 	if errors.Is(err, store.ErrChannelAnnouncementOnly) {
 		return store.Message{}, errAnnouncementRefused
+	}
+	if g.scope.s.agentActRefusal(ctx, err, g.scope.identity.principalID, g.scope.subject, schema.CapabilityMessagesPost, g.channel.ID) != nil {
+		// Refused in the insert's own transaction (issue #3148).
+		return store.Message{}, errAgentActRefused
 	}
 	if errors.Is(err, store.ErrChannelArchived) {
 		// The store's archived guard (issue #844): said by the same tools
@@ -474,6 +637,10 @@ func (g *grantedChannel) createApproval(ctx context.Context, req schema.CreateAp
 	}
 	if errors.Is(err, store.ErrChannelAnnouncementOnly) {
 		return store.Approval{}, errAnnouncementRefused
+	}
+	if g.scope.s.agentActRefusal(ctx, err, g.scope.identity.principalID, g.scope.subject, schema.CapabilityApprovalsRequest, g.channel.ID) != nil {
+		// Refused in the approval's own transaction (issue #3148).
+		return store.Approval{}, errAgentActRefused
 	}
 	return a, err
 }
@@ -806,6 +973,63 @@ func (s *Server) dropAgentSubscriptionsRevokedBy(ctx context.Context, agentID in
 			s.hub.DropPrincipal(c.ID, agentID)
 			s.events.dropPrincipal(c.ID, agentID)
 		}
+	}
+}
+
+// ceilingMoved closes the subscriptions the ceiling no longer lets the agents
+// of sponsorID read (issue #3150), after a committed change to that sponsor's
+// memberships or role. With sponsorID 0 it checks every agent that has a
+// sponsor row (store.SponsoredAgents), after a committed change to the
+// permission cells (permissionsWritten), which can move every sponsor's
+// ceiling. Each agent's manifest is read as at use: its suspended grants
+// removed and the implicit grant of each channel it created added only while
+// that is within the ceiling (issue #3152). It runs after the commit, never inside a
+// transaction; a failure to list closes nothing and is logged, and the next
+// event delivery re-checks (agentMayNoLongerRead).
+func (s *Server) ceilingMoved(ctx context.Context, sponsorID int64) {
+	ctx = context.WithoutCancel(ctx)
+	agents, err := s.store.SponsoredAgents(ctx, sponsorID)
+	if err != nil {
+		slog.ErrorContext(ctx, "authz: list sponsored agents failed", "sponsor", sponsorID, "error", err)
+		return
+	}
+	for _, id := range agents {
+		s.agentCeilingMoved(ctx, id)
+	}
+}
+
+// agentCeilingMoved is ceilingMoved for one agent, after a committed change
+// to that agent's own ceiling: its sponsor was moved (issue #3150). It
+// closes the subscriptions its manifest, read as at use, no longer lets it
+// read. An agent that may not act now, or whose manifest cannot be read,
+// keeps no channel subscription (fail closed); a client that reconnects is
+// checked again.
+func (s *Server) agentCeilingMoved(ctx context.Context, agentID int64) {
+	ctx = context.WithoutCancel(ctx)
+	m, reason, err := s.agentManifest(ctx, agentID)
+	if err != nil {
+		slog.ErrorContext(ctx, "authz: read agent manifest failed; closing its subscriptions", "principal", agentID, "error", err)
+	}
+	if err != nil || reason != "" {
+		m = schema.AgentManifestV1{}
+	}
+	s.dropAgentSubscriptionsRevokedBy(ctx, agentID, m)
+}
+
+// ownedChannelCeilingMoved is agentCeilingMoved for the agent that created
+// channelID, if one did (issue #3152), after a committed change to the
+// channel that can move its implicit grant there: its visibility. A failure
+// to read the creator closes nothing and is logged; the next event delivery
+// re-checks (agentMayNoLongerRead).
+func (s *Server) ownedChannelCeilingMoved(ctx context.Context, channelID int64) {
+	ctx = context.WithoutCancel(ctx)
+	agentID, found, err := s.store.ChannelCreatorAgent(ctx, channelID)
+	if err != nil {
+		slog.ErrorContext(ctx, "authz: read the agent that created a channel failed", "channel", channelID, "error", err)
+		return
+	}
+	if found {
+		s.agentCeilingMoved(ctx, agentID)
 	}
 }
 

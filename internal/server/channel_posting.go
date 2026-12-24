@@ -12,6 +12,12 @@ import (
 
 var errAnnouncementRefused = errors.New("server: channel posting refused")
 
+// errAgentActRefused is a write the store refused in its own transaction
+// because the agent may not act now (store.ErrAgentMayNotAct, issue #3148),
+// already audited by agentActRefusal. The MCP tools answer it as the gate's
+// refusal, without reaching into the store themselves.
+var errAgentActRefused = errors.New("server: the agent may not act now")
+
 var errChannelAnnouncementOnly = &schema.Error{
 	Code:    schema.ErrorCodeChannelAnnouncementOnly,
 	Message: "Posting is restricted in this channel. Ask a channel manager or operator if you need to post.",

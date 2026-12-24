@@ -173,7 +173,7 @@ export interface ProfilesView {
   readonly storage: StorageStatus;
   // The person's "Keep me signed in on this computer" choice for the window in
   // force (issue #2077): true unless they turned it off. It is kept only where
-  // storage is protected, and never for an operator.
+  // storage is protected, and never for an operator unless operatorsAsMembers.
   readonly keep: boolean;
   // Whether the person turned that choice off, for this window or earlier
   // for its profile this run (issue #3002): the form reads it from here, so
@@ -182,6 +182,11 @@ export interface ProfilesView {
   // Where the help for staying signed in is, for this platform; null where
   // there is none yet. Main names it; the page only links it.
   readonly keepHelp: string | null;
+  // The active server's /healthz said operators sign in and stay signed in
+  // as members do (issue #3128): the keep choice is then everyone's, and an
+  // operator's code step offers none of its own. Absent from a main older
+  // than that, and false where the server did not say: today's rules.
+  readonly operatorsAsMembers?: boolean;
   // profiles.json could not be read: only profilesRecover works.
   readonly recovery: boolean;
   readonly notice: ProfileNotice | null;
@@ -514,8 +519,9 @@ export interface NativeShareAudio {
 }
 
 // The person's choice of what the share's sound is, from the share strip
-// (issue #2557): an application the helper listed, or the whole computer but
-// the call. Main checks the name against the helper's list again.
+// (issue #2557, #3184): an application the helper listed, which narrows the
+// share to it, or all apps but the call, the default, which widens it again.
+// Main checks the name against the helper's list again.
 export type ShareSoundSource = { readonly kind: 'app'; readonly name: string } | { readonly kind: 'system' };
 
 export type ShareSoundSourceResult = { readonly ok: true } | { readonly ok: false; readonly error: 'not-running' | 'not-listed' | 'failed' };
@@ -1033,8 +1039,8 @@ export interface DesktopShareSoundBridge {
   // The share-sound mute (the helper's, confirmed in the view), apart from the
   // microphone mute and deafen, which it does not touch and which do not touch it.
   shareSoundMute(muted: boolean): Promise<VoiceCommandResult>;
-  // The person's choice of what the live share's sound is (issue #2557): an
-  // application the helper listed, or the whole computer but the call. Main
+  // The person's choice of what the live share's sound is (issue #2557,
+  // #3184): an application the helper listed, or all apps but the call. Main
   // records the consent for the new scope first, then tells the helper. An
   // older desktop has no such function: the page then offers no chooser.
   shareSoundSource?(request: { readonly source: ShareSoundSource }): Promise<ShareSoundSourceResult>;

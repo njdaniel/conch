@@ -49,7 +49,7 @@ interface Failure {
   readonly error: string;
 }
 
-const voice = (page: Page): Locator => page.getByRole('region', { name: 'Voice' });
+const voice = (page: Page): Locator => page.getByRole('region', { name: 'Voice', exact: true });
 const tile = (page: Page, name: string): Locator => page.locator('.call-share').filter({ hasText: `${name} · LIVE` });
 const inbox = (page: Page): Locator => page.getByRole('navigation', { name: 'Direct messages' });
 const messageButton = (page: Page, peer: string): Locator => page.getByRole('region', { name: 'Members list', exact: true })

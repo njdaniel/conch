@@ -33,9 +33,9 @@ func Description(c schema.SetupChoice) string {
 func TurnsOff(c schema.SetupChoice) string {
 	switch c {
 	case schema.SetupChoiceOpen:
-		return "turns nothing off: members create public and private channels, make member links, see the member directory, and use voice, screen share and camera (the group preset, today's defaults)"
+		return "turns off for members creating private channels, and caps the channels each member creates at 10 over their lifetime; members create public channels, make member links, see the member directory, and use voice, screen share and camera (the Community member profile)"
 	case schema.SetupChoiceRestricted:
-		return "turns off for members creating public and private channels, making member links, and the member directory (" + DirectorySentence + "); voice, screen share and camera stay on (the personal preset)"
+		return "turns off for members creating public and private channels, making member links, and the member directory (" + DirectorySentence + "); voice, screen share and camera stay on, and members create no channels over their lifetime (the Private member profile)"
 	default:
 		return ""
 	}

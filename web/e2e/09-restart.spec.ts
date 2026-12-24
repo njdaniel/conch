@@ -97,7 +97,7 @@ test('P3-09 after conchd restarts the page shows Reconnecting and out of date, t
   await page.getByLabel('Message #general').fill(typed);
   // Issue #585: the voice strip reads its presence from the server's socket,
   // and this server has no LiveKit.
-  const voice = page.getByRole('region', { name: 'Voice' });
+  const voice = page.getByRole('region', { name: 'Voice', exact: true });
   const notSetUp = 'Voice is not set up on this server';
   const unreachable = 'Voice status unavailable: the server cannot be reached.';
   await expect(voice).toContainText(notSetUp);

@@ -116,7 +116,7 @@ for (const [size, options] of sizes) {
     }
     // Voice: whatever the view offers (Join voice where voice is set up) is clear.
     await showView(page, 'Voice');
-    const voice = page.getByRole('region', { name: 'Voice' });
+    const voice = page.getByRole('region', { name: 'Voice', exact: true });
     for (const control of await voice.getByRole('button').filter({ visible: true }).all()) {
       await expectClear(page, bandBox, control, `the Voice view's ${(await control.textContent()) ?? 'button'}`);
     }
@@ -235,11 +235,11 @@ test.describe('the Android app band in voice, with LiveKit', () => {
         await expect(band).toBeVisible();
 
         await showView(page, 'Voice');
-        const voice = page.getByRole('region', { name: 'Voice' });
+        const voice = page.getByRole('region', { name: 'Voice', exact: true });
         const join = voice.getByRole('button', { name: 'Join voice' });
         await expectClear(page, await boxOf(band, 'the band'), join, 'Join voice');
         await join.tap();
-        await expect(voice).toContainText(/Connected in #/, { timeout: 30_000 });
+        await expect(voice).toContainText(/Connected · #/, { timeout: 30_000 });
         await expect(band, 'the band is gone in voice').toHaveCount(0);
 
         await showView(page, 'Chat');

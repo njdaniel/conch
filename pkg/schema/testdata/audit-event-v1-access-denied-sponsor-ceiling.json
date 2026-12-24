@@ -1,0 +1,10 @@
+{
+  "schema": "conch.audit_event.v1",
+  "id": 62,
+  "actor": "principal:9",
+  "action": "access_denied",
+  "subject": "post_message",
+  "detail": "capability=messages.post target=channel:7 reason=sponsor_ceiling",
+  "created_at": "2026-12-19T12:01:00.000Z",
+  "sponsor": "principal:2"
+}

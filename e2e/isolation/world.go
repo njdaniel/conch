@@ -352,9 +352,21 @@ func (w *world) buildGroups() error {
 	if err := w.op.call(http.MethodPut, fmt.Sprintf("/v1/principals/%d/invite-permission", ann.id), schema.InvitePermissionRequestV1{MayInvite: true}, nil); err != nil {
 		return err
 	}
+	// Since issue #3213 a legacy invite names a private channel only when
+	// its maker manages it, so the operator appoints ann for the making and
+	// takes it back after: nobody redeems this invite, and ann's rights in
+	// the rest of the run are a plain member's, as before.
+	annIn := fmt.Sprintf("/v1/channels/%s/members/%d", url.PathEscape(w.a.channels[1]), ann.id)
+	yes, no := true, false
+	if err := w.op.call(http.MethodPut, annIn, schema.PutChannelMemberRequestV1{Manages: &yes}, nil); err != nil {
+		return fmt.Errorf("appointing ann for her invite: %w", err)
+	}
 	pi, err := w.invite(ann.api, schema.CreateInviteRequestV1{Kind: schema.InviteKindPersonal, Channels: []string{w.a.channels[1]}})
 	if err != nil {
 		return err
+	}
+	if err := w.op.call(http.MethodPut, annIn, schema.PutChannelMemberRequestV1{Manages: &no}, nil); err != nil {
+		return fmt.Errorf("ending ann's appointment: %w", err)
 	}
 	w.a.invites = append(w.a.invites, pi.Invite.ID)
 	w.marks.secret("A's personal invite code", pi.Code)
@@ -494,7 +506,10 @@ func (w *world) newAgent(name string, g *group) (*member, error) {
 	if err := w.op.call(http.MethodPut, fmt.Sprintf("/v1/channels/%s/members/%d", g.main(), m.id), nil, nil); err != nil {
 		return nil, err
 	}
-	req := schema.PutAgentManifestRequestV1{DisplayName: name, Tier: schema.AgentTierA, Capabilities: schema.Capabilities(),
+	// Every capability but the member-like ones (issue #3152), so the
+	// matrix's agent rows prove the routes refuse an agent without them;
+	// memberGrantPhase is an agent that holds them.
+	req := schema.PutAgentManifestRequestV1{DisplayName: name, Tier: schema.AgentTierA, Capabilities: withoutMemberLike(schema.Capabilities()),
 		Channels: []schema.ChannelGrant{{ChannelID: g.chanIDs[0], Permissions: []schema.ChannelPermission{schema.ChannelPermissionRead, schema.ChannelPermissionPost}}}}
 	if err := w.op.call(http.MethodPut, fmt.Sprintf("/v1/principals/%d/manifest", m.id), req, nil); err != nil {
 		return nil, err

@@ -416,7 +416,19 @@ func createGuestTx(ctx context.Context, tx execer, actor string, g NewGuest, p p
 		case err != nil:
 			return CreatedGuest{}, fmt.Errorf("store: create guest: check channel %d: %w", ch, err)
 		}
-		if err := admitGuestTx(ctx, tx, actor, ch, pid, 0, now); err != nil {
+		// A landing channel of the guest's invite, judged from the invite;
+		// the open address has none, so its channels are standing (issue
+		// #3147, landingViaTx).
+		via, err := landingViaTx(ctx, tx, ch, g.InviteID)
+		if err != nil {
+			return CreatedGuest{}, err
+		}
+		if err := admitGuestTx(ctx, tx, actor, ch, pid, 0, via, now); err != nil {
+			return CreatedGuest{}, err
+		}
+		// A private landing channel admitted on standing is announced and
+		// audited with the admission (issue #3208).
+		if err := noticeLandingByStandingTx(ctx, tx, via, ch, pid, g.InviteID, now); err != nil {
 			return CreatedGuest{}, err
 		}
 	}
@@ -435,8 +447,9 @@ func createGuestTx(ctx context.Context, tx execer, actor string, g NewGuest, p p
 
 // admitGuestTx makes guest pid a member of channelID with no right to decide
 // its approvals and a history bound at the channel's last message, and
-// audits member_added. addedBy is the acting principal, or 0.
-func admitGuestTx(ctx context.Context, tx execer, actor string, channelID, pid, addedBy int64, now time.Time) error {
+// audits member_added. addedBy is the acting principal, or 0; via is the
+// membership's provenance, decided by the caller (membershipViaTx).
+func admitGuestTx(ctx context.Context, tx execer, actor string, channelID, pid, addedBy int64, via schema.ChannelMembershipVia, now time.Time) error {
 	// The archived guard of every membership add (issue #844), fail closed
 	// for a path that reached here with an archived channel.
 	if err := channelNotArchivedTx(ctx, tx, channelID); err != nil {
@@ -451,9 +464,9 @@ func admitGuestTx(ctx context.Context, tx execer, actor string, channelID, pid, 
 		return err
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO channel_members (channel_id, principal_id, added_by, created_at, can_decide, history_after)
-		 VALUES (?, ?, ?, ?, 0, ?)`,
-		channelID, pid, nullableID(addedBy), now.UnixMilli(), watermark); err != nil {
+		`INSERT INTO channel_members (channel_id, principal_id, added_by, created_at, can_decide, history_after, via)
+		 VALUES (?, ?, ?, ?, 0, ?, ?)`,
+		channelID, pid, nullableID(addedBy), now.UnixMilli(), watermark, string(via)); err != nil {
 		return fmt.Errorf("store: admit guest %d to channel %d: %w", pid, channelID, err)
 	}
 	return appendAuditEventTx(ctx, tx, actor, AuditMemberAdded, channelSubject(channelID),

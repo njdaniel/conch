@@ -321,3 +321,42 @@ describe('keeping an operator sign-in', () => {
     expect(onContinue).toHaveBeenCalledOnce();
   });
 });
+
+// Issue #3128 (ADR-012 amendment "Operators sign in like members"): where the
+// server said operators_as_members, the keep choice is everyone's. The note
+// names no operator rule and no authenticator, and the code step adds no
+// choice of its own: the one made on the password step stands.
+describe('where operators sign in as members', () => {
+  it('the password form offers the one choice, and its note says nothing of operators or an authenticator', async () => {
+    install(view({ operatorsAsMembers: true }));
+    signIn();
+    const box = await keepBox();
+    expect(box.checked).toBe(true);
+    const line = (await status()).textContent;
+    expect(line).toBe('Your sign-in will be kept in the system keyring.');
+    expect(line).not.toMatch(/operator|authenticator/i);
+  });
+
+  it.each([true, false])('the code step shows no keep choice and sends the code alone (main keeps it as a member’s: %s)', async (keep) => {
+    const { profileKeep } = install(view({ operatorsAsMembers: true, keep }));
+    const onCode = codeSignIn();
+    await waitFor(() => {
+      expect(screen.queryByText('Checking whether this computer can keep your sign-in…')).toBeNull();
+    });
+    expect(screen.queryByRole('checkbox', { name: 'Keep me signed in on this computer' })).toBeNull();
+    expect(screen.queryByRole('status', { name: 'Staying signed in' })).toBeNull();
+    fireEvent.change(screen.getByLabelText('Code from your authenticator app'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(onCode.mock.calls).toEqual([['123456']]);
+    expect(profileKeep).not.toHaveBeenCalled();
+  });
+
+  it('a main older than the field keeps today’s operator rules', async () => {
+    const first = view();
+    expect('operatorsAsMembers' in first).toBe(false);
+    install(first);
+    codeSignIn();
+    expect((await keepBox()).checked).toBe(false);
+    expect((await status()).textContent).toContain('If the server allows it');
+  });
+});

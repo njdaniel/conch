@@ -10,7 +10,7 @@ import { startConchd, type Disposable } from '../smoke/conchd.ts';
 import { fillSecret, launch, livePage } from '../smoke/launch.ts';
 import { livekitTLS } from './livekit-tls.ts';
 
-export const voice = (page: Page) => page.getByRole('region', { name: 'Voice' });
+export const voice = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 export const sharedScreen = (page: Page) => page.getByRole('region', { name: 'Shared screen' });
 
 export async function voiceStep<T>(title: string, run: () => Promise<T>, options?: { timeout: number }): Promise<T> {
@@ -139,6 +139,6 @@ export async function joinBrowserVoice(page: Page, mode: 'Watch only' | 'Join vo
   const join = voice(page).getByRole('button', { name: mode });
   await expect(join).toBeEnabled({ timeout: 30_000 });
   await join.click();
-  await expect(voice(page)).toContainText('Connected in #general', { timeout: 30_000 });
+  await expect(voice(page)).toContainText('Connected · #general', { timeout: 30_000 });
 }
 

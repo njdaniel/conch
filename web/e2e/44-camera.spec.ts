@@ -20,7 +20,7 @@ import { closeAll, credentialField, expect, openChannel, rememberPushToTalk, say
 import { toneFile } from './tone';
 import { dockerAvailable, startVoiceWorld, watchPage, type Member, type VoiceWorld, type Watch } from './voice-world';
 
-const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 const callView = (page: Page) => page.getByRole('region', { name: 'Video call' });
 
 // Installed before the page's own scripts: keeps every peer connection the
@@ -129,7 +129,7 @@ test.describe('the camera with LiveKit', () => {
 
   async function join(p: Someone): Promise<void> {
     await voiceRegion(p.page).getByRole('button', { name: 'Join voice' }).click();
-    await expect(voiceRegion(p.page)).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+    await expect(voiceRegion(p.page)).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
   }
 
   async function cameraOn(p: Someone): Promise<void> {
@@ -261,7 +261,7 @@ test.describe('the camera with LiveKit', () => {
       await join(d);
       await voiceRegion(d.page).getByRole('button', { name: 'Camera', exact: true }).click();
       await expect(voiceRegion(d.page)).toContainText("The browser blocked the camera. Allow it in this site's settings.", { timeout: 15_000 });
-      await expect(voiceRegion(d.page)).toContainText(/Connected in #voice-room/);
+      await expect(voiceRegion(d.page)).toContainText(/Connected · #voice-room/);
       await expect(voiceRegion(d.page)).not.toContainText('Sending video');
       await expect(voiceRegion(d.page).getByRole('button', { name: 'Camera', exact: true })).toHaveAttribute('aria-pressed', 'false');
       // Nothing was claimed: the browser refused before the claim.
@@ -305,7 +305,7 @@ test.describe('the camera with LiveKit', () => {
       await expect.poll(() => cameraOf(member), { timeout: 10_000 }).toBe(true);
       // The same person joins the same channel from the other context.
       await voiceRegion(b.page).getByRole('button', { name: 'Join voice' }).click();
-      await expect(voiceRegion(b.page)).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+      await expect(voiceRegion(b.page)).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
       // A is displaced: it does not reconnect, its track is ended, and it
       // does not say it sends.
       await expect(voiceRegion(a.page)).toContainText('Another device took over your place in this voice room', { timeout: 15_000 });

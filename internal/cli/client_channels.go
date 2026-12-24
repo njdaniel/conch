@@ -38,10 +38,22 @@ func (c *Client) channelDirectory(ctx context.Context, all bool, previewAs int64
 }
 
 // JoinChannel joins a public channel, or says the caller is already in it.
+// It sends no body, as it always has.
 func (c *Client) JoinChannel(ctx context.Context, channel string) (schema.JoinChannelResponseV1, error) {
+	return c.joinChannel(ctx, channel, nil)
+}
+
+// JoinChannelV1 is JoinChannel with a JoinChannelRequestV1 body: its
+// confirm_operator_standing confirms an operator's own join of a channel made
+// public by operator standing on a Private-profile server (issue #3220).
+func (c *Client) JoinChannelV1(ctx context.Context, channel string, request schema.JoinChannelRequestV1) (schema.JoinChannelResponseV1, error) {
+	return c.joinChannel(ctx, channel, request)
+}
+
+func (c *Client) joinChannel(ctx context.Context, channel string, request any) (schema.JoinChannelResponseV1, error) {
 	endpoint := c.resolve("v1", "channels", channel, "join")
 	var result schema.JoinChannelResponseV1
-	if err := c.roundTrip(ctx, "join channel", http.MethodPost, endpoint, nil, &result); err != nil {
+	if err := c.roundTrip(ctx, "join channel", http.MethodPost, endpoint, request, &result); err != nil {
 		return schema.JoinChannelResponseV1{}, err
 	}
 	return result, nil

@@ -6,7 +6,7 @@ import { Client } from '../../main/api/client.ts';
 import { Service } from '../../main/api/service.ts';
 import { Session } from '../../main/api/session.ts';
 import type { ActivationSpec } from '../../main/profiles/service.ts';
-import { accountFromWhoami, type Activation } from '../../main/profiles/switch.ts';
+import { accountFromWhoami, memberShaped, notOwn, type Activation } from '../../main/profiles/switch.ts';
 import type { WhoAmIResponseV1 } from '../../../web/src/schema/principal.ts';
 import { previewResponseV1 } from '../../../web/src/schema/preview.ts';
 import { fromServer } from '../../../web/src/schema/validate.ts';
@@ -28,6 +28,29 @@ it.each([
     auth: { scope: 'full', password_set: true, setup_complete: true, totp_enrolled, kept },
   };
   expect(accountFromWhoami(who)).toEqual({ id: 7, name: 'ada', lasting: false, guest: false, operator });
+});
+
+// Issue #3128 with #3161's rule: the web's memberSession, for main.
+it.each([
+  ['a member sign-in\'s shape', { scope: 'full', password_set: true, setup_complete: true, expires_at: '2027-01-01T00:00:00Z' }, true],
+  ['no expiry (a script\'s credential)', { scope: 'full', password_set: true, setup_complete: true }, false],
+  ['an idle bound (a code session)', { scope: 'full', password_set: true, setup_complete: true, expires_at: '2027-01-01T00:00:00Z', idle_expires_at: '2026-12-20T00:00:00Z' }, false],
+  ['a kept sign-in', { scope: 'full', password_set: true, setup_complete: true, kept: true, expires_at: '2027-01-01T00:00:00Z' }, false],
+  ['no password', { scope: 'full', password_set: false, setup_complete: true, expires_at: '2027-01-01T00:00:00Z' }, false],
+  ['a setup scope', { scope: 'setup', password_set: true, setup_complete: false, expires_at: '2027-01-01T00:00:00Z' }, false],
+  ['no auth state', undefined, false],
+] as const)('marks an operator whoami with %s member-shaped: %s', (_name, auth, shaped) => {
+  const who: WhoAmIResponseV1 = { id: 7, kind: 'human', name: 'ada', role: 'operator', ...(auth !== undefined && { auth }) };
+  expect(memberShaped(who)).toBe(shaped);
+  expect(accountFromWhoami(who).memberShaped === true).toBe(shaped);
+  expect(notOwn(accountFromWhoami(who)).memberShaped).toBeUndefined();
+});
+
+it('never marks a member member-shaped: only an operator\'s credential is asked', () => {
+  const who: WhoAmIResponseV1 = { id: 7, kind: 'human', name: 'ada', role: 'member',
+    auth: { scope: 'full', password_set: true, setup_complete: true, expires_at: '2027-01-01T00:00:00Z' },
+  };
+  expect(accountFromWhoami(who)).toEqual({ id: 7, name: 'ada', lasting: true, guest: false });
 });
 
 function make(boundMs = 50) {

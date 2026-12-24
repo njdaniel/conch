@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { noticeText } from './AccountNotices';
 import { dateTimeOf } from './time';
+import type { KnownAccountNoticeKind } from './schema/generated';
 
 // Account notices (issue #2042): a member is told their password was set
 // through a link another principal made, on a sign-in of their own, and
@@ -65,6 +66,29 @@ describe('account notices', () => {
     expect(text).toContain('Your sign-ins');
   });
 
+  it('names who joined a private channel on operator standing, and when', () => {
+    const at = '2026-12-22T12:00:00.000Z';
+    const self = noticeText({ id: 7, kind: 'operator_joined_by_standing', by_name: 'opal', at, channel_name: 'cove', member_name: 'opal' });
+    expect(self).toContain('opal joined #cove using operator standing');
+    expect(self).toContain(dateTimeOf(at));
+    expect(self).not.toContain('credential');
+    const other = noticeText({ id: 8, kind: 'operator_joined_by_standing', by_name: 'opal', at, channel_name: 'cove', member_name: 'dave', issuer_name: 'root' });
+    expect(other).toContain('opal added dave to #cove using operator standing');
+    expect(other).toContain('The request used a credential root issued.');
+  });
+
+  it('names who was made a manager of a private channel on operator standing', () => {
+    const at = '2026-12-22T12:00:00.000Z';
+    const other = noticeText({ id: 9, kind: 'operator_granted_manages_by_standing', by_name: 'opal', at, channel_name: 'cove', member_name: 'dave', issuer_name: 'root' });
+    expect(other).toContain('opal made dave a manager of #cove using operator standing');
+    expect(other).toContain(dateTimeOf(at));
+    expect(other).toContain('The request used a credential root issued.');
+    expect(other).not.toContain('added');
+    const self = noticeText({ id: 10, kind: 'operator_granted_manages_by_standing', by_name: 'opal', at, channel_name: 'cove', member_name: 'opal' });
+    expect(self).toContain('opal made themselves a manager of #cove using operator standing');
+    expect(self).not.toContain('credential');
+  });
+
   it('shows the notice after sign-in and dismisses it on the member’s click', async () => {
     const calls = serve({ notices: [notice] });
     signIn();
@@ -103,5 +127,45 @@ describe('account notices', () => {
     await waitFor(() => {
       expect(screen.getAllByText(/Your password was set through a link made by opal/).length).toBeGreaterThanOrEqual(1);
     });
+  });
+});
+
+// Every kind in the schema's vocabulary has words (issue #3270). The record is
+// exhaustive over KnownAccountNoticeKind, so a new code fails tsc here until it
+// is listed, and then fails the test until noticeText has a sentence for it.
+describe('every notice kind has words', () => {
+  const kinds: Record<KnownAccountNoticeKind, true> = {
+    password_set_by_link: true,
+    operator_sign_in_kept: true,
+    recovery_requested: true,
+    password_reset_with_recovery_code: true,
+    agent_paused_sponsor_lost: true,
+    agent_grants_over_ceiling: true,
+    agent_sponsor_reassigned: true,
+    two_factor_removed: true,
+    two_factor_enrolled: true,
+    operator_joined_by_standing: true,
+    operator_granted_manages_by_standing: true,
+  };
+  const generic = 'There is a notice for you. Open Settings to see it.';
+  for (const kind of Object.keys(kinds)) {
+    it(kind, () => {
+      const text = noticeText({ id: 1, kind, by_name: 'opal', at: '2026-11-19T12:00:00.000Z' });
+      expect(text).not.toContain(kind);
+      expect(text).not.toBe(generic);
+      expect(text).not.toMatch(/^Notice:/);
+    });
+  }
+
+  it('names the agent when the server sends one', () => {
+    const text = noticeText({ id: 2, kind: 'agent_grants_over_ceiling', by_name: '', at: '2026-11-19T12:00:00.000Z', agent_name: 'scribe' });
+    expect(text).toContain('scribe');
+    expect(text).toContain('Open Permissions');
+  });
+
+  it('shows a generic sentence for a kind it does not know, never the code', () => {
+    const text = noticeText({ id: 3, kind: 'some_future_kind', by_name: '', at: '2026-11-19T12:00:00.000Z' });
+    expect(text).toBe(generic);
+    expect(text).not.toContain('some_future_kind');
   });
 });

@@ -840,18 +840,18 @@ func (s *Store) RemovePasskey(ctx context.Context, actor string, in PasskeyRemov
 		if err != nil {
 			return err
 		}
-		if in.Own {
-			// The holder's own removal asks a standing proof whatever the
-			// server's operator setting, as a member's recovery codes do,
-			// and slides it, in this transaction, so only if the removal
-			// commits.
-			if err := ownPasskeyProofTx(ctx, tx, in.ActorID, in.CredentialID, now); err != nil {
-				return err
-			}
-			if err := slideRecentAuthTx(ctx, tx, in.CredentialID, now); err != nil {
-				return err
-			}
-		} else if err := otherPasskeysProofTx(ctx, tx, in.ActorID, in.CredentialID, now); err != nil {
+		// Any removal, the holder's own or another person's, asks a
+		// standing proof whatever the server's operator setting, and slides
+		// it, in this transaction, so only if the removal commits. Removing
+		// another's passkeys ends every sign-in they made, so a left-open or
+		// stolen session must not do it unproved where operators sign in
+		// like members (Nick, 2026-12-24: a fresh proof for the sensitive
+		// actions on every server; only reading another's list keeps
+		// otherPasskeysProofTx's session-only answer).
+		if err := ownPasskeyProofTx(ctx, tx, in.ActorID, in.CredentialID, now); err != nil {
+			return err
+		}
+		if err := slideRecentAuthTx(ctx, tx, in.CredentialID, now); err != nil {
 			return err
 		}
 		var targetID int64
@@ -979,8 +979,8 @@ func ownPasskeyProofTx(ctx context.Context, tx execer, actorID, credentialID int
 	return nil
 }
 
-// otherPasskeysProofTx is the proof reading or removing another person's
-// passkeys asks (design §9.4; routes in recentAuthRoutes). Where operators
+// otherPasskeysProofTx is the proof reading another person's passkeys
+// asks (removing them asks a standing proof on every server, RemovePasskey) (design §9.4; routes in recentAuthRoutes). Where operators
 // sign in like members (ADR-012 amendment, issue #3093; read here through
 // the stored flag, so a required process's mark applies) no route of that
 // class asks a proof: a live, full-scope sign-in session of actorID's

@@ -96,6 +96,21 @@ func (s *Server) handleCreateHook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "principal_disabled", "principal is disabled")
 		return
 	}
+	// Nor can a profiled bot (issue #2926, server-chatbots.md §2.2(1)): a
+	// hook never posts as one, so one that could never work is not issued.
+	// The refusal is audited (TM T13).
+	if principal.Kind == store.PrincipalAgent {
+		bot, err := s.store.BotStatus(ctx, principal.ID)
+		if err != nil {
+			slog.ErrorContext(ctx, "hooks: read bot status failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+		if bot.Profiled {
+			s.denyForbidden(w, r, caller, schema.ErrorCodeBotRoute, "a hook cannot post as a server bot")
+			return
+		}
+	}
 	tokenBytes := make([]byte, hookTokenBytes)
 	if _, err := rand.Read(tokenBytes); err != nil {
 		slog.ErrorContext(ctx, "hooks: generate token failed", "error", err)
@@ -219,6 +234,26 @@ func (s *Server) handleIngestHook(w http.ResponseWriter, r *http.Request) {
 	if hookPrincipal.DisabledAt != nil {
 		writeError(w, http.StatusNotFound, "hook_not_found", "hook not found")
 		return
+	}
+	// A hook never posts as a profiled bot (issue #2925, server-chatbots.md
+	// §2.2(1)). Checked here, right after the token resolves and before the
+	// membership, rate-limit (429) and body checks, so such a hook answers
+	// exactly like an unknown token whatever it is sent; and again inside
+	// the insert transaction (store.ErrHookBotProfiled), so an ingest in
+	// flight cannot outlive a profile attached meanwhile. In every auth
+	// mode, as for a disabled principal. The refusal is audited.
+	if hookPrincipal.Kind == store.PrincipalAgent {
+		refusal, err := s.botRefusal(ctx, hookPrincipal.ID, false)
+		if err != nil {
+			slog.ErrorContext(ctx, "hooks: read bot status failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+		if refusal != nil {
+			s.auditAgentDenial(ctx, hookPrincipal.ID, r.Pattern, schema.CapabilityMessagesPost, hook.ChannelID, refusal.Code)
+			writeError(w, http.StatusNotFound, "hook_not_found", "hook not found")
+			return
+		}
 	}
 	// A hook posts as its principal, so it inherits that principal's channel
 	// membership (issue #90): once the principal is removed from the channel,

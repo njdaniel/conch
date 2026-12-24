@@ -731,10 +731,10 @@ func TestRegisterPasskeyOperatorProofMadeAt(t *testing.T) {
 	}
 }
 
-// Reading or removing another person's passkeys asks no proof where
-// operators sign in like members (ADR-012 amendment, issue #3093), but
-// still a full sign-in session; a required process's mark, the holder's
-// own removal and registration still ask the proof.
+// Reading another person's passkeys asks no proof where operators sign in
+// like members (ADR-012 amendment, issue #3093), but still a full sign-in
+// session; removing them, a required process's mark, the holder's own
+// removal and registration still ask the proof (Nick, 2026-12-24).
 func TestOtherPasskeysProofAsMembers(t *testing.T) {
 	for _, tt := range []struct {
 		name         string
@@ -750,6 +750,11 @@ func TestOtherPasskeysProofAsMembers(t *testing.T) {
 		{"as members: remove another's on a session with no proof", true, false, func(w *passkeyWorld, ctx context.Context) error {
 			k := w.register(w.member.ID, w.memberS)
 			_, err := w.s.RemovePasskey(ctx, "test", PasskeyRemoval{ActorID: w.owner.ID, CredentialID: w.session(w.owner.ID, false), PasskeyID: k.ID, RPID: testRPID}, w.now)
+			return err
+		}, ErrReauthRequired},
+		{"as members: remove another's with a standing proof", true, false, func(w *passkeyWorld, ctx context.Context) error {
+			k := w.register(w.member.ID, w.memberS)
+			_, err := w.s.RemovePasskey(ctx, "test", PasskeyRemoval{ActorID: w.owner.ID, CredentialID: w.session(w.owner.ID, true), PasskeyID: k.ID, RPID: testRPID}, w.now)
 			return err
 		}, nil},
 		{"as members: a script credential", true, false, func(w *passkeyWorld, ctx context.Context) error {

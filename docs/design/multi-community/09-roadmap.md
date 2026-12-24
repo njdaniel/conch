@@ -9,10 +9,17 @@ Revision 2 changes:
 - approval-path labels are corrected (T-S4);
 - issues are added for the reviews' items (T-F1).
 
+Revision 5 (2026-12-23): P1 is done (spike report on `spike/multi-community-p1`), and Nick
+decided D0, D2b and the owner-guard skew on #3017. P2 and P3 gain the requirements below,
+the estimate is refined to about 41–66, and two managed-host requirements get issue sketches
+(31, 32).
+
 ## 9.1 Ground rules
 
 - No multi-community implementation before Nick decides D0 after the P1 spike, and accepts
-  ADR-024 after independent security review.
+  ADR-024 after independent security review. *(Revision 5: ADR-024 was accepted on
+  2026-12-18 and D0 decided "build C" on 2026-12-23. Implementation issues are groomed after
+  the P1 amendments merge.)*
 - Nothing displaces alpha.33's reliability work (#2989, #2257, #2888) or the updater
   (#2895). Multi-community does not fix any sign-in bug.
 - No release date.
@@ -26,22 +33,26 @@ Revision 2 changes:
 | --- | --- | --- | --- | --- |
 | **A-agg** | Multi-server aggregation (independent of D0) | Desktop background unread and notifications for every saved profile; rail badges; one inbox across profiles; a web "my servers" page | 6–10 | `ui-pass`; useful under any D0 |
 | **P0** | Decision on the *architecture* | This design (revision 3), ADR-024, security and technical re-review, decisions D0–D20 (with D2b and D4b) | — | Nick + reviewers |
-| **P1** | Spike (branch only) | Two in-process cells behind the router; colliding ids; shadow credentials **and** the rewrite alternative, compared on a slice (sessions, push, voice holders, owner protection); the §4.5 table implemented with crash injection (I-42); root versus `/v1/instance` routing; B-1, B-3, B-10, B-11 on the approved environment | 3–5 | **Exit criteria:** (1) the credential approach chosen, with a measured count of store paths touched (T-M1); (2) every §4.5 row passes crash injection (T-M8); (3) B-11 results for A vs C; (4) a re-baselined estimate for P2–P8. **Then Nick decides D0** |
-| **P2** | Cells | Server instantiable N times; state classified into three classes with the lint (§2.8); per-cell jobs, hubs, limiters and the approvals manager; quarantine and per-cell startup; metrics labels; SQLite caps; room prefixes | 6–10 | security review; **approval-path** (approvals manager and timer rehydration move into cells), full request → notify → resolve → audit E2E |
-| **P3** | Identity plane | `instance.db`; single resolver and shadows; pairwise links; router (auth before slug; root default; `/v1/instance/*`); session class, authority epoch and per-(credential, community) proofs; the instance auth wire family; MFA floor and community policy; audience rules for links and resets; `enable`/`disable` | 8–14 | **schema-change** (auth family signed off under D12); security review; **approval-path** (router and identity in front of every decide route) |
+| **P1** | Spike (branch only) | Two in-process cells behind the router; colliding ids; shadow credentials **and** the rewrite alternative, compared on a slice (sessions, push, voice holders, owner protection); the §4.5 table implemented with crash injection (I-42); root versus `/v1/instance` routing; B-1, B-3, B-10, B-11 on the approved environment | 3–5 | **Exit criteria:** (1) the credential approach chosen, with a measured count of store paths touched (T-M1); (2) every §4.5 row passes crash injection (T-M8); (3) B-11 results for A vs C; (4) a re-baselined estimate for P2–P8. **Then Nick decides D0.** *Revision 5: done. (1) D2b = shadows (a); (2) 20 rows, 190 cases pass; (3) B-11 run; (4) ~41–66. D0 = build C (2026-12-23)* |
+| **P2** | Cells | Server instantiable N times; state classified into three classes with the lint (§2.8); per-cell jobs, hubs, limiters and the approvals manager; quarantine and per-cell startup; metrics labels; SQLite caps; room prefixes | 6–10 | security review; **approval-path** (approvals manager and timer rehydration move into cells), full request → notify → resolve → audit E2E. *Revision 5 (D0):* must include **per-cell admission** (a request share and a CPU share per cell) and a **per-community share of the instance sign-in pool**; **exit check:** B-3 rerun on a quiet host passes (08 §8.5) |
+| **P3** | Identity plane | `instance.db`; single resolver and shadows; pairwise links; router (auth before slug; root default; `/v1/instance/*`); session class, authority epoch and per-(credential, community) proofs; the instance auth wire family; MFA floor and community policy; audience rules for links and resets; `enable`/`disable`. *Revision 5:* shadow credentials (D2b = a) with the store changes of 03 §3.5; the §4.5 rows as amended, the repair pass (start-up and runtime) and the community-operation journal; the owner-guard write skew documented as recovered by D4b break-glass, not as an atomic guard (04 §4.5.3) | 8–14 (*rev 5:* 8–12) | **schema-change** (auth family signed off under D12); security review; **approval-path** (router and identity in front of every decide route) |
 | **P4** | Lifecycle and instance admin | Create, suspend, delete, transfer; break-glass class; IA reset and disable rules; quotas; instance audit; step-up for every IA action | 4–7 | security review |
 | **P5** | Clients | Web scope, switcher, cache keys, echo handling; summary stream; desktop grouping, voice across switches, path suffix, compat list; CLI/TUI `--community` and qualified approvals; MCP per community; conch-voice base path | 9–15 | `ui-pass`; compat list |
 | **P6** | Media | Per-cell namespaces; safe sweeps; quotas; optional per-community LiveKit; negative E2E | 2–4 | security review |
 | **P7** | Portability and ops | Per-community backup, restore, export; import hardening; claim store and claims; pending approvals at import; multi-mode ops scripts; runbook; rehearsals | 6–10 | security review; **approval-path** (membership writes; approvals expired at import) |
-| **P8** | Validation | `e2e/communities` (I-1…I-51) under root, `/c/` and `/v1/instance/` for every route (285 today); benchmarks B-1…B-12; report | 5–8 | Nick reviews before any production use |
+| **P8** | Validation | `e2e/communities` (I-1…I-53) under root, `/c/` and `/v1/instance/` for every route (285 today); benchmarks B-1…B-12; report | 5–8 | Nick reviews before any production use |
 | **P9** | Consolidation | One instance at a time | ops time | Nick, per instance |
 
-**C total (P1–P8): 43–73 worker-PR-weeks**, re-baselined after P1. **A-agg: 6–10.**
+**C total (P1–P8): 43–73 worker-PR-weeks**, re-baselined after P1. *Revision 5: about
+41–66* (spike report §9.6): P2 unchanged at 6–10, P3 8–12, P4–P8 unchanged; the low half
+holds and nothing found pushes the top end up. **A-agg: 6–10.**
 **A + A-agg + #24: 12–20** (§2.3). P2 and P3 overlap only after P1's exit criteria are met.
 
 ## 9.3 Proposed child issues
 
 Do not file any before D0 and ADR acceptance. A-agg issues may be filed independently.
+*(Revision 5: both are met. Issues 31 and 32 are filed first; the P2 and P3 issues are
+groomed after the P1 amendments merge. Issue 3, the spike, is done.)*
 Each issue, when filed, gets **Context, Files, Acceptance criteria, Required tests and
 Blocked-by** (CLAUDE.md rule 7, `issue-writer`). The sketches below are scope only (T-F1).
 
@@ -122,7 +133,7 @@ Blocked-by** (CLAUDE.md rule 7, `issue-writer`). The sketches below are scope on
     (I-21, I-39). **Approval-path.**
 26. **Ops: scripts in multi mode (P7).** `conch-backup@`, `conch-restore.sh`,
     `conch-upgrade.sh` (all-or-nothing rollback), Litestream entries, runbook (I-41).
-27. **E2E: `e2e/communities` (P8).** I-1…I-51 under three route families; I-25 regression
+27. **E2E: `e2e/communities` (P8).** I-1…I-53 under three route families; I-25 regression
     with the clients on the compat list.
 28. **Docs: operator guide and owner disclosure (P8).** §3.10 text; enabling, importing,
     restoring, quotas.
@@ -130,3 +141,14 @@ Blocked-by** (CLAUDE.md rule 7, `issue-writer`). The sketches below are scope on
     (temporary mode refuses multi mode), ADR-021 (translation enablement and cost per
     community).
 30. **Mobile (later):** community scope in the production app, once one exists (§1.12).
+31. **Design → issue: externally managed grants (managed-host gap 1, revision 5).** The
+    requirements of 03 §3.12: marked grants, freshness checked at direct sign-in, renewal,
+    WebSocket reconnect and media admission, refusal when not confirmed (T35, I-52).
+    Opt-in. Security review.
+32. **Design → issue: full-instance restore held closed (managed-host gap 5, revision 5).**
+    The requirements of 07 §7.3.1: closed until access is rechecked; restored recovery
+    codes and reset and enrollment links invalidated; recovery email rechecked (T36,
+    I-53). Security review.
+
+The rest of the managed-host gaps (management automation, media limits and attribution,
+usage records and quotas, a versioned export format) are deferred to a managed-host phase.

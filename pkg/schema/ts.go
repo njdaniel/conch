@@ -62,6 +62,12 @@ type TSConstant struct {
 // scripts/schema-ts-check.sh noticing.
 var TSConstants = []TSConstant{
 	{Name: "MAX_RECOVERY_INSTRUCTIONS_BYTES", Value: MaxRecoveryInstructionsBytes},
+	// The permission audit view (issue #3253): its page bounds, the window
+	// its activity counts cover, and the agents category's help.
+	{Name: "DEFAULT_PERMISSION_AUDIT_LIMIT", Value: DefaultPermissionAuditLimit},
+	{Name: "MAX_PERMISSION_AUDIT_LIMIT", Value: MaxPermissionAuditLimit},
+	{Name: "PERMISSION_AUDIT_ACTIVITY_WINDOW_SECONDS", Value: PermissionAuditActivityWindowSeconds},
+	{Name: "PERMISSION_AUDIT_AGENTS_HELP", Value: PermissionAuditAgentsHelp},
 	// Kept operator sign-ins (ADR-012 and its phone amendment): the
 	// declarations a client sends with keep, and the bounds each gets, so a
 	// form can say how long the sign-in lasts.
@@ -646,6 +652,13 @@ var TSTypes = []TSType{
 	{Value: PermissionRowV1{}},
 	{Value: PermissionPresetV1{}},
 	{Value: IssuedByOperatorV1{}},
+	// The limits block (Permissions V2 B6, issue #3156): one limit of the
+	// document, and one set or clear of a PUT.
+	{Value: PermissionLimitV1{}},
+	{Value: PermissionLimitChangeV1{}},
+	// Member profiles (Permissions V2 B6, issue #3159): one profile as the
+	// server defines it, in the answer and in a PUT's profile_values.
+	{Value: MemberProfileV1{}},
 	{Value: PermissionsResponseV1{}, Family: "permissions-response-v1"},
 	{Value: PermissionChangeV1{}},
 	{Value: PutPermissionsRequestV1{}, Family: "put-permissions-request-v1"},
@@ -654,11 +667,38 @@ var TSTypes = []TSType{
 	// the answer is PermissionsResponseV1, whose setup_choice says whether
 	// to ask.
 	{Value: PermissionsSetupRequestV1{}, Family: "permissions-setup-request-v1"},
+	// Who can, and why (Permissions V2 B7a-2, issue #3251): whether a
+	// person or an agent may do one action now, and the chain behind it.
+	{Value: PermissionWhyLinkV1{}},
+	{Value: PermissionWhyResponseV1{}, Family: "permission-why-response-v1"},
+	// The permission audit view (Permissions V2 B7a-4, issue #3253): one
+	// page of the audit trail narrowed to a category, newest first, with the
+	// activity counts; its rows are the export's own.
+	{Value: AuditEventV1{}, Family: "audit-event-v1", Schema: AuditEventSchemaV1},
+	{Value: PermissionAuditActivityV1{}},
+	{Value: PermissionAuditPageV1{}, Family: "permission-audit-page-v1"},
+	// Dry runs of permission writes (Permissions V2 B7a, issue #3250): the
+	// consequences, the dry run of PUT /v1/permissions and of the two brake
+	// routes.
+	{Value: PermissionPersonV1{}},
+	{Value: PermissionPeopleV1{}},
+	{Value: PermissionLinksConsequenceV1{}},
+	{Value: PermissionGrantsConsequenceV1{}},
+	{Value: PermissionProfileChangeV1{}},
+	{Value: PermissionLimitConsequenceV1{}},
+	{Value: PermissionConsequencesV1{}},
+	{Value: PermissionsDryRunResponseV1{}, Family: "permissions-dry-run-response-v1"},
+	{Value: PrincipalBrakeDryRunResponseV1{}, Family: "principal-brake-dry-run-response-v1"},
 
 	// Preview as member (issue #1007, docs/design/permission-preview.md
 	// §6.1): the entry read's answer, the previewed member's standing and
 	// effective permissions, which the page feeds to the same controls it
 	// keys on whoami. The other preview reads answer existing shapes.
+	// The agent block of an agent target's answer (issue #3252,
+	// permissions-v2 03 §5.6, D-B7-5).
+	{Value: PreviewAgentBrakesV1{}},
+	{Value: PreviewSponsorV1{}},
+	{Value: PreviewAgentV1{}},
 	{Value: PreviewResponseV1{}, Family: "preview-response-v1"},
 	// What an operator issued to others, on disable and on the owner's
 	// revoke-all of it (issue #1024, ADR-014 O13); the demotion answer is
@@ -677,6 +717,7 @@ var TSTypes = []TSType{
 	{Value: CreateChannelResponseV1{}, Family: "create-channel-response-v1"},
 	{Value: ChannelListingV1{}, Family: "channel-listing-v1"},
 	{Value: ChannelDirectoryResponseV1{}, Family: "channel-directory-response-v1"},
+	{Value: JoinChannelRequestV1{}, Family: "join-channel-request-v1"},
 	{Value: JoinChannelResponseV1{}, Family: "join-channel-response-v1"},
 	{Value: ChannelSettingsRequestV1{}, Family: "channel-settings-request-v1"},
 	{Value: ChannelSettingsResponseV1{}, Family: "channel-settings-response-v1"},
@@ -720,7 +761,25 @@ var TSTypes = []TSType{
 	{Value: RateLimit{}},
 	{Value: AgentManifestV1{}, Family: "agent-manifest-v1", Schema: AgentManifestSchemaV1},
 	{Value: PutAgentManifestRequestV1{}, Family: "put-agent-manifest-request-v1"},
+	// Agent sponsors and the grant ceiling (Permissions V2 B5, issue #3146):
+	// a grant the ceiling suspends, which the manifest answer below lists,
+	// and after it the owner's reassignment body and its answer, which
+	// carries the PrincipalAdminV1 listed above. ChannelMemberV1,
+	// PrincipalAdminV1 and AccountNoticeV1 above carry the phase's other
+	// additive fields and values.
+	{Value: SuspendedGrantV1{}, Family: "suspended-grant-v1"},
 	{Value: GetAgentManifestResponseV1{}, Family: "get-agent-manifest-response-v1"},
+	{Value: PutAgentSponsorRequestV1{}, Family: "put-agent-sponsor-request-v1"},
+	{Value: PutAgentSponsorResponseV1{}, Family: "put-agent-sponsor-response-v1"},
+	// Agent scope re-approval (Permissions V2 B5g, issue #3151): a held
+	// widening, the list of them, and the agent settings that name the
+	// channel they are raised in, after the manifest write's answer, whose
+	// additive scope_request a held write's 202 carries.
+	{Value: PutAgentManifestResponseV1{}, Family: "put-agent-manifest-response-v1"},
+	{Value: AgentScopeRequestV1{}, Family: "agent-scope-request-v1"},
+	{Value: AgentScopeRequestListV1{}, Family: "agent-scope-request-list-v1"},
+	{Value: AgentSettingsV1{}, Family: "agent-settings-v1"},
+	{Value: PutAgentSettingsRequestV1{}, Family: "put-agent-settings-request-v1"},
 
 	// Phone push and notification preferences (issue #1712,
 	// docs/design/mobile-notifications.md §9.1): the wake, a credential's
@@ -829,6 +888,11 @@ var TSTypes = []TSType{
 	{Value: BotHostedOptInV1{}},
 	{Value: PutChannelBotPolicyRequestV1{}, Family: "put-channel-bot-policy-request-v1"},
 	{Value: PutChannelBotPolicyResponseV1{}, Family: "put-channel-bot-policy-response-v1"},
+	// Channel notices (issue #3189, design §2.5): the server-written lines
+	// the message list shows, from GET /v1/channels/{c}/notices and the
+	// events socket.
+	{Value: ChannelNoticeV1{}, Family: "channel-notice-v1", Schema: ChannelNoticeSchemaV1},
+	{Value: ListChannelNoticesResponseV1{}, Family: "list-channel-notices-response-v1"},
 
 	// Signed desktop updates (ADR-022, issue #2972): the feed and the
 	// signature list beside it, for the desktop verifier (#2902). The shape
@@ -964,6 +1028,21 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	// The setup choice (permission.go, Permissions V2 B1): a later way a
 	// server began, which the page shows by name; it asks only on pending.
 	"SetupChoice": TSTolerant,
+	// The limits block (permission_limits.go, Permissions V2 B6): a later
+	// limit (the lifetime channel cap, the temporary-room quotas), which the
+	// page lists by name.
+	"PermissionLimit": TSTolerant,
+	// Member profiles (member_profile.go, Permissions V2 B6): a later
+	// profile, which the page shows by name.
+	"MemberProfile": TSTolerant,
+	// Who can, and why (permission_why.go, Permissions V2 B7a-2): a later
+	// action or link kind, which the page shows by name.
+	"PermissionWhyAction":   TSTolerant,
+	"PermissionWhyLinkKind": TSTolerant,
+	// The permission audit view (audit_permissions.go, Permissions V2
+	// B7a-4): a later category (temporary_rooms filling, a later phase's
+	// own), which the page lists by name.
+	"PermissionAuditCategory": TSTolerant,
 	// Account notices (account_notice.go): a later kind of notice.
 	"AccountNoticeKind": TSTolerant,
 	// Joining and the community model (guest.go, invite_v2.go, ADR-013):
@@ -974,6 +1053,17 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	// Member link requests (member_link_request.go, issue #2949): a later
 	// state of a request, which the page shows by its value.
 	"MemberLinkRequestState": TSTolerant,
+	// Agent sponsors and the grant ceiling (channel_member.go,
+	// agent_sponsor.go; Permissions V2 B5, issue #3146): a later way a
+	// membership is made, and a later reason a grant is suspended, each of
+	// which the page shows by name. The page decides nothing by either.
+	"ChannelMembershipVia": TSTolerant,
+	"SuspendedGrantReason": TSTolerant,
+	// Agent scope re-approval (agent_scope_request.go, issue #3151): a
+	// later state of a request, or a later reason one was voided, which the
+	// page shows by its value.
+	"AgentScopeRequestState": TSTolerant,
+	"AgentScopeVoidReason":   TSTolerant,
 	// AI administrators (admin_action.go, issue #1326): a later catalog row,
 	// and a later kind of thing one acts on, which the page shows by name.
 	"AdminAction":     TSTolerant,
@@ -1158,6 +1248,9 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	"BotTrigger":          TSStrict,
 	"BotMemory":           TSStrict,
 	"ChannelBotsPolicy":   TSStrict,
+	// Channel notices (channel_notice.go, issue #3189): a later kind of
+	// notice, which a page shows by its body.
+	"ChannelNoticeKind": TSTolerant,
 
 	// Passkeys (passkey.go, issue #3083). Strict: the hand-off's purpose
 	// and return, which the desktop writes itself, and the WebAuthn

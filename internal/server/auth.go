@@ -163,8 +163,11 @@ type credentialIDKey struct{}
 // withCredentialID returns ctx carrying the id of the credential the request
 // authenticated with, so later code can re-check that one credential without
 // a second token lookup. The token itself is never stored in the context.
+// The store is given the same id (store.WithActingCredential), so a
+// membership write judges an add made with a credential someone else issued
+// as the issuer's as well (issue #3147).
 func withCredentialID(ctx context.Context, id int64) context.Context {
-	return context.WithValue(ctx, credentialIDKey{}, id)
+	return context.WithValue(store.WithActingCredential(ctx, id), credentialIDKey{}, id)
 }
 
 // credentialIDFrom returns the authenticating credential's id. It reports
@@ -524,11 +527,21 @@ func (s *Server) guard(rt route) http.Handler {
 		})
 	case accessChannelManager:
 		// An agent is refused before this by the route's declared policy
-		// (refuseAgentsChannelAdmin), unless the door dispatched it.
+		// (refuseAgentsChannelAdmin), unless the door dispatched it. On the
+		// one channel-manager route whose policy is agentsManifest (PUT
+		// .../members/{principal_id}, issue #3152) an agent's own call is not
+		// a manager's: it goes to the handler, which takes it down the
+		// owned-channel path and asks its manifest first. An agent never
+		// holds manager standing, so no other answer of this class is its.
+		agentToHandler := rt.agent.kind == agentManifest
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			caller, ok := callerFrom(r.Context())
 			if !ok {
 				writeUnauthenticated(w)
+				return
+			}
+			if _, dispatched := dispatchedHere(r); agentToHandler && !dispatched && caller.Kind == store.PrincipalAgent {
+				handler.ServeHTTP(w, r)
 				return
 			}
 			var channel store.Channel
@@ -601,10 +614,19 @@ func (s *Server) guard(rt route) http.Handler {
 // to decide on.
 func (s *Server) guarded(rt route) http.Handler {
 	inner := s.guard(rt)
+	// A route that changes an input of the bot frame gate runs inside the
+	// bot gate generation, around everything it decides and writes
+	// (botGateInputRoutes, issue #2926), in every auth mode.
+	if in, ok := botGateInputRoutes[rt.pattern]; ok {
+		inner = s.botGateInputStep(in, inner)
+	}
 	if !s.cfg.authRequired() {
 		return s.previewNeedsAuth(inner)
 	}
 	inner = s.applyAgentPolicy(rt, inner)
+	// A profiled bot meets its disposition before the agent decision and the
+	// class check (botRouteDispositions, bot_contract.go, issue #2926).
+	inner = s.applyBotPolicy(rt, inner)
 	switch {
 	case rt.pattern == "/mcp":
 		// The one inert case: /mcp admits agents only and never reads the
@@ -793,7 +815,14 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 	unbounded := slices.Contains(perms, schema.PermManageMembers)
 	if resp.MayInvite && !unbounded {
 		ctx := r.Context()
-		n, err := s.store.InvitesRemaining(ctx, caller.ID, store.InviteOptions{Allowance: s.cfg.InviteAllowance}, s.now())
+		n, err := s.store.InvitesRemaining(ctx, caller.ID, s.now())
+		if errors.Is(err, store.ErrLimitUnreadable) {
+			// An unreadable allowance refuses every member link (fail
+			// closed, store/limits.go), so none are left: whoami still
+			// answers, and only the link routes refuse.
+			slog.ErrorContext(ctx, "whoami: member link allowance unreadable, reporting none left", "principal", caller.ID, "error", err)
+			n, err = 0, nil
+		}
 		if err != nil {
 			slog.ErrorContext(ctx, "whoami: count invites remaining failed", "principal", caller.ID, "error", err)
 			writeInternalError(w)

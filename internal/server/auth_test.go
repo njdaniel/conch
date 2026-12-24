@@ -130,6 +130,10 @@ const (
 var routePermissions = map[string]schema.Permission{
 	"POST /v0/principals":                                             schema.PermManageMembers,
 	"PUT /v1/principals/{id}/manifest":                                schema.PermManageMembers,
+	"GET /v1/agents/settings":                                         schema.PermManageMembers,
+	"PUT /v1/agents/settings":                                         schema.PermChangeServerSettings,
+	"PUT /v1/principals/{id}/bot-profile":                             schema.PermManageMembers,
+	"GET /v1/principals/{id}/bot-profile":                             schema.PermManageMembers,
 	"GET /v1/principals/{id}/credentials":                             schema.PermManageMembers,
 	"DELETE /v1/credentials/{credential_id}":                          schema.PermManageMembers,
 	"POST /v1/principals/{id}/disable":                                schema.PermManageMembers,
@@ -173,6 +177,7 @@ var routePermissions = map[string]schema.Permission{
 	"PUT /v1/translation/settings":                                    schema.PermChangeServerSettings,
 	"PUT /v1/permissions":                                             schema.PermChangeServerSettings,
 	"GET /v1/audit":                                                   schema.PermReadAuditLog,
+	"GET /v1/audit/permissions":                                       schema.PermReadAuditLog,
 }
 
 // authTestPushBody is a valid Web Push registration request, for the route
@@ -215,29 +220,36 @@ var routePreviewable = map[string]bool{
 // wrappers and the channel-manager class answered before the table declared
 // them. TestRouteTable pins route.agent against it.
 var routeAgentRefusals = map[string]agentRefusal{
-	"POST /v1/channels":                 {"forbidden", "agents_no_channel_create", "agents cannot create channels"},
-	"GET /v1/directory/channels":        {"forbidden", "agents_no_directory", "agents cannot list the channel directory"},
-	"POST /v1/channels/{channel}/leave": {"forbidden", "agents_no_leave", "an agent's channels are its operator's to change"},
 	"GET /v2/files/{id}/meta":           {"forbidden", "agents_no_files", "agents cannot use files"},
 	"GET /v2/files/{id}":                {"forbidden", "agents_no_files", "agents cannot use files"},
 	"POST /v1/approvals":                {"forbidden", "agents_use_mcp", "agents use the MCP endpoint for approvals"},
 	"GET /v1/approvals":                 {"forbidden", "agents_use_mcp", "agents use the MCP endpoint for approvals"},
 	"GET /v1/approvals/{id}":            {"forbidden", "agents_use_mcp", "agents use the MCP endpoint for approvals"},
 	"POST /v1/approvals/{id}/decisions": {"forbidden", "agents_use_mcp", "agents use the MCP endpoint for approvals"},
-	"GET /v1/directory/members":         {"forbidden", "agents_use_mcp", "agents cannot read the member directory"},
 	"GET /v1/principals/{id}/avatar":    {"agents_no_avatar", "agents_no_avatar", "agents have no avatar: they cannot set, remove or fetch one"},
 	"PUT /v1/principals/{id}/avatar":    {"agents_no_avatar", "agents_no_avatar", "agents have no avatar: they cannot set, remove or fetch one"},
 	"DELETE /v1/principals/{id}/avatar": {"agents_no_avatar", "agents_no_avatar", "agents have no avatar: they cannot set, remove or fetch one"},
+	// An agent never reads or sets a sponsor (issue #3148).
+	"PUT /v1/principals/{id}/sponsor": {"forbidden", "agents_no_sponsor", "agents cannot read or set a sponsor"},
+	// An agent never asks who can and why (issue #3251).
+	"GET /v1/permissions/why": {"forbidden", "agents_no_why", "agents cannot ask who can and why"},
+	// An agent never reads or changes agent scope requests or settings
+	// (issue #3151; ADR-010 amendment item 5).
+	"GET /v1/agents/settings":                   {"forbidden", "agents_no_scope_requests", "agents cannot read or change agent scope requests or settings"},
+	"PUT /v1/agents/settings":                   {"forbidden", "agents_no_scope_requests", "agents cannot read or change agent scope requests or settings"},
+	"GET /v1/agents/scope-requests":             {"forbidden", "agents_no_scope_requests", "agents cannot read or change agent scope requests or settings"},
+	"POST /v1/agents/scope-requests/{id}/apply": {"forbidden", "agents_no_scope_requests", "agents cannot read or change agent scope requests or settings"},
 	// The channel-manager class (every classManager route) refused agents
 	// itself before #3145; the table refuses them now, in the same place.
 	"PUT /v1/channels/{id}/name":                                                           {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"PUT /v1/channels/{id}/topic":                                                          {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"POST /v1/channels/{channel}/members":                                                  {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
-	"PUT /v1/channels/{channel}/members/{principal_id}":                                    {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"DELETE /v1/channels/{channel}/members/{principal_id}":                                 {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}":                      {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"GET /v1/channels/{channel}/bans":                                                      {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"PUT /v1/channels/{channel}/bans/{principal_id}":                                       {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+	"GET /v1/channels/{channel}/bot-policy":                                                {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
+	"PUT /v1/channels/{channel}/bot-policy":                                                {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"DELETE /v1/channels/{channel}/bans/{principal_id}":                                    {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"DELETE /v2/channels/{channel}/messages/{message_id}":                                  {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
 	"DELETE /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}/{principal_id}": {"forbidden", "agents_use_mcp", "agents cannot administer channels"},
@@ -248,6 +260,16 @@ var routeAgentRefusals = map[string]agentRefusal{
 // manifest decides, by a scoped grant the handler checks or by the admin
 // grant the door dispatches the route with.
 var routeAgentManifest = map[string]bool{
+	// The routes of the member-like agent grants (issue #3152; ADR-010
+	// amendment item 5: "the routes an agent uses for the member-like
+	// grants of item 7 are agent: manifest"). Each refused every agent
+	// before.
+	"POST /v1/channels":                                 true,
+	"GET /v1/directory/channels":                        true,
+	"POST /v1/channels/{channel}/join":                  true,
+	"POST /v1/channels/{channel}/leave":                 true,
+	"GET /v1/directory/members":                         true,
+	"PUT /v1/channels/{channel}/members/{principal_id}": true,
 	"/mcp":                                   true,
 	"DELETE /v1/credentials/{credential_id}": true,
 	"DELETE /v1/hooks/{id}":                  true,
@@ -258,7 +280,9 @@ var routeAgentManifest = map[string]bool{
 	"GET /v0/ws":                                                            true,
 	"GET /v1/admin/actions":                                                 true,
 	"GET /v1/audit":                                                         true,
+	"GET /v1/audit/permissions":                                             true,
 	"GET /v1/channels/{channel}/authors":                                    true,
+	"GET /v1/channels/{channel}/notices":                                    true,
 	"GET /v1/channels/{channel}/members":                                    true,
 	"GET /v1/channels/{channel}/messages":                                   true,
 	"GET /v1/channels/{channel}/nets":                                       true,
@@ -363,6 +387,8 @@ var routeAgentRefusedElsewhere = map[string]routeAgentElsewhere{
 	"PUT /v1/permissions/setup":                                       {refusedByClass, "forbidden"},
 	"PUT /v1/principals/{id}/dm-permission":                           {refusedByClass, "forbidden"},
 	"PUT /v1/principals/{id}/manifest":                                {refusedByClass, "forbidden"},
+	"PUT /v1/principals/{id}/bot-profile":                             {refusedByClass, "forbidden"},
+	"GET /v1/principals/{id}/bot-profile":                             {refusedByClass, "forbidden"},
 	"PUT /v1/principals/{id}/role":                                    {refusedByClass, "forbidden"},
 	"PUT /v1/translation/settings":                                    {refusedByClass, "forbidden"},
 	// By guard: requireDMCredential, on a person's own DMs, calls and
@@ -439,7 +465,6 @@ var routeAgentRefusedElsewhere = map[string]routeAgentElsewhere{
 	"GET /v2/invites/requests":                                   {refusedByHandler, "agents_no_invites"},
 	"GET /v2/notifications/pending":                              {refusedByHandler, "human_required"},
 	"PATCH /v1/notifications/channels/{channel_id}":              {refusedByHandler, "human_required"},
-	"POST /v1/channels/{channel}/join":                           {refusedByHandler, "channel_not_joinable"},
 	"POST /v1/channels/{channel}/voice/camera":                   {refusedByHandler, "agents_no_voice"},
 	"POST /v1/channels/{channel}/voice/companion":                {refusedByHandler, "agents_no_voice"},
 	"POST /v1/channels/{channel}/voice/session":                  {refusedByHandler, "agents_no_voice"},
@@ -468,20 +493,23 @@ var routeAgentRefusedElsewhere = map[string]routeAgentElsewhere{
 // routeAgentRefusals, routeAgentManifest, routeAgentRefusedElsewhere and
 // this: none defaults to allowed.
 var routeAgentAllowed = map[string]bool{
-	"GET /.well-known/webauthn":               true,
-	"DELETE /v1/credentials/current":          true,
-	"DELETE /v1/credentials/mine/{id}":        true,
-	"DELETE /v1/notices/mine/{id}":            true,
-	"GET /get-conch":                          true,
-	"GET /get-conch/style.css":                true,
-	"GET /healthz":                            true,
-	"GET /v1/channels":                        true,
-	"GET /v1/credentials/mine":                true,
-	"GET /v1/join":                            true,
-	"GET /v1/notices/mine":                    true,
-	"GET /v1/password/recovery/instructions":  true,
-	"GET /v1/preview":                         true,
-	"GET /v1/principals/{id}/manifest":        true,
+	"GET /.well-known/webauthn":              true,
+	"DELETE /v1/credentials/current":         true,
+	"DELETE /v1/credentials/mine/{id}":       true,
+	"DELETE /v1/notices/mine/{id}":           true,
+	"GET /get-conch":                         true,
+	"GET /get-conch/style.css":               true,
+	"GET /healthz":                           true,
+	"GET /v1/channels":                       true,
+	"GET /v1/credentials/mine":               true,
+	"GET /v1/join":                           true,
+	"GET /v1/notices/mine":                   true,
+	"GET /v1/password/recovery/instructions": true,
+	"GET /v1/preview":                        true,
+	"GET /v1/principals/{id}/manifest":       true,
+	"GET /v1/bots/me":                        true,
+	"GET /v1/bots/{id}":                      true,
+	"GET /v2/channels/{channel}/messages/{message_id}/context": true,
 	"GET /v1/push/config":                     true,
 	"GET /v1/translation/preferences":         true,
 	"GET /v1/translation/settings":            true,
@@ -533,8 +561,11 @@ var routeExpectations = map[string]routeExpectation{
 	"POST /v1/calls/{call}/session":     {classAuth, "/v1/calls/abcdefghijklmnopqrstuv/session", "", 404},
 	// Preview as member (issue #1515). Without the header it answers 400
 	// "preview target required"; the status is the same with AuthOff.
-	"GET /v1/preview":   {classAuth, "/v1/preview", "", 400},
-	"POST /v0/channels": {classPerm, "/v0/channels", `{}`, 400},
+	"GET /v1/preview": {classAuth, "/v1/preview", "", 400},
+	// Who can, and why (issue #3251): without an action it is 400 for
+	// everyone, as preview without its header, and writes nothing.
+	"GET /v1/permissions/why": {classAuth, "/v1/permissions/why", "", 400},
+	"POST /v0/channels":       {classPerm, "/v0/channels", `{}`, 400},
 	// The permissions document (issue #1015): any operator reads it; a PUT
 	// of nothing is refused as malformed.
 	"GET /v1/permissions": {classOp, "/v1/permissions", "", 200},
@@ -558,6 +589,7 @@ var routeExpectations = map[string]routeExpectation{
 	// member; ghost, id 4, is not), so they change nothing and audit nothing.
 	"GET /v1/channels/{channel}/members":                              {classAuth, "/v1/channels/general/members", "", 200},
 	"GET /v1/channels/{channel}/authors":                              {classAuth, "/v1/channels/general/authors?ids=2", "", 200},
+	"GET /v1/channels/{channel}/notices":                              {classAuth, "/v1/channels/general/notices", "", 200},
 	"PUT /v1/channels/{channel}/members/{principal_id}":               {classManager, "/v1/channels/general/members/2", "", 204},
 	"DELETE /v1/channels/{channel}/members/{principal_id}":            {classManager, "/v1/channels/general/members/4", "", 204},
 	"DELETE /v1/channels/{channel}/voice/participants/{principal_id}": {classManager, "/v1/channels/general/voice/participants/4", "", 204},
@@ -743,7 +775,21 @@ var routeExpectations = map[string]routeExpectation{
 	"GET /v2/channels/{channel}/messages/{message_id}/revisions":                           {classAuth, "/v2/channels/general/messages/9999/revisions", "", 404},
 	"PUT /v1/principals/{id}/manifest":                                                     {classPerm, "/v1/principals/1/manifest", `{}`, 400},
 	"GET /v1/principals/{id}/manifest":                                                     {classSelf, "/v1/principals/1/manifest", "", 404},
-	"PUT /v1/principals/{id}/name":                                                         {classSelf, "/v1/principals/1/name", `{}`, 400},
+	// Bot profiles (issue #2925): principal 3 is the fixture's agent, with
+	// no profile; an empty body has no enabled, so it is refused.
+	"PUT /v1/principals/{id}/bot-profile": {classPerm, "/v1/principals/3/bot-profile", `{}`, 400},
+	"GET /v1/principals/{id}/bot-profile": {classPerm, "/v1/principals/3/bot-profile", "", 404},
+	"GET /v1/bots/me":                     {classAuth, "/v1/bots/me", "", 404},
+	"GET /v1/bots/{id}":                   {classAuth, "/v1/bots/3", "", 404},
+	// The read contract (issue #2926): the channel bot policy is the
+	// channel-manager class; the context route answers a server bot only,
+	// and refuses every other caller before any lookup.
+	// #general is private, so self_hosted_only is its default: the PUT
+	// changes, and audits, nothing.
+	"GET /v1/channels/{channel}/bot-policy":                    {classManager, "/v1/channels/general/bot-policy", "", 200},
+	"PUT /v1/channels/{channel}/bot-policy":                    {classManager, "/v1/channels/general/bot-policy", `{"bots":"self_hosted_only"}`, 200},
+	"GET /v2/channels/{channel}/messages/{message_id}/context": {classAuth, "/v2/channels/general/messages/1/context?revision=1", "", 403},
+	"PUT /v1/principals/{id}/name":                             {classSelf, "/v1/principals/1/name", `{}`, 400},
 	// Avatars (issue #2596): the operator (principal 1) asks about its own,
 	// which it has none of: an empty body is not a picture, removing nothing
 	// is a 204, and reading nothing is the one 404.
@@ -788,6 +834,9 @@ var routeExpectations = map[string]routeExpectation{
 	// limit=0 is a 400 before anything is exported or recorded, so the AuthOff
 	// audit count below is unaffected by a route that audits every success.
 	"GET /v1/audit": {classPerm, "/v1/audit?limit=0", "", 400},
+	// The permission audit view (issue #3253) writes nothing; limit=0 is its
+	// 400 too.
+	"GET /v1/audit/permissions": {classPerm, "/v1/audit/permissions?limit=0", "", 400},
 	// A ticket is for a credential: AuthOff gets 400 tickets_require_auth
 	// (special-cased below). Issuing one writes no audit row.
 	"POST /v1/ws-tickets": {classAuth, "/v1/ws-tickets", "", 201},
@@ -821,6 +870,14 @@ var routeExpectations = map[string]routeExpectation{
 	"POST /v2/invites/requests":            {classAuth, "/v2/invites/requests", `{}`, 409},
 	"GET /v2/invites/requests":             {classAuth, "/v2/invites/requests", "", 200},
 	"POST /v2/invites/requests/{id}/claim": {classAuth, "/v2/invites/requests/9999/claim", "", 404},
+	// Agent scope re-approval (issue #3151): the settings read and write
+	// (an empty body is a 400 before anything is read); the list is the
+	// caller's own, or all for manage_members; an apply of a request that
+	// does not exist is 404.
+	"GET /v1/agents/settings":                   {classPerm, "/v1/agents/settings", "", 200},
+	"PUT /v1/agents/settings":                   {classPerm, "/v1/agents/settings", `{}`, 400},
+	"GET /v1/agents/scope-requests":             {classAuth, "/v1/agents/scope-requests", "", 200},
+	"POST /v1/agents/scope-requests/{id}/apply": {classAuth, "/v1/agents/scope-requests/9999/apply", "", 404},
 	// Guest entry (issue #710). The front door is open to anyone. Join as
 	// guest and the guest redemption answer a bearer token, so they are 403
 	// https_required to this fixture's plain HTTP from a test address before
@@ -943,6 +1000,9 @@ var routeExpectations = map[string]routeExpectation{
 	// Changing a role or the owner mark (issue #790): an empty body is a 400
 	// before the target is looked up.
 	"PUT /v1/principals/{id}/role": {classOwner, "/v1/principals/1/role", `{}`, 400},
+	// Moving an agent's sponsor (issue #3148): an empty body is a 400
+	// before the target is looked up.
+	"PUT /v1/principals/{id}/sponsor": {classOwner, "/v1/principals/1/sponsor", `{}`, 400},
 	// Revoking everything a principal issued to others (issue #1024): an
 	// unknown principal is a 404 for the owner.
 	"POST /v1/principals/{id}/issued/revoke-all": {classOwner, "/v1/principals/9999/issued/revoke-all", "", 404},
@@ -1102,8 +1162,11 @@ func TestRouteTable(t *testing.T) {
 			t.Errorf("route %q break-glass policy = %d, want refused: no route admits break-glass before multi-community P4", rt.pattern, rt.breakGlass)
 		}
 		// The channel-manager class no longer refuses agents itself, so
-		// every route of it must be refused by the table.
-		if rt.access == accessChannelManager && rt.agent.kind != agentRefused {
+		// every route of it must be refused by the table, but for the one
+		// an agent adds a same-sponsor agent on (issue #3152), whose class
+		// hands an agent's own call to the handler.
+		if rt.access == accessChannelManager && rt.agent.kind != agentRefused &&
+			(rt.pattern != "PUT /v1/channels/{channel}/members/{principal_id}" || rt.agent.kind != agentManifest) {
 			t.Errorf("channel-manager route %q must refuse agents in the table", rt.pattern)
 		}
 		// A route the admin door dispatches is reached by an agent's admin
@@ -1274,6 +1337,15 @@ func TestRoleMatrix(t *testing.T) {
 				agentWant = http.StatusForbidden
 			}
 			if (isInviteRoute(rt.pattern) && !inviteRetired) || rt.pattern == "POST /v1/reports" || rt.pattern == "POST /v1/channels" || isSelfMembershipRoute(rt.pattern) || isMessageEditRoute(rt.pattern) {
+				agentWant = http.StatusForbidden
+			}
+			// Agent scope requests and settings (issue #3151) are refused
+			// to agents by the table, before anything is read.
+			if strings.HasPrefix(exp.path, "/v1/agents/") {
+				agentWant = http.StatusForbidden
+			}
+			// So is who-can-and-why (issue #3251).
+			if rt.pattern == "GET /v1/permissions/why" {
 				agentWant = http.StatusForbidden
 			}
 			// The admin door (issue #1330): an agent with no grant is refused

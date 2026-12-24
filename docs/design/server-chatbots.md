@@ -352,6 +352,8 @@ Requirements:
 - again after every `disclosure_version` change;
 - as a server system notice when the bot joins a channel, and when its disclosure changes. Both notices are server-written, in SB3.
 
+**System notices** (issue #3189, SB3a). Each notice is a `conch.channel_notice.v1` document (`pkg/schema/channel_notice.go`). It is not a message. It carries `id`, `channel_id`, `kind`, `created_at` and a rendered `body`, plus the fields its kind names: `bot_id` and `disclosure_version`, or the policy's `bots` and `always_on`. The four kinds are `bot_joined`, `bot_disclosure_changed`, `bot_policy_changed` and `bot_opt_in_voided`. The vocabulary is open: a client shows an unknown kind by its `body`. Notices live in their own append-only table (migration 90). Each is written in the transaction of its change, beside the audit row. A bot's join is written by a trigger on every membership insert, so every add path writes it. Notices are read with `GET /v1/channels/{c}/notices` (live members only; a history-bounded member sees only those since it joined), and they are sent live on the channel's events socket. A notice has no author, so no route edits, removes, reacts to or replies to it. The frame gate and the context route read only messages, so a notice never reaches a bot, and a bot is refused the route (`bot_refuse`). A notice is a separate document, not a message kind or payload, because `MessageV2` requires a positive `author_id` and `/v2/ws` sends bare messages. A notice there would need a principal author, or a new envelope version.
+
 The card is drawn from `GET /v1/bots/{id}`.
 
 ### 2.6 Tools (phases 2 and 3)

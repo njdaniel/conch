@@ -628,6 +628,7 @@ func (p *personStream) run(ctx context.Context, snap schema.DMSnapshotV1, rechec
 		return
 	}
 	for {
+		fanOutGive(ctx) // see eventsStream.run
 		select {
 		case <-ctx.Done():
 			closeWS(ctx, p.conn, schema.SocketCloseClient, websocket.StatusNormalClosure, "")
@@ -637,6 +638,7 @@ func (p *personStream) run(ctx context.Context, snap schema.DMSnapshotV1, rechec
 				return
 			}
 		case <-p.sub.wake:
+			fanOutTake(ctx)
 			if !p.flush(ctx) {
 				return
 			}
@@ -755,11 +757,13 @@ func (p *personStream) write(ctx context.Context, raw []byte) bool {
 	}
 	wctx, cancel := context.WithTimeout(ctx, wsWriteTimeout)
 	defer cancel()
+	fanOutGive(ctx) // never across the network write (host.go)
 	if err := countFrame(ctx, p.conn.Write(wctx, websocket.MessageText, raw)); err != nil {
 		closeWS(ctx, p.conn, schema.SocketCloseError, websocket.StatusInternalError, "write failed")
 		_ = p.conn.CloseNow()
 		return false
 	}
+	fanOutTake(ctx)
 	return true
 }
 

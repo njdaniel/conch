@@ -19,11 +19,11 @@
 //
 // NativeVoicePanel supplies the shared Options wrapper. This component owns
 // the helper settings and keeps their state while the disclosure is closed.
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { NativeVoiceDevicesResult, NativeVoiceView, VoiceDeviceKey, VoiceOneShotError, VoiceSaveResult } from '../../platform/desktop/bridge';
 import { DesktopOS } from '../../platform/os';
 import type { NativeVoice } from '../../platform/types';
-import { updatePendingWords } from './words';
+import { lockMutedNote, pttWords, talkKeyProblem, updatePendingWords } from './words';
 import type { VoiceControlTalkMode, VoiceDevice } from '../../schema/generated';
 import { focusOptionsControl } from '../VoicePanel';
 
@@ -96,12 +96,20 @@ export function VoiceOptions({
   open,
   panel,
   onKeySetup,
+  binding,
+  lockMuted = false,
+  idle = null,
+  diagnostics = null,
 }: {
   readonly source: NativeVoice;
   readonly view: NativeVoiceView;
   readonly open: boolean;
   readonly panel: RefObject<HTMLDivElement | null>;
   readonly onKeySetup?: (binding: 'talk' | 'mute') => void;
+  readonly binding?: string;
+  readonly lockMuted?: boolean;
+  readonly idle?: string | null;
+  readonly diagnostics?: ReactNode;
 }) {
   const windows = useContext(DesktopOS) === 'win32';
   const [devices, setDevices] = useState<Listing>({ kind: 'loading' });
@@ -153,6 +161,8 @@ export function VoiceOptions({
   const live = session && h.version === 2;
   // Live talk-mode changes are available from v2 onward.
   const liveTalk = session && h.version >= 2;
+  const talkProblem = talkKeyProblem(h);
+  const talkStatus = talkProblem?.text ?? (h?.talkMode === 'open' ? 'Open microphone needs no talk key.' : h?.ptt === 'ready' ? 'Talk key ready.' : pttWords[h?.ptt ?? 'unknown']);
   const saveNote = 'Could not keep that choice for next time.';
 
   const choose = async (side: Side, value: string) => {
@@ -213,7 +223,6 @@ export function VoiceOptions({
     <>
       {onKeySetup === undefined ? null : (
         <div>
-          <button type="button" onClick={() => { onKeySetup('talk'); }}>Set up talk key</button>
           <button type="button" onClick={() => { onKeySetup('mute'); }}>Set up mute key</button>
         </div>
       )}
@@ -288,6 +297,33 @@ export function VoiceOptions({
         {session && !liveTalk ? <span className="hint">Talk mode {nextTime}.</span> : null}
       </fieldset>
       {note === null ? null : <p role="status" className="hint">{note}</p>}
+      {onKeySetup === undefined ? null : (
+        <section id="voice-talk-key-options" className="voice-option-section" aria-labelledby="voice-talk-key-title">
+          <h3 id="voice-talk-key-title" tabIndex={-1}>Talk key</h3>
+          <p className="hint">{binding === undefined || binding === '' ? 'No talk key chosen.' : `Talk key: ${binding}.`}</p>
+          <p role="status" className="hint talk-key-status">{talkStatus}</p>
+          <button
+            type="button"
+            className={talkProblem === null ? 'more' : 'primary talk-key-fix'}
+            aria-label={talkProblem?.label}
+            onClick={() => { onKeySetup('talk'); }}
+          >
+            {talkProblem?.action ?? (binding === undefined || binding === '' ? 'Set talk key' : 'Change talk key')}
+          </button>
+        </section>
+      )}
+      {diagnostics === null ? null : (
+        <section id="voice-diagnostics-options" className="voice-option-section" aria-labelledby="voice-diagnostics-title">
+          <h3 id="voice-diagnostics-title">Voice diagnostics</h3>
+          {diagnostics}
+        </section>
+      )}
+      <section id="voice-about-talking" className="voice-option-section" aria-labelledby="voice-about-talking-title">
+        <h3 id="voice-about-talking-title">About talking</h3>
+        <p className="hint">Push to talk sends only while you hold your talk key. Open microphone sends whenever you speak.</p>
+        {lockMuted ? <p role="status" className="hint">{lockMutedNote}</p> : null}
+        {idle === null ? null : <p role="status" className="hint">{idle}</p>}
+      </section>
     </>
   );
 }

@@ -880,12 +880,18 @@ func TestPutPermissions(t *testing.T) {
 				{schema.PermissionRoleMember, schema.PermUseVoice}:              true,
 				{schema.PermissionRoleMember, schema.PermShareScreen}:           true,
 			},
-			detail: "revision=2;preset=personal;member.create_public_channels=true->false;member.create_private_channels=true->false;" +
-				"member.make_member_links=true->false;member.see_member_directory=true->false",
+			// A preset chooses the nearest member profile (D-B6-2):
+			// personal is Private, with its lifetime cap of 0.
+			detail: "revision=2;profile=private;preset=personal;member.create_public_channels=true->false;member.create_private_channels=true->false;" +
+				"member.make_member_links=true->false;member.see_member_directory=true->false;limit.channels_per_member=default->0",
 		},
 		{
-			name: "preset group from defaults changes nothing", writer: "owner",
-			req: preset(schema.PresetGroup),
+			// Group is Community, which differs from the defaults in one
+			// cell (create_private_channels) and sets the cap explicitly.
+			name: "preset group from defaults chooses Community", writer: "owner",
+			req:    preset(schema.PresetGroup),
+			after:  map[permissionCell]bool{{schema.PermissionRoleMember, schema.PermCreatePrivateChannels}: false},
+			detail: "revision=2;profile=community;preset=group;member.create_private_channels=true->false;limit.channels_per_member=default->10",
 		},
 		{
 			name:   "preset group from a customised column",
@@ -897,7 +903,8 @@ func TestPutPermissions(t *testing.T) {
 				{schema.PermissionRoleMember, schema.PermShareScreen}:        true,
 				{schema.PermissionRoleOperator, schema.PermReadAuditLog}:     true,
 			},
-			detail: "revision=3;preset=group;member.see_member_directory=false->true;member.share_screen=false->true",
+			detail: "revision=3;profile=community;preset=group;member.create_private_channels=true->false;" +
+				"member.see_member_directory=false->true;member.share_screen=false->true;limit.channels_per_member=default->10",
 		},
 		{
 			name:   "preset personal from a customised column",
@@ -909,8 +916,9 @@ func TestPutPermissions(t *testing.T) {
 				{schema.PermissionRoleMember, schema.PermShareScreen}:     true,
 				{schema.PermissionRoleMember, schema.PermMakeMemberLinks}: false,
 			},
-			detail: "revision=3;preset=personal;member.create_public_channels=true->false;member.create_private_channels=true->false;" +
-				"member.see_member_directory=true->false;member.use_voice=false->true;member.share_screen=false->true;member.use_camera=false->true",
+			detail: "revision=3;profile=private;preset=personal;member.create_public_channels=true->false;member.create_private_channels=true->false;" +
+				"member.see_member_directory=true->false;member.use_voice=false->true;member.share_screen=false->true;member.use_camera=false->true;" +
+				"limit.channels_per_member=default->0",
 		},
 		{
 			name: "preset personal after the operators' voice was cut",
@@ -938,8 +946,8 @@ func TestPutPermissions(t *testing.T) {
 			name: "preset by an operator with change_server_settings", setup: []schema.PermissionChangeV1{grantSettings}, writer: "operator-1",
 			req:   preset(schema.PresetPersonal),
 			after: map[permissionCell]bool{{schema.PermissionRoleMember, schema.PermSeeMemberDirectory}: false},
-			detail: "revision=3;preset=personal;member.create_public_channels=true->false;member.create_private_channels=true->false;" +
-				"member.make_member_links=true->false;member.see_member_directory=true->false",
+			detail: "revision=3;profile=private;preset=personal;member.create_public_channels=true->false;member.create_private_channels=true->false;" +
+				"member.make_member_links=true->false;member.see_member_directory=true->false;limit.channels_per_member=default->0",
 		},
 		{
 			name: "preset by an operator without change_server_settings", writer: "operator-1",
@@ -1037,7 +1045,9 @@ func preset(p schema.PermissionPreset) func(int64) schema.PutPermissionsRequestV
 }
 
 // A preset is checked exactly as the same cells sent by hand: from each
-// starting column, by each writer, both answer alike and leave alike.
+// starting column, by each writer, both answer alike and leave alike. A
+// preset chooses the nearest member profile (D-B6-2), so "by hand" is that
+// profile's member column (profiles.go).
 func TestPermissionPresetIsItsCells(t *testing.T) {
 	starts := map[string][]schema.PermissionChangeV1{
 		"defaults":         nil,
@@ -1067,11 +1077,7 @@ func TestPermissionPresetIsItsCells(t *testing.T) {
 								if _, fixed := designFixed[permissionCell{schema.PermissionRoleMember, p}]; fixed {
 									continue
 								}
-								on := false
-								for _, q := range designPresets[pr] {
-									on = on || q == p
-								}
-								req.Changes = append(req.Changes, member(p, on))
+								req.Changes = append(req.Changes, member(p, profileMemberCells(t, pr.Profile())[p]))
 							}
 						}
 						w, err := f.put(writer, req)

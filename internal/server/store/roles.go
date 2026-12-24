@@ -186,7 +186,7 @@ func (s *Store) BootstrapOperatorWith(ctx context.Context, name string, opts Boo
 		}
 		// The new owner's setup choice, by the route's rules, in this
 		// transaction: a refusal undoes the bootstrap too.
-		res.SetupChoice, err = chooseSetupTx(ctx, tx, id, opts.Members, nil, now)
+		res.SetupChoice, err = chooseSetupTx(ctx, tx, s, id, opts.Members, nil, now)
 		return err
 	})
 	if err != nil {
@@ -409,14 +409,26 @@ const singleFactorRenewableSQL = "kept = 0 AND renew_ms IS NOT NULL"
 func (s *Store) SetRole(ctx context.Context, actor string, actorID, targetID int64, role Role, owner *bool) (RoleChangeResult, error) {
 	now := credentialNow().Truncate(time.Millisecond)
 	var (
-		out  RoleChangeResult
-		runs []EndedRun
+		out    RoleChangeResult
+		runs   []EndedRun
+		paused []int64
 	)
 	err := s.withPrivateCallTx(ctx, func(tx execer) error {
-		runs = nil
+		runs, paused = nil, nil
 		var err error
 		out, err = setRoleTx(ctx, tx, actor, actorID, targetID, role, owner, now, &runs)
 		if err != nil || !out.Changed {
+			return err
+		}
+		// A sponsor demoted below operator pauses its agents in the same
+		// transaction (issue #3148); one who keeps the operator role, with
+		// or without the owner mark, may still sponsor and pauses nothing.
+		if err := pauseAgentsOfLostSponsorTx(ctx, tx, actor, targetID, SponsorLostDemoted, now, &runs, &paused); err != nil {
+			return err
+		}
+		// A sponsor who keeps the operator role but gains or loses the
+		// owner mark moves its agents' ceiling (issue #3150).
+		if err := reconcileSponsorCeilingTx(ctx, tx, actor, targetID, now); err != nil {
 			return err
 		}
 		return reconcileHeldPrivateCall(ctx, tx, targetID, now)
@@ -425,6 +437,7 @@ func (s *Store) SetRole(ctx context.Context, actor string, actorID, targetID int
 		return RoleChangeResult{}, err
 	}
 	s.announceRunsEnded(runs)
+	s.announceAgentsPaused(paused)
 	return out, nil
 }
 

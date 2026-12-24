@@ -140,8 +140,9 @@ func TestPresetAfterCameraDefaultMigration(t *testing.T) {
 			if got, err := s.Permitted(ctx, 3, schema.PermUseCamera); err != nil || !got {
 				t.Errorf("after %s member-1 holds use_camera = %v, %v; want true", p, got, err)
 			}
-			if doc, err := s.Permissions(ctx); err != nil || doc.Preset != p {
-				t.Errorf("after %s the document matches preset %q, %v", p, doc.Preset, err)
+			// A preset chooses the nearest member profile (D-B6-2).
+			if doc, err := s.Permissions(ctx); err != nil || doc.Profile != p.Profile() {
+				t.Errorf("after %s the document's profile is %q, %v; want %s", p, doc.Profile, err, p.Profile())
 			}
 		})
 	}

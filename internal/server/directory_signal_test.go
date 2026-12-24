@@ -224,7 +224,10 @@ func isDirectoryChanged(fr eventFrame) bool { return fr.schema == schema.Directo
 // floor are one frame.
 func TestDirectorySignalOnTheSocket(t *testing.T) {
 	f := newHideFixture(t)
-	const floor = 40 * time.Millisecond
+	// The floor is far longer than two in-process calls can be apart, even on
+	// a loaded CI box, so they always coalesce. The server debounces on the
+	// real clock (time.After), so there is no clock to inject.
+	const floor = 750 * time.Millisecond
 	f.srv.eventsRosterFloor = floor
 	base := wsTestServer(t, f.srv)
 	zed := dialEvents(t, base, "/v1/events/ws?channel=hide-a", f.zedTok)
@@ -232,7 +235,7 @@ func TestDirectorySignalOnTheSocket(t *testing.T) {
 
 	f.setMembersSee(t, false)
 	f.setMembersSee(t, true)
-	time.Sleep(10 * floor)
+	time.Sleep(2 * floor)
 	// A barrier that is not a directory frame: carol joins A, and the
 	// member list says so. The directory is on again, so this owes no
 	// directory frame.

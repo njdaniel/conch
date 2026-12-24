@@ -677,6 +677,18 @@ func (s *Server) handlePutJoinSettings(w http.ResponseWriter, r *http.Request) {
 	default:
 		slog.InfoContext(ctx, "join: settings changed", "principal", caller.ID,
 			"guests_enabled", st.Settings.GuestsEnabled, "open_joining", string(st.Settings.OpenJoining), "live_guests", st.LiveGuests)
+		// A channel listed in open_channels is a default channel, which
+		// setDefaultChannelTx makes public: the implicit grant of the agent
+		// that created it follows the new visibility (issue #3152), so its
+		// subscriptions are checked again before the answer.
+		for _, name := range st.Settings.OpenChannels {
+			ch, err := s.store.ChannelByName(ctx, name)
+			if err != nil {
+				slog.ErrorContext(ctx, "join: read an open channel failed", "error", err)
+				continue
+			}
+			s.ownedChannelCeilingMoved(ctx, ch.ID)
+		}
 		s.writeJoinSettings(w, r, caller, st)
 	}
 }

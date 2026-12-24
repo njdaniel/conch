@@ -72,6 +72,11 @@ func (s *Server) handleSetRole(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
+	// An owner mark lost moves the ceiling of the agents it sponsors
+	// (issue #3150): a read grant it now suspends stops streaming.
+	if res.Changed {
+		s.ceilingMoved(ctx, id)
+	}
 	promoted := slices.Concat(res.PushCredentialsRevoked, res.SingleFactorCredentialsRevoked)
 	switch {
 	case res.CredentialsRevoked > len(promoted):

@@ -204,7 +204,7 @@ test('B1 the first owner chooses restricted, which hides the directory, and the 
     await expect(line).toContainText('Who can invite: members and operators.');
     await expect(line).toHaveClass(/\bnotice\b/);
     await line.getByRole('button', { name: 'Change who can make member links' }).click();
-    await expect(page.getByRole('checkbox', { name: 'Make member links, Members' })).toBeFocused();
+    await expect(page.getByRole('checkbox', { name: 'Bring new people in, Members' })).toBeFocused();
   } finally {
     server.process.kill('SIGTERM');
   }

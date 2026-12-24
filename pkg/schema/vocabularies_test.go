@@ -246,12 +246,17 @@ var validators = map[string]func(string) bool{
 	"VoiceControlShareAudioStreamReason": validOf[VoiceControlShareAudioStreamReason](),
 
 	// Roles and permissions (ADR-014, issue #1012).
-	"Permission":         validOf[Permission](),
-	"PermissionRole":     validOf[PermissionRole](),
-	"PermissionPreset":   validOf[PermissionPreset](),
-	"PermissionsWarning": validOf[PermissionsWarning](),
-	"SetupChoice":        validOf[SetupChoice](),
-	"IssuedKind":         validOf[IssuedKind](),
+	"Permission":              validOf[Permission](),
+	"PermissionRole":          validOf[PermissionRole](),
+	"PermissionPreset":        validOf[PermissionPreset](),
+	"PermissionsWarning":      validOf[PermissionsWarning](),
+	"SetupChoice":             validOf[SetupChoice](),
+	"PermissionLimit":         validOf[PermissionLimit](),
+	"MemberProfile":           validOf[MemberProfile](),
+	"PermissionAuditCategory": validOf[PermissionAuditCategory](),
+	"PermissionWhyAction":     validOf[PermissionWhyAction](),
+	"PermissionWhyLinkKind":   validOf[PermissionWhyLinkKind](),
+	"IssuedKind":              validOf[IssuedKind](),
 
 	// Preview as member (issue #1007).
 	"PreviewSimulation": validOf[PreviewSimulation](),
@@ -261,6 +266,12 @@ var validators = map[string]func(string) bool{
 	"InviteKindV2":           validOf[InviteKindV2](),
 	"MemberLinkRequestState": validOf[MemberLinkRequestState](),
 	"DirectoryScope":         validOf[DirectoryScope](),
+
+	// Agent sponsors and the grant ceiling (Permissions V2 B5, issue #3146).
+	"ChannelMembershipVia":   validOf[ChannelMembershipVia](),
+	"SuspendedGrantReason":   validOf[SuspendedGrantReason](),
+	"AgentScopeRequestState": validOf[AgentScopeRequestState](),
+	"AgentScopeVoidReason":   validOf[AgentScopeVoidReason](),
 
 	// Phone push and notification preferences (issue #1712).
 	"NotificationKind":          validOf[NotificationKind](),
@@ -306,6 +317,7 @@ var validators = map[string]func(string) bool{
 	"BotTrigger":          validOf[BotTrigger](),
 	"BotMemory":           validOf[BotMemory](),
 	"ChannelBotsPolicy":   validOf[ChannelBotsPolicy](),
+	"ChannelNoticeKind":   validOf[ChannelNoticeKind](),
 
 	// Signed desktop updates (issue #2972).
 	"UpdateFeedType":           validOf[UpdateFeedType](),

@@ -687,6 +687,11 @@ func TestRenameChannelKeepsEverythingByID(t *testing.T) {
 		if !strings.Contains(exp.path, "/channels/general/") && !strings.Contains(exp.path, "channel=general") {
 			continue
 		}
+		if pattern == "GET /v2/channels/{channel}/messages/{message_id}/context" {
+			// A server bot's only: any other caller is refused before the
+			// channel is looked up (TestBotContextRoute covers a bot's).
+			continue
+		}
 		body := exp.body
 		if b, ok := bodies[pattern]; ok {
 			body = b

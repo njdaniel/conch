@@ -1,0 +1,4 @@
+{
+  "code": "sponsor_not_eligible",
+  "message": "that principal can't sponsor an agent: a sponsor is an enabled owner or operator of this server"
+}

@@ -30,6 +30,8 @@ import { MAX_MESSAGE_EDITS, type Audience, type MessageV2 } from './schema/messa
 import type { Target, TargetAction } from './state/drafts';
 import type { ChannelChat, PendingSend } from './state/messages';
 import { canLoadOlder, editsKnown, isLater, lastId, oldestId, ordered } from './state/messages';
+import { noticesInWindow, timeline } from './state/notices';
+import type { ChannelNoticeV1 } from './schema/generated';
 import type { LiveStatus, Person } from './useLiveChannel';
 import { mentions } from './useNotifications';
 import { useAuthorNames } from './useAuthorNames';
@@ -501,6 +503,22 @@ function Pending({
         )}
       </li>
     </>
+  );
+}
+
+// ChannelNotice is a line the server wrote into the channel (issue #3189),
+// such as a bot joining: not a message and no one's, so it has no author, no
+// picture and no actions, and is never a reply target or a tab stop of the
+// log. Its body is the server's text, drawn as text whatever its kind (a kind
+// this client does not know reads the same way).
+export function ChannelNotice({ notice }: { readonly notice: ChannelNoticeV1 }) {
+  return (
+    <li className="channel-notice-row">
+      <div className="channel-notice" role="note" aria-label="Channel notice">
+        <time dateTime={notice.created_at} title={dateTimeOf(notice.created_at)}>{clock(notice.created_at)}</time>{' '}
+        <span className="channel-notice-body">{notice.body}</span>
+      </div>
+    </li>
   );
 }
 
@@ -1335,6 +1353,13 @@ export function Conversation({
   }, [repliesSettled, channelId, viewer, replyDrafts]);
 
   const shown = ordered(chat);
+  // The channel's notices (issue #3189) within the loaded window, between the
+  // messages by time. None before the history has answered: a notice is never
+  // drawn above messages still to come.
+  const noticesShown = chat.channelNotices === undefined || (chat.history !== 'ready' && shown.length === 0)
+    ? []
+    : noticesInWindow(chat.channelNotices.values(), shown, chat.exhausted && !chat.trimmed);
+  const items = timeline(shown, noticesShown);
   const pending = chat.pending.filter((send) => send.threadRootId === undefined);
   // Expanded threads share this channel timeline's mark; they deliberately
   // have no second divider or independent unread position.
@@ -1812,9 +1837,20 @@ export function Conversation({
             if (item !== null) setLastFocused(Number(item.dataset.messageId));
           }}
         >
-          {shown.map((message, i) => {
-            const before = shown[i - 1];
-            const startsDay = !sameLocalDay(before?.created_at, message.created_at);
+          {items.map((item, i) => {
+            const previous = items[i - 1];
+            const previousAt = previous === undefined ? undefined : previous.kind === 'message' ? previous.message.created_at : previous.notice.created_at;
+            if (item.kind === 'notice') {
+              const { notice } = item;
+              return <Fragment key={`notice-${String(notice.id)}`}>
+                {!sameLocalDay(previousAt, notice.created_at) ? <DayDivider at={notice.created_at} /> : null}
+                <ChannelNotice notice={notice} />
+              </Fragment>;
+            }
+            const { message } = item;
+            // A notice between two messages starts a new run of them.
+            const before = previous?.kind === 'message' ? previous.message : undefined;
+            const startsDay = !sameLocalDay(previousAt, message.created_at);
             const sentInThread = threadAnchor !== null && (message.id === openThread || message.thread_root_id === openThread);
             return <Fragment key={message.id}>
               {startsDay ? <DayDivider at={message.created_at} /> : null}

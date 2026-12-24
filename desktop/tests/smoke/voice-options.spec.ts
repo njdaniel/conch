@@ -111,7 +111,7 @@ test('voice overlays keep the dock in reach in the packaged desktop strip (#2195
 
         // The Source 60 caution appears at either quality control without
         // taking room in the dock or covering Share screen (#2604).
-        const voice = page.getByRole('region', { name: 'Voice' });
+        const voice = page.getByRole('region', { name: 'Voice', exact: true });
         const share = voice.getByRole('button', { name: 'Share screen' });
         const resolution = voice.getByRole('combobox', { name: 'Resolution' });
         const rate = voice.getByRole('combobox', { name: 'Frame rate' });
@@ -159,10 +159,13 @@ test('voice overlays keep the dock in reach in the packaged desktop strip (#2195
         await expect(panel.getByLabel('Microphone')).toBeVisible();
         await expect(panel.getByLabel('Speakers')).toBeVisible();
         await expect(panel.getByText('Listing devices…')).toBeHidden();
-        const talkKey = page.getByRole('button', { name: 'Talk key', exact: true });
+        // The talk key is a section of Voice options now, not a bar control
+        // (#3185); its button is in reach inside the open panel.
+        await expect(voice.locator('.voice-bar').getByRole('button', { name: /talk key/i })).toHaveCount(0);
+        const talkKey = panel.getByRole('region', { name: 'Talk key', exact: true }).getByRole('button', { name: /^(?:Set|Change) talk key$/ });
         await expect(talkKey).toBeVisible();
-        const dock = [mute, toggle, leave, talkKey];
-        await expectInReach(panel, dock);
+        const dock = [mute, toggle, leave];
+        await expectInReach(panel, [...dock, talkKey]);
         await mute.click({ trial: true });
         await toggle.click({ trial: true });
         await leave.click({ trial: true });
@@ -177,16 +180,16 @@ test('voice overlays keep the dock in reach in the packaged desktop strip (#2195
 
         // A press outside on something that takes focus (the conversation
         // heading is focusable) closes the panel and leaves focus where the
-        // press put it; a press on blank, unfocusable space (the dock's "In
-        // voice in #general" line) closes it and returns focus to the toggle
-        // (#2195 round 3).
+        // press put it; a press on blank, unfocusable space (the dock's
+        // "Connected · #general" line) closes it and returns focus to the
+        // toggle (#2195 round 3).
         await toggle.click();
         await heading.click();
         await expect(panel).toBeHidden();
         await expect(heading).toBeFocused();
 
         await toggle.click();
-        await page.getByText('In voice in #general', { exact: true }).click({ timeout: 10_000 });
+        await voice.locator('.voice-phase').getByText('Connected · #general', { exact: true }).click({ timeout: 10_000 });
         await expect(panel).toBeHidden();
         await expect(toggle).toBeFocused();
 
@@ -202,13 +205,16 @@ test('voice overlays keep the dock in reach in the packaged desktop strip (#2195
         if (box === null || row === null) throw new Error('Voice options or the dock controls are missing.');
         expect(box.y + box.height <= row.y || box.y >= row.y + row.height).toBe(true);
         // The row as it stands is clear of the panel; now scroll to each control.
-        await expectInReach(panel, dock);
+        await expectInReach(panel, [...dock, talkKey]);
+
+        // Voice diagnostics is a section of Voice options too (#3185): it opens
+        // there, and the bar has no such control.
+        await expect(voice.locator('.voice-bar').getByRole('button', { name: 'Voice diagnostics' })).toHaveCount(0);
+        await panel.getByRole('button', { name: 'Voice diagnostics' }).click();
+        await expect(panel.locator('#voice-diagnostics-options').getByRole('region', { name: 'Voice diagnostics', exact: true })).toBeVisible();
         await page.keyboard.press('Escape');
         await expect(panel).toBeHidden();
         await expect(toggle).toBeFocused();
-
-        await voice.getByRole('button', { name: 'Voice diagnostics' }).click();
-        await expect(voice.getByRole('region', { name: 'Voice diagnostics' })).toBeVisible();
         await resolution.hover();
         await expect(caution).toBeInViewport({ ratio: 1 });
       } finally {

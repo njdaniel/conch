@@ -36,6 +36,7 @@ export {
   type CreateChannelRequest,
   type CreateChannelRequestV1,
   type CreateChannelResponse,
+  type JoinChannelRequestV1,
   type JoinChannelResponseV1,
   type ListChannelBansResponseV1,
   type ListChannelMembersResponseV1,

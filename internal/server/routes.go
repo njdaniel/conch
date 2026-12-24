@@ -54,17 +54,20 @@ func (s *Server) routeTable() []route {
 		// refuses an agent (agents_no_preview) before the handler.
 		rt("GET /v1/preview", accessAuthenticated, hf(s.handlePreview)).asPreviewable().policy(agentsAllowed, breakGlassRefused),
 		rt("POST /v0/channels", accessPermission, hf(s.handleCreateChannel)).needs(schema.PermManageChannels).policy(agentsManifest, breakGlassRefused),
-		// Member channel creation (issue #981): community members only; an
-		// agent and a guest are refused before the handler runs.
-		rt("POST /v1/channels", accessAuthenticated, s.membersOnly(hf(s.handleCreateChannelV1))).policy(refuseAgentsChannelCreate, breakGlassRefused),
+		// Member channel creation (issue #981): community members only; a
+		// guest is refused before the handler runs. An agent creates on
+		// channels.create_owned (issue #3152), its manifest deciding.
+		rt("POST /v1/channels", accessAuthenticated, s.membersOnly(hf(s.handleCreateChannelV1))).policy(agentsManifest, breakGlassRefused),
 		rt("GET /v1/channels", accessAuthenticated, hf(s.handleListChannels)).asPreviewable().policy(agentsAllowed, breakGlassRefused),
 		// The channel directory, self-join and leave (issue #982). The
-		// directory and leave are for community members: an agent and a
-		// guest are refused before the handler runs. Join refuses them in
-		// the handler, with its own code, before any lookup.
-		rt("GET /v1/directory/channels", accessAuthenticated, s.membersOnly(hf(s.handleChannelDirectory))).asPreviewable().policy(refuseAgentsChannelDirectory, breakGlassRefused),
-		rt("POST /v1/channels/{channel}/join", accessAuthenticated, hf(s.handleJoinChannel)).policy(agentsRefusedByHandler(schema.ErrorCodeChannelNotJoinable), breakGlassRefused),
-		rt("POST /v1/channels/{channel}/leave", accessAuthenticated, s.membersOnly(hf(s.handleLeaveChannel))).policy(refuseAgentsLeave, breakGlassRefused),
+		// directory and leave are for community members: a guest is
+		// refused before the handler runs, and join refuses one in the
+		// handler, with its own code, before any lookup. An agent lists,
+		// joins and leaves on channels.join_public (issue #3152), its
+		// manifest deciding.
+		rt("GET /v1/directory/channels", accessAuthenticated, s.membersOnly(hf(s.handleChannelDirectory))).asPreviewable().policy(agentsManifest, breakGlassRefused),
+		rt("POST /v1/channels/{channel}/join", accessAuthenticated, hf(s.handleJoinChannel)).policy(agentsManifest, breakGlassRefused),
+		rt("POST /v1/channels/{channel}/leave", accessAuthenticated, s.membersOnly(hf(s.handleLeaveChannel))).policy(agentsManifest, breakGlassRefused),
 		// Channel settings (issue #981, ADR-013 O5): visibility and the
 		// default mark. manage_channels, refused before any lookup, so a
 		// caller without it learns nothing of which ids exist.
@@ -87,6 +90,9 @@ func (s *Server) routeTable() []route {
 		rt("GET /v1/principals/{id}/avatar", accessAuthenticated, s.avatarRoute(hf(s.handleGetAvatar))).policy(refuseAgentsAvatar, breakGlassRefused),
 		// Role and owner-mark administration (issue #790, ADR-010 §6).
 		rt("PUT /v1/principals/{id}/role", accessOwner, hf(s.handleSetRole)).policy(agentsRefusedByClass, breakGlassRefused),
+		// An agent's sponsor (issue #3148): only an owner moves it, and no
+		// agent reads or sets one, the door's dispatch included.
+		rt("PUT /v1/principals/{id}/sponsor", accessOwner, hf(s.handlePutAgentSponsor)).policy(refuseAgentsSponsor, breakGlassRefused),
 		rt("POST /v0/channels/{channel}/messages", accessAuthenticated, hf(s.handlePostMessage)).policy(agentsManifest, breakGlassRefused),
 		rt("GET /v0/channels/{channel}/messages", accessAuthenticated, hf(s.handleListMessages)).policy(agentsManifest, breakGlassRefused),
 		rt("POST /v1/channels/{channel}/messages", accessAuthenticated, hf(s.handlePostMessageV1)).policy(agentsManifest, breakGlassRefused),
@@ -111,8 +117,14 @@ func (s *Server) routeTable() []route {
 		// Who wrote what the caller may read here (design §13.5): behind the
 		// member list's gate, through the message visibility.
 		rt("GET /v1/channels/{channel}/authors", accessAuthenticated, hf(s.handleListChannelAuthors)).policy(agentsManifest, breakGlassRefused),
+		// The channel's server-written notices (issue #3189).
+		rt("GET /v1/channels/{channel}/notices", accessAuthenticated, hf(s.handleListChannelNotices)).policy(agentsManifest, breakGlassRefused),
 		rt("POST /v1/channels/{channel}/members", accessChannelManager, hf(s.handleAddChannelMemberByName)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
-		rt("PUT /v1/channels/{channel}/members/{principal_id}", accessChannelManager, hf(s.handlePutChannelMember)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
+		// An agent adds here only on channels.create_owned, only in a
+		// channel it created and only an agent with its sponsor (issue
+		// #3152): the class lets an agent through to the handler, which
+		// takes it down that one path (handleAgentAddOwnedChannelMember).
+		rt("PUT /v1/channels/{channel}/members/{principal_id}", accessChannelManager, hf(s.handlePutChannelMember)).policy(agentsManifest, breakGlassRefused),
 		rt("DELETE /v1/channels/{channel}/members/{principal_id}", accessChannelManager, hf(s.handleDeleteChannelMember)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
 		// Channel entry bans (issue #851, moderation.md §6): reduce-only, the
 		// same class as a membership removal. The store applies the target
@@ -295,6 +307,33 @@ func (s *Server) routeTable() []route {
 		rt("PUT /v1/principals/{id}/manifest", accessPermission, hf(s.handlePutManifest)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		// Operators, or the agent the manifest belongs to (checked in the handler).
 		rt("GET /v1/principals/{id}/manifest", accessOperatorOrSelf, hf(s.handleGetManifest)).policy(agentsAllowed, breakGlassRefused),
+		// Agent scope re-approval (issue #3151): the settings naming the
+		// agent-scope approval channel, the held widenings and their one-shot
+		// apply. Every one is agent: refused, has no MCP tool and is outside
+		// the admin door's catalog.
+		rt("GET /v1/agents/settings", accessPermission, hf(s.handleGetAgentSettings)).needs(schema.PermManageMembers).policy(refuseAgentsScope, breakGlassRefused),
+		rt("PUT /v1/agents/settings", accessPermission, hf(s.handlePutAgentSettings)).needs(schema.PermChangeServerSettings).policy(refuseAgentsScope, breakGlassRefused),
+		rt("GET /v1/agents/scope-requests", accessAuthenticated, s.membersOnly(hf(s.handleListAgentScopeRequests))).policy(refuseAgentsScope, breakGlassRefused),
+		rt("POST /v1/agents/scope-requests/{id}/apply", accessAuthenticated, s.membersOnly(hf(s.handleApplyAgentScopeRequest))).policy(refuseAgentsScope, breakGlassRefused),
+		// Bot profiles (issue #2925, server-chatbots.md §2.1): written and
+		// read by a holder of manage_members, never deleted (there is no
+		// DELETE route: a bot is disabled). GET /v1/bots/{id} is the public
+		// disclosure, for anyone who shares a channel with the bot; GET
+		// /v1/bots/me is the bot's own (botRouteDispositions, issue #2926).
+		rt("PUT /v1/principals/{id}/bot-profile", accessPermission, hf(s.handlePutBotProfile)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
+		rt("GET /v1/principals/{id}/bot-profile", accessPermission, hf(s.handleGetBotProfile)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
+		rt("GET /v1/bots/me", accessAuthenticated, hf(s.handleGetBotsMe)).policy(agentsAllowed, breakGlassRefused),
+		rt("GET /v1/bots/{id}", accessAuthenticated, hf(s.handleGetBot)).policy(agentsAllowed, breakGlassRefused),
+		// The channel bot policy (issue #2926, server-chatbots.md §2.5): its
+		// own route, for the channel's managers and holders of
+		// manage_channels; the general settings route stays
+		// manage_channels-only.
+		rt("GET /v1/channels/{channel}/bot-policy", accessChannelManager, hf(s.handleGetChannelBotPolicy)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
+		rt("PUT /v1/channels/{channel}/bot-policy", accessChannelManager, hf(s.handlePutChannelBotPolicy)).policy(refuseAgentsChannelAdmin, breakGlassRefused),
+		// A server bot's context for one trigger (issue #2926, design
+		// §2.2(4)): bot-only, decided in the store in one read transaction.
+		// Any other caller is refused in the handler.
+		rt("GET /v2/channels/{channel}/messages/{message_id}/context", accessAuthenticated, hf(s.handleGetBotContext)).policy(agentsAllowed, breakGlassRefused),
 		rt("POST /v1/principals/{id}/credentials", accessPermission, hf(s.handleCreateCredential)).needs(schema.PermActAsMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		rt("GET /v1/principals/{id}/credentials", accessPermission, hf(s.handleListCredentials)).needs(schema.PermManageMembers).policy(agentsManifest, breakGlassRefused),
 		rt("POST /v1/credentials/{credential_id}/rotate", accessPermission, hf(s.handleRotateCredential)).needs(schema.PermActAsMembers).policy(agentsRefusedByClass, breakGlassRefused),
@@ -330,7 +369,7 @@ func (s *Server) routeTable() []route {
 		rt("POST /v1/principals/hide", accessPermission, hf(s.handleHidePrincipals)).needs(schema.PermManageMembers).policy(agentsRefusedByClass, breakGlassRefused),
 		// The community's member list (issue #983): any member; see_member_directory
 		// decides everyone versus the may-know list, manage_members the operator fields.
-		rt("GET /v1/directory/members", accessAuthenticated, s.directoryRoute(hf(s.handleListDirectoryMembers))).asPreviewable().policy(refuseAgentsMemberDirectory, breakGlassRefused),
+		rt("GET /v1/directory/members", accessAuthenticated, s.directoryRoute(hf(s.handleListDirectoryMembers))).asPreviewable().policy(agentsManifest, breakGlassRefused),
 		rt("GET /v1/principals", accessPermission, hf(s.handleListPrincipals)).needs(schema.PermManageMembers).policy(agentsManifest, breakGlassRefused),
 		// Operators, or the principal itself: "sign out everywhere" (issue
 		// #439; checked in the handler).
@@ -344,11 +383,22 @@ func (s *Server) routeTable() []route {
 		// owner (reauthNonOwners): the trail names every member and every
 		// private channel.
 		rt("GET /v1/audit", accessPermission, hf(s.handleExportAudit)).wasOwnerRoute().needs(schema.PermReadAuditLog).policy(agentsManifest, breakGlassRefused),
+		// The permission audit view (Permissions V2 B7a-4, issue #3253): a
+		// page of the trail narrowed to a category, newest first, with the
+		// export's guard. See audit_permissions.go.
+		rt("GET /v1/audit/permissions", accessPermission, hf(s.handlePermissionAudit)).needs(schema.PermReadAuditLog).policy(agentsManifest, breakGlassRefused),
 		// The permissions document (ADR-014, docs/design/admin-roles.md
 		// §8.2): any operator reads it; changing it needs
 		// change_server_settings, and the operator column an owner (checked in
 		// the handler and the store). See permissions.go.
 		rt("GET /v1/permissions", accessOperator, hf(s.handleGetPermissions)).policy(agentsManifest, breakGlassRefused),
+		// Who can, and why (Permissions V2 B7a-2, issue #3251): whether a
+		// person or an agent may do one action now, and the chain behind
+		// it. Any human but a guest asks about themselves; asking about
+		// someone else is the preview's rule (lookAtTarget). Agents are
+		// refused (agents_no_why). A read: not previewable, no proof. See
+		// permissions_why.go.
+		rt("GET /v1/permissions/why", accessAuthenticated, s.membersOnly(hf(s.handlePermissionsWhy))).policy(agentsRefused(denyAgentWhy, "agents cannot ask who can and why"), breakGlassRefused),
 		// The admin door (issue #1326, ai-administrators §3.4): humans and
 		// agents alike. What it may run is the catalog's, each action
 		// judged by its own route's class, handler and store once
@@ -572,10 +622,14 @@ var setupTOTPOnlyRoutes = map[string]bool{
 var recentAuthRoutes = map[string]reauthRule{
 	"POST /v0/principals":                                          reauthAlways,
 	"PUT /v1/principals/{id}/role":                                 reauthAlways,
+	"PUT /v1/principals/{id}/sponsor":                              reauthAlways,
 	"POST /v1/channels/{channel}/members":                          reauthOperators,
 	"PUT /v1/channels/{channel}/members/{principal_id}":            reauthOperators,
 	"PUT /v1/channels/{channel}/nets/{net}/members/{principal_id}": reauthAlways,
 	"PUT /v1/principals/{id}/manifest":                             reauthAlways,
+	"PUT /v1/agents/settings":                                      reauthAlways,    // names the channel that decides what agents may gain (issue #3151)
+	"POST /v1/agents/scope-requests/{id}/apply":                    reauthOperators, // an approved widening grants an agent access: an operator's apply, as an operator's claim of a link request
+	"PUT /v1/principals/{id}/bot-profile":                          reauthAlways,
 	"POST /v1/principals/{id}/credentials":                         reauthAlways,
 	"POST /v1/credentials/{credential_id}/rotate":                  reauthAlways,
 	"POST /v1/credentials/{credential_id}/renew":                   reauthAlways,
@@ -642,4 +696,7 @@ var recentAuthRoutes = map[string]reauthRule{
 	// session, but does on a kept sign-in (ADR-012 step-up amendment, item
 	// 2; recentAuthGate).
 	"GET /v1/audit": reauthNonOwners,
+	// The permission audit view shows the export's rows, so it has the
+	// export's proof rule (issue #3253).
+	"GET /v1/audit/permissions": reauthNonOwners,
 }

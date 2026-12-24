@@ -30,8 +30,9 @@ export interface Profile {
   readonly shareAudio?: ShareSoundChoice;
   // The application the person last chose for a share's sound (#2557, Nick
   // 2026-12-06): its folded key only (shareAudioAppKey), public and not
-  // secret, preselected at the next share while it plays. Only a person's
-  // choice writes it (setShareSoundApp).
+  // secret. It narrows the next share to that application (#3184, §19.13);
+  // absent, a share carries all apps but the call. Only a person's choice
+  // writes or clears it (setShareSoundApp, clearShareSoundApp).
   readonly shareAudioApp?: string;
   // The kind of the last sign-in main verified for this profile (issue
   // #3041): member or operator, from a whoami at this profile's own origin
@@ -50,6 +51,13 @@ function withSignInKind(p: Profile, kind: SignInKind | null): Profile {
   const next: { -readonly [K in keyof Profile]: Profile[K] } = { ...p };
   if (kind === null) delete next.signInKind;
   else next.signInKind = kind;
+  return next;
+}
+
+// withoutShareAudioApp is the profile with no remembered application.
+function withoutShareAudioApp(p: Profile): Profile {
+  const next: { -readonly [K in keyof Profile]: Profile[K] } = { ...p };
+  delete next.shareAudioApp;
   return next;
 }
 
@@ -308,6 +316,21 @@ export class ProfileStore {
       kept = true;
       if (profile.shareAudioApp === key) return null;
       return { ...state, profiles: state.profiles.map((p) => (p.id === id ? { ...p, shareAudioApp: key } : p)) };
+    });
+    return kept;
+  }
+
+  // clearShareSoundApp forgets the remembered application, after the person
+  // chose all apps again (#3184), as setShareSoundApp keeps one: in the write
+  // turn, and nothing when current() says the profile in force changed.
+  async clearShareSoundApp(id: string, current: () => boolean): Promise<boolean> {
+    let kept = false;
+    await this.#commit((state) => {
+      const profile = state.profiles.find((p) => p.id === id);
+      if (!current() || profile === undefined) return null;
+      kept = true;
+      if (profile.shareAudioApp === undefined) return null;
+      return { ...state, profiles: state.profiles.map((p) => (p.id === id ? withoutShareAudioApp(p) : p)) };
     });
     return kept;
   }

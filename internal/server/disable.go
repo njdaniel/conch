@@ -169,6 +169,14 @@ func (s *Server) handleEnablePrincipal(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrPrincipalNotFound):
 		writeError(w, http.StatusNotFound, "principal_not_found", "principal not found")
 		return
+	case errors.Is(err, store.ErrSponsorPauseOwnerOnly):
+		// An agent paused because its sponsor was lost (issue #3148).
+		s.denyForbidden(w, r, caller, "forbidden", "only an owner may enable an agent paused for its sponsor")
+		return
+	case errors.Is(err, store.ErrSponsorNotEligible):
+		writeError(w, http.StatusConflict, schema.ErrorCodeSponsorNotEligible,
+			"the agent's sponsor may no longer sponsor it: an owner reassigns it first")
+		return
 	case err != nil:
 		slog.ErrorContext(ctx, "principals: enable failed", "principal", id, "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")

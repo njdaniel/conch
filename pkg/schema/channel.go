@@ -203,6 +203,18 @@ type ChannelDirectoryResponseV1 struct {
 	Channels []ChannelListingV1 `json:"channels"`
 }
 
+// JoinChannelRequestV1 is the optional body of POST
+// /v1/channels/{channel}/join (issue #3220). With no body the join is
+// unconfirmed, as before. Additive.
+type JoinChannelRequestV1 struct {
+	// ConfirmOperatorStanding confirms the caller's own join, on operator
+	// standing, of a channel that is public only on standing (an operator
+	// made it public, not its own manager) on a server whose stored member
+	// profile is Private: see ErrorCodeOperatorJoinNeedsConfirmation. It is
+	// ignored on every other join.
+	ConfirmOperatorStanding bool `json:"confirm_operator_standing,omitempty"`
+}
+
 // JoinChannelResponseV1 answers POST /v1/channels/{channel}/join: the
 // channel and the caller's membership, new or, when the caller was already
 // a member, the existing one (the route is idempotent). A self-join never

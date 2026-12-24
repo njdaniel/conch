@@ -66,24 +66,39 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, schema.CreateChannelResponse{Channel: channelFromStore(channel)})
 }
 
-// The daily bounds on a member's channel creations (issue #981, community
-// model §5): creating is the rename limiter's pattern, as a collision is an
-// existence oracle on private names. A holder of manage_channels is not
-// bounded.
-const (
-	createsPerDay        = 10
-	createAttemptsPerDay = 30
-)
+// The daily bound on a member's tries at creating a channel (issue #981,
+// community model §5): creating is the rename limiter's pattern, as a
+// collision is an existence oracle on private names. The creations
+// themselves are bounded by channels_per_day of the limits block, which the
+// store reads under its write lock (Permissions V2 B6, store/limits.go). A
+// holder of manage_channels is bounded by neither.
+const createAttemptsPerDay = 30
 
 // handleCreateChannelV1 serves POST /v1/channels (issue #981, ADR-013
 // decision 2): a community member makes a public or private channel and is
-// its only member and its manager (O9). Agents and guests are refused before
-// the handler runs (the route policy refuseAgentsChannelCreate, membersOnly); the store decides membership
-// and the create permission again under its write lock. Every collision is
-// the one 409 channel_exists, recorded without the name and counted against
-// the caller's attempts.
+// its only member and its manager (O9). Guests are refused before the
+// handler runs (membersOnly); the store decides membership and the create
+// permission again under its write lock. Every collision is the one 409
+// channel_exists, recorded without the name and counted against the
+// caller's attempts.
+//
+// An agent creates on channels.create_owned (issue #3152): the manifest gate
+// first (agentMemberGrantAllowed, 403 forbidden without it, before the name
+// is looked at), then the store's own standing (its sponsor's ceiling, the
+// member cell) and the member's limits. It is the channel's only member and
+// not its manager, and the answer says manages=false.
+//
+// None of the admin door's catalog dispatches this route. The gate passes a
+// dispatched agent (ownAgentCall), but the store still decides any agent
+// caller by its member-like grant and its sponsor's ceiling, so adding the
+// route to the catalog would change what the door's action does: decide
+// that in the PR that adds it.
 func (s *Server) handleCreateChannelV1(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	// An agent's gate before the body is read (issue #3152).
+	if !s.agentMemberGrantAllowed(w, r, schema.CapabilityChannelsCreateOwned) {
+		return
+	}
 	var req schema.CreateChannelRequestV1
 	if err := decodeJSONBody(w, r, &req); err != nil {
 		var tooLarge *http.MaxBytesError
@@ -109,7 +124,7 @@ func (s *Server) handleCreateChannelV1(w http.ResponseWriter, r *http.Request) {
 		CallerID:   caller.ID,
 		Name:       req.Name,
 		Visibility: req.Visibility,
-		Limits:     store.RenameLimits{Renames: createsPerDay, Attempts: createAttemptsPerDay},
+		Attempts:   createAttemptsPerDay,
 	}
 	channel, err := s.store.CreateChannelV1(ctx, create, s.now())
 	if errors.Is(err, store.ErrDuplicate) {
@@ -118,6 +133,19 @@ func (s *Server) handleCreateChannelV1(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "channel_exists", channelExistsMessage)
 			return
 		}
+	}
+	// The lifetime cap (issue #3157) is recorded as a collision is, against
+	// the caller's daily tries: once those are spent the answer is the 429
+	// below and nothing more is written.
+	if capped := (*store.ChannelCapError)(nil); errors.As(err, &capped) {
+		err = s.store.RecordChannelCapRefused(context.WithoutCancel(ctx), create, capped, s.now())
+		if err == nil {
+			writeChannelCapError(w, capped)
+			return
+		}
+	}
+	if caller.Kind == store.PrincipalAgent && s.writeAgentMemberGrantRefusal(w, r, err, caller.ID, schema.CapabilityChannelsCreateOwned, 0) {
+		return
 	}
 	var limited *store.RenameLimitedError
 	var denied *store.ChannelCreatePermissionError
@@ -130,12 +158,14 @@ func (s *Server) handleCreateChannelV1(w http.ResponseWriter, r *http.Request) {
 		s.denyForbiddenFor(w, r, caller, schema.ErrorCodePermissionDenied, "you may not create a "+string(req.Visibility)+" channel", refusedPermission(caller, denied.Perm))
 		return
 	case errors.As(err, &limited):
-		s.writeChannelCreateLimitError(w, limited)
+		s.writeChannelCreateLimitError(ctx, w, limited)
 		return
 	case errors.Is(err, store.ErrNameInvalid):
 		writeError(w, http.StatusBadRequest, "invalid_request", channelNameInvisibleMessage)
 		return
 	default:
+		// An unreadable channels_per_day or channels_per_member lands here:
+		// the creation is refused (fail closed).
 		slog.ErrorContext(ctx, "channels: create failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
@@ -166,12 +196,29 @@ func (s *Server) handleCreateChannelUnowned(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusCreated, schema.CreateChannelResponseV1{Channel: channelFromStore(channel)})
 }
 
-func (s *Server) writeChannelCreateLimitError(w http.ResponseWriter, limited *store.RenameLimitedError) {
+// writeChannelCapError is the lifetime cap's refusal (issue #3157): 409
+// channel_cap_reached with the cap and the count. It has no Retry-After:
+// waiting does not cure it, and archiving a channel refunds nothing.
+func writeChannelCapError(w http.ResponseWriter, capped *store.ChannelCapError) {
+	message := fmt.Sprintf("you have created %d channels, archived ones included, and this server allows each member at most %d", capped.Count, capped.Cap)
+	if capped.Cap == 0 {
+		message = fmt.Sprintf("this server allows each member to create no channels: the cap is 0, and you have created %d", capped.Count)
+	}
+	writeError(w, http.StatusConflict, schema.ErrorCodeChannelCapReached, message)
+}
+
+func (s *Server) writeChannelCreateLimitError(ctx context.Context, w http.ResponseWriter, limited *store.RenameLimitedError) {
 	seconds := max(1, int(math.Ceil(limited.Until.Sub(s.now()).Seconds())))
 	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	message := fmt.Sprintf("you may try to create channels at most %d times a day", createAttemptsPerDay)
+	// channels_per_day through its one read (store/limits.go), for the
+	// message only: the refusal stands whatever it reads.
+	if perDay, err := s.store.ChannelsPerDay(ctx); err == nil {
+		message = fmt.Sprintf("you may create channels at most %d times, and try at most %d times, a day", perDay, createAttemptsPerDay)
+	}
 	writeJSON(w, http.StatusTooManyRequests, schema.Error{
 		Code:              schema.ErrorCodeRateLimited,
-		Message:           fmt.Sprintf("you may create channels at most %d times, and try at most %d times, a day", createsPerDay, createAttemptsPerDay),
+		Message:           message,
 		RetryAfterSeconds: seconds,
 	})
 }
@@ -257,6 +304,14 @@ func (s *Server) handleChannelSettings(w http.ResponseWriter, r *http.Request) {
 		// now is, and its members' channel lists carry the new fields.
 		s.events.notifyChannel(id, eventRef{kind: eventChannel, id: id})
 		s.channelRenamedLists(ctx, id)
+	}
+	if res.Changed {
+		// The implicit grant of the agent that created the channel follows
+		// its sponsor's create permission for the visibility it has now
+		// (issue #3152): its subscriptions are checked again. Any change,
+		// not only a visibility request: marking a private channel default
+		// makes it public too (setDefaultChannelTx).
+		s.ownedChannelCeilingMoved(ctx, id)
 	}
 	resp := schema.ChannelSettingsResponseV1{Channel: channelFromStore(res.Channel), OpenSignupTurnedOff: res.OpenSignupTurnedOff}
 	// Marking a channel default while members cannot see the directory is
@@ -438,7 +493,7 @@ func (s *Server) handleSetChannelTopic(w http.ResponseWriter, r *http.Request) {
 // the new name. A failed read is logged and does not fail the rename; the
 // member's next re-read of the list catches up.
 func (s *Server) channelRenamedLists(ctx context.Context, channelID int64) {
-	members, err := s.store.ListChannelMembers(ctx, channelID)
+	members, err := s.store.ListChannelMembersBare(ctx, channelID)
 	if err != nil {
 		slog.ErrorContext(ctx, "channels: list members after rename failed", "channel", channelID, "error", err)
 		return

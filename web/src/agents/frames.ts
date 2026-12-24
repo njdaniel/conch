@@ -8,6 +8,7 @@ import { channelDocSchema, channelDocV1, channelMembersSchema, channelMembersV1,
 import { interventionSchema, interventionV1, type InterventionV1 } from '../schema/intervention';
 import { messageEditedV1, messageEditedV1Schema, messageV2, type MessageEditedV1, type MessageV2 } from '../schema/message';
 import { blocksChangedV1, blocksChangedV1Schema, channelsChangedV1, channelsChangedV1Schema, directoryChangedV1, directoryChangedV1Schema, messageV2Schema, permissionsChangedV1, permissionsChangedV1Schema, readStateV1, readStateV1Schema, type ReadStateV1 } from '../schema/generated';
+import { channelNoticeV1, channelNoticeV1Schema, type ChannelNoticeV1 } from '../schema/generated';
 import { runSchema, runV1, type RunV1 } from '../schema/run';
 import { sessionRosterSchema, sessionRosterV1, type SessionRosterV1 } from '../schema/session';
 import { fromServer } from '../schema/validate';
@@ -25,6 +26,9 @@ export type EventFrame =
   // A message edited (issue #845): never a new one, so it never notifies.
   | { readonly kind: 'messageRemoved'; readonly message: MessageV2 }
   | { readonly kind: 'messageEdited'; readonly message: MessageV2 }
+  // A notice the server wrote into the channel's timeline (issue #3189):
+  // never a message, so it never notifies or counts as unread.
+  | { readonly kind: 'channelNotice'; readonly notice: ChannelNoticeV1 }
   // The person's own channels may have changed (issue #1027): no content, only
   // a hint to read the list again.
   | { readonly kind: 'channelsChanged' }
@@ -68,6 +72,8 @@ export function parseEventFrame(data: unknown): EventFrame | null {
       return fromServer(messageRemovedV1)(doc).length === 0 ? { kind: 'messageRemoved', message: (doc as MessageRemovedV1).message } : null;
     case messageEditedV1Schema:
       return fromServer(messageEditedV1)(doc).length === 0 ? { kind: 'messageEdited', message: (doc as MessageEditedV1).message } : null;
+    case channelNoticeV1Schema:
+      return fromServer(channelNoticeV1)(doc).length === 0 ? { kind: 'channelNotice', notice: doc as ChannelNoticeV1 } : null;
     case channelsChangedV1Schema:
       // The frame has no content, and a field a newer server adds is ignored:
       // only the document's own schema is checked.
