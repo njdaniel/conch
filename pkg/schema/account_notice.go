@@ -73,6 +73,21 @@ const (
 	// (AuditActionAgentSponsorReassigned).
 	AccountNoticeKindAgentSponsorReassigned AccountNoticeKind = "agent_sponsor_reassigned"
 
+	// AccountNoticeKindPasskeyAdded: a passkey was registered on the
+	// account (ADR-025 decision 5, docs/design/passkeys.md §7.1).
+	// DeviceName is the passkey's label and ByName the label of the
+	// sign-in it was added from (empty when that sign-in had none).
+	AccountNoticeKindPasskeyAdded AccountNoticeKind = "passkey_added"
+	// AccountNoticeKindPasskeyRemoved: a passkey of the account was removed
+	// (by its holder, by an operator or owner, by a password change, a
+	// sign-out everywhere, a reset, a promotion, a host recovery, a
+	// two-factor removal or a restore). DeviceName is the passkey's label;
+	// ByName names the principal who removed it when that was someone else,
+	// and is empty otherwise. A two-factor removal and a restore leave one
+	// notice per holder, whose DeviceName is empty when it stands for
+	// several passkeys.
+	AccountNoticeKindPasskeyRemoved AccountNoticeKind = "passkey_removed"
+
 	// AccountNoticeKindTwoFactorRemoved: the operator removed their own
 	// authenticator (POST /v1/totp/remove; ADR-012 amendment "Two-factor is
 	// each operator's choice", item 4), which ended every other sign-in.
@@ -140,6 +155,7 @@ func (k AccountNoticeKind) Valid() bool {
 	switch k {
 	case AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested, AccountNoticeKindPasswordResetWithRecoveryCode,
 		AccountNoticeKindAgentPausedSponsorLost, AccountNoticeKindAgentGrantsOverCeiling, AccountNoticeKindAgentSponsorReassigned,
+		AccountNoticeKindPasskeyAdded, AccountNoticeKindPasskeyRemoved,
 		AccountNoticeKindTwoFactorRemoved, AccountNoticeKindTwoFactorEnrolled, AccountNoticeKindOperatorJoinedByStanding,
 		AccountNoticeKindOperatorGrantedManagesByStanding:
 		return true
@@ -175,7 +191,8 @@ func (k AccountNoticeKind) aboutChannel() bool {
 // request notice and for the three agent notices). At is when the password
 // was set, the kept sign-in was made, the recovery request arrived, the agent
 // was paused, its grants went over the ceiling or it was moved to another
-// sponsor. DeviceName is present for a kept sign-in notice.
+// sponsor. DeviceName is present for a kept sign-in notice, and is the
+// passkey's label on a passkey notice.
 //
 // AgentName is the name the agent had when the notice was written, as ByName
 // is the name the link's maker had: a later rename does not change it. The

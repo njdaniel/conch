@@ -85,6 +85,14 @@ func TestCommunityMigrationApprovalChain(t *testing.T) {
 	for _, stmt := range []string{
 		// Undo migration 41's DDL (archived_at), then migration 40's: the
 		// database is as a server at 39 held it.
+		"DROP INDEX credentials_recent_auth_passkey",                 // migration 91 (issue #3084)
+		"DROP INDEX credentials_minted_by_passkey",                   // migration 91
+		"ALTER TABLE credentials DROP COLUMN recent_auth_passkey_id", // migration 91
+		"ALTER TABLE credentials DROP COLUMN minted_by_passkey_id",   // migration 91
+		"ALTER TABLE principals DROP COLUMN passkey_enrolled_at",     // migration 91
+		"DROP INDEX principals_webauthn_user_handle",                 // migration 91
+		"ALTER TABLE principals DROP COLUMN webauthn_user_handle",    // migration 91
+		"DROP TABLE passkeys",                                        // migration 91; its indexes go with it
 		// migration 90 (issue #3189)
 		"DROP TRIGGER channel_members_bot_joined",
 		"DROP TABLE channel_notices",                           // its triggers and index go with it

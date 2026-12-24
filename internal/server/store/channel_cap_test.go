@@ -306,6 +306,15 @@ func TestChannelCapMigration(t *testing.T) {
 		// record table, at its version.
 		for _, stmt := range []string{
 			`DELETE FROM permission_limits`,
+			// Migration 91 (#3084) is after this one too; the passkeys table's indexes go with it.
+			`DROP INDEX credentials_recent_auth_passkey`,
+			`DROP INDEX credentials_minted_by_passkey`,
+			`ALTER TABLE credentials DROP COLUMN recent_auth_passkey_id`,
+			`ALTER TABLE credentials DROP COLUMN minted_by_passkey_id`,
+			`ALTER TABLE principals DROP COLUMN passkey_enrolled_at`,
+			`DROP INDEX principals_webauthn_user_handle`,
+			`ALTER TABLE principals DROP COLUMN webauthn_user_handle`,
+			`DROP TABLE passkeys`,
 			// Migrations 87 (#3150), 88 (#3151), 89 (#3152) and 90 (#3189) are after this one too.
 			`DROP TRIGGER channel_members_bot_joined`,
 			`DROP TABLE channel_notices`,

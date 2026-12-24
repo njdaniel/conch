@@ -369,4 +369,14 @@ var routeClasses = map[string]routeClass{
 	"PUT /v1/voice/preferences":                                          classBounded,
 	"PUT /v2/channels/{channel}/messages/{message_id}/body":              classBounded,
 	"PUT /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}": classBounded,
+	// The passkey routes (issue #3084): bounded, like the credential and
+	// two-factor routes.
+	"DELETE /v1/passkeys/mine/{id}":     classBounded,
+	"DELETE /v1/passkeys/{id}":          classBounded,
+	"GET /.well-known/webauthn":         classBounded,
+	"GET /v1/passkeys/mine":             classBounded,
+	"GET /v1/principals/{id}/passkeys":  classBounded,
+	"POST /v1/passkeys/register/begin":  classBounded,
+	"POST /v1/passkeys/register/finish": classBounded,
+	"PUT /v1/passkeys/mine/{id}":        classBounded,
 }
