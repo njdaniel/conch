@@ -248,10 +248,16 @@ sequenceDiagram
 | --- | --- | --- |
 | **Per cell** | Constructed per community. Never reachable from another cell. | Message, events and person hubs; approvals manager and timers; sweepers; WS ticket store; per-principal rate limiters; translation state; server settings and name reservation; static MCP token map (default cell only, S-F3) |
 | **Shared, stateless or community-argument** | Takes the community explicitly. Holds no keyed state across communities. | Router, LiveKit client, metrics registry (community label), TOTP key |
-| **Instance budget with per-community fair share** | One host budget. Every keyed map is keyed by (community, id) or by account. Each community gets a fair share, and no community can take the whole budget. | Push wake limiter (`push/limiter.go:42-45`, per registration and community, S-F5); `avatarDecodeSlots`, `mcpLargeRequestSlots` (`avatars.go:45`, `mcp_auth.go:110`); redeem limiter; socket cap per instance credential across cells (S-F9); login lockout per account and address (S-F9); `connlog`; the MCP `active` map |
+| **Instance budget with per-community fair share** | One host budget. Every keyed map is keyed by (community, id) or by account. Each community gets a fair share, and no community can take the whole budget. | The password-hash pools (`passwords`, `password.go`); push wake limiter (`push/limiter.go:42-45`, owned by the `pushSender` field, per registration and community, S-F5); `avatarDecodeSlots`, `mcpLargeRequestSlots` (`avatars.go:45`, `mcp_auth.go:110`; the MCP `active` map is `mcpLargePrincipals.active`, so `mcpLargeSlots` is its row); redeem limiter; the recovery limiter (`recoveryLimits`) and the setup limiter (`setupLimits`); socket cap per instance credential across cells (S-F9); login lockout per account and address (S-F9); `connlog` |
+
+*P2 (#3277):* `server.gzWorkers`, one process-wide semaphore of 2 on static gzip work, is
+**shared**, not a budget: it is unkeyed, holds no community data, and when it is full the
+asset is served plain rather than refused. The mechanisms (the fair-share rule, the share
+key and per-cell admission) and the decisions behind these rows are in
+[part 10](10-p2-cells.md).
 
 A vet or lint rule fails on new package-level mutable state in `internal/server` that is not
-classified.
+classified. The live classification is `internal/server/testdata/stateclass.txt` (#3278).
 
 ## 2.9 Path to Cloud (unchanged)
 
