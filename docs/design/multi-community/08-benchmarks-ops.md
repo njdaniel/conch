@@ -102,7 +102,12 @@ Nick on #3017, 2026-12-23).
   configuration. Differences of a few milliseconds are not results.
 - **P2 requirements:** **per-cell admission** (a request share and a CPU share per cell) and
   a **per-community share of the instance sign-in pool**.
-- **P2's exit check:** B-3 rerun on a quiet host, against the margin above.
+- **P2's exit check:** B-3 rerun on a quiet host, against the margin above. The
+  mechanisms and the quiet-host protocol (load below 1.0 before each run, sampled every
+  15 s, void above 2.0 at any sample, 3 runs, median) are in
+  [part 10](10-p2-cells.md), §10.3–§10.7. P2's B-3 excludes the identity plane's
+  per-request work; a B-3 and B-10 rerun with the router is added to P3's gate
+  (decision Q2, 10 §10.8).
 
 Quotas, unlike margins, are derived from the results. Cloud economics (packing, hibernation,
 pricing) is Cloud's question (Cloud #16, #78), and Cloud can reuse B-1, B-5, B-7 and B-11.
