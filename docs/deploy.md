@@ -401,6 +401,53 @@ sudo -u conch-alpha /opt/conch/instances/alpha/current/conchd operator recover -
 
 It revokes **every** credential of that operator, including kept sign-ins and script credentials. It also invalidates their recovery codes, removes their authenticator, ends their pending sign-ins, links and re-authentication, audits `operator_recovered`, and prints a setup token, used as above: the password you set through it replaces the old one, and you enrol the authenticator afresh. A running server stops accepting what it revoked at once on REST, and closes open sockets within its re-check interval. Reissue any script credentials the operator needs. On a server that is not `required`, recovery leaves the old password in place, and it still signs the operator in until the setup token is redeemed (#3175): to lock an account out, demote or disable it instead. The audit trail records `setup_token_issued`, `setup_token_redeemed`, `password_set`, `totp_enrolled` and the revocations, and never a secret, a code or a token.
 
+### Passkeys
+
+Passkeys are off until you name the instance's host (ADR-025). Set, in the
+instance's environment file:
+
+```sh
+CONCHD_PASSKEY_RP_ID=chat.example.org
+# Optional: the one browser origin. Default https://<rp-id>.
+# CONCHD_PASSKEY_ORIGIN=https://chat.example.org
+```
+
+or pass `--passkey-rp-id chat.example.org`. conchd reads both at start only,
+never from a request, and logs `passkeys: on` with the RP ID and origin on a
+line of its own, or `passkeys: off`.
+
+The RP ID is the instance's **exact** host: the name people type to reach
+it, never a parent domain. A passkey made for `chat.example.org` cannot be
+used on `example.org` or `other.example.org`, and two instances must never
+share an RP ID. Sibling instances on other ports of the same host share
+their host's passkeys in the browser, so give each instance its own host
+name. The origin's host must be exactly the RP ID; a port is allowed, and
+`:443` is dropped.
+
+conchd refuses to start when the settings are wrong, and says why:
+
+- an IP address, or a name a browser reads as one (`127.1`, `0x7f.0.0.1`);
+- a scheme, a port, a path or a trailing dot in the RP ID;
+- a single-label name other than `localhost`;
+- anything but letters, digits, hyphens and dots; a name with non-ASCII
+  letters is given in its `xn--` form;
+- an origin whose host is not exactly the RP ID, or with a user, path,
+  query or fragment;
+- `http` in the origin, except for the RP ID `localhost` (local
+  development);
+- `CONCHD_PASSKEY_ORIGIN` without an RP ID;
+- `CONCHD_PASSKEY_RELATED_ORIGINS`: related origins are not supported, and
+  `/.well-known/webauthn` is always 404.
+
+A `.local` name starts with a warning: browsers are reported to refuse it.
+Use a real domain with a certificate the devices trust.
+
+Changing the RP ID removes nothing, but every passkey made under the old one
+is unusable until it is set back; conchd logs how many. A restore revokes
+every passkey (the backup cannot say which were removed after it was taken)
+and names any operator left with no usable second factor, whom you set up
+again with `conchd operator setup`.
+
 ## 7. Start it: services, Caddy, firewall
 
 ```sh

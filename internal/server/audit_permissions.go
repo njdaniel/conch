@@ -206,6 +206,7 @@ var notPermissionAuditActions = []string{
 	store.AuditPasswordChanged, store.AuditPasswordReset, store.AuditPasswordResetIssued, "password_reset_refused",
 	store.AuditEnrollmentIssued, store.AuditReauth,
 	store.AuditTOTPEnrolled, store.AuditTOTPRemoved, store.AuditRecoveryCodesGenerated,
+	store.AuditPasskeyAdded, store.AuditPasskeyRemoved, store.AuditPasskeyRenamed, store.AuditPasskeySettings,
 	store.AuditSetupTokenIssued, store.AuditSetupTokenRedeemed, "setup_token_redeem_refused", store.AuditOperatorRecovered,
 	store.AuditSignInLinkCreated, store.AuditSignInLinkRedeemed, store.AuditSignInLinkClosed,
 	store.AuditSignInLinkSuspended, store.AuditSignInLinkResumed, "sign_in_link_redeem_refused",

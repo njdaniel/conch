@@ -363,13 +363,14 @@ func runOperatorSetup(cmd string, args []string, stdout, stderr io.Writer) error
 		return fmt.Errorf("%s: %w", label, err)
 	}
 	var (
-		token   store.SetupToken
-		revoked int
+		token    store.SetupToken
+		revoked  int
+		passkeys int
 	)
 	if cmd == "recover" {
 		var rec store.Recovery
 		rec, err = st.RecoverOperator(ctx, id, time.Now())
-		token, revoked = rec.Setup, rec.Revoked
+		token, revoked, passkeys = rec.Setup, rec.Revoked, rec.PasskeysRemoved
 	} else {
 		token, err = st.IssueSetupToken(ctx, id, time.Now())
 	}
@@ -388,7 +389,7 @@ func runOperatorSetup(cmd string, args []string, stdout, stderr io.Writer) error
 		return fmt.Errorf("%s: %w", label, err)
 	}
 	if cmd == "recover" {
-		_, _ = fmt.Fprintf(stderr, "operator %q (principal %d) recovered: %d credential(s) revoked, the authenticator removed, every pending sign-in and link ended\n", p.Name, id, revoked)
+		_, _ = fmt.Fprintf(stderr, "operator %q (principal %d) recovered: %d credential(s) revoked, the authenticator and %d passkey(s) removed, every pending sign-in and link ended\n", p.Name, id, revoked, passkeys)
 	}
 	printSetupToken(stdout, stderr, p.Name, token, origin)
 	if cmd == "setup" {

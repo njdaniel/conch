@@ -351,6 +351,9 @@ type RoleChangeResult struct {
 	// (issue #3025), for the caller to close their sockets. They are counted
 	// in CredentialsRevoked too, and never include a PushCredentialsRevoked id.
 	SingleFactorCredentialsRevoked []int64
+	// PasskeysRemoved are the passkeys a promotion from member removed
+	// (ADR-025 decision 2), with their chains; nil otherwise.
+	PasskeysRemoved []int64
 }
 
 // promotedSingleFactorReason is the reason of the credential_revoked rows a
@@ -516,7 +519,7 @@ func setRoleTx(ctx context.Context, tx execer, actor string, actorID, targetID i
 	}
 
 	var invitesClosed, credsRevoked, hooksRevoked int
-	var pushRevoked, singleFactorRevoked []int64
+	var pushRevoked, singleFactorRevoked, passkeysRemoved []int64
 	if target.Role == RoleMember && role == RoleOperator {
 		if pushRevoked, err = endPromotedPushTx(ctx, tx, actor, targetID, now, runs); err != nil {
 			return RoleChangeResult{}, err
@@ -536,6 +539,15 @@ func setRoleTx(ctx context.Context, tx execer, actor string, actorID, targetID i
 			return RoleChangeResult{}, err
 		}
 		credsRevoked += len(singleFactorRevoked)
+		// A member may add a passkey on a password proof, which a password
+		// thief can do too: none of them becomes an operator's factor
+		// (ADR-025 decision 2, design §4 M3). Every passkey of the account
+		// goes, with what it made, audited and noticed. Setting the owner
+		// mark on an existing operator promotes no member, and the operator
+		// keeps theirs.
+		if passkeysRemoved, err = removeAllPasskeysTx(ctx, tx, actor, targetID, PasskeyRemovedPromoted, actorP.Name, now, runs); err != nil {
+			return RoleChangeResult{}, err
+		}
 	}
 	if !target.Owner && wantOwner {
 		n, err := revokePrincipalCredentialsTx(ctx, tx, actor, targetID, "owner mark set", SessionEndedByRevocation, now, runs)
@@ -595,6 +607,7 @@ func setRoleTx(ctx context.Context, tx execer, actor string, actorID, targetID i
 	}
 	out.PushCredentialsRevoked = pushRevoked
 	out.SingleFactorCredentialsRevoked = singleFactorRevoked
+	out.PasskeysRemoved = passkeysRemoved
 	if target.Role == RoleOperator && role == RoleMember {
 		// A demotion ends none of what the operator issued to others
 		// (ADR-014 O13, issue #1024): the answer lists it, read in this

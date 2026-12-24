@@ -408,6 +408,49 @@
       "status": 204
     }
   },
+  "DELETE /v1/passkeys/mine/{id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
+  "DELETE /v1/passkeys/{id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/passkeys/{id} forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/passkeys/{id} forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/passkeys/{id} forbidden"
+      ]
+    }
+  },
   "DELETE /v1/password/recovery/requests/{id}": {
     "agent_no_manifest": {
       "status": 403,
@@ -659,6 +702,23 @@
       "denied": [
         "DELETE /v2/channels/{channel}/messages/{message_id}/reactors/{principal_id} forbidden"
       ]
+    }
+  },
+  "GET /.well-known/webauthn": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "not_found",
+      "message": "not found"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "not_found",
+      "message": "not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "not_found",
+      "message": "not found"
     }
   },
   "GET /get-conch": {
@@ -1726,6 +1786,23 @@
       "status": 200
     }
   },
+  "GET /v1/passkeys/mine": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
   "GET /v1/password/recovery/codes": {
     "agent_no_manifest": {
       "status": 403,
@@ -1970,6 +2047,32 @@
       "message": "operator role or the manifest's own agent required",
       "denied": [
         "GET /v1/principals/{id}/manifest forbidden"
+      ]
+    }
+  },
+  "GET /v1/principals/{id}/passkeys": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/principals/{id}/passkeys forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/principals/{id}/passkeys forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/principals/{id}/passkeys forbidden"
       ]
     }
   },
@@ -3682,6 +3785,40 @@
       "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
     }
   },
+  "POST /v1/passkeys/register/begin": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
+  "POST /v1/passkeys/register/finish": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
   "POST /v1/password/mine": {
     "agent_no_manifest": {
       "status": 403,
@@ -4938,6 +5075,23 @@
     },
     "human": {
       "status": 200
+    }
+  },
+  "PUT /v1/passkeys/mine/{id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
     }
   },
   "PUT /v1/password/mine": {
