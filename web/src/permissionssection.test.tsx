@@ -11,6 +11,7 @@ import { AdminConsole } from './AdminConsole';
 import { SettingsOpen } from './joiningSettings';
 import { actAsMembersNotEnded, actAsMembersPrivate, actAsMembersSentence, auditSentence, LimitsList, managersBlock, movedCells, ownersLine, PermissionMatrix, PermissionsSection, ProfileLabel } from './admin/PermissionsSection';
 import type { IssuedByOperatorV1, KnownPermission, Permission, PermissionLimitV1, PermissionsResponseV1 } from './schema/permission';
+import { PreviewEntry } from './preview/entry';
 import type { WhoAmIResponseV1 } from './schema/principal';
 
 const origin = 'http://127.0.0.1:8080';
@@ -1225,6 +1226,40 @@ describe('the permissions page', () => {
     const voice = cell(region, 'use_voice', 'member').closest('tr');
     expect(voice?.querySelector('td.agents')?.textContent).toBe('None');
     expect(region.querySelectorAll('td.agents input')).toHaveLength(0);
+  });
+
+  describe('Preview as this agent in the Agents column', () => {
+    const holdings = [
+      { id: 7, name: 'helper', holds: new Set(['manage_members']), admin: false },
+      { id: 9, name: 'boss', holds: new Set(['manage_members']), admin: true },
+    ];
+    function matrix(who: WhoAmIResponseV1, start: (t: { id: number; name: string }) => void) {
+      render(
+        <PreviewEntry.Provider value={{ start, blocked: null }}>
+          <PermissionMatrix doc={permissionsDoc(2)} who={who} phone={false} column="member" edits={{}} stale={false} flagged={null} busy={false} onToggle={() => undefined} agents={holdings} />
+        </PreviewEntry.Provider>,
+      );
+    }
+
+    it('opens the preview for an operator holding both permissions', () => {
+      const start = vi.fn();
+      matrix(operator, start);
+      fireEvent.click(screen.getByRole('button', { name: 'Preview as this agent: helper' }));
+      expect(start).toHaveBeenCalledWith({ id: 7, name: 'helper' });
+    });
+
+    it('hides an AI administrator agent from a non-owner, and shows it to the owner', () => {
+      matrix(operator, () => undefined);
+      expect(screen.queryByRole('button', { name: 'Preview as this agent: boss' })).toBeNull();
+      cleanup();
+      matrix(owner, () => undefined);
+      expect(screen.getAllByRole('button', { name: 'Preview as this agent: boss' }).length).toBeGreaterThan(0);
+    });
+
+    it('is not drawn without manage_members and manage_channels', () => {
+      matrix({ ...operator, permissions: ['manage_members'] }, () => undefined);
+      expect(screen.queryByRole('button', { name: /Preview as this agent/ })).toBeNull();
+    });
   });
 
   it('shows the profile badge, or the setup choice while it is pending', async () => {
