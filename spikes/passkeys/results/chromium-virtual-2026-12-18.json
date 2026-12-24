@@ -1,0 +1,400 @@
+{
+  "browser": "149.0.7827.55",
+  "recorded": "2026-12-18T03:48:13.571Z",
+  "rows": [
+    {
+      "name": "chromium-virtual-platform-uv-es256",
+      "profile": "platform-uv",
+      "alg": -7,
+      "attestation": "none",
+      "result": "ok",
+      "observed": {
+        "fmt": "none",
+        "att_stmt_keys": [],
+        "alg": -7,
+        "registration_flags": "UP UV AT (0x45)",
+        "registration_sign_count": 1,
+        "aaguid": "AQIDBAUGBwgBAgMEBQYHCA",
+        "assertion_flags": "UP UV (0x05)",
+        "assertion_sign_count": 2
+      }
+    },
+    {
+      "name": "chromium-virtual-platform-uv-es256-direct",
+      "profile": "platform-uv",
+      "alg": -7,
+      "attestation": "direct",
+      "result": "ok",
+      "observed": {
+        "fmt": "packed",
+        "att_stmt_keys": [
+          "alg",
+          "sig",
+          "x5c"
+        ],
+        "alg": -7,
+        "registration_flags": "UP UV AT (0x45)",
+        "registration_sign_count": 1,
+        "aaguid": "AQIDBAUGBwgBAgMEBQYHCA",
+        "assertion_flags": "UP UV (0x05)",
+        "assertion_sign_count": 2
+      }
+    },
+    {
+      "name": "chromium-virtual-platform-uv-eddsa",
+      "profile": "platform-uv",
+      "alg": -8,
+      "attestation": "none",
+      "result": "ok",
+      "observed": {
+        "fmt": "none",
+        "att_stmt_keys": [],
+        "alg": -8,
+        "registration_flags": "UP UV AT (0x45)",
+        "registration_sign_count": 1,
+        "aaguid": "AQIDBAUGBwgBAgMEBQYHCA",
+        "assertion_flags": "UP UV (0x05)",
+        "assertion_sign_count": 2
+      }
+    },
+    {
+      "name": "chromium-virtual-platform-uv-eddsa-direct",
+      "profile": "platform-uv",
+      "alg": -8,
+      "attestation": "direct",
+      "result": "ok",
+      "observed": {
+        "fmt": "packed",
+        "att_stmt_keys": [
+          "alg",
+          "sig",
+          "x5c"
+        ],
+        "alg": -8,
+        "registration_flags": "UP UV AT (0x45)",
+        "registration_sign_count": 1,
+        "aaguid": "AQIDBAUGBwgBAgMEBQYHCA",
+        "assertion_flags": "UP UV (0x05)",
+        "assertion_sign_count": 2
+      }
+    },
+    {
+      "name": "chromium-virtual-platform-uv-rs256",
+      "profile": "platform-uv",
+      "alg": -257,
+      "attestation": "none",
+      "result": "ok",
+      "observed": {
+        "fmt": "none",
+        "att_stmt_keys": [],
+        "alg": -257,
+        "registration_flags": "UP UV AT (0x45)",
+        "registration_sign_count": 1,
+        "aaguid": "AQIDBAUGBwgBAgMEBQYHCA",
+        "assertion_flags": "UP UV (0x05)",
+        "assertion_sign_count": 2
+      }
+    },
+    {
+      "name": "chromium-virtual-platform-uv-rs256-direct",
+      "profile": "platform-uv",
+      "alg": -257,
+      "attestation": "direct",
+      "result": "ok",
+      "observed": {
+        "fmt": "packed",
+        "att_stmt_keys": [
+          "alg",
+          "sig",
+          "x5c"
+        ],
+        "alg": -257,
+        "registration_flags": "UP UV AT (0x45)",
+        "registration_sign_count": 1,
+        "aaguid": "AQIDBAUGBwgBAgMEBQYHCA",
+        "assertion_flags": "UP UV (0x05)",
+        "assertion_sign_count": 2
+      }
+    },
+    {
+      "name": "chromium-virtual-synced-uv-es256",
+      "profile": "synced-uv",
+      "alg": -7,
+      "attestation": "none",
+      "result": "ok",
+      "observed": {
+        "fmt": "none",
+        "att_stmt_keys": [],
+        "alg": -7,
+        "registration_flags": "UP UV BE BS AT (0x5d)",
+        "registration_sign_count": 1,
+        "aaguid": "AQIDBAUGBwgBAgMEBQYHCA",
+        "assertion_flags": "UP UV BE BS (0x1d)",
+        "assertion_sign_count": 2
+      }
+    },
+    {
+      "name": "chromium-virtual-synced-uv-es256-direct",
+      "profile": "synced-uv",
+      "alg": -7,
+      "attestation": "direct",
+      "result": "ok",
+      "observed": {
+        "fmt": "packed",
+        "att_stmt_keys": [
+          "alg",
+          "sig",
+          "x5c"
+        ],
+        "alg": -7,
+        "registration_flags": "UP UV BE BS AT (0x5d)",
+        "registration_sign_count": 1,
+        "aaguid": "AQIDBAUGBwgBAgMEBQYHCA",
+        "assertion_flags": "UP UV BE BS (0x1d)",
+        "assertion_sign_count": 2
+      }
+    },
+    {
+      "name": "chromium-virtual-synced-uv-eddsa",
+      "profile": "synced-uv",
+      "alg": -8,
+      "attestation": "none",
+      "result": "ok",
+      "observed": {
+        "fmt": "none",
+        "att_stmt_keys": [],
+        "alg": -8,
+        "registration_flags": "UP UV BE BS AT (0x5d)",
+        "registration_sign_count": 1,
+        "aaguid": "AQIDBAUGBwgBAgMEBQYHCA",
+        "assertion_flags": "UP UV BE BS (0x1d)",
+        "assertion_sign_count": 2
+      }
+    },
+    {
+      "name": "chromium-virtual-synced-uv-eddsa-direct",
+      "profile": "synced-uv",
+      "alg": -8,
+      "attestation": "direct",
+      "result": "ok",
+      "observed": {
+        "fmt": "packed",
+        "att_stmt_keys": [
+          "alg",
+          "sig",
+          "x5c"
+        ],
+        "alg": -8,
+        "registration_flags": "UP UV BE BS AT (0x5d)",
+        "registration_sign_count": 1,
+        "aaguid": "AQIDBAUGBwgBAgMEBQYHCA",
+        "assertion_flags": "UP UV BE BS (0x1d)",
+        "assertion_sign_count": 2
+      }
+    },
+    {
+      "name": "chromium-virtual-synced-uv-rs256",
+      "profile": "synced-uv",
+      "alg": -257,
+      "attestation": "none",
+      "result": "ok",
+      "observed": {
+        "fmt": "none",
+        "att_stmt_keys": [],
+        "alg": -257,
+        "registration_flags": "UP UV BE BS AT (0x5d)",
+        "registration_sign_count": 1,
+        "aaguid": "AQIDBAUGBwgBAgMEBQYHCA",
+        "assertion_flags": "UP UV BE BS (0x1d)",
+        "assertion_sign_count": 2
+      }
+    },
+    {
+      "name": "chromium-virtual-synced-uv-rs256-direct",
+      "profile": "synced-uv",
+      "alg": -257,
+      "attestation": "direct",
+      "result": "ok",
+      "observed": {
+        "fmt": "packed",
+        "att_stmt_keys": [
+          "alg",
+          "sig",
+          "x5c"
+        ],
+        "alg": -257,
+        "registration_flags": "UP UV BE BS AT (0x5d)",
+        "registration_sign_count": 1,
+        "aaguid": "AQIDBAUGBwgBAgMEBQYHCA",
+        "assertion_flags": "UP UV BE BS (0x1d)",
+        "assertion_sign_count": 2
+      }
+    },
+    {
+      "name": "chromium-virtual-security-key-up-es256",
+      "profile": "security-key-up",
+      "alg": -7,
+      "attestation": "none",
+      "result": "ok",
+      "observed": {
+        "fmt": "none",
+        "att_stmt_keys": [],
+        "alg": -7,
+        "registration_flags": "UP AT (0x41)",
+        "registration_sign_count": 1,
+        "aaguid": "AAAAAAAAAAAAAAAAAAAAAA",
+        "assertion_flags": "UP (0x01)",
+        "assertion_sign_count": 2
+      }
+    },
+    {
+      "name": "chromium-virtual-security-key-up-es256-direct",
+      "profile": "security-key-up",
+      "alg": -7,
+      "attestation": "direct",
+      "result": "ok",
+      "observed": {
+        "fmt": "packed",
+        "att_stmt_keys": [
+          "alg",
+          "sig",
+          "x5c"
+        ],
+        "alg": -7,
+        "registration_flags": "UP AT (0x41)",
+        "registration_sign_count": 1,
+        "aaguid": "AQIDBAUGBwgBAgMEBQYHCA",
+        "assertion_flags": "UP (0x01)",
+        "assertion_sign_count": 2
+      }
+    },
+    {
+      "name": "chromium-virtual-security-key-up-eddsa",
+      "profile": "security-key-up",
+      "alg": -8,
+      "attestation": "none",
+      "result": "ok",
+      "observed": {
+        "fmt": "none",
+        "att_stmt_keys": [],
+        "alg": -8,
+        "registration_flags": "UP AT (0x41)",
+        "registration_sign_count": 1,
+        "aaguid": "AAAAAAAAAAAAAAAAAAAAAA",
+        "assertion_flags": "UP (0x01)",
+        "assertion_sign_count": 2
+      }
+    },
+    {
+      "name": "chromium-virtual-security-key-up-eddsa-direct",
+      "profile": "security-key-up",
+      "alg": -8,
+      "attestation": "direct",
+      "result": "ok",
+      "observed": {
+        "fmt": "packed",
+        "att_stmt_keys": [
+          "alg",
+          "sig",
+          "x5c"
+        ],
+        "alg": -8,
+        "registration_flags": "UP AT (0x41)",
+        "registration_sign_count": 1,
+        "aaguid": "AQIDBAUGBwgBAgMEBQYHCA",
+        "assertion_flags": "UP (0x01)",
+        "assertion_sign_count": 2
+      }
+    },
+    {
+      "name": "chromium-virtual-security-key-up-rs256",
+      "profile": "security-key-up",
+      "alg": -257,
+      "attestation": "none",
+      "result": "ok",
+      "observed": {
+        "fmt": "none",
+        "att_stmt_keys": [],
+        "alg": -257,
+        "registration_flags": "UP AT (0x41)",
+        "registration_sign_count": 1,
+        "aaguid": "AAAAAAAAAAAAAAAAAAAAAA",
+        "assertion_flags": "UP (0x01)",
+        "assertion_sign_count": 2
+      }
+    },
+    {
+      "name": "chromium-virtual-security-key-up-rs256-direct",
+      "profile": "security-key-up",
+      "alg": -257,
+      "attestation": "direct",
+      "result": "ok",
+      "observed": {
+        "fmt": "packed",
+        "att_stmt_keys": [
+          "alg",
+          "sig",
+          "x5c"
+        ],
+        "alg": -257,
+        "registration_flags": "UP AT (0x41)",
+        "registration_sign_count": 1,
+        "aaguid": "AQIDBAUGBwgBAgMEBQYHCA",
+        "assertion_flags": "UP (0x01)",
+        "assertion_sign_count": 2
+      }
+    },
+    {
+      "name": "chromium-virtual-u2f-es256",
+      "profile": "u2f",
+      "alg": -7,
+      "attestation": "none",
+      "result": "ok",
+      "observed": {
+        "fmt": "none",
+        "att_stmt_keys": [],
+        "alg": -7,
+        "registration_flags": "UP AT (0x41)",
+        "registration_sign_count": 0,
+        "aaguid": "AAAAAAAAAAAAAAAAAAAAAA",
+        "assertion_flags": "UP (0x01)",
+        "assertion_sign_count": 2
+      }
+    },
+    {
+      "name": "chromium-virtual-u2f-es256-direct",
+      "profile": "u2f",
+      "alg": -7,
+      "attestation": "direct",
+      "result": "ok",
+      "observed": {
+        "fmt": "fido-u2f",
+        "att_stmt_keys": [
+          "sig",
+          "x5c"
+        ],
+        "alg": -7,
+        "registration_flags": "UP AT (0x41)",
+        "registration_sign_count": 0,
+        "aaguid": "AAAAAAAAAAAAAAAAAAAAAA",
+        "assertion_flags": "UP (0x01)",
+        "assertion_sign_count": 2
+      }
+    }
+  ],
+  "dotLocal": [
+    {
+      "origin": "https://conch.local:33003",
+      "isSecureContext": true,
+      "rp_id": "conch.local",
+      "registration": "accepted: fmt none, alg -7",
+      "assertion": "accepted"
+    },
+    {
+      "origin": "https://conch.local:33003",
+      "isSecureContext": true,
+      "rp_id": "local",
+      "registration": "refused: SecurityError: The relying party ID is not a registrable domain suffix of, nor equal to the current domain. Subsequently, an attempt to fetch the .well-known/webauthn resource of the claimed RP ID failed."
+    }
+  ]
+}

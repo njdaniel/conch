@@ -25,7 +25,7 @@ const said: readonly (readonly ['alice' | 'bob' | 'carol', string])[] = [
   ['bob', 'Two lines,\nas typed.'],
 ];
 
-const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 
 test('screenshots for design review', async ({ browser }, info) => {
   if (!dockerAvailable()) {
@@ -129,7 +129,7 @@ async function person(browser: Browser, vw: VoiceWorld, member: Member, options:
 
 async function joinVoice(page: Page): Promise<void> {
   await voiceRegion(page).getByRole('button', { name: 'Join voice' }).click();
-  await expect(voiceRegion(page)).toContainText('Connected in #voice-room', { timeout: 30_000 });
+  await expect(voiceRegion(page)).toContainText('Connected · #voice-room', { timeout: 30_000 });
 }
 
 // The settings: a panel of their own where there is one, else the account
@@ -141,5 +141,5 @@ async function openSettings(page: Page): Promise<void> {
     return;
   }
   await page.getByRole('button', { name: 'Your sign-ins' }).click();
-  await expect(page.getByRole('region', { name: 'Your sign-ins' })).toContainText('This browser');
+  await expect(page.getByRole('region', { name: 'Your sign-ins' })).toContainText('This device');
 }

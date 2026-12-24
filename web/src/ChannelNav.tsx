@@ -5,6 +5,7 @@ import * as api from './api';
 import { isArchived } from './archived';
 import { matchChannels, nextUnread, sidebarOrder, stepChannel } from './channelOrder';
 import { Glyph, PrivateMark } from './Icons';
+import { ariaShortcut, isMac, matchesShortcut, navigationShortcuts, shortcutLabel } from './KeyboardShortcuts';
 import type { ChannelListingV1, ChannelV0 } from './schema/channel';
 import { badgeText } from './useReadState';
 import { isTyping } from './voice/keys';
@@ -15,10 +16,12 @@ import { isTyping } from './voice/keys';
 //   Alt+Down / Alt+Up      next / previous channel in sidebar order
 //   Alt+Shift+Down / Up    next / previous channel with unread messages
 //
-// The shortcuts never fire in a text field or editor, during IME composition,
-// or while another dialog is open. Everything here only opens a channel the
-// caller already lists (or asks the directory to show a row): it never joins a
-// channel, joins voice, or touches the microphone. What it searches is the
+// The keys are navigationShortcuts (KeyboardShortcuts.tsx), which the shortcut
+// sheet lists too (issue #2721). They stay out of text fields and editors other
+// than the composer, out of IME composition and out of open dialogs.
+// Everything here only opens a channel the caller already lists (or asks the
+// directory to show a row): it never joins a channel, joins voice, or touches
+// the microphone. What it searches is the
 // viewer's own channel list as the page holds it, so a channel lost while it is
 // open leaves the list, and the public channels to join are read from the
 // directory each time it opens and dropped when it closes or the identity
@@ -27,10 +30,6 @@ import { isTyping } from './voice/keys';
 const statusMs = 4000;
 const directoryPollMs = 3000;
 
-function isMac(): boolean {
-  return typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform);
-}
-
 // Whether another dialog (settings, the reauth prompt, the image viewer, a
 // picker) is open: the shortcuts leave the page alone then.
 function dialogOpen(): boolean {
@@ -38,15 +37,34 @@ function dialogOpen(): boolean {
   return [...document.querySelectorAll('[role="dialog"], [aria-modal="true"], dialog[open]')].some((el) => el.closest('[hidden], [inert]') === null);
 }
 
-function composing(event: globalThis.KeyboardEvent): boolean {
-  return event.isComposing;
-}
-
 // The message composer is the one text field the shortcuts work in: it is where
 // people usually are, and none of these keys type anything there. Every other
 // field (search, the switcher's input, forms, edit in place) keeps its keys.
 function inComposer(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && target.id === 'composer-text';
+}
+
+// The shortcuts do nothing while a modal of the lobby is up (Settings,
+// re-authentication, the voice options sheet, the Members drawer): the page
+// behind it is inert, and so are they. Read through a ref, as the listener
+// is added once. anyField: the keys type nothing in any field (F6), so they
+// work in every text field, not only the composer; IME composition and open
+// dialogs still leave them alone.
+export function usePageShortcuts(onKey: (event: globalThis.KeyboardEvent) => void, { anyField = false }: { readonly anyField?: boolean } = {}): void {
+  const modal = usePageModal();
+  const latest = useRef({ modal, onKey });
+  latest.current = { modal, onKey };
+  useEffect(() => {
+    function handleKey(event: globalThis.KeyboardEvent) {
+      const now = latest.current;
+      if (event.isComposing || (!anyField && isTyping(event.target) && !inComposer(event.target)) || now.modal || dialogOpen()) return;
+      now.onKey(event);
+    }
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, []);
 }
 
 interface Item {
@@ -94,8 +112,6 @@ export function ChannelNav({
   // The switcher is a modal drawn into the body: the lobby is told (pageModal).
   useReportOverlay(open);
   const canBrowse = onBrowse !== undefined;
-  const latest = useRef({ channels, unread, selected, onOpen, open });
-  latest.current = { channels, unread, selected, onOpen, open };
 
   function show(text: string) {
     setLine(text);
@@ -176,44 +192,28 @@ export function ChannelNav({
     };
   }, [open, canBrowse, refresh, channels]);
 
-  // The shortcuts do nothing while a modal of the lobby is up (Settings,
-  // re-authentication, the voice options sheet, the Members drawer): the page
-  // behind it is inert, and so are they. Read through a ref, as the listener
-  // is added once.
-  const modal = useRef(false);
-  modal.current = usePageModal();
   // The shortcuts.
-  useEffect(() => {
-    function onKey(event: globalThis.KeyboardEvent) {
-      if (composing(event) || (isTyping(event.target) && !inComposer(event.target)) || dialogOpen() || modal.current) return;
-      const now = latest.current;
-      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
-        event.preventDefault();
-        openSwitcher();
-        return;
-      }
-      if (!event.altKey || event.ctrlKey || event.metaKey) return;
-      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+  usePageShortcuts((event) => {
+    const keys = navigationShortcuts;
+    if (matchesShortcut(event, keys.switcher.shortcut)) {
       event.preventDefault();
-      const direction = event.key === 'ArrowDown' ? 1 : -1;
-      if (event.shiftKey) {
-        const to = nextUnread(now.channels, now.unread, now.selected, direction);
-        if (to === null) show('No unread channels');
-        else now.onOpen(to);
-        return;
-      }
-      const to = stepChannel(
-        now.channels.filter((c) => !isArchived(c)),
-        now.selected,
-        direction,
-      );
-      if (to !== null) now.onOpen(to);
+      openSwitcher();
+      return;
     }
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('keydown', onKey);
-    };
-  }, []);
+    const unreadDirection = matchesShortcut(event, keys.nextUnread.shortcut) ? 1 : matchesShortcut(event, keys.previousUnread.shortcut) ? -1 : null;
+    if (unreadDirection !== null) {
+      event.preventDefault();
+      const to = nextUnread(channels, unread, selected, unreadDirection);
+      if (to === null) show('No unread channels');
+      else onOpen(to);
+      return;
+    }
+    const direction = matchesShortcut(event, keys.nextChannel.shortcut) ? 1 : matchesShortcut(event, keys.previousChannel.shortcut) ? -1 : null;
+    if (direction === null) return;
+    event.preventDefault();
+    const to = stepChannel(channels.filter((c) => !isArchived(c)), selected, direction);
+    if (to !== null) onOpen(to);
+  });
 
   const mine: Item[] = matchChannels(channels, query).map((c) => ({
     key: `c:${c.name}`,
@@ -321,13 +321,13 @@ export function ChannelNav({
     </li>
   );
   const listId = `${id}-list`;
-  const shortcut = isMac() ? '⌘K' : 'Ctrl+K';
+  const { label, shortcut } = navigationShortcuts.switcher;
   return (
     <div className="channel-nav">
-      <button ref={entry} type="button" className="quiet find-channel" aria-keyshortcuts="Control+K Meta+K" onClick={openSwitcher}>
+      <button ref={entry} type="button" className="quiet find-channel" aria-keyshortcuts={ariaShortcut(shortcut)} onClick={openSwitcher}>
         <Glyph name="channels" />
-        <span>Find a channel</span>
-        <kbd aria-hidden="true">{shortcut}</kbd>
+        <span>{label}</span>
+        <kbd aria-hidden="true">{shortcutLabel(shortcut, isMac())}</kbd>
       </button>
       <p role="status" className="nav-status hint">
         {line}
@@ -340,12 +340,12 @@ export function ChannelNav({
             if (event.target === event.currentTarget) close();
           }}
         >
-          <div role="dialog" aria-modal="true" aria-label="Find a channel" className="switcher" onKeyDown={onDialogKey}>
+          <div role="dialog" aria-modal="true" aria-label={label} className="switcher" onKeyDown={onDialogKey}>
             <input
               ref={field}
               type="text"
               role="combobox"
-              aria-label="Find a channel"
+              aria-label={label}
               aria-expanded="true"
               aria-controls={listId}
               aria-autocomplete="list"

@@ -106,8 +106,10 @@ func TestPermissionsGet(t *testing.T) {
 	if !slices.Equal(owner.Editable, []schema.PermissionRole{schema.PermissionRoleMember, schema.PermissionRoleOperator}) {
 		t.Errorf("owner's editable = %v, want both columns", owner.Editable)
 	}
-	if len(owner.Warnings) != 0 || owner.IssuedToOthers != nil {
-		t.Errorf("warnings %v, issued %v under the defaults", owner.Warnings, owner.IssuedToOthers)
+	// The defaults are invite-only with member links on: the one warning is
+	// member_links_while_invite_only (Permissions V2 B1, design §4.3).
+	if !slices.Equal(owner.Warnings, []schema.PermissionsWarning{schema.PermissionsWarningMemberLinksWhileInviteOnly}) || owner.IssuedToOthers != nil {
+		t.Errorf("warnings %v, issued %v under the defaults; want [member_links_while_invite_only] and none", owner.Warnings, owner.IssuedToOthers)
 	}
 
 	op := decodeBody[schema.PermissionsResponseV1](t, f.do(t, "GET", "/v1/permissions", f.opTok, ""))
@@ -329,8 +331,14 @@ func TestPermissionsPutUseCamera(t *testing.T) {
 				if !op || !mem {
 					t.Errorf("after %s: operator %t member %t, want both on (both presets keep the camera, issue #1361)", preset, op, mem)
 				}
-				if p != preset {
-					t.Errorf("after %s the document matches preset %q", preset, p)
+				// The preset chose its member profile (D-B6-2); personal's
+				// column is Private's, and no preset equals Community.
+				want := preset
+				if preset == schema.PresetGroup {
+					want = ""
+				}
+				if p != want {
+					t.Errorf("after %s the document matches preset %q, want %q", preset, p, want)
 				}
 			})
 		}
@@ -359,9 +367,11 @@ func TestPermissionsPut(t *testing.T) {
 		{"owner patch", false, false, func(rev int64) schema.PutPermissionsRequestV1 {
 			return schema.PutPermissionsRequestV1{Revision: rev, Changes: []schema.PermissionChangeV1{member(schema.PermCreatePrivateChannels, false)}}
 		}, http.StatusOK, "", true},
-		{"owner preset group, already the document", false, false, func(rev int64) schema.PutPermissionsRequestV1 {
+		// Group chooses Community (D-B6-2), which turns private channels
+		// off on a server at the defaults.
+		{"owner preset group, Community from the defaults", false, false, func(rev int64) schema.PutPermissionsRequestV1 {
 			return schema.PutPermissionsRequestV1{Revision: rev, Preset: schema.PresetGroup}
-		}, http.StatusOK, "", false},
+		}, http.StatusOK, "", true},
 		// A4 (#1016) enforces make_member_links, so the personal preset applies.
 		{"owner preset personal", false, false, func(rev int64) schema.PutPermissionsRequestV1 {
 			return schema.PutPermissionsRequestV1{Revision: rev, Preset: schema.PresetPersonal}
@@ -881,9 +891,16 @@ func TestHookAndManifestAreNotChannelOracles(t *testing.T) {
 		rec := f.do(t, "POST", "/v1/hooks", f.opTok, string(body))
 		return &httpResult{code: rec.Code, body: rec.Body.Bytes()}
 	}
+	// The operator writes as the agent's sponsor, an ordinary member of
+	// its own channel, and grants only what a sponsor may delegate (issue
+	// #3150): the oracle rule is what is under test here.
+	if _, err := f.srv.store.SetAgentSponsor(context.Background(), "system", 0, f.agent.ID, f.op.ID); err != nil {
+		t.Fatal(err)
+	}
+	seatOrdinary(t, f.srv, f.chanB.ID, f.op.ID)
 	manifest := func(channelID int64) *httpResult {
 		t.Helper()
-		body, err := json.Marshal(schema.PutAgentManifestRequestV1{DisplayName: "agent-1", Tier: schema.AgentTierA, Capabilities: schema.Capabilities(),
+		body, err := json.Marshal(schema.PutAgentManifestRequestV1{DisplayName: "agent-1", Tier: schema.AgentTierA, Capabilities: []schema.Capability{schema.CapabilityMessagesRead},
 			Channels: []schema.ChannelGrant{{ChannelID: channelID, Permissions: []schema.ChannelPermission{schema.ChannelPermissionRead}}}})
 		if err != nil {
 			t.Fatal(err)
@@ -918,8 +935,11 @@ func TestHookAndManifestAreNotChannelOracles(t *testing.T) {
 	if ghost.code != private.code || string(ghost.body) != string(private.body) {
 		t.Errorf("a manifest granting no channel = %d %s, granting channel-a = %d %s: they must be alike", ghost.code, ghost.body, private.code, private.body)
 	}
-	if res := manifest(f.chanB.ID); res.code != http.StatusOK && res.code != http.StatusCreated {
-		t.Errorf("a manifest granting its own channel = %d %s", res.code, res.body)
+	// Past the oracle check, the sponsor's own widening is held for
+	// approval (issue #3151); this server names no agent-scope approval
+	// channel, so it is refused requests-off, which is no oracle answer.
+	if res := manifest(f.chanB.ID); res.code != http.StatusConflict || res.errorCode(t) != schema.ErrorCodeAgentScopeRequestsOff {
+		t.Errorf("a manifest granting its own channel = %d %s, want 409 agent_scope_requests_off", res.code, res.body)
 	}
 }
 

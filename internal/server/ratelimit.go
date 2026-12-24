@@ -26,6 +26,7 @@ import (
 //   - MCP: agentScope.channel (after both gates) and authorizeScopedPost.
 //   - REST and WebSocket: agentCallerAllowed and authorizeScopedPost.
 //   - Webhooks: handleIngestHook, for a hook bound to an agent.
+//   - Server bots: postBotReply (bot_contract.go), for a bound reply.
 //
 // Whatever checks an agent's manifest (agentManifestCheck) must go on to spend
 // (spendAgentBudget); a new entry point that does one and not the other is a
@@ -228,6 +229,12 @@ func (e *rateLimitedError) schemaError() *schema.Error {
 func (s *Server) spendAgentBudget(ctx context.Context, principalID int64, subject string, m schema.AgentManifestV1, capability schema.Capability) *rateLimitedError {
 	limit, ok := m.RateLimitFor(capability)
 	if !ok {
+		return nil
+	}
+	// A preview of the agent (issue #3252) is an administrator's read, not
+	// a use: it spends nothing of the agent's budget, so previewing cannot
+	// starve the agent, and it is never refused for the agent's own use.
+	if _, previewing := previewFrom(ctx); previewing {
 		return nil
 	}
 	d := s.limits.take(agentLimitKey{principalID, capability}, limit, s.now())

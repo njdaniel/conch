@@ -303,9 +303,9 @@ test.describe('with a voice session', () => {
     const page = await context.newPage();
     try {
       await signIn(page, vw, vw.alice.token, vw.alice.name);
-      const voice = page.getByRole('region', { name: 'Voice' });
+      const voice = page.getByRole('region', { name: 'Voice', exact: true });
       await voice.getByRole('button', { name: 'Join voice' }).click();
-      await expect(voice).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+      await expect(voice).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
 
       // A real share, on Chromium's fake screen, that reordering must not touch.
       await voice.getByRole('button', { name: 'Share screen' }).click();
@@ -323,7 +323,7 @@ test.describe('with a voice session', () => {
       await page.getByRole('button', { name: 'Move', exact: true }).click();
       await nav(page).getByRole('button', { name: /^Calls/ }).click();
 
-      await expect(voice).toContainText(/Connected in #voice-room/);
+      await expect(voice).toContainText(/Connected · #voice-room/);
       await expect(voice.getByRole('button', { name: 'Leave voice' })).toBeVisible();
       await expect(voice.getByRole('button', { name: 'Join voice' })).toHaveCount(0);
       await expect(voice).toContainText('You are sharing your screen with sound.');

@@ -2,6 +2,7 @@ package schema
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -55,6 +56,14 @@ type PreviewResponseV1 struct {
 	// channels. Absent for a person's preview. A client never labels an
 	// answer carrying it with a person's name.
 	Simulation PreviewSimulation `json:"simulation,omitempty"`
+	// Agent is set when the target is an agent (issue #3252, D-B7-5): its
+	// capabilities, channel grants, brakes, sponsor and suspended grants
+	// (PreviewAgentV1). Absent for a person's preview and a simulation.
+	// For an agent target Permissions is what the server's permission
+	// check answers for it, its manifest's agent-grantable permissions
+	// within its sponsor's ceiling, and MayInvite and VoiceAllowed are
+	// false, as whoami answers an agent. Additive.
+	Agent *PreviewAgentV1 `json:"agent,omitempty"`
 }
 
 // MarshalJSON writes Permissions as [] when nil, never null.
@@ -68,8 +77,9 @@ func (r PreviewResponseV1) MarshalJSON() ([]byte, error) {
 }
 
 // Validate reports whether r is a well-formed preview answer: a known kind
-// and role, and simulation absent or a recognized value. Permissions are not
-// checked: the vocabulary is client-tolerant.
+// and role, simulation absent or a recognized value, and an agent block
+// only on an agent target's answer, well-formed (PreviewAgentV1.Validate).
+// Permissions are not checked: the vocabulary is client-tolerant.
 func (r PreviewResponseV1) Validate() error {
 	if r.Kind != PrincipalHuman && r.Kind != PrincipalAgent {
 		return fmt.Errorf("schema: preview kind must be %q or %q, got %q", PrincipalHuman, PrincipalAgent, r.Kind)
@@ -79,6 +89,12 @@ func (r PreviewResponseV1) Validate() error {
 	}
 	if r.Simulation != "" && !r.Simulation.Valid() {
 		return fmt.Errorf("schema: preview simulation must be absent or one of: %s", strings.Join(Vocabularies["PreviewSimulation"], ", "))
+	}
+	if r.Agent != nil {
+		if r.Kind != PrincipalAgent || r.Simulation != "" {
+			return errors.New("schema: preview agent block is for an agent target only")
+		}
+		return r.Agent.Validate()
 	}
 	return nil
 }

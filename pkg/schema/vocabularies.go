@@ -13,7 +13,12 @@ import "regexp"
 // constants, its Valid() switch or its …Names() string disagree with the list
 // here, so a value added to Go and not here fails go test.
 var Vocabularies = map[string][]string{
-	"AccountNoticeKind": values(AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested, AccountNoticeKindPasswordResetWithRecoveryCode),
+	"AccountNoticeKind": values(
+		AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested, AccountNoticeKindPasswordResetWithRecoveryCode,
+		AccountNoticeKindAgentPausedSponsorLost, AccountNoticeKindAgentGrantsOverCeiling, AccountNoticeKindAgentSponsorReassigned,
+		AccountNoticeKindTwoFactorRemoved, AccountNoticeKindTwoFactorEnrolled, AccountNoticeKindOperatorJoinedByStanding,
+		AccountNoticeKindOperatorGrantedManagesByStanding,
+	),
 	"ActivityKind": values(
 		ActivityKindRunStarted, ActivityKindCommandStarted, ActivityKindCommandFinished,
 		ActivityKindReplyPosted, ActivityKindApprovalRequested, ActivityKindApprovalResolved,
@@ -28,6 +33,7 @@ var Vocabularies = map[string][]string{
 		CapabilityApprovalsRequest, CapabilityApprovalsAwait, CapabilityApprovalsCheck,
 		CapabilitySessionsManage, CapabilityRunsManage, CapabilityAdminAct,
 		CapabilityFilesUpload,
+		CapabilityChannelsCreateOwned, CapabilityChannelsJoinPublic, CapabilityDirectoryRead,
 	),
 	"ChannelPermission": values(
 		ChannelPermissionRead, ChannelPermissionPost, ChannelPermissionPostNet,
@@ -59,7 +65,7 @@ var Vocabularies = map[string][]string{
 		JoinWarningLiveGuestsRemain, JoinWarningTrustedProxyUnset, JoinWarningOneAddress, JoinWarningReservedNamesInUse,
 		JoinWarningServerNameInUse, JoinWarningNoDefaultChannel, JoinWarningMembersCanInvite,
 	),
-	"LoginNext":       values(LoginNextSignedIn, LoginNextTOTP),
+	"LoginNext":       values(LoginNextSignedIn, LoginNextTOTP, LoginNextSecondFactor),
 	"NetRole":         values(NetRoleMember, NetRoleMonitor),
 	"OpenJoiningMode": values(OpenJoiningOff, OpenJoiningGuest, OpenJoiningAccount, OpenJoiningBoth),
 	"OptionKind":      values(OptionKindApprove, OptionKindReject, OptionKindCustom),
@@ -218,8 +224,34 @@ var Vocabularies = map[string][]string{
 		PermissionsWarningMemberLinksWhileInviteOnly,
 	),
 	"IssuedKind": values(IssuedCredential, IssuedHook),
+	// A hook's body format (issue #3036, webhook-adapter.md §13).
+	"HookFormat": values(HookFormatConch, HookFormatDiscord, HookFormatSlack),
 	// The setup choice (Permissions V2 B1, design §4.1).
 	"SetupChoice": values(SetupChoicePending, SetupChoiceOpen, SetupChoiceRestricted, SetupChoiceExisting),
+	// The limits block (Permissions V2 B6, issue #3156), in the block's
+	// order, the order of PermissionLimits.
+	"PermissionLimit": values(LimitMemberLinkAllowance, LimitMemberLinksPerHour, LimitChannelsPerDay, LimitChannelsPerMember),
+	// Member profiles (Permissions V2 B6, issue #3159): the three a writer
+	// may choose, in MemberProfiles order, then custom, which only the
+	// server stores.
+	"MemberProfile": values(ProfilePrivate, ProfileCommunity, ProfileWorkplace, ProfileCustom),
+	// Who can, and why (Permissions V2 B7a-2, issue #3251, D-B7-2): the
+	// actions, the catalog in its order then the channel acts, with no DM
+	// or call action; and the kinds of link of the chain. Both closed and
+	// client-tolerant.
+	"PermissionWhyAction": values(PermissionWhyActions()...),
+	"PermissionWhyLinkKind": values(
+		PermissionWhyLinkRoleCell, PermissionWhyLinkOwner, PermissionWhyLinkBrake,
+		PermissionWhyLinkChannelMembership, PermissionWhyLinkPostingRule, PermissionWhyLinkManagerStanding,
+		PermissionWhyLinkRoomOwnerStanding, PermissionWhyLinkManifestGrant, PermissionWhyLinkSponsorCeiling,
+		PermissionWhyLinkSuspendedGrant,
+	),
+	// The permission audit view's categories (Permissions V2 B7a-4, issue
+	// #3253): closed and client-tolerant.
+	"PermissionAuditCategory": values(
+		PermissionAuditPermissions, PermissionAuditBrakes, PermissionAuditAgents, PermissionAuditMemberLinks,
+		PermissionAuditOperatorStanding, PermissionAuditTemporaryRooms, PermissionAuditAll,
+	),
 
 	// Preview as member (issue #1007, docs/design/permission-preview.md §8):
 	// what kind of nobody a preview answer is the view of.
@@ -230,7 +262,34 @@ var Vocabularies = map[string][]string{
 	"ChannelVisibility": values(ChannelPublic, ChannelPrivate),
 	"ChannelPosting":    values(ChannelPostingEveryone, ChannelPostingManagers),
 	"InviteKindV2":      values(InviteKindMember),
-	"DirectoryScope":    values(DirectoryScopeEveryone, DirectoryScopeSharedChannels),
+	// Member link requests (Permissions V2 B2b, issue #2949): closed and
+	// client-tolerant.
+	"MemberLinkRequestState": values(MemberLinkRequestPending, MemberLinkRequestApproved, MemberLinkRequestRefused,
+		MemberLinkRequestExpired, MemberLinkRequestClaimed),
+	"DirectoryScope": values(DirectoryScopeEveryone, DirectoryScopeSharedChannels),
+
+	// Agent sponsors and the grant ceiling (Permissions V2 B5, issue #3146):
+	// how a membership was made, and why a grant is suspended. Both closed
+	// and client-tolerant. break_glass is in the first from its first
+	// version (04-multi-community.md §7.1).
+	"ChannelMembershipVia": values(
+		ChannelMembershipViaInvite, ChannelMembershipViaSelfJoin, ChannelMembershipViaAdded,
+		ChannelMembershipViaOperatorStanding, ChannelMembershipViaBreakGlass,
+	),
+	"SuspendedGrantReason": values(
+		SuspendedGrantSponsorLacksPermission, SuspendedGrantSponsorNotMember,
+		SuspendedGrantSponsorMembershipByOperatorStanding,
+	),
+	// Agent scope re-approval (Permissions V2 B5g, issue #3151): where a
+	// held widening is, and why one was voided. Both closed and
+	// client-tolerant.
+	"AgentScopeRequestState": values(
+		AgentScopeRequestPending, AgentScopeRequestApproved, AgentScopeRequestRefused,
+		AgentScopeRequestExpired, AgentScopeRequestApplied, AgentScopeRequestVoided,
+	),
+	"AgentScopeVoidReason": values(
+		AgentScopeVoidStale, AgentScopeVoidSponsorChanged, AgentScopeVoidPaused, AgentScopeVoidOverCeiling,
+	),
 
 	// AI administrators (issue #1326, docs/design/ai-administrators.md §3.3
 	// to §3.6). AdminAction is in catalog order, the order of AdminActions.
@@ -255,6 +314,7 @@ var Vocabularies = map[string][]string{
 		AdminActionListChannelBans, AdminActionBanChannelMember, AdminActionUnbanChannelMember,
 		AdminActionSetChannelTopic, AdminActionRemoveMessage,
 		AdminActionListRecoveryRequests, AdminActionIssueRecoveryResetLink, AdminActionSetChannelPosting,
+		AdminActionReadPermissionAudit,
 	),
 	"AdminGate": values(AdminGateDirect, AdminGateApproval),
 	"AdminTargetKind": values(
@@ -323,6 +383,48 @@ var Vocabularies = map[string][]string{
 	),
 	"TranslationResetScope":  values(TranslationResetServer, TranslationResetChannel, TranslationResetDM),
 	"TranslationResetReason": values(TranslationResetProviderChanged, TranslationResetOff),
+
+	// Server chatbots (issue #2924, docs/design/server-chatbots.md §2.1,
+	// §2.5).
+	"BotProviderAdapter":  values(BotAdapterOllama, BotAdapterOpenAICompatible, BotAdapterAnthropic, BotAdapterGemini),
+	"BotProviderLocality": values(BotLocalitySelfHosted, BotLocalityHosted),
+	"BotTrigger":          values(BotTriggerMentionOrReply, BotTriggerAll),
+	"BotMemory":           values(BotMemoryNone),
+	"ChannelBotsPolicy":   values(ChannelBotsOff, ChannelBotsSelfHostedOnly, ChannelBotsAny),
+	// Channel notices (issue #3189, design §2.5): what a server-written
+	// line in a channel says.
+	"ChannelNoticeKind": values(ChannelNoticeBotJoined, ChannelNoticeBotDisclosureChanged, ChannelNoticeBotPolicyChanged, ChannelNoticeBotOptInVoided),
+
+	// Signed desktop updates (ADR-022, issue #2972, design §3.2): what each
+	// update document says it is, and the feed's coordinates.
+	"UpdateFeedType":           values(UpdateFeedTypeFeed),
+	"UpdateFeedSignaturesType": values(UpdateFeedSignaturesTypeList),
+	"UpdateManifestType":       values(UpdateManifestTypeManifest),
+	"UpdateKeysType":           values(UpdateKeysTypeList),
+	"UpdateComponent":          values(UpdateComponentDesktop),
+	"UpdateChannel":            values(UpdateChannelAlpha, UpdateChannelBeta, UpdateChannelStable),
+	"UpdatePlatform":           values(UpdatePlatformLinuxX64, UpdatePlatformWindowsX64, UpdatePlatformMacOSArm64),
+
+	// Passkeys (ADR-025, passkey.go, issue #3083).
+	"SecondFactor": values(SecondFactorTOTP, SecondFactorPasskey),
+	"AuthFactor":   values(AuthFactorPassword, AuthFactorTOTP, AuthFactorPasskey),
+	"PasskeyRegisteredWith": values(
+		PasskeyRegisteredWithSetup, PasskeyRegisteredWithPassword,
+		PasskeyRegisteredWithTwoFactor, PasskeyRegisteredWithPasskey,
+	),
+	"PasskeysLeft":          values(PasskeysLeftNotSelfMade),
+	"PasskeyHandoffPurpose": values(PasskeyHandoffSignIn, PasskeyHandoffReauth),
+	"PasskeyHandoffReturn":  values(PasskeyHandoffReturnLink, PasskeyHandoffReturnLoopback),
+	"PasskeyCredentialType": values(PasskeyCredentialTypePublicKey),
+	"PasskeyAttestation":    values(PasskeyAttestationNone),
+	"PasskeyUserVerification": values(
+		PasskeyUserVerificationRequired, PasskeyUserVerificationPreferred, PasskeyUserVerificationDiscouraged,
+	),
+	"PasskeyResidentKey": values(
+		PasskeyResidentKeyRequired, PasskeyResidentKeyPreferred, PasskeyResidentKeyDiscouraged,
+	),
+	"PasskeyAuthenticatorAttachment": values(PasskeyAttachmentPlatform, PasskeyAttachmentCrossPlatform),
+	"PasskeyHint":                    values(PasskeyHintSecurityKey, PasskeyHintClientDevice, PasskeyHintHybrid),
 }
 
 // LanguageTagPattern is the BCP 47 subset Conch accepts as a language tag

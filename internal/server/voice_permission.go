@@ -27,8 +27,18 @@ import (
 // is rotated. It also runs on a repeat of "off" that changed nothing, so a
 // removal a crash cut short is finished. Turning voice on changes nothing
 // live: the person joins again.
+//
+// With ?dry_run=1 (Permissions V2 B7a, permissions_dry_run.go) the same
+// checks run, the store's write runs in its transaction and is rolled back,
+// and neither the notice nor the media hook runs: the answer is
+// PrincipalBrakeDryRunResponseV1. A malformed query is 400 invalid_request
+// before anything else.
 func (s *Server) handleVoicePermission(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	dry, ok := dryRunQuery(w, r)
+	if !ok {
+		return
+	}
 	// With authentication off there is no caller and the server is open to
 	// everyone, as for every administration route; the route table has
 	// already refused an unauthenticated request when it is required.
@@ -49,7 +59,16 @@ func (s *Server) handleVoicePermission(w http.ResponseWriter, r *http.Request) {
 	if authed {
 		callerID = caller.ID
 	}
-	changed, err := s.store.SetVoiceAllowed(ctx, auditActor(ctx), callerID, id, allowed)
+	var (
+		changed bool
+		cons    store.DryRunConsequences
+		err     error
+	)
+	if dry {
+		changed, cons, err = s.store.SetVoiceAllowedDry(ctx, auditActor(ctx), callerID, id, allowed)
+	} else {
+		changed, err = s.store.SetVoiceAllowed(ctx, auditActor(ctx), callerID, id, allowed)
+	}
 	switch {
 	case errors.Is(err, store.ErrOwnerProtected):
 		s.denyForbidden(w, r, caller, "forbidden", "only an owner may act on an owner")
@@ -69,6 +88,13 @@ func (s *Server) handleVoicePermission(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		slog.ErrorContext(ctx, "voice: set voice permission failed", "principal", id, "error", err)
 		writeInternalError(w)
+		return
+	}
+	if dry {
+		writeJSON(w, http.StatusOK, schema.PrincipalBrakeDryRunResponseV1{
+			DryRun: true, PrincipalID: id, VoiceAllowed: &allowed, Changed: changed,
+			Consequences: s.dryRunConsequences(cons),
+		})
 		return
 	}
 	if changed {

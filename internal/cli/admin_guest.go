@@ -196,13 +196,53 @@ func warningText(w schema.JoinWarning, live int64) string {
 		return "no channel is a default channel, so open sign-up cannot be on and a member link lands nobody anywhere; mark one with 'conch admin channel settings --default on'"
 	case schema.JoinWarningReservedNamesInUse:
 		return "a lasting account has a name in the reserved guest namespace; rename it before guests can be turned on"
+	case schema.JoinWarningMembersCanInvite:
+		return "The server’s address lets no one in, but members can still bring people in with member links."
 	}
 	return safeLine(string(w))
 }
 
+// addressAdmitsNoOne matches the web Joining panel, including servers that
+// report only the older open joining mode. A missing mode gives no answer.
+func addressAdmitsNoOne(s schema.JoinSettingsV1) bool {
+	if s.JoiningPaused {
+		return true
+	}
+	if s.OpenSignup != nil {
+		return !*s.OpenSignup
+	}
+	return s.OpenJoining == schema.OpenJoiningOff || s.OpenJoining == schema.OpenJoiningGuest
+}
+
+// joinInviteRoles reads who can make member links while the address is closed.
+// An unavailable permissions document leaves the joining settings and their
+// warnings printable on their own.
+func (r *adminRun) joinInviteRoles(ctx context.Context, s schema.JoinSettingsV1) string {
+	if !addressAdmitsNoOne(s) {
+		return ""
+	}
+	doc, err := r.client.GetPermissions(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, row := range doc.Rows {
+		if row.Permission == schema.PermMakeMemberLinks {
+			switch {
+			case !row.Operator:
+				return "owners only"
+			case row.Member:
+				return "members and operators"
+			default:
+				return "operators only"
+			}
+		}
+	}
+	return ""
+}
+
 // sayJoinSettings prints the joining policy, one "key: value" line each,
-// then each warning.
-func (r *adminRun) sayJoinSettings(resp schema.JoinSettingsResponseV1) error {
+// then who can invite on a closed address and each remaining warning.
+func (r *adminRun) sayJoinSettings(ctx context.Context, resp schema.JoinSettingsResponseV1) error {
 	if r.opts.asJSON {
 		if resp.Settings.OpenChannels == nil {
 			resp.Settings.OpenChannels = []string{}
@@ -257,7 +297,16 @@ func (r *adminRun) sayJoinSettings(resp schema.JoinSettingsResponseV1) error {
 			return err
 		}
 	}
+	roles := r.joinInviteRoles(ctx, s)
+	if roles != "" {
+		if err := r.say("The address doesn’t let anyone in. Who can invite: %s.\n", roles); err != nil {
+			return err
+		}
+	}
 	for _, w := range resp.Warnings {
+		if w == schema.JoinWarningMembersCanInvite && roles != "" {
+			continue
+		}
 		if err := r.say("warning: %s\n", warningText(w, resp.LiveGuests)); err != nil {
 			return err
 		}
@@ -280,7 +329,7 @@ func adminJoinStatus(ctx context.Context, r *adminRun) error {
 	if err != nil {
 		return refused(olderServer(err, "joining settings"), joinRefusals)
 	}
-	return r.sayJoinSettings(resp)
+	return r.sayJoinSettings(ctx, resp)
 }
 
 // adminJoinSet changes the joining policy: only the fields its flags give.
@@ -302,7 +351,7 @@ func adminJoinSet(ctx context.Context, r *adminRun) error {
 	if err != nil {
 		return refused(olderServer(err, "joining settings"), joinRefusals)
 	}
-	return r.sayJoinSettings(resp)
+	return r.sayJoinSettings(ctx, resp)
 }
 
 // guestLine is one visit as `guest list` prints it:

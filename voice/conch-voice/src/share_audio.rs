@@ -1924,15 +1924,12 @@ mod tests {
     #[tokio::test]
     async fn a_title_match_outlives_a_reconnect() {
         let world = World::default();
-        playing(
-            &world,
-            vec![named(7, "Discord", 9007), named(3, "mpv", 9001)],
-        );
+        playing(&world, vec![named(7, "VLC", 9007), named(3, "mpv", 9001)]);
         let room = Room::default();
         let mut share: ShareAudio<Room> = ShareAudio::new(source(&world));
         let titled = ShareRequest {
             target: Some(crate::share_capture::Target::Window(
-                "general — Discord".to_owned(),
+                "general — VLC".to_owned(),
             )),
             ..untitled()
         };
@@ -1942,11 +1939,11 @@ mod tests {
             s.view() == ShareView::on(1)
         })
         .await;
-        assert_eq!(kept_app(&share).as_deref(), Some("Discord"));
+        assert_eq!(kept_app(&share).as_deref(), Some("VLC"));
         playing(&world, vec![named(3, "mpv", 9001)]);
         until(&mut share, &room, "quiet", |s| s.view() == ShareView::on(0)).await;
         reconnect(&mut share, &room).await;
-        assert_eq!(kept_app(&share).as_deref(), Some("Discord"));
+        assert_eq!(kept_app(&share).as_deref(), Some("VLC"));
         assert_eq!(share.counters().open.load(Ordering::SeqCst), 0);
     }
 
@@ -2008,5 +2005,46 @@ mod tests {
         .await;
         assert_eq!(kept_app(&share).as_deref(), Some("Signal"));
         assert_eq!(share.view(), ShareView::on(0));
+    }
+
+    /// #3179: an explicitly chosen application with no stream is `on` with `no_sources` and
+    /// keeps its selection. Another application is never a fallback; the chosen one is
+    /// captured when it starts playing.
+    #[tokio::test]
+    async fn a_chosen_application_with_no_stream_waits_without_falling_back() {
+        let world = World::default();
+        playing(&world, vec![named(2, "Firefox", 9000)]);
+        let room = Room::default();
+        let mut share: ShareAudio<Room> = ShareAudio::new(source(&world));
+        let chosen = ShareRequest {
+            target: Some(crate::share_capture::Target::App("mpv".into())),
+            ..untitled()
+        };
+        assert_eq!(share.request(chosen, &link(&room)), Answer::Held);
+        settle(&mut share, &room).await;
+        until(&mut share, &room, "waiting for mpv", |s| {
+            s.view() == ShareView::on(0) && s.selection().is_some()
+        })
+        .await;
+        assert_eq!(
+            share.view().problem,
+            Some(VoiceControlShareAudioProblem::NoSources)
+        );
+        assert_eq!(kept_app(&share).as_deref(), Some("mpv"));
+        a_while(&mut share, &room).await;
+        assert_eq!(share.counters().open.load(Ordering::SeqCst), 0);
+
+        playing(
+            &world,
+            vec![named(2, "Firefox", 9000), named(3, "mpv", 9001)],
+        );
+        until(&mut share, &room, "mpv playing", |s| {
+            s.view() == ShareView::on(1)
+        })
+        .await;
+        assert_eq!(kept_app(&share).as_deref(), Some("mpv"));
+        assert_eq!(share.counters().open.load(Ordering::SeqCst), 1);
+        share.leave();
+        share.until_closed(STOP_LIMIT).await;
     }
 }

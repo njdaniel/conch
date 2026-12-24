@@ -1,0 +1,34 @@
+{
+  "type": "conch-update-manifest",
+  "version": 1,
+  "tag": "v0.1.0-alpha.33",
+  "platforms": [
+    {
+      "platform": "linux-x64",
+      "asset": "conch-desktop_0.1.0.alpha.33_amd64.deb",
+      "sha256": "b3b4bda6af9099828b8cf5fee7e8d1dac3c4cd363f2029121b1c050e7778616a",
+      "size": 102398765,
+      "app_version": "0.1.0-alpha.33",
+      "helper_version": "0.1.0-alpha.33",
+      "debian_version": "0.1.0~alpha.33",
+      "servers": [
+        "v0.1.0-alpha.31",
+        "v0.1.0-alpha.32",
+        "v0.1.0-alpha.33"
+      ]
+    },
+    {
+      "platform": "windows-x64",
+      "asset": "Conch-0.1.0-alpha.33-setup.exe",
+      "sha256": "a3a4adb6bf8089929b9ce5eef7f8c1cad3d4dd262f3039020b0c151e6768717a",
+      "size": 130412345,
+      "app_version": "0.1.0-alpha.33",
+      "helper_version": "0.1.0-alpha.33",
+      "servers": [
+        "v0.1.0-alpha.31",
+        "v0.1.0-alpha.32",
+        "v0.1.0-alpha.33"
+      ]
+    }
+  ]
+}

@@ -47,8 +47,13 @@ func TestNewMessagesReachPushThroughOneHelper(t *testing.T) {
 	}
 	fset := token.NewFileSet()
 	postPaths := map[string]bool{
-		"Server.postMessage": true, "Server.storeScopedPost": true, "Server.postReply": true,
+		// storeAndBroadcastMessage is postMessage's storing half, split out
+		// so a Discord- or Slack-format hook answers in its vendor's shape
+		// (issue #3036).
+		"Server.storeAndBroadcastMessage": true, "Server.storeScopedPost": true, "Server.postReply": true,
 		"grantedChannel.insertMessage": true, "Server.postReplyMCP": true,
+		// A server bot's reply, from REST and MCP alike (issue #2926).
+		"Server.postBotReply": true,
 	}
 	callers := map[string]int{}
 	dmCallers := 0
@@ -150,11 +155,18 @@ func sendHosts() fakeResolver {
 type countingSource struct {
 	push.Source
 	queries atomic.Int64
+	// afterTargets, when set before the sender starts, runs after each
+	// Targets answer and before the wakes are queued.
+	afterTargets func()
 }
 
 func (c *countingSource) Targets(ctx context.Context, p push.Post, now time.Time) ([]push.Target, error) {
 	defer c.queries.Add(1)
-	return c.Source.Targets(ctx, p, now)
+	targets, err := c.Source.Targets(ctx, p, now)
+	if c.afterTargets != nil {
+		c.afterTargets()
+	}
+	return targets, err
 }
 
 // retryTimers is the retry clock: nothing fires until the test says so.
@@ -1008,6 +1020,7 @@ func TestDMPushDeferredDelivery(t *testing.T) {
 		{"disabled device", "off", "", 0, 0},
 		{"act-as registration", "all", "act-as", 0, 0},
 		{"revoked after target selection", "all", "revoke", 0, 1},
+		{"promoted to operator after target selection", "all", "promote", 0, 1},
 		{"message removed after target selection", "all", "remove", 0, 1},
 		{"person block preserves the content-free wake", "all", "block", 1, 0},
 	} {
@@ -1092,6 +1105,10 @@ func TestDMPushDeferredDelivery(t *testing.T) {
 				}
 			case "remove":
 				if _, err := f.srv.store.RemoveDMMessage(t.Context(), author.p.ID, conv.ID, sent.Message.ID, f.srv.now()); err != nil {
+					t.Fatal(err)
+				}
+			case "promote":
+				if _, err := f.srv.store.SetRole(t.Context(), "system", f.root.ID, reader.p.ID, store.RoleOperator, nil); err != nil {
 					t.Fatal(err)
 				}
 			case "block":

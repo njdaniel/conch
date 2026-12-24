@@ -1,7 +1,10 @@
 package server
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 
@@ -19,7 +22,9 @@ import (
 // lists every channel with its member count and its managers (issue
 // #1202), so an operator can find a channel nobody can reach, and the
 // console reads one list rather than every channel's members; it reads no
-// channel's content. Agents and guests are refused before the handler runs.
+// channel's content. Guests are refused before the handler runs. An agent
+// lists it on channels.join_public (issue #3152), as a member sees it:
+// public channels and the private ones it is in, never ?scope=all.
 func (s *Server) handleChannelDirectory(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var all bool
@@ -33,6 +38,27 @@ func (s *Server) handleChannelDirectory(w http.ResponseWriter, r *http.Request) 
 	}
 	caller, authed := callerFrom(ctx)
 	var viewerID int64
+	if _, own := ownAgentCall(r); own {
+		if !s.agentMemberGrantAllowed(w, r, schema.CapabilityChannelsJoinPublic) {
+			return
+		}
+		if all {
+			// A member-like grant gives a member's view and no more.
+			s.denyForbidden(w, r, caller, "forbidden", "listing every channel needs manage_channels")
+			return
+		}
+		listing, err := s.store.ChannelDirectoryForAgent(ctx, caller.ID)
+		if s.writeAgentMemberGrantRefusal(w, r, err, caller.ID, schema.CapabilityChannelsJoinPublic, 0) {
+			return
+		}
+		if err != nil {
+			slog.ErrorContext(ctx, "directory: list channels failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+			return
+		}
+		writeJSON(w, http.StatusOK, channelDirectoryResponse(listing, false))
+		return
+	}
 	if authed {
 		viewerID = caller.ID
 		if all {
@@ -61,6 +87,12 @@ func (s *Server) handleChannelDirectory(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
+	writeJSON(w, http.StatusOK, channelDirectoryResponse(listing, all))
+}
+
+// channelDirectoryResponse is the channel directory's answer for listing;
+// all is the ?scope=all listing, which carries counts and managers.
+func channelDirectoryResponse(listing []store.ChannelListing, all bool) schema.ChannelDirectoryResponseV1 {
 	resp := schema.ChannelDirectoryResponseV1{Channels: make([]schema.ChannelListingV1, 0, len(listing))}
 	for _, l := range listing {
 		row := schema.ChannelListingV1{
@@ -87,20 +119,42 @@ func (s *Server) handleChannelDirectory(w http.ResponseWriter, r *http.Request) 
 		}
 		resp.Channels = append(resp.Channels, row)
 	}
-	writeJSON(w, http.StatusOK, resp)
+	return resp
 }
 
 // handleJoinChannel serves POST /v1/channels/{channel}/join: a member joins
 // a public channel themselves, with can_decide = 0 and no history bound
 // (ADR-013 O12), or gets their membership back unchanged if they are in it
-// already (200; a new membership is 201). A guest or an agent is refused
-// with one 403 channel_not_joinable before the channel is looked up, so the
-// refusal says nothing of which channels exist; a private channel the caller
-// is not in is the same 404 channel_not_found as one that never existed.
+// already (200; a new membership is 201). A guest is refused with one 403
+// channel_not_joinable before the channel is looked up, so the refusal says
+// nothing of which channels exist; a private channel the caller is not in is
+// the same 404 channel_not_found as one that never existed.
+//
+// The body is empty or a JoinChannelRequestV1 (issue #3220). An operator's
+// own join on standing of a channel public only on standing is announced to
+// its managers and audited, and on a Private-profile server is 409
+// operator_join_needs_confirmation without confirm_operator_standing, with
+// nothing written (store.JoinChannelConfirmed).
+//
+// An agent joins on channels.join_public (issue #3152): without it, 403
+// forbidden before the channel is looked up; with it, the store decides the
+// rest (its sponsor's ceiling for the channel, a member's rules) in the
+// join's transaction. Joining gives it no read or post: those still need
+// the channel grant.
+//
+// None of the admin door's catalog dispatches this route. The gate passes a
+// dispatched agent (ownAgentCall), but the store still decides any agent
+// caller by its member-like grant and its sponsor's ceiling, so adding the
+// route to the catalog would change what the door's action does: decide
+// that in the PR that adds it.
 func (s *Server) handleJoinChannel(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	caller, authed := callerFrom(ctx)
-	if authed && (caller.Kind != store.PrincipalHuman || caller.IsGuest()) {
+	if authed && caller.Kind == store.PrincipalAgent {
+		if !s.agentMemberGrantAllowed(w, r, schema.CapabilityChannelsJoinPublic) {
+			return
+		}
+	} else if authed && (caller.Kind != store.PrincipalHuman || caller.IsGuest()) {
 		s.denyForbidden(w, r, caller, schema.ErrorCodeChannelNotJoinable, "only a member of the community may join a channel")
 		return
 	}
@@ -119,7 +173,14 @@ func (s *Server) handleJoinChannel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "joining a channel needs a signed-in member")
 		return
 	}
-	res, err := s.store.JoinChannel(ctx, channel.ID, caller.ID, s.now())
+	req, ok := decodeOptionalJoinBody(w, r)
+	if !ok {
+		return
+	}
+	res, err := s.store.JoinChannelConfirmed(ctx, channel.ID, caller.ID, req.ConfirmOperatorStanding, s.now())
+	if caller.Kind == store.PrincipalAgent && s.writeAgentMemberGrantRefusal(w, r, err, caller.ID, schema.CapabilityChannelsJoinPublic, channel.ID) {
+		return
+	}
 	switch {
 	case err == nil:
 	case errors.Is(err, store.ErrNotFound):
@@ -132,6 +193,14 @@ func (s *Server) handleJoinChannel(w http.ResponseWriter, r *http.Request) {
 		// The store's archived guard (issue #844), after the private
 		// channel's uniform not-found.
 		writeError(w, http.StatusConflict, errChannelArchived.Code, errChannelArchived.Message)
+		return
+	case errors.Is(err, store.ErrOperatorJoinNeedsConfirmation):
+		// The Private profile's operator-join confirmation (issues #3160,
+		// #3220): the caller's own join on standing of a channel public
+		// only on standing. Said only to a caller who may join it, after
+		// the private channel's uniform not-found. Nothing was written.
+		writeError(w, http.StatusConflict, schema.ErrorCodeOperatorJoinNeedsConfirmation,
+			"this server uses the Private member profile: this channel was made public by operator standing, so joining it by operator standing needs confirm_operator_standing, and the channel's managers are told")
 		return
 	default:
 		slog.ErrorContext(ctx, "channels: join failed", "channel", channel.ID, "error", err)
@@ -158,11 +227,24 @@ func (s *Server) handleJoinChannel(w http.ResponseWriter, r *http.Request) {
 // manager grant with the membership. The last member of a private channel
 // may not (409 channel_last_member); the last member of a public channel,
 // and a member of a default channel, may. A channel the caller is not in is
-// the one 404 channel_not_found, whether it exists or not. Agents and guests
-// are refused before the handler runs: a guest ends its visit instead.
+// the one 404 channel_not_found, whether it exists or not. Guests are refused
+// before the handler runs: a guest ends its visit instead.
+//
+// An agent leaves on channels.join_public (issue #3152), and only a channel
+// it joined or made (403 forbidden for one a person put it in, which is that
+// person's to change).
+//
+// None of the admin door's catalog dispatches this route. The gate passes a
+// dispatched agent (ownAgentCall), but the store still decides any agent
+// caller by its member-like grant and its sponsor's ceiling, so adding the
+// route to the catalog would change what the door's action does: decide
+// that in the PR that adds it.
 func (s *Server) handleLeaveChannel(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	caller, authed := callerFrom(ctx)
+	if !s.agentMemberGrantAllowed(w, r, schema.CapabilityChannelsJoinPublic) {
+		return
+	}
 	channel, err := s.store.ChannelByName(ctx, r.PathValue("channel"))
 	if errors.Is(err, store.ErrNotFound) {
 		writeChannelNotFound(w)
@@ -179,8 +261,14 @@ func (s *Server) handleLeaveChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = s.store.LeaveChannel(ctx, channel.ID, caller.ID, s.now())
+	if caller.Kind == store.PrincipalAgent && s.writeAgentMemberGrantRefusal(w, r, err, caller.ID, schema.CapabilityChannelsJoinPublic, channel.ID) {
+		return
+	}
 	switch {
 	case err == nil:
+	case errors.Is(err, store.ErrAgentNotOwnMembership):
+		s.denyForbidden(w, r, caller, "forbidden", "an agent leaves only a channel it joined or made; whoever added it removes it")
+		return
 	case errors.Is(err, store.ErrNotFound):
 		writeChannelNotFound(w)
 		return
@@ -197,9 +285,36 @@ func (s *Server) handleLeaveChannel(w http.ResponseWriter, r *http.Request) {
 	// other sockets are told, and voice lets them go before the answer.
 	s.hub.DropPrincipal(channel.ID, caller.ID)
 	s.events.dropPrincipal(channel.ID, caller.ID)
+	s.ceilingMoved(ctx, caller.ID)
 	s.events.notifyChannelRoster(channel.ID)
 	s.events.notifyChannelsChanged(caller.ID)
 	s.directoryMembershipChanged(ctx, channel.ID, caller.ID)
 	s.voiceMemberRemoved(ctx, channel.ID, caller.ID)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// maxJoinBodyBytes bounds POST .../join's optional body.
+const maxJoinBodyBytes = 1 << 10
+
+// decodeOptionalJoinBody reads POST .../join's body, which may be empty (the
+// request as it has always been made) or a JoinChannelRequestV1 (issue
+// #3220). It writes a 400 and returns false for anything else.
+func decodeOptionalJoinBody(w http.ResponseWriter, r *http.Request) (schema.JoinChannelRequestV1, bool) {
+	var req schema.JoinChannelRequestV1
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxJoinBodyBytes))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "request body is too large or unreadable")
+		return req, false
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return req, true
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	var extra any
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || decoder.Decode(&req) != nil || !errors.Is(decoder.Decode(&extra), io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be one JSON object with only confirm_operator_standing")
+		return req, false
+	}
+	return req, true
 }

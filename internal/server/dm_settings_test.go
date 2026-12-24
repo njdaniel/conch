@@ -10,6 +10,29 @@ import (
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
+// promote makes who an operator and returns them with their own operator
+// sign-in. A promotion revokes the member's renewable sign-in (issue #3025),
+// so the token is one shaped as the ordinary operator session a sign-in
+// after the promotion mints: self-made, 12 hours, idle-bounded, never
+// renewed. How that session is minted is tested in operator_auth_test.go.
+func (f *dmFixture) promote(t *testing.T, who dmMember) dmMember {
+	t.Helper()
+	if _, err := f.srv.store.SetRole(t.Context(), fmt.Sprintf("principal:%d", f.root.ID), f.root.ID, who.p.ID, store.RoleOperator, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.do(t, http.MethodGet, "/v1/whoami", who.tok, "").Code; got != http.StatusUnauthorized {
+		t.Fatalf("the member's sign-in = %d after promotion, want 401", got)
+	}
+	exp := time.Now().Add(schema.OperatorSessionAbsoluteSeconds * time.Second)
+	c, tok, err := f.srv.store.CreateCredential(t.Context(), "system", who.p.ID, store.OperatorSessionLabel, &exp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyExec(t, f.srv, "UPDATE credentials SET self_made = 1, issued_by = principal_id, idle_ms = ? WHERE id = ?",
+		int64(schema.OperatorSessionIdleSeconds)*1000, c.ID)
+	return dmMember{p: who.p, tok: tok}
+}
+
 func TestDMPreferencesRoutes(t *testing.T) {
 	f := newDMFixture(t)
 	alice, bob := f.join(t), f.join(t)
@@ -49,11 +72,8 @@ func TestDMPreferencesRoutes(t *testing.T) {
 
 func TestDMServerSettingsRoutes(t *testing.T) {
 	f := newDMFixture(t)
-	operator := f.join(t)
+	operator := f.promote(t, f.join(t))
 	const path = "/v1/dms/settings"
-	if _, err := f.srv.store.SetRole(t.Context(), fmt.Sprintf("principal:%d", f.root.ID), f.root.ID, operator.p.ID, store.RoleOperator, nil); err != nil {
-		t.Fatal(err)
-	}
 	_, actAs, err := f.srv.store.CreateCredential(t.Context(), fmt.Sprintf("principal:%d", f.root.ID), operator.p.ID, "act as operator", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -136,12 +156,10 @@ func TestDMServerSettingsRequiresRecentAuth(t *testing.T) {
 
 func TestDMPermissionRoute(t *testing.T) {
 	f := newDMFixture(t)
-	target, operator := f.join(t), f.join(t)
+	target := f.join(t)
+	operator := f.promote(t, f.join(t))
 	path := fmt.Sprintf("/v1/principals/%d/dm-permission", target.p.ID)
 	rootActor := fmt.Sprintf("principal:%d", f.root.ID)
-	if _, err := f.srv.store.SetRole(t.Context(), rootActor, f.root.ID, operator.p.ID, store.RoleOperator, nil); err != nil {
-		t.Fatal(err)
-	}
 	_, actAs, err := f.srv.store.CreateCredential(t.Context(), rootActor, operator.p.ID, "act as operator", nil)
 	if err != nil {
 		t.Fatal(err)

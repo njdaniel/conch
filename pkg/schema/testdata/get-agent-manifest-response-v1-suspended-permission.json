@@ -1,0 +1,50 @@
+{
+  "manifest": {
+    "schema": "conch.agent_manifest.v1",
+    "principal_id": 12,
+    "display_name": "deploy-admin",
+    "tier": "A",
+    "capabilities": [
+      "messages.read",
+      "messages.post",
+      "approvals.await",
+      "approvals.check",
+      "admin.act"
+    ],
+    "channels": [
+      {
+        "channel_id": 11,
+        "permissions": [
+          "read",
+          "post"
+        ]
+      }
+    ],
+    "permissions": [
+      "manage_members",
+      "read_audit_log"
+    ],
+    "admin": {
+      "approval_channel_id": 11,
+      "approval_ttl_seconds": 43200,
+      "run_window_seconds": 3600,
+      "quorum": 1,
+      "escalation_target": {
+        "kind": "ntfy_topic",
+        "topic": "conch-admin-urgent"
+      },
+      "require_approval": [
+        "rename_member"
+      ],
+      "max_pending": 4
+    },
+    "created_at": "2026-12-19T12:00:00.000Z",
+    "updated_at": "2026-12-19T12:30:00.000Z"
+  },
+  "suspended": [
+    {
+      "permission": "read_audit_log",
+      "reason": "sponsor_lacks_permission"
+    }
+  ]
+}

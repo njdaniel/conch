@@ -25,7 +25,7 @@ import type { Browser, Page } from '@playwright/test';
 import { closeAll, expect, openChannel, rememberPushToTalk, signIn, test } from './fixtures';
 import { dockerAvailable, startVoiceWorld, watchPage, type Member, type VoiceWorld, type Watch } from './voice-world';
 
-const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 const callView = (page: Page) => page.getByRole('region', { name: 'Video call' });
 
 // Installed before the page's own scripts: keeps every peer connection the
@@ -123,7 +123,7 @@ test.describe('picture-in-picture for a camera with LiveKit', () => {
 
   async function join(p: Someone): Promise<void> {
     await voiceRegion(p.page).getByRole('button', { name: 'Join voice' }).click();
-    await expect(voiceRegion(p.page)).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+    await expect(voiceRegion(p.page)).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
   }
 
   async function camera(p: Someone, on: boolean): Promise<void> {

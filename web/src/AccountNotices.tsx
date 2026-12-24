@@ -12,14 +12,16 @@
 // server; the notice stays until it succeeds. It carries the name of whoever
 // made the link and nothing about anyone else. The text is the page's own,
 // the name is shown as text (never as markup).
-// Recovery requests also leave an account notice for eligible operators.
+// Recovery requests also leave an account notice for eligible operators, and
+// a membership of a private channel written on operator standing leaves one
+// for the channel's managers (issue #3158).
 import { useCallback, useEffect, useId, useState } from 'react';
 import * as api from './api';
 import { dateTimeOf } from './time';
 import type { AccountNoticeV1 } from './schema/signin';
 
-// noticeText is the sentence for a notice. A kind this page does not know is
-// shown by its name, as the schema's vocabulary allows.
+// noticeText is the sentence for a notice. A kind this page does not know gets
+// a generic sentence; the code is never shown.
 export function noticeText(notice: AccountNoticeV1): string {
   if (notice.kind === 'password_set_by_link') {
     const by = notice.by_name === '' ? 'another person' : notice.by_name;
@@ -32,8 +34,59 @@ export function noticeText(notice: AccountNoticeV1): string {
   if (notice.kind === 'password_reset_with_recovery_code') {
     return `Your password was reset with a recovery code at ${dateTimeOf(notice.at)}.`;
   }
+  if (notice.kind === 'two_factor_enrolled') {
+    return `Two-factor was turned on for your account at ${dateTimeOf(notice.at)}. Your other sign-ins ended. If that was not you, tell the server's operator, and change your password.`;
+  }
+  if (notice.kind === 'two_factor_removed') {
+    return `Two-factor was turned off for your account at ${dateTimeOf(notice.at)}. Your other sign-ins ended. If that was not you, tell the server's operator, and change your password.`;
+  }
+  if (notice.kind === 'operator_joined_by_standing' || notice.kind === 'operator_granted_manages_by_standing') return standingNoticeText(notice);
   if (notice.kind === 'recovery_requested') return 'A member requested password help. Open Recovery requests in server administration.';
-  return `Notice: ${notice.kind}`;
+  if (notice.kind === 'agent_paused_sponsor_lost') {
+    return `${agentOf(notice)} was paused because its sponsor was disabled, removed or demoted. Open Permissions to give it a new sponsor, or retire it.`;
+  }
+  if (notice.kind === 'agent_grants_over_ceiling') {
+    return `Some of the access given to ${agentOf(notice)} is above its sponsor's own access, so those grants are suspended. Its other access keeps working. Open Permissions to see which.`;
+  }
+  if (notice.kind === 'agent_sponsor_reassigned') {
+    return `${agentOf(notice)} was given a new sponsor, an owner, because its access was above its old sponsor's own access. Nothing was suspended. Open Permissions to review it.`;
+  }
+  // A kind this page does not know yet: a plain sentence, never the bare code.
+  return 'There is a notice for you. Open Settings to see it.';
+}
+
+// agentOf names the agent a notice is about, or says "An agent" when the
+// server sent no name.
+function agentOf(notice: AccountNoticeV1): string {
+  return notice.agent_name === undefined || notice.agent_name === '' ? 'An agent' : notice.agent_name;
+}
+
+// standingNoticeText is the sentence for a membership of a private channel
+// written on operator standing (issue #3158), or a manager grant on one of
+// its members made so (operator_granted_manages_by_standing, issue #3208):
+// who made it, whom it added or made a manager (the same person for a
+// self-add or self-grant), the channel, and the issuer of the credential it
+// was made with when someone else issued it. The reader is one of the
+// channel's managers, or an owner when it has none.
+function standingNoticeText(notice: AccountNoticeV1): string {
+  const by = notice.by_name === '' ? 'Someone' : notice.by_name;
+  const channel = notice.channel_name === undefined || notice.channel_name === '' ? 'a private channel' : `#${notice.channel_name}`;
+  const member = notice.member_name ?? '';
+  const self = member === '' || member === notice.by_name;
+  let what: string;
+  if (notice.kind === 'operator_granted_manages_by_standing') {
+    what = self
+      ? `${by} made themselves a manager of ${channel} using operator standing`
+      : `${by} made ${member} a manager of ${channel} using operator standing`;
+  } else {
+    what = self
+      ? `${by} joined ${channel} using operator standing`
+      : `${by} added ${member} to ${channel} using operator standing`;
+  }
+  const issuer = notice.issuer_name === undefined || notice.issuer_name === ''
+    ? ''
+    : ` The request used a credential ${notice.issuer_name} issued.`;
+  return `${what}, at ${dateTimeOf(notice.at)}.${issuer} You are told because you manage the channel, or because it has no other manager.`;
 }
 
 export interface AccountNoticesState {

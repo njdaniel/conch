@@ -174,7 +174,9 @@ for n in "${names[@]}"; do
     totp=$(env_value "$f" CONCHD_OPERATOR_TOTP)
     case "$totp" in
         optional | required) ;;
-        '') if [ "$mode" = temporary ]; then totp=optional; else totp=required; fi ;;
+        # Unset or empty is optional on every server (ADR-012 amendment
+        # "Operators sign in like members", issue #3093).
+        '') totp=optional ;;
         *) totp=invalid ;;
     esac
     unit=inactive

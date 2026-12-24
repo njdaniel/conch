@@ -120,6 +120,12 @@ func (s *Server) handleCreateApproval(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, errChannelAnnouncementOnly.Code, errChannelAnnouncementOnly.Message)
 		return
 	}
+	if s.writeAgentActRefusal(w, r, err, req.RequesterID, schema.CapabilityApprovalsRequest, req.ChannelID) {
+		// Refused in the approval's own transaction (issue #3148): agents
+		// are refused this route, so only a requester named under
+		// --auth=off reaches it.
+		return
+	}
 	if err != nil {
 		slog.ErrorContext(ctx, "approvals: create failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
@@ -324,7 +330,8 @@ func (s *Server) handleCastDecision(w http.ResponseWriter, r *http.Request) {
 	if authed {
 		decide = s.approvals.DecideAsMember
 		// The deciding transaction checks the credential's provenance (issue
-		// #2287) and any recent-auth proof needed for a gated action.
+		// #2287) and, for a kept sign-in, the recent-auth proof every decision
+		// needs (issue #2855).
 		credID, ok := credentialIDFrom(ctx)
 		if !ok {
 			writeUnauthenticated(w)
@@ -351,6 +358,12 @@ func (s *Server) handleCastDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, store.ErrActAsDecision):
 		s.denyForbidden(w, r, caller, schema.ErrorCodeDecisionNotPermitted, "this sign-in was made for you by someone who could not approve this action; sign in yourself to decide it")
+		return
+	case errors.Is(err, store.ErrCredentialNotFound):
+		// The deciding credential is not the decider's, read by id in the
+		// deciding transaction (the gated path's provenance check refuses
+		// the same case): the request's authentication does not stand.
+		writeUnauthenticated(w)
 		return
 	case errors.Is(err, store.ErrTerminalApproval):
 		writeError(w, http.StatusConflict, "approval_terminal", "approval is already resolved or expired")

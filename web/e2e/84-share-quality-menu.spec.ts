@@ -47,7 +47,7 @@ test.describe('the share quality menu', { tag: '@voice' }, () => {
         const { page } = person;
         if (desktopStrip) await drawDesktopStrip(page);
         await joinVoice(person, 'Join voice');
-        const voice = page.getByRole('region', { name: 'Voice' });
+        const voice = page.getByRole('region', { name: 'Voice', exact: true });
         const opener = voice.getByRole('button', { name: 'Share quality' });
         const menu = voice.getByRole('menu', { name: 'Share quality' });
         const last = menu.getByRole('menuitemradio', { name: '60 fps' });
@@ -101,7 +101,7 @@ test.describe('the share quality menu', { tag: '@voice' }, () => {
       try {
         const { page } = person;
         await joinVoice(person, 'Join voice');
-        const voice = page.getByRole('region', { name: 'Voice' });
+        const voice = page.getByRole('region', { name: 'Voice', exact: true });
         const menu = voice.getByRole('menu', { name: 'Share quality' });
         const opener = voice.getByRole('button', { name: 'Share quality' });
         await opener.click();
@@ -176,7 +176,7 @@ test.describe('the share quality menu', { tag: '@voice' }, () => {
     try {
       const { page } = person;
       await joinVoice(person, 'Join voice');
-      const voice = page.getByRole('region', { name: 'Voice' });
+      const voice = page.getByRole('region', { name: 'Voice', exact: true });
       await voice.getByRole('button', { name: 'Share quality' }).click();
       const row = voice.getByRole('menu', { name: 'Share quality' }).locator('[aria-checked="true"]').first();
       await row.scrollIntoViewIfNeeded();
@@ -200,7 +200,7 @@ test.describe('the share quality menu', { tag: '@voice' }, () => {
       const { page } = person;
       await joinVoice(person, 'Join voice');
       await page.emulateMedia({ forcedColors: 'active' });
-      const voice = page.getByRole('region', { name: 'Voice' });
+      const voice = page.getByRole('region', { name: 'Voice', exact: true });
       const menu = voice.getByRole('menu', { name: 'Share quality' });
       await voice.getByRole('button', { name: 'Share quality' }).click();
       const items = menu.getByRole('menuitemradio');
@@ -309,7 +309,7 @@ test.describe('the share quality menu', { tag: '@voice' }, () => {
     try {
       await joinVoice(person, 'Join voice');
       const { page } = person;
-      const voice = page.getByRole('region', { name: 'Voice' });
+      const voice = page.getByRole('region', { name: 'Voice', exact: true });
       const opener = voice.getByRole('button', { name: 'Share quality' });
       const menu = voice.getByRole('menu', { name: 'Share quality' });
       const last = menu.getByRole('menuitemradio', { name: '60 fps' });

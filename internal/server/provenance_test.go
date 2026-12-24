@@ -171,6 +171,16 @@ func TestSelfMadeCredentialRoutesRefuseOthers(t *testing.T) {
 					return
 				}
 				var auditBefore int64
+				if tt.agent && selfMadeCredentialRoutes[pattern] == translationConsentOwn {
+					// The translation consent keeps agents (#2836): an
+					// agent's credential is always issued to it.
+					rec := httptest.NewRecorder()
+					serve(rec, requestFor(pattern, tt.token))
+					if code := answerCode(t, rec); code == schema.ErrorCodeOwnSignInRequired || code == errForbidden.Code {
+						t.Fatalf("agent refused on the translation consent: %d %s", rec.Code, rec.Body.String())
+					}
+					return
+				}
 				if tt.agent {
 					var err error
 					auditBefore, err = f.srv.store.LastAuditID(t.Context())
@@ -232,6 +242,7 @@ func TestSelfMadeCredentialRoutesIncludeRequired(t *testing.T) {
 		"GET /v1/dms/settings",
 		"PUT /v1/dms/settings",
 		"PUT /v1/principals/{id}/dm-permission",
+		"PUT /v1/translation/preferences", // a person's own translation consent (#2836)
 		// The private call routes (#2030).
 		"POST /v1/dms/{conversation}/calls",
 		"GET /v1/dms/{conversation}/calls",

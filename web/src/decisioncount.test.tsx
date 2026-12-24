@@ -16,6 +16,7 @@ import type { Option } from './schema/approval';
 import type { WhoAmIResponseV1 } from './schema/principal';
 import { approvalToShow, askToShowApproval, currentOpenApprovals, forgetRefusals, holdOpenApprovals, noteDecided, settledFor, waitingByChannel, waitingForDecision, type OpenApprovals } from './useOpenApprovals';
 import type { Person } from './useLiveChannel';
+import { waitingNow } from './state/unread';
 
 const origin = 'http://127.0.0.1:8080';
 const key = 'conch.web.token';
@@ -316,6 +317,20 @@ describe('the shared poll', () => {
     pending.resolve(answer);
     await vi.advanceTimersByTimeAsync(20_000);
     expect(spy).toHaveBeenCalledTimes(3);
+  });
+  // Issue #3037: the desktop inbox's row for this server reads the count,
+  // never the approvals, from state/unread.
+  it('publishes the count waiting for the viewer, and forgets it on release', async () => {
+    const list = [approval(1), approval(2), approval(3)] as unknown as ApprovalV1[];
+    vi.spyOn(api, 'openApprovals').mockResolvedValue({ ok: true as const, value: { approvals: list, readOnly: [3] } });
+    const release = holdOpenApprovals(41);
+    await waitFor(() => {
+      expect(waitingNow().decisions).toBe(2);
+    });
+    release();
+    await waitFor(() => {
+      expect(waitingNow().decisions).toBeNull();
+    });
   });
 });
 

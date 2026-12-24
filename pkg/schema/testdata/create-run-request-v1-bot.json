@@ -1,0 +1,6 @@
+{
+  "channel": "ops",
+  "message_id": 1210,
+  "task": "Answer alice's question about restarting the queue",
+  "bot_revision": 3
+}

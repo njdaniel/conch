@@ -1,0 +1,50 @@
+{
+  "product": "conch",
+  "started_utc": "2026-12-17T04:59:42.969Z",
+  "switch_retries": [],
+  "setup_ms": 40628,
+  "vault_after_setup": 10,
+  "b10": [
+    {
+      "scenario": "locked-at-start",
+      "vault_before": 10,
+      "vault_during": 10,
+      "vault_after_quit": 10,
+      "vault_after_relaunch": 10,
+      "restored_after_relaunch": 10,
+      "banner_during": "127.0.0.1:8110\nbench9\nsign-in kept until the app closes\nConch couldn’t restore your saved sign-in. Quit Conch, unlock your keyring, and reopen Conch.\nDesktop app",
+      "pass": true
+    },
+    {
+      "scenario": "absent-at-start",
+      "vault_before": 10,
+      "vault_during": 10,
+      "vault_after_quit": 10,
+      "vault_after_relaunch": 10,
+      "restored_after_relaunch": 10,
+      "banner_during": "127.0.0.1:8109\nbench8\nsign-in kept until the app closes\nConch couldn’t restore your saved sign-in. Quit Conch, unlock your keyring, and reopen Conch.\nDesktop app",
+      "pass": true
+    },
+    {
+      "scenario": "locked-mid-session",
+      "vault_before": 10,
+      "vault_during": 10,
+      "vault_after_quit": 10,
+      "vault_after_relaunch": 10,
+      "restored_after_relaunch": 10,
+      "banner_during": "127.0.0.1:8104\nbench3\nDesktop app",
+      "pass": true
+    },
+    {
+      "scenario": "restarted-mid-session",
+      "vault_before": 10,
+      "vault_during": 10,
+      "vault_after_quit": 10,
+      "vault_after_relaunch": 10,
+      "restored_after_relaunch": 10,
+      "banner_during": "127.0.0.1:8109\nbench8\nDesktop app",
+      "pass": true
+    }
+  ],
+  "finished_utc": "2026-12-17T05:05:01.424Z"
+}

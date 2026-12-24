@@ -1,0 +1,93 @@
+{
+  "dry_run": true,
+  "principal_id": 4,
+  "voice_allowed": false,
+  "changed": true,
+  "consequences": {
+    "member_links_suspended": {
+      "links": 0,
+      "makers": {
+        "count": 0,
+        "named": [],
+        "others": 0
+      }
+    },
+    "sign_in_links_suspended": {
+      "links": 0,
+      "makers": {
+        "count": 0,
+        "named": [],
+        "others": 0
+      }
+    },
+    "lose_voice": {
+      "count": 1,
+      "named": [
+        {
+          "id": 4,
+          "name": "member-1"
+        }
+      ],
+      "others": 0
+    },
+    "lose_share": {
+      "count": 1,
+      "named": [
+        {
+          "id": 4,
+          "name": "member-1"
+        }
+      ],
+      "others": 0
+    },
+    "lose_camera": {
+      "count": 1,
+      "named": [
+        {
+          "id": 4,
+          "name": "member-1"
+        }
+      ],
+      "others": 0
+    },
+    "voice_sessions_ended": {
+      "count": 1,
+      "named": [
+        {
+          "id": 4,
+          "name": "member-1"
+        }
+      ],
+      "others": 0
+    },
+    "shares_ended": {
+      "count": 1,
+      "named": [
+        {
+          "id": 4,
+          "name": "member-1"
+        }
+      ],
+      "others": 0
+    },
+    "cameras_ended": {
+      "count": 0,
+      "named": [],
+      "others": 0
+    },
+    "directory_narrowed": {
+      "count": 0,
+      "named": [],
+      "others": 0
+    },
+    "agent_grants_suspended": {
+      "grants": 0,
+      "agents": {
+        "count": 0,
+        "named": [],
+        "others": 0
+      }
+    },
+    "limits": []
+  }
+}

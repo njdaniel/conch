@@ -148,15 +148,25 @@ gave it, sealed by the keyring, in `~/.config/conch-desktop/vault/`.
   server if the server can be reached. If not, the app names the server: sign
   out everywhere, end that sign-in under **Settings → Your sign-ins**, or
   ask an operator to end it.
-- **Operators can opt in on a trusted desktop.** This requires protected
-  storage, an enrolled authenticator and the server allowing it. See
+- **Operators sign in like members** on a server that does not require an
+  authenticator for operators: the same box, the same keyring, the same
+  restore, and a code only at sign-in if you enrolled an authenticator.
+  The app asks the server again at each sign-in and each start; if the
+  server can't be reached or doesn't say so, the operator's sign-in lasts
+  only in its window, and a credential you pasted is never kept.
+- **On a server that requires an authenticator for operators**
+  (`CONCHD_OPERATOR_TOTP=required`), operators can opt in on a trusted
+  desktop on the code step. This requires protected storage and the server
+  allowing it. See
   [kept operator sign-ins](../deploy.md#keeping-an-operator-signed-in-on-desktop).
+  A kept operator sign-in made before your server stopped requiring an
+  authenticator keeps working until it expires.
 
 The line beside the box says when the sign-in can't be kept:
 
 | The app says | What it means | What to do |
 | --- | --- | --- |
-| No system keyring is unlocked | Your desktop names a keyring, but none answered: there is none, it is locked, or it refused. | Unlock your login keyring (Passwords and Keys, or Seahorse), or set one up, then choose **Check again**. |
+| No system keyring is unlocked | Your desktop names a keyring, but none answered: there is none, it is locked, or it refused. | Quit Conch, unlock your login keyring (Passwords and Keys, or Seahorse), and reopen Conch. If you have no keyring, set one up before reopening Conch. |
 | This desktop gives Conch no keyring that protects anything | Your desktop is one Chromium does not pair with a keyring (for example sway), so it would use a built-in password. | Sign in each time, or use a desktop with GNOME Keyring or KWallet. |
 | The system keyring has not answered | The keyring is slow or waiting for you to unlock it. | Unlock it, then choose **Check again**. |
 | Conch's data folder is not private to you | `~/.config/conch-desktop` can be changed by other users. | `chmod 700 ~/.config/conch-desktop`, then start Conch again. |
@@ -196,6 +206,38 @@ when you're ready" with a **Restart** button. Nothing restarts by itself. A
 call goes on, but Join and Retry say "Restart Conch to finish the update".
 
 Your saved servers and sign-ins stay.
+
+### Staying up to date
+
+The app tells you when a newer release is out. It asks GitHub for the list of
+Conch releases 30 seconds after it starts, then about every six hours. When one
+is newer than this app, a notice says "Conch X is available" with a **Get
+Conch X** button. The button opens that release's page on GitHub in your
+browser; you download, verify and install it as above. The app downloads and
+installs nothing itself.
+
+- **After your server upgrades, update the desktop app to the same version.**
+  An app signs in only to the server releases it was built for. When the
+  release matching your server is on GitHub and newer than this app, the
+  notice says so and adds **Get Conch S for this server**. The paused server's
+  row leads with the same button. Without such a release, the button opens the
+  list of releases.
+- **It never offers an older release** than the one you run. To go back, see
+  [Downgrade](#downgrade).
+- **It waits during a call or a screen share.** The notice appears once
+  neither is on. **Not now** hides it until a newer release comes out.
+- **What is sent.** A plain request to `api.github.com`, with no account,
+  server or profile in it. GitHub sees your IP address and the time. Turn it
+  off in **Settings → Desktop app → Check for updates automatically**. Test
+  builds never check.
+- **If it cannot check** (no network, or GitHub's rate limit), it says nothing
+  and tries again later. It never claims you are up to date when it could not
+  check.
+- **What you are trusting.** The notice trusts GitHub and the Conch account
+  that publishes the releases, as visiting the page does, but it reaches every
+  running app: a release published from a stolen account would be advertised
+  within hours. Only the release page is opened, and you still verify and
+  install the file by hand.
 
 ## Downgrade
 

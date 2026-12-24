@@ -1,0 +1,10 @@
+{
+  "type": "conch-update-feed-signatures",
+  "version": 1,
+  "signatures": [
+    {
+      "key_id": "55d5756922a9b4eb",
+      "signature": "9f5b938730a953483a6b2b4e0429ea1e40693bf4b7b3dbebc207bda84fc305b1bdb0507c525f5290272e27b6f9b90db9da39a572228b3b73bab9f1abf0abaa06"
+    }
+  ]
+}

@@ -184,8 +184,13 @@ func notificationMatrixRows() []row {
 		// one is answered only for her own notice. An id she doesn't hold is
 		// 404 notice_not_found, the same answer as A's would be; a row on A's
 		// actual notice needs a world with one, and comes with #2043.
-		own("GET /v1/notices/mine", "reads her own account notices",
-			func(*world, subject) probe { return get("/v1/notices/mine") }),
+		//
+		// The operator adds B's agent to B's first channel on standing after
+		// bea manages it, so bea, its manager, holds the standing join notice
+		// (issue #3158); ola, a plain member of the same channel, holds none,
+		// and no one's names anything of A.
+		{route: "GET /v1/notices/mine", what: "reads her own account notices", own: true, inspect: checkStandingNotices,
+			probe: func(*world, subject) probe { return get("/v1/notices/mine") }},
 		{route: "DELETE /v1/notices/mine/{id}", what: "dismisses a notice she does not hold",
 			want:  answer{http.StatusNotFound, schema.ErrorCodeNoticeNotFound},
 			probe: func(*world, subject) probe { return del("/v1/notices/mine/987654") }},
@@ -306,7 +311,8 @@ func checkPendingFeedOfB(w *world, a api) error {
 }
 
 // checkPendingFeedV2OfB walks the mixed feed with previews enabled. Neither of
-// B's probers has received a DM, so only B's channel summaries may appear.
+// B's probers has received a DM or been rung, so only B's channel summaries
+// may appear, and no missed call.
 func checkPendingFeedV2OfB(w *world, a api) error {
 	if err := a.call(http.MethodPut, "/v1/notifications/preferences", allPreferences, nil); err != nil {
 		return err
@@ -337,6 +343,15 @@ func checkPendingFeedV2OfB(w *world, a api) error {
 		}
 		if err := page.CheckProgress(after); err != nil {
 			return err
+		}
+		// Missed calls (issue #2240) are their callee's alone: amy's ring to
+		// abe has run out by now (checkMissedCallA saw abe's entry), no
+		// prober of B's was ever rung, so none may appear here, and the
+		// attempt's id and its conversation are markers the leak scan above
+		// refuses anywhere in the body.
+		if len(page.MissedCalls) != 0 {
+			c := page.MissedCalls[0]
+			return fmt.Errorf("the pending feed holds a missed call (conversation %d, caller %d)", c.ConversationID, c.CallerID)
 		}
 		for _, s := range page.Summaries {
 			if s.Context.Kind == schema.MessageContextDirect {
@@ -399,4 +414,33 @@ func (w *world) checkPendingNames(hw *hideWorld, phase string, who *member, mark
 		}
 	}
 	return nil
+}
+
+// checkStandingNotices is the prober's own notices: a manager of B's first
+// channel (bea) holds the notice that the operator added B's agent to it on
+// operator standing, naming the channel and the agent; anyone else holds no
+// notice of that kind at all (issue #3158).
+func checkStandingNotices(w *world, _ api, body []byte) error {
+	var list schema.ListAccountNoticesResponseV1
+	if err := json.Unmarshal(body, &list); err != nil {
+		return fmt.Errorf("the notice list is not one: %w", err)
+	}
+	var standing []schema.AccountNoticeV1
+	for _, n := range list.Notices {
+		if n.Kind == schema.AccountNoticeKindOperatorJoinedByStanding {
+			standing = append(standing, n)
+		}
+	}
+	if w.prober != w.b.people[0] {
+		if len(standing) != 0 {
+			return fmt.Errorf("someone who manages no channel holds %d operator-standing join notices", len(standing))
+		}
+		return nil
+	}
+	for _, n := range standing {
+		if n.ChannelName == w.b.main() && n.MemberName == w.b.agent.name && n.ByName != "" {
+			return nil
+		}
+	}
+	return fmt.Errorf("the manager of B's first channel holds no notice that B's agent was added to %s on operator standing (%d such notices)", w.b.main(), len(standing))
 }

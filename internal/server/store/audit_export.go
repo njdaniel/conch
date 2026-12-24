@@ -19,7 +19,7 @@ func (s *Store) ListAuditEventsUpTo(ctx context.Context, afterID, upToID int64, 
 		return nil, fmt.Errorf("store: list audit events: limit must be positive, got %d", limit)
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, actor, action, subject, detail, created_at
+		`SELECT id, actor, action, subject, detail, created_at, COALESCE(sponsor, '')
 		 FROM audit_events WHERE id > ? AND id <= ?
 		 ORDER BY id ASC LIMIT ?`,
 		afterID, upToID, limit)
@@ -32,7 +32,7 @@ func (s *Store) ListAuditEventsUpTo(ctx context.Context, afterID, upToID int64, 
 	for rows.Next() {
 		var e AuditEvent
 		var createdAt int64
-		if err := rows.Scan(&e.ID, &e.Actor, &e.Action, &e.Subject, &e.Detail, &createdAt); err != nil {
+		if err := rows.Scan(&e.ID, &e.Actor, &e.Action, &e.Subject, &e.Detail, &createdAt, &e.Sponsor); err != nil {
 			return nil, fmt.Errorf("store: list audit events: %w", err)
 		}
 		e.CreatedAt = time.UnixMilli(createdAt)

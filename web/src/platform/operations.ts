@@ -1,4 +1,6 @@
 import {
+  agentScopeRequestListV1,
+  agentScopeRequestV1,
   disablePrincipalResponseV1,
   dmConversationV1,
   dmFileV1,
@@ -18,6 +20,7 @@ import {
   listRecoveryRequestsResponseV1,
   openDMRequestV1,
   openDMResponseV1,
+  permissionAuditPageV1,
   postDMMessageRequestV1,
   postDMMessageResponseV1,
   privateCallActionRequestV1,
@@ -34,6 +37,15 @@ import {
   revokeIssuedResponseV1,
   searchDMMessagesResponseV1,
   setDMStateRequestV1,
+  translateMessagesRequestV1,
+  translateMessagesResponseV1,
+  translationPreferencesV1,
+  translationSettingsV1,
+  claimMemberLinkRequestResponseV1,
+  createMemberLinkRequestRequestV1,
+  memberLinkRequestListV1,
+  memberLinkRequestV1,
+  permissionWhyResponseV1,
 } from '../schema/generated';
 import { reactionSummaryV1, reactionSummariesResponseV1, listReactorsResponseV1 } from '../schema/reaction';
 // The operation table: every request the client makes of conchd, keyed by a
@@ -102,7 +114,10 @@ import {
   inviteSettingsV1,
   inviteJoinersResponseV1,
   listInvitesResponseV2,
+  permissionsDryRunResponseV1,
   permissionsResponseV1,
+  principalBrakeDryRunResponseV1,
+  permissionsSetupRequestV1,
   previewResponseV1,
   putPermissionsRequestV1,
   invitePreviewRequestV1,
@@ -122,6 +137,7 @@ import {
   listMessageRevisionsResponseV1,
   listMessagesResponseV2,
   listNetsResponseV1,
+  listChannelNoticesResponseV1,
   listOwnCredentialsResponseV1,
   listAccountNoticesResponseV1,
   listOwnSignInLinksResponseV1,
@@ -129,6 +145,7 @@ import {
   listOwnPushRegistrationsResponseV1,
   notificationPreferencesV1,
   putNotificationPreferencesRequestV1,
+  listPendingNotificationsResponseV2,
   listBlocksResponseV1,
   channelNotificationsV1,
   listChannelNotificationsResponseV1,
@@ -173,6 +190,8 @@ import {
   setPasswordRequestV1,
   signInLinkPreviewRequestV1,
   signInLinkPreviewV1,
+  removeTOTPRequestV1,
+  removeTOTPResponseV1,
   totpEnrollmentV1,
   totpLoginRequestV1,
   voiceCameraV1,
@@ -265,6 +284,17 @@ const shareReply: Validator<never> = check((value: unknown, path?: string) => {
   return withQuality.length === 0 ? withQuality : fromServer(voiceShareV1)(value, path);
 });
 
+// orDryRun accepts a write's dry-run answer (?dry_run=1, Permissions V2 B7a,
+// #3250) or, failing that, its real answer, or for a write answered by its
+// status alone (real undefined) nothing else. The dry run is tried first: it
+// declares every key a real answer has and more, and a validator strips the
+// keys it does not declare from a value it passes (see shareReply).
+const orDryRun = <D, T>(dry: Validator<D>, real?: Validator<T>): Validator<never> =>
+  check((value: unknown, path?: string) => {
+    const asDry = fromServer(dry)(value, path);
+    return asDry.length === 0 || real === undefined ? asDry : fromServer(real)(value, path);
+  });
+
 const presenceReply: Validator<never> = check((value: unknown, path?: string) => {
   const asV3 = fromServer(voicePresenceV3)(value, path);
   return asV3.length === 0 ? asV3 : fromServer(voicePresenceV2)(value, path);
@@ -343,6 +373,7 @@ export const operations = {
   // The authenticator's seed and its otpauth URI: a second factor in the clear.
   totpEnroll: op('POST', '/v1/totp/enroll', 'bearer', { response: reply(totpEnrollmentV1), renderer: false, credentials: ['secret', 'uri'] }),
   totpConfirm: op('POST', '/v1/totp/confirm', 'bearer', { request: check(confirmTOTPRequestV1), secret: true }),
+  totpRemove: op('POST', '/v1/totp/remove', 'bearer', { request: check(removeTOTPRequestV1), response: reply(removeTOTPResponseV1), secret: true }),
 
   // Devices.
   createSignInLink: op('POST', '/v1/sign-in-links/mine', 'bearer', {
@@ -393,10 +424,28 @@ export const operations = {
   memberLinkJoiners: op('GET', '/v2/invites/{id}/joiners', 'bearer', { response: reply(inviteJoinersResponseV1) }),
   // A member link's code is in the answer of its creation, as an invite's was.
   createMemberLink: op('POST', '/v2/invites', 'bearer', { request: check(createInviteRequestV2), response: reply(createInviteResponseV2), renderer: false, credentials: ['code'] }),
+  // Asking for a member link (Permissions V2 B2b): a member who may not make
+  // one asks, a holder of manage_members approves in the server's link-request
+  // channel, and the requester claims the link once. The claim's code is shown
+  // to the requester alone, as createMemberLink's is to its maker; it is left
+  // renderer: true because the desktop main has no bridge function for it yet
+  // (see claimMemberLink in api.ts).
+  createLinkRequest: op('POST', '/v2/invites/requests', 'bearer', { request: check(createMemberLinkRequestRequestV1), response: reply(memberLinkRequestV1) }),
+  listLinkRequests: op('GET', '/v2/invites/requests', 'bearer', { response: reply(memberLinkRequestListV1) }),
+  claimLinkRequest: op('POST', '/v2/invites/requests/{id}/claim', 'bearer', { response: reply(claimMemberLinkRequestResponseV1) }),
   previewMemberLink: op('POST', '/v2/invites/preview', 'none', { request: check(invitePreviewRequestV1), response: reply(invitePreviewV2) }),
   disableJoiners: op('POST', '/v1/invites/{id}/disable-joiners', 'bearer', { request: check(disableJoinersRequestV1), response: reply(disableJoinersResponseV1) }),
   getPermissions: op('GET', '/v1/permissions', 'bearer', { response: reply(permissionsResponseV1) }),
-  putPermissions: op('PUT', '/v1/permissions', 'bearer', { request: check(putPermissionsRequestV1), response: reply(permissionsResponseV1) }),
+  putPermissions: op('PUT', '/v1/permissions', 'bearer', { request: check(putPermissionsRequestV1), response: orDryRun(permissionsDryRunResponseV1, permissionsResponseV1) }),
+  // The permission audit view (Permissions V2 B7a-4, #3253): one page of
+  // the trail and the activity counts.
+  permissionAudit: op('GET', '/v1/audit/permissions', 'bearer', { response: reply(permissionAuditPageV1) }),
+  // The owner's one setup choice (Permissions V2 B1): owner only, once.
+  putPermissionsSetup: op('PUT', '/v1/permissions/setup', 'bearer', { request: check(permissionsSetupRequestV1), response: reply(permissionsResponseV1) }),
+  // Who can, and why (Permissions V2 B7a, issue #3251): yes or no for one
+  // action, with the chain of rules behind it. Every answer is audited, so it
+  // is asked only when a person asks, never on render.
+  permissionWhy: op('GET', '/v1/permissions/why', 'bearer', { response: reply(permissionWhyResponseV1) }),
   closeInvite: op('DELETE', '/v1/invites/{id}', 'bearer'),
   previewInvite: op('POST', '/v1/invites/preview', 'none', { request: check(invitePreviewRequestV1), response: reply(invitePreviewV1) }),
   redeemInvite: op('POST', '/v2/invites/redeem', 'none', { request: check(redeemInviteRequestV2), response: reply(redeemInviteResponseV1), renderer: false, credentials: token }),
@@ -412,9 +461,9 @@ export const operations = {
   // #1020). The answers that hold a link's code or a token are kept out of the
   // desktop renderer's hands, as every credential is.
   setRole: op('PUT', '/v1/principals/{id}/role', 'bearer', { request: check(roleChangeRequestV1), response: reply(roleChangeResponseV1) }),
-  setVoicePermission: op('PUT', '/v1/principals/{id}/voice-permission', 'bearer', { request: check(voicePermissionRequestV1), response: reply(voicePermissionResponseV1) }),
+  setVoicePermission: op('PUT', '/v1/principals/{id}/voice-permission', 'bearer', { request: check(voicePermissionRequestV1), response: orDryRun(principalBrakeDryRunResponseV1, voicePermissionResponseV1) }),
   setDmPermission: op('PUT', '/v1/principals/{id}/dm-permission', 'bearer', { request: check(dmPermissionRequestV1), response: reply(dmPermissionResponseV1) }),
-  setInvitePermission: op('PUT', '/v1/principals/{id}/invite-permission', 'bearer', { request: check(invitePermissionRequestV1) }),
+  setInvitePermission: op('PUT', '/v1/principals/{id}/invite-permission', 'bearer', { request: check(invitePermissionRequestV1), response: orDryRun(principalBrakeDryRunResponseV1) }),
   hidePrincipal: op('POST', '/v1/principals/{id}/hide', 'bearer', { response: reply(hidePrincipalResponseV1) }),
   // 200 with what the person issued to others (issue #1464), or 204 from an older server.
   disablePrincipal: op('POST', '/v1/principals/{id}/disable', 'bearer', { response: reply(disablePrincipalResponseV1) }),
@@ -426,6 +475,12 @@ export const operations = {
   createPrincipal: op('POST', '/v0/principals', 'bearer', { request: check(createPrincipalRequest), response: reply(createPrincipalResponse) }),
   getManifest: op('GET', '/v1/principals/{id}/manifest', 'bearer', { response: reply(getAgentManifestResponseV1) }),
   putManifest: op('PUT', '/v1/principals/{id}/manifest', 'bearer', { request: check(putAgentManifestRequestV1) }),
+  // Agent scope re-approval (Permissions V2 B5g, issue #3151): the held
+  // widenings, the caller's own or every one for a holder of manage_members,
+  // and the apply of an approved one (recent auth for an operator). Read by
+  // the console's Requests section (issue #3256).
+  listAgentScopeRequests: op('GET', '/v1/agents/scope-requests', 'bearer', { response: reply(agentScopeRequestListV1) }),
+  applyAgentScopeRequest: op('POST', '/v1/agents/scope-requests/{id}/apply', 'bearer', { response: reply(agentScopeRequestV1) }),
   // A decision on an approval, cast from an admin-action card.
   listApprovals: op('GET', '/v1/approvals', 'bearer', { response: reply(listApprovalsResponseV1) }),
   // One approval in any state, with the server's resolution once it is
@@ -470,6 +525,9 @@ export const operations = {
   removeMessage: op('DELETE', '/v2/channels/{channel}/messages/{id}', 'bearer'),
   removeMember: op('DELETE', '/v1/channels/{channel}/members/{principal}', 'bearer'),
   listNets: op('GET', '/v1/channels/{channel}/nets', 'bearer', { response: reply(listNetsResponseV1) }),
+  // The channel's notices (issue #3189): server-written timeline lines such
+  // as a bot joining, oldest first, paged by after/next_after. Members only.
+  listChannelNotices: op('GET', '/v1/channels/{channel}/notices', 'bearer', { response: reply(listChannelNoticesResponseV1) }),
 
   // Messages and files.
   listMessages: op('GET', '/v2/channels/{channel}/messages', 'bearer', { response: reply(listMessagesResponseV2) }),
@@ -491,6 +549,8 @@ export const operations = {
   endPushRegistration: op('DELETE', '/v1/push/registrations/{id}', 'bearer'),
   getNotificationPreferences: op('GET', '/v1/notifications/preferences', 'bearer', { response: reply(notificationPreferencesV1) }),
   putNotificationPreferences: op('PUT', '/v1/notifications/preferences', 'bearer', { request: check(putNotificationPreferencesRequestV1), response: reply(notificationPreferencesV1) }),
+  // The pending feed (issue #2240): the client reads its missed calls.
+  listPendingNotificationsV2: op('GET', '/v2/notifications/pending', 'bearer', { response: reply(listPendingNotificationsResponseV2) }),
   // Direct-message contact preferences belong to the signed-in person.
   getDmPreferences: op('GET', '/v1/dms/preferences', 'bearer', { response: reply(dmPreferencesV1) }),
   putDmPreferences: op('PUT', '/v1/dms/preferences', 'bearer', { request: check(dmPreferencesV1), response: reply(dmPreferencesV1) }),
@@ -536,6 +596,14 @@ export const operations = {
   uploadDmFile: op('POST', '/v1/dms/{conversation}/files', 'bearer', { response: reply(dmFileV1) }),
   dmFileMeta: op('GET', '/v1/dms/{conversation}/files/{file}', 'bearer', { response: reply(dmFileV1) }),
   dmFileBytes: op('GET', '/v1/dms/{conversation}/files/{file}/content', 'bearer'),
+
+  // Chat translation (issue #2837, docs/design/chat-translation.md §4.5,
+  // ADR-021): optional. With no provider every one of these answers 404
+  // translation_unavailable, and the client draws nothing.
+  translationSettings: op('GET', '/v1/translation/settings', 'bearer', { response: reply(translationSettingsV1) }),
+  translationPreferences: op('GET', '/v1/translation/preferences', 'bearer', { response: reply(translationPreferencesV1) }),
+  putTranslationPreferences: op('PUT', '/v1/translation/preferences', 'bearer', { request: check(translationPreferencesV1), response: reply(translationPreferencesV1) }),
+  translateChannelMessages: op('POST', '/v2/channels/{channel}/translations', 'bearer', { request: check(translateMessagesRequestV1), response: reply(translateMessagesResponseV1) }),
 
   invitePrivateCall: op('POST', '/v1/dms/{conversation}/calls', 'bearer', { request: check(invitePrivateCallRequestV1), response: reply(privateCallResponseV1) }),
   listPrivateCalls: op('GET', '/v1/dms/{conversation}/calls', 'bearer', { response: reply(listPrivateCallsResponseV1) }),

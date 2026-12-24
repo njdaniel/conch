@@ -1,0 +1,47 @@
+{
+  "name": "chromium-virtual-security-key-up-eddsa-direct",
+  "recorded": "2026-12-18",
+  "recorded_by": "agent fable-opus-3082, spikes/passkeys/record-virtual.cjs",
+  "browser": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/149.0.7827.55 Safari/537.36",
+  "authenticator": "Chromium virtual authenticator: CTAP 2.0, USB transport, no user verification (a security key without a PIN)",
+  "rp_id": "localhost",
+  "origin": "http://localhost:36633",
+  "algorithms": [
+    -8
+  ],
+  "user_verification": "discouraged",
+  "attestation_requested": "direct",
+  "user_handle": "8QSPgQnDJ1dO978NSKH__BK8X5xFyB_xYcnpnGK5rrg",
+  "registration": {
+    "challenge": "qrKqM-JkKSBxkHHjKMHu0hpWLROyYLv_3zSaWAeLs1c",
+    "raw_id": "Yi_BPYF-Gsd7HoK6ot25MnPpyGkWlYriyvb7yoRIjEE",
+    "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoicXJLcU0tSmtLU0J4a0hIaktNSHUwaHBXTFJPeVlMdl8zelNhV0FlTHMxYyIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6MzY2MzMiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+    "attestation_object": "o2NmbXRmcGFja2VkZ2F0dFN0bXSjY2FsZyZjc2lnWEcwRQIhAO9iffl2DXeBx9YuI8XrVdvgZX_ctOpUqhJoDnI0wfJPAiBqN_cxuqGU3c_DDD5AaXp1UCdl_7du6taV861oz5EglmN4NWOBWQHYMIIB1DCCAXqgAwIBAgIBATAKBggqhkjOPQQDAjBgMQswCQYDVQQGEwJVUzERMA8GA1UECgwIQ2hyb21pdW0xIjAgBgNVBAsMGUF1dGhlbnRpY2F0b3IgQXR0ZXN0YXRpb24xGjAYBgNVBAMMEUJhdGNoIENlcnRpZmljYXRlMB4XDTE3MDcxNDAyNDAwMFoXDTQ2MTIxMzAzNDgxNFowYDELMAkGA1UEBhMCVVMxETAPBgNVBAoMCENocm9taXVtMSIwIAYDVQQLDBlBdXRoZW50aWNhdG9yIEF0dGVzdGF0aW9uMRowGAYDVQQDDBFCYXRjaCBDZXJ0aWZpY2F0ZTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABI1hfmXJUI5kvMVnOsgqZ5naPBRGaCwljEY__99Y39L6Pmw3i1PXlcSk3_tBme3Xhi8jq68CA7S4kRugVpmU4QGjJTAjMAwGA1UdEwEB_wQCMAAwEwYLKwYBBAGC5RwCAQEEBAMCBSAwCgYIKoZIzj0EAwIDSAAwRQIgdSSt9g-i__Xi-J4q6za-OOxJdsA_wEl75JIBY4UacXQCIQDHlEyCm5QfR2gGjZjPA4Ef8GNTgHRg6HXwdGphmlPXPWhhdXRoRGF0YViBSZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2NBAAAAAQECAwQFBgcIAQIDBAUGBwgAIGIvwT2BfhrHex6CuqLduTJz6chpFpWK4sr2-8qESIxBpAEBAycgBiFYIOmkbknLLMp94zWK19HAllhBrt_0Kyjo-BDUTaLtZoMm",
+    "transports": [
+      "usb"
+    ],
+    "authenticator_attachment": "cross-platform"
+  },
+  "observed": {
+    "fmt": "packed",
+    "att_stmt_keys": [
+      "alg",
+      "sig",
+      "x5c"
+    ],
+    "alg": -8,
+    "registration_flags": "UP AT (0x41)",
+    "registration_sign_count": 1,
+    "aaguid": "AQIDBAUGBwgBAgMEBQYHCA",
+    "assertion_flags": "UP (0x01)",
+    "assertion_sign_count": 2
+  },
+  "assertion": {
+    "challenge": "1aeyiL1EYAy7dWe93svd3JPLf55TKQFJKPHyDa8Wg1Y",
+    "raw_id": "Yi_BPYF-Gsd7HoK6ot25MnPpyGkWlYriyvb7yoRIjEE",
+    "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiMWFleWlMMUVZQXk3ZFdlOTNzdmQzSlBMZjU1VEtRRkpLUEh5RGE4V2cxWSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6MzY2MzMiLCJjcm9zc09yaWdpbiI6ZmFsc2UsIm90aGVyX2tleXNfY2FuX2JlX2FkZGVkX2hlcmUiOiJkbyBub3QgY29tcGFyZSBjbGllbnREYXRhSlNPTiBhZ2FpbnN0IGEgdGVtcGxhdGUuIFNlZSBodHRwczovL2dvby5nbC95YWJQZXgifQ",
+    "authenticator_data": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MBAAAAAg",
+    "signature": "DWPuflEGDrvkpI-bJKQi80emRf6rpQl6GRb-6QupQG8EyTV1hq8EQyY9szRqdEHedsGbKJlHZS9LzyVGxljrAA",
+    "user_handle": ""
+  }
+}

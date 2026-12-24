@@ -63,13 +63,72 @@ your phone.
 With USB debugging on, `adb install -r conch-android-<tag>.apk` does the
 same from a computer.
 
+## Notifications (ntfy)
+
+Conch can alert you to mentions, whispers and direct messages while the app
+is closed. It does not use Google services: alerts arrive through
+[UnifiedPush](https://unifiedpush.org/), and **ntfy** is the app that
+delivers them. Without ntfy (or another UnifiedPush app) Conch still works,
+but only while it is open.
+
+Your server must have Web Push turned on. If it doesn't, the Notifications
+screen says that the server can't reach your phone while the app is closed.
+
+1. **Install ntfy** from [F-Droid](https://f-droid.org/packages/io.heckel.ntfy/)
+   or [Google Play](https://play.google.com/store/apps/details?id=io.heckel.ntfy).
+   Both builds work. The F-Droid one has no Google code at all.
+2. **Open ntfy once** and allow its notification. ntfy keeps a connection to
+   its server so it can deliver at once. That connection shows as a
+   persistent ntfy notification. If Android asks to let ntfy ignore battery
+   optimisation, allow it, or alerts may arrive late.
+3. ntfy uses `ntfy.sh` by default. To use your own ntfy server instead, set
+   it in ntfy's **Settings → Default server** before step 4. Conch accepts only
+   an `https://` push address.
+4. In Conch, sign in, open **Notifications** from the channel list, and tap
+   **Turn on notifications**. Android asks whether Conch may send
+   notifications. Allow it. If you have more than one UnifiedPush app,
+   Android asks which one to use. The screen says **Notifications are on**
+   when your server has the push address.
+
+What an alert shows: the channel (or "Direct message") and who it was from,
+for example **#ops: ann mentioned you**. Message text is shown only if you
+turned on previews on the server. What the lock screen shows depends on
+Android's setting for sensitive notifications (Settings → Notifications →
+on the lock screen): with sensitive content hidden it shows only "Conch: New
+activity"; otherwise it shows the same line as above. The push itself carries
+no message. On each push Conch asks your
+server what is new, with your own sign-in. Tapping an alert opens that
+channel after Conch checks with the server that you can still see it.
+
+While notifications are on, the phone keeps your sign-in, encrypted with a
+key held by Android's keystore, so it can check for new messages when woken.
+Conch keeps nothing in cloud backups or device-to-device transfers, and the
+key cannot leave the phone. Only a member's sign-in is kept: an operator's
+approvals go through ntfy, not this app. **Sign out**, or **Turn off
+notifications**, deletes it and tells your server to stop sending pushes to
+this phone.
+
+If something is wrong:
+
+- **"Notifications need ntfy…"**: no UnifiedPush app is installed. Do steps
+  1 and 2.
+- **"Notifications are off for this app in Settings"**: allow notifications
+  for Conch Spike in **Settings → Apps → Conch Spike → Notifications**, then
+  turn them on again in Conch.
+- **"ntfy stopped delivering to Conch"**: ntfy was removed or its
+  subscription deleted. Turn notifications on again.
+- **Alerts arrive late or only when you open ntfy**: exempt ntfy from battery
+  optimisation (step 2). After **Force stop** on Conch, nothing arrives until
+  you open Conch again. This is how Android works.
+
 ## Update
 
 Install the newer signed APK over the installed app. The release APKs
 share the application ID `com.gankbears.conch` and signing key. The newer
 version code lets Android update the app in place. Sign in again after the
-update because the preview keeps sign-ins in memory. **Settings → Apps →
-Conch Spike** shows the installed release tag. Android refuses downgrades.
+update unless notifications are on: otherwise the preview keeps sign-ins in
+memory. **Settings → Apps → Conch Spike** shows the installed release tag.
+Android refuses downgrades.
 
 ## Uninstall
 

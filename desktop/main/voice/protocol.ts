@@ -162,19 +162,20 @@ export const OWNER_VERSIONS_SHARE_AUDIO: readonly Version[] = [SCHEMA_V5, SCHEMA
 export const MAX_APPLICATION_NAME_BYTES = 128;
 const VOICE_CONTROL_MAX_SHARE_AUDIO_SOURCES = 1024;
 
-// The scopes this owner writes on Linux (issue #2557, linux-share-audio.md
-// §19): one application's sound, matched by the helper to the picked window
-// or chosen by the person from the helper's list (v5 only), or everything but
-// the call, which only the person's explicit choice asks for.
+// The scopes this owner writes on Linux (issue #2557, #3184, linux-share-audio.md
+// §19, §19.13): everything but the call, the default of every share, or one
+// application's sound, the one the person chose from the helper's list or the
+// profile remembers (v5 only).
 export const LINUX_SHARE_AUDIO_SCOPE = 'system_excluding_call' as const satisfies VoiceShareAudioScope;
 export const APPLICATION_SCOPE = 'application' as const satisfies VoiceShareAudioScope;
 
-// What the share's sound is to be: the picked window's application (the title
-// as the pick gave it, if it gave one: without one, or with no match, the
-// helper takes the one application playing, else captures nothing and lists
-// what plays), an application by its name from the helper's list, or
-// everything but the call. Main builds it; the page only ever names an app the
-// helper listed, or the whole computer.
+// What the share's sound is to be: everything but the call (the default,
+// #3184, §19.13), or an application by its name from the helper's list or the
+// key the profile remembers it by. The window kind (the picked window's
+// application, matched by the helper from the title as the pick gave it; with
+// none, or no match, the one application playing, else nothing) is #2557's
+// former default, which the desktop no longer builds. Main builds the target;
+// the page only ever names an app the helper listed, or all apps.
 export type ShareTarget =
   | { readonly kind: 'window'; readonly title?: string }
   | { readonly kind: 'app'; readonly name: string }

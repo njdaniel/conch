@@ -3,6 +3,7 @@ package schema
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -78,9 +79,19 @@ const (
 	// an explicitly kept desktop operator sign-in (ADR-012 amendment).
 	KeptOperatorSignInHardSeconds = 30 * 24 * 60 * 60
 	KeptOperatorSignInIdleSeconds = 14 * 24 * 60 * 60
+	// KeptAndroidSignInHardSeconds and KeptAndroidSignInIdleSeconds bound an
+	// explicitly kept operator sign-in on a trusted phone: shorter than the
+	// desktop's, since a phone is lost more easily (ADR-012 phone amendment,
+	// decision A).
+	KeptAndroidSignInHardSeconds = 14 * 24 * 60 * 60
+	KeptAndroidSignInIdleSeconds = 7 * 24 * 60 * 60
 	// SignInClientDesktop is the desktop client's declaration. The client
 	// checks its OS vault before requesting keeping.
 	SignInClientDesktop = "desktop"
+	// SignInClientAndroid is the Android app's declaration. The app checks
+	// for a hardware-backed Keystore key and a secure screen lock before
+	// requesting keeping (ADR-012 phone amendment, items 4 and 5).
+	SignInClientAndroid = "android"
 	// RecentAuthLifetimeSeconds is how long a proof of the password (and,
 	// for an operator, the TOTP code) stands: ten minutes. It is bound to
 	// the credential that proved it, and any credential or authentication
@@ -211,12 +222,22 @@ const (
 	// LoginNextTOTP: the password was right and the account is an
 	// operator's; the response carries a challenge for POST /v1/login/totp.
 	LoginNextTOTP LoginNext = "totp"
+	// LoginNextSecondFactor: the password was right, the account is an
+	// enrolled operator's with a usable passkey, and the request listed
+	// "passkey" in second_factors (ADR-025 decision 9). The response
+	// carries the challenge, the factors the account has usable, and the
+	// request options of a passkey ceremony bound to the pending login.
+	// The client completes it with POST /v1/login/passkey or, when factors
+	// lists "totp", with a code at POST /v1/login/totp. Sent to no client
+	// that did not list "passkey"; an account with no usable passkey is
+	// answered LoginNextTOTP as before, whatever the list.
+	LoginNextSecondFactor LoginNext = "second_factor"
 )
 
 // Valid reports whether n is a recognized next step.
 func (n LoginNext) Valid() bool {
 	switch n {
-	case LoginNextSignedIn, LoginNextTOTP:
+	case LoginNextSignedIn, LoginNextTOTP, LoginNextSecondFactor:
 		return true
 	default:
 		return false
@@ -324,10 +345,19 @@ func validateLoginName(name string) error {
 type LoginRequestV1 struct {
 	Name     string `json:"name"`
 	Password string `json:"password"`
-	// Keep and DeviceName apply only to an operator's desktop sign-in.
+	// Keep and DeviceName apply only to an operator's sign-in from a client
+	// KeptSignInLifetimes accepts: the desktop app or the Android app.
 	Client     string `json:"client,omitempty"`
 	Keep       bool   `json:"keep,omitempty"`
 	DeviceName string `json:"device_name,omitempty"`
+	// SecondFactors lists the second factors this client can complete
+	// (ADR-025 decision 9): ["totp","passkey"] from a client with
+	// passkeys. A client that omits it (every client before passkeys) gets
+	// today's answers: never LoginNextSecondFactor, and
+	// ErrorCodeSecondFactorUnsupported for an operator whose only usable
+	// factor is a passkey. A value the server does not know is passed
+	// over.
+	SecondFactors []SecondFactor `json:"second_factors,omitempty"`
 }
 
 // Validate reports whether the name and password have the shapes of a name
@@ -339,6 +369,9 @@ func (r LoginRequestV1) Validate() error {
 	if err := validatePasswordBounds("password", r.Password); err != nil {
 		return err
 	}
+	if err := validateSecondFactors(r.SecondFactors); err != nil {
+		return err
+	}
 	return validateKeepDeviceName(r.Client, r.Keep, r.DeviceName)
 }
 
@@ -347,20 +380,30 @@ func (r LoginRequestV1) Validate() error {
 // principal, the new credential and its plaintext token, shown only here;
 // a member's credential lives as an invite credential does, an operator's
 // for OperatorSessionAbsoluteSeconds with OperatorSessionIdleSeconds idle.
-// A kept desktop operator sign-in has its own bounds and metadata (ADR-012).
+// A kept operator sign-in, from the desktop or the Android app, has its own
+// bounds (KeptSignInLifetimes) and metadata (ADR-012).
 // With LoginNextTOTP it carries a challenge, which is the one thing a
 // correct operator password yields: no credential, no principal. The
 // challenge is bound to the account, the client address it was issued to
 // and ChallengeExpiresAt, and is spent by its first completion or its
 // MaxTOTPAttemptsPerChallenge wrong code. The TOTP completion route always
 // answers LoginNextSignedIn.
+// With LoginNextSecondFactor it carries the challenge as LoginNextTOTP
+// does, Factors, the second factors the account has usable (always
+// "passkey", and "totp" when a TOTP is confirmed), and PasskeyOptions, the
+// request options of a ceremony the server bound to the pending login,
+// whose allowCredentials are that operator's usable passkeys. The passkey
+// completion route, POST /v1/login/passkey, always answers
+// LoginNextSignedIn.
 type LoginResponseV1 struct {
-	Next               LoginNext     `json:"next"`
-	Principal          *PrincipalV0  `json:"principal,omitempty"`
-	Credential         *CredentialV1 `json:"credential,omitempty"`
-	Token              string        `json:"token,omitempty"`
-	Challenge          string        `json:"challenge,omitempty"`
-	ChallengeExpiresAt *Timestamp    `json:"challenge_expires_at,omitempty"`
+	Next               LoginNext                `json:"next"`
+	Principal          *PrincipalV0             `json:"principal,omitempty"`
+	Credential         *CredentialV1            `json:"credential,omitempty"`
+	Token              string                   `json:"token,omitempty"`
+	Challenge          string                   `json:"challenge,omitempty"`
+	ChallengeExpiresAt *Timestamp               `json:"challenge_expires_at,omitempty"`
+	Factors            []SecondFactor           `json:"factors,omitempty"`
+	PasskeyOptions     *PasskeyRequestOptionsV1 `json:"passkey_options,omitempty"`
 }
 
 // Validate reports whether the response has exactly the fields of its Next.
@@ -373,6 +416,9 @@ func (r LoginResponseV1) Validate() error {
 		if r.Challenge != "" || r.ChallengeExpiresAt != nil {
 			return errors.New("schema: a signed_in login response carries no challenge")
 		}
+		if r.Factors != nil || r.PasskeyOptions != nil {
+			return errors.New("schema: a signed_in login response carries no factors or passkey options")
+		}
 	case LoginNextTOTP:
 		if r.Challenge == "" || r.ChallengeExpiresAt == nil {
 			return errors.New("schema: a totp login response carries challenge and challenge_expires_at")
@@ -382,6 +428,36 @@ func (r LoginResponseV1) Validate() error {
 		}
 		if r.Principal != nil || r.Credential != nil || r.Token != "" {
 			return errors.New("schema: a totp login response carries no principal, credential or token")
+		}
+		if r.Factors != nil || r.PasskeyOptions != nil {
+			return errors.New("schema: a totp login response carries no factors or passkey options")
+		}
+	case LoginNextSecondFactor:
+		if r.Challenge == "" || r.ChallengeExpiresAt == nil {
+			return errors.New("schema: a second_factor login response carries challenge and challenge_expires_at")
+		}
+		if err := ValidatePendingLoginChallenge(r.Challenge); err != nil {
+			return err
+		}
+		if r.Principal != nil || r.Credential != nil || r.Token != "" {
+			return errors.New("schema: a second_factor login response carries no principal, credential or token")
+		}
+		for i, f := range r.Factors {
+			if !f.Valid() {
+				return fmt.Errorf("schema: factors must be of: %s", strings.Join(Vocabularies["SecondFactor"], ", "))
+			}
+			if slices.Contains(r.Factors[:i], f) {
+				return errors.New("schema: factors lists a factor twice")
+			}
+		}
+		if !slices.Contains(r.Factors, SecondFactorPasskey) || r.PasskeyOptions == nil {
+			return errors.New("schema: a second_factor login response lists passkey in factors and carries passkey_options")
+		}
+		if err := r.PasskeyOptions.Validate(); err != nil {
+			return err
+		}
+		if len(r.PasskeyOptions.AllowCredentials) == 0 {
+			return errors.New("schema: a second factor's passkey options name the operator's passkeys in allowCredentials")
 		}
 	default:
 		return fmt.Errorf("schema: login next must be one of: %s", strings.Join(Vocabularies["LoginNext"], ", "))
@@ -394,7 +470,8 @@ func (r LoginResponseV1) Validate() error {
 type TOTPLoginRequestV1 struct {
 	Challenge string `json:"challenge"`
 	Code      string `json:"code"`
-	// The desktop can request keeping here or in the password step.
+	// The desktop or Android app can request keeping here or in the
+	// password step.
 	Client     string `json:"client,omitempty"`
 	Keep       bool   `json:"keep,omitempty"`
 	DeviceName string `json:"device_name,omitempty"`
@@ -412,10 +489,26 @@ func (r TOTPLoginRequestV1) Validate() error {
 }
 
 func validateKeepDeviceName(client string, keep bool, name string) error {
-	if client == SignInClientDesktop && keep && name != "" {
+	if _, _, ok := KeptSignInLifetimes(client); ok && keep && name != "" {
 		return ValidateDisplayName("device name", name, MaxCredentialLabelLength)
 	}
 	return nil
+}
+
+// KeptSignInLifetimes reports the hard and idle bounds, in seconds, of a kept
+// operator sign-in made by client, and whether client may keep one at all:
+// SignInClientDesktop (30 days hard, 14 idle) and SignInClientAndroid (14
+// hard, 7 idle). Any other declaration, the browser's included, cannot keep a
+// sign-in; a server that predates a client's value treats it the same way and
+// answers an ordinary operator session with kept false.
+func KeptSignInLifetimes(client string) (hardSeconds, idleSeconds int64, ok bool) {
+	switch client {
+	case SignInClientDesktop:
+		return KeptOperatorSignInHardSeconds, KeptOperatorSignInIdleSeconds, true
+	case SignInClientAndroid:
+		return KeptAndroidSignInHardSeconds, KeptAndroidSignInIdleSeconds, true
+	}
+	return 0, 0, false
 }
 
 // SetPasswordRequestV1 is the body of POST /v1/password/mine: the caller's
@@ -454,10 +547,18 @@ func (r SetPasswordRequestV1) Validate() error {
 // well. On success every other credential of the principal, every open
 // link for it and every pending login are revoked, and the credential the
 // request came with is rotated: the response carries the new token.
+//
+// KeepPasskeys names the caller's passkeys the change keeps (design §7.1).
+// Every other passkey it applies to is removed, every time, with the
+// passkeys registered under it: for a member, every passkey; for an
+// operator, every passkey registered with two_factor. Omitting it (an old
+// client, or the CLI without --keep-passkey) removes them all. An id that
+// is not the caller's is passed over without saying whether it exists.
 type ChangePasswordRequestV1 struct {
-	Current  string `json:"current"`
-	Password string `json:"password"`
-	Code     string `json:"code,omitempty"`
+	Current      string  `json:"current"`
+	Password     string  `json:"password"`
+	Code         string  `json:"code,omitempty"`
+	KeepPasskeys []int64 `json:"keep_passkeys,omitempty"`
 }
 
 // Validate reports whether the current password has a password's bounds,
@@ -472,6 +573,9 @@ func (r ChangePasswordRequestV1) Validate() error {
 	}
 	if r.Password == r.Current {
 		return errors.New("schema: the new password must differ from the current one")
+	}
+	if err := validatePasskeyIDs("keep_passkeys", r.KeepPasskeys); err != nil {
+		return err
 	}
 	if r.Code != "" {
 		return ValidateTOTPCode(r.Code)
@@ -505,32 +609,64 @@ func (r ResetPasswordRequestV1) Validate() error {
 // request's own session survives, rotated: a change, and an enrolment on
 // an ordinary session. They are absent after a reset, which issues no
 // credential, and after an operator's setup, whose setup-scoped credential
-// stays as it is until setup is complete.
+// stays as it is until setup is complete. PasskeysRemoved says which
+// passkeys a change or a reset removed (design §7.1); a server that
+// predates passkeys omits it.
 type PasswordUpdatedResponseV1 struct {
-	Credential *CredentialV1 `json:"credential,omitempty"`
-	Token      string        `json:"token,omitempty"`
-	Revoked    int           `json:"revoked"`
+	Credential      *CredentialV1      `json:"credential,omitempty"`
+	Token           string             `json:"token,omitempty"`
+	Revoked         int                `json:"revoked"`
+	PasskeysRemoved *PasskeysRemovedV1 `json:"passkeys_removed,omitempty"`
 }
 
 // ReauthRequestV1 is the body of POST /v1/reauth: the caller proves their
 // password again, and an operator a current TOTP code too, before a
 // sensitive action (design §5.3, §6.2). A wrong pair is an account failure
 // in the name's window, like a wrong sign-in (review F2).
+//
+// With passkeys (ADR-025, design §3.3) the proof may instead be an
+// assertion by one of the bearer's own passkeys, in Passkey, from the
+// ceremony named in Ceremony: alone when it is user-verifying, or beside
+// the password in place of the code. A passkey and a code are never sent
+// together. Password may be absent only when Passkey is given; the server
+// reads UV from the signed flags and refuses a passkey alone without it.
+// Every request valid before passkeys carries a password, so its wire form
+// is unchanged by Password's omitempty.
 type ReauthRequestV1 struct {
-	Password string `json:"password"`
-	Code     string `json:"code,omitempty"`
+	Password string              `json:"password,omitempty"`
+	Code     string              `json:"code,omitempty"`
+	Ceremony string              `json:"ceremony,omitempty"`
+	Passkey  *PasskeyAssertionV1 `json:"passkey,omitempty"`
 }
 
-// Validate reports whether the password has a password's bounds and the
-// code, when given, a TOTP code's shape.
+// Validate reports whether the password, when needed or given, has a
+// password's bounds, the code, when given, a TOTP code's shape, and the
+// ceremony and passkey, given together or not at all, theirs.
 func (r ReauthRequestV1) Validate() error {
-	if err := validatePasswordBounds("password", r.Password); err != nil {
-		return err
+	if r.Passkey == nil {
+		if r.Ceremony != "" {
+			return errors.New("schema: a re-authentication names a ceremony only with a passkey")
+		}
+		if err := validatePasswordBounds("password", r.Password); err != nil {
+			return err
+		}
+		if r.Code != "" {
+			return ValidateTOTPCode(r.Code)
+		}
+		return nil
 	}
 	if r.Code != "" {
-		return ValidateTOTPCode(r.Code)
+		return errors.New("schema: a re-authentication carries a passkey or a code, not both")
 	}
-	return nil
+	if r.Password != "" {
+		if err := validatePasswordBounds("password", r.Password); err != nil {
+			return err
+		}
+	}
+	if err := ValidatePasskeyCeremony(r.Ceremony); err != nil {
+		return err
+	}
+	return r.Passkey.Validate()
 }
 
 // ReauthResponseV1 is the response to a successful re-authentication: the
@@ -553,16 +689,26 @@ type ReauthResponseV1 struct {
 // has them; RecentAuthUntil the standing re-authentication proof, when one
 // stands. Absent from a server that predates passwords, and from a server
 // running with authentication off.
+//
+// Passkeys is how many usable passkeys the principal has (design §3.2),
+// and Factors the factors the credential was minted with (design §9.3:
+// ["password"], ["password","totp"], ["password","passkey"], or
+// ["passkey"] for a user-verifying passkey alone). Both are omitted when
+// zero or unknown, and by a server that predates passkeys. TOTPEnrolled
+// keeps its meaning.
 type AuthStateV1 struct {
 	Scope        CredentialScope `json:"scope"`
 	PasswordSet  bool            `json:"password_set"`
 	TOTPEnrolled bool            `json:"totp_enrolled,omitempty"`
-	// Kept identifies the credential class when a desktop restores a sign-in.
-	Kept            bool       `json:"kept,omitempty"`
-	SetupComplete   bool       `json:"setup_complete"`
-	ExpiresAt       *Timestamp `json:"expires_at,omitempty"`
-	IdleExpiresAt   *Timestamp `json:"idle_expires_at,omitempty"`
-	RecentAuthUntil *Timestamp `json:"recent_auth_until,omitempty"`
+	// Kept identifies the credential class when the desktop or the Android
+	// app restores a sign-in.
+	Kept            bool         `json:"kept,omitempty"`
+	SetupComplete   bool         `json:"setup_complete"`
+	ExpiresAt       *Timestamp   `json:"expires_at,omitempty"`
+	IdleExpiresAt   *Timestamp   `json:"idle_expires_at,omitempty"`
+	RecentAuthUntil *Timestamp   `json:"recent_auth_until,omitempty"`
+	Passkeys        int          `json:"passkeys,omitempty"`
+	Factors         []AuthFactor `json:"factors,omitempty"`
 }
 
 // Validate reports whether the scope is known and the idle bound, when
@@ -573,6 +719,17 @@ func (a AuthStateV1) Validate() error {
 	}
 	if a.ExpiresAt != nil && a.IdleExpiresAt != nil && a.IdleExpiresAt.Time().After(a.ExpiresAt.Time()) {
 		return errors.New("schema: auth idle_expires_at must not be after expires_at")
+	}
+	if a.Passkeys < 0 {
+		return errors.New("schema: auth passkeys must not be negative")
+	}
+	for i, f := range a.Factors {
+		if !f.Valid() {
+			return fmt.Errorf("schema: auth factors must be of: %s", strings.Join(Vocabularies["AuthFactor"], ", "))
+		}
+		if slices.Contains(a.Factors[:i], f) {
+			return errors.New("schema: auth factors lists a factor twice")
+		}
 	}
 	return nil
 }
@@ -598,12 +755,53 @@ type TOTPEnrollmentV1 struct {
 // ConfirmTOTPRequestV1 is the body of POST /v1/totp/confirm: a code from the
 // authenticator, which proves the secret was entered. Success answers 204
 // and completes the operator's setup.
+//
+// Password is the operator's current password. A setup credential sends
+// none. A full sign-in session, which may enrol where the host does not
+// require an authenticator (ADR-012 amendment "Operators sign in like
+// members", item 3; issue #3093), must send it. Additive, omitted when
+// empty.
 type ConfirmTOTPRequestV1 struct {
-	Code string `json:"code"`
+	Code     string `json:"code"`
+	Password string `json:"password,omitempty"`
 }
 
-// Validate reports whether the code has a TOTP code's shape.
-func (r ConfirmTOTPRequestV1) Validate() error { return ValidateTOTPCode(r.Code) }
+// Validate reports whether the code has a TOTP code's shape and a password,
+// when given, is within a password's bounds. It never echoes either.
+func (r ConfirmTOTPRequestV1) Validate() error {
+	if r.Password != "" {
+		if err := validatePasswordBounds("password", r.Password); err != nil {
+			return err
+		}
+	}
+	return ValidateTOTPCode(r.Code)
+}
+
+// RemoveTOTPRequestV1 is the body of POST /v1/totp/remove (ADR-012
+// amendment "Two-factor is each operator's choice", item 4): an operator
+// turns their own authenticator off with their current password and a
+// current code from it. The server refuses it where the host requires an
+// authenticator. Additive.
+type RemoveTOTPRequestV1 struct {
+	Password string `json:"password"`
+	Code     string `json:"code"`
+}
+
+// Validate reports whether the password is within a password's bounds and
+// the code has a TOTP code's shape. It never echoes either.
+func (r RemoveTOTPRequestV1) Validate() error {
+	if err := validatePasswordBounds("password", r.Password); err != nil {
+		return err
+	}
+	return ValidateTOTPCode(r.Code)
+}
+
+// RemoveTOTPResponseV1 answers a removal: Revoked is how many of the
+// operator's other sign-ins it ended. The sign-in that made the change stays
+// signed in. Additive.
+type RemoveTOTPResponseV1 struct {
+	Revoked int `json:"revoked"`
+}
 
 // RedeemSetupTokenRequestV1 is the body of POST /v1/setup/redeem, open to
 // anyone who holds a setup token a host command made.

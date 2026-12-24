@@ -9,6 +9,8 @@ import (
 	"net/netip"
 	"sync"
 	"time"
+
+	"github.com/njdaniel/conch/internal/server/store"
 )
 
 // Rate limits of the invite routes (issue #437, ADR-008 §4).
@@ -67,7 +69,7 @@ const (
 	defaultAddressWindow      = 10 * time.Minute
 	defaultRedeemGlobal       = 20
 	defaultRedeemGlobalWindow = time.Minute
-	defaultCreatePerPrincipal = 20
+	defaultCreatePerPrincipal = store.DefaultMemberLinksPerHour // the ceiling of member_links_per_hour (limits.go)
 	defaultCreateWindow       = time.Hour
 
 	// maxInviteLimitKeys bounds how many addresses (or principals) one limit
@@ -224,7 +226,10 @@ type inviteLimiter struct {
 	mu                       sync.Mutex
 	limits                   inviteLimits
 	preview, redeem, creates bucketSet
-	global                   tokenBucket
+	// links is member links per hour, by principal, beside the shared
+	// creates (takeMemberLink).
+	links  bucketSet
+	global tokenBucket
 	// audits thins invite_rate_limited and invite_redeem_refused rows, by the
 	// rule of denialCoalescer. Anonymous refusals are counted under principal
 	// 0, which no principal has; the kinds are a fixed handful of strings, so
@@ -261,7 +266,21 @@ func (l *inviteLimiter) refundGlobal(now time.Time) {
 	l.global.refund(l.limits.redeemGlobal, now)
 }
 
-// takeCreate spends one invite creation of principalID.
+// memberLinksLimitName is what the audit detail calls member links per hour
+// when it, and not the shared create limit, is the one reached.
+const memberLinksLimitName = "member_links_per_hour"
+
+// memberLinkLimit is member links per hour as a bucket policy: perHour, the
+// effective value (Server.memberLinksPerHour), which an owner may have
+// lowered below the configured create burst, over the create window.
+func (l *inviteLimiter) memberLinkLimit(perHour int) inviteLimit {
+	return inviteLimit{name: memberLinksLimitName, burst: perHour, window: l.limits.createPerPrincipal.window}
+}
+
+// takeCreate spends one creation of principalID under the configured burst:
+// sign-in links, recovery and link requests, conversion permits. Member links
+// spend from the same bucket too (takeMemberLink), so every creation counts
+// toward it.
 func (l *inviteLimiter) takeCreate(principalID int64, now time.Time) (inviteLimit, bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -272,19 +291,58 @@ func (l *inviteLimiter) takeCreate(principalID int64, now time.Time) (inviteLimi
 	return limit, ok, retry
 }
 
-// refundCreate gives back one invite creation of principalID: a request the
-// store refused for want of a recent proof (issue #2830), so the retry after
-// re-authenticating is the one that counts.
-func (l *inviteLimiter) refundCreate(principalID int64, now time.Time) {
+// takeMemberLink spends one member link of principalID: one token of the
+// shared create bucket (takeCreate's, at the configured burst) and one of the
+// principal's member-link bucket, at perHour, the effective member links per
+// hour. Both or neither: a refusal by either leaves the other as it was.
+//
+// The member-link bucket is its own (issue #3156, S1), so an owner's lowered
+// limit holds however many sign-in links and other creations refill or spend
+// the shared one; and the shared bucket keeps the configured burst, so a
+// limit of 0 never touches its overflow bucket, which other principals may
+// share. A perHour of 0 refuses every member link without making a bucket.
+func (l *inviteLimiter) takeMemberLink(principalID int64, perHour int, now time.Time) (inviteLimit, bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	limit := l.limits.createPerPrincipal
-	l.creates.bucket(limit, fmt.Sprint(principalID), inviteOverflowKey, now).refund(limit, now)
+	shared := l.limits.createPerPrincipal
+	sharedBucket := l.creates.bucket(shared, fmt.Sprint(principalID), inviteOverflowKey, now)
+	if ok, retry := sharedBucket.take(shared, now); !ok {
+		return shared, false, retry
+	}
+	links := l.memberLinkLimit(perHour)
+	if perHour <= 0 {
+		sharedBucket.refund(shared, now)
+		return links, false, max(links.window.Truncate(time.Second), time.Second)
+	}
+	if ok, retry := l.links.bucket(links, fmt.Sprint(principalID), inviteOverflowKey, now).take(links, now); !ok {
+		sharedBucket.refund(shared, now)
+		return links, false, retry
+	}
+	return links, true, 0
 }
 
-// setInviteLimits replaces the limits and forgets every bucket. For tests,
-// before the server serves.
-func (s *Server) setInviteLimits(l inviteLimits) { s.inviteLimits = newInviteLimiter(l) }
+// refundMemberLink gives back one member link of principalID taken by
+// takeMemberLink under perHour, both of its tokens: a request the store
+// refused for want of a recent proof (issue #2830), so the retry after
+// re-authenticating is the one that counts.
+func (l *inviteLimiter) refundMemberLink(principalID int64, perHour int, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	shared := l.limits.createPerPrincipal
+	l.creates.bucket(shared, fmt.Sprint(principalID), inviteOverflowKey, now).refund(shared, now)
+	if perHour > 0 {
+		links := l.memberLinkLimit(perHour)
+		l.links.bucket(links, fmt.Sprint(principalID), inviteOverflowKey, now).refund(links, now)
+	}
+}
+
+// setInviteLimits replaces the limits and forgets every bucket, and hands
+// the store the new per-person create burst as the ceiling of links per
+// hour (limitCeilings). For tests, before the server serves.
+func (s *Server) setInviteLimits(l inviteLimits) {
+	s.inviteLimits = newInviteLimiter(l)
+	s.store.SetLimitCeilings(s.limitCeilings())
+}
 
 // refuseInviteRateLimited answers a request refused by limit with 429 and
 // Retry-After, and audits it if it is one to write a row for. principalID is

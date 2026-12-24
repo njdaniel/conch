@@ -37,7 +37,23 @@ func (s *Store) CheckChannelPosting(ctx context.Context, channel Channel, author
 	return checkPostingStanding(ctx, s.db, channel.ID, channel.Posting, authorID, origin)
 }
 
+// channelPostingTx is the posting guard every channel write ends in. It
+// first refuses an agent that may not act now (agentMayActTx, issue #3148),
+// or whose grant in the channel is above its sponsor's ceiling now
+// (agentMayActInChannelTx, issue #3150), in the same transaction as the
+// write.
 func channelPostingTx(ctx context.Context, tx execer, channelID, authorID int64, origin PostingOrigin) error {
+	return channelWriteTx(ctx, tx, channelID, authorID, origin, schema.ChannelPermissionPost)
+}
+
+// channelWriteTx is channelPostingTx for a write that needs permission in
+// the channel (agentMayWriteInChannelTx, issue #3152): a net post, a whisper
+// or an upload names its own, which a channel the agent created gives it no
+// implicit grant of.
+func channelWriteTx(ctx context.Context, tx execer, channelID, authorID int64, origin PostingOrigin, permission schema.ChannelPermission) error {
+	if err := agentMayWriteInChannelTx(ctx, tx, authorID, channelID, permission); err != nil {
+		return err
+	}
 	var mode schema.ChannelPosting
 	var archived sql.NullInt64
 	switch err := tx.QueryRowContext(ctx, "SELECT posting, archived_at FROM channels WHERE id = ?", channelID).Scan(&mode, &archived); {
@@ -90,4 +106,18 @@ func checkPostingStanding(ctx context.Context, q execer, channelID int64, mode s
 		}
 	}
 	return ErrChannelAnnouncementOnly
+}
+
+// scopedPostPermission is the channel permission a post to audience needs:
+// post_net for a net, whisper for a whisper (whisper_agent is decided by the
+// gate, and is no implicit grant either), post for anything else.
+func scopedPostPermission(audience schema.Audience) schema.ChannelPermission {
+	switch audience.Kind {
+	case schema.AudienceKindNet:
+		return schema.ChannelPermissionPostNet
+	case schema.AudienceKindPrincipals:
+		return schema.ChannelPermissionWhisper
+	default:
+		return schema.ChannelPermissionPost
+	}
 }

@@ -57,6 +57,9 @@ export interface LifecycleDeps {
   readonly leaveVoice?: () => Promise<unknown>;
   readonly companion: { end(reason: LifecycleEnd): Promise<unknown> };
   readonly notifications: { setLocked(locked: boolean): void };
+  // Told each time the screen becomes locked or unlocked by any source
+  // (issue #3037: the notices about other servers close on lock).
+  readonly lockChanged?: (locked: boolean) => void;
   readonly log: MainLog;
   readonly muteBoundMs?: number;
 }
@@ -124,6 +127,7 @@ export class Lifecycle {
     if (now === this.#locked) return Promise.resolve();
     this.#locked = now;
     this.#syncNotifications();
+    this.#tellLockChanged(now);
     return now ? this.#lock() : Promise.resolve();
   }
 
@@ -138,6 +142,7 @@ export class Lifecycle {
     if (now === this.#locked) return;
     this.#locked = now;
     this.#syncNotifications();
+    this.#tellLockChanged(now);
   }
 
   // suspend: the machine is going to sleep (PrepareForSleep(true) or
@@ -172,7 +177,31 @@ export class Lifecycle {
     const redact = this.#locked || this.#observation === 'unavailable';
     if (this.#redacted === redact) return;
     this.#redacted = redact;
-    this.#deps.notifications.setLocked(redact);
+    this.#hook(() => {
+      this.#deps.notifications.setLocked(redact);
+    });
+  }
+
+  #tellLockChanged(locked: boolean): void {
+    const hook = this.#deps.lockChanged;
+    if (hook !== undefined) {
+      this.#hook(() => {
+        hook(locked);
+      });
+    }
+  }
+
+  // #hook runs one hook (the notifications' redaction, lockChanged) so that
+  // one which throws cannot stand between a lock and its mute and share end
+  // (issue #3095). The hooks still run first, in the same order: text is
+  // hidden and notices close before the slower actions start. The log line
+  // is fixed: what a hook threw may carry a server's name or a token.
+  #hook(run: () => void): void {
+    try {
+      run();
+    } catch {
+      this.#deps.log('lifecycle: a lock hook failed');
+    }
   }
 
   async #lock(): Promise<void> {

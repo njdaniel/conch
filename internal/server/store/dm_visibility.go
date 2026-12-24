@@ -759,7 +759,8 @@ func dmReadMarkTx(ctx context.Context, q execer, convID, viewer int64) (DMReadMa
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
 		return DMReadMark{}, fmt.Errorf("store: read mark of conversation %d for principal %d: %w", convID, viewer, err)
-	default:
+	case at > 0:
+		// 0 is a mark that never moved (markDMRead records only its read_at).
 		m.UpdatedAt = time.UnixMilli(at)
 	}
 	var uerr error
@@ -955,7 +956,7 @@ func dmFileTx(ctx context.Context, q execer, viewer, convID, fileID int64) (DMFi
 // visibility and the file's own (dmFileTx). Anything else is ErrDMNotFound,
 // whether or not the file exists. Reading stays open when the DM switches are
 // off or the pair is blocked (design §3.2: reads are allowed). Agents never
-// read DM files: that is the caller's rule (humansOnlyFiles), and a viewer
+// read DM files: that is the caller's rule (requireDMCredential), and a viewer
 // here is a human who stands.
 func (s *Store) DMFileVisibleTo(ctx context.Context, viewer, convID, fileID int64) (DMFile, error) {
 	var out DMFile
@@ -1105,6 +1106,12 @@ func (s *Store) DMPushTargets(ctx context.Context, conversation, message int64, 
 	if err != nil {
 		return nil, fmt.Errorf("store: DM push targets: %w", err)
 	}
+	return scanPushWakeTargets(rows, "DM push targets")
+}
+
+// scanPushWakeTargets reads the registration columns of a push targets query
+// and closes rows.
+func scanPushWakeTargets(rows *sql.Rows, what string) ([]PushWakeTarget, error) {
 	defer func() { _ = rows.Close() }()
 	var targets []PushWakeTarget
 	for rows.Next() {
@@ -1112,7 +1119,7 @@ func (s *Store) DMPushTargets(ctx context.Context, conversation, message int64, 
 		var wake, fetch sql.NullInt64
 		if err := rows.Scan(&target.RegistrationID, &target.CredentialID, &target.PrincipalID,
 			&target.Endpoint, &target.P256DH, &target.Auth, &wake, &fetch); err != nil {
-			return nil, fmt.Errorf("store: DM push targets: %w", err)
+			return nil, fmt.Errorf("store: %s: %w", what, err)
 		}
 		if wake.Valid {
 			target.LastWakeAt = time.UnixMilli(wake.Int64)
@@ -1123,4 +1130,149 @@ func (s *Store) DMPushTargets(ctx context.Context, conversation, message int64, 
 		targets = append(targets, target)
 	}
 	return targets, rows.Err()
+}
+
+// Missed calls in the v2 feed (issue #2240; design §4.1, "a missed-call
+// record for the callee alone").
+//
+// The attempt row is the record: an attempt reaches the state missed once,
+// by a compare-and-swap on its revision, so it is one entry, named by its id
+// and that revision. Declined, cancelled, answered, unavailable and revoked
+// attempts never reach that state and are never candidates.
+//
+// missedCallPendingSQL is what makes the missed call `call` pending for
+// `viewer` when the earliest pending ended_at is `since`: viewer is its
+// callee (never its caller, as in the call history, private_call_read.go),
+// it was missed within schema.MissedCallPendingSeconds, and viewer has not
+// marked the conversation read since (read_at, which every mark moves, even
+// one in an empty or fully read conversation). Each reader adds the
+// conversation's visibility (dmVisibleSQL) and the call history's pair check
+// (privateCallPairTx) itself.
+func missedCallPendingSQL(call, viewer, since string) string {
+	return fmt.Sprintf(`%[1]s.callee = %[2]s AND %[1]s.state = 'missed' AND %[1]s.ended_at IS NOT NULL AND %[1]s.ended_at >= %[3]s
+	AND NOT EXISTS (SELECT 1 FROM dm_read_marks rm
+		WHERE rm.principal_id = %[2]s AND rm.conversation_id = %[1]s.conversation_id AND rm.read_at >= %[1]s.ended_at)`, call, viewer, since)
+}
+
+// missedCallPendingSince is the earliest ended_at of a missed call that is
+// still pending at now.
+func missedCallPendingSince(now time.Time) int64 {
+	return now.Add(-schema.MissedCallPendingSeconds * time.Second).UnixMilli()
+}
+
+// pendingMissedCallCandidates selects the reader's pending missed calls past
+// after, in the feed's order (PendingNotificationPosition.Less), with the
+// same conversation predicate as the feed's DMs. A message position's CallID
+// is empty, so every call at its (At, ConversationID) is past it: calls sort
+// after the DMs there.
+//
+// The call history's pair check (privateCallPairTx: the conversation
+// visible, dmVisibleCond, and the caller someone the callee may know,
+// dmMayKnowTx's rule) is in the statement, so an attempt the history refuses
+// is never a candidate: it never moves the feed's cursor or counts toward
+// its bounds.
+func pendingMissedCallCandidates(ctx context.Context, q execer, viewer int64, after PendingNotificationPosition, now time.Time, limit int) ([]pendingMissedCall, error) {
+	seeAll, err := permittedTx(ctx, q, viewer, schema.PermSeeMemberDirectory)
+	if err != nil {
+		return nil, err
+	}
+	// The may-know fragment's placeholders are bare and come first, in the
+	// CTE, so SQLite numbers them ?1 to ?3; every one of them is the viewer,
+	// as ?1 is in the rest. Without see_member_directory there are three;
+	// with it none, and ?2 and ?3 are bound and unused.
+	known, knownArgs, _ := knownPrincipalsSQL(viewer, seeAll)
+	if len(knownArgs) > 3 {
+		return nil, fmt.Errorf("store: pending missed calls: the may-know fragment has %d arguments, at most 3 are bound", len(knownArgs))
+	}
+	for _, a := range knownArgs {
+		if id, ok := a.(int64); !ok || id != viewer {
+			return nil, fmt.Errorf("store: pending missed calls: a may-know argument is %v, not the viewer", a)
+		}
+	}
+	args := []any{viewer, viewer, viewer}
+	// has_message is the conversation's Revision > 0 that dmFillPeerTx reads:
+	// a conversation with no message names its peer only to who may know them.
+	rows, err := q.QueryContext(ctx, `WITH known_caller(id) AS (
+			SELECT p.id FROM principals p WHERE `+dmLivePrincipalCond+` AND (`+known+`))
+		SELECT pc.id, pc.revision, pc.conversation_id, pc.caller, pc.ended_at,
+		EXISTS (SELECT 1 FROM direct_messages hm WHERE hm.conversation_id = pc.conversation_id)
+		FROM private_calls pc JOIN dm_conversations c ON c.id = pc.conversation_id
+		WHERE `+missedCallPendingSQL("pc", "?1", "?4")+` AND `+dmVisibleCond+`
+		AND pc.caller IN (SELECT id FROM known_caller)
+		AND (pc.ended_at, pc.conversation_id, pc.id) > (?5, ?6, ?7)
+		ORDER BY pc.ended_at, pc.conversation_id, pc.id LIMIT ?8`, // #nosec G202 -- only constant predicates
+		append(args, missedCallPendingSince(now), after.At, after.ConversationID, after.CallID, limit)...)
+	if err != nil {
+		return nil, fmt.Errorf("store: pending missed calls: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []pendingMissedCall
+	for rows.Next() {
+		var c pendingMissedCall
+		var id string
+		var conversation, ended int64
+		if err := rows.Scan(&id, &c.revision, &conversation, &c.caller, &ended, &c.hasMessage); err != nil {
+			return nil, fmt.Errorf("store: pending missed calls: %w", err)
+		}
+		c.position = missedCallPosition(ended, conversation, id)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// missedCallPairTx is the call history's pair check (privateCallPairTx) for
+// the callee: false where the history would refuse the pair.
+func missedCallPairTx(ctx context.Context, q execer, callee, conversation int64) (bool, error) {
+	_, err := privateCallPairTx(ctx, q, callee, conversation)
+	if errors.Is(err, ErrPrivateCallPair) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// MissedCallPushTargets returns the registrations that the one wake of a
+// missed call goes to: the callee's own, under the feed's rule for the entry
+// (missedCallPendingSQL and the conversation's visibility, so a wake never
+// announces an entry the feed would not give) and DMPushTargets' rule for the
+// credential (a live, self-made sign-in whose policy is mentions or all).
+// The attempt must still be missed at revision: a stale post wakes nobody.
+// The sender calls it again before every attempt. Only registration data
+// leaves the store.
+func (s *Store) MissedCallPushTargets(ctx context.Context, callID string, revision int64, now time.Time) ([]PushWakeTarget, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// The call history's pair check, as the feed applies it: where the
+	// history refuses the pair, there is no entry and no wake.
+	var callee, conversation int64
+	switch err := tx.QueryRowContext(ctx, `SELECT callee, conversation_id FROM private_calls WHERE id = ? AND revision = ?`,
+		callID, revision).Scan(&callee, &conversation); {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("store: missed call push targets: %w", err)
+	}
+	if ok, err := missedCallPairTx(ctx, tx, callee, conversation); err != nil || !ok {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT r.id, r.credential_id, r.principal_id, r.endpoint, r.p256dh, r.auth,
+		r.last_wake_at, r.last_fetch_at
+		FROM private_calls pc
+		JOIN dm_conversations d ON d.id = pc.conversation_id
+		JOIN push_registrations r ON r.principal_id = pc.callee
+		JOIN credentials c ON c.id = r.credential_id AND c.principal_id = r.principal_id
+		JOIN principals p ON p.id = c.principal_id
+		JOIN notification_preferences np ON np.credential_id = c.id
+		WHERE pc.id = ?1 AND pc.revision = ?2 AND `+missedCallPendingSQL("pc", "p.id", "?3")+`
+		AND r.state = 'active' AND r.transport = 'webpush'
+		AND `+liveCredentialWhere(now)+` AND `+dmSelfMadeCond+`
+		AND np.policy IN ('mentions', 'all') AND `+dmVisibleSQL("d", "p.id")+`
+		ORDER BY r.id LIMIT ?4`, // #nosec G202 -- only constant predicates and the server clock
+		callID, revision, missedCallPendingSince(now), pushTargetScanBound)
+	if err != nil {
+		return nil, fmt.Errorf("store: missed call push targets: %w", err)
+	}
+	return scanPushWakeTargets(rows, "missed call push targets")
 }

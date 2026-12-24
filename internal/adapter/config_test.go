@@ -49,7 +49,7 @@ func TestLoadConfigNamesAndFallbacks(t *testing.T) {
 			func(c config) bool { return c.Model == "old" }},
 		{"defaults", required, func(c config) bool {
 			return c.Runtime == "claude-code" && c.Heartbeat == 10*time.Second && c.MaxRepliesPerMinute == 10 && !c.Fixture &&
-				c.Model == "sonnet" && reflect.DeepEqual(c.Command.args, strings.Fields(defaultCommand)) && strings.HasSuffix(c.LockFile, "conch-adapter.lock")
+				c.Model == "sonnet" && reflect.DeepEqual(c.Command.args, defaultArgv) && strings.HasSuffix(c.LockFile, "conch-adapter.lock")
 		}},
 		{"the new settings", merge(required, map[string]string{
 			"CONCH_ADAPTER_RUNTIME": "fixture", "CONCH_ADAPTER_HEARTBEAT": "250ms", "CONCH_ADAPTER_MAX_REPLIES_PER_MINUTE": "3",

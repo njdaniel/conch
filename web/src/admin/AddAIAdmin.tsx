@@ -166,7 +166,9 @@ export function AddAIAdmin({ who, origin, onChanged, onUnauthorized }: AddAIAdmi
 
     // Whatever fails from here on disables the agent, so nothing half-made
     // holds access.
-    const fail = async (what: string, cause: api.InviteRefusal): Promise<void> => {
+    // own, when given, is the page's own line for a cause the server did
+    // not refuse (a write held for approval).
+    const fail = async (what: string, cause: api.InviteRefusal, own?: string): Promise<void> => {
       const undone = await api.disablePrincipal(agent.id);
       if (cause.failure === 'unauthorized') {
         onUnauthorized();
@@ -174,7 +176,7 @@ export function AddAIAdmin({ who, origin, onChanged, onUnauthorized }: AddAIAdmi
       }
       onChanged();
       if (!live.current) return;
-      const why = personRefusal(cause, '');
+      const why = own ?? personRefusal(cause, '');
       setLine(
         undone.ok
           ? `${what} failed: ${why.trim()} The new agent ${agentName} was disabled, so nothing is left holding access.`
@@ -219,6 +221,17 @@ export function AddAIAdmin({ who, origin, onChanged, onUnauthorized }: AddAIAdmi
       const written = await api.putAgentManifest(agent.id, manifestFor(agentName, channelId, granted));
       if (!written.ok) {
         await fail('Writing the grant', written);
+        return;
+      }
+      // A write held for approval (issue #3151) granted nothing yet. Only an
+      // owner grants permissions, and an owner's write applies at once, so
+      // this is not expected; if it comes, nothing is left half made.
+      if (written.value.scope_request !== undefined) {
+        await fail(
+          'Writing the grant',
+          { ok: false, failure: 'invalid' },
+          'The server held the grant for approval instead of writing it, so the agent was given nothing.',
+        );
         return;
       }
       // Step 5: a renewable credential, shown once.

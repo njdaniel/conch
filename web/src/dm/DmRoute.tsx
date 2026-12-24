@@ -7,9 +7,9 @@
 // view (a placeholder in a test, a later design) is a different value of the
 // same type. The view is keyed by scope and conversation, so another
 // conversation, account or server is a new view with nothing carried over.
-import type { ReactNode } from 'react';
+import { useContext, type ReactNode } from 'react';
 import { DMCallControls } from '../calls/PrivateCallControls';
-import { useDm } from './DmContext';
+import { DmMissedCalls, useDm } from './DmContext';
 import { DmTranscript, DmPeerHeading, type DmConversationViewProps } from './DmTranscript';
 import { peerName } from './model';
 
@@ -17,13 +17,16 @@ export type DmConversationView = (props: DmConversationViewProps) => ReactNode;
 
 export const transcriptView: DmConversationView = (props) => <DmTranscript {...props} />;
 
-export function DmRoute({ conversationId, view, onClose, viewing = true }: {
+export function DmRoute({ conversationId, view, onClose, viewing = true, viewerName, viewerAvatar }: {
   readonly conversationId: number;
   readonly view?: DmConversationView;
   readonly onClose?: () => void;
   readonly viewing?: boolean;
+  readonly viewerName?: string;
+  readonly viewerAvatar?: string | null;
 }) {
   const dm = useDm();
+  const missed = useContext(DmMissedCalls);
   if (dm === null) return null;
   const { api, scope, me, inbox, drafts, sendsFor } = dm;
   const inboxRow = inbox.state.conversations.find((row) => row.id === conversationId);
@@ -46,6 +49,8 @@ export function DmRoute({ conversationId, view, onClose, viewing = true }: {
     api,
     scope,
     viewer: me,
+    viewerName,
+    viewerAvatar,
     draft: drafts.get(conversationId),
     onDraft: (conversation, text) => { drafts.set(conversation, text); },
     pendingSends: sendsFor(conversationId),
@@ -53,6 +58,8 @@ export function DmRoute({ conversationId, view, onClose, viewing = true }: {
     enabled: inbox.state.enabled,
     snapshotVersion: inbox.state.snapshotVersion,
     viewing,
+    missedCall: missed?.pending.get(conversationId) ?? null,
+    onMissedCallRead: missed === null ? undefined : (entry) => { missed.marked(conversationId, entry); },
   };
   return (
     <div className="dm-route" data-conversation={`dm:${String(conversationId)}`} onKeyDown={(event) => {

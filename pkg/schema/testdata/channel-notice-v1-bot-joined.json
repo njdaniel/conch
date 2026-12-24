@@ -1,0 +1,10 @@
+{
+  "schema": "conch.channel_notice.v1",
+  "id": 41,
+  "channel_id": 7,
+  "kind": "bot_joined",
+  "created_at": "2026-12-22T10:00:00.000Z",
+  "body": "helper joined this channel as a server bot. Messages that invoke it are sent to its model provider: its card says where.",
+  "bot_id": 13,
+  "disclosure_version": 1
+}

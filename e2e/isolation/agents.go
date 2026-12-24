@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -22,7 +23,7 @@ import (
 
 // agentRows are the rows an agent reaches differently from a person.
 func agentRows() []row {
-	return slices.Concat(coreAgentRows(), reactionAgentRows(), editAgentRows(), dmAgentRows(),
+	return slices.Concat(coreAgentRows(), reactionAgentRows(), editAgentRows(), botAgentRows(), dmAgentRows(), translationAgentRows(),
 		recoveryPublicRows(aRecoveryCodeName), recoveryQueueRows(operatorOnly), credentialManagementRefusals(operatorOnly))
 }
 
@@ -80,21 +81,23 @@ func coreAgentRows() []row {
 		byID("POST /v1/admin/actions/{approval_id}/run", "runs A's approval through the admin door", aApproval, answer{http.StatusForbidden, "forbidden"}, func(_ *world, s subject) probe {
 			return post("/v1/admin/actions/"+id(s.id)+"/run", nil)
 		}),
-		// The community's member list is for people: an agent is refused,
-		// whoever it is.
+		// The community's member list: an agent without directory.read is
+		// refused (issue #3152; memberGrantPhase is one that holds it).
 		{route: "GET /v1/directory/members", what: "asks for the community's members", want: answer{http.StatusForbidden, "forbidden"},
 			probe: func(*world, subject) probe { return get("/v1/directory/members") }},
-		// Channels are made by community members (issue #981): an agent is
-		// refused before any name is looked at.
+		// Channels are made by community members (issue #981): an agent
+		// without channels.create_owned is refused before any name is
+		// looked at (issue #3152).
 		byID("POST /v1/channels", "makes a channel with A's private channel's name", aChannel, answer{http.StatusForbidden, "forbidden"}, func(_ *world, s subject) probe {
 			return post("/v1/channels", schema.CreateChannelRequestV1{Name: s.name, Visibility: schema.ChannelPrivate})
 		}),
 		// The channel directory, self-join and leave are a community
-		// member's (issue #982): an agent is refused before any lookup,
-		// the same for A's private channel as for one never made.
+		// member's (issue #982): an agent without channels.join_public is
+		// refused before any lookup (issue #3152), the same for A's private
+		// channel as for one never made.
 		{route: "GET /v1/directory/channels", what: "lists the channel directory", want: answer{http.StatusForbidden, "forbidden"},
 			probe: func(*world, subject) probe { return get("/v1/directory/channels") }},
-		byID("POST /v1/channels/{channel}/join", "joins A's private channel", aChannel, answer{http.StatusForbidden, schema.ErrorCodeChannelNotJoinable}, func(_ *world, s subject) probe {
+		byID("POST /v1/channels/{channel}/join", "joins A's private channel", aChannel, answer{http.StatusForbidden, "forbidden"}, func(_ *world, s subject) probe {
 			return post(ch(s)+"/join", nil)
 		}),
 		byID("POST /v1/channels/{channel}/leave", "leaves A's private channel", aChannel, answer{http.StatusForbidden, "forbidden"}, func(_ *world, s subject) probe {
@@ -326,5 +329,256 @@ func (w *world) openAgentSession() error {
 		return err
 	}
 	w.b.agentSession = sess.ID
+	return nil
+}
+
+// ceilingPhase is the agent grant ceiling's rows (issue #3150): an agent of
+// B's sponsored by an operator, granted read and post in two channels the
+// operator made (ordinary memberships, as its creator), is refused in the one the operator was then removed from
+// (sponsor_ceiling) and keeps the other; the owner sees the suspended grants
+// and the agent is not shown them.
+// ceilingChannelVisibility is the visibility of the sponsor's two channels,
+// made while it is a member of B: public, since the Community preset turns
+// members' private channels off (create_private_channels).
+const ceilingChannelVisibility = schema.ChannelPublic
+
+func (w *world) ceilingPhase() (err error) {
+	// The sponsor's memberships must be ordinary (B5c): a channel made with
+	// a credential someone else issued, as newPerson's is (the operator's),
+	// seats its creator by operator standing, and a sponsor in by standing
+	// delegates nothing there. So the sponsor joins through an invite, with
+	// a credential of its own, and makes both channels itself while still a
+	// member; then the owner promotes it, which ends that sign-in, and does
+	// the rest: makes the agent, seats it, moves it to the sponsor and
+	// writes its grant, which the ceiling holds against the sponsor's
+	// memberships, not the writer's.
+	inv, err := w.invite(w.op, schema.CreateInviteRequestV1{Kind: schema.InviteKindPersonal, Channels: []string{w.b.main()}})
+	if err != nil {
+		return fmt.Errorf("the sponsor's invite: %w", err)
+	}
+	sponsor, err := w.redeem(inv.Code, w.bName("ceiling-sponsor"))
+	if err != nil {
+		return fmt.Errorf("the sponsor joins: %w", err)
+	}
+	mk := func(name string) (schema.ChannelV0, error) {
+		var resp schema.CreateChannelResponse
+		err := sponsor.api.call(http.MethodPost, "/v1/channels", schema.CreateChannelRequestV1{Name: name, Visibility: ceilingChannelVisibility}, &resp)
+		return resp.Channel, err
+	}
+	kept, err := mk(w.bName("ceiling-kept"))
+	if err != nil {
+		return fmt.Errorf("the sponsor's first channel: %w", err)
+	}
+	lost, err := mk(w.bName("ceiling-lost"))
+	if err != nil {
+		return fmt.Errorf("the sponsor's second channel: %w", err)
+	}
+	if err := w.op.call(http.MethodPut, "/v1/principals/"+itoa(sponsor.id)+"/role", schema.RoleChangeRequestV1{Role: schema.RoleOperator}, nil); err != nil {
+		return fmt.Errorf("promoting the sponsor: %w", err)
+	}
+	var created schema.CreatePrincipalResponse
+	if err := w.op.call(http.MethodPost, "/v0/principals", schema.CreatePrincipalRequest{Kind: schema.PrincipalAgent, Name: w.bName("ceiling-agent")}, &created); err != nil {
+		return fmt.Errorf("making the agent: %w", err)
+	}
+	var cred schema.CreateCredentialResponseV1
+	if err := w.op.call(http.MethodPost, fmt.Sprintf("/v1/principals/%d/credentials", created.Principal.ID), schema.CreateCredentialRequestV1{Label: "ceiling"}, &cred); err != nil {
+		return fmt.Errorf("the agent's credential: %w", err)
+	}
+	w.h.secret("the ceiling agent's credential", cred.Token)
+	rwGrant := []schema.ChannelPermission{schema.ChannelPermissionRead, schema.ChannelPermissionPost}
+	for _, ch := range []schema.ChannelV0{kept, lost} {
+		if err := w.op.call(http.MethodPut, fmt.Sprintf("/v1/channels/%s/members/%d", ch.Name, created.Principal.ID), nil, nil); err != nil {
+			return fmt.Errorf("seating the agent in %s: %w", ch.Name, err)
+		}
+	}
+	if err := w.op.call(http.MethodPut, fmt.Sprintf("/v1/principals/%d/sponsor", created.Principal.ID), schema.PutAgentSponsorRequestV1{SponsorID: sponsor.id}, nil); err != nil {
+		return fmt.Errorf("moving the agent to the sponsor: %w", err)
+	}
+	req := schema.PutAgentManifestRequestV1{DisplayName: created.Principal.Name, Tier: schema.AgentTierA,
+		Capabilities: []schema.Capability{schema.CapabilityMessagesRead, schema.CapabilityMessagesPost},
+		Channels:     []schema.ChannelGrant{{ChannelID: kept.ID, Permissions: rwGrant}, {ChannelID: lost.ID, Permissions: rwGrant}}}
+	if err := w.op.call(http.MethodPut, fmt.Sprintf("/v1/principals/%d/manifest", created.Principal.ID), req, nil); err != nil {
+		return fmt.Errorf("the grant, within the sponsor's ceiling: %w", err)
+	}
+	if err := w.op.call(http.MethodDelete, fmt.Sprintf("/v1/channels/%s/members/%d", lost.Name, sponsor.id), nil, nil); err != nil {
+		return fmt.Errorf("removing the sponsor: %w", err)
+	}
+
+	ctx, cancel := context.WithTimeout(stopCtx, time.Minute)
+	defer cancel()
+	c := mcpclient.New(w.d.baseURL, cred.Token)
+	w.h.called(http.MethodPost, "/mcp")
+	if err := c.Initialize(ctx, "isolation-check"); err != nil {
+		return fmt.Errorf("MCP initialize as the ceiling agent: %w", err)
+	}
+	for _, p := range []struct {
+		tool    string
+		channel string
+		refused bool
+	}{
+		{"post_message", lost.Name, true},
+		{"read_channel", lost.Name, true},
+		{"post_message", kept.Name, false},
+		{"read_channel", kept.Name, false},
+	} {
+		args := map[string]any{"channel": p.channel}
+		if p.tool == "post_message" {
+			args["body"] = "ceiling"
+		}
+		got, err := callTool(ctx, c, p.tool, args)
+		if err != nil {
+			return fmt.Errorf("%s in %s: %w", p.tool, p.channel, err)
+		}
+		if got.refused != p.refused {
+			return fmt.Errorf("%s in %s: refused=%v (%s), want %v", p.tool, p.channel, got.refused, w.h.redact(got.text), p.refused)
+		}
+	}
+	var asOwner, asAgent schema.GetAgentManifestResponseV1
+	if err := w.op.call(http.MethodGet, fmt.Sprintf("/v1/principals/%d/manifest", created.Principal.ID), nil, &asOwner); err != nil {
+		return err
+	}
+	if len(asOwner.Suspended) != 2 || asOwner.Suspended[0].ChannelID != lost.ID || asOwner.Suspended[0].Reason != schema.SuspendedGrantSponsorNotMember {
+		return fmt.Errorf("the owner's suspended list = %+v, want the two grants in %s", asOwner.Suspended, lost.Name)
+	}
+	agent := &member{name: created.Principal.Name, id: created.Principal.ID, token: cred.Token, credID: cred.Credential.ID}
+	agent.api = w.as(agent)
+	if status, raw, err := agent.api.do(http.MethodGet, fmt.Sprintf("/v1/principals/%d/manifest", created.Principal.ID), nil); err != nil {
+		return err
+	} else if status == http.StatusOK {
+		if err := json.Unmarshal(raw, &asAgent); err != nil {
+			return err
+		}
+		if asAgent.Suspended != nil {
+			return fmt.Errorf("the agent is shown its suspended grants: %+v", asAgent.Suspended)
+		}
+	}
+	w.h.say("ok   grant ceiling: B's agent, sponsored by an operator then removed from one of its channels, was refused there (read and post) and kept the other; the owner sees the two suspended grants and the agent is not shown them")
+	return nil
+}
+
+// withoutMemberLike is caps without the member-like capabilities of issue
+// #3152, for the agents whose rows prove a route refuses an agent without
+// them.
+func withoutMemberLike(caps []schema.Capability) []schema.Capability {
+	return slices.DeleteFunc(slices.Clone(caps), func(c schema.Capability) bool {
+		return c == schema.CapabilityChannelsCreateOwned || c == schema.CapabilityChannelsJoinPublic || c == schema.CapabilityDirectoryRead
+	})
+}
+
+// memberGrantPhase is the member-like agent grants' rows (issue #3152): an
+// agent of B's, sponsored by an operator of B's and holding
+// channels.create_owned, channels.join_public and directory.read, makes a
+// channel of its own and posts there, but reaches nothing of A's that a
+// member of B's could not: A's private channel is the 404 of one never made
+// to join and absent from its channel directory, an A person and another
+// sponsor's agent are the one 404 to add to its channel, and the member
+// directory lists A's hidden principal to it no more than to anyone, and no
+// operator field of anyone's.
+func (w *world) memberGrantPhase() error {
+	sponsor, err := w.newPerson(w.bName("grant-sponsor"), w.b.main())
+	if err != nil {
+		return err
+	}
+	if err := w.op.call(http.MethodPut, "/v1/principals/"+itoa(sponsor.id)+"/role", schema.RoleChangeRequestV1{Role: schema.RoleOperator}, nil); err != nil {
+		return fmt.Errorf("promoting the sponsor: %w", err)
+	}
+	var created schema.CreatePrincipalResponse
+	if err := sponsor.api.call(http.MethodPost, "/v0/principals", schema.CreatePrincipalRequest{Kind: schema.PrincipalAgent, Name: w.bName("grant-agent")}, &created); err != nil {
+		return fmt.Errorf("the sponsor makes its agent: %w", err)
+	}
+	var cred schema.CreateCredentialResponseV1
+	if err := sponsor.api.call(http.MethodPost, fmt.Sprintf("/v1/principals/%d/credentials", created.Principal.ID), schema.CreateCredentialRequestV1{Label: "grants"}, &cred); err != nil {
+		return fmt.Errorf("the agent's credential: %w", err)
+	}
+	w.h.secret("the member-grant agent's credential", cred.Token)
+	req := schema.PutAgentManifestRequestV1{DisplayName: created.Principal.Name, Tier: schema.AgentTierA,
+		Capabilities: []schema.Capability{schema.CapabilityMessagesRead, schema.CapabilityMessagesPost,
+			schema.CapabilityChannelsCreateOwned, schema.CapabilityChannelsJoinPublic, schema.CapabilityDirectoryRead}}
+	// The owner writes the grant: since issue #3151 a sponsor's widening
+	// waits for an agent-scope approval, and this server names no channel
+	// for one. The sponsor stays the agent's sponsor, so the ceiling is its.
+	if err := w.op.call(http.MethodPut, fmt.Sprintf("/v1/principals/%d/manifest", created.Principal.ID), req, nil); err != nil {
+		return fmt.Errorf("the owner's grant: %w", err)
+	}
+	agent := &member{name: created.Principal.Name, id: created.Principal.ID, token: cred.Token, credID: cred.Credential.ID}
+	agent.api = w.as(agent)
+
+	// Its own channel: made, posted in, and not managed. Public: the
+	// matrix's permissions leave members' create_private_channels cell off,
+	// and an agent creates only what a member may (issue #3152).
+	room := w.bName("agent-room")
+	var made schema.CreateChannelResponseV1
+	if err := agent.api.call(http.MethodPost, "/v1/channels", schema.CreateChannelRequestV1{Name: room, Visibility: schema.ChannelPublic}, &made); err != nil {
+		return fmt.Errorf("the agent makes its channel: %w", err)
+	}
+	if made.Channel.Manages {
+		return fmt.Errorf("the agent manages the channel it made")
+	}
+	if err := agent.api.call(http.MethodPost, "/v2/channels/"+url.PathEscape(room)+"/messages", schema.PostMessageRequestV2{Body: "made here"}, nil); err != nil {
+		return fmt.Errorf("the agent posts in its channel: %w", err)
+	}
+
+	// A's private channel answers as one never made.
+	want := func(what string, status int, code string, method, path string) (string, error) {
+		got, raw, err := agent.api.do(method, path, nil)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", what, err)
+		}
+		var e schema.Error
+		_ = json.Unmarshal(raw, &e)
+		if got != status || e.Code != code {
+			return "", fmt.Errorf("%s = %d %s, want %d %s", what, got, w.h.redact(string(raw)), status, code)
+		}
+		return string(raw), nil
+	}
+	aPrivate, err := want("joining A's private channel", http.StatusNotFound, "channel_not_found", http.MethodPost, "/v1/channels/"+url.PathEscape(w.a.main())+"/join")
+	if err != nil {
+		return err
+	}
+	never, err := want("joining a channel never made", http.StatusNotFound, "channel_not_found", http.MethodPost, "/v1/channels/"+url.PathEscape(w.bName("never-made"))+"/join")
+	if err != nil {
+		return err
+	}
+	if aPrivate != never {
+		return fmt.Errorf("joining: A's private channel answers %s, a channel never made %s", w.h.redact(aPrivate), never)
+	}
+	var listing schema.ChannelDirectoryResponseV1
+	if err := agent.api.call(http.MethodGet, "/v1/directory/channels", nil, &listing); err != nil {
+		return err
+	}
+	for _, c := range listing.Channels {
+		if slices.Contains(w.a.channels, c.Name) {
+			return fmt.Errorf("the agent's channel directory lists A's private channel %s", w.h.redact(c.Name))
+		}
+	}
+	if _, err := want("listing every channel", http.StatusForbidden, "forbidden", http.MethodGet, "/v1/directory/channels?scope=all"); err != nil {
+		return err
+	}
+
+	// Its channel takes only its sponsor's agents.
+	for _, target := range []struct {
+		what string
+		id   int64
+	}{{"an A person", w.a.people[0].id}, {"B's agent, another sponsor's", w.b.agent.id}, {"A's hidden principal", w.a.hidden.id}} {
+		if _, err := want("adding "+target.what+" to its channel", http.StatusNotFound, "principal_not_found", http.MethodPut,
+			fmt.Sprintf("/v1/channels/%s/members/%d", url.PathEscape(room), target.id)); err != nil {
+			return err
+		}
+	}
+
+	// The member directory is its sponsor's view, without operator fields.
+	var page schema.ServerMembersResponseV1
+	if err := agent.api.call(http.MethodGet, "/v1/directory/members?limit=200", nil, &page); err != nil {
+		return err
+	}
+	for _, m := range page.Members {
+		if m.ID == w.a.hidden.id {
+			return fmt.Errorf("the agent's member directory lists A's hidden principal")
+		}
+		if m.Owner || m.VoiceAllowed != nil || m.MayInvite != nil || m.InvitedBy != nil {
+			return fmt.Errorf("the agent's member directory shows operator fields of principal %d", m.ID)
+		}
+	}
+	w.h.say("ok   member-like grants: B's agent holding channels.create_owned, channels.join_public and directory.read made and posted in a channel it does not manage, was answered for A's private channel exactly as for one never made, did not see it listed, could add no A person, hidden principal or other sponsor's agent, and read the member directory without A's hidden principal or any operator field")
 	return nil
 }

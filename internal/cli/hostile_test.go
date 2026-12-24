@@ -187,6 +187,9 @@ func walkCases(t *testing.T) []walkCase {
 		{key: "nets add", quietWhenOK: true, args: func(u, _ string) []string { return []string{"nets", "add", "--server", u, "general", "alpha", "9"} }},
 		{key: "nets remove", quietWhenOK: true, args: func(u, _ string) []string { return []string{"nets", "remove", "--server", u, "general", "alpha", "9"} }},
 		// The community model (ADR-013, issue #994).
+		{key: "invites request", ownWords: true, args: func(u, _ string) []string { return []string{"invites", "request", "--server", u} }},
+		{key: "invites requests", ownWords: true, args: func(u, _ string) []string { return []string{"invites", "requests", "--server", u} }},
+		{key: "invites claim", ownWords: true, args: func(u, _ string) []string { return []string{"invites", "claim", "--server", u, "9"} }},
 		{key: "channels list", ownWords: true, args: func(u, _ string) []string { return []string{"channels", "list", "--server", u} }},
 		{key: "channels list", ownWords: true, args: func(u, _ string) []string { return []string{"channels", "list", "--server", u, "--all"} }},
 		{key: "channels list", args: func(u, _ string) []string { return []string{"channels", "list", "--server", u, "--preview-as", "9"} }},
@@ -199,6 +202,7 @@ func walkCases(t *testing.T) []walkCase {
 		{key: "channels topic", ownWords: true, args: func(u, _ string) []string {
 			return []string{"channels", "topic", "--server", u, "general", "new topic"}
 		}},
+		{key: "channels members", ownWords: true, args: func(u, _ string) []string { return []string{"channels", "members", "--server", u, "general"} }},
 		{key: "react", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string { return []string{"react", "--server", u, "general", "42", "👍"} }},
 		{key: "unreact", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string { return []string{"unreact", "--server", u, "general", "42", "👍"} }},
 		{key: "reactions", ownWords: true, args: func(u, _ string) []string { return []string{"reactions", "--server", u, "general", "42"} }},
@@ -216,6 +220,7 @@ func walkCases(t *testing.T) []walkCase {
 			return []string{"admin", "directory", "members", "--server", u, "--preview-as", "9"}
 		}},
 		{key: "admin preview", args: func(u, _ string) []string { return []string{"admin", "preview", "--server", u, "9"} }},
+		{key: "admin why [--server", args: func(u, _ string) []string { return []string{"admin", "why", "--server", u, "9", "use_voice"} }},
 		{key: "admin channel create", args: func(u, _ string) []string { return []string{"admin", "channel", "create", "--server", u, "general"} }},
 		{key: "admin principal create", args: func(u, _ string) []string {
 			return []string{"admin", "principal", "create", "--server", u, "--kind", "human", "bob"}
@@ -337,16 +342,23 @@ func walkCases(t *testing.T) []walkCase {
 		{key: "admin hook list", ownWords: true, args: func(u, _ string) []string { return []string{"admin", "hook", "list", "--server", u} }},
 		{key: "admin hook revoke", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string { return []string{"admin", "hook", "revoke", "--server", u, "9"} }},
 		{key: "admin permissions show", args: func(u, _ string) []string { return []string{"admin", "permissions", "show", "--server", u} }},
+		{key: "admin audit permissions", ownWords: true, args: func(u, _ string) []string {
+			return []string{"admin", "audit", "permissions", "--server", u, "--category", "agents"}
+		}},
 		{key: "admin permissions set", args: func(u, _ string) []string {
 			return []string{"admin", "permissions", "set", "--server", u, "--members", "off", "use_voice"}
 		}},
 		{key: "admin permissions preset", args: func(u, _ string) []string {
 			return []string{"admin", "permissions", "preset", "--server", u, "--yes", "personal"}
 		}},
+		{key: "admin permissions profile", args: func(u, _ string) []string {
+			return []string{"admin", "permissions", "profile", "--server", u, "--yes", "private"}
+		}},
 		{key: "admin permissions setup", args: func(u, _ string) []string {
 			return []string{"admin", "permissions", "setup", "--server", u, "--yes", "restricted"}
 		}},
 		{key: "whoami", args: func(u, _ string) []string { return []string{"whoami", "--server", u} }},
+		{key: "why", args: func(u, _ string) []string { return []string{"why", "--server", u, "use_voice"} }},
 		{key: "avatar set", quietWhenOK: true, whoamiOK: true, args: func(u, dir string) []string {
 			return []string{"avatar", "set", "--server", u, filepath.Join(dir, "note.txt")}
 		}},
@@ -412,7 +424,7 @@ func usageCommands(t *testing.T) []string {
 		fields := strings.Fields(rest)
 		key := fields[0]
 		switch key {
-		case "nets", "voice", "audit", "approvals", "join", "account", "password", "device-link", "channels", "dm", "avatar":
+		case "nets", "voice", "audit", "approvals", "join", "account", "password", "device-link", "channels", "dm", "avatar", "invites":
 			key += " " + fields[1]
 		case "admin":
 			key += " " + fields[1]
@@ -622,6 +634,13 @@ func hostileServer(t *testing.T, ok, whoamiOK bool) *httptest.Server {
 			w.WriteHeader(http.StatusOK)
 		case "POST /v1/reports":
 			write(w, http.StatusCreated, schema.CreateProblemReportResponseV1{ID: 9, CreatedAt: ts})
+		case "GET /v1/audit/permissions":
+			write(w, http.StatusOK, schema.PermissionAuditPageV1{
+				Category: schema.PermissionAuditCategory(hostile),
+				Events: []schema.AuditEventV1{{Schema: schema.AuditEventSchemaV1, ID: 9, Actor: hostile, Action: hostile,
+					Subject: hostile, Detail: hostile, CreatedAt: ts}},
+				NextBefore: 9, Activity: &schema.PermissionAuditActivityV1{MemberChannelsCreated7d: 3},
+			})
 		case "GET /v1/reports":
 			write(w, http.StatusOK, schema.ListProblemReportsResponseV1{Reports: []schema.ProblemReportSummaryV1{{
 				ID: 9, State: schema.ProblemReportState(hostile), CreatedAt: ts, PrincipalID: 42, ClientName: hostile, ClientVersion: hostile,
@@ -629,6 +648,9 @@ func hostileServer(t *testing.T, ok, whoamiOK bool) *httptest.Server {
 			}}})
 		case "GET /v1/reports/9", "PUT /v1/reports/9":
 			write(w, http.StatusOK, hostileReport(ts))
+		case "GET /v1/permissions/why":
+			write(w, http.StatusOK, schema.PermissionWhyResponseV1{Action: schema.PermissionWhyUseVoice, Principal: 9,
+				Chain: []schema.PermissionWhyLinkV1{{Kind: schema.PermissionWhyLinkKind(hostile), Detail: hostile}}})
 		case "GET /v1/preview":
 			write(w, http.StatusOK, schema.PreviewResponseV1{ID: 9, Kind: schema.PrincipalHuman, Name: hostile, Role: schema.RoleMember,
 				Permissions: []schema.Permission{schema.Permission(hostile), schema.PermUseVoice}, PermissionsRevision: 1})
@@ -748,6 +770,16 @@ func hostileServer(t *testing.T, ok, whoamiOK bool) *httptest.Server {
 				ID: 3, Kind: schema.InviteKindV2(hostile), CreatedBy: 42, CreatedByName: hostile, CreatedAt: ts, ExpiresAt: &ts,
 				LandingChannels: []schema.InviteChannelV1{{ID: 1, Name: hostile}}, Channels: []schema.InviteChannelV1{{ID: 2, Name: hostile}},
 			}}})
+		case "POST /v2/invites/requests":
+			write(w, http.StatusCreated, hostileLinkRequest(ts))
+		case "GET /v2/invites/requests":
+			write(w, http.StatusOK, schema.MemberLinkRequestListV1{RequestsOn: true, Requests: []schema.MemberLinkRequestV1{hostileLinkRequest(ts)}})
+		case "POST /v2/invites/requests/9/claim":
+			write(w, http.StatusOK, schema.ClaimMemberLinkRequestResponseV1{
+				Request: hostileLinkRequest(ts),
+				Invite:  schema.InviteV2{ID: 3, Kind: schema.InviteKindV2(hostile), CreatedBy: 42, CreatedByName: hostile, CreatedAt: ts, ExpiresAt: &ts},
+				Code:    schema.InviteCodePrefix + strings.Repeat("A", schema.InviteCodeLength-len(schema.InviteCodePrefix)),
+			})
 		case "GET /v2/invites/9/joiners":
 			write(w, http.StatusOK, schema.InviteJoinersResponseV1{Joiners: []schema.InviteJoinerV1{{ID: 5, Name: hostile, CreatedAt: ts}}})
 		default:
@@ -758,8 +790,14 @@ func hostileServer(t *testing.T, ok, whoamiOK bool) *httptest.Server {
 	return srv
 }
 
+// hostileLinkRequest is a member link request whose every string is hostile.
+func hostileLinkRequest(ts schema.Timestamp) schema.MemberLinkRequestV1 {
+	return schema.MemberLinkRequestV1{ID: 9, ApprovalID: 3, RequesterID: 4, RequesterName: hostile, Note: hostile, MaxUses: 5, ExpiresInSeconds: 3600,
+		State: schema.MemberLinkRequestState(hostile), CreatedAt: ts, RequesterBraked: true, BrakedByName: hostile, BrakedAt: &ts}
+}
+
 // hostilePermissions is a permissions document whose every name is hostile:
-// an unknown permission, preset, warning and role, and issued items with
+// an unknown permission, preset, warning, role and member profile, and issued items with
 // bogus ids and kinds.
 func hostilePermissions(ts schema.Timestamp) schema.PermissionsResponseV1 {
 	return schema.PermissionsResponseV1{
@@ -769,10 +807,15 @@ func hostilePermissions(ts schema.Timestamp) schema.PermissionsResponseV1 {
 			{Permission: schema.PermUseVoice, Member: true, Operator: true},
 			{Permission: schema.PermActAsMembers, Operator: true, MemberFixed: true},
 		},
-		Preset:    schema.PermissionPreset(hostile),
-		Presets:   []schema.PermissionPresetV1{{Preset: schema.PresetPersonal, Member: []schema.Permission{schema.Permission(hostile)}}, {Preset: schema.PresetGroup, Member: []schema.Permission{schema.PermUseVoice}}},
-		Editable:  []schema.PermissionRole{schema.PermissionRole(hostile)},
-		Warnings:  []schema.PermissionsWarning{schema.PermissionsWarning(hostile), schema.PermissionsWarningOpenSignupOn},
+		Preset:   schema.PermissionPreset(hostile),
+		Presets:  []schema.PermissionPresetV1{{Preset: schema.PresetPersonal, Member: []schema.Permission{schema.Permission(hostile)}}, {Preset: schema.PresetGroup, Member: []schema.Permission{schema.PermUseVoice}}},
+		Editable: []schema.PermissionRole{schema.PermissionRole(hostile)},
+		Warnings: []schema.PermissionsWarning{schema.PermissionsWarning(hostile), schema.PermissionsWarningOpenSignupOn},
+		// Member profiles (Permissions V2 B6): a label, a cell and a limit
+		// this client does not know.
+		Profile: schema.MemberProfile(hostile),
+		Profiles: []schema.MemberProfileV1{{Profile: schema.ProfilePrivate, Member: []schema.Permission{schema.Permission(hostile)},
+			Limits: []schema.PermissionLimitChangeV1{{Limit: schema.PermissionLimit(hostile), Value: new(int64)}}}},
 		UpdatedAt: ts,
 		IssuedToOthers: []schema.IssuedByOperatorV1{
 			{Kind: schema.IssuedKind(hostile), ID: 7, PrincipalID: 9, IssuedBy: 42, IssuedAt: ts},

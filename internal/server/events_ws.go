@@ -23,7 +23,8 @@ import (
 // the documents a client needs to follow a channel's agents live: the roster
 // of its members' sessions on connect and whenever it changes, the member
 // list whenever it changes (issue #515), the channel itself when it is
-// renamed (issue #727; never on connect), the runs, activity and interventions
+// renamed (issue #727; never on connect), each new channel notice
+// (conch.channel_notice.v1, issue #3189), the runs, activity and interventions
 // of runs in the channel that the reader may see, and the reader's unread state
 // wherever a post or shared read mark changes it. Each frame is one pkg/schema
 // document, told apart by its schema field.
@@ -92,6 +93,10 @@ const (
 	// eventMessageRemoved is one message a moderator removed (issue #852):
 	// id is the message and channelID its channel.
 	eventMessageRemoved
+	// eventNotices is "the channel may have new notices" (issue #3189):
+	// channelID is the channel. The subscriber reads its notices after the
+	// last one it sent; references coalesce in the queue.
+	eventNotices
 )
 
 // eventRef names a document that changed. It carries no content.
@@ -342,8 +347,28 @@ func (h *eventsHub) notifyChannelRoster(channelID int64) {
 		}
 		if sub.channelID == channelID {
 			sub.roster = true
+			// A membership insert may have written a bot_joined notice
+			// (the channel_members_bot_joined trigger, issue #3189).
+			sub.push(eventRef{kind: eventNotices, channelID: channelID})
 		}
 		sub.signal()
+	}
+}
+
+// notifyNotices owes every subscriber of channelID a read of the channel's
+// notices after the last one it sent (issue #3189): a change that wrote one
+// has committed. Humans and agents alike; a profiled bot holds no events
+// socket.
+func (h *eventsHub) notifyNotices(channelID int64) {
+	h.notifyChannel(channelID, eventRef{kind: eventNotices, channelID: channelID})
+}
+
+// owe queues ref for this subscriber alone.
+func (sub *eventsSub) owe(ref eventRef) {
+	sub.hub.mu.Lock()
+	defer sub.hub.mu.Unlock()
+	if !sub.gone {
+		sub.push(ref)
 	}
 }
 
@@ -708,12 +733,24 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 		sessionID = id
 	}
 
+	// The channel's notices are sent from the newest at this moment on
+	// (issue #3189); older ones are the REST route's. It is read before the
+	// subscription, and a read is owed right after it, so a notice that
+	// commits in between is sent rather than lost.
+	noticeCursor, err := s.store.LatestChannelNoticeID(ctx, channel.ID)
+	if err != nil {
+		slog.ErrorContext(ctx, "events ws: read the latest notice failed", "error", err)
+		writeInternalError(w)
+		return
+	}
+
 	// Subscribe before the last checks: DropPrincipal-style drops close only
 	// what is registered, so a removal, a disable or a revoke of this
 	// credential that committed after the checks above has either been seen
 	// below or closes this subscription.
 	sub := s.events.subscribeKind(channel.ID, caller.ID, credID, caller.Kind == store.PrincipalHuman)
 	defer sub.cancel()
+	sub.owe(eventRef{kind: eventNotices, channelID: channel.ID})
 	memberships, err := s.store.ListChannelsForPrincipal(ctx, caller.ID)
 	if err != nil {
 		slog.ErrorContext(ctx, "events ws: list memberships failed", "error", err)
@@ -729,6 +766,11 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 	}
 	if !live {
 		writeUnauthenticated(w)
+		return
+	}
+	// The bot profile admission check, after subscribing, as on the message
+	// sockets (issue #2925, server-chatbots.md §2.2(3)).
+	if s.botSocketRefused(w, r, caller.ID, false) {
 		return
 	}
 	member, err := s.store.IsChannelMember(ctx, channel.ID, caller.ID)
@@ -749,7 +791,7 @@ func (s *Server) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 	defer done()
 	ticker := time.NewTicker(s.credRecheckInterval)
 	defer ticker.Stop()
-	es := &eventsStream{s: s, r: r, conn: conn, sub: sub, channel: channel, principalID: caller.ID, credID: credID, sessionID: sessionID}
+	es := &eventsStream{s: s, r: r, conn: conn, sub: sub, channel: channel, principalID: caller.ID, credID: credID, sessionID: sessionID, noticeCursor: noticeCursor}
 	es.run(ctx, ticker.C)
 }
 
@@ -790,6 +832,9 @@ type eventsStream struct {
 	readStateLater   <-chan time.Time
 	lastReadStates   map[int64][]byte
 	readStateWriting uint64
+	// noticeCursor is the id of the last channel notice sent, or the newest
+	// one when the socket opened (issue #3189).
+	noticeCursor int64
 }
 
 // run sends frames until the peer leaves, the subscription is dropped, or the
@@ -805,6 +850,9 @@ func (e *eventsStream) run(ctx context.Context, recheck <-chan time.Time) {
 	// The first roster is owed by subscribe and goes out on the first wake,
 	// through flush. A change after the subscription is queued behind it.
 	for {
+		// Frames are built holding the cell's fan-out token and written
+		// without it (write; host.go). Without a cell host these do nothing.
+		fanOutGive(ctx)
 		select {
 		case <-ctx.Done():
 			closeWS(ctx, e.conn, schema.SocketCloseClient, websocket.StatusNormalClosure, "")
@@ -832,10 +880,12 @@ func (e *eventsStream) run(ctx context.Context, recheck <-chan time.Time) {
 				return
 			}
 		case <-e.sub.wake:
+			fanOutTake(ctx)
 			if !e.flush(ctx) {
 				return
 			}
 		case <-e.rosterLater:
+			fanOutTake(ctx)
 			e.rosterLater = nil
 			// select picks at random among ready cases: a drop that is
 			// ready too (a disabled member keeps their place on the list,
@@ -850,6 +900,7 @@ func (e *eventsStream) run(ctx context.Context, recheck <-chan time.Time) {
 				return
 			}
 		case <-e.readStateLater:
+			fanOutTake(ctx)
 			e.readStateLater = nil
 			select {
 			case <-e.sub.dropped:
@@ -861,6 +912,7 @@ func (e *eventsStream) run(ctx context.Context, recheck <-chan time.Time) {
 				return
 			}
 		case <-e.channelsLater:
+			fanOutTake(ctx)
 			e.channelsLater = nil
 			// As for the roster: a drop that is ready too wins, and the
 			// socket closes with its reason and no frame.
@@ -874,6 +926,7 @@ func (e *eventsStream) run(ctx context.Context, recheck <-chan time.Time) {
 				return
 			}
 		case <-e.permissionsLater:
+			fanOutTake(ctx)
 			e.permissionsLater = nil
 			select {
 			case <-e.sub.dropped:
@@ -885,6 +938,7 @@ func (e *eventsStream) run(ctx context.Context, recheck <-chan time.Time) {
 				return
 			}
 		case <-e.directoryLater:
+			fanOutTake(ctx)
 			e.directoryLater = nil
 			select {
 			case <-e.sub.dropped:
@@ -896,6 +950,7 @@ func (e *eventsStream) run(ctx context.Context, recheck <-chan time.Time) {
 				return
 			}
 		case <-e.blocksLater:
+			fanOutTake(ctx)
 			e.blocksLater = nil
 			select {
 			case <-e.sub.dropped:
@@ -939,6 +994,10 @@ func (s *Server) keepSessionAlive(ctx context.Context, id, credID int64) keepAli
 		// Offline, and the credential holds as many live sessions as it may.
 		// It stays offline; the next tick tries again.
 		return sessionKept
+	case errors.Is(err, store.ErrAgentMayNotAct):
+		// The agent may not act now (issue #3148): the socket keeps nothing
+		// alive for it; the pause's disable closes the socket itself.
+		return sessionGone
 	case ctx.Err() == nil:
 		slog.ErrorContext(ctx, "events ws: keep session alive failed", "session", id, "error", err)
 	}
@@ -1333,6 +1392,28 @@ func (e *eventsStream) sendRef(ctx context.Context, ref eventRef) bool {
 			return e.failed(ctx, "read reactions", err)
 		}
 		return e.sendDoc(ctx, reactionSummaryDoc(ctx, sum))
+	case eventNotices:
+		// The channel's notices after the last one sent, as this reader may
+		// read them over REST now, each once, oldest first. flush has just
+		// checked that the reader is still a member.
+		if ref.channelID != e.channel.ID {
+			return true
+		}
+		for {
+			page, err := s.store.ListChannelNotices(ctx, e.channel.ID, readerFor(e.r, apiV2), e.noticeCursor, schema.MaxChannelNoticesPage)
+			if err != nil {
+				return e.failed(ctx, "read channel notices", err)
+			}
+			for _, n := range page.Notices {
+				if !e.sendDoc(ctx, n) {
+					return false
+				}
+				e.noticeCursor = n.ID
+			}
+			if page.NextAfter == 0 {
+				return true
+			}
+		}
 	case eventChannel:
 		// The channel as it is now, read by the id the socket is bound to:
 		// flush has just checked that this reader is still a member. Two
@@ -1403,11 +1484,15 @@ func (e *eventsStream) write(ctx context.Context, raw []byte) bool {
 	}
 	wctx, cancel := context.WithTimeout(ctx, wsWriteTimeout)
 	defer cancel()
+	// Never held across the network write, so a dead peer cannot pin the
+	// cell's token; taken again for whatever the turn builds next.
+	fanOutGive(ctx)
 	if err := countFrame(ctx, e.conn.Write(wctx, websocket.MessageText, raw)); err != nil {
 		closeWS(ctx, e.conn, schema.SocketCloseError, websocket.StatusInternalError, "write failed")
 		_ = e.conn.CloseNow()
 		return false
 	}
+	fanOutTake(ctx)
 	return true
 }
 

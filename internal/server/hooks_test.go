@@ -225,7 +225,11 @@ func TestHookIngestErrors(t *testing.T) {
 	}{
 		{name: "unknown token", token: "missing", body: `{"body":"hello"}`, wantStatus: http.StatusNotFound, wantCode: "hook_not_found"},
 		{name: "malformed JSON", token: "hook-token", body: `{"body":`, wantStatus: http.StatusBadRequest, wantCode: "invalid_request"},
-		{name: "not a v1 post shape", token: "hook-token", body: `{"text":"build passed"}`, wantStatus: http.StatusBadRequest, wantCode: "invalid_request"},
+		{name: "not a v1 post shape", token: "hook-token", body: `{"message":"build passed"}`, wantStatus: http.StatusBadRequest, wantCode: "invalid_request"},
+		// A Slack or Discord body is named as such (issue #3036); it was
+		// invalid_request before formats existed.
+		{name: "slack body on a conch hook", token: "hook-token", body: `{"text":"build passed"}`, wantStatus: http.StatusBadRequest, wantCode: schema.ErrorCodeHookFormatMismatch},
+		{name: "discord body on a conch hook", token: "hook-token", body: `{"content":"build passed"}`, wantStatus: http.StatusBadRequest, wantCode: schema.ErrorCodeHookFormatMismatch},
 		{name: "empty body", token: "hook-token", body: `{"body":""}`, wantStatus: http.StatusBadRequest, wantCode: "invalid_request"},
 	}
 	for _, tt := range tests {

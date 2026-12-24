@@ -98,11 +98,12 @@ type HideResult struct {
 // issue.
 func (s *Store) HidePrincipal(ctx context.Context, actor string, id int64, opts HideOptions) (HideResult, error) {
 	var (
-		out  HideResult
-		runs []EndedRun
+		out    HideResult
+		runs   []EndedRun
+		paused []int64
 	)
 	err := s.withPrivateCallTx(ctx, func(tx execer) error {
-		out, runs = HideResult{}, nil
+		out, runs, paused = HideResult{}, nil, nil
 		// manage_members again, under the write lock; a bulk hide hides each
 		// target here, so each is checked (G04).
 		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
@@ -169,6 +170,11 @@ func (s *Store) HidePrincipal(ctx context.Context, actor string, id int64, opts 
 			fmt.Sprintf("name=%q", p.Name), now); err != nil {
 			return err
 		}
+		// A hidden sponsor's agents are paused in the hiding transaction
+		// (issue #3148).
+		if err := pauseAgentsOfLostSponsorTx(ctx, tx, actor, id, SponsorLostHidden, now, &runs, &paused); err != nil {
+			return err
+		}
 		if out.Principal, err = principalByIDTx(ctx, tx, id); err != nil {
 			return err
 		}
@@ -179,6 +185,7 @@ func (s *Store) HidePrincipal(ctx context.Context, actor string, id int64, opts 
 		return HideResult{}, err
 	}
 	s.announceRunsEnded(runs)
+	s.announceAgentsPaused(paused)
 	return out, nil
 }
 
@@ -494,7 +501,8 @@ func adminPrincipalsTx(ctx context.Context, q execer, cond string, args []any, l
 		 WHERE c.principal_id = p.id AND c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at > ?)
 		   AND (c.idle_ms IS NULL OR COALESCE(c.last_used_at, c.created_at) + c.idle_ms > ?)
 		   AND ` + currentAuthSQL + `),
-		(SELECT v.state FROM guest_visits v WHERE v.principal_id = p.id)` + externalRefProjection + `
+		(SELECT v.state FROM guest_visits v WHERE v.principal_id = p.id),
+		(SELECT s.sponsor_id FROM agent_sponsors s WHERE s.agent_id = p.id)` + externalRefProjection + `
 		FROM principals p WHERE ` + cond + ` ORDER BY p.id DESC LIMIT ?` // #nosec G202 -- cond joins constants of the callers; every value is in args
 	all := append([]any{now.UnixMilli(), now.UnixMilli()}, args...)
 	rows, err := q.QueryContext(ctx, query, append(all, limit)...)
@@ -509,10 +517,11 @@ func adminPrincipalsTx(ctx context.Context, q execer, cond string, args []any, l
 			kind, role                              string
 			createdAt                               int64
 			disabledAt, hiddenAt, invitedBy, invite sql.NullInt64
+			sponsor                                 sql.NullInt64
 			guest, externalRef                      sql.NullString
 			mayInvite, voiceAllowed                 bool
 		)
-		dest := []any{&p.ID, &kind, &p.Name, &role, &p.Owner, &createdAt, &disabledAt, &hiddenAt, &invitedBy, &invite, &mayInvite, &voiceAllowed, &p.LiveCredentials, &guest}
+		dest := []any{&p.ID, &kind, &p.Name, &role, &p.Owner, &createdAt, &disabledAt, &hiddenAt, &invitedBy, &invite, &mayInvite, &voiceAllowed, &p.LiveCredentials, &guest, &sponsor}
 		if includeExternalRef {
 			dest = append(dest, &externalRef)
 		}
@@ -535,6 +544,10 @@ func adminPrincipalsTx(ctx context.Context, q execer, cond string, args []any, l
 		}
 		if invite.Valid {
 			p.InviteID = &invite.Int64
+		}
+		// An agent's sponsor (issue #3148); a person has none.
+		if sponsor.Valid && p.Kind == schema.PrincipalAgent {
+			p.SponsorID = &sponsor.Int64
 		}
 		out = append(out, p)
 	}

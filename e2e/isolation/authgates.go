@@ -554,7 +554,10 @@ func (w *world) operatorLogin(a api, id int64, req schema.LoginRequestV1, auth *
 }
 
 func (h *harness) keepSignInRows(setting string) error {
-	d, err := h.startConchd(nil, "CONCHD_OPERATOR_KEEP_SIGNIN="+setting, "CONCHD_OPERATOR_TOTP=optional")
+	// Kept operator sign-ins exist only where the host requires the
+	// authenticator (ADR-012 amendment "Operators sign in like members",
+	// issue #3093): elsewhere an operator's sign-in is a member's.
+	d, err := h.startConchd(nil, "CONCHD_OPERATOR_KEEP_SIGNIN="+setting, "CONCHD_OPERATOR_TOTP=required")
 	if err != nil {
 		return err
 	}
@@ -573,9 +576,6 @@ func (h *harness) keepSignInRows(setting string) error {
 	}
 	req := schema.LoginRequestV1{Name: who.Name, Password: operatorPassword, Keep: true, DeviceName: "Isolation desktop"}
 	req.Client = schema.SignInClientDesktop
-	if _, err := w.operatorLogin(w.newcomer("a password-only operator's desktop"), who.ID, req, nil, ""); err != nil {
-		return err
-	}
 	auth := &authenticator{}
 	if err := w.operatorEnroll(setup, auth); err != nil {
 		return err
@@ -589,16 +589,59 @@ func (h *harness) keepSignInRows(setting string) error {
 	if setting == "on" {
 		wantDevice = req.DeviceName
 	}
-	desktop, err := w.operatorLogin(w.newcomer("an enrolled operator's desktop"), who.ID, req, auth, wantDevice)
-	if err != nil {
+	if _, err := w.operatorLogin(w.newcomer("an enrolled operator's desktop"), who.ID, req, auth, wantDevice); err != nil {
 		return err
 	}
 	if setting == "on" {
-		h.say("ok   keep sign-in on: opted-in sign-ins from an enrolled operator's browser and a password-only operator's desktop received ordinary sessions; the enrolled operator's desktop kept its sign-in")
+		h.say("ok   keep sign-in on (CONCHD_OPERATOR_TOTP=required): an opted-in sign-in from an enrolled operator's browser received an ordinary session; the enrolled operator's desktop kept its sign-in")
 		return nil
 	}
-	h.say("ok   keep sign-in off: opted-in sign-ins from an enrolled operator's browser and desktop and a password-only operator's desktop all received ordinary sessions")
-	return w.checkHostRecoveryCodes(desktop, req)
+	h.say("ok   keep sign-in off (CONCHD_OPERATOR_TOTP=required): opted-in sign-ins from an enrolled operator's browser and desktop both received ordinary sessions")
+	return h.hostRecoveryRows()
+}
+
+// hostRecoveryRows checks that host recovery empties an operator's recovery
+// code set before a new setup could clear it. It needs a password-only
+// sign-in after the recovery, so it runs on its own server with
+// CONCHD_OPERATOR_TOTP=optional (issue #3093 moved the kept sign-in rows
+// before it to required).
+func (h *harness) hostRecoveryRows() error {
+	d, err := h.startConchd(nil, "CONCHD_OPERATOR_TOTP=optional")
+	if err != nil {
+		return err
+	}
+	w := newWorld(h, d, nil)
+	var who schema.WhoAmIResponseV1
+	if err := w.op.call(http.MethodGet, "/v1/whoami", nil, &who); err != nil {
+		return err
+	}
+	token, err := d.hostCommand(h, "setup", "--data", d.dataDir, id(who.ID))
+	if err != nil {
+		return err
+	}
+	setup, err := w.operatorSetPassword(w.newcomer("an operator before host recovery"), token)
+	if err != nil {
+		return err
+	}
+	auth := &authenticator{}
+	if err := w.operatorEnroll(setup, auth); err != nil {
+		return err
+	}
+	req := schema.LoginRequestV1{Name: who.Name, Password: operatorPassword}
+	before, err := w.operatorLogin(w.newcomer("an enrolled operator's browser"), who.ID, req, auth, "")
+	if err != nil {
+		return err
+	}
+	// Recovery codes need a recent proof; an enrolled operator gives the
+	// code with the password (issue #3093).
+	code, err := auth.code()
+	if err != nil {
+		return err
+	}
+	if err := before.api.call(http.MethodPost, "/v1/reauth", schema.ReauthRequestV1{Password: operatorPassword, Code: code}, nil); err != nil {
+		return err
+	}
+	return w.checkHostRecoveryCodes(before, req)
 }
 
 // keptOperatorRows exercises the kept credential on the existing auth

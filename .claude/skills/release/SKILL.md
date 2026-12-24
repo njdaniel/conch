@@ -10,7 +10,7 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
 
 <a name="preconditions--all-six-verified-fresh-before-any-tag"></a>
 
-## Preconditions — all seven, verified fresh, before any tag
+## Preconditions — all eight, verified fresh, before any tag
 
 1. CI green on `main` (`gh run list --branch main`), including the
    dogfood-check and p2-hardening-check jobs.
@@ -43,12 +43,30 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
    issue. `v0.1.0-alpha.28` was signed off before this gate took effect.
 7. **Documentation freshness is recorded on the release issue.** Run
    `make docs-check` at the exact candidate commit. Update the root README's
-   "Available in" heading for each release. Review the root and component
-   READMEs, manual, install guides, compatibility and platform matrices,
-   download links, changelog and known limitations against that candidate's
-   artifacts and test evidence. Record the tag and commit,
+   "Available in" heading and release-notes link for each release in the
+   release PR: `make docs-check` fails until the README names the newest
+   CHANGELOG release, and `release-prep.sh` prints that finding. Review the
+   root and component READMEs, manual, install guides, compatibility and
+   platform matrices, download links, changelog and known limitations against
+   that candidate's artifacts and test evidence. Record the tag and commit,
    what was checked, by whom, and the results. See
    [Maintaining docs](../../../docs/maintaining-docs.md).
+8. **A security audit is recorded on the release issue when the release ships
+   security-critical changes:** any PR since the previous tag that is labelled
+   `security` or `approval-path`.
+   - **Who and where:** the `security-auditor` agent (Fable) reads those PRs
+     together, with the code paths they meet, at the candidate commit (the
+     release PR's head). It works in a scratch worktree, never in the
+     candidate's.
+   - **What gets recorded:** the verdict, the commit audited and every must-fix
+     item.
+   - **Must-fix items:** each one is fixed and re-checked by the auditor, or
+     Nick waives it in writing on the release issue. A `BLOCK` always names
+     at least one must-fix item.
+   - **Late PRs:** a `security` or `approval-path` PR that lands after the
+     audit needs a re-audit of that PR before the tag.
+   - **No record, no tag.** A release with no such PR records
+     "none since <tag>" instead.
 
 ## Procedure
 
@@ -75,7 +93,14 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
    nothing is changed), and runs `scripts/release-version-check.sh`. Running
    it again changes nothing. Then edit the section by hand: the summary and
    upgrade notes above the subsections (as in alpha.24), related bullets
-   grouped, and the breaking changes step 1 asks for. A desktop release build (`CONCH_RELEASE_VERSION`, #1596) checks the bundled
+   grouped, and the breaking changes step 1 asks for. Features behind a flag
+   follow the [feature-flag policy](../../../docs/design/feature-flags.md) §7:
+   the notes describe only what is on by default or documented for operators,
+   and record each flag introduced for operators, each default changed and
+   each flag removed (a removed `conchd` flag stops a server that still
+   passes it, so say so in the upgrade notes). A release never turns an
+   experimental feature on, and nothing switched off in a release relaxes
+   the preconditions above. A desktop release build (`CONCH_RELEASE_VERSION`, #1596) checks the bundled
    `conch-voice --version` against the tag and fails on a mismatch, and
    `make check` fails while the voice version and the newest CHANGELOG release
    disagree (#2344): alpha.24's PR missed the bump until it was fixed by hand.

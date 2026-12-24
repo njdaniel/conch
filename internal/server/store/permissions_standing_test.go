@@ -153,7 +153,7 @@ func TestRestrictedOperatorWritesAsAManager(t *testing.T) {
 	if _, err := f.s.SetChannelMemberManages(f.ctx, actor, f.chanB.ID, f.plain.ID, true, f.op.ID); !errors.Is(err, ErrManagerRefused) {
 		t.Errorf("SetChannelMemberManages = %v, want refused", err)
 	}
-	if _, err := f.s.putChannelMember(f.ctx, actor, f.op.ID, f.chanB.ID, f.plain.ID, f.op.ID, &yes, nil); !errors.Is(err, ErrManagerRefused) {
+	if _, err := f.s.putChannelMember(f.ctx, actor, f.op.ID, f.chanB.ID, f.plain.ID, f.op.ID, &yes, nil, false); !errors.Is(err, ErrManagerRefused) {
 		t.Errorf("putChannelMember with can_decide = %v, want refused", err)
 	}
 	// member-1 becomes an approver, by the owner; a manager may not remove one.

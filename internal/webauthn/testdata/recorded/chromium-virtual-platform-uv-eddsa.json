@@ -1,0 +1,43 @@
+{
+  "name": "chromium-virtual-platform-uv-eddsa",
+  "recorded": "2026-12-18",
+  "recorded_by": "agent fable-opus-3082, spikes/passkeys/record-virtual.cjs",
+  "browser": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/149.0.7827.55 Safari/537.36",
+  "authenticator": "Chromium virtual authenticator: CTAP 2.1, internal transport, resident keys, user verification (a platform passkey)",
+  "rp_id": "localhost",
+  "origin": "http://localhost:36633",
+  "algorithms": [
+    -8
+  ],
+  "user_verification": "required",
+  "attestation_requested": "none",
+  "user_handle": "1IZT_uXWBHJV2vUvZKi1OrkPWHhtIKdFqeeOk5Ze6LM",
+  "registration": {
+    "challenge": "BuC-w-aehOyjGnjmodAjpV_nG6m8GrPDKqkKdFHMo6I",
+    "raw_id": "nh1WM5M8qoz541XXGcrtGKGfqoNwxA0mrtFKIUmofN8",
+    "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiQnVDLXctYWVoT3lqR25qbW9kQWpwVl9uRzZtOEdyUERLcWtLZEZITW82SSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6MzY2MzMiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+    "attestation_object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YViBSZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2NFAAAAAQECAwQFBgcIAQIDBAUGBwgAIJ4dVjOTPKqM-eNV1xnK7Rihn6qDcMQNJq7RSiFJqHzfpAEBAycgBiFYIF4nhrnBK4RtZVjD7Qw3lzfA3tFKUEAgZCpCZZGvH-JQ",
+    "transports": [
+      "internal"
+    ],
+    "authenticator_attachment": "platform"
+  },
+  "observed": {
+    "fmt": "none",
+    "att_stmt_keys": [],
+    "alg": -8,
+    "registration_flags": "UP UV AT (0x45)",
+    "registration_sign_count": 1,
+    "aaguid": "AQIDBAUGBwgBAgMEBQYHCA",
+    "assertion_flags": "UP UV (0x05)",
+    "assertion_sign_count": 2
+  },
+  "assertion": {
+    "challenge": "ezSZO6P7VwWv9waaD85CspxX-x5IZCw53SOunj3hlMk",
+    "raw_id": "nh1WM5M8qoz541XXGcrtGKGfqoNwxA0mrtFKIUmofN8",
+    "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiZXpTWk82UDdWd1d2OXdhYUQ4NUNzcHhYLXg1SVpDdzUzU091bmozaGxNayIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6MzY2MzMiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+    "authenticator_data": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAg",
+    "signature": "nPdZap0Ix1NgHFGtn0jGOnBhxvgwwm8mWSYhTLWVO8VCl8UTMP8KULH9gtyHma0l79FYiXN2qmgBMtIHUlkzCQ",
+    "user_handle": "1IZT_uXWBHJV2vUvZKi1OrkPWHhtIKdFqeeOk5Ze6LM"
+  }
+}

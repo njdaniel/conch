@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -28,6 +29,7 @@ func TestAgentManifestGoldenFixtures(t *testing.T) {
 		{"agent-manifest-v1-sessions.json", func() any { return new(AgentManifestV1) }},
 		{"agent-manifest-v1-admin.json", func() any { return new(AgentManifestV1) }},
 		{"agent-manifest-v1-files.json", func() any { return new(AgentManifestV1) }},
+		{"agent-manifest-v1-member-grants.json", func() any { return new(AgentManifestV1) }},
 		{"put-agent-manifest-request-v1.json", func() any { return new(PutAgentManifestRequestV1) }},
 		{"put-agent-manifest-request-v1-admin.json", func() any { return new(PutAgentManifestRequestV1) }},
 		{"put-agent-manifest-response-v1.json", func() any { return new(PutAgentManifestResponseV1) }},
@@ -620,6 +622,7 @@ func TestSessionAndRunCapabilities(t *testing.T) {
 		CapabilityApprovalsRequest, CapabilityApprovalsAwait, CapabilityApprovalsCheck,
 		CapabilitySessionsManage, CapabilityRunsManage, CapabilityAdminAct,
 		CapabilityFilesUpload,
+		CapabilityChannelsCreateOwned, CapabilityChannelsJoinPublic, CapabilityDirectoryRead,
 	}
 	if got := Capabilities(); strings.Join(capabilityStrings(got), ",") != strings.Join(capabilityStrings(want), ",") {
 		t.Errorf("Capabilities() = %v, want %v", got, want)
@@ -996,8 +999,10 @@ func TestFilesUploadCapabilityAndAttachPermission(t *testing.T) {
 	if ChannelPermissionAttach != "attach" || !ChannelPermissionAttach.Valid() {
 		t.Fatalf("ChannelPermissionAttach = %q, Valid() = %v", ChannelPermissionAttach, ChannelPermissionAttach.Valid())
 	}
-	if all := Capabilities(); all[len(all)-1] != CapabilityFilesUpload {
-		t.Errorf("Capabilities() ends in %q, want files.upload last", all[len(all)-1])
+	// Ninth, where it was added: the member-like capabilities of issue
+	// #3152 come after it.
+	if all := Capabilities(); len(all) < 9 || all[8] != CapabilityFilesUpload {
+		t.Errorf("Capabilities() = %v, want files.upload ninth", all)
 	}
 	if all := ChannelPermissions(); all[len(all)-1] != ChannelPermissionAttach {
 		t.Errorf("ChannelPermissions() ends in %q, want attach last", all[len(all)-1])
@@ -1060,6 +1065,79 @@ func TestFilesUploadCapabilityAndAttachPermission(t *testing.T) {
 		for _, g := range old.Channels {
 			if old.AllowsChannel(g.ChannelID, ChannelPermissionAttach) {
 				t.Errorf("%s grants attach in channel %d", file, g.ChannelID)
+			}
+		}
+	}
+}
+
+// The member-like capabilities (issue #3152, ADR-010 amendment item 7) are
+// the tenth to twelfth: additive, so no version bump. A manifest may grant
+// and rate-limit each; none implies another or anything else; no tool is
+// mapped to any of them until the PR that registers it; and every fixture
+// that predates them decodes with none, so an upgrade grants nothing.
+func TestMemberLikeCapabilities(t *testing.T) {
+	memberLike := []Capability{CapabilityChannelsCreateOwned, CapabilityChannelsJoinPublic, CapabilityDirectoryRead}
+	names := []string{"channels.create_owned", "channels.join_public", "directory.read"}
+	all := Capabilities()
+	for i, c := range memberLike {
+		if string(c) != names[i] || !c.Valid() {
+			t.Errorf("capability %d = %q, Valid() = %v; want %q", i, c, c.Valid(), names[i])
+		}
+		if len(all) < 10+i || all[9+i] != c {
+			t.Errorf("Capabilities() = %v, want %q at %d", all, c, 10+i)
+		}
+	}
+	for _, c := range []Capability{"channels", "channels.*", "channels.create", "channels.join", "directory", "directory.*", "directory.write", "CHANNELS.JOIN_PUBLIC", "directory.read "} {
+		if c.Valid() {
+			t.Errorf("capability %q should be invalid", c)
+		}
+	}
+	for tool, c := range MCPToolCapabilities() {
+		if slices.Contains(memberLike, c) {
+			t.Errorf("tool %q maps to %q; no tool is mapped to a member-like capability yet", tool, c)
+		}
+	}
+
+	var m AgentManifestV1
+	readFixture(t, "agent-manifest-v1-member-grants.json", &m)
+	tests := []struct {
+		name string
+		only Capability
+	}{
+		{"create_owned alone", CapabilityChannelsCreateOwned},
+		{"join_public alone", CapabilityChannelsJoinPublic},
+		{"directory.read alone", CapabilityDirectoryRead},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if !m.Allows(tt.only) {
+				t.Fatalf("the fixture does not allow %q", tt.only)
+			}
+			one := m
+			one.Capabilities = []Capability{tt.only}
+			for _, c := range Capabilities() {
+				if c != tt.only && one.Allows(c) {
+					t.Errorf("%q implied %q", tt.only, c)
+				}
+			}
+			// A capability is never a channel grant: holding one grants
+			// nothing in any channel.
+			for _, p := range ChannelPermissions() {
+				if one.AllowsChannel(99, p) {
+					t.Errorf("%q granted %q in a channel the manifest does not name", tt.only, p)
+				}
+			}
+		})
+	}
+	if l, ok := m.RateLimitFor(CapabilityChannelsCreateOwned); !ok || l.Max != 5 || l.WindowSeconds != 86400 {
+		t.Errorf("RateLimitFor(channels.create_owned) = %+v, %v", l, ok)
+	}
+	for _, file := range []string{"agent-manifest-v1.json", "agent-manifest-v1-deny-all.json", "agent-manifest-v1-nets.json", "agent-manifest-v1-sessions.json", "agent-manifest-v1-admin.json", "agent-manifest-v1-files.json"} {
+		var old AgentManifestV1
+		readFixture(t, file, &old)
+		for _, c := range memberLike {
+			if old.Allows(c) {
+				t.Errorf("%s allows %q", file, c)
 			}
 		}
 	}

@@ -309,6 +309,24 @@ describe('the action', () => {
     expect(screen.queryByRole('group', { name: 'MCP entry for deploy-admin' })).toBeNull();
   });
 
+  it('disables the new agent when the grant is held for approval, and makes no credential', async () => {
+    const held = {
+      ...manifest(9, []),
+      scope_request: {
+        id: 3, approval_id: 30, agent_id: 9, agent_name: 'deploy-admin', requested_by: 1, requested_by_name: 'root',
+        sponsor_id: 1, channel_id: 5, manifest: manifestFor('deploy-admin', 5, ['manage_members']), state: 'pending', created_at: '2026-12-22T00:00:00Z',
+      },
+    };
+    const calls = serve(owner, { routes: goodRoutes({ 'PUT /v1/principals/9/manifest': () => json(held, 202) }) });
+    const region = await openMembers('conch_owner_session_token');
+    await fill(region, 'deploy-admin');
+    fireEvent.click(within(region).getByRole('button', { name: 'Add AI administrator' }));
+    await within(region).findByText(/held the grant for approval/);
+    expect(calls.some((c) => c.path === '/v1/principals/9/credentials')).toBe(false);
+    expect(calls.filter((c) => c.path === '/v1/principals/9/disable')).toHaveLength(1);
+    expect(screen.queryByRole('group', { name: 'MCP entry for deploy-admin' })).toBeNull();
+  });
+
   it('says so when the rollback itself fails', async () => {
     serve(owner, { routes: goodRoutes({ 'POST /v1/principals/9/credentials': () => refusal(500, 'internal'), 'POST /v1/principals/9/disable': () => refusal(500, 'internal') }) });
     const region = await openMembers('conch_owner_session_token');
@@ -369,6 +387,29 @@ describe('the agent card', () => {
     const card = await within(region).findByRole('group', { name: 'AI administrator builder' });
     expect(card.textContent).toContain('AI administrator: manage members, manage channels');
     expect(within(region).queryByRole('group', { name: 'AI administrator plain-bot' })).toBeNull();
+  });
+
+  it('names the sponsor from the operator list, and nothing when the list is refused', async () => {
+    const principals = {
+      principals: [
+        { id: 4, kind: 'agent', name: 'builder', role: 'member', created_at: at, live_credentials: 1, sponsor_id: 2 },
+        { id: 2, kind: 'human', name: 'opal', role: 'operator', created_at: at, live_credentials: 1 },
+        { id: 1, kind: 'human', name: 'owner', role: 'operator', owner: true, created_at: at, live_credentials: 1 },
+      ],
+    };
+    serve(owner, { routes: { ...routes(['manage_members']), 'GET /v1/principals': () => json(principals) } });
+    let region = await openMembers('conch_owner_session_token');
+    let card = await within(region).findByRole('group', { name: 'AI administrator builder' });
+    await waitFor(() => {
+      expect(card.textContent).toContain('Sponsor: opal');
+    });
+    cleanup();
+    serve(owner, { routes: { ...routes(['manage_members']), 'GET /v1/principals': () => refusal(403, 'forbidden') } });
+    region = await openMembers('conch_owner_session_token');
+    card = await within(region).findByRole('group', { name: 'AI administrator builder' });
+    await settle();
+    expect(card.textContent).toContain('AI administrator: manage members');
+    expect(card.textContent).not.toContain('Sponsor');
   });
 
   it('keeps the card and its reads when a channel drops an agent still in the directory', async () => {

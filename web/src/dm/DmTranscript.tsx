@@ -29,6 +29,10 @@ export interface DmConversationViewProps {
   // empties the view.
   readonly scope: string;
   readonly viewer: number;
+  // The viewer's own name and picture (sha-256), for their messages. Without
+  // them a message of theirs is authored "You".
+  readonly viewerName?: string;
+  readonly viewerAvatar?: string | null;
   readonly draft: string;
   readonly onDraft: (conversation: number, text: string) => void;
   readonly pendingSends?: PendingSends;
@@ -36,6 +40,10 @@ export interface DmConversationViewProps {
   readonly enabled?: boolean;
   readonly snapshotVersion?: number;
   readonly viewing?: boolean;
+  // The conversation's pending missed-call entry, if any (issue #2881), and
+  // where to say that a read mark has ended it.
+  readonly missedCall?: string | null;
+  readonly onMissedCallRead?: (entry: string) => void;
   readonly renderHeader?: (conversation?: DMConversationV1, search?: ReactNode) => ReactNode;
 }
 
@@ -94,10 +102,11 @@ function FileChip({ api, conversation, id }: { readonly api: DmApi; readonly con
   );
 }
 
-function MessageRow({ message, viewer, author, api, conversation, canWrite, log, onEdit, onRemove }: {
+function MessageRow({ message, viewer, author, avatar, api, conversation, canWrite, log, onEdit, onRemove }: {
   readonly message: DMMessageV1;
   readonly viewer: number;
   readonly author: string;
+  readonly avatar?: string | null;
   readonly api: DmApi;
   readonly conversation: number;
   readonly canWrite: boolean;
@@ -197,7 +206,7 @@ function MessageRow({ message, viewer, author, api, conversation, canWrite, log,
       onBlur={(event) => {
         if (event.relatedTarget !== null && !event.currentTarget.contains(event.relatedTarget)) lastFocus.current = null;
       }}>
-      <MessageLine at={message.created_at} author={author} authorId={message.author_id} viewer={viewer} interactive={false}>
+      <MessageLine at={message.created_at} author={author} authorId={message.author_id} avatar={avatar} viewer={viewer} interactive={false}>
         {message.edited_at === undefined || removed ? null : <span className="hint"> (edited)</span>}
         {shownMode === 'edit' ? (
           <form className="message-editor" onSubmit={(event) => void save(event)} onKeyDown={cancelOnEscape}>
@@ -234,7 +243,7 @@ function MessageRow({ message, viewer, author, api, conversation, canWrite, log,
   );
 }
 
-function PendingRow({ pending, viewer, canWrite, onRetry, onDiscard }: { readonly pending: Pending; readonly viewer: number; readonly canWrite: boolean; readonly onRetry: () => void; readonly onDiscard: () => void }) {
+function PendingRow({ pending, viewer, author, avatar, canWrite, onRetry, onDiscard }: { readonly pending: Pending; readonly viewer: number; readonly author: string; readonly avatar?: string | null; readonly canWrite: boolean; readonly onRetry: () => void; readonly onDiscard: () => void }) {
   const line =
     pending.status === 'sending' ? 'Sending…'
       : pending.status === 'unconfirmed' ? 'Not confirmed. It may not have been sent.'
@@ -243,7 +252,7 @@ function PendingRow({ pending, viewer, canWrite, onRetry, onDiscard }: { readonl
             : 'Not sent.';
   return (
     <li className="message dm-message pending" data-pending={pending.nonce}>
-      <MessageLine at={pending.at} author="You" authorId={viewer} viewer={viewer} interactive={false}>
+      <MessageLine at={pending.at} author={author} authorId={viewer} avatar={avatar} viewer={viewer} interactive={false}>
         <p className="dm-body">{pending.body}</p>
       </MessageLine>
       <span role={pending.status === 'sending' ? 'status' : 'alert'} className="hint">{line}</span>
@@ -258,10 +267,11 @@ function PendingRow({ pending, viewer, canWrite, onRetry, onDiscard }: { readonl
 }
 
 // Search results: this conversation only, merged by id across pages.
-function Search({ api, conversation, viewer, name, onClose }: {
+function Search({ api, conversation, viewer, viewerName, name, onClose }: {
   readonly api: DmApi;
   readonly conversation: number;
   readonly viewer: number;
+  readonly viewerName: string;
   readonly name: string;
   readonly onClose: () => void;
 }) {
@@ -319,7 +329,7 @@ function Search({ api, conversation, viewer, name, onClose }: {
         <ul aria-label="Search results">
           {found.messages.map((m) => (
             <li key={m.id}>
-              <strong>{m.author_id === viewer ? 'You' : name}</strong> <time dateTime={m.created_at}>{dateTimeOf(m.created_at)}</time>
+              <strong>{m.author_id === viewer ? viewerName : name}</strong> <time dateTime={m.created_at}>{dateTimeOf(m.created_at)}</time>
               <p className="dm-body">{m.body}</p>
             </li>
           ))}
@@ -334,9 +344,9 @@ export function DmTranscript(props: DmConversationViewProps) {
   return <TranscriptView key={`${props.scope}/${String(props.viewer)}/${String(props.conversationId)}`} {...props} />;
 }
 
-function TranscriptView({ conversationId, api, scope, viewer, draft, onDraft, onRead, pendingSends, enabled = true, snapshotVersion = 0, viewing = true, renderHeader }: DmConversationViewProps) {
+function TranscriptView({ conversationId, api, scope, viewer, viewerName = 'You', viewerAvatar, draft, onDraft, onRead, pendingSends, enabled = true, snapshotVersion = 0, viewing = true, missedCall = null, onMissedCallRead, renderHeader }: DmConversationViewProps) {
   const { blocked } = useBlocksContext();
-  const t = useDmTranscript(api, scope, conversationId, viewing, enabled, blocked, onRead, pendingSends, snapshotVersion);
+  const t = useDmTranscript(api, scope, conversationId, viewing, enabled, blocked, onRead, pendingSends, snapshotVersion, missedCall, onMissedCallRead);
   const { state, canWrite } = t;
   const [searching, setSearching] = useState(false);
   // The text being written is state here (the provider's drafts only keep it
@@ -406,7 +416,7 @@ function TranscriptView({ conversationId, api, scope, viewer, draft, onDraft, on
       {conversation.state === 'archived' ? <p className="dm-archived hint">Archived</p> : null}
       {state.access === 'unavailable' || blocked.has(conversation.peer_id) ? <p role="status" className="banner">{cannotMessage}</p> : null}
       {(!enabled || state.access === 'off') ? <p role="status" className="banner">Direct messages are off.</p> : null}
-      {searching && canSearch ? <Search api={api} conversation={conversationId} viewer={viewer} name={peer} onClose={() => {
+      {searching && canSearch ? <Search api={api} conversation={conversationId} viewer={viewer} viewerName={viewerName} name={peer} onClose={() => {
         setSearching(false);
         searchButton.current?.focus();
       }} /> : null}
@@ -429,7 +439,8 @@ function TranscriptView({ conversationId, api, scope, viewer, draft, onDraft, on
               key={m.id}
               message={m}
               viewer={viewer}
-              author={m.author_id === viewer ? 'You' : peer}
+              author={m.author_id === viewer ? viewerName : peer}
+              avatar={m.author_id === viewer ? viewerAvatar : undefined}
               api={api}
               conversation={conversationId}
               canWrite={canWrite}
@@ -439,7 +450,7 @@ function TranscriptView({ conversationId, api, scope, viewer, draft, onDraft, on
             />
           ))}
           {t.pending.map((p) => (
-            <PendingRow key={p.nonce} pending={p} viewer={viewer} canWrite={canWrite} onRetry={() => void t.retry(p.nonce)} onDiscard={() => { t.discard(p.nonce); }} />
+            <PendingRow key={p.nonce} pending={p} viewer={viewer} author={viewerName} avatar={viewerAvatar} canWrite={canWrite} onRetry={() => void t.retry(p.nonce)} onDiscard={() => { t.discard(p.nonce); }} />
           ))}
         </ol>
       </div>

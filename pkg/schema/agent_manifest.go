@@ -78,6 +78,35 @@ const (
 	// no reading: an agent is refused on every route that fetches a file, with
 	// or without it.
 	CapabilityFilesUpload Capability = "files.upload"
+
+	// The member-like capabilities (Permissions V2 B5h, issue #3152; ADR-010
+	// amendment of 2026-12-19, item 7; docs/design/permissions-v2/
+	// 03-design.md §5.4). Each lets an agent do one thing a member does, and
+	// none gives moderation or reach beyond a member. A sponsor may delegate
+	// them within the grant ceiling (agent-manifest.md §10), and adding one
+	// is a widening. They are checked without a channel: the server decides
+	// the channel, the sponsor's ceiling and the member's own rules in the
+	// write's transaction.
+
+	// CapabilityChannelsCreateOwned permits an agent to create a channel,
+	// public or private, where a member may (the member cell of
+	// create_public_channels or create_private_channels is on) and its
+	// sponsor may (holds the same permission now). The agent is its creator,
+	// never its manager: no can_decide, no ban, no message removal. It reads
+	// and posts there while it holds this capability within the ceiling,
+	// with no channel grant written, and may add to it only agents that have
+	// the same sponsor. Its creations count against the server's limits.
+	CapabilityChannelsCreateOwned Capability = "channels.create_owned"
+	// CapabilityChannelsJoinPublic permits an agent to list the channel
+	// directory, join a public channel itself and leave a channel it joined
+	// or made. Joining gives nothing on its own: reading and posting still
+	// need the channel grant.
+	CapabilityChannelsJoinPublic Capability = "channels.join_public"
+	// CapabilityDirectoryRead permits an agent to read the member directory
+	// as its sponsor's may-know view (ADR-013 decision 9), never more than
+	// the member cell of see_member_directory allows, and never the
+	// operator fields.
+	CapabilityDirectoryRead Capability = "directory.read"
 )
 
 // Valid reports whether c is a recognized capability.
@@ -86,7 +115,8 @@ func (c Capability) Valid() bool {
 	case CapabilityMessagesRead, CapabilityMessagesPost,
 		CapabilityApprovalsRequest, CapabilityApprovalsAwait, CapabilityApprovalsCheck,
 		CapabilitySessionsManage, CapabilityRunsManage, CapabilityAdminAct,
-		CapabilityFilesUpload:
+		CapabilityFilesUpload,
+		CapabilityChannelsCreateOwned, CapabilityChannelsJoinPublic, CapabilityDirectoryRead:
 		return true
 	default:
 		return false
@@ -106,6 +136,9 @@ func Capabilities() []Capability {
 		CapabilityRunsManage,
 		CapabilityAdminAct,
 		CapabilityFilesUpload,
+		CapabilityChannelsCreateOwned,
+		CapabilityChannelsJoinPublic,
+		CapabilityDirectoryRead,
 	}
 }
 
@@ -125,6 +158,10 @@ func Capabilities() []Capability {
 // channel permission attach. The server checks both inside the tool: this
 // table holds one capability for each tool, and cannot say "and another, for
 // this argument".
+//
+// The member-like capabilities of issue #3152 have no tool yet: their REST
+// routes come first (ADR-001), and a tool for each is added, with its row
+// here, by the PR that registers it (agent-manifest.md §6).
 var mcpToolCapabilities = map[string]Capability{
 	"post_message":     CapabilityMessagesPost,
 	"read_channel":     CapabilityMessagesRead,
@@ -683,10 +720,37 @@ func (r PutAgentManifestRequestV1) Validate() error {
 // or replaced. It embeds the full AgentManifestV1 as stored.
 type PutAgentManifestResponseV1 struct {
 	Manifest AgentManifestV1 `json:"manifest"`
+	// Suspended lists the grants of Manifest that the sponsor's ceiling
+	// suspends now; see GetAgentManifestResponseV1.Suspended, whose rules
+	// are this field's.
+	Suspended []SuspendedGrantV1 `json:"suspended,omitempty"`
+	// ScopeRequest is set only on the 202 answer of a held write
+	// (Permissions V2 B5g, issue #3151; agent_scope_request.go): the write
+	// widened the manifest, so nothing was written and this request was
+	// raised in the agent-scope approval channel. Manifest is then the
+	// manifest as stored, which the write did not change; for an agent with
+	// none yet, a manifest granting nothing. Additive.
+	ScopeRequest *AgentScopeRequestV1 `json:"scope_request,omitempty"`
 }
 
 // GetAgentManifestResponseV1 is the response body for reading one agent
 // principal's manifest (GET /v1/principals/{id}/manifest).
 type GetAgentManifestResponseV1 struct {
 	Manifest AgentManifestV1 `json:"manifest"`
+	// Suspended lists the grants of Manifest that the sponsor's ceiling
+	// suspends now, each with its reason (SuspendedGrantV1; Permissions V2
+	// B5, issue #3146, docs/design/permissions-v2/03-design.md §5.3 item 2).
+	// The manifest still lists a suspended grant; the agent cannot use it.
+	// Absent when none is suspended, and from a server that predates the
+	// ceiling. It is worked out when the answer is written: the manifest
+	// does not store it, and no request carries it.
+	//
+	// A reason is a fact about the sponsor: what they hold, which channels
+	// they are in and how they came to be there. So the list is for the two
+	// the design lists a suspended grant to, an owner and the agent's
+	// sponsor, who know those facts already. Any other reader of this
+	// answer gets the manifest alone, and so does the agent reading its own
+	// manifest: it is not shown its sponsor's standing, nor a membership's
+	// provenance (ChannelMemberV1.Via). Additive.
+	Suspended []SuspendedGrantV1 `json:"suspended,omitempty"`
 }

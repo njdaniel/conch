@@ -54,7 +54,7 @@ export type AuthState =
 
 export type AuthAction =
   | { readonly type: 'submit' }
-  | { readonly type: 'verified'; readonly principal: WhoAmIResponseV1; readonly own?: boolean; readonly completion?: string }
+  | { readonly type: 'verified'; readonly principal: WhoAmIResponseV1; readonly own?: boolean; readonly asMember?: boolean; readonly completion?: string }
   // held: on restore, an operator credential found kept to last, taken out of
   // storage and held back for the warning (issue #439).
   | { readonly type: 'held'; readonly principal: WhoAmIResponseV1 }
@@ -101,8 +101,12 @@ export function authReducer(state: AuthState, action: AuthAction): AuthState {
         // operator's own session, which a password alone gives on a server
         // that allows it (ADR-012, issue #867), is not a script's credential:
         // no warning. A pasted credential is warned about whatever it is:
-        // only the warning's Continue stores and pins an operator's.
-        return action.principal.role === 'operator' && !(action.own === true && operatorSession(action.principal))
+        // only the warning's Continue stores and pins an operator's. Where
+        // /healthz says operators sign in like members (issue #3093), the
+        // password gives the operator a member's sign-in, with no idle bound:
+        // asMember says the server said so, and that sign-in is not warned
+        // about either. Without the answer the warning stays.
+        return action.principal.role === 'operator' && !(action.own === true && (operatorSession(action.principal) || action.asMember === true))
           ? { phase: 'operatorWarning', principal: action.principal }
           : { phase: 'signedIn', principal: action.principal };
       }
@@ -184,6 +188,19 @@ export function noticeText(notice: AuthNotice): string {
 // credential has none, and is never taken for an operator's sign-in.
 export function operatorSession(who: WhoAmIResponseV1): boolean {
   return who.role === 'operator' && who.auth?.idle_expires_at !== undefined;
+}
+
+// memberSession says whether whoami has the shape of an operator's sign-in
+// that holds a member's credential (ADR-012 amendment, issue #3093): a
+// full-scope credential of an account with a password, an expiry and no idle
+// bound. The shape alone does not make it one: a script's credential with an
+// expiry has it too, and a required server never issues it. So a stored
+// credential is taken as the page's own only when /healthz also says
+// operators_as_members (restore, and the Settings hint), and so is a sign-in
+// the page has just made (api.signInWithPassword decides it once, for where it
+// is kept and whether it is warned about: asMember, issue #3161).
+export function memberSession(who: WhoAmIResponseV1): boolean {
+  return who.role === 'operator' && who.auth?.scope === 'full' && who.auth.password_set && who.auth.idle_expires_at === undefined && who.auth.expires_at !== undefined;
 }
 
 // keptAcross says whether the page keeps what was being typed when a sign-in

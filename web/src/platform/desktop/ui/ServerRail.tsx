@@ -10,12 +10,22 @@
 // focus. Each entry says its sign-in state in words (ProfileView.signIn, UX-22)
 // and the active one the lobby's connection (UX-05).
 //
+// A server not in force can carry badges (issue #2727), from main's poll:
+// a dot for new messages and, apart from it and shaped unlike it, a count of
+// the decisions waiting (drawn up to 9+). Each has its words as its name and
+// tooltip, and the entry's description says them too, so neither relies on
+// colour (UX-22, WCAG 1.4.1). The entry in force has none: its own client
+// shows its counts. There is no mention count.
+//
 // Keys (UX-21): Ctrl+1 … Ctrl+9 (Cmd on macOS) switch to entries 1–9,
 // Ctrl+Shift+↑/↓ to the previous or next one; inside the rail ↑/↓, Home and
 // End move focus and Enter switches. None of them fire in a text field, while
 // composing, on a held key's repeats, behind a modal or while a dialog or an
 // alertdialog is open; ChannelNav's keys
 // (Alt+↑/↓, Alt+Shift+↑/↓, Ctrl+K) are left alone.
+//
+// Its Inbox opens one view of what waits on every saved server (issue #3037,
+// ./Inbox).
 //
 // Every switch is the existing profileSwitch call, with main's own checks:
 // the rail has no IPC of its own. It sees display metadata only.
@@ -26,7 +36,7 @@ import { connectionLabel, usePublishedConnection, type ConnectionState } from '.
 import { isTyping } from '../../../voice/keys';
 import { bridge, settingsBridge } from '../access';
 import type { ProfileView, ProfilesView } from '../bridge';
-import { rail, railInitial, railName, signInWords } from './text';
+import { decisionsBadge, decisionsWaiting, rail, railInitial, railName, signInWords } from './text';
 import './rail.css';
 
 interface Props {
@@ -40,6 +50,10 @@ interface Props {
   // Main refused the switch: the sign-in in force is an operator's for this
   // window only (issue #2724). The person is asked before it is tried again.
   readonly onRefused: (target: string) => void;
+  // Whether the inbox is open, and the button that opens or closes it
+  // (issue #3037). Absent: no Inbox button.
+  readonly inboxOpen?: boolean;
+  readonly onInbox?: () => void;
 }
 
 function isMac(): boolean {
@@ -60,11 +74,27 @@ function dialogOpen(): boolean {
 export function railState(profile: ProfileView, connection: ConnectionState | null, switching: boolean): string {
   if (switching) return rail.switching;
   const words = signInWords[profile.signIn];
-  if (!profile.active || connection === null) return words;
+  if (!profile.active) {
+    // A server not in force: what its badge poll found, then its sign-in.
+    if (profile.signIn === 'unreachable') return rail.unreachable;
+    const badges = railBadgeWords(profile);
+    return badges.length === 0 ? words : `${badges.join(' · ')} · ${words}`;
+  }
+  if (connection === null) return words;
   if (connection === 'signedOut') {
     return profile.signIn === 'paused' || profile.signIn === 'unreachable' ? `${connectionLabel(connection)} · ${words}` : connectionLabel(connection);
   }
   return `${connectionLabel(connection)} · ${words}`;
+}
+
+// The words of an inactive entry's badges, in the order they are drawn.
+export function railBadgeWords(profile: ProfileView): string[] {
+  const badges = profile.active ? undefined : profile.badges;
+  if (badges === undefined) return [];
+  const words: string[] = [];
+  if (badges.unread) words.push(rail.newMessages);
+  if (badges.decisions > 0) words.push(decisionsWaiting(badges.decisions));
+  return words;
 }
 
 // Names are shown only in a window at least this wide; narrower, the rail is
@@ -95,7 +125,7 @@ function useRoomy(): boolean {
   return roomy;
 }
 
-export function ServerRail({ view, manageOpen, onAdd, onManage, onRefused }: Props) {
+export function ServerRail({ view, manageOpen, onAdd, onManage, onRefused, inboxOpen = false, onInbox }: Props) {
   const { profiles } = view;
   // The preference; what is drawn is `expanded`, below.
   const [keptExpanded, setExpanded] = useState(false);
@@ -278,10 +308,19 @@ export function ServerRail({ view, manageOpen, onAdd, onManage, onRefused }: Pro
                 }}
                 onMouseLeave={leave(profile.id)}
               >
-                {/* Room for an unread badge at the square's corner (the
-                    epic's next slice). */}
-                <span className="desktop-rail-mark" aria-hidden="true">
-                  {railInitial(profile.label)}
+                {/* The badges sit at the square's corners: the dot at the
+                    top right, the count at the bottom right. The entry's
+                    description says them in words. */}
+                <span className="desktop-rail-mark">
+                  <span aria-hidden="true">{railInitial(profile.label)}</span>
+                  {!profile.active && profile.badges?.unread === true ? (
+                    <span className="desktop-rail-unread" role="img" aria-label={rail.newMessages} title={rail.newMessages} />
+                  ) : null}
+                  {!profile.active && profile.badges !== undefined && profile.badges.decisions > 0 ? (
+                    <span className="desktop-rail-decisions" role="img" aria-label={decisionsWaiting(profile.badges.decisions)} title={decisionsWaiting(profile.badges.decisions)}>
+                      <span aria-hidden="true">{decisionsBadge(profile.badges.decisions)}</span>
+                    </span>
+                  ) : null}
                 </span>
                 {expanded ? (
                   <span className="desktop-rail-text" aria-hidden="true">
@@ -305,6 +344,14 @@ export function ServerRail({ view, manageOpen, onAdd, onManage, onRefused }: Pro
         </div>
       )}
       <div className="desktop-rail-actions">
+        {onInbox === undefined ? null : (
+          <button type="button" className="desktop-rail-action" aria-label={rail.inbox} title={rail.inbox} aria-expanded={inboxOpen} onClick={onInbox}>
+            <span className="desktop-rail-glyph" aria-hidden="true">
+              ✉
+            </span>
+            {expanded ? <span aria-hidden="true">{rail.inbox}</span> : null}
+          </button>
+        )}
         <button type="button" className="desktop-rail-action" aria-label={rail.add} title={rail.add} onClick={onAdd}>
           <span className="desktop-rail-glyph" aria-hidden="true">
             +

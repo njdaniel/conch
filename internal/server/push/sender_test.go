@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -107,6 +108,7 @@ type source struct {
 	// dead names registrations Live answers no for; liveChecks records the asks.
 	dead       map[string]bool
 	liveChecks []string
+	liveErr    error // what Live answers with, when set
 }
 
 func (s *source) Targets(_ context.Context, p Post, _ time.Time) ([]Target, error) {
@@ -127,6 +129,9 @@ func (s *source) Live(_ context.Context, id string, _ time.Time) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.liveChecks = append(s.liveChecks, id)
+	if s.liveErr != nil {
+		return false, s.liveErr
+	}
 	return !s.dead[id], nil
 }
 
@@ -1342,9 +1347,50 @@ func TestBackoffThroughTheSender(t *testing.T) {
 	}
 }
 
-// TestRetryRechecksTheRegistration: before any attempt after the first the
-// source is asked whether the registration is still live, and a retry for one
-// that is not is dropped without a request and without a count.
+// TestFirstAttemptRechecksTheRegistration (issue #2875): a channel wake whose
+// registration stopped being live between evaluation and the send (its
+// credential revoked by a promotion, say) is dropped before the first
+// request, without a count.
+func TestFirstAttemptRechecksTheRegistration(t *testing.T) {
+	h := newHarness(t, harnessOpts{})
+	h.src.dead = map[string]bool{h.target.RegistrationID: true}
+	h.start(t)
+	h.sender.Enqueue(post)
+	waitFor(t, "the liveness check", func() bool { h.src.mu.Lock(); defer h.src.mu.Unlock(); return len(h.src.liveChecks) == 1 })
+	waitFor(t, "the sender to settle", h.sender.Idle)
+	if h.prov.Count() != 0 {
+		t.Errorf("the provider got %d requests; a wake to a registration that is not live must not be sent", h.prov.Count())
+	}
+	if h.obs.wake(OutcomeSent) != 0 || h.obs.wake(OutcomeFailed) != 0 {
+		t.Error("a dropped wake was counted")
+	}
+	if len(h.src.markedIDs()) != 0 {
+		t.Error("a dropped wake was marked as sent")
+	}
+}
+
+// TestFailedRecheckIsCounted (issue #2875): when the liveness check itself
+// fails, the channel wake is dropped (fail closed) and counted, not lost
+// without a word.
+func TestFailedRecheckIsCounted(t *testing.T) {
+	h := newHarness(t, harnessOpts{})
+	h.src.liveErr = errors.New("store: push registration liveness: database is locked")
+	h.start(t)
+	h.sender.Enqueue(post)
+	waitFor(t, "the counted drop", func() bool { return h.obs.wake(OutcomeRecheckFailed) == 1 })
+	waitFor(t, "the sender to settle", h.sender.Idle)
+	if h.prov.Count() != 0 {
+		t.Errorf("the provider got %d requests; a wake whose recheck failed must not be sent", h.prov.Count())
+	}
+	if h.obs.wake(OutcomeSent) != 0 {
+		t.Error("a dropped wake was counted as sent")
+	}
+}
+
+// TestRetryRechecksTheRegistration: before every attempt the source is asked
+// whether the registration is still live (issue #2875: the first included),
+// and a retry for one that is not is dropped without a request and without a
+// count.
 func TestRetryRechecksTheRegistration(t *testing.T) {
 	h := newHarness(t, harnessOpts{})
 	h.prov.Script(func(int, *pushtest.Delivery) pushtest.Reply { return pushtest.Reply{Status: 500} })
@@ -1352,13 +1398,13 @@ func TestRetryRechecksTheRegistration(t *testing.T) {
 	h.sender.Enqueue(post)
 	waitFor(t, "a retry", func() bool { return len(h.timers.delays()) == 1 })
 	h.src.mu.Lock()
-	if n := len(h.src.liveChecks); n != 0 {
-		t.Errorf("the first attempt asked %d liveness questions", n)
+	if n := len(h.src.liveChecks); n != 1 {
+		t.Errorf("the first attempt asked %d liveness questions; want 1", n)
 	}
 	h.src.dead = map[string]bool{h.target.RegistrationID: true} // ended, revoked or removed since
 	h.src.mu.Unlock()
 	h.timers.fireNext()
-	waitFor(t, "the liveness check", func() bool { h.src.mu.Lock(); defer h.src.mu.Unlock(); return len(h.src.liveChecks) == 1 })
+	waitFor(t, "the liveness check", func() bool { h.src.mu.Lock(); defer h.src.mu.Unlock(); return len(h.src.liveChecks) == 2 })
 	time.Sleep(30 * time.Millisecond)
 	if h.prov.Count() != 1 {
 		t.Errorf("the provider got %d requests; the dead registration's retry must not be sent", h.prov.Count())

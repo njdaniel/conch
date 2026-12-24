@@ -3,7 +3,8 @@
 // shown the area and what a member sees instead, each Server control's
 // enabled, disabled and refused states, the setup card's three choices, the
 // recent proof, the invite list with other_channels, an unknown permission,
-// and the live signal. No network, no browser.
+// the live signal, and the first-owner setup choice with the "Who can
+// invite" line (#2676). No network, no browser.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
@@ -12,8 +13,10 @@ import { InviteSettings } from './InviteSettings';
 import { canDo, memberLine, permissionName, refusalLine } from './admin/permissions';
 import { presetChanges } from './admin/ServerSection';
 import { channelsLine } from './admin/InvitesList';
+import { WhoCanInvite } from './admin/JoiningPanel';
+import { hiddenDirectorySentence, setupChoices } from './admin/SetupChoiceCard';
 import { parseEventFrame } from './agents/frames';
-import type { Permission, PermissionsResponseV1 } from './schema/permission';
+import type { Permission, PermissionsResponseV1, PermissionsWarning, SetupChoice } from './schema/permission';
 import type { WhoAmIResponseV1 } from './schema/principal';
 import type { RecoveryRequestV1 } from './schema/generated';
 
@@ -596,10 +599,15 @@ describe('the setup card', () => {
   });
 
   it('says a stale revision plainly and reads the document again', async () => {
-    let reads = 0;
+    // The document moves once the write is refused: every read before it
+    // (the owner's setup-choice card reads it too) answers revision 1.
+    let refused = false;
     await card({
-      'GET /v1/permissions': () => json(permissionsDoc(++reads === 1 ? 1 : 3)),
-      'PUT /v1/permissions': () => refusal(409, 'permissions_stale', 'stale'),
+      'GET /v1/permissions': () => json(permissionsDoc(refused ? 3 : 1)),
+      'PUT /v1/permissions': () => {
+        refused = true;
+        return refusal(409, 'permissions_stale', 'stale');
+      },
     });
     fireEvent.click(await screen.findByRole('button', { name: 'Group server' }));
     fireEvent.click(within(screen.getByRole('group', { name: 'Apply Group server' })).getByRole('button', { name: 'Apply Group server' }));
@@ -1007,5 +1015,181 @@ describe('the console on a phone', () => {
     view.rerender(<AdminConsole {...props} channels={[]} names={new Map([[1, 'owner']])} />);
     view.rerender(<AdminConsole {...props} channels={[]} />);
     expect(document.activeElement).toBe(field);
+  });
+});
+
+// Permissions V2 B1c (issue #2676, docs/design/permissions-v2/03-design.md
+// §4.1, §4.3): the first-owner setup card, the disclosure that restricted
+// hides the member directory, and the Joining panel's "Who can invite" line.
+describe('the first-owner setup choice', () => {
+  const choiceDoc = (choice: SetupChoice | undefined, warnings: PermissionsWarning[] = []): PermissionsResponseV1 => ({
+    ...permissionsDoc(1),
+    editable: ['member', 'operator'],
+    warnings,
+    ...(choice === undefined ? {} : { setup_choice: choice }),
+  });
+  const card = () => screen.queryByRole('region', { name: 'What can members do?' });
+
+  it('discloses, in the restricted description itself, that members won’t see everyone', () => {
+    const restricted = setupChoices.find((c) => c.choice === 'restricted');
+    expect(restricted?.description).toContain('Members won’t see a list of everyone on the server, only the people they share a channel with.');
+    expect(restricted?.description).toContain(hiddenDirectorySentence);
+    // Open is offered first (D1).
+    expect(setupChoices.map((c) => c.choice)).toEqual(['open', 'restricted']);
+  });
+
+  for (const choice of ['open', 'restricted'] as const) {
+    it(`asks the owner on a pending server, shows both descriptions in full, and records ${choice} through PUT /v1/permissions/setup`, async () => {
+      let chosen: SetupChoice = 'pending';
+      const calls = serve(owner, {
+        'GET /v1/permissions': () => json(choiceDoc(chosen)),
+        'PUT /v1/permissions/setup': (call) => {
+          chosen = choice;
+          expect(call.body).toEqual({ choice, revision: 1 });
+          return json(choiceDoc(choice));
+        },
+      });
+      window.sessionStorage.setItem(key, ownerToken);
+      render(<App origin={origin} />);
+      const region = await screen.findByRole('region', { name: 'What can members do?' });
+      for (const c of setupChoices) expect(within(region).getByText(c.description)).toBeDefined();
+      expect(within(region).queryByText(/more/i)).toBeNull();
+      fireEvent.click(within(region).getByRole('button', { name: `Choose ${choice}` }));
+      expect(await screen.findByText(new RegExp(`Members’ permissions are set: ${choice === 'open' ? 'Open' : 'Restricted'}`))).toBeDefined();
+      expect(card()).toBeNull();
+      // The card writes through the setup route and nothing else.
+      expect(calls.filter((c) => c.method !== 'GET' && c.path.startsWith('/v1/permissions')).map((c) => `${c.method} ${c.path}`)).toEqual(['PUT /v1/permissions/setup']);
+      // The Server section offers no preset card on a server that reports a choice.
+      fireEvent.click(await screen.findByRole('button', { name: /^Settings(?:,|$)/ }));
+      await screen.findByRole('button', { name: 'Joining' });
+      expect(screen.queryByText('How will this server be used?')).toBeNull();
+    });
+  }
+
+  for (const choice of ['open', 'restricted', 'existing', undefined] as const) {
+    it(`never shows the card on a server whose choice is ${choice ?? 'not reported'}`, async () => {
+      const calls = serve(owner, { 'GET /v1/permissions': () => json(choiceDoc(choice)) });
+      window.sessionStorage.setItem(key, ownerToken);
+      render(<App origin={origin} />);
+      await screen.findByRole('button', { name: /^Settings(?:,|$)/ });
+      await waitFor(() => {
+        expect(calls.some((c) => c.path === '/v1/permissions')).toBe(true);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(card()).toBeNull();
+    });
+  }
+
+  it('never asks an operator who is not an owner, even on a pending server', async () => {
+    const calls = serve(settingsOperator, { 'GET /v1/permissions': () => json(choiceDoc('pending')) });
+    window.sessionStorage.setItem(key, operatorToken);
+    render(<App origin={origin} />);
+    await screen.findByRole('button', { name: /^Settings(?:,|$)/ });
+    expect(card()).toBeNull();
+    expect(calls.some((c) => c.path === '/v1/permissions/setup')).toBe(false);
+  });
+
+  it('puts the card away when the choice was made meanwhile', async () => {
+    let reads = 0;
+    serve(owner, {
+      'GET /v1/permissions': () => json(choiceDoc(++reads === 1 ? 'pending' : 'restricted')),
+      'PUT /v1/permissions/setup': () => refusal(409, 'setup_already_chosen', 'chosen'),
+    });
+    window.sessionStorage.setItem(key, ownerToken);
+    render(<App origin={origin} />);
+    const region = await screen.findByRole('region', { name: 'What can members do?' });
+    fireEvent.click(within(region).getByRole('button', { name: 'Choose open' }));
+    await waitFor(() => {
+      expect(card()).toBeNull();
+    });
+    expect(refusalLine({ failure: 'invalid', code: 'setup_already_chosen' }, 'Nothing was changed.')).toBe(
+      'What members can do was already chosen for this server. Nothing was changed.',
+    );
+  });
+
+  it('Decide later puts the card away for now and writes nothing', async () => {
+    const calls = serve(owner, { 'GET /v1/permissions': () => json(choiceDoc('pending')) });
+    window.sessionStorage.setItem(key, ownerToken);
+    render(<App origin={origin} />);
+    const region = await screen.findByRole('region', { name: 'What can members do?' });
+    fireEvent.click(within(region).getByRole('button', { name: 'Decide later' }));
+    expect(card()).toBeNull();
+    expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(0);
+  });
+});
+
+describe('who can invite', () => {
+  const line = () => screen.getByTestId('who-can-invite');
+
+  it.each([
+    { choice: 'pending', loud: true },
+    { choice: 'restricted', loud: true },
+    { choice: 'existing', loud: true },
+    { choice: 'open', loud: false },
+  ] as const)('with members able to invite, a $choice server’s line is loud: $loud', ({ choice, loud }) => {
+    const open = vi.fn();
+    render(<WhoCanInvite memberLinks={{ member: true, operator: true }} setupChoice={choice} onOpenRoles={open} />);
+    expect(line().textContent).toContain('The address doesn’t let anyone in. Who can invite: members and operators.');
+    expect(line().classList.contains('notice')).toBe(loud);
+    expect(line().classList.contains('hint')).toBe(!loud);
+    const link = screen.queryByRole('button', { name: 'Change who can make member links' });
+    expect(link !== null).toBe(loud);
+    if (link !== null) {
+      fireEvent.click(link);
+      expect(open).toHaveBeenCalledWith('make_member_links');
+    }
+  });
+
+  it('says operators only, neutrally, when members cannot invite', () => {
+    render(<WhoCanInvite memberLinks={{ member: false, operator: true }} setupChoice="pending" />);
+    expect(line().textContent).toBe('The address doesn’t let anyone in. Who can invite: operators only.');
+    expect(line().classList.contains('hint')).toBe(true);
+  });
+
+  async function panelWith(choice: SetupChoice | undefined, settings: Partial<typeof joinSettings.settings>, warnings: string[], operators = true) {
+    const members = warnings.includes('members_can_invite');
+    const doc = permissionsDoc(2, members ? memberRights : personalRights);
+    serve(owner, {
+      'GET /v1/permissions': () =>
+        json({
+          ...doc,
+          rows: doc.rows.map((row) => (row.permission === 'make_member_links' ? { ...row, operator: operators } : row)),
+          warnings: members ? ['member_links_while_invite_only'] : [],
+          ...(choice === undefined ? {} : { setup_choice: choice }),
+        }),
+      'GET /v1/join/settings': () => json({ ...joinSettings, settings: { ...joinSettings.settings, ...settings }, warnings }),
+    });
+    await signedIn(ownerToken);
+    return joining();
+  }
+
+  it('says owners only when the operator member-link cell is off', async () => {
+    const region = await panelWith('existing', {}, [], false);
+    const shown = await within(region).findByTestId('who-can-invite');
+    expect(shown.textContent).toBe('The address doesn’t let anyone in. Who can invite: owners only.');
+    expect(shown.classList.contains('hint')).toBe(true);
+  });
+
+  it('shows a pending server’s line as a warning in the Joining panel, not in the list', async () => {
+    const region = await panelWith('pending', {}, ['members_can_invite']);
+    const shown = await within(region).findByTestId('who-can-invite');
+    expect(shown.classList.contains('notice')).toBe(true);
+    expect(within(region).queryByRole('list', { name: 'Warnings' })).toBeNull();
+  });
+
+  it('shows an open server’s line neutrally, and lists no permissions warning about it', async () => {
+    const region = await panelWith('open', {}, ['members_can_invite']);
+    expect((await within(region).findByTestId('who-can-invite')).classList.contains('hint')).toBe(true);
+    expect(screen.queryByText('The server’s address lets no one in, but members can still bring people in with member links.')).toBeNull();
+  });
+
+  it('shows no line while open sign-up lets people in, nor on a server that reports no choice', async () => {
+    const region = await panelWith('pending', { open_signup: true }, []);
+    expect(within(region).queryByTestId('who-can-invite')).toBeNull();
+    cleanup();
+    const older = await panelWith(undefined, {}, []);
+    expect(within(older).queryByTestId('who-can-invite')).toBeNull();
   });
 });

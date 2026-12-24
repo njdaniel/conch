@@ -1,0 +1,13 @@
+# Mumble server, as the upstream mumble-docker README runs it (ports 64738 TCP+UDP,
+# data in /data). Stable 1.5.939, pinned by digest. Issue #2141 B1.
+name: mumble
+services:
+  mumble-server:
+    image: mumblevoip/mumble-server:v1.5.939-0@sha256:2373aaf071dfcea95b0d45bc2ddf6c10318674a313a7e4816e826e9ba4bca942
+    hostname: mumble-server
+    restart: on-failure
+    ports:
+      - 64738:64738
+      - 64738:64738/udp
+    volumes:
+      - ./data:/data

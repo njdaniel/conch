@@ -626,14 +626,15 @@ func TestCreateChannelV1Collisions(t *testing.T) {
 	}
 }
 
-// TestCreateChannelV1Limits: a member makes at most createsPerDay channels
-// and tries at most createAttemptsPerDay times a day, answered 429 with
+// TestCreateChannelV1Limits: a member makes at most
+// store.DefaultChannelsPerDay channels (channels_per_day at its default) and
+// tries at most createAttemptsPerDay times a day, answered 429 with
 // Retry-After; a collision counts as an attempt; an operator holding
 // manage_channels is not bounded.
 func TestCreateChannelV1Limits(t *testing.T) {
 	t.Run("creations", func(t *testing.T) {
 		f := newChannelV1Fixture(t)
-		for i := range createsPerDay {
+		for i := range store.DefaultChannelsPerDay {
 			if rec := f.do(t, http.MethodPost, "/v1/channels", f.memberTok, createChannelV1Body(fmt.Sprintf("room-%d", i), schema.ChannelPublic)); rec.Code != http.StatusCreated {
 				t.Fatalf("creation %d = %d %s", i+1, rec.Code, rec.Body)
 			}
@@ -665,7 +666,7 @@ func TestCreateChannelV1Limits(t *testing.T) {
 	})
 	t.Run("operators are not bounded", func(t *testing.T) {
 		f := newChannelV1Fixture(t)
-		for i := range createsPerDay + 2 {
+		for i := range store.DefaultChannelsPerDay + 2 {
 			if rec := f.do(t, http.MethodPost, "/v1/channels", f.opTok, createChannelV1Body(fmt.Sprintf("op-room-%d", i), schema.ChannelPrivate)); rec.Code != http.StatusCreated {
 				t.Fatalf("operator creation %d = %d %s", i+1, rec.Code, rec.Body)
 			}

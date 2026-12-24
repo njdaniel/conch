@@ -470,7 +470,7 @@ test('#2035 local DMs recover unread and history after going offline, reload and
       const session = await page.evaluate(() => window.localStorage.getItem('conch.web.token'));
       if (session === null) throw new Error(`${name} has no browser credential`);
       secrets.push(session);
-      await expect(page.getByRole('region', { name: 'Voice' })).toContainText('Voice is not set up on this server');
+      await expect(page.getByRole('region', { name: 'Voice', exact: true })).toContainText('Voice is not set up on this server');
       await expect(dmInbox(page).getByRole('button', { name: 'DM contact preferences' })).toBeVisible();
     };
     await signIn(alice.page, aliceName);
@@ -677,7 +677,7 @@ test('#2035 local DMs recover unread and history after going offline, reload and
       const row = log.getByRole('listitem').last();
       await expect(row.getByText('OK', { exact: true })).toBeVisible();
       await expect(row.locator('.avatar')).toBeVisible();
-      await expect(row.locator('.msg-head .author')).toHaveText('You');
+      await expect(row.locator('.msg-head .author')).toHaveText(bobName);
       await expect(row.locator('.msg-head time')).toBeVisible();
       const more = row.getByRole('button', { name: /^More actions for your message/ });
       await expect(more).toBeInViewport({ ratio: 1 });

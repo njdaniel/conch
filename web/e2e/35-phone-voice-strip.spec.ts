@@ -17,7 +17,7 @@ import type { PostMessageRequestV2 } from '../src/schema/generated';
 import { closeAll, chooseMicrophone, expect, expectFits, mainNav, messages, openChannel, phoneSizes, showView, signIn, test } from './fixtures';
 import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from './voice-world';
 
-const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 const shareView = (page: Page) => page.getByRole('region', { name: 'Shared screen' });
 // A stream tile's Watch, on the stage (voice-multi-share.md §7.1).
 const watchButton = (page: Page) => page.locator('.call-share').getByRole('button', { name: 'Watch stream', exact: true });
@@ -166,7 +166,7 @@ test.describe('the phone voice strip with LiveKit', () => {
   async function join(p: Someone, mode: 'push to talk' | 'open' = 'push to talk'): Promise<void> {
     await showView(p.page, 'Voice');
     await voiceRegion(p.page).getByRole('button', { name: 'Join voice' }).click();
-    await expect(voiceRegion(p.page)).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+    await expect(voiceRegion(p.page)).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
     await chooseMicrophone(voiceRegion(p.page), mode, p.size === '1440×900' ? 'click' : 'tap');
   }
 
@@ -290,7 +290,7 @@ test.describe('the phone voice strip with LiveKit', () => {
     if (state === 'watching') {
       await framesArrive(page);
       // The received row adds height once LiveKit reports its first sample.
-      await expect(stats, `${where}: the received measurements arrive`).toHaveText(/^Received: /, { timeout: 15_000 });
+      await expect(stats, `${where}: the received measurements arrive`).toHaveText(/^Receiving /, { timeout: 15_000 });
     }
     await settled(page);
     const dock = await expectStrip(p, `${where}, Chat`);
@@ -384,6 +384,50 @@ test.describe('the phone voice strip with LiveKit', () => {
     if (singleLine) expect.soft(lines, `${where}: ${text} fits on one line`).toBe(1);
   }
 
+  // expectNotAccentFilled: the button's fill is not the accent green, which
+  // means on or sending elsewhere (compared with a Hold to talk held down).
+  async function expectNotAccentFilled(button: Locator, where: string): Promise<void> {
+    const [fill, accent] = await button.evaluate((el) => {
+      const probe = document.createElement('span');
+      probe.style.backgroundColor = 'var(--accent)';
+      document.body.append(probe);
+      const accentColour = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return [getComputedStyle(el).backgroundColor, accentColour];
+    });
+    expect.soft(fill, `${where}: its fill is not the accent`).not.toBe(accent);
+  }
+
+  // Issue #3124 (UI-talk-2): in the strip Hold to talk was a bare glyph at 390 px,
+  // its words wrapped out of sight. "Talk" is drawn whole, in the button, as
+  // Open mic's and Mute's words are, and at 390×844 the strip still fits.
+  for (const [size, options] of sizes) {
+    test(`P3124 the phone strip's talk button says Talk, idle and sending, at ${size}`, async ({ browser }) => {
+      test.setTimeout(120_000);
+      const p = await person(browser, vw.bob, size, options);
+      try {
+        const { page } = p;
+        await join(p, 'push to talk');
+        await showView(page, 'Chat');
+        const voice = voiceRegion(page);
+        const talk = voice.getByRole('button', { name: 'Hold to talk', exact: true });
+        const where = `${size}, Chat, push to talk`;
+        await expectStrip(p, where, pushControls);
+        await expectFits(page, where);
+        await expectButtonLabel(talk.locator('.talk-label > span:not([hidden])'), 'Talk', where, true);
+        await expectNotAccentFilled(talk, `${where}: idle Talk`);
+        const idle = await boxOf(talk, `${where}: Talk`);
+        await talk.focus();
+        await page.keyboard.down('Space');
+        await expectButtonLabel(talk.locator('.talk-label > span:not([hidden])'), 'Talking', where, true);
+        expect.soft(await boxOf(talk, `${where}: Talking`), `${where}: the button does not move while held`).toEqual(idle);
+        await page.keyboard.up('Space');
+      } finally {
+        await p.close();
+      }
+    });
+  }
+
   for (const defaultTextSize of [16, 26]) {
     test(`P2697 labels the phone strip controls at 360×640 with ${String(defaultTextSize)} px default text`, async ({ browser }) => {
       const [, [, options]] = phoneSizes;
@@ -430,6 +474,8 @@ test.describe('the phone voice strip with LiveKit', () => {
 
           await tapUntil(mute, () => unmute.isVisible());
           await expectButtonLabel(unmute.locator('.label'), 'Unmute', where, true);
+          // Unmute is pressed, not the accent fill that means on or sending (#3124).
+          await expectNotAccentFilled(unmute, `${where}: Unmute`);
           expect.soft(await boxOf(leave, `${where}: Leave while muted`), `${where}: muting keeps Leave in place`).toEqual(leaveBox);
           await tapUntil(unmute, () => mute.isVisible());
         }
@@ -511,7 +557,7 @@ test.describe('the phone voice strip with LiveKit', () => {
         // for it to settle before reaching for one, as this does (the CI
         // flake of issue #1163: a row went while Voice options was tapped).
         await expect(voice.getByRole('list', { name: `${String(3 - turn)} in voice` })).toContainText(p.name, { timeout: 30_000 });
-        await expect(voice).toContainText('Connected in #voice-room');
+        await expect(voice).toContainText('Connected · #voice-room');
         // No amber chip says the microphone is in use (issue #2198); the
         // status phrase says what others hear.
         await expect(voice.getByText('Microphone in use')).toHaveCount(0);

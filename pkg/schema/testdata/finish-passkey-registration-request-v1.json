@@ -1,0 +1,18 @@
+{
+  "ceremony": "AQIDBAUGBwgJCgsMDQ4PEA",
+  "label": "Work laptop",
+  "credential": {
+    "id": "M7Cry-uDnKx9Y1cKx480Gt46plPTuGvrkryXLAUIPhM",
+    "rawId": "M7Cry-uDnKx9Y1cKx480Gt46plPTuGvrkryXLAUIPhM",
+    "type": "public-key",
+    "response": {
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiRmxDSGZmVWNrbE54N2VHT3p5VHZ4bjNfcVVaZjdLOTVnRDhtYkVEVXN0NCIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6MzY2MzMiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVikSZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2NFAAAAAQECAwQFBgcIAQIDBAUGBwgAIDOwq8vrg5ysfWNXCsePNBreOqZT07hr65K8lywFCD4TpQECAyYgASFYIMcZSoLfQ0jiZL-jw2Ajlt3KizY1B4ROWFV2JpZHv3wUIlggVtRl4ubYS-062FH0yBr3QPimcRh0dGWbp826m9yRtTE",
+      "transports": [
+        "internal"
+      ]
+    },
+    "authenticatorAttachment": "platform",
+    "clientExtensionResults": {}
+  }
+}

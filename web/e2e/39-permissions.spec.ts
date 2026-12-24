@@ -1,6 +1,7 @@
 // Issue #1019 (Admin A7, ADR-014): the console's Roles and permissions
 // section, against the real server. The owner applies Personal and then Group
-// from the preset cards; the owner turns Act as members off for operators,
+// from the preset cards, which choose the Private and Community member
+// profiles (Permissions V2 B6, issue #3159); the owner turns Act as members off for operators,
 // is shown what operators issued to others, and revokes one; a phone shows
 // one list with a switch per row.
 //
@@ -12,7 +13,7 @@ import type { BrowserContextOptions, Page } from '@playwright/test';
 import type { CreateChannelRequestV1 } from '../src/schema/channel';
 import { createCredentialResponseV1, createPrincipalResponse, type CreateCredentialRequestV1, type CreatePrincipalRequest } from '../src/schema/credential';
 import { errorV0 } from '../src/schema/error';
-import { permissionsResponseV1, type PermissionChangeV1, type PermissionsResponseV1 } from '../src/schema/permission';
+import { permissionsResponseV1, type PermissionChangeV1, type PermissionsResponseV1, type PutPermissionsRequestV1 } from '../src/schema/permission';
 import { credentialField, expect, expectFits, statusLine, test } from './fixtures';
 import { call, ok, type World } from './world';
 
@@ -20,10 +21,18 @@ const stamp = Date.now().toString(36).slice(-6);
 
 const read = (world: World) => ok(world, world.tokens.operator, 'GET', '/v1/permissions', permissionsResponseV1);
 
-// restore puts back every cell that differs from before, by patch, and checks
-// the server took it.
+// restore puts back every cell that differs from before, by patch, and the
+// lifetime channel cap a profile sets, and checks the server took them.
 async function restore(world: World, before: PermissionsResponseV1): Promise<void> {
-  const now = await read(world);
+  const cap = (d: PermissionsResponseV1) => d.limits?.find((l) => l.limit === 'channels_per_member')?.value;
+  const was = cap(before);
+  let now = await read(world);
+  if (cap(now) !== was) {
+    const limits: NonNullable<PutPermissionsRequestV1['limits']> = [was === undefined ? { limit: 'channels_per_member', clear: true } : { limit: 'channels_per_member', value: was }];
+    const put = await call(world, world.tokens.operator, 'PUT', '/v1/permissions', { revision: now.revision, limits });
+    expect(put.status, `restoring the channel cap: ${JSON.stringify(put.body)}`).toBeLessThan(300);
+    now = await read(world);
+  }
   const changes: PermissionChangeV1[] = [];
   for (const row of now.rows) {
     const was = before.rows.find((r) => r.permission === row.permission);
@@ -72,16 +81,31 @@ test('A1019 at 1440×900 the owner applies Personal, then Group, from the preset
     await expect(region.locator('tfoot').getByText('Owners hold every permission.')).toBeVisible();
     await expect(region.getByText('In their channels: add and remove members, rename, stop a share, moderate. Set per channel in Channels.')).toBeVisible();
 
+    // A preset is chosen, dry-run (#3254), then saved.
     await region.getByRole('button', { name: 'Use Personal preset' }).click();
+    await expect(region.getByRole('region', { name: 'What this changes' })).toBeVisible();
+    await region.getByRole('button', { name: 'Save changes' }).click();
     await expect(region.getByText('Applied Personal server.')).toBeVisible();
-    expect((await read(world)).preset).toBe('personal');
+    const personal = await read(world);
+    expect(personal.preset).toBe('personal');
+    expect(personal.profile).toBe('private');
+    await expect(region.getByRole('region', { name: 'Member profile' })).toContainText('Member profile: Private');
     await expect(region.getByRole('checkbox', { name: 'Create public channels, Members' })).not.toBeChecked();
     await expect(region.getByRole('region', { name: 'Personal preset' })).toContainText('the members’ column matches this');
 
+    // Group chooses Community (D-B6-2): members make public channels and
+    // links but not private channels, which no preset's column equals.
     await region.getByRole('button', { name: 'Use Group preset' }).click();
+    await region.getByRole('button', { name: 'Save changes' }).click();
     await expect(region.getByText('Applied Group server.')).toBeVisible();
-    expect((await read(world)).preset).toBe('group');
+    const group = await read(world);
+    expect(group.preset ?? '').toBe('');
+    expect(group.profile).toBe('community');
+    expect(group.limits?.find((l) => l.limit === 'channels_per_member')?.value).toBe(10);
+    await expect(region.getByRole('region', { name: 'Member profile' })).toContainText('Member profile: Community');
     await expect(region.getByRole('checkbox', { name: 'Create public channels, Members' })).toBeChecked();
+    await expect(region.getByRole('checkbox', { name: 'Create private channels, Members' })).not.toBeChecked();
+    await expect(region.getByRole('checkbox', { name: 'Bring new people in, Members' })).toBeChecked();
     await expectFits(page, '1440×900: Roles and permissions');
   } finally {
     await restore(world, before);

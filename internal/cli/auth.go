@@ -801,9 +801,38 @@ func runNotices(ctx context.Context, args []string, stdout io.Writer) error {
 			line = fmt.Sprintf("%d your password was reset with a recovery code at %s (conch notices dismiss %d)",
 				n.ID, formatTimestamp(n.At), n.ID)
 		}
+		if n.Kind == schema.AccountNoticeKindOperatorJoinedByStanding || n.Kind == schema.AccountNoticeKindOperatorGrantedManagesByStanding {
+			line = fmt.Sprintf("%d %s (conch notices dismiss %d)", n.ID, standingNoticeLine(n), n.ID)
+		}
 		if _, err := fmt.Fprintln(stdout, line); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// standingNoticeLine is the words for a membership of a private channel
+// written on operator standing (issue #3158), or a manager grant on one of
+// its members made so (issue #3208): who made it, whom it added or made a
+// manager (the same person for a self-add or self-grant), the channel, when,
+// and the issuer of the credential it was made with when someone else issued
+// it. Every name is the server's, so each goes through safeLine.
+func standingNoticeLine(n schema.AccountNoticeV1) string {
+	self := n.MemberName == "" || n.MemberName == n.ByName
+	var what string
+	switch {
+	case n.Kind == schema.AccountNoticeKindOperatorGrantedManagesByStanding && self:
+		what = fmt.Sprintf("%s made themselves a manager of #%s", safeLine(n.ByName), safeLine(n.ChannelName))
+	case n.Kind == schema.AccountNoticeKindOperatorGrantedManagesByStanding:
+		what = fmt.Sprintf("%s made %s a manager of #%s", safeLine(n.ByName), safeLine(n.MemberName), safeLine(n.ChannelName))
+	case self:
+		what = fmt.Sprintf("%s joined #%s", safeLine(n.ByName), safeLine(n.ChannelName))
+	default:
+		what = fmt.Sprintf("%s added %s to #%s", safeLine(n.ByName), safeLine(n.MemberName), safeLine(n.ChannelName))
+	}
+	line := fmt.Sprintf("%s using operator standing, at %s", what, formatTimestamp(n.At))
+	if n.IssuerName != "" {
+		line += fmt.Sprintf(", with a credential %s issued", safeLine(n.IssuerName))
+	}
+	return line
 }

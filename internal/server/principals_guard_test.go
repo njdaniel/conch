@@ -55,6 +55,19 @@ type principalRead struct {
 }
 
 var principalReads = []principalRead{
+	// #2926: the bot read contract. A bot's own name and disabled state,
+	// for the mention rule and its standing; whether a whisper's recipients
+	// include another agent, which is never shown; and the authors of the
+	// context a bot is answered, each the author of a message the bot and
+	// the trigger's author can both see.
+	{"store/bot_contract.go", "botStandingTx", 1, readOwnOrInternal},
+	{"store/audience.go", "botInvokesTx", 1, readOwnOrInternal},
+	{"store/audience.go", "botContextAuthorsTx", 1, readGated},
+	// #3189: channel notices. A notice keeps the name its bot had when it
+	// was written, a principal a channel write names, served only behind
+	// the channel gate; and the reader's own disabled state.
+	{"store/channel_notices.go", "insertBotNoticeTx", 1, readGated},
+	{"store/channel_notices.go", "Store.ListChannelNotices", 1, readOwnOrInternal},
 	// #1330: the admin door's target name, read only after the caller is
 	// found to hold the catalog permission (an operator's, or an AI
 	// administrator's grant), and at the run by the agent that asked.
@@ -76,6 +89,7 @@ var principalReads = []principalRead{
 	// directory's rule; the per-person switch is one bit; SetDMAllowed is
 	// the operator's switch, behind manage_members, as SetVoiceAllowed.
 	{"store/dm_policy.go", "dmMayKnowTx", 1, readPredicate},
+	{"store/dm_visibility.go", "pendingMissedCallCandidates", 1, readPredicate},
 	// dmPeerFormerTx: the former-member label of a pair's peer (Decision 11).
 	// Gated by pair membership, not by the directory's rule: an enabled peer
 	// is named whatever knownPrincipalsSQL says (p.disabled_at IS NULL OR
@@ -94,6 +108,9 @@ var principalReads = []principalRead{
 	{"store/blocks.go", "Store.PutBlock", 1, readPredicate},
 	{"store/bans.go", "managerBanTargetTx", 1, readOperatorOrMaker},
 	{"store/audience.go", "listChannelAuthors", 1, readGated},
+	// #2836: a translation waiter's own standing (enabled, not hidden, its
+	// kind), re-checked before each provider call and delivery; never served.
+	{"store/audience.go", "translationReaderStandsTx", 1, readOwnOrInternal},
 	// #1828: recheck only the removing caller’s kind under the write lock.
 	{"store/audience.go", "Store.removeMessage", 1, readOwnOrInternal},
 	// #1282: the humans who hold a message of an author that ListChannelAuthors
@@ -106,6 +123,9 @@ var principalReads = []principalRead{
 	// The DM sender checks liveness and provenance and returns registration
 	// targets to the push worker, with no principal metadata in the wake.
 	{"store/dm_visibility.go", "Store.DMPushTargets", 1, readOwnOrInternal},
+	// #2240: the missed-call wake reads the callee's own credential and
+	// generation, and returns only registration targets.
+	{"store/dm_visibility.go", "Store.MissedCallPushTargets", 1, readOwnOrInternal},
 	// #1715: the push sender's target query reads each candidate's name (for
 	// the mention rule), kind, disabled, hidden and generation, to decide whom
 	// to wake. It serves nothing: a wake carries only a registration id.
@@ -133,6 +153,10 @@ var principalReads = []principalRead{
 	// #1150: the last-member count, never served to anyone.
 	{"store/channels_self.go", "Store.LeaveChannel", 1, readOwnOrInternal},
 	{"store/community.go", "isMemberTx", 1, readOwnOrInternal},
+	// #3252: whether an id may be previewed, a person or an enabled agent;
+	// reached only by the preview step, after the caller holds
+	// manage_members and manage_channels.
+	{"store/preview.go", "Store.IsPreviewTarget", 1, readOperatorOrMaker},
 	{"store/community.go", "migrateToCommunity", 1, readOwnOrInternal},
 	{"store/credentials.go", "Store.ListCredentials", 1, readOwnOrInternal},
 	{"store/credentials.go", "Store.ListLiveCredentials", 1, readOwnOrInternal},
@@ -149,7 +173,9 @@ var principalReads = []principalRead{
 	{"store/avatars.go", "Store.AvatarHash", 1, readOwnOrInternal},
 	{"store/directory.go", "directoryKnowersTx", 1, readPredicate},
 	{"store/directory.go", "Store.DirectoryMembershipAudience", 2, readPredicate},
-	{"store/directory.go", "Store.ListDirectory", 1, readPredicate},
+	// Store.ListDirectory and Store.ListDirectoryForAgent (issue #3152)
+	// both read through it.
+	{"store/directory.go", "listDirectoryTx", 1, readPredicate},
 	{"store/directory.go", "mayKnowTx", 1, readPredicate},
 	{"store/disable.go", "liveOperatorCredentialsTx", 2, readOwnOrInternal},
 	{"store/disable.go", "principalState", 1, readOperatorOrMaker},
@@ -162,7 +188,7 @@ var principalReads = []principalRead{
 	{"store/hide.go", "Store.HideTargets", 2, readOperatorOrMaker},
 	{"store/hide.go", "adminPrincipalsTx", 1, readOperatorOrMaker},
 	{"store/hide.go", "reportReservedNames", 1, readOperatorOrMaker},
-	{"store/hooks.go", "Store.CreateHookWithLabel", 1, readOwnOrInternal},
+	{"store/hooks.go", "Store.CreateHookWithFormat", 1, readOwnOrInternal},
 	{"store/hooks.go", "Store.ListHooks", 1, readOwnOrInternal},
 	{"store/hooks.go", "Store.RevokeHook", 1, readOwnOrInternal},
 	{"store/interventions.go", "Store.CreateIntervention", 1, readGated},
@@ -171,28 +197,45 @@ var principalReads = []principalRead{
 	{"store/invites.go", "Store.InviteJoiners", 1, readOperatorOrMaker},
 	{"store/invites.go", "Store.Invitees", 1, readOperatorOrMaker},
 	{"store/invites.go", "Store.ListInvites", 1, readOperatorOrMaker},
-	{"store/invites.go", "Store.SetMayInvite", 2, readOperatorOrMaker},
+	{"store/invites.go", "setMayInviteTx", 2, readOperatorOrMaker},
 	{"store/invites.go", "Store.invitedBy", 1, readOperatorOrMaker},
 	{"store/invites.go", "usableInviteTx", 1, readOperatorOrMaker},
 	{"store/invites_v2.go", "Store.CreateMemberLink", 1, readOperatorOrMaker},
+	// The requester's own new link, read back after the claim (issue #2949).
+	{"store/member_link_requests.go", "Store.ClaimMemberLinkRequest", 1, readOperatorOrMaker},
+	// The FROM clause of every request read (MemberLinkRequestByApproval,
+	// ListMemberLinkRequests, the claim): the requester's own requests, or a
+	// holder of manage_members reading all; the braking operator is kept from
+	// anyone else by the handlers (issue #2949).
+	{"store/member_link_requests.go", "memberLinkRequestFromSQL", 1, readOperatorOrMaker},
 	{"store/invites_v2.go", "Store.ListMemberLinks", 1, readOperatorOrMaker},
 	{"store/invites_v2.go", "inviteJoinersTx", 1, readOperatorOrMaker},
 	{"store/manifests.go", "Store.CountAgentsWithoutManifest", 1, readOperatorOrMaker},
 	// #2307: the deciders named when a manifest write is refused, shown only
 	// to the writer of a manifest (an operator, or the host).
 	{"store/manifests.go", "decidersHoldManageMembersTx", 1, readOperatorOrMaker},
-	{"store/manifests.go", "Store.PutAgentManifestRevoking", 1, readOwnOrInternal},
+	// The kind of the agent a manifest is written for (moved here from
+	// PutAgentManifestRevoking by issue #3151, which runs it for the write
+	// and again for a scope request's own transaction).
+	{"store/manifests.go", "prepareManifestWriteTx", 1, readOwnOrInternal},
+	// The FROM clause of every agent scope request read (issue #3151): the
+	// agent's and the writer's names, shown to the writer of their own
+	// requests, or to a holder of manage_members reading all.
+	{"store/agent_scope_requests.go", "agentScopeRequestFromSQL", 1, readOperatorOrMaker},
+	// #2925: the kind of the agent a bot profile is written for, behind
+	// manage_members, as the manifest's.
+	{"store/bot_profiles.go", "Store.PutBotProfile", 1, readOperatorOrMaker},
 	// #2286: the subset rule reads a target's kind and an issuer's owner mark
 	// to decide a refusal; neither is returned to anyone.
 	{"store/act_as_subset.go", "agentGrantTx", 1, readOwnOrInternal},
 	{"store/act_as_subset.go", "Store.CredentialMayUseAgentGrant", 1, readOwnOrInternal},
 	{"store/members.go", "Store.AddChannelMemberIfAbsent", 1, readGated},
 	{"store/members.go", "Store.CanDecideApprovals", 1, readGated},
-	{"store/members.go", "Store.ListChannelMembers", 1, readGated},
+	{"store/members.go", "Store.ListChannelMembersBare", 1, readGated},
 	{"store/members.go", "Store.ManagesChannel", 1, readGated},
 	{"store/members.go", "Store.RemoveChannelMember", 1, readGated},
 	{"store/members.go", "channelMemberTx", 1, readGated},
-	{"store/mode.go", "Store.StartModeWithKeepSignIn", 1, readOwnOrInternal},
+	{"store/mode.go", "operatorsWithoutAuthenticatorTx", 1, readOwnOrInternal},
 	{"store/mode.go", "endPasswordOnlyTx", 1, readOwnOrInternal},
 	{"store/operator_auth.go", "Store.CompleteTOTPLogin", 1, readOwnOrInternal},
 	{"store/operator_auth.go", "Store.PendingLoginOf", 1, readOwnOrInternal},
@@ -203,11 +246,32 @@ var principalReads = []principalRead{
 	// sets it; the member reads their own notice, which carries only that
 	// name, and no list of principals.
 	{"store/account_notices.go", "noticePasswordSetByLinkTx", 1, readOwnOrInternal},
+	// #3158: the names a standing join notice carries (who added, who was
+	// added, the issuer of the credential used), written into notices for
+	// the channel's managers or, with none, the owners: each already sees
+	// the channel and the write that names them. The recipients query
+	// returns ids for the write and is served to nobody. The writer is
+	// writeStandingNoticeOnTx (behind writeStandingNoticeTx), shared by adds,
+	// landings (#3208) and self-joins on standing (#3220).
+	{"store/account_notices.go", "writeStandingNoticeOnTx", 1, readGated},
+	{"store/account_notices.go", "standingNoticeRecipientsTx", 2, readOwnOrInternal},
 	{"store/passwords.go", "loginCandidate", 1, readOwnOrInternal},
 	// #1361: migration 44 asks only whether any principal exists.
 	{"store/camera_default.go", "pinCameraOff", 1, readOwnOrInternal},
 	// #2674: migration 69 likewise asks only whether any principal exists.
 	{"store/setup_choice_migration.go", "freezePermissions", 1, readOwnOrInternal},
+	// #3147: whether a membership's actor is an ordinary manager of the
+	// channel, for the via a write records; and migration 80's backfill,
+	// which reads each principal's creation time and invite. Neither is
+	// served to anyone: via is shown only through the member list's gate.
+	{"store/membership_via.go", "ordinaryManagerTx", 1, readOwnOrInternal},
+	{"store/membership_via.go", "backfillMembershipVia", 1, readOwnOrInternal},
+	// #3157: the lifetime channel cap's migration likewise asks only
+	// whether any principal exists.
+	{"store/channel_cap_migration.go", "recordChannelCapNoCap", 1, readOwnOrInternal},
+	// #3159: the member profile's labelling likewise asks only whether any
+	// principal exists.
+	{"store/profile_migration.go", "labelMemberProfile", 1, readOwnOrInternal},
 	{"store/passwords.go", "Store.PasswordSubject", 1, readOwnOrInternal},
 	{"store/passwords.go", "bumpAuthGenerationTx", 1, readOwnOrInternal},
 	{"store/passwords.go", "callerCredentialTx", 1, readOwnOrInternal},
@@ -230,6 +294,24 @@ var principalReads = []principalRead{
 	{"store/restore.go", "Store.InvalidateRestored", 1, readOwnOrInternal},
 	{"store/roles.go", "Store.BootstrapOperatorWith", 1, readOwnOrInternal},
 	{"store/roles.go", "reportPromotedOwners", 1, readOperatorOrMaker},
+	// #3148: agent sponsors. Eligibility and the owner fallback decide a
+	// sponsor and serve no row; the backfill is the migration's; the pause
+	// lists a lost sponsor's agents and the owners to tell, from the
+	// owner-only and operator routes that change a principal.
+	{"store/sponsors.go", "sponsorEligibleTx", 1, readOwnOrInternal},
+	{"store/sponsors.go", "lowestEligibleOwnerTx", 1, readOwnOrInternal},
+	{"store/sponsors.go", "agentSponsorEligibleTx", 1, readOwnOrInternal},
+	{"store/sponsors.go", "backfillAgentSponsors", 1, readOwnOrInternal},
+	{"store/sponsors.go", "pauseAgentsOfLostSponsorTx", 2, readOperatorOrMaker},
+	{"store/sponsors.go", "agentMayActTx", 1, readOwnOrInternal},
+	// #3150: the grant ceiling. The agent's sponsor and whether it is an
+	// eligible owner, for the at-use and at-write checks; the agent's name
+	// on the notice to the owners and the sponsor, who may each read it,
+	// never served to the change's actor; and the upgrade's moves, written
+	// by the migration.
+	{"store/sponsor_ceiling.go", "agentCeilingSponsorTx", 2, readOwnOrInternal},
+	{"store/sponsor_ceiling.go", "reconcileAgentCeilingTx", 2, readOwnOrInternal},
+	{"store/sponsor_ceiling.go", "reassignOverCeilingAgents", 2, readOwnOrInternal},
 	{"store/runs.go", "principalUsableInChannelTx", 1, readGated},
 	{"store/sessions.go", "Store.CreateSession", 1, readOwnOrInternal},
 	{"store/sessions.go", "Store.ListChannelSessions", 1, readGated},
@@ -243,12 +325,17 @@ var principalReads = []principalRead{
 	{"store/sign_in_links.go", "liveSignInLinkTx", 1, readOwnOrInternal},
 	{"store/sign_in_links.go", "signInLinkCredentialLifetimeTx", 1, readOwnOrInternal},
 	{"store/voice.go", "Store.invalidVoiceRooms", 1, readOperatorOrMaker},
-	{"store/voice_permission.go", "Store.SetVoiceAllowed", 2, readOperatorOrMaker},
+	{"store/voice_permission.go", "setVoiceAllowedTx", 2, readOperatorOrMaker},
+	// #3250: a permission write's dry run. The snapshot reads every
+	// person's holdings and the links' makers, by id, never served; the
+	// names it may give go through the caller's may-know view.
+	{"store/permissions_dry_run.go", "Store.dryRunSnapshotTx", 2, readOwnOrInternal},
+	{"store/permissions_dry_run.go", "dryRunViewTx", 1, readPredicate},
 }
 
 // predicateNames are the identifiers a readPredicate function must use.
 var predicateNames = map[string][]string{
-	"Store.ListDirectory":               {"knownPrincipalsSQL"},
+	"listDirectoryTx":                   {"knownPrincipalsSQL"},
 	"avatarVisibleTx":                   {"knownPrincipalsSQL", "authoredReadableSQL"},
 	"mayKnowTx":                         {"knownPrincipalsSQL"},
 	"directoryKnowersTx":                {"knowsCond"},
@@ -256,8 +343,10 @@ var predicateNames = map[string][]string{
 	"Store.PutBlock":                    {"listedPrincipalSQL"},
 	"openDMTx":                          {"knownPrincipalsSQL", "listedPrincipalSQL"},
 	"dmMayKnowTx":                       {"knownPrincipalsSQL"},
+	"pendingMissedCallCandidates":       {"knownPrincipalsSQL"},
 	"dmPeerFormerTx":                    {"knownPrincipalsSQL"},
 	"dmFillPeerTx":                      {"knownPrincipalsSQL"},
+	"dryRunViewTx":                      {"knownPrincipalsSQL"},
 }
 
 var selectsPrincipals = regexp.MustCompile(`(?i)\b(from|join)\s+principals\b`)

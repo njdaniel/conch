@@ -178,9 +178,10 @@ type TOTPLogin struct {
 	ChallengeHash  string
 	AddressMatches bool
 	Check          TOTPCheck
-	// KeepDeviceName is set only for an explicit desktop opt-in. It can
-	// supply or override the opt-in recorded with the pending login.
-	KeepDeviceName    string
+	// Keep is set only for an explicit opt-in from a client that may keep a
+	// sign-in. It can supply or override the opt-in recorded with the
+	// pending login.
+	Keep              KeepSignIn
 	DisableKeepSignIn bool
 }
 
@@ -200,8 +201,10 @@ type TOTPLogin struct {
 // credential_created are audited; the proof is part of the login, not a
 // reauth.
 //
-// If the desktop opted in and the startup policy permits it, the operator
-// gets a kept sign-in instead, with no recent-auth proof.
+// If the desktop or the Android app opted in and the startup policy permits
+// it, the operator gets a kept sign-in instead, with the client's bounds
+// (schema.KeptSignInLifetimes) and no recent-auth proof; its
+// credential_created row names the client and the device.
 //
 // A wrong address or code counts as one of the challenge's attempts and is
 // committed as such (the challenge is spent at the last one), then answered
@@ -225,11 +228,11 @@ func (s *Store) CompleteTOTPLogin(ctx context.Context, in TOTPLogin, now time.Ti
 			id, principalID, generation, expiresAt int64
 			attempts                               int
 			spent                                  sql.NullInt64
-			keepDevice                             string
+			keep                                   KeepSignIn
 		)
 		switch err := tx.QueryRowContext(ctx,
-			"SELECT id, principal_id, auth_generation, expires_at, attempts, spent_at, keep_device_name FROM pending_logins WHERE challenge_hash = ?",
-			in.ChallengeHash).Scan(&id, &principalID, &generation, &expiresAt, &attempts, &spent, &keepDevice); {
+			"SELECT id, principal_id, auth_generation, expires_at, attempts, spent_at, keep_client, keep_device_name FROM pending_logins WHERE challenge_hash = ?",
+			in.ChallengeHash).Scan(&id, &principalID, &generation, &expiresAt, &attempts, &spent, &keep.Client, &keep.Device); {
 		case errors.Is(err, sql.ErrNoRows):
 			return ErrChallengeInvalid
 		case err != nil:
@@ -282,10 +285,17 @@ func (s *Store) CompleteTOTPLogin(ctx context.Context, in TOTPLogin, now time.Ti
 		} else if n != 1 {
 			return ErrChallengeInvalid
 		}
-		if in.KeepDeviceName != "" {
-			keepDevice = in.KeepDeviceName
+		// The code step's opt-in replaces the password step's, but two steps
+		// that name different keeping clients are not one device's opt-in:
+		// they get the ordinary session (fail closed, security review).
+		if in.Keep != (KeepSignIn{}) {
+			if keep != (KeepSignIn{}) && keep.Client != in.Keep.Client {
+				keep = KeepSignIn{}
+			} else {
+				keep = in.Keep
+			}
 		}
-		cred, err := completeOperatorSessionTx(ctx, tx, principalID, token, keepDevice, in.DisableKeepSignIn, now)
+		cred, err := completeOperatorSessionTx(ctx, tx, principalID, token, keep, in.DisableKeepSignIn, now)
 		if err != nil {
 			return err
 		}
@@ -294,7 +304,11 @@ func (s *Store) CompleteTOTPLogin(ctx context.Context, in TOTPLogin, now time.Ti
 		if err := appendAuditEventTx(ctx, tx, actor, AuditLogin, actor, fmt.Sprintf("credential=%d", cred.ID), now); err != nil {
 			return err
 		}
-		return appendAuditEventTx(ctx, tx, actor, "credential_created", actor, credentialDetail(cred.ID, cred.Label), now)
+		detail := credentialDetail(cred.ID, cred.Label)
+		if cred.Kept != nil && *cred.Kept {
+			detail = keptMintDetail(cred.ID, keep.Client, cred.DeviceName)
+		}
+		return appendAuditEventTx(ctx, tx, actor, "credential_created", actor, detail, now)
 	})
 	switch {
 	case err != nil:
@@ -327,9 +341,10 @@ func insertOperatorSessionTx(ctx context.Context, tx execer, principalID int64, 
 }
 
 // BeginTOTPEnrollment records sealed as principalID's pending second factor,
-// replacing one already pending, on the setup-scoped credential the request
-// came with. Only an operator on a live setup credential enrols
-// (ErrSetupOnHost otherwise, review F7); one whose second factor is
+// replacing one already pending, on the credential the request came with.
+// Only an operator on a live setup credential, or on a full sign-in session
+// where password-only is allowed (its confirmation carries the password),
+// enrols (setupCallerTx: ErrSetupOnHost otherwise, review F7); one whose second factor is
 // confirmed is ErrTOTPAlreadyEnrolled. Nothing is audited: the enrolment
 // counts once a code confirms it.
 func (s *Store) BeginTOTPEnrollment(ctx context.Context, principalID, credentialID int64, sealed []byte, now time.Time) error {
@@ -338,7 +353,7 @@ func (s *Store) BeginTOTPEnrollment(ctx context.Context, principalID, credential
 		return errors.New("store: begin totp enrolment: no sealed secret")
 	}
 	return s.withImmediateTx(ctx, func(tx execer) error {
-		if err := setupCallerTx(ctx, tx, principalID, credentialID, now); err != nil {
+		if _, err := setupCallerTx(ctx, tx, principalID, credentialID, now); err != nil {
 			return err
 		}
 		if enrolled, err := totpEnrolledTx(ctx, tx, principalID); err != nil {
@@ -358,23 +373,41 @@ func (s *Store) BeginTOTPEnrollment(ctx context.Context, principalID, credential
 
 // setupCallerTx checks, inside a writing transaction, that a TOTP enrolment
 // comes from an operator (a person, enabled, not hidden) on a live
-// setup-scoped credential of theirs.
-func setupCallerTx(ctx context.Context, tx execer, principalID, credentialID int64, now time.Time) error {
+// credential of theirs that may enrol, and returns its scope:
+//
+//   - a setup-scoped credential, from a setup token made on the host;
+//   - or, where the stored flag allows password-only (operatorsAsMembersTx),
+//     a full-scope sign-in session, not a script credential (ADR-012
+//     amendment "Operators sign in like members", item 3). Its confirmation
+//     carries the password (ConfirmTOTP): an authenticator added by someone
+//     else would lock the operator out.
+//
+// Anything else is ErrSetupOnHost, as on a server that requires the
+// authenticator.
+func setupCallerTx(ctx context.Context, tx execer, principalID, credentialID int64, now time.Time) (schema.CredentialScope, error) {
 	p, err := passwordPrincipalTx(ctx, tx, principalID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if p.Role != RoleOperator {
-		return ErrSetupOnHost
+		return "", ErrSetupOnHost
 	}
 	cred, err := callerCredentialTx(ctx, tx, principalID, credentialID, now)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if cred.scope != schema.CredentialScopeSetup {
-		return ErrSetupOnHost
+	switch {
+	case cred.scope == schema.CredentialScopeSetup:
+		return cred.scope, nil
+	case cred.scope != schema.CredentialScopeFull || !cred.session:
+		return "", ErrSetupOnHost
 	}
-	return nil
+	if asMembers, err := operatorsAsMembersTx(ctx, tx); err != nil {
+		return "", err
+	} else if !asMembers {
+		return "", ErrSetupOnHost
+	}
+	return cred.scope, nil
 }
 
 func totpEnrolledTx(ctx context.Context, tx execer, principalID int64) (bool, error) {
@@ -392,24 +425,47 @@ func totpEnrolledTx(ctx context.Context, tx execer, principalID int64) (bool, er
 type TOTPConfirmation struct {
 	PrincipalID, CredentialID int64
 	Check                     TOTPCheck
+	// Login is the password the request carried, as the server verified
+	// it: required from a full session (issue #3093), where nil is
+	// ErrPasswordRequired; a setup credential needs none.
+	Login *LoginIssue
 }
+
+// ErrPasswordRequired is an enrolment from a full session whose request did
+// not carry the password.
+var ErrPasswordRequired = errors.New("store: the password is required")
 
 // TOTPConfirmed is what a confirmation did. SetupEnded is the setup
 // credential it revoked because setup is now complete (a password and a
-// second factor), 0 when the operator still has no password.
+// second factor), 0 when the operator still has no password or confirmed on
+// a full session. Revoked are the other sign-ins a confirmation on a full
+// session ended.
 type TOTPConfirmed struct {
 	SetupEnded int64
+	Revoked    []int64
 }
 
+// enrolledRevokedReason is the reason of the credential_revoked rows of the
+// sign-ins an enrolment from a full session ends.
+const enrolledRevokedReason = "two-factor enrolled"
+
 // ConfirmTOTP makes principalID's pending second factor its confirmed one,
-// in one IMMEDIATE transaction: an operator on a live setup credential
-// (ErrSetupOnHost otherwise), with an enrolment pending
-// (ErrTOTPNotEnrolled) and none confirmed (ErrTOTPAlreadyEnrolled), and a
-// code of the pending secret (ErrSecondFactorWrong otherwise, writing
-// nothing). The code's step is recorded, so it cannot sign in afterwards,
-// and totp_enrolled is audited. When the operator has a password too, setup
-// is complete and the setup credential is revoked in the same transaction:
-// the operator now signs in with both factors.
+// in one IMMEDIATE transaction: an operator on a live setup credential, or
+// on a full sign-in session where password-only is allowed
+// (setupCallerTx: ErrSetupOnHost otherwise) whose request carries the
+// current password (in.Login, re-checked here; ErrPasswordRequired without
+// it), with an enrolment pending (ErrTOTPNotEnrolled) and none confirmed
+// (ErrTOTPAlreadyEnrolled), and a code of the pending secret
+// (ErrSecondFactorWrong otherwise, writing nothing). The code's step is
+// recorded, so it cannot sign in afterwards, and totp_enrolled is audited.
+// When the operator has a password too and confirmed on a setup credential,
+// setup is complete and the setup credential is revoked in the same
+// transaction: the operator now signs in with both factors. A full session
+// that confirmed stays signed in. On either path every other sign-in of the
+// operator (signInSessionSQL; script credentials stay) is revoked in the
+// same transaction, audited credential_revoked with reason "two-factor
+// enrolled", and the two_factor_enrolled notice is written when the
+// session was a full one or a sign-in was ended.
 func (s *Store) ConfirmTOTP(ctx context.Context, actor string, in TOTPConfirmation, now time.Time) (TOTPConfirmed, error) {
 	now = now.Truncate(time.Millisecond)
 	var (
@@ -418,8 +474,17 @@ func (s *Store) ConfirmTOTP(ctx context.Context, actor string, in TOTPConfirmati
 	)
 	err := s.withImmediateTx(ctx, func(tx execer) error {
 		out, runs = TOTPConfirmed{}, nil
-		if err := setupCallerTx(ctx, tx, in.PrincipalID, in.CredentialID, now); err != nil {
+		scope, err := setupCallerTx(ctx, tx, in.PrincipalID, in.CredentialID, now)
+		if err != nil {
 			return err
+		}
+		if scope == schema.CredentialScopeFull {
+			if in.Login == nil || in.Login.PrincipalID != in.PrincipalID {
+				return ErrPasswordRequired
+			}
+			if _, err := recheckLoginTx(ctx, tx, *in.Login, RoleOperator, now); err != nil {
+				return err
+			}
 		}
 		var (
 			pending  []byte
@@ -454,15 +519,40 @@ func (s *Store) ConfirmTOTP(ctx context.Context, actor string, in TOTPConfirmati
 			 WHERE principal_id = ?`, now.UnixMilli(), step, in.PrincipalID); err != nil {
 			return fmt.Errorf("store: confirm totp: %w", err)
 		}
-		if err := appendAuditEventTx(ctx, tx, actor, AuditTOTPEnrolled, principalActor(in.PrincipalID),
-			fmt.Sprintf("credential=%d", in.CredentialID), now); err != nil {
+		detail := fmt.Sprintf("credential=%d", in.CredentialID)
+		// Every enrolment, from Settings or through a host setup token, ends
+		// the operator's other sign-ins, all made with the password alone,
+		// and keeps the one that confirmed (ADR-012 amendment "Operators
+		// sign in like members", item 3; PR #3137 security review). A setup
+		// credential is not a sign-in session, so the confirming one is not
+		// matched here; endSetupCredentialTx below ends it. Script
+		// credentials stay.
+		if out.Revoked, err = revokeCredentialsWhereTx(ctx, tx, actor, in.PrincipalID, in.CredentialID, signInSessionSQL,
+			enrolledRevokedReason, SessionEndedByRevocation, now, &runs); err != nil {
+			return err
+		}
+		detail += fmt.Sprintf(" sign_ins_revoked=%d", len(out.Revoked))
+		// The notice tells the operator their other sign-ins ended. A
+		// host's first setup, which ended none, writes none: the operator
+		// is the one finishing it, and a notice on every new account
+		// would be noise.
+		if scope == schema.CredentialScopeFull || len(out.Revoked) > 0 {
+			if _, err := tx.ExecContext(ctx,
+				"INSERT INTO account_notices (principal_id, kind, by_name, at) VALUES (?, ?, '', ?)",
+				in.PrincipalID, string(schema.AccountNoticeKindTwoFactorEnrolled), now.UnixMilli()); err != nil {
+				return fmt.Errorf("store: confirm totp: notice: %w", err)
+			}
+		}
+		if err := appendAuditEventTx(ctx, tx, actor, AuditTOTPEnrolled, principalActor(in.PrincipalID), detail, now); err != nil {
 			return err
 		}
 		var hasPassword bool
 		if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM passwords WHERE principal_id = ?)", in.PrincipalID).Scan(&hasPassword); err != nil {
 			return fmt.Errorf("store: confirm totp: %w", err)
 		}
-		if !hasPassword {
+		// Only a setup credential ends with setup; a full session that
+		// enrolled (item 6) stays signed in.
+		if !hasPassword || scope != schema.CredentialScopeSetup {
 			return nil
 		}
 		if err := endSetupCredentialTx(ctx, tx, actor, in.PrincipalID, in.CredentialID, now, &runs); err != nil {

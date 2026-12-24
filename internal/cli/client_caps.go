@@ -41,13 +41,20 @@ const (
 	maxChannelMembersBody   = listRowCeiling*listRowBound + listSlack
 	maxChannelBansBody      = listRowCeiling*listRowBound + listSlack
 	// maxIssuedBody: an IssuedByOperatorV1 is a kind and four numbers.
-	maxIssuedBody           = listRowCeiling*listRowBound + listSlack
-	maxMemberLinksBody      = listRowCeiling*inviteRowBound + listSlack
-	maxJoinersBody          = listRowCeiling*listRowBound + listSlack
-	maxChannelAuthorsBody   = schema.MaxChannelAuthorIDs*listRowBound + listSlack
-	maxDirectoryMembersBody = schema.MaxListPrincipalsLimit*listRowBound + listSlack
-	maxPrincipalsBody       = schema.MaxListPrincipalsLimit*principalRowBound + listSlack
-	maxGuestsBody           = schema.MaxListGuestsLimit*guestRowBound + listSlack
+	maxIssuedBody      = listRowCeiling*listRowBound + listSlack
+	maxMemberLinksBody = listRowCeiling*inviteRowBound + listSlack
+	// A link request carries a 500-character note and a few names.
+	maxMemberLinkRequestsBody = listRowCeiling*(8<<10) + listSlack
+	// An agent scope request (issue #3151) carries the manifest it asks
+	// for, which a server takes up to maxManifestInput of, and a few names;
+	// the server answers at most its 200 newest.
+	maxAgentScopeRequestsBody = agentScopeRequestRows*(maxManifestInput+(4<<10)) + listSlack
+	agentScopeRequestRows     = 200
+	maxJoinersBody            = listRowCeiling*listRowBound + listSlack
+	maxChannelAuthorsBody     = schema.MaxChannelAuthorIDs*listRowBound + listSlack
+	maxDirectoryMembersBody   = schema.MaxListPrincipalsLimit*listRowBound + listSlack
+	maxPrincipalsBody         = schema.MaxListPrincipalsLimit*principalRowBound + listSlack
+	maxGuestsBody             = schema.MaxListGuestsLimit*guestRowBound + listSlack
 	// hookRowBound bounds a hook row, which carries two names (its channel
 	// and its label, each at most 100 characters, escaped up to six bytes a
 	// character for <, > and &) beside ids and times: about 1.3 KiB at worst.
@@ -141,8 +148,10 @@ type (
 	channelBansDoc struct {
 		schema.ListChannelBansResponseV1
 	}
-	memberLinksDoc    struct{ schema.ListInvitesResponseV2 }
-	channelAuthorsDoc struct {
+	memberLinksDoc        struct{ schema.ListInvitesResponseV2 }
+	memberLinkRequestsDoc struct{ schema.MemberLinkRequestListV1 }
+	agentScopeRequestsDoc struct{ schema.AgentScopeRequestListV1 }
+	channelAuthorsDoc     struct {
 		schema.ChannelAuthorsResponseV1
 	}
 	joinersDoc          struct{ schema.InviteJoinersResponseV1 }
@@ -212,16 +221,18 @@ type (
 	}
 )
 
-func (channelDirectoryDoc) maxBody() int64 { return maxChannelDirectoryBody }
-func (channelMembersDoc) maxBody() int64   { return maxChannelMembersBody }
-func (channelBansDoc) maxBody() int64      { return maxChannelBansBody }
-func (memberLinksDoc) maxBody() int64      { return maxMemberLinksBody }
-func (channelAuthorsDoc) maxBody() int64   { return maxChannelAuthorsBody }
-func (joinersDoc) maxBody() int64          { return maxJoinersBody }
-func (directoryMembersDoc) maxBody() int64 { return maxDirectoryMembersBody }
-func (principalsDoc) maxBody() int64       { return maxPrincipalsBody }
-func (guestsDoc) maxBody() int64           { return maxGuestsBody }
-func (hooksDoc) maxBody() int64            { return maxHooksBody }
+func (channelDirectoryDoc) maxBody() int64   { return maxChannelDirectoryBody }
+func (channelMembersDoc) maxBody() int64     { return maxChannelMembersBody }
+func (channelBansDoc) maxBody() int64        { return maxChannelBansBody }
+func (memberLinksDoc) maxBody() int64        { return maxMemberLinksBody }
+func (memberLinkRequestsDoc) maxBody() int64 { return maxMemberLinkRequestsBody }
+func (agentScopeRequestsDoc) maxBody() int64 { return maxAgentScopeRequestsBody }
+func (channelAuthorsDoc) maxBody() int64     { return maxChannelAuthorsBody }
+func (joinersDoc) maxBody() int64            { return maxJoinersBody }
+func (directoryMembersDoc) maxBody() int64   { return maxDirectoryMembersBody }
+func (principalsDoc) maxBody() int64         { return maxPrincipalsBody }
+func (guestsDoc) maxBody() int64             { return maxGuestsBody }
+func (hooksDoc) maxBody() int64              { return maxHooksBody }
 
 func (channelListDoc) maxBody() int64    { return maxChannelListBody }
 func (previewDoc) maxBody() int64        { return listSlack }
