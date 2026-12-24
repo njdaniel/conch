@@ -142,6 +142,8 @@ describe('every notice kind has words', () => {
     agent_paused_sponsor_lost: true,
     agent_grants_over_ceiling: true,
     agent_sponsor_reassigned: true,
+    passkey_added: true,
+    passkey_removed: true,
     two_factor_removed: true,
     two_factor_enrolled: true,
     operator_joined_by_standing: true,
@@ -161,6 +163,12 @@ describe('every notice kind has words', () => {
     const text = noticeText({ id: 2, kind: 'agent_grants_over_ceiling', by_name: '', at: '2026-11-19T12:00:00.000Z', agent_name: 'scribe' });
     expect(text).toContain('scribe');
     expect(text).toContain('Open Permissions');
+  });
+
+  it('names the passkey and who removed it', () => {
+    const text = noticeText({ id: 4, kind: 'passkey_removed', by_name: 'opal', at: '2026-11-19T12:00:00.000Z', device_name: 'YubiKey' });
+    expect(text).toContain('YubiKey');
+    expect(text).toContain('by opal');
   });
 
   it('shows a generic sentence for a kind it does not know, never the code', () => {

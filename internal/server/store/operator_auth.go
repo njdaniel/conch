@@ -703,6 +703,9 @@ func (s *Store) IssueSetupToken(ctx context.Context, principalID int64, now time
 type Recovery struct {
 	Setup   SetupToken
 	Revoked int
+	// PasskeysRemoved counts the operator's passkeys removed (ADR-025
+	// decision 5).
+	PasskeysRemoved int
 }
 
 // RecoverOperator resets an operator's authentication on the host (design
@@ -710,7 +713,9 @@ type Recovery struct {
 // operator is revoked (the last-operator guard does not apply: the setup
 // token is the way back in), its second factor is removed, its
 // authentication generation moves on (which ends every pending login, link
-// and recent-auth proof of its), operator_recovered is audited, and a setup
+// and recent-auth proof of its), every passkey of its is removed and its
+// passkey-enrolled mark cleared (ADR-025 decision 5; design §9.3: only
+// recovery clears the mark), operator_recovered is audited, and a setup
 // token is made. The password stays until the setup-scoped credential the
 // token answers replaces it; with no second factor it signs nobody in. There
 // is no route that does this: only conchd on the host.
@@ -735,6 +740,16 @@ func (s *Store) RecoverOperator(ctx context.Context, principalID int64, now time
 		}
 		if err := invalidateRecoveryCodesTx(ctx, tx, principalID); err != nil {
 			return err
+		}
+		// A passkey someone else registered on the account must not
+		// survive the recovery that is the way back in from its loss.
+		removed, err := removeAllPasskeysTx(ctx, tx, hostActor, principalID, PasskeyRemovedRecover, "", now, &runs)
+		if err != nil {
+			return err
+		}
+		out.PasskeysRemoved = len(removed)
+		if _, err := tx.ExecContext(ctx, "UPDATE principals SET passkey_enrolled_at = NULL WHERE id = ?", principalID); err != nil {
+			return fmt.Errorf("store: recover operator: clear passkey enrolment: %w", err)
 		}
 		if _, err := bumpAuthGenerationTx(ctx, tx, hostActor, principalID, "operator_recovered", now); err != nil {
 			return err

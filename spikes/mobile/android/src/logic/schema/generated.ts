@@ -4883,6 +4883,8 @@ export type KnownAccountNoticeKind =
   | 'agent_paused_sponsor_lost'
   | 'agent_grants_over_ceiling'
   | 'agent_sponsor_reassigned'
+  | 'passkey_added'
+  | 'passkey_removed'
   | 'two_factor_removed'
   | 'two_factor_enrolled'
   | 'operator_joined_by_standing'
@@ -4897,6 +4899,8 @@ export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
   agent_paused_sponsor_lost: true,
   agent_grants_over_ceiling: true,
   agent_sponsor_reassigned: true,
+  passkey_added: true,
+  passkey_removed: true,
   two_factor_removed: true,
   two_factor_enrolled: true,
   operator_joined_by_standing: true,

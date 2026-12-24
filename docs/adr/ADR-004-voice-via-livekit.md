@@ -5,6 +5,7 @@
 - **Deciders:** Nick (Tier-H)
 - **Proposal:** #76 · **Amends:** [ADR-000](ADR-000-charter.md) non-goals (voice line); [ADR-002](ADR-002-single-binary-sqlite.md) LiveKit bullet
 - **Amended 2026-11-19 by [ADR-017](ADR-017-local-direct-messages-and-calls.md)** (Proposed; effective when Nick merges it): beside one room per net and the channel-wide room (line 18), a private call is a third room kind: one fresh room per call attempt, outside every channel, voice only. The text below is unchanged.
+- **Amended 2026-12-24 by the amendment at the end of this file** (Proposed; effective when Nick merges it): agents take part in channel voice and video as members do. Recording stays out, and private calls stay human-only. The text above the amendment is unchanged, and it supersedes the line "Deferred, not decided here" for agents only.
 
 ## Context
 
@@ -48,3 +49,18 @@ V0's stated exit in [ROADMAP.md](../../ROADMAP.md) — two machines talking with
 - Voice depends on authenticated humans and channel membership ([ADR-003](ADR-003-multi-human-access.md)); it cannot start before them.
 - The P2 → P3 order is displaced: auth is pulled forward and voice competes with P3 (agent presence) for attention.
 - P9 reuses this integration: one LiveKit design, not two.
+
+## Amendment, 2026-12-24: agents in voice and video like people
+
+- **Status:** Proposed (Permissions V2 B4, #3238; effective when Nick merges it)
+- **Records:** D3, as Nick put it on 2026-12-08: "i want agents to be like ppl especially for testing". See [03 §5.2](../design/permissions-v2/03-design.md) and ADR-014 A4 (the permission side).
+
+The "Deferred" line above put off agents as voice participants. For agents, this amendment replaces it. Recording stays deferred (see below).
+
+- **Agents take part as members do.** In a channel's voice, an agent talks, listens, receives cameras and screen shares, and publishes a camera and a screen share. It does so under the member column's cells, the voice brake, the caps and the same routes a member uses (ADR-014 A4). It also needs the manifest's `voice.join` and a voice grant on the channel.
+- **Marked and audited.** The server marks an agent. Clients draw the mark from the principal's kind. The token carries a name prefix and attributes that `conchd` sets and the agent can't change. Its actual joins and leaves are audited, to the bound of what the server can observe.
+- **Revocation rotates the room.** LiveKit tokens can't be revoked. An agent that loses voice therefore makes the room rotate.
+- **Recording stays out.** "Audio is not recorded" stands. No voice grant allows platform recording. That would need its own permission and its own ADR-004 amendment. An agent that receives media may keep it. That is disclosed, not enforced.
+- **Private calls and DMs stay human-only** (ADR-017).
+- **Per community** on a multi-community instance (ADR-024; 04 §5.2).
+- **Not decided here:** bot participants with per-track consent (SB14, #2937) are separate and later.

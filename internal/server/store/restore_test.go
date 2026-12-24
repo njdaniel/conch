@@ -305,7 +305,7 @@ func TestInvalidateRestoredBackup(t *testing.T) {
 		switch {
 		case e.Action == AuditRestoreInvalidated:
 			counts[e.Action]++
-			want := fmt.Sprintf("principals=%d guests_ended=1 setup_tokens=1 totp_floor_step=%d", principals, res.TOTPFloor)
+			want := fmt.Sprintf("principals=%d guests_ended=1 setup_tokens=1 totp_floor_step=%d passkeys_revoked=0 operators_setup_unfinished=0", principals, res.TOTPFloor)
 			if e.Actor != hostActor || e.Detail != want {
 				t.Errorf("restore_invalidated by %q: %q, want %q", e.Actor, e.Detail, want)
 			}
