@@ -1760,6 +1760,40 @@ func (s *Store) announceRunsEnded(runs []EndedRun) {
 // it turns off any joining setting that admits guests
 // (NormalizeGuestSettings, issue #1005).
 func Open(ctx context.Context, path string) (*Store, error) {
+	return OpenWithOptions(ctx, path, OpenOptions{})
+}
+
+// OpenOptions are the per-store resource caps of the open path (multi-community
+// P2, 08 section 8.5, T-S3). Only the cell host sets them; the zero value
+// means exactly what Open has always done: no cap on the pool, SQLite's
+// default page cache and its default WAL autocheckpoint, and a DSN
+// byte-identical to the single-mode one. secure_delete(1) is on in every mode
+// and is not an option.
+type OpenOptions struct {
+	// MaxOpenConns caps the connection pool (sql.DB.SetMaxOpenConns). Zero is
+	// no cap.
+	MaxOpenConns int
+	// CacheSizeKiB is the per-connection page cache in KiB (PRAGMA cache_size
+	// with a negative value). Zero leaves SQLite's default.
+	CacheSizeKiB int
+	// WALAutocheckpointPages is PRAGMA wal_autocheckpoint, in pages. Zero
+	// leaves SQLite's default.
+	WALAutocheckpointPages int
+}
+
+// DefaultCellOpenOptions are the provisional values the cell host passes (08
+// section 8.5); the benchmarks record the values finally used.
+var DefaultCellOpenOptions = OpenOptions{
+	MaxOpenConns:           32,
+	CacheSizeKiB:           8 * 1024,
+	WALAutocheckpointPages: 1000,
+}
+
+// OpenWithOptions is Open with per-store resource caps; see OpenOptions.
+func OpenWithOptions(ctx context.Context, path string, opts OpenOptions) (*Store, error) {
+	if opts.MaxOpenConns < 0 || opts.CacheSizeKiB < 0 || opts.WALAutocheckpointPages < 0 {
+		return nil, fmt.Errorf("store: open %s: negative open option", path)
+	}
 	// The database holds the hashes of every bearer credential and hook
 	// token and the whole message log, so it must never be readable by other
 	// local users. Doing this before SQLite touches the file also fixes the
@@ -1778,6 +1812,13 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		"&_pragma=busy_timeout(5000)" +
 		"&_pragma=synchronous(NORMAL)" +
 		"&_pragma=secure_delete(1)"
+	if opts.CacheSizeKiB > 0 {
+		// A negative cache_size is a size in KiB rather than in pages.
+		dsn += fmt.Sprintf("&_pragma=cache_size(-%d)", opts.CacheSizeKiB)
+	}
+	if opts.WALAutocheckpointPages > 0 {
+		dsn += fmt.Sprintf("&_pragma=wal_autocheckpoint(%d)", opts.WALAutocheckpointPages)
+	}
 
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -1792,6 +1833,9 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	//       96               206.0 → 8.0              292.7 → 19.0                   109.2 → 0
 	//      256             807.0 → 249.5            1745.3 → 393.5               332.4 → 145.9
 	db.SetMaxIdleConns(96)
+	if opts.MaxOpenConns > 0 {
+		db.SetMaxOpenConns(opts.MaxOpenConns)
+	}
 	// Five seconds after a 96-request burst, caps of 2 and 96 used 59.8 and
 	// 101.5 MiB RSS and 4.0 and 4.4 MiB Go HeapInuse, respectively (Linux,
 	// median of five fresh BenchmarkBearerAuthBurstMemory processes).

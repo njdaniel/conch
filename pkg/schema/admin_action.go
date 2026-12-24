@@ -97,6 +97,10 @@ const (
 	AdminActionListRecoveryRequests   AdminAction = "list_recovery_requests"
 	AdminActionIssueRecoveryResetLink AdminAction = "issue_recovery_reset_link"
 	AdminActionSetChannelPosting      AdminAction = "set_channel_posting"
+	// The permission audit view (read_audit_log; issue #3272): one page of
+	// the trail narrowed to a category, as GET /v1/audit/permissions serves
+	// it. Added at the end, as the vocabulary only grows.
+	AdminActionReadPermissionAudit AdminAction = "read_permission_audit"
 )
 
 // AdminActions is the catalog in wire order: the order of every list of
@@ -122,6 +126,7 @@ var AdminActions = []AdminAction{
 	AdminActionListChannelBans, AdminActionBanChannelMember, AdminActionUnbanChannelMember,
 	AdminActionSetChannelTopic, AdminActionRemoveMessage,
 	AdminActionListRecoveryRequests, AdminActionIssueRecoveryResetLink, AdminActionSetChannelPosting,
+	AdminActionReadPermissionAudit,
 }
 
 // Valid reports whether a is an action of the catalog.
@@ -146,7 +151,8 @@ func (a AdminAction) Valid() bool {
 		AdminActionExportAudit,
 		AdminActionListChannelBans, AdminActionBanChannelMember, AdminActionUnbanChannelMember,
 		AdminActionSetChannelTopic, AdminActionRemoveMessage,
-		AdminActionListRecoveryRequests, AdminActionIssueRecoveryResetLink, AdminActionSetChannelPosting:
+		AdminActionListRecoveryRequests, AdminActionIssueRecoveryResetLink, AdminActionSetChannelPosting,
+		AdminActionReadPermissionAudit:
 		return true
 	default:
 		return false

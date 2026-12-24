@@ -52,6 +52,7 @@ import type {
   PutPermissionsRequestV1,
 } from '../schema/permission';
 import type { WhoAmIResponseV1 } from '../schema/principal';
+import { PreviewAgentButton } from '../preview/PreviewAgentButton';
 import { ManifestReads } from './AIAdminCard';
 import { agentHolds, canDo, consequenceLines, limitDiffers, limitLine, limitName, profileTable, reasonFor, refusalLine, shownPermissionsWarnings, type Refusal } from './permissions';
 import { WhyButton } from './WhyPanel';
@@ -250,6 +251,9 @@ export interface AgentHolding {
   readonly id: number;
   readonly name: string;
   readonly holds: ReadonlySet<string>;
+  // Whether its manifest holds an administrator grant (a non-empty
+  // permissions list, as AIAdminCard tests it); null while unknown.
+  readonly admin?: boolean | null;
 }
 
 // The most agent manifests the page reads at once.
@@ -354,9 +358,17 @@ function grantsOf(agent: AgentHolding): string {
   return [...agent.holds].map(labelOf).join(', ');
 }
 
+// mayPreview is the rule AIAdminCard and MembersPanel hold: Preview as this
+// agent needs manage_members and manage_channels, and an AI administrator is
+// the owner's alone (#3252). The server decides again.
+function mayPreview(who: WhoAmIResponseV1, agent: AgentHolding): boolean {
+  if (!canDo(who, 'manage_members') || !canDo(who, 'manage_channels')) return false;
+  return who.owner === true || agent.admin === false;
+}
+
 // AgentsCell is a row's Agents column: how many agents' grants reach the
 // action, and, opened, each of them with all of its grants. Read-only.
-function AgentsCell({ row, agents }: { readonly row: PermissionRowV1; readonly agents: AgentsRead }) {
+function AgentsCell({ row, agents, who }: { readonly row: PermissionRowV1; readonly agents: AgentsRead; readonly who: WhoAmIResponseV1 }) {
   if (agents === 'reading') return <span className="hint">…</span>;
   if (agents === 'failed') return <span className="hint" title="The agents could not be read.">?</span>;
   const holding = agents.filter((a) => a.holds.has(row.permission));
@@ -369,6 +381,7 @@ function AgentsCell({ row, agents }: { readonly row: PermissionRowV1; readonly a
           <li key={a.id}>
             <strong>{a.name}</strong>
             <span className="what">Grants: {grantsOf(a)}</span>
+            {mayPreview(who, a) ? <PreviewAgentButton agent={{ id: a.id, name: a.name }} /> : null}
           </li>
         ))}
       </ul>
@@ -386,7 +399,7 @@ function agentsLineOf(row: PermissionRowV1, agents: AgentsRead): string | null {
 // PermissionMatrix is the matrix: a table at desktop width, and on a phone one
 // list of permissions with one switch per row for the column chosen above.
 export function PermissionMatrix(props: MatrixProps) {
-  const { doc, phone, column, agents } = props;
+  const { doc, phone, column, agents, who } = props;
   const id = useId();
   if (phone) {
     return (
@@ -433,7 +446,7 @@ export function PermissionMatrix(props: MatrixProps) {
             ))}
             {agents === undefined ? null : (
               <td className="agents">
-                <AgentsCell row={row} agents={agents} />
+                <AgentsCell row={row} agents={agents} who={who} />
               </td>
             )}
           </tr>
@@ -840,7 +853,7 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
           const agent = listed[i];
           if (agent === undefined || !mayReadManifest.current(agent.id)) continue;
           const manifest = await api.agentManifest(agent.id);
-          if (manifest.ok) read[i] = { id: agent.id, name: agent.name, holds: agentHolds(manifest.value) };
+          if (manifest.ok) read[i] = { id: agent.id, name: agent.name, holds: agentHolds(manifest.value), admin: (manifest.value.permissions ?? []).length > 0 };
         }
       };
       await Promise.all(Array.from({ length: Math.min(manifestReadsAtOnce, listed.length) }, worker));
