@@ -1124,7 +1124,23 @@ var exempt = map[string]string{
 		"(internal/server/bot_profiles_test.go TestBotRouteAuthzMatrix, TestBotsMe)",
 	"POST /v1/hooks/{token}": "authenticated by the hook's own URL token, which only an operator is shown " +
 		"(internal/server/hooks_test.go TestHookIngestErrors; auth_test.go TestHookIngestExemptUnderRequired)",
+	// Passkeys (issue #3084). The isolation run sets no passkey RP ID, so
+	// every passkey route answers 503 passkeys_unavailable to everyone
+	// before it reads anything, and no A member holds a passkey to aim at.
+	// Rows belong here once the run turns passkeys on.
+	"GET /.well-known/webauthn": "takes no credential and answers 404 to everyone, passkeys on or off " +
+		"(internal/server/passkeys_test.go TestPasskeysOffAndWellKnown; auth_test.go TestRouteTable holds it exempt)",
+	"POST /v1/passkeys/register/begin":  passkeysOffInIsolation + " (internal/server/store/passkeys_test.go TestRegisterPasskeyWho)",
+	"POST /v1/passkeys/register/finish": passkeysOffInIsolation + "; a ceremony is bound to the sign-in that began it (internal/server/passkeys_test.go TestPasskeyRoutesEndToEnd)",
+	"GET /v1/passkeys/mine":             passkeysOffInIsolation + "; lists only the caller's own (internal/server/passkeys_test.go TestPasskeyRoutesEndToEnd)",
+	"PUT /v1/passkeys/mine/{id}":        passkeysOffInIsolation + "; another's id is 404 (internal/server/passkeys_test.go TestPasskeyRoutesEndToEnd)",
+	"DELETE /v1/passkeys/mine/{id}":     passkeysOffInIsolation + "; another's id is 404 (internal/server/store/passkeys_test.go TestRemovePasskeyWho)",
+	"GET /v1/principals/{id}/passkeys":  passkeysOffInIsolation + "; act_as_members or an owner, else 404 (internal/server/store/passkeys_test.go TestPrincipalPasskeysWho)",
+	"DELETE /v1/passkeys/{id}":          passkeysOffInIsolation + "; act_as_members or an owner, else 404 (internal/server/store/passkeys_test.go TestRemovePasskeyWho)",
 }
+
+// passkeysOffInIsolation is why the passkey routes have no row yet.
+const passkeysOffInIsolation = "passkeys are off in the isolation run (no RP ID): 503 passkeys_unavailable to every caller before anything is read"
 
 // result is what one request was answered.
 type result struct {

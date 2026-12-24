@@ -118,7 +118,7 @@ func TestRecoveryCodeResetSurvivesChangeAndSignOutEverywhere(t *testing.T) {
 	const resetPassword = "another private all-new passphrase"
 	req := schema.RedeemRecoveryCodeRequestV1{Name: strings.ToUpper(f.alice.Name), Code: codes[0], Password: resetPassword}
 	rec = redeemRecoveryCode(t, f.loginFixture, req, "")
-	if rec.Code != http.StatusOK || rec.Body.String() != "{\"revoked\":1}\n" {
+	if rec.Code != http.StatusOK || rec.Body.String() != "{\"revoked\":1,\"passkeys_removed\":{\"removed\":[]}}\n" {
 		t.Fatalf("code reset HTTP %d, expected revocation count alone", rec.Code)
 	}
 	assertSignedOut(t, f.do(t, http.MethodGet, "/v1/whoami", token, ""))

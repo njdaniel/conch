@@ -517,6 +517,15 @@ func TestMembershipViaBackfill(t *testing.T) {
 	rewind, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
 	mustDo(t, err)
 	for _, stmt := range []string{
+		// migration 91 (issue #3084), after this one; the table's indexes go with it
+		"DROP INDEX credentials_recent_auth_passkey",
+		"DROP INDEX credentials_minted_by_passkey",
+		"ALTER TABLE credentials DROP COLUMN recent_auth_passkey_id",
+		"ALTER TABLE credentials DROP COLUMN minted_by_passkey_id",
+		"ALTER TABLE principals DROP COLUMN passkey_enrolled_at",
+		"DROP INDEX principals_webauthn_user_handle",
+		"ALTER TABLE principals DROP COLUMN webauthn_user_handle",
+		"DROP TABLE passkeys",
 		"DROP TRIGGER channel_members_bot_joined",              // migration 90 (issue #3189), after this one
 		"DROP TABLE channel_notices",                           // migration 90, its triggers and index go with it
 		"DROP TABLE agent_owned_channels",                      // migration 89 (issue #3152), after this one

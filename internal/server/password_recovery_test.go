@@ -675,8 +675,8 @@ func TestResetPassword(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
 		t.Fatal(err)
 	}
-	if len(raw) != 1 || string(raw["revoked"]) != "2" {
-		t.Errorf("reset response = %s, want the count alone (A and the fixture's), and no credential", rec.Body)
+	if len(raw) != 2 || string(raw["revoked"]) != "2" || string(raw["passkeys_removed"]) != `{"removed":[]}` {
+		t.Errorf("reset response = %s, want the count and the passkeys removed (none) alone (A and the fixture's), and no credential", rec.Body)
 	}
 	for name, tok := range map[string]string{"A": tokA, "the fixture's": f.aliceTok} {
 		if got := f.status(t, tok); got != http.StatusUnauthorized {

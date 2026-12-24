@@ -243,6 +243,26 @@ test('an operator turns two-factor on, signs in with a code, turns it off, and s
   await page.getByLabel('Code from your authenticator app').fill(await freshCode());
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(statusLine(page)).toContainText(operator);
+  await expect(page.getByRole('heading', { name: 'This is an operator credential' })).toHaveCount(0);
+
+  // The code's sign-in lasts as the password's does (issue #3170): this
+  // server says operators_as_members, so the member's credential the code
+  // gave is kept in the browser's own storage, and a reload, or a page
+  // opened later, is still signed in, with no warning and no code.
+  const coded = await page.evaluate(() => window.localStorage.getItem('conch.web.token'));
+  if (coded === null) throw new Error('the operator’s code sign-in was not kept to last');
+  secrets.push(coded);
+  expect(await page.evaluate(() => window.sessionStorage.getItem('conch.web.token'))).toBeNull();
+  await page.reload();
+  await expect(statusLine(page)).toContainText(operator);
+  await expect(page.getByRole('heading', { name: 'This is an operator credential' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toHaveCount(0);
+  const later = await page.context().newPage();
+  await later.goto(theServer().appUrl);
+  await expect(statusLine(later)).toContainText(operator);
+  await later.close();
+  if (!(await page.getByRole('button', { name: 'Sign out', exact: true }).isVisible())) await page.getByRole('button', { name: 'Settings' }).click();
+  await expect(page.getByText(/uses a script’s credential/)).toHaveCount(0);
 
   // Turn it off: the password and a current code.
   section = await settingsSection(page);

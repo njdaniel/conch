@@ -82,7 +82,7 @@ func TestAdmissionCloseNeverHoldsTheFanOutToken(t *testing.T) {
 	deadTok := addCredential(t, w[0].dir, 1, "dead-peer")
 	h := runHostWith(t, []CellSpec{specOf(w[0].slug, w[0].dir), specOf(w[1].slug, w[1].dir)},
 		Options{Admission: AdmissionOptions{InFlight: 8}}, hooks{}, func(h *Host) {
-			h.admission.byID["id-alpha"].fan = make(chan struct{}, 1)
+			h.admission.byID[idOf("alpha")].fan = make(chan struct{}, 1)
 		})
 	deadPeer(t, h, "/c/alpha/v2/ws?channel=general", deadTok)
 	live := dialCell(t, h, "/c/alpha/v2/ws?channel=general", w[0].token)
@@ -110,7 +110,7 @@ func TestAdmissionCloseNeverHoldsTheFanOutToken(t *testing.T) {
 			break
 		}
 	}
-	waitFor(t, "alpha's token to be free", func() bool { return len(h.admission.byID["id-alpha"].fan) == 0 })
+	waitFor(t, "alpha's token to be free", func() bool { return len(h.admission.byID[idOf("alpha")].fan) == 0 })
 }
 
 // mcpCall calls one MCP tool on a cell through the host's listener.
@@ -209,16 +209,17 @@ func TestAdmissionParkApprovalFullChain(t *testing.T) {
 		awaited <- mcpCall[schema.AwaitDecisionOutput](t, h, "alpha", agentTok, 2, "await_decision",
 			map[string]any{"approval_id": created.ID, "timeout_ms": 20000})
 	}()
-	// Several polls in: the wait is parked, so it holds no slot.
+	// Several polls in: the wait has started and parked, so it holds no
+	// slot. The sleep makes sure it started; under load it can still be on
+	// its way to parking, so wait for its slot to come back: a wait that
+	// never parked would hold it until the timeout and fail here.
 	time.Sleep(700 * time.Millisecond)
 	select {
 	case got := <-awaited:
 		t.Fatalf("await returned before any decision: %+v", got)
 	default:
 	}
-	if held := heldOf(h.Host); held != 0 {
-		t.Errorf("a parked await_decision holds %d slots, want 0", held)
-	}
+	waitFor(t, "a parked await_decision holds no slot", func() bool { return heldOf(h.Host) == 0 })
 	if got := h.call(t, "POST", fmt.Sprintf("/c/alpha/v1/approvals/%d/decisions", created.ID), w[0].token,
 		strings.NewReader(`{"option_id":"approve","reason":"fine"}`)); got.status != http.StatusOK {
 		t.Fatalf("decide: %d %s", got.status, got.body)

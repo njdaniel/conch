@@ -1638,6 +1638,12 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// backfilled: the changes before it are in the audit log. The
 	// statements are in channel_notices.go.
 	{name: "channel_notices", stmts: channelNoticesMigration},
+	// 91: passkeys (issue #3084, ADR-025, docs/design/passkeys.md §9.3):
+	// the passkeys table, each principal's WebAuthn user handle and
+	// passkey-enrolled mark, and the passkey that minted each credential and
+	// made its proof. Nothing is backfilled. The statements are in
+	// passkeys.go.
+	{name: "passkeys", stmts: passkeysMigrationStatements},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

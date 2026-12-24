@@ -218,9 +218,9 @@ func TestNoQuarantineOverride(t *testing.T) {
 		what      string
 		got, want []string
 	}{
-		{"Options fields", fields(Options{}), []string{"Admission", "Now", "OpenConcurrency", "StopTimeout"}},
+		{"Options fields", fields(Options{}), []string{"Admission", "FairShareDisabled", "Now", "OpenConcurrency", "StopTimeout"}},
 		{"CellSpec fields", fields(CellSpec{}), []string{"Config", "Dir", "ID", "Slug"}},
-		{"Host methods", methods, []string{"Active", "CellStatus", "Handler", "Run", "Settled", "Start", "Status", "Stop"}},
+		{"Host methods", methods, []string{"Active", "CellStatus", "Handler", "MetricsHandler", "Run", "Settled", "Start", "Status", "Stop"}},
 	}
 	for _, tt := range tests {
 		if !reflect.DeepEqual(tt.got, tt.want) {
@@ -251,7 +251,7 @@ func TestRefusalsAreIdentical(t *testing.T) {
 	}
 	release := make(chan struct{})
 	k := hooks{at: func(p point, id CellID, _ *store.Store) error {
-		if p == pointStoreOpened && id == "id-loading" {
+		if p == pointStoreOpened && id == idOf("loading") {
 			<-release
 		}
 		return nil
@@ -271,10 +271,10 @@ func TestRefusalsAreIdentical(t *testing.T) {
 	t.Cleanup(func() { close(release) })
 	th := &testHost{Host: h, url: srv.URL}
 	waitFor(t, "alpha, quar and stopping settle", func() bool {
-		return th.state(t, "id-alpha").State == StateActive && th.state(t, "id-quar").State == StateQuarantined &&
-			th.state(t, "id-stopping").State == StateActive && th.state(t, "id-stopped").State == StateActive
+		return th.state(t, idOf("alpha")).State == StateActive && th.state(t, idOf("quar")).State == StateQuarantined &&
+			th.state(t, idOf("stopping")).State == StateActive && th.state(t, idOf("stopped")).State == StateActive
 	})
-	if err := h.Stop(context.Background(), "id-stopped"); err != nil {
+	if err := h.Stop(context.Background(), idOf("stopped")); err != nil {
 		t.Fatal(err)
 	}
 	// stopping: an upload whose body never ends holds a request in flight,
@@ -293,15 +293,15 @@ func TestRefusalsAreIdentical(t *testing.T) {
 	if _, err := bodyW.Write([]byte("partial")); err != nil {
 		t.Fatal(err)
 	}
-	stopping := h.byID["id-stopping"]
+	stopping := h.byID[idOf("stopping")]
 	waitFor(t, "the upload is in flight", func() bool {
 		stopping.mu.Lock()
 		defer stopping.mu.Unlock()
 		return stopping.inflight > 0
 	})
 	stopDone := make(chan error, 1)
-	go func() { stopDone <- h.Stop(context.Background(), "id-stopping") }()
-	waitFor(t, "stopping is stopping", func() bool { return th.state(t, "id-stopping").State == StateStopping })
+	go func() { stopDone <- h.Stop(context.Background(), idOf("stopping")) }()
+	waitFor(t, "stopping is stopping", func() bool { return th.state(t, idOf("stopping")).State == StateStopping })
 	t.Cleanup(func() {
 		_ = bodyW.CloseWithError(errors.New("test over"))
 		<-uploadDone
@@ -310,7 +310,7 @@ func TestRefusalsAreIdentical(t *testing.T) {
 		}
 	})
 	for slug, want := range map[string]State{"quar": StateQuarantined, "stopped": StateStopped, "stopping": StateStopping, "loading": StateLoading} {
-		if got := th.state(t, CellID("id-"+slug)).State; got != want {
+		if got := th.state(t, idOf(slug)).State; got != want {
 			t.Fatalf("%s is %s, want %s", slug, got, want)
 		}
 	}

@@ -831,6 +831,7 @@ func TestAgentSponsorNames(t *testing.T) {
 	want := []string{
 		"password_set_by_link", "operator_sign_in_kept", "recovery_requested", "password_reset_with_recovery_code",
 		"agent_paused_sponsor_lost", "agent_grants_over_ceiling", "agent_sponsor_reassigned",
+		"passkey_added", "passkey_removed",
 		"two_factor_removed", "two_factor_enrolled", "operator_joined_by_standing", "operator_granted_manages_by_standing",
 	}
 	if got := Vocabularies["AccountNoticeKind"]; !reflect.DeepEqual(got, want) {

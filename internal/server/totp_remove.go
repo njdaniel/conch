@@ -72,6 +72,7 @@ func (s *Server) handleRemoveTOTP(w http.ResponseWriter, r *http.Request) {
 		},
 		CredentialID: credID,
 		Check:        s.totpCheck(caller.ID, req.Code),
+		RPID:         s.cfg.Passkeys.RPID,
 	}, s.now())
 	if errors.Is(err, store.ErrSecondFactorWrong) {
 		s.secondFactorFailed(w, r, key, loginReasonWrongCode, passwordFailureViaRemoveTOTP)
@@ -84,6 +85,8 @@ func (s *Server) handleRemoveTOTP(w http.ResponseWriter, r *http.Request) {
 		writeTOTPKeyMissing(w)
 	case errors.Is(err, store.ErrTOTPRequiredByHost):
 		writeTOTPRequiredByHost(w)
+	case errors.Is(err, store.ErrPasskeyLastFactor):
+		writePasskeyLastFactor(w)
 	case errors.Is(err, store.ErrTOTPNotEnrolled):
 		writeError(w, http.StatusConflict, schema.ErrorCodeTOTPNotEnrolled, "you have no authenticator to remove")
 	case errors.Is(err, store.ErrLoginStale), errors.Is(err, store.ErrPrincipalDisabled), errors.Is(err, store.ErrPrincipalHidden),
@@ -97,6 +100,11 @@ func (s *Server) handleRemoveTOTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		for _, id := range res.Revoked {
 			s.credentialRevoked(ctx, id)
+		}
+		if len(res.PasskeysRemoved) > 0 {
+			// The two_factor passkeys went with the authenticator, and what
+			// they minted with them (issue #3084).
+			s.passkeysRemoved(r, caller.ID)
 		}
 		slog.InfoContext(ctx, "totp: authenticator removed", "principal", caller.ID, "credential", credID, "sign_ins_revoked", len(res.Revoked))
 		writeJSON(w, http.StatusOK, schema.RemoveTOTPResponseV1{Revoked: len(res.Revoked)})

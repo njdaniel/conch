@@ -1,0 +1,15 @@
+conch_auth_failures_total{reason}
+conch_build_info{version}
+conch_http_request_duration_seconds{route}
+conch_http_requests_total{code,route}
+conch_messages_posted_total{kind}
+conch_principals_online{kind}
+conch_problem_reports_total{}
+conch_push_failures_total{class,transport}
+conch_push_wakes_total{outcome,transport}
+conch_voice_participants{}
+conch_voice_rooms_active{}
+conch_voice_shares_active{}
+conch_voice_tokens_issued_total{result}
+conch_ws_connections{kind}
+conch_ws_disconnects_total{reason}
