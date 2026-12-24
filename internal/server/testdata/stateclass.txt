@@ -1,4 +1,4 @@
-# State-class table for internal/server and internal/cellhost (issues #3278, #3281; ADR-024 Decision 5, design 02 section 2.8).
+# State-class table for internal/server, internal/cellhost and internal/fairshare (issues #3278, #3281, #3284; ADR-024 Decision 5, design 02 section 2.8).
 # One row per package-level var, per server.Server field and per cellhost.Host field:
 #   <package>.<name> <class> <reason>      (a field is server.Server.<field> or cellhost.Host.<field>)
 # class: per_cell | shared | instance_budget | immutable | test_hook
@@ -20,6 +20,7 @@ cellhost.Host.wg shared counts the host's goroutines so none outlives Run; holds
 cellhost.busyBody immutable the one 503 server_busy refusal body, encoded once at init; read-only; names no community
 cellhost.notFoundBody immutable the one refusal body, encoded once at init; read-only
 cellhost.routeClasses immutable the admission route-class table (10 10.3.2), a literal; never written
+cellhost.unsharedKey immutable the one share key of every cell under Options.FairShareDisabled (#3284), built at init; never written
 avatar.ErrTooCostly immutable error value or refusal built once at init; read-only
 avatar.ErrTooLarge immutable error value or refusal built once at init; read-only
 avatar.jpegSignature immutable constant lookup table or value built at init; never written
@@ -158,7 +159,7 @@ server.Server.metricsLn per_cell state of this Server (one cell)
 server.Server.mux per_cell state of this Server (one cell)
 server.Server.notificationLimits per_cell state of this Server (one cell)
 server.Server.now per_cell injectable seam on the Server; per cell
-server.Server.passwords instance_budget Argon2 hash pools: one host CPU/memory budget; issue 3278 and 02 2.8 S-F9 list it (02 table names only the login lockout; see report)
+server.Server.passwords instance_budget the two Argon2 hash pools: under a host they draw on the host's two fair-share pools (HostServices.passwords), each cell charged under its Config.ShareKey (10 10.4.3, #3284); with Config.Host nil the Server's own two, as today
 server.Server.pendingCursorKey per_cell required: shadow credential ids collide across stores, so a shared key would let a cursor from cell A verify in cell B (notifications.go:222-228)
 server.Server.permissionAuditViews per_cell state of this Server (one cell)
 server.Server.person per_cell state of this Server (one cell)

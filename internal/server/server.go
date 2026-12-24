@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/njdaniel/conch/internal/fairshare"
 	"github.com/njdaniel/conch/internal/server/approvals"
 	"github.com/njdaniel/conch/internal/server/avatar"
 	"github.com/njdaniel/conch/internal/server/hub"
@@ -171,6 +172,12 @@ type Config struct {
 	// process (host.go), when a cell host runs several. Nil, as conchd's
 	// single mode leaves it, means the Server builds every one for itself.
 	Host *HostServices
+	// ShareKey is this Server's key in the host's fair-share budgets, for
+	// its cell-local work (design 10-p2-cells.md §10.5, issue #3284): the
+	// cell host sets fairshare.Community(the cell's id). It is per Server
+	// because Host is one pointer every cell shares. Serve and Run refuse a
+	// Host without a key; with Host nil it is unused.
+	ShareKey fairshare.ShareKey
 }
 
 // temporary reports whether the server runs in temporary mode. It decides
@@ -488,7 +495,7 @@ func New(cfg Config, st *store.Store) *Server {
 		dmEditLimits:   newDMWriteLimiter(defaultMessageEditLimit()),
 		dmRemoveLimits: newDMWriteLimiter(inviteLimit{"dm_removals_per_principal", 10, time.Minute}),
 		dmReadLimits:   newDMWriteLimiter(inviteLimit{"dm_read_marks_per_principal", 20, 40 * time.Second}),
-		passwords:      newPasswords(), logins: newLoginLimiter(loginLimitsFor(cfg)), addressMAC: newAddressMACKey(),
+		passwords:      newPasswordsFor(cfg.Host, cfg.ShareKey), logins: newLoginLimiter(loginLimitsFor(cfg)), addressMAC: newAddressMACKey(),
 		pendingCursorKey: newPendingCursorKey(),
 		setupLimits:      newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit()),
 		gzWorkers: cfg.Host.gzipWorkers()}
@@ -796,6 +803,11 @@ func (s *Server) Run(ctx context.Context, ready func()) error {
 // refuse settings that cannot work, start translation when it is configured,
 // and reconcile private calls. What it starts it pushes onto stops.
 func (s *Server) prepareJobs(ctx context.Context, stops *stopList) error {
+	// A cell with no share key would charge its work to no community's
+	// share: refused (fail closed) rather than run unshared.
+	if s.cfg.Host != nil && s.cfg.ShareKey.IsZero() {
+		return errors.New("server: Config.Host is set but Config.ShareKey is not; a cell's work needs its share key")
+	}
 	// Before anything is bound or started: thresholds that cannot work are a
 	// configuration error, not something to discover when sessions misbehave.
 	stale, offline := s.sessionThresholds()

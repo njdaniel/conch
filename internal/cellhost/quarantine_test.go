@@ -218,7 +218,7 @@ func TestNoQuarantineOverride(t *testing.T) {
 		what      string
 		got, want []string
 	}{
-		{"Options fields", fields(Options{}), []string{"Admission", "Now", "OpenConcurrency", "StopTimeout"}},
+		{"Options fields", fields(Options{}), []string{"Admission", "FairShareDisabled", "Now", "OpenConcurrency", "StopTimeout"}},
 		{"CellSpec fields", fields(CellSpec{}), []string{"Config", "Dir", "ID", "Slug"}},
 		{"Host methods", methods, []string{"Active", "CellStatus", "Handler", "Run", "Settled", "Start", "Status", "Stop"}},
 	}

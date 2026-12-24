@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/njdaniel/conch/internal/fairshare"
 	"github.com/njdaniel/conch/internal/server"
 )
 
@@ -42,6 +43,14 @@ type Options struct {
 	// is on, at the defaults. A host with one cell has none: it is a
 	// pass-through (§10.1).
 	Admission AdmissionOptions
+	// FairShareDisabled charges every cell's work to one key in the host's
+	// fair-share budgets (the password-hash pools, issue #3284; #3286's
+	// budgets when they join): each budget is then one host pool with no
+	// share per cell, as the spike's B-3 ran (for cellhostd's comparison
+	// runs, #3290). The host totals, and so the memory bound, hold either
+	// way. The zero value is the fair share of §10.4: each cell under its
+	// own key.
+	FairShareDisabled bool
 	// Now is the clock of Status.Since. Nil means time.Now.
 	Now func() time.Time
 }
@@ -201,6 +210,19 @@ func New(specs []CellSpec, opts Options) (*Host, error) {
 	}
 	h.admission = newAdmission(ids, opts.Admission, realClock{})
 	return h, nil
+}
+
+// unsharedKey is the one key every cell is charged to when
+// Options.FairShareDisabled is set.
+var unsharedKey = fairshare.Community("cellhost/unshared")
+
+// shareKey is the key cell id's work is charged to in the host's fair-share
+// budgets (§10.5): the community's own, by its opaque id, never its slug.
+func (h *Host) shareKey(id CellID) fairshare.ShareKey {
+	if h.opts.FairShareDisabled {
+		return unsharedKey
+	}
+	return fairshare.Community(string(id))
 }
 
 // canonicalDir is dir made absolute and cleaned, with its symlinks
