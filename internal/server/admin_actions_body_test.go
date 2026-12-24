@@ -135,3 +135,50 @@ func TestAdminDoorOffersNoDryRun(t *testing.T) {
 		})
 	}
 }
+
+// TestAdminDispatchedPermissionAuditQuery (issue #3272): read_permission_audit
+// sends its params as the query of GET /v1/audit/permissions, and only
+// category, before and limit; the values themselves are the route's to judge
+// (TestAdminPermissionAuditDoor), so a bad one is sent as given.
+func TestAdminDispatchedPermissionAuditQuery(t *testing.T) {
+	tests := []struct {
+		name    string
+		params  string
+		want    string
+		refused bool
+	}{
+		{"no params", ``, "", false},
+		{"empty object", `{}`, "", false},
+		{"all three", `{"category":"agents","before":40,"limit":5}`, "before=40&category=agents&limit=5", false},
+		{"a string limit", `{"limit":"5"}`, "limit=5", false},
+		{"a bad category is the route's", `{"category":"nope"}`, "category=nope", false},
+		{"a fractional limit is the route's", `{"limit":1.5}`, "limit=1.5", false},
+		{"the export's cursor", `{"after":3}`, "", true},
+		{"an unknown param", `{"category":"agents","dry_run":true}`, "", true},
+		{"a null value", `{"limit":null}`, "", true},
+		{"an object value", `{"category":{"x":1}}`, "", true},
+		{"not an object", `["agents"]`, "", true},
+	}
+	entry, ok := adminCatalogByAction[schema.AdminActionReadPermissionAudit]
+	if !ok {
+		t.Fatal("no catalog entry for read_permission_audit")
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.WithValue(context.Background(), adminBuildingKey{}, entry)
+			req, _, refusal := entry.build(ctx, nil, adminBuildInput{params: json.RawMessage(tt.params)})
+			if tt.refused {
+				if refusal == nil {
+					t.Fatalf("params %s were accepted, query %q", tt.params, req.query)
+				}
+				return
+			}
+			if refusal != nil {
+				t.Fatalf("refused: %+v", refusal)
+			}
+			if req.method != "GET" || req.path != "/v1/audit/permissions" || req.query != tt.want || len(req.body) != 0 {
+				t.Errorf("dispatched %s %s?%s body %q, want GET /v1/audit/permissions?%s and no body", req.method, req.path, req.query, req.body, tt.want)
+			}
+		})
+	}
+}

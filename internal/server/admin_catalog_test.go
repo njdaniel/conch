@@ -285,14 +285,19 @@ func TestAdminParamsAreCanonical(t *testing.T) {
 
 // TestDirectActionsThatWidenReadAreClassified pins G10 (issue #2307,
 // ai-administrators §3.3): the set of actions that run without a person's
-// decision and widen who can read is exactly add_channel_member and
-// export_audit, each accepted deliberately. Every other direct action must be
-// listed as not widening. A new direct action fails this test until it is
-// classified, and a new widening one needs approval or Nick's decision.
+// decision and widen who can read is exactly add_channel_member,
+// export_audit and read_permission_audit, each accepted deliberately (the
+// last reads export_audit's rows, narrowed, under the same permission, so it
+// shows nothing export_audit does not; issue #3272). Every other direct
+// action must be listed as not widening. A new direct action fails this test
+// until it is classified, and a new widening one needs approval or Nick's
+// decision.
 func TestDirectActionsThatWidenReadAreClassified(t *testing.T) {
 	widening := map[schema.AdminAction]bool{
 		schema.AdminActionAddChannelMember: true,
 		schema.AdminActionExportAudit:      true,
+		// A subset of export_audit's rows under read_audit_log (#3272).
+		schema.AdminActionReadPermissionAudit: true,
 	}
 	// widening only when the request says so, and then gated by approval:
 	// a member link that names landing channels (security review of #2307).
