@@ -427,8 +427,10 @@ func (s *Store) ListAccountNotices(ctx context.Context, principalID int64) ([]sc
 // DismissAccountNotice dismisses notice id for principalID, who must own it:
 // another's id, and an id never issued, are ErrNotFound and write nothing,
 // so the answer says nothing of whether it exists. One already dismissed is
-// a no-op success. For a kept sign-in notice, the dismissal and its audit
-// event commit together, and a kept credential needs a standing proof.
+// a no-op success. For a kept sign-in notice and a passkey notice (added or
+// removed), the dismissal and its audit event commit together, and a kept
+// credential needs a standing proof, so a stolen sign-in cannot clear the
+// trace of what it did without leaving one (issue #3084).
 func (s *Store) DismissAccountNotice(ctx context.Context, principalID, credentialID, id int64, now time.Time) error {
 	return s.withImmediateTx(ctx, func(tx execer) error {
 		var kind schema.AccountNoticeKind
@@ -443,7 +445,8 @@ func (s *Store) DismissAccountNotice(ctx context.Context, principalID, credentia
 		case dismissed:
 			return nil
 		}
-		if kind == schema.AccountNoticeKindOperatorSignInKept {
+		audited := auditedNoticeDismissal(kind)
+		if audited {
 			if _, err := requireKeptRecentAuthTx(ctx, tx, principalID, credentialID, now); err != nil {
 				return err
 			}
@@ -452,10 +455,21 @@ func (s *Store) DismissAccountNotice(ctx context.Context, principalID, credentia
 			now.UnixMilli(), id, principalID); err != nil {
 			return fmt.Errorf("store: dismiss account notice: %w", err)
 		}
-		if kind == schema.AccountNoticeKindOperatorSignInKept {
+		if audited {
 			return appendAuditEventTx(ctx, tx, principalActor(principalID), AuditAccountNoticeDismissed,
 				fmt.Sprintf("account_notice:%d", id), "kind="+string(kind), now)
 		}
 		return nil
 	})
+}
+
+// auditedNoticeDismissal reports whether dismissing a notice of kind is
+// proof-gated for a kept sign-in and audited: the kept sign-in notice and
+// the passkey notices.
+func auditedNoticeDismissal(kind schema.AccountNoticeKind) bool {
+	switch kind {
+	case schema.AccountNoticeKindOperatorSignInKept, schema.AccountNoticeKindPasskeyAdded, schema.AccountNoticeKindPasskeyRemoved:
+		return true
+	}
+	return false
 }

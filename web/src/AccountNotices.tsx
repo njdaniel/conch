@@ -37,6 +37,16 @@ export function noticeText(notice: AccountNoticeV1): string {
   if (notice.kind === 'two_factor_enrolled') {
     return `Two-factor was turned on for your account at ${dateTimeOf(notice.at)}. Your other sign-ins ended. If that was not you, tell the server's operator, and change your password.`;
   }
+  if (notice.kind === 'passkey_added') {
+    const key = notice.device_name === undefined || notice.device_name === '' ? 'A passkey' : `A passkey, ${notice.device_name},`;
+    const from = notice.by_name === '' ? '' : ` from ${notice.by_name}`;
+    return `${key} was added to your account${from} at ${dateTimeOf(notice.at)}. If that was not you, remove it in Settings, tell the server's operator, and change your password.`;
+  }
+  if (notice.kind === 'passkey_removed') {
+    const key = notice.device_name === undefined || notice.device_name === '' ? 'A passkey' : `Your passkey ${notice.device_name}`;
+    const by = notice.by_name === '' ? '' : ` by ${notice.by_name}`;
+    return `${key} was removed${by} at ${dateTimeOf(notice.at)}, and the sign-ins it made ended. If that was not expected, tell the server's operator.`;
+  }
   if (notice.kind === 'two_factor_removed') {
     return `Two-factor was turned off for your account at ${dateTimeOf(notice.at)}. Your other sign-ins ended. If that was not you, tell the server's operator, and change your password.`;
   }

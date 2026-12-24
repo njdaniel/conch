@@ -186,7 +186,15 @@ var authorityAllowlist = []authorityAllowed{
 	{"store/credentials.go", "Store.RotateCredential", kindRoleCompare, 1, whyTarget + ": an owner's credential"},
 	{"store/credentials.go", "Store.RenewCredential", kindRoleCompare, 1, whyTarget + ": an owner's credential"},
 	{"store/credentials.go", "Store.revokeCredential", kindRoleCompare, 2, whyTarget + ": an owner's credential, and the last owner's sign-in"},
-	{"store/disable.go", "Store.RevokeAllCredentialsAs", kindRoleCompare, 1, whyTarget + ": the last owner's sign-in"},
+	{"store/disable.go", "Store.revokeAllCredentials", kindRoleCompare, 1, whyTarget + ": the last owner's sign-in"},
+	// Passkeys (issue #3084, ADR-025): which factors an account holds and
+	// keeps follows its role, and only an owner acts on an operator's.
+	{"store/passkeys.go", "Store.PrincipalPasskeys", kindRoleCompare, 2, whyTarget + ": an operator's or owner's passkeys are read by an owner only; a member's needs act_as_members, asked of permittedTx"},
+	{"store/passkeys.go", "Store.RemovePasskey", kindRoleCompare, 2, whyTarget + ": an operator's passkeys are removed by an owner only, and an operator keeps a usable second factor"},
+	{"store/passkeys.go", "passkeyRegistrantTx", kindRoleCompare, 1, whySignIn + ": an operator registers only on a two-factor proof"},
+	{"store/passkeys.go", "removeUnkeptPasskeysTx", kindRoleCompare, 1, whySignIn + ": an operator loses only the passkeys registered with two_factor"},
+	{"store/passkeys.go", "setupUnfinishedTx", kindRoleSQL, 1, whySignIn + ": names the operators left with no usable second factor"},
+	{"store/passwords.go", "Store.resetPassword", kindRoleCompare, 1, whySignIn + ": a reset removes a member's passkeys and an operator's two_factor ones"},
 	{"store/disable.go", "disablePrincipalTx", kindRoleCompare, 1, whyTarget + ": the last owner"},
 	{"store/disable.go", "liveOperatorCredentialsTx", kindRoleSQL, 2, whyTarget + ": counts the owners who can still sign in"},
 	{"store/hide.go", "Store.HidePrincipal", kindRoleCompare, 1, whyTarget + ": a bulk hide never touches an operator"},

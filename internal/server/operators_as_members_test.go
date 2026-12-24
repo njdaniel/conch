@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -621,5 +622,52 @@ func TestOperatorEnrolsThroughSetupTokenEndsSignIns(t *testing.T) {
 	}
 	if !slices.ContainsFunc(notices, func(n schema.AccountNoticeV1) bool { return n.Kind == schema.AccountNoticeKindTwoFactorEnrolled }) {
 		t.Errorf("notices = %+v, want two_factor_enrolled", notices)
+	}
+}
+
+// An operator who enrolled a passkey needs a factor whatever the setting:
+// removing the TOTP, which would take the only (two_factor) passkey with
+// it, is 409 passkey_last_factor end to end, and nothing changes: the
+// authenticator, the passkey and the other sign-in all stay (issue #3084).
+func TestRemoveTOTPRefusedForPasskeyEnrolledOperator(t *testing.T) {
+	f := newModeFixture(t, normalOptional)
+	secret := f.enrolOperator(t, f.root.ID)
+	tok := optionalLogin(t, f, secret, "", false).Token
+	other := optionalLogin(t, f, secret, schema.SignInClientDesktop, true).Token
+
+	path, ok := testDBPaths.Load(f.srv)
+	if !ok {
+		t.Fatal("the fixture's database path is not recorded")
+	}
+	db, err := sql.Open("sqlite", "file:"+path.(string)+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO passkeys (principal_id, credential_id, rp_id, public_key, algorithm, aaguid, backup_eligible, backed_up,
+		        uv_at_registration, label, registered_with, operator_confirmed, created_at)
+		 VALUES (?, x'0102', 'chat.example.org', x'01', -7, zeroblob(16), 0, 0, 1, 'key', 'two_factor', 1, 1)`, f.root.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE principals SET passkey_enrolled_at = 1 WHERE id = ?", f.root.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := f.send(t, "POST", "/v1/totp/remove", tok, inviteJSON(t, schema.RemoveTOTPRequestV1{Password: rootPassword, Code: f.code(secret)}), "")
+	assertErrorBody(t, rec, http.StatusConflict, schema.ErrorCodePasskeyLastFactor)
+	if a := f.whoamiAuth(t, tok); a == nil || !a.TOTPEnrolled {
+		t.Errorf("a refused removal removed the authenticator: %+v", a)
+	}
+	if f.status(t, other) != http.StatusOK {
+		t.Error("a refused removal signed another sign-in out")
+	}
+	var live int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM passkeys WHERE principal_id = ? AND removed_at IS NULL", f.root.ID).Scan(&live); err != nil || live != 1 {
+		t.Errorf("live passkeys = %d, %v, want the one kept", live, err)
+	}
+	if rows := auditRows(t, f.authFixture, store.AuditTOTPRemoved); len(rows) != 0 {
+		t.Errorf("totp_removed rows = %+v, want none", rows)
 	}
 }
