@@ -14,6 +14,12 @@ import type { AgentScopeRequestV1, AuditEventV1, MemberLinkRequestV1, Permission
 import type { Permission } from './schema/permission';
 import type { WhoAmIResponseV1 } from './schema/principal';
 
+// The permissions page (#3254) reads the audit view's activity once when it
+// opens, with limit=1; the history's own reads are every other one.
+function isHistoryRead(c: { path: string; query: URLSearchParams }): boolean {
+  return c.path === '/v1/audit/permissions' && c.query.get('limit') !== '1';
+}
+
 const origin = 'http://127.0.0.1:8080';
 const key = 'conch.web.token';
 const later = '2099-10-23T12:00:00.000Z';
@@ -179,7 +185,7 @@ describe('the requests inbox', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^Settings(?:,|$)/ }));
     expect(await within(inbox()).findByText('No open requests.')).toBeDefined();
     expect(calls.some((c) => c.path === '/v1/password/recovery/requests')).toBe(false);
-    expect(calls.some((c) => c.path === '/v1/audit/permissions')).toBe(false);
+    expect(calls.some((c) => isHistoryRead(c))).toBe(false);
     expect(screen.queryByRole('button', { name: /^Permission history/ })).toBeNull();
   });
 
@@ -264,7 +270,7 @@ describe('the permission history', () => {
     const calls = history(() => page('all', [event(12, 'permissions_changed', { detail: 'member.make_member_links=off' })]));
     await signedIn();
     expect(await screen.findByRole('button', { name: 'Permission history in this server' })).toBeDefined();
-    expect(calls.some((c) => c.path === '/v1/audit/permissions')).toBe(false);
+    expect(calls.some((c) => isHistoryRead(c))).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Permission history in this server' }));
     const region = screen.getByRole('region', { name: 'Permission history' });
     const rows = await within(region).findByRole('list', { name: 'Permission changes' });
@@ -273,7 +279,7 @@ describe('the permission history', () => {
     await waitFor(() => {
       expect(rows.textContent).toContain('By owner · the server');
     });
-    expect(calls.find((c) => c.path === '/v1/audit/permissions')?.query.get('category')).toBe('all');
+    expect(calls.find((c) => isHistoryRead(c))?.query.get('category')).toBe('all');
   });
 
   it('reads the category chosen, with each category’s rows', async () => {
@@ -307,7 +313,7 @@ describe('the permission history', () => {
     fireEvent.change(within(region).getByRole('combobox'), { target: { value: 'temporary_rooms' } });
     expect(await within(region).findByText('Nothing recorded here yet.')).toBeDefined();
     expect(within(region).getByText('Changes to temporary rooms. This server records none yet.')).toBeDefined();
-    expect(new Set(calls.filter((c) => c.path === '/v1/audit/permissions').map((c) => c.query.get('category')))).toEqual(
+    expect(new Set(calls.filter((c) => isHistoryRead(c)).map((c) => c.query.get('category')))).toEqual(
       new Set(['all', 'permissions', 'brakes', 'member_links', 'agents', 'operator_standing', 'temporary_rooms']),
     );
   });
@@ -328,7 +334,7 @@ describe('the permission history', () => {
     expect(await within(region).findByText('Closed an invite link')).toBeDefined();
     expect(within(within(region).getByRole('list', { name: 'Permission changes' })).getAllByRole('listitem')).toHaveLength(3);
     expect(within(region).queryByRole('button', { name: 'Show older' })).toBeNull();
-    expect(calls.filter((c) => c.path === '/v1/audit/permissions').map((c) => c.query.get('before'))).toEqual([null, '20']);
+    expect(calls.filter((c) => isHistoryRead(c)).map((c) => c.query.get('before'))).toEqual([null, '20']);
   });
 
   // An operator who is not the owner proves who they are before reading
@@ -350,7 +356,7 @@ describe('the permission history', () => {
     fireEvent.change(within(dialog).getByLabelText('Your password'), { target: { value: 'the reader passphrase here' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }));
     expect(await within(region).findByText('Changed the permissions')).toBeDefined();
-    expect(calls.filter((c) => c.path === '/v1/audit/permissions')).toHaveLength(2);
+    expect(calls.filter((c) => isHistoryRead(c))).toHaveLength(2);
     expect(calls.filter((c) => c.path === '/v1/reauth')).toHaveLength(1);
   });
 
@@ -367,7 +373,7 @@ describe('the permission history', () => {
       expect(screen.queryByRole('dialog', { name: 'Confirm it is you' })).toBeNull();
     });
     expect(within(region).getAllByRole('alert')).toHaveLength(1);
-    expect(calls.filter((c) => c.path === '/v1/audit/permissions')).toHaveLength(1);
+    expect(calls.filter((c) => isHistoryRead(c))).toHaveLength(1);
     expect(calls.some((c) => c.path === '/v1/reauth')).toBe(false);
   });
 
@@ -384,7 +390,7 @@ describe('the permission history', () => {
     fireEvent.change(select, { target: { value: 'all' } });
     await within(region).findByText(/By person #3/);
     await waitFor(() => {
-      expect(calls.filter((c) => c.path === '/v1/audit/permissions')).toHaveLength(3);
+      expect(calls.filter((c) => isHistoryRead(c))).toHaveLength(3);
     });
     // The Members section reads the active list for itself (state=active).
     expect(calls.filter((c) => c.path === '/v1/principals' && !c.query.has('state'))).toHaveLength(1);

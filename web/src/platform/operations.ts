@@ -113,7 +113,6 @@ import {
   inviteSettingsV1,
   inviteJoinersResponseV1,
   listInvitesResponseV2,
-  permissionAuditPageV1,
   permissionsDryRunResponseV1,
   permissionsResponseV1,
   principalBrakeDryRunResponseV1,
@@ -477,10 +476,6 @@ export const operations = {
   // the console's Requests section (issue #3256).
   listAgentScopeRequests: op('GET', '/v1/agents/scope-requests', 'bearer', { response: reply(agentScopeRequestListV1) }),
   applyAgentScopeRequest: op('POST', '/v1/agents/scope-requests/{id}/apply', 'bearer', { response: reply(agentScopeRequestV1) }),
-  // The permission audit view (Permissions V2 B7a-4, issue #3253): one page
-  // of a category, newest first, for a holder of read_audit_log. It needs a
-  // recent proof from anyone but an owner, as the export does.
-  permissionAudit: op('GET', '/v1/audit/permissions', 'bearer', { response: reply(permissionAuditPageV1) }),
   // A decision on an approval, cast from an admin-action card.
   listApprovals: op('GET', '/v1/approvals', 'bearer', { response: reply(listApprovalsResponseV1) }),
   // One approval in any state, with the server's resolution once it is
