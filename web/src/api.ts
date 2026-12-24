@@ -1,6 +1,7 @@
 import { disablePrincipalResponseV1, listChannelBansResponseV1, listBlocksResponseV1, blockV1, channelNotificationsV1, listChannelNotificationsResponseV1, type PatchChannelNotificationsRequestV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
 import { claimMemberLinkRequestResponseV1, memberLinkRequestListV1, memberLinkRequestV1, type ClaimMemberLinkRequestResponseV1, type CreateMemberLinkRequestRequestV1, type MemberLinkRequestListV1, type MemberLinkRequestV1 } from './schema/generated';
 import { listPendingNotificationsResponseV2, type ListPendingNotificationsResponseV2 } from './schema/generated';
+import { agentScopeRequestListV1, agentScopeRequestV1, type AgentScopeRequestListV1, type AgentScopeRequestV1, type PermissionAuditCategory, type PermissionAuditPageV1 } from './schema/generated';
 import { listChannelNoticesResponseV1, type ChannelNoticeV1 } from './schema/generated';
 import { permissionAuditPageV1, permissionsDryRunResponseV1, principalBrakeDryRunResponseV1, type PermissionAuditActivityV1, type PermissionsDryRunResponseV1, type PrincipalBrakeDryRunResponseV1 } from './schema/permission';
 import { listOwnPushRegistrationsResponseV1, notificationPreferencesV1, pushConfigV1, pushRegistrationV1, type CreatePushRegistrationRequestV1, type NotificationPreferencesV1, type PushConfigV1, type PushRegistrationV1, type PutNotificationPreferencesRequestV1 } from './schema/generated';
@@ -2215,6 +2216,55 @@ export async function claimMemberLink(id: number): Promise<InviteResult<ClaimMem
   if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
   if (!reply.res.ok) return inviteRefused(reply.res);
   return readBody(reply.res, claimMemberLinkRequestResponseV1);
+}
+
+// The console's Requests and Permission history sections (Permissions V2
+// B7a-7, issue #3256). The inbox reads what each queue's route answers and
+// decides nothing: a request is decided on its own approval card.
+
+// agentScopeRequests reads the held agent widenings (GET
+// /v1/agents/scope-requests): the caller's own, or every one for a holder of
+// manage_members, newest first, and whether the server takes them at all.
+export async function agentScopeRequests(signal?: AbortSignal): Promise<ApiResult<AgentScopeRequestListV1>> {
+  return authed(call('listAgentScopeRequests'), agentScopeRequestListV1, false, signal);
+}
+
+// applyAgentScopeRequest applies an approved widening, once (POST
+// /v1/agents/scope-requests/{id}/apply). The server writes the stored
+// request, never a body; an operator's apply needs a recent proof
+// (reauth_required), which authedSend asks for. The answer is the request as
+// it now is.
+export async function applyAgentScopeRequest(id: number, signal?: AbortSignal): Promise<InviteResult<AgentScopeRequestV1>> {
+  return readSent(await authedSend(call('applyAgentScopeRequest', { id }), undefined, false, signal), agentScopeRequestV1);
+}
+
+// permissionAudit reads one page of the permission audit view (GET
+// /v1/audit/permissions), newest first: before is the last page's
+// next_before. Anyone but an owner needs a recent proof (reauth_required),
+// which authedSend asks for: sent as a read, it slides nothing.
+export async function permissionAudit(category: PermissionAuditCategory, before?: number, signal?: AbortSignal): Promise<InviteResult<PermissionAuditPageV1>> {
+  const query = queryOf({ category, ...(before === undefined ? {} : { before: String(before) }) });
+  return readSent(await authedSend(call('permissionAudit', {}, query), undefined, false, signal), permissionAuditPageV1);
+}
+
+// principalNames reads every principal's name from the operator list (GET
+// /v1/principals), every page of it, for the words of the permission
+// history's rows. A row whose principal the list does not name says its
+// number instead.
+export async function principalNames(signal?: AbortSignal): Promise<ApiResult<ReadonlyMap<number, string>>> {
+  const names = new Map<number, string>();
+  let before: number | undefined;
+  for (let page = 0; page < maxDirectoryPages; page++) {
+    const query = `limit=200${before === undefined ? '' : `&before=${String(before)}`}`;
+    const result = await authed(call('listAdminPrincipals', {}, query), listPrincipalsResponseV1, false, signal);
+    if (!result.ok) return result;
+    for (const p of result.value.principals) names.set(p.id, p.name);
+    const next = result.value.next_before;
+    if (next === undefined) break;
+    if (next <= 0 || (before !== undefined && next >= before)) return { ok: false, failure: 'invalid' };
+    before = next;
+  }
+  return { ok: true, value: names };
 }
 
 // previewMemberLink asks what a member link would offer, without using it
