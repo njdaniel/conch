@@ -2,6 +2,7 @@
 // docs/design/permission-preview.md §7.2): who is being previewed, that it is
 // read-only, and the two ways out of it. It stays on every phone view, under
 // the top bar, and its buttons are 44px there.
+import { IdentityMarks } from './Identity';
 import type { PreviewStore } from './preview/store';
 import { loadedLine } from './preview/words';
 
@@ -19,7 +20,8 @@ export function PreviewBanner({
   return (
     <div className="preview-band" role="region" aria-label="Preview">
       <p>
-        Previewing {store.target.name}, read-only <span className="hint">{loadedLine(store.loadedAt)}</span>
+        {/* An agent is named and marked as one (issue #3255). */}
+        Previewing {store.target.kind === 'agent' ? <>agent {store.target.name} <IdentityMarks kind="agent" only={['agent']} /></> : store.target.name}, read-only <span className="hint">{loadedLine(store.loadedAt)}</span>
       </p>
       <button type="button" onClick={onRefresh}>
         Refresh

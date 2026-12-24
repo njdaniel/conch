@@ -14,7 +14,10 @@ import type { Target } from '../state/drafts';
 import type { Person } from '../useLiveChannel';
 import type { ChannelMemberV1 } from '../schema/generated';
 import { previewWho, type PreviewStore } from './store';
-import { controlLines, messagesPlaceholder, readOnlyLine, voicePreviewNote } from './words';
+import { permissionName } from '../admin/permissions';
+import { hiddenChannel } from '../admin/why';
+import type { PreviewAgentV1, SuspendedGrantV1 } from '../schema/generated';
+import { capabilityName, channelPermissionName, controlLines, messagesPlaceholder, readOnlyLine, suspendedReason, voicePreviewNote } from './words';
 
 const noNets: ReadonlyMap<number, string> = new Map();
 const noneMonitored: ReadonlySet<number> = new Set();
@@ -132,6 +135,8 @@ export function PreviewControls({ store }: { readonly store: PreviewStore }) {
   const managed = store.channels.filter((c) => c.manages === true);
   return (
     <>
+      {/* An agent's grants come first: they are what decides its view (issue #3255). */}
+      {store.target.agent === undefined ? null : <PreviewAgentBlock store={store} agent={store.target.agent} />}
       <section aria-label="Controls" className="preview-controls">
         <h3>What {store.target.name} can do</h3>
         <ul>
@@ -165,5 +170,74 @@ export function PreviewControls({ store }: { readonly store: PreviewStore }) {
         )}
       </section>
     </>
+  );
+}
+
+// The agent block of an agent's preview (issue #3255, 03-design.md §5.6,
+// D-B7-5): its capabilities, its channel grants, its brakes, its sponsor and
+// the grants its sponsor's ceiling suspends, with the reasons in words. Every
+// value is the server's answer; a channel is named from the preview store
+// alone, and a grant in a channel the administrator can't see is only counted.
+export function PreviewAgentBlock({ store, agent }: { readonly store: PreviewStore; readonly agent: PreviewAgentV1 }) {
+  const names = new Map<number, string>();
+  for (const c of store.channelDirectory) names.set(c.id, c.name);
+  for (const c of store.channels) names.set(c.id, c.name);
+  const channelOf = (id: number): string => {
+    const name = names.get(id);
+    return name === undefined ? "a channel it isn't in" : `#${name}`;
+  };
+  const suspendedWhat = (g: SuspendedGrantV1): string => {
+    const parts: string[] = [];
+    if (g.capability !== undefined) parts.push(capabilityName(g.capability));
+    if (g.permission !== undefined) parts.push(permissionName(g.permission));
+    if (g.channel_permission !== undefined) parts.push(channelPermissionName(g.channel_permission));
+    const what = parts.length === 0 ? 'a grant' : parts.join(', ');
+    return g.channel_id === undefined ? what : `${what} in ${channelOf(g.channel_id)}`;
+  };
+  const suspended = agent.suspended ?? [];
+  return (
+    <section aria-label="Agent grants" className="preview-controls preview-agent">
+      <h3>What {store.target.name} is granted</h3>
+      {agent.manifest ? null : <p className="hint">It has no manifest, so its manifest grants nothing.</p>}
+      <dl>
+        <dt>Capabilities</dt>
+        <dd>{agent.capabilities.length === 0 ? 'None' : agent.capabilities.map(capabilityName).join(', ')}</dd>
+        <dt>Channel grants</dt>
+        <dd>
+          {agent.channel_grants.length === 0 && agent.hidden_channel_grants === 0 ? (
+            'None'
+          ) : (
+            <ul aria-label="Channel grants">
+              {agent.channel_grants.map((g) => (
+                <li key={g.channel_id}>{`${channelOf(g.channel_id)}: ${g.permissions.length === 0 ? 'nothing' : g.permissions.map(channelPermissionName).join(', ')}`}</li>
+              ))}
+              {agent.hidden_channel_grants === 0 ? null : <li>{`${String(agent.hidden_channel_grants)} in ${agent.hidden_channel_grants === 1 ? hiddenChannel : "channels you can't see"}`}</li>}
+            </ul>
+          )}
+        </dd>
+        {agent.permissions.length === 0 ? null : (
+          <>
+            <dt>Administrator permissions</dt>
+            <dd>{agent.permissions.map(permissionName).join(', ')}</dd>
+          </>
+        )}
+        <dt>Brakes</dt>
+        <dd>{agent.brakes.voice_allowed ? 'Voice is on' : 'Voice was turned off for this agent'}</dd>
+        <dt>Sponsor</dt>
+        <dd>{agent.sponsor === undefined ? 'No sponsor' : agent.sponsor.name}</dd>
+        <dt>Suspended grants</dt>
+        <dd>
+          {suspended.length === 0 ? (
+            'None'
+          ) : (
+            <ul aria-label="Suspended grants">
+              {suspended.map((g, i) => (
+                <li key={i}>{`${suspendedWhat(g)}: suspended, because ${suspendedReason(g.reason)}`}</li>
+              ))}
+            </ul>
+          )}
+        </dd>
+      </dl>
+    </section>
   );
 }
