@@ -26,6 +26,9 @@
 // its timers before the cell is active and closes it when the cell stops
 // (#3283), and a rehydrate failure quarantines the cell alone.
 //
-// Out of this package for now: admission (#3285), the shared hash pools and
-// budgets (#3284, #3286) and metrics (#3287).
+// Dispatch runs every request through per-cell admission (admission.go,
+// §10.3, issue #3285) unless the host has one cell or admission is disabled.
+//
+// Out of this package for now: the shared hash pools and budgets (#3284,
+// #3286) and metrics (#3287).
 package cellhost

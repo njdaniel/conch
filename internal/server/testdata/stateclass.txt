@@ -3,6 +3,7 @@
 #   <package>.<name> <class> <reason>      (a field is server.Server.<field> or cellhost.Host.<field>)
 # class: per_cell | shared | instance_budget | immutable | test_hook
 # Error sentinels and regexp.MustCompile values need no row. The lint is stateclass_test.go.
+cellhost.Host.admission instance_budget the in-flight budget of 10 10.3 (#3285): one host budget with a fair share per cell; its state is per (host, cell), built in New, nothing package-level
 cellhost.Host.base shared the host's context without its cancellation, the values-only parent of every cell's Run; holds no community data
 cellhost.Host.byID immutable the cells by id, built in New; never written after
 cellhost.Host.bySlug immutable the cells by slug, built in New; never written after
@@ -16,7 +17,9 @@ cellhost.Host.opts immutable the host's options, defaulted in New; never written
 cellhost.Host.running shared the host lifecycle flag (Run has begun); holds no community data
 cellhost.Host.services shared the HostServices every cell's Config.Host points at; each service in it has its own row in server
 cellhost.Host.wg shared counts the host's goroutines so none outlives Run; holds no community data
+cellhost.busyBody immutable the one 503 server_busy refusal body, encoded once at init; read-only; names no community
 cellhost.notFoundBody immutable the one refusal body, encoded once at init; read-only
+cellhost.routeClasses immutable the admission route-class table (10 10.3.2), a literal; never written
 avatar.ErrTooCostly immutable error value or refusal built once at init; read-only
 avatar.ErrTooLarge immutable error value or refusal built once at init; read-only
 avatar.jpegSignature immutable constant lookup table or value built at init; never written
@@ -189,7 +192,7 @@ server.slackEntities immutable constant lookup table or value built at init; nev
 server.totpBase32 immutable constant lookup table or value built at init; never written
 server.voiceShareQualityLimit immutable constant lookup table or value built at init; never written
 server.wakeReadRoutes immutable constant lookup table or value built at init; never written
-store.DefaultCellOpenOptions immutable the cell host's provisional open options (#3280), a value built at init; never written
+store.DefaultCellOpenOptions immutable constant lookup table or value built at init; never written (#3280: the cell host passes it to store.OpenWithOptions)
 store.agentGrantSuspensionsMigration immutable schema migration statements; read-only
 store.agentOwnedChannelsMigration immutable schema migration statements; read-only
 store.agentScopeRequestsMigration immutable schema migration statements; read-only
