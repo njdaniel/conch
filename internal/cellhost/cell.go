@@ -149,6 +149,7 @@ func (c *cell) open(ctx context.Context) (Reason, error) {
 	// Step 4: the server, over this cell's store and directory alone.
 	cfg := c.spec.Config
 	cfg.Host = h.services
+	cfg.ShareKey = h.shareKey(c.spec.ID)
 	cfg.DataDir = c.spec.Dir
 	srv, err := newServer(cfg, st)
 	if err != nil {
