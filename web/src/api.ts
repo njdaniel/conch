@@ -879,8 +879,8 @@ async function asMemberSession(who: WhoAmIResponseV1): Promise<boolean> {
 // keepPlaceOf is where a password sign-in is kept: to last, as a member's is,
 // unless it is an operator's, which is this tab's alone (ADR-012). The one
 // operator sign-in kept to last is one that asMemberSession says is a
-// member's. A pasted operator credential never comes here, and a code's
-// session is kept to its tab.
+// member's. A pasted operator credential never comes here; a code's session
+// is kept to its tab unless it too is a member's (signInWithCode).
 export function keepPlaceOf(who: WhoAmIResponseV1, asMember: boolean): Place {
   return who.role === 'operator' && !asMember ? 'tab' : 'lasting';
 }
@@ -1951,7 +1951,8 @@ export type CodeSignInResult = RedeemResult | { readonly ok: false; readonly fai
 // signInWithCode is an operator's second step (POST /v1/login/totp): the
 // code from their authenticator app, with the challenge the password
 // earned. The session it answers is the operator's and is kept for this tab
-// alone (keepRedeemed). A code that is not right, a replayed one included,
+// alone (keepRedeemed), unless it is a member's (asMemberSession), which is
+// kept to last. A code that is not right, a replayed one included,
 // is the server's one answer, auth_failed, and the challenge stays for the
 // next try until its tries are spent; any other refusal ends it.
 export async function signInWithCode(code: string, keep?: boolean): Promise<CodeSignInResult> {
@@ -1982,7 +1983,28 @@ export async function signInWithCode(code: string, keep?: boolean): Promise<Code
   const answer = await readBody(res, loginResponseV1);
   if (!answer.ok) return answer;
   if (answer.value.next !== 'signed_in') return { ok: false, failure: 'invalid' };
-  return keepRedeemed(answer.value.token, answer.value.principal.id, 'tab', true);
+  const kept = await keepRedeemed(answer.value.token, answer.value.principal.id, 'tab', true);
+  // On a server that is not required and says operators_as_members, the
+  // code's step gives the operator a member's credential, as the password
+  // alone does (completeOperatorSessionTx), and it is kept to last as that
+  // one is (issue #3170). The answer is asMemberSession's: a member's shape
+  // and /healthz's word. A required server's session, with its idle bound,
+  // never has the shape; a /healthz that cannot be read, or lacks the field,
+  // leaves it in this tab.
+  if (kept.ok && (await asMemberSession(kept.value))) toLasting();
+  return kept;
+}
+
+// toLasting moves the credential this tab holds to the lasting place, where
+// every tab of the origin finds it, and pins it there. It is moved only
+// while it is still this tab's; one the lasting place refuses stays here.
+function toLasting(): void {
+  const held = current();
+  if (held === null || held.place !== 'tab') return;
+  const moved = platform.credentials.write(held.token, 'lasting');
+  if (moved === null) return;
+  platform.credentials.drop(held);
+  pin(moved);
 }
 
 // cancelCodeSignIn gives up an operator's sign-in between its steps: the

@@ -14,6 +14,7 @@ import {
   createMemberLink,
   convertGuest,
   continueAsOperator,
+  signInWithCode,
   signInWithPassword,
   endSession,
   endSignIn,
@@ -48,6 +49,7 @@ import {
   redeemInvite,
   reportVoiceTransmit,
   reportVoicePresenceState,
+  heldPlace,
   restore,
   searchMessages,
   signIn,
@@ -667,6 +669,60 @@ describe('an operator’s password sign-in', () => {
     expect(window.sessionStorage.getItem(key)).toBe(operatorToken);
     expect(continueAsOperator()).toBe(true);
     expect(window.sessionStorage.getItem(key)).toBe(operatorToken);
+  });
+});
+
+// Issue #3170: the code's step is kept as the password's is. Where /healthz
+// says operators_as_members, the server gives an operator with an
+// authenticator a member's credential for the code (completeOperatorSessionTx),
+// and it is kept to last, as the password-only operator's is. Without that
+// word it is this tab's. A required server's session has an idle bound, which
+// never has the member's shape, and is never kept to last.
+describe('an operator’s code-step sign-in', () => {
+  const shaped = { ...operator, auth: { scope: 'full', password_set: true, setup_complete: true, totp_enrolled: true, expires_at: '2099-10-23T12:00:00.000Z' } };
+  const bounded = { ...shaped, auth: { ...shaped.auth, idle_expires_at: '2099-10-23T13:00:00.000Z' } };
+  const challenged = { next: 'totp', challenge: `conch_chal_${'C'.repeat(43)}`, challenge_expires_at: '2099-10-23T12:05:00.000Z' };
+  const signedIn = { next: 'signed_in', principal: { id: 1, kind: 'human', name: 'nick', created_at: '2026-12-01T00:00:00.000Z' }, credential: { id: 9, principal_id: 1, label: 'browser', created_at: '2026-12-01T00:00:00.000Z' }, token: operatorToken };
+  const healthz = { status: 'ok', version: 'v1', db: 'ok', voice: 'not_configured', operators_as_members: true };
+  const answer = (health: () => Response, who: object = shaped) => (c: Call) =>
+    c.path.endsWith('/healthz') ? health()
+      : c.path.endsWith('/v1/login') ? json(challenged)
+        : c.path.endsWith('/v1/login/totp') ? json(signedIn)
+          : c.auth === `Bearer ${operatorToken}` ? json(who) : json({}, 401);
+  const signInBoth = async () => {
+    expect(await signInWithPassword('nick', 'a passphrase')).toMatchObject({ ok: false, failure: 'totp' });
+    return signInWithCode('123456');
+  };
+
+  it('is kept to last, as a member’s is, where /healthz says operators_as_members', async () => {
+    serve(answer(() => json(healthz)));
+    expect(await signInBoth()).toEqual({ ok: true, value: shaped });
+    expect(window.localStorage.getItem(key)).toBe(operatorToken);
+    expect(window.sessionStorage.getItem(key)).toBeNull();
+    expect(heldPlace()).toBe('lasting');
+    // A later load finds it and keeps it there, with no warning.
+    expect(await restore()).toEqual({ ok: true, value: { principal: shaped, warn: false } });
+    expect(window.localStorage.getItem(key)).toBe(operatorToken);
+  });
+
+  it.each([
+    { name: 'the field is absent', health: () => json({ ...healthz, operators_as_members: undefined }) },
+    { name: 'the field is false', health: () => json({ ...healthz, operators_as_members: false }) },
+    { name: '/healthz cannot be reached', health: (): Response => { throw new TypeError('Failed to fetch'); } },
+  ])('stays in this tab when $name', async ({ health }) => {
+    serve(answer(health));
+    expect(await signInBoth()).toEqual({ ok: true, value: shaped });
+    expect(window.localStorage.getItem(key)).toBeNull();
+    expect(window.sessionStorage.getItem(key)).toBe(operatorToken);
+    expect(heldPlace()).toBe('tab');
+  });
+
+  it('never keeps a required server’s idle-bounded session to last, whatever /healthz says', async () => {
+    serve(answer(() => json(healthz), bounded));
+    expect(await signInBoth()).toEqual({ ok: true, value: bounded });
+    expect(window.localStorage.getItem(key)).toBeNull();
+    expect(window.sessionStorage.getItem(key)).toBe(operatorToken);
+    expect(heldPlace()).toBe('tab');
   });
 });
 
