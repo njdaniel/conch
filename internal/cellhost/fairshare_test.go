@@ -207,8 +207,8 @@ func TestHashShareFloodCannotStarve(t *testing.T) {
 // its id, and FairShareDisabled charges every cell to one key.
 func TestHashShareKeys(t *testing.T) {
 	specs := []CellSpec{
-		{ID: "id-alpha", Slug: "alpha", Dir: t.TempDir()},
-		{ID: "id-bravo", Slug: "bravo", Dir: t.TempDir()},
+		{ID: idOf("alpha"), Slug: "alpha", Dir: t.TempDir()},
+		{ID: idOf("bravo"), Slug: "bravo", Dir: t.TempDir()},
 	}
 	tests := []struct {
 		name     string
@@ -224,14 +224,14 @@ func TestHashShareKeys(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			a, b := h.shareKey("id-alpha"), h.shareKey("id-bravo")
+			a, b := h.shareKey(idOf("alpha")), h.shareKey(idOf("bravo"))
 			if a.IsZero() || b.IsZero() {
 				t.Fatal("a cell has the zero key")
 			}
 			if (a == b) != tc.same {
 				t.Errorf("alpha's key %v, bravo's %v; same = %v, want %v", a, b, a == b, tc.same)
 			}
-			if !tc.disabled && a != fairshare.Community("id-alpha") {
+			if !tc.disabled && a != fairshare.Community(string(idOf("alpha"))) {
 				t.Errorf("alpha's key = %v, want its community id, never its slug", a)
 			}
 		})

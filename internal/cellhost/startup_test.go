@@ -169,7 +169,7 @@ func TestStartFailsBeforeReady(t *testing.T) {
 	if s := h.state(t, bad.ID); s.State != StateQuarantined || s.Reason != ReasonStart {
 		t.Fatalf("alpha = %s (%s), want quarantined (%s)", s.State, s.Reason, ReasonStart)
 	}
-	if lines := h.logs.lines("cell quarantined", "cell=id-alpha ", "reason=start_failed", "metrics"); len(lines) != 1 {
+	if lines := h.logs.lines("cell quarantined", "cell="+string(idOf("alpha"))+" ", "reason=start_failed", "metrics"); len(lines) != 1 {
 		t.Errorf("quarantine log lines = %q, want one naming the metrics address", lines)
 	}
 	if got := h.call(t, "GET", "/c/bravo/healthz", "", nil); got.status != http.StatusOK {
@@ -187,15 +187,15 @@ func TestRunFailureQuarantines(t *testing.T) {
 	w := newWorld(t)
 	h := runHost(t, []CellSpec{specOf(w[0].slug, w[0].dir), specOf(w[1].slug, w[1].dir)}, Options{StopTimeout: 50 * time.Millisecond})
 	// What the monitor does when Run returns an error on its own.
-	h.byID["id-alpha"].runEnded(errors.New("disk on fire"))
-	waitFor(t, "alpha is quarantined", func() bool { return h.state(t, "id-alpha").State == StateQuarantined })
-	if s := h.state(t, "id-alpha"); s.Reason != ReasonRun {
+	h.byID[idOf("alpha")].runEnded(errors.New("disk on fire"))
+	waitFor(t, "alpha is quarantined", func() bool { return h.state(t, idOf("alpha")).State == StateQuarantined })
+	if s := h.state(t, idOf("alpha")); s.Reason != ReasonRun {
 		t.Errorf("reason = %s, want %s", s.Reason, ReasonRun)
 	}
-	if lines := h.logs.lines("cell quarantined", "cell=id-alpha ", "reason=run_failed", "disk on fire"); len(lines) != 1 {
+	if lines := h.logs.lines("cell quarantined", "cell="+string(idOf("alpha"))+" ", "reason=run_failed", "disk on fire"); len(lines) != 1 {
 		t.Errorf("quarantine log lines = %q, want one", lines)
 	}
-	if err := h.Start(context.Background(), "id-alpha"); err != nil {
+	if err := h.Start(context.Background(), idOf("alpha")); err != nil {
 		t.Fatalf("Start out of run_failed: %v", err)
 	}
 	if got := h.call(t, "GET", "/c/alpha/healthz", "", nil); got.status != http.StatusOK {
@@ -244,12 +244,12 @@ func TestStopEndsSocketsAndJobsPeersServe(t *testing.T) {
 	h := runHost(t, []CellSpec{specOf(w[0].slug, w[0].dir), specOf(w[1].slug, w[1].dir)}, Options{StopTimeout: 100 * time.Millisecond})
 	sa := dialCell(t, h, "/c/alpha/v2/ws?channel=general", w[0].token)
 	sb := dialCell(t, h, "/c/bravo/v2/ws?channel=general", w[1].token)
-	a := h.byID["id-alpha"]
+	a := h.byID[idOf("alpha")]
 	a.mu.Lock()
 	runDone := a.runDone
 	a.mu.Unlock()
 
-	if err := h.Stop(context.Background(), "id-alpha"); err != nil {
+	if err := h.Stop(context.Background(), idOf("alpha")); err != nil {
 		t.Fatal(err)
 	}
 	if !isClosed(runDone) {
@@ -272,7 +272,7 @@ func TestStopEndsSocketsAndJobsPeersServe(t *testing.T) {
 	postMessage(t, h, "bravo", w[1].token, "bravo goes on")
 	readsBody(t, sb, "bravo goes on")
 
-	if err := h.Start(context.Background(), "id-alpha"); err != nil {
+	if err := h.Start(context.Background(), idOf("alpha")); err != nil {
 		t.Fatal(err)
 	}
 	sa = dialCell(t, h, "/c/alpha/v2/ws?channel=general", w[0].token)
@@ -315,14 +315,14 @@ func TestStoppedOnlyAtZeroInFlight(t *testing.T) {
 	if _, err := bodyW.Write([]byte("slow ")); err != nil {
 		t.Fatal(err)
 	}
-	a := h.byID["id-alpha"]
+	a := h.byID[idOf("alpha")]
 	waitFor(t, "the upload is in flight", func() bool {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		return a.inflight == 1
 	})
 	stopped := make(chan error, 1)
-	go func() { stopped <- h.Stop(context.Background(), "id-alpha") }()
+	go func() { stopped <- h.Stop(context.Background(), idOf("alpha")) }()
 	waitFor(t, "alpha's Run is cancelled", func() bool {
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -330,10 +330,10 @@ func TestStoppedOnlyAtZeroInFlight(t *testing.T) {
 	})
 	// Well past StopTimeout, Run has returned, and the request is in flight.
 	time.Sleep(100 * time.Millisecond)
-	if s := h.state(t, "id-alpha"); s.State != StateStopping {
+	if s := h.state(t, idOf("alpha")); s.State != StateStopping {
 		t.Fatalf("alpha = %s with a request in flight, want stopping", s.State)
 	}
-	if err := h.Start(context.Background(), "id-alpha"); !errors.Is(err, ErrBusy) {
+	if err := h.Start(context.Background(), idOf("alpha")); !errors.Is(err, ErrBusy) {
 		t.Fatalf("Start while stopping = %v, want ErrBusy", err)
 	}
 	select {
@@ -345,13 +345,13 @@ func TestStoppedOnlyAtZeroInFlight(t *testing.T) {
 	if err := <-stopped; err != nil {
 		t.Fatal(err)
 	}
-	if s := h.state(t, "id-alpha"); s.State != StateStopped {
+	if s := h.state(t, idOf("alpha")); s.State != StateStopped {
 		t.Fatalf("alpha = %s, want stopped", s.State)
 	}
 	if got := <-uploadDone; got.status == -1 {
 		t.Logf("the upload ended with %s", got.body)
 	}
-	if err := h.Start(context.Background(), "id-alpha"); err != nil {
+	if err := h.Start(context.Background(), idOf("alpha")); err != nil {
 		t.Fatalf("Start once stopped: %v", err)
 	}
 }
@@ -362,7 +362,7 @@ func TestStopWaitsForLoading(t *testing.T) {
 	w := newWorld(t)
 	release := make(chan struct{})
 	k := hooks{at: func(p point, id CellID, _ *store.Store) error {
-		if p == pointServerBuilt && id == "id-alpha" {
+		if p == pointServerBuilt && id == idOf("alpha") {
 			<-release
 		}
 		return nil
@@ -377,19 +377,19 @@ func TestStopWaitsForLoading(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	waitFor(t, "alpha is loading", func() bool { return statusOf(t, h, "id-alpha").State == StateLoading })
+	waitFor(t, "alpha is loading", func() bool { return statusOf(t, h, idOf("alpha")).State == StateLoading })
 	short, cancelShort := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancelShort()
-	if err := h.Stop(short, "id-alpha"); !errors.Is(err, context.DeadlineExceeded) {
+	if err := h.Stop(short, idOf("alpha")); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Stop with a short ctx = %v, want DeadlineExceeded", err)
 	}
 	stopped := make(chan error, 1)
-	go func() { stopped <- h.Stop(context.Background(), "id-alpha") }()
+	go func() { stopped <- h.Stop(context.Background(), idOf("alpha")) }()
 	close(release)
 	if err := <-stopped; err != nil {
 		t.Fatal(err)
 	}
-	if s := statusOf(t, h, "id-alpha"); s.State != StateStopped {
+	if s := statusOf(t, h, idOf("alpha")); s.State != StateStopped {
 		t.Fatalf("alpha = %s, want stopped", s.State)
 	}
 }
@@ -400,7 +400,7 @@ func TestStopWaitsForLoading(t *testing.T) {
 func TestPanicInOneCell(t *testing.T) {
 	w := newWorld(t)
 	h := runHost(t, []CellSpec{specOf(w[0].slug, w[0].dir), specOf(w[1].slug, w[1].dir)}, Options{StopTimeout: time.Minute})
-	a := h.byID["id-alpha"]
+	a := h.byID[idOf("alpha")]
 	a.mu.Lock()
 	real := a.handler
 	a.handler = http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("cell handler bug") })
@@ -441,7 +441,7 @@ func TestPanicInOneCell(t *testing.T) {
 	if n := alphaAnswered.Load(); n != 0 {
 		t.Errorf("%d of alpha's panicking requests got an answer, want the connection dropped", n)
 	}
-	if s := h.state(t, "id-alpha"); s.State != StateActive {
+	if s := h.state(t, idOf("alpha")); s.State != StateActive {
 		t.Errorf("a handler panic changed alpha's state to %s", s.State)
 	}
 	a.mu.Lock()
@@ -452,7 +452,7 @@ func TestPanicInOneCell(t *testing.T) {
 		t.Fatalf("alpha has %d requests in flight after its panics, want 0", inflight)
 	}
 	start := time.Now()
-	if err := h.Stop(context.Background(), "id-alpha"); err != nil {
+	if err := h.Stop(context.Background(), idOf("alpha")); err != nil {
 		t.Fatal(err)
 	}
 	if d := time.Since(start); d > 30*time.Second {
@@ -466,7 +466,7 @@ func TestPanicInOneCell(t *testing.T) {
 func TestSlowOpenDoesNotHoldPeers(t *testing.T) {
 	release := make(chan struct{})
 	k := hooks{at: func(p point, id CellID, _ *store.Store) error {
-		if p == pointStoreOpened && id == "id-big" {
+		if p == pointStoreOpened && id == idOf("big") {
 			<-release
 		}
 		return nil
@@ -495,7 +495,7 @@ func TestSlowOpenDoesNotHoldPeers(t *testing.T) {
 		}
 		return true
 	})
-	if s := statusOf(t, h, "id-big"); s.State != StateLoading {
+	if s := statusOf(t, h, idOf("big")); s.State != StateLoading {
 		t.Fatalf("big = %s, want still loading", s.State)
 	}
 }
@@ -579,7 +579,7 @@ func TestCrashAtKillPoints(t *testing.T) {
 			var first *Host
 			var refused atomic.Bool
 			k := hooks{at: func(p point, id CellID, st *store.Store) error {
-				if p != kp.point || id != "id-alpha" {
+				if p != kp.point || id != idOf("alpha") {
 					return nil
 				}
 				// The dead process's handle: closed only when the test ends.
@@ -593,7 +593,7 @@ func TestCrashAtKillPoints(t *testing.T) {
 			if !refused.Load() {
 				t.Fatal("at the kill point the host did not refuse the cell's requests")
 			}
-			if s := h.state(t, "id-alpha"); s.State == StateActive {
+			if s := h.state(t, idOf("alpha")); s.State == StateActive {
 				t.Fatal("a killed open became active")
 			}
 			if got := h.call(t, "GET", "/c/alpha/healthz", "", nil); got.status != http.StatusNotFound {
@@ -602,7 +602,7 @@ func TestCrashAtKillPoints(t *testing.T) {
 			h.stop() // the process is gone
 
 			fresh := runHost(t, specs, Options{})
-			if s := fresh.state(t, "id-alpha"); s.State != StateActive {
+			if s := fresh.state(t, idOf("alpha")); s.State != StateActive {
 				t.Fatalf("after the crash alpha = %s (%s), want active", s.State, s.Reason)
 			}
 			got := fresh.call(t, "GET", "/c/alpha/v1/channels/general/messages", w[0].token, nil)

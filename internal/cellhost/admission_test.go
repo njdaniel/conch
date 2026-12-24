@@ -211,7 +211,7 @@ func TestAdmissionPassThrough(t *testing.T) {
 			var specs []CellSpec
 			for i := 0; i < tt.cells; i++ {
 				slug := fmt.Sprintf("c%d", i)
-				specs = append(specs, CellSpec{ID: CellID("id-" + slug), Slug: slug, Dir: t.TempDir()})
+				specs = append(specs, CellSpec{ID: idOf(slug), Slug: slug, Dir: t.TempDir()})
 			}
 			h, err := New(specs, Options{Admission: tt.opts})
 			if err != nil {

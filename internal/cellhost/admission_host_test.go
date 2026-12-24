@@ -252,7 +252,7 @@ func TestAdmissionOnAndOff(t *testing.T) {
 			w := newWorld(t)
 			h := runHost(t, []CellSpec{specOf(w[0].slug, w[0].dir), specOf(w[1].slug, w[1].dir)}, Options{Admission: tt.opts})
 			b := newBlocker(t)
-			swapHandler(h, "id-alpha", b)
+			swapHandler(h, idOf("alpha"), b)
 			wait := fire(t, h, 4, "/c/alpha/healthz")
 			waitFor(t, "requests to reach alpha", func() bool { return b.entered.Load() >= tt.wantEntered })
 			time.Sleep(300 * time.Millisecond) // past MaxWait: nothing more gets in
@@ -278,8 +278,8 @@ func TestAdmissionRefusalsIdentical(t *testing.T) {
 			Options{Admission: AdmissionOptions{InFlight: 2, Queued: 2, MaxWait: 50 * time.Millisecond}})
 		defer h.stop()
 		bf, bv := newBlocker(t), newBlocker(t)
-		swapHandler(h, CellID("id-"+w[flooder].slug), bf)
-		swapHandler(h, CellID("id-"+w[victim].slug), bv)
+		swapHandler(h, idOf(w[flooder].slug), bf)
+		swapHandler(h, idOf(w[victim].slug), bv)
 		floodWait := fire(t, h, 10, "/c/"+w[flooder].slug+"/healthz")
 		waitFor(t, "the flood to hold the host", func() bool { return heldOf(h.Host) == 2 })
 		victimWait := fire(t, h, 4, "/c/"+w[victim].slug+"/healthz")
@@ -358,7 +358,7 @@ func TestAdmissionSocketsHoldNoSlot(t *testing.T) {
 		t.Errorf("alpha's request beside its sockets: %d", got.status)
 	}
 	b := newBlocker(t)
-	swapHandler(h, "id-bravo", b)
+	swapHandler(h, idOf("bravo"), b)
 	wait := fire(t, h, 2, "/c/bravo/healthz") // bravo's share: ceil(4/2)
 	waitFor(t, "bravo's full share", func() bool { return b.entered.Load() == 2 })
 	b.open()
@@ -376,7 +376,7 @@ func TestAdmissionHijackGivesTheSlotBack(t *testing.T) {
 	var before, after atomic.Int64
 	before.Store(-1)
 	after.Store(-1)
-	swapHandler(h, "id-alpha", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	swapHandler(h, idOf("alpha"), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		before.Store(int64(heldOf(h.Host)))
 		conn, brw, err := http.NewResponseController(w).Hijack()
 		if err != nil {
