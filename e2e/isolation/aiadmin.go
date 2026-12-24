@@ -98,7 +98,7 @@ func (w *world) aiAdminPhase() (direct, door int, err error) {
 	for _, a := range []schema.AdminAction{
 		schema.AdminActionListMembers, schema.AdminActionListChannels, schema.AdminActionListHooks,
 		schema.AdminActionListMemberLinks, schema.AdminActionGetJoinSettings, schema.AdminActionGetPermissions,
-		schema.AdminActionListReports, schema.AdminActionExportAudit,
+		schema.AdminActionListReports, schema.AdminActionExportAudit, schema.AdminActionReadPermissionAudit,
 	} {
 		var res schema.AdminActionResultV1
 		if err := admin.api.call(http.MethodPost, "/v1/admin/actions", schema.SubmitAdminActionRequestV1{Action: a}, &res); err != nil {

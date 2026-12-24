@@ -111,6 +111,7 @@ without Conch Cloud.
 | [7. Migration](multi-community/07-migration.md) | Layout and guard stub, enable and disable, all-or-nothing rollback, ops scripts, hardened import and claims, exports |
 | [8. Benchmarks and operations](multi-community/08-benchmarks-ops.md) | B-1–B-12 with provisional margins; SQLite caps |
 | [9. Roadmap and child issues](multi-community/09-roadmap.md) | A-agg; P1 with exit criteria; P2–P8 at 43–73; 30 proposed issues, not filed |
+| [10. P2 cells](multi-community/10-p2-cells.md) | The cell-host contract and state machine, per-cell admission (request share, busy-time CPU share, fan-out bound), the fair-share rule with worked examples, the share key, the state classification and the quiet-host protocol for B-3; P2's decision log (#3277) |
 
 ## 4. What is verified and what is inferred
 
