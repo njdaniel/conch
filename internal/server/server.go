@@ -167,6 +167,10 @@ type Config struct {
 	// records the provider before it binds; a provider that is not the one
 	// recorded deletes the old one's consents and cache rows (translation.go).
 	Translation TranslationConfig
+	// Host is the services this Server shares with the other Servers of its
+	// process (host.go), when a cell host runs several. Nil, as conchd's
+	// single mode leaves it, means the Server builds every one for itself.
+	Host *HostServices
 }
 
 // temporary reports whether the server runs in temporary mode. It decides
@@ -433,6 +437,14 @@ type Server struct {
 	// write transaction, so a test can remove the caller's permission or
 	// owner mark in that gap (issues #2306 and #2316, G04). Nil in conchd.
 	beforeAuthorityWrite func()
+	// gzWorkers is the static-file compression pool (static.go): the host's
+	// when Config.Host shares one, otherwise this Server's own.
+	gzWorkers chan struct{}
+	// lifecycle records which of Serve and Run this Server has started
+	// (lifecycleServed, lifecycleRan), so Run after either, and Serve after
+	// Run, are refused rather than run over jobs and sockets one already
+	// closed. A repeated Serve is not refused: it behaves as it always has.
+	lifecycle atomic.Uint32
 }
 
 // authorityWriteGap runs beforeAuthorityWrite, when a test set it.
@@ -478,7 +490,8 @@ func New(cfg Config, st *store.Store) *Server {
 		dmReadLimits:   newDMWriteLimiter(inviteLimit{"dm_read_marks_per_principal", 20, 40 * time.Second}),
 		passwords:      newPasswords(), logins: newLoginLimiter(loginLimitsFor(cfg)), addressMAC: newAddressMACKey(),
 		pendingCursorKey: newPendingCursorKey(),
-		setupLimits:      newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit())}
+		setupLimits:      newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit()),
+		gzWorkers: cfg.Host.gzipWorkers()}
 	if ntfy != nil && strings.TrimSpace(cfg.Ntfy.ApprovalsTopic) != "" {
 		s.recoveryNtfy = ntfy
 	}
@@ -684,44 +697,28 @@ func (s *Server) Addr() string {
 	return s.ln.Addr().String()
 }
 
+// The bits of Server.lifecycle.
+const (
+	lifecycleServed uint32 = 1 << iota
+	lifecycleRan
+)
+
 // Serve accepts connections until ctx is cancelled, then gracefully shuts down,
 // draining in-flight requests up to shutdownTimeout. It returns nil on a clean
 // shutdown. The store is left open for the caller to close.
+//
+// Serve is Run's jobs with three things of its own around them: the
+// listener (Listen), the metrics listener, and the approvals manager, whose
+// timers it rehydrates before the jobs start and stops among their teardown.
+// The order of every step is the one Serve has always had.
 func (s *Server) Serve(ctx context.Context) error {
-	// Before anything is bound or started: thresholds that cannot work are a
-	// configuration error, not something to discover when sessions misbehave.
-	stale, offline := s.sessionThresholds()
-	if err := ValidateSessionThresholds(stale, offline); err != nil {
-		return fmt.Errorf("server: %w", err)
+	if s.lifecycle.Or(lifecycleServed)&lifecycleRan != 0 {
+		return errors.New("server: Serve called on a Server that has already run")
 	}
-	// Push settings that cannot work are a configuration error too.
-	if err := ValidatePushConfig(s.cfg.Push); err != nil {
-		return fmt.Errorf("server: %w", err)
-	}
-	// Translation settings that cannot work (a hosted provider before T5)
-	// stop the server too. With no provider, a start reads whether any
-	// cached translations remain and deletes them, and does nothing else.
-	if err := ValidateTranslationConfig(s.cfg.Translation); err != nil {
-		return fmt.Errorf("server: %w", err)
-	}
-	if s.cfg.Translation.Configured() {
-		if err := s.configureTranslation(ctx, s.cfg.Translation); err != nil {
-			return fmt.Errorf("server: translation: %w", err)
-		}
-		defer s.stopTranslation()
-		defer s.startTranslationSweeper(ctx)()
-	} else if n, err := s.store.ClearTranslationCache(ctx); err != nil {
-		// With no provider the sweeper does not run: derived rows of a
-		// provider that was removed are deleted here instead of
-		// outliving their TTL. Nothing stored means nothing written.
-		// Translation is optional, so a failure here is logged and the
-		// server starts anyway; the next start tries again.
-		slog.Warn("translate: could not delete the translations of a removed provider", "err", err)
-	} else if n > 0 {
-		slog.Info("translate: no provider configured; deleted the translations of the previous one", "rows", n)
-	}
-	if err := s.store.RestartPrivateCalls(ctx, s.now()); err != nil {
-		return fmt.Errorf("server: reconcile private calls: %w", err)
+	var stops stopList
+	defer stops.run()
+	if err := s.prepareJobs(ctx, &stops); err != nil {
+		return err
 	}
 	if err := s.Listen(); err != nil {
 		return err
@@ -731,49 +728,8 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err := s.approvals.Rehydrate(ctx); err != nil {
 		return fmt.Errorf("server: rehydrate approvals: %w", err)
 	}
-	// WebSocket connections are hijacked, so http.Server.Shutdown neither
-	// waits for nor closes them; closing the hub makes every WS handler drop
-	// its subscription, close its connection, and return.
-	defer s.hub.Close()
 	// Stop approval timers on shutdown; open approvals re-arm on next boot.
-	defer s.approvals.Close()
-	// Voice presence: the poller runs only when voice is configured, stops
-	// with ctx, and Serve waits for it (a pass in flight is cancelled, so
-	// this is prompt). Presence sockets are hijacked like message sockets, so
-	// they are closed explicitly.
-	defer s.voice.closeAll()
-	// Events sockets are hijacked too, and are closed the same way.
-	defer s.events.closeAll()
-	defer s.person.closeAll()
-	if s.lk != nil {
-		stop := s.voice.start(ctx)
-		defer stop()
-	}
-
-	// Sessions: the sweeper marks silent sessions stale and then offline. It
-	// stops with ctx and Serve waits for it, so no goroutine outlives Serve.
-	defer s.startSessionSweeper(ctx)()
-
-	// Pending uploads: the sweeper deletes those older than the TTL, with
-	// their bytes. It stops with ctx, waited for like the rest.
-	defer s.startUploadSweeper(ctx)()
-
-	// Guest visits: the sweeper ends each at its deadline (access is refused
-	// at the deadline already) and stops with ctx, waited for like the rest.
-	defer s.startGuestSweeper(ctx)()
-
-	// Private calls: enforce invitation, join and reconnect deadlines.
-	defer s.startPrivateCallSweeper(ctx)()
-
-	// Metrics, when configured, on their own listener; stopped with the rest.
-	defer s.serveMetrics(ctx)()
-
-	// Pending logins: spent and expired challenges are deleted (issue #709).
-	defer s.startPendingLoginSweeper(ctx)()
-
-	// The Web Push sender, when Web Push is on (issue #1715): stopped with
-	// the rest, and waited for. Wakes still queued are dropped.
-	defer s.startPushSender(ctx)()
+	s.startJobs(ctx, &stops, jobsOf{approvalsClose: s.approvals.Close, metrics: true})
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- s.http.Serve(s.ln) }()
@@ -796,6 +752,163 @@ func (s *Server) Serve(ctx context.Context) error {
 		}
 		return nil
 	}
+}
+
+// Run runs every background job Serve runs until ctx ends, then stops them
+// all and closes the sockets the handler holds open; it returns only after
+// every job it started has stopped. It binds nothing: requests reach the
+// Server through Handler, which a cell host mounts (ADR-024 Decision 5). It
+// does not run the approvals manager, whose timers stay Serve's until the
+// manager moves into the cell lifecycle (#3283).
+//
+// Run refuses a configuration that only a listener of its own could honour:
+// a metrics address (the host serves metrics, #3287) and the test-only
+// relaxed invite limits, which are allowed only on a loopback listener that
+// Run cannot check. A Server runs once: Run after Serve or Run is refused.
+//
+// ready, when not nil, is called once Run is serving, every job started: a
+// cell host uses it to move a cell from starting to active (#3281). It is
+// never called when the start fails.
+func (s *Server) Run(ctx context.Context, ready func()) error {
+	if s.cfg.MetricsListen != "" {
+		return errors.New("server: Run binds no listener, so it cannot serve the metrics address; serve metrics from the host")
+	}
+	if s.cfg.TestRelaxInviteLimits {
+		return errors.New("server: the test-only relaxed invite limits are on, but Run has no listener to check is loopback; they are for a local test server only")
+	}
+	if !s.lifecycle.CompareAndSwap(0, lifecycleRan) {
+		return errors.New("server: Run called on a Server that has already run")
+	}
+	var stops stopList
+	defer stops.run()
+	if err := s.prepareJobs(ctx, &stops); err != nil {
+		return err
+	}
+	s.startJobs(ctx, &stops, jobsOf{})
+	if ready != nil {
+		ready()
+	}
+	<-ctx.Done()
+	return nil
+}
+
+// prepareJobs is what Serve and Run do before anything is bound or started:
+// refuse settings that cannot work, start translation when it is configured,
+// and reconcile private calls. What it starts it pushes onto stops.
+func (s *Server) prepareJobs(ctx context.Context, stops *stopList) error {
+	// Before anything is bound or started: thresholds that cannot work are a
+	// configuration error, not something to discover when sessions misbehave.
+	stale, offline := s.sessionThresholds()
+	if err := ValidateSessionThresholds(stale, offline); err != nil {
+		return fmt.Errorf("server: %w", err)
+	}
+	// Push settings that cannot work are a configuration error too.
+	if err := ValidatePushConfig(s.cfg.Push); err != nil {
+		return fmt.Errorf("server: %w", err)
+	}
+	// Translation settings that cannot work (a hosted provider before T5)
+	// stop the server too. With no provider, a start reads whether any
+	// cached translations remain and deletes them, and does nothing else.
+	if err := ValidateTranslationConfig(s.cfg.Translation); err != nil {
+		return fmt.Errorf("server: %w", err)
+	}
+	if s.cfg.Translation.Configured() {
+		if err := s.configureTranslation(ctx, s.cfg.Translation); err != nil {
+			return fmt.Errorf("server: translation: %w", err)
+		}
+		stops.push(s.stopTranslation)
+		stops.push(s.startTranslationSweeper(ctx))
+	} else if n, err := s.store.ClearTranslationCache(ctx); err != nil {
+		// With no provider the sweeper does not run: derived rows of a
+		// provider that was removed are deleted here instead of
+		// outliving their TTL. Nothing stored means nothing written.
+		// Translation is optional, so a failure here is logged and the
+		// server starts anyway; the next start tries again.
+		slog.Warn("translate: could not delete the translations of a removed provider", "err", err)
+	} else if n > 0 {
+		slog.Info("translate: no provider configured; deleted the translations of the previous one", "rows", n)
+	}
+	if err := s.store.RestartPrivateCalls(ctx, s.now()); err != nil {
+		return fmt.Errorf("server: reconcile private calls: %w", err)
+	}
+	return nil
+}
+
+// jobsOf is what of Serve's own startJobs runs among the jobs.
+type jobsOf struct {
+	// approvalsClose stops the approval timers; it runs after the sockets
+	// are closed and before the message hub is. Nil in Run (#3283).
+	approvalsClose func()
+	// metrics serves the metrics listener Listen bound, if any.
+	metrics bool
+}
+
+// startJobs starts the background jobs, pushing onto stops what stops each.
+// Every job stops with ctx and its stop waits for it, so none outlives the
+// caller once stops has run.
+func (s *Server) startJobs(ctx context.Context, stops *stopList, own jobsOf) {
+	// WebSocket connections are hijacked, so http.Server.Shutdown neither
+	// waits for nor closes them; closing the hub makes every WS handler drop
+	// its subscription, close its connection, and return.
+	stops.push(s.hub.Close)
+	if own.approvalsClose != nil {
+		stops.push(own.approvalsClose)
+	}
+	// Voice presence: the poller runs only when voice is configured, stops
+	// with ctx, and is waited for (a pass in flight is cancelled, so this is
+	// prompt). Presence sockets are hijacked like message sockets, so they
+	// are closed explicitly.
+	stops.push(s.voice.closeAll)
+	// Events sockets are hijacked too, and are closed the same way.
+	stops.push(s.events.closeAll)
+	stops.push(s.person.closeAll)
+	if s.lk != nil {
+		stops.push(s.voice.start(ctx))
+	}
+
+	// Sessions: the sweeper marks silent sessions stale and then offline. It
+	// stops with ctx and is waited for, so no goroutine outlives the caller.
+	stops.push(s.startSessionSweeper(ctx))
+
+	// Pending uploads: the sweeper deletes those older than the TTL, with
+	// their bytes. It stops with ctx, waited for like the rest.
+	stops.push(s.startUploadSweeper(ctx))
+
+	// Guest visits: the sweeper ends each at its deadline (access is refused
+	// at the deadline already) and stops with ctx, waited for like the rest.
+	stops.push(s.startGuestSweeper(ctx))
+
+	// Private calls: enforce invitation, join and reconnect deadlines.
+	stops.push(s.startPrivateCallSweeper(ctx))
+
+	// Metrics, when configured, on their own listener; stopped with the rest.
+	if own.metrics {
+		stops.push(s.serveMetrics(ctx))
+	}
+
+	// Pending logins: spent and expired challenges are deleted (issue #709).
+	stops.push(s.startPendingLoginSweeper(ctx))
+
+	// The Web Push sender, when Web Push is on (issue #1715): stopped with
+	// the rest, and waited for. Wakes still queued are dropped.
+	stops.push(s.startPushSender(ctx))
+}
+
+// stopList is the stop functions of what Serve or Run started, in the order
+// started. run calls them last first, as the defers they replace did, and
+// goes on through the rest if one panics.
+type stopList []func()
+
+func (l *stopList) push(stop func()) { *l = append(*l, stop) }
+
+func (l *stopList) run() { runStops(*l) }
+
+func runStops(stops []func()) {
+	if len(stops) == 0 {
+		return
+	}
+	defer runStops(stops[:len(stops)-1])
+	stops[len(stops)-1]()
 }
 
 // handleHealth serves GET /healthz: 200 with a schema.Health body when the

@@ -59,7 +59,6 @@ server.errBotUnbound immutable error value or refusal built once at init; read-o
 server.errVoiceCameraRoomRetired immutable error value or refusal built once at init; read-only
 server.gzCompress test_hook gzip compressor; tests replace it
 server.gzipExts immutable constant lookup table or value built at init; never written
-server.gzWorkers shared unkeyed semaphore holding no community data; when full it serves the asset plain (static.go:473-477)
 server.heartbeatFrame immutable constant lookup table or value built at init; never written
 server.keepSignInDefaultDevice immutable constant lookup table or value built at init; never written
 server.metricsAuthFailureReasons immutable constant lookup table or value built at init; never written
@@ -95,6 +94,8 @@ server.Server.avatarSlots instance_budget avatar decode places; one host budget,
 server.Server.avatarSlotWait per_cell state of this Server (one cell)
 server.Server.awaitPolled per_cell test hook on the Server; set per instance in tests, nil in production
 server.Server.beforeAuthorityWrite per_cell test hook on the Server; set per instance in tests, nil in production
+server.Server.gzWorkers per_cell the Server's own static-file compression pool of 2, unless Config.Host shares one (host.go)
+server.Server.lifecycle per_cell which of Serve and Run this Server has started, so Run after either and Serve after Run are refused
 server.Server.beforeDecide per_cell test hook on the Server; set per instance in tests, nil in production
 server.Server.beforeLoginIssue per_cell test hook on the Server; set per instance in tests, nil in production
 server.Server.beforePasswordWrite per_cell test hook on the Server; set per instance in tests, nil in production
