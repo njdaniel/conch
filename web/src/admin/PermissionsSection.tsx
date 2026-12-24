@@ -54,6 +54,7 @@ import type {
 import type { WhoAmIResponseV1 } from '../schema/principal';
 import { ManifestReads } from './AIAdminCard';
 import { agentHolds, canDo, consequenceLines, limitDiffers, limitLine, limitName, profileTable, reasonFor, refusalLine, shownPermissionsWarnings, type Refusal } from './permissions';
+import { WhyButton } from './WhyPanel';
 import { presetChanges } from './ServerSection';
 import { dateTimeOf } from '../time';
 
@@ -1121,7 +1122,18 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
           {readLine}
         </p>
       )}
-      {writeReason === null ? null : <p className="hint">{writeReason}</p>}
+      {writeReason === null ? null : (
+        <div className="hint">
+          {writeReason}
+          {/* The caller's own denied item, and its "Why?" (issue #3255). */}
+          {canWrite ? null : (
+            <>
+              {' '}
+              <WhyButton action="change_server_settings" label="change server settings" onUnauthorized={onUnauthorized} />
+            </>
+          )}
+        </div>
+      )}
 
       {doc.setup_choice === 'pending' ? (
         <section className="member-profile setup-pending" aria-label="Setup choice">

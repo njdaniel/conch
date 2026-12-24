@@ -4,11 +4,21 @@
 // null where the page offers no preview (the desktop's bridge has no header
 // for it), so the item is not drawn. blocked, when set, is why the item is
 // drawn disabled.
+//
+// An agent is previewed the same way (issue #3255): "Preview as this agent" on
+// its card starts it with the agent as the target, and the server answers as
+// the agent (#3252).
 import { createContext } from 'react';
-import type { ServerMemberV1 } from '../schema/principal';
+
+// Who a preview is of: a person or an agent, by id, with the name to show
+// while it loads.
+export interface PreviewEntryTarget {
+  readonly id: number;
+  readonly name: string;
+}
 
 export interface PreviewEntryValue {
-  readonly start: (person: ServerMemberV1) => void;
+  readonly start: (target: PreviewEntryTarget) => void;
   readonly blocked: string | null;
 }
 

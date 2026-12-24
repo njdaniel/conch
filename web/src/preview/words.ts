@@ -2,6 +2,7 @@
 // refusals are shown by code elsewhere; these are the fixed lines of the
 // placeholders and the controls.
 import { canDo } from '../admin/permissions';
+import type { Capability, ChannelPermission, KnownSuspendedGrantReason, SuspendedGrantReason } from '../schema/generated';
 import type { WhoAmIResponseV1 } from '../schema/principal';
 import { timeOf } from '../time';
 
@@ -69,3 +70,45 @@ export function controlLines(who: WhoAmIResponseV1): readonly ControlLine[] {
     },
   ];
 }
+
+// The words of an agent's preview (issue #3255, 03-design.md §5.6, D-B7-5):
+// what its manifest grants, and why a grant is suspended. A value this bundle
+// has no words for is shown by its name.
+const capabilityWords: Readonly<Record<Capability, string>> = {
+  'messages.read': 'read messages',
+  'messages.post': 'post messages',
+  'approvals.request': 'request approvals',
+  'approvals.await': 'wait for approvals',
+  'approvals.check': 'check approvals',
+  'sessions.manage': 'report its sessions',
+  'runs.manage': 'report its runs',
+  'admin.act': 'act as an administrator',
+  'files.upload': 'upload files',
+  'channels.create_owned': 'create channels of its own',
+  'channels.join_public': 'join public channels',
+  'directory.read': 'read the member directory',
+};
+
+const channelPermissionWords: Readonly<Record<ChannelPermission, string>> = {
+  read: 'read',
+  post: 'post',
+  post_net: 'post to nets',
+  whisper: 'whisper',
+  whisper_agent: 'whisper to agents',
+  attach: 'attach files',
+};
+
+const suspendedWords: Readonly<Record<KnownSuspendedGrantReason, string>> = {
+  sponsor_lacks_permission: "its sponsor doesn't hold this",
+  sponsor_not_member: "its sponsor isn't a member of that channel",
+  sponsor_membership_by_operator_standing: 'its sponsor is in that channel only as an operator',
+};
+
+const byName = (table: Readonly<Record<string, string>>) => new Map(Object.entries(table));
+const capabilityByName = byName(capabilityWords);
+const channelPermissionByName = byName(channelPermissionWords);
+const suspendedByName = byName(suspendedWords);
+
+export const capabilityName = (c: string): string => capabilityByName.get(c) ?? c;
+export const channelPermissionName = (p: string): string => channelPermissionByName.get(p) ?? p;
+export const suspendedReason = (r: SuspendedGrantReason): string => suspendedByName.get(r) ?? r;
