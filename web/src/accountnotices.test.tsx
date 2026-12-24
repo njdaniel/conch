@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { noticeText } from './AccountNotices';
 import { dateTimeOf } from './time';
+import type { KnownAccountNoticeKind } from './schema/generated';
 
 // Account notices (issue #2042): a member is told their password was set
 // through a link another principal made, on a sign-in of their own, and
@@ -126,5 +127,45 @@ describe('account notices', () => {
     await waitFor(() => {
       expect(screen.getAllByText(/Your password was set through a link made by opal/).length).toBeGreaterThanOrEqual(1);
     });
+  });
+});
+
+// Every kind in the schema's vocabulary has words (issue #3270). The record is
+// exhaustive over KnownAccountNoticeKind, so a new code fails tsc here until it
+// is listed, and then fails the test until noticeText has a sentence for it.
+describe('every notice kind has words', () => {
+  const kinds: Record<KnownAccountNoticeKind, true> = {
+    password_set_by_link: true,
+    operator_sign_in_kept: true,
+    recovery_requested: true,
+    password_reset_with_recovery_code: true,
+    agent_paused_sponsor_lost: true,
+    agent_grants_over_ceiling: true,
+    agent_sponsor_reassigned: true,
+    two_factor_removed: true,
+    two_factor_enrolled: true,
+    operator_joined_by_standing: true,
+    operator_granted_manages_by_standing: true,
+  };
+  const generic = 'There is a notice for you. Open Settings to see it.';
+  for (const kind of Object.keys(kinds)) {
+    it(kind, () => {
+      const text = noticeText({ id: 1, kind, by_name: 'opal', at: '2026-11-19T12:00:00.000Z' });
+      expect(text).not.toContain(kind);
+      expect(text).not.toBe(generic);
+      expect(text).not.toMatch(/^Notice:/);
+    });
+  }
+
+  it('names the agent when the server sends one', () => {
+    const text = noticeText({ id: 2, kind: 'agent_grants_over_ceiling', by_name: '', at: '2026-11-19T12:00:00.000Z', agent_name: 'scribe' });
+    expect(text).toContain('scribe');
+    expect(text).toContain('Open Permissions');
+  });
+
+  it('shows a generic sentence for a kind it does not know, never the code', () => {
+    const text = noticeText({ id: 3, kind: 'some_future_kind', by_name: '', at: '2026-11-19T12:00:00.000Z' });
+    expect(text).toBe(generic);
+    expect(text).not.toContain('some_future_kind');
   });
 });

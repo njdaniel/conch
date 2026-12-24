@@ -107,7 +107,7 @@ type Reason string
 const (
 	ReasonStoreOpen Reason = "store_open_failed" // store.Open: open, migrate or gate check (the wrapped error names which)
 	ReasonStart     Reason = "start_failed"      // Server.Run failed before ready (config, private calls, translation)
-	ReasonRehydrate Reason = "rehydrate_failed"  // approvals rehydrate, once #3283 moves it into Run
+	ReasonRehydrate Reason = "rehydrate_failed"  // Server.Run's approvals rehydrate (#3283; server.ErrRehydrate)
 	ReasonRun       Reason = "run_failed"        // Server.Run returned an error after ready
 )
 
@@ -161,8 +161,11 @@ func (s *Server) Serve(ctx context.Context) error
 // call ready once they are all running, then block until ctx ends and return
 // after every job it started has stopped and every hijacked socket is closed.
 // An error before ready means nothing is left running. The caller serves
-// Handler() itself. Once #3283 merges, Run also rehydrates approvals (before
-// ready) and closes the manager (last), and Serve calls Run for its jobs.
+// Handler() itself. Run also rehydrates approvals (after the jobs are prepared
+// and before they start, so before ready) and closes the manager among the
+// jobs' teardown, in Serve's own order (#3283). A rehydrate failure wraps
+// server.ErrRehydrate. Serve keeps its own sequence; the two share the job
+// helpers (prepareJobs, startJobs), not one another.
 func (s *Server) Run(ctx context.Context, ready func()) error
 
 // Handler is the cell's handler, with every middleware it has today.
@@ -193,13 +196,27 @@ A cell opens in this order, and only this order:
 2. **migrates** and
 3. runs the **gate check** `CheckApprovalGateCoverage` (`store.Open` calls it);
 4. `server.New(cfg, st)` with `cfg.Host` set;
-5. **rehydrate** approvals (inside `Run` once #3283 merges; until then the host
-   runs no approvals, as #3281 says);
+5. **rehydrate** approvals, inside `Run` (#3283): the cell's own manager, over its own
+   store, notifying through its own `Config.Ntfy`; a failure is reason
+   `rehydrate_failed`, with nothing armed. A deadline that is already overdue fires
+   at once (its timer is clamped to zero), and catch-up posts the notifications a
+   stopped server left undone, so an escalation and its ntfy posts can happen here,
+   while the cell is still `loading`. Single mode is the same: `Serve` fires them
+   before its listener accepts. No request can see the cell before step 7;
 6. **jobs:** `Run(ctx, ready)` starts every job, then calls `ready`;
 7. on `ready` the state becomes `active` and dispatch starts sending it requests.
 
 No request reaches a cell before step 7, so approval timers are armed before the first
 request, as `Serve` arms them before it accepts traffic today.
+
+**Approval timers across stop and start (#3283, decision Q9).** A cell's approvals
+manager belongs to its `Server` and runs once. `Stop(id)` cancels `Run`, which closes
+that manager: the cell's timers stop and its peers' are untouched. `Start(id)` builds a
+new `Server`, so a new manager, which rehydrates from the store exactly as a process
+restart does today: a deadline that passed while the cell was stopped or quarantined
+fires once, on that start, and a notification a dead process left undone is made by
+the audit-based catch-up (approval-object.md §5.1). A quarantined cell has no manager,
+so it arms no timer and sends no notification. Paused deadlines are P4's suspend.
 
 ```mermaid
 stateDiagram-v2

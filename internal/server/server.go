@@ -714,10 +714,11 @@ const (
 // draining in-flight requests up to shutdownTimeout. It returns nil on a clean
 // shutdown. The store is left open for the caller to close.
 //
-// Serve is Run's jobs with three things of its own around them: the
-// listener (Listen), the metrics listener, and the approvals manager, whose
-// timers it rehydrates before the jobs start and stops among their teardown.
-// The order of every step is the one Serve has always had.
+// Serve is Run's jobs with two things of its own around them: the listener
+// (Listen) and the metrics listener. Like Run, it rehydrates the approvals
+// manager's timers before the jobs start (here, after Listen and before the
+// listener accepts) and stops them among their teardown. The order of every
+// step is the one Serve has always had.
 func (s *Server) Serve(ctx context.Context) error {
 	if s.lifecycle.Or(lifecycleServed)&lifecycleRan != 0 {
 		return errors.New("server: Serve called on a Server that has already run")
@@ -761,12 +762,30 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 }
 
+// ErrRehydrate wraps Run's error when the approvals manager could not
+// rehydrate its timers from the store: a cell host quarantines that cell with
+// its own reason (#3283).
+var ErrRehydrate = errors.New("server: rehydrate approvals")
+
 // Run runs every background job Serve runs until ctx ends, then stops them
 // all and closes the sockets the handler holds open; it returns only after
 // every job it started has stopped. It binds nothing: requests reach the
-// Server through Handler, which a cell host mounts (ADR-024 Decision 5). It
-// does not run the approvals manager, whose timers stay Serve's until the
-// manager moves into the cell lifecycle (#3283).
+// Server through Handler, which a cell host mounts (ADR-024 Decision 5).
+//
+// Run owns the approvals manager as Serve does (#3283): it rehydrates the
+// deadline and escalation timers after the jobs are prepared and before
+// they start, so before ready (and so before a cell host sends the Server a
+// request), and closes the manager among the jobs' teardown, in Serve's own
+// order. A manager runs once: a cell started again is a new Server, with a
+// new manager that rehydrates from the store; overdue timers fire then
+// (decision Q9). A rehydrate failure is returned wrapping ErrRehydrate.
+//
+// Rehydrate's own work can happen before ready: an overdue deadline it
+// re-arms fires at once (the timer is clamped to zero), so its escalation and
+// urgent notification may be made while a cell is still loading, and the
+// audit-based catch-up posts the notifications a stopped server left undone.
+// Serve does the same before its listener accepts. Nothing outside the
+// Server can see it: no request reaches it before ready.
 //
 // Run refuses a configuration that only a listener of its own could honour:
 // a metrics address (the host serves metrics, #3287) and the test-only
@@ -791,7 +810,14 @@ func (s *Server) Run(ctx context.Context, ready func()) error {
 	if err := s.prepareJobs(ctx, &stops); err != nil {
 		return err
 	}
-	s.startJobs(ctx, &stops, jobsOf{})
+	// As in Serve: timers are re-armed before anything is served.
+	if err := s.approvals.Rehydrate(ctx); err != nil {
+		// Nothing is armed when Rehydrate fails, but Close makes sure of it
+		// and drops anything catch-up may have queued.
+		s.approvals.Close()
+		return fmt.Errorf("%w: %w", ErrRehydrate, err)
+	}
+	s.startJobs(ctx, &stops, jobsOf{approvalsClose: s.approvals.Close})
 	if ready != nil {
 		ready()
 	}
@@ -849,7 +875,7 @@ func (s *Server) prepareJobs(ctx context.Context, stops *stopList) error {
 // jobsOf is what of Serve's own startJobs runs among the jobs.
 type jobsOf struct {
 	// approvalsClose stops the approval timers; it runs after the sockets
-	// are closed and before the message hub is. Nil in Run (#3283).
+	// are closed and before the message hub is. Serve and Run both set it.
 	approvalsClose func()
 	// metrics serves the metrics listener Listen bound, if any.
 	metrics bool

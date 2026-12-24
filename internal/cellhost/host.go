@@ -85,8 +85,8 @@ const (
 	// ReasonStart: server.New or Server.Run failed before the cell was
 	// ready, or the open was cancelled before it was.
 	ReasonStart Reason = "start_failed"
-	// ReasonRehydrate is reserved for the approvals rehydrate, once #3283
-	// moves it into Run. Nothing sets it yet.
+	// ReasonRehydrate: Server.Run could not rehydrate the cell's approval
+	// timers from its store (#3283). No timer of the cell is armed.
 	ReasonRehydrate Reason = "rehydrate_failed"
 	// ReasonRun: Server.Run returned after the cell was ready, with an
 	// error or without being stopped.

@@ -1020,6 +1020,54 @@ test('P536 at every size the lobby fits, its composer and voice strip are uncove
   }
 });
 
+// Issue #3267: in Settings -> Permissions a locked cell's reason (a tooltip
+// that opens under its cell) was drawn over the sticky Settings header while
+// the drawer scrolled, because the tooltip's z-index outranked the header's.
+// Each locked cell is focused and scrolled to just under the header; where its
+// reason's box meets the header's box, the header must be what is on top.
+test('P3267 at 390×844 a locked permission reason never draws over the sticky Settings header', async ({ meet, world }) => {
+  const { page } = await meet({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  await page.goto(world.appUrl);
+  await (await credentialField(page)).fill(world.tokens.operator);
+  await page.getByRole('button', { name: 'Use credential' }).click();
+  await page.getByRole('button', { name: 'Continue anyway' }).click();
+  await expect(statusLine(page)).toContainText('Connected');
+  await page.getByRole('button', { name: /^Settings/ }).click();
+  const drawer = page.getByRole('dialog', { name: 'Settings' });
+  await drawer.getByRole('button', { name: 'Roles and permissions' }).click();
+  const region = drawer.getByRole('region', { name: 'Roles and permissions' });
+  await expect(region.getByRole('heading', { name: /^Permissions (in|on) / })).toBeVisible();
+  const locked = region.locator('.cell.locked input[type="checkbox"]');
+  const count = await locked.count();
+  expect(count, 'the page has locked cells').toBeGreaterThan(0);
+  let met = 0;
+  for (let i = 0; i < count; i++) {
+    const found = await locked.nth(i).evaluate((box) => {
+      const drawerEl = box.closest('[role="dialog"]');
+      const head = drawerEl?.querySelector('.drawer-head');
+      const cell = box.closest('.cell');
+      const reason = cell?.querySelector('.reason');
+      if (!(drawerEl instanceof HTMLElement) || !head || !cell || !reason) return 'markup missing';
+      box.focus({ preventScroll: true });
+      // Put the reason's top edge a little above the header's bottom edge.
+      drawerEl.scrollTop += reason.getBoundingClientRect().top - (head.getBoundingClientRect().bottom - 6);
+      const h = head.getBoundingClientRect();
+      const r = reason.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) return 'hidden';
+      const left = Math.max(h.left, r.left);
+      const right = Math.min(h.right, r.right);
+      const top = Math.max(h.top, r.top);
+      const bottom = Math.min(h.bottom, r.bottom);
+      if (right <= left || bottom <= top) return 'clear';
+      const on = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+      return on !== null && head.contains(on) ? 'under header' : 'drawn over header';
+    });
+    expect(found, `locked cell ${String(i)}'s reason`).not.toBe('drawn over header');
+    if (found === 'under header') met++;
+  }
+  expect(met, 'at least one reason reached the header, so the check was exercised').toBeGreaterThan(0);
+});
+
 for (const [size, options, desktop] of [
   phoneSizes[2],
   ['1215×900 desktop layout', { viewport: { width: 1215, height: 900 } }, true],

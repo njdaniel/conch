@@ -349,9 +349,11 @@ func TestAdmissionSocketsHoldNoSlot(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		dialCell(t, h, paths[i%2], tokens[i%4])
 	}
-	if got := heldOf(h.Host); got != 0 {
-		t.Fatalf("with 100 sockets open, %d slots are held; want 0", got)
-	}
+	// The dial returns when the client reads the 101, which coder/websocket
+	// writes before it hijacks the connection, so the last socket's slot can
+	// still be on its way back. Wait for it: a socket that kept its slot
+	// past the handshake would hold it forever and fail here.
+	waitFor(t, "every socket's slot is given back", func() bool { return heldOf(h.Host) == 0 })
 	if got := h.call(t, "GET", "/c/alpha/v1/whoami", w[0].token, nil); got.status != http.StatusOK {
 		t.Errorf("alpha's request beside its sockets: %d", got.status)
 	}
