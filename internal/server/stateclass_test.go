@@ -16,8 +16,9 @@ package server
 //   - test_hook: a package var a test replaces; only _test.go files assign it.
 //
 // The test parses every non-test file under internal/server (the root package
-// and each subpackage), lists the package-level vars and the fields of
-// server.Server, and compares them with testdata/stateclass.txt. It fails,
+// and each subpackage) and internal/cellhost, lists the package-level vars
+// and the fields of server.Server and cellhost.Host, and compares them with
+// testdata/stateclass.txt. It fails,
 // naming the item, for an item with no row and for a row with no item. Error
 // sentinels and regexp.MustCompile values are immutable automatically.
 
@@ -103,16 +104,17 @@ func scanState(root string) (items map[string]stateItem, assigns map[string][]st
 					}
 				case *ast.TypeSpec:
 					st, ok := s.Type.(*ast.StructType)
-					if !ok || s.Name.Name != "Server" || rel != "." {
+					if !ok || !stateStructs[pkg+"."+s.Name.Name] || rel != "." {
 						continue
 					}
+					prefix := pkg + "." + s.Name.Name + "."
 					for _, fld := range st.Fields.List {
 						for _, id := range fld.Names {
-							k := pkg + ".Server." + id.Name
+							k := prefix + id.Name
 							items[k] = stateItem{key: k}
 						}
 						if len(fld.Names) == 0 { // embedded field
-							k := pkg + ".Server." + exprName(fld.Type)
+							k := prefix + exprName(fld.Type)
 							items[k] = stateItem{key: k}
 						}
 					}
@@ -233,12 +235,27 @@ func parseStateTable(text string) (map[string]stateRow, []string) {
 	return rows, problems
 }
 
-// checkStateClass returns every violation of the rule for the tree at root
-// against the table text.
-func checkStateClass(root, table string) ([]string, error) {
-	items, assigns, err := scanState(root)
-	if err != nil {
-		return nil, err
+// stateStructs are the types whose fields the lint lists: the state each
+// cell holds (server.Server) and the state of the host that runs them
+// (cellhost.Host, issue #3281).
+var stateStructs = map[string]bool{"server.Server": true, "cellhost.Host": true}
+
+// checkStateClass returns every violation of the rule for the trees at
+// roots, together, against the table text.
+func checkStateClass(roots []string, table string) ([]string, error) {
+	items := map[string]stateItem{}
+	assigns := map[string][]string{}
+	for _, root := range roots {
+		got, gotAssigns, err := scanState(root)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range got {
+			items[k] = v
+		}
+		for k, v := range gotAssigns {
+			assigns[k] = append(assigns[k], v...)
+		}
 	}
 	rows, problems := parseStateTable(table)
 	for key, it := range items {
@@ -264,22 +281,18 @@ func checkStateClass(root, table string) ([]string, error) {
 	return problems, nil
 }
 
-// stateClassRoots are the trees the lint walks. Add "../cellhost" here when
-// internal/cellhost exists (it does not on main yet).
-var stateClassRoots = []string{"."}
+// stateClassRoots are the trees the lint walks, checked together against
+// the one table.
+var stateClassRoots = []string{".", "../cellhost"}
 
 func TestStateClassTable(t *testing.T) {
 	table, err := os.ReadFile(filepath.Join("testdata", "stateclass.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var problems []string
-	for _, root := range stateClassRoots {
-		got, err := checkStateClass(root, string(table))
-		if err != nil {
-			t.Fatal(err)
-		}
-		problems = append(problems, got...)
+	problems, err := checkStateClass(stateClassRoots, string(table))
+	if err != nil {
+		t.Fatal(err)
 	}
 	for _, p := range problems {
 		t.Error(p)
@@ -330,7 +343,7 @@ func TestStateClassLintCatchesEachCase(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := checkStateClass(root, tc.table)
+			got, err := checkStateClass([]string{root}, tc.table)
 			if err != nil {
 				t.Fatal(err)
 			}
