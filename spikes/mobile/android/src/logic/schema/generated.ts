@@ -9,6 +9,10 @@ import { array, bool, int, intBetween, json, object, optional, str, tagged, time
 
 // Constants of pkg/schema the client must agree with the server on.
 export const MAX_RECOVERY_INSTRUCTIONS_BYTES = 2048;
+export const DEFAULT_PERMISSION_AUDIT_LIMIT = 50;
+export const MAX_PERMISSION_AUDIT_LIMIT = 200;
+export const PERMISSION_AUDIT_ACTIVITY_WINDOW_SECONDS = 604800;
+export const PERMISSION_AUDIT_AGENTS_HELP = 'Agent manifests, scope requests, sponsors, and grants the sponsor ceiling suspends or restores.';
 export const SIGN_IN_CLIENT_DESKTOP = 'desktop';
 export const SIGN_IN_CLIENT_ANDROID = 'android';
 export const KEPT_OPERATOR_SIGN_IN_HARD_SECONDS = 2592000;
@@ -104,6 +108,24 @@ export const MAX_TRANSLATION_REQUEST_ID_BYTES = 64;
 export const TRANSLATION_REQUEST_ID_PATTERN = '^[A-Za-z0-9_-]{1,64}$';
 export const MAX_TRANSLATION_NEVER_TRANSLATE = 64;
 export const LANGUAGE_TAG_PATTERN = '^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$';
+export const MAX_BOT_PERSONA_LENGTH = 500;
+export const MAX_BOT_RETENTION_LENGTH = 1000;
+export const MAX_BOT_MODEL_LENGTH = 128;
+export const MAX_BOT_CONTEXT_MESSAGES = 50;
+export const DEFAULT_BOT_CONTEXT_MESSAGES = 20;
+export const DEFAULT_BOT_CONTEXT_MAX_AGE_SECONDS = 86400;
+export const MAX_BOT_CONTEXT_MAX_AGE_SECONDS = 2592000;
+export const MAX_CHANNEL_BOT_OPT_INS = 64;
+export const UPDATE_FEED_VERSION = 1;
+export const UPDATE_FEED_MAX_BYTES = 65536;
+export const UPDATE_FEED_MAX_RELEASES = 8;
+export const UPDATE_FEED_MAX_SERVERS = 64;
+export const UPDATE_ASSET_MAX_BYTES = 200;
+export const UPDATE_FEED_SIGNING_DOMAIN = 'conch-update-feed-v1';
+export const UPDATE_FEED_SIGNATURES_VERSION = 1;
+export const UPDATE_FEED_SIGNATURES_MAX_BYTES = 4096;
+export const UPDATE_FEED_MAX_SIGNATURES = 8;
+export const UPDATE_KEY_ID_BYTES = 8;
 
 // schema.PrincipalKind
 export type PrincipalKind = 'human' | 'agent';
@@ -180,6 +202,13 @@ export type CredentialScope = 'full' | 'setup';
 
 export const credentialScope = vocab<CredentialScope>({ full: true, setup: true });
 
+// schema.AuthFactor: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownAuthFactor is the known ones.
+export type KnownAuthFactor = 'password' | 'totp' | 'passkey';
+export type AuthFactor = KnownAuthFactor | (string & {});
+
+export const authFactor = tolerant<KnownAuthFactor>({ password: true, totp: true, passkey: true });
+
 // schema.AuthStateV1
 export interface AuthStateV1 {
   scope: CredentialScope;
@@ -190,6 +219,8 @@ export interface AuthStateV1 {
   expires_at?: string;
   idle_expires_at?: string;
   recent_auth_until?: string;
+  passkeys?: number;
+  factors?: AuthFactor[];
 }
 
 export const authStateV1 = object<AuthStateV1>({
@@ -201,6 +232,8 @@ export const authStateV1 = object<AuthStateV1>({
   expires_at: optional(timestamp),
   idle_expires_at: optional(timestamp),
   recent_auth_until: optional(timestamp),
+  passkeys: optional(int),
+  factors: optional(array(authFactor)),
 });
 
 // schema.ServerMode
@@ -432,6 +465,24 @@ export const guestAttributionV1 = object<GuestAttributionV1>({
   tag: str,
 });
 
+// schema.ChannelMembershipVia: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownChannelMembershipVia is the known ones.
+export type KnownChannelMembershipVia =
+  | 'invite'
+  | 'self_join'
+  | 'added'
+  | 'operator_standing'
+  | 'break_glass';
+export type ChannelMembershipVia = KnownChannelMembershipVia | (string & {});
+
+export const channelMembershipVia = tolerant<KnownChannelMembershipVia>({
+  invite: true,
+  self_join: true,
+  added: true,
+  operator_standing: true,
+  break_glass: true,
+});
+
 // schema.ChannelMemberV1
 export interface ChannelMemberV1 {
   principal_id: number;
@@ -445,6 +496,8 @@ export interface ChannelMemberV1 {
   history_after?: number;
   guest?: GuestAttributionV1;
   avatar_sha256?: string;
+  via?: ChannelMembershipVia;
+  creator?: boolean;
 }
 
 export const channelMemberV1 = object<ChannelMemberV1>({
@@ -459,6 +512,8 @@ export const channelMemberV1 = object<ChannelMemberV1>({
   history_after: optional(int),
   guest: optional(guestAttributionV1),
   avatar_sha256: optional(str),
+  via: optional(channelMembershipVia),
+  creator: optional(bool),
 });
 
 // schema.ListChannelMembersResponseV1
@@ -489,11 +544,13 @@ export const channelMembersV1 = object<ChannelMembersV1>({
 export interface PutChannelMemberRequestV1 {
   can_decide?: boolean;
   manages?: boolean;
+  confirm_operator_standing?: boolean;
 }
 
 export const putChannelMemberRequestV1 = object<PutChannelMemberRequestV1>({
   can_decide: optional(bool),
   manages: optional(bool),
+  confirm_operator_standing: optional(bool),
 });
 
 // schema.AddChannelMemberRequestV1
@@ -501,12 +558,14 @@ export interface AddChannelMemberRequestV1 {
   name?: string;
   id?: number;
   can_decide?: boolean;
+  confirm_operator_standing?: boolean;
 }
 
 export const addChannelMemberRequestV1 = object<AddChannelMemberRequestV1>({
   name: optional(str),
   id: optional(int),
   can_decide: optional(bool),
+  confirm_operator_standing: optional(bool),
 });
 
 // schema.ChannelBanV1
@@ -615,6 +674,8 @@ export interface PostMessageRequestV2 {
   payload?: Payload;
   audience?: Audience;
   thread_root_id?: number;
+  in_reply_to?: number;
+  bot_revision?: number;
 }
 
 export const postMessageRequestV2 = object<PostMessageRequestV2>({
@@ -623,6 +684,8 @@ export const postMessageRequestV2 = object<PostMessageRequestV2>({
   payload: optional(payload),
   audience: optional(audience),
   thread_root_id: optional(int),
+  in_reply_to: optional(int),
+  bot_revision: optional(int),
 });
 
 // schema.PostMessageResponseV2
@@ -3864,13 +3927,33 @@ export const createSignInLinkResponseV1 = object<CreateSignInLinkResponseV1>({
   code: str,
 });
 
+// schema.PasskeysLeft: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownPasskeysLeft is the known ones.
+export type KnownPasskeysLeft = 'not_self_made';
+export type PasskeysLeft = KnownPasskeysLeft | (string & {});
+
+export const passkeysLeft = tolerant<KnownPasskeysLeft>({ not_self_made: true });
+
+// schema.PasskeysRemovedV1
+export interface PasskeysRemovedV1 {
+  removed: number[];
+  passkeys_left?: PasskeysLeft;
+}
+
+export const passkeysRemovedV1 = object<PasskeysRemovedV1>({
+  removed: array(int),
+  passkeys_left: optional(passkeysLeft),
+});
+
 // schema.RevokeAllCredentialsResponseV1
 export interface RevokeAllCredentialsResponseV1 {
   revoked: number;
+  passkeys_removed?: PasskeysRemovedV1;
 }
 
 export const revokeAllCredentialsResponseV1 = object<RevokeAllCredentialsResponseV1>({
   revoked: int,
+  passkeys_removed: optional(passkeysRemovedV1),
 });
 
 // schema.OwnCredentialV1
@@ -3964,17 +4047,26 @@ export const createCredentialResponseV1 = object<CreateCredentialResponseV1>({
   token: str,
 });
 
+// schema.HookFormat: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownHookFormat is the known ones.
+export type KnownHookFormat = 'conch' | 'discord' | 'slack';
+export type HookFormat = KnownHookFormat | (string & {});
+
+export const hookFormat = tolerant<KnownHookFormat>({ conch: true, discord: true, slack: true });
+
 // schema.CreateHookRequest
 export interface CreateHookRequest {
   channel: string;
   principal: number;
   label?: string;
+  format?: HookFormat;
 }
 
 export const createHookRequest = object<CreateHookRequest>({
   channel: str,
   principal: int,
   label: optional(str),
+  format: optional(hookFormat),
 });
 
 // schema.CreateHookResponse
@@ -4036,6 +4128,7 @@ export interface PrincipalAdminV1 {
   may_invite?: boolean;
   dm_allowed?: boolean;
   upload_storage?: UploadStorageV1;
+  sponsor_id?: number;
 }
 
 export const principalAdminV1 = object<PrincipalAdminV1>({
@@ -4056,6 +4149,7 @@ export const principalAdminV1 = object<PrincipalAdminV1>({
   may_invite: optional(bool),
   dm_allowed: optional(bool),
   upload_storage: optional(uploadStorageV1),
+  sponsor_id: optional(int),
 });
 
 // schema.ListPrincipalsResponseV1
@@ -4288,6 +4382,7 @@ export interface JoinInfoV1 {
   voice: boolean;
   guest_idle_seconds: number;
   guest_absolute_seconds: number;
+  passkeys?: boolean;
 }
 
 export const joinInfoV1 = object<JoinInfoV1>({
@@ -4297,6 +4392,7 @@ export const joinInfoV1 = object<JoinInfoV1>({
   voice: bool,
   guest_idle_seconds: int,
   guest_absolute_seconds: int,
+  passkeys: optional(bool),
 });
 
 // schema.OpenJoiningMode
@@ -4523,6 +4619,13 @@ export const redeemInviteGuestRequestV1 = object<RedeemInviteGuestRequestV1>({
   label: optional(str),
 });
 
+// schema.SecondFactor: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownSecondFactor is the known ones.
+export type KnownSecondFactor = 'totp' | 'passkey';
+export type SecondFactor = KnownSecondFactor | (string & {});
+
+export const secondFactor = tolerant<KnownSecondFactor>({ totp: true, passkey: true });
+
 // schema.LoginRequestV1
 export interface LoginRequestV1 {
   name: string;
@@ -4530,6 +4633,7 @@ export interface LoginRequestV1 {
   client?: string;
   keep?: boolean;
   device_name?: string;
+  second_factors?: SecondFactor[];
 }
 
 export const loginRequestV1 = object<LoginRequestV1>({
@@ -4538,6 +4642,7 @@ export const loginRequestV1 = object<LoginRequestV1>({
   client: optional(str),
   keep: optional(bool),
   device_name: optional(str),
+  second_factors: optional(array(secondFactor)),
 });
 
 // schema.TOTPLoginRequestV1
@@ -4573,12 +4678,14 @@ export interface ChangePasswordRequestV1 {
   current: string;
   password: string;
   code?: string;
+  keep_passkeys?: number[];
 }
 
 export const changePasswordRequestV1 = object<ChangePasswordRequestV1>({
   current: str,
   password: str,
   code: optional(str),
+  keep_passkeys: optional(array(int)),
 });
 
 // schema.ResetPasswordRequestV1
@@ -4597,23 +4704,68 @@ export interface PasswordUpdatedResponseV1 {
   credential?: CredentialV1;
   token?: string;
   revoked: number;
+  passkeys_removed?: PasskeysRemovedV1;
 }
 
 export const passwordUpdatedResponseV1 = object<PasswordUpdatedResponseV1>({
   credential: optional(credentialV1),
   token: optional(str),
   revoked: int,
+  passkeys_removed: optional(passkeysRemovedV1),
+});
+
+// schema.PasskeyCredentialType
+export type PasskeyCredentialType = 'public-key';
+
+export const passkeyCredentialType = vocab<PasskeyCredentialType>({ 'public-key': true });
+
+// schema.PasskeyAssertionResponseV1
+export interface PasskeyAssertionResponseV1 {
+  clientDataJSON: string;
+  authenticatorData: string;
+  signature: string;
+  userHandle?: string;
+}
+
+export const passkeyAssertionResponseV1 = object<PasskeyAssertionResponseV1>({
+  clientDataJSON: str,
+  authenticatorData: str,
+  signature: str,
+  userHandle: optional(str),
+});
+
+// schema.PasskeyAssertionV1
+export interface PasskeyAssertionV1 {
+  id: string;
+  rawId: string;
+  type: PasskeyCredentialType;
+  response: PasskeyAssertionResponseV1;
+  authenticatorAttachment?: string;
+  clientExtensionResults?: unknown;
+}
+
+export const passkeyAssertionV1 = object<PasskeyAssertionV1>({
+  id: str,
+  rawId: str,
+  type: passkeyCredentialType,
+  response: passkeyAssertionResponseV1,
+  authenticatorAttachment: optional(str),
+  clientExtensionResults: optional(json),
 });
 
 // schema.ReauthRequestV1
 export interface ReauthRequestV1 {
-  password: string;
+  password?: string;
   code?: string;
+  ceremony?: string;
+  passkey?: PasskeyAssertionV1;
 }
 
 export const reauthRequestV1 = object<ReauthRequestV1>({
-  password: str,
+  password: optional(str),
   code: optional(str),
+  ceremony: optional(str),
+  passkey: optional(passkeyAssertionV1),
 });
 
 // schema.ReauthResponseV1
@@ -4649,10 +4801,32 @@ export const totpEnrollmentV1 = object<TOTPEnrollmentV1>({
 // schema.ConfirmTOTPRequestV1
 export interface ConfirmTOTPRequestV1 {
   code: string;
+  password?: string;
 }
 
 export const confirmTOTPRequestV1 = object<ConfirmTOTPRequestV1>({
   code: str,
+  password: optional(str),
+});
+
+// schema.RemoveTOTPRequestV1
+export interface RemoveTOTPRequestV1 {
+  password: string;
+  code: string;
+}
+
+export const removeTOTPRequestV1 = object<RemoveTOTPRequestV1>({
+  password: str,
+  code: str,
+});
+
+// schema.RemoveTOTPResponseV1
+export interface RemoveTOTPResponseV1 {
+  revoked: number;
+}
+
+export const removeTOTPResponseV1 = object<RemoveTOTPResponseV1>({
+  revoked: int,
 });
 
 // schema.RedeemSetupTokenRequestV1
@@ -4705,7 +4879,14 @@ export type KnownAccountNoticeKind =
   | 'password_set_by_link'
   | 'operator_sign_in_kept'
   | 'recovery_requested'
-  | 'password_reset_with_recovery_code';
+  | 'password_reset_with_recovery_code'
+  | 'agent_paused_sponsor_lost'
+  | 'agent_grants_over_ceiling'
+  | 'agent_sponsor_reassigned'
+  | 'two_factor_removed'
+  | 'two_factor_enrolled'
+  | 'operator_joined_by_standing'
+  | 'operator_granted_manages_by_standing';
 export type AccountNoticeKind = KnownAccountNoticeKind | (string & {});
 
 export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
@@ -4713,6 +4894,13 @@ export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
   operator_sign_in_kept: true,
   recovery_requested: true,
   password_reset_with_recovery_code: true,
+  agent_paused_sponsor_lost: true,
+  agent_grants_over_ceiling: true,
+  agent_sponsor_reassigned: true,
+  two_factor_removed: true,
+  two_factor_enrolled: true,
+  operator_joined_by_standing: true,
+  operator_granted_manages_by_standing: true,
 });
 
 // schema.AccountNoticeV1
@@ -4722,6 +4910,10 @@ export interface AccountNoticeV1 {
   by_name: string;
   at: string;
   device_name?: string;
+  agent_name?: string;
+  channel_name?: string;
+  member_name?: string;
+  issuer_name?: string;
 }
 
 export const accountNoticeV1 = object<AccountNoticeV1>({
@@ -4730,6 +4922,10 @@ export const accountNoticeV1 = object<AccountNoticeV1>({
   by_name: str,
   at: timestamp,
   device_name: optional(str),
+  agent_name: optional(str),
+  channel_name: optional(str),
+  member_name: optional(str),
+  issuer_name: optional(str),
 });
 
 // schema.ListAccountNoticesResponseV1
@@ -4829,6 +5025,7 @@ export interface RedeemRecoveryCodeRequestV1 {
   code: string;
   password: string;
   totp?: string;
+  second_factors?: SecondFactor[];
 }
 
 export const redeemRecoveryCodeRequestV1 = object<RedeemRecoveryCodeRequestV1>({
@@ -4836,6 +5033,7 @@ export const redeemRecoveryCodeRequestV1 = object<RedeemRecoveryCodeRequestV1>({
   code: str,
   password: str,
   totp: optional(str),
+  second_factors: optional(array(secondFactor)),
 });
 
 // schema.ListRecoveryRequestsResponseV1
@@ -4845,6 +5043,437 @@ export interface ListRecoveryRequestsResponseV1 {
 
 export const listRecoveryRequestsResponseV1 = object<ListRecoveryRequestsResponseV1>({
   requests: array(recoveryRequestV1),
+});
+
+// schema.PasskeyRegisteredWith: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownPasskeyRegisteredWith is the known ones.
+export type KnownPasskeyRegisteredWith = 'setup' | 'password' | 'two_factor' | 'passkey';
+export type PasskeyRegisteredWith = KnownPasskeyRegisteredWith | (string & {});
+
+export const passkeyRegisteredWith = tolerant<KnownPasskeyRegisteredWith>({
+  setup: true,
+  password: true,
+  two_factor: true,
+  passkey: true,
+});
+
+// schema.PasskeyV1
+export interface PasskeyV1 {
+  id: number;
+  label: string;
+  created_at: string;
+  last_used_at?: string;
+  added_from: string;
+  registered_with: PasskeyRegisteredWith;
+  registered_by?: number;
+  backup_eligible: boolean;
+  backed_up: boolean;
+  user_verifying: boolean;
+  transports: string[];
+  usable: boolean;
+}
+
+export const passkeyV1 = object<PasskeyV1>({
+  id: int,
+  label: str,
+  created_at: timestamp,
+  last_used_at: optional(timestamp),
+  added_from: str,
+  registered_with: passkeyRegisteredWith,
+  registered_by: optional(int),
+  backup_eligible: bool,
+  backed_up: bool,
+  user_verifying: bool,
+  transports: array(str),
+  usable: bool,
+});
+
+// schema.ListPasskeysResponseV1
+export interface ListPasskeysResponseV1 {
+  passkeys: PasskeyV1[];
+}
+
+export const listPasskeysResponseV1 = object<ListPasskeysResponseV1>({
+  passkeys: array(passkeyV1),
+});
+
+// schema.RenamePasskeyRequestV1
+export interface RenamePasskeyRequestV1 {
+  label: string;
+}
+
+export const renamePasskeyRequestV1 = object<RenamePasskeyRequestV1>({
+  label: str,
+});
+
+// schema.PasskeyRelyingPartyV1
+export interface PasskeyRelyingPartyV1 {
+  id: string;
+  name: string;
+}
+
+export const passkeyRelyingPartyV1 = object<PasskeyRelyingPartyV1>({
+  id: str,
+  name: str,
+});
+
+// schema.PasskeyUserV1
+export interface PasskeyUserV1 {
+  id: string;
+  name: string;
+  displayName: string;
+}
+
+export const passkeyUserV1 = object<PasskeyUserV1>({
+  id: str,
+  name: str,
+  displayName: str,
+});
+
+// schema.PasskeyCredentialParameterV1
+export interface PasskeyCredentialParameterV1 {
+  type: PasskeyCredentialType;
+  alg: number;
+}
+
+export const passkeyCredentialParameterV1 = object<PasskeyCredentialParameterV1>({
+  type: passkeyCredentialType,
+  alg: int,
+});
+
+// schema.PasskeyCredentialDescriptorV1
+export interface PasskeyCredentialDescriptorV1 {
+  type: PasskeyCredentialType;
+  id: string;
+  transports?: string[];
+}
+
+export const passkeyCredentialDescriptorV1 = object<PasskeyCredentialDescriptorV1>({
+  type: passkeyCredentialType,
+  id: str,
+  transports: optional(array(str)),
+});
+
+// schema.PasskeyAuthenticatorAttachment
+export type PasskeyAuthenticatorAttachment = 'platform' | 'cross-platform';
+
+export const passkeyAuthenticatorAttachment = vocab<PasskeyAuthenticatorAttachment>({
+  platform: true,
+  'cross-platform': true,
+});
+
+// schema.PasskeyResidentKey
+export type PasskeyResidentKey = 'required' | 'preferred' | 'discouraged';
+
+export const passkeyResidentKey = vocab<PasskeyResidentKey>({
+  required: true,
+  preferred: true,
+  discouraged: true,
+});
+
+// schema.PasskeyUserVerification
+export type PasskeyUserVerification = 'required' | 'preferred' | 'discouraged';
+
+export const passkeyUserVerification = vocab<PasskeyUserVerification>({
+  required: true,
+  preferred: true,
+  discouraged: true,
+});
+
+// schema.PasskeyAuthenticatorSelectionV1
+export interface PasskeyAuthenticatorSelectionV1 {
+  authenticatorAttachment?: PasskeyAuthenticatorAttachment;
+  residentKey?: PasskeyResidentKey;
+  requireResidentKey?: boolean;
+  userVerification?: PasskeyUserVerification;
+}
+
+export const passkeyAuthenticatorSelectionV1 = object<PasskeyAuthenticatorSelectionV1>({
+  authenticatorAttachment: optional(passkeyAuthenticatorAttachment),
+  residentKey: optional(passkeyResidentKey),
+  requireResidentKey: optional(bool),
+  userVerification: optional(passkeyUserVerification),
+});
+
+// schema.PasskeyAttestation
+export type PasskeyAttestation = 'none';
+
+export const passkeyAttestation = vocab<PasskeyAttestation>({ none: true });
+
+// schema.PasskeyHint
+export type PasskeyHint = 'security-key' | 'client-device' | 'hybrid';
+
+export const passkeyHint = vocab<PasskeyHint>({
+  'security-key': true,
+  'client-device': true,
+  hybrid: true,
+});
+
+// schema.PasskeyCreationOptionsV1
+export interface PasskeyCreationOptionsV1 {
+  rp: PasskeyRelyingPartyV1;
+  user: PasskeyUserV1;
+  challenge: string;
+  pubKeyCredParams: PasskeyCredentialParameterV1[];
+  timeout?: number;
+  excludeCredentials?: PasskeyCredentialDescriptorV1[];
+  authenticatorSelection: PasskeyAuthenticatorSelectionV1;
+  attestation: PasskeyAttestation;
+  hints?: PasskeyHint[];
+}
+
+export const passkeyCreationOptionsV1 = object<PasskeyCreationOptionsV1>({
+  rp: passkeyRelyingPartyV1,
+  user: passkeyUserV1,
+  challenge: str,
+  pubKeyCredParams: array(passkeyCredentialParameterV1),
+  timeout: optional(int),
+  excludeCredentials: optional(array(passkeyCredentialDescriptorV1)),
+  authenticatorSelection: passkeyAuthenticatorSelectionV1,
+  attestation: passkeyAttestation,
+  hints: optional(array(passkeyHint)),
+});
+
+// schema.PasskeyRequestOptionsV1
+export interface PasskeyRequestOptionsV1 {
+  challenge: string;
+  timeout?: number;
+  rpId: string;
+  allowCredentials?: PasskeyCredentialDescriptorV1[];
+  userVerification: PasskeyUserVerification;
+  hints?: PasskeyHint[];
+}
+
+export const passkeyRequestOptionsV1 = object<PasskeyRequestOptionsV1>({
+  challenge: str,
+  timeout: optional(int),
+  rpId: str,
+  allowCredentials: optional(array(passkeyCredentialDescriptorV1)),
+  userVerification: passkeyUserVerification,
+  hints: optional(array(passkeyHint)),
+});
+
+// schema.PasskeyAttestationResponseV1
+export interface PasskeyAttestationResponseV1 {
+  clientDataJSON: string;
+  attestationObject: string;
+  authenticatorData?: string;
+  transports?: string[];
+  publicKey?: string;
+  publicKeyAlgorithm?: number;
+}
+
+export const passkeyAttestationResponseV1 = object<PasskeyAttestationResponseV1>({
+  clientDataJSON: str,
+  attestationObject: str,
+  authenticatorData: optional(str),
+  transports: optional(array(str)),
+  publicKey: optional(str),
+  publicKeyAlgorithm: optional(int),
+});
+
+// schema.PasskeyRegistrationV1
+export interface PasskeyRegistrationV1 {
+  id: string;
+  rawId: string;
+  type: PasskeyCredentialType;
+  response: PasskeyAttestationResponseV1;
+  authenticatorAttachment?: string;
+  clientExtensionResults?: unknown;
+}
+
+export const passkeyRegistrationV1 = object<PasskeyRegistrationV1>({
+  id: str,
+  rawId: str,
+  type: passkeyCredentialType,
+  response: passkeyAttestationResponseV1,
+  authenticatorAttachment: optional(str),
+  clientExtensionResults: optional(json),
+});
+
+// schema.BeginPasskeyResponseV1
+export interface BeginPasskeyResponseV1 {
+  ceremony: string;
+  creation_options?: PasskeyCreationOptionsV1;
+  request_options?: PasskeyRequestOptionsV1;
+}
+
+export const beginPasskeyResponseV1 = object<BeginPasskeyResponseV1>({
+  ceremony: str,
+  creation_options: optional(passkeyCreationOptionsV1),
+  request_options: optional(passkeyRequestOptionsV1),
+});
+
+// schema.FinishPasskeyRegistrationRequestV1
+export interface FinishPasskeyRegistrationRequestV1 {
+  ceremony: string;
+  label: string;
+  credential: PasskeyRegistrationV1;
+}
+
+export const finishPasskeyRegistrationRequestV1 = object<FinishPasskeyRegistrationRequestV1>({
+  ceremony: str,
+  label: str,
+  credential: passkeyRegistrationV1,
+});
+
+// schema.PasskeyLoginRequestV1
+export interface PasskeyLoginRequestV1 {
+  ceremony: string;
+  credential: PasskeyAssertionV1;
+  client?: string;
+  keep?: boolean;
+  device_name?: string;
+}
+
+export const passkeyLoginRequestV1 = object<PasskeyLoginRequestV1>({
+  ceremony: str,
+  credential: passkeyAssertionV1,
+  client: optional(str),
+  keep: optional(bool),
+  device_name: optional(str),
+});
+
+// schema.PasskeySecondFactorRequestV1
+export interface PasskeySecondFactorRequestV1 {
+  challenge: string;
+  credential: PasskeyAssertionV1;
+  client?: string;
+  keep?: boolean;
+  device_name?: string;
+}
+
+export const passkeySecondFactorRequestV1 = object<PasskeySecondFactorRequestV1>({
+  challenge: str,
+  credential: passkeyAssertionV1,
+  client: optional(str),
+  keep: optional(bool),
+  device_name: optional(str),
+});
+
+// schema.FinishRecoveryCodeResetRequestV1
+export interface FinishRecoveryCodeResetRequestV1 {
+  ceremony: string;
+  credential: PasskeyAssertionV1;
+}
+
+export const finishRecoveryCodeResetRequestV1 = object<FinishRecoveryCodeResetRequestV1>({
+  ceremony: str,
+  credential: passkeyAssertionV1,
+});
+
+// schema.PasskeyHandoffPurpose
+export type PasskeyHandoffPurpose = 'sign_in' | 'reauth';
+
+export const passkeyHandoffPurpose = vocab<PasskeyHandoffPurpose>({ sign_in: true, reauth: true });
+
+// schema.PasskeyHandoffReturn
+export type PasskeyHandoffReturn = 'link' | 'loopback';
+
+export const passkeyHandoffReturn = vocab<PasskeyHandoffReturn>({ link: true, loopback: true });
+
+// schema.PasskeyHandoffRequestV1
+export interface PasskeyHandoffRequestV1 {
+  purpose: PasskeyHandoffPurpose;
+  code_challenge: string;
+  code_challenge_method: string;
+  return: PasskeyHandoffReturn;
+  port?: number;
+  client?: string;
+  device_name?: string;
+  keep?: boolean;
+}
+
+export const passkeyHandoffRequestV1 = object<PasskeyHandoffRequestV1>({
+  purpose: passkeyHandoffPurpose,
+  code_challenge: str,
+  code_challenge_method: str,
+  return: passkeyHandoffReturn,
+  port: optional(int),
+  client: optional(str),
+  device_name: optional(str),
+  keep: optional(bool),
+});
+
+// schema.PasskeyHandoffV1
+export interface PasskeyHandoffV1 {
+  handoff: string;
+  expires_at: string;
+}
+
+export const passkeyHandoffV1 = object<PasskeyHandoffV1>({
+  handoff: str,
+  expires_at: timestamp,
+});
+
+// schema.RedeemPasskeyHandoffRequestV1
+export interface RedeemPasskeyHandoffRequestV1 {
+  return_code: string;
+  code_verifier: string;
+}
+
+export const redeemPasskeyHandoffRequestV1 = object<RedeemPasskeyHandoffRequestV1>({
+  return_code: str,
+  code_verifier: str,
+});
+
+// schema.BeginPasskeyHandoffCeremonyRequestV1
+export interface BeginPasskeyHandoffCeremonyRequestV1 {
+  handoff: string;
+}
+
+export const beginPasskeyHandoffCeremonyRequestV1 = object<BeginPasskeyHandoffCeremonyRequestV1>({
+  handoff: str,
+});
+
+// schema.BeginPasskeyHandoffCeremonyResponseV1
+export interface BeginPasskeyHandoffCeremonyResponseV1 {
+  purpose: PasskeyHandoffPurpose;
+  device_name?: string;
+  started_at: string;
+  expires_at: string;
+  request_options: PasskeyRequestOptionsV1;
+}
+
+export const beginPasskeyHandoffCeremonyResponseV1 = object<BeginPasskeyHandoffCeremonyResponseV1>({
+  purpose: passkeyHandoffPurpose,
+  device_name: optional(str),
+  started_at: timestamp,
+  expires_at: timestamp,
+  request_options: passkeyRequestOptionsV1,
+});
+
+// schema.FinishPasskeyHandoffCeremonyRequestV1
+export interface FinishPasskeyHandoffCeremonyRequestV1 {
+  handoff: string;
+  credential: PasskeyAssertionV1;
+}
+
+export const finishPasskeyHandoffCeremonyRequestV1 = object<FinishPasskeyHandoffCeremonyRequestV1>({
+  handoff: str,
+  credential: passkeyAssertionV1,
+});
+
+// schema.FinishPasskeyHandoffCeremonyResponseV1
+export interface FinishPasskeyHandoffCeremonyResponseV1 {
+  return: PasskeyHandoffReturn;
+  port?: number;
+  return_code: string;
+}
+
+export const finishPasskeyHandoffCeremonyResponseV1 = object<FinishPasskeyHandoffCeremonyResponseV1>({
+  return: passkeyHandoffReturn,
+  port: optional(int),
+  return_code: str,
+});
+
+// schema.RevokeAllCredentialsRequestV1
+export interface RevokeAllCredentialsRequestV1 {
+  keep_passkeys?: number[];
+}
+
+export const revokeAllCredentialsRequestV1 = object<RevokeAllCredentialsRequestV1>({
+  keep_passkeys: optional(array(int)),
 });
 
 // schema.HealthVoice
@@ -4864,6 +5493,8 @@ export interface Health {
   voice: HealthVoice;
   server_mode?: ServerMode;
   download_page?: boolean;
+  passkeys?: boolean;
+  operators_as_members?: boolean;
 }
 
 export const health = object<Health>({
@@ -4873,6 +5504,8 @@ export const health = object<Health>({
   voice: healthVoice,
   server_mode: optional(serverMode),
   download_page: optional(bool),
+  passkeys: optional(bool),
+  operators_as_members: optional(bool),
 });
 
 // schema.ProblemReportClientV1
@@ -5276,6 +5909,77 @@ export const permissionPresetV1 = object<PermissionPresetV1>({
   member: array(permission),
 });
 
+// schema.PermissionLimit: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownPermissionLimit is the known ones.
+export type KnownPermissionLimit =
+  | 'member_link_allowance'
+  | 'member_links_per_hour'
+  | 'channels_per_day'
+  | 'channels_per_member';
+export type PermissionLimit = KnownPermissionLimit | (string & {});
+
+export const permissionLimit = tolerant<KnownPermissionLimit>({
+  member_link_allowance: true,
+  member_links_per_hour: true,
+  channels_per_day: true,
+  channels_per_member: true,
+});
+
+// schema.PermissionLimitV1
+export interface PermissionLimitV1 {
+  limit: PermissionLimit;
+  value?: number;
+  default?: number;
+  effective?: number;
+  ceiling?: number;
+}
+
+export const permissionLimitV1 = object<PermissionLimitV1>({
+  limit: permissionLimit,
+  value: optional(int),
+  default: optional(int),
+  effective: optional(int),
+  ceiling: optional(int),
+});
+
+// schema.PermissionLimitChangeV1
+export interface PermissionLimitChangeV1 {
+  limit: PermissionLimit;
+  value?: number;
+  clear?: boolean;
+}
+
+export const permissionLimitChangeV1 = object<PermissionLimitChangeV1>({
+  limit: permissionLimit,
+  value: optional(int),
+  clear: optional(bool),
+});
+
+// schema.MemberProfile: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownMemberProfile is the known ones.
+export type KnownMemberProfile = 'private' | 'community' | 'workplace' | 'custom';
+export type MemberProfile = KnownMemberProfile | (string & {});
+
+export const memberProfile = tolerant<KnownMemberProfile>({
+  private: true,
+  community: true,
+  workplace: true,
+  custom: true,
+});
+
+// schema.MemberProfileV1
+export interface MemberProfileV1 {
+  profile: MemberProfile;
+  member: Permission[];
+  limits: PermissionLimitChangeV1[];
+}
+
+export const memberProfileV1 = object<MemberProfileV1>({
+  profile: memberProfile,
+  member: array(permission),
+  limits: array(permissionLimitChangeV1),
+});
+
 // schema.PermissionRole: closed on the server and client-tolerant, so a value this
 // bundle does not know is kept and shown by its name; KnownPermissionRole is the known ones.
 export type KnownPermissionRole = 'member' | 'operator';
@@ -5320,6 +6024,9 @@ export interface PermissionsResponseV1 {
   updated_at: string;
   issued_to_others?: IssuedByOperatorV1[];
   setup_choice?: SetupChoice;
+  limits?: PermissionLimitV1[];
+  profile?: MemberProfile;
+  profiles?: MemberProfileV1[];
 }
 
 export const permissionsResponseV1 = object<PermissionsResponseV1>({
@@ -5332,6 +6039,9 @@ export const permissionsResponseV1 = object<PermissionsResponseV1>({
   updated_at: timestamp,
   issued_to_others: optional(array(issuedByOperatorV1)),
   setup_choice: optional(setupChoice),
+  limits: optional(array(permissionLimitV1)),
+  profile: optional(memberProfile),
+  profiles: optional(array(memberProfileV1)),
 });
 
 // schema.PermissionChangeV1
@@ -5352,12 +6062,18 @@ export interface PutPermissionsRequestV1 {
   revision: number;
   changes?: PermissionChangeV1[];
   preset?: PermissionPreset;
+  limits?: PermissionLimitChangeV1[];
+  profile?: MemberProfile;
+  profile_values?: MemberProfileV1;
 }
 
 export const putPermissionsRequestV1 = object<PutPermissionsRequestV1>({
   revision: int,
   changes: optional(array(permissionChangeV1)),
   preset: optional(permissionPreset),
+  limits: optional(array(permissionLimitChangeV1)),
+  profile: optional(memberProfile),
+  profile_values: optional(memberProfileV1),
 });
 
 // schema.PermissionsChangedV1
@@ -5382,6 +6098,449 @@ export const permissionsSetupRequestV1 = object<PermissionsSetupRequestV1>({
   revision: int,
 });
 
+// schema.PermissionWhyLinkKind: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownPermissionWhyLinkKind is the known ones.
+export type KnownPermissionWhyLinkKind =
+  | 'role_cell'
+  | 'owner'
+  | 'brake'
+  | 'channel_membership'
+  | 'posting_rule'
+  | 'manager_standing'
+  | 'room_owner_standing'
+  | 'manifest_grant'
+  | 'sponsor_ceiling'
+  | 'suspended_grant';
+export type PermissionWhyLinkKind = KnownPermissionWhyLinkKind | (string & {});
+
+export const permissionWhyLinkKind = tolerant<KnownPermissionWhyLinkKind>({
+  role_cell: true,
+  owner: true,
+  brake: true,
+  channel_membership: true,
+  posting_rule: true,
+  manager_standing: true,
+  room_owner_standing: true,
+  manifest_grant: true,
+  sponsor_ceiling: true,
+  suspended_grant: true,
+});
+
+// schema.PermissionWhyLinkV1
+export interface PermissionWhyLinkV1 {
+  kind: PermissionWhyLinkKind;
+  holds: boolean;
+  detail: string;
+}
+
+export const permissionWhyLinkV1 = object<PermissionWhyLinkV1>({
+  kind: permissionWhyLinkKind,
+  holds: bool,
+  detail: str,
+});
+
+// schema.PermissionWhyAction: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownPermissionWhyAction is the known ones.
+export type KnownPermissionWhyAction =
+  | 'create_public_channels'
+  | 'create_private_channels'
+  | 'make_member_links'
+  | 'see_member_directory'
+  | 'use_voice'
+  | 'share_screen'
+  | 'manage_members'
+  | 'act_as_members'
+  | 'manage_channels'
+  | 'change_server_settings'
+  | 'read_audit_log'
+  | 'use_camera'
+  | 'read'
+  | 'post'
+  | 'join_voice'
+  | 'talk'
+  | 'share_screen_in'
+  | 'use_camera_in'
+  | 'manage_channel'
+  | 'decide_approvals';
+export type PermissionWhyAction = KnownPermissionWhyAction | (string & {});
+
+export const permissionWhyAction = tolerant<KnownPermissionWhyAction>({
+  create_public_channels: true,
+  create_private_channels: true,
+  make_member_links: true,
+  see_member_directory: true,
+  use_voice: true,
+  share_screen: true,
+  manage_members: true,
+  act_as_members: true,
+  manage_channels: true,
+  change_server_settings: true,
+  read_audit_log: true,
+  use_camera: true,
+  read: true,
+  post: true,
+  join_voice: true,
+  talk: true,
+  share_screen_in: true,
+  use_camera_in: true,
+  manage_channel: true,
+  decide_approvals: true,
+});
+
+// schema.PermissionWhyResponseV1
+export interface PermissionWhyResponseV1 {
+  allowed: boolean;
+  action: PermissionWhyAction;
+  principal: number;
+  channel?: number;
+  chain: PermissionWhyLinkV1[];
+}
+
+export const permissionWhyResponseV1 = object<PermissionWhyResponseV1>({
+  allowed: bool,
+  action: permissionWhyAction,
+  principal: int,
+  channel: optional(int),
+  chain: array(permissionWhyLinkV1),
+});
+
+// schema.AuditEventV1
+export const auditEventV1Schema = 'conch.audit_event.v1';
+
+export interface AuditEventV1 {
+  schema: typeof auditEventV1Schema;
+  id: number;
+  actor: string;
+  action: string;
+  subject: string;
+  detail: string;
+  created_at: string;
+  sponsor?: string;
+}
+
+export const auditEventV1 = object<AuditEventV1>({
+  schema: vocab<typeof auditEventV1Schema>({ [auditEventV1Schema]: true }),
+  id: int,
+  actor: str,
+  action: str,
+  subject: str,
+  detail: str,
+  created_at: timestamp,
+  sponsor: optional(str),
+});
+
+// schema.PermissionAuditActivityV1
+export interface PermissionAuditActivityV1 {
+  member_channels_created_7d: number;
+}
+
+export const permissionAuditActivityV1 = object<PermissionAuditActivityV1>({
+  member_channels_created_7d: int,
+});
+
+// schema.PermissionAuditCategory: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownPermissionAuditCategory is the known ones.
+export type KnownPermissionAuditCategory =
+  | 'permissions'
+  | 'brakes'
+  | 'agents'
+  | 'member_links'
+  | 'operator_standing'
+  | 'temporary_rooms'
+  | 'all';
+export type PermissionAuditCategory = KnownPermissionAuditCategory | (string & {});
+
+export const permissionAuditCategory = tolerant<KnownPermissionAuditCategory>({
+  permissions: true,
+  brakes: true,
+  agents: true,
+  member_links: true,
+  operator_standing: true,
+  temporary_rooms: true,
+  all: true,
+});
+
+// schema.PermissionAuditPageV1
+export interface PermissionAuditPageV1 {
+  category: PermissionAuditCategory;
+  events: AuditEventV1[];
+  next_before?: number;
+  activity?: PermissionAuditActivityV1;
+}
+
+export const permissionAuditPageV1 = object<PermissionAuditPageV1>({
+  category: permissionAuditCategory,
+  events: array(auditEventV1),
+  next_before: optional(int),
+  activity: optional(permissionAuditActivityV1),
+});
+
+// schema.PermissionPersonV1
+export interface PermissionPersonV1 {
+  id: number;
+  name: string;
+}
+
+export const permissionPersonV1 = object<PermissionPersonV1>({
+  id: int,
+  name: str,
+});
+
+// schema.PermissionPeopleV1
+export interface PermissionPeopleV1 {
+  count: number;
+  named: PermissionPersonV1[];
+  others: number;
+}
+
+export const permissionPeopleV1 = object<PermissionPeopleV1>({
+  count: int,
+  named: array(permissionPersonV1),
+  others: int,
+});
+
+// schema.PermissionLinksConsequenceV1
+export interface PermissionLinksConsequenceV1 {
+  links: number;
+  makers: PermissionPeopleV1;
+}
+
+export const permissionLinksConsequenceV1 = object<PermissionLinksConsequenceV1>({
+  links: int,
+  makers: permissionPeopleV1,
+});
+
+// schema.PermissionGrantsConsequenceV1
+export interface PermissionGrantsConsequenceV1 {
+  grants: number;
+  agents: PermissionPeopleV1;
+}
+
+export const permissionGrantsConsequenceV1 = object<PermissionGrantsConsequenceV1>({
+  grants: int,
+  agents: permissionPeopleV1,
+});
+
+// schema.PermissionProfileChangeV1
+export interface PermissionProfileChangeV1 {
+  from?: MemberProfile;
+  to?: MemberProfile;
+}
+
+export const permissionProfileChangeV1 = object<PermissionProfileChangeV1>({
+  from: optional(memberProfile),
+  to: optional(memberProfile),
+});
+
+// schema.PermissionLimitConsequenceV1
+export interface PermissionLimitConsequenceV1 {
+  limit: PermissionLimit;
+  old?: number;
+  new?: number;
+}
+
+export const permissionLimitConsequenceV1 = object<PermissionLimitConsequenceV1>({
+  limit: permissionLimit,
+  old: optional(int),
+  new: optional(int),
+});
+
+// schema.PermissionConsequencesV1
+export interface PermissionConsequencesV1 {
+  member_links_suspended: PermissionLinksConsequenceV1;
+  sign_in_links_suspended: PermissionLinksConsequenceV1;
+  lose_voice: PermissionPeopleV1;
+  lose_share: PermissionPeopleV1;
+  lose_camera: PermissionPeopleV1;
+  voice_sessions_ended: PermissionPeopleV1;
+  shares_ended: PermissionPeopleV1;
+  cameras_ended: PermissionPeopleV1;
+  directory_narrowed: PermissionPeopleV1;
+  agent_grants_suspended: PermissionGrantsConsequenceV1;
+  profile?: PermissionProfileChangeV1;
+  limits: PermissionLimitConsequenceV1[];
+}
+
+export const permissionConsequencesV1 = object<PermissionConsequencesV1>({
+  member_links_suspended: permissionLinksConsequenceV1,
+  sign_in_links_suspended: permissionLinksConsequenceV1,
+  lose_voice: permissionPeopleV1,
+  lose_share: permissionPeopleV1,
+  lose_camera: permissionPeopleV1,
+  voice_sessions_ended: permissionPeopleV1,
+  shares_ended: permissionPeopleV1,
+  cameras_ended: permissionPeopleV1,
+  directory_narrowed: permissionPeopleV1,
+  agent_grants_suspended: permissionGrantsConsequenceV1,
+  profile: optional(permissionProfileChangeV1),
+  limits: array(permissionLimitConsequenceV1),
+});
+
+// schema.PermissionsDryRunResponseV1
+export interface PermissionsDryRunResponseV1 {
+  dry_run: boolean;
+  document: PermissionsResponseV1;
+  consequences: PermissionConsequencesV1;
+}
+
+export const permissionsDryRunResponseV1 = object<PermissionsDryRunResponseV1>({
+  dry_run: bool,
+  document: permissionsResponseV1,
+  consequences: permissionConsequencesV1,
+});
+
+// schema.PrincipalBrakeDryRunResponseV1
+export interface PrincipalBrakeDryRunResponseV1 {
+  dry_run: boolean;
+  principal_id: number;
+  voice_allowed?: boolean;
+  may_invite?: boolean;
+  changed: boolean;
+  consequences: PermissionConsequencesV1;
+}
+
+export const principalBrakeDryRunResponseV1 = object<PrincipalBrakeDryRunResponseV1>({
+  dry_run: bool,
+  principal_id: int,
+  voice_allowed: optional(bool),
+  may_invite: optional(bool),
+  changed: bool,
+  consequences: permissionConsequencesV1,
+});
+
+// schema.PreviewAgentBrakesV1
+export interface PreviewAgentBrakesV1 {
+  voice_allowed: boolean;
+}
+
+export const previewAgentBrakesV1 = object<PreviewAgentBrakesV1>({
+  voice_allowed: bool,
+});
+
+// schema.PreviewSponsorV1
+export interface PreviewSponsorV1 {
+  principal_id: number;
+  name: string;
+}
+
+export const previewSponsorV1 = object<PreviewSponsorV1>({
+  principal_id: int,
+  name: str,
+});
+
+// schema.Capability
+export type Capability =
+  | 'messages.read'
+  | 'messages.post'
+  | 'approvals.request'
+  | 'approvals.await'
+  | 'approvals.check'
+  | 'sessions.manage'
+  | 'runs.manage'
+  | 'admin.act'
+  | 'files.upload'
+  | 'channels.create_owned'
+  | 'channels.join_public'
+  | 'directory.read';
+
+export const capability = vocab<Capability>({
+  'messages.read': true,
+  'messages.post': true,
+  'approvals.request': true,
+  'approvals.await': true,
+  'approvals.check': true,
+  'sessions.manage': true,
+  'runs.manage': true,
+  'admin.act': true,
+  'files.upload': true,
+  'channels.create_owned': true,
+  'channels.join_public': true,
+  'directory.read': true,
+});
+
+// schema.ChannelPermission
+export type ChannelPermission =
+  | 'read'
+  | 'post'
+  | 'post_net'
+  | 'whisper'
+  | 'whisper_agent'
+  | 'attach';
+
+export const channelPermission = vocab<ChannelPermission>({
+  read: true,
+  post: true,
+  post_net: true,
+  whisper: true,
+  whisper_agent: true,
+  attach: true,
+});
+
+// schema.ChannelGrant
+export interface ChannelGrant {
+  channel_id: number;
+  permissions: ChannelPermission[];
+}
+
+export const channelGrant = object<ChannelGrant>({
+  channel_id: int,
+  permissions: array(channelPermission),
+});
+
+// schema.SuspendedGrantReason: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownSuspendedGrantReason is the known ones.
+export type KnownSuspendedGrantReason =
+  | 'sponsor_lacks_permission'
+  | 'sponsor_not_member'
+  | 'sponsor_membership_by_operator_standing';
+export type SuspendedGrantReason = KnownSuspendedGrantReason | (string & {});
+
+export const suspendedGrantReason = tolerant<KnownSuspendedGrantReason>({
+  sponsor_lacks_permission: true,
+  sponsor_not_member: true,
+  sponsor_membership_by_operator_standing: true,
+});
+
+// schema.SuspendedGrantV1
+export interface SuspendedGrantV1 {
+  capability?: Capability;
+  channel_id?: number;
+  channel_permission?: ChannelPermission;
+  permission?: Permission;
+  reason: SuspendedGrantReason;
+}
+
+export const suspendedGrantV1 = object<SuspendedGrantV1>({
+  capability: optional(capability),
+  channel_id: optional(int),
+  channel_permission: optional(channelPermission),
+  permission: optional(permission),
+  reason: suspendedGrantReason,
+});
+
+// schema.PreviewAgentV1
+export interface PreviewAgentV1 {
+  manifest: boolean;
+  capabilities: Capability[];
+  channel_grants: ChannelGrant[];
+  hidden_channel_grants: number;
+  permissions: Permission[];
+  brakes: PreviewAgentBrakesV1;
+  sponsor?: PreviewSponsorV1;
+  suspended?: SuspendedGrantV1[];
+}
+
+export const previewAgentV1 = object<PreviewAgentV1>({
+  manifest: bool,
+  capabilities: array(capability),
+  channel_grants: array(channelGrant),
+  hidden_channel_grants: int,
+  permissions: array(permission),
+  brakes: previewAgentBrakesV1,
+  sponsor: optional(previewSponsorV1),
+  suspended: optional(array(suspendedGrantV1)),
+});
+
 // schema.PreviewSimulation
 export type PreviewSimulation = 'role';
 
@@ -5399,6 +6558,7 @@ export interface PreviewResponseV1 {
   may_invite: boolean;
   voice_allowed: boolean;
   simulation?: PreviewSimulation;
+  agent?: PreviewAgentV1;
 }
 
 export const previewResponseV1 = object<PreviewResponseV1>({
@@ -5412,6 +6572,7 @@ export const previewResponseV1 = object<PreviewResponseV1>({
   may_invite: bool,
   voice_allowed: bool,
   simulation: optional(previewSimulation),
+  agent: optional(previewAgentV1),
 });
 
 // schema.DisablePrincipalResponseV1
@@ -5507,6 +6668,15 @@ export interface ChannelDirectoryResponseV1 {
 
 export const channelDirectoryResponseV1 = object<ChannelDirectoryResponseV1>({
   channels: array(channelListingV1),
+});
+
+// schema.JoinChannelRequestV1
+export interface JoinChannelRequestV1 {
+  confirm_operator_standing?: boolean;
+}
+
+export const joinChannelRequestV1 = object<JoinChannelRequestV1>({
+  confirm_operator_standing: optional(bool),
 });
 
 // schema.JoinChannelResponseV1
@@ -5915,7 +7085,8 @@ export type KnownAdminAction =
   | 'remove_message'
   | 'list_recovery_requests'
   | 'issue_recovery_reset_link'
-  | 'set_channel_posting';
+  | 'set_channel_posting'
+  | 'read_permission_audit';
 export type AdminAction = KnownAdminAction | (string & {});
 
 export const adminAction = tolerant<KnownAdminAction>({
@@ -5967,6 +7138,7 @@ export const adminAction = tolerant<KnownAdminAction>({
   list_recovery_requests: true,
   issue_recovery_reset_link: true,
   set_channel_posting: true,
+  read_permission_audit: true,
 });
 
 // schema.AgentAdminV1
@@ -6099,59 +7271,6 @@ export const adminActionV1 = object<AdminActionV1>({
   requested_at: timestamp,
 });
 
-// schema.ChannelPermission
-export type ChannelPermission =
-  | 'read'
-  | 'post'
-  | 'post_net'
-  | 'whisper'
-  | 'whisper_agent'
-  | 'attach';
-
-export const channelPermission = vocab<ChannelPermission>({
-  read: true,
-  post: true,
-  post_net: true,
-  whisper: true,
-  whisper_agent: true,
-  attach: true,
-});
-
-// schema.ChannelGrant
-export interface ChannelGrant {
-  channel_id: number;
-  permissions: ChannelPermission[];
-}
-
-export const channelGrant = object<ChannelGrant>({
-  channel_id: int,
-  permissions: array(channelPermission),
-});
-
-// schema.Capability
-export type Capability =
-  | 'messages.read'
-  | 'messages.post'
-  | 'approvals.request'
-  | 'approvals.await'
-  | 'approvals.check'
-  | 'sessions.manage'
-  | 'runs.manage'
-  | 'admin.act'
-  | 'files.upload';
-
-export const capability = vocab<Capability>({
-  'messages.read': true,
-  'messages.post': true,
-  'approvals.request': true,
-  'approvals.await': true,
-  'approvals.check': true,
-  'sessions.manage': true,
-  'runs.manage': true,
-  'admin.act': true,
-  'files.upload': true,
-});
-
 // schema.RateLimit
 export interface RateLimit {
   capability: Capability;
@@ -6225,10 +7344,139 @@ export const putAgentManifestRequestV1 = object<PutAgentManifestRequestV1>({
 // schema.GetAgentManifestResponseV1
 export interface GetAgentManifestResponseV1 {
   manifest: AgentManifestV1;
+  suspended?: SuspendedGrantV1[];
 }
 
 export const getAgentManifestResponseV1 = object<GetAgentManifestResponseV1>({
   manifest: agentManifestV1,
+  suspended: optional(array(suspendedGrantV1)),
+});
+
+// schema.PutAgentSponsorRequestV1
+export interface PutAgentSponsorRequestV1 {
+  sponsor_id: number;
+}
+
+export const putAgentSponsorRequestV1 = object<PutAgentSponsorRequestV1>({
+  sponsor_id: int,
+});
+
+// schema.PutAgentSponsorResponseV1
+export interface PutAgentSponsorResponseV1 {
+  principal: PrincipalAdminV1;
+}
+
+export const putAgentSponsorResponseV1 = object<PutAgentSponsorResponseV1>({
+  principal: principalAdminV1,
+});
+
+// schema.AgentScopeRequestState: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownAgentScopeRequestState is the known ones.
+export type KnownAgentScopeRequestState =
+  | 'pending'
+  | 'approved'
+  | 'refused'
+  | 'expired'
+  | 'applied'
+  | 'voided';
+export type AgentScopeRequestState = KnownAgentScopeRequestState | (string & {});
+
+export const agentScopeRequestState = tolerant<KnownAgentScopeRequestState>({
+  pending: true,
+  approved: true,
+  refused: true,
+  expired: true,
+  applied: true,
+  voided: true,
+});
+
+// schema.AgentScopeVoidReason: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownAgentScopeVoidReason is the known ones.
+export type KnownAgentScopeVoidReason = 'stale' | 'sponsor_changed' | 'paused' | 'over_ceiling';
+export type AgentScopeVoidReason = KnownAgentScopeVoidReason | (string & {});
+
+export const agentScopeVoidReason = tolerant<KnownAgentScopeVoidReason>({
+  stale: true,
+  sponsor_changed: true,
+  paused: true,
+  over_ceiling: true,
+});
+
+// schema.AgentScopeRequestV1
+export interface AgentScopeRequestV1 {
+  id: number;
+  approval_id: number;
+  agent_id: number;
+  agent_name: string;
+  requested_by: number;
+  requested_by_name: string;
+  sponsor_id: number;
+  channel_id: number;
+  manifest: PutAgentManifestRequestV1;
+  state: AgentScopeRequestState;
+  created_at: string;
+  applied_at?: string;
+  voided_at?: string;
+  void_reason?: AgentScopeVoidReason;
+}
+
+export const agentScopeRequestV1 = object<AgentScopeRequestV1>({
+  id: int,
+  approval_id: int,
+  agent_id: int,
+  agent_name: str,
+  requested_by: int,
+  requested_by_name: str,
+  sponsor_id: int,
+  channel_id: int,
+  manifest: putAgentManifestRequestV1,
+  state: agentScopeRequestState,
+  created_at: timestamp,
+  applied_at: optional(timestamp),
+  voided_at: optional(timestamp),
+  void_reason: optional(agentScopeVoidReason),
+});
+
+// schema.PutAgentManifestResponseV1
+export interface PutAgentManifestResponseV1 {
+  manifest: AgentManifestV1;
+  suspended?: SuspendedGrantV1[];
+  scope_request?: AgentScopeRequestV1;
+}
+
+export const putAgentManifestResponseV1 = object<PutAgentManifestResponseV1>({
+  manifest: agentManifestV1,
+  suspended: optional(array(suspendedGrantV1)),
+  scope_request: optional(agentScopeRequestV1),
+});
+
+// schema.AgentScopeRequestListV1
+export interface AgentScopeRequestListV1 {
+  requests: AgentScopeRequestV1[];
+  requests_on: boolean;
+}
+
+export const agentScopeRequestListV1 = object<AgentScopeRequestListV1>({
+  requests: array(agentScopeRequestV1),
+  requests_on: bool,
+});
+
+// schema.AgentSettingsV1
+export interface AgentSettingsV1 {
+  scope_request_channel_id?: number;
+}
+
+export const agentSettingsV1 = object<AgentSettingsV1>({
+  scope_request_channel_id: optional(int),
+});
+
+// schema.PutAgentSettingsRequestV1
+export interface PutAgentSettingsRequestV1 {
+  scope_request_channel_id?: number;
+}
+
+export const putAgentSettingsRequestV1 = object<PutAgentSettingsRequestV1>({
+  scope_request_channel_id: optional(int),
 });
 
 // schema.PushWakeV1
@@ -7693,6 +8941,362 @@ export function translationResetV1(value: unknown, path = '$'): string[] {
   return problems;
 }
 
+// schema.BotProviderAdapter: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownBotProviderAdapter is the known ones.
+export type KnownBotProviderAdapter = 'ollama' | 'openai_compatible' | 'anthropic' | 'gemini';
+export type BotProviderAdapter = KnownBotProviderAdapter | (string & {});
+
+export const botProviderAdapter = tolerant<KnownBotProviderAdapter>({
+  ollama: true,
+  openai_compatible: true,
+  anthropic: true,
+  gemini: true,
+});
+
+// schema.BotProviderLocality
+export type BotProviderLocality = 'self_hosted' | 'hosted';
+
+export const botProviderLocality = vocab<BotProviderLocality>({ self_hosted: true, hosted: true });
+
+// schema.BotTrigger
+export type BotTrigger = 'mention_or_reply' | 'all';
+
+export const botTrigger = vocab<BotTrigger>({ mention_or_reply: true, all: true });
+
+// schema.BotMemory
+export type BotMemory = 'none';
+
+export const botMemory = vocab<BotMemory>({ none: true });
+
+// schema.BotProfileV1
+export const botProfileV1Schema = 'conch.bot_profile.v1';
+
+export interface BotProfileV1 {
+  schema: typeof botProfileV1Schema;
+  principal_id: number;
+  enabled: boolean;
+  persona: string;
+  provider_adapter: BotProviderAdapter;
+  provider_endpoint: string;
+  provider_locality: BotProviderLocality;
+  provider_retention?: string;
+  model: string;
+  provider_id: string;
+  disclosure_version: number;
+  revision: number;
+  trigger: BotTrigger;
+  reply_to_agents: boolean;
+  context_messages: number;
+  context_max_age_seconds: number;
+  memory: BotMemory;
+  created_at: string;
+  updated_at: string;
+}
+
+export const botProfileV1 = object<BotProfileV1>({
+  schema: vocab<typeof botProfileV1Schema>({ [botProfileV1Schema]: true }),
+  principal_id: int,
+  enabled: bool,
+  persona: str,
+  provider_adapter: botProviderAdapter,
+  provider_endpoint: str,
+  provider_locality: botProviderLocality,
+  provider_retention: optional(str),
+  model: str,
+  provider_id: str,
+  disclosure_version: int,
+  revision: int,
+  trigger: botTrigger,
+  reply_to_agents: bool,
+  context_messages: int,
+  context_max_age_seconds: int,
+  memory: botMemory,
+  created_at: timestamp,
+  updated_at: timestamp,
+});
+
+// schema.PutBotProfileRequestV1
+export interface PutBotProfileRequestV1 {
+  enabled: boolean;
+  persona?: string;
+  provider_adapter: BotProviderAdapter;
+  provider_endpoint: string;
+  provider_locality: BotProviderLocality;
+  provider_retention?: string;
+  model: string;
+  trigger?: BotTrigger;
+  reply_to_agents?: boolean;
+  context_messages?: number;
+  context_max_age_seconds?: number;
+  memory?: BotMemory;
+}
+
+export const putBotProfileRequestV1 = object<PutBotProfileRequestV1>({
+  enabled: bool,
+  persona: optional(str),
+  provider_adapter: botProviderAdapter,
+  provider_endpoint: str,
+  provider_locality: botProviderLocality,
+  provider_retention: optional(str),
+  model: str,
+  trigger: optional(botTrigger),
+  reply_to_agents: optional(bool),
+  context_messages: optional(int),
+  context_max_age_seconds: optional(int),
+  memory: optional(botMemory),
+});
+
+// schema.ChannelBotsPolicy
+export type ChannelBotsPolicy = 'off' | 'self_hosted_only' | 'any';
+
+export const channelBotsPolicy = vocab<ChannelBotsPolicy>({
+  off: true,
+  self_hosted_only: true,
+  any: true,
+});
+
+// schema.BotHostedOptInV1
+export interface BotHostedOptInV1 {
+  bot_id: number;
+  provider_id: string;
+}
+
+export const botHostedOptInV1 = object<BotHostedOptInV1>({
+  bot_id: int,
+  provider_id: str,
+});
+
+// schema.ChannelBotPolicyV1
+export const channelBotPolicyV1Schema = 'conch.channel_bot_policy.v1';
+
+export interface ChannelBotPolicyV1 {
+  schema: typeof channelBotPolicyV1Schema;
+  channel_id: number;
+  bots: ChannelBotsPolicy;
+  always_on: boolean;
+  hosted_opt_ins?: BotHostedOptInV1[];
+}
+
+export const channelBotPolicyV1 = object<ChannelBotPolicyV1>({
+  schema: vocab<typeof channelBotPolicyV1Schema>({ [channelBotPolicyV1Schema]: true }),
+  channel_id: int,
+  bots: channelBotsPolicy,
+  always_on: bool,
+  hosted_opt_ins: optional(array(botHostedOptInV1)),
+});
+
+// schema.PutChannelBotPolicyRequestV1
+export interface PutChannelBotPolicyRequestV1 {
+  bots: ChannelBotsPolicy;
+  always_on?: boolean;
+  hosted_opt_ins?: BotHostedOptInV1[];
+}
+
+export const putChannelBotPolicyRequestV1 = object<PutChannelBotPolicyRequestV1>({
+  bots: channelBotsPolicy,
+  always_on: optional(bool),
+  hosted_opt_ins: optional(array(botHostedOptInV1)),
+});
+
+// schema.PutChannelBotPolicyResponseV1
+export interface PutChannelBotPolicyResponseV1 {
+  policy: ChannelBotPolicyV1;
+}
+
+export const putChannelBotPolicyResponseV1 = object<PutChannelBotPolicyResponseV1>({
+  policy: channelBotPolicyV1,
+});
+
+// schema.ChannelNoticeKind: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownChannelNoticeKind is the known ones.
+export type KnownChannelNoticeKind =
+  | 'bot_joined'
+  | 'bot_disclosure_changed'
+  | 'bot_policy_changed'
+  | 'bot_opt_in_voided';
+export type ChannelNoticeKind = KnownChannelNoticeKind | (string & {});
+
+export const channelNoticeKind = tolerant<KnownChannelNoticeKind>({
+  bot_joined: true,
+  bot_disclosure_changed: true,
+  bot_policy_changed: true,
+  bot_opt_in_voided: true,
+});
+
+// schema.ChannelNoticeV1
+export const channelNoticeV1Schema = 'conch.channel_notice.v1';
+
+export interface ChannelNoticeV1 {
+  schema: typeof channelNoticeV1Schema;
+  id: number;
+  channel_id: number;
+  kind: ChannelNoticeKind;
+  created_at: string;
+  body: string;
+  bot_id?: number;
+  disclosure_version?: number;
+  bots?: ChannelBotsPolicy;
+  always_on?: boolean;
+}
+
+export const channelNoticeV1 = object<ChannelNoticeV1>({
+  schema: vocab<typeof channelNoticeV1Schema>({ [channelNoticeV1Schema]: true }),
+  id: int,
+  channel_id: int,
+  kind: channelNoticeKind,
+  created_at: timestamp,
+  body: str,
+  bot_id: optional(int),
+  disclosure_version: optional(int),
+  bots: optional(channelBotsPolicy),
+  always_on: optional(bool),
+});
+
+// schema.ListChannelNoticesResponseV1
+export interface ListChannelNoticesResponseV1 {
+  notices: ChannelNoticeV1[];
+  next_after?: number;
+}
+
+export const listChannelNoticesResponseV1 = object<ListChannelNoticesResponseV1>({
+  notices: array(channelNoticeV1),
+  next_after: optional(int),
+});
+
+// schema.UpdateFeedType
+export type UpdateFeedType = 'conch-update-feed';
+
+export const updateFeedType = vocab<UpdateFeedType>({ 'conch-update-feed': true });
+
+// schema.UpdateComponent
+export type UpdateComponent = 'conch-desktop';
+
+export const updateComponent = vocab<UpdateComponent>({ 'conch-desktop': true });
+
+// schema.UpdateChannel
+export type UpdateChannel = 'alpha' | 'beta' | 'stable';
+
+export const updateChannel = vocab<UpdateChannel>({ alpha: true, beta: true, stable: true });
+
+// schema.UpdatePlatform
+export type UpdatePlatform = 'linux-x64' | 'windows-x64' | 'macos-arm64';
+
+export const updatePlatform = vocab<UpdatePlatform>({
+  'linux-x64': true,
+  'windows-x64': true,
+  'macos-arm64': true,
+});
+
+// schema.UpdateFeedReleaseV1
+export interface UpdateFeedReleaseV1 {
+  tag: string;
+  app_version: string;
+  helper_version: string;
+  debian_version?: string;
+  asset: string;
+  sha256: string;
+  size: number;
+  servers: string[];
+  release_evidence_sha256: string;
+}
+
+export const updateFeedReleaseV1 = object<UpdateFeedReleaseV1>({
+  tag: str,
+  app_version: str,
+  helper_version: str,
+  debian_version: optional(str),
+  asset: str,
+  sha256: str,
+  size: int,
+  servers: array(str),
+  release_evidence_sha256: str,
+});
+
+// schema.UpdateFeedV1
+export interface UpdateFeedV1 {
+  type: UpdateFeedType;
+  version: number;
+  component: UpdateComponent;
+  channel: UpdateChannel;
+  platform: UpdatePlatform;
+  issued_at: string;
+  expires_at: string;
+  releases: UpdateFeedReleaseV1[];
+}
+
+export const updateFeedV1 = object<UpdateFeedV1>({
+  type: updateFeedType,
+  version: int,
+  component: updateComponent,
+  channel: updateChannel,
+  platform: updatePlatform,
+  issued_at: str,
+  expires_at: str,
+  releases: array(updateFeedReleaseV1),
+});
+
+// schema.UpdateFeedSignaturesType
+export type UpdateFeedSignaturesType = 'conch-update-feed-signatures';
+
+export const updateFeedSignaturesType = vocab<UpdateFeedSignaturesType>({
+  'conch-update-feed-signatures': true,
+});
+
+// schema.UpdateFeedSignatureV1
+export interface UpdateFeedSignatureV1 {
+  key_id: string;
+  signature: string;
+}
+
+export const updateFeedSignatureV1 = object<UpdateFeedSignatureV1>({
+  key_id: str,
+  signature: str,
+});
+
+// schema.UpdateFeedSignaturesV1
+export interface UpdateFeedSignaturesV1 {
+  type: UpdateFeedSignaturesType;
+  version: number;
+  signatures: UpdateFeedSignatureV1[];
+}
+
+export const updateFeedSignaturesV1 = object<UpdateFeedSignaturesV1>({
+  type: updateFeedSignaturesType,
+  version: int,
+  signatures: array(updateFeedSignatureV1),
+});
+
+// schema.UpdateKeysType
+export type UpdateKeysType = 'conch-update-keys';
+
+export const updateKeysType = vocab<UpdateKeysType>({ 'conch-update-keys': true });
+
+// schema.UpdateKeyV1
+export interface UpdateKeyV1 {
+  key_id: string;
+  public_key: string;
+  name: string;
+}
+
+export const updateKeyV1 = object<UpdateKeyV1>({
+  key_id: str,
+  public_key: str,
+  name: str,
+});
+
+// schema.UpdateKeysV1
+export interface UpdateKeysV1 {
+  type: UpdateKeysType;
+  version: number;
+  keys: UpdateKeyV1[];
+}
+
+export const updateKeysV1 = object<UpdateKeysV1>({
+  type: updateKeysType,
+  version: int,
+  keys: array(updateKeyV1),
+});
+
 // schema.Error
 export interface ErrorV0 {
   code: string;
@@ -7711,12 +9315,12 @@ export const errorV0 = object<ErrorV0>({
 });
 
 // schema.LoginNext
-export type LoginNext = 'signed_in' | 'totp';
+export type LoginNext = 'signed_in' | 'totp' | 'second_factor';
 
-export const loginNext = vocab<LoginNext>({ signed_in: true, totp: true });
+export const loginNext = vocab<LoginNext>({ signed_in: true, totp: true, second_factor: true });
 
 // schema.LoginResponseV1, by next.
-export type LoginResponseV1 = SignedInLoginResponseV1 | TotpLoginResponseV1;
+export type LoginResponseV1 = SignedInLoginResponseV1 | TotpLoginResponseV1 | SecondFactorLoginResponseV1;
 
 export interface SignedInLoginResponseV1 {
   next: 'signed_in';
@@ -7731,6 +9335,14 @@ export interface TotpLoginResponseV1 {
   challenge_expires_at: string;
 }
 
+export interface SecondFactorLoginResponseV1 {
+  next: 'second_factor';
+  challenge: string;
+  challenge_expires_at: string;
+  factors: SecondFactor[];
+  passkey_options: PasskeyRequestOptionsV1;
+}
+
 export const loginResponseV1 = tagged<LoginResponseV1, 'next'>('next', {
   signed_in: object<SignedInLoginResponseV1>({
     next: vocab<'signed_in'>({ signed_in: true }),
@@ -7742,6 +9354,13 @@ export const loginResponseV1 = tagged<LoginResponseV1, 'next'>('next', {
     next: vocab<'totp'>({ totp: true }),
     challenge: str,
     challenge_expires_at: timestamp,
+  }),
+  second_factor: object<SecondFactorLoginResponseV1>({
+    next: vocab<'second_factor'>({ second_factor: true }),
+    challenge: str,
+    challenge_expires_at: timestamp,
+    factors: array(secondFactor),
+    passkey_options: passkeyRequestOptionsV1,
   }),
 });
 

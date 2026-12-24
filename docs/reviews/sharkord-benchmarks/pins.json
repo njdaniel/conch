@@ -1,0 +1,39 @@
+{
+  "run": "issue #2141, Sharkord B1, 2026-12-17 (UTC 19:04-20:50)",
+  "method": "docs/reviews/fluxer-benchmarks (issue #3013) B1, scripts in docs/reviews/competitor-benchmarks/scripts (run-competitor.sh sharkord \"min:- full:full\")",
+  "host": {
+    "hypervisor": "QEMU/KVM, libvirt user session (qemu:///session), virt-install 4.1.0, libvirt 10.0.0",
+    "nproc": 16,
+    "note": "shared developer machine running other agents; host load1 7.0-64.4 during this campaign (b1/host-load.csv)"
+  },
+  "vm": {
+    "count": 2,
+    "names": ["bench3013-conch", "bench3013-sharkord"],
+    "vcpus": 2,
+    "memory_mib": 4096,
+    "disk": "40 GB qcow2 overlay on the cloud image, virtio, cache=none",
+    "vcpu_pinning": {"bench3013-conch": "host CPUs 12,13", "bench3013-sharkord": "host CPUs 14,15"},
+    "network": "QEMU user-mode (slirp), SSH forwarded to 127.0.0.1 only",
+    "image_url": "https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64.img",
+    "image_sha256": "ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2",
+    "os": "Ubuntu 24.04.5 LTS, kernel 6.8.0-155-generic",
+    "docker": "29.1.3 (Ubuntu docker.io), Compose 2.40.3 (docker-compose-v2), same packages on both VMs",
+    "disabled_on_both": "unattended-upgrades, apt-daily timers, snapd, motd-news, fwupd-refresh",
+    "egress_lock": "egress-lock.sh on in both VMs for the whole campaign: new connections to public addresses rejected and counted"
+  },
+  "conch": {
+    "commit": "7fff976c6960b3e2b3bc42fa008912adf1012312 (origin/main)",
+    "version_stamp": "v0.1.0-bench.2141",
+    "conchd_sha256": "3b9022baccd72a411e9574278d774b1f789192e48b8a52ab56372641afa81dfb",
+    "caddy": "v2.11.9 from Caddy's apt repository, tls internal",
+    "livekit": "livekit/livekit-server:v1.13.7@sha256:6fd3b7088874c4d119160dd688798dfec852bc014786d392caad15f6f63912a3, TURN off, use_external_ip false"
+  },
+  "sharkord": {
+    "release": "v0.0.34 (Docker Hub tag published 2026-12-13); source HEAD read for the scripts: f794ac026f570b2c064ddfd92a6e977083e58c76",
+    "image": "sharkord/sharkord:v0.0.34@sha256:8a500c9ed2d3920eea57383f2107d010ef87801b3fddf962ce9192f215eb0c88",
+    "install": "README `docker run` as a Compose file (scripts/sharkord/compose.yaml): ports 4991 (web + API, plain HTTP) and 40000 TCP+UDP (mediasoup), data volume",
+    "setting": "SHARKORD_WEBRTC_ANNOUNCED_ADDRESS=10.0.2.15, so the server does not ask a third-party service for its public IP",
+    "edge": "none: Sharkord's README serves HTTP on 4991 directly; a TLS reverse proxy is optional in its docs and was not added"
+  },
+  "tools": "Python 3 (VM system), curl, iptables (egress lock)"
+}

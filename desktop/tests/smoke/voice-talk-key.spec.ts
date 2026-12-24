@@ -84,12 +84,20 @@ test('a join with no talk key says so, and Set talk key opens the setup (#2632)'
         });
         await heading.click();
 
-        const voice = page.getByRole('region', { name: 'Voice' });
+        const voice = page.getByRole('region', { name: 'Voice', exact: true });
         await expect(voice.getByRole('button', { name: 'Mute', exact: true })).toBeVisible();
-        const line = voice.locator('.talk-key-status');
-        await expect(line).toHaveText("Push-to-talk isn't set up: pressing a key won't send your voice.");
+        // The bar's line says so and links to the talk key in Voice options,
+        // where the setup starts (#3185).
+        const line = voice.locator('.voice-bar > .voice-warning');
+        const notSetUp = "Push-to-talk isn't set up: pressing a key won't send your voice.";
+        await expect(line).toHaveText(`${notSetUp} Talk key options`);
+        await expect(line.locator('.voice-warning-text')).toHaveText(notSetUp);
         await expect(line).toHaveAttribute('role', 'status');
-        const fix = voice.getByRole('button', { name: 'Set a push-to-talk key' });
+        await expect(voice.locator('.voice-bar').getByRole('button', { name: 'Set a push-to-talk key' })).toHaveCount(0);
+        await line.getByRole('button', { name: 'Talk key options', exact: true }).click();
+        const talkKey = page.locator('#voice-options').getByRole('region', { name: 'Talk key', exact: true });
+        await expect(talkKey.locator('.talk-key-status')).toHaveText(notSetUp);
+        const fix = talkKey.getByRole('button', { name: 'Set a push-to-talk key' });
         await expect(fix).toHaveText('Set talk key');
         await fix.click();
         // The setup, and the line steps aside. The key prompt is rendered only

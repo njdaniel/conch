@@ -292,6 +292,38 @@ export function DesktopSettings() {
       <p id={`${id}-updates`} className="desktop-settings-note">
         {settingsText.checkUpdatesNote} {view.checkForUpdates && upgrade !== null ? upgradeStatusLine(upgrade) : ''}
       </p>
+      <label>
+        <input
+          type="checkbox"
+          checked={view.checkOtherServers}
+          disabled={busy}
+          aria-describedby={`${id}-servers`}
+          onChange={(event) => {
+            void change({ checkOtherServers: event.currentTarget.checked });
+          }}
+        />{' '}
+        {settingsText.checkServers}
+      </label>
+      <p id={`${id}-servers`} className="desktop-settings-note">
+        {settingsText.checkServersNote}
+      </p>
+      {/* Issue #3037: needs the check above; with it off there is nothing
+          to notify of, so the box is disabled and says why. */}
+      <label>
+        <input
+          type="checkbox"
+          checked={view.notifyOtherServers}
+          disabled={busy || !view.checkOtherServers}
+          aria-describedby={`${id}-notify`}
+          onChange={(event) => {
+            void change({ notifyOtherServers: event.currentTarget.checked });
+          }}
+        />{' '}
+        {settingsText.notifyServers}
+      </label>
+      <p id={`${id}-notify`} className="desktop-settings-note">
+        {settingsText.notifyServersNote} {view.checkOtherServers ? '' : settingsText.notifyServersNeedsCheck}
+      </p>
       {line === '' ? null : <p role="alert">{line}</p>}
       <Integrations settings={view} />
       <DiagnosticsExport />

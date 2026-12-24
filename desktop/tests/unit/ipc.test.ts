@@ -32,10 +32,18 @@ interface Fixture {
   // Whether main's compatibility verdict lets a sign-in happen (issue #946).
   readonly permit: { value: boolean };
   readonly protectedStorage: { value: boolean };
+  // Whether the active server's /healthz said operators sign in as members
+  // (issue #3128).
+  readonly asMembers: { value: boolean };
+  // What /healthz says when asked again at an own sign-in (issue #3128).
+  readonly asMembersNow: { value: boolean };
   readonly signIn: { outcome?: SignInOutcome; binding: Awaited<ReturnType<ProfilesApi['signedIn']>> };
   readonly input: { recent: boolean };
   readonly share: ShareAllowance;
-  readonly activation: object;
+  // The window the sign-in was made in: the credential it put in force.
+  readonly activation: { token(): string | null };
+  // Whether the sign-in in force is an operator's for this window only.
+  readonly windowOnly: { value: boolean };
   event(over?: Partial<InvokeEvent>): InvokeEvent;
   replaceWindow(): InvokeEvent;
 }
@@ -53,7 +61,7 @@ function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log:
   };
   const signIn: Fixture['signIn'] = { binding: true };
   const service = new Proxy({} as Service, { get: (_t, name: string) => {
-    if (name === 'signIn' && signIn.outcome !== undefined) {
+    if ((name === 'signIn' || name === 'replaceCredential') && signIn.outcome !== undefined) {
       return (...args: unknown[]) => {
         calls.push([name, args]);
         return Promise.resolve(signIn.outcome);
@@ -64,10 +72,22 @@ function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log:
   const feeds = new Proxy({} as Feeds, { get: (_t, name: string) => record(`feeds.${name}`) });
   const permit = { value: true };
   const protectedStorage = { value: true };
-  const activation = {};
+  const asMembers = { value: false };
+  const asMembersNow = { value: false };
+  const activation = { token: (): string | null => 'tok-minted' };
+  const windowOnly = { value: false };
   const profiles = new Proxy({} as ProfilesApi, { get: (_t, name: string) => {
     if (name === 'active') return activation;
-    if (name === 'operatorKeepAvailable') return () => Promise.resolve(protectedStorage.value);
+    if (name === 'operatorKeepAvailable') return () => {
+      calls.push(['profiles.operatorKeepAvailable', []]);
+      return Promise.resolve(protectedStorage.value);
+    };
+    if (name === 'operatorsAsMembers') return () => asMembers.value;
+    if (name === 'windowOnlyOperator') return () => windowOnly.value;
+    if (name === 'operatorsAsMembersNow') return () => {
+      calls.push(['profiles.operatorsAsMembersNow', []]);
+      return Promise.resolve(asMembersNow.value);
+    };
     if (name === 'signedIn') return (...args: unknown[]) => {
       calls.push(['profiles.signedIn', args]);
       return Promise.resolve(signIn.binding);
@@ -100,7 +120,7 @@ function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log:
   const privateCalls = callMedia ?? { act: record('privateCalls.act') as unknown as PrivateCalls['act'], leaveVoice: voice.leave };
   const ipc = new Ipc({ owned: () => owned, gate, service, feeds, files, gestures, profiles, keyringQuit, voice, privateCalls, invites, notifications, settings, integrations, companion, share, installed, upgrade, ...(diagnostics === undefined ? {} : { diagnostics }), now: () => clock.now, log });
   return {
-    ipc, gate, contents, main, calls, logs, ring, clock, permit, protectedStorage, signIn, input, share, activation,
+    ipc, gate, contents, main, calls, logs, ring, clock, permit, protectedStorage, asMembers, asMembersNow, windowOnly, signIn, input, share, activation,
     event: (over = {}) => ({ sender: owned, senderFrame: owned.mainFrame, ...over }),
     replaceWindow: () => {
       const replacement = frame('replacement');
@@ -743,7 +763,7 @@ describe('the credential-replacing writes (issue #1422)', () => {
       feeds: {} as Feeds,
       files: {} as Files,
       gestures: { take: () => null },
-      profiles: { signInPermitted: () => true, signedIn: (account: unknown) => { bound.push(account); return Promise.resolve(true); } } as unknown as ProfilesApi,
+      profiles: { signInPermitted: () => true, windowOnlyOperator: () => false, active: null, signedIn: (account: unknown) => { bound.push(account); return Promise.resolve(true); } } as unknown as ProfilesApi,
       voice: {} as VoiceApi, settings: {} as SettingsApi, installed: {} as InstalledApi, notifications: {} as NotificationsApi, invites: {} as InvitesApi,
       now: () => 0,
       log: () => undefined,
@@ -768,8 +788,105 @@ describe('kept operator sign-in requests', () => {
     const request = protectedStorage && keep
       ? { ...code, client: 'desktop', keep: true, device_name: expect.stringMatching(/^[a-zA-Z0-9.-]{1,100}$/) as unknown }
       : code;
-    expect(f.calls).toEqual([['signIn', ['loginTotp', request]]]);
+    expect(f.calls.filter(([name]) => name === 'signIn')).toEqual([['signIn', ['loginTotp', request]]]);
     expect(JSON.stringify(f.calls)).not.toContain('renderer-name');
+  });
+
+  // Issue #3128: where the server said operators sign in as members, the
+  // code step has no keep of its own. The code goes alone, storage is not
+  // asked, and the sign-in is bound with no operator keep intent: main keeps
+  // it as a member's.
+  it.each([true, false])('sends the code alone where operators sign in as members (page asked keep: %s)', async (keep) => {
+    const f = fixture();
+    f.asMembers.value = true;
+    f.signIn.outcome = { ok: true, who: { id: 7, kind: 'human', name: 'op', role: 'operator',
+      auth: { scope: 'full', password_set: true, setup_complete: true, totp_enrolled: true },
+    }, answer: {} };
+    const code = { challenge: 'challenge', code: '123456' };
+    await f.ipc.invoke(f.event(), 'signInWithCode', [{ ...code, keep, client: 'desktop', device_name: 'renderer-name' }]);
+    expect(f.calls.filter(([name]) => name === 'signIn')).toEqual([['signIn', ['loginTotp', code]]]);
+    expect(f.calls.map(([name]) => name)).not.toContain('profiles.operatorKeepAvailable');
+    expect(f.calls.at(-1)).toEqual(['profiles.signedIn', [{ id: 7, name: 'op', lasting: false, guest: false, operator: 'totp' }, undefined, undefined, f.activation, 'tok-minted']]);
+  });
+
+  // Issue #3128 with #3161's rule: an operator's credential is handed on as a
+  // member's (memberShaped) only from the operator's own password sign-in,
+  // with a member sign-in's shape, where the window's verdict and /healthz
+  // asked again both say operators_as_members. Anything else is today's
+  // operator: no shape, so main never puts it in the keyring.
+  describe('the member shape of an operator sign-in (issue #3128)', () => {
+    const shaped: SignInOutcome = { ok: true, who: { id: 7, kind: 'human', name: 'op', role: 'operator',
+      auth: { scope: 'full', password_set: true, setup_complete: true, expires_at: '2027-01-01T00:00:00Z' },
+    }, answer: {} };
+    const OPERATOR = { id: 7, name: 'op', lasting: false, guest: false, operator: 'password' };
+    const bound = (f: Fixture): unknown => f.calls.filter(([name]) => name === 'profiles.signedIn').at(-1)?.[1];
+    const password = ['signInWithPassword', [{ name: 'op', password: 'pw' }]] as const;
+
+    it.each([
+      ['the password step', password, 'password'],
+      ['the code step', ['signInWithCode', [{ challenge: 'c', code: '123456' }]], undefined],
+      ['a password change', ['replaceCredential', [{ operation: 'changePassword', body: { current: 'old-pw', password: 'new-pw' } }]], undefined],
+    ] as const)('keeps it from %s where both answers say so', async (_name, [channel, args], intent) => {
+      const f = fixture();
+      f.asMembers.value = true;
+      f.asMembersNow.value = true;
+      f.signIn.outcome = shaped;
+      await f.ipc.invoke(f.event(), channel, args);
+      expect(bound(f)).toEqual([{ ...OPERATOR, memberShaped: true }, undefined, intent, f.activation, 'tok-minted']);
+    });
+
+    // The server keeps the replaced credential's class: a window-only one
+    // (a pasted script credential with an expiry) is never promoted by a
+    // password change, whatever its shape (security review of #3128).
+    it('drops it from a password change over a window-only credential', async () => {
+      const f = fixture();
+      f.asMembers.value = true;
+      f.asMembersNow.value = true;
+      f.windowOnly.value = true;
+      f.signIn.outcome = shaped;
+      await f.ipc.invoke(f.event(), 'replaceCredential', [{ operation: 'changePassword', body: { current: 'old-pw', password: 'new-pw' } }]);
+      expect(bound(f)).toEqual([OPERATOR, undefined, undefined, f.activation, 'tok-minted']);
+      expect(f.calls.map(([name]) => name)).not.toContain('profiles.operatorsAsMembersNow');
+    });
+
+    it.each([
+      ['the window\'s verdict does not say so', false, true],
+      ['/healthz asked again does not say so (or cannot be reached)', true, false],
+    ])('drops it where %s', async (_name, verdict, now) => {
+      const f = fixture();
+      f.asMembers.value = verdict;
+      f.asMembersNow.value = now;
+      f.signIn.outcome = shaped;
+      await f.ipc.invoke(f.event(), ...password);
+      expect(bound(f)).toEqual([OPERATOR, undefined, 'password', f.activation, 'tok-minted']);
+      // No second question without the first answer.
+      expect(f.calls.some(([name]) => name === 'profiles.operatorsAsMembersNow')).toBe(verdict);
+    });
+
+    it.each([
+      ['a sign-in link', ['redeemSignInLink', [{ code: 'abc' }]]],
+      ['an invite', ['redeemInvite', [{ code: 'abc', name: 'op', password: 'pw' }]]],
+      ['a guest conversion', ['replaceCredential', [{ operation: 'convertGuest', body: { name: 'op', password: 'pw' } }]]],
+    ] as const)('drops it from %s, which is not the operator\'s own password sign-in', async (_name, [channel, args]) => {
+      const f = fixture();
+      f.asMembers.value = true;
+      f.asMembersNow.value = true;
+      f.signIn.outcome = shaped;
+      await f.ipc.invoke(f.event(), channel, args);
+      expect(bound(f)).toEqual([OPERATOR, undefined, undefined, f.activation, 'tok-minted']);
+      expect(f.calls.map(([name]) => name)).not.toContain('profiles.operatorsAsMembersNow');
+    });
+
+    it('never gives it to a credential without the shape (a script\'s), whatever the server says', async () => {
+      const f = fixture();
+      f.asMembers.value = true;
+      f.asMembersNow.value = true;
+      f.signIn.outcome = { ok: true, who: { id: 7, kind: 'human', name: 'op', role: 'operator',
+        auth: { scope: 'full', password_set: true, setup_complete: true, expires_at: '2027-01-01T00:00:00Z', idle_expires_at: '2026-12-20T00:00:00Z' },
+      }, answer: {} };
+      await f.ipc.invoke(f.event(), ...password);
+      expect(bound(f)).toEqual([OPERATOR, undefined, 'password', f.activation, 'tok-minted']);
+    });
   });
 
   it('leaves the password challenge free of operator keep fields', async () => {
@@ -791,7 +908,8 @@ describe('kept operator sign-in requests', () => {
       auth: { scope: 'full', password_set: true, setup_complete: true, kept: operator === 'kept', totp_enrolled: operator !== 'password' },
     }, answer: {} };
     expect(await f.ipc.invoke(f.event(), channel, [body])).toEqual({ ok: true, value: f.signIn.outcome });
-    expect(f.calls.at(-1)).toEqual(['profiles.signedIn', [{ id: 7, name: 'op', lasting: false, guest: false, operator }, undefined, intent]]);
+    // With the window in force when the page asked (issue #3109).
+    expect(f.calls.at(-1)).toEqual(['profiles.signedIn', [{ id: 7, name: 'op', lasting: false, guest: false, operator }, undefined, intent, f.activation, 'tok-minted']]);
   });
 
   it.each([
@@ -1490,6 +1608,20 @@ describe('the upgrade family (issue #2905)', () => {
     f.input.recent = true;
     expect(await f.ipc.invoke(f.event(), 'settingsSet', [{ checkForUpdates: false }])).toEqual({ ok: true, value: { ran: 'settings.set' } });
     expect(await f.ipc.invoke(f.event(), 'settingsSet', [{ checkForUpdates: 'no' }])).toEqual({ ok: false, kind: 'refused' });
+  });
+
+  it('takes the "Check my other servers" setting as a boolean only (issue #2727)', async () => {
+    const f = fixture();
+    f.input.recent = true;
+    expect(await f.ipc.invoke(f.event(), 'settingsSet', [{ checkOtherServers: false }])).toEqual({ ok: true, value: { ran: 'settings.set' } });
+    expect(await f.ipc.invoke(f.event(), 'settingsSet', [{ checkOtherServers: 'off' }])).toEqual({ ok: false, kind: 'refused' });
+  });
+
+  it('takes the "Notify me about my other servers" setting as a boolean only (issue #3037)', async () => {
+    const f = fixture();
+    f.input.recent = true;
+    expect(await f.ipc.invoke(f.event(), 'settingsSet', [{ notifyOtherServers: false }])).toEqual({ ok: true, value: { ran: 'settings.set' } });
+    expect(await f.ipc.invoke(f.event(), 'settingsSet', [{ notifyOtherServers: 1 }])).toEqual({ ok: false, kind: 'refused' });
   });
 });
 

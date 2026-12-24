@@ -47,6 +47,8 @@ export const inviteAcceptLines: Readonly<Record<Extract<InviteAccept, { ok: fals
   'operator-window-only': 'Opening this invite on another server signs you out of your operator sign-in here. Choose again to confirm.',
 };
 
+const keyringRestartHelp = 'Quit Conch, unlock your keyring, and reopen Conch.';
+
 export function storageLine(storage: StorageStatus, platform: string): string {
   switch (storage.kind) {
     case 'protected':
@@ -64,7 +66,7 @@ export function storageLine(storage: StorageStatus, platform: string): string {
         case 'insecure-backend':
           return 'The system’s secret store here protects nothing (it uses a built-in password), so sign-ins are kept only until the app closes. You will sign in again next time.';
         case 'no-keyring':
-          return 'No system keyring is unlocked, so sign-ins are kept only until the app closes and you will sign in again each time Conch starts. Unlock or set up your keyring, then Retry.';
+          return `No system keyring is unlocked, so this run can keep sign-ins only until the app closes. ${keyringRestartHelp}`;
         case 'unknown-backend':
           return 'The app cannot tell that this computer’s secret store is a safe one, so sign-ins are kept only until the app closes. You will sign in again next time.';
         case 'unsafe-root':
@@ -75,18 +77,19 @@ export function storageLine(storage: StorageStatus, platform: string): string {
 
 // The desktop sign-in form's "Keep me signed in on this computer" choice
 // (issue #2077): its label, the status beside it for each storage state, the
-// operator rule and the help link.
+// operator rule, the help link and the text for a keyring restart.
 export const keepText = {
   label: 'Keep me signed in on this computer',
   member: 'This choice applies to member sign-ins.',
-  operator: 'Operators can choose to stay signed in on the code step. An authenticator app is required.',
+  operator: 'Operators choose this on the code step, if the server asks for one.',
   operatorProtected: 'If the server allows it, Conch saves this sign-in in your computer’s protected storage.',
   operatorUnavailable: 'Protected storage is unavailable. This operator sign-in will last only in this window.',
   help: 'How staying signed in works',
   checking: 'Checking whether this computer can keep your sign-in…',
   retry: 'Check again',
   restart: 'Quit Conch',
-  restartHelp: 'Unlock your keyring, then open Conch again.',
+  restartWarning: 'If you sign in now, your sign-in won’t be kept after Conch closes.',
+  restartHelp: keyringRestartHelp,
 };
 
 // keepLine is the status beside the choice, and says what will happen, never
@@ -138,11 +141,17 @@ export const noticeLines: Readonly<Record<Exclude<ProfileNotice, 'legacy-not-end
   'not-kept': 'Conch couldn’t save this sign-in to protected storage. It lasts only until the app closes.',
   'could-not-verify':
     'Conch couldn’t restore your saved sign-in. If you’ve unlocked your keyring or reconnected to the server, choose Check again.',
-  'restart-for-keyring': 'Conch couldn’t restore your saved sign-in.',
+  'restart-for-keyring': `Conch couldn’t restore your saved sign-in. ${keyringRestartHelp}`,
   'account-mismatch':
     'That sign-in is for a different account than the one this saved server belongs to, so it was not kept. To use another account, add the server again as a new entry.',
-  'revocation-unconfirmed': 'Signed out on this computer. The server did not confirm that it ended that sign-in.',
-  'revocation-unsent': 'Signed out on this computer. The server could not be reached, so the app cannot prove the sign-in was ended there; it was forgotten here.',
+  // Shown after a sign-out, and when a saved sign-in was written over (issue
+  // #3033): the server was told but did not confirm, so it says how to check.
+  'revocation-unconfirmed':
+    'A sign-in was forgotten on this computer, but the server did not confirm that it ended, so it may still be active there. To make sure, sign in to this server with the same account, open Settings → Your sign-ins and choose End this sign-in if it is listed.',
+  // Also shown when a saved sign-in was written over or deleted without the
+  // server being told (issue #3002), so it says how to end it there.
+  'revocation-unsent':
+    'A sign-in was forgotten on this computer, but the server could not be told, so it may still be active there. To end it, sign in to this server with the same account, open Settings → Your sign-ins and choose End this sign-in.',
   'teardown-slow': 'Something that was using the old sign-in did not stop in time. It was left behind, and the new server was started without it.',
 };
 
@@ -262,6 +271,13 @@ export const settingsText = {
   launch: 'Open Conch when I log in',
   checkUpdates: 'Check for updates automatically',
   checkUpdatesNote: 'Asks GitHub for the list of Conch releases every few hours. Nothing about you or your servers is sent.',
+  checkServers: 'Check my other servers for new messages',
+  checkServersNote:
+    'Asks each server you are signed in to as a member, about once a minute while Conch is open, whether anything is unread or waits for your decision. Only those two answers reach the window; each server hears only from its own sign-in.',
+  // Issue #3037: the OS notification made from that check.
+  notifyServers: 'Notify me about my other servers',
+  notifyServersNote: 'A notification names the server and says only “New messages” or how many decisions wait. Clicking it switches to that server.',
+  notifyServersNeedsCheck: 'Needs “Check my other servers for new messages”.',
   failed: 'The desktop app could not change that.',
 } as const;
 
@@ -430,6 +446,7 @@ export const signInWords: Readonly<Record<ProfileSignIn, string>> = {
   'signed-out': 'Not signed in',
   unreachable: 'Server unreachable; sign-in waits for it',
   paused: 'Sign-in paused for this server version',
+  ended: 'Signed out',
 };
 
 export const rail = {
@@ -439,7 +456,38 @@ export const rail = {
   expand: 'Show server names',
   collapse: 'Hide server names',
   switching: 'Switching…',
+  // A server not in force that its badge poll could not reach (issue #2727):
+  // the sign-in is kept, and main asks again later.
+  unreachable: 'Can’t reach server',
+  newMessages: 'New messages',
+  inbox: 'Inbox',
 } as const;
+
+// The inbox across every saved server (issue #3037): each server's state in
+// words, never a colour alone (UX-22).
+export const inboxText = {
+  heading: 'Inbox',
+  hint: 'What waits on each of your servers. Choose one to switch to it.',
+  here: 'This server',
+  nothingNew: 'Nothing new',
+  signedOut: 'Signed out',
+  unreachable: 'Can’t reach server',
+  // A server not checked: the setting is off, its sign-in is not a member’s,
+  // or it has not answered yet.
+  notChecked: 'Not checked',
+  close: 'Close inbox',
+} as const;
+
+// The rail's count of approvals waiting for the person's decision on a
+// server not in force (issue #2727): the words, with the full number.
+export function decisionsWaiting(count: number): string {
+  return count === 1 ? '1 decision waiting' : `${String(count)} decisions waiting`;
+}
+
+// The count as drawn on the badge: at most two characters.
+export function decisionsBadge(count: number): string {
+  return count > 9 ? '9+' : String(count);
+}
 
 // The privacy line of the Manage servers panel.
 export const switchingPrivacy = 'Switching is private: neither server is told about the other.';

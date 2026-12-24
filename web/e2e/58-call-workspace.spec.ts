@@ -14,7 +14,7 @@ import { voicePresenceV2Schema, type VoicePresenceV2 } from '../src/schema/voice
 // inbound and kept) and are watched.
 type Person = Someone;
 
-const voice = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voice = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 const call = (page: Page) => page.getByRole('region', { name: 'Video call' });
 const shareView = (page: Page) => page.getByRole('region', { name: 'Shared screen' });
 const liveBadge = (scope: Page | Locator) => scope.getByRole('img', { name: 'sharing their screen', exact: true });
@@ -478,7 +478,7 @@ test.describe('the persistent call workspace', () => {
       for (const [width, height] of [[390, 844], [360, 740], [360, 640], [320, 640]] as const) {
         await c.page.setViewportSize({ width, height });
         const title = shareView(c.page).locator('.share-title');
-        await expect(title.locator('.share-declared-quality')).toBeVisible();
+        await expect(title.getByText(/Requested/)).toHaveCount(0);
         await expect(title.getByText('with sound', { exact: true })).toBeVisible();
         await checkShare(c.page, `${String(width)}×${String(height)} Voice`);
         await clickable(c.page);
@@ -1628,7 +1628,7 @@ test.describe('the persistent call workspace', () => {
       await expect(call(b.page)).toHaveCount(0, { timeout: 30_000 });
       await expect(shareView(b.page)).toHaveCount(0);
       await expect(voice(b.page)).toContainText('You were removed from voice');
-      await expect(voice(b.page)).not.toContainText('Connected in #voice-room');
+      await expect(voice(b.page)).not.toContainText('Connected · #voice-room');
 
       // 5c. Disabling the viewer's account also closes a compact stage.
       const dave = await vw.addMember('dave');
@@ -1678,7 +1678,7 @@ test.describe('the persistent call workspace', () => {
       await vw.disable(dave);
       const renewed = await Promise.all(renewing.map(async ({ p, logFrom, tokensBefore }) => {
         await expect.poll(() => p.watch.conchdTokens.length, { timeout: 30_000 }).toBeGreaterThan(tokensBefore);
-        await expect(voice(p.page)).toContainText('Connected in #voice-room', { timeout: 30_000 });
+        await expect(voice(p.page)).toContainText('Connected · #voice-room', { timeout: 30_000 });
         await p.watch.settled();
         const log = p.watch.browserLog.slice(logFrom).filter(({ text }) =>
           text.endsWith("' failed: Error during WebSocket handshake: Unexpected response code: 404"));

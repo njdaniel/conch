@@ -23,18 +23,20 @@ import { DmInbox } from './dm/DmInbox';
 import { DmOpened, useDm } from './dm/DmContext';
 import { DmRoute } from './dm/DmRoute';
 import { ServerVersion, TemporaryBanner, useServerHealth } from './ServerVersion';
-import { AddPerson, JoiningSettings, SettingsOpen, type JoiningRequest } from './joiningSettings';
+import { AddPerson, JoiningSettings, OpenApproval, SettingsOpen, type JoiningRequest, type OpenApprovalCard } from './joiningSettings';
 import { DrawerOver, LeaveDrawer, OverlayReport, setPageModal, usePageModal } from './pageModal';
 import { ShowConversation } from './NotificationCenter';
-import { MicTestShown, phoneViews, phoneVoiceLabel, ShowChat, useAppHeight, usePhone, VoicePhase, VoiceSheet, VoiceStrip, type PhoneView } from './phone';
+import { MicTestShown, phoneViews, phoneVoiceLabel, ShowChat, useAppHeight, usePhone, useRoomForBanner, VoicePhase, VoiceWatching, VoiceSheet, VoiceStrip, type PhoneView } from './phone';
 import { platform } from './platform';
 import { DesktopOS } from './platform/os';
 import type { ChannelV0 } from './schema/channel';
 import { StageHost } from './stage';
 import type { ChannelsState } from './state/channels';
 import { connectionLabel, type ConnectionState } from './state/connection';
+import { publishUnread } from './state/unread';
 import type { Phase } from './voice/connection';
 import { KeyboardShortcutsEntry } from './Settings';
+import { YourServers } from './YourServers';
 
 // At this width and wider the members panel is a column beside the
 // conversation; below it, a panel drawn over the page (issue #536). The same
@@ -138,7 +140,9 @@ export function Lobby({
   channelNotifications,
   onUnauthorized,
   onAddPerson,
+  onOpenApproval,
   account,
+  profilePicture,
   accountSecurity,
   appearance,
   signIns,
@@ -218,8 +222,13 @@ export function Lobby({
   // The console's Members section asks for the member-link panel (issue
   // #1020, "Add a person"): Settings closes, then the page opens it.
   readonly onAddPerson?: () => void;
+  // The console's Requests section opens an approval's card (issue #3256):
+  // Settings closes, then the page opens the channel with the card in view.
+  readonly onOpenApproval?: OpenApprovalCard;
   // The caller's standing and preferences, in Settings.
   readonly account?: ReactNode;
+  // The profile picture sits beside the name, above Account and security.
+  readonly profilePicture?: ReactNode;
   readonly accountSecurity?: ReactNode;
   readonly appearance?: ReactNode;
   // "Your sign-ins" (issue #496), in Settings. Ending this browser's own
@@ -266,6 +275,17 @@ export function Lobby({
 }) {
   const desktop = useContext(DesktopOS) !== null;
   const browser = platform.name === 'browser';
+  let totalUnread = 0;
+  for (const count of unread.values()) totalUnread += count;
+  // For the desktop app's inbox row of this server (issue #3037): whether
+  // anything is unread, not what.
+  const anyUnread = totalUnread > 0;
+  useEffect(() => {
+    publishUnread('channels', anyUnread);
+  }, [anyUnread]);
+  useEffect(() => () => {
+    publishUnread('channels', null);
+  }, []);
   // Refresh availability when the connection returns, including after a server rollback.
   const health = useServerHealth(connection === 'connected');
   const [desktopAppDismissed, setDesktopAppDismissed] = useState(
@@ -287,6 +307,7 @@ export function Lobby({
   // a time. All of them stay mounted, so a switch only changes what is shown:
   // the draft, the log's place and the call are untouched.
   const phone = usePhone();
+  const roomForBanner = useRoomForBanner();
   // Direct messages (ADR-017): a separate inbox beside Channels, and an open
   // conversation that takes the middle of the page. Neither touches the voice
   // strip, which is mounted below and does not read this.
@@ -306,6 +327,7 @@ export function Lobby({
   const wanted: PhoneView = chosen ?? 'chat';
   const view: PhoneView = wanted === 'chat' && !chatOpen ? 'channels' : wanted;
   const [voicePhase, setVoicePhase] = useState<Phase>('idle');
+  const [watchingShare, setWatchingShare] = useState(false);
   const live = voicePhase !== 'idle' && voicePhase !== 'stopped';
   const voiceLabel = nativeVoiceLabel ?? phoneVoiceLabel(voicePhase);
   const directVisible = directOpen !== null && (!phone || view === 'chat');
@@ -777,6 +799,11 @@ export function Lobby({
     closeSettings();
     onAddPerson?.();
   }
+  function openApproval(approval: number, channel: number) {
+    closeSettings();
+    showChat();
+    onOpenApproval?.(approval, channel);
+  }
   function closeMembers() {
     setPanelOpen(false);
     membersClosed.current = true;
@@ -817,9 +844,13 @@ export function Lobby({
   };
 
   const showCalls = privateCalls !== undefined && me > 0 && visit === undefined;
-  const showDesktopAppBanner = browser && !phone && !live && !desktopAppDismissed && !androidApp.android;
-  // Like the desktop app's, gone while in voice: the strip and a call's
-  // controls keep the phone's room (issue #2889).
+  // Not tied to voice: a banner that came and went with joining and leaving
+  // moved the page by its height each time (issue #3127). It gives way only
+  // to a watched share, whose stage needs the rows (and the window's height,
+  // under roomForBanner).
+  const showDesktopAppBanner = browser && !phone && roomForBanner && !watchingShare && !desktopAppDismissed && !androidApp.android;
+  // Gone while in voice on a phone: the strip and a call's controls keep the
+  // phone's room (issue #2889).
   const showAndroidAppBanner = androidApp.show && !live;
   const hasBand = band !== undefined || showCalls || showDesktopAppBanner || showAndroidAppBanner;
   const lobby = (
@@ -828,6 +859,7 @@ export function Lobby({
     <OverlayReport.Provider value={reportOverlay}>
     <DmOpened.Provider value={openDirect}>
     <AddPerson.Provider value={onAddPerson === undefined ? null : addPerson}>
+    <OpenApproval.Provider value={onOpenApproval === undefined ? null : openApproval}>
       <div ref={lobbyEl} inert={callConfirmation || shortcutsOpen} className={`${phone ? `lobby phone view-${view}${live ? ' in-voice' : ''}` : 'lobby'}${hasBand ? ' has-band' : ''}`}>
         {/* While Settings is open the rest of the page is inert: the panel is
             modal, and focus cannot wander behind its backdrop. */}
@@ -1007,6 +1039,8 @@ export function Lobby({
                 <DmRoute
                   conversationId={directOpen}
                   onClose={closeDirect}
+                  viewerName={name}
+                  viewerAvatar={avatar}
                   viewing={!modalNow && overlays === 0 && (!phone || view === 'chat')}
                 />
               )}
@@ -1046,6 +1080,7 @@ export function Lobby({
             inside it, the Voice section (or a call's), which has its name. */}
         <div ref={dock} className="dock" data-shortcut-region="inside" inert={settingsOpen || asking || membersOver}>
           <VoicePhase.Provider value={setVoicePhase}>
+           <VoiceWatching.Provider value={setWatchingShare}>
             <MicTestShown.Provider value={!phone || view === 'voice'}>
               <VoiceStrip.Provider value={phone && view !== 'voice' ? openVoice : null}>
                 <StageHost.Provider value={stage}>
@@ -1055,6 +1090,7 @@ export function Lobby({
                 </StageHost.Provider>
               </VoiceStrip.Provider>
             </MicTestShown.Provider>
+           </VoiceWatching.Provider>
           </VoicePhase.Provider>
         </div>
         {phone ? (
@@ -1112,6 +1148,7 @@ export function Lobby({
                 <span className="hint">{origin}</span>
               </span>
             </p>
+            {profilePicture}
             {account}
             {accountSecurity == null && signIns === undefined ? null : (
               <section aria-labelledby="account-security-heading" className="account-security">
@@ -1124,6 +1161,7 @@ export function Lobby({
             )}
           </section>
           {appearance}
+          {browser && !desktop ? <YourServers self={origin} unread={totalUnread} /> : null}
           {admin === undefined || admin === null ? null : (
             <section aria-label="Administration" className="drawer-section">
               {admin}
@@ -1216,6 +1254,7 @@ export function Lobby({
           onClose={() => { setShortcutsOpen(false); }}
         />
       ) : null}
+    </OpenApproval.Provider>
     </AddPerson.Provider>
     </DmOpened.Provider>
     </OverlayReport.Provider>

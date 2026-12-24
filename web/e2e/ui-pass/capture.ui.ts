@@ -49,7 +49,7 @@ interface Failure {
   readonly error: string;
 }
 
-const voice = (page: Page): Locator => page.getByRole('region', { name: 'Voice' });
+const voice = (page: Page): Locator => page.getByRole('region', { name: 'Voice', exact: true });
 const tile = (page: Page, name: string): Locator => page.locator('.call-share').filter({ hasText: `${name} · LIVE` });
 const inbox = (page: Page): Locator => page.getByRole('navigation', { name: 'Direct messages' });
 const messageButton = (page: Page, peer: string): Locator => page.getByRole('region', { name: 'Members list', exact: true })
@@ -534,7 +534,7 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
             await account(page).getByRole('button', { name: 'Recovery codes', exact: true }).click();
           }
           const panel = account(page).getByRole('region', { name: region, exact: true });
-          if (state === 'recovery-codes') await expect(panel.getByText(/\d+ recovery codes remaining\./)).toBeVisible();
+          if (state === 'recovery-codes') await expect(panel.getByText(/\d+ recovery codes? remaining\.|You have no recovery codes\./)).toBeVisible();
           await frameSettings(panel);
         }, members);
       }

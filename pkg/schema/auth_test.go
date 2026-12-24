@@ -43,6 +43,9 @@ func TestAuthGoldenFixtures(t *testing.T) {
 		{"auth-state-v1-operator-kept.json", func() any { return new(AuthStateV1) }},
 		{"totp-enrollment-v1.json", func() any { return new(TOTPEnrollmentV1) }},
 		{"confirm-totp-request-v1.json", func() any { return new(ConfirmTOTPRequestV1) }},
+		{"confirm-totp-request-v1-password.json", func() any { return new(ConfirmTOTPRequestV1) }},
+		{"remove-totp-request-v1.json", func() any { return new(RemoveTOTPRequestV1) }},
+		{"remove-totp-response-v1.json", func() any { return new(RemoveTOTPResponseV1) }},
 		{"redeem-setup-token-request-v1.json", func() any { return new(RedeemSetupTokenRequestV1) }},
 		{"redeem-setup-token-response-v1.json", func() any { return new(RedeemSetupTokenResponseV1) }},
 		{"error-auth-failed.json", func() any { return new(Error) }},
@@ -266,6 +269,11 @@ func TestAuthRequestsValidate(t *testing.T) {
 		{"reauth, bad code", ReauthRequestV1{Password: goodPass, Code: "1"}, "digits"},
 		{"confirm totp", ConfirmTOTPRequestV1{Code: "123456"}, ""},
 		{"confirm totp, bad", ConfirmTOTPRequestV1{Code: ""}, "digits"},
+		{"confirm totp, with the password", ConfirmTOTPRequestV1{Code: "123456", Password: "the operator's long and private passphrase"}, ""},
+		{"confirm totp, password too long", ConfirmTOTPRequestV1{Code: "123456", Password: strings.Repeat("p", 5000)}, "password"},
+		{"remove totp", RemoveTOTPRequestV1{Password: goodPass, Code: "123456"}, ""},
+		{"remove totp, no password", RemoveTOTPRequestV1{Code: "123456"}, "password is required"},
+		{"remove totp, no code", RemoveTOTPRequestV1{Password: goodPass}, "digits"},
 		{"redeem setup", RedeemSetupTokenRequestV1{Token: SetupTokenPrefix + strings.Repeat("A", 43)}, ""},
 		{"redeem setup with a challenge", RedeemSetupTokenRequestV1{Token: chal}, "setup token"},
 	}
@@ -448,7 +456,7 @@ func TestAuthShapesCarryNoSecret(t *testing.T) {
 		case TOTPLoginRequestV1:
 			assertNoSecretKeys(t, v, "challenge", "code")
 		case ConfirmTOTPRequestV1:
-			assertNoSecretKeys(t, v, "code")
+			assertNoSecretKeys(t, v, "code", "password")
 		default:
 			assertNoSecretKeys(t, v)
 		}
@@ -458,6 +466,8 @@ func TestAuthShapesCarryNoSecret(t *testing.T) {
 	assertNoSecretKeys(t, TOTPEnrollmentV1{}, "secret")
 	assertNoSecretKeys(t, RedeemSetupTokenResponseV1{}, "token")
 	assertNoSecretKeys(t, PasswordUpdatedResponseV1{}, "token")
+	assertNoSecretKeys(t, RemoveTOTPResponseV1{})
+	assertNoSecretKeys(t, RemoveTOTPRequestV1{}, "password", "code")
 	// Request bodies that present a password, a code or a token.
 	assertNoSecretKeys(t, LoginRequestV1{}, "password")
 	assertNoSecretKeys(t, SetPasswordRequestV1{}, "password")

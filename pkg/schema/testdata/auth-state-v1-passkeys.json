@@ -1,0 +1,12 @@
+{
+  "scope": "full",
+  "password_set": true,
+  "totp_enrolled": true,
+  "setup_complete": true,
+  "expires_at": "2026-12-19T00:00:00.000Z",
+  "idle_expires_at": "2026-12-18T13:00:00.000Z",
+  "passkeys": 2,
+  "factors": [
+    "passkey"
+  ]
+}

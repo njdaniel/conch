@@ -5,6 +5,7 @@ import { NotificationSettings } from '../../NotificationSettings';
 import { credentials } from './credentials';
 import { DesktopShell } from './Shell';
 import { SWAP_GUARD_MS } from './ui/InviteLink';
+import { KeepSignIn } from './ui/KeepSignIn';
 import { setPageModal } from '../../pageModal';
 import { serverOrigin, setServerOrigin } from './state';
 
@@ -182,6 +183,27 @@ describe('storage status', () => {
 describe('with a server active', () => {
   const active = view({ profiles: [profile(ID_A, 'chat.example.org', 'ada', true)], active: ID_A });
 
+  it('warns in the sign-in form and offers to quit when the saved sign-in needs a keyring restart', async () => {
+    const keyringQuit = vi.fn(() => Promise.resolve());
+    const skipped = { ...active, storage: { kind: 'session-only', reason: 'no-keyring' }, keep: false, notice: 'restart-for-keyring' } satisfies ProfilesView;
+    install({ profiles: () => Promise.resolve(skipped), keyringQuit });
+    render(<DesktopShell><form aria-label="Sign in"><KeepSignIn /></form></DesktopShell>);
+
+    const bar = await screen.findByRole('banner', { name: 'Server' });
+    expect(bar.textContent).toContain('Conch couldn’t restore your saved sign-in. Quit Conch, unlock your keyring, and reopen Conch.');
+    const form = within(screen.getByRole('form', { name: 'Sign in' }));
+    const restart = await form.findByRole('button', { name: 'Quit Conch' });
+    expect(form.getByRole<HTMLInputElement>('checkbox', { name: 'Keep me signed in on this computer' }).checked).toBe(false);
+    const status = form.getByRole('status', { name: 'Staying signed in' });
+    expect(status.textContent).toContain('If you sign in now, your sign-in won’t be kept after Conch closes.');
+    expect(status.textContent).not.toContain('you’ll be asked to sign in next time');
+    expect(form.getByText('Quit Conch, unlock your keyring, and reopen Conch.')).toBeTruthy();
+    expect(form.queryByRole('button', { name: 'Check again' })).toBeNull();
+    expect(keyringQuit).not.toHaveBeenCalled();
+    fireEvent.click(restart);
+    expect(keyringQuit).toHaveBeenCalledOnce();
+  });
+
   it('shows a persistence failure when the tray brings the window back into focus', async () => {
     let current = active;
     install({ profiles: () => Promise.resolve(current) });
@@ -225,6 +247,23 @@ describe('with a server active', () => {
     await waitFor(() => {
       expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Server address' }));
     });
+  });
+
+  // Issue #3037: the rail's Inbox opens one view across every saved server,
+  // built from the same profiles view (no other call to main).
+  it('opens and closes the inbox from the rail', async () => {
+    const two = view({ profiles: [profile(ID_A, 'chat.example.org', 'ada', true), { ...profile(ID_B, 'b.example', 'grace', false), badges: { unread: false, decisions: 1 } }], active: ID_A });
+    install({ profiles: () => Promise.resolve(two) });
+    render(<DesktopShell>{child}</DesktopShell>);
+    const rail = await screen.findByRole('navigation', { name: 'Servers' });
+    const button = within(rail).getByRole('button', { name: 'Inbox' });
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(button);
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+    const inbox = screen.getByRole('region', { name: 'Inbox' });
+    expect(within(inbox).getByRole('button', { name: 'b.example — grace: 1 decision waiting' })).toBeTruthy();
+    fireEvent.click(within(inbox).getByRole('button', { name: 'Close inbox' }));
+    expect(screen.queryByRole('region', { name: 'Inbox' })).toBeNull();
   });
 
   it('shows the operator sign-in explanation once, including when Servers is open', async () => {
@@ -314,7 +353,7 @@ describe('with a server active', () => {
   it('says when the server could not confirm a sign-out', async () => {
     install({ profiles: () => Promise.resolve(view({ ...active, notice: 'revocation-unsent' })) });
     render(<DesktopShell>{child}</DesktopShell>);
-    expect((await screen.findByRole('banner', { name: 'Server' })).textContent).toMatch(/cannot prove the sign-in was ended there/);
+    expect((await screen.findByRole('banner', { name: 'Server' })).textContent).toMatch(/may still be active there\. To end it, .*Settings → Your sign-ins and choose End this sign-in/);
   });
 
   it('names the server and tells users how to end a saved sign-in', async () => {
@@ -335,7 +374,7 @@ async function integrationList(): Promise<HTMLElement> {
 
 describe('the desktop app settings (issue #1587)', () => {
   const active = view({ profiles: [profile(ID_A, 'chat.example.org', 'ada', true)], active: ID_A });
-  const settings = (over: Partial<DesktopSettingsView> = {}): DesktopSettingsView => ({ closeToTray: false, launchAtLogin: false, trayWorking: false, trayDetected: false, trayConfirmed: false, launchAvailable: true, serverRailExpanded: false, checkForUpdates: true, ...over });
+  const settings = (over: Partial<DesktopSettingsView> = {}): DesktopSettingsView => ({ closeToTray: false, launchAtLogin: false, trayWorking: false, trayDetected: false, trayConfirmed: false, launchAvailable: true, serverRailExpanded: false, checkForUpdates: true, checkOtherServers: true, notifyOtherServers: true, ...over });
 
   function installSettings(first: DesktopSettingsView, settingsSet: DesktopSettingsBridge['settingsSet'], platform = 'linux'): void {
     install({ profiles: () => Promise.resolve({ ...active, platform }) });
@@ -373,6 +412,47 @@ describe('the desktop app settings (issue #1587)', () => {
     await waitFor(() => {
       expect(screen.getByRole('checkbox', { name: 'Check for updates automatically' })).toHaveProperty('checked', false);
     });
+  });
+
+  // Issue #2727: the rail's badge poll is on by default and the person can turn it off.
+  it('turns "Check my other servers for new messages" off through main', async () => {
+    const settingsSet = vi.fn((): Promise<SettingsResult> => Promise.resolve({ ok: true, view: settings({ checkOtherServers: false }) }));
+    installSettings(settings(), settingsSet);
+    await open();
+    const box = screen.getByRole('checkbox', { name: 'Check my other servers for new messages' });
+    expect(box).toHaveProperty('checked', true);
+    fireEvent.click(box);
+    await waitFor(() => {
+      expect(settingsSet).toHaveBeenCalledWith({ checkOtherServers: false });
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('checkbox', { name: 'Check my other servers for new messages' })).toHaveProperty('checked', false);
+    });
+  });
+
+  // Issue #3037: notices about the other servers, on by default, need the check.
+  it('turns "Notify me about my other servers" off through main, and disables it without the check', async () => {
+    const settingsSet = vi.fn((): Promise<SettingsResult> => Promise.resolve({ ok: true, view: settings({ notifyOtherServers: false }) }));
+    installSettings(settings(), settingsSet);
+    await open();
+    const box = screen.getByRole('checkbox', { name: 'Notify me about my other servers' });
+    expect(box).toHaveProperty('checked', true);
+    expect(box).toHaveProperty('disabled', false);
+    fireEvent.click(box);
+    await waitFor(() => {
+      expect(settingsSet).toHaveBeenCalledWith({ notifyOtherServers: false });
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('checkbox', { name: 'Notify me about my other servers' })).toHaveProperty('checked', false);
+    });
+  });
+
+  it('disables "Notify me about my other servers" while the check is off, and says why', async () => {
+    installSettings(settings({ checkOtherServers: false }), vi.fn());
+    await open();
+    const box = screen.getByRole('checkbox', { name: 'Notify me about my other servers' });
+    expect(box).toHaveProperty('disabled', true);
+    expect(document.getElementById(box.getAttribute('aria-describedby') ?? '')?.textContent).toContain('Needs “Check my other servers for new messages”.');
   });
 
   it('lets the tray choice be made once a tray works', async () => {

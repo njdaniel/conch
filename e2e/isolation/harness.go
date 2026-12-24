@@ -302,11 +302,21 @@ func (h *harness) build() error {
 // or one whose operators may sign in with a password alone
 // (CONCHD_OPERATOR_TOTP=optional, ADR-012): the approval chain and every
 // isolation row must hold there unchanged. recordBuild says which ran.
+//
+// With neither set, the run pins CONCHD_OPERATOR_TOTP=required: conchd's own
+// default is optional since issue #3093, and the default run checks the
+// strict operator rules (bounded sessions, codes, step-up), as
+// passwordOnlyAllowed assumes.
 func cleanEnv() []string {
 	var env []string
+	if !temporaryMode() && os.Getenv("CONCHD_OPERATOR_TOTP") == "" {
+		env = append(env, "CONCHD_OPERATOR_TOTP=required")
+	}
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, "CONCHD_MODE=") || strings.HasPrefix(kv, "CONCHD_OPERATOR_TOTP=") {
-			env = append(env, kv)
+			if kv != "CONCHD_OPERATOR_TOTP=" {
+				env = append(env, kv)
+			}
 			continue
 		}
 		if strings.HasPrefix(kv, "CONCH_") || strings.HasPrefix(kv, "CONCHD_") ||

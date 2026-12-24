@@ -221,8 +221,12 @@ func (s *Store) BanChannelMember(ctx context.Context, actor string, channelID, p
 			}
 			res.Changed = true
 		}
-		res.Cleaned, err = cleanMembershipTx(ctx, tx, actor, channelID, principalID, now)
-		return err
+		if res.Cleaned, err = cleanMembershipTx(ctx, tx, actor, channelID, principalID, now); err != nil {
+			return err
+		}
+		// A banned sponsor is no member there: its agents' grants there are
+		// suspended in this transaction (issue #3150).
+		return reconcileSponsorCeilingTx(ctx, tx, actor, principalID, now)
 	})
 	if err != nil {
 		return BanResult{}, err

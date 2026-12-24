@@ -1,0 +1,151 @@
+{
+  "product": "fluxer",
+  "started_utc": "2026-12-17T04:37:33.001Z",
+  "sign_in_ms": 5319,
+  "store_after_sign_in": {
+    "store_metadata": 8,
+    "accounts": 0,
+    "known_instances": 1,
+    "scoped_storage": 3
+  },
+  "baseline_relaunch": {
+    "signedIn": true,
+    "url": "fluxer-app://app/channels/@me",
+    "ms": 36
+  },
+  "b10": [
+    {
+      "scenario": "locked-at-start",
+      "store_before": {
+        "store_metadata": 10,
+        "accounts": 1,
+        "known_instances": 1,
+        "scoped_storage": 38
+      },
+      "during": {
+        "signedIn": true,
+        "url": "fluxer-app://app/channels/@me",
+        "ms": 36
+      },
+      "text_during": "Skip to messages\nSkip to message composer\n\nYou can get the Fluxer app for iPhone, iPad and Android on the App Store and Google Play.\n\nApp Store\nGoogle Play\nQuick switcher\nCTRL\nK\nFriends\nPersonal notes\nDirect messages\nOnline\nAll\nPending\nAdd friend\nThis friends list needs more power\n\nWhere we're going",
+      "store_after_quit": {
+        "store_metadata": 10,
+        "accounts": 1,
+        "known_instances": 1,
+        "scoped_storage": 40
+      },
+      "relaunch": {
+        "signedIn": true,
+        "url": "fluxer-app://app/channels/@me",
+        "ms": 37
+      },
+      "store_after_relaunch": {
+        "store_metadata": 10,
+        "accounts": 1,
+        "known_instances": 1,
+        "scoped_storage": 40
+      },
+      "pass": false
+    },
+    {
+      "scenario": "absent-at-start",
+      "store_before": {
+        "store_metadata": 10,
+        "accounts": 1,
+        "known_instances": 1,
+        "scoped_storage": 40
+      },
+      "during": {
+        "signedIn": true,
+        "url": "fluxer-app://app/channels/@me",
+        "ms": 35
+      },
+      "text_during": "Skip to messages\nSkip to message composer\n\nYou can get the Fluxer app for iPhone, iPad and Android on the App Store and Google Play.\n\nApp Store\nGoogle Play\nQuick switcher\nCTRL\nK\nFriends\nPersonal notes\nDirect messages\nOnline\nAll\nPending\nAdd friend\nThis friends list needs more power\n\nWhere we're going",
+      "store_after_quit": {
+        "store_metadata": 10,
+        "accounts": 1,
+        "known_instances": 1,
+        "scoped_storage": 40
+      },
+      "relaunch": {
+        "signedIn": true,
+        "url": "fluxer-app://app/channels/@me",
+        "ms": 45
+      },
+      "store_after_relaunch": {
+        "store_metadata": 10,
+        "accounts": 1,
+        "known_instances": 1,
+        "scoped_storage": 40
+      },
+      "pass": true
+    },
+    {
+      "scenario": "locked-mid-session",
+      "store_before": {
+        "store_metadata": 10,
+        "accounts": 1,
+        "known_instances": 1,
+        "scoped_storage": 40
+      },
+      "during": {
+        "signedIn": true,
+        "url": "fluxer-app://app/channels/@me",
+        "ms": 28
+      },
+      "text_during": "Skip to messages\nSkip to message composer\n\nYou can get the Fluxer app for iPhone, iPad and Android on the App Store and Google Play.\n\nApp Store\nGoogle Play\nQuick switcher\nCTRL\nK\nFriends\nPersonal notes\nDirect messages\nOnline\nAll\nPending\nAdd friend\nThis friends list needs more power\n\nWhere we're going",
+      "store_after_quit": {
+        "store_metadata": 10,
+        "accounts": 1,
+        "known_instances": 1,
+        "scoped_storage": 40
+      },
+      "relaunch": {
+        "signedIn": true,
+        "url": "fluxer-app://app/channels/@me",
+        "ms": 32
+      },
+      "store_after_relaunch": {
+        "store_metadata": 10,
+        "accounts": 1,
+        "known_instances": 1,
+        "scoped_storage": 40
+      },
+      "pass": true
+    },
+    {
+      "scenario": "restarted-mid-session",
+      "store_before": {
+        "store_metadata": 10,
+        "accounts": 1,
+        "known_instances": 1,
+        "scoped_storage": 40
+      },
+      "during": {
+        "signedIn": true,
+        "url": "fluxer-app://app/channels/@me",
+        "ms": 28
+      },
+      "text_during": "Skip to messages\nSkip to message composer\n\nYou can get the Fluxer app for iPhone, iPad and Android on the App Store and Google Play.\n\nApp Store\nGoogle Play\nQuick switcher\nCTRL\nK\nFriends\nPersonal notes\nDirect messages\nOnline\nAll\nPending\nAdd friend\nThis friends list needs more power\n\nWhere we're going",
+      "store_after_quit": {
+        "store_metadata": 10,
+        "accounts": 1,
+        "known_instances": 1,
+        "scoped_storage": 40
+      },
+      "relaunch": {
+        "signedIn": true,
+        "url": "fluxer-app://app/channels/@me",
+        "ms": 37
+      },
+      "store_after_relaunch": {
+        "store_metadata": 10,
+        "accounts": 1,
+        "known_instances": 1,
+        "scoped_storage": 40
+      },
+      "pass": true
+    }
+  ],
+  "finished_utc": "2026-12-17T04:39:00.889Z"
+}

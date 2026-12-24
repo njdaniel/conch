@@ -35,7 +35,7 @@ import type { Locator, Page } from '@playwright/test';
 import { notSendingText, sendingText, closeAll, channelButton, chooseMicrophone, expect, rememberPushToTalk, signIn, test } from './fixtures';
 import { dockerAvailable, startVoiceWorld, watchPage, type VoiceWorld } from './voice-world';
 
-const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 
 const missingNote = 'Your microphone was disconnected. Choose a microphone in Voice options.';
 
@@ -170,7 +170,7 @@ test.describe('choosing the microphone', () => {
   async function join(page: Page): Promise<Locator> {
     const voice = voiceRegion(page);
     await voice.getByRole('button', { name: 'Join voice' }).click();
-    await expect(voice).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+    await expect(voice).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
     // These tests hold the talk key; the open microphone is the default (issue #1244).
     await chooseMicrophone(voice, 'push to talk');
     await voice.getByRole('button', { name: 'Voice options' }).click();
@@ -184,7 +184,7 @@ test.describe('choosing the microphone', () => {
   async function joinAgain(page: Page): Promise<void> {
     const voice = voiceRegion(page);
     await voice.getByRole('button', { name: 'Join voice' }).click();
-    await expect(voice).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+    await expect(voice).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
     await chooseMicrophone(voice, 'push to talk');
     const options = voice.getByRole('button', { name: 'Voice options' });
     if ((await options.getAttribute('aria-expanded')) !== 'true') await options.click();
@@ -231,7 +231,7 @@ test.describe('choosing the microphone', () => {
       // Choose Fake Audio Input 1: in use within 2 s, still in voice, and heard.
       await list.selectOption({ label: 'Fake Audio Input 1' });
       await expect(voice).toContainText('In use: Fake Audio Input 1', { timeout: 2_000 });
-      await expect(voice).toContainText(/Connected in #voice-room/);
+      await expect(voice).toContainText(/Connected · #voice-room/);
       await expect(voice.getByText('This page is using your microphone.')).toBeVisible();
       await expect.poll(async () => (await vw.audit()).some((e) => e.actor === actor && e.action === 'voice_joined'), { timeout: 15_000 }).toBe(true);
       const quiet = await delta(b.page, 2000);
@@ -331,7 +331,7 @@ test.describe('choosing the microphone', () => {
       // microphone still in use, and the capture says them off.
       await box.uncheck();
       await expect(voice).toContainText('Off: your microphone is sent as it is.', { timeout: 5_000 });
-      await expect(voice).toContainText(/Connected in #voice-room/);
+      await expect(voice).toContainText(/Connected · #voice-room/);
       await expect(voice.getByText('This page is using your microphone.')).toBeVisible();
       const requests = await asked(a.page);
       expect(requests).toHaveLength(first + 1);

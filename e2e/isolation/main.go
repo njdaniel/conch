@@ -321,6 +321,15 @@ func run(h *harness) (summary, error) {
 	total += n
 	h.say("ok   matrix: %d rows as each of two B members (one invited, one made by the operator) and %d as B's agent, %d requests; every refusal as stated and the same as for a thing that never existed, every success B's own, and no body or header with anything of A",
 		len(matrixRows()), len(agentRows()), total)
+
+	// Member profiles (issue #3159, design 03 §11 B6): the owner chooses
+	// each profile through the real PUT, the acts it decides follow its
+	// member cells, and the matrix runs again under it.
+	fn, err := w.profilePhase()
+	if err != nil {
+		return sum, fmt.Errorf("member profiles: %w", err)
+	}
+	h.say("ok   member profiles: %d rows; Private, Community and Workplace each chosen through PUT /v1/permissions and answered as the stored label with its member cells and channel cap; a member's link and public and private channel followed each profile's cells, every refusal naming its permission; the matrix's core and person-stream rows (%d) ran as a B member under each, reaching nothing of A's; the member column then edited back to the defaults, which made the label custom", fn, len(profileMatrixRows()))
 	if err := w.checkDMOperator(); err != nil {
 		return sum, fmt.Errorf("DM isolation for the operator: %w", err)
 	}
@@ -423,6 +432,12 @@ func run(h *harness) (summary, error) {
 		return sum, fmt.Errorf("the AI administrator: %w", err)
 	}
 	h.say("ok   AI administrator: B's agent granted every agent-grantable permission was refused on each of %d administrative routes it called directly, exactly as B's ungranted agent was; through the admin door %d of its catalog's reads answered", dn, dr)
+	if err := w.ceilingPhase(); err != nil {
+		return sum, fmt.Errorf("the agent grant ceiling: %w", err)
+	}
+	if err := w.memberGrantPhase(); err != nil {
+		return sum, fmt.Errorf("the member-like agent grants: %w", err)
+	}
 	for _, setting := range []string{"on", "off"} {
 		if err := h.keepSignInRows(setting); err != nil {
 			return sum, fmt.Errorf("the keep sign-in rows with the switch %s: %w", setting, err)

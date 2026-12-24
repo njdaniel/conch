@@ -51,6 +51,12 @@ type mcpPostMessageInput struct {
 	// Attachments are images the message carries (issue #1798). The server
 	// uploads them and posts one message that attaches them, or does neither.
 	Attachments []mcpAttachmentInput `json:"attachments,omitempty" jsonschema:"optional images to post with the message, at most 4. Needs the manifest capability files.upload and the channel permission attach in this channel, besides what the post itself needs; without them the call is refused. Only image/png, image/jpeg and image/webp, each checked against its first bytes. The decoded sizes of all the items together may be at most the server's upload limit (10 MiB unless the operator changed it). All or nothing: if any item is refused, nothing is uploaded and nothing is posted. Cannot be combined with payload. Each file counts against the agent's upload budget (20 an hour unless the operator changed it)"`
+	// InReplyTo and BotRevision pin a server bot's reply to its trigger
+	// (issue #2924, docs/design/server-chatbots.md §2.2(5)); they are
+	// schema.PostMessageRequestV2's fields of the same names, as on the REST
+	// post.
+	InReplyTo   int64 `json:"in_reply_to,omitempty" jsonschema:"server bots only (an agent with a bot profile): the id of the message this post answers, its trigger. Give it together with bot_revision or not at all; other agents leave both out"`
+	BotRevision int64 `json:"bot_revision,omitempty" jsonschema:"server bots only: the bot profile revision the bot's configuration was checked against, from GET /v1/bots/me. Give it together with in_reply_to or not at all"`
 }
 
 type mcpReadChannelInput struct {
@@ -376,9 +382,27 @@ func (s *Server) postMessageMCP(ctx context.Context, scope *agentScope, in mcpPo
 			return schema.PostMessageResponseV2{}, &schema.Error{Code: "invalid_audience", Message: "a whisper needs at least one recipient other than the author"}
 		}
 	}
-	req := schema.PostMessageRequestV2{AuthorID: authorID, Body: in.Body, Payload: schemaPayload, Audience: audience, ThreadRootID: in.ThreadRootID}
+	req := schema.PostMessageRequestV2{
+		AuthorID: authorID, Body: in.Body, Payload: schemaPayload, Audience: audience, ThreadRootID: in.ThreadRootID,
+		InReplyTo: in.InReplyTo, BotRevision: in.BotRevision,
+	}
 	if err := req.Validate(); err != nil {
 		return schema.PostMessageResponseV2{}, &schema.Error{Code: "invalid_request", Message: err.Error()}
+	}
+	// A profiled bot's post is bound to its trigger, as over REST
+	// (postBotReply, issue #2926); only a bot's names one.
+	if scope.bot {
+		if len(in.Attachments) > 0 {
+			return schema.PostMessageResponseV2{}, &schema.Error{Code: "invalid_request", Message: "a server bot's reply is text: it carries no attachments"}
+		}
+		message, cerr := s.postBotReply(ctx, botPost{botID: authorID, subject: scope.subject, channel: in.Channel, req: req})
+		if cerr != nil {
+			return schema.PostMessageResponseV2{}, cerr.schemaError()
+		}
+		return schema.PostMessageResponseV2{Message: message}, nil
+	}
+	if req.InReplyTo != 0 || req.BotRevision != 0 {
+		return schema.PostMessageResponseV2{}, errBotUnbound.err
 	}
 	scope.hasInlineUploads = len(in.Attachments) > 0
 	if in.ThreadRootID > 0 {
@@ -424,6 +448,9 @@ func (s *Server) postMessageMCP(ctx context.Context, scope *agentScope, in mcpPo
 	}
 	if errors.Is(err, errAnnouncementRefused) {
 		return schema.PostMessageResponseV2{}, errChannelAnnouncementOnly
+	}
+	if errors.Is(err, errAgentActRefused) {
+		return schema.PostMessageResponseV2{}, errForbidden
 	}
 	if errors.Is(err, errArchivedRefused) {
 		return schema.PostMessageResponseV2{}, errChannelArchived
@@ -550,6 +577,9 @@ func (s *Server) requestApprovalMCP(ctx context.Context, scope *agentScope, in m
 	if errors.Is(err, errAnnouncementRefused) {
 		return schema.RequestApprovalOutput{}, errChannelAnnouncementOnly
 	}
+	if errors.Is(err, errAgentActRefused) {
+		return schema.RequestApprovalOutput{}, errForbidden
+	}
 	if err != nil {
 		slog.ErrorContext(ctx, "mcp: create approval failed", "error", err)
 		return schema.RequestApprovalOutput{}, &schema.Error{Code: "internal_error", Message: "internal server error"}
@@ -624,13 +654,26 @@ func (s *Server) pollDecision(ctx, waitCtx context.Context, scope *agentScope, a
 		if s.awaitPolled != nil {
 			s.awaitPolled()
 		}
-		select {
-		case <-waitCtx.Done():
-			if ctx.Err() != nil {
-				return schema.AwaitDecisionOutput{}, &schema.Error{Code: "request_cancelled", Message: "tool call cancelled"}
+		// Between polls the request holds no admission slot when a cell
+		// host admitted it (park; design 10-p2-cells.md §10.3.3). With no
+		// host, park waits directly, exactly as before.
+		timedOut := false
+		err := park(ctx, func(context.Context) error {
+			select {
+			case <-waitCtx.Done():
+				timedOut = true
+			case <-ticker.C:
 			}
+			return nil
+		})
+		if ctx.Err() != nil {
+			return schema.AwaitDecisionOutput{}, &schema.Error{Code: "request_cancelled", Message: "tool call cancelled"}
+		}
+		// Timed out, or refused a slot on the way back: either way the
+		// answer is the last state this call actually read, never one made
+		// up. The agent polls again, as after any timeout.
+		if timedOut || err != nil {
 			return schema.AwaitDecisionOutput{State: checked.State, EffectiveTimeoutMS: effectiveMS}, nil
-		case <-ticker.C:
 		}
 	}
 }
@@ -839,7 +882,7 @@ func (s *Server) addSessionTools(server *mcp.Server, identity mcpIdentity) {
 			}
 			return mcpText("ended session %d", in.SessionID), nil, nil
 		})
-	addAgentTool(s, server, identity, &mcp.Tool{Name: "start_run", Description: "Start a run: one piece of work in a channel, on one of the agent's own sessions, optionally answering one message there (message_id), with a one-line task and optionally a link (an https URL) to where the work can be followed. The people who can see that message, or the whole channel if there is none, see the run. Returns a conch.run.v1 document, in state queued."},
+	addAgentTool(s, server, identity, &mcp.Tool{Name: "start_run", Description: "Start a run: one piece of work in a channel, on one of the agent's own sessions, optionally answering one message there (message_id), with a one-line task and optionally a link (an https URL) to where the work can be followed. The people who can see that message, or the whole channel if there is none, see the run. A server bot (an agent with a bot profile) also gives bot_revision, its profile revision from GET /v1/bots/me, with message_id set to its trigger; other agents leave bot_revision out. Returns a conch.run.v1 document, in state queued."},
 		func(ctx context.Context, scope *agentScope, in mcpStartRunInput) (*mcp.CallToolResult, any, error) {
 			call, serr := scope.sessionCall(ctx)
 			if serr != nil {
@@ -930,11 +973,11 @@ func (s *Server) addSessionTools(server *mcp.Server, identity mcpIdentity) {
 			if cerr != nil {
 				return mcpCallError(cerr), nil, nil
 			}
-			resp, cerr := checkedInterventionList(ctx, list)
+			resp, n, cerr := interventionListFor(ctx, call, list)
 			if cerr != nil {
 				return mcpCallError(cerr), nil, nil
 			}
-			return mcpText("%d interventions", len(resp.Interventions)), resp, nil
+			return mcpText("%d interventions", n), resp, nil
 		})
 	addAgentTool(s, server, identity, &mcp.Tool{Name: "ack_intervention", Description: "Answer an intervention on one of the agent's own runs: acknowledged (seen, not yet done), applied (done) or failed (could not, with a reason). Answering never changes the run: after applying a cancel, also move the run to cancelled with update_run. Returns a conch.intervention.v1 document."},
 		func(ctx context.Context, scope *agentScope, in mcpAckInterventionInput) (*mcp.CallToolResult, any, error) {
@@ -953,6 +996,10 @@ func (s *Server) addSessionTools(server *mcp.Server, identity mcpIdentity) {
 			if cerr != nil {
 				return mcpCallError(cerr), nil, nil
 			}
-			return mcpText("intervention %d is %s", doc.ID, doc.State), doc, nil
+			out, cerr := interventionDocFor(ctx, call, doc)
+			if cerr != nil {
+				return mcpCallError(cerr), nil, nil
+			}
+			return mcpText("intervention %d is %s", doc.ID, doc.State), out, nil
 		})
 }

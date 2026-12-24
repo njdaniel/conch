@@ -392,6 +392,10 @@ h2[tabindex='-1']:focus {
   color: var(--danger);
 }
 
+.caution {
+  color: var(--warn);
+}
+
 .empty {
   color: var(--muted);
   margin: 0;
@@ -658,6 +662,7 @@ label {
 .ag-badge,
 .channel-badge,
 .channel-list .unread,
+.dm-row .unread,
 .switcher .unread {
   display: inline-block;
   padding: 0 0.5rem;
@@ -1127,7 +1132,8 @@ label {
   border-left-color: var(--accent);
 }
 
-.channel-list .unread {
+.channel-list .unread,
+.dm-row .unread {
   min-width: 1.4rem;
   text-align: center;
   background: var(--accent);
@@ -1448,7 +1454,9 @@ label {
 .drawer-head {
   position: sticky;
   top: 0;
-  z-index: 1;
+  /* Above any tooltip that opens inside the drawer (a locked permission's
+     reason is z-index 2; issue #3267). */
+  z-index: 3;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1505,6 +1513,80 @@ label {
 
 .account-security > h3 {
   margin: 0;
+}
+
+/* Settings → Your servers (issue #3038): one row per server, the name a
+   link that may be long and wraps, Remove beside it. Every link, button and
+   field is a finger's size (44px high) at every width. */
+.your-servers > h3 {
+  margin: 0;
+}
+
+.your-servers .server-list {
+  display: grid;
+  gap: var(--s2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.your-servers .server-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.your-servers .server-list > li[aria-current='true'] {
+  min-height: 2.75rem;
+}
+
+.your-servers .server-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.your-servers a.server-name {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+}
+
+.your-servers :is(button, input, textarea) {
+  min-height: 2.75rem;
+}
+
+.your-servers :is(.server-add, .server-paste, .server-moving) {
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.your-servers .server-add-row {
+  display: flex;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.your-servers .server-add-row > input {
+  flex: 1;
+  min-width: 0;
+}
+
+.your-servers .server-moving {
+  justify-items: start;
+}
+
+.your-servers .server-paste {
+  justify-self: stretch;
+  justify-items: start;
+}
+
+.your-servers .server-paste > textarea {
+  justify-self: stretch;
+  box-sizing: border-box;
 }
 
 /* The account entries in Settings share a disclosure cue tied to the
@@ -2092,6 +2174,27 @@ label {
   min-width: 0;
 }
 
+/* The reply box shares the composer's text tools (issue #3123): its width,
+   like the composer's, decides whether the toolbar is shown or one button
+   opens it, and the open toolbar floats above the box. Emoji is an icon here;
+   its name is read out. */
+.reply-composer {
+  container: composer / inline-size;
+}
+
+.reply-box {
+  position: relative;
+}
+
+.reply-box .emoji-trigger .label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* On a narrow phone the box is full width and Send reply wraps under it. */
 @media (max-width: 400px) {
   .reply-box {
@@ -2176,6 +2279,23 @@ label {
   content: '';
   flex: 1;
   border-top: 1px solid var(--border);
+}
+
+/* A line the server wrote into the channel (issue #3189), such as a bot
+   joining: no one's message, so quieter than one, centred, with no picture,
+   name or actions. */
+.channel-notice-row {
+  list-style: none;
+}
+
+.channel-notice {
+  margin: var(--s1) auto;
+  padding: var(--s1) var(--s3);
+  max-width: 40rem;
+  color: var(--muted);
+  font-size: var(--small);
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 
 .message {
@@ -2657,6 +2777,12 @@ label {
   max-width: calc(100% - 2 * var(--s2));
   margin: var(--s1) var(--s2) var(--s2);
   border-radius: 999px;
+}
+
+/* With a thread open the log's edge cuts a row beside the cue: more room, only
+   there, so a phone's short log keeps its height (issue #3123). */
+.log-wrap:has(.thread-view) > .jump {
+  margin-top: var(--s3);
 }
 
 .image-file-input {
@@ -3660,15 +3786,100 @@ dd > .identity-agent {
   white-space: nowrap;
 }
 
-/* About talking and sharing opens the talk key and sharing notes. The phone
-   keeps the small round "i" to fit beside the other voice controls. */
-.voice-controls button.voice-help-button {
+/* About talking, talk-key setup and diagnostics are in Voice options. The
+   remaining icon buttons keep their names in visually hidden labels and show
+   those names on pointer hover and keyboard focus. */
+.voice-controls button.voice-icon {
+  position: relative;
   flex: 0 0 auto;
-  font-weight: 600;
+  justify-content: center;
+  width: 2.75rem;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  padding: 0;
 }
 
-.voice-help-icon {
-  display: none;
+.voice-controls .voice-icon > .label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.voice-icon .voice-tooltip,
+.voice .talk .voice-tooltip,
+.voice-controls .share-chooser-button::after {
+  position: absolute;
+  bottom: calc(100% + var(--s2));
+  left: 50%;
+  z-index: 30;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(20rem, calc(100vw - 2 * var(--s3)));
+  padding: var(--s1) var(--s2);
+  transform: translateX(-50%);
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
+  color: var(--text);
+  font-size: var(--small);
+  font-weight: 400;
+  line-height: 1.3;
+  white-space: normal;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+}
+
+.voice-controls .share-chooser-button,
+.voice .talk {
+  position: relative;
+}
+
+.voice-controls .share-chooser-button::after {
+  content: 'Share quality';
+}
+
+/* Keyboard focus shows a tooltip everywhere. Hover shows it only where the
+   pointer can hover: on a touch screen a tap would leave it stuck open. */
+.voice-icon:focus-visible .voice-tooltip,
+.voice .talk:focus-visible .voice-tooltip,
+.voice-controls .share-chooser-button:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+}
+
+@media (hover: hover) {
+  .voice-icon:hover .voice-tooltip,
+  .voice .talk:hover .voice-tooltip,
+  .voice-controls .share-chooser-button:hover::after {
+    opacity: 1;
+    visibility: visible;
+  }
+}
+
+/* The last control (Leave voice) sits at the window's right edge: its
+   tooltip is anchored to the button's right side, so it opens inward. */
+.voice-end-controls > :last-child .voice-tooltip {
+  right: 0;
+  left: auto;
+  transform: none;
+}
+
+.voice-controls .voice-icon:focus-visible,
+.voice-controls .share-chooser-button:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Pressed controls change shape as well as colour; mute, deafen, share and
+   share sound also change their glyphs. */
+.voice-controls .voice-icon[aria-pressed='true'] {
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px currentColor;
 }
 
 /* "<name> stopped sharing." where the stage was, for a few seconds. */
@@ -4011,6 +4222,30 @@ dd > .identity-agent {
   color: var(--danger);
 }
 
+/* The viewer's own line is "you · talking" or "you · muted" (#3124): the
+   unseen words that hold the column are the longer ones. */
+.voice-roster li.me .flag-slot::before {
+  content: 'you · deafened' / '';
+}
+
+.voice-roster li.me .flag-slot::after {
+  content: 'you · talking' / '';
+}
+
+/* The word says the viewer's mute or deafen; the glyph over their initial
+   gives way to a dot at the avatar's corner (a phone keeps its glyph at the
+   avatar's edge, below). */
+.voice-roster li.me .face .voice-silence {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-width: 2px;
+  background: var(--danger);
+}
+
+.voice-roster li.me .face .voice-silence .icon {
+  display: none;
+}
+
 /* The word says another person's mute or deafen. Narrow layouts also show
    the icon beside the avatar, including where there is no room for words. */
 .voice-roster li:not(.me) .face .voice-silence {
@@ -4027,17 +4262,22 @@ dd > .identity-agent {
   margin-left: auto;
 }
 
-/* Make room for About talking without adding height to the desktop voice
-   dock. At 1215 px under the app strip, an extra row takes the conversation
-   and a watched share past the bottom of a 900 px window (#2710). */
-@media (min-width: 700px) {
-  .voice-controls:has(> .voice-help-button) {
-    column-gap: var(--s1);
+/* Without About talking and the old labels, one compact bar fits at 1215 px
+   under the app strip without taking room from the conversation (#3185).
+   The groups become separate rows only in the full phone Voice view. */
+.voice-media-controls,
+.voice-end-controls {
+  display: contents;
+}
+
+@media (min-width: 1200px) {
+  .voice-row {
+    flex-wrap: nowrap;
+    align-items: center;
   }
 
-  .voice-controls:has(> .voice-help-button) > button,
-  .voice-controls:has(> .voice-help-button) > .share-split > button {
-    padding-inline: var(--s2);
+  .voice-controls {
+    flex-wrap: nowrap;
   }
 }
 
@@ -4218,6 +4458,15 @@ dd > .identity-agent {
   color: var(--on-accent);
 }
 
+/* Mute is pressed while muted, and says "Unmute": the neutral pressed look,
+   not the accent fill that means on or sending elsewhere (#3124). */
+.voice button.mute[aria-pressed='true'],
+.voice button.mute[aria-pressed='true']:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
 /* Both labels size the same grid cell so the button stays in place while held. */
 .talk-label {
   display: grid;
@@ -4321,33 +4570,87 @@ dd > .identity-agent {
   text-decoration-thickness: 2px;
 }
 
-/* Push-to-talk that cannot work (issue #2632): its own full-width line in the
-   notes, in the warning colour, followed by the button that opens the key
-   setup. The line is a live region that stays in the page; empty, it takes
-   no room. */
-.voice-notes > .talk-key-status {
+/* Push-to-talk that cannot work (issue #2632): a line under the bar, with a
+   link to the matching section of Voice options. Its words wrap to two lines
+   at most and the link is never cut, so a narrow window keeps both and the
+   bar grows by two lines at most. The line is a live region that stays in the
+   page and in the accessibility tree; empty, it is visually hidden and out of
+   the bar's grid, so it takes no row and no gap. */
+.voice-bar > .talk-key-status {
   flex-basis: 100%;
   margin: 0;
   color: var(--text);
 }
 
-.voice-notes > .talk-key-status:not(:empty) {
+.voice-bar > .talk-key-status:not(:empty) {
+  display: flex;
+  align-items: baseline;
+  gap: 0 var(--s2);
+  min-width: 0;
   padding: var(--s1) var(--s2);
   border-left: 3px solid var(--warn);
 }
 
-.voice-notes > .talk-key-status:empty {
-  padding: 0;
+.voice-warning-text {
+  display: -webkit-box;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 
-/* The full share notes, under Voice options. */
-.voice-about {
+.voice-warning > .more {
+  flex: none;
+  white-space: nowrap;
+}
+
+.voice-bar > .talk-key-status:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  padding: 0;
+  white-space: nowrap;
+}
+
+.voice-warning .more,
+.voice-option-section .more {
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--accent);
+  background: none;
+  border: 0;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+/* The full share notes and the three moved sections, under Voice options. */
+.voice-about,
+.voice-option-section {
   flex-basis: 100%;
 }
 
-.voice-about h3 {
+.voice-option-section {
+  display: grid;
+  gap: var(--s2);
+  padding-top: var(--s2);
+  border-top: 1px solid var(--border);
+}
+
+.voice-about h3,
+.voice-option-section h3 {
   margin: 0 0 var(--s1);
   font-size: var(--small);
+}
+
+.voice-option-section .voice-diagnostics {
+  flex-basis: 100%;
 }
 
 .voice-notes:empty {
@@ -6150,10 +6453,18 @@ button.link {
     max-width: 40%;
   }
 
+  /* One line reads "name host ● Connected": the server's state first, apart
+     from voice, which is its own pill at the right (issue #3127). The pill's
+     outline is an outline, which adds no width or height to the row: P990,
+     P1030 and the strip's log bound measure it. */
   .topbar .status-voice {
     flex: none;
+    margin-left: auto;
     color: var(--muted);
     font-size: var(--small);
+    border-radius: 999px;
+    outline: 1px solid var(--border);
+    outline-offset: 2px;
   }
 
   /* Everyone is offered Invite someone (issue #990), so four buttons of 44 px
@@ -6162,10 +6473,6 @@ button.link {
      a row's height from the conversation. A smaller gap keeps them beside it. */
   .topbar-actions {
     gap: var(--s1);
-  }
-
-  .topbar .conn {
-    order: -1;
   }
 
   .brand {
@@ -6234,20 +6541,65 @@ button.link {
     padding-inline: 0.5rem;
   }
 
-  .voice-controls button.voice-help-button {
-    width: 2.75rem;
+  /* The full Voice view groups its icons: Hold to talk full width, then the
+     media controls, then Voice options and Leave. The compact strip keeps its
+     own established one-row layout below. A group wraps rather than clips:
+     at 360 px Watch only's "Use microphone", Show video and the share-sound
+     mute need a second line. */
+  .voice:not(.strip) .voice-media-controls,
+  .voice:not(.strip) .voice-end-controls {
+    display: flex;
+    flex: 0 0 100%;
+    flex-wrap: wrap;
+    gap: var(--s1);
+    min-width: 0;
+  }
+
+  /* The sharer's readout ticks every second, and its bitrate arrives with
+     the second sample. On a phone "Asked …" keeps a line of its own, so the
+     numbers that follow fit one line and never wrap onto another as they
+     change: the call view above keeps its height (#2197, review of #3188). */
+  .voice-supplemental .share-asked {
+    display: block;
+  }
+
+  /* Each group's first tooltip opens inward from the left edge. */
+  .voice:not(.strip) :is(.voice-media-controls, .voice-end-controls) > :first-child .voice-tooltip {
+    left: 0;
+    transform: none;
+  }
+
+  .voice:not(.strip) .voice-media-controls > .voice-icon,
+  .voice:not(.strip) .voice-media-controls > .share-split,
+  .voice:not(.strip) .voice-end-controls > .voice-icon {
+    flex: 1 1 0;
     min-width: 2.75rem;
-    padding: 0;
-    border-radius: 50%;
-    font-style: italic;
   }
 
-  .voice-help-label {
+  .voice:not(.strip) .voice-media-controls .share-split {
+    flex: 0 0 88px;
+    min-width: 88px;
+  }
+
+  .voice:not(.strip) .voice-media-controls .share-split > .voice-icon {
+    flex: 1 1 auto;
+    min-width: 44px;
+  }
+
+  .voice:not(.strip) .voice-media-controls .share-chooser {
+    flex: 0 0 44px;
+    min-width: 0;
+  }
+
+  .voice:not(.strip) .voice-media-controls .share-chooser-button {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    padding-inline: 0;
+  }
+
+  .voice.strip .voice-tooltip {
     display: none;
-  }
-
-  .voice-help-icon {
-    display: inline;
   }
 
   /* The count, then the chips: three, then "+N more" for the rest (issue
@@ -6394,16 +6746,27 @@ button.link {
     min-width: 0;
   }
 
-  /* While a share is watched on a phone, the picture, a few lines of the
-     conversation and the composer share the column: the channel's name is
-     already in the row above, so its heading is only read out. */
-  .centre:has(> .stage:not(:empty)) .conversation-body > .conv-head {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
+  /* While a share is watched on a phone, the picture, the channel's title
+     row, a few lines of the conversation and the composer share the column.
+     The title row stays under the player (issue #3122, browser-ui-polish §1),
+     and a banner (an account notice, say) goes below the composer, so
+     nothing sits between the player and the log. */
+  .centre:has(> .stage:not(:empty)) > .conversation > :is(.banner, .notice, .hint) {
+    order: 1;
+  }
+
+  /* A window under 700 px tall (a 320×640 phone, or one on its side) has no
+     row to spare for it: there the heading is only read out, and the
+     picture, its measurements and the log keep the room, as before #3122. */
+  @media (max-height: 699px) {
+    .centre:has(> .stage:not(:empty)) .conversation-body > .conv-head {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
   }
 
   .centre:has(> .stage:not(:empty)) .log-wrap {
@@ -6429,6 +6792,20 @@ button.link {
      Voice view, whose roster is drawn in full. */
   body:has(.voice-roster.capped) .share-frame video {
     max-height: 20vh;
+  }
+
+  /* In Chat the picture also gives the channel's title row its height
+     (issue #3122), down to its 6rem floor (#2187), and the row is a tight
+     one, so the log keeps the room it had without it. Only where the row
+     shows (see above). */
+  @media (min-height: 700px) {
+    .lobby.phone.view-chat .centre:has(> .stage:not(:empty)) .share-frame video {
+      max-height: max(6rem, 18vh - 4.5rem);
+    }
+
+    .lobby.phone.view-chat .centre:has(> .stage:not(:empty)) .conversation-body > .conv-head {
+      padding-block: var(--s1);
+    }
   }
 
   .share-view {
@@ -6484,13 +6861,6 @@ button.link {
 
   .watched-share .share-sound {
     white-space: nowrap;
-  }
-
-  /* Keep the sound separator attached to the end of the requested quality
-     when the sound label moves to the next line. */
-  .watched-share .share-request {
-    max-width: 100%;
-    overflow-wrap: anywhere;
   }
 
   .watched-share .share-detail-separator {
@@ -6921,30 +7291,57 @@ button.link {
     height: 0.875rem;
   }
 
-  /* Its words wrap onto a second line, below the button's clipped edge,
-     whenever they do not fit beside the glyph: whole or not drawn, in any
-     font, and the glyph is then centred alone. */
+  /* Its word, "Talk" or "Talking", sits under the glyph as Open mic's and
+     Mute's do, in a 44 px target, so it is drawn at every width (#3124). Idle
+     it has the neutral border they have; only while sending is it accent. */
   .voice.strip .talk {
     flex: 1 1 var(--strip-talk-width);
-    flex-wrap: wrap;
-    align-content: flex-start;
-    row-gap: 0;
+    flex-direction: column;
+    justify-content: center;
+    gap: 1px;
     min-width: var(--strip-talk-width);
     height: var(--strip-target);
     overflow: hidden;
-    padding-block: 0;
-    padding-inline: 0.5rem;
+    padding: 1px 0.25rem;
+    border-color: var(--border-strong);
+    font-size: 0.6875rem;
+    line-height: 1;
   }
 
-  /* Full height, so that a wrapped label starts below the clipped edge. */
+  .voice.strip .talk.transmitting {
+    border-color: var(--accent);
+  }
+
+  /* A window under 700 px with a mouse (a narrow desktop window, not a
+     phone) shows Hold to talk's tooltip: the strip hides the others, which a
+     touch screen has no use for, but this one carries the talk key or why it
+     cannot send, and "title" used to show it (review of #3188). It is a child
+     of the button, so the button's clip would cut it: the clip moves to the
+     label, which is all it was there for. A touch screen gets no such tooltip
+     and keeps the button's own clip. */
+  @media (hover: hover) and (pointer: fine) {
+    .voice.strip .talk {
+      overflow: visible;
+    }
+
+    .voice.strip .talk .voice-tooltip {
+      display: block;
+    }
+
+    .voice.strip .talk-label {
+      max-width: 100%;
+      overflow: hidden;
+    }
+  }
+
   .voice.strip .talk > .icon {
     flex: none;
-    height: 100%;
+    width: 0.875rem;
+    height: 0.875rem;
   }
 
   .voice.strip .talk-label {
     align-items: center;
-    height: 100%;
   }
 
   .voice.strip .talk-label > span {
@@ -7221,7 +7618,65 @@ button.link {
     }
   }
 
-  /* The roster shows everyone, with names; the controls have their words. */
+  /* A share offered on a phone tall enough for the dock and a stage beside
+     it (issue #3122): the stage gives way before the dock, so Voice options
+     and Leave voice are above the navigation as the view draws. The dock's
+     row keeps its content's height and the stage's row takes what is left,
+     down to 10rem; the preview shrinks within it, as the desktop's does
+     under the app's strip (#2683). Should even that not fit, the stage and
+     the dock scroll together above the sticky navigation, as #2696 does
+     while watching. A watched share keeps #2696's layout, its picture at
+     its own height and its 6rem floor (#2187), and so does a shorter phone. */
+  @media (min-height: 800px) {
+    .lobby.phone.view-voice:has(> .areas .stage .stream-tile.previewing):not(:has(.stage .watched-share)) {
+      grid-template-rows: auto minmax(10rem, auto) minmax(min-content, 1fr) auto;
+      overflow-y: auto;
+      scroll-padding-bottom: calc(var(--phone-nav-button-height) + var(--phone-nav-border) + env(safe-area-inset-bottom));
+    }
+
+    .lobby.phone.view-voice:has(> .areas .stage .stream-tile.previewing):not(:has(.stage .watched-share)) .dock {
+      overflow-y: visible;
+    }
+
+    .lobby.phone.view-voice:has(> .areas .stage .stream-tile.previewing):not(:has(.stage .watched-share)) .phone-nav {
+      position: sticky;
+      bottom: 0;
+      z-index: 20;
+    }
+
+    .lobby.phone.view-voice:has(> .areas .stage .stream-tile.previewing):not(:has(.stage .watched-share)) > .areas {
+      grid-template-rows: minmax(0, 1fr);
+    }
+
+    .lobby.phone.view-voice:has(> .areas .stage .stream-tile.previewing):not(:has(.stage .watched-share)) .stage {
+      /* The stage pads its top: its box ends where its row does. */
+      max-height: min(45dvh, 100% - var(--s2));
+    }
+
+    .lobby.phone.view-voice:has(> .areas .stage .stream-tile.previewing):not(:has(.stage .watched-share)) .stage > .call-view:not(.compact) > .call-grid.cols-1.rows-1:has(> .call-share > .stream-tile.previewing),
+    .lobby.phone.view-voice:has(> .areas .stage .stream-tile.previewing):not(:has(.stage .watched-share)) .stage > .call-view:not(.compact) > .call-grid.cols-1.rows-1 > .call-share:has(> .stream-tile.previewing) {
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 1;
+      min-height: 0;
+    }
+
+    .lobby.phone.view-voice:has(> .areas .stage .stream-tile.previewing):not(:has(.stage .watched-share)) .stage > .call-view:not(.compact) > .call-grid.cols-1.rows-1 > .call-share > .stream-tile.previewing {
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      min-height: 0;
+    }
+
+    .lobby.phone.view-voice:has(> .areas .stage .stream-tile.previewing):not(:has(.stage .watched-share)) .stage > .call-view:not(.compact) > .call-grid.cols-1.rows-1 > .call-share > .stream-tile.previewing .preview-frame {
+      min-height: 0;
+    }
+
+    .lobby.phone.view-voice:has(> .areas .stage .stream-tile.previewing):not(:has(.stage .watched-share)) .stage > .call-view:not(.compact) > .call-grid.cols-1.rows-1 > .call-share > .stream-tile.previewing .preview-frame video {
+      max-height: min(18vh, 100%);
+    }
+  }
+
+  /* The roster shows everyone, with names; icon controls keep their words in
+     accessible labels and show them in tooltips instead of beside the glyph. */
   .lobby.phone.view-voice .voice-roster.capped li.beyond {
     display: flex;
   }
@@ -7240,7 +7695,6 @@ button.link {
   .lobby.phone.view-voice .voice-roster.capped li:not(.me) .who,
   .lobby.phone.view-voice .voice-roster.capped .flag-slot,
   .lobby.phone.view-voice .voice-roster.capped .tag,
-  .lobby.phone.view-voice .voice-controls button:not(.sharing) .label,
   .lobby.phone.view-voice .voice-controls .dest {
     position: static;
     width: auto;
@@ -7248,6 +7702,15 @@ button.link {
     overflow: visible;
     clip-path: none;
     white-space: normal;
+  }
+
+  .lobby.phone.view-voice .voice-controls .voice-icon > .label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   /* Count padding and border in the long sharer's maximum chip width.
@@ -7421,7 +7884,7 @@ button.link {
     gap: var(--s2);
   }
 
-  .lobby.phone.view-voice .voice-controls button {
+  .lobby.phone.view-voice .voice-controls > button {
     flex: 1 1 calc(50% - var(--s2));
     min-width: 0;
   }
@@ -7437,11 +7900,9 @@ button.link {
     flex: 1 1 calc(50% - var(--s2));
   }
 
-  /* The round "i" stays a small button beside the others, not a half-width
-     cell of its own. */
-  .lobby.phone.view-voice .voice-controls button.voice-help-button {
-    flex: 0 0 2.75rem;
-    min-width: 2.75rem;
+  /* The old round "i" is gone; every grouped icon keeps a 44 px target. */
+  .lobby.phone.view-voice .voice-controls button.voice-icon {
+    min-height: 2.75rem;
   }
 
   .lobby.phone.view-voice .voice-controls .talk {
@@ -7592,11 +8053,6 @@ button.link {
 
   .call-grid.cols-1.rows-1 .watched-share .share-details {
     display: contents;
-  }
-
-  .call-grid.cols-1.rows-1 .watched-share .share-request {
-    grid-column: 1 / -1;
-    font-size: 0.75rem;
   }
 
   .call-grid.cols-1.rows-1 .watched-share .share-sound {
@@ -7811,6 +8267,20 @@ button.link {
     .lobby:not(.phone) .centre:has(> .stage:not(:empty)):not(:has(> .stage > .call-view.compact, > .stage > .call-stage.compact)) > .stage {
       flex: 1000 1 300px;
       max-height: max-content;
+    }
+
+    /* Under the desktop app's strip (issue #3122) the window is the app's
+       own, and the strip takes a row of it: at 1215×900 a share offered or
+       watched, the conversation and the voice dock did not fit beside a
+       300 px stage, so the page scrolled and Leave voice was under the
+       window's edge. There the stage counts at no more than 12rem, so it
+       gives way before the page scrolls; it still takes any room left, up
+       to its own height. A shorter window scrolls as a document anyway, and
+       there the stage keeps its 300 px (#1815). */
+    @media (min-height: 800px) {
+      #root:has(> .desktop-bar) > .lobby:not(.phone) .centre:has(> .stage:not(:empty)):not(:has(> .stage > .call-view.compact, > .stage > .call-stage.compact)) > .stage {
+        flex-basis: 12rem;
+      }
     }
 
     .lobby:not(.phone) .centre:has(> .stage:not(:empty)):not(:has(> .stage > .call-view.compact, > .stage > .call-stage.compact)) > .conversation {
@@ -8342,6 +8812,17 @@ button.link {
   width: 46%;
 }
 
+/* With the Agents column the action column gives up room, so the three
+   narrow columns share the rest evenly and no header breaks inside a word. */
+.matrix:has(th.agents-col) th:first-child {
+  width: 37%;
+}
+
+.matrix thead th:not(:first-child) {
+  overflow-wrap: normal;
+  hyphens: none;
+}
+
 .matrix th[scope='row'] {
   font-weight: normal;
 }
@@ -8411,6 +8892,17 @@ button.link {
 .cell:hover .reason,
 .cell:focus-within .reason {
   display: block;
+}
+
+/* In the table the tooltip is centred under its cell and narrower, so in the
+   Settings drawer it stays inside the drawer from either cell column
+   (issue #3254: anchored at the cell's right it ran past the drawer's left
+   edge from the Members column). */
+.matrix .cell .reason {
+  left: 50%;
+  right: auto;
+  width: 12rem;
+  transform: translateX(-50%);
 }
 
 .matrix-list {
@@ -8501,6 +8993,98 @@ button.link {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s2);
+}
+
+/* The permissions page (Permissions V2 B7a, issue #3254): the profile choices,
+   the customized markers, the Agents column, the limits' forms and the
+   consequences of the change waiting to be saved. Nothing scrolls sideways. */
+.profile-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.profile-choices button[aria-pressed='true'],
+.preset-card button[aria-pressed='true'] {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+}
+
+.custom-mark {
+  display: block;
+  color: var(--warn);
+  font-size: var(--small);
+}
+
+.limits-list ul {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: var(--s2);
+}
+
+.limits-list li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.limits-list .limit-form {
+  margin-top: var(--s1);
+}
+
+.limits-list .custom-mark,
+.limits-list .edit-mark {
+  display: inline;
+}
+
+.limit-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.limit-form input[type='number'] {
+  width: 6rem;
+  min-width: 0;
+}
+
+.matrix td.agents {
+  overflow-wrap: anywhere;
+}
+
+.agents-cell summary {
+  cursor: pointer;
+}
+
+.agents-cell ul {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: var(--s1);
+  text-align: left;
+}
+
+.agents-note {
+  color: var(--muted);
+}
+
+.consequences {
+  display: grid;
+  gap: var(--s2);
+  padding: var(--s3);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.consequences ul {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: grid;
+  gap: var(--s1);
 }
 
 @media (max-width: 699px) {
@@ -9269,6 +9853,107 @@ button.reaction-chip[aria-disabled="true"] {
   overflow-wrap: anywhere;
 }
 
+/* An agent's preview: its grants as a list of terms, each term over its
+   value, so the narrow channel column breaks no word (issue #3255). */
+.preview-agent dl {
+  display: grid;
+  gap: var(--s1);
+  margin: 0;
+}
+
+.preview-agent dt {
+  font-weight: 600;
+}
+
+.preview-agent dd {
+  margin: 0 0 var(--s1);
+  overflow-wrap: break-word;
+}
+
+/* Who can, and why (issue #3255): the asking form, then the answer, one line
+   per link of the chain. Nothing scrolls sideways; a phone stacks the fields. */
+.why-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--s2) var(--s3);
+}
+
+.why-form label {
+  display: grid;
+  gap: var(--s1);
+  min-width: 0;
+  flex: 1 1 12rem;
+}
+
+.why-form select {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.why-answer {
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.why-verdict.yes strong {
+  color: var(--accent);
+}
+
+.why-verdict.no strong {
+  color: var(--danger);
+}
+
+.why-chain {
+  display: grid;
+  gap: var(--s2);
+  margin: 0;
+  padding-left: var(--s4);
+}
+
+.why-chain li {
+  overflow-wrap: anywhere;
+}
+
+.why-mark {
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.why-chain .fails .why-mark {
+  color: var(--danger);
+}
+
+.why-detail {
+  display: block;
+}
+
+.why-own-list {
+  display: grid;
+  gap: var(--s1);
+  margin: var(--s2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.why-own {
+  display: inline;
+}
+
+.why-own .why-answer {
+  margin-top: var(--s1);
+}
+
+@media (max-width: 699px) {
+  .why-form button,
+  .why-own button,
+  .preview-agent-start {
+    min-height: 44px;
+  }
+}
+
 /* The quick channel switcher (issue #1492). */
 .channel-nav {
   display: grid;
@@ -9606,7 +10291,7 @@ button.reaction-chip[aria-disabled="true"] {
   display: block;
 }
 
-/* The share sound's chooser (issue #2557): the whole computer first, set apart
+/* The share sound's chooser (issue #2557, #3184): all apps first, set apart
    so that app buttons coming and going never move it (#2561), then one button
    per application playing; open while nothing is decided, or after Change. */
 .share-sound-choices {
@@ -9772,11 +10457,16 @@ button.reaction-chip[aria-disabled="true"] {
   border-left: 3px solid transparent;
 }
 .dm-name { overflow-wrap: anywhere; min-width: 0; }
+/* An unread conversation reads as an unread channel does (issue #3126): the
+   row's content starts at the left, the name is bold, the count is a pill. */
+.dm-row .dm-open { justify-content: flex-start; }
+.dm-row .dm-open.has-unread .dm-name { font-weight: 700; }
 .dm-route, .dm-view, .dm-transcript { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
 .dm-call-details { position: relative; padding-inline: var(--s3); }
 .dm-call-controls ul { max-height: 7rem; overflow-y: auto; }
 .private-call-actions[hidden] { display: none; }
-.dm-header { display: flex; align-items: center; gap: var(--s2); padding: var(--s1) var(--s3); }
+/* The channel header's padding and divider (issue #3126). */
+.dm-header { display: flex; align-items: center; gap: var(--s2); padding: var(--s3) var(--s4); border-bottom: 1px solid var(--border); }
 .dm-header h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dm-header .avatar, .dm-back, .dm-search-button, .dm-call .icon { flex-shrink: 0; }
 .dm-header .dm-call { max-width: 45%; margin-inline-start: auto; }
@@ -9815,6 +10505,8 @@ button.reaction-chip[aria-disabled="true"] {
   .dm-row .dm-open { border-left: 0; }
   .dm-row button, .dm-header button { min-height: 2.75rem; min-width: 2.75rem; }
   .dm-header .avatar { display: none; }
+  /* One row with a 44 px control: the padding is tight (issue #3126). */
+  .dm-header { padding-block: var(--s1); }
   /* Keep the gap below the conversation header outside the scroller. */
   .dm-log { margin-block-start: var(--s2); }
   /* Keep the author in view when the scrollport starts partway through a
@@ -10097,3 +10789,14 @@ button.reaction-chip[aria-disabled="true"] {
 /* Why a private call's microphone is muted (issue #2869): its own line below
    the call's buttons. */
 .private-call-actions > .call-mic-note { flex-basis: 100%; }
+
+/* A phone message row is one compact layout for every kind (issue #3126):
+   the header is one text line whether or not its name opens a card, so a
+   normal, an edited and a removed row start their body at the same offset.
+   The name keeps its full 44 px target; negative block margins hand back the
+   height it adds beyond the text line. */
+@media (max-width: 699px) {
+  .message > .msg-head .profile-card-name {
+    margin-block: -0.75rem;
+  }
+}

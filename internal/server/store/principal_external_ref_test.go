@@ -38,6 +38,8 @@ func TestPrincipalExternalRefMigration(t *testing.T) {
 		}
 	}
 
+	// The host sponsors its agents by an owner (issue #3148).
+	seedSponsorOwner(t, s)
 	ref := "CaseSensitive"
 	created, ok, err := s.CreatePrincipalWithRefAs(ctx, "system", PrincipalHuman, "bound", &ref)
 	if err != nil || !ok {
@@ -84,6 +86,7 @@ func TestCreatePrincipalWithRefAsRules(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := openTestStore(t)
+			seedSponsorOwner(t, s)
 			first, created, err := s.CreatePrincipalWithRefAs(ctx, "system", tt.kind, "first", &ref)
 			if err != nil || !created {
 				t.Fatalf("first create = %+v, %v, %v", first, created, err)
@@ -104,8 +107,9 @@ func TestCreatePrincipalWithRefAsRules(t *testing.T) {
 			if got := countRows(t, s, "audit_events"); got != before {
 				t.Errorf("replay/conflict wrote %d audit rows", got-before)
 			}
-			if got := countRows(t, s, "principals"); got != 1 {
-				t.Errorf("principals = %d, want 1", got)
+			// The created principal, and the owner seeded to sponsor agents.
+			if got := countRows(t, s, "principals"); got != 2 {
+				t.Errorf("principals = %d, want 2", got)
 			}
 		})
 	}
@@ -269,6 +273,8 @@ func TestCreatePrincipalWithRefAsValidationAndRollback(t *testing.T) {
 func TestCreatePrincipalWithRefAsConcurrent(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)
+	seedSponsorOwner(t, s)
+	seeded := countRows(t, s, "audit_events")
 	ref := "concurrent-ref"
 	type result struct {
 		principal Principal
@@ -302,17 +308,20 @@ func TestCreatePrincipalWithRefAsConcurrent(t *testing.T) {
 	if len(got) != 2 || got[0].principal.ID != got[1].principal.ID || got[0].created == got[1].created {
 		t.Fatalf("concurrent results = %+v, want the same id with one create and one replay", got)
 	}
-	if n := countRows(t, s, "principals"); n != 1 {
-		t.Errorf("principals = %d, want 1", n)
+	// The created agent and the owner seeded to sponsor it.
+	if n := countRows(t, s, "principals"); n != 2 {
+		t.Errorf("principals = %d, want 2", n)
 	}
-	if n := countRows(t, s, "audit_events"); n != 1 {
-		t.Errorf("principal_created rows = %d, want 1", n)
+	// One principal_created and its agent_sponsor_set.
+	if n := countRows(t, s, "audit_events"); n != seeded+2 {
+		t.Errorf("audit rows written = %d, want 2", n-seeded)
 	}
 }
 
 func TestListPrincipalsExternalRef(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)
+	seedSponsorOwner(t, s)
 	activeRef := "active-ref"
 	active, _, err := s.CreatePrincipalWithRefAs(ctx, "system", PrincipalHuman, "active", &activeRef)
 	if err != nil {

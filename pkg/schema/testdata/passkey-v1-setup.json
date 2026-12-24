@@ -1,0 +1,14 @@
+{
+  "id": 3,
+  "label": "YubiKey",
+  "created_at": "2026-11-20T10:00:00.000Z",
+  "added_from": "",
+  "registered_with": "setup",
+  "backup_eligible": false,
+  "backed_up": false,
+  "user_verifying": false,
+  "transports": [
+    "usb"
+  ],
+  "usable": false
+}

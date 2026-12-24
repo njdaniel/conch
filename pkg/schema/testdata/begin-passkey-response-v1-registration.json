@@ -1,0 +1,48 @@
+{
+  "ceremony": "AQIDBAUGBwgJCgsMDQ4PEA",
+  "creation_options": {
+    "rp": {
+      "id": "chat.example.com",
+      "name": "Conch"
+    },
+    "user": {
+      "id": "EdLd2BrqE4V7IHHpQIq5sbjUseQqAEd3zQ-JZR1yGTc",
+      "name": "ada",
+      "displayName": "Ada Lovelace"
+    },
+    "challenge": "ZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4CBgoM",
+    "pubKeyCredParams": [
+      {
+        "type": "public-key",
+        "alg": -8
+      },
+      {
+        "type": "public-key",
+        "alg": -7
+      },
+      {
+        "type": "public-key",
+        "alg": -257
+      }
+    ],
+    "timeout": 300000,
+    "excludeCredentials": [
+      {
+        "type": "public-key",
+        "id": "SDkPS53VdUHNpQjN_m5R8FVA54dnO3HP8fY198XQqgs",
+        "transports": [
+          "usb"
+        ]
+      }
+    ],
+    "authenticatorSelection": {
+      "residentKey": "required",
+      "requireResidentKey": true,
+      "userVerification": "preferred"
+    },
+    "attestation": "none",
+    "hints": [
+      "client-device"
+    ]
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "revision": 3,
+  "profile": "workplace",
+  "profile_values": {
+    "profile": "workplace",
+    "member": [
+      "create_public_channels",
+      "create_private_channels",
+      "see_member_directory",
+      "use_voice",
+      "share_screen",
+      "use_camera"
+    ],
+    "limits": [
+      {
+        "limit": "channels_per_member",
+        "value": 25
+      }
+    ]
+  }
+}

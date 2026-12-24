@@ -128,9 +128,12 @@ func TestChooseSetupRefusesAllButAnOwner(t *testing.T) {
 }
 
 // TestChooseSetup: an owner's choice, once. Every configurable cell gets a
-// row (the preset's member values, the operator column as it stood),
-// setup_chosen is always written, and permissions_changed and a new
-// revision only when a cell changed.
+// row (the member profile's member values, the operator column as it
+// stood), the profile's lifetime cap is stored (at most the host's
+// ceiling), the label is the choice's profile (D-B6-2: open is Community,
+// restricted Private), setup_chosen and profile_chosen are always written,
+// and the revision always moves on (the label changes); permissions_changed
+// is written when a cell or a limit changed, which every choice here does.
 func TestChooseSetup(t *testing.T) {
 	at := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	ms := strconv.FormatInt(at.UnixMilli(), 10)
@@ -147,14 +150,25 @@ func TestChooseSetup(t *testing.T) {
 		wantOn      []schema.Permission
 		wantClamped []schema.Permission
 		wantDetail  string
+		// ceiling is the host's channels_per_member flag, when set.
+		ceiling *int64
+		// wantCap is the lifetime cap stored.
+		wantCap int64
 	}{
-		{name: "open on a default server", choice: schema.SetupChoiceOpen, wantRev: 1,
-			wantOff: []schema.Permission{}, wantClamped: []schema.Permission{},
-			wantDetail: "choice=open;chosen_by=principal:1;chosen_at=" + ms + ";off=;on=;clamped="},
+		// Community differs from the defaults in create_private_channels.
+		{name: "open on a default server", choice: schema.SetupChoiceOpen, wantRev: 2, wantChanged: true, wantCap: 10,
+			wantOff: []schema.Permission{schema.PermCreatePrivateChannels}, wantClamped: []schema.Permission{},
+			wantDetail: "choice=open;chosen_by=principal:1;chosen_at=" + ms + ";off=member.create_private_channels;on=;clamped=;profile=community;clamped_limits="},
+		// The host's flag below Community's 10: the setup choice stores the
+		// ceiling and says so, never refuses the owner's one answer.
+		{name: "open under a lower host cap", choice: schema.SetupChoiceOpen, wantRev: 2, wantChanged: true,
+			ceiling: ptr64(4), wantCap: 4,
+			wantOff: []schema.Permission{schema.PermCreatePrivateChannels}, wantClamped: []schema.Permission{},
+			wantDetail: "choice=open;chosen_by=principal:1;chosen_at=" + ms + ";off=member.create_private_channels;on=;clamped=;profile=community;clamped_limits=channels_per_member"},
 		{name: "restricted on a default server", choice: schema.SetupChoiceRestricted, wantRev: 2, wantChanged: true,
 			wantOff: personalOff, wantClamped: []schema.Permission{},
 			wantDetail: "choice=restricted;chosen_by=principal:1;chosen_at=" + ms +
-				";off=member.create_public_channels,member.create_private_channels,member.make_member_links,member.see_member_directory;on=;clamped="},
+				";off=member.create_public_channels,member.create_private_channels,member.make_member_links,member.see_member_directory;on=;clamped=;profile=private;clamped_limits="},
 		// The operator camera cell stored off (as migration 44 stores it on
 		// an old server, here set by the owner while pending): open clamps
 		// the member cell rather than refuse with permissions_conflict.
@@ -162,14 +176,17 @@ func TestChooseSetup(t *testing.T) {
 			seed: []string{`INSERT INTO role_permissions (role, permission, granted, updated_at) VALUES
 				('member', 'use_camera', 0, 5), ('operator', 'use_camera', 0, 5)`,
 				`INSERT INTO server_settings (key, value, updated_at) VALUES ('permissions_revision', '2', 5)`},
-			wantRev: 2, wantOff: []schema.Permission{}, wantClamped: []schema.Permission{schema.PermUseCamera},
-			wantDetail: "choice=open;chosen_by=principal:1;chosen_at=" + ms + ";off=;on=;clamped=member.use_camera"},
-		// Members already cut to personal while pending: open turns the
-		// cells back on, a change.
-		{name: "open over personal", choice: schema.SetupChoiceOpen, seed: []string{personalCells}, wantRev: 2, wantChanged: true,
-			wantOff: []schema.Permission{}, wantOn: personalOff, wantClamped: []schema.Permission{},
+			wantRev: 3, wantChanged: true, wantCap: 10,
+			wantOff: []schema.Permission{schema.PermCreatePrivateChannels}, wantClamped: []schema.Permission{schema.PermUseCamera},
+			wantDetail: "choice=open;chosen_by=principal:1;chosen_at=" + ms + ";off=member.create_private_channels;on=;clamped=member.use_camera;profile=community;clamped_limits="},
+		// Members already cut to personal while pending: open turns
+		// Community's cells back on, a change; create_private_channels stays
+		// off, as Community has it.
+		{name: "open over personal", choice: schema.SetupChoiceOpen, seed: []string{personalCells}, wantRev: 2, wantChanged: true, wantCap: 10,
+			wantOff: []schema.Permission{}, wantClamped: []schema.Permission{},
+			wantOn: []schema.Permission{schema.PermCreatePublicChannels, schema.PermMakeMemberLinks, schema.PermSeeMemberDirectory},
 			wantDetail: "choice=open;chosen_by=principal:1;chosen_at=" + ms + ";off=;on=member.create_public_channels," +
-				"member.create_private_channels,member.make_member_links,member.see_member_directory;clamped="},
+				"member.make_member_links,member.see_member_directory;clamped=;profile=community;clamped_limits="},
 		// The security review of 3585447d: an owner turned member voice,
 		// screen share and camera off while pending (operators keep them).
 		// Restricted never turns a member cell on, so they stay off.
@@ -179,16 +196,19 @@ func TestChooseSetup(t *testing.T) {
 				`INSERT INTO server_settings (key, value, updated_at) VALUES ('permissions_revision', '2', 5)`},
 			wantRev: 3, wantChanged: true, wantOff: personalOff, wantClamped: []schema.Permission{},
 			wantDetail: "choice=restricted;chosen_by=principal:1;chosen_at=" + ms +
-				";off=member.create_public_channels,member.create_private_channels,member.make_member_links,member.see_member_directory;on=;clamped="},
+				";off=member.create_public_channels,member.create_private_channels,member.make_member_links,member.see_member_directory;on=;clamped=;profile=private;clamped_limits="},
 		{name: "restricted with the operator camera off", choice: schema.SetupChoiceRestricted,
 			seed: []string{`INSERT INTO role_permissions (role, permission, granted, updated_at) VALUES
 				('member', 'use_camera', 0, 5), ('operator', 'use_camera', 0, 5)`},
 			wantRev: 2, wantChanged: true, wantOff: personalOff, wantClamped: []schema.Permission{schema.PermUseCamera},
 			wantDetail: "choice=restricted;chosen_by=principal:1;chosen_at=" + ms +
-				";off=member.create_public_channels,member.create_private_channels,member.make_member_links,member.see_member_directory;on=;clamped=member.use_camera"},
+				";off=member.create_public_channels,member.create_private_channels,member.make_member_links,member.see_member_directory;on=;clamped=member.use_camera;profile=private;clamped_limits="},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := setupStore(t)
+			if tt.ceiling != nil {
+				s.SetLimitCeilings(LimitCeilings{schema.LimitChannelsPerMember: BoundOf(*tt.ceiling)})
+			}
 			for _, stmt := range tt.seed {
 				if _, err := s.db.Exec(stmt); err != nil {
 					t.Fatal(err)
@@ -215,11 +235,12 @@ func TestChooseSetup(t *testing.T) {
 			if !equalPerms(out.TurnedOff, tt.wantOff) || !equalPerms(out.TurnedOn, tt.wantOn) || !equalPerms(out.Clamped, tt.wantClamped) {
 				t.Errorf("turned off %v on %v clamped %v, want %v %v %v", out.TurnedOff, out.TurnedOn, out.Clamped, tt.wantOff, tt.wantOn, tt.wantClamped)
 			}
-			// Every configurable cell has a row: the preset's member value,
-			// clamped, and the operator cell as it stood.
+			// Every configurable cell has a row: the profile's member value
+			// (open is Community, restricted Private; D-B6-2), clamped, and
+			// the operator cell as it stood.
 			stored := storedCells(t, s)
-			preset, _ := setupPreset(tt.choice)
-			member, _ := presetCells(preset)
+			profile, _ := setupProfile(tt.choice)
+			member := profileMemberCells(t, profile)
 			for cell := range configurableCells() {
 				v, ok := stored[cell]
 				if !ok {
@@ -248,8 +269,20 @@ func TestChooseSetup(t *testing.T) {
 			if tt.wantChanged != (len(changed) == 1) || len(changed) > 1 {
 				t.Errorf("permissions_changed rows %+v, want one: %v", changed, tt.wantChanged)
 			}
-			if tt.wantChanged && !strings.HasPrefix(changed[0].Detail, "revision="+strconv.FormatInt(tt.wantRev, 10)+";preset=") {
+			if tt.wantChanged && !strings.HasPrefix(changed[0].Detail, "revision="+strconv.FormatInt(tt.wantRev, 10)+";profile=") {
 				t.Errorf("permissions_changed detail %q", changed[0].Detail)
+			}
+			// The label, the cap and profile_chosen (D-B6-2).
+			wantProfile, _ := setupProfile(tt.choice)
+			if out.Profile != wantProfile || out.Document.Profile != wantProfile {
+				t.Errorf("profile = %q (document %q), want %s", out.Profile, out.Document.Profile, wantProfile)
+			}
+			if got := storedLimitValue(t, s, schema.LimitChannelsPerMember); got == nil || *got != tt.wantCap {
+				t.Errorf("stored channels_per_member = %v, want %d", got, tt.wantCap)
+			}
+			if rows := auditRowsOf(t, s, schema.AuditActionProfileChosen); len(rows) != 1 ||
+				rows[0].Detail != "profile="+string(wantProfile)+";source=setup:"+string(tt.choice)+";set_by=principal:1;set_at="+ms {
+				t.Errorf("profile_chosen rows %+v", rows)
 			}
 			rec, err := s.SetupChoice(ctx)
 			if err != nil || rec.Choice != tt.choice || rec.ChosenBy != 1 || !rec.ChosenAt.Equal(at) {

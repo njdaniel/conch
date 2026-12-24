@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -160,6 +161,9 @@ type ApprovalParams struct {
 	// makes this a member link request's approval: see
 	// MemberLinkRequestParams.
 	MemberLinkRequest *MemberLinkRequestParams
+	// AgentScopeRequest, set only by the manifest route (issue #3151),
+	// makes this a held widening's approval: see AgentScopeRequestParams.
+	AgentScopeRequest *AgentScopeRequestParams
 }
 
 // execer is the subset of *sql.Conn / *sql.DB used inside a transaction body.
@@ -241,15 +245,12 @@ func (s *Store) rollback(ctx context.Context, conn *sql.Conn) bool {
 }
 
 // appendAuditEventTx appends an audit event inside an open transaction, so a
-// state transition and its audit entry commit or roll back together.
+// state transition and its audit entry commit or roll back together. An
+// agent actor's row names its sponsor as read in that transaction
+// (insertAuditEvent, issue #3149).
 func appendAuditEventTx(ctx context.Context, tx execer, actor, action, subject, detail string, at time.Time) error {
-	_, err := tx.ExecContext(ctx,
-		"INSERT INTO audit_events (actor, action, subject, detail, created_at) VALUES (?, ?, ?, ?, ?)",
-		actor, action, subject, detail, at.UnixMilli())
-	if err != nil {
-		return fmt.Errorf("store: append audit event %q: %w", action, err)
-	}
-	return nil
+	_, _, err := insertAuditEvent(ctx, tx, auditRow{actor: actor, action: action, subject: subject, detail: detail, at: at})
+	return err
 }
 
 func approvalSubject(id int64) string { return fmt.Sprintf("approval:%d", id) }
@@ -297,7 +298,24 @@ func (s *Store) CreateApproval(ctx context.Context, p ApprovalParams) (Approval,
 
 	err = s.withImmediateTx(ctx, func(tx execer) error {
 		var linkFacts MemberLinkRequestFacts
-		if p.MemberLinkRequest != nil {
+		var scopeRow agentScopeRequestRow
+		if p.AgentScopeRequest != nil {
+			// A held widening's approval is the server's, composed from what
+			// this transaction reads, like a member link request's, and is
+			// raised in the agent-scope approval channel, which the writer
+			// need not be in: only the archived guard applies
+			// (checkAgentScopeRequestTx), with every rule of the write.
+			if p.Payload != nil || p.AdminAction != nil || p.MemberLinkRequest != nil || p.AgentScopeRequest.Compose == nil {
+				return ErrAdminPayloadReserved
+			}
+			row, err := checkAgentScopeRequestTx(ctx, tx, &p)
+			if err != nil {
+				return err
+			}
+			scopeRow = row
+			a.Title, a.Body = p.AgentScopeRequest.Compose(row.facts)
+			p.Title, p.Body = a.Title, a.Body
+		} else if p.MemberLinkRequest != nil {
 			// A request's approval is the server's, composed from what this
 			// transaction reads, and carries no payload; it is raised in the
 			// link-request channel, which the requester need not be in, so
@@ -372,6 +390,11 @@ func (s *Store) CreateApproval(ctx context.Context, p ApprovalParams) (Approval,
 		// link_requested follows approval_created in the trail.
 		if p.MemberLinkRequest != nil {
 			return insertMemberLinkRequestTx(ctx, tx, id, &p, linkFacts, now)
+		}
+		// Likewise the held widening's gate row (issue #3151):
+		// agent_scope_requested follows approval_created.
+		if p.AgentScopeRequest != nil {
+			return insertAgentScopeRequestTx(ctx, tx, id, &p, scopeRow, now)
 		}
 		return nil
 	})
@@ -508,6 +531,9 @@ func (s *Store) castDecision(ctx context.Context, approvalID, principalID int64,
 
 	var resolution *schema.ApprovalResolutionV1
 	err := s.withImmediateTx(ctx, func(tx execer) error {
+		// The proof a kept sign-in decides under, recorded in the audit
+		// detail (ADR-012 step-up amendment, item 3).
+		var proof keptProof
 		row := tx.QueryRowContext(ctx,
 			"SELECT "+approvalColumns+" FROM approvals WHERE id = ?", approvalID)
 		a, err := scanApproval(row)
@@ -554,7 +580,7 @@ func (s *Store) castDecision(ctx context.Context, approvalID, principalID int64,
 			case can != 1:
 				return fmt.Errorf("store: decide approval %d: %w", approvalID, ErrNoDecideRight)
 			}
-			if err := s.checkDeciderAuthorityTx(ctx, tx, a, principalID); err != nil {
+			if proof, err = s.checkDeciderAuthorityTx(ctx, tx, a, principalID); err != nil {
 				return err
 			}
 		}
@@ -569,7 +595,7 @@ func (s *Store) castDecision(ctx context.Context, approvalID, principalID int64,
 		}
 		if err := appendAuditEventTx(ctx, tx,
 			principalActor(principalID), AuditDecisionCast, approvalSubject(approvalID),
-			fmt.Sprintf("option=%s reason=%q", optionID, reason), d.At.Time()); err != nil {
+			fmt.Sprintf("option=%s reason=%q", optionID, reason)+proof.detail(), d.At.Time()); err != nil {
 			return err
 		}
 
@@ -637,6 +663,10 @@ func (s *Store) castDecision(ctx context.Context, approvalID, principalID int64,
 //     explicit issuer other than the holder counts as act-as, so
 //     credentials that predate provenance (migration 52 marked them "not
 //     self-made" without an issuer) keep working.
+//   - for a gate whose rows name parties (agent scope requests, issue
+//     #3151): none of them decides unless an owner, and a credential one of
+//     them issued decides nothing unless that issuer is an owner
+//     (approvalPartiesTx).
 //   - An ordinary approval, which grants nothing its requester could not
 //     do, keeps today's rule: any member with the decide right, the
 //     requester included, with any of their credentials (operators issue
@@ -645,10 +675,13 @@ func (s *Store) castDecision(ctx context.Context, approvalID, principalID int64,
 //     any approval, gated or ordinary (ADR-012 phone amendment, decision B;
 //     issue #2855): the bearer of a kept sign-in alone decides nothing.
 //     Ordinary sessions and agent or script credentials are unaffected.
-func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approval, principalID int64) error {
+//     The proof slides in this transaction, so only a decision that
+//     commits moves it (ADR-012 step-up amendment, item 3), and what is
+//     returned says when that proof was made, for the decision's audit.
+func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approval, principalID int64) (keptProof, error) {
 	perm, gated, err := s.requiredDecisionPermissionTx(ctx, tx, a.ID)
 	if err != nil {
-		return err
+		return keptProof{}, err
 	}
 	// The HTTP handler names the deciding credential on every
 	// authenticated decision. A member decision without one is refused
@@ -658,14 +691,20 @@ func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approv
 	cred, hasCred := ctx.Value(decidingCredentialKey{}).(decidingCredential)
 	if !hasCred {
 		if optOut, _ := ctx.Value(noDecidingCredentialKey{}).(bool); !optOut {
-			return fmt.Errorf("store: decide approval %d: %w", a.ID, ErrNoDecidingCredential)
+			return keptProof{}, fmt.Errorf("store: decide approval %d: %w", a.ID, ErrNoDecidingCredential)
+		}
+	}
+	var parties []int64
+	if gated {
+		if parties, err = s.approvalPartiesTx(ctx, tx, a.ID); err != nil {
+			return keptProof{}, err
 		}
 	}
 	if gated {
 		if hasCred {
 			issuer, foreign, err := credentialIssuerTx(ctx, tx, cred.id, principalID)
 			if err != nil {
-				return fmt.Errorf("store: decide approval %d: %w", a.ID, err)
+				return keptProof{}, fmt.Errorf("store: decide approval %d: %w", a.ID, err)
 			}
 			if foreign {
 				// Issued by someone else: it decides only if its issuer could,
@@ -676,36 +715,65 @@ func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approv
 				// approvers; those keep working while their issuer could.
 				ok, err := permittedTx(ctx, tx, issuer, perm)
 				if err != nil {
-					return err
+					return keptProof{}, err
 				}
 				if !ok {
-					return fmt.Errorf("store: decide approval %d with a credential principal %d made without %s: %w", a.ID, issuer, perm, ErrActAsDecision)
+					return keptProof{}, fmt.Errorf("store: decide approval %d with a credential principal %d made without %s: %w", a.ID, issuer, perm, ErrActAsDecision)
 				}
+				// For a gate with parties (agent scope requests, issue
+				// #3151; ADR-010 amendment item 4), "its issuer could
+				// decide" means the issuer passes clause (c) too: a
+				// credential a requester or the sponsor issued decides
+				// nothing, unless that issuer is an owner.
+				if slices.Contains(parties, issuer) {
+					owner, err := principalIsOwnerTx(ctx, tx, issuer)
+					if err != nil {
+						return keptProof{}, err
+					}
+					if !owner {
+						return keptProof{}, fmt.Errorf("store: decide approval %d with a credential a party to it made: %w", a.ID, ErrActAsDecision)
+					}
+				}
+			}
+		}
+		// Clause (c): the requester, and for a gate with parties each of
+		// them (the writer, the issuer of the writer's credential, and the
+		// agent's sponsor), may not decide unless an owner. Being the
+		// sponsor gives no standing (ADR-010 amendment item 1).
+		if slices.Contains(parties, principalID) && a.RequesterID != principalID {
+			owner, err := principalIsOwnerTx(ctx, tx, principalID)
+			if err != nil {
+				return keptProof{}, err
+			}
+			if !owner {
+				return keptProof{}, fmt.Errorf("store: decide approval %d as a party to it: %w", a.ID, ErrSelfDecision)
 			}
 		}
 		if a.RequesterID == principalID {
 			p, found, err := queryPrincipal(ctx, tx, principalID)
 			if err != nil {
-				return err
+				return keptProof{}, err
 			}
 			if !found || !p.IsOwner() {
-				return fmt.Errorf("store: decide approval %d as its requester: %w", a.ID, ErrSelfDecision)
+				return keptProof{}, fmt.Errorf("store: decide approval %d as its requester: %w", a.ID, ErrSelfDecision)
 			}
 		}
 		held, err := permittedTx(ctx, tx, principalID, perm)
 		if err != nil {
-			return err
+			return keptProof{}, err
 		}
 		if !held {
-			return fmt.Errorf("store: decide approval %d without %s: %w", a.ID, perm, ErrDecisionNeedsPermission)
+			return keptProof{}, fmt.Errorf("store: decide approval %d without %s: %w", a.ID, perm, ErrDecisionNeedsPermission)
 		}
 	}
-	if hasCred {
-		if err := requireKeptRecentAuthTx(ctx, tx, principalID, cred.id, cred.now()); err != nil {
-			return fmt.Errorf("store: decide approval %d: %w", a.ID, err)
-		}
+	if !hasCred {
+		return keptProof{}, nil
 	}
-	return nil
+	proof, err := requireKeptRecentAuthTx(ctx, tx, principalID, cred.id, cred.now())
+	if err != nil {
+		return keptProof{}, fmt.Errorf("store: decide approval %d: %w", a.ID, err)
+	}
+	return proof, nil
 }
 
 // credentialIssuerTx reports who made credID for principalID when that was

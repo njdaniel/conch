@@ -25,7 +25,7 @@ import { drawDesktopStrip, expect, expectFits, openChannel, phones, showView, te
 import { enter, expectClean as expectCleanPage, inbound, joinVoice, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from './voice-world';
 
-const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 const shareView = (page: Page) => page.getByRole('region', { name: 'Shared screen' });
 
 // Record a short-lived share message in the browser, starting before the
@@ -442,7 +442,7 @@ test.describe('screen share with LiveKit', () => {
       await share(a);
       await watching(b);
       const line = voiceRegion(a.page).getByRole('status', { name: 'Share quality' });
-      await expect(line).toContainText('Asked source size · 60 fps', { timeout: 30_000 });
+      await expect(line).toContainText('Asked 1080p · 30 fps', { timeout: 30_000 });
       await expect(line).toContainText(/Sending: \d+×\d+ · \d+ fps/, { timeout: 30_000 });
       // Past the 5 s hold and well beyond.
       for (let i = 0; i < 12; i++) {
@@ -466,9 +466,14 @@ test.describe('screen share with LiveKit', () => {
     try {
       await joinVoice(a, 'Join voice');
       await joinVoice(b, 'Watch only');
+      // Start from Source, as the default (1080p, #3127) is already no larger
+      // than the picture the raise below goes back to.
+      const voice = voiceRegion(a.page);
+      await voice.getByRole('button', { name: 'Voice options' }).click();
+      await voice.getByLabel('Share resolution').selectOption('source');
+      await voice.getByRole('button', { name: 'Voice options' }).click();
       await share(a);
       await watching(b);
-      const voice = voiceRegion(a.page);
       await voice.getByRole('button', { name: 'Voice options' }).click();
       await voice.getByLabel('Share resolution').selectOption('720p');
       await expect(shareView(b.page)).toContainText(/1280×720/, { timeout: 30_000 });
@@ -500,7 +505,7 @@ test.describe('screen share with LiveKit', () => {
     try {
       await showView(second.page, 'Voice');
       await voiceRegion(second.page).getByRole('button', { name: 'Watch only' }).click();
-      await expect(voiceRegion(second.page)).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+      await expect(voiceRegion(second.page)).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
       await expect(voiceRegion(second.page)).not.toContainText('Your voice is not connected');
     } finally {
       await second.close();
@@ -535,11 +540,11 @@ test.describe('screen share with LiveKit', () => {
       await expect(listedLive(b.page).getByText('LIVE', { exact: true })).toBeVisible({ timeout: 15_000 });
       await expect(listed(b.page).locator('.live-badge')).toHaveCount(1);
 
-      // C may share beside A; the button is enabled and its description
-      // contains only the default quality caution.
+      // C may share beside A; the button is enabled and has no
+      // description (the default has no caution).
       const cShare = voiceRegion(c.page).getByRole('button', { name: 'Share screen' });
       await expect(cShare).toBeEnabled();
-      await expect(cShare).toHaveAccessibleDescription(sourceSixtyNote);
+      await expect(cShare).toHaveAccessibleDescription('');
 
       // A stops; B's view closes, and B is told. A's own note is gone within
       // a few seconds (issue #642, N03).
@@ -722,7 +727,7 @@ test.describe('screen share with LiveKit', () => {
       const alice = voiceRegion(a.page);
       const button = alice.getByRole('button', { name: 'Share screen' });
       await expect(button).toBeEnabled();
-      await expect(button).toHaveAccessibleDescription(sourceSixtyNote);
+      await expect(button).toHaveAccessibleDescription('');
       await expect(a.page.locator('.call-share').filter({ hasText: 'bob · LIVE' })).toBeVisible();
 
       // Alice stops watching herself: nothing is said of bob's share.
@@ -740,7 +745,7 @@ test.describe('screen share with LiveKit', () => {
       await expect(note).toBeVisible({ timeout: 3000 });
       await expect(shareView(a.page)).toHaveCount(0);
       await expect(button).toBeEnabled({ timeout: Math.max(1, stoppedAt + 3000 - Date.now()) });
-      await expect(button).toHaveAccessibleDescription(sourceSixtyNote);
+      await expect(button).toHaveAccessibleDescription('');
       await expect(alice).not.toContainText('One person shares at a time.');
       await expect(note).toHaveCount(0, { timeout: Math.max(1, stoppedAt + 8000 - Date.now()) });
       // Said for a while, not a flash: it went no sooner than it should.
@@ -979,7 +984,7 @@ test.describe('screen share with LiveKit', () => {
       expect(await kept()).toEqual(before);
       const frames = (await inbound(b.page)).frames;
       await expect.poll(async () => (await inbound(b.page)).frames, { timeout: 15_000 }).toBeGreaterThan(frames);
-      await expect(voiceRegion(b.page)).toContainText('Connected in #voice-room');
+      await expect(voiceRegion(b.page)).toContainText('Connected · #voice-room');
       await expect(voiceRegion(a.page)).toContainText('You are sharing your screen with sound.');
       await voiceRegion(a.page).getByRole('button', { name: 'Stop sharing' }).click();
       await expect(shareView(b.page)).toHaveCount(0, { timeout: 15_000 });
@@ -1182,9 +1187,9 @@ test.describe('screen share with LiveKit', () => {
         const size = b.page.viewportSize();
         if (size === null) throw new Error('no window size');
         const where = `${String(size.width)}×${String(size.height)}, ${what}`;
-        // The default caution describes Share screen without taking space
+        // The default (1080p at 30 fps) has no caution, so Share screen has no description, and nothing takes space
         // from the picture or the conversation.
-        await expect(shareButton, where).toHaveAccessibleDescription(sourceSixtyNote);
+        await expect(shareButton, where).toHaveAccessibleDescription('');
         await expect(visibleCaution, where).toHaveCount(0);
         await expect(async () => {
           const c = await composer.boundingBox();
@@ -1280,12 +1285,13 @@ test.describe('screen share with LiveKit', () => {
         await b.page.setViewportSize({ width, height });
         const where = `${String(width)}×${String(height)}, watching under the desktop app's strip`;
         await check("watching, under the desktop app's strip", true);
-        // The visible help label must fit on the same control row (#2710).
+        // The icon controls, with no old help label, fit on one row (#3185).
         const controls = bob.locator('.voice-controls');
-        await expect(controls.getByText('About talking', { exact: true })).toBeVisible();
+        await expect(controls.getByText('About talking', { exact: true })).toHaveCount(0);
+        await expect(controls.getByRole('button', { name: 'Voice options' })).toBeVisible();
         await expect(async () => {
           const extraControlHeight = await controls.evaluate((row) => {
-            const buttons = row.querySelectorAll(':scope > button, :scope > .share-split');
+            const buttons = row.querySelectorAll('.talk, .voice-icon, .share-split');
             const tallest = Math.max(...Array.from(buttons, (button) => button.getBoundingClientRect().height));
             return row.getBoundingClientRect().height - tallest;
           });

@@ -6,6 +6,7 @@ import * as api from './api';
 import { ManifestReads } from './admin/AIAdminCard';
 import { Avatar } from './Icons';
 import { IdentityMarks } from './Identity';
+import { OperatorJoinConfirm } from './OperatorJoinConfirm';
 import { ProfileCard } from './ProfileCard';
 import { MessageAction } from './dm/MessageAction';
 import { formatSize } from './fileSize';
@@ -63,9 +64,15 @@ function AddPeople(props: MemberControlsProps) {
   const [candidates, setCandidates] = useState<readonly ChannelMemberV1[]>([]);
   const [selected, setSelected] = useState('');
   const request = useRef(0);
+  // The join the server asked the person to confirm (issue #3160): joining a
+  // private channel on operator standing. Null when nothing waits.
+  const [confirming, setConfirming] = useState<{ readonly by: 'name'; readonly name: string } | { readonly by: 'id'; readonly id: number } | null>(null);
+  const nameField = useRef<HTMLInputElement>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     request.current++;
+    setConfirming(null);
     setName('');
     setAdding(false);
     setLine(null);
@@ -75,13 +82,20 @@ function AddPeople(props: MemberControlsProps) {
     setSelected('');
   }, [channel.id]);
 
-  async function addByName(event: SyntheticEvent) {
+  function addByName(event: SyntheticEvent) {
     event.preventDefault();
     if (adding || name.trim() === '') return;
+    void sendByName(name, false);
+  }
+
+  // The name is the one the question was raised for, not the field as it is now.
+  async function sendByName(who: string, confirmed: boolean) {
+    if (adding) return;
     setAdding(true);
     setLine(null);
-    const result = await api.addChannelMember(channel.name, name);
+    const result = confirmed ? await api.addChannelMember(channel.name, who, true) : await api.addChannelMember(channel.name, who);
     setAdding(false);
+    setConfirming(null);
     if (result.ok) {
       setName('');
       refreshMembers();
@@ -89,6 +103,10 @@ function AddPeople(props: MemberControlsProps) {
     }
     if (result.failure === 'unauthorized') {
       onUnauthorized();
+      return;
+    }
+    if (result.failure === 'invalid' && result.code === api.operatorJoinNeedsConfirmation) {
+      setConfirming({ by: 'name', name: who });
       return;
     }
     if (result.failure === 'invalid') refreshMembers();
@@ -148,14 +166,21 @@ function AddPeople(props: MemberControlsProps) {
     if (pickerOpen) void loadAgain.current();
   }, [directoryTick, pickerOpen]);
 
-  async function addSelected(event: SyntheticEvent) {
+  function addSelected(event: SyntheticEvent) {
     event.preventDefault();
     const id = Number(selected);
     if (adding || !Number.isInteger(id) || id <= 0) return;
+    void sendById(id, false);
+  }
+
+  // The id is the one the question was raised for, not the picker as it is now.
+  async function sendById(id: number, confirmed: boolean) {
+    if (adding) return;
     setAdding(true);
     setLine(null);
-    const result = await api.putChannelMember(channel.name, id, {});
+    const result = await api.putChannelMember(channel.name, id, confirmed ? { confirm_operator_standing: true } : {});
     setAdding(false);
+    setConfirming(null);
     if (result.ok) {
       setCandidates((held) => held.filter((m) => m.principal_id !== id));
       setSelected('');
@@ -166,15 +191,34 @@ function AddPeople(props: MemberControlsProps) {
       onUnauthorized();
       return;
     }
+    if (result.failure === 'invalid' && result.code === api.operatorJoinNeedsConfirmation) {
+      setConfirming({ by: 'id', id });
+      return;
+    }
     if (result.failure === 'invalid') refreshMembers();
     setLine(refusalLine(result));
   }
 
   return (
     <section aria-label="Add people" className="member-admin">
-      <form aria-label="Add person by name" onSubmit={(event) => void addByName(event)}>
+      {confirming === null ? null : (
+        <OperatorJoinConfirm
+          channel={channel.name}
+          busy={adding}
+          onConfirm={() => void (confirming.by === 'name' ? sendByName(confirming.name, true) : sendById(confirming.id, true))}
+          onCancel={() => {
+            const by = confirming.by;
+            setConfirming(null);
+            // Focus goes back to what started the add.
+            if (by === 'name') nameField.current?.focus();
+            else addButton.current?.focus();
+          }}
+        />
+      )}
+      <form aria-label="Add person by name" onSubmit={addByName}>
         <label htmlFor={`add-member-name-${String(channel.id)}`}>Exact name</label>
         <input
+          ref={nameField}
           id={`add-member-name-${String(channel.id)}`}
           type="text"
           autoComplete="off"
@@ -192,7 +236,7 @@ function AddPeople(props: MemberControlsProps) {
         Add from another channel
       </button>
       {pickerOpen ? (
-        <form aria-label="Add person from another channel" onSubmit={(event) => void addSelected(event)}>
+        <form aria-label="Add person from another channel" onSubmit={addSelected}>
           <label htmlFor={`add-member-shared-${String(channel.id)}`}>Person from another channel</label>
           <select
             id={`add-member-shared-${String(channel.id)}`}
@@ -209,7 +253,7 @@ function AddPeople(props: MemberControlsProps) {
               </option>
             ))}
           </select>
-          <button type="submit" disabled={loading || adding || selected === ''}>
+          <button ref={addButton} type="submit" disabled={loading || adding || selected === ''}>
             Add selected person
           </button>
           {!loading && candidates.length === 0 ? <p className="hint">No one in your other channels can be added here.</p> : null}
@@ -364,7 +408,12 @@ export function MemberRow({
   return (
     <li className={`${className} member-row${items.length > 0 ? ' has-actions' : ''}`} {...openers}>
       {children}
-      {showIdentity && member !== undefined ? <IdentityMarks {...member} id={member.principal_id} viewer={viewer.id} /> : null}
+      {showIdentity && member !== undefined ? (
+        <>
+          <IdentityMarks {...member} id={member.principal_id} viewer={viewer.id} />
+          <CreatorNote member={member} />
+        </>
+      ) : null}
       {after}
       {items.length === 0 || member === undefined ? null : (
         <ActionsMenu label={`Actions for ${displayName(member)}`} items={items} open={menuOpen} onOpenChange={setMenuOpen} button={more} />
@@ -403,6 +452,19 @@ export function MemberRow({
   );
 }
 
+// CreatorNote says why a person decides the channel's approvals when the
+// server marked them its creator (issue #3257, D-B7-7). The server sends the
+// marker to the channel's managers only, so nothing else shows it. A manager
+// can still take the standing away with "Stop deciding approvals".
+const CREATOR_NOTE = 'approver since they created it';
+
+export function CreatorNote({ member }: { readonly member: ChannelMemberV1 }) {
+  if (member.creator !== true || member.can_decide !== true) return null;
+  // The row is two lines, so the badge says only "Creator"; the full reason is
+  // its accessible name and tooltip.
+  return <span className="ag-badge" role="note" aria-label={CREATOR_NOTE} title={CREATOR_NOTE}>Creator</span>;
+}
+
 function PeopleGroup({ title, people, controls }: { readonly title?: string; readonly people: readonly Entry[]; readonly controls: MemberControlsProps }) {
   if (people.length === 0) return null;
   const label = title === undefined ? 'Your channel membership' : `${title} — ${String(people.length)}`;
@@ -433,7 +495,12 @@ function PeopleGroup({ title, people, controls }: { readonly title?: string; rea
               <MessageAction reserve compact id={person.id} name={person.name} person={{ ...person, guest: member?.guest }} viewer={controls.viewer.id} />
               <div className="member-details">
                 <span className="ag-status">{person.state}</span>
-                {member === undefined ? null : <IdentityMarks {...member} id={member.principal_id} viewer={controls.viewer.id} />}
+                {member === undefined ? null : (
+                  <>
+                    <IdentityMarks {...member} id={member.principal_id} viewer={controls.viewer.id} />
+                    <CreatorNote member={member} />
+                  </>
+                )}
                 {sessions === null ? null : <span className="member-sessions" title={sessions}>{sessions}</span>}
               </div>
             </MemberRow>

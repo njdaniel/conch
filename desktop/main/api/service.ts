@@ -337,7 +337,22 @@ export class Service {
       await this.#dropFailed(adopted, checked.outcome, capture.origin, token);
       return checked.outcome;
     }
+    // whoami answered, but the identity it answered for ended before this
+    // ran (a profile switch, issue #3109): the account is no window's now,
+    // and binding it would bind it to whichever window is in force. Nothing
+    // holds the credential, so it is dropped as a failed check's is.
+    if (!session.current(adopted)) return this.#dropStale(adopted, capture.origin, token);
     return { ok: true, who: checked.who, answer: strip(step, answer) };
+  }
+
+  // dropStale ends the credential of a sign-in or a replacement whose identity
+  // ended after its whoami answered (issue #3109), as dropFailed ends one
+  // whose check was cut short: revoked once, unless something that revokes
+  // ended it, and the page is told the answer is stale.
+  async #dropStale(identity: Capture, origin: string | null, token: string): Promise<SignInOutcome> {
+    const stale: SignInOutcome = { ok: false, kind: 'network', reason: 'stale' };
+    await this.#dropFailed(identity, stale, origin, token);
+    return stale;
   }
 
   // The writes that replace the credential in force: a password change or
@@ -376,6 +391,7 @@ export class Service {
       await this.#dropFailed(rotated, checked.outcome, capture.origin, token);
       return checked.outcome;
     }
+    if (!session.current(rotated)) return this.#dropStale(rotated, capture.origin, token);
     return { ok: true, who: checked.who, answer: strip(step, answer) };
   }
 

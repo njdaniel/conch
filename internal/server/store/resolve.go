@@ -192,9 +192,12 @@ func (s *Store) resolveCredential(ctx context.Context, token string, admitSetup,
 // with that expiry, and that expiry still ahead of now. So a credential that
 // was revoked (a disable revokes too) or has expired in between is never
 // revived, and of two requests racing to renew one credential only the first
-// writes. A failed write costs only the renewal, which the next use tries
-// again, so it is logged and not returned: the request has already
-// authenticated. The token is not in reach here, so it cannot be logged.
+// writes. A disabled server bot's credential is never renewed either (issue
+// #2926): disabling it lets its credentials run out, though only revoking
+// them ends them at once. A failed write costs only the renewal, which the
+// next use tries again, so it is logged and not returned: the request has
+// already authenticated. The token is not in reach here, so it cannot be
+// logged.
 func (s *Store) renewCredential(ctx context.Context, credID, expiresAt, renewMs int64, now time.Time) {
 	nowMs := now.UnixMilli()
 	if expiresAt-nowMs >= renewMs-credentialRenewStep.Milliseconds() {
@@ -204,7 +207,8 @@ func (s *Store) renewCredential(ctx context.Context, credID, expiresAt, renewMs 
 	ctx = context.WithoutCancel(ctx)
 	if _, err := s.db.ExecContext(ctx,
 		`UPDATE credentials SET expires_at = ?
-		 WHERE id = ? AND revoked_at IS NULL AND renew_ms = ? AND expires_at = ? AND expires_at > ?`,
+		 WHERE id = ? AND revoked_at IS NULL AND renew_ms = ? AND expires_at = ? AND expires_at > ?
+		   AND NOT EXISTS (SELECT 1 FROM bot_profiles b WHERE b.principal_id = credentials.principal_id AND b.enabled = 0)`,
 		nowMs+renewMs, credID, renewMs, expiresAt, nowMs); err != nil {
 		slog.WarnContext(ctx, "store: renew credential failed; its next use tries again", "credential", credID, "error", err)
 	}

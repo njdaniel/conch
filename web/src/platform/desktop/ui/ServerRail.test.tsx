@@ -7,7 +7,7 @@ import { setPageModal } from '../../../pageModal';
 import { publishConnection } from '../../../state/connection';
 import type { CompatView, DesktopSettingsView, ProfileSignIn, ProfileSwitchRefusal, ProfilesView, ProfileView, SettingsResult } from '../bridge';
 import { ServerRail } from './ServerRail';
-import { signInWords } from './text';
+import { rail, signInWords } from './text';
 
 const ID_A = 'a'.repeat(32);
 const ID_B = 'b'.repeat(32);
@@ -36,7 +36,7 @@ function view(profiles: readonly ProfileView[]): ProfilesView {
 const three = view([profile(ID_A, 'home', 'ada', true), profile(ID_B, 'work', 'grace', false), profile(ID_C, 'club', null, false)]);
 
 const settingsView = (serverRailExpanded: boolean): DesktopSettingsView => ({
-  closeToTray: false, launchAtLogin: false, trayWorking: false, trayDetected: false, trayConfirmed: false, launchAvailable: true, serverRailExpanded, checkForUpdates: true,
+  closeToTray: false, launchAtLogin: false, trayWorking: false, trayDetected: false, trayConfirmed: false, launchAvailable: true, serverRailExpanded, checkForUpdates: true, checkOtherServers: true, notifyOtherServers: true,
 });
 
 interface Fake {
@@ -112,7 +112,9 @@ describe('entries', () => {
     install();
     draw(view([profile(ID_A, 'home', 'ada', true), profile(ID_B, 'work', 'grace', false, signIn)]));
     await settle();
-    expect(described(entry('work — grace'))).toBe(words);
+    // An inactive server is unreachable only by its badge poll (issue
+    // #2727), and says so in the rail's own words.
+    expect(described(entry('work — grace'))).toBe(signIn === 'unreachable' ? rail.unreachable : words);
   });
 
   it('the active entry leads with the lobby’s connection: Connected, Reconnecting, Signed out', async () => {
@@ -405,5 +407,65 @@ describe('keys', () => {
     fireEvent.keyDown(work, { key: 'Enter' });
     expect(fake.profileSwitch).toHaveBeenCalledTimes(1);
     expect(fake.profileSwitch).toHaveBeenCalledWith(ID_B);
+  });
+});
+
+// Badges for servers not in force (issue #2727): words, not colour alone.
+describe('badges', () => {
+  const withBadges = (badges: ProfileView['badges']): ProfilesView =>
+    view([profile(ID_A, 'home', 'ada', true), { ...profile(ID_B, 'work', 'grace', false), ...(badges === undefined ? {} : { badges }) }]);
+
+  it('shows a New messages dot and a separate decisions count, each named in words, with a tooltip', async () => {
+    install();
+    draw(withBadges({ unread: true, decisions: 2 }));
+    await settle();
+    const work = entry('work — grace');
+    const dot = work.querySelector('.desktop-rail-unread');
+    const count = work.querySelector('.desktop-rail-decisions');
+    expect(dot?.getAttribute('aria-label')).toBe('New messages');
+    expect(dot?.getAttribute('title')).toBe('New messages');
+    expect(count?.getAttribute('aria-label')).toBe('2 decisions waiting');
+    expect(count?.getAttribute('title')).toBe('2 decisions waiting');
+    expect(count?.textContent).toBe('2');
+    // Never colour alone: the entry's description says both in words, and
+    // the two are different elements (shapes), not one recoloured mark.
+    expect(described(work)).toBe(`New messages · 2 decisions waiting · ${signInWords.kept}`);
+    expect(dot).not.toBe(count);
+    expect(dot?.className).not.toBe(count?.className);
+  });
+
+  it.each([
+    [1, '1', '1 decision waiting'],
+    [9, '9', '9 decisions waiting'],
+    [10, '9+', '10 decisions waiting'],
+    [250, '9+', '250 decisions waiting'],
+  ] as const)('draws %s decisions as %s, named "%s"', async (n, drawn, words) => {
+    install();
+    draw(withBadges({ unread: false, decisions: n }));
+    await settle();
+    const work = entry('work — grace');
+    const count = work.querySelector('.desktop-rail-decisions');
+    expect(count?.textContent).toBe(drawn);
+    expect(count?.getAttribute('aria-label')).toBe(words);
+    expect(work.querySelector('.desktop-rail-unread')).toBeNull();
+    expect(described(work)).toBe(`${words} · ${signInWords.kept}`);
+  });
+
+  it('shows nothing when nothing is new, and never on the entry in force', async () => {
+    install();
+    draw(view([{ ...profile(ID_A, 'home', 'ada', true), badges: { unread: true, decisions: 4 } }, { ...profile(ID_B, 'work', 'grace', false), badges: { unread: false, decisions: 0 } }]));
+    await settle();
+    for (const name of ['home — ada', 'work — grace']) {
+      expect(entry(name).querySelector('.desktop-rail-unread, .desktop-rail-decisions')).toBeNull();
+    }
+    expect(described(entry('work — grace'))).toBe(signInWords.kept);
+  });
+
+  it('says Can’t reach server, and Signed out after the server ended the sign-in', async () => {
+    install();
+    draw(view([profile(ID_A, 'home', 'ada', true), profile(ID_B, 'work', 'grace', false, 'unreachable'), profile(ID_C, 'club', 'lin', false, 'ended')]));
+    await settle();
+    expect(described(entry('work — grace'))).toBe('Can’t reach server');
+    expect(described(entry('club — lin'))).toBe('Signed out');
   });
 });

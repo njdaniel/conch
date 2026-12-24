@@ -1,0 +1,6 @@
+{
+  "purpose": "reauth",
+  "code_challenge": "JnSy69vWx39NR1sAlhhcEWu4E8C_xWAAJQwOO7VvGVQ",
+  "code_challenge_method": "S256",
+  "return": "link"
+}

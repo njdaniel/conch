@@ -34,7 +34,7 @@ import { channelOf, INVOKED_FUNCTIONS, NOTIFICATION_SUPPORT, TAG_MAX, type Envel
 import { isProfileId } from './profiles/ids.ts';
 import type { Invites } from './invites.ts';
 import { MISMATCH, type OperatorKeep, type ProfilesService } from './profiles/service.ts';
-import { accountFromWhoami } from './profiles/switch.ts';
+import { accountFromWhoami, notOwn } from './profiles/switch.ts';
 import { parseFeedRequest, type Feeds } from './api/feeds.ts';
 import { targetOf, isOperationId, paramOk } from './api/target.ts';
 import { previewable } from './api/target.ts';
@@ -122,7 +122,7 @@ export interface IpcDeps {
 
 export type ProfilesApi = Pick<
   ProfilesService,
-  'view' | 'checkedView' | 'add' | 'rename' | 'remove' | 'switchTo' | 'retry' | 'setKeep' | 'recover' | 'signOut' | 'signedIn' | 'keptCredential' | 'signInPermitted' | 'operatorKeepAvailable' | 'active'
+  'view' | 'checkedView' | 'add' | 'rename' | 'remove' | 'switchTo' | 'retry' | 'setKeep' | 'recover' | 'signOut' | 'signedIn' | 'keptCredential' | 'signInPermitted' | 'operatorKeepAvailable' | 'operatorsAsMembers' | 'operatorsAsMembersNow' | 'windowOnlyOperator' | 'active'
 >;
 
 export type InstalledApi = Pick<Installed, 'view' | 'restart'>;
@@ -292,12 +292,18 @@ function signIn(step: SignInStep): Spec {
     },
     run: async ({ service, profiles, currentDocument }, [body]) => {
       if (!profiles.signInPermitted()) return INCOMPATIBLE;
+      // The window this sign-in is made in: its account is bound to it alone.
+      const signingIn = profiles.active;
       if (step === 'login') {
         const { name, password } = body as LoginRequestV1;
-        return bound(profiles, await service.signIn(step, { name, password }), 'password');
+        return bound(profiles, signingIn, await service.signIn(step, { name, password }), 'password', true);
       }
       if (step === 'loginTotp') {
-        const { challenge, code, keep } = body as TOTPLoginRequestV1;
+        const { challenge, code } = body as TOTPLoginRequestV1;
+        // Where the server said operators sign in as members (issue #3128),
+        // there is no operator keep choice: the code is sent alone, and the
+        // sign-in is kept as a member's is, by the form's own choice.
+        const keep = profiles.operatorsAsMembers() ? undefined : (body as TOTPLoginRequestV1).keep;
         const available = keep === true && await profiles.operatorKeepAvailable();
         if (!currentDocument()) return INCOMPATIBLE;
         // Main supplies the desktop declaration and device label only after
@@ -305,9 +311,9 @@ function signIn(step: SignInStep): Spec {
         const request: TOTPLoginRequestV1 = available
           ? { challenge, code, keep: true, client: 'desktop', device_name: hostname().replace(/[^a-zA-Z0-9.-]/g, '-').slice(0, 100) || 'Desktop' }
           : { challenge, code };
-        return bound(profiles, await service.signIn(step, { ...request }), keep === true ? (available ? 'requested' : 'unavailable') : undefined);
+        return bound(profiles, signingIn, await service.signIn(step, { ...request }), keep === true ? (available ? 'requested' : 'unavailable') : undefined, true);
       }
-      return bound(profiles, await service.signIn(step, body as Record<string, unknown>));
+      return bound(profiles, signingIn, await service.signIn(step, body as Record<string, unknown>));
     },
   };
 }
@@ -361,10 +367,26 @@ function displayFor(step: DisplayStep): Spec {
 // kept (or held in memory only); one that belongs to another account is
 // refused, and its credential has been forgotten. A failed operator seal
 // also ends the local sign-in and says whether revocation was confirmed.
-async function bound(profiles: ProfilesApi, outcome: SignInOutcome, operatorKeep?: OperatorKeep): Promise<SignInOutcome> {
+// signingIn is the activation in force when the page asked: an account that
+// arrives once another is in force changes nothing there (issue #3109).
+//
+// own: the operator's own password sign-in (its password step, or the code
+// step that completes it), the one kind an operator's credential may be kept
+// as a member's (issue #3128, the web's asMemberSession, issue #3161). Every
+// other step's account loses its member shape here, and an own one keeps it
+// only when /healthz, asked again now, says operators_as_members: no answer,
+// or one without the field, is no, and the sign-in follows today's operator
+// rules (window-only, never the keyring).
+async function bound(profiles: ProfilesApi, signingIn: ProfilesApi['active'], outcome: SignInOutcome, operatorKeep?: OperatorKeep, own = false): Promise<SignInOutcome> {
   if (!outcome.ok || outcome.who === null) return outcome;
   const { who } = outcome;
-  const kept = await profiles.signedIn(accountFromWhoami(who), undefined, operatorKeep);
+  const signedInAs = accountFromWhoami(who);
+  // The credential this sign-in put in force, read before the /healthz
+  // question: what the answer decides is for it alone, and nothing if
+  // another (a pasted one, say) is in force by the time it comes.
+  const minted = signingIn?.token() ?? null;
+  const asMember = own && signedInAs.memberShaped === true && profiles.operatorsAsMembers() && await profiles.operatorsAsMembersNow();
+  const kept = await profiles.signedIn(asMember ? signedInAs : notOwn(signedInAs), undefined, operatorKeep, signingIn, minted);
   if (typeof kept === 'object') {
     return { ok: false, kind: 'invalid', status: 409,
       code: kept.keepFailure === 'ended' ? 'operator_keep_save_failed' : 'operator_keep_save_unconfirmed',
@@ -428,15 +450,17 @@ function parseSettingsChange(args: readonly unknown[]): readonly unknown[] | nul
   const [change] = args;
   if (args.length !== 1 || !isRecord(change)) return null;
   const keys = Object.keys(change);
-  if (keys.length === 0 || !keys.every((key) => key === 'closeToTray' || key === 'launchAtLogin' || key === 'trayConfirmed' || key === 'serverRailExpanded' || key === 'checkForUpdates')) return null;
-  const { closeToTray, launchAtLogin, trayConfirmed, serverRailExpanded, checkForUpdates } = change;
-  if ([closeToTray, launchAtLogin, trayConfirmed, serverRailExpanded, checkForUpdates].some((value) => value !== undefined && typeof value !== 'boolean')) return null;
+  if (keys.length === 0 || !keys.every((key) => key === 'closeToTray' || key === 'launchAtLogin' || key === 'trayConfirmed' || key === 'serverRailExpanded' || key === 'checkForUpdates' || key === 'checkOtherServers' || key === 'notifyOtherServers')) return null;
+  const { closeToTray, launchAtLogin, trayConfirmed, serverRailExpanded, checkForUpdates, checkOtherServers, notifyOtherServers } = change;
+  if ([closeToTray, launchAtLogin, trayConfirmed, serverRailExpanded, checkForUpdates, checkOtherServers, notifyOtherServers].some((value) => value !== undefined && typeof value !== 'boolean')) return null;
   return [{
     ...(closeToTray === undefined ? {} : { closeToTray }),
     ...(launchAtLogin === undefined ? {} : { launchAtLogin }),
     ...(trayConfirmed === undefined ? {} : { trayConfirmed }),
     ...(serverRailExpanded === undefined ? {} : { serverRailExpanded }),
     ...(checkForUpdates === undefined ? {} : { checkForUpdates }),
+    ...(checkOtherServers === undefined ? {} : { checkOtherServers }),
+    ...(notifyOtherServers === undefined ? {} : { notifyOtherServers }),
   }];
 }
 
@@ -577,8 +601,9 @@ function parseShareSoundChoose(args: readonly unknown[]): readonly unknown[] | n
   return choice === 'system_excluding_call' || choice === 'none' ? [{ choice }] : null;
 }
 
-// The share sound's source (issue #2557) is the whole computer but the call,
-// or an application by a name of the v5 rule; main checks the name against the
+// The share sound's source (issue #2557, #3184) is all apps but the call (the
+// default, which forgets a remembered app), or an application by a name of
+// the v5 rule, which narrows the share to it; main checks the name against the
 // helper's own list. No scope, title, process or identifier rides with it.
 function parseShareSoundSource(args: readonly unknown[]): readonly unknown[] | null {
   const [request] = args;
@@ -701,9 +726,18 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     run: async ({ service, profiles }, [request]) => {
       if (!profiles.signInPermitted()) return INCOMPATIBLE;
       const { operation, body } = request as { operation: ReplaceStep; body: Record<string, unknown> };
+      const signingIn = profiles.active;
+      // Read before the write: the server keeps the replaced credential's
+      // class when it rotates it, so a window-only one (a pasted script
+      // credential with an expiry, say) stays window-only, whatever its
+      // shape (security review of #3128).
+      const wasWindowOnly = profiles.windowOnlyOperator();
       // bound keeps the rotated credential where the old one was kept (the
-      // vault, for a member's), or binds the member a guest has become.
-      return bound(profiles, await service.replaceCredential(operation, body));
+      // vault, for a member's), or binds the member a guest has become. A
+      // write that carries the person's own password, over a credential
+      // that was not window-only, is their own password sign-in again
+      // (issue #3128); a guest's conversion is not an operator's.
+      return bound(profiles, signingIn, await service.replaceCredential(operation, body), undefined, operation !== 'convertGuest' && !wasWindowOnly);
     },
   },
   // The secrets made for someone else (issue #1768): one function each, the

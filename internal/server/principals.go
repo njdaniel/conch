@@ -60,6 +60,12 @@ func (s *Server) handleCreatePrincipal(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", nameInvisibleMessage)
 		return
 	}
+	if errors.Is(err, store.ErrSponsorNotEligible) {
+		// An agent is sponsored by whoever creates it, who must be able to
+		// sponsor it (issue #3148): another agent never is.
+		writeError(w, http.StatusConflict, schema.ErrorCodeSponsorNotEligible, sponsorNotEligibleMessage)
+		return
+	}
 	if err != nil {
 		slog.ErrorContext(ctx, "principals: create failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")

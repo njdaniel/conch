@@ -83,6 +83,16 @@ describe('the transcript', () => {
     }
   });
 
+  it('names your own messages by your display name and initial, not "You" (issue #3126)', async () => {
+    const f = fake();
+    render(<DmTranscript conversationId={12} api={f.api} scope={scope} viewer={me} viewerName="Ada" draft="" onDraft={() => undefined} />);
+    await ready();
+    const own = screen.getAllByRole('listitem')[0];
+    expect(own?.querySelector('.msg-head .author')?.textContent).toBe('Ada');
+    expect(own?.querySelector('.avatar')?.getAttribute('data-initial')).toBe('A');
+    expect(screen.getAllByRole('listitem')[1]?.querySelector('.msg-head .author')?.textContent).toBe('Grace');
+  });
+
   it('shows Edit and Remove only in the keyboard-reachable message menu', async () => {
     mount(fake());
     const log = within(await ready());

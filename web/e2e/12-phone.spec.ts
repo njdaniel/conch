@@ -188,7 +188,7 @@ test('P2696 the phone Voice controls clear the navigation while watching a share
     const lobby = page.locator('.lobby.phone.view-voice');
     const dock = lobby.locator('> .dock');
     const nav = mainNav(page);
-    const voice = dock.getByRole('region', { name: 'Voice' });
+    const voice = dock.getByRole('region', { name: 'Voice', exact: true });
 
     const alice = await enter(browser, vw, vw.alice);
     people.push(alice);
@@ -203,12 +203,15 @@ test('P2696 the phone Voice controls clear the navigation while watching a share
     await expect.poll(async () => (await inbound(page)).frames, { timeout: 30_000 }).toBeGreaterThan(10);
 
     const leave = voice.getByRole('button', { name: 'Leave voice' });
-    const diagnostics = voice.getByRole('button', { name: 'Voice diagnostics' });
-    const readout = voice.getByRole('region', { name: 'Voice diagnostics' });
+    const options = voice.getByRole('button', { name: 'Voice options' });
+    const optionsPanel = page.locator('#voice-options');
+    const diagnostics = optionsPanel.getByRole('button', { name: 'Voice diagnostics' });
+    const readout = optionsPanel.locator('.voice-diagnostics');
     const scrollToEnd = async () => {
-      // Exercise the page and the dock, which is the scroller on main.
+      // Exercise the page, dock and options sheet, which scroll separately.
       await lobby.evaluate((el) => { el.scrollTop = el.scrollHeight; });
       await dock.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      await optionsPanel.evaluate((el) => { el.scrollTop = el.scrollHeight; });
       await frames(page);
     };
     const expectAboveNav = async (control: Locator, label: string) => {
@@ -221,7 +224,11 @@ test('P2696 the phone Voice controls clear the navigation while watching a share
     await scrollToEnd();
     await expect(nav).toBeInViewport({ ratio: 1 });
     await expectAboveNav(leave, 'Leave voice at the end of the 390×844 Voice view');
-    await expectAboveNav(diagnostics, 'Voice diagnostics at the end of the 390×844 Voice view');
+    await expect(diagnostics).toHaveCount(0);
+    await options.tap();
+    await diagnostics.scrollIntoViewIfNeeded();
+    await expectAboveNav(diagnostics, 'Voice diagnostics in Voice options at 390×844');
+    await optionsPanel.getByRole('button', { name: 'Close', exact: true }).tap();
 
     await page.setViewportSize({ width: 360, height: 640 });
     await lobby.evaluate((el) => { el.scrollTop = 0; });
@@ -235,21 +242,22 @@ test('P2696 the phone Voice controls clear the navigation while watching a share
     await expectAboveNav(share.locator('.share-controls'), 'The share controls at 360×640');
 
     await scrollToEnd();
+    await options.tap();
     await diagnostics.tap();
     await expect(diagnostics).toHaveAttribute('aria-expanded', 'true');
     await expect(readout.getByRole('heading', { name: 'Screen-share quality' })).toBeVisible();
 
-    // With the readout open, scrolling the shallow dock on main gets to the
-    // stats but clips Leave voice out of the top of the dock.
+    // With the readout open in Voice options, its controls and stats clear the
+    // navigation. Close the sheet before trying Leave in the dock beneath it.
     await scrollToEnd();
     await expect(nav).toBeInViewport({ ratio: 1 });
-    await expectAboveNav(leave, 'Leave voice at the end with diagnostics open');
-    await expectAboveNav(diagnostics, 'Voice diagnostics at the end with diagnostics open');
+    await expectAboveNav(diagnostics, 'Voice diagnostics in the sheet with diagnostics open');
     await expectAboveNav(readout, 'The diagnostics readout');
-    await leave.tap({ trial: true });
 
     await diagnostics.tap();
     await expect(readout).toBeHidden();
+    await optionsPanel.getByRole('button', { name: 'Close', exact: true }).tap();
+    await leave.tap({ trial: true });
     // Keep the share open and use the first viewport in 16px steps that fits
     // the shorter dock. That leaves at most one step of spare viewport height.
     const step = 16;
@@ -260,8 +268,9 @@ test('P2696 the phone Voice controls clear the navigation while watching a share
     }
     expect(await lobby.evaluate((el) => el.scrollHeight - el.clientHeight), 'short controls fit alongside the watched share').toBe(0);
     await expect(nav).toBeInViewport({ ratio: 1 });
-    await expectAboveNav(diagnostics, 'Voice diagnostics with short controls');
-    const lastBottom = await diagnostics.evaluate((el) => el.getBoundingClientRect().bottom);
+    await expect(diagnostics).toHaveCount(0);
+    await expectAboveNav(leave, 'Leave voice with short controls and diagnostics in Voice options');
+    const lastBottom = await leave.evaluate((el) => el.getBoundingClientRect().bottom);
     const navTop = await nav.evaluate((el) => el.getBoundingClientRect().top);
     const padding = await dock.evaluate((el) => Number.parseFloat(getComputedStyle(el).paddingTop));
     expect(navTop - lastBottom, 'only normal dock padding and spare viewport space follow the last control').toBeLessThanOrEqual(padding + step + 1);
@@ -329,9 +338,9 @@ for (const [size, options] of phones) {
     await expectFits(page, 'the lobby with general open');
     // On the shared server the voice section says voice is not set up. It is
     // the Voice view's; not in voice, the strip is not under Chat.
-    await expect(page.getByRole('region', { name: 'Voice' })).toBeHidden();
+    await expect(page.getByRole('region', { name: 'Voice', exact: true })).toBeHidden();
     await showView(page, 'Voice');
-    await expect(page.getByRole('region', { name: 'Voice' })).toContainText('Voice is not set up on this server');
+    await expect(page.getByRole('region', { name: 'Voice', exact: true })).toContainText('Voice is not set up on this server');
     await expectFits(page, 'the Voice view');
     await showView(page, 'Channels');
     await expectFits(page, 'the Channels view');
@@ -702,7 +711,7 @@ for (const [size, options] of phoneSizes) {
       await expectFits(page, 'the lobby with the server host and voice state');
       if (narrow) {
         await page.getByRole('button', { name: `Settings, signed in as ${name}` }).click();
-        await expect(page.getByRole('dialog', { name: 'Settings' }).getByText(new URL(world.origin).origin, { exact: true })).toBeVisible();
+        await expect(page.getByRole('dialog', { name: 'Settings' }).getByLabel('Account', { exact: true }).getByText(new URL(world.origin).origin, { exact: true })).toBeVisible();
       }
     });
   }
@@ -724,7 +733,7 @@ test('P2704 at 360×740 a long server address leaves the signed-in name readable
   await expectFits(page, 'the lobby with a long server address');
 
   await page.getByRole('button', { name: `Settings, signed in as ${name}` }).tap();
-  const address = page.getByRole('dialog', { name: 'Settings' }).getByText(url.origin, { exact: true });
+  const address = page.getByRole('dialog', { name: 'Settings' }).getByLabel('Account', { exact: true }).getByText(url.origin, { exact: true });
   await expect(address).toBeInViewport({ ratio: 1 });
   expect(await address.evaluate((el) => el.getClientRects().length), 'the full address wraps in Settings').toBeGreaterThan(1);
   await expectFits(page, 'Settings with the full server address');
@@ -787,11 +796,11 @@ for (const [size, options] of phoneSizes) {
 }
 
 // Issue #1018, #1019: an operator's Settings, on a phone, lists the administration
-// sections that exist (Server, Roles and permissions, Members, Channels, Recovery requests, Reports); each opens as its own page with a
+// sections that exist (Requests, Server, Roles and permissions, Who can and why, Members, Channels, Recovery requests, Reports, Permission history; issue #3256 added Requests and Permission history, #3255 Who can and why); each opens as its own page with a
 // Back control, nothing scrolls sideways, and every target is at least 44 px
 // high. One case for each built section.
 for (const [size, options] of phones) {
-  for (const section of ['Server', 'Roles and permissions', 'Members', 'Channels', 'Recovery requests', 'Reports'] as const) {
+  for (const section of ['Server', 'Roles and permissions', 'Who can, and why', 'Members', 'Channels', 'Recovery requests', 'Reports'] as const) {
     test(`P1018 at ${size} the ${section} section opens as a page with Back, fits the screen and has 44 px targets`, async ({ meet, world }) => {
       const { page } = await meet(options);
       await page.goto(world.appUrl);
@@ -803,7 +812,7 @@ for (const [size, options] of phones) {
       const dialog = page.getByRole('dialog', { name: 'Settings' });
       // The sections that exist are a list; the page of one is not drawn yet.
       const list = dialog.getByRole('list', { name: 'Server administration' });
-      await expect(list.getByRole('button')).toHaveText(['Server', 'Roles and permissions', 'Members', 'Channels', 'Recovery requests', 'Reports']);
+      await expect(list.getByRole('button')).toHaveText(['Requests', 'Server', 'Roles and permissions', 'Who can, and why', 'Members', 'Channels', 'Recovery requests', 'Reports', 'Permission history']);
       await expect(dialog.getByRole('group', { name: 'Server settings' })).toHaveCount(0);
       await expectFits(page, `${size}: the list of administration sections`);
       await expectTargets(dialog, `${size}: the list of administration sections`);
@@ -853,6 +862,12 @@ for (const [size, options] of phones) {
         await expect(queue).toBeVisible();
         await expect(queue.getByRole('status').filter({ hasText: 'Loading recovery requests' })).toHaveCount(0);
         await expect(queue.getByRole('alert')).toHaveCount(0);
+      } else if (section === 'Who can, and why') {
+        // The question form (issue #3255): its pickers fit and are big enough
+        // to tap; asking is covered by 100-who-can.
+        const form = dialog.getByRole('form', { name: 'Who can, and why' });
+        await expect(form).toBeVisible();
+        await expect(form.getByRole('combobox').first()).toBeVisible();
       } else {
         await dialog.getByRole('button', { name: 'Reports', exact: true }).tap();
         await expect(dialog.getByRole('region', { name: 'Reports' })).toBeVisible();

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
@@ -71,8 +72,14 @@ func (s *Server) handleSetRole(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
+	// An owner mark lost moves the ceiling of the agents it sponsors
+	// (issue #3150): a read grant it now suspends stops streaming.
+	if res.Changed {
+		s.ceilingMoved(ctx, id)
+	}
+	promoted := slices.Concat(res.PushCredentialsRevoked, res.SingleFactorCredentialsRevoked)
 	switch {
-	case res.CredentialsRevoked > len(res.PushCredentialsRevoked):
+	case res.CredentialsRevoked > len(promoted):
 		// Setting the owner mark revoked the target's live credentials; close
 		// their open message, events and voice sockets as handleRevokeAllCredentials
 		// does (disable.go).
@@ -81,11 +88,12 @@ func (s *Server) handleSetRole(w http.ResponseWriter, r *http.Request) {
 		s.person.dropPrincipalAll(id)
 		s.events.notifyRosters()
 		s.voicePrincipalLostAccess(ctx, id, voiceReasonCredsRevoked)
-	case len(res.PushCredentialsRevoked) > 0:
+	case len(promoted) > 0:
 		// A promotion revoked only the credentials that held a push
-		// registration (issue #2875): their sockets close, and the target's
-		// other sign-ins stand.
-		for _, cid := range res.PushCredentialsRevoked {
+		// registration (issue #2875) and the renewable sign-ins minted
+		// without a second factor (issue #3025): their sockets close, and
+		// the target's other credentials stand.
+		for _, cid := range promoted {
 			s.credentialRevoked(ctx, cid)
 		}
 	case res.Changed:

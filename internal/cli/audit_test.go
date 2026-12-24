@@ -11,7 +11,11 @@ import (
 
 const auditFakeLines = `{"schema":"conch.audit_event.v1","id":1,"actor":"system","action":"a","subject":"","detail":"","created_at":"2026-10-12T18:00:00.000Z"}
 {"schema":"conch.audit_event.v1","id":2,"actor":"principal:3","action":"b","subject":"s","detail":"d  with  spaces","created_at":"2026-10-12T18:00:01.000Z"}
+{"schema":"conch.audit_event.v1","id":3,"actor":"principal:7","action":"c","subject":"","detail":"","created_at":"2026-10-12T18:00:02.000Z","sponsor":"principal:3"}
 `
+
+// The third line is an agent's act and names its sponsor (issue #3149): the
+// export shows it where it shows the actor, as the server sent it.
 
 func TestAuditExportCommand(t *testing.T) {
 	tests := []struct {

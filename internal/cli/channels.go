@@ -11,16 +11,18 @@ import (
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
-// `conch channels list|join|leave|create|topic` (ADR-013, issue #994): the
-// channel directory and the community's own channel routes. The server decides
-// who may, and an ordinary refusal is printed in this file's words, by its
-// code (refusal.go). A preview refusal keeps the server's code, message and
-// permission.
+// `conch channels list|join|leave|create|topic|members` (ADR-013, issue
+// #994; members, issue #3147): the channel directory and the community's own
+// channel routes. The server decides who may, and an ordinary refusal is
+// printed in this file's words, by its code (refusal.go). A preview refusal
+// keeps the server's code, message and permission.
 
 var channelRefusals = map[string]refusalLines{
 	"list": {"forbidden": communityOnly},
 	"join": {
 		schema.ErrorCodeChannelNotJoinable: "you cannot join this channel: only a person in the community can, and not one removed from it",
+		// The Private profile's operator-join confirmation (issue #3220).
+		schema.ErrorCodeOperatorJoinNeedsConfirmation: "this server uses the Private member profile: this channel was made public by operator standing, so joining it by operator standing needs confirming, and its managers are told. Run it again with --confirm",
 	},
 	"leave": {
 		"forbidden":                       communityOnly,
@@ -31,14 +33,19 @@ var channelRefusals = map[string]refusalLines{
 	"create": {
 		"forbidden":      communityOnly,
 		"channel_exists": "there is already a channel with that name, perhaps one you are not in; choose another name",
+		// The lifetime cap (issue #3157): the server's message has the
+		// numbers; this line says what cures it.
+		schema.ErrorCodeChannelCapReached: "you have created as many channels as this server allows each member, archived ones included; an owner can raise the limit (channels_per_member)",
 	},
 	"topic": {
 		"forbidden": "only an owner, an operator holding manage_channels, or a channel manager may set the topic",
 	},
+	// The member list answers anyone it refuses with channel_not_found.
+	"members": {},
 }
 
 func runChannels(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	const verbs = "list, join, leave, create, topic"
+	const verbs = "list, join, leave, create, topic, members"
 	if len(args) == 0 {
 		return fmt.Errorf("cli: channels requires a subcommand (%s)", verbs)
 	}
@@ -49,7 +56,7 @@ func runChannels(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	fs := newFlagSet("channels "+verb, stderr)
 	server := fs.String("server", serverEnvOr(), "conchd HTTP URL")
 	asJSON := fs.Bool("json", false, "print the server's response document")
-	var all, private, clear *bool
+	var all, private, clear, confirm *bool
 	var previewAs *string
 	switch verb {
 	case "list":
@@ -59,6 +66,8 @@ func runChannels(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		private = fs.Bool("private", false, "make a private channel: only its members see it (the default is public)")
 	case "topic":
 		clear = fs.Bool("clear", false, "clear the channel's topic")
+	case "join":
+		confirm = fs.Bool("confirm", false, "confirm joining, by operator standing, a channel made public by operator standing on a server with the Private member profile; its managers are told")
 	}
 	// Flags may follow positionals. Parse one at a time so -- stays a hard stop.
 	var pos []string
@@ -170,7 +179,13 @@ func runChannels(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		}
 		return out.list(resp, *all)
 	case "join":
-		resp, err := client.JoinChannel(ctx, pos[0])
+		// Without --confirm the request is the bodiless POST it has always been.
+		var resp schema.JoinChannelResponseV1
+		if *confirm {
+			resp, err = client.JoinChannelV1(ctx, pos[0], schema.JoinChannelRequestV1{ConfirmOperatorStanding: true})
+		} else {
+			resp, err = client.JoinChannel(ctx, pos[0])
+		}
 		if err != nil {
 			return refused(err, lines)
 		}
@@ -182,6 +197,12 @@ func runChannels(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		return out.say("left channel %s\n", safeLine(pos[0]))
 	case "topic":
 		return runChannelTopic(ctx, client, out, lines, pos[0], topicRequest, writeTopic)
+	case "members":
+		resp, err := client.ListChannelMembers(ctx, pos[0])
+		if err != nil {
+			return refused(err, lines)
+		}
+		return out.members(resp)
 	default: // create
 		resp, err := client.CreateChannelV1(ctx, request)
 		if err != nil {
@@ -242,11 +263,12 @@ func runChannelTopicJSON(ctx context.Context, client *Client, out channelsOutput
 }
 
 var channelsUsage = map[string]string{
-	"list":   "conch channels list [--server <url>] [--json] [--all] [--preview-as <member>]",
-	"join":   "conch channels join [--server <url>] [--json] <channel>",
-	"leave":  "conch channels leave [--server <url>] [--json] <channel>",
-	"create": "conch channels create [--server <url>] [--json] [--private] <name>",
-	"topic":  "conch channels topic [--server <url>] [--json] [--clear] <channel> [<text>]   (put -- before a <text> that starts with -)",
+	"list":    "conch channels list [--server <url>] [--json] [--all] [--preview-as <member>]",
+	"join":    "conch channels join [--server <url>] [--json] [--confirm] <channel>",
+	"leave":   "conch channels leave [--server <url>] [--json] <channel>",
+	"create":  "conch channels create [--server <url>] [--json] [--private] <name>",
+	"topic":   "conch channels topic [--server <url>] [--json] [--clear] <channel> [<text>]   (put -- before a <text> that starts with -)",
+	"members": "conch channels members [--server <url>] [--json] <channel>",
 }
 
 func channelsArgName(verb string) string {
@@ -293,6 +315,33 @@ func (o channelsOutput) list(resp schema.ChannelDirectoryResponseV1, all bool) e
 		}
 		if err := o.say("%d %s %s %s %s %s %s\n", c.ID, safeLine(string(c.Visibility)),
 			either(c.Default, "default", "-"), either(c.Joined, "joined", "-"), members, either(c.ArchivedAt != nil, "archived", "-"), safeLine(c.Name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// members prints `<id> <kind> <role|-> <manages|-> <via|-> <creator|-> <name>`
+// per member in the server's order, principal id ascending. role and via are
+// what the server shows the caller: an operator or a manager of the channel
+// sees each person's role and how every membership was made (issue #3147);
+// anyone else sees - for both. creator is "creator-approver" for the person
+// who made the channel and still decides its approvals ("approver since they
+// created it", issue #3257), shown to the same viewers; - otherwise. The name
+// is last because it may contain spaces.
+func (o channelsOutput) members(resp schema.ListChannelMembersResponseV1) error {
+	if o.asJSON {
+		if resp.Members == nil {
+			resp.Members = []schema.ChannelMemberV1{}
+		}
+		return o.json(resp)
+	}
+	for _, m := range resp.Members {
+		manages := m.Manages != nil && *m.Manages
+		creator := m.Creator && m.CanDecide != nil && *m.CanDecide
+		if err := o.say("%d %s %s %s %s %s %s\n", m.PrincipalID, dashIfEmpty(safeLine(string(m.Kind))),
+			dashIfEmpty(safeLine(string(m.Role))), either(manages, "manages", "-"),
+			dashIfEmpty(safeLine(string(m.Via))), either(creator, "creator-approver", "-"), safeLine(m.Name)); err != nil {
 			return err
 		}
 	}

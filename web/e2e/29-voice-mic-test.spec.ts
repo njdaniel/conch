@@ -16,7 +16,7 @@ import type { Page } from '@playwright/test';
 import { closeAll, expect, openChannel, showView, signIn, test } from './fixtures';
 import { dockerAvailable, startVoiceWorld, watchPage, type VoiceWorld } from './voice-world';
 
-const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 
 const devices = () => {
   const w = window as unknown as { __tracks: MediaStreamTrack[]; __hidden: string[]; __peers: number };
@@ -125,7 +125,7 @@ test.describe('the private microphone test', () => {
         await expect.poll(async () => (await states(page)).at(-1)).toBe('live');
         await voice.getByRole('button', { name: 'Join voice' }).click();
         await expect(voice.getByRole('button', { name: /test microphone|stop test/i })).toHaveCount(0);
-        await expect(voice).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+        await expect(voice).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
         const after = await states(page);
         expect(after[after.length - 2]).toBe('ended');
         await voice.getByRole('button', { name: 'Leave voice' }).click();

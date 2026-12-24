@@ -77,7 +77,11 @@ const presses: (PressResult & { readonly where: string })[] = [];
 const kbA = (): VirtualKeyboard => keyboards[0] ?? (() => { throw new Error('keyboard A is not running'); })();
 const kbB = (): VirtualKeyboard => keyboards[1] ?? (() => { throw new Error('keyboard B is not running'); })();
 const setup = (): Locator => desktop.locator('section.talk-setup');
-const line = (): Locator => voice(desktop).locator('.talk-key-status');
+// The bar's warning line (#2632). Its words, then a link to the talk key's
+// section of Voice options, where the setup starts (#3185).
+const line = (): Locator => voice(desktop).locator('.voice-bar > .voice-warning');
+const lineWords = (): Locator => line().locator('.voice-warning-text');
+const talkKeyOptions = (): Locator => desktop.locator('#voice-options').getByRole('region', { name: 'Talk key', exact: true });
 const run = promisify(execFile);
 
 // The fed tone goes through the helper's audio processing unless it is off;
@@ -111,6 +115,13 @@ async function leave(): Promise<void> {
   // a snapshot the roster disappears and Join is disabled.
   const join = panel.filter({ hasNot: self }).getByRole('button', { name: 'Join voice' });
   await expect(join, 'voice presence has cleared the previous session').toBeEnabled({ timeout: 15_000 });
+}
+
+// The talk key's fix from the bar: its link opens Voice options at the talk
+// key, whose button (named for the problem) starts the setup.
+async function fixFromBar(name: 'Set a push-to-talk key' | 'Fix push-to-talk key access'): Promise<void> {
+  await activateDesktopControl(line().getByRole('button', { name: 'Talk key options', exact: true }));
+  await activateDesktopControl(talkKeyOptions().getByRole('button', { name }));
 }
 
 // Choose the key in the setup by pressing it in the window, as a person does.
@@ -296,13 +307,18 @@ test.afterAll(async ({}, info) => {
 
 test('with no talk key, joining says push-to-talk is not set up', async () => {
   await joinVoice();
-  await expect(line(), 'a join with no key is not silent (#2632)').toHaveText(notSetUp, { timeout: 20_000 });
-  await expect(voice(desktop).getByRole('button', { name: 'Set a push-to-talk key' })).toHaveText('Set talk key');
+  await expect(lineWords(), 'a join with no key is not silent (#2632)').toHaveText(notSetUp, { timeout: 20_000 });
+  await expect(line()).toHaveText(`${notSetUp} Talk key options`);
+  await expect(voice(desktop).locator('.voice-bar').getByRole('button', { name: 'Set a push-to-talk key' })).toHaveCount(0);
+  await activateDesktopControl(line().getByRole('button', { name: 'Talk key options', exact: true }));
+  await expect(talkKeyOptions().getByRole('button', { name: 'Set a push-to-talk key' })).toHaveText('Set talk key');
+  await desktop.keyboard.press('Escape');
+  await expect(desktop.locator('#voice-options')).toBeHidden();
 });
 
 test('a key granted by hand works until the keyboard is replugged; then the Fix line says it cannot be read', async () => {
   test.setTimeout(120_000);
-  await activateDesktopControl(voice(desktop).getByRole('button', { name: 'Set a push-to-talk key' }));
+  await fixFromBar('Set a push-to-talk key');
   await chooseKey('ControlRight', 'Right Ctrl');
   await expect(setup()).toContainText('Conch needs access to a keyboard');
   // As a person does from a terminal: it lasts until the device is unplugged.
@@ -314,14 +330,18 @@ test('a key granted by hand works until the keyboard is replugged; then the Fix 
   await kbA().replug();
   expect(readable(kbA().node()), 'the replugged keyboard lost the by-hand grant').toBe(false);
   await joinVoice();
-  await expect(line(), 'a key that cannot be read is not silent (#2632)').toHaveText(unreadable, { timeout: 20_000 });
-  await expect(voice(desktop).getByRole('button', { name: 'Fix push-to-talk key access' })).toHaveText('Fix');
+  await expect(lineWords(), 'a key that cannot be read is not silent (#2632)').toHaveText(unreadable, { timeout: 20_000 });
+  await expect(line()).toHaveText(`${unreadable} Talk key options`);
+  await activateDesktopControl(line().getByRole('button', { name: 'Talk key options', exact: true }));
+  await expect(talkKeyOptions().getByRole('button', { name: 'Fix push-to-talk key access' })).toHaveText('Fix');
+  await desktop.keyboard.press('Escape');
+  await expect(desktop.locator('#voice-options')).toBeHidden();
   await expect.poll(() => app?.output() ?? '', { message: 'the helper says why it has no key source' }).toMatch(/keys: source: neither \(the key device: /u);
 });
 
 test('Fix shows the documented udev rule; its commands, run as shown, make the key work', async () => {
   test.setTimeout(120_000);
-  await activateDesktopControl(voice(desktop).getByRole('button', { name: 'Fix push-to-talk key access' }));
+  await fixFromBar('Fix push-to-talk key access');
   await chooseKey('ControlRight', 'Right Ctrl');
   const grant = await shownGrant(keyboardA.byId);
   // keydevices.ts udevRule: one device, one user, read only.

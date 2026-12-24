@@ -24,15 +24,22 @@ export interface CompatPolicy {
 }
 
 // What /healthz said: an answer (with the version it named, or none), or no
-// usable answer.
+// usable answer. operatorsAsMembers is its operators_as_members (issue
+// #3128, ADR-012 amendment "Operators sign in like members"): true only when
+// the health document said so; absent or false keeps today's operator rules.
 export type HealthResult =
-  | { readonly kind: 'answered'; readonly version: string | null }
+  | { readonly kind: 'answered'; readonly version: string | null; readonly operatorsAsMembers?: boolean }
   | { readonly kind: 'unreachable' };
 
 export interface Verdict {
   readonly state: Exclude<CompatState, 'none'>;
   // The version to show: only ever made of safe characters.
   readonly server: string | null;
+  // The server said operators sign in and stay signed in as members do
+  // (/healthz operators_as_members). False when it did not answer, did not
+  // say, or is a server older than the field: an operator's sign-in then
+  // follows the rules of a server that requires an authenticator.
+  readonly operatorsAsMembers: boolean;
 }
 
 const RELEASE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.]*)?$/u;
@@ -68,11 +75,12 @@ export function allowUnlisted(packaged: boolean, argv: readonly string[]): boole
 }
 
 export function judge(policy: CompatPolicy, health: HealthResult): Verdict {
-  if (health.kind === 'unreachable') return { state: 'unreachable', server: null };
+  if (health.kind === 'unreachable') return { state: 'unreachable', server: null, operatorsAsMembers: false };
   const version = health.version;
   const server = version !== null && SHOWABLE.test(version) ? version : null;
-  if (version !== null && policy.servers.includes(version)) return { state: 'supported', server };
-  return { state: policy.override ? 'unlisted' : 'unsupported', server };
+  const operatorsAsMembers = health.operatorsAsMembers === true;
+  if (version !== null && policy.servers.includes(version)) return { state: 'supported', server, operatorsAsMembers };
+  return { state: policy.override ? 'unlisted' : 'unsupported', server, operatorsAsMembers };
 }
 
 // permits: whether a sign-in may happen at all in this state.

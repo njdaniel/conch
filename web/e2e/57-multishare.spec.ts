@@ -8,7 +8,7 @@ import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from '
 
 type Person = Someone;
 
-const voice = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voice = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 const tile = (page: Page, name: string): Locator => page.locator('.call-share').filter({ hasText: `${name} · LIVE` });
 
 const videoFrames = async (page: Page): Promise<number> => (await inbound(page)).frames;

@@ -14,6 +14,7 @@ import {
   createMemberLink,
   convertGuest,
   continueAsOperator,
+  signInWithPassword,
   endSession,
   endSignIn,
   fetchAvatar,
@@ -583,6 +584,35 @@ describe('where the credential is kept', () => {
     expect(calls.at(-1)?.auth).toBe(`Bearer ${operatorToken}`);
   });
 
+  // Issue #3161: the member shape (a full-scope credential of an account with
+  // a password, an expiry and no idle bound) is a script's credential's shape
+  // too, so it is kept to last only where /healthz says operators_as_members.
+  describe('an operator credential of a member’s shape in the lasting place', () => {
+    const shaped = { ...operator, auth: { scope: 'full', password_set: true, setup_complete: true, expires_at: '2099-10-23T12:00:00.000Z' } };
+    const answer = (healthz: () => Response) => (c: Call) => (c.path.endsWith('/healthz') ? healthz() : c.auth === `Bearer ${operatorToken}` ? json(shaped) : json({}, 401));
+
+    it('is kept, with no warning, when /healthz says operators_as_members', async () => {
+      window.localStorage.setItem(key, operatorToken);
+      serve(answer(() => json({ status: 'ok', version: 'v1', db: 'ok', voice: 'not_configured', operators_as_members: true })));
+      expect(await restore()).toEqual({ ok: true, value: { principal: shaped, warn: false } });
+      expect(window.localStorage.getItem(key)).toBe(operatorToken);
+    });
+
+    it.each([
+      { name: 'the field is absent (a required server)', healthz: () => json({ status: 'ok', version: 'v1', db: 'ok', voice: 'not_configured' }) },
+      { name: 'the field is false', healthz: () => json({ status: 'ok', version: 'v1', db: 'ok', voice: 'not_configured', operators_as_members: false }) },
+      { name: '/healthz cannot be reached', healthz: (): Response => { throw new TypeError('Failed to fetch'); } },
+      { name: '/healthz answers something that is not a health document', healthz: () => json({ nothing: true }, 500) },
+    ])('is taken out and held for the warning when $name', async ({ healthz }) => {
+      window.localStorage.setItem(key, operatorToken);
+      serve(answer(healthz));
+      expect(await restore()).toEqual({ ok: true, value: { principal: shaped, warn: true } });
+      expect(window.localStorage.getItem(key)).toBeNull();
+      expect(continueAsOperator()).toBe(true);
+      expect(window.sessionStorage.getItem(key)).toBe(operatorToken);
+    });
+  });
+
   it('signs out from the warning after a restore with nothing kept', async () => {
     window.localStorage.setItem(key, operatorToken);
     const calls = serve(whoami);
@@ -591,6 +621,52 @@ describe('where the credential is kept', () => {
     expect(continueAsOperator()).toBe(false);
     expect(window.localStorage.length + window.sessionStorage.length).toBe(0);
     expect(calls).toHaveLength(1);
+  });
+});
+
+// Issue #3161: an operator's own password sign-in is kept to last only when
+// its shape is a member's credential's and /healthz says operators_as_members:
+// one answer, for the place and for the warning. Otherwise it is this tab's,
+// and the warning's Continue has the credential to continue with.
+describe('an operator’s password sign-in', () => {
+  const shaped = { ...operator, auth: { scope: 'full', password_set: true, setup_complete: true, expires_at: '2099-10-23T12:00:00.000Z' } };
+  const signedIn = { next: 'signed_in', principal: { id: 1, kind: 'human', name: 'nick', created_at: '2026-12-01T00:00:00.000Z' }, credential: { id: 9, principal_id: 1, label: 'browser', created_at: '2026-12-01T00:00:00.000Z' }, token: operatorToken };
+  const healthz = { status: 'ok', version: 'v1', db: 'ok', voice: 'not_configured', operators_as_members: true };
+  const answer = (health: () => Response) => (c: Call) =>
+    c.path.endsWith('/healthz') ? health() : c.path.endsWith('/v1/login') ? json(signedIn) : c.auth === `Bearer ${operatorToken}` ? json(shaped) : json({}, 401);
+
+  it('is kept to last, and not warned about, where /healthz says operators_as_members', async () => {
+    serve(answer(() => json(healthz)));
+    const result = await signInWithPassword('nick', 'a passphrase');
+    expect(result).toMatchObject({ ok: true, asMember: true });
+    expect(window.localStorage.getItem(key)).toBe(operatorToken);
+    expect(window.sessionStorage.getItem(key)).toBeNull();
+  });
+
+  it('does not hold the next sign-in behind a session that was never warned about and then ended', async () => {
+    // An idle-bounded operator session (a code-like one, or an older optional
+    // server's) is not warned about, so nothing waits on its token.
+    let alive = true;
+    const bounded = { ...shaped, auth: { ...shaped.auth, idle_expires_at: '2099-10-23T13:00:00.000Z' } };
+    serve((c) => (c.path.endsWith('/v1/login') ? json(signedIn) : c.path.endsWith('/healthz') ? json({ ...healthz, operators_as_members: undefined }) : alive && c.auth === `Bearer ${operatorToken}` ? json(bounded) : json({}, 401)));
+    expect(await signInWithPassword('nick', 'a passphrase')).toMatchObject({ ok: true, asMember: false });
+    alive = false;
+    expect(await listChannels()).toEqual({ ok: false, failure: 'unauthorized' });
+    alive = true;
+    expect(await signInWithPassword('nick', 'a passphrase')).toMatchObject({ ok: true });
+  });
+
+  it.each([
+    { name: 'the field is absent', health: () => json({ ...healthz, operators_as_members: undefined }) },
+    { name: '/healthz cannot be reached', health: (): Response => { throw new TypeError('Failed to fetch'); } },
+  ])('stays in the tab, is warned about, and Continue works when $name', async ({ health }) => {
+    serve(answer(health));
+    const result = await signInWithPassword('nick', 'a passphrase');
+    expect(result).toMatchObject({ ok: true, asMember: false });
+    expect(window.localStorage.getItem(key)).toBeNull();
+    expect(window.sessionStorage.getItem(key)).toBe(operatorToken);
+    expect(continueAsOperator()).toBe(true);
+    expect(window.sessionStorage.getItem(key)).toBe(operatorToken);
   });
 });
 
@@ -954,14 +1030,14 @@ describe('invites', () => {
   });
 
   it.each([
-    { what: 'absent', stored: null, kept: null, read: { resolution: 'source', frameRate: 60 } },
+    { what: 'absent', stored: null, kept: null, read: { resolution: '1080p', frameRate: 30 } },
     { what: 'auto', stored: '{"resolution":"auto","frameRate":30}', kept: { resolution: 'auto', frameRate: 30 }, read: { resolution: 'auto', frameRate: 30 } },
     { what: 'auto with a stray frame rate is 30 fps', stored: '{"resolution":"auto","frameRate":60}', kept: { resolution: 'auto', frameRate: 30 }, read: { resolution: 'auto', frameRate: 30 } },
     { what: 'a concrete choice', stored: '{"resolution":"1080p","frameRate":30}', kept: { resolution: '1080p', frameRate: 30 }, read: { resolution: '1080p', frameRate: 30 } },
-    { what: 'an unknown resolution', stored: '{"resolution":"4k","frameRate":30}', kept: null, read: { resolution: 'source', frameRate: 60 } },
-    { what: 'an unknown frame rate', stored: '{"resolution":"auto","frameRate":24}', kept: null, read: { resolution: 'source', frameRate: 60 } },
-    { what: 'not an object', stored: '"auto"', kept: null, read: { resolution: 'source', frameRate: 60 } },
-    { what: 'not json', stored: 'auto', kept: null, read: { resolution: 'source', frameRate: 60 } },
+    { what: 'an unknown resolution', stored: '{"resolution":"4k","frameRate":30}', kept: null, read: { resolution: '1080p', frameRate: 30 } },
+    { what: 'an unknown frame rate', stored: '{"resolution":"auto","frameRate":24}', kept: null, read: { resolution: '1080p', frameRate: 30 } },
+    { what: 'not an object', stored: '"auto"', kept: null, read: { resolution: '1080p', frameRate: 30 } },
+    { what: 'not json', stored: 'auto', kept: null, read: { resolution: '1080p', frameRate: 30 } },
   ])('keeps the share quality across a reload, Auto included: $what (issue #1659)', ({ stored, kept, read }) => {
     if (stored !== null) window.localStorage.setItem('conch.web.voice.share-quality.v1', stored);
     expect(keptShareQuality()).toEqual(kept);

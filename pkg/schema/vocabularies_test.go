@@ -32,6 +32,10 @@ type source struct {
 // whose cases are this package's constants or string literals, which is how
 // every one is written; one that is not fails the test, which cannot then
 // tell what it accepts.
+//
+// It also parses pkg/updateschema, whose types this package re-exports as
+// aliases (updateschema.go, issue #3032): their vocabularies are listed here
+// and checked here against the source that declares them.
 func readSource(t *testing.T) source {
 	t.Helper()
 	files, err := filepath.Glob("*.go")
@@ -39,6 +43,15 @@ func readSource(t *testing.T) source {
 		t.Fatal(err)
 	}
 	slices.Sort(files)
+	moved, err := filepath.Glob(filepath.Join("..", "updateschema", "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(moved) == 0 {
+		t.Fatal("no source files in ../updateschema")
+	}
+	slices.Sort(moved)
+	files = append(files, moved...)
 	src := source{
 		stringTypes: map[string]bool{},
 		consts:      map[string][]string{},
@@ -233,12 +246,17 @@ var validators = map[string]func(string) bool{
 	"VoiceControlShareAudioStreamReason": validOf[VoiceControlShareAudioStreamReason](),
 
 	// Roles and permissions (ADR-014, issue #1012).
-	"Permission":         validOf[Permission](),
-	"PermissionRole":     validOf[PermissionRole](),
-	"PermissionPreset":   validOf[PermissionPreset](),
-	"PermissionsWarning": validOf[PermissionsWarning](),
-	"SetupChoice":        validOf[SetupChoice](),
-	"IssuedKind":         validOf[IssuedKind](),
+	"Permission":              validOf[Permission](),
+	"PermissionRole":          validOf[PermissionRole](),
+	"PermissionPreset":        validOf[PermissionPreset](),
+	"PermissionsWarning":      validOf[PermissionsWarning](),
+	"SetupChoice":             validOf[SetupChoice](),
+	"PermissionLimit":         validOf[PermissionLimit](),
+	"MemberProfile":           validOf[MemberProfile](),
+	"PermissionAuditCategory": validOf[PermissionAuditCategory](),
+	"PermissionWhyAction":     validOf[PermissionWhyAction](),
+	"PermissionWhyLinkKind":   validOf[PermissionWhyLinkKind](),
+	"IssuedKind":              validOf[IssuedKind](),
 
 	// Preview as member (issue #1007).
 	"PreviewSimulation": validOf[PreviewSimulation](),
@@ -248,6 +266,12 @@ var validators = map[string]func(string) bool{
 	"InviteKindV2":           validOf[InviteKindV2](),
 	"MemberLinkRequestState": validOf[MemberLinkRequestState](),
 	"DirectoryScope":         validOf[DirectoryScope](),
+
+	// Agent sponsors and the grant ceiling (Permissions V2 B5, issue #3146).
+	"ChannelMembershipVia":   validOf[ChannelMembershipVia](),
+	"SuspendedGrantReason":   validOf[SuspendedGrantReason](),
+	"AgentScopeRequestState": validOf[AgentScopeRequestState](),
+	"AgentScopeVoidReason":   validOf[AgentScopeVoidReason](),
 
 	// Phone push and notification preferences (issue #1712).
 	"NotificationKind":          validOf[NotificationKind](),
@@ -286,6 +310,36 @@ var validators = map[string]func(string) bool{
 	"TranslationPartKind":    validOf[TranslationPartKind](),
 	"TranslationResetScope":  validOf[TranslationResetScope](),
 	"TranslationResetReason": validOf[TranslationResetReason](),
+
+	// Server chatbots (issue #2924).
+	"BotProviderAdapter":  validOf[BotProviderAdapter](),
+	"BotProviderLocality": validOf[BotProviderLocality](),
+	"BotTrigger":          validOf[BotTrigger](),
+	"BotMemory":           validOf[BotMemory](),
+	"ChannelBotsPolicy":   validOf[ChannelBotsPolicy](),
+	"ChannelNoticeKind":   validOf[ChannelNoticeKind](),
+
+	// Signed desktop updates (issue #2972).
+	"UpdateFeedType":           validOf[UpdateFeedType](),
+	"UpdateFeedSignaturesType": validOf[UpdateFeedSignaturesType](),
+	"UpdateManifestType":       validOf[UpdateManifestType](),
+	"UpdateKeysType":           validOf[UpdateKeysType](),
+	"UpdateComponent":          validOf[UpdateComponent](),
+	"UpdateChannel":            validOf[UpdateChannel](),
+	"UpdatePlatform":           validOf[UpdatePlatform](),
+	// Passkeys (ADR-025, issue #3083).
+	"SecondFactor":                   validOf[SecondFactor](),
+	"AuthFactor":                     validOf[AuthFactor](),
+	"PasskeyRegisteredWith":          validOf[PasskeyRegisteredWith](),
+	"PasskeysLeft":                   validOf[PasskeysLeft](),
+	"PasskeyHandoffPurpose":          validOf[PasskeyHandoffPurpose](),
+	"PasskeyHandoffReturn":           validOf[PasskeyHandoffReturn](),
+	"PasskeyCredentialType":          validOf[PasskeyCredentialType](),
+	"PasskeyAttestation":             validOf[PasskeyAttestation](),
+	"PasskeyUserVerification":        validOf[PasskeyUserVerification](),
+	"PasskeyResidentKey":             validOf[PasskeyResidentKey](),
+	"PasskeyAuthenticatorAttachment": validOf[PasskeyAuthenticatorAttachment](),
+	"PasskeyHint":                    validOf[PasskeyHint](),
 }
 
 // namers is every …Names() func, by the type it names. TestVocabularies fails

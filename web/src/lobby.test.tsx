@@ -10,7 +10,7 @@ import { windowOf } from './fakewindow';
 import { Lobby } from './Lobby';
 import { platform } from './platform';
 import { DesktopOS } from './platform/os';
-import { VoicePhase, VoiceSheet } from './phone';
+import { VoicePhase, VoiceSheet, VoiceWatching } from './phone';
 import { LeaveDrawer, usePageModal } from './pageModal';
 import { initialChannels } from './state/channels';
 import type { ConnectionState } from './state/connection';
@@ -202,7 +202,7 @@ describe('the desktop app banner', () => {
     expect(screen.queryByText(copy)).toBeNull();
   });
 
-  it('hides the banner while in voice and shows it again after leaving', () => {
+  it('stays while in voice, so joining or leaving never moves the page (issue #3127)', () => {
     function Voice({ live }: { readonly live: boolean }) {
       const reportPhase = useContext(VoicePhase);
       useEffect(() => {
@@ -214,11 +214,29 @@ describe('the desktop app banner', () => {
     const { rerender } = lobby(<Voice live={false} />);
     expect(screen.getByRole('region', { name })).toBeDefined();
 
+    const banner = screen.getByRole('region', { name });
     rerender(lobbyTree(<Voice live />, null));
-    expect(screen.queryByRole('region', { name })).toBeNull();
-    expect(screen.queryByText(copy)).toBeNull();
+    expect(screen.getByRole('region', { name })).toBe(banner);
+    expect(screen.getByText(copy)).toBeDefined();
 
     rerender(lobbyTree(<Voice live={false} />, null));
+    expect(screen.getByRole('region', { name })).toBe(banner);
+  });
+
+  it('gives way to a watched share, which needs the rows, and returns when it ends (issue #3127)', () => {
+    function Watching({ on }: { readonly on: boolean }) {
+      const report = useContext(VoiceWatching);
+      useEffect(() => {
+        report(on);
+      }, [on, report]);
+      return null;
+    }
+
+    const { rerender } = lobby(<Watching on={false} />);
+    expect(screen.getByRole('region', { name })).toBeDefined();
+    rerender(lobbyTree(<Watching on />, null));
+    expect(screen.queryByRole('region', { name })).toBeNull();
+    rerender(lobbyTree(<Watching on={false} />, null));
     expect(screen.getByRole('region', { name })).toBeDefined();
   });
 

@@ -101,7 +101,7 @@ afterEach(() => {
   cleanup();
 });
 
-it('reads browser call quality from the dock only while diagnostics is open', async () => {
+it('reads browser call quality from Voice options only while diagnostics is open', async () => {
   const id = 3;
   const people = new Map<number, Person>([[id, { name: 'Ada', kind: null }]]);
   const state = inVoice('connected', 'general');
@@ -116,13 +116,15 @@ it('reads browser call quality from the dock only while diagnostics is open', as
     ['private-track-id', { type: 'inbound-rtp', kind: 'audio', jitter: 0.017 }],
   ])));
   const sources = vi.spyOn(client, 'diagnosticsSources').mockReturnValue([{ kind: 'audio', principal: id, track: { getRTCStatsReport } }]);
+  expect(screen.queryByRole('button', { name: 'Voice diagnostics' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
   const button = screen.getByRole('button', { name: 'Voice diagnostics' });
   expect(sources).not.toHaveBeenCalled();
   fireEvent.click(button);
   expect(await screen.findByText(/Ada · Packet loss — · Jitter 17 ms/)).toBeTruthy();
   expect(screen.queryByText(/private-track-id/)).toBeNull();
   fireEvent.click(button);
-  expect(screen.queryByRole('region', { name: 'Voice diagnostics' })).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Call quality' })).toBeNull();
   expect(getRTCStatsReport).toHaveBeenCalledTimes(1);
   redraw(initialVoice);
   expect(screen.queryByRole('button', { name: 'Voice diagnostics' })).toBeNull();
@@ -327,7 +329,7 @@ describe('controls that cannot act', () => {
     const talk = within(voice).getByRole('button', { name: 'Hold to talk' });
     expect(talk.hasAttribute('aria-disabled')).toBe(false);
     expect(talk.getAttribute('aria-describedby')).toBe('voice-talk-key');
-    expect(talk.getAttribute('title')).toBe('Talk key: ` (backtick)');
+    expect(talk.querySelector('.voice-tooltip')?.textContent).toBe('Hold to talk (`)');
     expect(talk.getAttribute('aria-describedby')).not.toContain('voice-talk-why');
     expect(voice.querySelector('#voice-talk-why')).toBeNull();
   });
@@ -366,7 +368,7 @@ describe('the push-to-talk control (#2691)', () => {
       const { voice } = panel(inVoice('connected', 'c'), 'c');
       const talk = within(voice).getByRole('button', { name: 'Hold to talk' });
       expect(talk.querySelector('kbd')?.textContent).toBe(binding);
-      expect(voice.querySelector('.voice-phase')?.textContent).toBe('Connected in #c');
+      expect(voice.querySelector('.voice-phase')?.textContent).toBe('Connected · #c');
       expect(within(voice).queryByText(warning) !== null).toBe(pointer === 'fine');
     } finally {
       vi.unstubAllGlobals();
@@ -402,7 +404,7 @@ describe('the channel voice is in', () => {
   ] as const) {
     it(`is a button back to it while another channel is on screen (${phase})`, () => {
       const { voice, opened, calls } = panel(inVoice(phase, 'a'), 'b');
-      expect(voice.querySelector('.voice-phase')?.textContent).toBe(`${label} in #a`);
+      expect(voice.querySelector('.voice-phase')?.textContent).toBe(`${label} · #a`);
       fireEvent.click(within(voice).getByRole('button', { name: '#a' }));
       expect(opened).toEqual(['a']);
       // Opening the channel is all it does: no join, no leave.
@@ -411,7 +413,7 @@ describe('the channel voice is in', () => {
 
     it(`is plain text while it is the channel on screen (${phase})`, () => {
       const { voice } = panel(inVoice(phase, 'a'), 'a');
-      expect(voice.querySelector('.voice-phase')?.textContent).toBe(`${label} in #a`);
+      expect(voice.querySelector('.voice-phase')?.textContent).toBe(`${label} · #a`);
       expect(within(voice).queryByRole('button', { name: '#a' })).toBeNull();
       expect(voice.querySelector('.voice-phase button')).toBeNull();
     });
@@ -633,10 +635,12 @@ describe('the strip in voice', () => {
     ...presence,
     rooms: [{ participants: [{ principal_id: 7, can_publish: true, transmitting: false, joined_at: '2026-10-18T00:00:00Z' }] }],
   };
-  // The strip's elements, in order, excluding the out-of-flow silence icon.
+  // The strip's elements, in order, excluding the out-of-flow silence icon,
+  // the flag word and the state glyphs' internal SVG shapes.
   const shape = (voice: HTMLElement) =>
     Array.from(voice.querySelectorAll('.voice-bar, .voice-bar *'))
-      .filter((el) => el.closest('.voice-silence') === null)
+      // The flag line's word comes and goes with a mute, in the slot that stays.
+      .filter((el) => el.closest('.voice-silence, .flag, .voice-controls .icon') === null)
       .map((el) => `${el.tagName}.${el.getAttribute('class') ?? ''}`);
 
   // Issue #2202: the page's own chip arrives with a presence snapshot a moment
@@ -833,7 +837,8 @@ describe('the strip in voice', () => {
     expect(Array.from(line?.children ?? []).map((el) => el.className)).toEqual(['voice-phase', 'hint talk-focus-warning']);
     const leave = within(voice).getByRole('button', { name: 'Leave voice' });
     expect(leave.parentElement?.lastElementChild).toBe(leave);
-    expect(leave.parentElement?.className).toBe('voice-controls');
+    expect(leave.parentElement?.className).toBe('voice-end-controls');
+    expect(leave.closest('.voice-controls')).not.toBeNull();
   });
 
   it('keeps the same layout elements when deafened, the longest status line', () => {
@@ -869,45 +874,68 @@ describe('what is sent, as the strip says it', () => {
     expect(options()).not.toContain('This page is using your microphone.');
   });
 
-  it('keeps the talk key and sharing notes behind About talking and sharing, which toggles them', () => {
+  it('keeps Talk key, Voice diagnostics and About talking in Voice options, in that order', () => {
     const { voice } = panel(inVoice('connected', 'c'), 'c');
-    const about = within(voice).getByRole('button', { name: 'About talking and sharing' });
-    expect(within(about).getByText('About talking')).toBeTruthy();
-    expect(about.getAttribute('aria-expanded')).toBe('false');
+    expect(within(voice).queryByRole('button', { name: 'About talking and sharing' })).toBeNull();
     expect(voice.querySelector('.voice-notes .talk-key-note')).toBeNull();
     expect(voice.querySelector('.voice-notes .share-line')).toBeNull();
-    fireEvent.click(about);
-    expect(about.getAttribute('aria-expanded')).toBe('true');
-    expect(voice.querySelector('.voice-notes .talk-key-note')).not.toBeNull();
-    expect(voice.querySelector('.voice-notes .share-line')).not.toBeNull();
-    fireEvent.click(about);
-    expect(about.getAttribute('aria-expanded')).toBe('false');
-    expect(voice.querySelector('.voice-notes .talk-key-note')).toBeNull();
-    expect(voice.querySelector('.voice-notes .share-line')).toBeNull();
+    fireEvent.click(within(voice).getByRole('button', { name: 'Voice options' }));
+    expect(voice.querySelector('#voice-options .talk-key-note')).not.toBeNull();
+    expect(voice.querySelector('#voice-options .share-line')).not.toBeNull();
+    const talk = voice.querySelector('#voice-talk-key-options');
+    const diagnostics = voice.querySelector('#voice-diagnostics-options');
+    const about = voice.querySelector('#voice-about-talking');
+    expect(talk).not.toBeNull();
+    expect(diagnostics).not.toBeNull();
+    expect(about).not.toBeNull();
+    expect(talk?.compareDocumentPosition(diagnostics as Element)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(diagnostics?.compareDocumentPosition(about as Element)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 
-  it('puts the talk key in the title and the description of Hold to talk, with the notes closed', () => {
+  it('names the icon buttons and shows their state by glyph, shape hook and aria-pressed', () => {
+    const { voice, redraw } = panel(inVoice('connected', 'c'), 'c');
+    for (const name of ['Open mic', 'Mute', 'Deafen', 'Share screen', 'Voice options', 'Leave voice']) {
+      const button = within(voice).getByRole('button', { name });
+      expect(button.classList.contains('voice-icon')).toBe(true);
+      expect(button.getAttribute('aria-label')).toBe(name);
+      expect(button.querySelector('.voice-tooltip')?.textContent).toBe(name);
+    }
+    expect(within(voice).getByRole('button', { name: 'Open mic' }).getAttribute('aria-pressed')).toBe('false');
+    expect(within(voice).getByRole('button', { name: 'Mute' }).getAttribute('aria-pressed')).toBe('false');
+    expect(within(voice).getByRole('button', { name: 'Deafen' }).getAttribute('aria-pressed')).toBe('false');
+
+    redraw({ ...inVoice('connected', 'c'), muted: true });
+    const mute = within(voice).getByRole('button', { name: 'Unmute' });
+    expect(mute.getAttribute('aria-pressed')).toBe('true');
+    expect(mute.querySelector('svg rect')).toBeNull();
+    redraw({ ...inVoice('connected', 'c'), muted: true, deafened: true });
+    expect(within(voice).getByRole('button', { name: 'Muted by deafen' }).getAttribute('aria-pressed')).toBe('true');
+    expect(within(voice).getByRole('button', { name: 'Undeafen' }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('puts the talk key in the tooltip and the description of Hold to talk, with the notes closed', () => {
     const { voice } = panel(inVoice('connected', 'c'), 'c');
     const talk = within(voice).getByRole('button', { name: 'Hold to talk', description: 'Talk key: ` (backtick). It works only while this tab has focus, and not while you are typing.' });
-    expect(talk.getAttribute('title')).toBe('Talk key: ` (backtick)');
+    expect(talk.querySelector('.voice-tooltip')?.textContent).toBe('Hold to talk (`)');
   });
 
-  // Round 2 (codex review of #2201).
-  it('has no About talking and sharing where there is nothing to disclose, and has it where there is', () => {
+  // Round 2 (codex review of #2201), updated for the permanent options section.
+  it('keeps About talking in Voice options through mode, grant and sharing changes', () => {
     const { voice, redraw } = panel(inVoice('connected', 'c'), 'c');
-    const about = () => within(voice).queryByRole('button', { name: 'About talking and sharing' });
+    const about = () => voice.querySelector('#voice-options #voice-about-talking');
     expect(about()).not.toBeNull();
-    // Open microphone: the sharing line is still there to disclose.
+    // Open microphone: the sharing line is still in Voice options.
     redraw({ ...inVoice('connected', 'c'), mode: 'open' });
     expect(about()).not.toBeNull();
-    // Listen only: no talk key and no sharing line.
+    // Listen only: the section stays, with no talk-key or sharing line.
     redraw({ ...inVoice('connected', 'c'), listenOnly: true });
-    expect(about()).toBeNull();
+    expect(about()).not.toBeNull();
+    expect(about()?.querySelector('.share-line')).toBeNull();
     // Sharing now: the talk-key line is all there is, in push to talk.
     redraw({ ...inVoice('connected', 'c'), share: { kind: 'stopping' } });
     expect(about()).not.toBeNull();
     redraw({ ...inVoice('connected', 'c'), mode: 'open', share: { kind: 'stopping' } });
-    expect(about()).toBeNull();
+    expect(about()).not.toBeNull();
   });
 
   // Issue #2877: one line says why, while the mute is the page's.
@@ -924,10 +952,10 @@ describe('what is sent, as the strip says it', () => {
     }
   });
 
-  it('opens notes that the compact call keeps: they are not the supplemental ones it hides', () => {
+  it('opens Voice options notes that the compact call keeps: they are not the supplemental ones it hides', () => {
     const { voice } = panel(inVoice('connected', 'c'), 'c');
-    fireEvent.click(within(voice).getByRole('button', { name: 'About talking and sharing' }));
-    for (const selector of ['.voice-notes .talk-key-note', '.voice-notes .share-line']) {
+    fireEvent.click(within(voice).getByRole('button', { name: 'Voice options' }));
+    for (const selector of ['#voice-options .talk-key-note', '#voice-options .share-line']) {
       const note = voice.querySelector(selector);
       expect(note, selector).not.toBeNull();
       expect(note?.classList.contains('voice-supplemental'), selector).toBe(false);
@@ -947,12 +975,13 @@ describe('what is sent, as the strip says it', () => {
     expect(ids.length).toBeGreaterThan(0);
     for (const id of ids) expect(document.getElementById(id), `#${id} is drawn`).not.toBeNull();
     expect(ids.map((id) => document.getElementById(id)?.textContent).join(' ')).toBe(said);
-    // Where nothing can be sent the key is not advertised, in the title either.
-    if (_what.includes('only')) expect(talk.getAttribute('title')).not.toContain('Talk key');
+    // Where nothing can be sent the key is not advertised, in the tooltip
+    // either: it says why instead.
+    if (_what.includes('only')) expect(talk.querySelector('.voice-tooltip')?.textContent).toBe(said);
   });
 
-  // Round 3 (independent review of #2201).
-  it('draws no About talking and sharing on a touch screen that cannot share: nothing would open', () => {
+  // Round 3 (independent review of #2201), with About moved out of the strip.
+  it('draws no stray About control on a touch screen that cannot share, and names no key', () => {
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('pointer: coarse'), media: query, addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined }));
     try {
       const noShare = { ...chrome, canShare: false };
@@ -961,6 +990,7 @@ describe('what is sent, as the strip says it', () => {
       expect(within(voice).queryByRole('button', { name: 'About talking and sharing' })).toBeNull();
       // No keyboard key is named for Hold to talk either (F18).
       const talk = within(voice).getByRole('button', { name: 'Hold to talk' });
+      expect(talk.querySelector('.voice-tooltip')).toBeNull();
       expect(talk.hasAttribute('title')).toBe(false);
       expect(talk.hasAttribute('aria-describedby')).toBe(false);
       expect(document.getElementById('voice-talk-key')).toBeNull();
@@ -969,15 +999,16 @@ describe('what is sent, as the strip says it', () => {
     }
   });
 
-  it('points About talking and sharing at the notes it opens, and closes it on Leave voice and a rejoin', () => {
+  it('shows About talking in Voice options, which closes on Leave voice and a rejoin', () => {
     const { voice, redraw } = panel(inVoice('connected', 'c'), 'c');
-    const about = () => within(voice).getByRole('button', { name: 'About talking and sharing' });
-    expect(document.getElementById(about().getAttribute('aria-controls') ?? '')).toBe(voice.querySelector('.voice-notes'));
-    fireEvent.click(about());
-    expect(about().getAttribute('aria-expanded')).toBe('true');
+    const toggle = () => within(voice).getByRole('button', { name: 'Voice options' });
+    expect(toggle().getAttribute('aria-controls')).toBe('voice-options');
+    fireEvent.click(toggle());
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+    expect(voice.querySelector('#voice-options #voice-about-talking')).not.toBeNull();
     redraw(initialVoice);
     redraw(inVoice('connected', 'c'));
-    expect(about().getAttribute('aria-expanded')).toBe('false');
+    expect(toggle().getAttribute('aria-expanded')).toBe('false');
     expect(voice.querySelector('.voice-notes .talk-key-note')).toBeNull();
   });
 
@@ -985,7 +1016,7 @@ describe('what is sent, as the strip says it', () => {
     const { voice } = panel({ ...inVoice('connected', 'c'), watchOnly: true, viewer: true }, 'c');
     const talk = within(voice).getByRole('button', { name: 'Hold to talk' });
     const said = 'Hold to talk is off: you are watching beside your voice on another device.';
-    expect(talk.getAttribute('title')).toBe(said);
+    expect(talk.querySelector('.voice-tooltip')?.textContent).toBe(said);
     expect(document.getElementById('voice-talk-key')?.textContent).toBe(said);
     expect(within(voice).queryByRole('button', { name: 'Use microphone' })).toBeNull();
   });
@@ -1057,7 +1088,10 @@ describe('what is sent, as the strip says it', () => {
     expect(flag.parentElement?.previousElementSibling?.classList.contains('who')).toBe(true);
     expect(chip.querySelector('.face .voice-silence')?.getAttribute('aria-hidden')).toBe('true');
     const own = within(voice).getByRole('listitem', { name: `Ana, ${word}` });
-    expect(own.querySelector('.flag-slot')).toBeNull();
+    // Their own line says it too, for the eye ("you · muted"); the named
+    // image is the badge beside the avatar, so the word is not a second one.
+    expect(own.querySelector('.flag-slot .flag')?.textContent).toBe(`you · ${word}`);
+    expect(own.querySelector('.flag-slot .flag')?.getAttribute('aria-hidden')).toBe('true');
     expect(within(own).getByRole('img', { name: word === 'muted' ? 'Muted' : 'Deafened' }).closest('.face')).not.toBeNull();
   });
 
@@ -1170,10 +1204,28 @@ describe('what is sent, as the strip says it', () => {
       expect(quiet.querySelector(':scope > .occupant > .occupant-name > .named > .who + .flag-slot')).not.toBeNull();
     });
 
-    it('keeps the viewer\'s own chip as it was while they speak', () => {
-      render(<Roster channel="c" roster={[occupant(3, true)]} people={people} viewer={3} viewerName="Ana" elsewhere={false} speaking={new Set([3])} volumes={new Map()} />);
-      expect(document.querySelector('.flag, .flag-slot')).toBeNull();
-      expect(document.querySelector('.state.speaking')).not.toBeNull();
+    // Issue #3124 (UI-talk-1): the viewer's own talking was a ring alone.
+    it.each([
+      ['speaking', new Set([3]), 'you · talking'],
+      ['quiet', new Set<number>(), null],
+    ] as const)('says the viewer\'s own chip, %s, as the word on the line under the name, none while quiet', (_what, speaking, word) => {
+      render(<Roster channel="c" roster={[occupant(3, false)]} people={people} viewer={3} viewerName="Ana" elsewhere={false} speaking={speaking} volumes={new Map()} />);
+      const flags = document.querySelectorAll('.flag');
+      expect(flags).toHaveLength(word === null ? 0 : 1);
+      expect(document.querySelector('.who + .flag-slot')).not.toBeNull();
+      expect(document.querySelector('.state.speaking') !== null).toBe(word !== null);
+      if (word === null) return;
+      expect(flags[0]?.textContent).toBe(word);
+      expect(flags[0]?.getAttribute('aria-hidden')).toBe('true');
+    });
+
+    it('says the viewer\'s own muted and deafened as "you · muted" and "you · deafened", the glyph on the corner badge', () => {
+      for (const silence of ['muted', 'deafened'] as const) {
+        const { container } = render(<Roster channel="c" roster={[occupant(3, false)]} people={people} viewer={3} viewerName="Ana" elsewhere={false} ownSilence={silence} speaking={new Set()} volumes={new Map()} />);
+        expect(container.querySelector('.flag-slot .flag')?.textContent).toBe(`you · ${silence}`);
+        expect(container.querySelector('.face > .voice-silence')).not.toBeNull();
+        cleanup();
+      }
     });
 
     it('reads out "(sending)" after the name and the button, as the pill did', () => {
@@ -1753,13 +1805,13 @@ describe('the keyboard', () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
-  it('says, in the strip and in Voice options, that the talk key does not work while typing', () => {
+  it('says, in Hold to talk and in Voice options, that the talk key does not work while typing', () => {
     const { voice } = talking();
     const said = 'It works only while this tab has focus, and not while you are typing.';
-    // Behind About talking and sharing, closed to begin with (issue #2198).
+    // Behind Voice options, closed to begin with (issue #3185).
     expect(voice.querySelector('.voice-notes .talk-key-note')).toBeNull();
-    fireEvent.click(within(voice).getByRole('button', { name: 'About talking and sharing' }));
-    expect(voice.querySelector('.voice-notes .talk-key-note')?.textContent).toBe(`Talk key: \` (backtick). ${said}`);
+    fireEvent.click(within(voice).getByRole('button', { name: 'Voice options' }));
+    expect(voice.querySelector('#voice-about-talking .talk-key-note')?.textContent).toBe(`Talk key: \` (backtick). ${said}`);
     const options = voice.querySelector('#voice-options');
     expect(options?.textContent).toContain('Talk key: ` (backtick).');
     expect(options?.textContent).toContain('The talk key works only while this tab has focus, and not while you are typing.');
@@ -1908,7 +1960,7 @@ describe('talk-key capture', () => {
     capturing(talkKey);
     const voice = screen.getByRole('region', { name: 'Voice' });
     expect(voice.querySelector('.talk-key-note')?.textContent).toContain(`Talk key: ${label}.`);
-    expect(within(voice).getByRole('button', { name: 'Hold to talk' }).getAttribute('title')).toBe(`Talk key: ${label}`);
+    expect(within(voice).getByRole('button', { name: 'Hold to talk' }).querySelector('.voice-tooltip')?.textContent).toBe(`Hold to talk (${label})`);
   });
 });
 
@@ -1937,6 +1989,16 @@ describe('what the strip says is true', () => {
         expect(within(voice).getByRole('button', { name, pressed: muted }).hasAttribute('disabled')).toBe(false);
       });
     }
+  });
+
+  // Issue #3124 (UI-talk-1): a muted Mute is pressed and says "Unmute", and is
+  // not the accent fill that means on or sending. The stylesheet gives the
+  // mute class its neutral pressed look; the class is on it in both layouts.
+  it('marks Mute with its own class, unmuted, muted and in the strip, so its pressed look is not the accent fill', () => {
+    const { voice, redraw } = panel(joined({ muted: true }), 'c');
+    expect(within(voice).getByRole('button', { name: 'Unmute', pressed: true }).classList.contains('mute')).toBe(true);
+    redraw(joined());
+    expect(within(voice).getByRole('button', { name: 'Mute', pressed: false }).classList.contains('mute')).toBe(true);
   });
 
   describe('Share screen beside other streams', () => {
@@ -1999,7 +2061,7 @@ describe('what the strip says is true', () => {
 
     it('stays enabled while bob shares, with Watch on bob\'s tile and no busy description', () => {
       const { voice, redraw } = panel(joined(), 'c', bobShares, bob);
-      const button = within(voice).getByRole('button', { name: 'Share screen', description: sourceSixtyNote });
+      const button = within(voice).getByRole('button', { name: 'Share screen', description: /^$/ });
       expect(button.hasAttribute('disabled')).toBe(false);
       expect(within(screen.getByRole('region', { name: "bob's stream" })).getByRole('button', { name: 'Watch stream' })).toBeTruthy();
       expect(voice.textContent).not.toContain('One person shares at a time.');
@@ -2530,24 +2592,26 @@ describe('the notes about sharing', () => {
 
   it('are one line before a share, with More about sharing; the full notes wait in Voice options', () => {
     const { voice } = panel(joined(), 'c', nobodyShares, bob);
-    // The line is behind About talking and sharing (issue #2198).
-    expect(within(voice).queryByText(line)).toBeNull();
-    fireEvent.click(within(voice).getByRole('button', { name: 'About talking and sharing' }));
+    // The line is behind About talking in Voice options (issue #3185).
+    expect(voice.querySelector('.voice-notes')?.textContent).not.toContain(line);
+    const options = voice.querySelector('#voice-options');
+    expect(options?.hasAttribute('hidden')).toBe(true);
+    expect(options?.textContent).toContain(line);
+    fireEvent.click(within(voice).getByRole('button', { name: 'Voice options' }));
     const short = within(voice).getByText(line);
     expect(short.classList.contains('hint')).toBe(true);
     expect(within(short).getByRole('button', { name: 'More about sharing' })).toBeTruthy();
     // Nothing else of sharing is in the strip's notes: the full text is only
-    // under Voice options, still closed.
+    // under Voice options.
     const notes = voice.querySelector('.voice-notes');
     for (const text of full) expect(notes?.textContent).not.toContain(text);
-    const options = voice.querySelector('#voice-options');
-    expect(options?.hasAttribute('hidden')).toBe(true);
+    expect(options?.hasAttribute('hidden')).toBe(false);
     for (const text of full) expect(options?.textContent).toContain(text);
   });
 
-  it('More about sharing opens Voice options at the full notes, in one press', () => {
+  it('More about sharing moves from About talking to the full notes, in one press', () => {
     const { voice } = panel(joined(), 'c', nobodyShares, bob);
-    fireEvent.click(within(voice).getByRole('button', { name: 'About talking and sharing' }));
+    fireEvent.click(within(voice).getByRole('button', { name: 'Voice options' }));
     fireEvent.click(within(voice).getByRole('button', { name: 'More about sharing' }));
     expect(within(voice).getByRole('button', { name: 'Voice options', expanded: true })).toBeTruthy();
     expect(voice.querySelector('#voice-options')?.hasAttribute('hidden')).toBe(false);
@@ -2556,12 +2620,12 @@ describe('the notes about sharing', () => {
     for (const text of full) expect(within(about).getByText(text)).toBeTruthy();
   });
 
-  it('stay one line beside another stream, with Watch on its tile and the full notes in Voice options', () => {
+  it('stay in Voice options beside another stream, with Watch on its tile and the full notes', () => {
     const { voice, redraw } = panel(joined(), 'c', bobShares, bob);
-    fireEvent.click(within(voice).getByRole('button', { name: 'About talking and sharing' }));
+    fireEvent.click(within(voice).getByRole('button', { name: 'Voice options' }));
     expect(within(voice).getByText(line)).toBeTruthy();
     expect(within(voice).getByRole('button', { name: 'More about sharing' })).toBeTruthy();
-    expect(voice.querySelector('#voice-options')?.hasAttribute('hidden')).toBe(true);
+    expect(voice.querySelector('#voice-options')?.hasAttribute('hidden')).toBe(false);
     expect(within(screen.getByRole('region', { name: "bob's stream" })).getByRole('button', { name: 'Watch stream' })).toBeTruthy();
     redraw(joined({ watched: new Set([3]) }), bobShares);
     expect(within(voice).getByText(line)).toBeTruthy();
@@ -3180,7 +3244,9 @@ describe('the phone strip under Chat and Channels (issue #1028)', () => {
       const { voice, redraw } = mount(idle, () => undefined);
       const talk = within(voice).getByRole('button', { name: 'Hold to talk' });
       expect(talk.querySelector('kbd')).toBeNull();
-      expect(talk.querySelector('.talk-label > span:not([hidden])')?.textContent).toBe('Hold to talk');
+      // The strip says "Talk" under the glyph, as Open mic and Mute say their
+      // words (#3124); the name stays "Hold to talk".
+      expect(talk.querySelector('.talk-label > span:not([hidden])')?.textContent).toBe('Talk');
       // The strip has no state line: its focus warning is a line above the controls.
       expect(Array.from(voice.querySelector('.voice-bar')?.children ?? [], (el) => el.className).slice(0, 2)).toEqual(['hint talk-focus-warning', 'voice-row']);
       redraw({ ...idle, talking: true, transmitting: true });
@@ -3319,7 +3385,7 @@ describe('the phone strip under Chat and Channels (issue #1028)', () => {
     const { voice } = mount(inVoice('connected', 'channel-a'), null);
     expect(within(voice).queryByRole('button', { name: stateName.connected })).toBeNull();
     expect(within(voice).getByRole('list', { name: '3 in voice' })).toBeTruthy();
-    expect(voice.querySelector('.voice-phase')?.textContent).toBe('Connected in #channel-a');
+    expect(voice.querySelector('.voice-phase')?.textContent).toBe('Connected · #channel-a');
     for (const name of ['Hold to talk', 'Open mic', 'Mute', 'Deafen', 'Share screen', 'Watch stream', 'Voice options', 'Leave voice']) {
       expect(within(voice).getByRole('button', { name })).toBeTruthy();
     }
@@ -3532,8 +3598,8 @@ describe('the share quality menu', () => {
     expect(button.getAttribute('aria-expanded')).toBe('false');
   });
 
-  it('describes Share screen at the default Source 60 and shows the caution only in the menu', () => {
-    const { voice } = panel(joined(), 'c');
+  it('describes Share screen at Source 60 and shows the caution only in the menu', () => {
+    const { voice } = panel(joined({ shareQuality: { resolution: 'source', frameRate: 60 } }), 'c');
     const strip = within(voice);
     expect(opener().getAttribute('aria-expanded')).toBe('false');
     expect(strip.queryByRole('note')).toBeNull();
@@ -3550,6 +3616,7 @@ describe('the share quality menu', () => {
   });
 
   it.each([
+    { resolution: '1080p', frameRate: 30 },
     { resolution: 'source', frameRate: 30 },
     { resolution: '720p', frameRate: 60 },
     { resolution: 'auto', frameRate: 30 },

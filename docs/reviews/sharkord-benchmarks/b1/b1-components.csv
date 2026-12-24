@@ -1,0 +1,10 @@
+product,variant,component,samples,pss_mib_median
+conch,full,caddy,305,46.2
+conch,full,conchd,305,28.8
+conch,full,dockerd+containerd,305,140.6
+conch,full,livekit,305,46.6
+conch,min,caddy,305,46.6
+conch,min,conchd,305,27.3
+conch,min,dockerd+containerd,305,129.7
+sharkord,full,dockerd+containerd,305,164.6
+sharkord,full,sharkord-sharkord-1,305,95.6

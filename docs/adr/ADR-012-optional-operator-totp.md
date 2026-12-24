@@ -5,6 +5,7 @@
 - **Decider:** Nick
 - **Proposal:** [#875](https://github.com/njdaniel/conch/issues/875)
 - **Amends:** [ADR-011](ADR-011-temporary-servers.md) items 1, 2.1, 4 and 5: password-only operator sign-in becomes a setting of its own, which temporary mode turns on, instead of a part of temporary mode alone. Through it, [ADR-009](ADR-009-guests-and-open-joining.md) item 6 and [ADR-010](ADR-010-delegated-administration.md)'s re-authentication, on servers with the setting on.
+- **Amended 2026-12-18 by [ADR-024](ADR-024-multi-community-instances.md)** (Accepted; building beyond its P1 spike waits on its Decision 1): Sign-in belongs to the instance account. Window/tab scope and kept sign-ins are unchanged. The operator session class follows ADR-024 Decision 7. MFA is an instance floor plus a stricter community option. Open sign-up creates accounts only as `account_creation` allows. Guests are community-only. The text below is unchanged.
 
 ## Context
 
@@ -207,3 +208,400 @@ The desktop amendment's threat table applies. The phone-specific rows:
 - **Android app:** a Kotlin module beside `ConchVoiceModule.kt`: make the user-auth-required key, report its security level and whether the device is secure, seal, open behind `BiometricPrompt`, delete. Plus the data-extraction rules, the sign-out route call and the flows of items 3 to 8. The positive keep and restore path is tested by a module test independent of the variant gate and by a by-hand check on a release-signed build; CI's spike build tests only the refusal. Device tests cover: the biometric prompt at a cold start, after a lock and after 5 minutes away, its cancellation, and background voice continuing without a prompt; a software-only key (no keep offered); the `.spike` and `.debug` builds never offering or restoring; each restore outcome of item 6; removal of the screen lock; revocation from another device; no keep offered without TOTP; a restored backup or transfer yielding no usable credential. The tests scan logcat and the Diagnostics screen for the bearer, the password and codes. The Android PR gets its own `security-reviewer` pass. The module is the store ADR-016 Decision 4 plans, so member sign-ins can use it later, in their own issue.
 - **Why an in-repo module and not a dependency:** the job is a small amount of code over platform APIs (`android.security.keystore`, `javax.crypto`, and the platform `android.hardware.biometrics.BiometricPrompt`, which takes `BIOMETRIC_STRONG | DEVICE_CREDENTIAL` from API 30, below the app's API 31 floor), so there is little third-party code to review, allowlist or keep pinned. The repository already builds its own Kotlin modules for voice. A general library brings storage modes and an iOS half this decision does not use, in a security-reviewed path. Writing it ourselves means owning the crypto choices, which here are one platform AEAD with a key the platform generates. If Nick prefers a library, it needs his sign-off and a line in the spike's allowlist.
 - **Docs:** `docs/mobile/` says how to keep an operator sign-in, that it needs a screen lock and a hardware-backed key, and what to do after losing the phone (item 10).
+
+
+## Amendment: Step-up on kept sign-ins, and desktop sign-ins that survive a server switch
+
+- **Status:** Proposed. Nick signs off on the PR and accepts the amendment by merging it.
+- **Date:** 2026-12-15; Nick accepted every recommendation of the design's §9 (Q1–Q12) on 2026-12-16
+- **Decider:** Nick (Tier-H)
+- **Proposal:** `docs/design/sign-in-friction.md`, from Nick's report of 2026-12-15 that signing in to his six servers is "too aggravating", and that "certain functions need to be protected" instead.
+- **Amends:** the desktop amendment's items 2 and 3 and the phone amendment's item 2 (when a kept sign-in needs a proof, and how long a proof stands), and ADR-009 item 6 ("tab-scoped sessions") for the desktop app only.
+
+### Context
+
+The kept operator sign-in (desktop amendment) already gives "sign in once per trusted device, prove yourself again for sensitive actions". A kept sign-in never holds a recent-auth proof by itself. The routes in `recentAuthRoutes`, and every approval decision made from a kept sign-in (phone amendment, decision B), need a fresh proof of the password and a current code, which stands for 10 minutes on the credential that made it.
+
+Two gaps remain, and one source of friction:
+
+- **Limited member links** (at most 10 uses, at most 30 days, no landing channels) need no proof from an operator (issue #2830). Accounts made through them outlive the revocation of a stolen kept sign-in (phone amendment, residual row 3).
+- **An owner's audit export** needs no proof (`reauthNonOwners`). It names every member and private channel.
+- **A 10-minute proof that does not slide** asks for a new code in the middle of a burst of administration, or of a queue of approval decisions on a kept sign-in.
+
+Separately, an ordinary (not kept) operator sign-in on desktop lasts only for its window. Switching servers on the rail ends it, and the operator signs in again with a code on return.
+
+### Decision
+
+1. **On a kept sign-in, and on an ordinary operator session made by the desktop or Android app, every operator member link needs a proof.** The exemption of limited links (`reauthOperatorsUnlessLimited`, issue #2830) applies only to ordinary operator sessions made by the browser, which live in one tab and proved both factors within their 12-hour life. The server records the client a session was signed in with (the login request's `client`) on the credential, and the gate reads it from there. A false claim of `desktop` only makes that session stricter. Item 4 is why app sessions are included: a suspended app session resumes without a code, so an unattended unlocked computer could otherwise make limited links with it. A member's own links are unchanged.
+2. **On a kept sign-in, an owner's audit export needs a proof.** `GET /v1/audit`'s owner exemption (`reauthNonOwners`) applies to ordinary sessions only.
+3. **A proof slides while it is used, up to 30 minutes.** The credential records when its proof was made (`recent_auth_since`) beside when it ends (`recent_auth_until`). The rules:
+   - **The slide is one guarded, forward-only update:** `UPDATE credentials SET recent_auth_until = MIN(MAX(recent_auth_until, :now + 10 min), recent_auth_since + 30 min) WHERE id = :credential AND recent_auth_until > :now AND recent_auth_since IS NOT NULL`. It never moves an end earlier, never passes the cap, and never re-creates a proof from NULL: a proof that has run out or been cleared stays gone.
+   - **Only a success slides.** A request the gate admits slides the proof only when it answers 2xx; a store check slides it only when its transaction commits. Reads and polling never slide it, including `GET /v1/whoami` and the clients' "unlocked" indicator.
+   - **A store check slides in its own transaction.** Approval decisions (`checkDeciderAuthorityTx` and `requireKeptRecentAuthTx`), device links (`CreateDeviceLink`) and notice dismissal read the proof and slide it in the transaction that makes the change, so a decision never counts against a proof that a concurrent clear has ended.
+   - **Every clearing path ends both values in one statement:** `SET recent_auth_until = NULL, recent_auth_since = NULL`. That covers the authentication-generation bump (password change, reset, sign out everywhere), the operator-policy switch, a restore and a role or owner-mark change. A clear racing a slide therefore always wins: the slide's guard finds `recent_auth_until` NULL and does nothing.
+   - **Audit:** each approval decision made from a kept sign-in records, in its audit detail, the start time of the proof it was decided under.
+   - A proof stays bound to the one credential that made it. A kept sign-in still never gets a proof by being minted, restored or renewed.
+4. **On desktop, an ordinary operator sign-in lasts the app run, not the window.** When the operator switches to another server, desktop main keeps the sign-in in memory only: never on disk, never sealed, never given to the page. While it is suspended, main makes no request with it except two: the `GET /v1/whoami` that resumes it and the revocation that ends it. On return, main checks `GET /v1/whoami` for the same principal and the same non-kept class, and resumes the window only on a definite yes. Main holds a suspended operator sign-in for at most **one hour** from the switch away (the server's idle limit), then drops it and revokes it. Signing out of that server, removing it, quitting the app and an update restart also revoke it at the server, best effort and bounded. The server's 12-hour hard and 1-hour idle limits are unchanged and keep running while the window is away. The browser keeps tab scope.
+5. **The step-up rule, stated once.** A browser or app session needs a recent proof for any route that creates a principal, credential, link, permit or hook; grants a right or access; removes or ends someone else; changes server policy; or decides an approval from a kept sign-in. Brakes and reductions never need one: pausing invites, revoking a hook, closing a link, and ending one's own sign-ins. `recentAuthRoutes` and `TestRecentAuthClass` are the rule's application and are kept in step with it. Script credentials and agents stay outside the class, as today. An agent's equivalent is its manifest and, for administration, the approval gate a human decides, and both are unchanged.
+
+### Alternatives
+
+| Choice | Reason |
+| --- | --- |
+| A remembered device that skips the code at sign-in | It would be a long-lived secret in browser storage, which has no OS protection. Anyone who copies the browser profile and knows or phishes the password could sign in, and it would weaken ADR-009 item 6 for every operator. |
+| Code-only step-up on a kept sign-in | A thief with the unlocked laptop often has the security key with it. The password is the factor least likely to be in the bag. |
+| A longer fixed proof (30 minutes from the code) | It is exposed for 30 minutes even when unused. A slide reaches 30 minutes only during active use. |
+| A cap of 60 minutes | More exposure if a bearer is stolen mid-session, for little gain over 30. |
+| Suspend by sealing the ordinary sign-in in the vault | It would make a non-kept sign-in outlive the app without the opt-in and code at mint that keeping requires. |
+| Ask at each switch whether to keep the sign-in | It adds a dialog to the path this amendment exists to shorten. |
+| Item 1 for every operator session, the browser's included | Simpler and stricter, but it takes back #2830's proof-free limited links from browser sessions, which neither persist nor resume. Nick chose the limited form on 2026-12-16 (design Q6, answer (a)): kept and app sessions only. |
+
+### Security considerations
+
+| Risk | Effect of this amendment |
+| --- | --- |
+| A stolen unlocked laptop with a kept sign-in | Narrower: it can no longer make limited member links or export the audit trail without the password and a code. It can still read, post, moderate channels and sign the operator out elsewhere, until expiry or revocation (desktop amendment item 5, phone amendment item 10). |
+| A bearer stolen while a proof stands | Wider: the inherited proof lasts up to 30 minutes of continued use instead of 10. Bounded by the cap, by the binding to one credential, and by every existing clearing path. |
+| A suspended ordinary sign-in in desktop memory | Unchanged in kind: the bearer was in main's memory while the window was shown, and now also while another server is shown, for at most one hour, after which main revokes it. It never reaches disk or the page, and main uses it for nothing but resuming or revoking. |
+| An unattended, unlocked computer with a suspended ordinary operator sign-in | Someone at the keyboard can switch back and resume it without a code. Without item 1's app clause, they could then make limited member links (up to 10 uses, 30 days) with no proof, and the accounts made would outlive the sign-in. Item 1 closes this by treating desktop and Android operator sessions like kept ones for member links. The alternative, Nick's call, is to require a proof for operator member links on **every** operator session, the browser's included, which revisits #2830. Everything else such a session can do without a proof is as for a kept sign-in (row 1), for at most the session's own 12 and 1 hour limits. |
+| The desktop app crashes or is killed with sign-ins suspended | Main cannot revoke them. Each stays valid at the server until its 1-hour idle limit (12-hour hard), and is listed in **Your sign-ins**, where it can be revoked from another session. Nothing was written to disk, so a restart finds nothing to use. |
+| Agents | Unchanged. The approval gate and the decider rules hold. Decision B still requires a proof for every decision from a kept sign-in. |
+
+### Consequences
+
+- **Schema and migration:** no wire change; `auth.recent_auth_until` already reaches clients. One store migration adds `recent_auth_since` to `credentials`, and records the declared sign-in client on operator sessions if it is not already stored (item 1). Proofs that exist at the migration have no start time, so by the slide's guard they never slide and end at their original 10 minutes.
+- **Approval path:** item 3 changes how long a kept sign-in may decide after one proof. Its implementation is **approval-path**: an end-to-end test of request → notify → resolve → audit across a slide and past the cap, labelled `approval-path`, and Nick merges it.
+- **Tests:** `TestRecentAuthClass` rows for limited links and the owner's audit export, for ordinary and kept sign-ins. The slide is table-driven: within 10 minutes, extended, at the cap, a refused (non-2xx) request and a read (`whoami`) that do not slide, a NULL start time that never slides, and cleared by a password change, reset, policy switch, restore and role change. A **clear racing a slide**: run the clear and the slide concurrently (and in both orders in one transaction each), and assert both columns end NULL and no later request is admitted. An approval decided from a kept sign-in records the proof's start time in its audit detail. Desktop item 4: no request other than the resume `whoami` and the revocation carries a suspended bearer, and the bearer is revoked after the one-hour hold. Packaged desktop smoke tests cover suspend and resume, resume after idle expiry (to the sign-in form), revocation at quit, and no operator bearer in the vault or the logs.
+- **Security review** for each implementation PR.
+- **Docs:** `docs/desktop/` says what a switch now does with an operator sign-in. The re-authentication prompt says how long the unlock lasts.
+
+## Amendment: A kept password-only operator sign-in, on servers whose host opts in
+
+- **Status:** Proposed. Nick signs off on the PR and accepts the amendment, with the recommended answers to Q13–Q21, by merging it. It ships in the same PR as the step-up amendment above, so Nick reviews one ADR-012 text. Security review: approved on #2987 (revision 2). Q13–Q21 below are his. Revised 2026-12-16 for the security review's findings M1–M6 on #2987.
+- **Date:** 2026-12-16
+- **Decider:** Nick (Tier-H)
+- **Proposal:** [#2989](https://github.com/njdaniel/conch/issues/2989), child P1. The server, desktop and browser work are P2, P3 and P4 (P4 is folded into [#2888](https://github.com/njdaniel/conch/issues/2888)).
+- **Amends:**
+  - **The desktop amendment, item 1** ("sign in with a password and an enrolled TOTP authenticator") **and item 4** ("Enrolled TOTP is required whenever keeping is available, including on servers that allow password-only sign-in"). On a server whose host opts in (item 1 below), an operator with no authenticator may keep a desktop sign-in with the password alone.
+  - **The desktop amendment, item 3,** and **the phone amendment, decision B.** "The password and current TOTP" now reads "the password and, if the operator has an authenticator, a current code". ADR-012 item 5 already says this for re-authentication. Nothing changes for an enrolled operator.
+  - **The step-up amendment above, two sentences.** Its Context ("a fresh proof of the password and a current code") and its security row 1 ("without the password and a code") read, for the password-only kept class only, "the password". Its items 1–5 apply to this class unchanged.
+  - **Two earlier decisions, reversed for opted-in servers only:**
+    - the phone amendment's Alternatives row "Password-only operator sign-in: Nick declined it";
+    - design #2986 §4.1 A6 and §4.2 ("Not … A6").
+
+    Both rejected password-only because it weakens every operator sign-in on a server. Nick's request of 2026-12-16 on #2989 asks for exactly that choice, per server, on servers the host marks as not sensitive. Both still stand for every server that has not opted in, and for the phone.
+  - **Not amended:**
+    - ADR-012 items 1–4 (`CONCHD_OPERATOR_TOTP`, and when password-only is allowed);
+    - the phone amendment's TOTP rule for the Android app;
+    - ADR-009 item 6 for the browser.
+
+### Context
+
+Nick runs six Conch servers and expects about ten. Many are test servers. After each coordinated client and server update, he signed in again on each one with a password and a YubiKey code. He wants MFA to be a per-server security choice, not the price of an everyday session (#2989).
+
+The evidence on #2989 separates two causes.
+
+- **A client bug, now fixed.** The desktop deleted valid saved sign-ins after it started with the OS keyring unreadable ([R1 findings](https://github.com/njdaniel/conch/issues/2989#issuecomment-7773736804); #2990).
+  - R2 fixed it and four related bugs in #2995, #2997, #2998, #2999 and #3000 ([R2](https://github.com/njdaniel/conch/issues/2989#issuecomment-7783230835)).
+  - In the [packaged reproduction](https://github.com/njdaniel/conch/issues/2989#issuecomment-7790461287), alpha.32 lost both saved sign-ins when the keyring was missing at start. The fixed build kept both and restored them with no code.
+  - On both builds, client-only, server-only and coordinated upgrades lost nothing, and nor did a server outage.
+- **Policy, working as designed.** The [audit-log check](https://github.com/njdaniel/conch/issues/2989#issuecomment-7790654132) found no server that revoked a kept sign-in on an upgrade or restart.
+  - Many "lost" sessions were ordinary operator sign-ins that ended `credential_expired` at their 12-hour limit: five on alpha and nine on opctl between 12-08 and 12-17.
+  - By ADR-012's design, those never outlive their window.
+
+This amendment is the policy part only. Today:
+
+- **A kept operator sign-in is minted only after the code step** (`completeOperatorSessionTx`). The password-only branch of `POST /v1/login` never keeps (`IssuePasswordOnlyOperatorSession`).
+- **`CONCHD_OPERATOR_TOTP=optional` therefore removes the code from sign-in but gives nothing that lasts.** An enrolled operator on such a server is still asked for the code.
+- **A kept credential can never get a password-only proof.** `passwordOnlyOperator` excludes kept credentials, `recordRecentAuth` answers `ErrSecondFactorRequired` for one, and a password change from one must carry a code.
+- **The store revokes every kept sign-in** when "password-only allowed" changes in either direction, or when `CONCHD_OPERATOR_KEEP_SIGNIN` is `off` (`StartModeWithKeepSignIn`).
+- **The desktop keeps an operator sign-in only after the code step.** Main forwards only the name and password on the `login` step. It adds `keep`, `client` and `device_name` on `loginTotp`, and only after `operatorKeepAvailable()` confirms protected storage. `#saveOperator` refuses a password-only operator with `operator-keep-needs-totp` and never seals.
+- **One existing gap, outside this amendment.** A member promoted to operator keeps their renewable member sign-in (`setRoleTx`). So a long-lived, single-factor operator bearer can exist today even on a `required` server; the desktop revokes it at restore, the server does not. It is filed separately.
+
+### Decision
+
+1. **A separate host opt-in, off by default.** The setting is `CONCHD_OPERATOR_KEEP_PASSWORD_ONLY=off|on` in the instance's env file. Empty or missing means `off`. *(Q13)*
+   - **It is read at start only,** like `CONCHD_OPERATOR_TOTP`. Nothing in the API, an invite, the browser, an admin action or an agent sets it. It changes only when someone edits the env file and restarts `conchd`. `conchd` logs it at start, in a line of its own.
+   - **`on` needs two things.** Password-only must be allowed (`CONCHD_OPERATOR_TOTP=optional`, or temporary mode), and `CONCHD_OPERATOR_KEEP_SIGNIN` must not be `off`. Otherwise `conchd` refuses to start. *(Q14)*
+     - The error names the exact line to remove, `CONCHD_OPERATOR_KEEP_PASSWORD_ONLY=on`. A host who tightens a server under pressure must not be steered into putting `optional` back, which would keep the weaker credentials alive.
+     - This differs from ADR-012 item 4, which refuses nothing so a host can always tighten security. Here the refusal only ever asks the host to remove the opt-in, which is itself the tightening.
+   - **`optional` or temporary mode alone never mints a kept password-only sign-in.** Servers that allow password-only today, alpha among them, are unchanged until their host adds the line.
+   - **The default stays MFA-required.** A normal server with no settings needs an authenticator to sign in at all, and so to keep a sign-in.
+   - **Stored and audited.** The store records the setting in the `server_mode` row. Every store-side check of it reads that row in its own transaction (ADR-012 item 3's rule). Any change, including to `on`, audits `server_mode` with the old and new values.
+
+2. **What it allows.** On an opted-in server, an operator **with no confirmed authenticator** who asks the desktop app to keep the sign-in, and signs in with the password, gets a kept sign-in.
+   - **Desktop only, and the server says so.** The password-only branch keeps only for `client: "desktop"` with `keep` and a device name. Any other client, `android` included, gets the ordinary session. *(Q16)*
+   - **The client string is self-declared.** Anyone with the password can send `client: "desktop"` from a script, curl or a browser page and get a 30-day bearer. So this class rests on **the password and the host's opt-in**, not on the client being a desktop. The desktop's protected storage protects Nick's copy; it does not limit who can mint one.
+   - **What the minting transaction does,** by outcome (`IssuePasswordOnlyOperatorSession`, extended):
+
+     | Re-checked in the minting transaction | Outcome |
+     | --- | --- |
+     | Everything holds: stored opt-in on, password-only allowed, no confirmed authenticator, `client: "desktop"` | A kept sign-in, minted with the password |
+     | The stored opt-in is off, or the client is not `desktop` | The ordinary operator session, unkept |
+     | Password-only is not allowed (the stored row says so) | `ErrLoginStale`, nothing written, as today |
+     | The operator has a confirmed authenticator | `ErrLoginStale`, nothing written, as today. An enrolled operator who signs in again gets the `next: totp` challenge, as today. |
+
+     The second-factor checks never fall back to a session.
+   - **It is the same class as today's kept sign-in.** It carries `kept: true` and is listed in **Your sign-ins** as "Kept on \<device name\>". It is revocable on its own. **Sign out everywhere**, revoke-all, disable, a password change or reset, and host recovery all end it. A new one sends the in-app notice. Mint, renewal past a day and revocation are audited without secrets.
+   - **Its mint factor is recorded.** The credential row records that it was minted with the password alone, and the mint audit says so. This is a store column, not a wire field. Whether **Your sign-ins** shows it is Q19.
+   - **Owners are included,** at the host's choice. *(Q17)*
+   - **Lifetimes are the desktop's:** 14 days idle and 30 days from minting. Use renews the idle deadline up to the hard one. At the hard deadline the operator signs in again. *(Q15)*
+
+3. **Enrolled accounts keep their MFA.** The opt-in never removes, skips or weakens an enrolled authenticator.
+   - **An operator with a confirmed authenticator** is asked for the code at sign-in on every server, opted in or not (ADR-012 item 1). They keep a sign-in only as the desktop amendment says.
+   - **Not requiring enrolment is not the same as disabling MFA.** `optional` and this opt-in stop *requiring* an authenticator. Neither removes one.
+   - **The one path from enrolled to password-only** is the existing host command `conchd operator recover`. *(Q20)*
+     - It revokes every one of the operator's credentials, links and proofs, removes the authenticator, invalidates the recovery codes and prints a one-use setup token.
+     - On a password-only server, the setup page then offers **Skip** (ADR-012 item 5).
+     - It runs on the host, so it is the host owner's decision, and it is audited. `docs/deploy.md` documents it for opted-in servers.
+   - **A user-facing way to remove one's own authenticator is out of scope.** It needs its own design, review and fresh proof.
+   - **Enrolling ends the weaker sign-ins.** When an operator confirms an authenticator, the same transaction (`ConfirmTOTP`) revokes every kept sign-in that operator holds, and audits it. Before the confirmation the operator had no authenticator, so any kept sign-in they held was minted with the password. Otherwise a sign-in minted without the new factor would outlive the factor's addition by up to 30 days.
+
+4. **Policy changes, lifetimes and revocation.** Every revocation happens at start, in the transaction that records the change. It is audited in the `server_mode` detail, with counts.
+
+   | At restart | Kept password-only | Kept with MFA | Ordinary operator sessions |
+   | --- | --- | --- | --- |
+   | Opt-in `on` → `off` | **Revoked**, reason `operator_keep_password_only_off` | Unchanged | Unchanged |
+   | Opt-in `off` → `on` | — | Unchanged | Unchanged |
+   | Password-only allowed → not allowed | Revoked (existing rule: every kept sign-in) | Revoked (existing rule) | Revoked (ADR-012 item 4) |
+   | Password-only not allowed → allowed | — (none can exist) | Revoked (existing rule) *(Q18)* | Unchanged |
+   | `CONCHD_OPERATOR_KEEP_SIGNIN` → `off` | Revoked (existing rule) | Revoked (existing rule) | Unchanged |
+
+   **"Kept password-only" means either of two things:** the stored mint factor is the password, **or** the operator has no confirmed authenticator. Matching either one means a mislabelled row is still revoked.
+
+   **Per account:** confirming an authenticator revokes that operator's kept sign-ins (item 3). A password change, a reset or `conchd operator recover` revokes everything, as today.
+
+   **The 12-hour ordinary sign-in is unchanged.** An operator who leaves the box unticked gets the ordinary session: 12 hours hard, 1 hour idle, never renewed. On desktop it lasts the app run (step-up amendment, item 4); in the browser it lasts the tab. This amendment makes no ordinary session last longer. The expiring sessions in the audit-log check are that class. The remedy is ticking **Keep**, which this opt-in makes possible on servers where the operator has no authenticator.
+
+5. **Fresh proof for sensitive actions follows the step-up amendment.** A kept password-only sign-in is a kept sign-in for every rule there. It never gets or satisfies a recent-auth proof by being minted, restored or renewed. It needs a proof for:
+   - **every route in `recentAuthRoutes`:** creating a principal, credential, link, permit or hook; granting a right or access; removing or ending someone else; changing server policy (step-up amendment, item 5);
+   - **every approval decision** (phone amendment, decision B);
+   - **every operator member link,** limited ones included (step-up amendment, item 1);
+   - **an owner's audit export** (step-up amendment, item 2);
+   - **#2894's list of kept-credential actions** (its item 5), if it is accepted.
+
+   **The proof is the password, for this class only.** Today no kept credential can get a password-only proof (Context). P2 relaxes that refusal narrowly:
+   - **Only for a kept credential whose stored mint factor is the password.** The `POST /v1/reauth` proof transaction re-checks the stored opt-in, that password-only is allowed, and that the operator has no confirmed authenticator. If any fails, the answer is `ErrSecondFactorRequired`.
+   - **An MFA-minted kept credential keeps today's refusal:** `ErrSecondFactorRequired` without a code, in `passwordOnlyOperator`, `recordRecentAuth` and the password change alike.
+   - **A password change** from a password-minted kept sign-in needs the current password only, under the same re-checks. Like every password change, it moves the authentication generation on, which ends every credential issued under the old password, this kept sign-in and the operator's others included.
+   - **Repeated failures end it.** After 5 consecutive failed re-authentications on one password-minted kept credential, the server revokes that credential and audits it. *(Q21)*
+   - The proof slides as the step-up amendment's item 3 says, capped at 30 minutes. Brakes and reductions need no proof.
+
+   **The approval path is not weakened.** Decision B still requires a proof for every decision from a kept sign-in (`requireKeptRecentAuthTx` keys on `kept`). The decider rules and the approval gates are unchanged. A password proof is no weaker than the ordinary password-only session such an operator can already decide with.
+   - The implementation adds an end-to-end test of request → notify → resolve → audit, with an explicit notify step, from a kept password-only sign-in. The cases:
+     - refused without a proof;
+     - accepted after a password proof, and audited with the proof's start time;
+     - a password proof refused with `second_factor_required` once the operator enrols;
+     - a decision refused after a restart with the opt-in off;
+     - a proof on one credential not satisfying another;
+     - a decision across a slide, and one refused past the 30-minute cap.
+   - That PR is labelled `approval-path`, and Nick merges it.
+
+6. **Desktop and browser.**
+   - **Desktop (P3) changes the storage path.** Today it never keeps a password-only operator sign-in (Context). P3:
+     - gives the `login` step the same gate as `loginTotp`: main adds `keep`, `client: "desktop"` and `device_name` only after `operatorKeepAvailable()` confirms protected storage. Main supplies them, never the page;
+     - lets `#saveOperator` seal a password-only operator's credential only when the server's answer confirms `kept: true`. Otherwise it keeps today's window-only path and notice;
+     - gets its own `security-reviewer` pass covering both.
+
+     Everything else is the desktop amendment's item 6, as written:
+     - main seals only in protected OS storage: `v11` with the system keyring on Linux, DPAPI on Windows, Keychain on macOS;
+     - each server's credential is a separate vault entry, bound to that server's origin and principal;
+     - the password is never saved;
+     - a restore uses the credential only after `GET /v1/whoami` confirms the bound principal and the `kept` class;
+     - the R2 fixes (#2995, #2999, #3000) apply, as to any saved sign-in.
+   - **Browser: no change here.** A browser operator session stays tab-scoped.
+     - The kept browser sign-in is #2888's, drafted in #2894. That draft requires an enrolled authenticator, even where password-only is allowed. This opt-in does not extend to the browser class.
+     - **One line of #2894 changes.** Its item 1 says "`POST /v1/login` never keeps or sets a cookie". With this amendment, `POST /v1/login` never sets a cookie and never keeps for the browser. On an opted-in server it may keep for `client: "desktop"`. #2894 should say so when it rebases onto this text.
+     - Because the client string is self-declared (item 2), the server cannot stop a page from asking for a desktop-class bearer. What keeps a browser from **persisting** one is that the web client never stores an operator bearer outside the tab. There is no blanket persistence of browser bearers: never in `localStorage`, `sessionStorage` or IndexedDB.
+   - **Android app: not in this amendment.** The phone amendment's TOTP rule stands, and the server refuses (item 2). *(Q16)*
+   - **No reuse across servers or origins.** A kept sign-in belongs to the one server that minted it.
+     - Servers never trust each other.
+     - A desktop entry never presents one server's credential to another.
+     - A browser kept sign-in, if #2894 lands, is bound to its host name.
+
+### Alternatives
+
+| Choice | Reason |
+| --- | --- |
+| Let `optional` (or temporary mode) imply keeping | It would quietly extend a weaker class to every server that allows password-only today, alpha included. #2989 asks for an explicit opt-in. |
+| A server setting changed through the API or the admin agent | An attacker holding the password, or a stolen kept sign-in, could switch the opt-in on. The host is the one place a password cannot reach. |
+| Let enrolled operators keep with the password alone on opted-in servers | It would make the authenticator a sign-in-time formality the operator chose. Enrolled accounts keep their MFA (#2989's ask). |
+| Shorter bounds for the password-only class (7 / 14 days) | See Q15. Against a password thief they change nothing; against a credential thief they halve the window, at the cost of twice as many sign-ins. |
+| WebAuthn (a security-key touch) instead | Stronger and as convenient, but it needs a new dependency and its own ADR (design Q7). Nick can choose both: this for test servers, and WebAuthn later for sensitive ones. |
+| A member account for everyday use | Nick declined it for the phone (2026-12-13). It still leaves operator work behind a sign-in on each server. |
+
+### Security considerations
+
+**The trade-off, stated plainly.** On an opted-in server, either of two things controls that server: the operator's password alone, or a kept credential taken from the desktop. That control covers:
+
+- **confidentiality:** every channel, DM and member the operator can read;
+- **integrity:** posting and moderation, and, after a password proof, every administrative action and approval decision;
+- **availability:** disabling people and changing policy.
+
+The password is enough to mint a new kept sign-in. A stolen kept credential, without the password, is enough for everyday access for up to 30 days, or until it is revoked. No credential reaches the host: settings, backups and recovery stay with whoever controls the env file.
+
+**One credential reaches one server. One desktop or one password can reach many.**
+
+- **A password shared across servers** controls every opted-in or `optional` server that uses it. A unique password per server is a **condition** of the opt-in, and `docs/deploy.md` says so.
+- **The desktop vault holds every server's kept credential.** On Linux, any process running as the user can read every Secret Service item while the keyring is unlocked. So one compromise of the desktop, possibly remote and silent, takes the kept credentials of every server at once.
+- **A keylogger gets the step-up too.** On a password-only server, a keylogger that captures the password at the next re-authentication gets every step-up action and every approval decision. On an MFA server the code would block that.
+- **A password manager unlocked on the same desktop** puts the password beside the credential. Then the password is no longer "the factor least likely to be in the bag" (step-up amendment, Alternatives).
+
+**Use MFA-required, the default, for any server that holds anything sensitive.** On an opted-in server, use a unique, generated password. The controls are revocation, the in-app notice, the audit log, the existing per-name and per-address rate limits, and Argon2id's cost. This is server policy only: TLS, at-rest encryption and backups are unchanged.
+
+| Risk | Mitigation |
+| --- | --- |
+| A phished or reused password | It mints a kept sign-in on every server where that password works. The in-app notice and the audit name each new kept sign-in, and a password change or reset ends them all on that server. A unique password per server is a condition of the opt-in. **Residual, accepted by the host's opt-in.** |
+| A stolen, unlocked desktop | As for an MFA-kept sign-in (step-up amendment, row 1): everyday access, and nothing in the step-up class without the password. |
+| Malware running as the user | It reads every kept credential in the vault, for every server, and a keylogger catches the password at the next step-up. **Residual, accepted.** Revocation, the 14 / 30-day bounds and MFA-required for sensitive servers are the limits. |
+| A thief with a credential but not the password | Everyday access until the idle or hard limit, at most 30 days, or until revocation. Nothing in the step-up class. **Accepted** (Q15). |
+| A stolen credential used to guess the password through `POST /v1/reauth` | For this class a correct guess is a full proof. The per-name window limits guessing, and its failures also lock the real owner out for a while. Q21 revokes the credential after 5 consecutive failures. **Residual, accepted.** |
+| The opt-in left on after a server becomes sensitive | Turning it off revokes every kept password-only sign-in (item 4). `conchd` logs the setting at every start. |
+| An operator enrols, but an old password-only kept sign-in stays | Confirming the authenticator revokes it in the same transaction (item 3). |
+| Someone without host access switches the setting on | Not possible: it is read only from the environment, at start, and audited (item 1). |
+| "Not required" is mistaken for "removed" | Only `conchd operator recover`, on the host, removes an authenticator (item 3). |
+
+### Consequences
+
+- **Order.** The R2 fixes are merged and need nothing here. After acceptance and a security review of this text, P2 (server) comes first, then P3 (desktop). Each gets its own `security-reviewer` pass. P4 is #2888's.
+- **Server (P2):**
+  - parsing `CONCHD_OPERATOR_KEEP_PASSWORD_ONLY`, and the contradiction checks at start;
+  - a migration that adds the stored opt-in to `server_mode` and the mint factor to `credentials`. The migration backfills existing kept rows as MFA-minted explicitly. The column is then NOT NULL with no default, so an insert path that forgets it fails rather than labelling a password-only credential as MFA;
+  - keeping on the password-only branch of `POST /v1/login`, with item 2's outcomes;
+  - the narrow relaxation of the proof and password-change refusals in item 5, and the revocation after 5 failed re-authentications;
+  - the revocations of item 4, and at enrolment;
+  - `endPasswordOnlyTx` and `setRoleTx` clear both `recent_auth_until` and `recent_auth_since`, as the step-up amendment's item 3 requires; today they clear only the first;
+  - `conchd serve` help and `docs/deploy.md`.
+- **Schema:** none for minting. A factor shown in **Your sign-ins** (Q19) is an additive field through `schema-change`, with Nick's sign-off on the version bump.
+- **Desktop (P3):** the storage-path change of item 6. When the server returns an unkept sign-in, the form's notice says why: "this server keeps an operator sign-in only with an authenticator".
+- **Approval path:** item 5's end-to-end test, labelled `approval-path`, merged by Nick.
+- **Tests:**
+  - **Settings,** table-driven: each combination of the opt-in, `CONCHD_OPERATOR_TOTP`, mode and `CONCHD_OPERATOR_KEEP_SIGNIN`, including every refusal at start and the line its error names.
+  - **Issuance,** one row per outcome in item 2's table:
+    - a kept sign-in for an operator with no authenticator, `client: "desktop"`, on an opted-in server;
+    - the ordinary session when the stored opt-in is off, and for `client: "android"`, a browser or no client;
+    - `ErrLoginStale` with nothing written when the stored row says password-only is not allowed, and when the operator has a confirmed authenticator;
+    - the `next: totp` challenge for an enrolled operator, as today.
+  - **Issuance racing enrolment:** `ConfirmTOTP` and a password-only kept mint run concurrently, in both orders. Neither order leaves a password-minted kept credential beside a confirmed authenticator.
+  - **Lifetimes:** idle and hard expiry, bounded renewal, and no proof from mint, restore or renewal.
+  - **Revocation:** every row of item 4's table, including a row whose mint factor is wrong; enrolment; password change; **Sign out everywhere**; recovery; the counts in the `server_mode` audit.
+  - **Step-up:**
+    - `TestRecentAuthClass` rows for the password-only kept class;
+    - a password proof accepted on a password-minted kept credential, and refused on an MFA-minted one and once the operator has enrolled;
+    - the password change, from each class;
+    - revocation after 5 failed re-authentications;
+    - the slide and its clears.
+  - **Desktop packaged smoke:** keep with a password alone on an opted-in server; restore after a relaunch and after an upgrade; the unkept notice on other servers; no password in the vault or the logs.
+  - **#2989's acceptance run:** about ten profiles mixing opted-in password-only, MFA-kept and MFA-required servers, with a server outage. After an update and relaunch, switch through every profile with no repeated sign-in, and no credential presented to another origin.
+- **Docs:**
+  - `docs/deploy.md`: the setting; the trade-off; a unique password per server as a condition; the recover path; "use MFA-required for sensitive servers".
+  - `docs/desktop/`: keeping a password-only operator sign-in.
+
+### Open questions for Nick
+
+| # | Question | Recommendation |
+| --- | --- | --- |
+| Q13 | Is the setting `CONCHD_OPERATOR_KEEP_PASSWORD_ONLY=off\|on`, read only from the environment, default `off`? | **Yes.** Host-only, like every other operator sign-in setting. |
+| Q14 | If it is `on` while password-only is not allowed, or with keeping off: refuse to start, or warn and ignore it? | **Refuse to start**, naming the line to remove. A silent no-op hides the mistake. |
+| Q15 | Lifetimes for the password-only class: the desktop's 14 / 30 days, or shorter? | **14 / 30.** Against a password thief, shorter bounds change nothing: the password mints a new one. Against a credential thief without the password, the bounds are the main limit, and 30 days is accepted for test servers. Sensitive servers stay MFA-required. |
+| Q16 | Which clients: desktop only, or the Android app too? | **Desktop only for now**, enforced by the server. Android under the same setting later, in its own amendment, once the Keystore module ships. The browser stays with #2888. |
+| Q17 | May an owner keep a password-only sign-in? | **Yes**, at the host's opt-in. The docs steer sensitive servers to MFA-required. |
+| Q18 | Keep the existing rule that switching a server to "password-only allowed" also revokes kept MFA sign-ins? | **Keep it.** It costs one extra sign-in per device, once, and it is already built and tested. |
+| Q19 | Show "password only" on such a sign-in in **Your sign-ins**? | **Yes.** It is an additive field, and it lets the operator see which sign-ins are the weaker class. |
+| Q20 | Is `conchd operator recover` the only way from enrolled to password-only? | **Yes, for now.** A self-service removal needs its own design and fresh proof. |
+| Q21 | Revoke a password-minted kept credential after 5 consecutive failed re-authentications on it? | **Yes.** It bounds password guessing with a stolen credential, and it costs the real owner one sign-in. |
+
+## Amendment: Operators sign in like members
+
+- **Status:** Proposed. Nick signs off on the PR and accepts the amendment by merging it. Its rule and its default are his decisions of 2026-12-18.
+- **Date:** 2026-12-18
+- **Decider:** Nick (Tier-H)
+- **Proposal:** [#3120](https://github.com/njdaniel/conch/issues/3120). Nick, 2026-12-18: two-factor should be optional, as in Fluxer, and off by default on every server ("yes default to optional for all servers"). The operator's extra sign-in friction is "incredibly annoying" and not needed at this stage: "If I want to say the operator can do the same as the members, then just do it." He accepts that an operator's password, or a kept sign-in, is then full control of the server.
+- **Amends,** on every server that is not `required` (item 4):
+  - **ADR-012 items 1 and 2:** an empty `CONCHD_OPERATOR_TOTP` means `optional` on every server.
+  - **ADR-012 item 3:** "the setting adds no wire field", "members cannot tell from the wire that operators use one factor", and its test that `/healthz` and whoami carry nothing under `optional`. The public `operators_as_members` field (item 4) reverses all three.
+  - **ADR-012 item 5** and **ADR-011 item 2.1's** "enrolment later only with a host token": a full session may enrol (item 3).
+  - **[ADR-025](ADR-025-passkeys.md) decision 2:** an operator's first second factor no longer needs a host setup token; the enrolled mark is no longer cleared only by `conchd operator recover`; and an operator may remove their own last factor, so the `409` no longer applies (item 3). The same goes for ADR-025's "Not amended" line keeping Q20, recover as the one path from enrolled to password-only.
+  - **ADR-009 item 6:** operator sign-ins are no longer tab-scoped or 12-hour sessions.
+  - **The "per-operator choice" rows** of ADR-012's and ADR-011's Alternatives, and the phone amendment's row "Password-only operator sign-in": reversed.
+  - **The desktop and phone amendments:** their kept operator sign-in and decision B apply only on `required` servers. Elsewhere operators keep sign-ins as members do (item 1).
+  - **The step-up amendment, whole:** its items 1–5, and with them the rule and route list of `recentAuthRoutes` and `TestRecentAuthClass`, apply only on `required` servers.
+  - **The re-authentication class itself** (ADR-009's design §5.3, ADR-010's re-authentication, ADR-014's audit-export proof): no route of `recentAuthRoutes` asks anyone for a proof on a server that is not `required` (item 2).
+  - **The password-only kept sign-in amendment above (#2989 P1):** withdrawn whole, before any of it shipped. `CONCHD_OPERATOR_KEEP_PASSWORD_ONLY`, the mint factor, the 5-failure rule and Q13–Q21 go with it.
+
+### Context
+
+Today every operator sign-in costs more than a member's. With `CONCHD_OPERATOR_TOTP=required`, the default on a normal server, an operator needs an authenticator code to sign in. The sign-in is a 12-hour session, tab-scoped in the browser and window-scoped on desktop, unless the operator ticks **Keep me signed in** on desktop or the Android release build. A kept sign-in lasts at most 30 days (14 on the phone), and needs a fresh password and code before most administration and before every approval decision. With `optional`, an operator without an authenticator skips the code but still gets the 12-hour session.
+
+A member signs in with a password and gets a renewable credential with the lifetime of the invite they joined through, 90 days by default (`IssueLoginCredential`). The desktop saves it. A member who holds a delegated right is asked for the password again on the `reauthAlways` routes and, if not an owner, the audit export.
+
+### Decision
+
+1. **Operators sign in and stay signed in as members do.** Only password sign-in and the credential it yields change. Password sign-in works on every client: browser, desktop, Android and CLI. The operator gets the member's credential class, with the member's lifetime, and each client stores it as it stores a member's. There is no **Keep me signed in** box, no operator-only lifetime and no release-build-only rule.
+
+   **Every other way to a credential still excludes operators.** Someone else must never be able to give themselves an operator's rights:
+   - **sign-in links** stay members-only (decision D2's rule in `sign_in_links.go`: a leaked link must never be a way to an operator's rights);
+   - **device links** stay members-only (`CreateDeviceLink`). An operator signs in on each device with the password;
+   - **resets:** operator-issued reset links and the recovery-request queue (ADR-018 B-1) and email reset (ADR-018 B-3, Nick's Q4) still exclude operators. An operator recovers with a recovery code and their second factor (B-2), or on the host.
+
+2. **No password prompts before administration, for anyone.** *(Nick, 2026-12-18.)* No route of `recentAuthRoutes` (`internal/server/routes.go`) asks a member or an operator for a recent-auth proof: not `reauthAlways`, `reauthOnOthers`, `reauthOperators`, `reauthOperatorsUnlessLimited`, nor the audit export (`reauthNonOwners`). **Approval decisions need no proof:** decision B goes.
+
+   **Authorization is unchanged.** Every route still checks the caller's role, delegated rights (ADR-010, ADR-014) and, for approvals, the decider rules and gates. Every action is still audited.
+
+   **The re-checks that remain**, for operators and members alike, each carried in the request itself:
+   - the current password, to change the password, and also a current second factor from an operator who has enrolled one, as `ChangePassword` asks today;
+   - the current password, to add a second factor (item 3);
+   - the password and a current second factor (code or passkey), to remove two-factor (item 3).
+
+   The proofs some store checks read outside `recentAuthRoutes` are unchanged: making a device link, changing a recovery email, and generating recovery codes (`GenerateRecoveryCodes`). For these, `POST /v1/reauth` and the clients' password prompt stay. Without them a stolen sign-in could mint recovery codes and keep the account.
+
+3. **Two-factor is each operator's choice.** Settings offers **Set up two-factor (optional)**, never forced.
+   - **Enrolling** a first second factor (code or passkey) works from a full session. The confirming request carries the current password itself; a live proof is not enough. Otherwise someone holding a stolen sign-in could add their own factor, lock the operator out and leave only host recovery. Confirming it revokes the operator's other sign-ins, all made with the password alone, keeps the session that confirmed it, sends the in-app notice and audits it.
+   - **An enrolled operator** gives a current second factor at sign-in, as any two-factor works, when changing the password, and when removing it. Nowhere else.
+   - **Removing it** needs the password and a current second factor (code or passkey) in the request itself. A live proof is not enough. The server removes every second factor (the authenticator and the passkeys confirmed for operator use), clears ADR-025's enrolled mark and the recovery codes, revokes the operator's other sign-ins (not script credentials), keeps the current session, sends the in-app notice and audits it.
+   - `conchd operator recover` on the host still works.
+
+4. **The host can bring back today's rules.** `CONCHD_OPERATOR_TOTP`:
+
+   | Value | Meaning |
+   | --- | --- |
+   | empty, missing or `optional` | This amendment, on new and existing servers, normal and temporary |
+   | `required` | Today's behaviour: codes at sign-in and step-up, 12-hour sessions, kept sign-ins, every `recentAuthRoutes` proof for members and operators as today, and decision B. ADR-025's enrolment and removal rules apply unchanged, so self-service first enrolment and removal are refused. Refused with `CONCHD_MODE=temporary`, as today. |
+   | anything else | `conchd` refuses to start, as today |
+
+   **Clients learn the rule before sign-in.** `GET /healthz` (public, `Health`) carries `operators_as_members: true` on a server that is not `required`, and omits it otherwise. The field is positive and omitted on purpose: an older server omits it, so clients keep today's operator rules there, and an old server never looks optional. whoami may mirror it. Web, desktop, Android and the CLI all read this one field.
+
+   It is still read only from the environment at start, logged, stored in `server_mode` and audited when it changes. Switching to `required` ends every operator sign-in made under `optional` (ADR-012 item 4).
+   - **On the upgrade,** a server with no line moves from `required` to `optional`. Kept sign-ins made with a second factor are not revoked (this was Q22 on the PR): the switch weakens nothing they rely on. Today `StartModeWithKeepSignIn` revokes every kept sign-in on any change of the setting, so that changes. A host who wants today's rules adds `CONCHD_OPERATOR_TOTP=required` before upgrading.
+   - **The switch is audited with a count.** Operators who have a password and are not enrolled (no confirmed TOTP and no ADR-025 passkey-enrolled mark) are locked out under `required` today: an interrupted setup, a recovery not finished, or a member made an operator. After the switch each can sign in with the password. `conchd` logs and audits how many there are, and the release notes tell hosts to check that line and to recover or demote any account they do not expect.
+
+### Security considerations
+
+An operator's password, or a stolen operator sign-in, is now full control of the server for as long as the sign-in lasts, as a member's is member access. With no prompts before administration, **anyone holding a live sign-in can use every right it carries without re-entering a password**: an operator's sign-in reaches all administration and every approval decision, and a member's reaches whatever rights were delegated to that member. An unlocked, unattended device is enough. Nick accepts this for this stage (2026-12-18). `required` is the way back, server by server.
+
+| Risk | What still stands |
+| --- | --- |
+| A guessed, phished or reused password | The per-name and per-address sign-in lockout, Argon2id, the audit log, and two-factor for any operator who enrols |
+| A stolen sign-in, or an unattended device | **Sign out everywhere**, revoke-all, disabling and the audit log. Changing the password, or adding or removing two-factor, still needs the password in the request, so a thief cannot take the account over for good. |
+| A locked-out account opens on upgrade | The logged and audited count (item 4), and the release notes |
+| Someone else gives themselves an operator's sign-in | Sign-in links, device links and resets still exclude operators (item 1). Adding a second factor needs the password in the request (item 3). |
+| An unauthenticated scanner reads `operators_as_members` on `/healthz` and learns which servers let operators in with a password alone | **Accepted:** clients need it before sign-in (item 4). `required` omits the field. |
+| A sensitive server | `CONCHD_OPERATOR_TOTP=required` |
+
+### Consequences
+
+Issues to file or rescope after Nick accepts:
+
+- **Server:** #3093, rescoped, `approval-path`, merged by Nick, with a `security-reviewer` pass. It covers:
+  - the default;
+  - the member credential for operators;
+  - the recent-auth gate admits everyone on a server that is not `required`, with `TestRecentAuthClass` run under both settings, and tests that each route's role and delegated-right checks still refuse callers without the right;
+  - dropping decision B, with an end-to-end test of request → notify → resolve → audit for an operator deciding with no proof;
+  - enrolling and removing two-factor, with the proof in the request;
+  - in `mode.go`: keeping second-factor kept sign-ins on the switch to `optional`, and computing the count on that switch too (today it is computed only when password-only is not allowed), counting neither TOTP nor the passkey-enrolled mark;
+  - tests that sign-in links, device links and resets still refuse operators.
+
+  #3103's step-up items 1–3 apply only on `required` servers.
+- **Schema,** through `schema-change`, with Nick's sign-off on any version bump: the additive `operators_as_members` field on `Health` (and its whoami mirror, if added), and the enrol and removal requests and responses.
+- **Web, desktop, Android, CLI:** read `operators_as_members` from `/healthz`; store an operator's sign-in as a member's, and, outside `required`, drop the keep box, the code prompts and the re-authentication prompts for `recentAuthRoutes`. The password prompt for device links, recovery email and recovery codes stays (item 2). Settings gets enrol and remove. The desktop and Android changes touch sign-in, so they are labelled `approval-path`.
+- **Docs:** `docs/deploy.md` and the release notes cover the new default, `required` as the way back, the line to add before upgrading, and the count to check.

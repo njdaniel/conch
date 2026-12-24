@@ -286,6 +286,10 @@ func (s *Server) writeReaction(ctx context.Context, c reactionCall, channel stor
 	} else {
 		change, err = s.store.RemoveReaction(ctx, channel.ID, c.reader, messageID, key, s.reactionClock)
 	}
+	if serr := s.agentActRefusal(ctx, err, c.principal.ID, c.subject, schema.CapabilityMessagesPost, channel.ID); serr != nil {
+		// Refused in the reaction's own transaction (issue #3148).
+		return schema.ReactionSummaryV1{}, serr
+	}
 	if serr := reactionStoreError(ctx, err); serr != nil {
 		return schema.ReactionSummaryV1{}, serr
 	}

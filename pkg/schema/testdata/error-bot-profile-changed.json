@@ -1,0 +1,4 @@
+{
+  "code": "bot_profile_changed",
+  "message": "the bot profile changed; fetch /v1/bots/me and retry with its revision"
+}

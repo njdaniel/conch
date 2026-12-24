@@ -1,0 +1,19 @@
+{
+  "ceremony": "ERITFBUWFxgZGhscHR4fIA",
+  "credential": {
+    "id": "M7Cry-uDnKx9Y1cKx480Gt46plPTuGvrkryXLAUIPhM",
+    "rawId": "M7Cry-uDnKx9Y1cKx480Gt46plPTuGvrkryXLAUIPhM",
+    "type": "public-key",
+    "response": {
+      "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiWFB4UGVhYjR1MEpCdmFCT01mSkZUWThfOHJ3SVVTYVBIZWE1UUI1TGZ0RSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6MzY2MzMiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAg",
+      "signature": "MEUCIQDQTJQtcabrbVYwNnFvim-4vRnqscEYTnCthAqqae5uVwIgBJ4w5riQaH9Y8bIr30kDLs2qWqHzpFjvYaQF83blEDE",
+      "userHandle": "EdLd2BrqE4V7IHHpQIq5sbjUseQqAEd3zQ-JZR1yGTc"
+    },
+    "authenticatorAttachment": "platform",
+    "clientExtensionResults": {}
+  },
+  "client": "desktop",
+  "keep": true,
+  "device_name": "Ada's desktop"
+}

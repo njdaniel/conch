@@ -203,8 +203,9 @@ func TestChannelSettingsRollsBack(t *testing.T) {
 
 // TestCreateChannelV1ConcurrentBounds: a capped member's creations racing
 // each other are bounded as sequential ones are. Of 25 parallel creations of
-// new names, createsPerDay succeed; of 40 parallel collisions,
-// createAttemptsPerDay are answered 409 and recorded, and the rest are 429.
+// new names, store.DefaultChannelsPerDay (channels_per_day at its default)
+// succeed; of 40 parallel collisions, createAttemptsPerDay are answered 409
+// and recorded, and the rest are 429.
 func TestCreateChannelV1ConcurrentBounds(t *testing.T) {
 	race := func(t *testing.T, f *channelV1Fixture, n int, name func(i int) string) map[int]int {
 		t.Helper()
@@ -228,8 +229,8 @@ func TestCreateChannelV1ConcurrentBounds(t *testing.T) {
 	t.Run("creations", func(t *testing.T) {
 		f := newChannelV1Fixture(t)
 		got := race(t, f, 25, func(i int) string { return fmt.Sprintf("race-room-%d", i) })
-		if got[http.StatusCreated] != createsPerDay || got[http.StatusTooManyRequests] != 25-createsPerDay {
-			t.Errorf("statuses = %v, want %d created and %d refused 429", got, createsPerDay, 25-createsPerDay)
+		if got[http.StatusCreated] != store.DefaultChannelsPerDay || got[http.StatusTooManyRequests] != 25-store.DefaultChannelsPerDay {
+			t.Errorf("statuses = %v, want %d created and %d refused 429", got, store.DefaultChannelsPerDay, 25-store.DefaultChannelsPerDay)
 		}
 		made := 0
 		for _, e := range f.audit(t) {
@@ -237,8 +238,8 @@ func TestCreateChannelV1ConcurrentBounds(t *testing.T) {
 				made++
 			}
 		}
-		if made != createsPerDay {
-			t.Errorf("channel_created rows = %d, want %d", made, createsPerDay)
+		if made != store.DefaultChannelsPerDay {
+			t.Errorf("channel_created rows = %d, want %d", made, store.DefaultChannelsPerDay)
 		}
 	})
 	t.Run("attempts", func(t *testing.T) {

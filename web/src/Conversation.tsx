@@ -9,6 +9,7 @@ import { archivedLine } from './archived';
 import { announcementLine } from './announcement';
 import { ReactionBar, ReactionScope, useReactionPicker } from './Reactions';
 import { Composer } from './Composer';
+import { ReplyBox } from './ReplyBox';
 import { guestName } from './guestName';
 import { Avatar, PrivateMark } from './Icons';
 import { IdentityMarks } from './Identity';
@@ -29,6 +30,8 @@ import { MAX_MESSAGE_EDITS, type Audience, type MessageV2 } from './schema/messa
 import type { Target, TargetAction } from './state/drafts';
 import type { ChannelChat, PendingSend } from './state/messages';
 import { canLoadOlder, editsKnown, isLater, lastId, oldestId, ordered } from './state/messages';
+import { noticesInWindow, timeline } from './state/notices';
+import type { ChannelNoticeV1 } from './schema/generated';
 import type { LiveStatus, Person } from './useLiveChannel';
 import { mentions } from './useNotifications';
 import { useAuthorNames } from './useAuthorNames';
@@ -503,6 +506,22 @@ function Pending({
   );
 }
 
+// ChannelNotice is a line the server wrote into the channel (issue #3189),
+// such as a bot joining: not a message and no one's, so it has no author, no
+// picture and no actions, and is never a reply target or a tab stop of the
+// log. Its body is the server's text, drawn as text whatever its kind (a kind
+// this client does not know reads the same way).
+export function ChannelNotice({ notice }: { readonly notice: ChannelNoticeV1 }) {
+  return (
+    <li className="channel-notice-row">
+      <div className="channel-notice" role="note" aria-label="Channel notice">
+        <time dateTime={notice.created_at} title={dateTimeOf(notice.created_at)}>{clock(notice.created_at)}</time>{' '}
+        <span className="channel-notice-body">{notice.body}</span>
+      </div>
+    </li>
+  );
+}
+
 function DayDivider({ at }: { readonly at: string | number }) {
   const date = dateOf(at);
   return (
@@ -596,7 +615,11 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
     // A message link has its own scroll and focus target.
     if (highlightedId === null && heading.current !== null) focusThreadStart(heading.current);
   }, []);
-  const composing = useRef(false);
+  const sendReply = (audience: Audience | undefined) => {
+    if (live !== 'open' || draft.trim() === '') return;
+    onReplySend(draft, rootId, audience);
+    onDraft('');
+  };
   const previousLive = useRef(live);
   useEffect(() => {
     const reconnect = previousLive.current !== 'open' && live === 'open';
@@ -697,28 +720,11 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, sentMark, cha
       ) : (
         <form className="reply-composer" onSubmit={(event) => {
           event.preventDefault();
-          if (live !== 'open' || draft.trim() === '') return;
-          onReplySend(draft, rootId, rootMessage.audience);
-          onDraft('');
+          sendReply(rootMessage.audience);
         }}>
           <p className="hint">Replying to {rootMessage.audience === undefined ? `#${channel}` : audienceLabel(rootMessage.audience, viewer, nets)}; the audience cannot be changed.</p>
           <label htmlFor={`reply-${String(rootId)}`}>Reply to {authorOf(rootMessage, people)}</label>
-          <div className="reply-box">
-            <textarea id={`reply-${String(rootId)}`} rows={2} value={draft} disabled={live !== 'open'} onChange={(event) => {
-              onDraft(event.target.value);
-            }} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onKeyDown={(event) => {
-              if (event.key === 'ArrowUp' && draft === '' && !composing.current && !event.nativeEvent.isComposing && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && onEditLast(messages, event.currentTarget)) {
-                event.preventDefault();
-                return;
-              }
-              if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
-              event.preventDefault();
-              if (live !== 'open' || draft.trim() === '') return;
-              onReplySend(draft, rootId, rootMessage.audience);
-              onDraft('');
-            }} />
-            <button type="submit" disabled={live !== 'open' || draft.trim() === ''}>Send reply</button>
-          </div>
+          <ReplyBox id={`reply-${String(rootId)}`} draft={draft} enabled={live === 'open'} onDraft={onDraft} onSend={() => { sendReply(rootMessage.audience); }} onEditLast={(box) => onEditLast(messages, box)} />
           {live === 'reconnecting' ? <p className="hint">Reconnecting; replies cannot be sent.</p> : null}
         </form>
       )}
@@ -798,6 +804,9 @@ function messagesBelow(log: HTMLElement): number {
   // A reaction update can extend an already visible message. Stop at the
   // reaction bar so it doesn't add a Jump to latest row that moves the chip
   // when the reader scrolls it into view to tap.
+  // The editor's growth is not a newer message either (issue #3123): the
+  // editor scrolls itself into view, Save and Cancel included.
+  if (rows[rows.length - 1]?.classList.contains('editing') === true) return 0;
   const reactions = rows[rows.length - 1]?.querySelector(':scope > .reaction-controls > .reactions');
   const end = reactions?.getBoundingClientRect().top ?? newestEnd(log);
   return end !== null && end > bottom + 1 ? 1 : 0;
@@ -1344,6 +1353,13 @@ export function Conversation({
   }, [repliesSettled, channelId, viewer, replyDrafts]);
 
   const shown = ordered(chat);
+  // The channel's notices (issue #3189) within the loaded window, between the
+  // messages by time. None before the history has answered: a notice is never
+  // drawn above messages still to come.
+  const noticesShown = chat.channelNotices === undefined || (chat.history !== 'ready' && shown.length === 0)
+    ? []
+    : noticesInWindow(chat.channelNotices.values(), shown, chat.exhausted && !chat.trimmed);
+  const items = timeline(shown, noticesShown);
   const pending = chat.pending.filter((send) => send.threadRootId === undefined);
   // Expanded threads share this channel timeline's mark; they deliberately
   // have no second divider or independent unread position.
@@ -1821,9 +1837,20 @@ export function Conversation({
             if (item !== null) setLastFocused(Number(item.dataset.messageId));
           }}
         >
-          {shown.map((message, i) => {
-            const before = shown[i - 1];
-            const startsDay = !sameLocalDay(before?.created_at, message.created_at);
+          {items.map((item, i) => {
+            const previous = items[i - 1];
+            const previousAt = previous === undefined ? undefined : previous.kind === 'message' ? previous.message.created_at : previous.notice.created_at;
+            if (item.kind === 'notice') {
+              const { notice } = item;
+              return <Fragment key={`notice-${String(notice.id)}`}>
+                {!sameLocalDay(previousAt, notice.created_at) ? <DayDivider at={notice.created_at} /> : null}
+                <ChannelNotice notice={notice} />
+              </Fragment>;
+            }
+            const { message } = item;
+            // A notice between two messages starts a new run of them.
+            const before = previous?.kind === 'message' ? previous.message : undefined;
+            const startsDay = !sameLocalDay(previousAt, message.created_at);
             const sentInThread = threadAnchor !== null && (message.id === openThread || message.thread_root_id === openThread);
             return <Fragment key={message.id}>
               {startsDay ? <DayDivider at={message.created_at} /> : null}

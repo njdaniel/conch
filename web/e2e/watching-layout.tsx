@@ -114,7 +114,7 @@ function WatchingCall({ open }: { readonly open: boolean }) {
     kind: 'share',
     watched,
     render: (onFocus, compact) => watched ? (
-      <ShareView client={playerClient} state={state} principal={principal} name={name} audio quality={quality} onFocus={onFocus} compact={compact} watching />
+      <ShareView client={playerClient} state={state} principal={principal} name={name} audio onFocus={onFocus} compact={compact} watching />
     ) : (
       <StreamPreview client={client} principal={principal} name={name} quality={quality} preview={desktopPreview} compact={compact} onWatch={() => { client.switchStream(principal); }} />
     ),

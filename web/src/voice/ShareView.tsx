@@ -109,7 +109,7 @@ export function ShareReadout({ client, direction, principal, prefix = '', asked,
   }, [client, direction, principal]);
   const readout = text === null ? null : (
     <span className="share-readout" role="status" aria-live="off" aria-label="Share quality">
-      {asked === undefined ? null : <span>{askedText(asked)}. </span>}
+      {asked === undefined ? null : <span className="share-asked">{askedText(asked)}. </span>}
       <span>{prefix}{text}</span>
       {reason === null ? null : <span>. {reason}.</span>}
     </span>
@@ -156,7 +156,6 @@ export function ShareView({
   principal,
   name,
   audio,
-  quality,
   volume: keptVolume,
   onVolumeChange,
   onFocus,
@@ -174,8 +173,6 @@ export function ShareView({
   // has sound.
   readonly name: string;
   readonly audio: boolean;
-  // The requested quality shown before and during watching; not a measurement.
-  readonly quality?: string | null;
   // This stream's volume belongs to the panel, so moving its tile keeps it.
   readonly volume?: number;
   readonly onVolumeChange?: (volume: number) => void;
@@ -373,12 +370,6 @@ export function ShareView({
                   {watching && !reconnecting ? <span className="watching-badge">Watching</span> : null}
                 </span>
                 <span className="share-details">
-                  {quality == null ? null : (
-                    <span className="share-request">
-                      <span className="share-declared-quality">Requested: {quality}</span>
-                      {audio ? <span className="share-detail-separator" aria-hidden>{'\u00a0'}· </span> : null}
-                    </span>
-                  )}
                   {audio ? <span className="share-sound">with sound</span> : null}
                 </span>
               </span>
@@ -388,7 +379,7 @@ export function ShareView({
                 top left corner and takes no height. It returns to the header
                 while sound waits for a tap (app.css). */}
             <div className="share-received">
-              {reconnecting || state.phase === 'reconnecting' ? null : <ShareReadout client={client} direction="received" principal={principal} prefix="Received: " />}
+              {reconnecting || state.phase === 'reconnecting' ? null : <ShareReadout client={client} direction="received" principal={principal} prefix="Receiving " />}
             </div>
           </>
         )}

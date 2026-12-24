@@ -8,8 +8,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { AdminConsole } from './AdminConsole';
-import { actAsMembersNotEnded, actAsMembersPrivate, actAsMembersSentence, auditSentence, managersBlock, movedCells, ownersLine, PermissionMatrix } from './admin/PermissionsSection';
-import type { IssuedByOperatorV1, KnownPermission, Permission, PermissionsResponseV1 } from './schema/permission';
+import { SettingsOpen } from './joiningSettings';
+import { actAsMembersNotEnded, actAsMembersPrivate, actAsMembersSentence, auditSentence, LimitsList, managersBlock, movedCells, ownersLine, PermissionMatrix, PermissionsSection, ProfileLabel } from './admin/PermissionsSection';
+import type { IssuedByOperatorV1, KnownPermission, Permission, PermissionLimitV1, PermissionsResponseV1 } from './schema/permission';
+import { PreviewEntry } from './preview/entry';
 import type { WhoAmIResponseV1 } from './schema/principal';
 
 const origin = 'http://127.0.0.1:8080';
@@ -94,7 +96,27 @@ interface Call {
   readonly method: string;
   readonly path: string;
   readonly body: unknown;
+  // A dry run (?dry_run=1, Permissions V2 B7a): routed to the key with the
+  // query when there is one, else answered as changing nobody (noConsequences).
+  readonly dry: boolean;
 }
+
+// A dry run's consequences when nobody loses anything.
+const nobody = { count: 0, named: [], others: 0 };
+const noConsequences = {
+  member_links_suspended: { links: 0, makers: nobody },
+  sign_in_links_suspended: { links: 0, makers: nobody },
+  lose_voice: nobody,
+  lose_share: nobody,
+  lose_camera: nobody,
+  voice_sessions_ended: nobody,
+  shares_ended: nobody,
+  cameras_ended: nobody,
+  directory_narrowed: nobody,
+  agent_grants_suspended: { grants: 0, agents: nobody },
+  limits: [],
+};
+const dryAnswer = (document: PermissionsResponseV1, consequences: Record<string, unknown> = {}) => json({ dry_run: true, document, consequences: { ...noConsequences, ...consequences } });
 type Route = (call: Call) => Response | Promise<Response>;
 
 class FakeSocket {
@@ -127,11 +149,22 @@ function serve(who: WhoAmIResponseV1 | (() => WhoAmIResponseV1), routes: Record<
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      const path = new URL(raw, origin).pathname;
+      const url = new URL(raw, origin);
+      const path = url.pathname;
       const method = init?.method ?? 'GET';
       const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
-      const call = { method, path, body };
+      const dry = url.searchParams.get('dry_run') === '1';
+      const call = { method, path, body, dry };
       calls.push(call);
+      if (dry) {
+        const dryRoute = routes[`${method} ${path}?dry_run=1`];
+        if (dryRoute !== undefined) return dryRoute(call);
+        if (method === 'PUT' && path === '/v1/permissions') {
+          const get = routes['GET /v1/permissions'];
+          const now = get === undefined ? null : ((await (await get(call)).json()) as PermissionsResponseV1);
+          return now === null ? json({}, 404) : dryAnswer(now);
+        }
+      }
       const route = routes[`${method} ${path}`];
       if (route !== undefined) return route(call);
       if (path === '/v1/whoami') return json(typeof who === 'function' ? who() : who);
@@ -180,7 +213,17 @@ function cell(region: HTMLElement, permission: string, role: 'member' | 'operato
 }
 
 const locked = (input: HTMLInputElement) => input.getAttribute('aria-disabled') === 'true';
-const puts = (calls: readonly Call[]) => calls.filter((c) => c.method === 'PUT' && c.path === '/v1/permissions');
+const puts = (calls: readonly Call[]) => calls.filter((c) => c.method === 'PUT' && c.path === '/v1/permissions' && !c.dry);
+const dryRuns = (calls: readonly Call[]) => calls.filter((c) => c.method === 'PUT' && c.path === '/v1/permissions' && c.dry);
+
+// save waits for the dry run of the change on the page, then presses Save.
+async function save(region: HTMLElement): Promise<void> {
+  const button = within(region).getByRole<HTMLButtonElement>('button', { name: 'Save changes' });
+  await waitFor(() => {
+    expect(button.disabled).toBe(false);
+  });
+  fireEvent.click(button);
+}
 
 // events opens the sockets and returns the events one.
 async function events(): Promise<FakeSocket> {
@@ -207,7 +250,7 @@ afterEach(() => {
 });
 
 describe('the matrix', () => {
-  it('shows every permission in the server’s order, with its words, and an all-on locked Owners column', async () => {
+  it('shows every action in the server’s order, in plain words, under Members, Operators and Agents, with the owners as one line', async () => {
     serve(owner, { 'GET /v1/permissions': () => json(permissionsDoc(2)) });
     const region = await open(ownerToken);
     const body = within(region).getAllByRole('rowgroup')[1];
@@ -216,7 +259,7 @@ describe('the matrix', () => {
     expect(names).toEqual([
       'Create public channels',
       'Create private channels',
-      'Make member links',
+      'Bring new people in',
       'See the member directory',
       'Use voice',
       'Share a screen',
@@ -227,7 +270,7 @@ describe('the matrix', () => {
       'Read the audit log',
       'Use a camera',
     ]);
-    expect(within(region).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Permission', 'Members', 'Operators', 'Owners']);
+    expect(within(region).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Action', 'Members', 'Operators', 'Agents']);
     // The sentences the design fixes.
     expect(region.textContent).toContain(actAsMembersSentence);
     expect(region.textContent).toContain(actAsMembersPrivate);
@@ -235,11 +278,10 @@ describe('the matrix', () => {
     expect(region.textContent).toContain(auditSentence);
     expect(region.textContent).toContain(ownersLine);
     expect(region.textContent).toContain(managersBlock);
-    for (const p of catalog) {
-      const owners = within(region).getByRole<HTMLInputElement>('checkbox', { name: `${info(p)}, Owners` });
-      expect(owners.checked).toBe(true);
-      expect(locked(owners)).toBe(true);
-    }
+    expect(region.querySelector('tfoot')?.textContent).toBe(ownersLine);
+    // Agents hold no cell (ADR-014 decision 1): the column has no checkbox.
+    for (const p of catalog) expect(within(region).queryByRole('checkbox', { name: `${info(p)}, Owners` })).toBeNull();
+    expect(region.querySelectorAll('td.agents input')).toHaveLength(0);
   });
 
   it('locks the fixed cells and explains them on keyboard focus, not only on hover', async () => {
@@ -296,7 +338,7 @@ describe('the matrix', () => {
     });
     const region = await open(ownerToken);
     fireEvent.click(cell(region, 'use_camera', 'member'));
-    fireEvent.click(within(region).getByRole('button', { name: 'Save changes' }));
+    await save(region);
     expect(await within(region).findByText('“Use a camera” needs “Use voice” in the same column. Nothing was saved.')).toBeDefined();
     expect(cell(region, 'use_camera', 'member').closest('tr')?.className).toContain('flagged');
     // The edit is kept for the person to decide.
@@ -331,11 +373,90 @@ describe('the matrix', () => {
   });
 });
 
+// The limits block (Permissions V2 B6), read-only: the bound in force, where
+// it comes from and the host's ceiling; 0 is none allowed; a limit this page
+// has no words for is shown by its name; nothing is offered to edit.
+describe('the limits block', () => {
+  const block: PermissionLimitV1[] = [
+    { limit: 'member_link_allowance', value: 2, default: 5, effective: 2, ceiling: 5 },
+    { limit: 'member_links_per_hour', default: 20, effective: 20, ceiling: 20 },
+    { limit: 'channels_per_day', value: 0, default: 10, effective: 0, ceiling: 10 },
+    // The lifetime channel cap on a server upgraded with history (#3157):
+    // no default and no bound, sent absent.
+    { limit: 'channels_per_member' },
+    { limit: 'rooms_at_once', default: 3, effective: 3 },
+  ];
+
+  it('lists each limit with its effective value, its source and its ceiling', () => {
+    render(<LimitsList limits={block} />);
+    const region = screen.getByRole('region', { name: 'Limits' });
+    const items = within(region)
+      .getAllByRole('listitem')
+      .map((li) => li.textContent);
+    expect(items).toEqual([
+      'Open member links per person: 2 (set on this server, 2; the default is 5; the host allows at most 5)',
+      'Member links one person makes per hour: 20 (the default, 20; the host allows at most 20)',
+      'Channels one member creates per day: none allowed (set on this server, none allowed; the default is 10; the host allows at most 10)',
+      'Channels one member creates in all: no cap (the default, no cap; the host sets no ceiling)',
+      'rooms_at_once: 3 (the default, 3; the host sets no ceiling)',
+    ]);
+    expect(within(region).queryByRole('button')).toBeNull();
+    expect(within(region).queryByRole('textbox')).toBeNull();
+    expect(within(region).queryByRole('spinbutton')).toBeNull();
+  });
+
+  it.each<[PermissionLimitV1, string]>([
+    [{ limit: 'channels_per_member', value: 3, effective: 3 }, 'Channels one member creates in all: 3 (set on this server, 3; the default is no cap; the host sets no ceiling)'],
+    [
+      { limit: 'channels_per_member', value: 0, default: 10, effective: 0 },
+      'Channels one member creates in all: none allowed (set on this server, none allowed; the default is 10; the host sets no ceiling)',
+    ],
+  ])('shows a cap over no default, and a 0 as none allowed, never as no cap', (limit, want) => {
+    render(<LimitsList limits={[limit]} />);
+    expect(within(screen.getByRole('region', { name: 'Limits' })).getByRole('listitem').textContent).toBe(want);
+  });
+
+  it('is not drawn for a server from before the block', () => {
+    const { container } = render(<LimitsList limits={undefined} />);
+    expect(container.textContent).toBe('');
+  });
+
+  it('shows the server’s block in the section', async () => {
+    serve(owner, { 'GET /v1/permissions': () => json({ ...permissionsDoc(2), limits: block }) });
+    const region = await open(ownerToken);
+    const limits = within(region).getByRole('region', { name: 'Limits' });
+    expect(limits.textContent).toContain('Open member links per person: 2');
+  });
+});
+
+// The stored member profile (Permissions V2 B6, issue #3159), read-only:
+// choosing one is B7a's.
+describe('ProfileLabel', () => {
+  it.each<[string, string]>([
+    ['private', 'Member profile: Private (friends and family: members talk and share, and only you and your operators create channels and invite)'],
+    ['community', 'Member profile: Community (clubs and gaming: members create public channels and invite people)'],
+    ['workplace', 'Member profile: Workplace (teams: members create public and private channels; admins invite)'],
+    ['custom', 'Member profile: Custom (the member column or the channel cap was edited after a profile was stored)'],
+    // A profile a newer server added is shown by its name.
+    ['studio', 'Member profile: studio'],
+  ])('shows %s by its words, with nothing to press', (profile, want) => {
+    render(<ProfileLabel profile={profile} />);
+    const region = screen.getByRole('region', { name: 'Member profile' });
+    expect(region.textContent).toBe(want);
+    expect(within(region).queryByRole('button')).toBeNull();
+  });
+
+  it('is not drawn when no profile is stored, or by a server from before profiles', () => {
+    const { container } = render(<ProfileLabel profile={undefined} />);
+    expect(container.textContent).toBe('');
+  });
+});
+
 function info(p: KnownPermission): string {
   const words: Record<KnownPermission, string> = {
     create_public_channels: 'Create public channels',
     create_private_channels: 'Create private channels',
-    make_member_links: 'Make member links',
+    make_member_links: 'Bring new people in',
     see_member_directory: 'See the member directory',
     use_voice: 'Use voice',
     share_screen: 'Share a screen',
@@ -401,7 +522,7 @@ describe('the presets', () => {
     });
     const region = await open(ownerToken);
     const personal = within(region).getByRole('region', { name: 'Personal preset' });
-    expect(personal.textContent).toContain('Would turn off: Create public channels, Create private channels, Make member links, See the member directory.');
+    expect(personal.textContent).toContain('Would turn off: Create public channels, Create private channels, Bring new people in, See the member directory.');
     expect(personal.textContent).not.toContain('Would turn on');
     expect(personal.textContent).not.toContain('matches');
     const group = within(region).getByRole('region', { name: 'Group preset' });
@@ -424,7 +545,7 @@ describe('the presets', () => {
     });
     const region = await open(ownerToken);
     const personal = within(region).getByRole('region', { name: 'Personal preset' });
-    expect(personal.textContent).toContain('Would turn off: Create public channels, Create private channels, Make member links, See the member directory, Share a screen.');
+    expect(personal.textContent).toContain('Would turn off: Create public channels, Create private channels, Bring new people in, See the member directory, Share a screen.');
   });
 
   // Issue #1051: PermissionPreset and PermissionsWarning are client-tolerant.
@@ -462,11 +583,17 @@ describe('the presets', () => {
     });
     const region = await open(ownerToken);
     fireEvent.click(within(region).getByRole('button', { name: 'Use Personal preset' }));
+    // Chosen, not sent: the dry run first, then Save.
+    expect(within(region).getByRole('button', { name: 'Use Personal preset' }).getAttribute('aria-pressed')).toBe('true');
+    expect(puts(calls)).toHaveLength(0);
+    await save(region);
     expect(await within(region).findByText('Applied Personal server.')).toBeDefined();
+    expect(dryRuns(calls).map((c) => c.body)).toEqual([{ revision: 2, preset: 'personal' }]);
     expect(puts(calls).map((c) => c.body)).toEqual([{ revision: 2, preset: 'personal' }]);
     expect(cell(region, 'create_public_channels', 'member').checked).toBe(false);
     expect(within(region).getByRole('region', { name: 'Personal preset' }).textContent).toContain('the members’ column matches this');
     fireEvent.click(within(region).getByRole('button', { name: 'Use Group preset' }));
+    await save(region);
     await waitFor(() => {
       expect(puts(calls)).toHaveLength(2);
     });
@@ -495,7 +622,7 @@ describe('saving', () => {
     // Back to what it was: not a change.
     fireEvent.click(cell(region, 'make_member_links', 'member'));
     expect(within(region).getByText('2 unsaved changes')).toBeDefined();
-    fireEvent.click(within(region).getByRole('button', { name: 'Save changes' }));
+    await save(region);
     expect(await within(region).findByText('Saved.')).toBeDefined();
     expect(puts(calls).map((c) => c.body)).toEqual([
       {
@@ -531,7 +658,7 @@ describe('saving', () => {
     });
     const region = await open(ownerToken);
     fireEvent.click(cell(region, 'use_voice', 'member'));
-    fireEvent.click(within(region).getByRole('button', { name: 'Save changes' }));
+    await save(region);
     const dialog = await screen.findByRole('dialog', { name: 'Confirm it is you' });
     fireEvent.change(within(dialog).getByLabelText('Your password'), { target: { value: password } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }));
@@ -553,7 +680,7 @@ describe('saving', () => {
     });
     const region = await open(ownerToken);
     fireEvent.click(cell(region, 'use_voice', 'member'));
-    fireEvent.click(within(region).getByRole('button', { name: 'Save changes' }));
+    await save(region);
     expect(await within(region).findByText(/Since you read them: Share a screen for members is now off\./)).toBeDefined();
     expect(region.textContent).toContain('The permissions changed since this page read them. Nothing was saved.');
     expect(region.textContent).not.toContain('evil.example');
@@ -564,7 +691,7 @@ describe('saving', () => {
     expect(cell(region, 'share_screen', 'member').checked).toBe(false);
     // Saved again, it carries the revision just read.
     live = permissionsDoc(4, { member: ['create_public_channels', 'create_private_channels', 'make_member_links', 'see_member_directory'] });
-    fireEvent.click(within(region).getByRole('button', { name: 'Save changes' }));
+    await save(region);
     await waitFor(() => {
       expect(puts(calls)).toHaveLength(2);
     });
@@ -578,7 +705,7 @@ describe('saving', () => {
     });
     const region = await open(ownerToken);
     fireEvent.click(cell(region, 'share_screen', 'member'));
-    fireEvent.click(within(region).getByRole('button', { name: 'Save changes' }));
+    await save(region);
     expect(await within(region).findByText('“Share a screen” cannot be on for members while it is off for operators. Nothing was saved.')).toBeDefined();
     expect(region.textContent).not.toContain('evil.example');
     expect(cell(region, 'share_screen', 'member').closest('tr')?.className).toContain('flagged');
@@ -591,7 +718,7 @@ describe('saving', () => {
     });
     const region = await open(ownerToken);
     fireEvent.click(cell(region, 'share_screen', 'member'));
-    fireEvent.click(within(region).getByRole('button', { name: 'Save changes' }));
+    await save(region);
     expect(await within(region).findByText('This server does not enforce “Share a screen” yet, so that cell cannot be changed. Nothing was saved.')).toBeDefined();
     expect(cell(region, 'share_screen', 'member').closest('tr')?.className).toContain('flagged');
     // The edit is kept for the person to decide.
@@ -605,7 +732,7 @@ describe('saving', () => {
     });
     const region = await open(operatorToken);
     fireEvent.click(cell(region, 'use_voice', 'member'));
-    fireEvent.click(within(region).getByRole('button', { name: 'Save changes' }));
+    await save(region);
     expect(await within(region).findByText('You need the permission to change server settings for that. Nothing was saved.')).toBeDefined();
     expect(region.textContent).not.toContain('evil.example');
   });
@@ -621,7 +748,7 @@ describe('turning Act as members on for operators', () => {
     });
     const region = await open(ownerToken);
     fireEvent.click(cell(region, 'act_as_members', 'operator'));
-    fireEvent.click(within(region).getByRole('button', { name: 'Save changes' }));
+    await save(region);
     const ask = within(region).getByRole('group', { name: 'Confirm Act as members' });
     expect(ask.textContent).toContain(`Operators ${actAsMembersSentence}.`);
     expect(ask.textContent).toContain(actAsMembersPrivate);
@@ -629,7 +756,7 @@ describe('turning Act as members on for operators', () => {
     fireEvent.click(within(ask).getByRole('button', { name: 'Cancel' }));
     expect(within(region).queryByRole('group', { name: 'Confirm Act as members' })).toBeNull();
     expect(puts(calls)).toHaveLength(0);
-    fireEvent.click(within(region).getByRole('button', { name: 'Save changes' }));
+    await save(region);
     fireEvent.click(within(within(region).getByRole('group', { name: 'Confirm Act as members' })).getByRole('button', { name: 'Turn it on for operators' }));
     expect(await within(region).findByText('Saved.')).toBeDefined();
     expect(puts(calls).map((c) => c.body)).toEqual([{ revision: 2, changes: [{ permission: 'act_as_members', role: 'operator', granted: true }] }]);
@@ -642,7 +769,7 @@ describe('turning Act as members on for operators', () => {
     });
     const region = await open(ownerToken);
     fireEvent.click(cell(region, 'use_voice', 'member'));
-    fireEvent.click(within(region).getByRole('button', { name: 'Save changes' }));
+    await save(region);
     expect(await within(region).findByText('Saved.')).toBeDefined();
     expect(within(region).queryByRole('group', { name: 'Confirm Act as members' })).toBeNull();
     expect(puts(calls)).toHaveLength(1);
@@ -653,7 +780,7 @@ describe('turning Act as members on for operators', () => {
     const calls = serve(() => who, { 'GET /v1/permissions': () => json(withoutActAs()) });
     const region = await open(ownerToken);
     fireEvent.click(cell(region, 'act_as_members', 'operator'));
-    fireEvent.click(within(region).getByRole('button', { name: 'Save changes' }));
+    await save(region);
     expect(within(region).getByRole('group', { name: 'Confirm Act as members' })).toBeDefined();
     const socket = await events();
     who = { ...operator, id: owner.id };
@@ -690,7 +817,7 @@ describe('what operators issued to others', () => {
     });
     const region = await open(ownerToken);
     fireEvent.click(cell(region, 'act_as_members', 'operator'));
-    fireEvent.click(within(region).getByRole('button', { name: 'Save changes' }));
+    await save(region);
     const list = await within(region).findByRole('region', { name: 'Issued to others by operators' });
     return { calls, region, list };
   }
@@ -777,7 +904,7 @@ describe('what operators issued to others', () => {
     });
     const region = await open(ownerToken);
     fireEvent.click(cell(region, 'act_as_members', 'operator'));
-    fireEvent.click(within(region).getByRole('button', { name: 'Save changes' }));
+    await save(region);
     const list = await within(region).findByRole('region', { name: 'Issued to others by operators' });
     expect(list.textContent).toContain('(this is you)');
     fireEvent.click(within(list).getByRole('button', { name: 'Revoke credential #50' }));
@@ -805,7 +932,7 @@ describe('staying current', () => {
     const socket = await events();
     live = permissionsDoc(3, { member: memberRights.filter((p) => p !== 'make_member_links') });
     socket.send(changed);
-    expect(await within(region).findByText(/Since you read them: Make member links for members is now off\./)).toBeDefined();
+    expect(await within(region).findByText(/Since you read them: Bring new people in for members is now off\./)).toBeDefined();
     expect(cell(region, 'make_member_links', 'member').checked).toBe(false);
     // The edit is kept, and marked.
     expect(cell(region, 'use_voice', 'member').checked).toBe(false);
@@ -869,7 +996,7 @@ describe('staying current', () => {
     const region = await open(ownerToken);
     fireEvent.click(cell(region, 'act_as_members', 'operator'));
     fireEvent.click(cell(region, 'use_voice', 'member'));
-    fireEvent.click(within(region).getByRole('button', { name: 'Save changes' }));
+    await save(region);
     expect(within(region).getByRole('group', { name: 'Confirm Act as members' })).toBeDefined();
     const socket = await events();
     // The owner mark has gone: only the member column is editable now.
@@ -904,7 +1031,7 @@ describe('staying current', () => {
     });
     const region = await open(ownerToken);
     fireEvent.click(cell(region, 'use_voice', 'member'));
-    fireEvent.click(within(region).getByRole('button', { name: 'Save changes' }));
+    await save(region);
     expect(await within(region).findByText(/Reading them again…/)).toBeDefined();
     await act(async () => {
       release(json(permissionsDoc(3)));
@@ -921,7 +1048,7 @@ describe('staying current', () => {
     });
     const region = await open(ownerToken);
     fireEvent.click(cell(region, 'make_member_links', 'member'));
-    fireEvent.click(within(region).getByRole('button', { name: 'Save changes' }));
+    await save(region);
     expect(await within(region).findByText('That change would break a rule of the permissions. Nothing was saved.')).toBeDefined();
     expect(region.textContent).not.toContain('does not enforce');
   });
@@ -1022,7 +1149,7 @@ describe('the phone layout', () => {
     const { calls } = await phonePage(owner, { 'PUT /v1/permissions': () => json(permissionsDoc(3, { operator: operatorRights.filter((p) => p !== 'manage_channels') })) });
     fireEvent.click(screen.getByRole('button', { name: 'Operators' }));
     fireEvent.click(await screen.findByRole('switch', { name: 'Manage channels, Operators' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await save(document.body);
     expect(await screen.findByText('Saved.')).toBeDefined();
     expect(puts(calls).map((c) => c.body)).toEqual([{ revision: 2, changes: [{ permission: 'manage_channels', role: 'operator', granted: false }] }]);
   });
@@ -1037,3 +1164,441 @@ describe('the phone layout', () => {
     expect(document.activeElement).toBe(input);
   });
 });
+
+// The permissions page (Permissions V2 B7a, issue #3254): the heading, the
+// Agents column, the profile badge and customized markers, the editable
+// limits, the dry run that gates Save, and the activity warning.
+describe('the permissions page', () => {
+  const profiles: NonNullable<PermissionsResponseV1['profiles']> = [
+    { profile: 'private', member: ['use_voice', 'share_screen', 'use_camera'], limits: [{ limit: 'channels_per_member', value: 0 }] },
+    { profile: 'community', member: ['create_public_channels', 'make_member_links', 'see_member_directory', 'use_voice', 'share_screen', 'use_camera'], limits: [{ limit: 'channels_per_member', value: 10 }] },
+    { profile: 'workplace', member: ['create_public_channels', 'create_private_channels', 'see_member_directory', 'use_voice', 'share_screen', 'use_camera'], limits: [{ limit: 'channels_per_member', value: 25 }] },
+  ];
+  const limits: PermissionLimitV1[] = [
+    { limit: 'member_link_allowance', value: 2, default: 5, effective: 2, ceiling: 5 },
+    { limit: 'channels_per_member', value: 10, default: 10, effective: 10, ceiling: 50 },
+  ];
+  // The Community profile, stored, with its own cells (use_camera on).
+  const community = (revision: number, more: Partial<PermissionsResponseV1> = {}): PermissionsResponseV1 => ({
+    ...permissionsDoc(revision, { member: ['create_public_channels', 'make_member_links', 'see_member_directory', 'use_voice', 'share_screen', 'use_camera'], operator: [...operatorRights, 'use_camera'] }),
+    profile: 'community',
+    profiles,
+    limits,
+    ...more,
+  });
+  const agent = (id: number, name: string) => ({ id, kind: 'agent', name, created_at: at });
+  const manifestOf = (id: number, name: string, permissions: Permission[], capabilities: string[] = ['messages.read']) => ({
+    manifest: { schema: 'conch.agent_manifest.v1', principal_id: id, display_name: name, tier: 'A', capabilities, permissions, created_at: at, updated_at: at },
+  });
+
+  // A promise the test resolves when it chooses: an answer held back.
+  function held<T>(): { readonly promise: Promise<T>; readonly resolve: (value: T) => void } {
+    let resolve: (value: T) => void = () => undefined;
+    const promise = new Promise<T>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  it('names the server in its heading', async () => {
+    serve(owner, { 'GET /v1/permissions': () => json(community(2)) });
+    const region = await open(ownerToken);
+    expect(await within(region).findByRole('heading', { name: 'Permissions in conch.example' })).toBeDefined();
+  });
+
+  it('counts in the Agents column the agents whose grants reach each action, and lists each with its grants', async () => {
+    serve(owner, {
+      'GET /v1/permissions': () => json(community(2)),
+      'GET /v1/directory/members': () => json({ members: [{ id: 1, kind: 'human', name: 'owner', role: 'operator', owner: true, created_at: at }, agent(7, 'helper'), agent(8, 'builder')] }),
+      'GET /v1/principals/7/manifest': () => json(manifestOf(7, 'helper', ['manage_members', 'read_audit_log'])),
+      'GET /v1/principals/8/manifest': () => json(manifestOf(8, 'builder', [], ['messages.read', 'channels.create_owned'])),
+    });
+    const region = await open(ownerToken);
+    // The summary names the count; opened, the list names the agents.
+    const summary = await within(region).findByLabelText('Manage members, Agents: 1 agent');
+    const details = summary.closest('details');
+    if (details === null) throw new Error('no details');
+    expect(within(details).getByRole('list').textContent).toContain('helper');
+    expect(within(details).getByRole('list').textContent).toContain('Grants: Manage members, Read the audit log');
+    // A capability that acts in a row's place counts there (channels.create_owned).
+    expect(within(region).getByLabelText('Create public channels, Agents: 1 agent').closest('details')?.textContent).toContain('builder');
+    // A row no agent reaches says so, and the column has no checkbox.
+    const voice = cell(region, 'use_voice', 'member').closest('tr');
+    expect(voice?.querySelector('td.agents')?.textContent).toBe('None');
+    expect(region.querySelectorAll('td.agents input')).toHaveLength(0);
+  });
+
+  describe('Preview as this agent in the Agents column', () => {
+    const holdings = [
+      { id: 7, name: 'helper', holds: new Set(['manage_members']), admin: false },
+      { id: 9, name: 'boss', holds: new Set(['manage_members']), admin: true },
+    ];
+    function matrix(who: WhoAmIResponseV1, start: (t: { id: number; name: string }) => void) {
+      render(
+        <PreviewEntry.Provider value={{ start, blocked: null }}>
+          <PermissionMatrix doc={permissionsDoc(2)} who={who} phone={false} column="member" edits={{}} stale={false} flagged={null} busy={false} onToggle={() => undefined} agents={holdings} />
+        </PreviewEntry.Provider>,
+      );
+    }
+
+    it('opens the preview for an operator holding both permissions', () => {
+      const start = vi.fn();
+      matrix(operator, start);
+      fireEvent.click(screen.getByRole('button', { name: 'Preview as this agent: helper' }));
+      expect(start).toHaveBeenCalledWith({ id: 7, name: 'helper' });
+    });
+
+    it('hides an AI administrator agent from a non-owner, and shows it to the owner', () => {
+      matrix(operator, () => undefined);
+      expect(screen.queryByRole('button', { name: 'Preview as this agent: boss' })).toBeNull();
+      cleanup();
+      matrix(owner, () => undefined);
+      expect(screen.getAllByRole('button', { name: 'Preview as this agent: boss' }).length).toBeGreaterThan(0);
+    });
+
+    it('is not drawn without manage_members and manage_channels', () => {
+      matrix({ ...operator, permissions: ['manage_members'] }, () => undefined);
+      expect(screen.queryByRole('button', { name: /Preview as this agent/ })).toBeNull();
+    });
+  });
+
+  it('shows the profile badge, or the setup choice while it is pending', async () => {
+    serve(owner, { 'GET /v1/permissions': () => json(community(2)) });
+    const region = await open(ownerToken);
+    expect(within(region).getByRole('region', { name: 'Member profile' }).textContent).toContain('Member profile: Community');
+    cleanup();
+    serve(owner, { 'GET /v1/permissions': () => json(community(2, { setup_choice: 'pending' })) });
+    const pending = await open(ownerToken);
+    expect(within(pending).getByRole('region', { name: 'Setup choice' }).textContent).toContain('not made yet');
+    expect(within(pending).queryByRole('region', { name: 'Member profile' })).toBeNull();
+  });
+
+  it('marks each cell and limit that differs from the stored profile’s table, and none for a custom profile', async () => {
+    const doc = community(2, { rows: community(2).rows.map((r) => (r.permission === 'make_member_links' ? { ...r, member: false } : r)), limits: [limits[0] as PermissionLimitV1, { limit: 'channels_per_member', value: 30, default: 10, effective: 30, ceiling: 50 }] });
+    serve(owner, { 'GET /v1/permissions': () => json(doc) });
+    const region = await open(ownerToken);
+    const marked = () => [...region.querySelectorAll('[data-custom]')].map((m) => m.getAttribute('data-custom'));
+    expect(marked()).toEqual(['make_member_links:member']);
+    expect(region.querySelector('[data-custom]')?.getAttribute('title')).toBe('Differs from the Community profile.');
+    // The lifetime cap the profile sets is 10, this server 30.
+    const cap = region.querySelector('[data-limit="channels_per_member"]');
+    expect(cap?.textContent).toContain('customized');
+    expect(region.querySelector('[data-limit="member_link_allowance"]')?.textContent).not.toContain('customized');
+    // An unsaved edit that departs from the table is marked as it is made.
+    fireEvent.click(cell(region, 'use_voice', 'member'));
+    expect(marked()).toEqual(['make_member_links:member', 'use_voice:member']);
+    cleanup();
+    serve(owner, { 'GET /v1/permissions': () => json({ ...doc, profile: 'custom' }) });
+    const custom = await open(ownerToken);
+    expect(custom.querySelectorAll('[data-custom]')).toHaveLength(0);
+    expect(within(custom).getByRole('region', { name: 'Member profile' }).textContent).toContain('Custom');
+  });
+
+  it('keeps Save off until the dry run of exactly this change has answered, shows its consequences, and saves that very body', async () => {
+    const answer = held<Response>();
+    const calls = serve(owner, {
+      'GET /v1/permissions': () => json(community(2)),
+      'PUT /v1/permissions?dry_run=1': () => answer.promise,
+      'PUT /v1/permissions': () => json(community(3, { profile: 'custom' })),
+    });
+    const region = await open(ownerToken);
+    fireEvent.click(cell(region, 'make_member_links', 'member'));
+    const saveButton = within(region).getByRole<HTMLButtonElement>('button', { name: 'Save changes' });
+    expect(saveButton.disabled).toBe(true);
+    const preview = within(region).getByRole('region', { name: 'What this changes' });
+    expect(preview.textContent).toContain('Checking what this changes…');
+    await waitFor(() => {
+      expect(dryRuns(calls)).toHaveLength(1);
+    });
+    answer.resolve(
+      dryAnswer(community(2, { rows: community(2).rows.map((r) => (r.permission === 'make_member_links' ? { ...r, member: false } : r)), profile: 'custom' }), {
+        member_links_suspended: { links: 7, makers: { count: 3, named: [{ id: 3, name: 'ann' }, { id: 4, name: 'bob' }], others: 1 } },
+        profile: { from: 'community', to: 'custom' },
+      }),
+    );
+    await waitFor(() => {
+      expect(saveButton.disabled).toBe(false);
+    });
+    expect(within(preview).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'Bring new people in for members would be off.',
+      'Suspends 7 open member links made by 3 people (ann, bob and 1 more).',
+      'The member profile changes from Community to Custom.',
+    ]);
+    fireEvent.click(saveButton);
+    expect(await within(region).findByText('Saved.')).toBeDefined();
+    expect(puts(calls).map((c) => c.body)).toEqual(dryRuns(calls).map((c) => c.body));
+    expect(puts(calls)[0]?.body).toEqual({ revision: 2, changes: [{ permission: 'make_member_links', role: 'member', granted: false }] });
+  });
+
+  it('runs a new dry run for each change, and Save waits for the newest', async () => {
+    const answers: ((r: Response) => void)[] = [];
+    const calls = serve(owner, {
+      'GET /v1/permissions': () => json(community(2)),
+      'PUT /v1/permissions?dry_run=1': () =>
+        new Promise<Response>((resolve) => {
+          answers.push(resolve);
+        }),
+    });
+    const region = await open(ownerToken);
+    fireEvent.click(cell(region, 'use_voice', 'member'));
+    await waitFor(() => {
+      expect(answers).toHaveLength(1);
+    });
+    fireEvent.click(cell(region, 'use_camera', 'member'));
+    await waitFor(() => {
+      expect(answers).toHaveLength(2);
+    });
+    // The answer to the first change is no answer for the second.
+    answers[0]?.(dryAnswer(community(2)));
+    await settledHere();
+    expect(within(region).getByRole<HTMLButtonElement>('button', { name: 'Save changes' }).disabled).toBe(true);
+    answers[1]?.(dryAnswer(community(2)));
+    await save(region);
+    expect(dryRuns(calls).map((c) => c.body)).toEqual([
+      { revision: 2, changes: [{ permission: 'use_voice', role: 'member', granted: false }] },
+      { revision: 2, changes: [{ permission: 'use_voice', role: 'member', granted: false }, { permission: 'use_camera', role: 'member', granted: false }] },
+    ]);
+  });
+
+  it('shows a refused dry run in its own words, offers no Save, and checks again on request', async () => {
+    let refuse = true;
+    serve(owner, {
+      'GET /v1/permissions': () => json(community(2)),
+      'PUT /v1/permissions?dry_run=1': () => (refuse ? refusal(403, 'permission_denied', 'a message never shown', { permission: 'change_server_settings' }) : dryAnswer(community(2))),
+    });
+    const region = await open(ownerToken);
+    fireEvent.click(cell(region, 'use_voice', 'member'));
+    const preview = within(region).getByRole('region', { name: 'What this changes' });
+    expect(await within(preview).findByText('You need the permission to change server settings for that. Nothing was saved.')).toBeDefined();
+    expect(region.textContent).not.toContain('a message never shown');
+    expect(within(region).getByRole<HTMLButtonElement>('button', { name: 'Save changes' }).disabled).toBe(true);
+    refuse = false;
+    fireEvent.click(within(preview).getByRole('button', { name: 'Check again' }));
+    await save(region);
+  });
+
+  it('reads the document again on a stale dry run, says so, and runs the dry run again against the new revision', async () => {
+    let live = community(2);
+    const calls = serve(owner, {
+      'GET /v1/permissions': () => json(live),
+      'PUT /v1/permissions?dry_run=1': (c) => ((c.body as { revision: number }).revision === 2 ? refusal(409, 'permissions_stale') : dryAnswer(live)),
+    });
+    const region = await open(ownerToken);
+    live = community(3);
+    fireEvent.click(cell(region, 'use_voice', 'member'));
+    expect(await within(region).findByText('The permissions changed since this page read them. Nothing was saved. They have been read again; check your changes and save again.')).toBeDefined();
+    await save(region);
+    expect(dryRuns(calls).map((c) => (c.body as { revision: number }).revision)).toEqual([2, 3]);
+  });
+
+  it('asks for the password once for a dry run that needs it, and the save reuses the proof', async () => {
+    let proved = false;
+    const calls = serve(owner, {
+      'GET /v1/permissions': () => json(community(2)),
+      'PUT /v1/permissions?dry_run=1': () => (proved ? dryAnswer(community(2)) : refusal(403, 'reauth_required')),
+      'PUT /v1/permissions': () => (proved ? json(community(3)) : refusal(403, 'reauth_required')),
+      'POST /v1/reauth': () => {
+        proved = true;
+        return json({ until: later });
+      },
+    });
+    const region = await open(ownerToken);
+    fireEvent.click(cell(region, 'use_voice', 'member'));
+    const dialog = await screen.findByRole('dialog', { name: 'Confirm it is you' });
+    fireEvent.change(within(dialog).getByLabelText('Your password'), { target: { value: password } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }));
+    await save(region);
+    expect(await within(region).findByText('Saved.')).toBeDefined();
+    expect(calls.filter((c) => c.path === '/v1/reauth')).toHaveLength(1);
+    expect(screen.queryByRole('dialog', { name: 'Confirm it is you' })).toBeNull();
+    expect(puts(calls)).toHaveLength(1);
+  });
+
+  it('sets a limit, clears one back to its default, and sends the limits as one change', async () => {
+    const calls = serve(owner, {
+      'GET /v1/permissions': () => json(community(2)),
+      'PUT /v1/permissions?dry_run=1': () => dryAnswer(community(2), { limits: [{ limit: 'member_link_allowance', old: 2, new: 1 }, { limit: 'channels_per_member', old: 10, new: 10 }] }),
+      'PUT /v1/permissions': () => json(community(3)),
+    });
+    const region = await open(ownerToken);
+    const allowance = within(region).getByRole('form', { name: 'Change Open member links per person' });
+    fireEvent.change(within(allowance).getByLabelText('New value'), { target: { value: '1' } });
+    fireEvent.click(within(allowance).getByRole('button', { name: 'Set Open member links per person' }));
+    expect(region.querySelector('[data-limit="member_link_allowance"]')?.textContent).toContain('(unsaved: set to 1)');
+    fireEvent.click(within(region).getByRole('button', { name: 'Use the default for Channels one member creates in all' }));
+    // Cells wait while limits are changed: one kind of change at a time.
+    expect(locked(cell(region, 'use_voice', 'member'))).toBe(true);
+    await save(region);
+    expect(within(region).getByRole('region', { name: 'What this changes' }).textContent).toContain('Open member links per person: from 2 to 1.');
+    expect(await within(region).findByText('Saved.')).toBeDefined();
+    expect(puts(calls).map((c) => c.body)).toEqual([
+      { revision: 2, limits: [{ limit: 'member_link_allowance', value: 1 }, { limit: 'channels_per_member', clear: true }] },
+    ]);
+  });
+
+  it('says a limit above the ceiling in its own words, naming the limit, and keeps Save off', async () => {
+    serve(owner, {
+      'GET /v1/permissions': () => json(community(2)),
+      'PUT /v1/permissions?dry_run=1': () => refusal(409, 'limit_above_ceiling', 'member_link_allowance above 5'),
+    });
+    const region = await open(ownerToken);
+    const allowance = within(region).getByRole('form', { name: 'Change Open member links per person' });
+    fireEvent.change(within(allowance).getByLabelText('New value'), { target: { value: '9' } });
+    fireEvent.click(within(allowance).getByRole('button', { name: 'Set Open member links per person' }));
+    expect(await within(region).findByText('“Open member links per person” can be at most 5 on this host. Nothing was saved.')).toBeDefined();
+    expect(within(region).getByRole<HTMLButtonElement>('button', { name: 'Save changes' }).disabled).toBe(true);
+  });
+
+  it('refuses a value that is not a whole number before sending anything', async () => {
+    const calls = serve(owner, { 'GET /v1/permissions': () => json(community(2)) });
+    const region = await open(ownerToken);
+    const allowance = within(region).getByRole('form', { name: 'Change Open member links per person' });
+    fireEvent.change(within(allowance).getByLabelText('New value'), { target: { value: '-1' } });
+    fireEvent.click(within(allowance).getByRole('button', { name: 'Set Open member links per person' }));
+    expect(within(allowance).getByText('Enter a whole number, 0 or more.')).toBeDefined();
+    await settledHere();
+    expect(dryRuns(calls)).toHaveLength(0);
+  });
+
+  it('chooses a profile through the dry run and says what it changes', async () => {
+    const calls = serve(owner, {
+      'GET /v1/permissions': () => json(community(2)),
+      'PUT /v1/permissions?dry_run=1': () => dryAnswer(community(2, { profile: 'workplace' }), { profile: { from: 'community', to: 'workplace' }, directory_narrowed: { count: 1, named: [{ id: 3, name: 'ann' }], others: 0 } }),
+      'PUT /v1/permissions': () => json(community(3, { profile: 'workplace' })),
+    });
+    const region = await open(ownerToken);
+    const choices = within(region).getByRole('group', { name: 'Member profiles' });
+    expect(within(choices).getByRole<HTMLButtonElement>('button', { name: 'Use Community profile' }).disabled).toBe(true);
+    fireEvent.click(within(choices).getByRole('button', { name: 'Use Workplace profile' }));
+    await save(region);
+    const preview = within(region).getByRole('region', { name: 'What this changes' });
+    expect(preview.textContent).toContain('1 person (ann) no longer sees the member directory.');
+    expect(preview.textContent).toContain('The member profile changes from Community to Workplace.');
+    expect(await within(region).findByText('Chose the Workplace profile.')).toBeDefined();
+    expect(puts(calls).map((c) => c.body)).toEqual([{ revision: 2, profile: 'workplace' }]);
+  });
+
+  it('reads the agents’ manifests once per opening, at most four at a time, not again when the permissions change', async () => {
+    const agents = Array.from({ length: 9 }, (_, i) => agent(20 + i, `bot-${String(i)}`));
+    let inFlight = 0;
+    let most = 0;
+    const routes: Record<string, Route> = {
+      'GET /v1/permissions': () => json(community(2)),
+      'GET /v1/directory/members': () => json({ members: agents }),
+    };
+    for (const a of agents) {
+      routes[`GET /v1/principals/${String(a.id)}/manifest`] = async () => {
+        inFlight++;
+        most = Math.max(most, inFlight);
+        await new Promise<void>((resolve) => setTimeout(resolve, 5));
+        inFlight--;
+        return json(manifestOf(a.id, a.name, ['manage_members']));
+      };
+    }
+    const calls = serve(owner, routes);
+    // Signed in, then the section alone: the Members section's agent cards
+    // read manifests of their own.
+    window.sessionStorage.setItem(key, ownerToken);
+    render(<App origin={origin} />);
+    await screen.findByRole('button', { name: 'Settings' });
+    cleanup();
+    // Let the reads the page started finish before counting.
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 100));
+    });
+    calls.length = 0;
+    inFlight = 0;
+    most = 0;
+    const section = (refresh: number) => (
+      <SettingsOpen.Provider value={true}>
+        <PermissionsSection who={owner} refresh={refresh} onUnauthorized={() => undefined} />
+      </SettingsOpen.Provider>
+    );
+    const view = render(section(0));
+    expect(await screen.findByLabelText('Manage members, Agents: 9 agents')).toBeDefined();
+    expect(most).toBeLessThanOrEqual(4);
+    expect(most).toBeGreaterThan(1);
+    const manifests = () => calls.filter((c) => c.path.endsWith('/manifest')).length;
+    expect(manifests()).toBe(9);
+    // The permissions changed: the document is read again, the manifests are not.
+    view.rerender(section(1));
+    await waitFor(() => {
+      expect(calls.filter((c) => c.path === '/v1/permissions').length).toBeGreaterThan(1);
+    });
+    await settledHere();
+    expect(manifests()).toBe(9);
+  });
+
+  it('offers a reader without change_server_settings no limit form and no profile choice, and still marks what differs', async () => {
+    const doc = community(2, { editable: [], limits: [limits[0] as PermissionLimitV1, { limit: 'channels_per_member', value: 30, default: 10, effective: 30, ceiling: 50 }] });
+    serve(operator, { 'GET /v1/permissions': () => json(doc) });
+    const region = await open(operatorToken);
+    expect(within(region).queryByRole('group', { name: 'Member profiles' })).toBeNull();
+    const block = within(region).getByRole('region', { name: 'Limits' });
+    expect(within(block).queryByRole('form')).toBeNull();
+    expect(within(block).queryByRole('button')).toBeNull();
+    expect(region.querySelector('[data-limit="channels_per_member"]')?.textContent).toContain('customized');
+  });
+
+  it('on a re-read keeps a limit edit still to make, and drops one the document now holds, and a profile it now stores', async () => {
+    let live = community(2);
+    serve(owner, { 'GET /v1/permissions': () => json(live) });
+    const region = await open(ownerToken);
+    const allowance = within(region).getByRole('form', { name: 'Change Open member links per person' });
+    fireEvent.change(within(allowance).getByLabelText('New value'), { target: { value: '1' } });
+    fireEvent.click(within(allowance).getByRole('button', { name: 'Set Open member links per person' }));
+    const socket = await events();
+    // Another change elsewhere: the edit stays, marked stale.
+    live = community(3, { limits: [limits[0] as PermissionLimitV1, { limit: 'channels_per_member', value: 12, default: 10, effective: 12, ceiling: 50 }] });
+    socket.send(changed);
+    await waitFor(() => {
+      expect(region.textContent).toContain('Your unsaved changes are kept and marked');
+    });
+    expect(region.querySelector('[data-limit="member_link_allowance"]')?.textContent).toContain('(unsaved: set to 1)');
+    // The document now holds it: no longer a change.
+    live = community(4, { limits: [{ limit: 'member_link_allowance', value: 1, default: 5, effective: 1, ceiling: 5 }, limits[1] as PermissionLimitV1] });
+    socket.send(changed);
+    await waitFor(() => {
+      expect(region.querySelector('[data-limit="member_link_allowance"]')?.textContent).not.toContain('unsaved');
+    });
+    expect(within(region).getByRole<HTMLButtonElement>('button', { name: 'Save changes' }).disabled).toBe(true);
+    // A profile chosen, then stored by someone else: the choice goes.
+    fireEvent.click(within(region).getByRole('button', { name: 'Use Workplace profile' }));
+    expect(within(region).getByRole('button', { name: 'Use Workplace profile' }).getAttribute('aria-pressed')).toBe('true');
+    live = community(5, { profile: 'workplace' });
+    socket.send(changed);
+    await waitFor(() => {
+      expect(within(region).getByRole('region', { name: 'Member profile' }).textContent).toContain('Workplace');
+    });
+    expect(within(region).queryByRole('region', { name: 'What this changes' })).toBeNull();
+  });
+
+  it('warns how many channels members created this week, read once when the page opens', async () => {
+    const calls = serve(owner, {
+      'GET /v1/permissions': () => json(community(2)),
+      'GET /v1/audit/permissions': () => json({ category: 'permissions', events: [], activity: { member_channels_created_7d: 4 } }),
+    });
+    const region = await open(ownerToken);
+    const warnings = await within(region).findByRole('list', { name: 'Warnings about these permissions' });
+    expect(warnings.textContent).toContain('Members created 4 channels this week.');
+    fireEvent.click(cell(region, 'use_voice', 'member'));
+    await save(region);
+    expect(calls.filter((c) => c.path === '/v1/audit/permissions')).toHaveLength(1);
+  });
+
+  it('says nothing of the channels made this week when there are none, or without read_audit_log', async () => {
+    const calls = serve(settingsOperator, {
+      'GET /v1/permissions': () => json(community(2, { editable: ['member'] })),
+      'GET /v1/audit/permissions': () => json({ category: 'permissions', events: [], activity: { member_channels_created_7d: 4 } }),
+    });
+    const region = await open(operatorToken);
+    await settledHere();
+    expect(region.textContent).not.toContain('channels this week');
+    expect(calls.filter((c) => c.path === '/v1/audit/permissions')).toHaveLength(0);
+  });
+});
+
+const settledHere = () =>
+  act(async () => {
+    for (let hop = 0; hop < 3; hop++) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  });

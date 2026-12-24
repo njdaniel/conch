@@ -28,7 +28,7 @@ const sizes = [['desktop', desktop], ...phones] as const;
 // The channels' own buttons: not a row's ⋯, and not the directory's or the
 // creation form's toggles (issue #991).
 const channelButtons = (page: Page) => page.getByRole('navigation', { name: 'Channels' }).getByRole('button', { name: /^(?!Actions for |Browse channels$|New channel$)/ });
-const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 
 type Api = (token: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown) => Promise<{ status: number; body: unknown }>;
 
@@ -391,7 +391,7 @@ test.describe('with LiveKit', () => {
     await signIn(a.page, vw, vw.alice.token, vw.alice.name);
     await channelButton(a.page, vw.channel).click();
     await voiceRegion(a.page).getByRole('button', { name: 'Join voice' }).click();
-    await expect(voiceRegion(a.page)).toContainText(`Connected in #${vw.channel}`, { timeout: 30_000 });
+    await expect(voiceRegion(a.page)).toContainText(`Connected · #${vw.channel}`, { timeout: 30_000 });
 
     // Group B: a channel and a member of their own, in voice in their room.
     const api = voiceApi(vw);
@@ -426,7 +426,7 @@ test.describe('with LiveKit', () => {
     await openChannel(b.page, bChannel);
     await showView(b.page, 'Voice');
     await voiceRegion(b.page).getByRole('button', { name: 'Join voice' }).tap();
-    await expect(voiceRegion(b.page)).toContainText(`Connected in #${bChannel}`, { timeout: 30_000 });
+    await expect(voiceRegion(b.page)).toContainText(`Connected · #${bChannel}`, { timeout: 30_000 });
     const inVoice = voiceRegion(b.page).getByRole('list', { name: 'In voice' });
     await expect(inVoice).toContainText(bea.name, { timeout: 15_000 });
     // B's own count rises when B's person joins, so the silence about A

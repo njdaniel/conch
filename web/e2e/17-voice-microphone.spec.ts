@@ -12,7 +12,7 @@ import type { Page } from '@playwright/test';
 import { closeAll, channelButton, expect, signIn, test } from './fixtures';
 import { dockerAvailable, startVoiceWorld, watchPage, type VoiceWorld } from './voice-world';
 
-const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 
 const blocked = /Your browser blocked the microphone/;
 
@@ -81,13 +81,13 @@ test.describe('with a refused microphone', () => {
 
       // Watch only needs no microphone.
       await voice.getByRole('button', { name: 'Watch only' }).click();
-      await expect(voice).toContainText(/Connected in #/, { timeout: 30_000 });
+      await expect(voice).toContainText(/Connected · #/, { timeout: 30_000 });
       await expect(voice).toContainText('Watch only: your microphone is off.');
 
       // Use microphone is refused too: the connection stays, and says why.
       await voice.getByRole('button', { name: 'Use microphone' }).click();
       await expect(voice).toContainText(blocked);
-      await expect(voice).toContainText(/Connected in #/);
+      await expect(voice).toContainText(/Connected · #/);
       await expect(voice).toContainText('Watch only: your microphone is off.');
 
       // The reason names no token and no room.

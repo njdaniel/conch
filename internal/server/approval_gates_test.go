@@ -50,6 +50,11 @@ type gateRow struct {
 	cut    []schema.Permission
 	raise  func(t *testing.T, d *doorFixture) int64
 	option string
+	// sponsor, for a gate whose parties include an agent's sponsor (issue
+	// #3151), makes the sponsor stand alone on approval id (no longer its
+	// requester) and returns them, a decider in the approval channel: the
+	// row then has the arm "the sponsor standing alone".
+	sponsor func(t *testing.T, d *doorFixture, id int64, requester store.Principal) store.Principal
 }
 
 // approveOption is the row's approving option.
@@ -89,6 +94,73 @@ var gateRows = []gateRow{
 			return raiseLinkRequest(t, d.authFixture, d.approvalCh.ID, "bea")
 		},
 	},
+	{
+		// Agent scope requests (issue #3151): an operator sponsoring an
+		// agent widens its manifest, held in the approval channel named as
+		// the agent-scope approval channel.
+		name: "agent_scope_requests", table: "agent_scope_requests", perm: schema.PermManageMembers,
+		cut:    []schema.Permission{schema.PermActAsMembers, schema.PermManageMembers},
+		option: store.AgentScopeApproveOption,
+		raise: func(t *testing.T, d *doorFixture) int64 {
+			return raiseScopeRequest(t, d, "sam").ApprovalID
+		},
+		sponsor: func(t *testing.T, d *doorFixture, id int64, requester store.Principal) store.Principal {
+			t.Helper()
+			ctx := context.Background()
+			r, err := d.srv.store.AgentScopeRequestByApproval(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The stored writer becomes rita, on the approval and on the
+			// request, so the sponsor is a party by sponsorship only.
+			d.setRequester(t, id, requester.ID)
+			if _, err := d.db.ExecContext(ctx, "UPDATE agent_scope_requests SET requested_by = ? WHERE approval_id = ?", requester.ID, id); err != nil {
+				t.Fatal(err)
+			}
+			sponsor, err := d.srv.store.PrincipalByID(ctx, r.SponsorID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			yes := true
+			if _, err := d.srv.store.PutChannelMember(ctx, "system", d.approvalCh.ID, sponsor.ID, 0, &yes); err != nil {
+				t.Fatal(err)
+			}
+			return sponsor
+		},
+	},
+}
+
+// raiseScopeRequest names the door fixture's approval channel the
+// agent-scope approval channel, makes an operator named name and an agent
+// it sponsors, and has the operator write the agent's first manifest over
+// REST: held, 202. It returns the request.
+func raiseScopeRequest(t *testing.T, d *doorFixture, name string) schema.AgentScopeRequestV1 {
+	t.Helper()
+	ctx := context.Background()
+	ch := d.approvalCh.ID
+	if _, err := d.srv.store.PutAgentSettings(ctx, "system", schema.PutAgentSettingsRequestV1{ScopeRequestChannelID: &ch}); err != nil {
+		t.Fatalf("name the agent-scope channel: %v", err)
+	}
+	p, err := d.srv.store.CreatePrincipal(ctx, store.PrincipalHuman, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	promote(t, d.authFixture, p)
+	_, tok := mustCredential(t, d.authFixture, p.ID, nil)
+	agent, err := d.srv.store.CreateAgentSponsoredAs(ctx, "system", name+"-bot", p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := d.do(t, "PUT", fmt.Sprintf("/v1/principals/%d/manifest", agent.ID), tok,
+		`{"display_name":"bot","tier":"A","capabilities":["messages.read"]}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("the sponsor's first manifest = %d %s, want 202", rec.Code, rec.Body)
+	}
+	got := decodeBody[schema.PutAgentManifestResponseV1](t, rec)
+	if got.ScopeRequest == nil {
+		t.Fatalf("202 with no request: %s", rec.Body)
+	}
+	return *got.ScopeRequest
 }
 
 // raiseLinkRequest names channelID the link-request channel, makes a member
@@ -192,8 +264,94 @@ func TestGatedApprovalSelfDecisionRefused(t *testing.T) {
 			return err
 		}},
 	}
+	sponsorAlone := arm{name: "the sponsor standing alone", want: store.ErrSelfDecision, run: func(t *testing.T, d *doorFixture, row gateRow, rita store.Principal, id int64) error {
+		sponsor := row.sponsor(t, d, id, rita)
+		_, _, err := d.srv.store.CastMemberDecision(ownDecidingCredential(t, d, sponsor.ID), id, sponsor.ID, row.approveOption(), "x")
+		return err
+	}}
+	// The parties' arms (ADR-010 amendment item 4; security review of
+	// #3151), for a gate whose parties include an agent's sponsor. sponsorOf
+	// reads the request's sponsor without changing who requested it.
+	// It seats the sponsor as a decider in the approval channel, so an
+	// issuer check that asks only "could the issuer decide" would pass, and
+	// the party rule is what refuses.
+	sponsorOf := func(t *testing.T, d *doorFixture, id int64) store.Principal {
+		t.Helper()
+		r, err := d.srv.store.AgentScopeRequestByApproval(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := d.srv.store.PrincipalByID(ctx, r.SponsorID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		yes := true
+		if _, err := d.srv.store.PutChannelMember(ctx, "system", d.approvalCh.ID, p.ID, 0, &yes); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	partyArms := []arm{
+		sponsorAlone,
+		{name: "a fully permitted decider with a credential the sponsor issued", want: store.ErrActAsDecision, run: func(t *testing.T, d *doorFixture, row gateRow, rita store.Principal, id int64) error {
+			// rita holds manage_members and may decide; only the credential
+			// is wrong: its issuer is a party.
+			sponsor := sponsorOf(t, d, id)
+			cred, _, err := d.srv.store.CreateCredential(ctx, "system", rita.ID, "made by the sponsor", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.db.ExecContext(ctx, "UPDATE credentials SET issued_by = ? WHERE id = ?", sponsor.ID, cred.ID); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = d.srv.store.CastMemberDecision(store.WithDecidingCredential(ctx, cred.ID, time.Now), id, rita.ID, row.approveOption(), "x")
+			return err
+		}},
+		{name: "the issuer of the writer's act-as credential", want: store.ErrSelfDecision, run: func(t *testing.T, d *doorFixture, row gateRow, rita store.Principal, id int64) error {
+			// The request records rita as the issuer of the credential its
+			// writer acted with: she is a party, with her own credential.
+			if _, err := d.db.ExecContext(ctx, "UPDATE agent_scope_requests SET issuer_id = ? WHERE approval_id = ?", rita.ID, id); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := d.srv.store.CastMemberDecision(ownDecidingCredential(t, d, rita.ID), id, rita.ID, row.approveOption(), "x")
+			return err
+		}},
+		{name: "a sign-in link credential the sponsor made", want: store.ErrActAsDecision, run: func(t *testing.T, d *doorFixture, row gateRow, rita store.Principal, id int64) error {
+			// The server makes sign-in links for members only, so the link
+			// row is written here: rita's credential came from a link the
+			// sponsor made, which makes the sponsor its issuer.
+			sponsor := sponsorOf(t, d, id)
+			cred, _, err := d.srv.store.CreateCredential(ctx, "system", rita.ID, "from a link", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := d.srv.now().UnixMilli()
+			if _, err := d.db.ExecContext(ctx, `INSERT INTO sign_in_links (code_hash, principal_id, created_by, created_at, expires_at, used_at, credential_id)
+				VALUES (?, ?, ?, ?, ?, ?, ?)`, "scope-test-link", rita.ID, sponsor.ID, now, now+60_000, now, cred.ID); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = d.srv.store.CastMemberDecision(store.WithDecidingCredential(ctx, cred.ID, time.Now), id, rita.ID, row.approveOption(), "x")
+			return err
+		}},
+		{name: "the sponsor standing alone, after losing a grant", want: store.ErrSelfDecision, run: func(t *testing.T, d *doorFixture, row gateRow, rita store.Principal, id int64) error {
+			// The sponsor loses act_as_members between the request and the
+			// decision but keeps manage_members: still a party, still
+			// refused.
+			sponsor := row.sponsor(t, d, id, rita)
+			d.cutFromOperators(t, schema.PermActAsMembers)
+			if held, err := d.srv.store.Permitted(ctx, sponsor.ID, schema.PermManageMembers); err != nil || !held {
+				t.Fatalf("the sponsor holds manage_members = %v, %v; want held", held, err)
+			}
+			_, _, err := d.srv.store.CastMemberDecision(ownDecidingCredential(t, d, sponsor.ID), id, sponsor.ID, row.approveOption(), "x")
+			return err
+		}},
+	}
 	for _, row := range gateRows {
-		for _, a := range arms {
+		rowArms := arms
+		if row.sponsor != nil {
+			rowArms = append(slices.Clone(arms), partyArms...)
+		}
+		for _, a := range rowArms {
 			t.Run(row.name+"/"+a.name, func(t *testing.T) {
 				d := newDoorFixture(t, schema.PermManageMembers)
 				rita := d.operator(t, "rita")

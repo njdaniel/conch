@@ -1,0 +1,21 @@
+{
+  "schema": "conch.bot_profile.v1",
+  "principal_id": 13,
+  "enabled": false,
+  "persona": "",
+  "provider_adapter": "anthropic",
+  "provider_endpoint": "https://api.anthropic.com/",
+  "provider_locality": "hosted",
+  "provider_retention": "The provider keeps prompts and outputs for up to 30 days under its terms.",
+  "model": "claude-sonnet",
+  "provider_id": "bp-4d0f49a9c2a3db4ea98df3c6ae3cc3ce",
+  "disclosure_version": 2,
+  "revision": 2,
+  "trigger": "all",
+  "reply_to_agents": true,
+  "context_messages": 0,
+  "context_max_age_seconds": 3600,
+  "memory": "none",
+  "created_at": "2026-12-15T10:00:00.000Z",
+  "updated_at": "2026-12-15T10:00:00.000Z"
+}

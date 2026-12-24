@@ -74,7 +74,7 @@ export async function enter(browser: Browser, vw: VoiceWorld, member: Member, op
   }
 }
 
-const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 
 // joinVoice joins the channel's voice, with the microphone ('Join voice') or
 // without ('Watch only'), and waits for the connection.
@@ -93,7 +93,7 @@ export async function joinVoice(p: Someone, how: 'Join voice' | 'Watch only'): P
   await expect(button).toBeEnabled({ timeout: 30_000 });
   if (how === 'Watch only') await expect(voiceRegion(p.page)).not.toContainText('You are in voice on another device', { timeout: 30_000 });
   await button.click();
-  await expect(voiceRegion(p.page)).toContainText(new RegExp(`Connected in #${p.channel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), { timeout: 30_000 });
+  await expect(voiceRegion(p.page)).toContainText(new RegExp(`Connected · #${p.channel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), { timeout: 30_000 });
 }
 
 // How long LiveKit may take to drop someone whose Leave reached it. The page

@@ -29,6 +29,11 @@ describe('healthReader', () => {
     // with no version must both still be refused.
     ['a download_page that is not a boolean', 200, { ...HEALTH, download_page: 'https://evil.example' }, { kind: 'answered', version: null }, { kind: 'unreachable' }],
     ['a health document with no version', 200, { status: 'ok', db: 'ok', voice: 'ok' }, { kind: 'answered', version: null }, { kind: 'unreachable' }],
+    // Issue #3128: operators_as_members comes through only as true; false
+    // and absent are the same answer, and a wrong type is no document.
+    ['operators sign in as members', 200, { ...HEALTH, operators_as_members: true }, { kind: 'answered', version: 'v1.0.0', operatorsAsMembers: true }, { kind: 'answered', version: 'v1.0.0', operatorsAsMembers: true }],
+    ['operators_as_members false', 200, { ...HEALTH, operators_as_members: false }, { kind: 'answered', version: 'v1.0.0' }, { kind: 'answered', version: 'v1.0.0' }],
+    ['an operators_as_members that is not a boolean', 200, { ...HEALTH, operators_as_members: 'yes' }, { kind: 'answered', version: null }, { kind: 'unreachable' }],
     ['a 503', 503, HEALTH, { kind: 'unreachable' }, { kind: 'unreachable' }],
   ] as const)('%s: lenient and strict', async (_name, status, body, lenient, strict) => {
     replying(status, body);

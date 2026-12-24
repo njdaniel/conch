@@ -148,15 +148,25 @@ gave it, sealed by the keyring, in `~/.config/conch-desktop/vault/`.
   server if the server can be reached. If not, the app names the server: sign
   out everywhere, end that sign-in under **Settings → Your sign-ins**, or
   ask an operator to end it.
-- **Operators can opt in on a trusted desktop.** This requires protected
-  storage, an enrolled authenticator and the server allowing it. See
+- **Operators sign in like members** on a server that does not require an
+  authenticator for operators: the same box, the same keyring, the same
+  restore, and a code only at sign-in if you enrolled an authenticator.
+  The app asks the server again at each sign-in and each start; if the
+  server can't be reached or doesn't say so, the operator's sign-in lasts
+  only in its window, and a credential you pasted is never kept.
+- **On a server that requires an authenticator for operators**
+  (`CONCHD_OPERATOR_TOTP=required`), operators can opt in on a trusted
+  desktop on the code step. This requires protected storage and the server
+  allowing it. See
   [kept operator sign-ins](../deploy.md#keeping-an-operator-signed-in-on-desktop).
+  A kept operator sign-in made before your server stopped requiring an
+  authenticator keeps working until it expires.
 
 The line beside the box says when the sign-in can't be kept:
 
 | The app says | What it means | What to do |
 | --- | --- | --- |
-| No system keyring is unlocked | Your desktop names a keyring, but none answered: there is none, it is locked, or it refused. | Unlock your login keyring (Passwords and Keys, or Seahorse), or set one up, then choose **Check again**. |
+| No system keyring is unlocked | Your desktop names a keyring, but none answered: there is none, it is locked, or it refused. | Quit Conch, unlock your login keyring (Passwords and Keys, or Seahorse), and reopen Conch. If you have no keyring, set one up before reopening Conch. |
 | This desktop gives Conch no keyring that protects anything | Your desktop is one Chromium does not pair with a keyring (for example sway), so it would use a built-in password. | Sign in each time, or use a desktop with GNOME Keyring or KWallet. |
 | The system keyring has not answered | The keyring is slow or waiting for you to unlock it. | Unlock it, then choose **Check again**. |
 | Conch's data folder is not private to you | `~/.config/conch-desktop` can be changed by other users. | `chmod 700 ~/.config/conch-desktop`, then start Conch again. |

@@ -42,6 +42,10 @@ func perChannel(path string) bool { return strings.HasSuffix(path, "?channel=alp
 func capDial(base, path, token string) (*websocket.Conn, *http.Response, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	return capDialContext(ctx, base, path, token)
+}
+
+func capDialContext(ctx context.Context, base, path, token string) (*websocket.Conn, *http.Response, error) {
 	var hdr http.Header
 	if token != "" {
 		hdr = http.Header{"Authorization": {"Bearer " + token}}
@@ -63,17 +67,17 @@ func capOpen(t *testing.T, base, path, token string) *websocket.Conn {
 		t.Fatalf("dial %s = %v (status %d)", path, err, status)
 	}
 	t.Cleanup(func() { _ = conn.CloseNow() })
-	// A server-side close waits for the client's close frame, which only a
-	// reading client sends; drain until the socket ends.
-	go func() {
-		ctx := context.Background()
-		for {
-			if _, _, err := conn.Read(ctx); err != nil {
-				return
-			}
-		}
-	}()
+	go drainCapSocket(conn)
 	return conn
+}
+
+// Reading lets the client respond to keepalive pings and close frames.
+func drainCapSocket(conn *websocket.Conn) {
+	for {
+		if _, _, err := conn.Read(context.Background()); err != nil {
+			return
+		}
+	}
 }
 
 // capRefused dials and fails the test unless the upgrade is refused with
@@ -85,20 +89,27 @@ func capRefused(t *testing.T, base, path, token string, status int, code string)
 		_ = conn.CloseNow()
 		t.Fatalf("dial %s: upgraded, want %d %s", path, status, code)
 	}
+	if err := checkCapRefusal(resp, err, status, code); err != nil {
+		t.Fatalf("dial %s: %v", path, err)
+	}
+}
+
+func checkCapRefusal(resp *http.Response, dialErr error, status int, code string) error {
 	if resp == nil {
-		t.Fatalf("dial %s: no response (%v)", path, err)
+		return fmt.Errorf("no response: %w", dialErr)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != status {
-		t.Fatalf("dial %s: status = %d, want %d", path, resp.StatusCode, status)
+		return fmt.Errorf("status = %d, want %d", resp.StatusCode, status)
 	}
 	var e schema.Error
 	if err := json.NewDecoder(resp.Body).Decode(&e); err != nil {
-		t.Fatalf("dial %s: decode error body: %v", path, err)
+		return fmt.Errorf("decode error body: %w", err)
 	}
 	if e.Code != code {
-		t.Fatalf("dial %s: code = %q, want %q", path, e.Code, code)
+		return fmt.Errorf("code = %q, want %q", e.Code, code)
 	}
+	return nil
 }
 
 // waitSockets waits until the credential's count is want, failing at a
@@ -197,6 +208,48 @@ func TestSocketCounter(t *testing.T) {
 	}
 }
 
+// Many acquires released together on one gate never get past the cap. The
+// HTTP-level TestSocketCapConcurrent rarely catches a check-then-take race in
+// the counter; this test does, chiefly under -race (#3045).
+func TestSocketCounterConcurrentAcquire(t *testing.T) {
+	const credentialID int64 = 1
+	const attempts = 4 * maxSocketsPerCredential
+	var counter socketCounter
+	start := make(chan struct{})
+	results := make(chan bool, attempts)
+	var ready sync.WaitGroup
+	ready.Add(attempts)
+	for range attempts {
+		go func() {
+			ready.Done()
+			<-start
+			results <- counter.acquire(credentialID)
+		}()
+	}
+	ready.Wait()
+	close(start)
+
+	// Keep every successful acquisition open until all attempts finish.
+	granted := 0
+	for range attempts {
+		if <-results {
+			granted++
+		}
+	}
+	if granted != maxSocketsPerCredential {
+		t.Errorf("acquire granted %d of %d attempts, want %d", granted, attempts, maxSocketsPerCredential)
+	}
+	if got := counter.count(credentialID); got != granted {
+		t.Errorf("count after acquire = %d, want %d", got, granted)
+	}
+	for range granted {
+		counter.release(credentialID)
+	}
+	if got := counter.count(credentialID); got != 0 {
+		t.Errorf("count after release = %d, want 0", got)
+	}
+}
+
 // The cap holds across the six routes together, whichever route the 33rd
 // arrives on: the other 32 are a mix of all six.
 func TestSocketCapAcrossRoutes(t *testing.T) {
@@ -247,46 +300,46 @@ func TestSocketCapCountsTicketSockets(t *testing.T) {
 	capRefused(t, base, "/v1/events/ws?channel=alpha", tok, http.StatusTooManyRequests, schema.ErrorCodeTooManySockets)
 }
 
-// Many upgrades at once never get past the cap, and every one that does not
-// get in is refused with 429.
+// Concurrent upgrades across all socket routes share one cap.
 func TestSocketCapConcurrent(t *testing.T) {
 	f := newMemberFixture(t)
 	base := wsTestServer(t, f.srv)
 	credID, tok := f.newCred(t, f.alice.ID)
 	const tries = 96
 
-	var (
-		wg       sync.WaitGroup
-		mu       sync.Mutex
-		accepted int
-		refused  int
-		other    []string
-	)
+	// Bound the burst of SQLite lookups during the handshakes. Start each
+	// dial's deadline once it can run.
+	inFlight := make(chan struct{}, 24)
+	opened := make(chan *websocket.Conn, tries)
+	var wg sync.WaitGroup
 	for i := 0; i < tries; i++ {
-		wg.Add(1)
-		go func(path string) {
-			defer wg.Done()
-			conn, resp, err := capDial(base, path, tok)
-			mu.Lock()
-			defer mu.Unlock()
-			switch {
-			case err == nil:
-				accepted++
-				t.Cleanup(func() { _ = conn.CloseNow() })
-			case resp != nil && resp.StatusCode == http.StatusTooManyRequests:
-				refused++
-				_ = resp.Body.Close()
-			default:
-				other = append(other, err.Error())
+		inFlight <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-inFlight }()
+			path := socketRoutes[i%len(socketRoutes)].path
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			conn, resp, err := capDialContext(ctx, base, path, tok)
+			if err == nil {
+				go drainCapSocket(conn)
+				opened <- conn
+				return
 			}
-		}(socketRoutes[i%len(socketRoutes)].path)
+			if err := checkCapRefusal(resp, err, http.StatusTooManyRequests, schema.ErrorCodeTooManySockets); err != nil {
+				t.Errorf("dial %s: %v", path, err)
+			}
+		})
 	}
 	wg.Wait()
-	if len(other) > 0 {
-		t.Fatalf("unexpected failures: %v", other)
-	}
-	if accepted != maxSocketsPerCredential || refused != tries-maxSocketsPerCredential {
-		t.Fatalf("accepted %d, refused %d; want %d and %d", accepted, refused, maxSocketsPerCredential, tries-maxSocketsPerCredential)
+	close(opened)
+	t.Cleanup(func() {
+		for conn := range opened {
+			_ = conn.CloseNow()
+		}
+		waitSockets(t, f.srv, credID, 0)
+	})
+	if accepted := len(opened); accepted != maxSocketsPerCredential {
+		t.Fatalf("accepted %d of %d dials, want %d", accepted, tries, maxSocketsPerCredential)
 	}
 	waitSockets(t, f.srv, credID, maxSocketsPerCredential)
 }

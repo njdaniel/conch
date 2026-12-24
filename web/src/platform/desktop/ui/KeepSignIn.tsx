@@ -1,11 +1,13 @@
 // "Keep me signed in on this computer" on the desktop sign-in form (issue
 // #2077). The box shows main's choice for the window. With no protected
 // storage it starts off, and the reason appears when the person asks to keep
-// their sign-in. Check again retries a skipped saved sign-in and can offer
-// Quit Conch if it needs a new process to use the keyring.
+// their sign-in. Check again retries a skipped saved sign-in. A saved sign-in
+// that needs a new process to use the keyring brings a warning and Quit Conch.
 // The operator rule stays visible. The operator's choice appears on the code
-// step with protected storage and starts unchecked. No password passes
-// through here, and nothing is stored by the page.
+// step with protected storage and starts unchecked. Where the server said
+// operators sign in as members (issue #3128), the choice is everyone's: the
+// note names no operator rule and the code step shows nothing of its own. No
+// password passes through here, and nothing is stored by the page.
 import { useEffect, useState } from 'react';
 
 import { bridge } from '../access';
@@ -54,8 +56,18 @@ export function KeepSignIn({ operator = false, checking = false }: { readonly op
       </p>
     );
   }
+  // Operators sign in as members here (issue #3128): the choice made on the
+  // password step is theirs too, and the code step adds none.
+  const asMembers = view.operatorsAsMembers === true;
+  if (operator && asMembers) return null;
   const kept = view.storage.kind === 'protected';
   const keep = clicked ?? view.keep;
+  const restartNeeded = view.notice === 'restart-for-keyring';
+  // A saved sign-in can outlast an unchecked storage default during a
+  // keyring outage, but not an explicit decline: main says which it was
+  // (issue #3002), so the warning stays right when the form is shown again.
+  const declined = clicked === null ? view.declined === true : !clicked;
+  const memberStatus = restartNeeded && !declined ? keepText.restartWarning : keepLine(view.storage, view.platform, keep);
   // Main names the help page (keepHelpFor in desktop/main/profiles/service.ts).
   const help = view.keepHelp;
   return (
@@ -82,9 +94,9 @@ export function KeepSignIn({ operator = false, checking = false }: { readonly op
       <p id="keep-signin-status" className="hint" role="status" aria-label="Staying signed in">
         {operator
           ? (kept ? keepText.operatorProtected : keepText.operatorUnavailable)
-          : `${keepText.member} ${keepLine(view.storage, view.platform, keep)} ${keepText.operator}`}
+          : asMembers ? memberStatus : `${keepText.member} ${memberStatus} ${keepText.operator}`}
       </p>
-      {view.notice === 'restart-for-keyring' ? (
+      {restartNeeded ? (
         <>
           <p id="keep-signin-restart" className="hint">{keepText.restartHelp}</p>
           <button

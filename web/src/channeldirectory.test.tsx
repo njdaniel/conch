@@ -221,6 +221,45 @@ describe('Join', () => {
     });
   });
 
+  // Issue #3220: on a Private-profile server an operator's join of a channel
+  // made public on operator standing is 409 operator_join_needs_confirmation.
+  it('asks before a join on operator standing, and joins only on yes', async () => {
+    join.mockResolvedValueOnce({ ok: false, failure: 'invalid', code: api.operatorJoinNeedsConfirmation, message: 'needs confirm_operator_standing' });
+    await opened();
+    fireEvent.click(within(rowOf('ideas')).getByRole('button', { name: 'Join ideas' }));
+    const ask = await within(rowOf('ideas')).findByRole('group');
+    expect(ask.textContent).toContain('#ideas was made public using operator standing');
+    expect(ask.textContent).toContain("The channel's managers will be told");
+    expect(join).toHaveBeenCalledTimes(1);
+    expect(join).toHaveBeenCalledWith('ideas');
+    expect(seen.joined).toEqual([]);
+    // Asking is not an out-of-date directory: it is not read again.
+    expect(directory).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).not.toContain('needs confirm_operator_standing');
+    // Focus is on Cancel, the safe answer.
+    expect(document.activeElement).toBe(within(ask).getByRole('button', { name: 'Cancel' }));
+    const channel = asChannel(ideas);
+    join.mockResolvedValueOnce({ ok: true, value: { channel, member: { principal_id: 2, created_at: at, kind: 'human', can_decide: false, manages: false } } });
+    fireEvent.click(within(ask).getByRole('button', { name: 'Join anyway' }));
+    expect(await screen.findByText('Joined #ideas')).toBeDefined();
+    expect(join).toHaveBeenCalledTimes(2);
+    expect(join).toHaveBeenLastCalledWith('ideas', true);
+    expect(seen.joined).toEqual([channel]);
+    expect(within(rowOf('ideas')).queryByRole('group')).toBeNull();
+  });
+
+  it('sends nothing more when the confirmation is cancelled', async () => {
+    join.mockResolvedValueOnce({ ok: false, failure: 'invalid', code: api.operatorJoinNeedsConfirmation });
+    await opened();
+    fireEvent.click(within(rowOf('ideas')).getByRole('button', { name: 'Join ideas' }));
+    const ask = await within(rowOf('ideas')).findByRole('group');
+    fireEvent.click(within(ask).getByRole('button', { name: 'Cancel' }));
+    expect(within(rowOf('ideas')).queryByRole('group')).toBeNull();
+    expect(join).toHaveBeenCalledTimes(1);
+    expect(seen.joined).toEqual([]);
+    expect(document.activeElement).toBe(within(rowOf('ideas')).getByRole('button', { name: 'Join ideas' }));
+  });
+
   it('says so when there is no answer, and changes nothing', async () => {
     join.mockResolvedValue({ ok: false, failure: 'network' });
     await opened();

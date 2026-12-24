@@ -50,6 +50,7 @@ func (s *Server) handleListPrincipals(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w)
 		return
 	}
+	rows = s.sponsorsForCaller(r, rows...)
 	resp := schema.ListPrincipalsResponseV1{Principals: rows}
 	if f.ExternalRef == "" && len(rows) > limit {
 		resp.Principals = rows[:limit]
@@ -206,7 +207,7 @@ func (s *Server) handleHidePrincipal(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w)
 		return
 	}
-	writeJSON(w, http.StatusOK, schema.HidePrincipalResponseV1{Principal: row})
+	writeJSON(w, http.StatusOK, schema.HidePrincipalResponseV1{Principal: s.sponsorsForCaller(r, row)[0]})
 }
 
 // handleHidePrincipals serves POST /v1/principals/hide: it hides every

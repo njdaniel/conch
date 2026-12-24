@@ -171,12 +171,15 @@ func TestPermissionsSetupRoute(t *testing.T) {
 			if resp.SetupChoice != tt.choice {
 				t.Errorf("answer setup_choice = %q, want %s", resp.SetupChoice, tt.choice)
 			}
-			wantPreset := schema.PresetGroup
+			// Open stores the Community profile, which no preset equals;
+			// restricted the Private profile, the personal preset's column
+			// (D-B6-2).
+			wantPreset, wantProfile := schema.PermissionPreset(""), schema.ProfileCommunity
 			if tt.choice == schema.SetupChoiceRestricted {
-				wantPreset = schema.PresetPersonal
+				wantPreset, wantProfile = schema.PresetPersonal, schema.ProfilePrivate
 			}
-			if resp.Preset != wantPreset {
-				t.Errorf("answer preset = %q, want %s", resp.Preset, wantPreset)
+			if resp.Preset != wantPreset || resp.Profile != wantProfile || len(resp.Profiles) != len(schema.MemberProfiles) {
+				t.Errorf("answer preset %q profile %q (%d profiles), want %q %s", resp.Preset, resp.Profile, len(resp.Profiles), wantPreset, wantProfile)
 			}
 			if n := cellRowCount(t, f.srv); n != configurableCellCount() {
 				t.Errorf("%d cell rows, want %d: one per configurable cell", n, configurableCellCount())
@@ -190,8 +193,10 @@ func TestPermissionsSetupRoute(t *testing.T) {
 			changed := auditRows(t, f.authFixture, store.AuditPermissionsChanged)
 			switch tt.choice {
 			case schema.SetupChoiceOpen:
-				if len(changed) != 0 || resp.Revision != 1 {
-					t.Errorf("open on a default server: permissions_changed %+v, revision %d; want none and 1", changed, resp.Revision)
+				// Community turns create_private_channels off and stores the
+				// cap explicitly.
+				if len(changed) != 1 || resp.Revision != 2 || !strings.Contains(changed[0].Detail, "member.create_private_channels=true->false") {
+					t.Errorf("open on a default server: permissions_changed %+v, revision %d; want one and 2", changed, resp.Revision)
 				}
 			case schema.SetupChoiceRestricted:
 				if len(changed) != 1 || resp.Revision != 2 {
@@ -369,11 +374,14 @@ func TestPermissionsSetupClampsOpen(t *testing.T) {
 		}
 	}
 	chosen := auditRows(t, f.authFixture, schema.AuditActionSetupChosen)
-	if len(chosen) != 1 || !strings.HasSuffix(chosen[0].Detail, ";clamped=member.use_camera") {
+	if len(chosen) != 1 || !strings.Contains(chosen[0].Detail, ";clamped=member.use_camera;") {
 		t.Errorf("setup_chosen rows %+v, want one listing the clamped camera", chosen)
 	}
-	if n := len(auditRows(t, f.authFixture, store.AuditPermissionsChanged)); n != 0 {
-		t.Errorf("%d permissions_changed rows, want none: no cell's value changed", n)
+	// Community's own change (create_private_channels off) and its cap;
+	// the clamped camera cell is not a change.
+	changed := auditRows(t, f.authFixture, store.AuditPermissionsChanged)
+	if len(changed) != 1 || strings.Contains(changed[0].Detail, "use_camera") {
+		t.Errorf("permissions_changed rows %+v, want one that leaves use_camera", changed)
 	}
 }
 
@@ -388,6 +396,7 @@ func TestPermissionsSetupPostWriteEffects(t *testing.T) {
 	if _, err := f.srv.store.SetMayInvite(ctx, fmt.Sprintf("principal:%d", f.root.ID), f.bob.ID, true); err != nil {
 		t.Fatal(err)
 	}
+	appointForLegacyInvite(t, f.srv.store, f.bob.ID, f.chB.Name) // a private channel (issue #3213)
 	inv, err := f.srv.store.CreateInvite(ctx, fmt.Sprintf("principal:%d", f.bob.ID), f.bob.ID,
 		schema.CreateInviteRequestV1{Kind: schema.InviteKindPersonal, Channels: []string{f.chB.Name}}, store.InviteOptions{}, time.Now())
 	if err != nil {

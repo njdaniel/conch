@@ -22,7 +22,7 @@ import type { Person } from '../../useLiveChannel';
 import { useChannelJoin } from '../channelJoin';
 import type { Phase } from '../connection';
 import { occupants, sharers } from '../presence';
-import { nameOf, Options, Roster, useOptionsDisclosure } from '../VoicePanel';
+import { nameOf, Options, Roster, useOptionsDisclosure, VoiceIconLabel } from '../VoicePanel';
 import { VoiceDiagnostics } from '../VoiceDiagnostics';
 import { voiceSilence } from '../VoiceSilence';
 import { useVoiceNames } from '../useVoiceNames';
@@ -160,8 +160,7 @@ export function NativeVoicePanel({
     setSetupRequest((count) => count + 1);
   };
   const closeSetup = useCallback(() => { setSetup(null); }, []);
-  const talkSetupButton = useRef<HTMLButtonElement>(null);
-  const setupOpener = useRef<HTMLButtonElement | 'shortcut' | 'options' | null>(null);
+  const setupOpener = useRef<HTMLButtonElement | 'options' | null>(null);
   const joined = session ? view.channel : null;
   const shown = joined ?? (signedIn ? channel : null);
   const snapshot = usePresence({ channel: shown, joined, voiceAllowed, onUnauthorized });
@@ -232,7 +231,8 @@ export function NativeVoicePanel({
   // A command waits for its answer: shown as "muting…" until then.
   const [pending, setPending] = useState<'mute' | 'deafen' | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const outsideVoiceView = useContext(VoiceStrip) !== null;
+  const openVoiceView = useContext(VoiceStrip);
+  const outsideVoiceView = openVoiceView !== null;
   const hideOptions = outsideVoiceView || view.status === 'unavailable' || view.status === 'stopping' || actions === undefined;
   const { options, setOptions, covered, button: optionButton, panel, onClose, onShrink, sheet, onSheet } = useOptionsDisclosure({ hidden: hideOptions, native: true });
   // The setup root has unmounted. Restore to the visible launcher or toggle
@@ -241,7 +241,7 @@ export function NativeVoicePanel({
     if (setup !== null || setupOpener.current === null) return;
     const from = setupOpener.current;
     setupOpener.current = null;
-    const opener = from === 'shortcut' ? talkSetupButton.current : from === 'options' ? null : from;
+    const opener = from === 'options' ? null : from;
     if (opener?.isConnected && opener.closest('[hidden], [inert]') === null && focusMayMove(null)) opener.focus();
     if (focusMayMove(null)) optionButton.ref.current?.focus();
   }, [setup, optionButton.ref]);
@@ -316,10 +316,10 @@ export function NativeVoicePanel({
   const dest = channel === null ? null : <span className="dest">in #{channel}</span>;
   const where =
     joined === null ? null : joined === channel ? (
-      ` in #${joined}`
+      ` · #${joined}`
     ) : (
       <>
-        {' in '}
+        {' · '}
         <button type="button" className="voice-where" onClick={() => { onOpen(joined); }}>
           #{joined}
         </button>
@@ -340,11 +340,42 @@ export function NativeVoicePanel({
   const share = companion === null ? null : <ShareButton companion={companion} joined={joined} reason={shareReason} />;
   const canJoin = canStart && channel !== null && available && (viewed === undefined || presence.channel_id === viewed.id);
   const optionsButton = (
-    <button type="button" className="quiet" {...optionButton}>
+    <button type="button" className="quiet voice-icon" aria-label="Voice options" {...optionButton}>
       <Glyph name="options" />
-      <span className="label">Voice options</span>
+      <VoiceIconLabel label="Voice options" />
     </button>
   );
+  const muteLabel = pending === 'mute' ? 'muting…' : deafened ? 'Muted by deafen' : muted ? 'Unmute' : 'Mute';
+  const deafenLabel = pending === 'deafen' ? 'deafening…' : deafened ? 'Undeafen' : 'Deafen';
+  // The line under the bar, and the Voice options section its link opens. An
+  // idle note (voice not set up here, not allowed, unreachable) has no link:
+  // Voice options may not be offered then, and nothing there would help.
+  const warning: { readonly text: string; readonly action: { readonly label: string; readonly controls: string } | null } | null = offerTalkKey && talkProblem !== null
+    ? { text: talkProblem.text, action: { label: 'Talk key options', controls: 'voice-talk-key-options' } }
+    : view.mutedByLock === true && muted
+      ? { text: lockMutedNote, action: { label: 'Voice options', controls: 'voice-options' } }
+      : idle === null
+        ? null
+        : { text: idle, action: null };
+  const warningAction = warning?.action ?? null;
+  // The bar's "Talk key options" link asks for the Talk key section itself:
+  // once Voice options is drawn (through the Voice view if need be), the
+  // section is scrolled into view and its heading takes focus, so a tall panel
+  // does not leave the person at the top. The jump is instant, never smooth,
+  // which also honours prefers-reduced-motion.
+  const wantTalkKey = useRef(false);
+  const optionsShown = options && !hideOptions;
+  useEffect(() => {
+    if (!optionsShown || !wantTalkKey.current) return;
+    const heading = panel.current?.querySelector<HTMLElement>('#voice-talk-key-title');
+    if (!heading) return;
+    wantTalkKey.current = false;
+    heading.focus({ preventScroll: true });
+    if (typeof heading.scrollIntoView === 'function') heading.scrollIntoView({ block: 'nearest', behavior: 'auto' });
+  }, [optionsShown, panel]);
+  useEffect(() => {
+    if (!options) wantTalkKey.current = false;
+  }, [options]);
 
   return (
     <section aria-label="Voice" className={`voice phase-${phase}${transmitting ? ' sending' : ''}`}>
@@ -353,7 +384,7 @@ export function NativeVoicePanel({
         <div className="voice-row">
           <div className="voice-state">
             <p className="voice-phase">
-              {session ? 'In voice' : 'Not in voice'}
+              {session ? live ? 'Connected' : 'In voice' : 'Not in voice'}
               {where}
             </p>
             <p className="voice-sub" role="status">
@@ -368,38 +399,46 @@ export function NativeVoicePanel({
                     <span className="label">Retry</span>
                   </button>
                 ) : null}
-                {live ? (
-                  <>
-                    <button
-                      type="button"
-                      aria-pressed={muted || deafened}
-                      disabled={deafened || pending !== null || actions === undefined}
-                      onClick={() => { if (actions !== undefined) void run('mute', () => actions.setMute(!muted)); }}
-                    >
-                      <Glyph name="micOff" />
-                      <span className="label">{pending === 'mute' ? 'muting…' : deafened ? 'Muted by deafen' : muted ? 'Unmute' : 'Mute'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={deafened}
-                      disabled={pending !== null || actions === undefined}
-                      onClick={() => { if (actions !== undefined) void run('deafen', () => actions.setDeafen(!deafened)); }}
-                    >
-                      <Glyph name="headphones" />
-                      <span className="label">{pending === 'deafen' ? 'deafening…' : deafened ? 'Undeafen' : 'Deafen'}</span>
-                    </button>
-                  </>
-                ) : null}
-                {share}
-                {sound === undefined ? null : <ShareSoundMute sound={sound} />}
-                {optionsButton}
-                <button type="button" className="danger" disabled={view.status === 'stopping' || actions === undefined} onClick={() => {
-                  setOptions(false);
-                  if (actions !== undefined) void outcome(() => actions.leave());
-                }}>
-                  <Glyph name="leave" />
-                  <span className="label">Leave voice</span>
-                </button>
+                <div className="voice-media-controls">
+                  {live ? (
+                    <>
+                      <button
+                        type="button"
+                        className="mute voice-icon"
+                        aria-label={muteLabel}
+                        aria-pressed={muted || deafened}
+                        disabled={deafened || pending !== null || actions === undefined}
+                        onClick={() => { if (actions !== undefined) void run('mute', () => actions.setMute(!muted)); }}
+                      >
+                        <Glyph name={muted || deafened ? 'micOff' : 'mic'} />
+                        <VoiceIconLabel label={muteLabel} />
+                      </button>
+                      <button
+                        type="button"
+                        className="voice-icon"
+                        aria-label={deafenLabel}
+                        aria-pressed={deafened}
+                        disabled={pending !== null || actions === undefined}
+                        onClick={() => { if (actions !== undefined) void run('deafen', () => actions.setDeafen(!deafened)); }}
+                      >
+                        <Glyph name={deafened ? 'headphonesOff' : 'headphones'} />
+                        <VoiceIconLabel label={deafenLabel} />
+                      </button>
+                    </>
+                  ) : null}
+                  {share}
+                  {sound === undefined ? null : <ShareSoundMute sound={sound} />}
+                </div>
+                <div className="voice-end-controls">
+                  {optionsButton}
+                  <button type="button" className="danger voice-icon" aria-label="Leave voice" disabled={view.status === 'stopping' || actions === undefined} onClick={() => {
+                    setOptions(false);
+                    if (actions !== undefined) void outcome(() => actions.leave());
+                  }}>
+                    <Glyph name="leave" />
+                    <VoiceIconLabel label="Leave voice" />
+                  </button>
+                </div>
               </>
             ) : unavailable ? null : (
               <>
@@ -413,6 +452,14 @@ export function NativeVoicePanel({
             )}
           </div>
         </div>
+        {/* The line's live region stays mounted, empty while there is no
+            problem, so that the first warning is announced (issue #2632). Its
+            action opens the matching section, through the Voice view if needed,
+            instead of adding setup controls. */}
+        <p role="status" className="hint voice-warning talk-key-status">
+          {warning === null ? null : <span className="voice-warning-text">{warning.text}</span>}
+          {warningAction === null ? null : <>{' '}<button type="button" className="more" aria-controls={warningAction.controls} onClick={() => { wantTalkKey.current = warningAction.controls === 'voice-talk-key-options'; setOptions(true); openVoiceView?.(); }}>{warningAction.label}</button></>}
+        </p>
       </div>
       {unavailable || actions === undefined ? null : (
         <Options panel={panel} anchor={optionButton.ref} onClose={onClose} onShrink={onShrink} sheet={sheet} onSheet={onSheet} open={options && !hideOptions}>
@@ -421,6 +468,20 @@ export function NativeVoicePanel({
             view={view}
             open={options && !hideOptions}
             panel={panel}
+            binding={binding}
+            lockMuted={view.mutedByLock === true && muted}
+            idle={idle}
+            diagnostics={joined === null ? null : (
+              <VoiceDiagnostics
+                key={joined}
+                desktop
+                client={companionClient}
+                sharing={companion?.state.share.kind === 'sharing'}
+                watched={streams
+                  .filter(({ principal }) => principal !== viewer && companion?.state.watched.has(principal))
+                  .map(({ principal }) => ({ principal, name: nameOf(named, principal, viewer) }))}
+              />
+            )}
             {...(source.keyDevices === undefined ? {} : {
               onKeySetup: (binding: 'talk' | 'mute') => {
                 const focused = document.activeElement;
@@ -443,40 +504,9 @@ export function NativeVoicePanel({
           </>
         )}
         {companion === null || unavailable ? null : <ShareNotes companion={companion} joined={joined} reason={shareReason} soundRoute={soundRoute} sound={sound} />}
-        {view.mutedByLock === true && muted ? <p role="status" className="hint">{lockMutedNote}</p> : null}
         {note === null ? null : <p role="status" className="hint">{note}</p>}
-        {idle === null ? null : <p role="status" className="hint">{idle}</p>}
         {!session && warned !== null && warned === channel ? <p role="status" className="hint">{duplicateWarning}</p> : null}
         {!session && !unavailable && channel !== null && presence === null && idle === null ? <p className="hint">Checking whether voice is available.</p> : null}
-        {/* The line's live region stays mounted, empty while there is no
-            problem, so that the first warning is announced (issue #2632). */}
-        <p role="status" className="hint talk-key-status">{offerTalkKey && talkProblem !== null ? talkProblem.text : ''}</p>
-        {!offerTalkKey ? null : talkProblem === null ? (
-          <button ref={talkSetupButton} type="button" className="more" onClick={() => {
-            setupOpener.current = 'shortcut';
-            openSetup('talk');
-          }}>
-            Talk key
-          </button>
-        ) : (
-          <button ref={talkSetupButton} type="button" className="primary talk-key-fix" aria-label={talkProblem.label} onClick={() => {
-            setupOpener.current = 'shortcut';
-            openSetup('talk');
-          }}>
-            {talkProblem.action}
-          </button>
-        )}
-        {joined !== null && !unavailable ? (
-          <VoiceDiagnostics
-            key={joined}
-            desktop
-            client={companionClient}
-            sharing={companion?.state.share.kind === 'sharing'}
-            watched={streams
-              .filter(({ principal }) => principal !== viewer && companion?.state.watched.has(principal))
-              .map(({ principal }) => ({ principal, name: nameOf(named, principal, viewer) }))}
-          />
-        ) : null}
       </div>
       <div inert={covered}>
         {companion === null || unavailable ? null : <NativeStreams companion={companion} presence={presence} viewer={viewer} people={named} joined={joined} live={live} />}

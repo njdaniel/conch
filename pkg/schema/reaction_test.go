@@ -218,12 +218,17 @@ func TestReactionConstants(t *testing.T) {
 	// it has.
 	want := map[string]any{
 		"MAX_RECOVERY_INSTRUCTIONS_BYTES": MaxRecoveryInstructionsBytes,
-		"EMOJI_VERSION":                   EmojiVersion,
-		"MAX_REACTION_KEY_BYTES":          MaxReactionKeyBytes,
-		"MAX_REACTION_KEY_CODE_POINTS":    MaxReactionKeyCodePoints,
-		"MAX_REACTION_BATCH_MESSAGES":     MaxReactionBatchMessages,
-		"DEFAULT_REACTOR_LIMIT":           DefaultReactorLimit,
-		"MAX_REACTOR_LIMIT":               MaxReactorLimit,
+		// The permission audit view (issue #3253).
+		"DEFAULT_PERMISSION_AUDIT_LIMIT":           DefaultPermissionAuditLimit,
+		"MAX_PERMISSION_AUDIT_LIMIT":               MaxPermissionAuditLimit,
+		"PERMISSION_AUDIT_ACTIVITY_WINDOW_SECONDS": PermissionAuditActivityWindowSeconds,
+		"PERMISSION_AUDIT_AGENTS_HELP":             PermissionAuditAgentsHelp,
+		"EMOJI_VERSION":                            EmojiVersion,
+		"MAX_REACTION_KEY_BYTES":                   MaxReactionKeyBytes,
+		"MAX_REACTION_KEY_CODE_POINTS":             MaxReactionKeyCodePoints,
+		"MAX_REACTION_BATCH_MESSAGES":              MaxReactionBatchMessages,
+		"DEFAULT_REACTOR_LIMIT":                    DefaultReactorLimit,
+		"MAX_REACTOR_LIMIT":                        MaxReactorLimit,
 		// Message editing (issue #845).
 		"MESSAGE_EDIT_WINDOW_SECONDS": MessageEditWindowSeconds,
 		"MAX_MESSAGE_EDITS":           MaxMessageEdits,
@@ -326,6 +331,27 @@ func TestReactionConstants(t *testing.T) {
 		"KEPT_OPERATOR_SIGN_IN_IDLE_SECONDS": KeptOperatorSignInIdleSeconds,
 		"KEPT_ANDROID_SIGN_IN_HARD_SECONDS":  KeptAndroidSignInHardSeconds,
 		"KEPT_ANDROID_SIGN_IN_IDLE_SECONDS":  KeptAndroidSignInIdleSeconds,
+		// Server chatbots (issue #2924).
+		"MAX_BOT_PERSONA_LENGTH":              MaxBotPersonaLength,
+		"MAX_BOT_RETENTION_LENGTH":            MaxBotRetentionLength,
+		"MAX_BOT_MODEL_LENGTH":                MaxBotModelLength,
+		"MAX_BOT_CONTEXT_MESSAGES":            MaxBotContextMessages,
+		"DEFAULT_BOT_CONTEXT_MESSAGES":        DefaultBotContextMessages,
+		"DEFAULT_BOT_CONTEXT_MAX_AGE_SECONDS": DefaultBotContextMaxAgeSeconds,
+		"MAX_BOT_CONTEXT_MAX_AGE_SECONDS":     MaxBotContextMaxAgeSeconds,
+		"MAX_CHANNEL_BOT_OPT_INS":             MaxChannelBotOptIns,
+
+		// Signed desktop updates (ADR-022, issue #2972).
+		"UPDATE_FEED_VERSION":              UpdateFeedVersion,
+		"UPDATE_FEED_MAX_BYTES":            UpdateFeedMaxBytes,
+		"UPDATE_FEED_MAX_RELEASES":         UpdateFeedMaxReleases,
+		"UPDATE_FEED_MAX_SERVERS":          UpdateFeedMaxServers,
+		"UPDATE_ASSET_MAX_BYTES":           UpdateAssetMaxBytes,
+		"UPDATE_FEED_SIGNING_DOMAIN":       UpdateFeedSigningDomain,
+		"UPDATE_FEED_SIGNATURES_VERSION":   UpdateFeedSignaturesVersion,
+		"UPDATE_FEED_SIGNATURES_MAX_BYTES": UpdateFeedSignaturesMaxBytes,
+		"UPDATE_FEED_MAX_SIGNATURES":       UpdateFeedMaxSignatures,
+		"UPDATE_KEY_ID_BYTES":              UpdateKeyIDBytes,
 	}
 	if len(TSConstants) != len(want) {
 		t.Errorf("TSConstants has %d entries, want %d", len(TSConstants), len(want))

@@ -295,7 +295,8 @@ func TestCreateMemberLinkLandingChannels(t *testing.T) {
 // operators have none.
 func TestMemberLinkAllowance(t *testing.T) {
 	f := newInviteFixture(t)
-	opts := InviteOptions{Allowance: 2}
+	f.s.SetLimitCeilings(LimitCeilings{schema.LimitMemberLinkAllowance: BoundOf(2)})
+	opts := InviteOptions{}
 	create := func(p Principal, req schema.CreateInviteRequestV2) (schema.CreateInviteResponseV2, error) {
 		return f.s.CreateMemberLink(f.ctx, "system", p.ID, req, opts, f.now)
 	}
@@ -307,11 +308,11 @@ func TestMemberLinkAllowance(t *testing.T) {
 	if _, err := f.s.db.Exec("UPDATE invites SET created_by = ? WHERE id = ?", f.alice.ID, legacyOpen.Invite.ID); err != nil {
 		t.Fatal(err)
 	}
-	if left, _ := f.s.InvitesRemaining(f.ctx, f.alice.ID, opts, f.now); left != 2 {
+	if left, _ := f.s.InvitesRemaining(f.ctx, f.alice.ID, f.now); left != 2 {
 		t.Fatalf("remaining with a legacy open invite = %d, want 2", left)
 	}
 	personalInvite := f.mustCreate(f.alice, personal("general"))
-	if left, _ := f.s.InvitesRemaining(f.ctx, f.alice.ID, opts, f.now); left != 1 {
+	if left, _ := f.s.InvitesRemaining(f.ctx, f.alice.ID, f.now); left != 1 {
 		t.Fatalf("remaining with a personal invite = %d, want 1", left)
 	}
 	if _, err := f.s.CloseInvite(f.ctx, "system", f.alice.ID, personalInvite.Invite.ID, f.now); err != nil {
@@ -326,7 +327,7 @@ func TestMemberLinkAllowance(t *testing.T) {
 	if _, err := create(f.alice, capped); err != nil {
 		t.Fatal(err)
 	}
-	if left, _ := f.s.InvitesRemaining(f.ctx, f.alice.ID, opts, f.now); left != 0 {
+	if left, _ := f.s.InvitesRemaining(f.ctx, f.alice.ID, f.now); left != 0 {
 		t.Errorf("remaining = %d, want 0", left)
 	}
 	if _, err := create(f.alice, memberLink()); !errors.Is(err, ErrInviteAllowanceExceeded) {
@@ -342,19 +343,19 @@ func TestMemberLinkAllowance(t *testing.T) {
 	if _, err := f.s.CloseInvite(f.ctx, "system", f.alice.ID, first.Invite.ID, f.now); err != nil {
 		t.Fatal(err)
 	}
-	if left, _ := f.s.InvitesRemaining(f.ctx, f.alice.ID, opts, f.now); left != 1 {
+	if left, _ := f.s.InvitesRemaining(f.ctx, f.alice.ID, f.now); left != 1 {
 		t.Errorf("remaining after a close = %d, want 1", left)
 	}
-	f.legacyOpenInviteCountsNothing(opts)
+	f.legacyOpenInviteCountsNothing()
 }
 
 // legacyOpenInviteCountsNothing: an operator's legacy open invite is the same
 // kind as a member link and is not counted for anyone.
-func (f *inviteFixture) legacyOpenInviteCountsNothing(opts InviteOptions) {
+func (f *inviteFixture) legacyOpenInviteCountsNothing() {
 	f.t.Helper()
-	before, _ := f.s.InvitesRemaining(f.ctx, f.op.ID, opts, f.now)
+	before, _ := f.s.InvitesRemaining(f.ctx, f.op.ID, f.now)
 	f.mustCreate(f.op, open("general"))
-	if after, _ := f.s.InvitesRemaining(f.ctx, f.op.ID, opts, f.now); after != before {
+	if after, _ := f.s.InvitesRemaining(f.ctx, f.op.ID, f.now); after != before {
 		f.t.Errorf("a legacy open invite changed the remaining count %d -> %d", before, after)
 	}
 }
@@ -386,23 +387,23 @@ func TestInvitesRemainingCountsMemberLinks(t *testing.T) {
 	}
 	tests := []struct {
 		name      string
-		allowance int
+		allowance Bound
 		setup     []func(*inviteFixture)
 		want      int
 	}{
-		{"none", 0, nil, DefaultPersonalInviteAllowance},
-		{"one open, uncapped", 0, []func(*inviteFixture){openOne}, DefaultPersonalInviteAllowance - 1},
-		{"one used", 0, []func(*inviteFixture){usedOne}, DefaultPersonalInviteAllowance},
-		{"one expired", 0, []func(*inviteFixture){expiredOne}, DefaultPersonalInviteAllowance},
-		{"one closed", 0, []func(*inviteFixture){closedOne}, DefaultPersonalInviteAllowance},
-		{"one of each", 0, []func(*inviteFixture){openOne, usedOne, expiredOne, closedOne}, DefaultPersonalInviteAllowance - 1},
-		{"a personal invite counts", 0, []func(*inviteFixture){func(f *inviteFixture) { f.mustCreate(f.alice, personal("general")) }}, DefaultPersonalInviteAllowance - 1},
-		{"a legacy open invite does not", 0, []func(*inviteFixture){func(f *inviteFixture) { f.mustCreate(f.op, open("general")) }}, DefaultPersonalInviteAllowance},
-		{"personal invites and links share it", 2, []func(*inviteFixture){openOne, func(f *inviteFixture) { f.mustCreate(f.alice, personal("general")) }}, 0},
-		{"others' links do not count", 0, []func(*inviteFixture){func(f *inviteFixture) { f.mustLink(f.op, memberLink()) }}, DefaultPersonalInviteAllowance},
-		{"the allowance is a parameter", 2, []func(*inviteFixture){openOne}, 1},
-		{"used up", 2, []func(*inviteFixture){openOne, openOne}, 0},
-		{"never below zero when the allowance is lowered", 1, []func(*inviteFixture){openOne, openOne, openOne}, 0},
+		{"none", Bound{}, nil, DefaultPersonalInviteAllowance},
+		{"one open, uncapped", Bound{}, []func(*inviteFixture){openOne}, DefaultPersonalInviteAllowance - 1},
+		{"one used", Bound{}, []func(*inviteFixture){usedOne}, DefaultPersonalInviteAllowance},
+		{"one expired", Bound{}, []func(*inviteFixture){expiredOne}, DefaultPersonalInviteAllowance},
+		{"one closed", Bound{}, []func(*inviteFixture){closedOne}, DefaultPersonalInviteAllowance},
+		{"one of each", Bound{}, []func(*inviteFixture){openOne, usedOne, expiredOne, closedOne}, DefaultPersonalInviteAllowance - 1},
+		{"a personal invite counts", Bound{}, []func(*inviteFixture){func(f *inviteFixture) { f.mustCreate(f.alice, personal("general")) }}, DefaultPersonalInviteAllowance - 1},
+		{"a legacy open invite does not", Bound{}, []func(*inviteFixture){func(f *inviteFixture) { f.mustCreate(f.op, open("general")) }}, DefaultPersonalInviteAllowance},
+		{"personal invites and links share it", BoundOf(2), []func(*inviteFixture){openOne, func(f *inviteFixture) { f.mustCreate(f.alice, personal("general")) }}, 0},
+		{"others' links do not count", Bound{}, []func(*inviteFixture){func(f *inviteFixture) { f.mustLink(f.op, memberLink()) }}, DefaultPersonalInviteAllowance},
+		{"the allowance is a parameter", BoundOf(2), []func(*inviteFixture){openOne}, 1},
+		{"used up", BoundOf(2), []func(*inviteFixture){openOne, openOne}, 0},
+		{"never below zero when the allowance is lowered", BoundOf(1), []func(*inviteFixture){openOne, openOne, openOne}, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -410,8 +411,9 @@ func TestInvitesRemainingCountsMemberLinks(t *testing.T) {
 			for _, setup := range tt.setup {
 				setup(f)
 			}
-			opts := InviteOptions{Allowance: tt.allowance}
-			got, err := f.s.InvitesRemaining(f.ctx, f.alice.ID, opts, f.now)
+			f.s.SetLimitCeilings(LimitCeilings{schema.LimitMemberLinkAllowance: tt.allowance})
+			opts := InviteOptions{}
+			got, err := f.s.InvitesRemaining(f.ctx, f.alice.ID, f.now)
 			if err != nil || got != tt.want {
 				t.Fatalf("InvitesRemaining = %d, %v, want %d", got, err, tt.want)
 			}

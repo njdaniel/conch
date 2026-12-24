@@ -20,8 +20,8 @@ import (
 // Preview as member, the server (issue #1515, design
 // docs/design/permission-preview.md §3 to §5, §12). The world is
 // directoryFixture's: root and own2 are owners, op2 an operator, alice, mgr
-// and cand members, bot an agent, and a disabled, a hidden and an ended-guest
-// principal who cannot be previewed.
+// and cand members, bot an agent (a target since issue #3252), and a
+// disabled, a hidden and an ended-guest principal who cannot be previewed.
 
 // previewWorld is a directoryFixture under one preset, optionally with one
 // permission withheld from operators.
@@ -147,7 +147,9 @@ func TestPreviewMatrix(t *testing.T) {
 					}},
 					{"owner", id(w.own2), func(c caller) answer { return c.ownerTarget }},
 					{"self", "", func(caller) answer { return self }}, // as is the caller's own id
-					{"agent", id(w.bot), func(caller) answer { return notFound }},
+					// An enabled agent is a target (issue #3252); its
+					// rules are TestPreviewAgentCallerRules'.
+					{"agent", id(w.bot), func(caller) answer { return ok }},
 					{"disabled", id(w.disabled), func(caller) answer { return notFound }},
 					{"hidden", id(w.hidden), func(caller) answer { return notFound }},
 					{"ended guest", id(w.endedGuest), func(caller) answer { return notFound }},
@@ -192,7 +194,6 @@ func TestPreviewRefusalBytes(t *testing.T) {
 		{"unknown", w.rootTok, "987654", 404, notFound},
 		{"hidden", w.rootTok, id(w.hidden), 404, notFound},
 		{"disabled", w.rootTok, id(w.disabled), 404, notFound},
-		{"agent", w.rootTok, id(w.bot), 404, notFound},
 		{"ended guest", w.rootTok, id(w.endedGuest), 404, notFound},
 		{"non-owner on owner", w.op2Tok, id(w.root), 403, `{"code":"forbidden","message":"only an owner may act on an owner"}` + "\n"},
 		{"member caller", w.aliceTok, id(w.cand), 403, `{"code":"forbidden","message":"operator role required"}` + "\n"},

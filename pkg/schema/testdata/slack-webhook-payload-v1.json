@@ -1,0 +1,52 @@
+{
+  "text": "Disk almost full on db-1",
+  "blocks": [
+    {
+      "type": "header",
+      "text": {
+        "type": "plain_text",
+        "text": "Disk almost full"
+      }
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "*db-1* is at 93%. \u003chttps://grafana.example.test/d/abc|Open dashboard\u003e"
+      },
+      "fields": [
+        {
+          "type": "mrkdwn",
+          "text": "*Severity*\nwarning"
+        }
+      ]
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": "alertmanager"
+        }
+      ]
+    },
+    {
+      "type": "divider"
+    }
+  ],
+  "attachments": [
+    {
+      "fallback": "db-1 disk",
+      "pretext": "Firing",
+      "title": "DiskFull",
+      "title_link": "https://alerts.example.test/1",
+      "text": "93% used",
+      "fields": [
+        {
+          "title": "instance",
+          "value": "db-1"
+        }
+      ]
+    }
+  ]
+}

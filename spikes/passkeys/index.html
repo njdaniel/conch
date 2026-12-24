@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conch passkeys spike: record a ceremony</title>
+<link rel="stylesheet" href="spike.css">
+</head>
+<body>
+<h1>Record a passkey ceremony</h1>
+<p>Issue #3082 (PK1). This page registers a passkey, signs in with it, and
+shows the public ceremony material as one vector for
+<code>internal/webauthn/testdata/</code>. Nothing leaves this page: there is
+no server, and nothing private is in the vector (the private key never
+leaves the authenticator). See README.md.</p>
+
+<fieldset>
+<legend>Who ran it, on what</legend>
+<label>Run by <input id="ranBy" placeholder="name"></label>
+<label>Authenticator <input id="authenticator" size="40" placeholder="e.g. YubiKey 5 NFC, firmware 5.4"></label>
+<label>Vector name <input id="name" placeholder="e.g. firefox-yubikey5-es256"></label>
+</fieldset>
+
+<fieldset>
+<legend>Options</legend>
+<label>RP ID <input id="rpId"></label>
+<p>Algorithms offered, in order:
+<label><input type="checkbox" id="algES256" checked> ES256 (-7)</label>
+<label><input type="checkbox" id="algEdDSA" checked> EdDSA (-8)</label>
+<label><input type="checkbox" id="algRS256" checked> RS256 (-257)</label></p>
+<label>User verification
+<select id="uv">
+<option>required</option>
+<option selected>preferred</option>
+<option>discouraged</option>
+</select></label>
+<label>Resident key
+<select id="rk">
+<option>required</option>
+<option selected>preferred</option>
+<option>discouraged</option>
+</select></label>
+<label>Attestation
+<select id="attestation">
+<option selected>none</option>
+<option>direct</option>
+</select></label>
+<label>Hint
+<select id="hint">
+<option value="" selected>(none)</option>
+<option>security-key</option>
+<option>client-device</option>
+<option>hybrid</option>
+</select></label>
+</fieldset>
+
+<p>
+<button id="register" type="button">1. Register</button>
+<button id="assert" type="button" disabled>2. Sign in</button>
+<button id="download" type="button" disabled>3. Download vector</button>
+</p>
+
+<h2>Result</h2>
+<p id="status" role="status">Not started.</p>
+<dl id="summary"></dl>
+<pre id="vector"></pre>
+
+<script src="spike.js"></script>
+</body>
+</html>

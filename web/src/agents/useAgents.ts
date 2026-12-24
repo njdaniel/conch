@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import * as api from '../api';
 import type { ChannelDocV1, ChannelMemberV1 } from '../schema/channel';
+import type { ChannelNoticeV1 } from '../schema/generated';
 import type { CreateInterventionRequestV1 } from '../schema/intervention';
 import type { MessageV2 } from '../schema/message';
 import type { ReadStateV1 } from '../schema/readstate';
@@ -291,6 +292,7 @@ export function useAgents({
   onReadState,
   onMessage,
   onMessageEdited,
+  onChannelNotice,
   onChannelsChanged,
   onPermissionsChanged,
   onDirectoryChanged,
@@ -317,6 +319,9 @@ export function useAgents({
   // A message edited (issue #845, conch.message_edited.v1): an update of one
   // the page may hold, never a new one.
   readonly onMessageEdited?: (message: MessageV2) => void;
+  // A notice the server wrote into this channel's timeline (issue #3189,
+  // conch.channel_notice.v1). One for another channel is not passed on.
+  readonly onChannelNotice?: (notice: ChannelNoticeV1) => void;
   // The person's channel list may have changed (issue #1027): the frame, and
   // each reconnect of the socket, which may have missed one.
   readonly onChannelsChanged?: () => void;
@@ -535,6 +540,10 @@ export function useAgents({
           case 'messageEdited':
             onMessageEdited?.(frame.message);
             break;
+          case 'channelNotice':
+            if (frame.notice.channel_id !== id) return;
+            onChannelNotice?.(frame.notice);
+            break;
           case 'channelsChanged':
             onChannelsChanged?.();
             break;
@@ -557,7 +566,7 @@ export function useAgents({
       if (retry !== null) realClock.clearTimeout(retry);
       feed.stop();
     };
-  }, [open, channelId, nameOf, viewer, sessionId, onUnauthorized, onChannel, onManages, onReadState, onMessage, onMessageEdited, onChannelsChanged, onPermissionsChanged, onDirectoryChanged, onBlocksChanged, replace, healthy]);
+  }, [open, channelId, nameOf, viewer, sessionId, onUnauthorized, onChannel, onManages, onReadState, onMessage, onMessageEdited, onChannelNotice, onChannelsChanged, onPermissionsChanged, onDirectoryChanged, onBlocksChanged, replace, healthy]);
 
   // The members line is read again each time the socket comes back.
   useEffect(() => {

@@ -1,284 +1,333 @@
 # Less sign-in friction for one person across their own servers
 
-- **Status:** Accepted design. Nick accepted every recommendation in §9 on 2026-12-16 (Q6: answer (a)). Revised 2026-12-16 to the security review's findings F3 and F5–F9. Items that change ADR-012 take effect when its amendment merges.
-- **Date:** 2026-12-15
-- **Author:** protocol designer (Claude), from Nick's report of 2026-12-15.
-- **ADR text:** the amendment "Step-up on kept sign-ins, and desktop sign-ins that survive a server switch" in [ADR-012](../adr/ADR-012-optional-operator-totp.md), in its own PR (#2987), which Nick merges.
-- **Builds on:** [ADR-009](../adr/ADR-009-guests-and-open-joining.md) item 6, [ADR-010](../adr/ADR-010-delegated-administration.md) and its AI-administrator amendment, [ADR-012](../adr/ADR-012-optional-operator-totp.md) and its desktop and phone amendments, [ADR-018](../adr/ADR-018-account-recovery.md), the [permissions v2 design](permissions-v2/03-design.md) §3.8 and §5, and the [desktop design](linux-desktop.md) §4.
+- **Status:** Accepted design, **revision 3, 2026-12-24.** Nick adopted the operator sign-in model of §0 on 2026-12-24 ("Adopt it (Recommended)", the decision comment on this PR, repeated on #2893 and #2894), and this revision rewrites the design to it and to that day's security review. Where it says **Accepted** below, Nick decided; where it says **Recommended**, the choice is an open question in the ADR draft. Nothing here takes effect in the code until the ADR-012 amendment merges.
+- **History:** revision 1 (2026-12-15) and Nick's answers to its Q1–Q12 (2026-12-16) were built in part (#3100: the sliding proof and the kept sign-in's member-link and audit-export proofs). On 2026-12-18 "Operators sign in like members" (#3121, built in #3137) removed every proof before administration on servers that are not `required`. Revision 3 brings the proofs back for a named list of sensitive actions, on every server, and keeps operators signed in.
+- **ADR text:** the draft `docs/adr/drafts/ADR-012-amendment-operator-step-up.md`, on branch `design/adr012-operator-stepup`, in its own PR, which Nick merges. Its open questions Q1–Q8 are listed in §10.
+- **Supersedes:** the kept-browser design of PR #2893 (`docs/design/browser-kept-sign-in.md`, never merged) and its ADR draft on PR #2894. §5 carries over the parts of #2893's mechanism that the adopted model keeps and says what is dropped (§5.8). Both PRs can be closed as superseded once this one merges.
+- **Builds on:** [ADR-009](../adr/ADR-009-guests-and-open-joining.md) item 6, [ADR-010](../adr/ADR-010-delegated-administration.md), [ADR-012](../adr/ADR-012-optional-operator-totp.md) and its amendments, [ADR-018](../adr/ADR-018-account-recovery.md), [ADR-025](../adr/ADR-025-passkeys.md) and the [passkeys design](passkeys.md), the [permissions v2 design](permissions-v2/03-design.md), and the [desktop design](linux-desktop.md) §4.
+
+## 0. The adopted model (Accepted, 2026-12-24)
+
+What Nick was asked, and adopted, for operators on his optional servers:
+
+> You're never signed out while you use a server (a sign-in lapses only after 30 days unused in a browser, 90 on desktop/Android). A code or passkey is asked only for sensitive admin actions: roles and permissions, approval decisions, member links, password, two-factor and passkey changes, admin-door writes, with one code covering 10 minutes (up to 30 while you keep working). Every new operator sign-in shows you a notice.
+
+As a rule set:
+
+1. **Step-up for sensitive actions, for human sessions, on every server** (§4.1). It is keyed on the caller's role and session, never on `CONCHD_OPERATOR_TOTP`.
+2. **The proof** is the password plus the second factor where enrolled, or a user-verifying passkey. It stands 10 minutes, slides to a 30-minute cap and is bound to one credential (§4.2).
+3. **Lapse only when unused:** 30 days in a browser, 90 days on desktop, Android and the CLI. There is no hard limit (§4.3).
+4. **A notice for every new operator sign-in** (§4.4).
+5. **The browser holds an operator's sign-in in a `__Host-` HttpOnly cookie,** exchanged for one-hour bearers in page memory (§5).
+6. **One desktop flow sets up the owner's everyday account on all their servers,** with the refusals of §6.4.
+7. **Q6 is now answer (b):** every operator member link, limited ones included, needs a proof from every human session. **Q11's owner notice is mandatory.**
+
+The interim (#3170, Nick's "Ship #3170 now"): until §5 lands, an operator with an authenticator stays signed in in the browser's `localStorage`, as a password-only operator already does. §5 replaces it.
 
 ## 1. The problem, in Nick's words
 
-> "This is too aggravating to sign in all this stuff… second authentication stuff… either I need to make a new account so it's easier, or like the certain functions need to be protected but allows me more less annoyance."
+> "This is too aggravating to sign in all this stuff… second authentication stuff… either I need to make a new account so it's easier, or like the certain functions need to be protected but allows me more less annoyance." (2026-12-15)
 
-What he hit, on 2026-12-15:
+> "No as an operator I don't want to be kicked off. The extra security should only be for certain admin actions." (2026-12-23, on #2893)
 
-1. **A code at every operator sign-in.** His operator account `nick` is enrolled, and `CONCHD_OPERATOR_TOTP` is `required`, so every sign-in asks for a code. On desktop an ordinary operator sign-in lasts only for its window: switching servers on the rail ends it ([`switchTo`](../../desktop/main/profiles/service.ts), refusal `operator-window-only`). The kept operator sign-in of ADR-012's desktop amendment (#2259; shipped in alpha.25, tagged 2026-12-03 but first published as alpha.27; #2856 added the Android client in alpha.32) avoids that, but only with protected OS storage.
-2. **Six servers, one everyday account.** He runs alpha, opctl, conch (progress), bunker, den and harbor, and wants a member account `loki` on each, in every channel except admin. Today that is, per server: a member link, a sign-up, and a desktop **Add a server**. A forgotten `loki` password means a recovery request and then a gated AI-admin approval.
-3. **One account per saved server.** The desktop binds each saved server entry to the first account that signs in to it, and refuses any other with `other-account` ([`bind`](../../desktop/main/profiles/store.ts)). A second account on the same server needs a second entry, which nothing in the UI suggests.
+> "I want the servers to be set to requiring 2nd auth as off by default. I'll create a new server that has it on for testing." (2026-12-23)
 
-## 2. What already exists
+He runs six servers (alpha, opctl, conch, bunker, den and harbor), signs in daily as the operator `nick`, and wants a member account `loki` on each, in every channel except admin.
 
-Most of goal A is built. Read this before the options, because the cheapest fix may be making what exists reach Nick.
+## 2. What exists (main, 2026-12-24)
 
-### 2.1 Sign-in classes today
+### 2.1 Sign-in classes
 
-| Class | Who | Factors at mint | Lifetime | Storage | Step-up? |
+| Class | Where it applies | Factors at mint | Lifetime | Storage | Proof |
 | --- | --- | --- | --- | --- | --- |
-| Ordinary operator session | operator, browser or desktop | password + code (password alone where `optional`) | 12 h hard, 1 h idle (`OperatorSessionAbsoluteSeconds`, `OperatorSessionIdleSeconds`) | tab (browser), window (desktop main memory) | Gets a 10-minute proof at mint ([`completeOperatorSessionTx`](../../internal/server/store/kept_sign_in.go)) |
-| Kept operator sign-in (desktop) | operator, opted in | password + enrolled code | 14 d idle, 30 d hard | OS vault (`v11` on Linux, DPAPI, Keychain) | Never gets or satisfies a proof by itself |
-| Kept operator sign-in (Android) | operator, opted in | password + enrolled code | 7 d idle, 14 d hard | hardware Keystore, biometric per open | As desktop |
-| Member sign-in | member | password | lasting | desktop vault by default where protected; browser per tab | Proof = password again |
-| Script credential / agent | agent or script | issued | per credential | wherever its holder keeps it | Outside the class; agents are bounded by manifests and approval gates instead |
+| Operator sign-in, member class | servers not `required` (#3121) | password, plus the factor if enrolled | the invite lifetime, 90 days by default, renewing on use (`issueSignInCredentialTx`) | browser `localStorage` ([`keepPlaceOf`](../../web/src/api.ts)); desktop vault | **none asked** (§2.2) |
+| Ordinary operator session | `required` | password + factor | 12 h hard, 1 h idle | tab (browser), window (desktop) | 10 minutes at mint |
+| Kept operator sign-in | `required`, desktop and Android, opted in | password + factor | 14 d idle / 30 d hard (desktop), 7 d / 14 d (Android) | OS vault, Keystore | needs one for the step-up list |
+| Member sign-in | every server | password | invite lifetime, renewing | browser `localStorage`, desktop vault | `reauthAlways` routes and decisions from a kept sign-in |
+| Script credential, agent | every server | issued | per credential | its holder's | outside the class: manifests and the approval gate |
 
-### 2.2 What needs a recent-auth proof today
+### 2.2 The security review's findings (2026-12-24)
 
-A proof is `POST /v1/reauth` with the password and, for an enrolled operator, a current code ([`handleReauth`](../../internal/server/password_recovery.go)). It stands for 10 minutes (`RecentAuthLifetimeSeconds`) on the one credential that made it. The browser asks with [`web/src/Reauth.tsx`](../../web/src/Reauth.tsx) and repeats the refused request once.
+- **The design was stale against #3121.** On a server that is not `required`:
+  - [`recentAuthGate`](../../internal/server/operator_auth.go) returns before any rule when `operatorsAsMembers` is true (line 587), so no route of `recentAuthRoutes` asks anyone;
+  - `requireKeptRecentAuthTx` ([`passwords.go`](../../internal/server/store/passwords.go), lines 1473–1491) returns nil for a credential that isn't kept, and for a kept one where operators sign in as members, so **no approval decision asks for a proof**.
+- **Operator browser bearers live in `localStorage`** (`keepPlaceOf`, [`web/src/api.ts`](../../web/src/api.ts) line 885): any script on the origin can copy them for the sign-in's life.
+- **No new-sign-in notice off the kept path.** Only `insertKeptOperatorSignInTx` ([`kept_sign_in.go`](../../internal/server/store/kept_sign_in.go), line 81) writes one.
+- **Two exemptions written for 12-hour sessions reach long-lived ones.** `reauthNonOwners` (the owner's audit export) and `reauthOperatorsUnlessLimited` (#2830's limited links) both test `!cred.Kept`, and a member-class operator credential is not kept.
 
-The route-level class is [`recentAuthRoutes`](../../internal/server/routes.go), enforced by [`recentAuthGate`](../../internal/server/operator_auth.go) for browser sessions (kept or not). Script credentials and agents pass, per the S15 boundary. Grouped:
+### 2.3 What already works and is kept
 
-| Group | Routes (rule) |
-| --- | --- |
-| Making and ending people | `POST /v0/principals`, `PUT /v1/principals/{id}/role`, disable, enable, hide (one and bulk), `PUT /v1/principals/{id}/manifest` (always) |
-| Credentials | mint for a principal, rotate, renew, revoke one, revoke-all on someone else (`reauthOnOthers`), revoke everything someone issued (always) |
-| Links and permits | `POST /v1/principals/{id}/sign-in-links` (sign-in, reset, enrolment), issue from a recovery request, conversion permit (always); `POST /v2/invites` for operators **unless limited** (≤10 uses, ≤30 days, no landing channels); claiming a link request (operators) |
-| Rights and membership | add a channel member and change member rights (operators); net members, invite, voice and DM permissions (always) |
-| Server policy | invite, DM, translation and join settings; recovery instructions; `PUT /v1/permissions` and `/setup` (always) |
-| Hooks and guests | `POST /v1/hooks`; ending guest visits (always) |
-| Audit | `GET /v1/audit` for a holder of `read_audit_log` who is **not an owner** |
-
-Checked in the handler or the store instead of the gate:
-
-- `POST /v1/sign-in-links/mine` (a member's own device link) and `POST /v1/password/recovery/codes` (generating recovery codes): a proof on the caller's own session.
-- **Every approval decision made from a kept sign-in** (ADR-012 phone amendment, decision B; [`requireKeptRecentAuthTx`](../../internal/server/store/approvals.go)).
-- Dismissing an account notice from a kept sign-in.
-- `PUT /v1/password/mine` asks for the current password (and code) inline rather than a proof.
-
-**What a proof does not cover today** (the phone amendment's residual row): reading and posting, the member list, reports, channel and net administration other than membership, ending one's own other sign-ins, an owner's audit export, and **limited member links**. Accounts made through a limited link outlive the revocation of the sign-in that made it.
-
-### 2.3 So why does Nick still type a code at every sign-in?
-
-On desktop, a kept sign-in on each of the six servers would mean one code per server per 30 days, plus codes for sensitive actions. That Nick is still asked at every sign-in means at least one of these holds on some servers. Phase 0 (§8) checks each, server by server:
-
-- the server runs a release before alpha.27 (the first published release with the kept operator sign-in, which alpha.25 introduced but never published), so it offers none;
-- the instance's env file sets `CONCHD_OPERATOR_KEEP_SIGNIN=off`;
-- desktop storage is not protected at sign-in (no unlocked keyring, so the ciphertext comes back `v10`), so the box is disabled;
-- the box was left unticked (it is off by default for operators);
-- he signs in from the browser, where an operator session is always per tab.
+- **The slide** (#3100): `credentials.recent_auth_since`, one guarded forward-only update, a slide only on a 2xx write or a committed store check, every clearing path ending both columns in one statement.
+- **The in-request checks of #3121 item 3:** changing the password, and enrolling and removing two-factor, carry the password (and the factor where enrolled) in the request.
+- **Sign-in links, device links and resets exclude operators** (#3121 item 1).
+- **The recorded sign-in client** on operator credentials (the step-up amendment's item 1).
 
 ## 3. Constraints
 
-- **ADR-002:** no external process. Nothing here adds a service, a mail requirement or a dependency. WebAuthn (§4.2, A5) would need a dependency and is deferred to Nick's sign-off.
-- **ADR-001 parity:** every capability is a REST route first. The cross-server helper in §6 is a client composing existing public routes, so the CLI and MCP can do the same.
-- **Approval gates stay.** Nothing here ungates an admin-door action, relaxes the decider rule, or lets a kept sign-in decide without a proof.
-- **Agents are first-class.** Nothing narrows what an agent may do. Step-up is a property of human browser sessions, because agents never sign in with a password; their equivalent is the manifest and the approval gate, unchanged.
-- **One server, one trust domain.** Servers never trust each other. Anything "across servers" is one client talking to each server separately, with that server's own credential.
+- **ADR-002:** no external process. Nothing here adds a service, mail or a dependency. Passkeys use ADR-025's in-repo verifier.
+- **ADR-001 parity:** every capability is a REST route first. The cookie exchange is a REST route; the cross-server setup of §6 is a client composing public routes, so the CLI and MCP can do the same.
+- **Approval gates stay.** Nothing here ungates an admin-door action or relaxes the decider rules.
+- **Agents are first-class.** Step-up is a property of human sessions, because agents never sign in with a password; their equivalent is the manifest and the approval gate a proven human decides, unchanged.
+- **One server, one trust domain.** Anything "across servers" is one client talking to each server with that server's own credential.
 
-## 4. Goal A: step-up instead of a code at every sign-in
+## 4. Step-up, lapse and notice (Accepted)
 
-### 4.1 Options
+### 4.1 The step-up list
 
-| | Option | Friction | Security |
-| --- | --- | --- | --- |
-| A1 | **Use what exists.** Kept operator sign-in on every server (desktop), Phase 0 fixes. | One code per server per 30 days, plus step-up. | Unchanged from ADR-012's accepted analysis. |
-| A2 | **A1 plus a defined, slightly wider step-up list for kept sign-ins** (§4.3), and a proof that slides while in use. | As A1; a burst of admin work asks once, not every 10 minutes. | Closes the "accounts outlive revocation" residual; a slide widens a stolen proof's window to at most 30 minutes. |
-| A3 | **Remembered device for sign-in.** After a password + code sign-in, the server mints a device token; later sign-ins on that device need the password alone. The code is asked only for step-up. | Removes codes at sign-in in the browser too. | A new long-lived secret in browser storage, which has no OS protection (the reason the phone browser was excluded). Equivalent to password-only sign-in for anyone who copies the browser profile and knows or phishes the password. Amends ADR-009 item 6 for every operator. |
-| A4 | **Code-only step-up on a kept sign-in** (no password). | One field instead of two at each step-up. | A thief with the unlocked laptop and the YubiKey beside it (often on the same keyring, or plugged in) gets full control. The password is the only factor not in the bag. |
-| A5 | **Security-key (WebAuthn) step-up and sign-in.** A YubiKey touch instead of a typed code. | Least friction of all. | Strong, phishing-resistant. Needs a CBOR/COSE verifier: a new Go dependency (Nick's sign-off, `deps-allowlist.txt`) or a hand-written verifier on a security-critical path. Electron supports USB security keys on Linux. |
-| A6 | `CONCHD_OPERATOR_TOTP=optional` on Nick's servers | No codes at sign-in. | Already rejected by Nick for the phone (2026-12-13): it weakens every operator sign-in on the server. Listed for completeness. |
+For **human sessions** (`RequestCredential.Session`: a credential made by signing in) **on every server**, a standing proof is needed for:
 
-### 4.2 Recommendation
-
-**A2, after Phase 0. A5 as a later, separately signed-off phase. Not A3, A4 or A6.**
-
-- A1 removes the code from everyday sign-in on desktop already. Most of Nick's pain is that it doesn't reach him on every server yet.
-- A2's additions are small and aimed at the threat that matters, a stolen unlocked laptop (§4.4).
-- A5 is the real cure for "second authentication stuff": a touch instead of six digits. It is the only option that lowers friction *and* raises assurance. It costs a dependency decision, so it is a question (§9 Q7), not a plan.
-- A3 trades a factor for convenience on the least protected surface. A4 removes the factor a thief is least likely to have.
-
-### 4.3 The step-up list (proposed, normative in the ADR draft)
-
-The class stays **a rule, not a list** (routes.go): every operator route that creates a principal, credential, link, permit or hook; grants a right or access; removes or ends a person; or changes server policy. Brakes and reductions never prompt: pausing invites, revoking a hook, closing a link, ending one's own sign-ins. §2.2 is today's application of the rule. The proposal changes it in three places:
-
-1. **Limited member links need a proof on a kept sign-in and on an app's ordinary operator session.** `reauthOperatorsUnlessLimited` keeps deferring the proof only for an ordinary operator session made by the browser, which lives in one tab and has shown both factors within 12 hours. On a kept sign-in, and on an ordinary operator session made by the desktop or Android app, any operator member link needs a proof. Reason: a limited link is the one way a stolen kept sign-in makes accounts that survive its revocation (phone amendment, residual row 3). App sessions are included because goal B (§5) lets an ordinary desktop session be resumed without a code, so an unattended unlocked computer would otherwise have the same hole (security review F5). The stricter alternative, every operator session including the browser's, revisits #2830 and is Q6.
-2. **An owner's audit export needs a proof on a kept sign-in.** `reauthNonOwners` keeps its owner exemption for ordinary sessions only. Reason: the export names every member and every private channel. That is the largest single read a thief could take away.
-3. **The proof slides while it is used, up to a cap.** Every successful request that a standing proof admits extends it to now + 10 minutes, but never past **30 minutes after the code was typed**. A burst of admin work, or deciding a queue of approvals on a kept sign-in (decision B), then needs one code, not one every 10 minutes. This needs the proof's start time on the credential row: one migration, `credentials.recent_auth_since`. The ADR draft (item 3) makes the mechanics normative: one guarded, forward-only `UPDATE` that never re-creates a cleared proof; a slide only on a 2xx answer or a committed transaction, never from reads or polling; store checks (approval decisions, device links, notice dismissal) slide in the transaction that checks; every clearing path NULLs both columns in one statement, so a clear racing a slide always wins; and each decision from a kept sign-in records its proof's start time in the audit.
-
-Two candidates were considered and left out:
-
-- **Ending one's own other sign-ins** (`DELETE /v1/credentials/mine/{id}`, self revoke-all) stays out. It is the owner's own lost-device response, and a thief who uses it only signs Nick out, which a password and code undo.
-- **Changing a channel's visibility to public** stays out of this amendment. It exposes a private channel's history to members, but it is administration, not identity. It belongs with the moderation and permissions work (§10 follow-up).
-
-New routes from goal C (§6.4) join the class under the existing rule; nothing special is needed.
-
-### 4.4 Security analysis: what step-up bounds and what it doesn't
-
-**Threat 1: a stolen laptop, unlocked or with the login password known.** The keyring is open, so the vault releases the kept bearer.
-
-| The thief can (bounded by expiry or revocation) | The thief cannot, without the password **and** a current code |
-| --- | --- |
-| read every channel and DM `nick` can, post and call as him | create, disable, hide or re-role anyone; change permissions or manifests |
-| see the member list, reports, and run channel moderation | mint, rotate or renew credentials; make sign-in, reset or enrolment links |
-| sign Nick out of his other sessions | decide **any** approval (decision B), so no gated admin-door action runs |
-| make limited member links — **today; not after §4.3 item 1** | change server settings, joining, invites, DMs, translation |
-| export the audit trail — **today; not after §4.3 item 2** | add people to channels or grant `can_decide` / `manages` |
-
-How it ends: 14 days idle or 30 days hard; **Your sign-ins** from another session; another owner; `CONCHD_OPERATOR_KEEP_SIGNIN=off` on the host; `conchd operator recover` (ADR-012 phone amendment item 10). Full-disk encryption and a screen lock are what keep a powered-off or locked laptop from becoming this case. They are outside Conch, and the Phase 0 runbook says so.
-
-**Threat 2: a stolen bearer token** (malware, a log leak, a copied vault on a compromised account). The bearer works from anywhere, as above. A proof is bound to the credential that made it, so a proof standing at the moment of theft is inherited. That is the cost of §4.3 item 3: up to 30 minutes instead of 10. Malware that can read the vault can usually also capture the password at the next step-up. Step-up bounds an *opportunistic* thief, not one who controls the device.
-
-**Threat 3: phishing the code.** Unchanged. TOTP is phishable; only A5 fixes that.
-
-**What step-up never bounds:** anything an agent does. Agents act through their manifest and, for administration, through the approval-gated door. That is their step-up, decided by a human who must prove themselves to decide.
-
-## 5. Goal B: a window-only operator sign-in is no longer lost on a rail switch
-
-### 5.1 Options
-
-| | Option | Notes |
+| # | Actions | Where it is enforced |
 | --- | --- | --- |
-| B1 | **Suspend and resume.** On a switch away, main keeps the window-only operator bearer in memory, as it already keeps an unkept member's (`#held`). On return it checks `GET /v1/whoami`. Confirmed: the window resumes with no prompt. 401 (idle-expired, revoked): the sign-in form. At quit, main revokes every held operator bearer, best effort and bounded. | The server's 12 h and 1 h idle limits are unchanged. While suspended, nothing uses the bearer, so the 1-hour idle limit ends a sign-in left alone. |
-| B2 | Ask at switch time, "Keep this sign-in while you're away?" | One more dialog; friction is what we are removing. |
-| B3 | Upgrade the window-only sign-in to a kept one on the switch | Not possible: keeping needs the opt-in **at mint**, with a code, and protected storage. |
-| B4 | Leave as is | The refusal `operator-window-only` and its confirm dialog stay. |
+| 1 | Every route of [`recentAuthRoutes`](../../internal/server/routes.go) (lines 607–682), each under its rule | `recentAuthGate`, with the `operatorsAsMembers` early return removed |
+| 1a | The owner's audit export, `GET /v1/audit` and `GET /v1/audit/permissions`, on a **long-lived** sign-in (kept, or renewable) | `reauthNonOwners` tests "short-lived" (a `required` server's 12-hour session) instead of `!cred.Kept` |
+| 2 | `POST /v1/approvals/{id}/decisions` | `checkDeciderAuthorityTx`, through a `requireRecentAuthTx` that replaces `requireKeptRecentAuthTx` for every human session. **Approval-path.** |
+| 3 | Operator member links, **limited ones included**, and claiming a link request | `POST /v2/invites` becomes `reauthOperators`; `reauthOperatorsUnlessLimited` and `proofDeferringRoutes` go; `POST /v2/invites/requests/{id}/claim` stays `reauthOperators` |
+| 4 | Password change; TOTP enrol, confirm and remove; recovery codes; recovery email; device links | the handlers and store checks that read the proof today, with their `operatorsAsMembersTx` short-circuits removed |
+| 5 | Passkey register and remove | ADR-025's routes (PK slices), under the same check |
+| 6 | Admin-door writes: `POST /v1/admin/actions` and `POST /v1/admin/actions/{approval_id}/run` from a human session | the door dispatches through the guarded mux, so the dispatched route's rule applies; **pinned by a test** over every catalog action whose REST route is in the class |
 
-### 5.2 Recommendation: B1
+**Brakes are exempt:** revoking a hook, closing a link (member link or device link), pausing invites, ending one's own sign-ins (one, the current one, or one's own sign-out everywhere).
 
-The bearer already sits in main's memory for as long as the window is shown. B1 only keeps it there while another server is shown, for at most the server's own idle limit. An attacker who can read main's memory can read it in either case. The real change is that the scope of an ordinary desktop operator sign-in becomes **the app run**, not **the window**. ADR-012 (desktop amendment item 2) and ADR-009 item 6 call it "tab or window scope", so this needs the ADR text in the draft (item 4 there). The browser is unchanged: a tab is still the scope.
+**Requests that carry their own proof.** Row 4's password change and two-factor enrol and remove already carry the password (and the factor where enrolled) in the request (#3121 item 3). Such a request is its own proof: it needs no standing one and writes one, as `POST /v1/reauth` would, so the person types once. Recovery codes, recovery email and device links take a standing proof, as today.
 
-Details:
+**The rule stays a rule.** A human session needs a proof for any route that creates a principal, credential, link, permit, passkey or hook; grants a right or access; removes or ends someone else; changes server policy; changes the account's own factors or recovery; or decides an approval. `TestRecentAuthClass` holds every authenticated write either way, with its reason, under both `optional` and `required`.
 
-- Held operator bearers are never written to disk, never sealed, and never handed to the page. The page sees only "signed in" for the profile, as today.
-- While suspended, main sends nothing with the bearer except the resume `GET /v1/whoami` and the revocation.
-- Main holds a suspended operator bearer for at most one hour from the switch away (the server's idle limit), then drops and revokes it.
-- **A crash or kill** leaves suspended sign-ins unrevoked. Each stays valid at the server until its idle limit (12 hours hard), listed in **Your sign-ins**. Nothing reached disk, so a restart has nothing to use.
-- A held operator sign-in counts toward the rail's "signed in" marker but is never labelled "kept".
-- A switch no longer asks for confirmation. `ProfileSwitchRefusal` `operator-window-only` is retired in the desktop bridge, which is not `pkg/schema`. The refusal is also raised when opening an invite link while a window-only operator sign-in is in force ([`desktop/main/invites.ts`](../../desktop/main/invites.ts), around lines 386–423); that path suspends the same way.
-- **Sign out** on the profile, **Remove server**, quit and an update restart each revoke the held bearer, as a switch does today.
-- A proof is bound to the credential, so one standing when Nick switched away still stands when he returns, until its own expiry.
-- With A1 working everywhere this path is rare. It remains the fallback for a server without keeping, a locked keyring, or an operator without TOTP where password-only is allowed.
+**What is not on the list,** and so needs no proof: reading, posting, calls, the member list, reports, channel and net moderation other than membership, renaming a channel, and changing a channel's visibility. #2893's wider `reauthKept` list (archiving, visibility, renaming others, preview-as-member) is not adopted; visibility stays a permissions follow-up (§11).
 
-## 6. Goal C: one account onto many of one owner's servers
+### 4.2 The proof
+
+- **Factors:** the password and, where the person is enrolled, a current TOTP code or a passkey; or a user-verifying passkey alone (ADR-025 decision 1). A person with no second factor proves with the password alone.
+- **Lifetime:** 10 minutes, sliding on each admitted 2xx write or committed store check, capped at 30 minutes after it was made (#3100's mechanism, unchanged).
+- **Binding:** one credential. In the browser that is the parent of the access tokens (§5.2), not each token (Q4).
+- **At sign-in:** a sign-in that proved the proof's factors at that moment comes with a 10-minute proof (Q2). A resume, a renewal, a restore or a desktop resume never makes, carries or extends one.
+- **Audit:** each decision records the proof's start time, factor and passkey row id.
+
+### 4.3 Lapse
+
+On a server that is not `required`, an operator sign-in lapses only after going unused for **30 days in a browser** or **90 days on desktop, Android and the CLI**. Each use moves the window forward (the existing renewal: `expires_at = now + renew_ms`); nothing sets a hard limit (Q6). The window comes from the client the sign-in request declared, recorded on the credential at mint. Members keep their invite's lifetime. `required` keeps its classes (Q3).
+
+### 4.4 The new-sign-in notice
+
+Every credential minted for an operator by signing in, on every path and client, writes an account notice in its minting transaction, naming the client and device, never the token or the address. It replaces `operator_sign_in_kept` with one additive kind. Dismissing it from a long-lived sign-in needs a proof, as the kept notice's does today.
+
+### 4.5 Security analysis
+
+**A stolen unlocked device, or a copied bearer, with no proof standing.** It can read, post, call and moderate as the person until revoked or 30/90 days unused. It cannot, without the password and factor: make or re-role anyone, change permissions or manifests, make links or credentials, change server settings, change the account's password, factors or recovery, decide any approval, or run an admin-door write.
+
+**A bearer stolen while a proof stands.** Up to 30 minutes of continued use, bound to that credential, ended by every clearing path.
+
+**Phishing.** A TOTP code can be phished; a passkey cannot. ADR-025 makes the passkey a touch.
+
+**The lapse window.** 30 or 90 days unused is far longer than the 12 hours of `required`. Nick accepted it for staying signed in; the proof is what guards the sensitive actions, and `required` is the way back, server by server.
+
+**Agents.** Unchanged.
+
+## 5. The browser: the cookie class (Accepted; folded from #2893)
+
+### 5.1 What it is
+
+An operator's browser sign-in, on a server that is not `required`, is one row in `credentials` (`kept_client = 'browser'`) whose own token is **never** accepted as a bearer. The browser holds its secret in a cookie that script cannot read, and exchanges it for short bearers held in page memory.
+
+```
+Set-Cookie: __Host-conch-keep-<instance>=conch_keep_<family>.<secret>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000
+```
+
+- `__Host-` forces `Secure`, `Path=/` and no `Domain`: host-only.
+- `<instance>`: 8 hex characters of a random per-store id, so two honest instances on one host name don't overwrite each other.
+- `<family>`: a random 16-byte handle, fixed for the sign-in's life, naming the row.
+- `<secret>`: 32 random bytes, rotated on every resume, stored only as a hash.
+- **`Max-Age` is 30 days and moves forward on each rotation,** so the cookie and the server's lapse (§4.3) end together.
+
+**Minting** needs the proof's factors (§4.2): the password, plus the factor where enrolled, or a UV passkey. There is no Keep me signed in box (#3121 item 1); the notice (§4.4) and Your sign-ins show every sign-in.
+
+### 5.2 The exchange
+
+**Exactly three routes touch the cookie:** the success branch of the sign-in step that completes the factors (`POST /v1/login` for an operator who is not enrolled; `POST /v1/login/totp` or ADR-025's passkey step for one who is) sets it; `POST /v1/sign-ins/resume` reads, rotates and clears it. Every other route reads only `Authorization`; a route-table test sends the cookie alone to each and expects 401.
+
+`POST /v1/sign-ins/resume`:
+
+1. Its own rate limiter (per address 60/min burst 20; per family 10/min burst 5), before the store.
+2. The CSRF checks of §5.4; a failure is `403 resume_refused` and leaves the cookie alone.
+3. An absent or malformed cookie, or an unknown family: `401` with no `Set-Cookie`.
+4. In one IMMEDIATE transaction: apply §5.3's rule; check the row as a bearer would be checked (not revoked, principal enabled, generation current, inside the lapse, §5.5's Host rule); issue a successor secret; mint an **access token**; move the lapse.
+5. Answer `200` with `ResumeResponseV1 {principal, credential, token, token_expires_at}`, `Cache-Control: no-store`, and the successor in `Set-Cookie` with the new `Max-Age`.
+
+**Access tokens** are ordinary `conch_…` bearers, **one hour, non-renewable,** at most 8 live per sign-in (the oldest unbound one is evicted first). Each resolves to its parent credential with all of the parent's checks plus its own expiry, so the recent-auth gate, decisions, push registrations and Your sign-ins see one stable credential id. The page keeps the token in a `'memory'` place only, never in `localStorage`, `sessionStorage`, IndexedDB, the Cache API or a URL. Tabs share one token over a `BroadcastChannel` and take turns resuming under `navigator.locks`; the page resumes about five minutes before expiry and on a 401.
+
+### 5.3 Rotation and replay detection
+
+Per family the server keeps hashes of `current` (the last secret presented and accepted), up to 4 `successors` (issued, not yet presented) and `recently_retired` (the last 60 seconds).
+
+| Secret presented | Result |
+| --- | --- |
+| an outstanding successor | accept; it becomes `current`; the rest are retired |
+| `current` | accept as a retry (a lost response, a racing tab); a new successor is issued |
+| one in `recently_retired` | `409 resume_retry`, no token, no revocation; the page retries with backoff and never falls to the sign-in form on a 409 |
+| any other secret under a live family | **replay:** revoke the sign-in and its access tokens in the same transaction, audit `kept_sign_in_replay`, post the account notice, answer 401 and clear the cookie |
+| a family that has ended | 401 and clear the cookie |
+
+A copied cookie forks: whichever side presents a successor the other lacks wins, and the other's next resume is a replay. With the owner active that is within about an hour. A new sign-in on the same browser revokes the same principal's earlier family in its minting transaction.
+
+Accepted false revocations: a request delayed more than 60 seconds, and a cookie jar restored from before the last accepted rotation. Each ends the sign-in with a notice; neither leaks anything.
+
+### 5.4 CSRF checks
+
+On each of the three routes, all required, failing closed:
+
+1. `POST` with a JSON body;
+2. `Sec-Fetch-Site: same-origin` (absent, `same-site` and `cross-site` are refused);
+3. `Origin` exactly `https://<Host>`, or `http://<Host>` only for a loopback host; never from `--allowed-origins`, never from `secureTransport`;
+4. the custom header `Conch-Keep: 1`, which forces a CORS preflight that conchd never answers;
+5. `SameSite=Strict` on the cookie.
+
+A failed check at a mint gives no cookie: the sign-in answers as an ordinary tab session, which also blocks login CSRF. A login step that declares `desktop` or `android` but carries Fetch Metadata and conchd's own `Origin` came from a page, and gets the browser rules, never a bearer in JSON. WebSockets stay ticket- or bearer-authenticated; the cookie is never read on an upgrade.
+
+### 5.5 One host name, one conchd
+
+Cookies ignore ports. Keeping is refused, at mint and every resume, when `Host` carries a port other than 443 (loopback excepted) or the configured LiveKit host equals the request's host. `docs/deploy.md` states the requirement: the host name serves nothing but this conchd. The project's deploy tooling never makes another layout.
+
+### 5.6 Long-lived connections and voice
+
+- **One liveness check,** `store.CredentialLive(ctx, CredentialRef{ID, AccessTokenID})`, at every site that re-checks a credential today (tickets, the WebSocket hubs, the person stream, voice, voice occupancy, translation jobs, `mcpStillAuthenticated`, DM-call endpoints). Tickets name both ids.
+- **A hard close at the access token's expiry** for every connection opened with it; the page re-tickets before then ("make before break").
+- **Voice and DM calls are bound to the access token** and move to the next one through `POST /v1/voice/rebind`, which carries the old token in its body and moves only the holder bound to it. Expiry without a rebind is a leave for that holder, never a room rotation. Push registrations stay bound to the parent.
+
+### 5.7 Revocation and compatibility
+
+- Every existing revocation path ends the row, its family and its access tokens in one transaction: revoke from Your sign-ins, sign out everywhere, an owner's revoke, disable, a password change or reset, a recovery code, `conchd operator recover`, a switch to `required`, a replay. Sign-out in this browser (`DELETE /v1/credentials/current` with an access token) revokes the parent; the page then sends one resume, which answers 401 and clears the cookie.
+- **Old clients** never send the cookie. **An old server** ignores the browser declaration and answers a member-class credential; the new page keeps it as it does today.
+- **The desktop app** runs the same bundle on the desktop platform and never asks for a cookie. **The installed PWA** shares Chrome's cookie jar. The service worker holds no credential.
+- **The upgrade** (Q8): the page drops and revokes its stored operator bearer after its first cookie sign-in; one release later the server stops renewing browser-declared operator sign-ins that are not of the cookie class.
+- **Members** stay in `localStorage` until the follow-up (Q7).
+
+### 5.8 What #2893 proposed that is dropped
+
+| #2893 | Now |
+| --- | --- |
+| Opt-in box, operators with TOTP only | No box; every operator on a server that is not `required`, with the factors they have |
+| 7 days idle, 14 days hard | 30 days unused, no hard limit; `Max-Age` moves with each rotation |
+| The desktop-to-phone hand-off (option a2) | Not built; the phone signs in with the password and code or a passkey and stays signed in |
+| `reauthKept`, a wider list for kept browser sign-ins | Replaced by §4.1, the same for every human session |
+| Option (b), a password-only member-strength session on the operator account | Not built |
+| Non-extractable key binding (option D), DBSC | Follow-up hardening (§11) |
+
+## 6. One account onto many of one owner's servers (Accepted, with the review's rules)
 
 ### 6.1 What it costs today, per server
 
-1. As owner, make a member link (with landing channels, at most 32, to skip channel adds).
-2. Open it in the desktop with **Add a server**, choose the name `loki` and a password, and sign up.
-3. Add `loki` to each private channel beyond the 32 landing channels, one at a time.
-4. On a server already saved for `nick`, the sign-up is refused `other-account`, so first add a second entry for the same address.
+A member link, a sign-up in the desktop's **Add a server**, channel adds beyond the link's landing channels, and a second saved entry when the address is already saved for `nick` (`other-account`). Six times, with the same password typed six times.
 
-That is six times, and the same password typed six times.
+### 6.2 The answer: C3, built on C2
 
-### 6.2 Options
+**C2:** the owner, signed in, creates the member, adds it to channels and issues a one-use reset link that sets its first password (a `reset` link already sets a first password on a member with none: `signInLinkTargetTx` and `setPasswordTx` in [`sign_in_links.go`](../../internal/server/store/sign_in_links.go) and [`passwords.go`](../../internal/server/store/passwords.go)). **C3:** the desktop runs C2 on each chosen server, from one form, under the owner's proof on that server (every step is in §4.1), redeems the link in main and saves the result as a second account on that server. The link never leaves desktop main and is never shown or logged.
 
-| | Option | Server change | Notes |
-| --- | --- | --- | --- |
-| C1 | **Personal account link.** A member link that names its account. The owner sets `name: "loki"` and the channels. The redeemer sets only a password, and the name is reserved until the link closes. | Additive `name` field on `CreateInviteRequestV2`, a reserved-name rule in the store, and a migration. Amends ADR-013 decision 5's link model. | Still one link and one redeem per server. Name reservation is new store logic with its own enumeration and squatting questions. |
-| C2 | **Owner provisioning from an existing session.** The owner, already signed in (kept) on the server, creates the member, adds it to channels, and issues a one-use link that sets its first password. | **None.** A `reset` link already sets a first password on a member with none (§6.5). Optional: a bulk membership route. | Every step is a route already in the step-up class, so one proof covers it. |
-| C3 | **C2, run by the desktop across all the owner's servers.** One form: account name, a password typed once, a choice of servers, and "every channel except …". For each chosen server where the owner holds a kept sign-in, desktop main runs C2, redeems the link with the password, and saves the result as a second account on that server (§6.3). | As C2. | One form, one code per server (the proof for that server's batch), done. |
-| C4 | **The AI admin provisions** (`create_member` and `add_channel_member` are direct door actions today). | A door action, `issue_first_password_link`, approval-gated and decided only by a holder of `act_as_members`. The server refuses it for any principal that has a password or a live credential, so it can never become a takeover of an existing account. The link goes only to the **human decider**, never to the agent that requested it. | Each server still needs an approval decision, and on a kept sign-in each decision needs a proof. Not less work for Nick than C3. Worth having for a person who uses only MCP. |
-| C5 | Cross-server accounts (federation, a shared identity) | A trust relationship between servers | Breaks the one-server trust domain (§3). Rejected. |
+### 6.3 Two accounts on one server
 
-### 6.3 The desktop's one-account-per-entry rule
+Keep the store's one-principal-per-entry rule ([`store.ts`](../../desktop/main/profiles/store.ts)). Around it: on `other-account`, offer **Save as another account on this server**; group the rail by origin with an account switcher; let **Add a server** accept a saved address and ask "Another account on *server*?".
 
-Keep the store's rule. It is what makes a saved sign-in unambiguous: one origin, one principal id. Two entries for the same origin with different principals are already allowed ([`store.ts`](../../desktop/main/profiles/store.ts)). Change the UI around it:
+### 6.4 The rules (security review, 2026-12-24)
 
-- **On `other-account`**, the sign-in form offers **Save as another account on this server**. That makes a new entry for the same origin and binds it to the account that just signed in, instead of signing it out.
-- **The rail groups entries by origin.** One server icon with an account switcher (`nick` / `loki`), each account with its own vault entry, keep state and window. Switching accounts is a profile switch, so goal B's suspend applies to it too.
-- **Add a server** accepts an address that is already saved and asks "Another account on *server*?" rather than refusing.
+- **Refuse when the name exists** on a server, unless that principal id is already bound to a saved profile for that server on this desktop. C3 never adopts or resets an account it did not make or does not already sign in as.
+- **A generated password per server** by default, strong and random, never stored or shown; the result is kept only as the vault sign-in. **A shared password** is an option behind a warning that says what it trades: one of the servers has open public sign-up, and whoever controls any one server's process could capture it at a sign-in and replay it to the others.
+- **A result per server:** made, refused (and why), or failed (at which step). The form ends with the list; a rerun skips servers already done.
+- **Members disabled when no password was set:** if a later step fails after the member was created, main disables that member in the same run and records it, so no passwordless account is left enabled.
+- **Plain `http` refused** except on loopback.
+- **The owner notice is mandatory (Q11):** a reset or first-password link issued for an account notifies the server's owners (Q5's recommendation: every owner other than the issuer, besides the target's own notice).
+- **Recovery for the owner's own secondary account:** **Reset password** on the account row, offered only on a profile bound to that principal id on that origin, runs the same reset link from the owner's sign-in under a proof. The server checks only what it checks for any operator-issued reset link.
+- **Recovery codes:** provisioning offers to generate them for the new account and save them where the owner chooses.
 
-### 6.4 Recommendation: C3, built on C2; C4 later; not C1 or C5
+### 6.5 Residual
 
-- C3 turns six links, six sign-ups and many channel adds into one form, with no server trust and, ideally, no server change.
-- **By default, a generated password per server.** For each server, main generates a strong random password, redeems the link with it, and keeps only the resulting sign-in in the vault; the password itself is never stored or shown. A lost sign-in is recovered with **Reset password** below or with recovery codes. Reason: one of the six servers (conch, the progress server) has open public sign-up, and a shared password would let whoever controls any one server's process capture it at a sign-in and replay it to the others.
-- **Option: one password typed once and sent to each server.** Each server stores only its own Argon2id hash. Offered as **Use the same password on every server** for someone who wants to sign in by hand on a new device; the form says what it trades.
-- **"Every channel except admin"** is resolved per server at provisioning time: the form lists each server's channels with the ones whose name matches the exclusions unticked. It does not follow channels created later. Following new channels is a membership policy, not a sign-in problem, and is left out (§10).
-- **Recovery for the owner's own secondary account:** the same desktop action, **Reset password** on the account row, run from the owner's kept operator sign-in: issue a reset link for `loki` (`act_as_members`, a proof) and redeem it in place. No recovery request and no AI-admin approval. This is a **client convenience** only: the server checks exactly what it checks for any operator-issued reset link, and nothing about whom the target belongs to. The button appears only on a saved profile bound to that principal id on that origin, so the desktop offers it only for an account this computer already signs in as. The account notice and audit still record it. Provisioning also offers to generate `loki`'s recovery codes (ADR-018 B-2) and save them where the owner chooses.
+Every holder of `act_as_members` can reset `loki` and read its channels. The mandatory owner notice makes that visible; keeping `act_as_members` to Nick on his servers keeps it rare.
 
-Bulk membership: C3 can loop over `POST /v1/channels/{channel}/members`, one request per channel, inside one proof. A bulk route, `POST /v1/principals/{id}/channel-memberships` with up to `MaxInviteChannels` names, atomic, in the step-up class, with `can_decide` and `manages` forced off, is a Phase 3 option (§9 Q8), not a prerequisite.
+## 7. Desktop app-run scope (unchanged; `required` servers only)
 
-### 6.5 Security analysis for C
+The step-up amendment's item 4 (an ordinary desktop operator sign-in lasts the app run, suspended in main's memory for at most one hour on a server switch) is unchanged. Outside `required` an operator's desktop sign-in is long-lived already (§4.3), so this matters only on a `required` server, such as Nick's test server. It is not yet built and drops in priority (slice S12).
 
-- **Every step stays behind the owner's step-up and the existing permissions:** `manage_members` to create, `manage_channels` to add, `act_as_members` to issue the link. Nothing new is ungated. C3 is a client composing public routes; it holds no power the owner's session doesn't already have.
-- **The first-password link** is single use, bound to the principal, its purpose and its authentication generation, 10 minutes by default and one hour at most, with the secret in the URL fragment (the existing reset-link rules, [`sign_in_links.go`](../../internal/server/store/sign_in_links.go)). In C3 it never leaves desktop main: issued, redeemed and spent in one run, never shown, never logged.
-- **A reset link already sets a first password** (security review F7): `signInLinkTargetTx` accepts a member with no password as a reset target, and `ResetPassword` reaches `setPasswordTx`, which inserts or replaces the row ([`passwords.go`](../../internal/server/store/passwords.go)). No server change and no new purpose are needed. Phase 3a only pins this with tests.
-- **Residual: every holder of `act_as_members` can do this to `loki`** (F8). Any operator who holds it can issue a reset link for `loki`, set a password and read every channel `loki` is in, which on Nick's servers is nearly every channel. That is true of every member today, but `loki` is in more places than most. Recommended: on Nick's servers only Nick holds `act_as_members`; or, if others must, a reset of an account marked as the owner's also raises an in-app notice to the owner. Q11.
-- **A stolen kept operator sign-in cannot use C3** without the password and a code, because all three steps are in the class.
-- **Agents:** C4 keeps agents first-class. An AI administrator can provision a member exactly as the owner can, through the door, with the link step approval-gated as `issue_recovery_reset_link` is today.
+## 8. Schema, migration and client work
 
-## 7. ADR changes, schema, migration and client work
+### 8.1 Schema (`pkg/schema`, through the `schema-change` skill)
 
-### 7.1 ADR changes
+Additive, new names, no version bump unless the review finds one:
 
-| Change | Where |
-| --- | --- |
-| §4.3 items 1–3: kept sign-ins widen the class for limited links and owner audit export; the proof slides up to 30 minutes | ADR-012 amendment draft, items 1–3 |
-| §5: an ordinary desktop operator sign-in lasts the app run, not the window | ADR-012 amendment draft, item 4 (amends the desktop amendment item 2 and ADR-009 item 6's "tab-scoped") |
-| The step-up rule stated once, with brakes and reductions excluded, and agents' equivalent named | ADR-012 amendment draft, item 5 |
-| C2 and C3 | No ADR change: existing routes and rules, including a `reset` link setting a first password, which the store already allows (§6.5). |
-| C1, if chosen instead | An ADR-013 amendment (a link that names its account) |
-| A5, if chosen | Its own ADR (a new factor, a dependency) |
+- an account-notice kind for a new operator sign-in;
+- `ResumeRequestV1` and `ResumeResponseV1`;
+- the error codes `resume_refused` and `resume_retry`;
+- whatever the browser needs on whoami or the credential list to label a cookie sign-in;
+- the rebind request for voice and DM calls.
 
-### 7.2 Schema impact (`pkg/schema`)
+Golden fixtures in `pkg/schema/testdata/`; TypeScript regenerated with `go generate ./pkg/schema`. **MCP tools:** the ADR-001 minimum set is unchanged; agents never hold human sessions.
 
-- **Phases 1–2: no wire change.** `auth.recent_auth_until` already reaches clients in whoami ([`auth.go`](../../pkg/schema/auth.go)). With the slide it simply moves. The `ProfileSwitchRefusal` change is in `web/src/platform/desktop/bridge.ts`, not `pkg/schema`.
-- **Phase 3:** none; the existing `reset` purpose suffices (§6.5). An optional bulk membership route adds `CreateChannelMembershipsRequestV1` and `CreateChannelMembershipsResponseV1`, new names, additive. Each goes through the `schema-change` skill, with golden fixtures in `pkg/schema/testdata/` and the TypeScript tables regenerated (`go generate ./pkg/schema`).
-- **MCP tools:** the ADR-001 minimum set is unchanged. C4 adds one admin-door catalog entry (`issue_first_password_link`), served by the existing admin tools, so no new tool.
+### 8.2 Migration
 
-### 7.3 Migration
+- `credential_access_tokens (id, credential_id, token_hash, expires_at, revoked_at)`;
+- the family handle and the current, successor and retired secret hashes for cookie sign-ins;
+- the declared client on every operator sign-in, where not stored already;
+- the operator lapse windows on new operator sign-ins (existing credentials keep their stored `renew_ms`).
 
-- One column, `credentials.recent_auth_since` (nullable, Unix ms), for the slide cap. It is set wherever `recent_auth_until` is set, and cleared with it by every existing path (password change, reset, policy switch, restore, role change).
-- No data migration. Existing proofs without a start time are treated as started at `recent_auth_until − 10 min`, so they never slide past the cap.
-- Desktop: none for profiles. Existing duplicate-origin entries already pass the store's validation and simply group on the rail.
-
-### 7.4 Client work
+### 8.3 Clients
 
 | Client | Work |
 | --- | --- |
-| Desktop | B1 suspend and resume; the grouped rail and **Save as another account**; C3 provisioning form and runner; **Reset password** for the owner's own account; an "admin unlocked for N min" chip from `recent_auth_until` |
-| Web | The chip; `Reauth.tsx` copy that says what is being unlocked and for how long; nothing else (the browser keeps tab scope) |
-| CLI | Parity for C: `conch admin provision-member --name loki --password-stdin --channels-except admin` against the current server. Running it over several servers is a shell loop over the user's saved servers, which keeps the CLI one-server-per-call. `conch reauth` prints the new expiry. |
-| Android | Nothing new: decision B and its proofs benefit from the slide. |
+| Web | The step-up prompt (`Reauth.tsx`) on every server again, saying what is unlocked and for how long; the "admin unlocked" chip from `recent_auth_until`; the cookie platform (resume, memory place, tab sharing, re-ticketing, rebind); the notice |
+| Desktop | The prompt and chip (shared bundle); C3 and the two-accounts-per-server UI; Reset password for the owner's own account |
+| Android | The prompt on every server; the 90-day window needs no client change |
+| CLI | `conch reauth` on every server; parity for C3, `conch admin provision-member --name … --password-stdin --channels-except …` against one server |
 
-## 8. Phased issues
+## 9. Phased build plan
 
-Each is one issue, one branch, one PR (CLAUDE.md rule 5). Security-sensitive ones get a `security-reviewer` pass.
+One issue, one branch, one PR each (CLAUDE.md rule 5). **AP** = approval-path (end-to-end test of request → notify → resolve → audit, labelled `approval-path`, Nick merges). **SEC** = security-sensitive (`security-reviewer` pass).
 
-| Phase | Issue | Area | Blocked by | Notes |
+| Slice | Issue | Area | Blocked by | Flags |
 | --- | --- | --- | --- | --- |
-| 0 | **Get kept operator sign-ins working on all six servers.** Per server: release ≥ alpha.27, `CONCHD_OPERATOR_KEEP_SIGNIN` not `off`, desktop storage status protected (`v11`), box ticked. A checklist and a `docs/desktop/` note. | ops, docs | — | No code. Does not change Nick's live setup uninvited; it gives him the list. |
-| 1a | **Desktop: suspend and resume window-only operator sign-ins** (§5), including the invite-link path in `desktop/main/invites.ts` | desktop | ADR amendment item 4 merged | security review |
-| 1b | **Desktop: two accounts on one server** — Save as another account, grouped rail, Add a server for a saved address (§6.3) | desktop | — | design-doc change to `linux-desktop.md` §4 in the same PR |
-| 2a | **Server: kept sign-ins and app operator sessions need a proof for operator member links; kept sign-ins for owner audit export** (§4.3 items 1–2) | server | ADR amendment items 1–2 merged, Q6 | security review; `TestRecentAuthClass` rows for kept, app and browser sessions |
-| 2b | **Server: sliding proof with a 30-minute cap** (§4.3 item 3) | server, store | ADR amendment item 3 merged | migration; **approval-path** (it changes when a kept sign-in may decide): end-to-end request → notify → resolve → audit test, labelled `approval-path`, Nick merges |
-| 2c | **Web and desktop: "admin unlocked" chip and clearer re-auth copy** | web, desktop | 2b | |
-| 3a | **Server tests: a reset link sets a first password on a passwordless member** (§6.5) | server (tests only) | — | isolation rows for guest, agent, operator, disabled |
-| 3b | **Desktop: provision my account on my servers** (C3) with a generated password per server by default, shared as an option, channel picker, recovery-code offer | desktop | 1b, 3a | security review; never logs the link or the password |
-| 3c | **CLI: `conch admin provision-member`** | cli | 3a | parity |
-| 3d | *(optional)* **Server: bulk channel memberships route** | schema, server | Q8 | `schema-change`; in the step-up class |
-| 4a | **Desktop: Reset password for the owner's own secondary account** | desktop | 3a | |
-| 4b | *(optional)* **Admin door: `issue_first_password_link`** (C4) | server, schema | 3a, Q9 | **approval-path**; decider needs `act_as_members`; refused for a principal with a password or live credential; link delivered only to the human decider |
-| 5 | *(deferred)* **Security-key step-up (WebAuthn)** | ADR, server, web, desktop | Q7, a new ADR, dependency sign-off | |
+| S0 | ADR-012 amendment draft merged | docs | Nick | — |
+| S1 | **Step-up on every server:** remove the `operatorsAsMembers` return from `recentAuthGate`; `reauthNonOwners` exempts owners only on short-lived sessions; `POST /v2/invites` becomes `reauthOperators` (drop `reauthOperatorsUnlessLimited` and `proofDeferringRoutes`); `TestRecentAuthClass` under `optional` and `required`, with short- and long-lived rows; brakes admitted | server | S0 | SEC |
+| S2 | **Approval decisions need a proof from every human session:** `requireRecentAuthTx` in `checkDeciderAuthorityTx`, slid in the deciding transaction; audit of start time, factor and passkey | server, store | S0, Q1 | **AP**, SEC |
+| S3 | **The account's own security on every server:** proofs for recovery codes, recovery email and device links without the `operatorsAsMembersTx` short-circuits; password change and two-factor enrol and remove accept their in-request factors as the proof and write one | server, store | S0 | SEC |
+| S4 | **Admin-door pin:** a test that every catalog action whose REST route is in the class is refused to a human session without a proof through `POST /v1/admin/actions` and `/run`, and admitted with one | server (tests) | S1 | SEC, **AP** (exercises the door's resolve and run) |
+| S5 | **Web, desktop, Android and CLI prompt again:** `Reauth.tsx` and its desktop, Android and `conch reauth` counterparts on every server; the "admin unlocked" chip | web, desktop, android, cli | S1–S3 | — |
+| S6 | **The new-sign-in notice on every operator sign-in path,** with the new notice kind | schema, server, web | S0 | SEC |
+| S7 | **Lapse windows:** 30 days for browser-declared and 90 days for app and CLI operator sign-ins, renewing, no hard limit | server, store | S0, Q6 | SEC |
+| S8a | **Cookie class, server:** the cookie, the three routes, resume, access tokens, rotation and replay, CSRF checks, the Host rule, `Max-Age` on each rotation, the route-table test | schema, server, store | S0, S7 | **AP** (mints deciding sign-ins), SEC |
+| S8b | **Cookie class, connections:** `CredentialRef` liveness at every site, hard close at token expiry, `POST /v1/voice/rebind`, DM-call endpoints | server | S8a | SEC |
+| S8c | **Cookie class, web client:** the platform, memory place, tab sharing, locks, re-ticketing, rebind; drop and revoke the `localStorage` operator bearer after the first cookie sign-in (retires #3170's interim); Playwright tests | web | S8a, S8b | SEC |
+| S8d | **Stop renewing browser-declared operator sign-ins that are not cookie-class,** one release after S8c | server | S8c, Q8 | SEC |
+| S9 | **Mandatory owner notice** on reset and first-password links | server | S0, Q5 | SEC |
+| S10a | **Server tests:** a reset link sets a first password on a passwordless member; isolation rows for guest, agent, operator, disabled | server (tests) | — | — |
+| S10b | **Desktop: two accounts on one server** (§6.3), with the `linux-desktop.md` §4 change | desktop | — | — |
+| S10c | **Desktop: provision my account on my servers** (C3), with §6.4's rules | desktop | S1, S9, S10a, S10b | SEC |
+| S10d | **CLI: `conch admin provision-member`** | cli | S10a | — |
+| S10e | **Desktop: Reset password for the owner's own account** | desktop | S9, S10a | SEC |
+| S11 | Passkey register and remove under the class: folded into ADR-025's PK slices, not a slice of its own | server | ADR-025 PK2+ | (PK4, PK5 are AP) |
+| S12 | *(lower priority)* Desktop app-run scope on `required` servers (§7) | desktop | — | SEC |
 
-## 9. Decisions for Nick
+Order: S1, S2 and S3 first (they close the review's main finding on Nick's servers today), with S5 right behind so clients prompt instead of failing; then S6 and S7; then S8a–S8d; C3 (S10) can run in parallel after S1.
 
-**Decided 2026-12-16:** Nick accepted every recommendation below, Q1–Q12, and (a) for Q6.
+## 10. Decisions
 
-1. **Is the everyday account `loki` the main answer, with `nick` kept on desktop for administration?** Recommended: yes. `loki` (member, kept by default, no code) for chat and voice on all six servers; `nick` kept on desktop for admin and approvals, one code per server per 30 days plus step-up.
-2. **Run Phase 0 first and decide the rest after seeing what it fixes?** Recommended: yes. Kept sign-ins may already remove most of the codes.
-3. **Widen step-up on kept sign-ins to operator member links (including limited ones) and owner audit export (§4.3 items 1–2)?** Recommended: yes. It adds a prompt only to rare actions and closes the residual where a stolen laptop makes lasting accounts.
-4. **Let a proof slide while in use, capped at 30 minutes after the code (§4.3 item 3)?** Recommended: yes, 30 minutes. Alternatives: keep 10 fixed (more codes), or a 60-minute cap (more exposure if the bearer is stolen mid-session).
-5. **Change ordinary desktop operator sign-ins from window scope to app-run scope, suspended on a switch for at most one hour (§5, B1)?** Recommended: yes.
-6. **With B1, which operator sessions lose #2830's proof-free limited member link?** (a) kept sign-ins and the desktop and Android apps' ordinary operator sessions, so browser tabs keep #2830; or (b) every operator session, the browser's included. Recommended: (a). It closes the hole B1 opens on an unattended computer, and leaves the browser, whose sessions neither persist nor resume, as #2830 decided.
-7. **Open a separate track for security-key (WebAuthn) sign-in and step-up, which needs a new dependency or a hand-written verifier?** Recommended: yes as a track, after Phases 0–3, with its own ADR and your dependency sign-off. It is the only option that reduces friction and raises assurance at once.
-8. **Add a bulk channel-membership route, or let clients loop?** Recommended: loop first. Add the route only if per-channel calls prove slow or hit rate limits.
-9. **Should the AI admin be able to provision accounts end to end (C4)?** Recommended: yes but later (Phase 4), approval-gated with an `act_as_members` decider, refused for any account that has a password or a live credential, and the link delivered only to the human decider.
-10. **A generated password per server for `loki`, or one shared password?** Recommended: generated per server by default, kept only as vault sign-ins, with shared as an option. One of your servers has open public sign-up.
-11. **Who may reset `loki`?** Every holder of `act_as_members` can reset it and read its channels. Recommended: only you hold `act_as_members` on your servers; if anyone else must, a reset of your account also notifies you.
-12. **Remembered-device sign-in without a code (A3)?** Recommended: no. Use the desktop kept sign-in, and the member account in browsers.
+### 10.1 Decided by Nick
 
-## 10. Out of scope, and follow-ups
+- **2026-12-16:** Q1–Q12 of revision 1 accepted (Q6: answer (a)). Still standing: Q1 (`loki` everyday, `nick` for admin), Q4 (the 30-minute slide, built), Q7 (passkeys as a track, now ADR-025), Q8 (loop over channel adds first), Q9 (AI-admin provisioning later), Q10 (generated passwords by default), Q12 (no remembered device). Superseded: Q3 and Q6 (now §4.1 rows 1a and 3, answer (b)), Q5 (§7: only on `required`), Q11 (the notice is now mandatory), Q2 (Phase 0's per-server kept-sign-in check is moot outside `required`).
+- **2026-12-18:** two-factor optional and off by default on every server (#3121). Stands.
+- **2026-12-23:** no being kicked off; extra security only for certain admin actions (#2893). Stands.
+- **2026-12-24:** the model of §0 adopted; the #3170 interim shipped.
 
-- Channels created after provisioning are not joined automatically ("follow new channels"): a membership-policy question for the permissions work.
-- Requiring a proof to make a private channel public: belongs with moderation and permissions.
-- Kept sign-ins in the browser: stays excluded (ADR-012 phone amendment item 9).
+### 10.2 Open, in the ADR draft (recommendations followed above)
+
+- **Q1.** Who needs a proof to decide: every human session (recommended), or operators and gated approvals only.
+- **Q2.** A sign-in comes with a 10-minute proof when it proved the proof's factors (recommended yes).
+- **Q3.** `required` keeps its classes; the step-up list and notice apply there too; the cookie class and lapse windows do not (recommended).
+- **Q4.** A browser proof is bound to the parent credential, not the access token (recommended).
+- **Q5.** The mandatory owner notice goes to every owner other than the issuer, for every reset or first-password link (recommended).
+- **Q6.** No hard limit on operator sign-ins (recommended); alternative one year.
+- **Q7.** Members move to the cookie class in a follow-up under the same ADR item (recommended).
+- **Q8.** The `localStorage` operator bearers: replaced at the first cookie sign-in, no longer renewed one release later (recommended).
+
+## 11. Out of scope, and follow-ups
+
+- Members onto the cookie class (Q7).
+- Key-bound cookies (a non-extractable WebCrypto key signing resume) and Chrome DBSC, as hardening of §5.
+- A proof to make a private channel public: with moderation and the permissions work.
+- Following channels created after provisioning: a membership policy, not sign-in.
+- AI-admin provisioning (`issue_first_password_link`, revision 1's C4): later, approval-path.
 - iOS: as in ADR-012.
