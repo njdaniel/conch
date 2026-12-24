@@ -34,13 +34,11 @@ name: Release
 #                unsigned APK, checks it against the pinned certificate and
 #                uploads it as an artifact.
 #   attest       the only job with id-token and attestations: write. It
-#                collects the four release artifacts (the signed APK among
-#                them), writes the one checksums.txt over
-#                all of them, writes release-evidence.json with the CI results
-#                and attests every file (GitHub artifact
-#                attestations). Before attesting it asserts the exact file
-#                set: the six Go binaries, one .deb, the installer and the APK
-#                for the tag.
+#                collects the six Go binaries, .deb, installer and signed APK
+#                for the tag and asserts the exact file set. It writes
+#                update-manifest.json from the desktop builds' metadata and
+#                released bytes, includes it in checksums.txt, writes
+#                release-evidence.json and attests every release file.
 #   publish      verifies the attestation of every file, then creates the
 #                release from them.
 # The ancestry guard, scripts/release-ancestry-guard.sh (#2371), runs in
@@ -137,8 +135,8 @@ jobs:
         # internal/server runs as one package here, and under -race on a
         # runner it now takes over 25 minutes (alpha.23 and alpha.24: 22; the
         # alpha.26 run timed out at 25). Main's CI splits the package into
-        # four shards (4-7 minutes each, about 23 in all) and runs its
-        # subpackages in a fifth. 60m leaves room; sharding this step like CI
+        # four shards, the store subpackage into two more and the other
+        # subpackages into a seventh (#3194). 60m leaves room; sharding this step like CI
         # is the next step if it keeps growing (#471, #472, #2495).
         run: go test -race -timeout 60m ./...
 
@@ -310,17 +308,35 @@ jobs:
       - name: build the .deb
         run: make desktop-deb
 
+      - name: Record the desktop build metadata
+        run: |
+          set -euo pipefail
+          set -- desktop/dist/conch-desktop_*_amd64.deb
+          [[ $# = 1 && -f $1 ]] || { echo 'want exactly one .deb'; exit 1; }
+          resources=desktop/dist/linux-unpacked/resources
+          app_version=$(cat "$resources/version")
+          voice_version=$(env -i "$resources/conch-voice" --version)
+          read -r _ helper_version _ <<<"$voice_version"
+          debian_version=$(dpkg-deb -f "$1" Version)
+          jq -n --arg app "$app_version" --arg helper "$helper_version" --arg debian "$debian_version" '
+            {app_version: $app, helper_version: $helper, debian_version: $debian}
+          ' > desktop/dist/versions.json
+          cp -- desktop/out/compat.json desktop/dist/compat.json
+
       - name: disk after the build
         if: always()
         run: |
           df -h /
           du -sh voice/target 2>/dev/null || true
 
-      - name: Keep the .deb for the later jobs
+      - name: Keep the .deb and desktop build metadata
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: desktop-deb
-          path: desktop/dist/conch-desktop_*_amd64.deb
+          path: |
+            desktop/dist/conch-desktop_*_amd64.deb
+            desktop/dist/compat.json
+            desktop/dist/versions.json
           if-no-files-found: error
           retention-days: 7
 
@@ -479,11 +495,20 @@ jobs:
           node build/check-release-asar.ts $asar
           if ($LASTEXITCODE -ne 0) { throw "installed app version or compat list check failed (exit $LASTEXITCODE)" }
 
-      - name: Keep the checked installer
+          [ordered]@{
+            app_version = $stamp
+            helper_version = $voiceVersion.Split(' ')[1]
+          } | ConvertTo-Json -Compress | Set-Content -LiteralPath 'dist/versions.json' -Encoding utf8NoBOM
+          Copy-Item -LiteralPath 'out/compat.json' -Destination 'dist/compat.json'
+
+      - name: Keep the checked installer and desktop build metadata
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: desktop-windows
-          path: desktop/dist/Conch-${{ steps.installer.outputs.version }}-unsigned-preview-setup.exe
+          path: |
+            desktop/dist/Conch-${{ steps.installer.outputs.version }}-unsigned-preview-setup.exe
+            desktop/dist/compat.json
+            desktop/dist/versions.json
           if-no-files-found: error
           retention-days: 7
 
@@ -784,9 +809,9 @@ jobs:
           done
 
   attest:
-    # Collects every artifact, writes the one checksums.txt over all of them
-    # and attests them (Q-D6-4). The only job with the two attestation
-    # permissions; it needs nothing else but to read this run's artifacts.
+    # The only job with the two attestation permissions. It reads this run's
+    # artifacts and derives the unsigned desktop update manifest before
+    # checksumming and attesting the release files (Q-D6-4, #2973).
     if: github.event_name == 'push'
     needs: [release, desktop-deb, desktop-windows, android-sign, evidence-gates]
     runs-on: ubuntu-latest
@@ -806,19 +831,35 @@ jobs:
           [[ $GITHUB_RUN_ATTEMPT = 1 ]] || { echo 'release attestation refuses re-runs'; exit 1; }
           mkdir -p dist
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name go-dist --dir dist
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name desktop-deb --dir dist
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name desktop-windows --dir dist
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name android-apk --dir dist
+          version=${GITHUB_REF_NAME#v}
+          # The tag guards allow a single hyphen, which is a tilde in Debian.
+          debian_version=${version/-/\~}
+          deb="conch-desktop_${debian_version}_amd64.deb"
+          windows="Conch-$version-unsigned-preview-setup.exe"
+
+          # Keep each build's metadata in its own directory. Move only the
+          # installer into dist, and refuse a collision with another artifact.
+          collect_desktop() {
+            local artifact=$1 asset=$2 have want
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$artifact"
+            have=$(find "$artifact" -mindepth 1 -printf '%y %P\n' | LC_ALL=C sort)
+            want=$(printf 'f %s\n' "$asset" compat.json versions.json | LC_ALL=C sort)
+            if [[ $have != "$want" || -e dist/$asset || -L dist/$asset ]]; then
+              printf 'expected %s files without a dist collision:\n%s\nhave:\n%s\n' "$artifact" "$want" "$have" >&2
+              exit 1
+            fi
+            mv -- "$artifact/$asset" dist/
+          }
+          collect_desktop desktop-deb "$deb"
+          collect_desktop desktop-windows "$windows"
+
           # The exact set, before anything is checksummed or attested: the
           # six Go binaries named for this tag (the release job's matrix:
           # conchd and conch, each for linux/amd64, linux/arm64 and
           # darwin/arm64), one .deb, and the installer and the APK named for
           # this tag.
           # find also lists directories and nested files, which are refused.
-          debs=$(find dist -mindepth 1 -maxdepth 1 -type f -name 'conch-desktop_*_amd64.deb' -printf '%f\n')
-          if [ "$(printf '%s\n' "$debs" | grep -c .)" != 1 ]; then
-            echo "want exactly one .deb, have:"; echo "$debs"; find dist; exit 1
-          fi
           want=$(
             {
               for bin in conchd conch; do
@@ -826,8 +867,8 @@ jobs:
                   echo "${bin}_${GITHUB_REF_NAME}_${plat}"
                 done
               done
-              echo "$debs"
-              echo "Conch-${GITHUB_REF_NAME#v}-unsigned-preview-setup.exe"
+              echo "$deb"
+              echo "$windows"
               echo "conch-android-${GITHUB_REF_NAME}.apk"
             } | LC_ALL=C sort
           )
@@ -840,12 +881,55 @@ jobs:
           # GitHub replaces ~ in release asset names with dots (#2506).
           # Rename the file before checksumming and attesting it. The Debian
           # Version inside the package keeps its tilde for pre-release ordering.
-          release_deb=${debs//\~/.}
-          if [ "$debs" != "$release_deb" ]; then
-            mv -- "dist/$debs" "dist/$release_deb"
+          release_deb=${deb//\~/.}
+          if [ "$deb" != "$release_deb" ]; then
+            mv -- "dist/$deb" "dist/$release_deb"
           fi
-          # One checksums.txt, over the binaries, both installers and the APK, in the form
-          # `sha256sum -c` takes from the directory the files are in.
+
+          # UpdateManifestV1 (pkg/schema/update_manifest.go). Read the two
+          # canonical build lists and record the final asset names and bytes.
+          deb_sha=$(sha256sum < "dist/$release_deb")
+          windows_sha=$(sha256sum < "dist/$windows")
+          deb_size=$(stat -c '%s' -- "dist/$release_deb")
+          windows_size=$(stat -c '%s' -- "dist/$windows")
+          jq -n --arg tag "$GITHUB_REF_NAME" --arg version "$version" --arg debian "$debian_version" \
+            --arg deb "$release_deb" --arg windows "$windows" \
+            --arg deb_sha "${deb_sha%% *}" --arg windows_sha "${windows_sha%% *}" \
+            --argjson deb_size "$deb_size" --argjson windows_size "$windows_size" \
+            --slurpfile linux_compat desktop-deb/compat.json --slurpfile windows_compat desktop-windows/compat.json \
+            --slurpfile linux_versions desktop-deb/versions.json --slurpfile windows_versions desktop-windows/versions.json '
+            def release_tag:
+              type == "string" and test("\\Av(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[A-Za-z0-9]+(\\.[A-Za-z0-9]+)*)?\\z");
+            def servers($platform; $compat):
+              if ($compat | length) != 1 or ($compat[0] |
+                  type != "object" or keys != ["servers", "version"] or .version != 1 or
+                  (.servers | type != "array" or length > 64 or (unique | length) != length or
+                    (all(.[]; release_tag) | not)))
+              then error($platform + ": invalid compat.json")
+              elif ($compat[0].servers | index($tag)) == null then error($platform + ": server list must contain " + $tag)
+              else $compat[0].servers end;
+            def entry($platform; $asset; $sha; $size; $versions; $servers):
+              if ($asset | length) > 200 or $size < 1 or $size > 9007199254740991
+              then error($platform + ": invalid asset name length or size")
+              else {platform: $platform, asset: $asset, sha256: $sha, size: $size, servers: $servers} + $versions end;
+            {app_version: $version, helper_version: $version} as $expected
+            | if $linux_versions != [$expected + {debian_version: $debian}]
+              then error("linux-x64: versions.json does not match " + $tag)
+              elif $windows_versions != [$expected]
+              then error("windows-x64: versions.json does not match " + $tag)
+              else . end
+            | servers("linux-x64"; $linux_compat) as $linux_servers
+            | servers("windows-x64"; $windows_compat) as $windows_servers
+            | if $linux_servers != $windows_servers then error("desktop server lists differ") else . end
+            | {type: "conch-update-manifest", version: 1, tag: $tag, platforms: [
+                entry("linux-x64"; $deb; $deb_sha; $deb_size; $linux_versions[0]; $linux_servers),
+                entry("windows-x64"; $windows; $windows_sha; $windows_size; $windows_versions[0]; $windows_servers)
+              ]}
+          ' > dist/update-manifest.json
+          [[ $(stat -c '%s' -- dist/update-manifest.json) -le 65536 ]] || { echo 'update-manifest.json exceeds the schema size limit'; exit 1; }
+
+          # One checksums.txt over the binaries, installers, APK and update
+          # manifest, in the form `sha256sum -c` takes in their directory.
           (cd dist && sha256sum -- * > ../checksums.txt && mv ../checksums.txt checksums.txt && sha256sum -c checksums.txt)
           cat dist/checksums.txt
 
@@ -899,10 +983,10 @@ jobs:
           [[ $GITHUB_RUN_ATTEMPT = 1 ]] || { echo 'release publication refuses re-runs'; exit 1; }
           mkdir -p dist
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-files --dir dist
-          # Every file in dist, except the two manifests, is listed in
-          # checksums.txt. Reconstruct the listing from those exact files
-          # before handing any of its paths to sha256sum -c.
+          # The update manifest is required and checksummed with the assets.
+          # Reconstruct the listing before handing any paths to sha256sum -c.
           if [ -n "$(find dist -mindepth 1 ! -type f)" ]; then echo "dist holds a non-file"; find dist; exit 1; fi
+          test -f dist/update-manifest.json || { echo 'missing update-manifest.json'; exit 1; }
           files=()
           for f in dist/*; do
             name=${f#dist/}

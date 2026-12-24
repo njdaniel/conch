@@ -44,7 +44,7 @@
 // open.
 //
 // Screen share (issue #444). The sharer chooses the capture's caps. The
-// default is Source (up to 4K) at 60 fps. The picture
+// default is 1080p at 30 fps (a saved choice is kept). The picture
 // has lower simulcast layers where it is larger: 720p at up to 30 fps, and
 // beneath it the preview layer, 320x180 at 5 fps (issue #2556); its sound is
 // published as music. Tracks are subscribed by choice, not automatically:
@@ -128,10 +128,11 @@ import {
 } from 'livekit-client';
 import { platform } from '../platform';
 import type { PrivateCallSessionV1 } from '../schema/generated';
-import type { PrivateCallMediaHandle } from '../calls/api';
+import type { CallMicrophone, PrivateCallMediaHandle } from '../calls/api';
 import type { DisconnectCause } from './disconnect';
 import type { Camera, CameraProfile, KeptCamera } from './camera';
 import type { CameraTrack, Microphone, Output, Processing, Room, RoomEvents, ShareSink, ShareSurface } from './connection';
+import { onPhoneHide, pageHiddenOnTouchPhone } from './phoneHide';
 import { personOf, principalOf, publisherOf } from './presence';
 import { maxPreviews, offersPreview, previewLayer, type Layer } from './previews';
 import { LogRing, Redactor } from './redact';
@@ -193,6 +194,13 @@ quietSdk();
 //
 // The microphone is the person's saved device, and it is published muted when
 // the call starts in push-to-talk: nothing is heard before the key is held.
+//
+// On a touch phone (phoneHide.ts, the rule channel voice uses; issue #2869)
+// the page hidden mutes the microphone wherever it would send: live at the
+// hide, or going live while the page stays hidden (published by a join or an
+// answer that completes then, or the mode switched to open mic). That lasts
+// until the person mutes or unmutes; showing the page unmutes nothing. The
+// desktop browser never gets here, and the desktop app's calls are its own.
 export interface PrivateCallStart {
   readonly microphone: string | null;
   readonly transmit: boolean;
@@ -236,30 +244,94 @@ export async function connectPrivateCall(
   const stop = () => { close(false); };
   room.on(RoomEvent.Disconnected, () => { close(true); });
   signal.addEventListener('abort', stop, { once: true });
+  // The track sends only while it is muted neither by the person nor for
+  // the hidden page, and in push to talk only while the key is held.
+  let muted = false;
+  let pushToTalk = !start.transmit;
+  let talking = false;
+  // hidden is the latch: the page hidden on a touch phone, from the hide
+  // until it shows again or the person unmutes. mutedOnHide is the mute it
+  // made, until the person mutes or unmutes.
+  let hidden = pageHiddenOnTouchPhone();
+  let mutedOnHide = false;
+  let shown: CallMicrophone = { muted, mutedOnHide, pushToTalk };
+  const listeners = new Set<() => void>();
+  // changed tells every control of a new state, if it is one.
+  const changed = () => {
+    if (shown.muted === muted && shown.mutedOnHide === mutedOnHide && shown.pushToTalk === pushToTalk) return;
+    shown = { muted, mutedOnHide, pushToTalk };
+    for (const listener of [...listeners]) listener();
+  };
+  const sends = () => !muted && !mutedOnHide && (!pushToTalk || talking);
+  const apply = () => {
+    const track = microphone;
+    if (track === undefined || lifetime.signal.aborted) return;
+    void (sends() ? track.unmute() : track.mute()).catch(() => undefined);
+  };
+  // muteIfHidden mutes the microphone, with the reason, if it would send
+  // while the page is hidden.
+  const muteIfHidden = () => {
+    if (hidden && sends()) mutedOnHide = true;
+  };
+  const unwatch = onPhoneHide(() => {
+    hidden = true;
+    muteIfHidden();
+    apply();
+    changed();
+  }, { touch: true, shown: () => { hidden = false; } });
+  lifetime.signal.addEventListener('abort', unwatch, { once: true });
+  // Unmuted by someone else (the room API) while it should be silent: muted
+  // again, as channel voice does. An unmute of our own comes while it sends.
+  room.on(RoomEvent.TrackUnmuted, (pub: TrackPublication, participant: Participant) => {
+    if (participant !== room.localParticipant || pub.source !== Track.Source.Microphone || sends() || lifetime.signal.aborted) return;
+    void (pub as LocalTrackPublication).mute().catch(() => undefined);
+  });
   try {
     await room.connect(grant.livekit_url, grant.token);
     lifetime.signal.throwIfAborted();
     microphone = await captureMicrophone(start.microphone);
     lifetime.signal.throwIfAborted();
-    if (!start.transmit) await microphone.mute();
+    // Read again: a hide whose event this page missed still counts.
+    hidden ||= pageHiddenOnTouchPhone();
+    muteIfHidden();
+    changed();
+    if (!sends()) await microphone.mute();
     await room.localParticipant.publishTrack(microphone, { source: Track.Source.Microphone });
     lifetime.signal.throwIfAborted();
   } catch (error) {
     stop();
     throw error;
   }
-  // The track sends only while it is neither muted nor held back.
-  let muted = false;
-  let transmitting = start.transmit;
-  const apply = () => {
-    const track = microphone;
-    if (track === undefined || lifetime.signal.aborted) return;
-    void (muted || !transmitting ? track.mute() : track.unmute()).catch(() => undefined);
-  };
   return {
-    setMuted: (value) => { muted = value; apply(); },
-    setTransmitting: (value) => { transmitting = value; apply(); },
+    setMuted: (value) => {
+      // An unmute is the person's click, which proves the page is in sight:
+      // the hide is over even if its shown event never came.
+      if (!value) hidden = false;
+      muted = value;
+      mutedOnHide = false;
+      apply();
+      changed();
+    },
+    setPushToTalk: (value) => {
+      pushToTalk = value;
+      talking = false;
+      muteIfHidden();
+      apply();
+      changed();
+    },
+    setTalking: (value) => {
+      if (talking === value) return;
+      talking = value;
+      muteIfHidden();
+      apply();
+      changed();
+    },
     close: () => { stop(); return Promise.resolve(); },
+    microphone: () => shown,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
   };
 }
 

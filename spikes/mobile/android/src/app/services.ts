@@ -1,6 +1,7 @@
 // The app's singletons, built once: the diagnostics, the API client (which
 // holds the bearer in memory), the voice controller, and the wiring of the
-// lifecycle bridge to the OS. Nothing here persists.
+// lifecycle bridge to the OS. Nothing here persists; with notifications on,
+// the native push module keeps the sign-in (#2866, app/push.ts).
 import { AppState } from 'react-native';
 import { Diagnostics } from '../logic/diagnostics';
 import { ApiClient } from './client';
@@ -13,6 +14,8 @@ import { isLocked, nativePort, onNativeEvent, routes } from './native';
 import type { LocalAudioTrack } from 'livekit-client';
 import { cameraStore } from './camera/store';
 import type { AuthSignal, AuthStep } from '../logic/auth';
+import { push } from './push';
+import { signOutAll } from './notifications';
 
 export const diagnostics = new Diagnostics(200);
 quietSdk(diagnostics);
@@ -47,6 +50,9 @@ async function onSignal(signal: AuthSignal, steps: readonly AuthStep[]): Promise
     else if (step === 'show_signed_out') {
       peopleSession.stop();
       who.id = -1;
+      // The credential is dead: the kept sign-in and its registration's local
+      // state go too (the server has already ended the registration, §5.4).
+      await push.forget().catch(() => undefined);
       onSignedOut();
     } else {
       const again = await client.whoami();
@@ -113,12 +119,22 @@ export function principal(): { id: number; name: string } {
   return { id: who.id, name: who.name };
 }
 
-// signOut: media first, then the bearer (M-K3).
+// signOut: media first (M-K3), then the push registration while the
+// credential still works, then the credential on the server, then the bearer
+// (#2866; app/notifications.ts signOutAll).
 export async function signOut(): Promise<void> {
-  await controller.tearDown();
-  peopleSession.stop();
-  client.signOut();
-  who.id = -1;
+  await signOutAll({
+    tearDownMedia: () => controller.tearDown(),
+    stopPeople: () => {
+      peopleSession.stop();
+    },
+    endPush: () => push.disable(),
+    revoke: () => client.logout(),
+    forget: () => {
+      client.signOut();
+      who.id = -1;
+    },
+  });
 }
 
 // The lifecycle bridge (bridge.ts): AppState, and the native lock, audio focus

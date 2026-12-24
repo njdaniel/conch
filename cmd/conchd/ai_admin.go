@@ -70,14 +70,17 @@ func aiAdminUsage(w io.Writer) {
                      [--decider <principal id>]... [--ttl <duration>]
                      [--run-window <duration>] [--quorum <n>] [--max-pending <n>]
                      [--credential-days 90] [--client json|claude-code]
-                     [--name <entry name>] [--server-name <name>] <name>
+                     [--name <entry name>] [--server-name <name>]
+                     [--sponsor <person>] <name>
   conchd ai-admin revoke --data <dir> <principal id>
 
 create makes an AI administrator: an agent that holds the listed permissions
 and asks the approval channel's deciders before anything gated. It prints the
 MCP client entry on stdout, once: put it in the AI's client settings. It
 refuses when no owner is able to sign in. Without --decider, every owner who
-can sign in decides in the approval channel.
+can sign in decides in the approval channel. The agent's sponsor, the person
+accountable for it, is the lowest-id owner unless --sponsor names an enabled
+operator or owner.
 revoke disables the agent: its credentials, sessions and grant end at once.
 `)
 }
@@ -201,6 +204,7 @@ func runAIAdminCreate(args []string, stdout, stderr io.Writer) error {
 	client := fs.String("client", "json", "client entry format: json or claude-code")
 	entryFlag := fs.String("name", "", "the MCP entry's name (default conch-<server name>)")
 	serverNameFlag := fs.String("server-name", os.Getenv("CONCHD_SERVER_NAME"), "the server's name, for the entry's name and the names agents may not take (default "+server.DefaultServerName+")")
+	sponsorFlag := fs.String("sponsor", "", "the agent's sponsor, an enabled operator or owner, by name (default the lowest-id owner)")
 	positional, err := parseInterleaved(fs, args)
 	if err != nil {
 		return err
@@ -284,6 +288,12 @@ func runAIAdminCreate(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w; nothing changed", cmd, err)
 	}
+	var sponsorID int64
+	if *sponsorFlag != "" {
+		if sponsorID, err = aiAdminSponsor(ctx, st, *sponsorFlag); err != nil {
+			return fmt.Errorf("%s: %w; nothing changed", cmd, err)
+		}
+	}
 	// An existing approval channel is used as it is; an archived one cannot
 	// take members, which is known now and not after the agent exists.
 	ch, err := st.ChannelByName(ctx, *channelName)
@@ -340,7 +350,7 @@ func runAIAdminCreate(args []string, stdout, stderr io.Writer) error {
 	}
 	snippet, agentID, err := aiAdminCreate(ctx, st, aiAdminPlan{
 		cmd: cmd, name: name, channelName: *channelName, channel: ch, req: req, seats: seats,
-		credLifetime: credLifetime, client: *client, entryName: entryName, origin: origin,
+		credLifetime: credLifetime, client: *client, entryName: entryName, origin: origin, sponsorID: sponsorID,
 	}, stderr)
 	if err != nil {
 		return err
@@ -474,6 +484,22 @@ func aiAdminDeciders(ctx context.Context, st *store.Store, named []int64) ([]int
 	return out, nil
 }
 
+// aiAdminSponsor finds the person --sponsor names, read-only. Whether they may
+// sponsor the agent is the store's to decide, in the creating transaction;
+// this only turns the name into an id, and refuses a name nobody has.
+func aiAdminSponsor(ctx context.Context, st *store.Store, name string) (int64, error) {
+	page, err := st.ListPrincipals(ctx, store.PrincipalFilter{Kind: store.PrincipalHuman, NamePrefix: name, Limit: 200}, time.Now())
+	if err != nil {
+		return 0, err
+	}
+	for _, p := range page {
+		if p.Name == name {
+			return p.ID, nil
+		}
+	}
+	return 0, fmt.Errorf("--sponsor %q names no person (conch admin principal list shows names)", name)
+}
+
 // aiAdminPlan is everything create has decided before it writes.
 type aiAdminPlan struct {
 	cmd, name, channelName string
@@ -486,6 +512,9 @@ type aiAdminPlan struct {
 	client       string
 	entryName    string
 	origin       string
+	// sponsorID is the sponsor --sponsor named, or 0 for the store's
+	// default, the lowest-id owner (issue #3148).
+	sponsorID int64
 }
 
 // aiAdminCreate writes the agent, its channel and seats, its manifest and its
@@ -494,8 +523,16 @@ type aiAdminPlan struct {
 // client entry; the token is in nothing else it returns, logs or wraps.
 func aiAdminCreate(ctx context.Context, st *store.Store, pl aiAdminPlan, stderr io.Writer) (string, int64, error) {
 	const actor = "system"
-	agent, err := st.CreatePrincipalAs(ctx, actor, store.PrincipalAgent, pl.name)
+	var agent store.Principal
+	var err error
+	if pl.sponsorID != 0 {
+		agent, err = st.CreateAgentSponsoredAs(ctx, actor, pl.name, pl.sponsorID)
+	} else {
+		agent, err = st.CreatePrincipalAs(ctx, actor, store.PrincipalAgent, pl.name)
+	}
 	switch {
+	case errors.Is(err, store.ErrSponsorNotEligible):
+		return "", 0, fmt.Errorf("%s: the sponsor must be an enabled operator or owner; nothing changed", pl.cmd)
 	case errors.Is(err, store.ErrDuplicate):
 		return "", 0, fmt.Errorf("%s: a principal named %q, or a name that looks the same, already exists; nothing changed", pl.cmd, pl.name)
 	case errors.Is(err, store.ErrNameInvalid):

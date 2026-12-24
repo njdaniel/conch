@@ -21,10 +21,10 @@ import { cautionFor, estimateWords, resolutionWords, shareResolutionChoices } fr
 import { qualityLabel, sharers } from '../presence';
 import { previewed, previewMode, useDataSaver } from '../previews';
 import type { VoicePresence } from '../../schema/voice';
-import { ShareCaptureWarning, ShareReadout, ShareView } from '../ShareView';
+import { SelfShareView, ShareCaptureWarning, ShareReadout, ShareView } from '../ShareView';
 import { StreamPreview } from '../StreamPreview';
 import { provisionalQuality, qualityLaterNote } from '../share';
-import { nameOf } from '../VoicePanel';
+import { nameOf, VoiceIconLabel } from '../VoicePanel';
 import type { Companion } from './useCompanion';
 import type { ShareSoundUi } from './useShareSound';
 import {
@@ -43,7 +43,7 @@ import {
   silentShareBefore,
   silentShareWhile,
   soundIndicatorWords,
-  wholeComputerLabel,
+  allAppsLabel,
 } from './words';
 
 // Why Share is not offered now, in words, or null when it is. Share is for
@@ -100,17 +100,20 @@ export function ShareSoundToggle({ sound }: { readonly sound: ShareSoundUi }) {
 export function ShareSoundMute({ sound }: { readonly sound: ShareSoundUi }) {
   const audio = sound.audio;
   if (!sound.live || audio?.state !== 'on') return null;
+  const label = shareSoundMuteLabel(audio.muted);
   return (
     <button
       type="button"
+      className="voice-icon"
+      aria-label={label}
       aria-pressed={audio.muted}
       disabled={sound.busy}
       onClick={() => {
         sound.mute(!audio.muted);
       }}
     >
-      <Glyph name="speaker" />
-      <span className="label">{shareSoundMuteLabel(audio.muted)}</span>
+      <Glyph name={audio.muted ? 'speakerOff' : 'speaker'} />
+      <VoiceIconLabel label={label} />
     </button>
   );
 }
@@ -146,13 +149,13 @@ function ShareSoundStreams({ sound }: { readonly sound: ShareSoundUi }) {
 
 // ShareSoundSource says what the live share's sound is (issue #2557;
 // linux-share-audio.md §19), from the helper's confirmed word only: "Sound:
-// <App>" (the window's application, the one app playing, or the app the
-// person chose before), "Sound: whole computer", "Sound: none yet", or why
-// nothing is shared. The chooser is open while nothing is decided (Nick,
-// 2026-12-06); once something is, Change opens it, since the automatic choice
-// may be wrong (a whole-screen share cannot be told from a window on COSMIC).
+// <App>" (the one application the person chose, now or before), "Sound: all
+// apps except the call" (the default, #3184), "Sound: none yet" while nothing
+// eligible plays, or why nothing is shared. The chooser is open while nothing
+// is decided (Nick, 2026-12-06); once something is, Change opens it, to narrow
+// the share to one app or widen it again.
 // Change itself sends nothing; the chooser closes after a choice, or with
-// Escape. It lists the whole computer but the call, first, so that an app
+// Escape. It lists all apps but the call, first, so that an app
 // button vanishing as its app stops playing never moves it under the pointer
 // (#2561), then the applications the helper says are playing. Nothing is ever
 // chosen for the person here. Each choice is a button, so the click or the
@@ -219,7 +222,7 @@ export function ShareSoundSource({ sound }: { readonly sound: ShareSoundUi }) {
               pick({ kind: 'system' });
             }}
           >
-            {wholeComputerLabel}
+            {allAppsLabel}
           </button>
           {(audio.apps ?? []).map((name) => (
             <button
@@ -248,17 +251,17 @@ export function ShareButton({ companion, joined, reason }: { readonly companion:
   const share = state.share;
   if (share.kind === 'stopping') {
     return (
-      <button type="button" className="sharing" disabled>
+      <button type="button" className="sharing voice-icon" aria-label="Stopping…" disabled>
         <Glyph name="screenStop" />
-        <span className="label">Stopping…</span>
+        <VoiceIconLabel label="Stopping…" />
       </button>
     );
   }
   if (share.kind !== 'idle') {
     return (
-      <button type="button" className="sharing" onClick={() => { client.stopShare(); }}>
+      <button type="button" className="sharing voice-icon" aria-label="Stop sharing" onClick={() => { client.stopShare(); }}>
         <Glyph name="screenStop" />
-        <span className="label">Stop sharing</span>
+        <VoiceIconLabel label="Stop sharing" />
       </button>
     );
   }
@@ -267,6 +270,8 @@ export function ShareButton({ companion, joined, reason }: { readonly companion:
   return (
     <button
       type="button"
+      className="voice-icon"
+      aria-label="Share screen"
       disabled={reason !== null || joined === null}
       aria-describedby={description}
       onClick={() => {
@@ -274,7 +279,7 @@ export function ShareButton({ companion, joined, reason }: { readonly companion:
       }}
     >
       <Glyph name="screen" />
-      <span className="label">Share screen</span>
+      <VoiceIconLabel label="Share screen" />
     </button>
   );
 }
@@ -467,8 +472,11 @@ export function ShareNotes({
 // NativeStreams is a tile for each live stream of someone else in the room:
 // a silent preview where the browser's policy allows one, with Watch stream
 // (it starts the companion if needed), or the watch view with its sound,
-// volume, full screen, focus and Stop watching. The person's own stream is
-// the indicator's.
+// volume, full screen, focus and Stop watching. The person's own live share
+// is the indicator's, and the first tile is its preview (#2864): the
+// companion's capture, which is this page's own track, played muted into a
+// thumbnail with no upload or subscription of its own (SelfShareView). Its
+// Stop is the strip's Share button, beside it, so the tile carries none.
 export function NativeStreams({
   companion,
   presence,
@@ -491,8 +499,12 @@ export function NativeStreams({
   const narrow = usePhone();
   const saveData = useDataSaver();
   if (joined === null) return null;
-  const theirs = sharers(presence).filter((s) => s.principal !== viewer);
-  if (theirs.length === 0) return null;
+  const streams = sharers(presence);
+  const theirs = streams.filter((s) => s.principal !== viewer);
+  const mine = state.share.kind === 'sharing' && state.channel === joined;
+  // The declared quality as presence says it, as in the browser's own tile.
+  const own = streams.find((s) => s.principal === viewer);
+  if (theirs.length === 0 && !mine) return null;
   // Main grants the companion on a Share or Watch click. Until it connects
   // in this room, the tiles offer Watch stream without starting any media.
   // Once both sharing and watching end, the companion drains its leave while
@@ -503,9 +515,9 @@ export function NativeStreams({
   const previewing = previewed(theirs.map((s) => s.principal), state.watched, viewer, mode, state.previewUnavailable);
   return (
     <div className="voice-streams">
+      {mine ? <SelfShareView client={client} quality={own === undefined ? null : qualityLabel(own.quality)} stop={false} /> : null}
       {theirs.map((stream) => {
         const name = nameOf(people, stream.principal, viewer);
-        const quality = qualityLabel(stream.quality);
         if (!state.watched.has(stream.principal)) {
           return (
             <StreamPreview
@@ -513,7 +525,7 @@ export function NativeStreams({
               client={client}
               principal={stream.principal}
               name={name}
-              quality={quality}
+              quality={qualityLabel(stream.quality)}
               audio={stream.sharingAudio}
               preview={previewing.has(stream.principal)}
               still={mode === 'still'}
@@ -531,7 +543,6 @@ export function NativeStreams({
             principal={stream.principal}
             name={name}
             audio={stream.sharingAudio}
-            quality={quality}
             volume={volumes.current.get(stream.principal) ?? 1}
             onVolumeChange={(volume) => {
               volumes.current.set(stream.principal, volume);

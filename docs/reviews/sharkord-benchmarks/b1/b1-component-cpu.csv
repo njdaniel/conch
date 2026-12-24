@@ -1,0 +1,10 @@
+product,variant,component,reps,cpu_pct_of_one_core_median
+conch,full,caddy,5,0.004
+conch,full,conchd,5,0.148
+conch,full,dockerd+containerd,5,0.108
+conch,full,livekit,5,0.078
+conch,min,caddy,5,0.004
+conch,min,conchd,5,0.105
+conch,min,dockerd+containerd,5,0.091
+sharkord,full,dockerd+containerd,5,0.185
+sharkord,full,sharkord-sharkord-1,5,0.324

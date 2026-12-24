@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -479,6 +480,52 @@ func TestChangeAndReauthShareTheNameWindow(t *testing.T) {
 				t.Error("no Retry-After")
 			}
 			assertErrorBody(t, f.login(t, "alice", alicePassword, ""), http.StatusTooManyRequests, "rate_limited")
+		})
+	}
+}
+
+// Until PK5 (#3086), a re-authentication carrying a passkey proof is
+// refused as passkeys_unavailable before the password is read, and counts
+// nothing in the name's window: with a window of one failure, the refused
+// bodies leave room for a right password, and then for exactly one wrong
+// one before the window closes. No proof is written.
+func TestReauthPasskeyRefusedUntilPK5(t *testing.T) {
+	b := func(n int) string { return base64.RawURLEncoding.EncodeToString(make([]byte, n)) }
+	assertion := &schema.PasskeyAssertionV1{
+		ID: b(16), RawID: b(16), Type: schema.PasskeyCredentialTypePublicKey,
+		Response: schema.PasskeyAssertionResponseV1{ClientDataJSON: b(64), AuthenticatorData: b(37), Signature: b(64)},
+	}
+	ceremony := b(schema.PasskeyCeremonyIDBytes)
+	tests := []struct {
+		name string
+		body schema.ReauthRequestV1
+	}{
+		{"a passkey alone", schema.ReauthRequestV1{Ceremony: ceremony, Passkey: assertion}},
+		{"a password and a passkey", schema.ReauthRequestV1{Password: alicePassword, Ceremony: ceremony, Passkey: assertion}},
+		{"a wrong password and a passkey", schema.ReauthRequestV1{Password: "not alice's password", Ceremony: ceremony, Passkey: assertion}},
+		{"a ceremony alone", schema.ReauthRequestV1{Password: "not alice's password", Ceremony: ceremony}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newRecoveryFixture(t)
+			l := looseLoginLimits()
+			l.failuresPerName = inviteLimit{"login_failures_per_name", 1, time.Hour}
+			f.srv.setLoginLimits(l)
+			_, tok := f.signIn(t, "alice", alicePassword)
+			for range 3 {
+				rec := f.send(t, "POST", "/v1/reauth", tok, inviteJSON(t, tt.body), "")
+				assertErrorBody(t, rec, http.StatusServiceUnavailable, schema.ErrorCodePasskeysUnavailable)
+			}
+			if n := f.queryString(t, "SELECT COUNT(*) FROM credentials WHERE recent_auth_until IS NOT NULL"); n != "0" {
+				t.Fatalf("%s credentials hold a proof after a refused passkey", n)
+			}
+			// The window is untouched: one wrong password still fits in it,
+			// and only the next is over.
+			if rec := f.reauth(t, tok, alicePassword); rec.Code != http.StatusOK {
+				t.Fatalf("reauth after the refusals = %d %s", rec.Code, rec.Body)
+			}
+			assertErrorBody(t, f.reauth(t, tok, "a wrong guess at alice's password"), http.StatusUnauthorized, schema.ErrorCodeAuthFailed)
+			assertErrorBody(t, f.reauth(t, tok, "another wrong guess"), http.StatusTooManyRequests, "rate_limited")
 		})
 	}
 }

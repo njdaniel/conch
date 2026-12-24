@@ -1511,6 +1511,133 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// nothing reads them while no provider is configured. The statements are
 	// in translation_migration.go.
 	{name: "chat_translation", stmts: translationMigration},
+	// 73: when each reader last marked a conversation read (issue #2240,
+	// docs/design/direct-messages.md §2.1). updated_at stays the time
+	// last_read_id last moved, as DMReadStateV1 reports it; read_at moves on
+	// every mark, even one that changes nothing, and ends a missed-call entry
+	// (missedCallPendingSQL) in an empty or fully read conversation. Existing
+	// marks start at their updated_at.
+	{name: "dm_read_marks_read_at", stmts: []string{
+		`ALTER TABLE dm_read_marks ADD COLUMN read_at INTEGER NOT NULL DEFAULT 0`,
+		`UPDATE dm_read_marks SET read_at = updated_at`,
+	}},
+	// 74: the client a pending login's keep opt-in came from (issue #2856,
+	// ADR-012 phone amendment), which picks the kept sign-in's bounds at
+	// mint. Before it only the desktop could opt in, so a pending opt-in
+	// already recorded is the desktop's.
+	{
+		name: "kept_sign_in_client",
+		stmts: []string{
+			`ALTER TABLE pending_logins ADD COLUMN keep_client TEXT NOT NULL DEFAULT ''`,
+			`UPDATE pending_logins SET keep_client = 'desktop' WHERE keep_device_name <> ''`,
+		},
+	},
+	// 75 (memberLinkRequestsMigration): member link requests (Permissions
+	// V2 B2b, issue #2949, docs/design/permissions-v2/03-design.md §3.2 and
+	// §9 row B2). A gate table linking each request's approval to the link
+	// its claim mints, registered in the approval gate registry
+	// (approval_gates.go), and the nullable approved_by and request_id on
+	// invites. Nothing is backfilled: no request exists before it, and the
+	// link-request channel is a server_settings row that is absent (requests
+	// off) until an owner names one. The statements are in
+	// member_link_requests.go.
+	{name: "member_link_requests", stmts: memberLinkRequestsMigration},
+	// 76: a hook's body format (issue #3036, webhook-adapter.md §13):
+	// conch, discord or slack, set once at creation. Every existing hook
+	// reads Conch's own shape, so it is 'conch'.
+	{name: "hook_format", stmts: []string{
+		`ALTER TABLE hooks ADD COLUMN format TEXT NOT NULL DEFAULT 'conch'`,
+	}},
+	// 77: when a credential's recent-auth proof was made (issue #3100,
+	// ADR-012 step-up amendment, item 3), beside recent_auth_until, when it
+	// ends. A proof slides on use up to RecentAuthCap after this
+	// (slideRecentAuthTx), and every clearing path ends both values in one
+	// statement (clearRecentAuthSQL). Nothing is backfilled: a proof that
+	// stands at the migration has no start time, so by the slide's guard it
+	// never slides and ends at its original ten minutes.
+	{name: "recent_auth_since", stmts: []string{
+		`ALTER TABLE credentials ADD COLUMN recent_auth_since INTEGER`,
+	}},
+	// 78: bot profiles (issue #2925, ADR-023, server-chatbots.md §2.1):
+	// one row per profiled agent, never deleted. Nothing is backfilled: no
+	// agent is a bot before an operator writes its profile. The statements
+	// are in bot_profiles.go.
+	{name: "bot_profiles", stmts: botProfilesMigration},
+	// 79: the profiled-bot read contract (issue #2926, ADR-023,
+	// server-chatbots.md §2.2, §2.4, §2.5): one reply and one run per (bot,
+	// trigger), channel bot policies and hosted opt-ins, membership epochs
+	// and the server-held bot cursors. Nothing is backfilled: a channel with
+	// no policy has its defaults. The statements are in bot_contract.go.
+	{name: "bot_contract", stmts: botContractMigration},
+	// 80: membership provenance (Permissions V2 B5c, issue #3147, ADR-010
+	// amendment of 2026-12-19, item 3): channel_members.via, how each
+	// membership was made, with manages_ordinary beside it and
+	// channels.visibility_ordinary, the two facts that keep standing from
+	// coming back as an ordinary via. Each column defaults to its
+	// fail-closed value, and the Go step backfills what the database can
+	// show. The statements and the step are in membership_via.go.
+	{name: "membership_via", stmts: membershipViaStatements, step: backfillMembershipVia},
+	// 81: the limits block's stored values (Permissions V2 B6, issue
+	// #3156, limits.go): lowered (or set) limits only. Nothing is
+	// backfilled: an absent row is the default, so an upgrade changes no
+	// answer.
+	{name: "permission_limits", stmts: permissionLimitsMigration},
+	// 82: agent sponsors (Permissions V2 B5d, issue #3148, ADR-010
+	// amendment of 2026-12-19 item 1): one sponsor per agent, the name an
+	// agent notice carries, and the backfill of every existing agent, which
+	// pauses and narrows nothing. The statements and the step are in
+	// sponsors.go.
+	{name: "agent_sponsors", stmts: agentSponsorsMigration, step: backfillAgentSponsors},
+	// 83: dual-identity audit (Permissions V2 B5e, issue #3149): the
+	// sponsor of an agent's act, written with each row by insertAuditEvent.
+	// Nothing is backfilled: a row is the sponsor as it was at the write,
+	// and an older row records none. The statement is in audit.go.
+	{name: "audit_sponsor", stmts: auditSponsorMigration},
+	// 84: the lifetime channel cap's upgrade (Permissions V2 B6, issue
+	// #3157, D-B6-1): a database with history gets the "no cap" record, so
+	// no member of an existing server is refused a channel by the new
+	// default; a new one records nothing and reads the default of 10. The
+	// statements and the step are in channel_cap_migration.go.
+	{name: "channels_per_member_no_cap", stmts: channelCapNoCapStatements, step: recordChannelCapNoCap},
+	// 85: the names a channel membership notice carries (Permissions V2
+	// B6c, issue #3158): account_notices.channel_name, member_name and
+	// issuer_name, empty on every existing row. Nothing is backfilled: a
+	// membership written on standing before it was not announced. The
+	// statements are in account_notices.go.
+	{name: "standing_notice", stmts: standingNoticeMigration},
+	// 86: the member profile (Permissions V2 B6, issue #3159, ADR-014
+	// amendment B6-C): the stored label, and the upgrade's one labelling of
+	// a database with history by its member cells. It writes no cell, no
+	// limit and no revision. The statements are in profiles.go, the step in
+	// profile_migration.go.
+	{name: "member_profile", stmts: memberProfileStatements, step: labelMemberProfile},
+	// 87: the agent grant ceiling (Permissions V2 B5f, issue #3150, ADR-010
+	// amendment of 2026-12-19 item 2): agent_grant_suspensions, the record
+	// the on-change audit rows and notices are diffed against, and the Go
+	// step of decision D-B5-2, which moves each agent already over its
+	// backfilled sponsor's ceiling to the lowest-id owner, so the upgrade
+	// suspends no grant. The statements and the step are in
+	// sponsor_ceiling.go.
+	{name: "agent_grant_ceiling", stmts: agentGrantSuspensionsMigration, step: reassignOverCeilingAgents},
+	// 88: agent scope re-approval (Permissions V2 B5g, issue #3151, ADR-010
+	// amendment of 2026-12-19 item 4): agent_scope_requests, the gate table
+	// of a held widening, registered in approval_gates.go. No rows are
+	// written: nothing was held before it. The agent-scope approval channel
+	// is a server_settings row, absent until an owner names one. The
+	// statements are in agent_scope_requests.go.
+	{name: "agent_scope_requests", stmts: agentScopeRequestsMigration},
+	// 89: the member-like agent grants (Permissions V2 B5h, issue #3152, ADR-010
+	// amendment of 2026-12-19 item 7): agent_owned_channels, which agent
+	// created each channel an agent created. No row is written: no agent
+	// created one before. The statements are in agent_member_grants.go.
+	{name: "agent_owned_channels", stmts: agentOwnedChannelsMigration},
+	// 90: channel notices (issue #3189, server-chatbots.md §2.5): the
+	// server-written lines of a channel, each written beside its change's
+	// audit row, never updated or deleted, and a profiled bot's join
+	// written by a trigger on every membership insert. Nothing is
+	// backfilled: the changes before it are in the audit log. The
+	// statements are in channel_notices.go.
+	{name: "channel_notices", stmts: channelNoticesMigration},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of
@@ -1535,7 +1662,10 @@ func migrationStepsByNumber(ms []migration) map[int]func(ctx context.Context, tx
 	out := map[int]func(ctx context.Context, tx *sql.Tx) error{}
 	for i, m := range ms {
 		if m.step != nil {
-			out[i+1] = m.step
+			// The step knows its own number, so an audit row it writes
+			// takes the shape audit_events has at it (insertAuditEvent).
+			step, n := m.step, i+1
+			out[n] = func(ctx context.Context, tx *sql.Tx) error { return step(withMigrationNumber(ctx, n), tx) }
 		}
 	}
 	return out
@@ -1565,6 +1695,12 @@ type Store struct {
 	// it to a statement that fails, to exercise the path where a transaction
 	// cannot be ended and the connection must be discarded.
 	rollbackSQL string
+	// creators caches channelCreator by channel id: the creator's id, or 0
+	// for none. The creation record is written in the channel's own
+	// transaction and never changes, so an answer read after the commit is
+	// final.
+	creatorMu sync.Mutex
+	creators  map[int64]int64
 	// adminActionPermission, when set, maps an administrative catalog action
 	// to the permission it needs, for decision-time authority (issue #2287;
 	// OnAdminActionPermission).
@@ -1572,6 +1708,9 @@ type Store struct {
 	// runsEnded, when set, is told which runs a committed transaction failed
 	// because their session ended (issue #405).
 	runsEnded func([]EndedRun)
+	// agentsPaused, when set, is told which agents a committed transaction
+	// paused because their sponsor was lost (issue #3148).
+	agentsPaused func([]int64)
 	// guestsEnded, when set, is told which guest visits a committed
 	// transaction ended (issue #705).
 	guestsEnded func([]EndedGuest)
@@ -1587,6 +1726,9 @@ type Store struct {
 	// principal may take (issue #760); empty reserves nothing. See
 	// SetServerName.
 	serverKeys names.Keys
+	// limitCeilings is the host layer of the limits block (limits.go,
+	// SetLimitCeilings); unset, each limit's ceiling is its compiled bound.
+	limitCeilings limitCeilingsHolder
 }
 
 // EndedRun names a run that ended with its session: the store changed it
@@ -1618,6 +1760,40 @@ func (s *Store) announceRunsEnded(runs []EndedRun) {
 // it turns off any joining setting that admits guests
 // (NormalizeGuestSettings, issue #1005).
 func Open(ctx context.Context, path string) (*Store, error) {
+	return OpenWithOptions(ctx, path, OpenOptions{})
+}
+
+// OpenOptions are the per-store resource caps of the open path (multi-community
+// P2, 08 section 8.5, T-S3). Only the cell host sets them; the zero value
+// means exactly what Open has always done: no cap on the pool, SQLite's
+// default page cache and its default WAL autocheckpoint, and a DSN
+// byte-identical to the single-mode one. secure_delete(1) is on in every mode
+// and is not an option.
+type OpenOptions struct {
+	// MaxOpenConns caps the connection pool (sql.DB.SetMaxOpenConns). Zero is
+	// no cap.
+	MaxOpenConns int
+	// CacheSizeKiB is the per-connection page cache in KiB (PRAGMA cache_size
+	// with a negative value). Zero leaves SQLite's default.
+	CacheSizeKiB int
+	// WALAutocheckpointPages is PRAGMA wal_autocheckpoint, in pages. Zero
+	// leaves SQLite's default.
+	WALAutocheckpointPages int
+}
+
+// DefaultCellOpenOptions are the provisional values the cell host passes (08
+// section 8.5); the benchmarks record the values finally used.
+var DefaultCellOpenOptions = OpenOptions{
+	MaxOpenConns:           32,
+	CacheSizeKiB:           8 * 1024,
+	WALAutocheckpointPages: 1000,
+}
+
+// OpenWithOptions is Open with per-store resource caps; see OpenOptions.
+func OpenWithOptions(ctx context.Context, path string, opts OpenOptions) (*Store, error) {
+	if opts.MaxOpenConns < 0 || opts.CacheSizeKiB < 0 || opts.WALAutocheckpointPages < 0 {
+		return nil, fmt.Errorf("store: open %s: negative open option", path)
+	}
 	// The database holds the hashes of every bearer credential and hook
 	// token and the whole message log, so it must never be readable by other
 	// local users. Doing this before SQLite touches the file also fixes the
@@ -1636,11 +1812,36 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		"&_pragma=busy_timeout(5000)" +
 		"&_pragma=synchronous(NORMAL)" +
 		"&_pragma=secure_delete(1)"
+	if opts.CacheSizeKiB > 0 {
+		// A negative cache_size is a size in KiB rather than in pages.
+		dsn += fmt.Sprintf("&_pragma=cache_size(-%d)", opts.CacheSizeKiB)
+	}
+	if opts.WALAutocheckpointPages > 0 {
+		dsn += fmt.Sprintf("&_pragma=wal_autocheckpoint(%d)", opts.WALAutocheckpointPages)
+	}
 
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("store: open %s: %w", path, err)
 	}
+	// Keep connections warm across the 96-request auth bursts seen in #3043.
+	// Larger bursts can still open more connections without retaining them all.
+	// BenchmarkBearerAuthBurst ran without -race. Each result is the median
+	// of 5 runs of 20 bursts after one warm-up burst.
+	// requests    p50 ms before → after    p99 ms before → after    opens/burst before → after
+	//       32                54.9 → 3.5                73.0 → 6.9                    33.0 → 0
+	//       96               206.0 → 8.0              292.7 → 19.0                   109.2 → 0
+	//      256             807.0 → 249.5            1745.3 → 393.5               332.4 → 145.9
+	db.SetMaxIdleConns(96)
+	if opts.MaxOpenConns > 0 {
+		db.SetMaxOpenConns(opts.MaxOpenConns)
+	}
+	// Five seconds after a 96-request burst, caps of 2 and 96 used 59.8 and
+	// 101.5 MiB RSS and 4.0 and 4.4 MiB Go HeapInuse, respectively (Linux,
+	// median of five fresh BenchmarkBearerAuthBurstMemory processes).
+	// One minute keeps back-to-back bursts warm and releases their SQLite
+	// caches during quiet periods.
+	db.SetConnMaxIdleTime(time.Minute)
 
 	s := &Store{db: db, avatarAttemptSlot: make(chan struct{}, 1)}
 	if err := s.migrate(ctx); err != nil {
@@ -1805,8 +2006,8 @@ func (s *Store) applyMigration(ctx context.Context, i int) error {
 			return err
 		}
 	}
-	if m.step != nil {
-		if err := m.step(ctx, tx); err != nil {
+	if step := migrationSteps[i+1]; step != nil {
+		if err := step(ctx, tx); err != nil {
 			return err
 		}
 	}

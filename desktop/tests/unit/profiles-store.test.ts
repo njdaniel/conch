@@ -120,6 +120,8 @@ describe('the profile store', () => {
     ['an origin that is not canonical', `{"version":1,"profiles":[{"id":"${'a'.repeat(32)}","label":"a","origin":"https://a.example/x","principal":null}]}`],
     ['a repeated id', `{"version":1,"profiles":[{"id":"${'a'.repeat(32)}","label":"a","origin":"https://a.example","principal":null},{"id":"${'a'.repeat(32)}","label":"b","origin":"https://b.example","principal":null}]}`],
     ['an active profile that is not listed', `{"version":1,"profiles":[],"active":"${'a'.repeat(32)}"}`],
+    ['a kind of sign-in that is not one', `{"version":1,"profiles":[{"id":"${'a'.repeat(32)}","label":"a","origin":"https://a.example","principal":{"id":1,"name":"x"},"signInKind":"guest"}]}`],
+    ['a kind of sign-in on an unbound profile', `{"version":1,"profiles":[{"id":"${'a'.repeat(32)}","label":"a","origin":"https://a.example","principal":null,"signInKind":"member"}]}`],
     ['one account bound twice', `{"version":1,"profiles":[{"id":"${'a'.repeat(32)}","label":"a","origin":"https://a.example","principal":{"id":1,"name":"x"}},{"id":"${'b'.repeat(32)}","label":"b","origin":"https://a.example","principal":{"id":1,"name":"x"}}]}`],
   ])('calls a file with %s corrupt, and changes nothing', async (_name, text) => {
     const files = memoryFiles(text);
@@ -143,6 +145,65 @@ describe('the profile store', () => {
     expect(files.quarantined).toBe(1);
     expect(store.list()).toEqual([]);
     expect(await store.add(ORIGIN_A)).not.toBeNull();
+  });
+});
+
+// The member marker of issue #3041: the kind of the last verified sign-in,
+// nothing secret, and an older file without it loads unchanged.
+describe('the kind of the last verified sign-in', () => {
+  const OLD = `{"version":1,"profiles":[{"id":"${'a'.repeat(32)}","label":"a","origin":"https://a.example","principal":{"id":7,"name":"ada"}}],"active":null}`;
+
+  it('loads a file older than the field unchanged, as unknown, and does not rewrite it', async () => {
+    const files = memoryFiles(OLD);
+    const store = new ProfileStore(files);
+    expect(await store.load()).toEqual({ kind: 'ok' });
+    expect(store.signInKind('a'.repeat(32))).toBeNull();
+    expect(store.list()[0]).toEqual({ id: 'a'.repeat(32), label: 'a', origin: ORIGIN_A, principal: { id: 7, name: 'ada' } });
+    expect(files.writes).toBe(0);
+    expect(files.text).toBe(OLD);
+  });
+
+  type Kind = 'member' | 'operator' | null;
+  const rows: readonly [string, Kind, Kind, boolean][] = [
+    ['unknown to member', null, 'member', true],
+    ['unknown to operator', null, 'operator', true],
+    ['member to operator (a promotion)', 'member', 'operator', true],
+    ['operator to member', 'operator', 'member', true],
+    ['member cleared', 'member', null, true],
+    ['operator cleared', 'operator', null, true],
+    ['member again: nothing written', 'member', 'member', false],
+    ['unknown cleared: nothing written', null, null, false],
+  ];
+  it.each(rows)('%s', async (_name, from, to, writes) => {
+    const files = memoryFiles(OLD);
+    const store = new ProfileStore(files);
+    await store.load();
+    const id = 'a'.repeat(32);
+    if (from !== null) await store.setSignInKind(id, from);
+    const before = files.writes;
+    expect(await store.setSignInKind(id, to)).toBe(writes);
+    expect(files.writes - before).toBe(writes ? 1 : 0);
+    expect(store.signInKind(id)).toBe(to);
+    const again = new ProfileStore(memoryFiles(files.text ?? ''));
+    expect(await again.load()).toEqual({ kind: 'ok' });
+    expect(again.signInKind(id)).toBe(to);
+    const raw = (JSON.parse(files.text ?? '{}') as { profiles: Record<string, unknown>[] }).profiles[0] ?? {};
+    // The field holds the kind and nothing else; cleared, it is gone.
+    if (to === null) expect('signInKind' in raw).toBe(false);
+    else expect(raw['signInKind']).toBe(to);
+    expect(Object.keys(raw).sort()).toEqual(['id', 'label', 'origin', 'principal', ...(to === null ? [] : ['signInKind'])].sort());
+  });
+
+  it('records nothing for an unbound or missing profile', async () => {
+    const files = memoryFiles();
+    const store = new ProfileStore(files);
+    await store.load();
+    const p = await store.add(ORIGIN_B);
+    const before = files.writes;
+    expect(await store.setSignInKind(p?.id ?? '', 'member')).toBe(false);
+    expect(await store.setSignInKind('b'.repeat(32), 'member')).toBe(false);
+    expect(files.writes).toBe(before);
+    expect(store.signInKind(p?.id ?? '')).toBeNull();
   });
 });
 

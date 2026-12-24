@@ -91,11 +91,13 @@ func TestEveryApprovalLinkIsAGate(t *testing.T) {
 				t.Errorf("uncovered approval links = %v, want %v", got, tc.want)
 			}
 			if tc.ddl == nil {
-				// Today's schema has exactly the three known links.
+				// Today's schema has exactly the five known links.
 				wantLinks := []approvalLink{
 					{Table: "admin_actions", Column: "approval_id"},
+					{Table: "agent_scope_requests", Column: "approval_id"},
 					{Table: "approval_decisions", Column: "approval_id"},
 					{Table: "approval_resolutions", Column: "approval_id"},
+					{Table: "member_link_requests", Column: "approval_id"},
 				}
 				if !slices.Equal(links, wantLinks) {
 					t.Errorf("approval links of today's schema = %v, want %v", links, wantLinks)
@@ -117,6 +119,60 @@ func TestEveryApprovalLinkIsAGate(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestAgentScopeRequestGateRegistered (issue #3151): agent_scope_requests is
+// a registered gate, so the structural scan and the startup check pass with
+// it, and both fail, naming it, when the registry leaves it out.
+func TestAgentScopeRequestGateRegistered(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	links, err := approvalLinksTx(ctx, s.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	without := slices.DeleteFunc(slices.Clone(approvalGates), func(g approvalGate) bool { return g.table == "agent_scope_requests" })
+	if len(without) != len(approvalGates)-1 {
+		t.Fatalf("agent_scope_requests is not in the registry: %v", ApprovalGateTables())
+	}
+	for _, tt := range []struct {
+		name    string
+		gates   []approvalGate
+		wantErr bool
+	}{
+		{"registered", approvalGates, false},
+		{"left out of the registry", without, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for _, l := range uncoveredApprovalLinks(links, tt.gates) {
+				got = append(got, l.String())
+			}
+			want := []string(nil)
+			if tt.wantErr {
+				want = []string{"agent_scope_requests.approval_id"}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("uncovered = %v, want %v", got, want)
+			}
+			err := checkApprovalGateCoverage(ctx, s.db, tt.gates)
+			if (err != nil) != tt.wantErr || (err != nil && !strings.Contains(err.Error(), "agent_scope_requests.approval_id")) {
+				t.Errorf("startup check = %v, want error %v naming the table", err, tt.wantErr)
+			}
+		})
+	}
+	// The gate resolves to manage_members, and it names parties.
+	for _, g := range approvalGates {
+		if g.table != "agent_scope_requests" {
+			continue
+		}
+		if perm, err := g.permission(ctx, s, s.db, 1); err != nil || perm != schema.PermManageMembers {
+			t.Errorf("permission = %q, %v; want manage_members", perm, err)
+		}
+		if g.parties == nil {
+			t.Error("the gate names no parties: its sponsor clause would not run")
+		}
 	}
 }
 
@@ -292,25 +348,25 @@ func TestApprovalGateRegistryKeepsDecisions(t *testing.T) {
 		{name: "the requester decides their own ordinary approval", decide: func(t *testing.T, f *aiAdminFixture) (bool, error) {
 			f.seatDecider(t, f.alice.ID)
 			a := f.ordinaryApproval(t, f.alice.ID)
-			_, res, err := f.s.CastMemberDecision(ctx, a.ID, f.alice.ID, "yes", "mine")
+			_, res, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), a.ID, f.alice.ID, "yes", "mine")
 			return res != nil, err
 		}},
 		{name: "a member without any catalog permission decides an ordinary approval", decide: func(t *testing.T, f *aiAdminFixture) (bool, error) {
 			f.seatDecider(t, f.alice.ID)
 			a := f.ordinaryApproval(t, f.op.ID)
-			_, res, err := f.s.CastMemberDecision(ctx, a.ID, f.alice.ID, "yes", "ok")
+			_, res, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), a.ID, f.alice.ID, "yes", "ok")
 			return res != nil, err
 		}},
 		{name: "a gated approval still needs its permission", wantErr: ErrDecisionNeedsPermission, decide: func(t *testing.T, f *aiAdminFixture) (bool, error) {
 			f.seatDecider(t, f.alice.ID)
 			a := f.gatedApproval(t, f.agent.ID, 1)
-			_, res, err := f.s.CastMemberDecision(ctx, a.ID, f.alice.ID, "run", "x")
+			_, res, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), a.ID, f.alice.ID, "run", "x")
 			return res != nil, err
 		}},
 		{name: "a gated approval resolves for a holder", decide: func(t *testing.T, f *aiAdminFixture) (bool, error) {
 			f.seatDecider(t, f.op.ID)
 			a := f.gatedApproval(t, f.agent.ID, 1)
-			_, res, err := f.s.CastMemberDecision(ctx, a.ID, f.op.ID, "run", "x")
+			_, res, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), a.ID, f.op.ID, "run", "x")
 			return res != nil, err
 		}},
 	}
@@ -413,7 +469,7 @@ func TestApprovalGateDecisionTimeFallback(t *testing.T) {
 			// Even the owner is refused: an unregistered gate names no
 			// permission anyone could hold. Repeated attempts write one row.
 			for range 3 {
-				if _, _, err := f.s.CastMemberDecision(ctx, linked.ID, f.owner.ID, "yes", "x"); !errors.Is(err, ErrDecisionNeedsPermission) {
+				if _, _, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), linked.ID, f.owner.ID, "yes", "x"); !errors.Is(err, ErrDecisionNeedsPermission) {
 					t.Fatalf("decision on the linked approval: err = %v, want ErrDecisionNeedsPermission", err)
 				}
 			}
@@ -446,7 +502,7 @@ func TestApprovalGateDecisionTimeFallback(t *testing.T) {
 				t.Errorf("decision_cast rows for the refused decision = %d, %v; want none", decisions, err)
 			}
 
-			if _, res, err := f.s.CastMemberDecision(ctx, unlinked.ID, f.owner.ID, "yes", "x"); err != nil || res == nil {
+			if _, res, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), unlinked.ID, f.owner.ID, "yes", "x"); err != nil || res == nil {
 				t.Fatalf("decision on an approval the table does not link: res = %v, err = %v; want resolved", res, err)
 			}
 		})

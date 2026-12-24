@@ -1,0 +1,47 @@
+name: Desktop update expiry watch
+
+on:
+  schedule:
+    - cron: '17 12 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  waiting-for-first-feed:
+    if: vars.UPDATE_EXPIRY_WATCH_ENABLED != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: echo 'Desktop update expiry watch is disabled until the first signed feed is live.'
+
+  watch:
+    # Set UPDATE_EXPIRY_WATCH_ISSUE to the long-lived tracking issue number
+    # and set UPDATE_EXPIRY_WATCH_ENABLED=true once the first feeds are live.
+    if: vars.UPDATE_EXPIRY_WATCH_ENABLED == 'true' && github.repository == 'njdaniel/conch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build expiry watch
+        run: go build -mod=readonly -o "$RUNNER_TEMP/update-watch" ./scripts/update-watch
+      - name: Check public update metadata
+        id: watch
+        # Explicit bash is required for pipefail, so tee cannot hide an update-watch failure.
+        shell: bash
+        run: '"$RUNNER_TEMP/update-watch" 2>&1 | tee "$RUNNER_TEMP/update-watch-report.txt"'
+      - name: Report alert on the tracking issue
+        if: failure() && steps.watch.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATE_EXPIRY_WATCH_ISSUE: ${{ vars.UPDATE_EXPIRY_WATCH_ISSUE }}
+        run: bash scripts/update-watch/notify.sh "$RUNNER_TEMP/update-watch-report.txt"

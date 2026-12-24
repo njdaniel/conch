@@ -139,7 +139,8 @@ func TestRedemptionLandsInTheDefaultChannels(t *testing.T) {
 }
 
 // A legacy invite keeps its own channels by today's rules, whatever their
-// visibility has become, and is invite_invalid when none of them is left,
+// visibility has become (a channel turned private is kept only while its
+// maker manages it, issue #3213), and is invite_invalid when none of them is left,
 // however many default channels there are: it does not silently become a
 // member link its maker never made. A legacy invite that admitted guests,
 // closed by the community migration, does not redeem.
@@ -150,6 +151,25 @@ func TestLegacyInviteRedemptionEdges(t *testing.T) {
 		f.makeDefault(f.general.ID)
 		inv := f.mustCreate(f.alice, personal("general"))
 		if _, err := f.s.db.ExecContext(f.ctx, "UPDATE channels SET is_default = 0, visibility = 'private' WHERE id = ?", f.general.ID); err != nil {
+			t.Fatal(err)
+		}
+		// alice is a member of general but does not manage it: once it is
+		// private her invite no longer lands there (issue #3213), and with
+		// none of its own channels left the invite is refused although a
+		// default channel exists.
+		if _, err := f.redeem(inv.Code, "joiner"); !errors.Is(err, ErrInviteInvalid) {
+			t.Errorf("redeem = %v, want ErrInviteInvalid: the private channel it named is one its maker does not manage", err)
+		}
+	})
+	t.Run("its channel turned private, by its manager", func(t *testing.T) {
+		f := newInviteFixture(t)
+		f.makeDefault(f.lobby.ID)
+		f.makeDefault(f.general.ID)
+		inv := f.mustCreate(f.alice, personal("general"))
+		if _, err := f.s.db.ExecContext(f.ctx, "UPDATE channels SET is_default = 0, visibility = 'private' WHERE id = ?", f.general.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.db.ExecContext(f.ctx, "UPDATE channel_members SET manages = 1 WHERE channel_id = ? AND principal_id = ?", f.general.ID, f.alice.ID); err != nil {
 			t.Fatal(err)
 		}
 		got, err := f.redeem(inv.Code, "joiner")

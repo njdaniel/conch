@@ -1,4 +1,10 @@
 import { disablePrincipalResponseV1, listChannelBansResponseV1, listBlocksResponseV1, blockV1, channelNotificationsV1, listChannelNotificationsResponseV1, type PatchChannelNotificationsRequestV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
+import { claimMemberLinkRequestResponseV1, memberLinkRequestListV1, memberLinkRequestV1, type ClaimMemberLinkRequestResponseV1, type CreateMemberLinkRequestRequestV1, type MemberLinkRequestListV1, type MemberLinkRequestV1 } from './schema/generated';
+import { listPendingNotificationsResponseV2, type ListPendingNotificationsResponseV2 } from './schema/generated';
+import { agentScopeRequestListV1, agentScopeRequestV1, type AgentScopeRequestListV1, type AgentScopeRequestV1, type PermissionAuditCategory, type PermissionAuditPageV1 } from './schema/generated';
+import { listChannelNoticesResponseV1, type ChannelNoticeV1 } from './schema/generated';
+import { permissionWhyResponseV1, type PermissionWhyAction, type PermissionWhyResponseV1 } from './schema/generated';
+import { permissionAuditPageV1, permissionsDryRunResponseV1, principalBrakeDryRunResponseV1, type PermissionAuditActivityV1, type PermissionsDryRunResponseV1, type PrincipalBrakeDryRunResponseV1 } from './schema/permission';
 import { listOwnPushRegistrationsResponseV1, notificationPreferencesV1, pushConfigV1, pushRegistrationV1, type CreatePushRegistrationRequestV1, type NotificationPreferencesV1, type PushConfigV1, type PushRegistrationV1, type PutNotificationPreferencesRequestV1 } from './schema/generated';
 import {
   listRecoveryRequestsResponseV1,
@@ -49,7 +55,13 @@ import {
   type VoicePermissionResponseV1,
 } from './schema/admin';
 import { createCredentialResponseV1, createPrincipalResponse, listOwnCredentialsResponseV1, revokeAllCredentialsResponseV1, type CreateCredentialRequestV1, type CreatePrincipalRequest, type OwnCredentialV1 } from './schema/credential';
-import { getAgentManifestResponseV1, type AgentManifestV1, type PutAgentManifestRequestV1 } from './schema/admin';
+import {
+  getAgentManifestResponseV1,
+  putAgentManifestResponseV1,
+  type AgentManifestV1,
+  type PutAgentManifestRequestV1,
+  type PutAgentManifestResponseV1,
+} from './schema/admin';
 import { getApprovalResponseV1, listApprovalsResponseV1, type ApprovalV1, type CastDecisionRequestV1, type GetApprovalResponseV1 } from './schema/approval';
 import { errorV0, type ErrorV0 } from './schema/error';
 import {
@@ -57,10 +69,13 @@ import {
   passwordUpdatedResponseV1,
   reauthResponseV1,
   redeemSetupTokenResponseV1,
+  removeTOTPResponseV1,
   totpEnrollmentV1,
   type AuthStateV1,
   type ChangePasswordRequestV1,
   type ConfirmTOTPRequestV1,
+  type RemoveTOTPRequestV1,
+  type RemoveTOTPResponseV1,
   type LoginRequestV1,
   type PasswordUpdatedResponseV1,
   type ReauthRequestV1,
@@ -96,6 +111,7 @@ import {
   type InviteJoinerV1,
   type InviteV2,
   type PermissionsResponseV1,
+  type PermissionsSetupRequestV1,
   type PutPermissionsRequestV1,
 } from './schema/permission';
 import {
@@ -143,6 +159,7 @@ import {
   type ChannelV0,
   type ChannelListingV1,
   type CreateChannelRequestV1,
+  type JoinChannelRequestV1,
   type JoinChannelResponseV1,
   type ChannelVisibility,
   type PutChannelMemberRequestV1,
@@ -248,6 +265,7 @@ import type { FeedConnection, Held, Place, PushSubscriptionTarget } from './plat
 import type { FeedSocket, OpenSocket, SocketEvents } from './state/feed';
 import { forget as forgetDiagnostics, record } from './diagnostics';
 import { visitOf } from './guestName';
+import { memberSession, operatorSession } from './state/auth';
 import { keyboardKeys, mouseKeys } from './platform/desktop/evdev';
 import { appearanceAccents, appearanceDensities, appearanceThemes, defaultAppearance, type AppearancePreferences } from './appearance';
 
@@ -495,6 +513,8 @@ function current(): Held | null {
 // diagnostic ring goes with it: the session it describes is over, and the next
 // person to sign in on this browser must not report the last one's events.
 function forget(held: Held): void {
+  // A warning that waited on this credential has nothing left to continue.
+  if (pending === held.token) pending = null;
   if (pinned?.token === held.token && pinned.place === held.place) pin(null);
   platform.credentials.drop(held);
   forgetDiagnostics();
@@ -764,11 +784,13 @@ export async function serverVersion(): Promise<string | null> {
 }
 
 // What the page uses from /healthz: the version, whether this is a temporary
-// server (ADR-011), and whether it advertises a download page.
+// server (ADR-011), whether it advertises a download page, and whether its
+// operators sign in like members (operators_as_members, issue #3093).
 export interface ServerHealth {
   readonly version: string;
   readonly temporary: boolean;
   readonly downloadPage: boolean;
+  readonly operatorsAsMembers?: boolean;
 }
 
 // serverHealth reads GET /healthz; null when the server cannot be reached or
@@ -778,9 +800,9 @@ export async function serverHealth(): Promise<ServerHealth | null> {
     const res = await platform.http.health(call('health'));
     const body: unknown = await res.json();
     if (fromServer(health)(body).length > 0) return null;
-    const { version, server_mode: mode, download_page: downloadPage } = body as Health;
+    const { version, server_mode: mode, download_page: downloadPage, operators_as_members: asMembers } = body as Health;
     pageVersion ??= version;
-    return { version, temporary: mode === 'temporary', downloadPage: downloadPage === true };
+    return { version, temporary: mode === 'temporary', downloadPage: downloadPage === true, operatorsAsMembers: asMembers === true };
   } catch {
     return null;
   }
@@ -843,6 +865,26 @@ export function continueAsOperator(): boolean {
   return true;
 }
 
+// asMemberSession says whether a stored or just-made operator sign-in is the
+// operator's own, kept as a member's is (ADR-012 amendment, issue #3093): it
+// has a member's credential's shape (memberSession) and /healthz says
+// operators_as_members. The shape alone is not enough, because a script's
+// credential with an expiry has it too (issue #3161); an unreachable /healthz
+// is no. One answer decides both the place a sign-in is kept in and whether
+// the page warns about it.
+async function asMemberSession(who: WhoAmIResponseV1): Promise<boolean> {
+  return who.role === 'operator' && memberSession(who) && (await serverHealth())?.operatorsAsMembers === true;
+}
+
+// keepPlaceOf is where a password sign-in is kept: to last, as a member's is,
+// unless it is an operator's, which is this tab's alone (ADR-012). The one
+// operator sign-in kept to last is one that asMemberSession says is a
+// member's. A pasted operator credential never comes here, and a code's
+// session is kept to its tab.
+export function keepPlaceOf(who: WhoAmIResponseV1, asMember: boolean): Place {
+  return who.role === 'operator' && !asMember ? 'tab' : 'lasting';
+}
+
 // What restore found: who the stored credential is, and whether it is an
 // operator's that was kept to last, which must pass the warning first.
 export interface Restored {
@@ -853,7 +895,11 @@ export interface Restored {
 // restore checks the credential left by an earlier load: this tab's own, else
 // the lasting one, and signs in with it. A 401 drops it. An operator's found
 // in the lasting place is never kept there: it is taken out and held back for
-// the operator warning, as signIn holds one.
+// the operator warning, as signIn holds one. The one exception is a
+// member-shaped sign-in (memberSession) on a server whose /healthz says
+// operators_as_members: the shape alone is not enough, because a script's
+// credential with an expiry has it too (issue #3161). A /healthz that cannot
+// be reached, or that lacks the field, leaves the warning.
 export async function restore(): Promise<ApiResult<Restored>> {
   pending = null;
   pin(null);
@@ -866,7 +912,7 @@ export async function restore(): Promise<ApiResult<Restored>> {
     else unchecked = held;
     return result;
   }
-  if (held.place === 'lasting' && result.value.role === 'operator') {
+  if (held.place === 'lasting' && result.value.role === 'operator' && !(await asMemberSession(result.value))) {
     platform.credentials.drop(held);
     // A member made an operator keeps the sign-in, and its registration: but
     // it is no longer a lasting one, which is the only kind push is offered.
@@ -1199,6 +1245,30 @@ export async function confirmAuthenticator(code: string): Promise<InviteResult<n
   return readDone(await sendSetup(call('totpConfirm'), request));
 }
 
+// startOwnAuthenticator starts an operator's enrolment from a full sign-in
+// (POST /v1/totp/enroll, ADR-012 amendment, issue #3139): a new secret, shown
+// in this answer and never again, kept pending until confirmed. The caller
+// shows it only when asked to, and never while the tab shares.
+export async function startOwnAuthenticator(): Promise<InviteResult<TOTPEnrollmentV1>> {
+  return readSent(await authedSend(call('totpEnroll')), totpEnrollmentV1);
+}
+
+// confirmOwnAuthenticator proves that enrolment with the operator's current
+// password and a code from the app (POST /v1/totp/confirm). The server ends
+// the operator's other sign-ins and keeps this one.
+export async function confirmOwnAuthenticator(password: string, code: string): Promise<InviteResult<null>> {
+  const request: ConfirmTOTPRequestV1 = { code, password };
+  return readDone(await authedSend(call('totpConfirm'), request));
+}
+
+// removeOwnAuthenticator turns the operator's authenticator off (POST
+// /v1/totp/remove) with their current password and a current code, where the
+// server does not require one. It ends their other sign-ins and keeps this one.
+export async function removeOwnAuthenticator(password: string, code: string): Promise<InviteResult<RemoveTOTPResponseV1>> {
+  const request: RemoveTOTPRequestV1 = { password, code };
+  return readSent(await authedSend(call('totpRemove'), request), removeTOTPResponseV1);
+}
+
 // skipAuthenticator ends the setup credential with the authenticator left
 // unset (DELETE /v1/credentials/current, which a setup credential may call):
 // ADR-012's Skip, offered only where whoami says setup is complete without
@@ -1310,6 +1380,52 @@ export function permissions(): Promise<ApiResult<PermissionsResponseV1>> {
 // carries the server's code, and for permission_denied the permission.
 export async function putPermissions(request: PutPermissionsRequestV1): Promise<InviteResult<PermissionsResponseV1>> {
   return readSent(await authedSend(call('putPermissions'), request), permissionsResponseV1);
+}
+
+// putPermissionsSetup records the owner's setup choice (PUT
+// /v1/permissions/setup, Permissions V2 B1): open or restricted, once, against
+// the revision that was read. Only an owner may, and only while the server's
+// choice is pending (409 setup_already_chosen after); it needs a recent proof
+// (reauth_required), as authedSend asks for. The answer is the document.
+export async function putPermissionsSetup(request: PermissionsSetupRequestV1): Promise<InviteResult<PermissionsResponseV1>> {
+  return readSent(await authedSend(call('putPermissionsSetup'), request), permissionsResponseV1);
+}
+
+// The dry runs of the permission writes (Permissions V2 B7a, #3250): the
+// same route and body with ?dry_run=1. The server runs the write's guard and
+// checks and rolls the write back, so a refusal is the real write's, and the
+// answer is what would change. A dry run that needs a recent proof asks for
+// it as the write does (authedSend), and the proof then stands for the write.
+const dryRun = queryOf({ dry_run: '1' });
+
+// dryRunPermissions is putPermissions as a dry run: the document the write
+// would leave and its consequences.
+export async function dryRunPermissions(request: PutPermissionsRequestV1): Promise<InviteResult<PermissionsDryRunResponseV1>> {
+  return readSent(await authedSend(call('putPermissions', undefined, dryRun), request), permissionsDryRunResponseV1);
+}
+
+// dryRunVoicePermission is setVoicePermission as a dry run.
+export async function dryRunVoicePermission(id: number, voiceAllowed: boolean): Promise<InviteResult<PrincipalBrakeDryRunResponseV1>> {
+  const request: VoicePermissionRequestV1 = { voice_allowed: voiceAllowed };
+  return readSent(await authedSend(call('setVoicePermission', { id }, dryRun), request), principalBrakeDryRunResponseV1);
+}
+
+// dryRunInvitePermission is setInvitePermission as a dry run.
+export async function dryRunInvitePermission(id: number, mayInvite: boolean): Promise<InviteResult<PrincipalBrakeDryRunResponseV1>> {
+  const request: InvitePermissionRequestV1 = { may_invite: mayInvite };
+  return readSent(await authedSend(call('setInvitePermission', { id }, dryRun), request), principalBrakeDryRunResponseV1);
+}
+
+// permissionActivity reads the activity counts of the permission audit view
+// (GET /v1/audit/permissions, #3253), with the smallest page: the
+// permissions page shows them as warnings. Each read the server records in
+// the audit trail, so the page reads it when it opens, not on each render.
+// It needs read_audit_log and, from anyone but an owner, a recent proof; a
+// GET never asks for one, so without it the answer is a refusal and the
+// page shows no count. Null when the server sends none.
+export async function permissionActivity(): Promise<ApiResult<PermissionAuditActivityV1 | null>> {
+  const result = await authed(call('permissionAudit', undefined, queryOf({ category: 'permissions', limit: '1' })), permissionAuditPageV1);
+  return result.ok ? { ok: true, value: result.value.activity ?? null } : result;
 }
 
 // signOutPrincipalEverywhere revokes every credential of another person
@@ -1462,9 +1578,12 @@ export async function createAgent(name: string): Promise<InviteResult<PrincipalV
 
 // putAgentManifest replaces an agent's manifest (PUT
 // /v1/principals/{id}/manifest). A grant in it is the owner's alone: anyone
-// else is refused with forbidden.
-export async function putAgentManifest(id: number, request: PutAgentManifestRequestV1): Promise<InviteResult<null>> {
-  return readDone(await authedSend(call('putManifest', { id }), request));
+// else is refused with forbidden. A widening by anyone but an owner is held
+// for approval (issue #3151): the answer is then a 202 whose scope_request is
+// set, and nothing was written, so a caller reads scope_request before taking
+// the write as done.
+export async function putAgentManifest(id: number, request: PutAgentManifestRequestV1): Promise<InviteResult<PutAgentManifestResponseV1>> {
+  return readSent(await authedSend(call('putManifest', { id }), request), putAgentManifestResponseV1);
 }
 
 // agentManifest reads an agent's manifest (GET /v1/principals/{id}/manifest;
@@ -1718,7 +1837,7 @@ export async function createAccount(name: string, password: string): Promise<Red
 // needs no warning, since it is the operator's sign-in rather than a script's
 // credential.
 async function keepRedeemed(token: string, principal: number, place: Place, operator = false): Promise<RedeemResult> {
-  const made: Held = { token, place: operator ? 'tab' : place };
+  const made: Held = { token, place };
   const held = platform.credentials.write(made.token, made.place);
   if (held === null) {
     // The credential works, but cannot be kept here: it is revoked (if the
@@ -1748,6 +1867,10 @@ async function keepRedeemed(token: string, principal: number, place: Place, oper
 // yet, and signInWithCode is the second step, until expiresAt.
 export type PasswordSignInResult =
   | RedeemResult
+  // asMember: an operator's sign-in the server issued as a member's (see
+  // asMemberSession), kept to last and not warned about.
+  | { readonly ok: true; readonly value: WhoAmIResponseV1; readonly asMember: boolean }
+  | { readonly ok: false; readonly failure: 'unchecked'; readonly asMember: boolean }
   | { readonly ok: false; readonly failure: 'stored' }
   | { readonly ok: false; readonly failure: 'totp'; readonly expiresAt: string };
 
@@ -1791,6 +1914,10 @@ export async function signInWithPassword(name: string, password: string): Promis
     pendingLogin = { challenge: answer.value.challenge, expiresAt: until, tries: 0 };
     return { ok: false, failure: 'totp', expiresAt: answer.value.challenge_expires_at };
   }
+  // The passkey step is answered only to a client that lists "passkey" in
+  // second_factors, which this one does not yet (ADR-025; PK6): from a
+  // server, it is an answer this page cannot act on.
+  if (answer.value.next === 'second_factor') return { ok: false, failure: 'invalid' };
   // A session straight from the password is a member's, or an operator's on
   // a server that lets an operator sign in with a password alone (ADR-012).
   // Which one decides where it is kept: an operator's is for this tab alone.
@@ -1802,7 +1929,17 @@ export async function signInWithPassword(name: string, password: string): Promis
     await sendAs({ token, place: 'tab' }, call('logout'));
     return { ok: false, failure: who.failure === 'network' ? 'network' : 'invalid' };
   }
-  return keepRedeemed(token, answer.value.principal.id, 'lasting', who.value.role === 'operator');
+  const asMember = await asMemberSession(who.value);
+  const kept = await keepRedeemed(token, answer.value.principal.id, keepPlaceOf(who.value, asMember), who.value.role === 'operator');
+  if (!kept.ok && kept.failure !== 'unchecked') return kept;
+  // An operator's sign-in that will be warned about (not a member's, and not
+  // a code-like session with an idle bound, which never is) leaves its token
+  // pending, so the warning's Continue keeps it (it is already pinned and
+  // stored in this tab). Without this it would have nothing to continue.
+  const who2 = kept.ok ? kept.value : who.value;
+  if (who2.role === 'operator' && !asMember && !operatorSession(who2)) pending = token;
+  // unchecked: whoami could not be asked again, but the answer above stands.
+  return kept.ok ? { ok: true, value: kept.value, asMember } : { ok: false, failure: 'unchecked', asMember };
 }
 
 // What the code's step gave besides an answer: over is a sign-in that has
@@ -2046,6 +2183,91 @@ export async function createMemberLink(request: CreateInviteRequestV2): Promise<
   return readBody(reply.res, createInviteResponseV2);
 }
 
+// Asking for a member link (Permissions V2 B2b). A member who may not make
+// one (the right is off, or an operator turned their invites off) asks; a
+// holder of manage_members decides in the server's link-request channel; the
+// requester then claims the link once. The server decides who may ask, how
+// often and what is allowed, and the page shows its refusals by code.
+
+// askForMemberLink asks for a member link (POST /v2/invites/requests). The
+// answer is the request, which holds no code: that comes only from the claim.
+export async function askForMemberLink(request: CreateMemberLinkRequestRequestV1): Promise<InviteResult<MemberLinkRequestV1>> {
+  const reply = await authedPost(call('createLinkRequest'), request);
+  if (reply.kind === 'none') return { ok: false, failure: 'network' };
+  if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
+  if (!reply.res.ok) return inviteRefused(reply.res);
+  return readBody(reply.res, memberLinkRequestV1);
+}
+
+// memberLinkRequests reads the caller's own link requests, newest first (every
+// one for a holder of manage_members), and whether this server takes requests
+// at all (GET /v2/invites/requests).
+export async function memberLinkRequests(): Promise<ApiResult<MemberLinkRequestListV1>> {
+  return authed(call('listLinkRequests'), memberLinkRequestListV1);
+}
+
+// claimMemberLink claims the link of an approved request, once (POST
+// /v2/invites/requests/{id}/claim). The answer carries the invite's code, shown
+// once to the requester and nowhere else; the server sends it no-store. On the
+// desktop the operation is not yet one the main process holds the code of (it
+// is not a displayed operation as createMemberLink is), so the renderer sees it.
+export async function claimMemberLink(id: number): Promise<InviteResult<ClaimMemberLinkRequestResponseV1>> {
+  const reply = await authedSend(call('claimLinkRequest', { id }));
+  if (reply.kind === 'none') return { ok: false, failure: 'network' };
+  if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
+  if (!reply.res.ok) return inviteRefused(reply.res);
+  return readBody(reply.res, claimMemberLinkRequestResponseV1);
+}
+
+// The console's Requests and Permission history sections (Permissions V2
+// B7a-7, issue #3256). The inbox reads what each queue's route answers and
+// decides nothing: a request is decided on its own approval card.
+
+// agentScopeRequests reads the held agent widenings (GET
+// /v1/agents/scope-requests): the caller's own, or every one for a holder of
+// manage_members, newest first, and whether the server takes them at all.
+export async function agentScopeRequests(signal?: AbortSignal): Promise<ApiResult<AgentScopeRequestListV1>> {
+  return authed(call('listAgentScopeRequests'), agentScopeRequestListV1, false, signal);
+}
+
+// applyAgentScopeRequest applies an approved widening, once (POST
+// /v1/agents/scope-requests/{id}/apply). The server writes the stored
+// request, never a body; an operator's apply needs a recent proof
+// (reauth_required), which authedSend asks for. The answer is the request as
+// it now is.
+export async function applyAgentScopeRequest(id: number, signal?: AbortSignal): Promise<InviteResult<AgentScopeRequestV1>> {
+  return readSent(await authedSend(call('applyAgentScopeRequest', { id }), undefined, false, signal), agentScopeRequestV1);
+}
+
+// permissionAudit reads one page of the permission audit view (GET
+// /v1/audit/permissions), newest first: before is the last page's
+// next_before. Anyone but an owner needs a recent proof (reauth_required),
+// which authedSend asks for: sent as a read, it slides nothing.
+export async function permissionAudit(category: PermissionAuditCategory, before?: number, signal?: AbortSignal): Promise<InviteResult<PermissionAuditPageV1>> {
+  const query = queryOf({ category, ...(before === undefined ? {} : { before: String(before) }) });
+  return readSent(await authedSend(call('permissionAudit', {}, query), undefined, false, signal), permissionAuditPageV1);
+}
+
+// principalNames reads every principal's name from the operator list (GET
+// /v1/principals), every page of it, for the words of the permission
+// history's rows. A row whose principal the list does not name says its
+// number instead.
+export async function principalNames(signal?: AbortSignal): Promise<ApiResult<ReadonlyMap<number, string>>> {
+  const names = new Map<number, string>();
+  let before: number | undefined;
+  for (let page = 0; page < maxDirectoryPages; page++) {
+    const query = `limit=200${before === undefined ? '' : `&before=${String(before)}`}`;
+    const result = await authed(call('listAdminPrincipals', {}, query), listPrincipalsResponseV1, false, signal);
+    if (!result.ok) return result;
+    for (const p of result.value.principals) names.set(p.id, p.name);
+    const next = result.value.next_before;
+    if (next === undefined) break;
+    if (next <= 0 || (before !== undefined && next >= before)) return { ok: false, failure: 'invalid' };
+    before = next;
+  }
+  return { ok: true, value: names };
+}
+
 // previewMemberLink asks what a member link would offer, without using it
 // (POST /v2/invites/preview, no credential): the inviter, the server and the
 // channels the joiner lands in.
@@ -2146,9 +2368,13 @@ export async function channelDirectoryAll(): Promise<ApiResult<ChannelListingV1[
 
 // joinChannel joins a public channel (POST /v1/channels/{channel}/join, issue
 // #982). A private channel the caller is not in is the same channel_not_found
-// as one that never was.
-export async function joinChannel(name: string): Promise<InviteResult<JoinChannelResponseV1>> {
-  return readSent(await authedPost(call('joinChannel', { channel: name })), joinChannelResponseV1);
+// as one that never was. On a Private-profile server an operator's join of a
+// channel made public on operator standing is 409
+// operator_join_needs_confirmation; confirmOperatorStanding repeats it once
+// the person has agreed (issue #3220). Unconfirmed, it sends no body, as before.
+export async function joinChannel(name: string, confirmOperatorStanding = false): Promise<InviteResult<JoinChannelResponseV1>> {
+  const request: JoinChannelRequestV1 | undefined = confirmOperatorStanding ? { confirm_operator_standing: true } : undefined;
+  return readSent(await authedPost(call('joinChannel', { channel: name }), request), joinChannelResponseV1);
 }
 
 // leaveChannel leaves a channel (POST /v1/channels/{channel}/leave). The last
@@ -2185,6 +2411,31 @@ export async function memberUploadStorage(signal: AbortSignal): Promise<ApiResul
     if (next <= 0 || (before !== undefined && next >= before)) return { ok: false, failure: 'invalid' };
     before = next;
   }
+}
+
+// agentSponsorName reads the name of agent id's sponsor, the person
+// accountable for it (issue #3148), from the operator list (GET
+// /v1/principals), every page of it: the agent's sponsor_id and the name of
+// the principal it names. null when the agent has none or the list does not
+// name it. Read only: an owner moves a sponsor with conch admin agents sponsor.
+export async function agentSponsorName(id: number, signal?: AbortSignal): Promise<ApiResult<string | null>> {
+  const names = new Map<number, string>();
+  let sponsor: number | undefined;
+  let before: number | undefined;
+  for (let page = 0; page < maxDirectoryPages; page++) {
+    const query = `limit=200${before === undefined ? '' : `&before=${String(before)}`}`;
+    const result = await authed(call('listAdminPrincipals', {}, query), listPrincipalsResponseV1, false, signal);
+    if (!result.ok) return result;
+    for (const p of result.value.principals) {
+      names.set(p.id, p.name);
+      if (p.id === id) sponsor = p.sponsor_id;
+    }
+    const next = result.value.next_before;
+    if (next === undefined) break;
+    if (next <= 0 || (before !== undefined && next >= before)) return { ok: false, failure: 'invalid' };
+    before = next;
+  }
+  return { ok: true, value: sponsor === undefined ? null : (names.get(sponsor) ?? null) };
 }
 
 // as, when given, is the member whose view of the list is asked for (a
@@ -2442,6 +2693,30 @@ export async function loadMessagesAscending(channel: string, after = 0): Promise
   return { ok: true, complete: false, value: all };
 }
 
+// The most notices one read asks for (the server's own most), and the most
+// pages the client reads: a channel has few notices, and a server that keeps
+// answering with more is not followed for ever.
+export const noticesLimit = 200;
+export const maxNoticePages = 20;
+
+// loadChannelNotices reads a channel's notices (issue #3189), oldest first,
+// following next_after until the server has no more. A next_after that does
+// not move forward ends the read with what came.
+export async function loadChannelNotices(channel: string): Promise<ApiResult<ChannelNoticeV1[]>> {
+  const all: ChannelNoticeV1[] = [];
+  let after = 0;
+  for (let page = 0; page < maxNoticePages; page++) {
+    const request = call('listChannelNotices', { channel }, queryOf({ after: String(after), limit: String(noticesLimit) }));
+    const result = await authed(request, listChannelNoticesResponseV1);
+    if (!result.ok) return result;
+    all.push(...result.value.notices);
+    const next = result.value.next_after;
+    if (next === undefined || !Number.isSafeInteger(next) || next <= after || result.value.notices.length === 0) break;
+    after = next;
+  }
+  return { ok: true, value: all };
+}
+
 export async function listMembers(channel: string): Promise<ApiResult<ChannelMemberV1[]>> {
   const result = await authed(call('listMembers', { channel }), listChannelMembersResponseV1);
   return result.ok ? { ok: true, value: result.value.members } : result;
@@ -2475,8 +2750,13 @@ export async function channelAuthors(channel: string, ids: readonly number[]): P
   return { ok: true, value: [...named.values()] };
 }
 
-export async function addChannelMember(channel: string, name: string): Promise<InviteResult<ChannelMemberV1>> {
-  const request: AddChannelMemberRequestV1 = { name };
+// The server answers 409 operator_join_needs_confirmation when the caller adds
+// themself to a private channel on operator standing; confirmOperatorStanding
+// repeats the call once the person has agreed (issue #3160).
+export const operatorJoinNeedsConfirmation = 'operator_join_needs_confirmation';
+
+export async function addChannelMember(channel: string, name: string, confirmOperatorStanding = false): Promise<InviteResult<ChannelMemberV1>> {
+  const request: AddChannelMemberRequestV1 = confirmOperatorStanding ? { name, confirm_operator_standing: true } : { name };
   return readSent(await authedPost(call('addMember', { channel }), request), channelMemberV1);
 }
 
@@ -2490,8 +2770,8 @@ export interface MemberAddition {
 // addChannelMemberById is the server's add-if-absent form (POST
 // /v1/channels/{channel}/members {id, can_decide}): it can never change an
 // existing member's right to decide approvals, so it needs no read first.
-export async function addChannelMemberById(channel: string, id: number, canDecide: boolean): Promise<InviteResult<MemberAddition>> {
-  const request: AddChannelMemberRequestV1 = { id, can_decide: canDecide };
+export async function addChannelMemberById(channel: string, id: number, canDecide: boolean, confirmOperatorStanding = false): Promise<InviteResult<MemberAddition>> {
+  const request: AddChannelMemberRequestV1 = confirmOperatorStanding ? { id, can_decide: canDecide, confirm_operator_standing: true } : { id, can_decide: canDecide };
   const reply = await authedPost(call('addMember', { channel }), request);
   const result = await readSent(reply, channelMemberV1);
   if (!result.ok) return result;
@@ -2844,6 +3124,14 @@ export function serverNotificationPreferences(): Promise<ApiResult<NotificationP
   return authed(call('getNotificationPreferences'), notificationPreferencesV1);
 }
 
+// pendingNotificationsV2 reads one page of this credential's pending feed
+// from after, an opaque cursor the server gave ('' for the start). The page
+// carries the status of a refusal: a 400 is a cursor the server no longer
+// accepts (it restarted), and the walk starts again.
+export function pendingNotificationsV2(after: string): Promise<ApiResult<ListPendingNotificationsResponseV2>> {
+  return authed(call('listPendingNotificationsV2', undefined, after === '' ? undefined : queryOf({ after })), listPendingNotificationsResponseV2, true);
+}
+
 // mirrorNotificationPreferences writes the browser's policy and channel mutes
 // to the server's copy for this credential. Preserve the existing preview
 // and quiet switches. The worker shows no text regardless of their values.
@@ -3095,6 +3383,26 @@ export function readHideNonVideo(): boolean {
 export function writeHideNonVideo(hide: boolean): void {
   try {
     platform.credentials.writePreference(hideNonVideoKey, hide ? 'on' : 'off');
+  } catch {
+    // Storage can be unavailable; the choice lasts until the page reloads.
+  }
+}
+
+// Whether the sharer hid the preview of their own screen (#2197, #2864): a
+// non-secret preference, kept like Hide non-video participants.
+const sharePreviewHiddenKey = 'conch.web.voice.share-preview-hidden.v1';
+
+export function readSharePreviewHidden(): boolean {
+  try {
+    return platform.credentials.readPreference(sharePreviewHiddenKey) === 'on';
+  } catch {
+    return false;
+  }
+}
+
+export function writeSharePreviewHidden(hidden: boolean): void {
+  try {
+    platform.credentials.writePreference(sharePreviewHiddenKey, hidden ? 'on' : 'off');
   } catch {
     // Storage can be unavailable; the choice lasts until the page reloads.
   }
@@ -3915,4 +4223,17 @@ export type DmCall = Call;
 export function newClientNonce(): string {
   const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+// permissionWhy asks who can, and why (GET /v1/permissions/why, Permissions
+// V2 B7a, issue #3251): whether principal may do action now, in channel for a
+// channel act, and the chain of rules behind the answer. principal absent is
+// the caller, which needs no permission; anyone else needs manage_members and
+// manage_channels. The server audits every answer, so this is called only
+// when the person asks. A refusal carries the server's code and permission.
+export function permissionWhy(action: PermissionWhyAction, principal?: number, channel?: number): Promise<ApiResult<PermissionWhyResponseV1>> {
+  const query: Record<string, string> = { action };
+  if (principal !== undefined) query.principal = String(principal);
+  if (channel !== undefined) query.channel = String(channel);
+  return authed(call('permissionWhy', {}, queryOf(query)), permissionWhyResponseV1);
 }

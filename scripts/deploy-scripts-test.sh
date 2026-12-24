@@ -1711,7 +1711,7 @@ ok "add-instance: a second run for the same name is refused and changes nothing"
 cp -p "$etc/alpha.env" "$etc/staging.env"
 "$work/list-instances" >"$work/list.out" 2>&1 || fail "list-instances failed: $(cat "$work/list.out")"
 grep -Eq '^gamma +[0-9]+ +temporary +optional +active +ok v0\.0\.1$' "$work/list.out" &&
-    grep -Eq '^beta +[0-9]+ +normal +required +active +ok v0\.0\.1$' "$work/list.out" &&
+    grep -Eq '^beta +[0-9]+ +normal +optional +active +ok v0\.0\.1$' "$work/list.out" &&
     grep -Eq '^alpha +8080 +normal +optional +inactive +no answer$' "$work/list.out" || fail "list-instances: $(cat "$work/list.out")"
 [ "$(grep -c '^[a-z]' "$work/list.out")" = 3 ] || fail "list-instances lists something that is not an instance: $(cat "$work/list.out")"
 [ "$("$work/list-instances" --names | tr '\n' ' ')" = 'alpha beta gamma ' ] || fail "list-instances --names: $("$work/list-instances" --names)"

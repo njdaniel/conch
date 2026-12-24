@@ -1,0 +1,35 @@
+{
+  "content": "Workflow **ci** finished on `main`",
+  "embeds": [
+    {
+      "title": "Run #812",
+      "description": "All 214 tests passed."
+    },
+    {
+      "url": "https://ci.example.test/runs/812/artifacts"
+    },
+    {
+      "fields": [
+        {
+          "name": "duration",
+          "value": "4m 03s"
+        },
+        {
+          "name": "",
+          "value": "no name"
+        },
+        {
+          "name": "no value",
+          "value": ""
+        }
+      ]
+    }
+  ],
+  "components": [
+    {
+      "type": 1,
+      "components": []
+    }
+  ],
+  "thread_name": "ci"
+}

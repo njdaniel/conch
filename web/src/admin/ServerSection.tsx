@@ -1,6 +1,8 @@
 // The console's Server section (ADR-014 design §10.2, issue #1018): the
-// server's name (read-only: it is set on the host), the setup card while the
-// permissions document is at its first revision, two summary lines drawn from
+// server's name (read-only: it is set on the host), the preset setup card
+// while the permissions document is at its first revision on a server that
+// predates the setup choice (Permissions V2 B1 asks its owner through
+// SetupChoiceCard instead), two summary lines drawn from
 // the document, the document's warnings, and the Joining panel with its open
 // sign-up, pause, default link expiry, invites and brakes.
 //
@@ -18,7 +20,7 @@ import type { KnownPermissionPreset, Permission, PermissionPreset, PermissionsRe
 import type { WhoAmIResponseV1 } from '../schema/principal';
 import { JoiningPanel } from './JoiningPanel';
 import { RecoveryInstructions } from './RecoveryInstructions';
-import { canDo, permissionName, reasonFor, refusalLine } from './permissions';
+import { canDo, permissionName, reasonFor, refusalLine, shownPermissionsWarnings } from './permissions';
 
 type Line = { readonly text: string; readonly refused: boolean };
 
@@ -53,6 +55,8 @@ export function permissionsWarningLine(warning: PermissionsWarning): string {
       return 'Members cannot make member links, but the server’s address still lets anyone make an account.';
     case 'default_channel_exposes_members':
       return 'Members cannot see the member directory, yet a default channel shows them each other.';
+    case 'member_links_while_invite_only':
+      return 'The server’s address lets no one in, but members can still bring people in with member links.';
     default:
       return String(warning);
   }
@@ -265,7 +269,10 @@ export function ServerSection({
           {docLine}
         </p>
       )}
-      {doc === null || doc.revision !== 1 ? null : (
+      {/* The preset card is for a server that predates the setup choice; one
+          that reports it asks its owner through SetupChoiceCard, and never
+          on an open, restricted or existing server (Permissions V2 B1). */}
+      {doc === null || doc.revision !== 1 || doc.setup_choice !== undefined ? null : (
         <SetupCard
           doc={doc}
           who={who}
@@ -293,14 +300,20 @@ export function ServerSection({
           {voice === undefined ? null : <li>Voice: {cell('use_voice', voice ? 'on for members' : 'off for members')}</li>}
         </ul>
       )}
-      {doc === null || doc.warnings.length === 0 ? null : (
+      {doc === null || shownPermissionsWarnings(doc).length === 0 ? null : (
         <ul className="join-warnings" aria-label="Permission warnings">
-          {doc.warnings.map((w) => (
+          {shownPermissionsWarnings(doc).map((w) => (
             <li key={w}>{permissionsWarningLine(w)}</li>
           ))}
         </ul>
       )}
-      <JoiningPanel who={who} channels={channels} onUnauthorized={onUnauthorized} />
+      <JoiningPanel
+        who={who}
+        channels={channels}
+        {...(doc?.setup_choice === undefined ? {} : { setupChoice: doc.setup_choice })}
+        {...(onOpenRoles === undefined ? {} : { onOpenRoles })}
+        onUnauthorized={onUnauthorized}
+      />
       {shown && who.role === 'operator' && canDo(who, 'change_server_settings') ? <RecoveryInstructions onUnauthorized={onUnauthorized} /> : null}
     </div>
   );

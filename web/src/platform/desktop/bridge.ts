@@ -73,11 +73,25 @@ export type ServerAddressRefusal = 'malformed' | 'scheme' | 'userinfo' | 'path' 
 //    operator's, ADR-012, or a guest's);
 //  signed-out: none is known;
 //  unreachable: the active server did not answer, so a kept sign-in waits;
+//    or, for a server not in force, its badge poll (issue #2727) could not
+//    reach it, and the sign-in is kept;
 //  paused: the active server's release is not one this app was tested with
-//    (issue #946), so sign-in is paused.
-// unreachable and paused are said of the active server only: main knows them
-// only for the window in force.
-export type ProfileSignIn = 'kept' | 'this-run' | 'window-only' | 'signed-out' | 'unreachable' | 'paused';
+//    (issue #946), so sign-in is paused;
+//  ended: a server not in force refused the sign-in at its badge poll (it
+//    was signed out elsewhere, revoked or expired), so it was deleted
+//    (issue #2727).
+// paused is said of the active server only, and ended of the others: main
+// knows the verdict only for the window in force, and polls only the rest.
+export type ProfileSignIn = 'kept' | 'this-run' | 'window-only' | 'signed-out' | 'unreachable' | 'paused' | 'ended';
+
+// What the server rail may know of a server not in force (issue #2727): only
+// whether anything is unread there and how many approvals wait for the
+// person's decision. Main reduces the server's documents to these two in its
+// own process; no channel name, message or approval text crosses.
+export interface ProfileBadges {
+  readonly unread: boolean;
+  readonly decisions: number;
+}
 
 // A saved server, as the page may see it: display metadata only. account is
 // the name of the principal the profile is bound to (null before the first
@@ -90,6 +104,10 @@ export interface ProfileView {
   readonly account: string | null;
   readonly active: boolean;
   readonly signIn: ProfileSignIn;
+  // A server not in force whose badge poll has answered (issue #2727).
+  // Absent for the one in force, for one not polled (the setting is off, or
+  // its sign-in is not a member's), and while its server cannot be reached.
+  readonly badges?: ProfileBadges;
 }
 
 // Whether credentials are kept across restarts. session-only: they are not,
@@ -155,11 +173,20 @@ export interface ProfilesView {
   readonly storage: StorageStatus;
   // The person's "Keep me signed in on this computer" choice for the window in
   // force (issue #2077): true unless they turned it off. It is kept only where
-  // storage is protected, and never for an operator.
+  // storage is protected, and never for an operator unless operatorsAsMembers.
   readonly keep: boolean;
+  // Whether the person turned that choice off, for this window or earlier
+  // for its profile this run (issue #3002): the form reads it from here, so
+  // it outlasts the form. Absent from a main older than that: not declined.
+  readonly declined?: boolean;
   // Where the help for staying signed in is, for this platform; null where
   // there is none yet. Main names it; the page only links it.
   readonly keepHelp: string | null;
+  // The active server's /healthz said operators sign in and stay signed in
+  // as members do (issue #3128): the keep choice is then everyone's, and an
+  // operator's code step offers none of its own. Absent from a main older
+  // than that, and false where the server did not say: today's rules.
+  readonly operatorsAsMembers?: boolean;
   // profiles.json could not be read: only profilesRecover works.
   readonly recovery: boolean;
   readonly notice: ProfileNotice | null;
@@ -437,7 +464,8 @@ declare global {
       Partial<DesktopCompanionBridge> &
       Partial<DesktopInviteBridge> &
       Partial<DesktopShareSoundBridge> &
-      Partial<DesktopDiagnosticsBridge>;
+      Partial<DesktopDiagnosticsBridge> &
+      Partial<DesktopUpgradeBridge>;
   }
 }
 
@@ -491,8 +519,9 @@ export interface NativeShareAudio {
 }
 
 // The person's choice of what the share's sound is, from the share strip
-// (issue #2557): an application the helper listed, or the whole computer but
-// the call. Main checks the name against the helper's list again.
+// (issue #2557, #3184): an application the helper listed, which narrows the
+// share to it, or all apps but the call, the default, which widens it again.
+// Main checks the name against the helper's list again.
 export type ShareSoundSource = { readonly kind: 'app'; readonly name: string } | { readonly kind: 'system' };
 
 export type ShareSoundSourceResult = { readonly ok: true } | { readonly ok: false; readonly error: 'not-running' | 'not-listed' | 'failed' };
@@ -773,6 +802,17 @@ export interface DesktopSettingsView {
   // #2725). A preference of this computer, kept by main because a profile's
   // window is in a fresh in-memory partition; never synced to a server.
   readonly serverRailExpanded: boolean;
+  // Check GitHub for a newer desktop release (issue #2905): on by default.
+  readonly checkForUpdates: boolean;
+  // Check the other saved servers for new messages and decisions, for the
+  // server rail's badges (issue #2727): on by default. Off, main asks them
+  // nothing in the background and the badges go.
+  readonly checkOtherServers: boolean;
+  // Show an OS notification when that check finds new messages or a new
+  // decision waiting on another server (issue #3037): on by default. It has
+  // effect only while checkOtherServers is on. The notice says the server's
+  // name and "New messages" or "N decisions waiting", nothing else.
+  readonly notifyOtherServers: boolean;
 }
 
 export type LaunchUnavailable = 'unpackaged' | 'unsafe-location' | 'launch-unsupported';
@@ -783,6 +823,9 @@ export interface SettingsChange {
   // The answer to "Can you see the Conch icon in your panel?" (Q-D5-2).
   readonly trayConfirmed?: boolean;
   readonly serverRailExpanded?: boolean;
+  readonly checkForUpdates?: boolean;
+  readonly checkOtherServers?: boolean;
+  readonly notifyOtherServers?: boolean;
 }
 
 export type SettingsResult =
@@ -996,8 +1039,8 @@ export interface DesktopShareSoundBridge {
   // The share-sound mute (the helper's, confirmed in the view), apart from the
   // microphone mute and deafen, which it does not touch and which do not touch it.
   shareSoundMute(muted: boolean): Promise<VoiceCommandResult>;
-  // The person's choice of what the live share's sound is (issue #2557): an
-  // application the helper listed, or the whole computer but the call. Main
+  // The person's choice of what the live share's sound is (issue #2557,
+  // #3184): an application the helper listed, or all apps but the call. Main
   // records the consent for the new scope first, then tells the helper. An
   // older desktop has no such function: the page then offers no chooser.
   shareSoundSource?(request: { readonly source: ShareSoundSource }): Promise<ShareSoundSourceResult>;
@@ -1029,6 +1072,38 @@ export interface DesktopUpdateBridge {
   onUpdateState(listener: (view: InstalledView) => void): Unsubscribe;
 }
 
+// Whether a newer desktop release is on GitHub (issue #2905, phase 0 of the
+// desktop updates, docs/design/desktop-updates.md §8.1). Main checks and
+// decides; every tag here passed main's release-tag check, and the page shows
+// it as text only.
+//   - off: the check is turned off in settings, or this is a test build;
+//   - unknown: not checked yet, or the check failed (never "up to date");
+//   - current: the last check found nothing newer than this app;
+//   - available: newest is the newest release newer than this app (a
+//     pre-release only for a pre-release app), or null; server is the release
+//     matching the active server's version, when that tag is in GitHub's list
+//     and newer than this app, else null; at least one of the two is a tag.
+//     The server's match never stands in for newest. show is false while a
+//     call or a screen share is on, or after the person dismissed it.
+export type UpgradeView =
+  | { readonly status: 'off' | 'unknown' | 'current' }
+  | { readonly status: 'available'; readonly newest: string | null; readonly server: string | null; readonly show: boolean };
+
+// The upgrade family: verbs only. Main builds every address, from a fixed
+// GitHub prefix and a tag of its own list; no function takes a tag or a URL.
+// upgradeOpen opens the newest release's page; upgradeOpenServer the page of
+// the release matching the active server, or the releases list when there is
+// none; upgradeDismiss hides the notice until a newer release appears. All
+// three need the person's click. (No name says "release": IPC names are
+// checked never to, since the talk key's press and release never cross.)
+export interface DesktopUpgradeBridge {
+  upgradeState(): Promise<UpgradeView>;
+  upgradeOpen(): Promise<void>;
+  upgradeOpenServer(): Promise<void>;
+  upgradeDismiss(): Promise<void>;
+  onUpgradeState(listener: (view: UpgradeView) => void): Unsubscribe;
+}
+
 // The diagnostics bundle (issue #2084): the build versions and recent
 // diagnostic events. Main holds the preview text by ID. Save takes that ID
 // after the person's own input and the native dialog supplies the path.
@@ -1051,5 +1126,6 @@ export type ExposedDesktopBridge = ConchDesktopBridge &
   DesktopCompanionBridge &
   DesktopInviteBridge &
   DesktopUpdateBridge &
+  DesktopUpgradeBridge &
   DesktopShareSoundBridge &
   DesktopDiagnosticsBridge;

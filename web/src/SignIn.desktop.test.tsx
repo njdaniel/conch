@@ -39,7 +39,8 @@ function view(over: Partial<ProfilesView> = {}): ProfilesView {
 }
 
 function install(first: ProfilesView, more: Partial<ConchDesktopBridge> = {}): { profileKeep: ReturnType<typeof vi.fn>; storageRetry: ReturnType<typeof vi.fn> } {
-  const profileKeep = vi.fn((keep: boolean) => Promise.resolve({ ...first, keep }));
+  // As main does, the answer reports an explicit decline (issue #3002).
+  const profileKeep = vi.fn((keep: boolean) => Promise.resolve({ ...first, keep, declined: !keep }));
   const storageRetry = vi.fn(() => Promise.resolve(first));
   const bridge = { profiles: () => Promise.resolve(first), profileKeep, storageRetry, ...more };
   Object.defineProperty(window, 'conchDesktop', { value: bridge, configurable: true, writable: true });
@@ -76,8 +77,10 @@ describe('Keep me signed in on this computer', () => {
     expect(form).not.toBeNull();
     expect(within(form as HTMLFormElement).getByRole('checkbox', { name: 'Keep me signed in on this computer' })).toBe(box);
     expect((await status()).textContent).toContain('Your sign-in will be kept in the system keyring.');
-    // The operator rule is said before the sign-in, not only after it.
-    expect((await status()).textContent).toContain('An authenticator app is required.');
+    // The operator rule is said before the sign-in, not only after it, and
+    // does not claim everyone needs an authenticator.
+    expect((await status()).textContent).toContain('Operators choose this on the code step, if the server asks for one.');
+    expect((await status()).textContent).not.toContain('authenticator app is required');
     expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
     expect(screen.queryByText(/password manager/i)).toBeNull();
   });
@@ -159,43 +162,99 @@ describe('Keep me signed in on this computer', () => {
     expect((await status()).textContent).toContain(line);
   });
 
-  it('offers Check again for a skipped saved sign-in while the choice is off', async () => {
-    const storageRetry = vi.fn(() => Promise.resolve(view({ keep: false })));
-    install(view({ storage: { kind: 'session-only', reason: 'no-keyring' }, keep: false, notice: 'could-not-verify' }), {
-      storageRetry,
-      profileKeep: (keep) => Promise.resolve(view({ keep })),
-    });
+  it('keeps the restart action when the person ticks the box', async () => {
+    const { profileKeep } = install(view({ storage: { kind: 'session-only', reason: 'no-keyring' }, keep: false, notice: 'restart-for-keyring' }));
     signIn();
-    expect((await keepBox()).checked).toBe(false);
-    fireEvent.click(await screen.findByRole('button', { name: 'Check again' }));
     const box = await keepBox();
+    expect(box.checked).toBe(false);
+    expect(screen.getByRole('button', { name: 'Quit Conch' })).toBeTruthy();
+    fireEvent.click(box);
+    await waitFor(() => {
+      expect(profileKeep).toHaveBeenCalledWith(true);
+      expect(box.disabled).toBe(false);
+    });
+    expect(box.checked).toBe(true);
+    expect((await status()).textContent).toContain('If you sign in now, your sign-in won’t be kept after Conch closes.');
+    expect(screen.getByRole('button', { name: 'Quit Conch' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
+  });
+
+  it('offers to quit on the first notice when the current process has no keyring', async () => {
+    const skipped = view({ storage: { kind: 'session-only', reason: 'no-keyring' }, keep: false, notice: 'restart-for-keyring' });
+    const keyringQuit = vi.fn(() => Promise.resolve());
+    install(skipped, { keyringQuit });
+    signIn();
+    const restart = await screen.findByRole('button', { name: 'Quit Conch' });
+    expect(restart.getAttribute('type')).toBe('button');
+    expect(screen.getByText('Quit Conch, unlock your keyring, and reopen Conch.')).toBeTruthy();
+    expect(keyringQuit).not.toHaveBeenCalled();
+    fireEvent.click(restart);
+    expect(keyringQuit).toHaveBeenCalledOnce();
+  });
+
+  it('says you will sign in again after explicitly unticking Keep during a keyring outage', async () => {
+    const { profileKeep } = install(view({ storage: { kind: 'session-only', reason: 'no-keyring' }, notice: 'restart-for-keyring' }));
+    signIn();
+    const box = await keepBox();
+    expect(box.checked).toBe(true);
+    fireEvent.click(box);
+    await waitFor(() => {
+      expect(profileKeep).toHaveBeenCalledWith(false);
+      expect(box.disabled).toBe(false);
+    });
+    expect(box.checked).toBe(false);
+    const said = (await status()).textContent;
+    expect(said).toContain('This sign-in will last only until Conch closes, and you’ll be asked to sign in next time.');
+    expect(said).not.toContain('If you sign in now, your sign-in won’t be kept after Conch closes.');
+  });
+
+  // Issue #3002: the decline is main's, so a form shown again (tick, untick,
+  // leave and return) still says the person will be asked next time.
+  it('keeps an explicit decline during a keyring outage when the form is shown again', async () => {
+    install(view({ storage: { kind: 'session-only', reason: 'no-keyring' }, notice: 'restart-for-keyring', keep: false, declined: true }));
+    signIn();
+    const box = await keepBox();
+    expect(box.checked).toBe(false);
+    const said = (await status()).textContent;
+    expect(said).toContain('you’ll be asked to sign in next time');
+    expect(said).not.toContain('If you sign in now, your sign-in won’t be kept after Conch closes.');
+  });
+
+  it('restores the keyring restart warning after re-ticking Keep', async () => {
+    const { profileKeep } = install(view({ storage: { kind: 'session-only', reason: 'no-keyring' }, notice: 'restart-for-keyring' }));
+    signIn();
+    const box = await keepBox();
+    fireEvent.click(box);
+    await waitFor(() => {
+      expect(box.checked).toBe(false);
+      expect(box.disabled).toBe(false);
+    });
+    expect((await status()).textContent).toContain('you’ll be asked to sign in next time');
+
+    fireEvent.click(box);
+    await waitFor(() => {
+      expect(profileKeep).toHaveBeenLastCalledWith(true);
+      expect(box.checked).toBe(true);
+      expect(box.disabled).toBe(false);
+    });
+    const said = (await status()).textContent;
+    expect(said).toContain('If you sign in now, your sign-in won’t be kept after Conch closes.');
+    expect(said).not.toContain('you’ll be asked to sign in next time');
+    expect(screen.getByText('Quit Conch, unlock your keyring, and reopen Conch.')).toBeTruthy();
+  });
+
+  it('offers Check again for a skipped saved sign-in while a keyring has not answered', async () => {
+    const storageRetry = vi.fn(() => Promise.resolve(view({ keep: false })));
+    install(view({ storage: { kind: 'unavailable' }, keep: false, notice: 'could-not-verify' }), { storageRetry });
+    signIn();
+    const box = await keepBox();
+    expect(box.checked).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
     await waitFor(() => {
       expect(box.disabled).toBe(false);
     });
     expect(storageRetry).toHaveBeenCalledOnce();
     expect(box.checked).toBe(false);
-    fireEvent.click(box);
-    await waitFor(() => {
-      expect(box.checked).toBe(true);
-    });
-    expect((await status()).textContent).toContain('kept in the system keyring');
-  });
-
-  it('offers to quit after Check again finds the current process has no keyring', async () => {
-    const skipped = view({ storage: { kind: 'session-only', reason: 'no-keyring' }, keep: false, notice: 'could-not-verify' });
-    const keyringQuit = vi.fn(() => Promise.resolve());
-    install(skipped, {
-      storageRetry: () => Promise.resolve({ ...skipped, notice: 'restart-for-keyring' }),
-      keyringQuit,
-    });
-    signIn();
-    fireEvent.click(await screen.findByRole('button', { name: 'Check again' }));
-    const restart = await screen.findByRole('button', { name: 'Quit Conch' });
-    expect(restart.getAttribute('type')).toBe('button');
-    expect(screen.getByText('Unlock your keyring, then open Conch again.')).toBeTruthy();
-    expect(keyringQuit).not.toHaveBeenCalled();
-    fireEvent.click(restart);
-    expect(keyringQuit).toHaveBeenCalledOnce();
   });
 
   it('links the help main names, and none where main names none', async () => {
@@ -260,5 +319,44 @@ describe('keeping an operator sign-in', () => {
     expect(document.activeElement).toBe(button);
     fireEvent.click(button);
     expect(onContinue).toHaveBeenCalledOnce();
+  });
+});
+
+// Issue #3128 (ADR-012 amendment "Operators sign in like members"): where the
+// server said operators_as_members, the keep choice is everyone's. The note
+// names no operator rule and no authenticator, and the code step adds no
+// choice of its own: the one made on the password step stands.
+describe('where operators sign in as members', () => {
+  it('the password form offers the one choice, and its note says nothing of operators or an authenticator', async () => {
+    install(view({ operatorsAsMembers: true }));
+    signIn();
+    const box = await keepBox();
+    expect(box.checked).toBe(true);
+    const line = (await status()).textContent;
+    expect(line).toBe('Your sign-in will be kept in the system keyring.');
+    expect(line).not.toMatch(/operator|authenticator/i);
+  });
+
+  it.each([true, false])('the code step shows no keep choice and sends the code alone (main keeps it as a member’s: %s)', async (keep) => {
+    const { profileKeep } = install(view({ operatorsAsMembers: true, keep }));
+    const onCode = codeSignIn();
+    await waitFor(() => {
+      expect(screen.queryByText('Checking whether this computer can keep your sign-in…')).toBeNull();
+    });
+    expect(screen.queryByRole('checkbox', { name: 'Keep me signed in on this computer' })).toBeNull();
+    expect(screen.queryByRole('status', { name: 'Staying signed in' })).toBeNull();
+    fireEvent.change(screen.getByLabelText('Code from your authenticator app'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(onCode.mock.calls).toEqual([['123456']]);
+    expect(profileKeep).not.toHaveBeenCalled();
+  });
+
+  it('a main older than the field keeps today’s operator rules', async () => {
+    const first = view();
+    expect('operatorsAsMembers' in first).toBe(false);
+    install(first);
+    codeSignIn();
+    expect((await keepBox()).checked).toBe(false);
+    expect((await status()).textContent).toContain('If the server allows it');
   });
 });

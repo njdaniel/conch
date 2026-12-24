@@ -55,11 +55,11 @@ describe('the close rule', () => {
 
 describe('parseSettings', () => {
   it('reads the two booleans and drops unknown keys', () => {
-    expect(parseSettings('{"closeToTray":true,"launchAtLogin":true,"theme":"x"}')).toEqual({ closeToTray: true, launchAtLogin: true, serverRailExpanded: false });
+    expect(parseSettings('{"closeToTray":true,"launchAtLogin":true,"theme":"x"}')).toEqual({ closeToTray: true, launchAtLogin: true, serverRailExpanded: false, checkForUpdates: true, checkOtherServers: true, notifyOtherServers: true });
   });
   it('takes the default for a key that is absent or not a boolean', () => {
     expect(parseSettings('{"closeToTray":"yes"}')).toEqual(DEFAULT_SETTINGS);
-    expect(parseSettings('{"launchAtLogin":true}')).toEqual({ closeToTray: false, launchAtLogin: true, serverRailExpanded: false });
+    expect(parseSettings('{"launchAtLogin":true}')).toEqual({ closeToTray: false, launchAtLogin: true, serverRailExpanded: false, checkForUpdates: true, checkOtherServers: true, notifyOtherServers: true });
   });
   it.each(['', 'not json', '[]', 'null', '5', '"x"'])('is null (malformed) for %j', (text) => {
     expect(parseSettings(text)).toBeNull();
@@ -78,7 +78,7 @@ describe('settings.json', () => {
     expect(readdirSync(root)).toEqual(['settings.json']);
     const again = new SettingsService({ files: createSettingsFiles(root), autostart: fakeAutostart(), trayWorking: () => false, log: () => undefined });
     await again.load();
-    expect(again.current).toEqual({ closeToTray: true, launchAtLogin: true, serverRailExpanded: false });
+    expect(again.current).toEqual({ closeToTray: true, launchAtLogin: true, serverRailExpanded: false, checkForUpdates: true, checkOtherServers: true, notifyOtherServers: true });
   });
 
   // Issue #2725: the server rail's expanded state is kept across switches and
@@ -94,6 +94,48 @@ describe('settings.json', () => {
     await again.load();
     expect(again.current).toEqual({ ...DEFAULT_SETTINGS, serverRailExpanded: true });
     expect(parseSettings('{"serverRailExpanded":"yes"}')).toEqual(DEFAULT_SETTINGS);
+  });
+
+  // Issue #2905: the update check is on by default, and turning it off is kept.
+  it('keeps "Check for updates", on by default', async () => {
+    expect(DEFAULT_SETTINGS.checkForUpdates).toBe(true);
+    expect(parseSettings('{"checkForUpdates":"no"}')).toEqual(DEFAULT_SETTINGS);
+    const root = tmp();
+    const service = new SettingsService({ files: createSettingsFiles(root), autostart: fakeAutostart(), trayWorking: () => false, log: () => undefined });
+    await service.load();
+    const result = await service.set({ checkForUpdates: false });
+    expect(result.ok && result.view.checkForUpdates).toBe(false);
+    const again = new SettingsService({ files: createSettingsFiles(root), autostart: fakeAutostart(), trayWorking: () => false, log: () => undefined });
+    await again.load();
+    expect(again.current).toEqual({ ...DEFAULT_SETTINGS, checkForUpdates: false });
+  });
+
+  // Issue #2727: the rail's badge poll is on by default, and turning it off is kept.
+  it('keeps "Check my other servers for new messages", on by default', async () => {
+    expect(DEFAULT_SETTINGS.checkOtherServers).toBe(true);
+    expect(parseSettings('{"checkOtherServers":1}')).toEqual(DEFAULT_SETTINGS);
+    const root = tmp();
+    const service = new SettingsService({ files: createSettingsFiles(root), autostart: fakeAutostart(), trayWorking: () => false, log: () => undefined });
+    await service.load();
+    const result = await service.set({ checkOtherServers: false });
+    expect(result.ok && result.view.checkOtherServers).toBe(false);
+    const again = new SettingsService({ files: createSettingsFiles(root), autostart: fakeAutostart(), trayWorking: () => false, log: () => undefined });
+    await again.load();
+    expect(again.current).toEqual({ ...DEFAULT_SETTINGS, checkOtherServers: false });
+  });
+
+  // Issue #3037: notices about the other servers are on by default, and turning them off is kept.
+  it('keeps "Notify me about my other servers", on by default', async () => {
+    expect(DEFAULT_SETTINGS.notifyOtherServers).toBe(true);
+    expect(parseSettings('{"notifyOtherServers":"no"}')).toEqual(DEFAULT_SETTINGS);
+    const root = tmp();
+    const service = new SettingsService({ files: createSettingsFiles(root), autostart: fakeAutostart(), trayWorking: () => false, log: () => undefined });
+    await service.load();
+    const result = await service.set({ notifyOtherServers: false });
+    expect(result.ok && result.view.notifyOtherServers).toBe(false);
+    const again = new SettingsService({ files: createSettingsFiles(root), autostart: fakeAutostart(), trayWorking: () => false, log: () => undefined });
+    await again.load();
+    expect(again.current).toEqual({ ...DEFAULT_SETTINGS, notifyOtherServers: false });
   });
 
   it('replaces atomically: an existing file with a loose mode is rewritten 0600', async () => {
@@ -271,7 +313,7 @@ describe('start-up re-judges an existing launch-at-login entry', () => {
       launchAvailable: false,
       launchUnavailable: 'launch-unsupported',
     });
-    expect(parseSettings(readFileSync(file, 'utf8'))).toEqual({ closeToTray: true, launchAtLogin: false, serverRailExpanded: false });
+    expect(parseSettings(readFileSync(file, 'utf8'))).toEqual({ closeToTray: true, launchAtLogin: false, serverRailExpanded: false, checkForUpdates: true, checkOtherServers: true, notifyOtherServers: true });
   });
 
   it('removes its own entry from a loosened install even when the setting reads off', async () => {

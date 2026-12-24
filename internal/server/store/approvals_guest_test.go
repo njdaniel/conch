@@ -35,7 +35,7 @@ func (f decideFixture) addDecidingGuest(t *testing.T) Principal {
 func TestCastMemberDecisionRefusesAGuestInTheTransaction(t *testing.T) {
 	f := newDecideFixture(t, 1)
 	guest := f.addDecidingGuest(t)
-	_, res, err := f.s.CastMemberDecision(context.Background(), f.approvalID, guest.ID, "approve", "fine")
+	_, res, err := f.s.CastMemberDecision(withoutDecidingCredential(context.Background()), f.approvalID, guest.ID, "approve", "fine")
 	if !errors.Is(err, ErrNoDecideRight) {
 		t.Fatalf("guest's decision err = %v, want ErrNoDecideRight", err)
 	}
@@ -46,7 +46,7 @@ func TestCastMemberDecisionRefusesAGuestInTheTransaction(t *testing.T) {
 		t.Fatalf("a refused decision wrote %d decisions and %d audit rows", d, a)
 	}
 	// A member with the right still decides, as before.
-	if _, res, err := f.s.CastMemberDecision(context.Background(), f.approvalID, f.ann.ID, "approve", "fine"); err != nil || res == nil {
+	if _, res, err := f.s.CastMemberDecision(withoutDecidingCredential(context.Background()), f.approvalID, f.ann.ID, "approve", "fine"); err != nil || res == nil {
 		t.Fatalf("ann's decision = %v, %v; want it to resolve", res, err)
 	}
 }
@@ -63,10 +63,10 @@ func TestQuorumNeverCountsAGuest(t *testing.T) {
 		f.approvalID, guest.ID, time.Now().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
-	if _, res, err := f.s.CastMemberDecision(ctx, f.approvalID, f.ann.ID, "approve", "fine"); err != nil || res != nil {
+	if _, res, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), f.approvalID, f.ann.ID, "approve", "fine"); err != nil || res != nil {
 		t.Fatalf("ann's decision with only a guest beside it = %v, %v; want pending (quorum 2)", res, err)
 	}
-	if _, res, err := f.s.CastMemberDecision(ctx, f.approvalID, f.bob.ID, "approve", "fine"); err != nil || res == nil {
+	if _, res, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), f.approvalID, f.bob.ID, "approve", "fine"); err != nil || res == nil {
 		t.Fatalf("bob's decision = %v, %v; want it to resolve with two members", res, err)
 	}
 }
@@ -86,13 +86,13 @@ func TestAConvertedGuestDecidesOnceGrantedTheRight(t *testing.T) {
 	if _, err := f.s.ConvertGuest(ctx, "system", GuestConversion{Record: testRecord("conv"), PrincipalID: g.Principal.ID, Name: "pat", CredentialLifetime: time.Hour}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.s.CastMemberDecision(ctx, f.approvalID, g.Principal.ID, "approve", "fine"); !errors.Is(err, ErrNoDecideRight) {
+	if _, _, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), f.approvalID, g.Principal.ID, "approve", "fine"); !errors.Is(err, ErrNoDecideRight) {
 		t.Fatalf("converted, not yet granted: err = %v, want ErrNoDecideRight", err)
 	}
 	if _, err := f.s.SetChannelMemberCanDecide(ctx, "system", f.channelID, g.Principal.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, res, err := f.s.CastMemberDecision(ctx, f.approvalID, g.Principal.ID, "approve", "fine"); err != nil || res == nil {
+	if _, res, err := f.s.CastMemberDecision(withoutDecidingCredential(ctx), f.approvalID, g.Principal.ID, "approve", "fine"); err != nil || res == nil {
 		t.Fatalf("converted and granted: %v, %v; want it to resolve", res, err)
 	}
 }

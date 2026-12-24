@@ -1,0 +1,4 @@
+{
+  "code": "agent_scope_requests_off",
+  "message": "widening an agent's manifest needs an approval, and this server names no agent-scope approval channel; nothing was written"
+}

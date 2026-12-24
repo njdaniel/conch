@@ -78,8 +78,8 @@ func TestParseCommandAndArgv(t *testing.T) {
 		wantArgv   []string
 		wantPrompt bool // {prompt} is an argument
 	}{
-		{"default command", defaultCommand, "", []string{"claude", "-p", prompt, "--model", "sonnet", "--dangerously-skip-permissions", "--output-format", "text"}, true},
-		{"CLAUDE_BIN replaces the first word", defaultCommand, "/opt/claude", []string{"/opt/claude", "-p", prompt, "--model", "sonnet", "--dangerously-skip-permissions", "--output-format", "text"}, true},
+		{"default command", defaultCommand, "", []string{"claude", "-p", prompt, "--model", "sonnet", "--tools", "", "--strict-mcp-config", "--output-format", "text"}, true},
+		{"CLAUDE_BIN replaces the first word", defaultCommand, "/opt/claude", []string{"/opt/claude", "-p", prompt, "--model", "sonnet", "--tools", "", "--strict-mcp-config", "--output-format", "text"}, true},
 		{"the prompt is one argument whatever it holds", "tool {prompt}", "", []string{"tool", prompt}, true},
 		{"a placeholder inside a word is not substituted", "tool --model={model} x{prompt}", "", []string{"tool", "--model={model}", "x{prompt}"}, false},
 		{"no prompt argument means stdin", "tool --model {model}", "", []string{"tool", "--model", "sonnet"}, false},
@@ -99,8 +99,19 @@ func TestParseCommandAndArgv(t *testing.T) {
 			}
 		})
 	}
+	// The default grants no tool: no skipped permissions, and --tools "" is one
+	// empty argument that survives splitting.
+	spec, err := parseCommand(defaultCommand, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range spec.args {
+		if arg == "--dangerously-skip-permissions" {
+			t.Fatalf("the default command skips permissions: %q", spec.args)
+		}
+	}
 	// Substitution does not change the template for the next reply.
-	spec, _ := parseCommand("tool {prompt}", "")
+	spec, _ = parseCommand("tool {prompt}", "")
 	_ = spec.argv("first", "m")
 	if got := spec.argv("second", "m"); got[1] != "second" {
 		t.Fatalf("argv = %q", got)

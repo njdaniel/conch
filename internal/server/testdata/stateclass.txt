@@ -1,0 +1,269 @@
+# State-class table for internal/server, internal/cellhost and internal/fairshare (issues #3278, #3281, #3284; ADR-024 Decision 5, design 02 section 2.8).
+# One row per package-level var, per server.Server field and per cellhost.Host field:
+#   <package>.<name> <class> <reason>      (a field is server.Server.<field> or cellhost.Host.<field>)
+# class: per_cell | shared | instance_budget | immutable | test_hook
+# Error sentinels and regexp.MustCompile values need no row. The lint is stateclass_test.go.
+cellhost.Host.admission instance_budget the in-flight budget of 10 10.3 (#3285): one host budget with a fair share per cell; its state is per (host, cell), built in New, nothing package-level
+cellhost.Host.base shared the host's context without its cancellation, the values-only parent of every cell's Run; holds no community data
+cellhost.Host.byID immutable the cells by id, built in New; never written after
+cellhost.Host.bySlug immutable the cells by slug, built in New; never written after
+cellhost.Host.cells immutable the cells in spec order, built in New; each cell's own state is per cell, under its own lock
+cellhost.Host.closing shared the host lifecycle flag (Run is stopping); holds no community data
+cellhost.Host.hooks test_hook crash-test kill points; set only by the package's tests
+cellhost.Host.log immutable the host's logger, set in New
+cellhost.Host.mu shared guards the host lifecycle fields; holds no community data
+cellhost.Host.openSlots shared the bound on cells opened at once (OpenConcurrency); unkeyed, holds no community data
+cellhost.Host.opts immutable the host's options, defaulted in New; never written after
+cellhost.Host.running shared the host lifecycle flag (Run has begun); holds no community data
+cellhost.Host.services shared the HostServices every cell's Config.Host points at; each service in it has its own row in server
+cellhost.Host.wg shared counts the host's goroutines so none outlives Run; holds no community data
+cellhost.busyBody immutable the one 503 server_busy refusal body, encoded once at init; read-only; names no community
+cellhost.notFoundBody immutable the one refusal body, encoded once at init; read-only
+cellhost.routeClasses immutable the admission route-class table (10 10.3.2), a literal; never written
+cellhost.unsharedKey immutable the one share key of every cell under Options.FairShareDisabled (#3284), built at init; never written
+avatar.ErrTooCostly immutable error value or refusal built once at init; read-only
+avatar.ErrTooLarge immutable error value or refusal built once at init; read-only
+avatar.jpegSignature immutable constant lookup table or value built at init; never written
+avatar.maxDecodeTime test_hook decode time limit; tests shorten it
+avatar.pngSignature immutable constant lookup table or value built at init; never written
+livekit.jwtHeader immutable constant lookup table or value built at init; never written
+names.defaultIgnorable immutable constant lookup table or value built at init; never written
+names.fold immutable constant lookup table or value built at init; never written
+names.prototypes immutable constant lookup table or value built at init; never written
+push.defaultResolver test_hook DNS resolver; tests replace it
+push.ErrAddressRefused immutable error value or refusal built once at init; read-only
+push.ErrLookupFailed immutable error value or refusal built once at init; read-only
+push.forbiddenRanges immutable constant lookup table or value built at init; never written
+push.globalUnicastV6 immutable constant lookup table or value built at init; never written
+push.lookupTimeout test_hook DNS lookup timeout; tests shorten it
+push.nat64WellKnown immutable constant lookup table or value built at init; never written
+push.retryBackoff test_hook retry delays; tests shorten them
+push.sixToFour immutable constant lookup table or value built at init; never written
+push.testPermit test_hook address permit override; tests only
+server.adminCatalog immutable constant lookup table or value built at init; never written
+server.adminCatalogByAction immutable constant lookup table or value built at init; never written
+server.adminCatalogPatterns immutable constant lookup table or value built at init; never written
+server.adminNotFoundCodes immutable constant lookup table or value built at init; never written
+server.agentsAllowed immutable error value or refusal built once at init; read-only
+server.agentsManifest immutable error value or refusal built once at init; read-only
+server.agentsRefusedByClass immutable error value or refusal built once at init; read-only
+server.agentsRefusedByDMGuard immutable error value or refusal built once at init; read-only
+server.auditExportAfterPage test_hook called between audit export pages; tests only
+server.auditExportPage test_hook audit export page size; tests lower it
+server.botGateInputRoutes immutable constant lookup table or value built at init; never written
+server.botRouteDispositions immutable constant lookup table or value built at init; never written
+server.botToolDispositions immutable constant lookup table or value built at init; never written
+server.callChannelArchived immutable error value or refusal built once at init; read-only
+server.callChannelMissing immutable error value or refusal built once at init; read-only
+server.callForbidden immutable error value or refusal built once at init; read-only
+server.callInternal immutable error value or refusal built once at init; read-only
+server.callInterventionMissing immutable error value or refusal built once at init; read-only
+server.callRunMissing immutable error value or refusal built once at init; read-only
+server.callSessionMissing immutable error value or refusal built once at init; read-only
+server.callSessionOffline immutable error value or refusal built once at init; read-only
+server.callTooManyCredRuns immutable error value or refusal built once at init; read-only
+server.callTooManyRuns immutable error value or refusal built once at init; read-only
+server.callTooManySess immutable error value or refusal built once at init; read-only
+server.callTooMuchActivity immutable error value or refusal built once at init; read-only
+server.callUnauthenticated immutable error value or refusal built once at init; read-only
+server.commonPasswords immutable written once under sync.Once from an embedded list; read-only after
+server.commonPasswordsOnce immutable sync.Once guarding that one write; holds no keyed state
+server.commonPasswordsText immutable constant lookup table or value built at init; never written
+server.downloadCSS immutable constant lookup table or value built at init; never written
+server.downloadHTML immutable constant lookup table or value built at init; never written
+server.downloadTemplate immutable constant lookup table or value built at init; never written
+server.enforcedPermissions test_hook a test replaces it (voice_permissions_test.go:444)
+server.errBotUnbound immutable error value or refusal built once at init; read-only
+server.errVoiceCameraRoomRetired immutable error value or refusal built once at init; read-only
+server.gzCompress test_hook gzip compressor; tests replace it
+server.gzipExts immutable constant lookup table or value built at init; never written
+server.heartbeatFrame immutable constant lookup table or value built at init; never written
+server.keepSignInDefaultDevice immutable constant lookup table or value built at init; never written
+server.metricsAuthFailureReasons immutable constant lookup table or value built at init; never written
+server.metricsCodeClasses immutable constant lookup table or value built at init; never written
+server.metricsPrincipalKinds immutable constant lookup table or value built at init; never written
+server.metricsSocketKinds immutable constant lookup table or value built at init; never written
+server.metricsVoiceTokenResults immutable constant lookup table or value built at init; never written
+server.notPermissionAuditActions immutable constant lookup table or value built at init; never written
+server.passwordConfigForNew test_hook argon2 config New reads; tests replace it
+server.passwordFold immutable constant lookup table or value built at init; never written
+server.permissionAuditCategories immutable constant lookup table or value built at init; never written
+server.personFrameKinds immutable constant lookup table or value built at init; never written
+server.productionArgon2 immutable constant lookup table or value built at init; never written
+server.productionBounds immutable constant lookup table or value built at init; never written
+server.proofDeferringRoutes immutable constant lookup table or value built at init; never written
+server.recentAuthRoutes immutable constant lookup table or value built at init; never written
+server.recoveryPerAddress immutable constant lookup table or value built at init; never written
+server.recoveryPerName immutable constant lookup table or value built at init; never written
+server.recoveryPerServer immutable constant lookup table or value built at init; never written
+server.refuseAgentsApprovals immutable error value or refusal built once at init; read-only
+server.refuseAgentsAvatar immutable error value or refusal built once at init; read-only
+server.refuseAgentsChannelAdmin immutable error value or refusal built once at init; read-only
+server.refuseAgentsFiles immutable error value or refusal built once at init; read-only
+server.refuseAgentsScope immutable error value or refusal built once at init; read-only
+server.refuseAgentsSponsor immutable error value or refusal built once at init; read-only
+server.selfMadeCredentialRoutes test_hook a test writes the map (provenance_test.go:90)
+server.Server.addressMAC per_cell HMACs a pending login held in this cell store, which completes in the same cell
+server.Server.afterAgentGate per_cell test hook on the Server; set per instance in tests, nil in production
+server.Server.afterPermissionsCommit per_cell test hook on the Server; set per instance in tests, nil in production
+server.Server.agentUploadLimits per_cell state of this Server (one cell)
+server.Server.approvals per_cell state of this Server (one cell)
+server.Server.avatarSlots instance_budget avatar decode places; one host budget, 02 2.8 avatarDecodeSlots
+server.Server.avatarSlotWait per_cell state of this Server (one cell)
+server.Server.awaitPolled per_cell test hook on the Server; set per instance in tests, nil in production
+server.Server.beforeAuthorityWrite per_cell test hook on the Server; set per instance in tests, nil in production
+server.Server.gzWorkers per_cell the Server's own static-file compression pool of 2, unless Config.Host shares one (host.go)
+server.Server.lifecycle per_cell which of Serve and Run this Server has started, so Run after either and Serve after Run are refused
+server.Server.beforeDecide per_cell test hook on the Server; set per instance in tests, nil in production
+server.Server.beforeLoginIssue per_cell test hook on the Server; set per instance in tests, nil in production
+server.Server.beforePasswordWrite per_cell test hook on the Server; set per instance in tests, nil in production
+server.Server.blobMu per_cell state of this Server (one cell)
+server.Server.botHooks per_cell injectable seam on the Server; per cell
+server.Server.bots per_cell state of this Server (one cell)
+server.Server.botSweepInterval per_cell state of this Server (one cell)
+server.Server.broadcaster per_cell state of this Server (one cell)
+server.Server.callMedia per_cell injectable seam on the Server; per cell
+server.Server.cfg per_cell this cell config
+server.Server.channelWriteLimits per_cell state of this Server (one cell)
+server.Server.connLogs instance_budget connlog limiter; instance budget, 02 2.8
+server.Server.converting per_cell state of this Server (one cell)
+server.Server.credRecheckInterval per_cell state of this Server (one cell)
+server.Server.denials per_cell state of this Server (one cell)
+server.Server.diag per_cell required: keyed by principal id, which is per store
+server.Server.dmEditLimits per_cell state of this Server (one cell)
+server.Server.dmFrameAccess per_cell injectable seam on the Server; per cell
+server.Server.dmNewLimits per_cell state of this Server (one cell)
+server.Server.dmReadLimits per_cell state of this Server (one cell)
+server.Server.dmRemoveLimits per_cell state of this Server (one cell)
+server.Server.dmSendLimits per_cell state of this Server (one cell)
+server.Server.dmSnapshotSource per_cell injectable seam on the Server; per cell
+server.Server.dmUploadLimits per_cell state of this Server (one cell)
+server.Server.events per_cell state of this Server (one cell)
+server.Server.eventsBeforeEpochWrite per_cell test hook on the Server; set per instance in tests, nil in production
+server.Server.eventsBeforeWrite per_cell test hook on the Server; set per instance in tests, nil in production
+server.Server.eventsRosterFloor per_cell state of this Server (one cell)
+server.Server.guestAddrs per_cell visit ids are per-store int64s and the guest cap is per community
+server.Server.guestSweepInterval per_cell state of this Server (one cell)
+server.Server.http per_cell this cell listener and server
+server.Server.hub per_cell state of this Server (one cell)
+server.Server.inviteLimits instance_budget holds the redeem limiter keyed by address; instance budget, 02 2.8 (the other invite limiters in it move with it)
+server.Server.keepAliveTicks per_cell injectable seam on the Server; per cell
+server.Server.limits per_cell state of this Server (one cell)
+server.Server.lk shared LiveKit client; shared service, rooms prefixed per community (02 2.8)
+server.Server.ln per_cell state of this Server (one cell)
+server.Server.logins instance_budget login lockout per account and address; keyed across cells, 02 2.8 S-F9
+server.Server.mcpLargeSlots instance_budget server-wide MCP large-request places; one host budget, 02 2.8 mcpLargeRequestSlots
+server.Server.messageEditLimits per_cell state of this Server (one cell)
+server.Server.metrics shared metrics registry; shared, community label (02 2.8)
+server.Server.metricsLn per_cell state of this Server (one cell)
+server.Server.mux per_cell state of this Server (one cell)
+server.Server.notificationLimits per_cell state of this Server (one cell)
+server.Server.now per_cell injectable seam on the Server; per cell
+server.Server.passwords instance_budget the two Argon2 hash pools: under a host they draw on the host's two fair-share pools (HostServices.passwords), each cell charged under its Config.ShareKey (10 10.4.3, #3284); with Config.Host nil the Server's own two, as today
+server.Server.pendingCursorKey per_cell required: shadow credential ids collide across stores, so a shared key would let a cursor from cell A verify in cell B (notifications.go:222-228)
+server.Server.permissionAuditViews per_cell state of this Server (one cell)
+server.Server.person per_cell state of this Server (one cell)
+server.Server.pingInterval per_cell state of this Server (one cell)
+server.Server.pingTimeout per_cell state of this Server (one cell)
+server.Server.pushSender instance_budget owns the push wake limiter (push/limiter.go); instance budget keyed by (community, registration), 02 2.8 S-F5
+server.Server.reactionBeforeRead per_cell test hook on the Server; set per instance in tests, nil in production
+server.Server.reactionLimits per_cell state of this Server (one cell)
+server.Server.recoveryLimits instance_budget keyed by address and name with a per-server cap guarding dummy Argon2 work; N cells would multiply the limit (S-F9)
+server.Server.recoveryNtfy shared stateless client with an instance topic; the prompt carries no community yet
+server.Server.renameFile per_cell injectable seam on the Server; per cell
+server.Server.renderAvatar per_cell injectable seam on the Server; per cell
+server.Server.replayHooks per_cell injectable seam on the Server; per cell
+server.Server.replayPageSize per_cell state of this Server (one cell)
+server.Server.reportLimits per_cell state of this Server (one cell)
+server.Server.routeByPattern per_cell state of this Server (one cell)
+server.Server.routes per_cell state of this Server (one cell)
+server.Server.sessionSweepInterval per_cell state of this Server (one cell)
+server.Server.setupLimits instance_budget per address; mirrors the redeem limiter (operator_auth.go:458-474)
+server.Server.sockets instance_budget open-socket cap per credential; one budget across cells, 02 2.8 S-F9
+server.Server.store per_cell this cell community store
+server.Server.tickets per_cell state of this Server (one cell)
+server.Server.translation per_cell state of this Server (one cell)
+server.Server.uploadSweepInterval per_cell state of this Server (one cell)
+server.Server.voice per_cell the poller must see only its own community prefixed rooms
+server.Server.voicePreferenceLimits per_cell state of this Server (one cell)
+server.Server.whySelfAudits per_cell state of this Server (one cell)
+server.setupScopeRoutes immutable constant lookup table or value built at init; never written
+server.setupTOTPOnlyRoutes immutable constant lookup table or value built at init; never written
+server.slackEntities immutable constant lookup table or value built at init; never written
+server.totpBase32 immutable constant lookup table or value built at init; never written
+server.voiceShareQualityLimit immutable constant lookup table or value built at init; never written
+server.wakeReadRoutes immutable constant lookup table or value built at init; never written
+store.DefaultCellOpenOptions immutable constant lookup table or value built at init; never written (#3280: the cell host passes it to store.OpenWithOptions)
+store.agentGrantSuspensionsMigration immutable schema migration statements; read-only
+store.agentOwnedChannelsMigration immutable schema migration statements; read-only
+store.agentScopeRequestsMigration immutable schema migration statements; read-only
+store.agentSponsorsMigration immutable schema migration statements; read-only
+store.approvalGates immutable constant lookup table or value built at init; never written
+store.approvalLinksSQL immutable constant lookup table or value built at init; never written
+store.auditSponsorMigration immutable schema migration statements; read-only
+store.botAllowedCapabilities immutable constant lookup table or value built at init; never written
+store.botAllowedChannelPermissions immutable constant lookup table or value built at init; never written
+store.botContractMigration immutable schema migration statements; read-only
+store.botProfileFields immutable constant lookup table or value built at init; never written
+store.botProfilesMigration immutable schema migration statements; read-only
+store.BotWriteRateCaps immutable constant lookup table or value built at init; never written
+store.channelCapNoCapStatements immutable constant lookup table or value built at init; never written
+store.channelFileAutoincrementMigration immutable schema migration statements; read-only
+store.channelNoticesMigration immutable schema migration statements; read-only
+store.ChannelWideOnly immutable zero Reader value; read-only
+store.credentialNow test_hook clock for credentials; tests replace it
+store.dmFileExpiryMigration immutable schema migration statements; read-only
+store.dmFileSequenceMigration immutable schema migration statements; read-only
+store.dmMigration immutable schema migration statements; read-only
+store.dmPolicyMigrationStatements immutable schema migration statements; read-only
+store.dmSequenceMigration immutable schema migration statements; read-only
+store.dmVisibleCond immutable constant lookup table or value built at init; never written
+store.ErrAgentDisabled immutable error value or refusal built once at init; read-only
+store.ErrAgentOverCeiling immutable error value or refusal built once at init; read-only
+store.ErrAgentSponsorIneligible immutable error value or refusal built once at init; read-only
+store.ErrGuestNameReserved immutable error value or refusal built once at init; read-only
+store.ErrNotAddable immutable error value or refusal built once at init; read-only
+store.ErrOwnerProtected immutable error value or refusal built once at init; read-only
+store.ErrServerNameReserved immutable error value or refusal built once at init; read-only
+store.fileHead immutable constant lookup table or value built at init; never written
+store.fileTail immutable constant lookup table or value built at init; never written
+store.freezeB1Snapshot immutable constant lookup table or value built at init; never written
+store.guestActivityStep test_hook guest activity granularity; tests shorten it
+store.guestKeys immutable constant lookup table or value built at init; never written
+store.hiddenKeys immutable constant lookup table or value built at init; never written
+store.joinSettingKeys immutable constant lookup table or value built at init; never written
+store.limitCompiled immutable compiled limit bounds; read through one function (04-multi-community 6 rule 3), never written
+store.memberLikeCapabilities immutable constant lookup table or value built at init; never written
+store.memberLinkRequestsMigration immutable schema migration statements; read-only
+store.memberProfilesB6 immutable constant lookup table or value built at init; never written
+store.memberProfileStatements immutable constant lookup table or value built at init; never written
+store.membershipViaStatements immutable constant lookup table or value built at init; never written
+store.migrations immutable schema migration statements; read-only
+store.migrationSteps immutable schema migration statements; read-only
+store.namedMigrations immutable schema migration statements; read-only
+store.nonGatingApprovalLinks immutable constant lookup table or value built at init; never written
+store.openRunStates immutable constant lookup table or value built at init; never written
+store.ownedChannelGrant immutable constant lookup table or value built at init; never written
+store.ownMessageSQL immutable constant lookup table or value built at init; never written
+store.permissionColumns immutable constant lookup table or value built at init; never written
+store.permissionLimitsMigration immutable schema migration statements; read-only
+store.privateCallMediaMigration immutable schema migration statements; read-only
+store.privateCallMediaWatchMigration immutable schema migration statements; read-only
+store.privateCallMigration immutable schema migration statements; read-only
+store.pushTargetScanBound test_hook scan bound; tests lower it
+store.pushVisibleSQL immutable constant lookup table or value built at init; never written
+store.reactionMessageCond immutable constant lookup table or value built at init; never written
+store.reactionVisibleCond immutable constant lookup table or value built at init; never written
+store.runVisibleHead immutable constant lookup table or value built at init; never written
+store.runVisibleTail immutable constant lookup table or value built at init; never written
+store.selectBrakedInvites immutable constant lookup table or value built at init; never written
+store.selectEveryInvite immutable constant lookup table or value built at init; never written
+store.setupChoiceTableStatements immutable constant lookup table or value built at init; never written
+store.sponsorDelegableCapabilities immutable constant lookup table or value built at init; never written
+store.standingGrantNotices immutable constant lookup table or value built at init; never written
+store.standingNoticeMigration immutable schema migration statements; read-only
+store.standingNotices immutable constant lookup table or value built at init; never written
+store.translationMigration immutable schema migration statements; read-only
+store.translationSweepBatch test_hook a test sets it (store/translation_test.go:357)
+store.translationSweepTx test_hook observes translation sweeps; tests only
+translate/translatetest.DefaultLanguages immutable constant lookup table or value built at init; never written

@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, u
 import { EmojiPicker } from './EmojiPicker';
 import { closedShortcodeAt, completeShortcode, completionAt, emojiNow, exactEmoji, insertAt, loadEmoji, type Emoji, type EmojiIndex } from './emoji/emoji';
 import { Glyph } from './Icons';
+import { ariaShortcut, matchesShortcut, messageShortcuts, type ShortcutRow } from './KeyboardShortcuts';
 import { formatSize, isPreviewType } from './fileSize';
 import { formatText, type FormatKind } from './formatting';
 import { completeMention, mentionAt } from './mention';
@@ -119,15 +120,65 @@ function DraftPreview({ attachment, busy, onSpoiler, onRemove, onCancel, onRetry
   );
 }
 
-const formattingControls: readonly { readonly kind: FormatKind; readonly label: string; readonly visible: ReactNode; readonly shortcut?: string }[] = [
-  { kind: 'bold', label: 'Bold', visible: <strong>B</strong>, shortcut: 'Control+B Meta+B' },
-  { kind: 'italic', label: 'Italic', visible: <em>I</em>, shortcut: 'Control+I Meta+I' },
-  { kind: 'strike', label: 'Strikethrough', visible: <s>S</s>, shortcut: 'Control+Shift+X Meta+Shift+X' },
-  { kind: 'code', label: 'Inline code', visible: <code>{'</>'}</code>, shortcut: 'Control+E Meta+E' },
+export const formattingControls: readonly (ShortcutRow & { readonly kind: FormatKind; readonly visible: ReactNode })[] = [
+  { kind: 'bold', label: 'Bold', visible: <strong>B</strong>, shortcut: { primary: true, key: 'B' } },
+  { kind: 'italic', label: 'Italic', visible: <em>I</em>, shortcut: { primary: true, key: 'I' } },
+  { kind: 'strike', label: 'Strikethrough', visible: <s>S</s>, shortcut: { primary: true, shift: true, key: 'X' } },
+  { kind: 'code', label: 'Inline code', visible: <code>{'</>'}</code>, shortcut: { primary: true, key: 'E' } },
   { kind: 'codeBlock', label: 'Code block', visible: 'Code' },
   { kind: 'quote', label: 'Quote', visible: '>' },
   { kind: 'spoiler', label: 'Spoiler', visible: 'Spoiler' },
 ];
+
+// The formatting toggle and toolbar beside a text box: the whole toolbar where
+// there is room, one button that opens it where there is not (the CSS decides
+// by the width of the nearest `composer` container). Shared by the channel
+// composer and a thread's reply box.
+export function FormatBar({ editable, onFormat, onClosed, label = 'Formatting' }: {
+  readonly editable: boolean;
+  readonly onFormat: (kind: FormatKind) => void;
+  // The toolbar was closed with Escape from inside it: put focus back in the box.
+  readonly onClosed: () => void;
+  readonly label?: string;
+}) {
+  const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  const [focus, setFocus] = useState(0);
+  const [open, setOpen] = useState(false);
+  const toolbarId = useId();
+  return (
+    <>
+      <button type="button" className="format-toggle" aria-label={label} aria-expanded={open} aria-controls={toolbarId} disabled={!editable} onClick={() => { setOpen(!open); }} onKeyDown={(event) => { if (event.key === 'Escape' && open) { event.preventDefault(); setOpen(false); } }}>
+        <span aria-hidden="true">Aa</span>
+      </button>
+      <div id={toolbarId} className={open ? 'composer-formatting open' : 'composer-formatting'} role="toolbar" aria-label={label} onKeyDown={(event) => { if (event.key === 'Escape' && open) { event.preventDefault(); setOpen(false); onClosed(); } }}>
+        {formattingControls.map((control, index) => (
+          <button
+            key={control.kind}
+            ref={(node) => { buttons.current[index] = node; }}
+            type="button"
+            aria-label={control.label}
+            aria-keyshortcuts={control.shortcut === undefined ? undefined : ariaShortcut(control.shortcut)}
+            tabIndex={index === focus ? 0 : -1}
+            disabled={!editable}
+            onFocus={() => { setFocus(index); }}
+            onMouseDown={(event) => { event.preventDefault(); }}
+            onClick={() => { setOpen(false); onFormat(control.kind); }}
+            onKeyDown={(event) => {
+              const last = formattingControls.length - 1;
+              const next = event.key === 'ArrowRight' ? (index + 1) % formattingControls.length : event.key === 'ArrowLeft' ? (index + last) % formattingControls.length : event.key === 'Home' ? 0 : event.key === 'End' ? last : null;
+              if (next === null) return;
+              event.preventDefault();
+              setFocus(next);
+              buttons.current[next]?.focus();
+            }}
+          >
+            <span aria-hidden="true">{control.visible}</span>
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
 
 // The composer: who the message goes to, the box to write in, and Send. The
 // audience is the server's to allow; this offers what the viewer can see.
@@ -182,10 +233,6 @@ export function Composer({
   // Where the caret goes once a chosen emoji is in the draft.
   const caretAfter = useRef<number | null>(null);
   const selectionAfter = useRef<{ readonly start: number; readonly end: number } | null>(null);
-  const formatButtons = useRef<(HTMLButtonElement | null)[]>([]);
-  const [formatFocus, setFormatFocus] = useState(0);
-  const [formatOpen, setFormatOpen] = useState(false);
-  const toolbarId = useId();
   // The last `:name:` swap, until anything else changes the draft: what Backspace
   // right after it puts back.
   // Whether an input method is composing: nothing is swapped while it is.
@@ -350,18 +397,17 @@ export function Composer({
 
   function key(event: KeyboardEvent) {
     const composingNow = event.nativeEvent.isComposing || composing.current;
-    if (editable && !composingNow && !event.altKey && (event.ctrlKey || event.metaKey)) {
-      const pressed = event.key.toLowerCase();
-      const formatting = !event.shiftKey && pressed === 'b' ? 'bold' : !event.shiftKey && pressed === 'i' ? 'italic' : !event.shiftKey && pressed === 'e' ? 'code' : event.shiftKey && pressed === 'x' ? 'strike' : null;
-      if (formatting !== null) {
+    if (editable && !composingNow) {
+      const formatting = formattingControls.find(({ shortcut }) => shortcut !== undefined && matchesShortcut(event, shortcut));
+      if (formatting !== undefined) {
         event.preventDefault();
-        applyFormatting(formatting);
+        applyFormatting(formatting.kind);
         return;
       }
     }
     // Enter sends, Shift+Enter adds a line; Enter while composing (an input
     // method choosing a character) is not a send.
-    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
+    if (event.key !== messageShortcuts.send.shortcut.key || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
     submit();
   }
@@ -427,6 +473,9 @@ export function Composer({
   return (
     <form
       className={value === channelValue ? 'composer' : 'composer narrowed'}
+      aria-label="Message composer"
+     
+      data-shortcut-region="field"
       onDragOver={(event) => {
         if (enabled && event.dataTransfer.types.includes('Files')) event.preventDefault();
       }}
@@ -560,6 +609,7 @@ export function Composer({
       </button>
       <textarea
         id="composer-text"
+        data-shortcut-focus=""
         ref={textarea}
         rows={2}
         value={draft}
@@ -647,7 +697,7 @@ export function Composer({
               return;
             }
           }
-          if (event.key === 'ArrowUp' && editable && draft === '' && !mentioning && !suggesting && !composing.current && !event.nativeEvent.isComposing && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && onEditLast?.(event.currentTarget)) {
+          if (matchesShortcut(event, messageShortcuts.editLast.shortcut) && editable && draft === '' && !mentioning && !suggesting && !composing.current && !event.nativeEvent.isComposing && onEditLast?.(event.currentTarget)) {
             event.preventDefault();
             return;
           }
@@ -662,35 +712,7 @@ export function Composer({
       />
       {/* After the box in tab order, so it costs the log nothing; on a phone it
           is closed until this button opens it. */}
-      <button type="button" className="format-toggle" aria-label="Formatting" aria-expanded={formatOpen} aria-controls={toolbarId} disabled={!editable} onClick={() => { setFormatOpen(!formatOpen); }} onKeyDown={(event) => { if (event.key === 'Escape' && formatOpen) { event.preventDefault(); setFormatOpen(false); } }}>
-        <span aria-hidden="true">Aa</span>
-      </button>
-      <div id={toolbarId} className={formatOpen ? 'composer-formatting open' : 'composer-formatting'} role="toolbar" aria-label="Formatting" onKeyDown={(event) => { if (event.key === 'Escape' && formatOpen) { event.preventDefault(); setFormatOpen(false); textarea.current?.focus(); } }}>
-        {formattingControls.map((control, index) => (
-          <button
-            key={control.kind}
-            ref={(node) => { formatButtons.current[index] = node; }}
-            type="button"
-            aria-label={control.label}
-            aria-keyshortcuts={control.shortcut}
-            tabIndex={index === formatFocus ? 0 : -1}
-            disabled={!editable}
-            onFocus={() => { setFormatFocus(index); }}
-            onMouseDown={(event) => { event.preventDefault(); }}
-            onClick={() => { setFormatOpen(false); applyFormatting(control.kind); }}
-            onKeyDown={(event) => {
-              const last = formattingControls.length - 1;
-              const next = event.key === 'ArrowRight' ? (index + 1) % formattingControls.length : event.key === 'ArrowLeft' ? (index + last) % formattingControls.length : event.key === 'Home' ? 0 : event.key === 'End' ? last : null;
-              if (next === null) return;
-              event.preventDefault();
-              setFormatFocus(next);
-              formatButtons.current[next]?.focus();
-            }}
-          >
-            <span aria-hidden="true">{control.visible}</span>
-          </button>
-        ))}
-      </div>
+      <FormatBar editable={editable} onFormat={applyFormatting} onClosed={() => { textarea.current?.focus(); }} />
       <button
         ref={emojiButton}
         type="button"
@@ -704,7 +726,7 @@ export function Composer({
         <Glyph name="smile" />
         <span className="label">Add emoji</span>
       </button>
-      <button type="submit" className="primary send" disabled={!canSend}>
+      <button type="submit" className="primary send" disabled={!canSend} aria-keyshortcuts={ariaShortcut(messageShortcuts.send.shortcut)}>
         <Glyph name="send" />
         <span className="label">Send</span>
       </button>

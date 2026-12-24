@@ -72,8 +72,15 @@ read_audit_log           off      off        members
 use_camera               on       on         -
 act_as_members: can sign in as, and post as, any member who isn't an owner. It does not reach their direct messages or calls directly; a password set or reset through a link someone else made is recorded in the audit log and the member is told
 read_audit_log: sees every member and every private channel's name in the audit trail
+LIMIT                  SET  DEFAULT  EFFECTIVE  CEILING
+member_link_allowance  -    5        5          5
+member_links_per_hour  -    20       20         20
+channels_per_day       -    10       10         10
+channels_per_member    -    10       10         -
 preset: group
+profile: none stored yet
 you may change: member, operator
+warning: member_links_while_invite_only
 `
 
 // TestAdminPermissionsCommands walks the three commands through one
@@ -114,7 +121,7 @@ func TestAdminPermissionsCommands(t *testing.T) {
 
 		// The owner grants it to operators; the operator then changes members.
 		{name: "owner grants the permission to operators", who: "owner", args: []string{"permissions", "set", "--operators", "on", "change_server_settings"},
-			wantOut: "change_server_settings: members off, operators on (revision 2)\n"},
+			wantOut: "change_server_settings: members off, operators on (revision 2)\nwarning: member_links_while_invite_only\n"},
 		{name: "operator changes a member cell", who: "operator-1", args: []string{"permissions", "set", "--members", "off", "make_member_links"},
 			wantOut: "make_member_links: members off, operators on (revision 3)\n"},
 		{name: "operator may change members only", who: "operator-1", args: []string{"permissions", "show"},
@@ -128,20 +135,42 @@ func TestAdminPermissionsCommands(t *testing.T) {
 		{name: "both cells back", who: "owner", args: []string{"permissions", "set", "--operators", "on", "--members", "on", "share_screen"},
 			wantOut: "share_screen: members on, operators on (revision 5)\n"},
 
-		// Presets.
+		// Presets: each chooses the nearest member profile (D-B6-2).
 		{name: "preset declined", who: "owner", stdin: "n\n", args: []string{"permissions", "preset", "personal"},
-			wantOutHas: []string{"the personal preset changes the member column:\n", "create_public_channels: members on -> off\n", "see_member_directory: members on -> off\n"},
+			wantOutHas: []string{"the personal preset chooses the private profile.\n", "the private profile changes:\n",
+				"create_public_channels: members on -> off\n", "see_member_directory: members on -> off\n", "channels_per_member: 10 -> 0\n"},
 			wantOutNot: []string{"applied"}, wantErr: "not applied"},
 		{name: "preset with nothing to answer is declined", who: "owner", args: []string{"permissions", "preset", "personal"},
 			wantErr: "not applied"},
 		{name: "preset confirmed", who: "owner", stdin: "y\n", args: []string{"permissions", "preset", "personal"},
-			wantOutHas: []string{"applied the personal preset (revision 6)\n"}},
+			wantOutHas: []string{"applied the personal preset, the private profile (revision 6)\n"}},
 		{name: "show after the preset", who: "owner", args: []string{"permissions", "show"},
-			wantOutHas: []string{"revision: 6\n", "preset: personal\n", "use_voice                on       on", "create_public_channels   off      on"}},
+			wantOutHas: []string{"revision: 6\n", "preset: personal\n", "profile: private\n", "use_voice                on       on", "create_public_channels   off      on"}},
 		{name: "preset again changes nothing", who: "owner", args: []string{"permissions", "preset", "personal"},
-			wantOut: "the member column already matches the personal preset; nothing to change\n"},
+			wantOut: "this server replaced presets with member profiles: the personal preset chooses the private profile.\n" +
+				"the server already has the private profile; nothing to change\n"},
 		{name: "preset with --yes", who: "owner", args: []string{"permissions", "preset", "--yes", "group"},
-			wantOutHas: []string{"applied the group preset (revision 7)\n"}},
+			wantOutHas: []string{"applied the group preset, the community profile (revision 7)\n"}},
+
+		// The limits block (Permissions V2 B6): lowered under the ceiling,
+		// 0 as none allowed, cleared back to the default; above the ceiling
+		// is the server's refusal.
+		{name: "limits: unknown limit", who: "owner", args: []string{"permissions", "limits", "set", "rooms", "1"}, wantErr: "rooms is not a limit this conch knows"},
+		{name: "limits: not a number", who: "owner", args: []string{"permissions", "limits", "set", "channels_per_day", "few"}, wantErr: "few is not a whole number"},
+		{name: "limits: set without a number", who: "owner", args: []string{"permissions", "limits", "set", "channels_per_day"}, wantErr: "set needs a limit and a number"},
+		{name: "limits: clear with a number", who: "owner", args: []string{"permissions", "limits", "clear", "channels_per_day", "1"}, wantErr: "clear takes a limit and no number"},
+		{name: "limits: negative", who: "owner", args: []string{"permissions", "limits", "set", "channels_per_day", "--", "-1"}, wantErr: "must be from 0 to"},
+		{name: "limits: a member is refused", who: "member", args: []string{"permissions", "limits", "set", "channels_per_day", "1"}, wantErr: "forbidden"},
+		{name: "limits: lower", who: "owner", args: []string{"permissions", "limits", "set", "member_link_allowance", "2"},
+			wantOutHas: []string{"member_link_allowance: 2 (effective 2, ceiling 5; revision 8)\n"}},
+		{name: "limits: 0 is none allowed", who: "owner", args: []string{"permissions", "limits", "set", "channels_per_day", "0"},
+			wantOutHas: []string{"channels_per_day: 0 (effective 0, ceiling 10; revision 9)\n"}},
+		{name: "limits: above the ceiling", who: "owner", args: []string{"permissions", "limits", "set", "member_links_per_hour", "21"},
+			wantErr: "limit_above_ceiling"},
+		{name: "limits: show", who: "owner", args: []string{"permissions", "show"},
+			wantOutHas: []string{"member_link_allowance  2    5        2          5\n", "channels_per_day       0    10       0          10\n"}},
+		{name: "limits: clear", who: "owner", args: []string{"permissions", "limits", "clear", "channels_per_day"},
+			wantOutHas: []string{"channels_per_day: default (effective 10, ceiling 10; revision 10)\n"}},
 	}
 	for _, st := range steps {
 		t.Run(st.name, func(t *testing.T) {
@@ -178,8 +207,10 @@ func TestAdminPermissionsCommands(t *testing.T) {
 		if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
 			t.Fatalf("decode %q: %v", stdout, err)
 		}
-		if doc.Revision != 7 || doc.Preset != schema.PresetGroup || len(doc.Rows) != len(schema.Permissions) {
-			t.Errorf("document = revision %d preset %q rows %d", doc.Revision, doc.Preset, len(doc.Rows))
+		// Community, which no preset equals; the limits edited since name
+		// no limit of the profile, so the label stays.
+		if doc.Revision != 10 || doc.Preset != "" || doc.Profile != schema.ProfileCommunity || len(doc.Rows) != len(schema.Permissions) || len(doc.Limits) != len(schema.PermissionLimits) {
+			t.Errorf("document = revision %d preset %q profile %q rows %d", doc.Revision, doc.Preset, doc.Profile, len(doc.Rows))
 		}
 	})
 }
@@ -523,10 +554,19 @@ func TestAdminPermissionsHostileServer(t *testing.T) {
 		{name: "set: issued items with bogus ids and kinds", doc: hostileDoc, args: []string{"set", "--members", "off", "use_voice"}, wantSafe: true,
 			wantOut: []string{
 				"no valid id to revoke", "does not know how to revoke it", "conch admin credential revoke 8\n"}},
-		{name: "preset: the server lacks the preset", doc: func() schema.PermissionsResponseV1 { d := hostileDoc; d.Presets = nil; return d }(),
+		// A server from before member profiles: the preset as it was.
+		{name: "preset: the server lacks the preset", doc: func() schema.PermissionsResponseV1 { d := hostileDoc; d.Presets, d.Profiles = nil, nil; return d }(),
 			args: []string{"preset", "--yes", "personal"}, wantErr: "the server does not define the personal preset"},
-		{name: "preset: unknown permission in the diff", doc: hostileDoc, args: []string{"preset", "--yes", "personal"}, wantSafe: true,
+		{name: "preset: unknown permission in the diff", doc: func() schema.PermissionsResponseV1 { d := hostileDoc; d.Profiles = nil; return d }(),
+			args: []string{"preset", "--yes", "personal"}, wantSafe: true,
 			wantOut: []string{`\u202e`, "applied the personal preset (revision 3)"}},
+		// Member profiles (Permissions V2 B6): a profile's unknown cell and
+		// limit print safely, and the server's lack of one is said.
+		{name: "profile: unknown names in the diff", doc: hostileDoc, args: []string{"profile", "--yes", "private"}, wantSafe: true,
+			wantOut: []string{`\u202e`, "chose the private profile (revision 3)"}},
+		{name: "profile: the server offers none", doc: func() schema.PermissionsResponseV1 { d := hostileDoc; d.Profiles = nil; return d }(),
+			args: []string{"profile", "--yes", "private"}, wantErr: "the server does not offer the private member profile"},
+		{name: "profile: custom is never chosen", doc: hostileDoc, args: []string{"profile", "--yes", "custom"}, wantErr: "custom is not a member profile you can choose"},
 		{name: "set: an oversized answer", raw: oversized, args: []string{"set", "--members", "off", "use_voice"}, wantErr: "larger than"},
 	}
 	for _, tt := range tests {
@@ -568,7 +608,8 @@ func TestAdminPermissionsHostileServer(t *testing.T) {
 // With --json the preset's diff goes to stderr before the question, stdout
 // holds the response document alone, and a declined preset sends no PUT.
 func TestAdminPermissionsPresetJSON(t *testing.T) {
-	const diff = "the personal preset changes the member column:\n  create_public_channels: members on -> off\n"
+	const diff = "this server replaced presets with member profiles: the personal preset chooses the private profile.\n" +
+		"the private profile changes:\n  create_public_channels: members on -> off\n"
 	tests := []struct {
 		name       string
 		args       []string
@@ -606,6 +647,30 @@ func TestAdminPermissionsPresetJSON(t *testing.T) {
 			out, _, err := e.admin(t, e.operatorToken, "", "permissions", "show")
 			if err != nil || !strings.HasPrefix(out, tt.wantRev) {
 				t.Errorf("show = %q, %v; want %s", out, err, tt.wantRev)
+			}
+		})
+	}
+}
+
+// The lifetime channel cap on a server upgraded with history has no bound
+// (issue #3157): the block sends no default and no effective value, which
+// the table shows as "no cap", never as 0 (none allowed).
+func TestWriteLimitsNoCap(t *testing.T) {
+	n := func(v int64) *int64 { return &v }
+	for _, tt := range []struct {
+		name string
+		l    schema.PermissionLimitV1
+		want string
+	}{
+		{"no cap", schema.PermissionLimitV1{Limit: schema.LimitChannelsPerMember}, "channels_per_member  -    no cap   no cap     -\n"},
+		{"none allowed", schema.PermissionLimitV1{Limit: schema.LimitChannelsPerMember, Value: n(0), Effective: n(0)}, "channels_per_member  0    no cap   0          -\n"},
+		{"under a ceiling", schema.PermissionLimitV1{Limit: schema.LimitChannelsPerMember, Effective: n(4), Ceiling: n(4)}, "channels_per_member  -    no cap   4          4\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var sb strings.Builder
+			writeLimits(&sb, []schema.PermissionLimitV1{tt.l})
+			if got := sb.String(); !strings.HasSuffix(got, tt.want) {
+				t.Errorf("table = %q, want the row %q", got, tt.want)
 			}
 		})
 	}

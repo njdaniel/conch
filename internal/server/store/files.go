@@ -127,8 +127,9 @@ func insertFileTx(ctx context.Context, tx execer, n NewFile, now time.Time) (int
 	if !member {
 		return 0, ErrNotChannelMember
 	}
-	// The archived guard of an upload (issue #844).
-	if err := channelPostingTx(ctx, tx, n.ChannelID, n.UploaderID, n.Origin); err != nil {
+	// The archived guard of an upload (issue #844). An upload needs attach,
+	// which no implicit grant gives (issue #3152).
+	if err := channelWriteTx(ctx, tx, n.ChannelID, n.UploaderID, n.Origin, schema.ChannelPermissionAttach); err != nil {
 		return 0, err
 	}
 	if err := checkUploadQuotaTx(ctx, tx, n.UploaderID, n.Size, n.Quota); err != nil {
@@ -185,7 +186,7 @@ func recordUploadsTx(
 	if u == nil {
 		return payload, nil
 	}
-	if err := channelPostingTx(ctx, tx, channelID, authorID, origin); err != nil {
+	if err := channelWriteTx(ctx, tx, channelID, authorID, origin, schema.ChannelPermissionAttach); err != nil {
 		return nil, err
 	}
 	if payload != nil {

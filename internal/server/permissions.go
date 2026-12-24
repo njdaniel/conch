@@ -80,8 +80,15 @@ func (s *Server) handleGetPermissions(w http.ResponseWriter, r *http.Request) {
 }
 
 // permissionsResponse is the document as the routes answer it: the store's
-// part, with the presets, what the caller may edit and the warnings.
+// part, with the presets, the member profiles, what the caller may edit and
+// the warnings.
 func (s *Server) permissionsResponse(ctx context.Context, doc store.PermissionsDocument) (schema.PermissionsResponseV1, error) {
+	return s.permissionsResponseWith(ctx, doc, nil)
+}
+
+// permissionsResponseWith is permissionsResponse with the limits block
+// given, as a dry run read it in its transaction; nil reads it now.
+func (s *Server) permissionsResponseWith(ctx context.Context, doc store.PermissionsDocument, limits []schema.PermissionLimitV1) (schema.PermissionsResponseV1, error) {
 	resp := schema.PermissionsResponseV1{
 		Revision:  doc.Revision,
 		Rows:      doc.Rows,
@@ -92,6 +99,10 @@ func (s *Server) permissionsResponse(ctx context.Context, doc store.PermissionsD
 		// Reported so a client knows whether to ask the owner (Permissions
 		// V2 B1); nothing here or in any check decides on it.
 		SetupChoice: doc.SetupChoice,
+		// The stored member profile and every choosable one (Permissions V2
+		// B6): reported, and decided on by no authorization check.
+		Profile:  doc.Profile,
+		Profiles: store.MemberProfiles(),
 	}
 	if caller, ok := callerFrom(ctx); ok {
 		switch {
@@ -112,6 +123,15 @@ func (s *Server) permissionsResponse(ctx context.Context, doc store.PermissionsD
 		return schema.PermissionsResponseV1{}, err
 	}
 	resp.Warnings = warnings
+	// The limits block (Permissions V2 B6): each limit through its one read
+	// in the store, with the host's ceiling.
+	if limits != nil {
+		resp.Limits = limits
+		return resp, nil
+	}
+	if resp.Limits, err = s.store.PermissionLimits(ctx); err != nil {
+		return schema.PermissionsResponseV1{}, err
+	}
 	return resp, nil
 }
 
@@ -153,6 +173,11 @@ func memberCell(rows []schema.PermissionRowV1, perm schema.Permission) bool {
 //   - open_signup_on: member links are off for members, and the address
 //     still admits accounts (open joining that takes accounts, not paused;
 //     open sign-up once #987 replaces the joining modes).
+//   - member_links_while_invite_only: the other direction (Permissions V2
+//     B1, design §4.3): open sign-up is off, but the member cell of
+//     make_member_links is on, so members can still bring people in. It
+//     follows the cells alone, whatever the setup choice; the client decides
+//     how loudly to show it.
 func (s *Server) permissionsWarnings(ctx context.Context, doc store.PermissionsDocument) ([]schema.PermissionsWarning, error) {
 	out := []schema.PermissionsWarning{}
 	if !memberCell(doc.Rows, schema.PermSeeMemberDirectory) {
@@ -164,17 +189,25 @@ func (s *Server) permissionsWarnings(ctx context.Context, doc store.PermissionsD
 			out = append(out, schema.PermissionsWarningDefaultChannelExposesMembers)
 		}
 	}
-	if !memberCell(doc.Rows, schema.PermMakeMemberLinks) {
-		join, _, err := s.store.JoinSettings(ctx)
-		if err != nil {
-			return nil, err
-		}
-		mode := join.OpenJoining
-		if (mode == schema.OpenJoiningAccount || mode == schema.OpenJoiningBoth) && !join.JoiningPaused {
-			out = append(out, schema.PermissionsWarningOpenSignupOn)
-		}
+	join, _, err := s.store.JoinSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	switch memberLinks := memberCell(doc.Rows, schema.PermMakeMemberLinks); {
+	case !memberLinks && openSignupOn(join):
+		out = append(out, schema.PermissionsWarningOpenSignupOn)
+	case memberLinks && !openSignupOn(join):
+		out = append(out, schema.PermissionsWarningMemberLinksWhileInviteOnly)
 	}
 	return out, nil
+}
+
+// openSignupOn reports whether the bare address admits accounts now: open
+// joining that takes accounts, not paused. Both invite-only warnings read it,
+// so each is exactly the other's missing direction.
+func openSignupOn(join schema.JoinSettingsV1) bool {
+	mode := join.OpenJoining
+	return (mode == schema.OpenJoiningAccount || mode == schema.OpenJoiningBoth) && !join.JoiningPaused
 }
 
 // handlePutPermissions serves PUT /v1/permissions (accessPermission +
@@ -191,18 +224,34 @@ func (s *Server) permissionsWarnings(ctx context.Context, doc store.PermissionsD
 //  5. whatever the store refuses (store.PutPermissions): the stale revision
 //     (409 permissions_stale), precedence and the dependencies (409
 //     permissions_conflict), a member cell the writer does not hold itself
-//     (403 permission_denied).
+//     (403 permission_denied), a limit above its ceiling (409
+//     limit_above_ceiling).
 //
-// A write that changed something tells every human events socket
+// A write that changed a limit (Permissions V2 B6), or chose a member
+// profile, tells every human events socket (conch.permissions_changed.v1).
+// A profile, or a preset, which chooses the nearest profile (D-B6-2), is
+// checked as the cells and limits it expands into. A write that changed a
+// cell tells
+// every human events socket
 // (conch.permissions_changed.v1), removes from voice everyone whose use_voice
 // is now withheld (voiceWithheld), ends any share whose share_screen is now
 // withheld, and, when it turned act_as_members off for operators, answers
 // issued_to_others.
+//
+// With ?dry_run=1 (Permissions V2 B7a, permissions_dry_run.go) every check
+// above runs the same, the store's write runs in its transaction and is
+// rolled back, and none of the effects of a committed write run: the answer
+// is PermissionsDryRunResponseV1. A malformed query is 400 invalid_request
+// before the body is read.
 func (s *Server) handlePutPermissions(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	dry, ok := dryRunQuery(w, r)
+	if !ok {
+		return
+	}
 	var req schema.PutPermissionsRequestV1
 	if err := decodeJSONBody(w, r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "the body must be one permissions change: revision, and changes or a preset")
+		writeError(w, http.StatusBadRequest, "invalid_request", "the body must be one permissions change: revision, and changes, a preset, limits or a profile")
 		return
 	}
 	if err := req.Validate(); err != nil {
@@ -231,12 +280,52 @@ func (s *Server) handlePutPermissions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if dry {
+		s.dryRunPermissions(w, r, caller, req)
+		return
+	}
 	out, err := s.store.PutPermissions(ctx, auditActor(ctx), caller.ID, req, s.now())
 	if err != nil {
 		s.writePermissionsRefusal(w, r, caller, err)
 		return
 	}
+	if len(out.Changes) == 0 && (len(out.Limits) > 0 || req.Profile != "" || req.Preset != "") {
+		// The document is server-wide, as for a cell (design §8.6). A write
+		// that changed a cell says so in permissionsWritten.
+		s.events.notifyPermissionsChangedAll()
+	}
 	s.answerPermissionsWrite(ctx, w, out.Document, out.Changes)
+}
+
+// dryRunPermissions answers PUT /v1/permissions?dry_run=1 once the
+// handler's own checks have passed: the store's dry run, refused exactly as
+// the write would be, or the document it would leave with its consequences.
+// issued_to_others is read as the real answer reads it, from the trail as it
+// stands. No effect of a committed write runs.
+func (s *Server) dryRunPermissions(w http.ResponseWriter, r *http.Request, caller store.Principal, req schema.PutPermissionsRequestV1) {
+	ctx := r.Context()
+	out, err := s.store.PutPermissionsDry(ctx, auditActor(ctx), caller.ID, req, s.now())
+	if err != nil {
+		s.writePermissionsRefusal(w, r, caller, err)
+		return
+	}
+	doc, err := s.permissionsResponseWith(ctx, out.Document, out.Limits)
+	if err != nil {
+		slog.ErrorContext(ctx, "permissions: build the dry run's answer failed", "error", err)
+		writeInternalError(w)
+		return
+	}
+	if turnedOff(out.Changes, schema.PermissionRoleOperator, schema.PermActAsMembers) {
+		issued, err := s.store.IssuedToOthers(ctx, s.now())
+		if err != nil {
+			slog.ErrorContext(ctx, "permissions: list what operators issued to others failed", "error", err)
+		} else if len(issued) > 0 {
+			doc.IssuedToOthers = issued
+		}
+	}
+	writeJSON(w, http.StatusOK, schema.PermissionsDryRunResponseV1{
+		DryRun: true, Document: doc, Consequences: s.dryRunConsequences(out.Consequences),
+	})
 }
 
 // answerPermissionsWrite answers a committed write of the permissions
@@ -289,6 +378,11 @@ func (s *Server) permissionsWritten(ctx context.Context, changes []store.Permiss
 	if lostCamera(changes) {
 		s.endWithheldCameras(ctx)
 	}
+	// Any cell may move a sponsor's ceiling: the create cells end an agent's
+	// implicit grant in the channels it created (issue #3152), the posting
+	// and role cells its channel grants (issue #3150). Every sponsored
+	// agent's subscriptions are checked again, before the answer.
+	s.ceilingMoved(ctx, 0)
 	if turnedOff(changes, schema.PermissionRoleOperator, schema.PermActAsMembers) {
 		issued, err := s.store.IssuedToOthers(ctx, s.now())
 		if err != nil {
@@ -327,14 +421,20 @@ func (s *Server) unenforcedChange(w http.ResponseWriter, r *http.Request, req sc
 		return perm.Default(role)
 	}
 	changes := req.Changes
+	profile := req.Profile
 	if req.Preset != "" {
-		on := schema.PresetMemberPermissions[req.Preset]
+		profile = req.Preset.Profile()
+	}
+	if profile != "" {
+		// A profile (or a preset, which chooses one) as the member cells it
+		// writes (store.MemberProfileValues).
+		values, _ := store.MemberProfileValues(profile)
 		changes = nil
 		for _, perm := range schema.Permissions {
 			if fixed, _ := perm.Fixed(schema.PermissionRoleMember); fixed {
 				continue
 			}
-			changes = append(changes, schema.PermissionChangeV1{Permission: perm, Role: schema.PermissionRoleMember, Granted: slices.Contains(on, perm)})
+			changes = append(changes, schema.PermissionChangeV1{Permission: perm, Role: schema.PermissionRoleMember, Granted: slices.Contains(values.Member, perm)})
 		}
 	}
 	for _, c := range changes {
@@ -364,6 +464,8 @@ func (s *Server) writePermissionsRefusal(w http.ResponseWriter, r *http.Request,
 			"the permissions changed since you read them: read them again and decide again")
 	case errors.Is(err, store.ErrPermissionsConflict):
 		writeError(w, http.StatusConflict, schema.ErrorCodePermissionsConflict, "the change would break a rule of the permissions: "+reason)
+	case errors.Is(err, store.ErrLimitAboveCeiling):
+		writeError(w, http.StatusConflict, schema.ErrorCodeLimitAboveCeiling, reason)
 	case errors.Is(err, store.ErrPermissionsOwnerRequired):
 		s.denyForbidden(w, r, caller, "forbidden", "owner required")
 	case errors.Is(err, store.ErrPermissionDenied):

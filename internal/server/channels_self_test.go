@@ -31,8 +31,11 @@ type selfAnswer struct {
 // joinWant is what POST /v1/channels/{channel}/join answers caller at target.
 func joinWant(caller, target string) selfAnswer {
 	switch caller {
-	case "guest", "agent":
+	case "guest":
 		return selfAnswer{http.StatusForbidden, schema.ErrorCodeChannelNotJoinable}
+	case "agent":
+		// Without channels.join_public (issue #3152).
+		return selfAnswer{http.StatusForbidden, "forbidden"}
 	case "ended guest replaying its token", "unauthenticated":
 		return selfAnswer{http.StatusUnauthorized, "unauthenticated"}
 	}
@@ -111,8 +114,9 @@ func checkSelfAnswer(t *testing.T, label string, got int, body string, want self
 // TestJoinChannelRefusals: POST /v1/channels/{channel}/join by every caller
 // class at every target. A member joins a public channel (201) or gets
 // their membership back (200); a private channel they are not in answers
-// the bytes of one never made; a guest and an agent are refused with one
-// channel_not_joinable, whatever the target.
+// the bytes of one never made; a guest is refused with one
+// channel_not_joinable and an agent without channels.join_public with one
+// forbidden, whatever the target.
 func TestJoinChannelRefusals(t *testing.T) {
 	for _, c := range channelV1Callers {
 		t.Run(c.name, func(t *testing.T) {

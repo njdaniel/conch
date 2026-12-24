@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import * as api from './api';
 import { PrivateMark } from './Icons';
 import { leaveLine } from './leaveChannel';
+import { OperatorJoinConfirm } from './OperatorJoinConfirm';
 import { ShowChat } from './phone';
 import type { ChannelListingV1, ChannelV0 } from './schema/channel';
 
@@ -39,7 +40,7 @@ function Row({
   reveal,
 }: {
   readonly row: ChannelListingV1;
-  readonly onJoin: (name: string) => Promise<api.InviteResult<ChannelV0>>;
+  readonly onJoin: (name: string, confirmed: boolean) => Promise<api.InviteResult<ChannelV0>>;
   readonly onLeave: (row: ChannelListingV1) => Promise<api.InviteResult<null>>;
   readonly onOpen: (name: string) => void;
   readonly onUnauthorized: () => void;
@@ -48,6 +49,8 @@ function Row({
 }) {
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState(false);
+  // The server asked for the operator-join confirmation (issue #3220).
+  const [confirming, setConfirming] = useState(false);
   const [line, setLine] = useState<Line | null>(null);
   const sending = useRef(false);
   const live = useRef(true);
@@ -99,12 +102,21 @@ function Row({
     setLine(result.ok ? { text: done, refused: false } : { text: words(result.failure, result.code), refused: true });
   }
 
-  function join() {
+  function join(confirmed: boolean) {
     if (sending.current) return;
     sending.current = true;
     setBusy(true);
     setLine(null);
-    void onJoin(row.name).then((result) => {
+    void onJoin(row.name, confirmed).then((result) => {
+      if (live.current) setConfirming(false);
+      if (!result.ok && result.failure === 'invalid' && result.code === api.operatorJoinNeedsConfirmation) {
+        // Nothing was written: ask, and send again only on yes.
+        sending.current = false;
+        if (!live.current) return;
+        setBusy(false);
+        setConfirming(true);
+        return;
+      }
       settle(result, joinLine, `Joined #${row.name}`);
     });
   }
@@ -157,10 +169,32 @@ function Row({
           Leave
         </button>
       ) : (
-        <button ref={more} type="button" disabled={busy} aria-label={`Join ${row.name}`} onClick={join}>
+        <button
+          ref={more}
+          type="button"
+          disabled={busy}
+          aria-label={`Join ${row.name}`}
+          onClick={() => {
+            join(false);
+          }}
+        >
           Join
         </button>
       )}
+      {confirming && !row.joined ? (
+        <OperatorJoinConfirm
+          channel={row.name}
+          busy={busy}
+          madePublic
+          onConfirm={() => {
+            join(true);
+          }}
+          onCancel={() => {
+            setConfirming(false);
+            more.current?.focus();
+          }}
+        />
+      ) : null}
       {asking ? (
         <div
           role="group"
@@ -271,11 +305,12 @@ export function ChannelDirectory({
     setFailed(false);
   }, [open, channels, load]);
 
-  async function join(name: string): Promise<api.InviteResult<ChannelV0>> {
-    const result = await api.joinChannel(name);
+  async function join(name: string, confirmed: boolean): Promise<api.InviteResult<ChannelV0>> {
+    const result = confirmed ? await api.joinChannel(name, true) : await api.joinChannel(name);
     if (!result.ok) {
-      // The directory may be out of date: read it again.
-      if (live.current && result.failure === 'invalid') load();
+      // The directory may be out of date: read it again. A request for the
+      // operator-join confirmation is not that: the row asks instead.
+      if (live.current && result.failure === 'invalid' && result.code !== api.operatorJoinNeedsConfirmation) load();
       return result;
     }
     latest.current.onJoined(result.value.channel);

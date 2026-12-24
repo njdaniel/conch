@@ -26,23 +26,26 @@ import { announcementLine, channelAnnouncementOnly, postingRestricted } from './
 import { ChannelSettingsAsk } from './ChannelSettingsAsk';
 import { RenameChannel } from './RenameChannel';
 import { SetTopic } from './SetTopic';
-import { DmContext, useDmValue } from './dm/DmContext';
+import { DmContext, DmMissedCalls, useDmValue, type DmMissedCallMarks } from './dm/DmContext';
 import { scopeKey } from './dm/keys';
 import { channelFromHash, messageFromHash, forgetChannel, hashForChannel, rememberChannel, rememberedChannel, showChannelInAddress, takeLinkFromAddress } from './route';
 import type { ChannelDocV1 } from './schema/channel';
+import type { ChannelNoticeV1 } from './schema/generated';
 import type { WhoAmIResponseV1 } from './schema/principal';
 import type { ReadStateV1 } from './schema/readstate';
 import { SignIn, SignInComplete } from './SignIn';
 import { YourSignIns } from './SignIns';
 import { SignInLink } from './SignInLink';
 import { AccountNotices, useAccountNotices } from './AccountNotices';
+import { SetupChoiceCard } from './admin/SetupChoiceCard';
 import { AddDevice } from './AddDevice';
 import { AdminConsole } from './AdminConsole';
 import { canDo, memberLine } from './admin/permissions';
+import { OwnWhy } from './admin/WhyPanel';
 import { ManifestReads } from './admin/AIAdminCard';
 import { useManifestReadControl } from './admin/manifestReads';
 import { Reauth } from './Reauth';
-import { PasswordSettings } from './Settings';
+import { PasswordSettings, ScriptCredentialHint } from './Settings';
 import { Setup } from './Setup';
 import { authReducer, initialAuth, keptAcross, operatorSession } from './state/auth';
 import { channelsReducer, initialChannels, type ChannelsAction } from './state/channels';
@@ -76,6 +79,9 @@ import { MembersPanel } from './agents/MembersPanel';
 import { CommunityMembers } from './Members';
 import { useDirectoryChanged } from './useDirectoryChanged';
 import { BlockedPeople, BlocksProvider, useBlocks } from './blocks';
+import { personHub } from './state/personHub';
+import { TranslationProvider } from './translation/context';
+import { TranslationSettings } from './translation/TranslationSettings';
 import { RunDetail } from './agents/RunDetail';
 import { useAgents } from './agents/useAgents';
 import { useNow } from './agents/useNow';
@@ -92,7 +98,6 @@ import { PreviewBanner } from './PreviewBanner';
 import { leaveVoiceFirst, PreviewEntry } from './preview/entry';
 import { PreviewControls, PreviewConversation, PreviewPanel, PreviewVoice } from './preview/PreviewParts';
 import { usePreview } from './preview/usePreview';
-import type { ServerMemberV1 } from './schema/principal';
 import { AppearanceSettings } from './AppearanceSettings';
 import { applyAppearance, defaultAppearance, type AppearancePreferences } from './appearance';
 import { forgetFileNames, storedName } from './spoilerFiles';
@@ -655,7 +660,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const previewSignal = preview.signal;
   const startPreview = preview.start;
   const previewEntry = useMemo(
-    () => (mayPreview ? { start: (person: ServerMemberV1) => { startPreview({ id: person.id, name: person.name }); }, blocked: inVoice ? leaveVoiceFirst : null } : null),
+    () => (mayPreview ? { start: (person: { readonly id: number; readonly name: string }) => { startPreview({ id: person.id, name: person.name }); }, blocked: inVoice ? leaveVoiceFirst : null } : null),
     [mayPreview, startPreview, inVoice],
   );
   const refreshOwnChannels = useChannelRefresh({
@@ -707,6 +712,13 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const editFinal = useCallback((id: number) => {
     if (selected !== null) dispatchChat({ type: 'editFinal', channel: selected, id });
   }, [selected, dispatchChat]);
+  // A notice the server wrote into the open channel (issue #3189): held with
+  // its messages and drawn between them. It is not a message, so it reaches
+  // neither the notification hook nor the unread count.
+  const onChannelNotice = useCallback((notice: ChannelNoticeV1) => {
+    const name = nameOf(notice.channel_id);
+    if (name !== null) dispatchChat({ type: 'noticesLoaded', channel: name, channelId: notice.channel_id, notices: [notice] });
+  }, [nameOf, dispatchChat]);
   const onMessageEdited = useCallback((message: MessageV2) => {
     setEditEvent(message);
     edited(message);
@@ -754,6 +766,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     // moves past a frame the slot overwrote before a render (issue #1824).
     onMessage: onMessageFrame,
     onMessageEdited,
+    onChannelNotice,
     onChannelsChanged: refreshChannels,
     onPermissionsChanged: permissionsChanged,
     onDirectoryChanged: directoryChanged,
@@ -892,6 +905,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       selectDm(conversation);
     },
   });
+  const { missedCalls, missedCallRead } = notifications;
+  const missedCallMarks = useMemo<DmMissedCallMarks>(() => ({ pending: missedCalls, marked: missedCallRead }), [missedCalls, missedCallRead]);
   // The approvals that wait for the viewer's decision (issue #2689): the
   // page's one poll of the open approvals, shared by the open channel's
   // cards and its Agents panel. Only the channels the viewer has: the
@@ -1641,9 +1656,12 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     });
   }, []);
 
-  const acceptPasswordSignIn = useCallback(async (who: WhoAmIResponseV1, own: boolean) => {
+  const acceptPasswordSignIn = useCallback(async (who: WhoAmIResponseV1, own: boolean, asMember = false) => {
     const completion = who.role === 'operator' ? await platform.signInCompletion?.() : undefined;
-    dispatchAuth({ type: 'verified', principal: who, own, ...(completion === undefined ? {} : { completion }) });
+    // An operator's password sign-in that the server issued as a member's
+    // (api.signInWithPassword decided it, once) is the operator's own, not a
+    // script's credential (issues #3093, #3161).
+    dispatchAuth({ type: 'verified', principal: who, own, ...(asMember ? { asMember } : {}), ...(completion === undefined ? {} : { completion }) });
   }, []);
 
   // A returning member signs in with a name and a password (issue #713).
@@ -1651,7 +1669,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     dispatchAuth({ type: 'submit' });
     void api.signInWithPassword(name, password).then((result) => {
       if (result.ok) {
-        void acceptPasswordSignIn(result.value, true);
+        void acceptPasswordSignIn(result.value, true, 'asMember' in result && result.asMember);
         return;
       }
       switch (result.failure) {
@@ -1663,7 +1681,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           return;
         case 'unchecked':
           void api.whoAmI().then((who) => {
-            if (who.ok) dispatchAuth({ type: 'verified', principal: who.value, own: true });
+            if (who.ok) void acceptPasswordSignIn(who.value, true, 'asMember' in result && result.asMember);
             else dispatchAuth({ type: 'failed', failure: who.failure });
           });
           return;
@@ -1950,7 +1968,11 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         <ComposerAttachmentProvider value={composerAttachments}>
         {/* whoami reports whether the signed-in credential may use DM routes. */}
         <DmContext.Provider value={dmAccess}>
+        <DmMissedCalls.Provider value={missedCallMarks}>
         <BlocksProvider value={blocks}>
+        {/* Chat translation (issue #2837): one client per person, asking
+            nothing unless whoami says the server offers translation. */}
+        <TranslationProvider key={auth.principal.id} available={auth.principal.capabilities?.translation === true} hub={personHub} guest={visit !== null} onUnauthorized={onUnauthorized}>
         <Lobby
           origin={origin}
           name={shownName}
@@ -1973,6 +1995,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               {/* A member's own notices, such as a password set through a link
                   someone else made (issue #2042): on a sign-in of their own. */}
               <AccountNotices state={accountNotices} />
+              {/* The owner is asked once what members can do, while the
+                  server's setup choice is pending (Permissions V2 B1). */}
+              {visit === null ? <SetupChoiceCard who={auth.principal} refresh={permissionsTick} onUnauthorized={onUnauthorized} /> : null}
               {visit === null ? null : <GuestVisit guest={visit} insecure={needsHttps(origin)} onConvert={convert} onEnd={endVisit} onForget={forgetVisit} />}
               {missing.length === 0 || destination === null ? null : (
                 <div role="status" className="banner destination">
@@ -2046,7 +2071,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               ) : null}
             </>
           }
-          appearance={<AppearanceSettings value={appearance} onChange={changeAppearance} />}
+          appearance={<><AppearanceSettings value={appearance} onChange={changeAppearance} /><TranslationSettings guest={visit !== null} /></>}
           account={
             <>
               <div className="standing">
@@ -2056,6 +2081,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 {auth.principal.role === 'member' && visit === null && memberLine(auth.principal) !== null ? (
                   <p className="hint">{memberLine(auth.principal)}</p>
                 ) : null}
+                {/* Each denied item, with a "Why?" about themselves (issue #3255). */}
+                {auth.principal.role === 'member' && visit === null && auth.principal.kind === 'human' ? <OwnWhy who={auth.principal} onUnauthorized={onUnauthorized} /> : null}
               </div>
               <NotificationSettings
                 policy={notifications.policy}
@@ -2092,12 +2119,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               {auth.principal.kind === 'human' && visit === null ? (
                 <>
                   <BlockedPeople />
-                  {auth.principal.role === 'operator' && !operatorSession(auth.principal) ? (
-                    <p className="hint">
-                      This browser uses a script’s credential, not your sign-in: no password or code was checked, and it does
-                      not end after an hour without use. Sign out, and sign in with your name, password and a code.
-                    </p>
-                  ) : null}
+                  {auth.principal.role === 'operator' && !operatorSession(auth.principal) ? <ScriptCredentialHint who={auth.principal} /> : null}
                   <AccountNotices state={{
                     ...accountNotices,
                     notices: auth.principal.auth === undefined
@@ -2108,6 +2130,19 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               ) : null}
             </>
           }
+          profilePicture={auth.principal.kind === 'human' && visit === null ? (
+            <AvatarSettings
+              key={scopeKey(origin, auth.principal.id)}
+              id={auth.principal.id}
+              avatar={auth.principal.avatar_sha256}
+              onChanged={(sha256) => {
+                // A whoami already in flight predates this write.
+                whoReads.current++;
+                dispatchAuth({ type: 'refreshed', principal: { ...auth.principal, avatar_sha256: sha256 ?? undefined } });
+              }}
+              onUnauthorized={onUnauthorized}
+            />
+          ) : null}
           accountSecurity={auth.principal.kind === 'human' && visit === null ? (
             <>
               {/* A person renames themselves; an agent's name is an operator's to
@@ -2117,17 +2152,6 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 name={auth.principal.name}
                 onRenamed={(p) => {
                   dispatchAuth({ type: 'renamed', name: p.name });
-                }}
-                onUnauthorized={onUnauthorized}
-              />
-              <AvatarSettings
-                key={scopeKey(origin, auth.principal.id)}
-                id={auth.principal.id}
-                avatar={auth.principal.avatar_sha256}
-                onChanged={(sha256) => {
-                  // A whoami already in flight predates this write.
-                  whoReads.current++;
-                  dispatchAuth({ type: 'refreshed', principal: { ...auth.principal, avatar_sha256: sha256 ?? undefined } });
                 }}
                 onUnauthorized={onUnauthorized}
               />
@@ -2260,6 +2284,13 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
             },
           } : {})}
           onUnauthorized={onUnauthorized}
+          onOpenApproval={(approval: number, channel: number) => {
+            // From the console's Requests section (issue #3256): the card is
+            // in the approval's channel, which the caller is in or the
+            // section offers no button.
+            const at = channels.channels.find((c) => c.id === channel);
+            if (at !== undefined) openDecision({ id: approval, title: '', channel: at.name });
+          }}
           {...(auth.principal.may_invite === true && channels.channels.length > 0
             ? {
                 onAddPerson: () => {
@@ -2425,7 +2456,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           onSignOutEverywhere={signOutEverywhere}
           signOutProblem={everywhereFailed}
         />
+        </TranslationProvider>
         </BlocksProvider>
+        </DmMissedCalls.Provider>
         </DmContext.Provider>
         </ComposerAttachmentProvider>
         </PreviewEntry.Provider>

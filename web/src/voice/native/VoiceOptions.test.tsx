@@ -7,7 +7,8 @@ import type { NativeVoiceDevicesResult, NativeVoiceHelper, NativeVoiceView, Voic
 import { DesktopOS } from '../../platform/os';
 import type { NativeVoice } from '../../platform/types';
 import type { VoiceControlPTT, VoiceControlPTTProblem, VoiceDevice } from '../../schema/generated';
-import { pttProblemWords, pttWords } from './words';
+import { VoiceDiagnostics } from '../VoiceDiagnostics';
+import { pttProblemWords, pttWords, talkKeyNotSetUp } from './words';
 import { micMissing, nextTime, noPipeWire, openMeans, speakersMissing, VoiceOptions } from './VoiceOptions';
 
 afterEach(() => {
@@ -217,6 +218,47 @@ describe('VoiceOptions devices', () => {
     const bdi = chosen.querySelector('bdi');
     expect(bdi?.textContent).toBe('Mic gnp.exe');
     expect(chosen.textContent.includes(rlo)).toBe(false);
+  });
+});
+
+describe('VoiceOptions moved sections', () => {
+  it('renders Talk key, diagnostics and About talking after the existing settings', async () => {
+    const fake = new Fake();
+    const onKeySetup = vi.fn();
+    const draw = (view: NativeVoiceView, binding?: string) => (
+      <OptionsUnderTest
+        source={fake.nv}
+        view={view}
+        open
+        onKeySetup={onKeySetup}
+        binding={binding}
+        diagnostics={<VoiceDiagnostics desktop client={undefined} sharing={false} watched={[]} />}
+      />
+    );
+    const ui = render(draw(running(), 'F9'));
+    await waitFor(() => { expect(screen.queryByText('Listing devices…')).toBeNull(); });
+    expect(screen.getByText('Talk key: F9.')).toBeTruthy();
+    expect(screen.getByText('Talk key ready.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Change talk key' }));
+    expect(onKeySetup).toHaveBeenCalledWith('talk');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Voice diagnostics' }));
+    expect(screen.getByText('Call quality isn’t shown in the desktop app yet')).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'About talking' })).toBeTruthy();
+    const mode = screen.getByRole('group', { name: 'Talk mode' });
+    const talk = screen.getByRole('region', { name: 'Talk key' });
+    const diagnostics = document.querySelector('#voice-diagnostics-options');
+    if (diagnostics === null) throw new Error('no diagnostics section');
+    const about = screen.getByRole('region', { name: 'About talking' });
+    expect(mode.compareDocumentPosition(talk)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(talk.compareDocumentPosition(diagnostics)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(diagnostics.compareDocumentPosition(about)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+    ui.rerender(draw(running({ ptt: 'not_configured' })));
+    expect(screen.getByText('No talk key chosen.')).toBeTruthy();
+    expect(screen.getAllByText(talkKeyNotSetUp.text).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: talkKeyNotSetUp.label }));
+    expect(onKeySetup).toHaveBeenCalledTimes(2);
   });
 });
 

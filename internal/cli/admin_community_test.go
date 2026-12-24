@@ -389,6 +389,7 @@ func TestCommunityCommandsNamedConflicts(t *testing.T) {
 		want   string
 	}{
 		{"create, any collision", []string{"channels", "create", "general"}, 409, "channel_exists", "there is already a channel with that name, perhaps one you are not in"},
+		{"create, at the lifetime cap", []string{"channels", "create", "general"}, 409, schema.ErrorCodeChannelCapReached, "you have created as many channels as this server allows each member"},
 		{"join, not joinable", []string{"channels", "join", "general"}, 403, schema.ErrorCodeChannelNotJoinable, "you cannot join this channel"},
 		{"leave, last member", []string{"channels", "leave", "general"}, 409, schema.ErrorCodeChannelLastMember, "you are the last member of this private channel"},
 		{"settings conflict", []string{"admin", "channel", "settings", "general", "--private"}, 409, schema.ErrorCodeChannelSettingsConflict, "a default channel must be public"},

@@ -383,21 +383,39 @@ export function soundIndicatorWords(channel: string, audio: NativeShareAudio | u
   return `${base} (${notes.join(', ')})`;
 }
 
-// What the share's sound is (issue #2557; linux-share-audio.md §19), from a
-// v5 helper's confirmed word: "Sound: <App>" for the one application, the
-// whole computer but the call only when the person chose it, and for no match
-// or more than one, that nothing is shared and why, before the chooser. The
-// application's name is the helper's display name, shown as text only.
-export const wholeComputerLabel = 'Whole computer (except the call)';
+// What the share's sound is (issue #2557, #3184; linux-share-audio.md §19,
+// §19.13), from a v5 helper's confirmed word: "Sound: all apps except the
+// call" by default, "Sound: <App>" for the one application the person
+// narrowed it to, and for no match or more than one (a helper started with no
+// window or app), that nothing is shared and why, before the chooser. "None
+// yet" is said only while nothing eligible plays. The application's name is
+// the helper's display name, shown as text only. Until the application the
+// profile remembers plays, the helper can name it only by the key it is
+// remembered by (its name folded, "mozillafirefox"), which is no name to show:
+// the strip says it is the app chosen before instead, and Change stays.
+export const allAppsLabel = 'All apps (except the call)';
+export const rememberedAppWaitingWords = 'Sound: the app you chose last time (not playing yet)';
+
+// A remembered key as the helper repeats it: letters and digits only, lower
+// case (share-audio-selection.ts isShareAudioAppKey), and not one of the
+// applications playing now (a playing app is named by its own display name).
+function rememberedKeyWaiting(audio: NativeShareAudio): boolean {
+  const app = audio.app;
+  if (app === undefined || (audio.apps ?? []).includes(app)) return false;
+  return /^[\p{Alphabetic}\p{N}]+$/u.test(app) && app === app.toLowerCase();
+}
 
 export function shareSoundSelectionWords(audio: NativeShareAudio): string | null {
   switch (audio.selection) {
     case undefined:
       return null;
     case 'app':
+      if (rememberedKeyWaiting(audio)) return rememberedAppWaitingWords;
       return `Sound: ${audio.app ?? 'one app'}`;
     case 'system':
-      return `Sound: ${wholeComputerLabel.toLowerCase()}`;
+      return audio.sources === 0
+        ? 'Sound: none yet. An app that starts playing sound is shared (all apps except the call).'
+        : 'Sound: all apps except the call';
     case 'no_match':
       // True whatever comes next: the helper may take the first app to
       // play alone (nothing played at the start), or leave it to the person (they were

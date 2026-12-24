@@ -28,6 +28,8 @@
   - agent identity by manifest and capabilities (D10);
   - API parity (D6);
   - the deployment invariant.
+- **Amended 2026-12-18 by [ADR-024](ADR-024-multi-community-instances.md)** (Accepted; building beyond its P1 spike waits on its Decision 1): Owner, operator, manager, the permissions document and brakes are per community. Owner protection counts owners with a live link and credential. A new instance-admin role holds no community authority (ADR-024 Decision 8). The text below is unchanged.
+- **Amended 2026-12-19 ([#3155](https://github.com/njdaniel/conch/issues/3155)), proposed:** member profiles (Private, Community, Workplace) become a stored choice, reversing decision 5's rejection of a stored preset, and the permissions document gains a limits block (Permissions V2 phase B6). See [the amendment at the end of this ADR](#amendment-2026-12-19-3155-member-profiles-as-a-stored-choice-and-the-limits-block-proposed). Nothing above is edited.
 
 ## Context
 
@@ -162,6 +164,78 @@ The security review of the first draft found two things on main that any restric
 > - **Decision 7,** "No MCP tool is added: administration is a human act, and parity holds through REST": three MCP tools are added (`describe_admin_actions`, `submit_admin_action`, `run_approved_action`) fronting three REST routes, and administration by an agent is a human act *at the gate*: the server raises an approval for every gated action and a human decides it.
 > - The security surface listed in the consequences gains: the manifest's permission grant (owner-only), the dispatcher, the three routes, the agent-admitting branch of `accessPermission` and of the human-only wrappers on catalog routes, the one-shot run, and the approval-channel protection. Every implementing PR gets a `security-reviewer` pass; the dispatcher, the run and the standing-function change are `approval-path`, merged by Nick.
 
+> **Amended 2026-12-15 (#2265, Permissions v2; Nick's decisions of 2026-12-06 on PR #2288, of 2026-12-07 on PR #2610 and of 2026-12-08; B1 approved 2026-12-08 and shipped in B1a/B1b; B2b approved 2026-12-15).**
+>
+> - **Phasing.** A1–A4 are decided together here. Each is implemented and approved as its own phase, and none takes effect in the code until its phase merges.
+>
+> - **A1. Decision 5 (presets): the setup choice.**
+>   - When a server is set up, the owner chooses what members can do:
+>     - **open** applies the Group preset;
+>     - **restricted** applies the Personal preset.
+>   - It's offered by `conchd bootstrap-operator --members`, by `conchd operator bootstrap`, and on the first owner sign-in through `PUT /v1/permissions/setup`. The route is the owner's alone and answers once: the owner mark and the pending state are re-read inside the write transaction, and it writes an explicit row for every configurable cell. Browser sessions need recent authentication, as for every route in that class. A bootstrap with no terminal and no answer leaves the choice pending; it never answers for the owner.
+>   - The choice is a preset applied once, as decision 5 already says. The cells stay authoritative.
+>   - The server records only the answer (`pending`, `open`, `restricted` or `existing`), and no authorization check reads it.
+>   - Until the owner answers, the server runs the defaults, which are the open choice.
+>   - Wherever the choice is offered, restricted is described as hiding the member directory from members, before the owner chooses.
+>   - Decision 5's warnings gain one: when open sign-up is off and members may make member links, the permissions answer and the authenticated join settings answer say so. Like the other warnings, it never refuses. Nothing derived from a cell is added to what an unauthenticated reader sees.
+>   - Decision 8 gains one step. At the upgrade that adds the setup choice, a server with history (any principal, audit row or server setting) gets an explicit row for every configurable cell, equal to its effective value at that moment, taken from values written into the migration itself, and is recorded as `existing`. Nothing any principal can do changes. A later change to any default must also pin servers whose choice is still pending.
+>   - New members are still created with the `may_invite` brake on (decision 4 unchanged). There's no server-wide "new members can't invite" switch. A server that wants one chooses restricted or turns the member cell off.
+>
+> - **A2. Decision 2 (fixed rights) and the approval machinery: member link requests, and gated approvals fail closed.**
+>   - "Asking for a member link" becomes a fixed right of a member who can't make one, under these conditions:
+>     - it's available only after an owner, or a holder of `change_server_settings`, names a link-request channel;
+>     - every member able to decide there must hold `manage_members`, checked when the channel is named;
+>     - a member may hold one open request at a time.
+>   - A request is an approval whose resolution mints one clamped link: at most 5 uses, at most 7 days, no landing channels.
+>     - It's minted once, from the stored request, when the requester claims it.
+>     - The code goes to the requester alone.
+>     - The requester is the link's maker for the allowance, the brake, suspension and `invited_by`.
+>     - The approver's `manage_members` is the authority re-checked at preview and redemption.
+>     - A request from a member whose invite brake is set is allowed, and the brake is shown to the decider.
+>   - **Invariant (gated approvals fail closed).** An approval is *gated* when its resolution makes the server act with authority the requester lacks. Today those are the AI administrator's catalog actions; this amendment adds member link requests. For every gated approval, the deciding transaction requires:
+>     - an enabled human with the right to decide in the channel;
+>     - who holds the gate's permission at that moment, a vote ceasing to count when it's lost;
+>     - who is not the requester, unless an owner;
+>     - and whose credential is self-made, or was issued by someone who could decide.
+>
+>     Whether an approval is gated comes from a registry of the tables that link approvals to consequences. Every kind of approval whose resolution makes the server act is registered in the same change that adds it. An approval linked from an unregistered table, from more than one, or from a gate whose permission can't be resolved is refused, never treated as ordinary, and the refusal is audited. A structural test fails the build, and the same check at startup stops the server, when a table or column that references approvals is neither registered nor listed as non-gating with a reason. The AI administrator's actions resolve to each action's own decision permission. The invariant holds with authentication on; with it off, no authority rule applies. No standing (channel manager, temporary room owner, sponsor) satisfies a gate; only the gate's permission does. Every change to the registry or the deciding transaction is approval-path.
+>
+> - **A3. Decision 2 (the catalog): `create_temporary_rooms`, and the temporary room owner's standing and lifecycle.**
+>   - The catalog gains a thirteenth permission, **`create_temporary_rooms`**: start a temporary voice room from a lobby.
+>     - Member cell: default off. Operator cell: default on. No fixed cells.
+>     - It needs `use_voice`, so the voice brake withholds it too.
+>     - It isn't agent-grantable, and it's in neither preset.
+>     - It's independent of `create_public_channels` and `create_private_channels`: neither implies the other.
+>   - A room can be made only while the server's temporary-room setting is on (default off, set by `change_server_settings`). The room is made from a public channel that a holder of `manage_channels` marked as a lobby, and within the server's quotas, re-checked in the creating transaction.
+>   - **The room owner's standing is strictly room-scoped.** The room's creator is its room owner: the channel-manager standing in that room only. It gives no management of the lobby, of any permanent channel or of any other room; satisfies no catalog permission; never carries or counts as the right to decide approvals; can grant no one `manages`, the right to decide, ownership or membership beyond the people the owner may know; and can't remove or ban a holder of `manage_channels` or an owner. A temporary room is never a default channel, a link-request channel, an approval channel, a link's landing channel, a hook's channel or a channel named in an agent's manifest, and is joined only through its own checks; every route that takes a channel id declares whether it accepts a temporary room, and a test fails the build when one doesn't.
+>   - **Agents.** An agent joins a temporary room as a member does, by the lobby's grants: a member of the lobby holding `voice.join` and a voice grant on the lobby's channel, with `use_voice`. Only a holder of `manage_channels` may add an agent to an invite-only room. An agent never creates or owns a room, is never chosen on transfer, and doesn't keep a room from counting as empty.
+>   - **The lobby.** While a room spawned from it lives, the lobby can't be made private, archived or unmarked. Turning the feature off closes every live room in the same transaction.
+>   - **Bans.** Bans on the lobby apply to its rooms, at creation, joining, adding, transfer, and while in a room; a room ban applies to that room only. Switching a room between member-visible and invite-only re-checks bans in the same transaction.
+>   - **Ownership lifecycle.**
+>     - When the owner has been out of the room longer than the reconnect grace period, or loses eligibility while in it (a cell or the voice brake, demotion, disable, hiding, a ban, removal from the lobby), ownership passes to the **earliest-joined participant who is eligible at that moment**: connected, an enabled human (never an agent), a member of the lobby, banned from neither, holding `create_temporary_rooms` and `use_voice`, and under the quota of rooms one person may own.
+>     - Eligibility and the quota are checked, and the new owner's standing written and the former owner's revoked, in **one transaction**. Whether a participant is connected comes from the media server's last observation, the one input not read in that transaction.
+>     - If no one is eligible, the room is **ownerless** and is managed only by holders of `manage_channels` and the lobby's managers, until an eligible participant is present.
+>     - Ownership is **never restored automatically** to a former owner. A holder of `manage_channels` or a lobby manager may reassign it to an eligible participant, by the same checks.
+>   - The room is closed, with every membership and media session in it, when it has been empty for the grace period. Its messages are kept for moderators only, for a short period, then purged; the audit rows stay.
+>   - Every creation, transfer, access change and deletion is audited.
+>   - Decision 2's list of fixed rights gains "a temporary room's owner manages that room, and nothing else".
+>   - The temporary-room feature itself (#2551) is separate and is not a condition of any release.
+>
+> - **A4. Decision 4 (brakes) and the 2026-11-05 amendment (agents): agents in voice and video like people.**
+>   - An agent takes part in channel voice and video as a member does: it talks, listens, receives cameras and screen shares (video and audio), and publishes a camera and a screen share. It needs, as for every other act, the capability `voice.join`, membership of the channel, and on that channel the grant `voice_listen` to receive, `voice_talk` to publish, or both.
+>   - **The member column governs.** For `use_voice`, `share_screen` and `use_camera`, an agent is judged as a member is: the member column's cell and its own voice brake. It never gets the operator column's answer. This is read for the voice and media routes only; it doesn't change decision 6's helper, so an agent still holds no catalog permission through it and none of these can satisfy an approval gate.
+>   - **The same routes, caps and limits as a person,** enforced by the same server-side LiveKit controls.
+>   - The capability and the two grants are manifest entries, not permissions. Until agent sponsors exist (ADR-010 amendment), only an owner may write them. A holder of `manage_members` may remove them. When sponsors exist, a sponsor may delegate them only within a narrow ceiling: channels the sponsor is a member of, media the sponsor holds now, never permissions, never re-delegated by the agent, and always through a re-approval.
+>   - **Act-as.** An agent's voice session is issued only on a credential the agent made, the host or an owner issued, or one whose issuer now holds voice and is a member of that channel. Adding a voice grant revokes the agent's credentials and hooks issued by someone who couldn't hold it. The audit names the issuer.
+>   - **Marking.** Clients mark an agent from the principal's kind in conchd's own records. As defence in depth, the server also marks the agent, and its share companion and viewer, in the token it signs, with a name prefix and attributes the agent can't change, and removes an agent whose marks differ from what the store says they should be. An agent's token never carries hidden, recorder or administrative grants.
+>   - **Revocation.** Media tokens can't be revoked at LiveKit, and LiveKit's own refreshed tokens let a removed participant rejoin for minutes. So an agent that may no longer be in voice (by its manifest, its brake, the member cell, disable or leaving the channel) is an invalid holder of the room, and the room is rotated, as it is when a member is removed; conchd also re-checks every connected agent's entitlement on every pass of the room.
+>   - **Audit.** Token issue, the agent's **actual** joins and leaves as the media server reports them, its shares and cameras, and removals are audited, to the bound of the server's observation of the room, which is stated; a restart doesn't record a join twice.
+>   - **Recording.** A voice grant never allows platform recording (ADR-004: audio is not recorded). An agent that receives a room can keep what it receives; that is disclosed where the grant is made, not enforced.
+>   - An agent never gets data messages, room administration, private calls or DMs by this amendment. It joins temporary rooms only as A3 says, by the lobby's grants, with the act-as rule read against the lobby.
+>   - **The voice brake (`voice_allowed`) now applies to agents too.** Turning it off removes the agent from voice, and its share and camera, at once. "No new brake is added" stands.
+
+---
+
 ## Consequences
 
 - **ADR-013's unbuilt shapes shrink.** The directory-settings shapes and routes of #978 and #988 are dropped before publication. #992 is superseded by three console issues. The community issues #981, #982, #983, #984, #985, #986, #987 and #988 each gain a line. The design's §11 and §13 list them for the designer amending ADR-013.
@@ -195,3 +269,88 @@ The security review of the first draft found two things on main that any restric
 | Store each column as a whole set and PUT it whole | A client from before a later permission would clear that permission on every save. A patch of named cells fails safe. |
 | Keep credential, sign-in link and hook issuing inside `manage_members` | Those let the holder become someone, which is a different power from administering a roster. Folding them in would hide that power behind a name that does not say it. |
 | Restrict operators at the route class only | The handlers and the store decide standing by role. A restricted operator would still get operator standing wherever it manages a channel or makes a link. |
+
+---
+
+## Amendment 2026-12-19 (#3155): member profiles as a stored choice, and the limits block (Proposed)
+
+- **Status:** Proposed. **It is accepted only when Nick merges the PR that adds it; that merge is the acceptance.** Until then, no implementation issue of Permissions V2 phase B6 ([#3154](https://github.com/njdaniel/conch/issues/3154)) may rely on it. Two points are not yet answered by Nick and are marked **Proposed** below: D-B6-1 (the lifetime channel cap) and D-B6-2 (profiles against the existing presets). The other decisions record the design calls of 2026-12-18, which Nick's merge also accepts.
+- **Date:** 2026-12-19
+- **Decider:** Nick (Tier-H)
+- **Issue:** [#3155](https://github.com/njdaniel/conch/issues/3155); epic [#2265](https://github.com/njdaniel/conch/issues/2265); phase B6, approved by Nick on 2026-12-18.
+- **Design:** [Permissions v2, part 3](../design/permissions-v2/03-design.md) (sections 3.3, 3.7, 4.4) and [part 4, multi-community](../design/permissions-v2/04-multi-community.md) (sections 3.6, 5.4).
+- **Supersedes, in part:**
+  - **Decision 5**: "Presets set the member column and nothing else", "'Group server' equals the defaults", "A preset is applied once. It is not a stored mode", and the alternatives-table row "A preset as a stored server mode", for **member profiles** only.
+  - **The 2026-12-15 amendment's A1 line** "The server records only the answer (`pending`, `open`, `restricted` or `existing`), and no authorization check reads it", and its "preset applied once" wording, to this extent: the setup card keeps its two choices, and the choice is still recorded as `open` or `restricted`, but choosing one now stores the matching profile (`open` stores Community, `restricted` stores Private; B6-C). A new `pending` database is capped at 10 channels per member like `open`; it still runs the defaults, which differ from `open` in one cell only: `create_private_channels` is on (Community has it off). A server already `pending` at the upgrade has no cap. The rule that no authorization check reads the stored answer stands without exception, and B6-A applies it to the profile. B6-G's confirmation reads the profile and is not an authorization check: its only possible outcome is to refuse a request that would otherwise succeed.
+- **Stands unchanged:** the closed catalog of permissions, the two columns, the fixed cells, brakes, and decision 8's freeze of existing servers. Nothing in ADR-000's locked table moves.
+
+### Context
+
+ADR-014 decision 5 applies a preset once and rejected "a preset as a stored server mode", because a stored mode needs a rule for "customised" and a migration whenever a preset changes. B1 added the setup choice (open or restricted) on exactly that footing. The design then promised fuller profiles after it (D5 of the 2026-12-06 decisions: Private, Community and Workplace), and the limits that today are scattered constants and host flags need a place on the permissions document so that an owner can see and lower them ([03 section 3.3](../design/permissions-v2/03-design.md), [03 section 4.4](../design/permissions-v2/03-design.md)). Nick approved phase B6 on 2026-12-18. This text records the rules for his merge. It reverses one rejection of this ADR, so it is stated plainly here and in the Consequences.
+
+The name is **member profile**, never "server mode": ADR-011 already uses "server mode" for `CONCHD_MODE` (design question Q12, accepted 2026-12-07).
+
+The items below are named B6-A to B6-G, so that they do not collide with the decision ids D-B6-1 to D-B6-5.
+
+### Decision
+
+**B6-A. A member profile is a stored label, and decides nothing by itself.**
+- A server's permissions document gains an optional `profile`: `private`, `community`, `workplace` or `custom`. It is a stored label, plus the cells and limits that choosing it last wrote.
+- **No *authorization* check reads the profile.** The cells stay authoritative for every authorization check, and a test pins this, as B1 pins the setup choice. One server behaviour is keyed on the stored profile: B6-G's confirmation, which can add a step before an operator's own join and can never grant, widen or remove a right. The test allowlists that one read by name. The profile exists so that clients can show it, and so the audit trail says how the server was shaped.
+- **An edit that changes a member cell or a limit the profile names makes the server `custom`**, in the same transaction as the write. An edit to the operator column, or to a cell or limit the profile does not name, leaves the label as it is. Choosing a profile writes an explicit value for every member cell and limit it names, in one transaction, so that a later change of a profile's table cannot move a server that chose it.
+- **Profile writes are checked.** A profile choice is expanded into the cell and limit changes it makes and is checked exactly as those changes sent by hand: decision 3's checks inside the transaction (members never exceed operators, the dependencies, the fixed cells, the writer rule) and B6-D's ceiling. If any fails, the whole choice is refused and nothing is written, the label included; no cell is clamped. The label is written only together with the profile's values: a request cannot set a label alone, cannot send `custom`, and cannot name a profile together with cells or limits. A profile choice raised through the door is stored with the profile's name and its expansion into explicit cells and limits, so what a decider sees is what is applied; the run writes both, or is refused if the profile's table changed since the request was raised.
+- Choosing a profile is a write to the permissions document: `change_server_settings`, recent authentication, and the gated door for an agent, exactly as for any other write (B6-D, D-B6-3).
+
+**B6-B. The three profiles** ([03 section 4.4](../design/permissions-v2/03-design.md), with the decisions of 2026-12-18). Member cells and limits only; the operator column is unchanged by a profile.
+
+| Member cell or limit | Private (friends, family) | Community (clubs, gaming) | Workplace (teams) |
+| --- | --- | --- | --- |
+| `see_member_directory` | off | on | on |
+| `use_voice`, `share_screen`, `use_camera` | on | on | on |
+| `create_public_channels` | off | on (capped) | on |
+| `create_private_channels` | off | off | on |
+| `make_member_links` | off (link requests, B2) | on | off (admins invite) |
+| `create_temporary_rooms` (B3) | off | on | on |
+| channels per member (lifetime) | 0 | 10 | 25 |
+| operator joining a private channel | confirm and notify | notify | notify |
+
+Only the confirmation is keyed on the stored profile. The notice and the audit entry read no profile: they apply on every server, `custom` and unlabelled ones included. The table's last row shows where the confirmation applies (B6-G).
+
+`create_temporary_rooms` belongs to B3 and does not exist in the catalog until B3 merges. Until then a profile writes no row for it, and the table's value for it is not applied. A profile chosen before B3 does not gain the cell afterwards; it takes B3's own default (decision 2), and the profile's value is applied only when the profile is chosen again. This is the intent: a profile never reaches a cell that did not exist when it was chosen. A request that names the old `open` or Group (mapped to Community) or `restricted` or Personal (mapped to Private) does **not** turn `create_temporary_rooms` on: it takes B3's default.
+
+**B6-C. D-B6-2, profiles against the existing presets. Proposed**, for Nick's merge.
+- **Profiles replace the presets for new choices.** The Group and Personal presets are not offered again. A request that names an old value maps to the nearest profile: **`open` or Group becomes Community, and `restricted` or Personal becomes Private.**
+- **When a profile is stored.** A profile is stored in three ways: when one is chosen (B6-A), when the setup card is answered, and once at the upgrade. An edit can then turn it into `custom`. Existing servers are labelled **once, at the upgrade**, by equality: a server whose **member cells** equal a profile's table is labelled with that profile, and any other server is labelled `custom`. The labelling stores the label and nothing else: no cell, no limit value, no revision and no event. The same migration makes one other write, D-B6-1's record that the server has no lifetime cap (B6-D); it changes no answer. The label is **never recomputed afterwards.**
+- **The equality uses member cells only, not limits.** Limits are not compared, so a server set up `restricted` can match Private, and B6-G's confirmation reaches it. Servers frozen as `existing` (decision 8) keep their cells exactly.
+- **An unknown or unreadable profile value requires the confirmation**, as Private does.
+
+**B6-D. The limits block** ([03 section 3.3](../design/permissions-v2/03-design.md)). The permissions document gains a `limits` block: the personal link allowance (open links per person), links per hour, channels per day, and a **lifetime cap on channels created per member**. A holder of the guard (D-B6-3) can lower each limit; the host flags become **ceilings** that no writer can raise a value past. Limit counters are counted per community ([04 section 6](../design/permissions-v2/04-multi-community.md), rule 2).
+- **0 means none allowed.** An **absent field means the default** (for the instance quota layer, [04 section 3.6](../design/permissions-v2/04-multi-community.md)'s "Absent" column). Some code reads 0 as "default" or "no bound" (`store/invites.go`, `store/channels_rename.go`); each such case is made explicit and pinned by a test (security review finding 9). The host flag `--invite-allowance 0` changes meaning, from "the default" to "none"; the CHANGELOG says so.
+- **One read function per limit**, as 04 section 5.1 requires of B3's quota: no handler reads a flag or a stored value directly ([04 section 5.4](../design/permissions-v2/04-multi-community.md)).
+- **An optional `ceiling` per limit** lets an owner see the effective bound. In single mode the ceiling is the host flag, or the compiled constant where a limit has no flag.
+- **Effective value, in every mode.** Each layer is normalised first: 0 is none allowed, absent is that layer's default, a negative or non-integer value is refused at the write, and a stored value that cannot be read refuses the act (fail closed). Then the smallest layer applies, at read time, in the transaction of the act it bounds. Single mode has two layers: the community value, and the host flag or compiled constant. Multi mode adds the instance quota between them ([04 section 3.6](../design/permissions-v2/04-multi-community.md)). A stored value above a ceiling that was lowered later never applies.
+- **D-B6-1, the lifetime channel cap. Proposed**, for Nick's merge: a new community database defaults to **10 channels per member**, whatever its setup choice, `pending` included. "New" means a community database created after this release, also on an instance that is older. **Every community database that has history (A1's test: any principal, audit row or server setting) when the B6 migration runs on it has no cap unless a writer sets one.** The migration writes that as an explicit "no cap" record in that community's database, never in `instance.db`. "No cap" is never stored or sent as 0 and is never inferred from a missing record: a database without the record reads the default of 10, and one whose record cannot be read refuses the creation. No other limit has an unbounded state. The cap's ceiling is its host flag, which is unset by default; with no flag set there is no ceiling, so Workplace's 25 stays choosable. The cap's read function never reads `setup_choice`. (The Private profile sets 0 and Workplace 25, per the table.)
+- **D-B6-3, who may change a limit:** the same guard as any permissions-document write: `change_server_settings`, recent authentication, and the gated door for an agent. Lowering a limit, raising one up to its ceiling, and clearing one back to its default all take that guard and nothing more. Clearing the lifetime cap on a database with the "no cap" record leaves that record, so the database stays uncapped. A value above the ceiling is refused at the write for every writer: an owner, a profile choice and the door included. Who a limit binds does not change and is decided by permission, never by role.
+- **D-B6-4, temporary-room quotas** are left out of B6. B3 adds them to the limits block later; the block's shape leaves room for them.
+
+**B6-E. Additive wire change.** An optional `profile` and `limits` on the permissions document, new vocabulary values, a `confirm_operator_standing` field on the member-add request, the error codes `operator_join_needs_confirmation`, `limit_above_ceiling` and `channel_cap_reached`, a notice kind for operator joins and audit actions for them (names fixed in the implementing issues): no schema version bump. A client from before the change ignores them.
+
+**B6-F. Existing servers keep their cells, limits and rights.** Decision 8's freeze stands. The upgrade writes the label (B6-C) and the no-cap record (B6-D) and changes no cell and no limit. One behaviour follows from the label: a server labelled Private gets B6-G's confirmation.
+
+**B6-G. Operators in private channels** ([03 section 3.7](../design/permissions-v2/03-design.md); ADR-013 gains the matching one-line note, per community under ADR-024).
+- **The rule is keyed on the standing used**, not on the role or on who is added. Whenever a membership of a private channel is written by `manage_channels` standing rather than by that channel's manager (the actor adding themselves or anyone else, an owner and a granted agent included), the channel's managers are told who was added and by whom, and the audit log records it. When the request used a credential another principal issued, both name the issuer. A channel with no enabled manager other than the actor sends the notice to the owners. This includes a joiner landed in a private channel by a member link whose maker named it as a landing channel: the notice names the joiner and the link's maker. A `manages` grant written by `manage_channels` standing is announced and audited the same way, so an operator cannot make themselves a manager first and add people unannounced. **The confirmation applies when the actor adds themselves.**
+- **D-B6-5: the confirmation is enforced on the server** (`confirm_operator_standing`; without it the join answers `409 operator_join_needs_confirmation`) and **keyed on the stored profile only**: it applies on a server whose stored profile is Private. It is the one place the stored profile changes behaviour.
+- **Check order.** The confirmation is decided after the caller's standing, inside the add's transaction and before anything is written. A caller whom the route guard or the store's standing check refuses gets the answer it gets today, never the 409. The confirmation only refuses: a set `confirm_operator_standing` changes no other outcome and adds no standing.
+- No right is removed and none is granted. In multi mode (ADR-024, P4) a break-glass read gets the same notice ([04 section 5.4](../design/permissions-v2/04-multi-community.md)); B6 builds the notice for reuse and adds no break-glass path.
+
+### Consequences
+
+- **This reverses one rejection of ADR-014:** a stored profile is the thing decision 5 and the alternatives table rejected. The costs that rejection named are paid explicitly: the "custom" rule (B6-A), and a profile table change moving no existing server (explicit rows written on choosing, and the label never recomputed).
+- **A stored label that decides no authorization** keeps the security argument of B1: the cells remain the single source of truth for every check, and a test fails the build if an authorization path reads the profile. The one behaviour keyed on the profile is the Private operator-join confirmation (B6-G).
+- **A Private server that becomes `custom` loses the confirmation.** Editing any member cell or limit the profile names ends the label, and the confirmation with it. This is accepted: the confirmation is a server-enforced step keyed on a label, not a right. The notice and the audit entry do not depend on the label and stay. It keeps the notice and the audit entry, which no edit to the permissions document turns off.
+- **Outside B6-G's rule, and audited as today:** a read as a member through `act_as_members`, and a channel made public, joined and made private again.
+- **New surface to review:** the profile write, the limits writes and their ceilings, and the server-side confirmation. Every implementing PR gets a `security-reviewer` pass.
+- **Approval-path tripwire.** No B6 change may alter `permittedTx`, `Permission.Fixed`, the store's standing functions, the gate registry or the deciding transaction, nor who receives `can_decide` or `manages` at an add. Two B6 changes sit next to the approval path and say so in their PRs. The limits change re-reads the personal-invite allowance (a standing decision under decision 6) in link creation and in the claim of an approved link request; it ships the link-request end-to-end test (request, notify, resolve, claim, audit) with the allowance absent, lowered and 0, and Nick decides whether it is labelled `approval-path`. The operator-join change edits the functions that write memberships and leaves every `can_decide` and `manages` outcome as it is, pinned by a test. A PR that has to touch any of the first list stops, is relabelled `approval-path`, ships the full request, notify, resolve, audit test, and is merged by Nick.
+- **Open until Nick merges:** D-B6-1 and D-B6-2. If he decides either differently, this text changes before it merges.
+- **A separate ADR PR** carries 04's F1 (one line in ADR-024's ADR-014 amendment about per-cell gate quarantine). It is not part of this change.
+- Unchanged: the deployment invariant and the closed permission catalog. Under [ADR-024](ADR-024-multi-community-instances.md) the profile, the limits block and the operator-join rule are **per community**: each community stores its own profile and limits, and the instance quota and host flag bound them as B6-D says.

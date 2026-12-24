@@ -9,12 +9,16 @@ import { needed } from './harness.ts';
 
 export const microphoneHz = 440;
 export const patternHz = 997;
+export const applicationHz = 880;
+export const otherApplicationHz = 660;
 const sampleRate = 48_000;
 const windowSamples = 16_384;
 
 interface Tones {
   readonly mic: number;
   readonly pattern: number;
+  readonly application: number;
+  readonly otherApplication: number;
 }
 
 // The watcher's counters for one inbound audio stream, for the failure
@@ -42,7 +46,8 @@ interface ToneWindow {
 }
 
 // Project the decoded audio on sine and cosine at each known frequency.
-// A Hann window suppresses energy from the much louder 997 Hz tone at 440 Hz.
+// A Hann window suppresses energy from the much louder 997 Hz tone at 440 Hz
+// and separates the two application tones from the returned call tone.
 export function toneAmplitudes(pcm: Float32Array): Tones {
   const amplitude = (hz: number) => {
     let sin = 0;
@@ -58,7 +63,12 @@ export function toneAmplitudes(pcm: Float32Array): Tones {
     }
     return totalWeight === 0 ? 0 : 2 * Math.hypot(sin, cos) / totalWeight;
   };
-  return { mic: amplitude(microphoneHz), pattern: amplitude(patternHz) };
+  return {
+    mic: amplitude(microphoneHz),
+    pattern: amplitude(patternHz),
+    application: amplitude(applicationHz),
+    otherApplication: amplitude(otherApplicationHz),
+  };
 }
 
 // The 997 Hz tone is included in both signals. Use its gain through the
@@ -102,12 +112,19 @@ export function startMicrophoneInput(): { readonly playTone: () => Promise<void>
   };
 }
 
-// Feed the real PipeWire sink independently of Chromium's Web Audio startup.
-export function startPatternTone(): { readonly check: () => void; readonly stop: () => Promise<void> } {
-  const player = spawn('pacat', ['--playback', '--raw', '--device=conch_output', '--format=s16le', '--rate=48000', '--channels=1'], { stdio: ['pipe', 'ignore', 'inherit'] });
+interface PlaybackTone {
+  readonly check: () => void;
+  readonly stop: () => Promise<void>;
+}
+
+// Play a continuous tone through the real PipeWire sink, optionally as a named app.
+function startPlaybackTone(hz: number, level: number, applicationName?: string): PlaybackTone {
+  const properties = applicationName === undefined ? [] : [`--property=application.name=${applicationName}`];
+  const player = spawn('pacat', ['--playback', '--raw', '--device=conch_output', '--format=s16le', '--rate=48000', '--channels=1', ...properties], { stdio: ['pipe', 'ignore', 'inherit'] });
+  const what = applicationName === undefined ? 'the test tone' : `application ${applicationName}`;
   const second = Buffer.alloc(48_000 * 2);
   for (let i = 0; i < 48_000; i++) {
-    second.writeInt16LE(Math.round(13_000 * Math.sin(2 * Math.PI * patternHz * i / 48_000)), i * 2);
+    second.writeInt16LE(Math.round(level * Math.sin(2 * Math.PI * hz * i / 48_000)), i * 2);
   }
   const pcm = new Readable({ read() { this.push(second); } });
   let error: Error | undefined;
@@ -118,14 +135,24 @@ export function startPatternTone(): { readonly check: () => void; readonly stop:
   });
   return {
     check: () => {
-      if (error !== undefined) throw new Error('Could not play the test tone on conch_output', { cause: error });
-      if (player.exitCode !== null || player.signalCode !== null) throw new Error(`pacat stopped while playing the test tone (${String(player.exitCode ?? player.signalCode)})`);
+      if (error !== undefined) throw new Error(`Could not play ${what} on conch_output`, { cause: error });
+      if (player.exitCode !== null || player.signalCode !== null) throw new Error(`pacat stopped while playing ${what} (${String(player.exitCode ?? player.signalCode)})`);
     },
     stop: async () => {
       player.kill('SIGTERM');
       await Promise.all([closed, writing]);
     },
   };
+}
+
+// Start a stand-in app with its own PipeWire application.name (#3178).
+export function startApplicationTone(applicationName: string, hz: number): PlaybackTone {
+  return startPlaybackTone(hz, 8_000, applicationName);
+}
+
+// Feed the real PipeWire sink independently of Chromium's Web Audio startup.
+export function startPatternTone(): PlaybackTone {
+  return startPlaybackTone(patternHz, 13_000);
 }
 
 // The browser is both the sharer's listener and the remote participant that
@@ -165,7 +192,7 @@ export function monitorSpeakers(): { readonly tones: () => Tones; readonly stop:
     tones: () => {
       if (error !== undefined) throw error;
       if (child.exitCode !== null) throw new Error(`Speaker monitor exited with status ${String(child.exitCode)}`);
-      if (recent.length !== windowSamples * 2) return { mic: 0, pattern: 0 };
+      if (recent.length !== windowSamples * 2) return { mic: 0, pattern: 0, application: 0, otherApplication: 0 };
       const pcm = new Float32Array(windowSamples);
       for (let i = 0; i < pcm.length; i++) pcm[i] = recent.readInt16LE(i * 2) / 32768;
       return toneAmplitudes(pcm);

@@ -16,6 +16,7 @@ import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, Notificatio
 
 import { allowUnlisted, OVERRIDE_FLAG, parseCompat } from './compat.ts';
 import { activationFactory, healthReader, Live, prober, revoker, verifier } from './profiles/activation.ts';
+import { BadgePoller, countsReader } from './profiles/badges.ts';
 import { deliverInvite, Invites, registerInviteProtocol } from './invites.ts';
 import { createProfileFiles, snapshotVoiceKeys } from './profiles/files.ts';
 import { TeardownHooks } from './profiles/hooks.ts';
@@ -50,6 +51,7 @@ import { installGuards } from './guards.ts';
 import { deliverUpdate, Installed, shouldAskAfterFailure } from './installed.ts';
 import { updateDialogButtons, updateDialogDetail, updateDialogMessage } from '../../web/src/platform/desktop/ui/text.ts';
 import { Ipc } from './ipc.ts';
+import { deliverUpgrade, UpdateNotice } from './update-notice.ts';
 import { Links } from './links.ts';
 import { integrationsView } from './integrations.ts';
 import { Lifecycle } from './lifecycle.ts';
@@ -58,7 +60,7 @@ import { WindowsLifecycle } from './lifecycle-windows.ts';
 import { executable, Portal, runFile } from './portal.ts';
 import { COMPANION_EVENTS, COMPANION_STOP_CAPTURE } from '../shared/bridge-names.ts';
 import { Autostart } from './autostart.ts';
-import { Notifications } from './notifications.ts';
+import { lifecycleNoticeHooks, Notifications, serverNoticeHooks, serverNoticeOpener, ServerNotices } from './notifications.ts';
 import { createSettingsFiles, memorySettingsFiles, SettingsService } from './settings.ts';
 import { WindowMaximized } from './window.ts';
 import { Diagnostics, DiagnosticSamples, diagnosticsLogger, LogRing } from './diagnostics.ts';
@@ -302,6 +304,14 @@ export async function start(): Promise<void> {
   // The app-wide settings: <root>/settings.json, in memory only when the root
   // is not private. The tray (below) answers trayWorking; with none, closing
   // always quits.
+  // The release notice (below) follows the settings switch once it exists.
+  let releaseNotice: UpdateNotice | null = null;
+  // The rail's badges for servers not in force (issue #2727): made once the
+  // profiles and the lock rules exist, below.
+  let badges: BadgePoller | null = null;
+  // The notices about those servers (issue #3037): made with the poller.
+  let serverNotices: ServerNotices | null = null;
+  const noticeHooks = serverNoticeHooks(() => serverNotices, () => badges);
   settings = new SettingsService({
     files: checked.ok ? createSettingsFiles(root) : memorySettingsFiles(),
     autostart: new Autostart({ packaged: app.isPackaged, execPath: process.execPath, env: process.env, home: app.getPath('home'), log }),
@@ -312,6 +322,9 @@ export async function start(): Promise<void> {
       void tray?.sync().catch(() => {
         log('tray: could not follow the setting');
       });
+      releaseNotice?.settingsChanged();
+      badges?.settingsChanged();
+      serverNotices?.settingsChanged();
     },
     log,
   });
@@ -397,6 +410,18 @@ export async function start(): Promise<void> {
         log('tray: sign-in status could not be refreshed');
       }
     },
+    // A switch or a recheck can change which release matches the server
+    // (issue #2905): the notice is derived again, with no new request.
+    onCompatChange: () => {
+      releaseNotice?.refresh();
+    },
+    // The badge poll (issue #2727): the reads, with a credential this
+    // service hands over for one call; the poller's state for the view; and
+    // the profile now in force, whose badge goes at once.
+    readCounts: countsReader(),
+    badgeOf: (id) => badges?.view(id) ?? null,
+    // Its notice goes too: its own client takes over (issue #3037).
+    onActivated: noticeHooks.activated,
     platform: process.platform,
     now: Date.now,
     log,
@@ -506,10 +531,11 @@ export async function start(): Promise<void> {
   // negotiation skips v3 and uses v5 for the microphone participant SID, and
   // share sound has no service, view or IPC handler. Neither the renderer nor
   // a profile can change the switch. On is
-  // not the whole computer: a window share carries one selected application's
-  // sound, and nothing until one is matched or chosen (issue #2557). With an
-  // untitled portal pick the fallback (the only app playing, or the remembered
-  // one) can be a different app from the shared window's.
+  // every application's sound except the call clients' and Conch's own
+  // (issue #3184, linux-share-audio.md §19.13; it replaces #2557's one-app
+  // default), whatever was picked: a window share carries other apps' sound
+  // too. The person can narrow it to one application from the strip, and the
+  // profile remembers that app for the next share until "All apps" widens it.
   const shareAudio = linuxShareAudioEnabled(process.env, process.platform);
   if (shareAudio) log('conch-desktop: the Linux screen share offers its sound (CONCH_LINUX_SHARE_AUDIO=0 turns it off)', { ring: true });
   // Set once Lifecycle exists (below); voice and the companion read it.
@@ -655,15 +681,16 @@ export async function start(): Promise<void> {
       // The application the person last chose (#2557), by its key only.
       rememberedApp: () => profiles.shareSoundApp(),
       rememberApp: (key) => profiles.setShareSoundApp(key),
+      forgetApp: () => profiles.clearShareSoundApp(),
       // The name this app's own audio streams carry, from the app's identity.
       applicationName: registeredApplicationName(app.name),
       log,
     });
     sound = made;
     // A granted capture is the share's, in the document the gate shows now;
-    // the source's name is for the sound's match to an application (#2557).
-    captureGranted = (source) => {
-      made.captureGranted(live.gate.generation, source.name);
+    // the source's name no longer picks the sound (#3184), so it is not passed.
+    captureGranted = () => {
+      made.captureGranted(live.gate.generation);
     };
     voice.attachShareSound(made);
   }
@@ -702,11 +729,16 @@ export async function start(): Promise<void> {
   //
   // The companion is the real one (issue #1579, above): lock ends a live share
   // with reason 'lock' and suspend with 'suspend'.
+  // The notices about other servers (issue #3037) follow the same rules:
+  // redacted with the message notifications, and closed at a lock from any
+  // source (lifecycleNoticeHooks).
+  const lockHooks = lifecycleNoticeHooks(notifications, () => serverNotices);
   const lifecycle = new Lifecycle({
     voice,
     leaveVoice,
     companion,
-    notifications,
+    notifications: lockHooks.notifications,
+    lockChanged: lockHooks.lockChanged,
     log,
   });
   screenLocked = () => lifecycle.locked;
@@ -719,6 +751,88 @@ export async function start(): Promise<void> {
     watcher = new WindowsLifecycle({ rules: lifecycle, powerMonitor });
     watcher.start();
   }
+  // The rail's badges for servers not in force (issue #2727): polled in main,
+  // members only, never while the machine sleeps or the screen is locked
+  // (the lifecycle rules, and powerMonitor's own signals where they fire),
+  // every 60 s while a Conch window is visible and every 5 min while not.
+  const settingsNow = settings;
+  const timer = (fn: () => void, ms: number): (() => void) => {
+    const handle = setTimeout(fn, ms);
+    handle.unref();
+    return () => {
+      clearTimeout(handle);
+    };
+  };
+  const showWindow = (): void => {
+    const window = live.window;
+    if (window === null || window.isDestroyed()) return;
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+  };
+  // Notices about the servers not in force (issue #3037): made from the
+  // poll's edges, titled with the profile's saved name (the fixed "Conch"
+  // while the lifecycle rules redact) and saying only "New messages" or "N
+  // decisions waiting". Closed and held back while the screen is locked (by
+  // the rules' sources, or powerMonitor's own event on macOS) or the machine
+  // asleep; the system's do-not-disturb (Focus Assist on Windows, the
+  // notification server's own on Linux) applies at delivery, as Electron
+  // offers no way to ask for it. A click (serverNoticeOpener) acts only on a
+  // profile the poll may still ask about, then shows the window and switches
+  // through the profiles service's own switch: one away from an operator's
+  // window-only sign-in is refused there.
+  const otherNotices = new ServerNotices({
+    Notification,
+    icon: join(ui, 'favicon-32.png'),
+    enabled: () => settingsNow.current.checkOtherServers && settingsNow.current.notifyOtherServers,
+    quiet: () => lifecycle.locked || lifecycle.sleeping,
+    label: (id) => store.get(id)?.label ?? null,
+    current: (id) => badges?.view(id)?.counts ?? null,
+    open: serverNoticeOpener({ profiles, showWindow, log }),
+    now: Date.now,
+    after: timer,
+    // The rules told the message notifications before this existed.
+    redacted: lifecycle.locked || lifecycle.lockObservation === 'unavailable',
+  });
+  otherNotices.setScreenLocked('rules', lifecycle.locked);
+  serverNotices = otherNotices;
+  const poller = new BadgePoller({
+    targets: () => profiles.badgeTargets(),
+    poll: (id, signal) => profiles.badgePoll(id, signal),
+    enabled: () => settingsNow.current.checkOtherServers,
+    visible: () => {
+      const window = live.window;
+      return window !== null && !window.isDestroyed() && window.isVisible() && !window.isMinimized();
+    },
+    paused: () => lifecycle.locked || lifecycle.sleeping,
+    arrived: (id, edge) => {
+      otherNotices.arrived(id, edge);
+    },
+    forgotten: (id) => {
+      otherNotices.forget(id);
+    },
+    now: Date.now,
+    random: Math.random,
+    after: timer,
+  });
+  badges = poller;
+  powerMonitor.on('suspend', () => {
+    poller.suspend();
+  });
+  powerMonitor.on('resume', () => {
+    poller.resume();
+  });
+  powerMonitor.on('lock-screen', () => {
+    poller.lock();
+    otherNotices.setScreenLocked('powerMonitor', true);
+  });
+  powerMonitor.on('unlock-screen', () => {
+    poller.unlock();
+    otherNotices.setScreenLocked('powerMonitor', false);
+  });
+  app.on('browser-window-focus', () => {
+    poller.visibilityChanged();
+  });
   // Every change of the helper's confirmed state goes to the owned window.
   voice.subscribe((view) => {
     privateCalls.helperState(view);
@@ -751,6 +865,40 @@ export async function start(): Promise<void> {
   };
   for (const argv of [process.argv, ...earlyArgv]) argvSink(argv);
   earlyArgv.length = 0;
+  // A newer desktop release on GitHub (issue #2905): its own credential-free
+  // fetch of a fixed address, 30 s after start and every 6 h after, never a
+  // download. The notice waits while a call or a screen share is on; main
+  // opens only a page it built, after the person's click.
+  const notice = new UpdateNotice({
+    fetch: (url, init) => globalThis.fetch(url, init),
+    running: app.getVersion(),
+    enabled: () => settings.current.checkForUpdates,
+    server: () => profiles.view().compat.server,
+    busy: () => {
+      const { status } = voice.state();
+      return status === 'starting' || status === 'running' || companion.liveOrigin() !== null;
+    },
+    after: (fn, ms) => {
+      const timer = setTimeout(fn, ms);
+      timer.unref();
+      return () => {
+        clearTimeout(timer);
+      };
+    },
+    random: Math.random,
+    open: (url) => shell.openExternal(url),
+    log,
+  });
+  releaseNotice = notice;
+  notice.subscribe((view) => {
+    deliverUpgrade({ contents: () => (live.owned() === null ? null : (live.window?.webContents ?? null)), gate: () => live.gate }, view);
+  });
+  voice.subscribe(() => {
+    notice.refresh();
+  });
+  companion.onChange(() => {
+    notice.refresh();
+  });
   const ipc = new Ipc({
     owned: () => live.owned(),
     get gate() {
@@ -774,6 +922,7 @@ export async function start(): Promise<void> {
     voice,
     privateCalls,
     installed,
+    upgrade: notice,
     invites,
     notifications,
     settings,
@@ -872,14 +1021,19 @@ export async function start(): Promise<void> {
     ending = true;
     event.preventDefault();
     installed.stop();
+    notice.stop();
+    noticeHooks.quit();
     // Stop power listeners and, on Linux, the monitor child by its own handle.
     watcher?.stop();
-    // Media stops before the process goes.
+    // Media stops before the process goes, and a sign-in kept nowhere is
+    // revoked at its server, waited for one revoke bound at most (issue #3019).
     void profiles.close().finally(async () => {
       await maximized?.flush();
       app.quit();
     });
   });
 
+  notice.start();
   await profiles.start();
+  poller.start();
 }

@@ -10,7 +10,14 @@ type VoiceState = 'idle' | 'running' | 'starting' | 'ended' | 'lost' | 'failed' 
 // shows it.
 type MuteOutcome = 'ack' | 'ackUnseen' | 'refused' | 'hang' | 'throws';
 
-function rig(state: VoiceState, mute: MuteOutcome = 'ack') {
+// hooks: an optional lockChanged, and whether the notifications' redaction
+// throws (issue #3095).
+interface Hooks {
+  readonly lockChanged?: (locked: boolean) => void;
+  readonly setLockedThrows?: boolean;
+}
+
+function rig(state: VoiceState, mute: MuteOutcome = 'ack', hooks: Hooks = {}) {
   const calls: string[] = [];
   let muted = false;
   const deps: LifecycleDeps = {
@@ -40,8 +47,10 @@ function rig(state: VoiceState, mute: MuteOutcome = 'ack') {
     notifications: {
       setLocked: (l) => {
         calls.push(`notify ${l ? 'hidden' : 'shown'}`);
+        if (hooks.setLockedThrows === true) throw new Error('notify failed tok_secret');
       },
     },
+    ...(hooks.lockChanged === undefined ? {} : { lockChanged: hooks.lockChanged }),
     log: (line) => {
       calls.push(`log ${line.slice(0, 40)}`);
     },
@@ -52,8 +61,8 @@ function rig(state: VoiceState, mute: MuteOutcome = 'ack') {
   return { life, calls };
 }
 
-const observed = (state: VoiceState, mute: MuteOutcome = 'ack') => {
-  const r = rig(state, mute);
+const observed = (state: VoiceState, mute: MuteOutcome = 'ack', hooks: Hooks = {}) => {
+  const r = rig(state, mute, hooks);
   r.life.observe('available');
   r.calls.length = 0;
   return r;
@@ -147,6 +156,50 @@ describe('lock', () => {
       await life.lockSignal(source, false);
     }
     expect(calls.filter((c) => c === 'mute true')).toHaveLength(2);
+  });
+});
+
+describe('a lock hook that throws (issue #3095)', () => {
+  const throwing = (): void => {
+    throw new Error('hook failed tok_secret');
+  };
+
+  it('a throwing lockChanged still ends the share and mutes, and logs a fixed line', async () => {
+    const { life, calls } = observed('running', 'ack', { lockChanged: throwing });
+    await life.lockSignal('logind', true);
+    expect(calls).toEqual(['notify hidden', 'log lifecycle: a lock hook failed', 'end lock', 'mute true', 'lockMuted true']);
+    expect(life.locked).toBe(true);
+    expect(calls.join('\n')).not.toContain('tok_secret');
+  });
+
+  it('a throwing lockChanged with no helper to mute still leaves', async () => {
+    const { life, calls } = observed('idle', 'ack', { lockChanged: throwing });
+    await life.lockSignal('logind', true);
+    expect(calls).toEqual(['notify hidden', 'log lifecycle: a lock hook failed', 'end lock', 'leave']);
+  });
+
+  it('a throwing redaction hook still tells lockChanged, ends the share and mutes', async () => {
+    const told: boolean[] = [];
+    const { life, calls } = observed('running', 'ack', { lockChanged: (l) => told.push(l), setLockedThrows: true });
+    await life.lockSignal('logind', true);
+    expect(calls).toEqual(['notify hidden', 'log lifecycle: a lock hook failed', 'end lock', 'mute true', 'lockMuted true']);
+    expect(told).toEqual([true]);
+    expect(calls.join('\n')).not.toContain('tok_secret');
+  });
+
+  it('a throwing lockChanged at dropSource is logged and the flag still changes', async () => {
+    let fail = false;
+    const r = observed('running', 'ack', {
+      lockChanged: () => {
+        if (fail) throwing();
+      },
+    });
+    await r.life.lockSignal('logind', true);
+    r.calls.length = 0;
+    fail = true;
+    r.life.dropSource('logind');
+    expect(r.life.locked).toBe(false);
+    expect(r.calls).toEqual(['notify shown', 'log lifecycle: a lock hook failed']);
   });
 });
 
@@ -274,6 +327,18 @@ describe('dropSource (S-2)', () => {
     expect(r.life.locked).toBe(true);
     r.life.dropSource('idle');
     expect(r.life.locked).toBe(false);
+  });
+
+  it('dropping the last locked source tells lockChanged (issue #3095)', async () => {
+    const told: boolean[] = [];
+    const r = observed('running', 'ack', { lockChanged: (l) => told.push(l) });
+    await r.life.lockSignal('logind', true);
+    expect(told).toEqual([true]);
+    r.life.dropSource('logind');
+    expect(told).toEqual([true, false]);
+    // A drop that leaves the screen as it was says nothing.
+    r.life.dropSource('idle');
+    expect(told).toEqual([true, false]);
   });
 
   it('dropping a source that never spoke does nothing; a later lock acts again', async () => {

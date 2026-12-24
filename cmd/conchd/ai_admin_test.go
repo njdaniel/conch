@@ -667,3 +667,70 @@ func TestAIAdminCreateRefusesDecidersWithoutManageMembers(t *testing.T) {
 		})
 	}
 }
+
+// TestAIAdminCreateSponsor: on the host an agent is sponsored by the
+// lowest-id owner, or by the operator --sponsor names; a member or a name
+// that is no one is refused before anything is written (issue #3148).
+func TestAIAdminCreateSponsor(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		sponsor string
+		want    string // "root", "wren", or "" for a refusal
+		wantErr string
+	}{
+		{name: "default is the lowest-id owner", want: "root"},
+		{name: "an operator named", sponsor: "wren", want: "wren"},
+		{name: "a member named", sponsor: "mel", wantErr: "must be an enabled operator or owner"},
+		{name: "no one", sponsor: "nobody", wantErr: "names no person"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newAIWorld(t, true)
+			ctx := context.Background()
+			wren, err := w.st.CreatePrincipal(ctx, store.PrincipalHuman, "wren")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.st.SetRole(ctx, fmt.Sprintf("principal:%d", w.root.ID), w.root.ID, wren.ID, store.RoleOperator, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.st.CreatePrincipal(ctx, store.PrincipalHuman, "mel"); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"sponsored"}
+			if tt.sponsor != "" {
+				args = append([]string{"--sponsor", tt.sponsor}, args...)
+			}
+			if tt.want == "wren" {
+				// An operator sponsor holds the agent to its ceiling (issue
+				// #3150): the approval channel is one wren is an ordinary
+				// member of, its creator.
+				if _, err := w.st.CreateChannelAs(ctx, "system", "ops", wren.ID); err != nil {
+					t.Fatal(err)
+				}
+				args = append([]string{"--channel", "ops"}, args...)
+			}
+			stdout, _, err := w.create(t, args...)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) || stdout != "" {
+					t.Fatalf("create = %q, %v; want refused with %q and nothing printed", stdout, err, tt.wantErr)
+				}
+				page, err := w.st.ListPrincipals(ctx, store.PrincipalFilter{Kind: store.PrincipalAgent, NamePrefix: "sponsored", Limit: 10}, time.Now())
+				if err != nil || len(page) != 0 {
+					t.Errorf("a refused create left agents %+v (%v)", page, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, ok, err := w.st.AgentSponsor(ctx, w.agentID(t, "sponsored"))
+			wantID := w.root.ID
+			if tt.want == "wren" {
+				wantID = wren.ID
+			}
+			if err != nil || !ok || got != wantID {
+				t.Errorf("sponsor = %d, %v, %v; want %d", got, ok, err, wantID)
+			}
+		})
+	}
+}

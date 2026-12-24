@@ -460,7 +460,7 @@ func TestRestrictedOperatorInvites(t *testing.T) {
 	})
 
 	t.Run("the allowance binds without manage_members", func(t *testing.T) {
-		f := newRestrictedFixture(t, Config{AuthMode: AuthRequired, InviteAllowance: 1})
+		f := newRestrictedFixture(t, Config{AuthMode: AuthRequired, InviteAllowance: store.BoundOf(1)})
 		who := decodeBody[schema.WhoAmIResponseV1](t, f.do(t, "GET", "/v1/whoami", f.opTok, ""))
 		if who.InvitesRemaining != nil || !who.MayInvite {
 			t.Fatalf("default operator whoami may_invite %t remaining %v, want true and none", who.MayInvite, who.InvitesRemaining)

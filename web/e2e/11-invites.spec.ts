@@ -4,7 +4,8 @@
 // 12-phone, which counts nobody, so the people it adds to the fixture channels
 // touch no other spec.
 import type { BrowserContextOptions, Locator, Page } from '@playwright/test';
-import { makeMemberLink, memberLinksOf, post, withDefaultChannels } from './api';
+import { makeChannel, makeMemberLink, memberLinksOf, post, withDefaultChannels } from './api';
+import { channelSettingsResponseV1, listChannelsResponse, type ChannelSettingsRequestV1 } from '../src/schema/channel';
 import { channelButton, credentialField, expect, expectFits, fillAccount, showView, signIn, statusLine, test } from './fixtures';
 import { joinSettingsResponseV1, type PutJoinSettingsRequestV1 } from '../src/schema/guest';
 import { call, inviteUrl, ok, principalId, setChannelVisibility, type World } from './world';
@@ -151,7 +152,7 @@ test('A8 a joiner without voice is told so, and the page asks for no voice route
       if (voiceRoute.test(new URL(ws.url()).pathname)) asked.push(ws.url());
     });
     await signIn(second, world, token, name);
-    const voice = second.getByRole('region', { name: 'Voice' });
+    const voice = second.getByRole('region', { name: 'Voice', exact: true });
     await expect(voice).toContainText('Your account does not include voice. Ask whoever invited you.');
     await expect(voice).not.toContainText('Voice status could not be read.');
     await expect(voice.getByRole('button')).toHaveCount(0);
@@ -379,6 +380,74 @@ test('A8 an operator makes a link with its defaults and one that never expires, 
   // it was. (Other specs' links of the operator stay as they are.)
   await list.getByRole('listitem').filter({ hasText: 'Unused' }).first().getByRole('button', { name: 'Close' }).click();
   await expect.poll(async () => (await memberLinksOf(world, world.tokens.operator)).find((i) => i.id === first.id)?.closed_at).toBeDefined();
+});
+
+// Issue #2910 (ADR-014 O5): an operator in a private channel, on a phone,
+// opens Invite people from its menu and makes a link with "Also add them to
+// #<channel>", on by default there. Someone else redeems it and lands in that
+// channel, in place of the default channels. They then hold no
+// manage_channels, so their own panel from that channel offers no such
+// option and says to ask after they join. The link is closed and the channel
+// archived afterwards.
+test('A2910 an operator invites someone straight into a private channel, and a member is not offered it', async ({ meet, secrets, world }) => {
+  const channel = `a2910-${Date.now().toString(36)}`;
+  await makeChannel(world, channel);
+  const channelId = (await ok(world, world.tokens.operator, 'GET', '/v1/channels', listChannelsResponse)).channels.find((c) => c.name === channel)?.id;
+  if (channelId === undefined) throw new Error(`${channel} was not made`);
+  await withDefaultChannels(world, ['general'], async () => {
+    const { page } = await meet(phone);
+    await page.goto(world.appUrl);
+    await (await credentialField(page)).fill(world.tokens.operator);
+    await page.getByRole('button', { name: 'Use credential' }).click();
+    await page.getByRole('button', { name: 'Continue anyway' }).click();
+    await expect(statusLine(page)).toContainText('Connected');
+
+    await showView(page, 'Channels');
+    await page.getByRole('button', { name: `Actions for ${channel}` }).tap();
+    await page.getByRole('menuitem', { name: 'Invite people' }).tap();
+    const panel = page.getByRole('region', { name: 'Invites' });
+    const option = panel.getByRole('checkbox', { name: `Also add them to #${channel}` });
+    await expect(option).toBeChecked();
+    await expect(panel.getByText(`People who use this link join the server and #${channel}.`)).toBeVisible();
+    await expect(panel.getByText(/^After they join the server/)).toHaveCount(0);
+    await expectFits(page, 'the invite panel with the landing option');
+    await panel.getByRole('button', { name: 'Make link' }).click();
+    const shown = panel.getByRole('textbox', { name: 'Invite link' });
+    await expect(shown).toBeVisible();
+    const link = await shown.inputValue();
+    const list = panel.getByRole('list', { name: 'Your links' });
+    await expect(list.getByRole('listitem').filter({ hasText: `adds them to #${channel}` })).toHaveCount(1);
+    await expectFits(page, 'the invite panel with the new link');
+    // What the server made: a link that lands in the channel.
+    const made = (await memberLinksOf(world, world.tokens.operator)).find((i) => i.landing_channels?.some((c) => c.name === channel) === true);
+    if (made === undefined) throw new Error('the server holds no link landing in the channel');
+    expect(made.landing_channels?.map((c) => c.name)).toEqual([channel]);
+
+    // Someone else redeems it and lands in the private channel, only there.
+    const joiner = await meet(desktop);
+    await joiner.page.goto(link);
+    await expect(joiner.page.getByLabel('What the invite gives')).toContainText(`#${channel}`);
+    const name = unique('landing');
+    await join(joiner.page, name);
+    await expect(channelButton(joiner.page, channel)).toBeVisible();
+    await expect(channelButtons(joiner.page)).toHaveCount(1);
+    const token = await keepToken(joiner.page, secrets);
+    const theirs = (await ok(world, token, 'GET', '/v1/channels', listChannelsResponse)).channels.map((c) => c.name);
+    expect(theirs).toEqual([channel]);
+
+    // The joiner holds no manage_channels: from the same channel, the panel
+    // is as before, with no option and the step after they join.
+    await joiner.page.getByRole('button', { name: `Actions for ${channel}` }).click();
+    await joiner.page.getByRole('menuitem', { name: 'Invite people' }).click();
+    const theirPanel = joiner.page.getByRole('region', { name: 'Invites' });
+    await expect(theirPanel.getByRole('button', { name: 'Make link' })).toBeVisible();
+    await expect(theirPanel.getByRole('checkbox', { name: /^Also add them to/ })).toHaveCount(0);
+    await expect(theirPanel.getByText(`After they join the server, ask a channel manager or operator to add them to #${channel}.`)).toBeVisible();
+
+    const closed = await call(world, world.tokens.operator, 'DELETE', `/v1/invites/${String(made.id)}`);
+    expect(closed.status).toBeLessThan(300);
+  });
+  await ok(world, world.tokens.operator, 'PUT', `/v1/channels/${String(channelId)}/settings`, channelSettingsResponseV1, { archived: true } satisfies ChannelSettingsRequestV1);
 });
 
 // Issue #987 (open sign-up), replacing #1034's F9 check: a newcomer who makes

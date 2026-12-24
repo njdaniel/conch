@@ -30,8 +30,8 @@ export interface ShareSoundUi {
   // The person's click on the toggle, and on the mute.
   choose(choice: ShareSoundChoice): void;
   mute(muted: boolean): void;
-  // The person's choice of what the sound is (issue #2557): an application
-  // the helper listed, or the whole computer but the call. Undefined when the
+  // The person's choice of what the sound is (issue #2557, #3184): an
+  // application the helper listed, or all apps but the call. Undefined when the
   // desktop has no such call.
   readonly source?: (chosen: ShareSoundSource) => void;
 }

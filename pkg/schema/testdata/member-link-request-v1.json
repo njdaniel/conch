@@ -1,0 +1,12 @@
+{
+  "id": 3,
+  "approval_id": 41,
+  "requester_id": 5,
+  "requester_name": "bea",
+  "channel_id": 7,
+  "note": "for my brother, who plays on Thursdays",
+  "max_uses": 1,
+  "expires_in_seconds": 86400,
+  "state": "pending",
+  "created_at": "2026-12-15T11:00:00.000Z"
+}

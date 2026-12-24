@@ -35,8 +35,8 @@ const permissionsMigration = 39
 // The server_settings keys of the permissions document.
 const (
 	// settingPermissionsRevision is the document's revision: 1 until the
-	// first change, and one more on every write that changes a cell. An
-	// absent row reads 1.
+	// first change, and one more on every write that changes a cell or a
+	// limit (limits.go). An absent row reads 1.
 	settingPermissionsRevision = "permissions_revision"
 	// settingHideMembers is community-model §13.1's hide_members switch,
 	// which ADR-014 replaces with the member cell of see_member_directory.
@@ -49,9 +49,14 @@ const (
 // always "server".
 const (
 	// AuditPermissionsChanged records a write that changed at least one
-	// cell: actor the caller, detail revision=<n>, then preset=<name> when
-	// the write applied a preset, then each changed cell as
-	// <role>.<permission>=<old>-><new>, all joined by ";".
+	// cell or limit: actor the caller, detail revision=<n>, then
+	// profile=<name> when the write chose a member profile (and
+	// preset=<name> when it was asked for by a preset; profiles.go), then
+	// each changed cell as <role>.<permission>=<old>-><new>, and each
+	// changed limit as limit.<name>=<old>-><new> (a number, "default" where
+	// none is stored, or "unreadable"; limits.go), then
+	// profile=<old>->custom when an edit ended the stored profile, all
+	// joined by ";".
 	AuditPermissionsChanged = "permissions_changed"
 	// AuditPermissionsInitialized is written once, by the permissions
 	// migration: actor "system", detail revision=1;source=defaults, or
@@ -311,12 +316,20 @@ func withAgentAuthorityTx(ctx context.Context, tx execer, p Principal) (Principa
 // (issue #1326, ai-administrators §3.2 rule 1a). Anyone but an agent is
 // returned unchanged. An agent with no manifest, or one whose stored row does
 // not decode or validate, holds nothing (fail closed, F3 of #1328's
-// review), and only agent-grantable permissions are ever set.
+// review), and only agent-grantable permissions are ever set. Nor does an
+// agent whose sponsor is not eligible now, read in tx (issue #3148, the
+// at-use rule): it holds nothing whether or not the sponsor's loss paused it.
+// And of what it lists, it holds only what is within its sponsor's ceiling
+// now (issue #3150, permissionWithinCeilingTx): a permission the sponsor
+// does not hold is suspended alone.
 func withAgentGrantTx(ctx context.Context, tx execer, p Principal) (Principal, error) {
 	if p.Kind != PrincipalAgent {
 		return p, nil
 	}
 	p.agentGrant = 0
+	if ok, err := agentSponsorEligibleTx(ctx, tx, p.ID); err != nil || !ok {
+		return p, err
+	}
 	m, err := agentManifestTx(ctx, tx, p.ID)
 	switch {
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrInvalidManifest):
@@ -324,8 +337,22 @@ func withAgentGrantTx(ctx context.Context, tx execer, p Principal) (Principal, e
 	case err != nil:
 		return p, err
 	}
+	// The ceiling (issue #3150): a permission the sponsor does not hold now
+	// is suspended, and the agent holds the rest.
+	sp, err := agentCeilingSponsorTx(ctx, tx, p.ID)
+	if err != nil {
+		return p, err
+	}
 	for _, perm := range m.Permissions {
-		if m.HoldsPermission(perm) {
+		if !m.HoldsPermission(perm) {
+			continue
+		}
+		within, _, err := permissionWithinCeilingTx(ctx, tx, sp, perm)
+		if err != nil {
+			p.agentGrant = 0
+			return p, err
+		}
+		if within {
 			p.agentGrant |= agentGrantBit(perm)
 		}
 	}
@@ -629,6 +656,10 @@ type PermissionsDocument struct {
 	// same transaction, for the answer to say whether to ask the owner. It
 	// is reported, never decided on: no check in the store reads it.
 	SetupChoice schema.SetupChoice
+	// Profile is the stored member profile (profiles.go), or "" when none
+	// is stored. Reported, never decided on: no authorization check reads
+	// it.
+	Profile schema.MemberProfile
 }
 
 func permissionsDocumentTx(ctx context.Context, tx execer) (PermissionsDocument, error) {
@@ -644,7 +675,12 @@ func permissionsDocumentTx(ctx context.Context, tx execer) (PermissionsDocument,
 	if err != nil {
 		return PermissionsDocument{}, err
 	}
-	return PermissionsDocument{Revision: rev, Rows: d.rows(), Preset: d.matchedPreset(), UpdatedAt: at, SetupChoice: choice.Choice}, nil
+	profile, err := memberProfileTx(ctx, tx)
+	if err != nil {
+		return PermissionsDocument{}, err
+	}
+	return PermissionsDocument{Revision: rev, Rows: d.rows(), Preset: d.matchedPreset(), UpdatedAt: at, SetupChoice: choice.Choice,
+		Profile: profile.Profile}, nil
 }
 
 // rows builds the document's rows in catalog order.
@@ -734,6 +770,9 @@ type PermissionsWrite struct {
 	// before operator; empty for a write that changed nothing, which kept
 	// the revision and wrote no row.
 	Changes []PermissionCellChange
+	// Limits are the limits the write changed (a request with limits sets
+	// no cell), in schema.PermissionLimits order; empty otherwise.
+	Limits []LimitChange
 }
 
 // PutPermissions applies a PUT /v1/permissions (design §4.4, §8.2) for the
@@ -750,10 +789,12 @@ type PermissionsWrite struct {
 //     ErrPermissionDenied naming change_server_settings). Actor 0 has no
 //     row and is refused;
 //  3. the revision: ErrPermissionsStale unless it is the current one;
-//  4. a preset expands into the member cells it changes against the column
-//     as it stands, and from here is checked exactly as those changes sent
-//     by hand would be. A write that changes no cell returns the document
-//     as it is: no row, no audit, the same revision;
+//  4. a profile (Permissions V2 B6), or a preset, which chooses the nearest
+//     profile (D-B6-2), is putProfileTx's: it expands into every member cell
+//     and limit the profile names and is checked exactly as those changes
+//     sent by hand would be, with nothing clamped. A patch that changes no
+//     cell returns the document as it is: no row, no audit, the same
+//     revision;
 //  5. the document the write would leave: in both columns every
 //     dependency holds, and every member cell that is on is on for
 //     operators too (ErrPermissionsConflict, naming the permission);
@@ -763,36 +804,85 @@ type PermissionsWrite struct {
 //     ErrPermissionDenied naming it. Turning a cell off is never
 //     bounded. An owner holds everything.
 //
-// A write that changes something writes each changed cell, moves the
-// revision on by one and appends one permissions_changed audit row, all in
-// the same transaction.
+// A request with limits (Permissions V2 B6) passes checks 1 to 3 the same
+// way, then sets and clears the limits it names (limitChangesTx): a value
+// above its ceiling is ErrLimitAboveCeiling, for an owner too; raising one
+// up to its ceiling needs nothing more than the guard (ADR-014 amendment
+// D-B6-3).
+//
+// A write that changes something writes each changed cell or limit, moves
+// the revision on by one and appends one permissions_changed audit row, all
+// in the same transaction. When it changed a member cell or a limit the
+// stored member profile names, the label becomes custom in that transaction
+// too (markProfileCustomTx).
 func (s *Store) PutPermissions(ctx context.Context, actor string, actorID int64, req schema.PutPermissionsRequestV1, now time.Time) (PermissionsWrite, error) {
+	out, _, err := s.putPermissions(ctx, actor, actorID, req, now, false)
+	return out, err
+}
+
+// PermissionsDryRun is the outcome of PutPermissionsDry.
+type PermissionsDryRun struct {
+	// PermissionsWrite is what the write would return: the document after
+	// it, and the cells and limits it would change.
+	PermissionsWrite
+	// Limits is the limits block as the write would leave it, read in its
+	// transaction (PermissionLimits).
+	Limits []schema.PermissionLimitV1
+	// Consequences is what the write would change for whom.
+	Consequences DryRunConsequences
+}
+
+// PutPermissionsDry is PutPermissions, run to the end of its transaction
+// and rolled back (Permissions V2 B7a, permissions_dry_run.go): every check
+// is the real write's, so is every refusal, and nothing is committed. The
+// consequences name only the principals actorID may see now.
+func (s *Store) PutPermissionsDry(ctx context.Context, actor string, actorID int64, req schema.PutPermissionsRequestV1, now time.Time) (PermissionsDryRun, error) {
+	out, dry, err := s.putPermissions(ctx, actor, actorID, req, now, true)
+	if err != nil {
+		return PermissionsDryRun{}, err
+	}
+	dry.PermissionsWrite = out
+	return dry, nil
+}
+
+// putPermissions is PutPermissions and its dry run: with dry set, the
+// transaction runs the same write between the dry run's snapshots and is
+// rolled back.
+func (s *Store) putPermissions(ctx context.Context, actor string, actorID int64, req schema.PutPermissionsRequestV1, now time.Time, dry bool) (PermissionsWrite, PermissionsDryRun, error) {
+	var result PermissionsDryRun
 	// The change is attributed to the writer who is checked, and to no one
 	// else (the security review of #1013): an audit actor that is not
 	// actorID's is refused before anything is read. Actor 0 has no audit
 	// actor of its own and no row, and is refused below as before.
 	if actorID != 0 && actor != principalActor(actorID) {
-		return PermissionsWrite{}, &PermissionError{Err: ErrPermissionsInvalid, Reason: "the audit actor is not the writer"}
+		return PermissionsWrite{}, result, &PermissionError{Err: ErrPermissionsInvalid, Reason: "the audit actor is not the writer"}
 	}
 	if err := req.Validate(); err != nil {
-		return PermissionsWrite{}, &PermissionError{Err: ErrPermissionsInvalid, Reason: strings.TrimPrefix(err.Error(), "schema: ")}
+		return PermissionsWrite{}, result, &PermissionError{Err: ErrPermissionsInvalid, Reason: strings.TrimPrefix(err.Error(), "schema: ")}
 	}
 	for _, c := range req.Changes {
 		if !c.Permission.Valid() || !c.Role.Valid() {
-			return PermissionsWrite{}, &PermissionError{Err: ErrPermissionsInvalid, Reason: "unknown permission or role"}
+			return PermissionsWrite{}, result, &PermissionError{Err: ErrPermissionsInvalid, Reason: "unknown permission or role"}
 		}
 		if fixed, _ := c.Permission.Fixed(c.Role); fixed {
-			return PermissionsWrite{}, &PermissionError{Err: ErrPermissionsInvalid, Permission: c.Permission, Role: c.Role,
+			return PermissionsWrite{}, result, &PermissionError{Err: ErrPermissionsInvalid, Permission: c.Permission, Role: c.Role,
 				Reason: fmt.Sprintf("the %s cell of %s is fixed", c.Role, c.Permission)}
 		}
 	}
 	now = now.Truncate(time.Millisecond)
 	var out PermissionsWrite
-	err := s.withPrivateCallTx(ctx, func(tx execer) error {
+	write := func(tx execer) error {
 		var err error
-		out, err = putPermissionsTx(ctx, tx, actor, actorID, req, now)
+		out, err = putPermissionsTx(ctx, tx, s, actor, actorID, req, now)
 		if err != nil {
 			return err
+		}
+		// A changed cell moves every non-owner sponsor's ceiling (issue
+		// #3150): the agents' grants are suspended or restored here.
+		if len(out.Changes) > 0 {
+			if err := reconcileAllCeilingsTx(ctx, tx, actor, now); err != nil {
+				return err
+			}
 		}
 		for _, change := range out.Changes {
 			if change.Permission == schema.PermUseVoice && !change.Granted {
@@ -800,14 +890,31 @@ func (s *Store) PutPermissions(ctx context.Context, actor string, actorID int64,
 			}
 		}
 		return nil
-	})
-	if err != nil {
-		return PermissionsWrite{}, err
 	}
-	return out, nil
+	err := s.withPrivateCallTx(ctx, func(tx execer) error {
+		if !dry {
+			return write(tx)
+		}
+		var err error
+		result.Consequences, err = s.dryRunTx(ctx, tx, actorID, now, func() error {
+			if err := write(tx); err != nil {
+				return err
+			}
+			var err error
+			result.Limits, err = s.permissionLimitsTx(ctx, tx)
+			return err
+		})
+		return err
+	})
+	if err = finishDryRun(err); err != nil {
+		return PermissionsWrite{}, PermissionsDryRun{}, err
+	}
+	return out, result, nil
 }
 
-func putPermissionsTx(ctx context.Context, tx execer, actor string, actorID int64, req schema.PutPermissionsRequestV1, now time.Time) (PermissionsWrite, error) {
+// putPermissionsTx is PutPermissions' transaction; s holds the host's
+// ceilings for a write of limits (limits.go).
+func putPermissionsTx(ctx context.Context, tx execer, s *Store, actor string, actorID int64, req schema.PutPermissionsRequestV1, now time.Time) (PermissionsWrite, error) {
 	writer, found, err := queryPrincipal(ctx, tx, actorID)
 	if err != nil {
 		return PermissionsWrite{}, err
@@ -849,6 +956,21 @@ func putPermissionsTx(ctx context.Context, tx execer, actor string, actorID int6
 		return PermissionsWrite{}, &PermissionError{Err: ErrPermissionsStale,
 			Reason: fmt.Sprintf("the document is at revision %d, not %d", rev, req.Revision)}
 	}
+	if req.Limits != nil {
+		return s.putLimitsTx(ctx, tx, actor, actorID, rev, req.Limits, now)
+	}
+	// A profile, or a preset, which chooses the nearest profile (ADR-014
+	// amendment D-B6-2).
+	if req.Profile != "" {
+		return s.putProfileTx(ctx, tx, writer, d, actor, rev, req.Profile, "request", req.ProfileValues, now)
+	}
+	if req.Preset != "" {
+		profile := req.Preset.Profile()
+		if profile == "" {
+			return PermissionsWrite{}, &PermissionError{Err: ErrPermissionsInvalid, Reason: fmt.Sprintf("unknown preset %q", req.Preset)}
+		}
+		return s.putProfileTx(ctx, tx, writer, d, actor, rev, profile, "preset:"+string(req.Preset), nil, now)
+	}
 
 	changes, err := cellChanges(d, req)
 	if err != nil {
@@ -872,9 +994,6 @@ func putPermissionsTx(ctx context.Context, tx execer, actor string, actorID int6
 	}
 
 	detail := []string{"revision=" + strconv.FormatInt(rev+1, 10)}
-	if req.Preset != "" {
-		detail = append(detail, "preset="+string(req.Preset))
-	}
 	for _, c := range changes {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO role_permissions (role, permission, granted, updated_at) VALUES (?, ?, ?, ?)
@@ -883,6 +1002,14 @@ func putPermissionsTx(ctx context.Context, tx execer, actor string, actorID int6
 			return PermissionsWrite{}, fmt.Errorf("store: write permission %s.%s: %w", c.Role, c.Permission, err)
 		}
 		detail = append(detail, fmt.Sprintf("%s.%s=%t->%t", c.Role, c.Permission, !c.Granted, c.Granted))
+	}
+	// A member cell the stored profile names makes the label custom.
+	custom, err := markProfileCustomTx(ctx, tx, actorID, changes, nil, now)
+	if err != nil {
+		return PermissionsWrite{}, err
+	}
+	if custom != "" {
+		detail = append(detail, custom)
 	}
 	if err := writePermissionsRevisionTx(ctx, tx, rev+1, now); err != nil {
 		return PermissionsWrite{}, err
@@ -901,24 +1028,55 @@ func putPermissionsTx(ctx context.Context, tx execer, actor string, actorID int6
 	return PermissionsWrite{Document: doc, Changes: changes}, nil
 }
 
-// cellChanges turns a validated request into the cells it changes against
-// d, in catalog order, member before operator. A preset expands into the
-// member cells it sets; a patch keeps the cells it names whose value it
-// changes. Cells already at the requested value are left out.
+// putLimitsTx is the limits half of putPermissionsTx, after the writer and
+// the revision are checked: it sets and clears the limits, moves the
+// revision on and audits permissions_changed, or, when nothing changes,
+// returns the document as it is with no row.
+func (s *Store) putLimitsTx(ctx context.Context, tx execer, actor string, actorID, rev int64, req []schema.PermissionLimitChangeV1, now time.Time) (PermissionsWrite, error) {
+	limits, err := s.limitChangesTx(ctx, tx, req)
+	if err != nil {
+		return PermissionsWrite{}, err
+	}
+	if len(limits) == 0 {
+		doc, err := permissionsDocumentTx(ctx, tx)
+		return PermissionsWrite{Document: doc, Changes: []PermissionCellChange{}, Limits: []LimitChange{}}, err
+	}
+	if err := writeLimitChangesTx(ctx, tx, actor, limits, now); err != nil {
+		return PermissionsWrite{}, err
+	}
+	detail := []string{"revision=" + strconv.FormatInt(rev+1, 10)}
+	for _, c := range limits {
+		detail = append(detail, limitAuditDetail(c))
+	}
+	// A limit the stored profile names makes the label custom.
+	custom, err := markProfileCustomTx(ctx, tx, actorID, nil, limits, now)
+	if err != nil {
+		return PermissionsWrite{}, err
+	}
+	if custom != "" {
+		detail = append(detail, custom)
+	}
+	if err := writePermissionsRevisionTx(ctx, tx, rev+1, now); err != nil {
+		return PermissionsWrite{}, err
+	}
+	if err := appendAuditEventTx(ctx, tx, actor, AuditPermissionsChanged, "server", strings.Join(detail, ";"), now); err != nil {
+		return PermissionsWrite{}, err
+	}
+	doc, err := permissionsDocumentTx(ctx, tx)
+	if err != nil {
+		return PermissionsWrite{}, err
+	}
+	return PermissionsWrite{Document: doc, Changes: []PermissionCellChange{}, Limits: limits}, nil
+}
+
+// cellChanges turns a validated patch into the cells it changes against d,
+// in catalog order, member before operator: the cells it names whose value
+// it changes. Cells already at the requested value are left out. A preset
+// or a profile is putProfileTx's, never this.
 func cellChanges(d permissionDoc, req schema.PutPermissionsRequestV1) ([]PermissionCellChange, error) {
 	want := make(map[permissionCell]bool)
-	if req.Preset != "" {
-		cells, ok := presetCells(req.Preset)
-		if !ok {
-			return nil, &PermissionError{Err: ErrPermissionsInvalid, Reason: fmt.Sprintf("unknown preset %q", req.Preset)}
-		}
-		for p, v := range cells {
-			want[permissionCell{schema.PermissionRoleMember, p}] = v
-		}
-	} else {
-		for _, c := range req.Changes {
-			want[permissionCell{c.Role, c.Permission}] = c.Granted
-		}
+	for _, c := range req.Changes {
+		want[permissionCell{c.Role, c.Permission}] = c.Granted
 	}
 	var out []PermissionCellChange
 	for _, p := range schema.Permissions {

@@ -19,7 +19,7 @@ import { call, loadWorld, ok, type World } from './world';
 const archivedLine = 'This channel is archived.';
 const nav = (page: Page) => page.getByRole('navigation', { name: 'Channels' });
 const archivedGroup = (page: Page) => nav(page).getByRole('list', { name: 'Archived channels' });
-const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 
 function channelRow(page: Page, name: string): Locator {
   return nav(page).locator('li').filter({ has: page.getByRole('button', { name, exact: true }) });
@@ -204,7 +204,7 @@ test.describe('with LiveKit', () => {
         const voice = voiceRegion(page);
         if (phone) await showView(page, 'Voice');
         await voice.getByRole('button', { name: 'Join voice' }).click();
-        await expect(voice).toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+        await expect(voice).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
 
         const listed = await vw.api(vw.operator, 'GET', '/v1/channels');
         const id = (JSON.parse(listed.text) as { channels: { id: number; name: string }[] }).channels.find((c) => c.name === vw.channel)?.id;
@@ -214,7 +214,7 @@ test.describe('with LiveKit', () => {
           expect(put.status, put.text).toBe(200);
 
           // Voice is over before the answer; the page follows, and offers no way back in.
-          await expect(voice).not.toContainText(/Connected in #voice-room/, { timeout: 30_000 });
+          await expect(voice).not.toContainText(/Connected · #voice-room/, { timeout: 30_000 });
           await expect(voice).toContainText(archivedLine);
           await expect(voice.getByRole('button', { name: /^Join voice/ })).toHaveCount(0);
           await expect(voice.getByRole('button', { name: /^Watch only/ })).toHaveCount(0);
@@ -229,7 +229,7 @@ test.describe('with LiveKit', () => {
 
         // Restore starts nothing; Join voice is offered again.
         await expect(voice.getByRole('button', { name: 'Join voice' })).toBeVisible();
-        await expect(voice).not.toContainText(/Connected in #voice-room/);
+        await expect(voice).not.toContainText(/Connected · #voice-room/);
       } finally {
         await closeAll(context);
       }

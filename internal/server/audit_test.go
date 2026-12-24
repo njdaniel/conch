@@ -155,18 +155,30 @@ func TestExportAuditRange(t *testing.T) {
 	}
 }
 
-// A line is the stored row, as the issue's wire shape states it.
+// A line is the stored row, as the issue's wire shape states it. A
+// person's row has no sponsor key; an agent's ends with its sponsor's
+// (issue #3149): in the fixture alice is principal:2 and the agent bot,
+// principal:3, is sponsored by root, principal:1.
 func TestExportAuditLineContent(t *testing.T) {
-	f := newAuthFixture(t, AuthRequired)
-	ev, err := f.srv.store.AppendAuditEventAt(context.Background(), "principal:3", "approval_resolved", "", "line one",
-		time.Date(2026, 10, 12, 18, 0, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec := f.do(t, "GET", fmt.Sprintf("/v1/audit?after=%d&limit=1", ev.ID-1), f.rootTok, "")
-	want := fmt.Sprintf(`{"schema":"conch.audit_event.v1","id":%d,"actor":"principal:3","action":"approval_resolved","subject":"","detail":"line one","created_at":"2026-10-12T18:00:00.000Z"}`+"\n", ev.ID)
-	if rec.Body.String() != want {
-		t.Errorf("body = %q\nwant   %q", rec.Body.String(), want)
+	for _, tt := range []struct {
+		name, actor, tail string
+	}{
+		{"a person", "principal:2", `}`},
+		{"an agent", "principal:3", `,"sponsor":"principal:1"}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newAuthFixture(t, AuthRequired)
+			ev, err := f.srv.store.AppendAuditEventAt(context.Background(), tt.actor, "approval_resolved", "", "line one",
+				time.Date(2026, 10, 12, 18, 0, 0, 0, time.UTC))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := f.do(t, "GET", fmt.Sprintf("/v1/audit?after=%d&limit=1", ev.ID-1), f.rootTok, "")
+			want := fmt.Sprintf(`{"schema":"conch.audit_event.v1","id":%d,"actor":%q,"action":"approval_resolved","subject":"","detail":"line one","created_at":"2026-10-12T18:00:00.000Z"`, ev.ID, tt.actor) + tt.tail + "\n"
+			if rec.Body.String() != want {
+				t.Errorf("body = %q\nwant   %q", rec.Body.String(), want)
+			}
+		})
 	}
 }
 

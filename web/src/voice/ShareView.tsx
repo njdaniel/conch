@@ -8,6 +8,7 @@
 // desktop, and a closed view gets none (voice-multi-share.md §8). It asks for
 // no device.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent } from 'react';
+import { readSharePreviewHidden, writeSharePreviewHidden } from '../api';
 import { Glyph } from '../Icons';
 import { usePhone } from '../phone';
 import { platform } from '../platform';
@@ -108,7 +109,7 @@ export function ShareReadout({ client, direction, principal, prefix = '', asked,
   }, [client, direction, principal]);
   const readout = text === null ? null : (
     <span className="share-readout" role="status" aria-live="off" aria-label="Share quality">
-      {asked === undefined ? null : <span>{askedText(asked)}. </span>}
+      {asked === undefined ? null : <span className="share-asked">{askedText(asked)}. </span>}
       <span>{prefix}{text}</span>
       {reason === null ? null : <span>. {reason}.</span>}
     </span>
@@ -155,7 +156,6 @@ export function ShareView({
   principal,
   name,
   audio,
-  quality,
   volume: keptVolume,
   onVolumeChange,
   onFocus,
@@ -173,8 +173,6 @@ export function ShareView({
   // has sound.
   readonly name: string;
   readonly audio: boolean;
-  // The requested quality shown before and during watching; not a measurement.
-  readonly quality?: string | null;
   // This stream's volume belongs to the panel, so moving its tile keeps it.
   readonly volume?: number;
   readonly onVolumeChange?: (volume: number) => void;
@@ -372,12 +370,6 @@ export function ShareView({
                   {watching && !reconnecting ? <span className="watching-badge">Watching</span> : null}
                 </span>
                 <span className="share-details">
-                  {quality == null ? null : (
-                    <span className="share-request">
-                      <span className="share-declared-quality">Requested: {quality}</span>
-                      {audio ? <span className="share-detail-separator" aria-hidden>{'\u00a0'}· </span> : null}
-                    </span>
-                  )}
                   {audio ? <span className="share-sound">with sound</span> : null}
                 </span>
               </span>
@@ -387,7 +379,7 @@ export function ShareView({
                 top left corner and takes no height. It returns to the header
                 while sound waits for a tap (app.css). */}
             <div className="share-received">
-              {reconnecting || state.phase === 'reconnecting' ? null : <ShareReadout client={client} direction="received" principal={principal} prefix="Received: " />}
+              {reconnecting || state.phase === 'reconnecting' ? null : <ShareReadout client={client} direction="received" principal={principal} prefix="Receiving " />}
             </div>
           </>
         )}
@@ -438,15 +430,22 @@ export function ShareView({
   );
 }
 
-// Whether the sharer hides the preview of their own screen (#2197): kept for
-// this page session, in memory, not stored. One sharer tile exists at a time,
-// but it moves between the grid, the strip and the stage, which draw it again,
-// so the choice is the module's and not the tile's.
-let previewHidden = false;
+// Whether the sharer hides the preview of their own screen (#2197): kept in
+// this browser like the panel's other choices (#2864), so the next share and
+// the next visit start as the person left it. One sharer tile exists at a
+// time, but it moves between the grid, the strip and the stage, which draw it
+// again, so the choice is the module's and not the tile's. It is read from
+// storage when a tile first asks, and null until then.
+let previewHidden: boolean | null = null;
 const previewListeners = new Set<() => void>();
 const setPreviewHidden = (hidden: boolean): void => {
   previewHidden = hidden;
+  writeSharePreviewHidden(hidden);
   for (const listener of previewListeners) listener();
+};
+const sharePreviewHidden = (): boolean => {
+  previewHidden ??= readSharePreviewHidden();
+  return previewHidden;
 };
 // Whether the preview is hidden now: it is the choice of the sharer's tile in
 // every layout, so it is read from the page session's one place.
@@ -456,12 +455,16 @@ export function useSharePreviewHidden(): boolean {
       previewListeners.add(listener);
       return () => { previewListeners.delete(listener); };
     },
-    () => previewHidden,
+    sharePreviewHidden,
   );
 }
-// For tests: the page session starts again.
+// For tests: a browser that never chose, with nothing kept.
 export function resetSharePreview(): void {
   setPreviewHidden(false);
+}
+// For tests: the page loads again, and reads the kept choice afresh.
+export function reloadSharePreview(): void {
+  previewHidden = null;
 }
 
 // What the sharer's tile needs of the client.
@@ -489,8 +492,11 @@ export function surfaceWords(surface: ShareSurface | null): string | null {
 // None of a watched share's controls (mute, volume, full screen, pop out)
 // applies to one's own share, so none wakes or fades. The tile is the
 // container its toggle is sized by: icon alone when it is narrow (CSS).
-export function SelfShareView({ client, quality, compact = false }: {
+// Without stop, the tile has no Stop sharing of its own: the desktop strip's
+// Share button is beside it (#2864).
+export function SelfShareView({ client, quality, compact = false, stop = true }: {
   readonly client: SelfShareClient;
+  readonly stop?: boolean;
   // In the compact strip the toggle is an icon (its name is the same, its
   // title the words); a narrow tile does the same by its own width (CSS), so
   // that the row does not wrap.
@@ -522,7 +528,7 @@ export function SelfShareView({ client, quality, compact = false }: {
         </div>
       )}
       <div className="share-controls">
-        <button type="button" onClick={() => { client.stopShare(); }}>Stop sharing</button>
+        {stop ? <button type="button" onClick={() => { client.stopShare(); }}>Stop sharing</button> : null}
         <button type="button" className={`preview-toggle${compact ? ' icon' : ''}`} aria-label={`${label} of your screen`} title={label} onClick={() => { setPreviewHidden(!hidden); }}>
           <Glyph name={hidden ? 'eye' : 'eyeOff'} />
           <span className="words">{label}</span>

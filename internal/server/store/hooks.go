@@ -25,6 +25,9 @@ type Hook struct {
 	ChannelID   int64
 	PrincipalID int64
 	CreatedAt   time.Time
+	// Format is the body format the hook's ingest reads (issue #3036);
+	// never empty: HookFormatConch for every hook created without one.
+	Format schema.HookFormat
 }
 
 // hashHookToken returns the lowercase hex SHA-256 of token, the only form in
@@ -108,6 +111,17 @@ func (s *Store) CreateHook(ctx context.Context, actor, token string, channelID, 
 // nor an event. When forbidOwner is true, an owner target returns
 // ErrOwnerProtected, rechecked in the insertion transaction (issue #790).
 func (s *Store) CreateHookWithLabel(ctx context.Context, actor, token, label string, channelID, principalID int64, forbidOwner ...bool) (Hook, error) {
+	return s.CreateHookWithFormat(ctx, actor, token, label, schema.HookFormatConch, channelID, principalID, forbidOwner...)
+}
+
+// CreateHookWithFormat is CreateHookWithLabel for a hook that reads the given
+// body format (issue #3036); empty means schema.HookFormatConch. An unknown
+// format is an error and stores nothing.
+func (s *Store) CreateHookWithFormat(ctx context.Context, actor, token, label string, format schema.HookFormat, channelID, principalID int64, forbidOwner ...bool) (Hook, error) {
+	if err := format.Validate(); err != nil {
+		return Hook{}, fmt.Errorf("store: create hook: %w", err)
+	}
+	format = format.Normalize()
 	now := time.Now().Truncate(time.Millisecond)
 	var id int64
 	err := s.withImmediateTx(ctx, func(tx execer) error {
@@ -139,8 +153,8 @@ func (s *Store) CreateHookWithLabel(ctx context.Context, actor, token, label str
 		// issued_by is the actor's principal (issue #1024): what the
 		// hook_created row says, so the column and the trail agree.
 		res, err := tx.ExecContext(ctx,
-			"INSERT INTO hooks (token_hash, label, channel_id, principal_id, created_at, issued_by) VALUES (?, ?, ?, ?, ?, ?)",
-			hashHookToken(token), label, channelID, principalID, now.UnixMilli(), nullableID(issuerOf(actor)))
+			"INSERT INTO hooks (token_hash, label, channel_id, principal_id, created_at, issued_by, format) VALUES (?, ?, ?, ?, ?, ?, ?)",
+			hashHookToken(token), label, channelID, principalID, now.UnixMilli(), nullableID(issuerOf(actor)), string(format))
 		if isUniqueConstraintErr(err) {
 			return fmt.Errorf("store: create hook: %w", ErrDuplicate)
 		}
@@ -156,7 +170,7 @@ func (s *Store) CreateHookWithLabel(ctx context.Context, actor, token, label str
 	if err != nil {
 		return Hook{}, err
 	}
-	return Hook{ID: id, Label: label, ChannelID: channelID, PrincipalID: principalID, CreatedAt: now}, nil
+	return Hook{ID: id, Label: label, ChannelID: channelID, PrincipalID: principalID, CreatedAt: now, Format: format}, nil
 }
 
 // HookByToken resolves an ingest token. It returns ErrNotFound for a token
@@ -170,10 +184,11 @@ func (s *Store) HookByToken(ctx context.Context, token string) (Hook, error) {
 		storedHash string
 		createdAt  int64
 		revokedAt  sql.NullInt64
+		format     string
 	)
 	err := s.db.QueryRowContext(ctx,
-		"SELECT id, token_hash, label, channel_id, principal_id, created_at, revoked_at FROM hooks WHERE token_hash = ?", want,
-	).Scan(&hook.ID, &storedHash, &hook.Label, &hook.ChannelID, &hook.PrincipalID, &createdAt, &revokedAt)
+		"SELECT id, token_hash, label, channel_id, principal_id, created_at, revoked_at, format FROM hooks WHERE token_hash = ?", want,
+	).Scan(&hook.ID, &storedHash, &hook.Label, &hook.ChannelID, &hook.PrincipalID, &createdAt, &revokedAt, &format)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Hook{}, fmt.Errorf("store: find hook: %w", ErrNotFound)
 	}
@@ -184,6 +199,7 @@ func (s *Store) HookByToken(ctx context.Context, token string) (Hook, error) {
 		return Hook{}, fmt.Errorf("store: find hook: %w", ErrNotFound)
 	}
 	hook.CreatedAt = time.UnixMilli(createdAt)
+	hook.Format = schema.HookFormat(format).Normalize()
 	return hook, nil
 }
 
@@ -193,7 +209,7 @@ func (s *Store) HookByToken(ctx context.Context, token string) (Hook, error) {
 // carries a token or hash.
 func (s *Store) ListHooks(ctx context.Context, excludeOwners ...bool) ([]schema.HookV1, error) {
 	hideOwners := len(excludeOwners) > 0 && excludeOwners[0]
-	q := `SELECT h.id, c.name, h.principal_id, h.label, h.created_at, h.revoked_at
+	q := `SELECT h.id, c.name, h.principal_id, h.label, h.created_at, h.revoked_at, h.format
 		 FROM hooks h
 		 JOIN channels c ON c.id = h.channel_id
 		 JOIN principals p ON p.id = h.principal_id`
@@ -213,12 +229,17 @@ func (s *Store) ListHooks(ctx context.Context, excludeOwners ...bool) ([]schema.
 			h         schema.HookV1
 			createdAt int64
 			revokedAt sql.NullInt64
+			format    string
 		)
-		if err := rows.Scan(&h.ID, &h.Channel, &h.Principal, &h.Label, &createdAt, &revokedAt); err != nil {
+		if err := rows.Scan(&h.ID, &h.Channel, &h.Principal, &h.Label, &createdAt, &revokedAt, &format); err != nil {
 			return nil, fmt.Errorf("store: list hooks: scan: %w", err)
 		}
 		h.CreatedAt = schema.NewTimestamp(time.UnixMilli(createdAt))
 		h.RevokedAt = msToTimestampPtr(revokedAt)
+		// Omitted on the wire for a conch hook (HookV1.Format).
+		if f := schema.HookFormat(format).Normalize(); f != schema.HookFormatConch {
+			h.Format = f
+		}
 		out = append(out, h)
 	}
 	if err := rows.Err(); err != nil {

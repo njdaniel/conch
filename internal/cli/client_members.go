@@ -79,8 +79,14 @@ func (c *Client) ChangePrincipalRole(ctx context.Context, principalID int64, req
 // AddChannelMember adds the named person to channel and returns the membership
 // the server created or already had.
 func (c *Client) AddChannelMember(ctx context.Context, channel, name string) (schema.ChannelMemberV1, error) {
+	return c.AddChannelMemberV1(ctx, channel, schema.AddChannelMemberRequestV1{Name: name})
+}
+
+// AddChannelMemberV1 is AddChannelMember with the whole request: by name or
+// id, and with confirm_operator_standing for the caller's own join of a
+// private channel on a Private-profile server (issue #3160).
+func (c *Client) AddChannelMemberV1(ctx context.Context, channel string, request schema.AddChannelMemberRequestV1) (schema.ChannelMemberV1, error) {
 	endpoint := c.resolve("v1", "channels", channel, "members")
-	request := schema.AddChannelMemberRequestV1{Name: name}
 	var result schema.ChannelMemberV1
 	if err := c.roundTrip(ctx, "add channel member by name", http.MethodPost, endpoint, request, &result); err != nil {
 		return schema.ChannelMemberV1{}, err

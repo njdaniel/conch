@@ -356,7 +356,7 @@ class Viewer {
   }
 
   private voice() {
-    return this.p.getByRole('region', { name: 'Voice' });
+    return this.p.getByRole('region', { name: 'Voice', exact: true });
   }
 
   async join(): Promise<void> {
@@ -387,7 +387,7 @@ class Viewer {
     await page.getByRole('status', { name: 'Status' }).filter({ hasText: VIEWER_NAME }).filter({ hasText: 'Connected' }).waitFor({ timeout: 30_000 });
     await page.getByRole('navigation', { name: 'Channels' }).getByRole('button', { name: world.channel, exact: true }).click();
     await this.voice().getByRole('button', { name: 'Join voice' }).click();
-    await this.voice().filter({ hasText: new RegExp(`Connected in #${world.channel}`) }).waitFor({ timeout: 30_000 });
+    await this.voice().filter({ hasText: new RegExp(`Connected · #${world.channel}`) }).waitFor({ timeout: 30_000 });
   }
 
   // share: V shares a fake screen with sound.

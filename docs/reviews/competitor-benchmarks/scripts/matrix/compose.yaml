@@ -1,0 +1,78 @@
+# Matrix for B1 (issue #2141): Synapse's official image, the PostgreSQL that Synapse's
+# docs recommend for production, Element Web, and a Caddy edge (Synapse's docs put a
+# reverse proxy in front; Conch's count includes its Caddy too). MatrixRTC (Element
+# Call's backend: LiveKit + lk-jwt-service) under the "rtc" profile. All pinned by digest.
+#   min    = profiles pg      : postgres + synapse + element-web + caddy
+#   full   = profiles pg,rtc  : min + livekit + lk-jwt-service
+#   sqlite = no profile       : synapse on SQLite + element-web + caddy
+name: matrix
+services:
+  postgres:
+    image: postgres:17-alpine@sha256:af0fdbc877fc571fd90e131fc083cd84b6ab35e2123a34192592c016cffb8428
+    profiles: [pg]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: synapse
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?}
+      POSTGRES_DB: synapse
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=C --lc-ctype=C"
+    volumes:
+      - ./pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "synapse"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  synapse:
+    image: matrixdotorg/synapse:v1.167.1@sha256:7349ce7195d8154b9aa1ba683cbae695d94b8eae172819bd3b372b94f2eb0550
+    restart: unless-stopped
+    environment:
+      SYNAPSE_CONFIG_PATH: /data/${SYNAPSE_CONFIG:?}
+    volumes:
+      - ./conf:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+
+  element-web:
+    image: vectorim/element-web:v1.12.38@sha256:12705b22eedb9345ea42b882e6296730b4c335e4dc02b7831ca2abeb79a9b99f
+    restart: unless-stopped
+    volumes:
+      - ./element-config.json:/app/config.json:ro
+
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+
+  livekit:
+    image: livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
+    profiles: [rtc]
+    restart: unless-stopped
+    network_mode: host
+    command: --config /etc/livekit.yaml
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml:ro
+
+  lk-jwt:
+    image: ghcr.io/element-hq/lk-jwt-service:0.11.0@sha256:72fe4465669c0cd5ebd2ade5466f6d03737543b370fc9978c80088009765f037
+    profiles: [rtc]
+    restart: unless-stopped
+    environment:
+      LIVEKIT_JWT_PORT: "8080"
+      LIVEKIT_URL: wss://matrix.bench.internal/livekit/sfu
+      LIVEKIT_KEY: ${LK_KEY:?}
+      LIVEKIT_SECRET: ${LK_SECRET:?}
+      LIVEKIT_FULL_ACCESS_HOMESERVERS: matrix.bench.internal
+
+volumes:
+  caddy-data:

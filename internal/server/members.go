@@ -249,9 +249,18 @@ func memberDocs(members []store.ChannelMember, viewer *store.Principal, seesAll 
 // memberDoc is one member as viewer sees it. privileged (the viewer holds
 // manage_channels, manages the channel, or is unconstrained) shows Role and
 // every member's CanDecide; otherwise CanDecide is shown on the viewer's own
-// row only.
+// row only. Via, how the membership was made (issue #3147), is shown on
+// every row, agents' and guests' too, to a privileged viewer who is a person
+// or unconstrained, and never to an agent, whatever its manifest grants.
 func memberDoc(m store.ChannelMember, viewer *store.Principal, privileged bool) schema.ChannelMemberV1 {
 	privileged = privileged || viewer == nil
+	var via schema.ChannelMembershipVia
+	if privileged && (viewer == nil || viewer.Kind == store.PrincipalHuman) {
+		via = m.Via
+	}
+	// Creator is provenance, shown with Via: to a privileged person viewer
+	// only, on a human row.
+	creator := privileged && (viewer == nil || viewer.Kind == store.PrincipalHuman) && m.Kind == store.PrincipalHuman && m.Creator
 	var canDecide, manages *bool
 	var role schema.PrincipalRole
 	if m.Kind == store.PrincipalHuman {
@@ -279,6 +288,8 @@ func memberDoc(m store.ChannelMember, viewer *store.Principal, privileged bool) 
 		// The store fills it for a human member in the avatar base set
 		// only: never an agent's or a guest's (avatars.md §3.4).
 		AvatarSHA256: m.AvatarSHA256,
+		Via:          via,
+		Creator:      creator,
 	}
 }
 
@@ -303,8 +314,14 @@ func (s *Server) memberWriteAsManager(w http.ResponseWriter, r *http.Request, ca
 
 // handlePutChannelMember serves PUT /v1/channels/{channel}/members/{principal_id}
 // (operator or channel manager, enforced by the route table; issue #790). Idempotent.
+// An agent's own call (not the admin door's dispatch) is
+// handleAgentAddOwnedChannelMember's.
 func (s *Server) handlePutChannelMember(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	if caller, own := ownAgentCall(r); own {
+		s.handleAgentAddOwnedChannelMember(w, r, caller)
+		return
+	}
 	principalID, ok := pathID(w, r, "principal_id", "principal")
 	if !ok {
 		return
@@ -367,7 +384,10 @@ func (s *Server) handlePutChannelMember(w http.ResponseWriter, r *http.Request) 
 		if authed {
 			addedBy = caller.ID
 		}
-		added, err = s.store.PutChannelMember(ctx, auditActor(ctx), channel.ID, principalID, addedBy, req.CanDecide, req.Manages)
+		// confirm_operator_standing confirms the caller's own join of a
+		// private channel on standing on a Private-profile server (issue
+		// #3160); the store ignores it everywhere else.
+		added, err = s.store.PutChannelMemberConfirmed(ctx, auditActor(ctx), channel.ID, principalID, addedBy, req.CanDecide, req.Manages, req.ConfirmOperatorStanding)
 	}
 	if s.writeMemberError(w, r, err) {
 		return
@@ -381,6 +401,78 @@ func (s *Server) handlePutChannelMember(w http.ResponseWriter, r *http.Request) 
 		s.events.notifyChannelsChanged(principalID)
 	}
 	if added {
+		s.directoryMembershipChanged(ctx, channel.ID, principalID)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleAgentAddOwnedChannelMember is PUT /v1/channels/{channel}/members/{principal_id}
+// with an agent's own credential (issue #3152; ADR-010 amendment item 7): in a
+// channel it created, an agent holding channels.create_owned adds an agent
+// with the same sponsor. The manifest gate comes first, before anything is
+// looked up (403 forbidden); the body may name neither can_decide nor
+// manages; the store decides the rest in one transaction
+// (store.AddAgentToOwnedChannel). A channel the agent is not in is the
+// uniform 404 channel_not_found; one it is in and did not make is 403
+// forbidden; every target it may not add (a person, another sponsor's
+// agent, an unknown id) is the one 404 principal_not_found, counted against
+// its refused adds as a manager's are (renameAttemptsPerDay). It never adds
+// a person and never makes anyone a manager or a decider.
+func (s *Server) handleAgentAddOwnedChannelMember(w http.ResponseWriter, r *http.Request, caller store.Principal) {
+	ctx := r.Context()
+	const capability = schema.CapabilityChannelsCreateOwned
+	if !s.agentMemberGrantAllowed(w, r, capability) {
+		return
+	}
+	principalID, ok := pathID(w, r, "principal_id", "principal")
+	if !ok {
+		return
+	}
+	req, ok := decodeOptionalMemberBody(w, r)
+	if !ok {
+		return
+	}
+	if req.CanDecide != nil || req.Manages != nil {
+		writeError(w, http.StatusForbidden, errForbidden.Code, "an agent adds a member with neither can_decide nor manages")
+		return
+	}
+	channel, err := s.store.ChannelByName(ctx, r.PathValue("channel"))
+	if errors.Is(err, store.ErrNotFound) {
+		writeChannelNotFound(w)
+		return
+	}
+	if err != nil {
+		logStoreErr(ctx, "members: find channel failed", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	now := s.now()
+	if err := s.store.CheckMemberAddLimit(ctx, caller.ID, renameAttemptsPerDay, now); err != nil {
+		s.writeMemberAddLimitError(w, r, err, now)
+		return
+	}
+	added, err := s.store.AddAgentToOwnedChannel(ctx, channel.ID, caller.ID, principalID, now)
+	if s.writeAgentMemberGrantRefusal(w, r, err, caller.ID, capability, channel.ID) {
+		return
+	}
+	if errors.Is(err, store.ErrNotAddable) || errors.Is(err, store.ErrPrincipalNotFound) {
+		if rerr := s.store.RecordMemberAddRefused(context.WithoutCancel(ctx), caller.ID, channel.ID, renameAttemptsPerDay, now); rerr != nil {
+			s.writeMemberAddLimitError(w, r, rerr, now)
+			return
+		}
+		writeError(w, http.StatusNotFound, "principal_not_found", "principal not found")
+		return
+	}
+	if errors.Is(err, store.ErrManagerRefused) {
+		s.denyForbidden(w, r, caller, "forbidden", "an agent adds members only to a channel it created")
+		return
+	}
+	if s.writeMemberError(w, r, err) {
+		return
+	}
+	s.events.notifyChannelRoster(channel.ID)
+	if added {
+		s.events.notifyChannelsChanged(principalID)
 		s.directoryMembershipChanged(ctx, channel.ID, principalID)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -434,7 +526,7 @@ func (s *Server) handleAddChannelMemberByName(w http.ResponseWriter, r *http.Req
 		}
 	}
 	target := store.MemberTarget{Name: req.Name, ID: req.ID}
-	member, added, err := s.store.AddChannelMemberIfAbsent(ctx, auditActor(ctx), channel.ID, addedBy, target, req.CanDecide)
+	member, added, err := s.store.AddChannelMemberIfAbsent(ctx, auditActor(ctx), channel.ID, addedBy, target, req.CanDecide, req.ConfirmOperatorStanding)
 	if errors.Is(err, store.ErrNotAddable) || errors.Is(err, store.ErrPrincipalNotFound) {
 		if manager {
 			if rerr := s.store.RecordMemberAddRefusedFor(context.WithoutCancel(ctx), caller.ID, channel.ID, refused, renameAttemptsPerDay, now); rerr != nil {
@@ -510,6 +602,8 @@ func (s *Server) handleDeleteChannelMember(w http.ResponseWriter, r *http.Reques
 	// The events sockets: theirs close, and the rest are told the roster
 	// and the member list lost them (events_ws.go).
 	s.events.dropPrincipal(channel.ID, principalID)
+	// A sponsor's agents lose a read grant the ceiling now suspends.
+	s.ceilingMoved(ctx, principalID)
 	s.events.notifyChannelRoster(channel.ID)
 	// Their sockets on other channels, now that the one on this channel is
 	// gone, are told their channel list changed (issue #1027). A removal
@@ -547,6 +641,12 @@ func (s *Server) writeMemberError(w http.ResponseWriter, r *http.Request, err er
 		} else {
 			writeError(w, http.StatusForbidden, "forbidden", err.Error())
 		}
+	case errors.Is(err, store.ErrOperatorJoinNeedsConfirmation):
+		// The Private profile's operator-join confirmation (issue #3160):
+		// said after the actor's standing is known, to someone who may
+		// join the channel on it. Nothing was written.
+		writeError(w, http.StatusConflict, schema.ErrorCodeOperatorJoinNeedsConfirmation,
+			"this server uses the Private member profile: joining a private channel by operator standing needs confirm_operator_standing, and the channel's managers are told")
 	case errors.Is(err, store.ErrChannelArchived):
 		// The store's archived guard (issue #844): said after the actor's
 		// standing is known, so only to someone who may see the channel.
@@ -567,7 +667,7 @@ func (s *Server) writeMemberError(w http.ResponseWriter, r *http.Request, err er
 	return true
 }
 
-// maxMemberBodyBytes bounds PUT member's optional body, a two-field object.
+// maxMemberBodyBytes bounds PUT member's optional body, a three-field object.
 const maxMemberBodyBytes = 1 << 10
 
 // decodeOptionalMemberBody reads PUT member's body, which may be empty (the
@@ -587,7 +687,7 @@ func decodeOptionalMemberBody(w http.ResponseWriter, r *http.Request) (schema.Pu
 	decoder.DisallowUnknownFields()
 	var extra any
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || decoder.Decode(&req) != nil || !errors.Is(decoder.Decode(&extra), io.EOF) {
-		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be one JSON object with only can_decide and manages")
+		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be one JSON object with only can_decide, manages and confirm_operator_standing")
 		return req, false
 	}
 	return req, true

@@ -48,7 +48,7 @@ func (s *Store) ResolveCredential(ctx context.Context, token string) (Principal,
 // A renewable credential is renewed here, and only once it has resolved: see
 // renewCredential.
 func (s *Store) ResolveCredentialDetail(ctx context.Context, token string) (Principal, int64, error) {
-	p, c, err := s.resolveCredential(ctx, token, false)
+	p, c, err := s.resolveCredential(ctx, token, false, true)
 	return p, c.ID, err
 }
 
@@ -58,7 +58,7 @@ func (s *Store) ResolveCredentialDetail(ctx context.Context, token string) (Prin
 // recent-authentication gate reads it. Full scope only, as every caller but
 // the middleware resolves.
 func (s *Store) ResolveFullCredential(ctx context.Context, token string) (Principal, RequestCredential, error) {
-	return s.resolveCredential(ctx, token, false)
+	return s.resolveCredential(ctx, token, false, true)
 }
 
 // RequestCredential is what the authentication middleware learns of the
@@ -72,7 +72,8 @@ type RequestCredential struct {
 	// IdleBounded says it has an idle bound, which a REST request moves
 	// (NoteGuestUse): a guest's, or an operator's browser session.
 	IdleBounded bool
-	// Kept is a desktop operator sign-in whose idle clock moves here.
+	// Kept is a kept operator sign-in (desktop or Android) whose idle clock
+	// moves here, within the bounds stored on its row at mint.
 	Kept bool
 	// RecentAuthUntil is its recent-auth proof as it was read, nil when it
 	// has none.
@@ -93,10 +94,22 @@ type RequestCredential struct {
 // other caller resolves full scope only, so a setup credential that reached
 // one of them by mistake would still be refused.
 func (s *Store) ResolveRequestCredential(ctx context.Context, token string) (Principal, RequestCredential, error) {
-	return s.resolveCredential(ctx, token, true)
+	return s.resolveCredential(ctx, token, true, true)
 }
 
-func (s *Store) resolveCredential(ctx context.Context, token string, admitSetup bool) (Principal, RequestCredential, error) {
+// ResolveRequestCredentialWithoutRenewal is ResolveRequestCredential for a
+// request that is not the person's own use: the reads a push wake makes the
+// phone do by itself (the middleware's wakeReadRoutes, issue #2876). It
+// refuses exactly what ResolveRequestCredential refuses, the hard and idle
+// bounds included, but moves no clock: neither a renewable credential's
+// expiry nor a kept sign-in's idle deadline. Anyone who can make the
+// person's phone wake (a DM, a ring, a post) could otherwise keep a lost
+// phone's credential alive for ever.
+func (s *Store) ResolveRequestCredentialWithoutRenewal(ctx context.Context, token string) (Principal, RequestCredential, error) {
+	return s.resolveCredential(ctx, token, true, false)
+}
+
+func (s *Store) resolveCredential(ctx context.Context, token string, admitSetup, renew bool) (Principal, RequestCredential, error) {
 	if !wellFormedCredentialToken(token) {
 		return Principal{}, RequestCredential{}, ErrCredentialInvalid
 	}
@@ -147,12 +160,16 @@ func (s *Store) resolveCredential(ctx context.Context, token string, admitSetup 
 		return Principal{}, RequestCredential{}, ErrCredentialInvalid
 	}
 	// Every refusal has returned above: only a credential that resolved is
-	// ever renewed.
-	if cred.Kept {
+	// ever renewed, and only when the caller counts this as use.
+	switch {
+	case !renew:
+		// A wake read (issue #2876): the bounds above were enforced, and
+		// no clock moves.
+	case cred.Kept:
 		if err := s.renewKeptOperatorSignIn(ctx, cred.ID, p.ID, expiresAt.Int64, idle, keptAudit, now); err != nil {
 			return Principal{}, RequestCredential{}, fmt.Errorf("store: renew kept operator sign-in: %w", err)
 		}
-	} else if renewMs.Valid && expiresAt.Valid {
+	case renewMs.Valid && expiresAt.Valid:
 		s.renewCredential(ctx, cred.ID, expiresAt.Int64, renewMs.Int64, now)
 	}
 	p.Kind = PrincipalKind(kind)
@@ -175,9 +192,12 @@ func (s *Store) resolveCredential(ctx context.Context, token string, admitSetup 
 // with that expiry, and that expiry still ahead of now. So a credential that
 // was revoked (a disable revokes too) or has expired in between is never
 // revived, and of two requests racing to renew one credential only the first
-// writes. A failed write costs only the renewal, which the next use tries
-// again, so it is logged and not returned: the request has already
-// authenticated. The token is not in reach here, so it cannot be logged.
+// writes. A disabled server bot's credential is never renewed either (issue
+// #2926): disabling it lets its credentials run out, though only revoking
+// them ends them at once. A failed write costs only the renewal, which the
+// next use tries again, so it is logged and not returned: the request has
+// already authenticated. The token is not in reach here, so it cannot be
+// logged.
 func (s *Store) renewCredential(ctx context.Context, credID, expiresAt, renewMs int64, now time.Time) {
 	nowMs := now.UnixMilli()
 	if expiresAt-nowMs >= renewMs-credentialRenewStep.Milliseconds() {
@@ -187,7 +207,8 @@ func (s *Store) renewCredential(ctx context.Context, credID, expiresAt, renewMs 
 	ctx = context.WithoutCancel(ctx)
 	if _, err := s.db.ExecContext(ctx,
 		`UPDATE credentials SET expires_at = ?
-		 WHERE id = ? AND revoked_at IS NULL AND renew_ms = ? AND expires_at = ? AND expires_at > ?`,
+		 WHERE id = ? AND revoked_at IS NULL AND renew_ms = ? AND expires_at = ? AND expires_at > ?
+		   AND NOT EXISTS (SELECT 1 FROM bot_profiles b WHERE b.principal_id = credentials.principal_id AND b.enabled = 0)`,
 		nowMs+renewMs, credID, renewMs, expiresAt, nowMs); err != nil {
 		slog.WarnContext(ctx, "store: renew credential failed; its next use tries again", "credential", credID, "error", err)
 	}

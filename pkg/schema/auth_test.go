@@ -19,11 +19,14 @@ func TestAuthGoldenFixtures(t *testing.T) {
 	}{
 		{"login-request-v1.json", func() any { return new(LoginRequestV1) }},
 		{"login-request-v1-kept.json", func() any { return new(LoginRequestV1) }},
+		{"login-request-v1-kept-android.json", func() any { return new(LoginRequestV1) }},
 		{"login-response-v1.json", func() any { return new(LoginResponseV1) }},
 		{"login-response-v1-kept.json", func() any { return new(LoginResponseV1) }},
+		{"login-response-v1-kept-android.json", func() any { return new(LoginResponseV1) }},
 		{"login-response-v1-totp.json", func() any { return new(LoginResponseV1) }},
 		{"totp-login-request-v1.json", func() any { return new(TOTPLoginRequestV1) }},
 		{"totp-login-request-v1-kept.json", func() any { return new(TOTPLoginRequestV1) }},
+		{"totp-login-request-v1-kept-android.json", func() any { return new(TOTPLoginRequestV1) }},
 		{"set-password-request-v1.json", func() any { return new(SetPasswordRequestV1) }},
 		{"set-password-request-v1-proof.json", func() any { return new(SetPasswordRequestV1) }},
 		{"change-password-request-v1.json", func() any { return new(ChangePasswordRequestV1) }},
@@ -40,6 +43,9 @@ func TestAuthGoldenFixtures(t *testing.T) {
 		{"auth-state-v1-operator-kept.json", func() any { return new(AuthStateV1) }},
 		{"totp-enrollment-v1.json", func() any { return new(TOTPEnrollmentV1) }},
 		{"confirm-totp-request-v1.json", func() any { return new(ConfirmTOTPRequestV1) }},
+		{"confirm-totp-request-v1-password.json", func() any { return new(ConfirmTOTPRequestV1) }},
+		{"remove-totp-request-v1.json", func() any { return new(RemoveTOTPRequestV1) }},
+		{"remove-totp-response-v1.json", func() any { return new(RemoveTOTPResponseV1) }},
 		{"redeem-setup-token-request-v1.json", func() any { return new(RedeemSetupTokenRequestV1) }},
 		{"redeem-setup-token-response-v1.json", func() any { return new(RedeemSetupTokenResponseV1) }},
 		{"error-auth-failed.json", func() any { return new(Error) }},
@@ -224,6 +230,22 @@ func TestAuthRequestsValidate(t *testing.T) {
 		{"totp login", TOTPLoginRequestV1{Challenge: chal, Code: "123456"}, ""},
 		{"totp login, bad code", TOTPLoginRequestV1{Challenge: chal, Code: "12345"}, "digits"},
 		{"totp login, a link for a challenge", TOTPLoginRequestV1{Challenge: sil, Code: "123456"}, "challenge"},
+		// A kept sign-in's device name (ADR-012 and its phone amendment) is
+		// checked as a display name for each client that may keep one, and
+		// not looked at for any other declaration or without keep.
+		{"login, kept on desktop", LoginRequestV1{Name: "pat", Password: goodPass, Client: SignInClientDesktop, Keep: true, DeviceName: "Workstation"}, ""},
+		{"login, kept on android", LoginRequestV1{Name: "pat", Password: goodPass, Client: SignInClientAndroid, Keep: true, DeviceName: "Pixel 8"}, ""},
+		{"login, kept on android, default name", LoginRequestV1{Name: "pat", Password: goodPass, Client: SignInClientAndroid, Keep: true}, ""},
+		{"login, desktop device name with a control", LoginRequestV1{Name: "pat", Password: goodPass, Client: SignInClientDesktop, Keep: true, DeviceName: "Work\nstation"}, "device name"},
+		{"login, android device name with a control", LoginRequestV1{Name: "pat", Password: goodPass, Client: SignInClientAndroid, Keep: true, DeviceName: "Pixel\x008"}, "device name"},
+		{"login, android device name with bidi", LoginRequestV1{Name: "pat", Password: goodPass, Client: SignInClientAndroid, Keep: true, DeviceName: "Pixel\u202e8"}, "device name"},
+		{"login, android device name too long", LoginRequestV1{Name: "pat", Password: goodPass, Client: SignInClientAndroid, Keep: true, DeviceName: strings.Repeat("a", MaxCredentialLabelLength+1)}, "device name"},
+		{"login, android device name blank", LoginRequestV1{Name: "pat", Password: goodPass, Client: SignInClientAndroid, Keep: true, DeviceName: "   "}, "device name"},
+		{"login, browser device name not looked at", LoginRequestV1{Name: "pat", Password: goodPass, Client: "web", Keep: true, DeviceName: "Pixel\x008"}, ""},
+		{"login, android without keep not looked at", LoginRequestV1{Name: "pat", Password: goodPass, Client: SignInClientAndroid, DeviceName: "Pixel\x008"}, ""},
+		{"totp login, kept on android", TOTPLoginRequestV1{Challenge: chal, Code: "123456", Client: SignInClientAndroid, Keep: true, DeviceName: "Pixel 8"}, ""},
+		{"totp login, android device name with a control", TOTPLoginRequestV1{Challenge: chal, Code: "123456", Client: SignInClientAndroid, Keep: true, DeviceName: "Pixel\n8"}, "device name"},
+		{"totp login, android device name too long", TOTPLoginRequestV1{Challenge: chal, Code: "123456", Client: SignInClientAndroid, Keep: true, DeviceName: strings.Repeat("a", MaxCredentialLabelLength+1)}, "device name"},
 		{"set", SetPasswordRequestV1{Password: goodPass}, ""},
 		{"set with a proof", SetPasswordRequestV1{Password: goodPass, Proof: sil}, ""},
 		{"set with an invite code for a proof", SetPasswordRequestV1{Password: goodPass, Proof: inv}, "proof"},
@@ -247,6 +269,11 @@ func TestAuthRequestsValidate(t *testing.T) {
 		{"reauth, bad code", ReauthRequestV1{Password: goodPass, Code: "1"}, "digits"},
 		{"confirm totp", ConfirmTOTPRequestV1{Code: "123456"}, ""},
 		{"confirm totp, bad", ConfirmTOTPRequestV1{Code: ""}, "digits"},
+		{"confirm totp, with the password", ConfirmTOTPRequestV1{Code: "123456", Password: "the operator's long and private passphrase"}, ""},
+		{"confirm totp, password too long", ConfirmTOTPRequestV1{Code: "123456", Password: strings.Repeat("p", 5000)}, "password"},
+		{"remove totp", RemoveTOTPRequestV1{Password: goodPass, Code: "123456"}, ""},
+		{"remove totp, no password", RemoveTOTPRequestV1{Code: "123456"}, "password is required"},
+		{"remove totp, no code", RemoveTOTPRequestV1{Password: goodPass}, "digits"},
 		{"redeem setup", RedeemSetupTokenRequestV1{Token: SetupTokenPrefix + strings.Repeat("A", 43)}, ""},
 		{"redeem setup with a challenge", RedeemSetupTokenRequestV1{Token: chal}, "setup token"},
 	}
@@ -261,6 +288,36 @@ func TestAuthRequestsValidate(t *testing.T) {
 			}
 			if err != nil && (strings.Contains(err.Error(), goodPass) || strings.Contains(err.Error(), newPass)) {
 				t.Errorf("the error echoes a password: %v", err)
+			}
+		})
+	}
+}
+
+// TestKeptSignInLifetimes pins each client's kept bounds (ADR-012: the
+// desktop's 30 and 14 days, the phone amendment's 14 and 7) and that no other
+// declaration may keep a sign-in.
+func TestKeptSignInLifetimes(t *testing.T) {
+	const day = 24 * 60 * 60
+	for _, tt := range []struct {
+		client             string
+		wantHard, wantIdle int64
+		wantOK             bool
+	}{
+		{SignInClientDesktop, 30 * day, 14 * day, true},
+		{SignInClientAndroid, 14 * day, 7 * day, true},
+		{"", 0, 0, false},
+		{"web", 0, 0, false},
+		{"ios", 0, 0, false},
+		{"Android", 0, 0, false},
+		{"desktop ", 0, 0, false},
+	} {
+		t.Run(tt.client, func(t *testing.T) {
+			hard, idle, ok := KeptSignInLifetimes(tt.client)
+			if hard != tt.wantHard || idle != tt.wantIdle || ok != tt.wantOK {
+				t.Errorf("KeptSignInLifetimes(%q) = %d, %d, %t; want %d, %d, %t", tt.client, hard, idle, ok, tt.wantHard, tt.wantIdle, tt.wantOK)
+			}
+			if ok && idle >= hard {
+				t.Errorf("idle bound %d is not below the hard bound %d", idle, hard)
 			}
 		})
 	}
@@ -399,7 +456,7 @@ func TestAuthShapesCarryNoSecret(t *testing.T) {
 		case TOTPLoginRequestV1:
 			assertNoSecretKeys(t, v, "challenge", "code")
 		case ConfirmTOTPRequestV1:
-			assertNoSecretKeys(t, v, "code")
+			assertNoSecretKeys(t, v, "code", "password")
 		default:
 			assertNoSecretKeys(t, v)
 		}
@@ -409,6 +466,8 @@ func TestAuthShapesCarryNoSecret(t *testing.T) {
 	assertNoSecretKeys(t, TOTPEnrollmentV1{}, "secret")
 	assertNoSecretKeys(t, RedeemSetupTokenResponseV1{}, "token")
 	assertNoSecretKeys(t, PasswordUpdatedResponseV1{}, "token")
+	assertNoSecretKeys(t, RemoveTOTPResponseV1{})
+	assertNoSecretKeys(t, RemoveTOTPRequestV1{}, "password", "code")
 	// Request bodies that present a password, a code or a token.
 	assertNoSecretKeys(t, LoginRequestV1{}, "password")
 	assertNoSecretKeys(t, SetPasswordRequestV1{}, "password")

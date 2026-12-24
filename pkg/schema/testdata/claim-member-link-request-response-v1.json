@@ -1,0 +1,31 @@
+{
+  "request": {
+    "id": 3,
+    "approval_id": 41,
+    "requester_id": 5,
+    "requester_name": "bea",
+    "channel_id": 7,
+    "max_uses": 5,
+    "expires_in_seconds": 604800,
+    "state": "claimed",
+    "created_at": "2026-12-15T11:00:00.000Z",
+    "approved_by": 2,
+    "claimed_at": "2026-12-15T12:00:00.000Z",
+    "invite_id": 14
+  },
+  "invite": {
+    "id": 14,
+    "kind": "member",
+    "created_by": 5,
+    "created_by_name": "bea",
+    "created_at": "2026-12-15T12:00:00.000Z",
+    "expires_at": "2026-12-22T12:00:00.000Z",
+    "max_uses": 5,
+    "uses": 0,
+    "joiners": 0,
+    "credential_lifetime_seconds": 7776000,
+    "approved_by": 2,
+    "request_id": 3
+  },
+  "code": "conch_inv_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+}

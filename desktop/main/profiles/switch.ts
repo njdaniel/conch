@@ -65,6 +65,22 @@ export interface Account {
   readonly lasting: boolean;
   readonly guest: boolean;
   readonly operator?: 'kept' | 'totp' | 'password';
+  // memberShaped: an operator's credential with the shape of a member's
+  // sign-in (issue #3128, the web's memberSession): full scope, an account
+  // with a password, an expiry and no idle bound. The shape alone never makes
+  // it one: a script's credential with an expiry has it too. Main keeps it as
+  // a member's only when it came from the operator's own password sign-in in
+  // this window (ipc.ts strips it from every other step, and a pasted
+  // credential never counts) and /healthz said operators_as_members; a stored
+  // one is restored only when /healthz says so again.
+  readonly memberShaped?: true;
+}
+
+// memberShaped is the web's memberSession (web/src/state/auth.ts), for main:
+// the shape of an operator's sign-in that holds a member's credential.
+export function memberShaped(who: WhoAmIResponseV1): boolean {
+  return who.role === 'operator' && who.guest === undefined && who.auth?.scope === 'full' && who.auth.password_set
+    && who.auth.kept !== true && who.auth.idle_expires_at === undefined && who.auth.expires_at !== undefined;
 }
 
 export function accountFromWhoami(who: WhoAmIResponseV1): Account {
@@ -77,6 +93,21 @@ export function accountFromWhoami(who: WhoAmIResponseV1): Account {
     ...(who.role === 'operator' && {
       operator: who.auth?.kept === true ? 'kept' : who.auth?.totp_enrolled === true ? 'totp' : 'password',
     }),
+    ...(memberShaped(who) && { memberShaped: true }),
+  };
+}
+
+// notOwn is an account as main takes it from a step that is not the
+// operator's own password sign-in (issue #3128): its shape is never a
+// member's there.
+export function notOwn(account: Account): Account {
+  if (account.memberShaped === undefined) return account;
+  return {
+    id: account.id,
+    name: account.name,
+    lasting: account.lasting,
+    guest: account.guest,
+    ...(account.operator !== undefined && { operator: account.operator }),
   };
 }
 

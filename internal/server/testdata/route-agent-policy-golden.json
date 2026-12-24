@@ -1,0 +1,5424 @@
+{
+  "/mcp": {
+    "agent_no_manifest": {
+      "status": 415
+    },
+    "agent_manifest": {
+      "status": 415
+    },
+    "human": {
+      "status": 401
+    }
+  },
+  "DELETE /v1/blocks/{principal_id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "blocks are for human principals only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "blocks are for human principals only"
+    },
+    "human": {
+      "status": 204
+    }
+  },
+  "DELETE /v1/channels/{channel}/bans/{principal_id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "DELETE /v1/channels/{channel}/bans/{principal_id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "DELETE /v1/channels/{channel}/bans/{principal_id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or channel manager required",
+      "denied": [
+        "DELETE /v1/channels/{channel}/bans/{principal_id} forbidden"
+      ]
+    }
+  },
+  "DELETE /v1/channels/{channel}/members/{principal_id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "DELETE /v1/channels/{channel}/members/{principal_id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "DELETE /v1/channels/{channel}/members/{principal_id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or channel manager required",
+      "denied": [
+        "DELETE /v1/channels/{channel}/members/{principal_id} forbidden"
+      ]
+    }
+  },
+  "DELETE /v1/channels/{channel}/nets/{net}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/channels/{channel}/nets/{net} forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/channels/{channel}/nets/{net} forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/channels/{channel}/nets/{net} forbidden"
+      ]
+    }
+  },
+  "DELETE /v1/channels/{channel}/nets/{net}/members/{principal_id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/channels/{channel}/nets/{net}/members/{principal_id} forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/channels/{channel}/nets/{net}/members/{principal_id} forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/channels/{channel}/nets/{net}/members/{principal_id} forbidden"
+      ]
+    }
+  },
+  "DELETE /v1/channels/{channel}/voice/camera": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "DELETE /v1/channels/{channel}/voice/camera capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "DELETE /v1/channels/{channel}/voice/camera capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "human": {
+      "status": 503,
+      "code": "voice_not_configured",
+      "message": "voice is not configured on this server"
+    }
+  },
+  "DELETE /v1/channels/{channel}/voice/companion": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "DELETE /v1/channels/{channel}/voice/companion capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "DELETE /v1/channels/{channel}/voice/companion capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "human": {
+      "status": 503,
+      "code": "voice_not_configured",
+      "message": "voice is not configured on this server"
+    }
+  },
+  "DELETE /v1/channels/{channel}/voice/companion/audio": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "DELETE /v1/channels/{channel}/voice/companion/audio capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "DELETE /v1/channels/{channel}/voice/companion/audio capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "human": {
+      "status": 503,
+      "code": "voice_not_configured",
+      "message": "voice is not configured on this server"
+    }
+  },
+  "DELETE /v1/channels/{channel}/voice/participants/{principal_id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "DELETE /v1/channels/{channel}/voice/participants/{principal_id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "DELETE /v1/channels/{channel}/voice/participants/{principal_id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or channel manager required",
+      "denied": [
+        "DELETE /v1/channels/{channel}/voice/participants/{principal_id} forbidden"
+      ]
+    }
+  },
+  "DELETE /v1/channels/{channel}/voice/share": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "DELETE /v1/channels/{channel}/voice/share capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "DELETE /v1/channels/{channel}/voice/share capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "human": {
+      "status": 503,
+      "code": "voice_not_configured",
+      "message": "voice is not configured on this server"
+    }
+  },
+  "DELETE /v1/credentials/current": {
+    "agent_no_manifest": {
+      "status": 204
+    },
+    "agent_manifest": {
+      "status": 204
+    },
+    "human": {
+      "status": 204
+    }
+  },
+  "DELETE /v1/credentials/mine/{id}": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "credential_not_found",
+      "message": "credential not found"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "credential_not_found",
+      "message": "credential not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "credential_not_found",
+      "message": "credential not found"
+    }
+  },
+  "DELETE /v1/credentials/{credential_id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/credentials/{credential_id} forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/credentials/{credential_id} forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/credentials/{credential_id} forbidden"
+      ]
+    }
+  },
+  "DELETE /v1/dms/{conversation}/messages/{message}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "DELETE /v1/dms/{conversation}/messages/{message} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "DELETE /v1/dms/{conversation}/messages/{message} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "DELETE /v1/dms/{conversation}/messages/{message} own_sign_in_required"
+      ]
+    }
+  },
+  "DELETE /v1/hooks/{id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/hooks/{id} forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/hooks/{id} forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/hooks/{id} forbidden"
+      ]
+    }
+  },
+  "DELETE /v1/invites/{id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "invites are for people",
+      "denied": [
+        "DELETE /v1/invites/{id} capability=n/a target=none reason=agents_no_invites"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "invites are for people",
+      "denied": [
+        "DELETE /v1/invites/{id} capability=n/a target=none reason=agents_no_invites"
+      ]
+    },
+    "human": {
+      "status": 404,
+      "code": "invite_not_found",
+      "message": "invite not found"
+    }
+  },
+  "DELETE /v1/notices/mine/{id}": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "notice_not_found",
+      "message": "notice not found"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "notice_not_found",
+      "message": "notice not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "notice_not_found",
+      "message": "notice not found"
+    }
+  },
+  "DELETE /v1/notifications/channels/{channel_id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "human": {
+      "status": 204
+    }
+  },
+  "DELETE /v1/password/recovery/requests/{id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/password/recovery/requests/{id} forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/password/recovery/requests/{id} forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/password/recovery/requests/{id} forbidden"
+      ]
+    }
+  },
+  "DELETE /v1/principals/{id}/avatar": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "agents_no_avatar",
+      "message": "agents have no avatar: they cannot set, remove or fetch one",
+      "denied": [
+        "DELETE /v1/principals/{id}/avatar capability=n/a target=none reason=agents_no_avatar"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "agents_no_avatar",
+      "message": "agents have no avatar: they cannot set, remove or fetch one",
+      "denied": [
+        "DELETE /v1/principals/{id}/avatar capability=n/a target=none reason=agents_no_avatar"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "only the principal itself, or an operator, may remove its avatar",
+      "denied": [
+        "DELETE /v1/principals/{id}/avatar forbidden"
+      ]
+    }
+  },
+  "DELETE /v1/push/registrations/{id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "human": {
+      "status": 404,
+      "code": "push_registration_not_found",
+      "message": "push registration not found"
+    }
+  },
+  "DELETE /v1/sessions/{id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "DELETE /v1/sessions/{id} capability=sessions.manage target=none reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "session_not_found",
+      "message": "session not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "session_not_found",
+      "message": "session not found"
+    }
+  },
+  "DELETE /v1/sign-in-links/mine/{id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "device links are for people",
+      "denied": [
+        "DELETE /v1/sign-in-links/mine/{id} human_required"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "device links are for people",
+      "denied": [
+        "DELETE /v1/sign-in-links/mine/{id} human_required"
+      ]
+    },
+    "human": {
+      "status": 404,
+      "code": "sign_in_link_not_found",
+      "message": "sign-in link not found"
+    }
+  },
+  "DELETE /v1/sign-in-links/{id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/sign-in-links/{id} forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/sign-in-links/{id} forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "DELETE /v1/sign-in-links/{id} forbidden"
+      ]
+    }
+  },
+  "DELETE /v2/channels/{channel}/messages/{message_id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "DELETE /v2/channels/{channel}/messages/{message_id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "DELETE /v2/channels/{channel}/messages/{message_id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or channel manager required",
+      "denied": [
+        "DELETE /v2/channels/{channel}/messages/{message_id} forbidden"
+      ]
+    }
+  },
+  "DELETE /v2/channels/{channel}/messages/{message_id}/own": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "only signed-in people and guests may remove their own messages"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "only signed-in people and guests may remove their own messages"
+    },
+    "human": {
+      "status": 404,
+      "code": "message_not_found",
+      "message": "message not found"
+    }
+  },
+  "DELETE /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "DELETE /v2/channels/{channel}/messages/{message_id}/reactions/{emoji} capability=messages.read target=channel:1 reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "message_not_found",
+      "message": "message not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "message_not_found",
+      "message": "message not found"
+    }
+  },
+  "DELETE /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}/{principal_id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "DELETE /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}/{principal_id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "DELETE /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}/{principal_id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or channel manager required",
+      "denied": [
+        "DELETE /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}/{principal_id} forbidden"
+      ]
+    }
+  },
+  "DELETE /v2/channels/{channel}/messages/{message_id}/reactors/{principal_id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "DELETE /v2/channels/{channel}/messages/{message_id}/reactors/{principal_id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "DELETE /v2/channels/{channel}/messages/{message_id}/reactors/{principal_id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or channel manager required",
+      "denied": [
+        "DELETE /v2/channels/{channel}/messages/{message_id}/reactors/{principal_id} forbidden"
+      ]
+    }
+  },
+  "GET /get-conch": {
+    "agent_no_manifest": {
+      "status": 200
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /get-conch/style.css": {
+    "agent_no_manifest": {
+      "status": 200
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /healthz": {
+    "agent_no_manifest": {
+      "status": 200
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v0/channels/{channel}/messages": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "GET /v0/channels/{channel}/messages capability=messages.read target=channel:1 reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v0/ws": {
+    "agent_no_manifest": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "channel query parameter is required"
+    },
+    "agent_manifest": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "channel query parameter is required"
+    },
+    "human": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "channel query parameter is required"
+    }
+  },
+  "GET /v1/admin/actions": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "GET /v1/admin/actions capability=admin.act target=none reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "GET /v1/admin/actions capability=admin.act target=none reason=no_admin_grant"
+      ]
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/agents/scope-requests": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or change agent scope requests or settings",
+      "denied": [
+        "GET /v1/agents/scope-requests capability=n/a target=none reason=agents_no_scope_requests"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or change agent scope requests or settings",
+      "denied": [
+        "GET /v1/agents/scope-requests capability=n/a target=none reason=agents_no_scope_requests"
+      ]
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/agents/settings": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or change agent scope requests or settings",
+      "denied": [
+        "GET /v1/agents/settings capability=n/a target=none reason=agents_no_scope_requests"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or change agent scope requests or settings",
+      "denied": [
+        "GET /v1/agents/settings capability=n/a target=none reason=agents_no_scope_requests"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/agents/settings forbidden"
+      ]
+    }
+  },
+  "GET /v1/approvals": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents use the MCP endpoint for approvals",
+      "denied": [
+        "GET /v1/approvals capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents use the MCP endpoint for approvals",
+      "denied": [
+        "GET /v1/approvals capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/approvals/{id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents use the MCP endpoint for approvals",
+      "denied": [
+        "GET /v1/approvals/{id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents use the MCP endpoint for approvals",
+      "denied": [
+        "GET /v1/approvals/{id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 404,
+      "code": "approval_not_found",
+      "message": "approval not found"
+    }
+  },
+  "GET /v1/audit": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "owner required",
+      "denied": [
+        "GET /v1/audit forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "owner required",
+      "denied": [
+        "GET /v1/audit forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "owner required",
+      "denied": [
+        "GET /v1/audit forbidden"
+      ]
+    }
+  },
+  "GET /v1/audit/permissions": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/audit/permissions forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/audit/permissions forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/audit/permissions forbidden"
+      ]
+    }
+  },
+  "GET /v1/blocks": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "blocks are for human principals only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "blocks are for human principals only"
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/bots/me": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "bot_not_found",
+      "message": "bot not found"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "bot_not_found",
+      "message": "bot not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "bot_not_found",
+      "message": "bot not found"
+    }
+  },
+  "GET /v1/bots/{id}": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "bot_not_found",
+      "message": "bot not found"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "bot_not_found",
+      "message": "bot not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "bot_not_found",
+      "message": "bot not found"
+    }
+  },
+  "GET /v1/calls/current": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/calls/current capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/calls/current capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "GET /v1/calls/current own_sign_in_required"
+      ]
+    }
+  },
+  "GET /v1/channels": {
+    "agent_no_manifest": {
+      "status": 200
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/channels/{channel}/authors": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "GET /v1/channels/{channel}/authors capability=messages.read target=channel:1 reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/channels/{channel}/bans": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "GET /v1/channels/{channel}/bans capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "GET /v1/channels/{channel}/bans capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or channel manager required",
+      "denied": [
+        "GET /v1/channels/{channel}/bans forbidden"
+      ]
+    }
+  },
+  "GET /v1/channels/{channel}/bot-policy": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "GET /v1/channels/{channel}/bot-policy capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "GET /v1/channels/{channel}/bot-policy capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or channel manager required",
+      "denied": [
+        "GET /v1/channels/{channel}/bot-policy forbidden"
+      ]
+    }
+  },
+  "GET /v1/channels/{channel}/members": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "GET /v1/channels/{channel}/members capability=messages.read target=channel:1 reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/channels/{channel}/messages": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "GET /v1/channels/{channel}/messages capability=messages.read target=channel:1 reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/channels/{channel}/nets": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "GET /v1/channels/{channel}/nets capability=messages.read target=channel:1 reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/channels/{channel}/notices": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "GET /v1/channels/{channel}/notices capability=messages.read target=channel:1 reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/channels/{channel}/voice": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "GET /v1/channels/{channel}/voice capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "GET /v1/channels/{channel}/voice capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/credentials/mine": {
+    "agent_no_manifest": {
+      "status": 200
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/directory/channels": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "GET /v1/directory/channels capability=channels.join_public target=none reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/directory/members": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "GET /v1/directory/members capability=directory.read target=none reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/dms": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/dms capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/dms capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "GET /v1/dms own_sign_in_required"
+      ]
+    }
+  },
+  "GET /v1/dms/preferences": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/dms/preferences capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/dms/preferences capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "GET /v1/dms/preferences own_sign_in_required"
+      ]
+    }
+  },
+  "GET /v1/dms/settings": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/dms/settings forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/dms/settings forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/dms/settings forbidden"
+      ]
+    }
+  },
+  "GET /v1/dms/snapshot": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/dms/snapshot capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/dms/snapshot capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "GET /v1/dms/snapshot own_sign_in_required"
+      ]
+    }
+  },
+  "GET /v1/dms/{conversation}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/dms/{conversation} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/dms/{conversation} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "GET /v1/dms/{conversation} own_sign_in_required"
+      ]
+    }
+  },
+  "GET /v1/dms/{conversation}/calls": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/dms/{conversation}/calls capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/dms/{conversation}/calls capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "GET /v1/dms/{conversation}/calls own_sign_in_required"
+      ]
+    }
+  },
+  "GET /v1/dms/{conversation}/changes": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/dms/{conversation}/changes capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/dms/{conversation}/changes capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "GET /v1/dms/{conversation}/changes own_sign_in_required"
+      ]
+    }
+  },
+  "GET /v1/dms/{conversation}/files/{file}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/dms/{conversation}/files/{file} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/dms/{conversation}/files/{file} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "GET /v1/dms/{conversation}/files/{file} own_sign_in_required"
+      ]
+    }
+  },
+  "GET /v1/dms/{conversation}/files/{file}/content": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/dms/{conversation}/files/{file}/content capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/dms/{conversation}/files/{file}/content capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "GET /v1/dms/{conversation}/files/{file}/content own_sign_in_required"
+      ]
+    }
+  },
+  "GET /v1/dms/{conversation}/messages": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/dms/{conversation}/messages capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/dms/{conversation}/messages capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "GET /v1/dms/{conversation}/messages own_sign_in_required"
+      ]
+    }
+  },
+  "GET /v1/events/person/ws": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/events/person/ws capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/events/person/ws capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "GET /v1/events/person/ws own_sign_in_required"
+      ]
+    }
+  },
+  "GET /v1/events/ws": {
+    "agent_no_manifest": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "channel query parameter is required"
+    },
+    "agent_manifest": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "channel query parameter is required"
+    },
+    "human": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "channel query parameter is required"
+    }
+  },
+  "GET /v1/guests": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/guests forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/guests forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/guests forbidden"
+      ]
+    }
+  },
+  "GET /v1/hooks": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/hooks forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/hooks forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/hooks forbidden"
+      ]
+    }
+  },
+  "GET /v1/interventions/{id}": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "intervention_not_found",
+      "message": "intervention not found"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "intervention_not_found",
+      "message": "intervention not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "intervention_not_found",
+      "message": "intervention not found"
+    }
+  },
+  "GET /v1/invites": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "invites are for people",
+      "denied": [
+        "GET /v1/invites capability=n/a target=none reason=agents_no_invites"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "invites are for people",
+      "denied": [
+        "GET /v1/invites capability=n/a target=none reason=agents_no_invites"
+      ]
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/invites/settings": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/invites/settings forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/invites/settings forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/invites/settings forbidden"
+      ]
+    }
+  },
+  "GET /v1/invites/{id}/principals": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/invites/{id}/principals forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/invites/{id}/principals forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/invites/{id}/principals forbidden"
+      ]
+    }
+  },
+  "GET /v1/join": {
+    "agent_no_manifest": {
+      "status": 200
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/join/settings": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/join/settings forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/join/settings forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/join/settings forbidden"
+      ]
+    }
+  },
+  "GET /v1/notices/mine": {
+    "agent_no_manifest": {
+      "status": 200
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/notifications/channels": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/notifications/channels/{channel_id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/notifications/pending": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/notifications/preferences": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/password/recovery/codes": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
+  "GET /v1/password/recovery/instructions": {
+    "agent_no_manifest": {
+      "status": 200
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/password/recovery/requests": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/password/recovery/requests forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/password/recovery/requests forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/password/recovery/requests forbidden"
+      ]
+    }
+  },
+  "GET /v1/permissions": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/permissions forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/permissions forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/permissions forbidden"
+      ]
+    }
+  },
+  "GET /v1/permissions/why": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot ask who can and why",
+      "denied": [
+        "GET /v1/permissions/why capability=n/a target=none reason=agents_no_why"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot ask who can and why",
+      "denied": [
+        "GET /v1/permissions/why capability=n/a target=none reason=agents_no_why"
+      ]
+    },
+    "human": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "action must be one of: create_public_channels, create_private_channels, make_member_links, see_member_directory, use_voice, share_screen, manage_members, act_as_members, manage_channels, change_server_settings, read_audit_log, use_camera, read, post, join_voice, talk, share_screen_in, use_camera_in, manage_channel, decide_approvals"
+    }
+  },
+  "GET /v1/preview": {
+    "agent_no_manifest": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "preview target required"
+    },
+    "agent_manifest": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "preview target required"
+    },
+    "human": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "preview target required"
+    }
+  },
+  "GET /v1/principals": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/principals forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/principals forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/principals forbidden"
+      ]
+    }
+  },
+  "GET /v1/principals/{id}/avatar": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "agents_no_avatar",
+      "message": "agents have no avatar: they cannot set, remove or fetch one",
+      "denied": [
+        "GET /v1/principals/{id}/avatar capability=n/a target=none reason=agents_no_avatar"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "agents_no_avatar",
+      "message": "agents have no avatar: they cannot set, remove or fetch one",
+      "denied": [
+        "GET /v1/principals/{id}/avatar capability=n/a target=none reason=agents_no_avatar"
+      ]
+    },
+    "human": {
+      "status": 404,
+      "code": "avatar_not_found",
+      "message": "avatar not found"
+    }
+  },
+  "GET /v1/principals/{id}/bot-profile": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/principals/{id}/bot-profile forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/principals/{id}/bot-profile forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/principals/{id}/bot-profile forbidden"
+      ]
+    }
+  },
+  "GET /v1/principals/{id}/credentials": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/principals/{id}/credentials forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/principals/{id}/credentials forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/principals/{id}/credentials forbidden"
+      ]
+    }
+  },
+  "GET /v1/principals/{id}/manifest": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or the manifest's own agent required",
+      "denied": [
+        "GET /v1/principals/{id}/manifest forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or the manifest's own agent required",
+      "denied": [
+        "GET /v1/principals/{id}/manifest forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or the manifest's own agent required",
+      "denied": [
+        "GET /v1/principals/{id}/manifest forbidden"
+      ]
+    }
+  },
+  "GET /v1/push/config": {
+    "agent_no_manifest": {
+      "status": 200
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/push/registrations/mine": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/read-state": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "read state is for human principals only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "read state is for human principals only"
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/reports": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/reports forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/reports forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/reports forbidden"
+      ]
+    }
+  },
+  "GET /v1/reports/{id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/reports/{id} forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/reports/{id} forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "GET /v1/reports/{id} forbidden"
+      ]
+    }
+  },
+  "GET /v1/runs": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "GET /v1/runs capability=messages.read target=channel:1 reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/runs/{id}": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "run_not_found",
+      "message": "run not found"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "run_not_found",
+      "message": "run not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "run_not_found",
+      "message": "run not found"
+    }
+  },
+  "GET /v1/runs/{id}/activity": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "run_not_found",
+      "message": "run not found"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "run_not_found",
+      "message": "run not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "run_not_found",
+      "message": "run not found"
+    }
+  },
+  "GET /v1/runs/{id}/interventions": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "run_not_found",
+      "message": "run not found"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "run_not_found",
+      "message": "run not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "run_not_found",
+      "message": "run not found"
+    }
+  },
+  "GET /v1/sessions": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "GET /v1/sessions capability=messages.read target=channel:1 reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/sessions/{id}/interventions": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "GET /v1/sessions/{id}/interventions capability=runs.manage target=none reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "session_not_found",
+      "message": "session not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "session_not_found",
+      "message": "session not found"
+    }
+  },
+  "GET /v1/sign-in-links/mine": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "device links are for people",
+      "denied": [
+        "GET /v1/sign-in-links/mine human_required"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "device links are for people",
+      "denied": [
+        "GET /v1/sign-in-links/mine human_required"
+      ]
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/translation/preferences": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "translation_unavailable",
+      "message": "translation is not available on this server"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "translation_unavailable",
+      "message": "translation is not available on this server"
+    },
+    "human": {
+      "status": 404,
+      "code": "translation_unavailable",
+      "message": "translation is not available on this server"
+    }
+  },
+  "GET /v1/translation/settings": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "translation_unavailable",
+      "message": "translation is not available on this server"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "translation_unavailable",
+      "message": "translation is not available on this server"
+    },
+    "human": {
+      "status": 404,
+      "code": "translation_unavailable",
+      "message": "translation is not available on this server"
+    }
+  },
+  "GET /v1/voice/occupancy": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "GET /v1/voice/occupancy capability=n/a target=none reason=agents_no_voice"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "GET /v1/voice/occupancy capability=n/a target=none reason=agents_no_voice"
+      ]
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/voice/occupancy/ws": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "GET /v1/voice/occupancy/ws capability=n/a target=none reason=agents_no_voice"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "GET /v1/voice/occupancy/ws capability=n/a target=none reason=agents_no_voice"
+      ]
+    },
+    "human": {
+      "status": 426
+    }
+  },
+  "GET /v1/voice/preferences": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "GET /v1/voice/preferences capability=n/a target=none reason=agents_no_voice"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "GET /v1/voice/preferences capability=n/a target=none reason=agents_no_voice"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "GET /v1/voice/preferences own_sign_in_required"
+      ]
+    }
+  },
+  "GET /v1/voice/ws": {
+    "agent_no_manifest": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "channel query parameter is required"
+    },
+    "agent_manifest": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "channel query parameter is required"
+    },
+    "human": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "channel query parameter is required"
+    }
+  },
+  "GET /v1/whoami": {
+    "agent_no_manifest": {
+      "status": 200
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v1/ws": {
+    "agent_no_manifest": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "channel query parameter is required"
+    },
+    "agent_manifest": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "channel query parameter is required"
+    },
+    "human": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "channel query parameter is required"
+    }
+  },
+  "GET /v2/channels/{channel}/messages": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "GET /v2/channels/{channel}/messages capability=messages.read target=channel:1 reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v2/channels/{channel}/messages/search": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "GET /v2/channels/{channel}/messages/search capability=messages.read target=channel:1 reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v2/channels/{channel}/messages/{message_id}/context": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "this route is for server bots only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "this route is for server bots only"
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "this route is for server bots only"
+    }
+  },
+  "GET /v2/channels/{channel}/messages/{message_id}/reactions": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "GET /v2/channels/{channel}/messages/{message_id}/reactions capability=messages.read target=channel:1 reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "message_not_found",
+      "message": "message not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "message_not_found",
+      "message": "message not found"
+    }
+  },
+  "GET /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "GET /v2/channels/{channel}/messages/{message_id}/reactions/{emoji} capability=messages.read target=channel:1 reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "message_not_found",
+      "message": "message not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "message_not_found",
+      "message": "message not found"
+    }
+  },
+  "GET /v2/channels/{channel}/messages/{message_id}/revisions": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "messages are edited by people only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "messages are edited by people only"
+    },
+    "human": {
+      "status": 404,
+      "code": "message_not_found",
+      "message": "message not found"
+    }
+  },
+  "GET /v2/channels/{channel}/reactions": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "GET /v2/channels/{channel}/reactions capability=messages.read target=channel:1 reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 200
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v2/files/{id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use files",
+      "denied": [
+        "GET /v2/files/{id} capability=n/a target=none reason=agents_no_files"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use files",
+      "denied": [
+        "GET /v2/files/{id} capability=n/a target=none reason=agents_no_files"
+      ]
+    },
+    "human": {
+      "status": 404,
+      "code": "file_not_found",
+      "message": "file not found"
+    }
+  },
+  "GET /v2/files/{id}/meta": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use files",
+      "denied": [
+        "GET /v2/files/{id}/meta capability=n/a target=none reason=agents_no_files"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use files",
+      "denied": [
+        "GET /v2/files/{id}/meta capability=n/a target=none reason=agents_no_files"
+      ]
+    },
+    "human": {
+      "status": 404,
+      "code": "file_not_found",
+      "message": "file not found"
+    }
+  },
+  "GET /v2/invites": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "invites are for people",
+      "denied": [
+        "GET /v2/invites capability=n/a target=none reason=agents_no_invites"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "invites are for people",
+      "denied": [
+        "GET /v2/invites capability=n/a target=none reason=agents_no_invites"
+      ]
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v2/invites/requests": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "invites are for people",
+      "denied": [
+        "GET /v2/invites/requests capability=n/a target=none reason=agents_no_invites"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "invites are for people",
+      "denied": [
+        "GET /v2/invites/requests capability=n/a target=none reason=agents_no_invites"
+      ]
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v2/invites/{id}/joiners": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "invite_not_found",
+      "message": "invite not found"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "invite_not_found",
+      "message": "invite not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "invite_not_found",
+      "message": "invite not found"
+    }
+  },
+  "GET /v2/notifications/pending": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "GET /v2/ws": {
+    "agent_no_manifest": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "channel query parameter is required"
+    },
+    "agent_manifest": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "channel query parameter is required"
+    },
+    "human": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "channel query parameter is required"
+    }
+  },
+  "PATCH /v1/dms/{conversation}/messages/{message}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "PATCH /v1/dms/{conversation}/messages/{message} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "PATCH /v1/dms/{conversation}/messages/{message} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "PATCH /v1/dms/{conversation}/messages/{message} own_sign_in_required"
+      ]
+    }
+  },
+  "PATCH /v1/notifications/channels/{channel_id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "POST /v0/channels": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v0/channels forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v0/channels forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v0/channels forbidden"
+      ]
+    }
+  },
+  "POST /v0/channels/{channel}/messages": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "POST /v0/channels/{channel}/messages capability=messages.post target=channel:1 reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "body must not be empty"
+    },
+    "human": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "body must not be empty"
+    }
+  },
+  "POST /v0/principals": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v0/principals forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v0/principals forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v0/principals forbidden"
+      ]
+    }
+  },
+  "POST /v1/admin/actions": {
+    "agent_no_manifest": {
+      "status": 400,
+      "code": "admin_action_unknown",
+      "message": "\"\" is not an admin action; describe_admin_actions lists them"
+    },
+    "agent_manifest": {
+      "status": 400,
+      "code": "admin_action_unknown",
+      "message": "\"\" is not an admin action; describe_admin_actions lists them"
+    },
+    "human": {
+      "status": 400,
+      "code": "admin_action_unknown",
+      "message": "\"\" is not an admin action; describe_admin_actions lists them"
+    }
+  },
+  "POST /v1/admin/actions/{approval_id}/run": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "POST /v1/admin/actions/{approval_id}/run capability=admin.act target=none reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "POST /v1/admin/actions/{approval_id}/run capability=admin.act target=none reason=no_admin_grant"
+      ]
+    },
+    "human": {
+      "status": 404,
+      "code": "approval_not_found",
+      "message": "approval not found"
+    }
+  },
+  "POST /v1/agents/scope-requests/{id}/apply": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or change agent scope requests or settings",
+      "denied": [
+        "POST /v1/agents/scope-requests/{id}/apply capability=n/a target=none reason=agents_no_scope_requests"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or change agent scope requests or settings",
+      "denied": [
+        "POST /v1/agents/scope-requests/{id}/apply capability=n/a target=none reason=agents_no_scope_requests"
+      ]
+    },
+    "human": {
+      "status": 404,
+      "code": "agent_scope_request_not_found",
+      "message": "scope request not found"
+    }
+  },
+  "POST /v1/approvals": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents use the MCP endpoint for approvals",
+      "denied": [
+        "POST /v1/approvals capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents use the MCP endpoint for approvals",
+      "denied": [
+        "POST /v1/approvals capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "schema: create approval channel_id must be positive"
+    }
+  },
+  "POST /v1/approvals/{id}/decisions": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents use the MCP endpoint for approvals",
+      "denied": [
+        "POST /v1/approvals/{id}/decisions capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents use the MCP endpoint for approvals",
+      "denied": [
+        "POST /v1/approvals/{id}/decisions capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "schema: cast decision option_id is required"
+    }
+  },
+  "POST /v1/calls/{call}/accept": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "POST /v1/calls/{call}/accept capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "POST /v1/calls/{call}/accept capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "POST /v1/calls/{call}/accept own_sign_in_required"
+      ]
+    }
+  },
+  "POST /v1/calls/{call}/cancel": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "POST /v1/calls/{call}/cancel capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "POST /v1/calls/{call}/cancel capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "POST /v1/calls/{call}/cancel own_sign_in_required"
+      ]
+    }
+  },
+  "POST /v1/calls/{call}/decline": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "POST /v1/calls/{call}/decline capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "POST /v1/calls/{call}/decline capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "POST /v1/calls/{call}/decline own_sign_in_required"
+      ]
+    }
+  },
+  "POST /v1/calls/{call}/hangup": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "POST /v1/calls/{call}/hangup capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "POST /v1/calls/{call}/hangup capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "POST /v1/calls/{call}/hangup own_sign_in_required"
+      ]
+    }
+  },
+  "POST /v1/calls/{call}/session": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "POST /v1/calls/{call}/session capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "POST /v1/calls/{call}/session capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "POST /v1/calls/{call}/session own_sign_in_required"
+      ]
+    }
+  },
+  "POST /v1/channels": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "POST /v1/channels capability=channels.create_owned target=none reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "schema: channel name must not be empty"
+    },
+    "human": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "schema: channel name must not be empty"
+    }
+  },
+  "POST /v1/channels/{channel}/join": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "POST /v1/channels/{channel}/join capability=channels.join_public target=none reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "channel_not_found",
+      "message": "channel not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "channel_not_found",
+      "message": "channel not found"
+    }
+  },
+  "POST /v1/channels/{channel}/leave": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "POST /v1/channels/{channel}/leave capability=channels.join_public target=none reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "channel_not_found",
+      "message": "channel not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "channel_not_found",
+      "message": "channel not found"
+    }
+  },
+  "POST /v1/channels/{channel}/members": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "POST /v1/channels/{channel}/members capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "POST /v1/channels/{channel}/members capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or channel manager required",
+      "denied": [
+        "POST /v1/channels/{channel}/members forbidden"
+      ]
+    }
+  },
+  "POST /v1/channels/{channel}/messages": {
+    "agent_no_manifest": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "schema: post message body is required"
+    },
+    "agent_manifest": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "schema: post message body is required"
+    },
+    "human": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "schema: post message body is required"
+    }
+  },
+  "POST /v1/channels/{channel}/nets": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/channels/{channel}/nets forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/channels/{channel}/nets forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/channels/{channel}/nets forbidden"
+      ]
+    }
+  },
+  "POST /v1/channels/{channel}/voice/camera": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "POST /v1/channels/{channel}/voice/camera capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "POST /v1/channels/{channel}/voice/camera capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "human": {
+      "status": 503,
+      "code": "voice_not_configured",
+      "message": "voice is not configured on this server"
+    }
+  },
+  "POST /v1/channels/{channel}/voice/companion": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "POST /v1/channels/{channel}/voice/companion capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "POST /v1/channels/{channel}/voice/companion capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "human": {
+      "status": 503,
+      "code": "voice_not_configured",
+      "message": "voice is not configured on this server"
+    }
+  },
+  "POST /v1/channels/{channel}/voice/session": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "POST /v1/channels/{channel}/voice/session capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "POST /v1/channels/{channel}/voice/session capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "human": {
+      "status": 503,
+      "code": "voice_not_configured",
+      "message": "voice is not configured on this server"
+    }
+  },
+  "POST /v1/channels/{channel}/voice/share": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "POST /v1/channels/{channel}/voice/share capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "POST /v1/channels/{channel}/voice/share capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "human": {
+      "status": 503,
+      "code": "voice_not_configured",
+      "message": "voice is not configured on this server"
+    }
+  },
+  "POST /v1/channels/{channel}/voice/transmit": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "POST /v1/channels/{channel}/voice/transmit capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "POST /v1/channels/{channel}/voice/transmit capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "human": {
+      "status": 503,
+      "code": "voice_not_configured",
+      "message": "voice is not configured on this server"
+    }
+  },
+  "POST /v1/credentials/{credential_id}/renew": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/credentials/{credential_id}/renew forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/credentials/{credential_id}/renew forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/credentials/{credential_id}/renew forbidden"
+      ]
+    }
+  },
+  "POST /v1/credentials/{credential_id}/rotate": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/credentials/{credential_id}/rotate forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/credentials/{credential_id}/rotate forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/credentials/{credential_id}/rotate forbidden"
+      ]
+    }
+  },
+  "POST /v1/dms": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "POST /v1/dms capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "POST /v1/dms capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "POST /v1/dms own_sign_in_required"
+      ]
+    }
+  },
+  "POST /v1/dms/{conversation}/calls": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "POST /v1/dms/{conversation}/calls capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "POST /v1/dms/{conversation}/calls capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "POST /v1/dms/{conversation}/calls own_sign_in_required"
+      ]
+    }
+  },
+  "POST /v1/dms/{conversation}/files": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "POST /v1/dms/{conversation}/files capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "POST /v1/dms/{conversation}/files capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "POST /v1/dms/{conversation}/files own_sign_in_required"
+      ]
+    }
+  },
+  "POST /v1/dms/{conversation}/messages": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "POST /v1/dms/{conversation}/messages capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "POST /v1/dms/{conversation}/messages capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "POST /v1/dms/{conversation}/messages own_sign_in_required"
+      ]
+    }
+  },
+  "POST /v1/guest/convert": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
+  "POST /v1/guest/end": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "not_a_guest",
+      "message": "only a guest has a visit to end"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "not_a_guest",
+      "message": "only a guest has a visit to end"
+    },
+    "human": {
+      "status": 403,
+      "code": "not_a_guest",
+      "message": "only a guest has a visit to end"
+    }
+  },
+  "POST /v1/guests/end": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/guests/end forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/guests/end forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/guests/end forbidden"
+      ]
+    }
+  },
+  "POST /v1/guests/{id}/conversion-permit": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/guests/{id}/conversion-permit forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/guests/{id}/conversion-permit forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/guests/{id}/conversion-permit forbidden"
+      ]
+    }
+  },
+  "POST /v1/guests/{id}/end": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/guests/{id}/end forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/guests/{id}/end forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/guests/{id}/end forbidden"
+      ]
+    }
+  },
+  "POST /v1/hooks": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/hooks forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/hooks forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/hooks forbidden"
+      ]
+    }
+  },
+  "POST /v1/hooks/{token}": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "hook_not_found",
+      "message": "hook not found"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "hook_not_found",
+      "message": "hook not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "hook_not_found",
+      "message": "hook not found"
+    }
+  },
+  "POST /v1/interventions/{id}/ack": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "intervention_not_found",
+      "message": "intervention not found"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "intervention_not_found",
+      "message": "intervention not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "intervention_not_found",
+      "message": "intervention not found"
+    }
+  },
+  "POST /v1/invites": {
+    "agent_no_manifest": {
+      "status": 409,
+      "code": "invite_kind_retired",
+      "message": "this route makes no personal or open invite now; make a member link instead"
+    },
+    "agent_manifest": {
+      "status": 409,
+      "code": "invite_kind_retired",
+      "message": "this route makes no personal or open invite now; make a member link instead"
+    },
+    "human": {
+      "status": 409,
+      "code": "invite_kind_retired",
+      "message": "this route makes no personal or open invite now; make a member link instead"
+    }
+  },
+  "POST /v1/invites/preview": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "invite_invalid",
+      "message": "this invite is not valid"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "invite_invalid",
+      "message": "this invite is not valid"
+    },
+    "human": {
+      "status": 404,
+      "code": "invite_invalid",
+      "message": "this invite is not valid"
+    }
+  },
+  "POST /v1/invites/redeem": {
+    "agent_no_manifest": {
+      "status": 409,
+      "code": "password_required",
+      "message": "this route makes no account; an invite is now redeemed with a name and a password"
+    },
+    "agent_manifest": {
+      "status": 409,
+      "code": "password_required",
+      "message": "this route makes no account; an invite is now redeemed with a name and a password"
+    },
+    "human": {
+      "status": 409,
+      "code": "password_required",
+      "message": "this route makes no account; an invite is now redeemed with a name and a password"
+    }
+  },
+  "POST /v1/invites/redeem-guest": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "guests_disabled",
+      "message": "guests are turned off on this server for now"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "guests_disabled",
+      "message": "guests are turned off on this server for now"
+    },
+    "human": {
+      "status": 403,
+      "code": "guests_disabled",
+      "message": "guests are turned off on this server for now"
+    }
+  },
+  "POST /v1/invites/{id}/disable-joiners": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/invites/{id}/disable-joiners forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/invites/{id}/disable-joiners forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/invites/{id}/disable-joiners forbidden"
+      ]
+    }
+  },
+  "POST /v1/join/account": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
+  "POST /v1/join/guest": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "guests_disabled",
+      "message": "the server's address admits no guests"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "guests_disabled",
+      "message": "the server's address admits no guests"
+    },
+    "human": {
+      "status": 403,
+      "code": "guests_disabled",
+      "message": "the server's address admits no guests"
+    }
+  },
+  "POST /v1/login": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
+  "POST /v1/login/totp": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
+  "POST /v1/password/mine": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
+  "POST /v1/password/recovery/codes": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
+  "POST /v1/password/recovery/codes/redeem": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
+  "POST /v1/password/recovery/requests": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
+  "POST /v1/password/recovery/requests/{id}/issue": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/password/recovery/requests/{id}/issue forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/password/recovery/requests/{id}/issue forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/password/recovery/requests/{id}/issue forbidden"
+      ]
+    }
+  },
+  "POST /v1/password/reset": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
+  "POST /v1/principals/hide": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/principals/hide forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/principals/hide forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/principals/hide forbidden"
+      ]
+    }
+  },
+  "POST /v1/principals/{id}/credentials": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/principals/{id}/credentials forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/principals/{id}/credentials forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/principals/{id}/credentials forbidden"
+      ]
+    }
+  },
+  "POST /v1/principals/{id}/credentials/revoke-all": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or the principal itself required",
+      "denied": [
+        "POST /v1/principals/{id}/credentials/revoke-all forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or the principal itself required",
+      "denied": [
+        "POST /v1/principals/{id}/credentials/revoke-all forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or the principal itself required",
+      "denied": [
+        "POST /v1/principals/{id}/credentials/revoke-all forbidden"
+      ]
+    }
+  },
+  "POST /v1/principals/{id}/disable": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/principals/{id}/disable forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/principals/{id}/disable forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/principals/{id}/disable forbidden"
+      ]
+    }
+  },
+  "POST /v1/principals/{id}/disable-invitees": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/principals/{id}/disable-invitees forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/principals/{id}/disable-invitees forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/principals/{id}/disable-invitees forbidden"
+      ]
+    }
+  },
+  "POST /v1/principals/{id}/enable": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/principals/{id}/enable forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/principals/{id}/enable forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/principals/{id}/enable forbidden"
+      ]
+    }
+  },
+  "POST /v1/principals/{id}/hide": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/principals/{id}/hide forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/principals/{id}/hide forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/principals/{id}/hide forbidden"
+      ]
+    }
+  },
+  "POST /v1/principals/{id}/issued/revoke-all": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "owner required",
+      "denied": [
+        "POST /v1/principals/{id}/issued/revoke-all forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "owner required",
+      "denied": [
+        "POST /v1/principals/{id}/issued/revoke-all forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "owner required",
+      "denied": [
+        "POST /v1/principals/{id}/issued/revoke-all forbidden"
+      ]
+    }
+  },
+  "POST /v1/principals/{id}/sign-in-links": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/principals/{id}/sign-in-links forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/principals/{id}/sign-in-links forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "POST /v1/principals/{id}/sign-in-links forbidden"
+      ]
+    }
+  },
+  "POST /v1/push/registrations": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "human": {
+      "status": 409,
+      "code": "push_not_configured",
+      "message": "push is not configured on this server"
+    }
+  },
+  "POST /v1/reauth": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
+  "POST /v1/reports": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "problem reports are for people",
+      "denied": [
+        "POST /v1/reports capability=n/a target=none reason=agents_no_reports"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "problem reports are for people",
+      "denied": [
+        "POST /v1/reports capability=n/a target=none reason=agents_no_reports"
+      ]
+    },
+    "human": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "schema: report did is required"
+    }
+  },
+  "POST /v1/runs/{id}/activity": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "run_not_found",
+      "message": "run not found"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "run_not_found",
+      "message": "run not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "run_not_found",
+      "message": "run not found"
+    }
+  },
+  "POST /v1/runs/{id}/interventions": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "interventions are requested by human principals only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "interventions are requested by human principals only"
+    },
+    "human": {
+      "status": 404,
+      "code": "run_not_found",
+      "message": "run not found"
+    }
+  },
+  "POST /v1/runs/{id}/state": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "run_not_found",
+      "message": "run not found"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "run_not_found",
+      "message": "run not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "run_not_found",
+      "message": "run not found"
+    }
+  },
+  "POST /v1/sessions": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "POST /v1/sessions capability=sessions.manage target=none reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "schema: session client is required"
+    },
+    "human": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "schema: session client is required"
+    }
+  },
+  "POST /v1/sessions/{id}/heartbeat": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "POST /v1/sessions/{id}/heartbeat capability=sessions.manage target=none reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "session_not_found",
+      "message": "session not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "session_not_found",
+      "message": "session not found"
+    }
+  },
+  "POST /v1/sessions/{id}/runs": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "session_not_found",
+      "message": "session not found"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "session_not_found",
+      "message": "session not found"
+    },
+    "human": {
+      "status": 403,
+      "code": "agent_required",
+      "message": "runs are reported by agent principals only"
+    }
+  },
+  "POST /v1/setup/redeem": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
+  "POST /v1/sign-in-links/mine": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "device links are for people",
+      "denied": [
+        "POST /v1/sign-in-links/mine human_required"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "device links are for people",
+      "denied": [
+        "POST /v1/sign-in-links/mine human_required"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "reauth_required",
+      "message": "adding a device needs a recent proof of your password on this session: re-authenticate, then ask again"
+    }
+  },
+  "POST /v1/sign-in-links/preview": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "sign_in_link_invalid",
+      "message": "this sign-in link is not valid"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "sign_in_link_invalid",
+      "message": "this sign-in link is not valid"
+    },
+    "human": {
+      "status": 404,
+      "code": "sign_in_link_invalid",
+      "message": "this sign-in link is not valid"
+    }
+  },
+  "POST /v1/sign-in-links/redeem": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "sign_in_link_invalid",
+      "message": "this sign-in link is not valid"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "sign_in_link_invalid",
+      "message": "this sign-in link is not valid"
+    },
+    "human": {
+      "status": 404,
+      "code": "sign_in_link_invalid",
+      "message": "this sign-in link is not valid"
+    }
+  },
+  "POST /v1/totp/confirm": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
+  "POST /v1/totp/enroll": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
+  "POST /v1/totp/remove": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
+  "POST /v1/ws-tickets": {
+    "agent_no_manifest": {
+      "status": 201
+    },
+    "agent_manifest": {
+      "status": 201
+    },
+    "human": {
+      "status": 201
+    }
+  },
+  "POST /v2/channels/{channel}/files": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use files",
+      "denied": [
+        "POST /v2/channels/{channel}/files capability=files.upload target=none reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use files",
+      "denied": [
+        "POST /v2/channels/{channel}/files capability=files.upload target=channel:1 reason=channel_permission_not_granted"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "uploads_disabled",
+      "message": "file uploads are disabled on this server"
+    }
+  },
+  "POST /v2/channels/{channel}/messages": {
+    "agent_no_manifest": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "schema: post message body is required"
+    },
+    "agent_manifest": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "schema: post message body is required"
+    },
+    "human": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "schema: post message body is required"
+    }
+  },
+  "POST /v2/channels/{channel}/translations": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "POST /v2/channels/{channel}/translations capability=messages.read target=channel:1 reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "translation_unavailable",
+      "message": "translation is not available on this server"
+    },
+    "human": {
+      "status": 404,
+      "code": "translation_unavailable",
+      "message": "translation is not available on this server"
+    }
+  },
+  "POST /v2/invites": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "invites are for people",
+      "denied": [
+        "POST /v2/invites capability=n/a target=none reason=agents_no_invites"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "invites are for people",
+      "denied": [
+        "POST /v2/invites capability=n/a target=none reason=agents_no_invites"
+      ]
+    },
+    "human": {
+      "status": 400,
+      "code": "invalid_request",
+      "message": "schema: invite kind must be one of: member"
+    }
+  },
+  "POST /v2/invites/preview": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "invite_invalid",
+      "message": "this invite is not valid"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "invite_invalid",
+      "message": "this invite is not valid"
+    },
+    "human": {
+      "status": 404,
+      "code": "invite_invalid",
+      "message": "this invite is not valid"
+    }
+  },
+  "POST /v2/invites/redeem": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
+  "POST /v2/invites/requests": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "invites are for people",
+      "denied": [
+        "POST /v2/invites/requests capability=n/a target=none reason=agents_no_invites"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "invites are for people",
+      "denied": [
+        "POST /v2/invites/requests capability=n/a target=none reason=agents_no_invites"
+      ]
+    },
+    "human": {
+      "status": 409,
+      "code": "link_requests_off",
+      "message": "member link requests are off on this server: no link-request channel is named"
+    }
+  },
+  "POST /v2/invites/requests/{id}/claim": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "invites are for people",
+      "denied": [
+        "POST /v2/invites/requests/{id}/claim capability=n/a target=none reason=agents_no_invites"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "invites are for people",
+      "denied": [
+        "POST /v2/invites/requests/{id}/claim capability=n/a target=none reason=agents_no_invites"
+      ]
+    },
+    "human": {
+      "status": 404,
+      "code": "link_request_not_found",
+      "message": "link request not found"
+    }
+  },
+  "PUT /v1/agents/settings": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or change agent scope requests or settings",
+      "denied": [
+        "PUT /v1/agents/settings capability=n/a target=none reason=agents_no_scope_requests"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or change agent scope requests or settings",
+      "denied": [
+        "PUT /v1/agents/settings capability=n/a target=none reason=agents_no_scope_requests"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/agents/settings forbidden"
+      ]
+    }
+  },
+  "PUT /v1/blocks/{principal_id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "blocks are for human principals only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "blocks are for human principals only"
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "PUT /v1/channels/{channel}/bans/{principal_id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/channels/{channel}/bans/{principal_id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/channels/{channel}/bans/{principal_id} capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or channel manager required",
+      "denied": [
+        "PUT /v1/channels/{channel}/bans/{principal_id} forbidden"
+      ]
+    }
+  },
+  "PUT /v1/channels/{channel}/bot-policy": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/channels/{channel}/bot-policy capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/channels/{channel}/bot-policy capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or channel manager required",
+      "denied": [
+        "PUT /v1/channels/{channel}/bot-policy forbidden"
+      ]
+    }
+  },
+  "PUT /v1/channels/{channel}/members/{principal_id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "PUT /v1/channels/{channel}/members/{principal_id} capability=channels.create_owned target=none reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "an agent adds members only to a channel it created",
+      "denied": [
+        "PUT /v1/channels/{channel}/members/{principal_id} forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or channel manager required",
+      "denied": [
+        "PUT /v1/channels/{channel}/members/{principal_id} forbidden"
+      ]
+    }
+  },
+  "PUT /v1/channels/{channel}/nets/{net}/members/{principal_id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/channels/{channel}/nets/{net}/members/{principal_id} forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/channels/{channel}/nets/{net}/members/{principal_id} forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/channels/{channel}/nets/{net}/members/{principal_id} forbidden"
+      ]
+    }
+  },
+  "PUT /v1/channels/{channel}/read-state": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "read state is for human principals only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "read state is for human principals only"
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "PUT /v1/channels/{channel}/voice/companion/audio": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "PUT /v1/channels/{channel}/voice/companion/audio capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "PUT /v1/channels/{channel}/voice/companion/audio capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "human": {
+      "status": 503,
+      "code": "voice_not_configured",
+      "message": "voice is not configured on this server"
+    }
+  },
+  "PUT /v1/channels/{channel}/voice/presence-state": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "PUT /v1/channels/{channel}/voice/presence-state capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "PUT /v1/channels/{channel}/voice/presence-state capability=n/a target=channel:1 reason=agents_no_voice"
+      ]
+    },
+    "human": {
+      "status": 503,
+      "code": "voice_not_configured",
+      "message": "voice is not configured on this server"
+    }
+  },
+  "PUT /v1/channels/{id}/name": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/channels/{id}/name capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/channels/{id}/name capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 404,
+      "code": "channel_not_found",
+      "message": "channel not found"
+    }
+  },
+  "PUT /v1/channels/{id}/settings": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/channels/{id}/settings forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/channels/{id}/settings forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/channels/{id}/settings forbidden"
+      ]
+    }
+  },
+  "PUT /v1/channels/{id}/topic": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/channels/{id}/topic capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot administer channels",
+      "denied": [
+        "PUT /v1/channels/{id}/topic capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 404,
+      "code": "channel_not_found",
+      "message": "channel not found"
+    }
+  },
+  "PUT /v1/dms/preferences": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "PUT /v1/dms/preferences capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "PUT /v1/dms/preferences capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "PUT /v1/dms/preferences own_sign_in_required"
+      ]
+    }
+  },
+  "PUT /v1/dms/settings": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/dms/settings forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/dms/settings forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/dms/settings forbidden"
+      ]
+    }
+  },
+  "PUT /v1/dms/{conversation}/read-state": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "PUT /v1/dms/{conversation}/read-state capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "PUT /v1/dms/{conversation}/read-state capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "PUT /v1/dms/{conversation}/read-state own_sign_in_required"
+      ]
+    }
+  },
+  "PUT /v1/dms/{conversation}/state": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "PUT /v1/dms/{conversation}/state capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "PUT /v1/dms/{conversation}/state capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "PUT /v1/dms/{conversation}/state own_sign_in_required"
+      ]
+    }
+  },
+  "PUT /v1/invites/settings": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/invites/settings forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/invites/settings forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/invites/settings forbidden"
+      ]
+    }
+  },
+  "PUT /v1/join/settings": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "owner required",
+      "denied": [
+        "PUT /v1/join/settings forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "owner required",
+      "denied": [
+        "PUT /v1/join/settings forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "owner required",
+      "denied": [
+        "PUT /v1/join/settings forbidden"
+      ]
+    }
+  },
+  "PUT /v1/notifications/preferences": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "human": {
+      "status": 200
+    }
+  },
+  "PUT /v1/password/mine": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    },
+    "human": {
+      "status": 403,
+      "code": "https_required",
+      "message": "passwords are accepted only over HTTPS; behind a reverse proxy, name it with --trusted-proxies"
+    }
+  },
+  "PUT /v1/password/recovery/instructions": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/password/recovery/instructions forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/password/recovery/instructions forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/password/recovery/instructions forbidden"
+      ]
+    }
+  },
+  "PUT /v1/permissions": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/permissions forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/permissions forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/permissions forbidden"
+      ]
+    }
+  },
+  "PUT /v1/permissions/setup": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "owner required",
+      "denied": [
+        "PUT /v1/permissions/setup forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "owner required",
+      "denied": [
+        "PUT /v1/permissions/setup forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "owner required",
+      "denied": [
+        "PUT /v1/permissions/setup forbidden"
+      ]
+    }
+  },
+  "PUT /v1/principals/{id}/avatar": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "agents_no_avatar",
+      "message": "agents have no avatar: they cannot set, remove or fetch one",
+      "denied": [
+        "PUT /v1/principals/{id}/avatar capability=n/a target=none reason=agents_no_avatar"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "agents_no_avatar",
+      "message": "agents have no avatar: they cannot set, remove or fetch one",
+      "denied": [
+        "PUT /v1/principals/{id}/avatar capability=n/a target=none reason=agents_no_avatar"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "only the principal itself may set its avatar",
+      "denied": [
+        "PUT /v1/principals/{id}/avatar forbidden"
+      ]
+    }
+  },
+  "PUT /v1/principals/{id}/bot-profile": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/principals/{id}/bot-profile forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/principals/{id}/bot-profile forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/principals/{id}/bot-profile forbidden"
+      ]
+    }
+  },
+  "PUT /v1/principals/{id}/dm-permission": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/principals/{id}/dm-permission forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/principals/{id}/dm-permission forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/principals/{id}/dm-permission forbidden"
+      ]
+    }
+  },
+  "PUT /v1/principals/{id}/invite-permission": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/principals/{id}/invite-permission forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/principals/{id}/invite-permission forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/principals/{id}/invite-permission forbidden"
+      ]
+    }
+  },
+  "PUT /v1/principals/{id}/manifest": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/principals/{id}/manifest forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/principals/{id}/manifest forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/principals/{id}/manifest forbidden"
+      ]
+    }
+  },
+  "PUT /v1/principals/{id}/name": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or the principal itself required",
+      "denied": [
+        "PUT /v1/principals/{id}/name forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or the principal itself required",
+      "denied": [
+        "PUT /v1/principals/{id}/name forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role or the principal itself required",
+      "denied": [
+        "PUT /v1/principals/{id}/name forbidden"
+      ]
+    }
+  },
+  "PUT /v1/principals/{id}/role": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "owner required",
+      "denied": [
+        "PUT /v1/principals/{id}/role forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "owner required",
+      "denied": [
+        "PUT /v1/principals/{id}/role forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "owner required",
+      "denied": [
+        "PUT /v1/principals/{id}/role forbidden"
+      ]
+    }
+  },
+  "PUT /v1/principals/{id}/sponsor": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or set a sponsor",
+      "denied": [
+        "PUT /v1/principals/{id}/sponsor capability=n/a target=none reason=agents_no_sponsor"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot read or set a sponsor",
+      "denied": [
+        "PUT /v1/principals/{id}/sponsor capability=n/a target=none reason=agents_no_sponsor"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "owner required",
+      "denied": [
+        "PUT /v1/principals/{id}/sponsor forbidden"
+      ]
+    }
+  },
+  "PUT /v1/principals/{id}/voice-permission": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/principals/{id}/voice-permission forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/principals/{id}/voice-permission forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/principals/{id}/voice-permission forbidden"
+      ]
+    }
+  },
+  "PUT /v1/push/registrations/{id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "notifications are for human principals only"
+    },
+    "human": {
+      "status": 409,
+      "code": "push_not_configured",
+      "message": "push is not configured on this server"
+    }
+  },
+  "PUT /v1/reports/{id}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/reports/{id} forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/reports/{id} forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/reports/{id} forbidden"
+      ]
+    }
+  },
+  "PUT /v1/translation/preferences": {
+    "agent_no_manifest": {
+      "status": 404,
+      "code": "translation_unavailable",
+      "message": "translation is not available on this server"
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "translation_unavailable",
+      "message": "translation is not available on this server"
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "PUT /v1/translation/preferences own_sign_in_required"
+      ]
+    }
+  },
+  "PUT /v1/translation/settings": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/translation/settings forbidden"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/translation/settings forbidden"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "operator role required",
+      "denied": [
+        "PUT /v1/translation/settings forbidden"
+      ]
+    }
+  },
+  "PUT /v1/voice/preferences": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "PUT /v1/voice/preferences capability=n/a target=none reason=agents_no_voice"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents do not use voice",
+      "denied": [
+        "PUT /v1/voice/preferences capability=n/a target=none reason=agents_no_voice"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "PUT /v1/voice/preferences own_sign_in_required"
+      ]
+    }
+  },
+  "PUT /v2/channels/{channel}/messages/{message_id}/body": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "messages are edited by people only"
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "human_required",
+      "message": "messages are edited by people only"
+    },
+    "human": {
+      "status": 404,
+      "code": "message_not_found",
+      "message": "message not found"
+    }
+  },
+  "PUT /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "the agent's manifest does not permit this",
+      "denied": [
+        "PUT /v2/channels/{channel}/messages/{message_id}/reactions/{emoji} capability=messages.read target=channel:1 reason=no_manifest"
+      ]
+    },
+    "agent_manifest": {
+      "status": 404,
+      "code": "message_not_found",
+      "message": "message not found"
+    },
+    "human": {
+      "status": 404,
+      "code": "message_not_found",
+      "message": "message not found"
+    }
+  }
+}

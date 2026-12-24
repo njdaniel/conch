@@ -14,6 +14,7 @@ import { stillEveryMs, stillForMs } from '../previews';
 import { askedText, newLiveKitRoom } from '../sdk';
 import { qualityLaterNote, type SettledQuality, type ShareDirection, type ShareQuality, type ShareSample, type ShareState } from '../share';
 import { estimateWords, sourceSixtyNote } from '../ShareQualityMenu';
+import { reloadSharePreview, resetSharePreview } from '../ShareView';
 import { NativeStreams, ShareButton, ShareNotes, ShareSoundMute, shareDisabledReason } from './NativeShare';
 import type { Companion, CompanionClient } from './useCompanion';
 import type { ShareSoundUi } from './useShareSound';
@@ -35,6 +36,9 @@ import {
 } from './words';
 
 afterEach(cleanup);
+
+// Another publisher's preview, not the sharer's own (#2864).
+const othersPreview = /^Preview of (?!your screen)/;
 
 function fake(over: Partial<VoiceState> = {}, stats: ShareSample | null = null) {
   const calls: string[] = [];
@@ -58,6 +62,8 @@ function fake(over: Partial<VoiceState> = {}, stats: ShareSample | null = null) 
     readShareStats: (direction, principal) => { reads.push([direction, principal]); return Promise.resolve(stats); },
     diagnosticsSources: () => [],
     outOfVoice: () => undefined,
+    attachShareSelf: () => undefined,
+    shareSurface: () => null,
   };
   // The real client starts at the desktop's default, Source at 60 fps.
   const state: VoiceState = { ...initialVoice, shareQuality: companionDefaultQuality, ...over };
@@ -498,11 +504,62 @@ describe('the others’ streams', () => {
     phase: 'connected', channel: 'general', companion: true, share: { kind: 'sharing', audio: false }, ...over,
   });
 
+  // The sharer's own preview (#2864): the companion's capture, this page's
+  // own track, in a muted thumbnail; the strip's Share button is its Stop.
+  describe('the sharer\'s own preview', () => {
+    afterEach(resetSharePreview);
+    const withSelf = (c: Companion, attachShareSelf: CompanionClient['attachShareSelf']): Companion => ({ ...c, client: { ...c.client, attachShareSelf } });
+
+    it('plays the companion\'s capture muted, first, with no Stop of its own, and lets it go when the share ends', () => {
+      const attach = vi.fn<CompanionClient['attachShareSelf']>();
+      const t = connected();
+      const { rerender } = tiles(withSelf(t.companion, attach), presenceWith(1, 2));
+      const own = screen.getByRole('region', { name: 'Your stream' });
+      const video = within(own).getByLabelText<HTMLVideoElement>('Preview of your screen');
+      expect(video.muted).toBe(true);
+      expect(own.querySelector('audio')).toBeNull();
+      expect(attach).toHaveBeenLastCalledWith(video);
+      expect(within(own).getByRole('img', { name: 'sharing their screen' }).textContent).toBe('LIVE');
+      expect(own.querySelector('.share-title')?.textContent).toBe('You · LIVE · 720p · 30 fps');
+      expect(within(own).queryByRole('button', { name: 'Stop sharing' })).toBeNull();
+      // First among the tiles, before the others' streams.
+      expect(own.parentElement?.firstElementChild).toBe(own);
+      // No watch, preview or subscription of the person's own stream.
+      expect(t.previewStream).not.toHaveBeenCalledWith(1, expect.anything());
+      expect(screen.queryByRole('region', { name: 'You\'s stream' })).toBeNull();
+      rerender(<NativeStreams companion={withSelf({ ...t.companion, state: { ...t.companion.state, share: { kind: 'idle', ended: 'self' } } }, attach)} presence={presenceWith(2)} viewer={1} people={people} joined="general" live />);
+      expect(screen.queryByRole('region', { name: 'Your stream' })).toBeNull();
+      expect(attach).toHaveBeenLastCalledWith(null);
+    });
+
+    it('shows nothing while the share is starting, or for a share in another channel', () => {
+      tiles(connected({ share: { kind: 'publishing' } }).companion, null);
+      expect(screen.queryByRole('region', { name: 'Your stream' })).toBeNull();
+      cleanup();
+      tiles(connected({ channel: 'random' }).companion, null);
+      expect(screen.queryByRole('region', { name: 'Your stream' })).toBeNull();
+    });
+
+    it('is hidden by its toggle, and the choice holds for the next share in this run', () => {
+      const attach = vi.fn<CompanionClient['attachShareSelf']>();
+      const t = connected();
+      tiles(withSelf(t.companion, attach), presenceWith(1));
+      fireEvent.click(screen.getByRole('button', { name: 'Hide preview of your screen' }));
+      expect(screen.queryByLabelText('Preview of your screen')).toBeNull();
+      expect(attach).toHaveBeenLastCalledWith(null);
+      cleanup();
+      reloadSharePreview();
+      tiles(withSelf(t.companion, attach), presenceWith(1));
+      expect(screen.queryByLabelText('Preview of your screen')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Show preview of your screen' })).toBeTruthy();
+    });
+  });
+
   it('offers Watch stream before the companion connects, and starts it on click', () => {
     const t = fake();
     tiles(t.companion, presenceWith(2));
     const tile = screen.getByRole('region', { name: "Ada's stream" });
-    expect(tile.textContent).toContain('Ada · LIVE · Requested: 720p · 30 fps · with sound');
+    expect(tile.textContent).toContain('Ada · LIVE · 720p · 30 fps · with sound');
     expect(tile.querySelector('video')).toBeNull();
     expect(t.previewStream).not.toHaveBeenCalled();
     fireEvent.click(within(tile).getByRole('button', { name: 'Watch stream' }));
@@ -512,7 +569,7 @@ describe('the others’ streams', () => {
   it('shows at most four muted previews and skips streams without a preview layer', () => {
     const t = connected({ previewUnavailable: new Set([3]) });
     const { container } = tiles(t.companion, presenceWith(2, 3, 4, 5, 6, 7));
-    const previews = screen.getAllByLabelText<HTMLVideoElement>(/^Preview of /);
+    const previews = screen.getAllByLabelText<HTMLVideoElement>(othersPreview);
     expect(previews).toHaveLength(4);
     expect(previews.every((video) => video.muted)).toBe(true);
     expect(container.querySelector('audio')).toBeNull();
@@ -547,7 +604,7 @@ describe('the others’ streams', () => {
     try {
       const t = connected();
       tiles(t.companion, presenceWith(2));
-      expect(screen.queryByLabelText(/^Preview of /)).toBeNull();
+      expect(screen.queryByLabelText(othersPreview)).toBeNull();
       expect(t.previewStream).not.toHaveBeenCalled();
       expect(screen.getByRole('button', { name: 'Watch stream' })).toBeTruthy();
 
@@ -557,7 +614,7 @@ describe('the others’ streams', () => {
       connection.saveData = true;
       act(() => { connection.dispatchEvent(new Event('change')); });
       expect(t.previewStream).toHaveBeenLastCalledWith(2, false);
-      expect(screen.queryByLabelText(/^Preview of /)).toBeNull();
+      expect(screen.queryByLabelText(othersPreview)).toBeNull();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -578,7 +635,7 @@ describe('the others’ streams', () => {
       expect(t.previewStream).toHaveBeenLastCalledWith(3, true);
       const watching = { ...t.companion, state: { ...t.companion.state, watched: new Set([2]) } };
       rerender(<NativeStreams companion={watching} presence={presence} viewer={1} people={people} joined="general" live />);
-      expect(screen.queryByLabelText(/^Preview of /)).toBeNull();
+      expect(screen.queryByLabelText(othersPreview)).toBeNull();
       expect(t.previewStream).toHaveBeenLastCalledWith(3, false);
     } finally {
       vi.useRealTimers();
@@ -598,7 +655,7 @@ describe('the others’ streams', () => {
     expect(screen.getByRole('region', { name: 'Shared screen' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Stop watching' })).toBeTruthy();
     expect(screen.queryByLabelText("Preview of Ada's screen")).toBeNull();
-    expect(screen.getAllByLabelText(/^Preview of /)).toHaveLength(1);
+    expect(screen.getAllByLabelText(othersPreview)).toHaveLength(1);
     expect(t.previewStream.mock.calls).toEqual([[2, true], [3, true], [2, false]]);
   });
 
@@ -652,12 +709,12 @@ describe('the others’ streams', () => {
     expect(client.snapshot()).toMatchObject({ phase: 'connected', watched: new Set() });
     expect(previews.mock.calls).toEqual([[new Set()]]);
     expect(attach.mock.calls).toEqual([[3, null]]);
-    expect(screen.queryAllByLabelText(/^Preview of /)).toHaveLength(0);
+    expect(screen.queryAllByLabelText(othersPreview)).toHaveLength(0);
 
     await act(settle);
     expect(close).toHaveBeenCalledOnce();
     expect(end).not.toHaveBeenCalled();
-    expect(screen.queryAllByLabelText(/^Preview of /)).toHaveLength(0);
+    expect(screen.queryAllByLabelText(othersPreview)).toHaveLength(0);
     expect(previews).toHaveBeenCalledOnce();
     expect(attach).toHaveBeenCalledOnce();
     await act(() => {
@@ -1051,7 +1108,7 @@ describe('what the share’s sound is, and the chooser', () => {
   const chooser = () => screen.queryByRole('group', { name: 'Sound from' });
   const choices = () => within(screen.getByRole('group', { name: 'Sound from' })).getAllByRole('button').map((b) => b.textContent);
 
-  it('says "Sound: <App>" for the application decided (the window’s, the lone one, or the one remembered), with the chooser closed behind Change', () => {
+  it('says "Sound: <App>" for the application the person narrowed the share to (now or before), with the chooser closed behind Change', () => {
     const { sound, calls } = sourceUi({ ...on, sources: 2, selection: 'app', app: 'Firefox', apps: ['Firefox', 'Jellyfin Media Player'] });
     withSound(sharingState(), sound);
     expect(screen.getByText('Sound: Firefox')).toBeTruthy();
@@ -1060,12 +1117,24 @@ describe('what the share’s sound is, and the chooser', () => {
     expect(chooser()).toBeNull();
     const change = screen.getByRole('button', { name: 'Change' });
     expect(change.getAttribute('aria-expanded')).toBe('false');
-    // Change reveals the chooser, whole computer first, and sends nothing.
+    // Change reveals the chooser, all apps first, and sends nothing.
     fireEvent.click(change);
     expect(change.getAttribute('aria-expanded')).toBe('true');
     expect(chooser()?.id).toBe(change.getAttribute('aria-controls'));
-    expect(choices()).toEqual(['Whole computer (except the call)', 'Firefox', 'Jellyfin Media Player']);
+    expect(choices()).toEqual(['All apps (except the call)', 'Firefox', 'Jellyfin Media Player']);
     expect(calls).toEqual([]);
+  });
+
+  it('before the remembered app plays, says it is the app chosen last time, never its key, and keeps Change (#3184)', () => {
+    const { sound, calls } = sourceUi({ ...on, sources: 0, selection: 'app', app: 'mozillafirefox', apps: ['mpv'] });
+    withSound(sharingState(), sound);
+    expect(screen.getByText('Sound: the app you chose last time (not playing yet)')).toBeTruthy();
+    expect(screen.queryByText(/mozillafirefox/)).toBeNull();
+    expect(chooser()).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }));
+    expect(choices()).toEqual(['All apps (except the call)', 'mpv']);
+    fireEvent.click(screen.getByRole('button', { name: 'All apps (except the call)' }));
+    expect(calls).toEqual(['source system']);
   });
 
   it('a choice from Change asks for it once and closes the chooser; the one in force asks nothing', () => {
@@ -1079,7 +1148,7 @@ describe('what the share’s sound is, and the chooser', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Firefox' }));
     expect(chooser()).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Change' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Whole computer (except the call)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'All apps (except the call)' }));
     expect(calls).toEqual(['source app mpv', 'source system']);
   });
 
@@ -1095,12 +1164,12 @@ describe('what the share’s sound is, and the chooser', () => {
     expect(calls).toEqual([]);
   });
 
-  it('Whole computer keeps its place when an app stops playing (#2561)', () => {
+  it('All apps keeps its place when an app stops playing (#2561)', () => {
     const { sound } = sourceUi({ ...on, sources: 0, selection: 'no_match', apps: ['Firefox', 'Jellyfin Media Player', 'mpv'] });
     const { rerender } = withSound(sharingState(), sound);
-    const whole = (): HTMLElement => screen.getByRole('button', { name: 'Whole computer (except the call)' });
+    const whole = (): HTMLElement => screen.getByRole('button', { name: 'All apps (except the call)' });
     const before = whole();
-    expect(choices().indexOf('Whole computer (except the call)')).toBe(0);
+    expect(choices().indexOf('All apps (except the call)')).toBe(0);
     const fewer = sourceUi({ ...on, sources: 0, selection: 'no_match', apps: ['mpv'] }).sound;
     rerender(
       <>
@@ -1109,23 +1178,23 @@ describe('what the share’s sound is, and the chooser', () => {
         <ShareSoundMute sound={fewer} />
       </>,
     );
-    expect(choices()).toEqual(['Whole computer (except the call)', 'mpv']);
+    expect(choices()).toEqual(['All apps (except the call)', 'mpv']);
     expect(whole()).toBe(before);
     expect(whole().previousElementSibling).toBeNull();
   });
 
-  it('with more than one app playing and none decided says no sound is shared, offers each app and the whole computer as buttons, and chooses nothing itself', () => {
+  it('with more than one app playing and none decided says no sound is shared, offers each app and all apps as buttons, and chooses nothing itself', () => {
     const { sound, calls } = sourceUi({ ...on, sources: 0, selection: 'no_match', apps: ['Firefox', 'Jellyfin Media Player'] });
     withSound(sharingState(), sound);
     expect(screen.getByText(/No sound is shared yet\. Choose/)).toBeTruthy();
     expect(screen.getByText('Sharing your screen without sound in #general')).toBeTruthy();
-    expect(choices()).toEqual(['Whole computer (except the call)', 'Firefox', 'Jellyfin Media Player']);
+    expect(choices()).toEqual(['All apps (except the call)', 'Firefox', 'Jellyfin Media Player']);
     expect(screen.queryByRole('button', { name: 'Change' })).toBeNull();
     expect(calls).toEqual([]);
     // Each choice is a button: its click is the person's act main requires.
     for (const b of within(screen.getByRole('group', { name: 'Sound from' })).getAllByRole('button')) expect(b.getAttribute('type')).toBe('button');
     fireEvent.click(screen.getByRole('button', { name: 'Jellyfin Media Player' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Whole computer (except the call)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'All apps (except the call)' }));
     expect(calls).toEqual(['source app Jellyfin Media Player', 'source system']);
   });
 
@@ -1141,23 +1210,30 @@ describe('what the share’s sound is, and the chooser', () => {
     const { sound } = sourceUi({ ...on, sources: 0, selection: 'ambiguous', apps: ['mpv', 'Firefox'] });
     withSound(sharingState(), sound);
     expect(screen.getByText(/more than one app could be this window's/)).toBeTruthy();
-    expect(choices()).toEqual(['Whole computer (except the call)', 'mpv', 'Firefox']);
+    expect(choices()).toEqual(['All apps (except the call)', 'mpv', 'Firefox']);
   });
 
-  it('with nothing playing says "Sound: none yet" and offers only the whole computer', () => {
+  it('with nothing playing says "Sound: none yet" and offers only all apps', () => {
     const { sound } = sourceUi({ ...on, sources: 0, selection: 'no_match', apps: [] });
     withSound(sharingState(), sound);
     expect(screen.getByText(/^Sound: none yet\. An app that starts playing sound may be shared automatically\./)).toBeTruthy();
-    expect(choices()).toEqual(['Whole computer (except the call)']);
+    expect(choices()).toEqual(['All apps (except the call)']);
   });
 
-  it('the whole computer, chosen, says so, with the chooser behind Change', () => {
+  it('all apps, the default, says so, with the chooser behind Change', () => {
     const { sound } = sourceUi({ ...on, sources: 3, selection: 'system', apps: ['Firefox'] });
     withSound(sharingState(), sound);
-    expect(screen.getByText('Sound: whole computer (except the call)')).toBeTruthy();
+    expect(screen.getByText('Sound: all apps except the call')).toBeTruthy();
     expect(chooser()).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Change' }));
-    expect(choices()).toEqual(['Whole computer (except the call)', 'Firefox']);
+    expect(choices()).toEqual(['All apps (except the call)', 'Firefox']);
+  });
+
+  it('all apps with nothing eligible playing says "Sound: none yet" and still names the scope (#3184)', () => {
+    const { sound } = sourceUi({ ...on, sources: 0, selection: 'system', apps: [] });
+    withSound(sharingState(), sound);
+    expect(screen.getByText('Sound: none yet. An app that starts playing sound is shared (all apps except the call).')).toBeTruthy();
+    expect(chooser()).toBeNull();
   });
 
   it('an app name is text, never markup', () => {

@@ -606,16 +606,20 @@ const forOperator = (extra: Record<string, Route> = {}) => {
 
 describe('member links', () => {
   // A member whose right to make links is off (the brake) is told why and is
-  // offered no form; nothing of links is asked of the server.
+  // offered no form; nothing of links is asked of the server but the member's
+  // own link requests (issue #2949, memberlinkrequests.test.tsx).
   it('tells a member whose right is off why, and offers no form', async () => {
-    const calls = serve(as(memberToken, { ...member, may_invite: false }, channelList('general')));
+    const calls = serve({
+      ...as(memberToken, { ...member, may_invite: false }, channelList('general')),
+      'GET /v2/invites/requests': () => json({ requests: [], requests_on: false }),
+    });
     window.localStorage.setItem(key, memberToken);
     render(<App origin={origin} />);
     const panel = await openPanel();
     expect(within(panel).getByText('You may not make invite links. An operator has turned that off for you.')).toBeDefined();
     expect(within(panel).queryByRole('button', { name: 'Make link' })).toBeNull();
     expect(within(panel).queryByRole('combobox')).toBeNull();
-    expect(calls.some((c) => c.path.startsWith('/v2/invites'))).toBe(false);
+    expect(calls.filter((c) => c.path.startsWith('/v2/invites') && c.path !== '/v2/invites/requests')).toEqual([]);
     // The channel row's ⋯ is Leave and the channel's notifications, not Invite
     // (issues #1135, #1095, #1831).
     await screen.findByRole('button', { name: 'general' });
@@ -984,7 +988,7 @@ describe('member links', () => {
   it.each([
     { code: 'invite_not_allowed', status: 403, line: 'You may not make invite links. An operator has turned that off for you.' },
     { code: 'invite_allowance_exceeded', status: 403, line: 'You already have as many open links as you may. Close one, or wait until one expires.' },
-    { code: 'invite_grant_exceeds_inviter', status: 403, line: 'A link can land people only in channels you are in.' },
+    { code: 'invite_grant_exceeds_inviter', status: 403, line: 'Only someone who may manage channels can make a link that adds people to a channel.' },
     { code: 'invites_paused', status: 503, line: 'Invites are paused on this server for now.' },
     { code: 'invite_kind_retired', status: 409, line: 'This server no longer makes that kind of invite.' },
     { code: 'rate_limited', status: 429, line: 'You have made too many links for now. Try again in 15 minutes.' },

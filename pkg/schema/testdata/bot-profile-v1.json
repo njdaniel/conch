@@ -1,0 +1,20 @@
+{
+  "schema": "conch.bot_profile.v1",
+  "principal_id": 12,
+  "enabled": true,
+  "persona": "Helper bot: answers questions about the deploy runbook.",
+  "provider_adapter": "ollama",
+  "provider_endpoint": "http://ollama.internal:11434/",
+  "provider_locality": "self_hosted",
+  "model": "llama3.1:8b",
+  "provider_id": "bp-8c829de72a0156b78ddb8fbbca05ae18",
+  "disclosure_version": 1,
+  "revision": 3,
+  "trigger": "mention_or_reply",
+  "reply_to_agents": false,
+  "context_messages": 20,
+  "context_max_age_seconds": 86400,
+  "memory": "none",
+  "created_at": "2026-12-15T10:00:00.000Z",
+  "updated_at": "2026-12-15T11:30:00.000Z"
+}

@@ -22,9 +22,9 @@ export const DOC = 5;
 
 export const ok = (body?: unknown): Exchange => ({ kind: 'answer', status: body === undefined ? 204 : 200, ok: true, ...(body === undefined ? {} : { body }) });
 export const refusal = (status: number, code?: string): Exchange => ({ kind: 'answer', status, ok: false, ...(code === undefined ? {} : { body: { code, message: 'no' } }) });
-// A consent answer: by default of the application scope, which a share's
-// sound asks for first (issue #2557: the picked window's application).
-export const consent = (started: string = STARTED, over: Record<string, unknown> = {}): Exchange => ok({ scope: 'application', publisher: 'person', started_at: started, ...over });
+// A consent answer: by default of the system_excluding_call scope, which a
+// share's sound asks for first (issue #3184: all apps but the call and Conch).
+export const consent = (started: string = STARTED, over: Record<string, unknown> = {}): Exchange => ok({ scope: 'system_excluding_call', publisher: 'person', started_at: started, ...over });
 
 export function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   let resolve: (value: T) => void = () => undefined;
@@ -196,7 +196,7 @@ export interface Rig {
   readonly companion: Companion;
   readonly sound: ShareSound | null;
   // The profile's choice, and the application it remembers (#2557) with every key kept.
-  readonly prefs: { choice: ShareSoundChoice; saves: ShareSoundChoice[]; failSave: boolean; app: string | null; apps: string[] };
+  readonly prefs: { choice: ShareSoundChoice; saves: ShareSoundChoice[]; failSave: boolean; app: string | null; apps: string[]; forgets: number };
   readonly sends: Send[];
   // What the fake conchd answers next, per route, before its default: the
   // consent answers 200 for the one scope and publisher; every DELETE 204.
@@ -248,7 +248,7 @@ export function rig(opts: RigOptions = {}): Rig {
   const rename: Rig['rename'] = { from: null, list: null };
   const sup = new FakeSupervisor(events);
   sup.version = opts.version ?? 5;
-  const prefs: Rig['prefs'] = { choice: opts.choice ?? 'system_excluding_call', saves: [], failSave: false, app: opts.app ?? null, apps: [] };
+  const prefs: Rig['prefs'] = { choice: opts.choice ?? 'system_excluding_call', saves: [], failSave: false, app: opts.app ?? null, apps: [], forgets: 0 };
   const identity: VoiceIdentity = {
     profileId: 'p1',
     configDir: '/nonexistent/p1',
@@ -340,6 +340,11 @@ export function rig(opts: RigOptions = {}): Rig {
         prefs.apps.push(key);
         return Promise.resolve(true);
       },
+      forgetApp: () => {
+        prefs.app = null;
+        prefs.forgets++;
+        return Promise.resolve(true);
+      },
       applicationName: 'Conch',
       log: (line) => logs.push(line),
       ...(opts.consentRetryMs === undefined ? {} : { consentRetryMs: opts.consentRetryMs }),
@@ -395,10 +400,15 @@ export function expectStopThenWithdraw(r: Rig): void {
   expect(trace(r, 'helper:capture off', 'http:DELETE audio')).toEqual(['helper:capture off', 'http:DELETE audio']);
 }
 
-// Nothing asked for the whole computer that the person did not choose (issue
-// #2557): no command and no consent of a share's sound named everything but
-// the call, in a rig where nobody chose it.
-export function expectNeverWholeComputerUnasked(r: Rig): void {
-  for (const c of r.sup.wire) expect(c['scope']).not.toBe('system_excluding_call');
-  for (const s of r.sends) expect(JSON.stringify(s.body ?? {})).not.toContain('system_excluding_call');
+// Nothing narrowed the share to an application that the person did not choose
+// (issue #3184): no command and no consent of a share's sound named the
+// application scope or an application, in a rig where nobody chose one and the
+// profile remembers none.
+export function expectNeverNarrowedUnasked(r: Rig): void {
+  for (const c of r.sup.wire) {
+    expect(c['scope']).not.toBe('application');
+    expect(c['app']).toBeUndefined();
+    expect(c['window']).toBeUndefined();
+  }
+  for (const s of r.sends) expect(JSON.stringify(s.body ?? {})).not.toContain('application');
 }

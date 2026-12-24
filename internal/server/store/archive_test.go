@@ -344,7 +344,7 @@ func TestArchivedGuards(t *testing.T) {
 			return err
 		}, nil},
 		{"add a member (if absent)", func() error {
-			_, _, err := s.AddChannelMemberIfAbsent(ctx, "system", f.ch.ID, 0, MemberTarget{ID: f.carol.ID}, nil)
+			_, _, err := s.AddChannelMemberIfAbsent(ctx, "system", f.ch.ID, 0, MemberTarget{ID: f.carol.ID}, nil, false)
 			return err
 		}, nil},
 	}
@@ -638,7 +638,7 @@ func TestArchivedChannelManagerCannotAddMembers(t *testing.T) {
 	if _, err := s.PutChannelMember(ctx, principalActor(mgr.ID), ch.ID, carol.ID, mgr.ID, nil); !errors.Is(err, ErrChannelArchived) {
 		t.Fatalf("a manager adding to an archived channel = %v, want ErrChannelArchived", err)
 	}
-	if _, _, err := s.AddChannelMemberIfAbsent(ctx, principalActor(mgr.ID), ch.ID, mgr.ID, MemberTarget{ID: carol.ID}, nil); !errors.Is(err, ErrChannelArchived) {
+	if _, _, err := s.AddChannelMemberIfAbsent(ctx, principalActor(mgr.ID), ch.ID, mgr.ID, MemberTarget{ID: carol.ID}, nil, false); !errors.Is(err, ErrChannelArchived) {
 		t.Fatalf("a manager adding by name or id to an archived channel = %v, want ErrChannelArchived", err)
 	}
 	if after := rowCounts(t, s); after != before {

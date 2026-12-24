@@ -1,0 +1,5 @@
+# TEST KEY, PUBLIC ON PURPOSE. The 32-byte Ed25519 seed that signed
+# update-feed-v1.json.sigs (issue #2972). It is SHA-256 of the string
+# "conch-update-feed TEST KEY: never trusted; internal/updatekeys refuses it".
+# Never trust it: internal/updatekeys refuses its public key in keys.json.
+39a08d702b01640f9ec59fffe46316025f612ad9ed7dbf9b13b422d015f6659a

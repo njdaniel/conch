@@ -536,6 +536,7 @@ var reauthDecisions = map[string]reauthDecision{
 	"PUT /v1/channels/{channel}/members/{principal_id}":               {reauthOperators, "grants access, and can_decide (approval-path); a manager's add is a member's write (issue #790)"},
 	"POST /v1/channels/{channel}/members":                             {reauthOperators, "grants access, as the PUT by id; a manager's add is a member's write (issue #790)"},
 	"PUT /v1/principals/{id}/role":                                    {reauthAlways, "makes or unmakes an operator or an owner (issue #790)"},
+	"PUT /v1/principals/{id}/sponsor":                                 {reauthAlways, "moves who answers for an agent, and so whom its pause follows (issue #3148)"},
 	"DELETE /v1/channels/{channel}/members/{principal_id}":            {reauthNone, "narrows access; the person stays"},
 	"POST /v1/channels/{channel}/nets":                                {reauthNone, "a net, as a channel"},
 	"DELETE /v1/channels/{channel}/nets/{net}":                        {reauthNone, "archives a net"},
@@ -543,11 +544,16 @@ var reauthDecisions = map[string]reauthDecision{
 	"DELETE /v1/channels/{channel}/nets/{net}/members/{principal_id}": {reauthNone, "narrows access; the person stays"},
 	"PUT /v1/principals/{id}/manifest":                                {reauthAlways, "grants an agent its rights (manifests)"},
 	"GET /v1/principals/{id}/manifest":                                {reauthNone, "a manifest read"},
+	"PUT /v1/principals/{id}/bot-profile":                             {reauthAlways, "makes an agent a server bot, or disables one: decides where members' text goes (issue #2925)"},
+	"GET /v1/principals/{id}/bot-profile":                             {reauthNone, "a profile read"},
+	"GET /v1/bots/{id}":                                               {reauthNone, "the public disclosure"},
+	"GET /v1/bots/me":                                                 {reauthNone, "a bot's own profile"},
 	"PUT /v1/principals/{id}/name":                                    {reauthNone, "a rename grants and ends nothing"},
 	"PUT /v1/principals/{id}/avatar":                                  {reauthNone, "a person's own picture grants and ends nothing"},
 	"DELETE /v1/principals/{id}/avatar":                               {reauthNone, "reduce-only: removing a picture ends nobody (moderation §3.1)"},
 	"PUT /v1/channels/{id}/name":                                      {reauthNone, "a rename grants and ends nothing"},
 	"PUT /v1/channels/{id}/topic":                                     {reauthNone, "a topic grants and ends nothing"},
+	"PUT /v1/channels/{channel}/bot-policy":                           {reauthNone, "a channel's bot policy grants and ends no access: it says which bots a channel answers to, as a setting its managers keep"},
 	"POST /v1/principals/{id}/credentials":                            {reauthAlways, "creates a credential"},
 	"GET /v1/principals/{id}/credentials":                             {reauthNone, "a list"},
 	"POST /v1/credentials/{credential_id}/rotate":                     {reauthAlways, "creates a credential"},
@@ -560,7 +566,8 @@ var reauthDecisions = map[string]reauthDecision{
 	"GET /v1/principals":                                              {reauthNone, "a list"},
 	"POST /v1/principals/{id}/credentials/revoke-all":                 {reauthOnOthers, "bulk revoke of someone else; signing oneself out is not"},
 	"POST /v1/principals/{id}/issued/revoke-all":                      {reauthAlways, "bulk revoke of what someone issued to others, always other people's (issue #1024)"},
-	"GET /v1/audit":                                                   {reauthNonOwners, "audit export: names every member and private channel; an owner read it without a proof before ADR-014 and still does (#1015)"},
+	"GET /v1/audit":                                                   {reauthNonOwners, "audit export: names every member and private channel; an owner read it without a proof before ADR-014 and still does on an ordinary session (#1015), not on a kept sign-in (ADR-012 step-up amendment, item 2)"},
+	"GET /v1/audit/permissions":                                       {reauthNonOwners, "the permission audit view (issue #3253): the export's rows, so the export's rule"},
 	"GET /v1/permissions":                                             {reauthNone, "a read of the permissions document"},
 	"GET /v1/admin/actions":                                           {reauthNone, "the admin catalog as it applies to the caller (issue #1330)"},
 	"POST /v1/admin/actions":                                          {reauthNone, "the admin door: the dispatched route carries its own rule"},
@@ -582,6 +589,9 @@ var reauthDecisions = map[string]reauthDecision{
 	"DELETE /v1/sign-in-links/{id}":                                   {reauthNone, "closes a link, as an invite close"},
 	"GET /v1/join/settings":                                           {reauthNone, "a settings read"},
 	"PUT /v1/join/settings":                                           {reauthAlways, "opens or closes joining to guests"},
+	"GET /v1/agents/settings":                                         {reauthNone, "a settings read"},
+	"PUT /v1/agents/settings":                                         {reauthAlways, "names the channel that decides what agents may gain (issue #3151)"},
+	"POST /v1/agents/scope-requests/{id}/apply":                       {reauthOperators, "applies an approved widening (issue #3151): grants an agent access, as an operator's claim makes a link"},
 	"GET /v1/dms/settings":                                            {reauthNone, "reads the server-wide DM switch"},
 	"PUT /v1/dms/settings":                                            {reauthAlways, "opens or closes direct messages server-wide"},
 	"PUT /v1/translation/settings":                                    {reauthAlways, "turns chat translation on or off server-wide (issue #2836)"},
@@ -598,7 +608,9 @@ var reauthDecisions = map[string]reauthDecision{
 	// Every write anyone authenticated may make: in the class only where an
 	// operator's use creates a principal or a link (rule: reauthOperators).
 	"POST /v1/invites":                     {reauthNone, "retired for everyone: answers 409 invite_kind_retired and makes nothing (issue #1134)"},
-	"POST /v2/invites":                     {reauthOperatorsUnlessLimited, "an operator's member link makes principals, with no allowance, and may never expire; a limited one (30 days, 10 uses, no landing channels, within the member allowance) is bounded like a member's and needs no proof, decided by the handler on the body (issue #2830)"},
+	"POST /v2/invites/requests":            {reauthNone, "asks for a member link: makes an approval, no principal, credential or link (issue #2949)"},
+	"POST /v2/invites/requests/{id}/claim": {reauthOperators, "mints the link of an approved request (issue #2949): an operator's claim makes a link"},
+	"POST /v2/invites":                     {reauthOperatorsUnlessLimited, "an operator's member link makes principals, with no allowance, and may never expire; a limited one (30 days, 10 uses, no landing channels, within the member allowance) is bounded like a member's and needs no proof from an ordinary session, decided by the handler on the body (issue #2830); from a kept sign-in every operator member link needs one (ADR-012 step-up amendment, item 1)"},
 	"DELETE /v1/invites/{id}":              {reauthNone, "closes an invite"},
 	"POST /v1/ws-tickets":                  {reauthNone, "a one-use socket ticket for the caller's own credential, no principal or link"},
 	"POST /v0/channels/{channel}/messages": {reauthNone, "a message"},
@@ -658,8 +670,9 @@ var reauthDecisions = map[string]reauthDecision{
 	"PUT /v1/password/mine":                                                                {reauthNone, "proves itself: the current password, and a code for an operator"},
 	"POST /v1/password/recovery/codes":                                                     {reauthNone, "the store requires recent auth on the account holder’s own session inside the set replacement transaction"},
 	"POST /v1/reauth":                                                                      {reauthNone, "is the proof"},
-	"POST /v1/totp/enroll":                                                                 {reauthNone, "setup scope only"},
-	"POST /v1/totp/confirm":                                                                {reauthNone, "setup scope only"},
+	"POST /v1/totp/enroll":                                                                 {reauthNone, "setup scope, or a full session off required whose confirmation carries the password (issue #3093)"},
+	"POST /v1/totp/confirm":                                                                {reauthNone, "setup scope, or a full session off required whose confirmation carries the password (issue #3093)"},
+	"POST /v1/totp/remove":                                                                 {reauthNone, "proves itself: the password and a current code in the request (issue #3093)"},
 	"POST /v1/reports":                                                                     {reauthNone, "a problem report"},
 	"POST /v1/channels":                                                                    {reauthNone, "a member makes a channel: no grant beyond the creator's own membership of it"},
 	"POST /v1/channels/{channel}/join":                                                     {reauthNone, "a member joins a public channel themselves, with can_decide = 0: no grant"},
@@ -682,7 +695,7 @@ var reauthDecisions = map[string]reauthDecision{
 	"DELETE /v1/dms/{conversation}/messages/{message}":                                     {reauthNone, "a person removes their own direct message, with no grant"},
 	"POST /v1/dms/{conversation}/files":                                                    {reauthNone, "a person uploads a file to their own conversation (issue #2023), with no grant"},
 	"POST /v1/approvals":                                                                   {reauthNone, "an approval request (approval-path, unchanged)"},
-	"POST /v1/approvals/{id}/decisions":                                                    {reauthNone, "a decision; the store checks proof for a kept sign-in deciding a gated action"},
+	"POST /v1/approvals/{id}/decisions":                                                    {reauthNone, "a decision; the store checks proof for a kept sign-in deciding any approval (issue #2855)"},
 }
 
 func TestRecentAuthClass(t *testing.T) {
@@ -830,7 +843,9 @@ func (f *operatorFixture) inviteNow(t *testing.T, token string) *httptest.Respon
 // A full sign-in with password and code is the recent proof for its first
 // ten minutes (design §5.3, issue #1033, audit 3 F8): whoami shows it, the
 // class admits the session within the window and asks again after it, and
-// an older session of the same operator gets nothing from it.
+// an older session of the same operator gets nothing from it. Like any
+// proof it slides while it is used (ADR-012 step-up amendment, item 3):
+// each admitted request moves its end to ten minutes after it.
 func TestSignInIsTheRecentProof(t *testing.T) {
 	f := newOperatorFixture(t)
 	secret := f.enrolOperator(t, f.root.ID)
@@ -856,7 +871,10 @@ func TestSignInIsTheRecentProof(t *testing.T) {
 		{"the older session, a minute on", time.Minute, older, http.StatusForbidden},
 		{"the new session, a minute on", time.Minute, session, http.StatusCreated},
 		{"the new session, nine minutes on", 9 * time.Minute, session, http.StatusCreated},
-		{"the new session, ten minutes and a second on", lifetime + time.Second, session, http.StatusForbidden},
+		// Used at nine minutes, it stands to nineteen.
+		{"the new session, ten minutes and a second on", lifetime + time.Second, session, http.StatusCreated},
+		// Used at ten minutes and a second, it stood to twenty and a second.
+		{"the new session, twenty minutes and a second on, unused for ten", 2*lifetime + time.Second, session, http.StatusForbidden},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1338,11 +1356,14 @@ func TestSoleOperatorWithBothFactorsCanSignOut(t *testing.T) {
 	}
 }
 
-// A role change drops the principal's recent-auth proofs (issue #1054): a
-// member's password-only proof must not satisfy an operator route, which
-// needs password and code, and a demoted operator's proof ends with the
-// role. Sessions are not ended: they carry no role, and the route's own
-// check asks for the fresh proof.
+// A role change drops the principal's recent-auth proofs (issue #1054), and
+// a promotion revokes the member's renewable sign-in, which was minted with
+// the password alone (issue #3025): the old token is refused on an operator
+// route, and on every other route, under every CONCHD_OPERATOR_TOTP setting.
+// The promoting owner's credential is untouched. The promoted operator then
+// signs in as an operator (password and code under required, the password
+// alone under optional, never a renewable credential), and a demotion
+// clears that session's proof but leaves the session standing.
 func TestRoleChangeClearsRecentAuthProof(t *testing.T) {
 	setRole := func(t *testing.T, f *operatorFixture, role string) {
 		t.Helper()
@@ -1351,49 +1372,119 @@ func TestRoleChangeClearsRecentAuthProof(t *testing.T) {
 			t.Fatalf("set role %s = %d %s", role, rec.Code, rec.Body)
 		}
 	}
-	login := func(t *testing.T, f *operatorFixture) string {
+	passwordOnlyLogin := func(t *testing.T, f *operatorFixture) string {
 		t.Helper()
 		rec := f.login(t, "alice", alicePassword, "")
 		if rec.Code != http.StatusOK {
 			t.Fatalf("login alice = %d %s", rec.Code, rec.Body)
 		}
-		return decodeBody[schema.LoginResponseV1](t, rec).Token
-	}
-	t.Run("promotion then fresh operator proof then demotion", func(t *testing.T) {
-		f := newOperatorFixture(t)
-		session := login(t, f)
+		resp := decodeBody[schema.LoginResponseV1](t, rec)
+		if resp.Next != schema.LoginNextSignedIn || resp.Token == "" {
+			t.Fatalf("login alice answered %+v, want a session", resp)
+		}
+		// The fresh session's own proof, the password alone on this server.
 		f.nextStep()
-		if rec := f.reauthOp(t, session, alicePassword, ""); rec.Code != http.StatusOK {
-			t.Fatalf("member reauth = %d %s", rec.Code, rec.Body)
-		}
-		if f.whoamiAuth(t, session).RecentAuthUntil == nil {
-			t.Fatal("the member's re-authentication made no proof")
-		}
-		setRole(t, f, "operator")
-		if got := f.whoamiAuth(t, session).RecentAuthUntil; got != nil {
-			t.Errorf("the promoted operator still holds a proof to %v", got)
-		}
-		assertErrorBody(t, f.inviteNow(t, session), http.StatusForbidden, schema.ErrorCodeReauthRequired)
-
-		// A fresh operator re-authentication, password and code, works.
-		secret := f.enrolOperator(t, f.alice.ID)
-		if got := f.status(t, session); got != http.StatusOK {
-			t.Fatalf("the member's session = %d after promotion and enrolment, want 200 (sessions stand)", got)
-		}
-		assertErrorBody(t, f.inviteNow(t, session), http.StatusForbidden, schema.ErrorCodeReauthRequired)
-		if rec := f.reauthOp(t, session, alicePassword, f.code(secret)); rec.Code != http.StatusOK {
+		if rec := f.reauthOp(t, resp.Token, alicePassword, ""); rec.Code != http.StatusOK {
 			t.Fatalf("operator reauth = %d %s", rec.Code, rec.Body)
 		}
-		if rec := f.inviteNow(t, session); rec.Code >= 300 {
-			t.Errorf("operator route after a fresh re-authentication = %d %s", rec.Code, rec.Body)
-		}
+		return resp.Token
+	}
+	tests := []struct {
+		name     string
+		settings serverSettings
+		// operatorLogin signs the promoted alice in as an operator and
+		// returns the session's token.
+		operatorLogin func(t *testing.T, f *operatorFixture) string
+	}{
+		{
+			name:     "required",
+			settings: normalRequired,
+			operatorLogin: func(t *testing.T, f *operatorFixture) string {
+				t.Helper()
+				secret := f.enrolOperator(t, f.alice.ID)
+				rec := f.login(t, "alice", alicePassword, "")
+				if rec.Code != http.StatusOK {
+					t.Fatalf("login alice = %d %s", rec.Code, rec.Body)
+				}
+				ch := decodeBody[schema.LoginResponseV1](t, rec)
+				if ch.Next != schema.LoginNextTOTP {
+					t.Fatalf("login alice answered %+v, want a challenge", ch)
+				}
+				rec = f.completeLogin(t, ch.Challenge, f.code(secret), "")
+				if rec.Code != http.StatusOK {
+					t.Fatalf("login/totp alice = %d %s", rec.Code, rec.Body)
+				}
+				f.nextStep()
+				return decodeBody[schema.LoginResponseV1](t, rec).Token
+			},
+		},
+		{name: "optional", settings: normalOptional, operatorLogin: passwordOnlyLogin},
+		{name: "temporary", settings: temporary, operatorLogin: passwordOnlyLogin},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newModeFixture(t, tt.settings)
+			rec := f.login(t, "alice", alicePassword, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("login alice = %d %s", rec.Code, rec.Body)
+			}
+			member := decodeBody[schema.LoginResponseV1](t, rec)
+			if member.Credential == nil {
+				t.Fatalf("the member's sign-in carries no credential: %+v", member)
+			}
+			session := member.Token
+			f.nextStep()
+			if rec := f.reauthOp(t, session, alicePassword, ""); rec.Code != http.StatusOK {
+				t.Fatalf("member reauth = %d %s", rec.Code, rec.Body)
+			}
+			if f.whoamiAuth(t, session).RecentAuthUntil == nil {
+				t.Fatal("the member's re-authentication made no proof")
+			}
 
-		// Demotion clears that proof too.
-		setRole(t, f, "member")
-		if got := f.whoamiAuth(t, session).RecentAuthUntil; got != nil {
-			t.Errorf("the demoted member still holds a proof to %v", got)
-		}
-	})
+			setRole(t, f, "operator")
+			// The renewable member sign-in is gone: refused on an operator
+			// route and everywhere else.
+			if got := f.status(t, session); got != http.StatusUnauthorized {
+				t.Errorf("the member's sign-in = %d after promotion, want 401", got)
+			}
+			assertErrorBody(t, f.inviteNow(t, session), http.StatusUnauthorized, "unauthenticated")
+			// The promoting owner's credential stands.
+			if got := f.status(t, f.rootTok); got != http.StatusOK {
+				t.Errorf("the promoting owner's credential = %d, want 200", got)
+			}
+			var found int
+			for _, e := range auditRows(t, f.authFixture, "credential_revoked") {
+				if strings.Contains(e.Detail, fmt.Sprintf("credential=%d ", member.Credential.ID)) &&
+					strings.HasSuffix(e.Detail, "reason=promoted_single_factor_sign_in") {
+					found++
+				}
+			}
+			if found != 1 {
+				t.Errorf("credential_revoked rows for the member's sign-in with the promotion reason = %d, want 1", found)
+			}
+
+			// Signed in again as an operator: a fresh proof opens the
+			// operator route. Where the host requires the authenticator the
+			// sign-in is not renewable; elsewhere it is a member's (issue
+			// #3093).
+			opSession := tt.operatorLogin(t, f)
+			if rec := f.inviteNow(t, opSession); rec.Code >= 300 {
+				t.Errorf("operator route from the operator's own sign-in = %d %s", rec.Code, rec.Body)
+			}
+			wantRenews := tt.settings.allowed(t)
+			for _, c := range f.listMine(t, opSession) {
+				if c.Current && c.Renews != wantRenews {
+					t.Errorf("the operator's sign-in renews = %t, want %t: %+v", c.Renews, wantRenews, c)
+				}
+			}
+
+			// Demotion clears that proof; the ordinary session stands.
+			setRole(t, f, "member")
+			if got := f.whoamiAuth(t, opSession).RecentAuthUntil; got != nil {
+				t.Errorf("the demoted member still holds a proof to %v", got)
+			}
+		})
+	}
 }
 
 // A setup credential whose principal is no longer an operator is refused

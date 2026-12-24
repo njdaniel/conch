@@ -1,0 +1,31 @@
+{
+  "username": "Alertmanager",
+  "icon_url": "https://alerts.example.test/icon.png",
+  "channel": "#alerts",
+  "attachments": [
+    {
+      "color": "danger",
+      "fallback": "[FIRING:1] DiskFull",
+      "pretext": "Firing in <https://alerts.example.test|prod-eu>",
+      "title": "[FIRING:1] DiskFull",
+      "title_link": "https://alerts.example.test/#/alerts?receiver=slack",
+      "text": "Disk on db-1 is 93% full",
+      "fields": [
+        {
+          "title": "instance",
+          "value": "db-1",
+          "short": true
+        }
+      ],
+      "footer": "alertmanager",
+      "ts": 1765960200,
+      "mrkdwn_in": [
+        "text"
+      ]
+    },
+    {
+      "color": "good",
+      "fallback": "[RESOLVED] HighLoad"
+    }
+  ]
+}

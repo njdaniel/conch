@@ -1,0 +1,44 @@
+{
+  "id": 9,
+  "kind": "agent",
+  "name": "helper",
+  "role": "member",
+  "owner": false,
+  "permissions": [],
+  "permissions_revision": 3,
+  "may_invite": false,
+  "voice_allowed": false,
+  "agent": {
+    "manifest": true,
+    "capabilities": [
+      "messages.read",
+      "messages.post",
+      "directory.read"
+    ],
+    "channel_grants": [
+      {
+        "channel_id": 4,
+        "permissions": [
+          "read",
+          "post"
+        ]
+      }
+    ],
+    "hidden_channel_grants": 1,
+    "permissions": [],
+    "brakes": {
+      "voice_allowed": false
+    },
+    "sponsor": {
+      "principal_id": 5,
+      "name": "alice"
+    },
+    "suspended": [
+      {
+        "channel_id": 4,
+        "channel_permission": "post",
+        "reason": "sponsor_not_member"
+      }
+    ]
+  }
+}

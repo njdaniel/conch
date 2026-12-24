@@ -1,0 +1,68 @@
+{
+  "dry_run": true,
+  "principal_id": 5,
+  "may_invite": false,
+  "changed": true,
+  "consequences": {
+    "member_links_suspended": {
+      "links": 2,
+      "makers": {
+        "count": 1,
+        "named": [],
+        "others": 1
+      }
+    },
+    "sign_in_links_suspended": {
+      "links": 0,
+      "makers": {
+        "count": 0,
+        "named": [],
+        "others": 0
+      }
+    },
+    "lose_voice": {
+      "count": 0,
+      "named": [],
+      "others": 0
+    },
+    "lose_share": {
+      "count": 0,
+      "named": [],
+      "others": 0
+    },
+    "lose_camera": {
+      "count": 0,
+      "named": [],
+      "others": 0
+    },
+    "voice_sessions_ended": {
+      "count": 0,
+      "named": [],
+      "others": 0
+    },
+    "shares_ended": {
+      "count": 0,
+      "named": [],
+      "others": 0
+    },
+    "cameras_ended": {
+      "count": 0,
+      "named": [],
+      "others": 0
+    },
+    "directory_narrowed": {
+      "count": 0,
+      "named": [],
+      "others": 0
+    },
+    "agent_grants_suspended": {
+      "grants": 0,
+      "agents": {
+        "count": 0,
+        "named": [],
+        "others": 0
+      }
+    },
+    "limits": []
+  }
+}

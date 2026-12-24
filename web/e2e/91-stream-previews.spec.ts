@@ -9,7 +9,7 @@ import { expect, test } from './fixtures';
 import { enter, joinVoice, leave, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from './voice-world';
 
-const voice = (page: Page) => page.getByRole('region', { name: 'Voice' });
+const voice = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
 const tile = (page: Page, name: string): Locator => page.locator('.call-share').filter({ hasText: `${name} · LIVE` });
 
 // The per-preview budget (§7.6): the preview layer's 100 kbps cap, with room

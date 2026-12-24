@@ -62,6 +62,21 @@ type TSConstant struct {
 // scripts/schema-ts-check.sh noticing.
 var TSConstants = []TSConstant{
 	{Name: "MAX_RECOVERY_INSTRUCTIONS_BYTES", Value: MaxRecoveryInstructionsBytes},
+	// The permission audit view (issue #3253): its page bounds, the window
+	// its activity counts cover, and the agents category's help.
+	{Name: "DEFAULT_PERMISSION_AUDIT_LIMIT", Value: DefaultPermissionAuditLimit},
+	{Name: "MAX_PERMISSION_AUDIT_LIMIT", Value: MaxPermissionAuditLimit},
+	{Name: "PERMISSION_AUDIT_ACTIVITY_WINDOW_SECONDS", Value: PermissionAuditActivityWindowSeconds},
+	{Name: "PERMISSION_AUDIT_AGENTS_HELP", Value: PermissionAuditAgentsHelp},
+	// Kept operator sign-ins (ADR-012 and its phone amendment): the
+	// declarations a client sends with keep, and the bounds each gets, so a
+	// form can say how long the sign-in lasts.
+	{Name: "SIGN_IN_CLIENT_DESKTOP", Value: SignInClientDesktop},
+	{Name: "SIGN_IN_CLIENT_ANDROID", Value: SignInClientAndroid},
+	{Name: "KEPT_OPERATOR_SIGN_IN_HARD_SECONDS", Value: KeptOperatorSignInHardSeconds},
+	{Name: "KEPT_OPERATOR_SIGN_IN_IDLE_SECONDS", Value: KeptOperatorSignInIdleSeconds},
+	{Name: "KEPT_ANDROID_SIGN_IN_HARD_SECONDS", Value: KeptAndroidSignInHardSeconds},
+	{Name: "KEPT_ANDROID_SIGN_IN_IDLE_SECONDS", Value: KeptAndroidSignInIdleSeconds},
 	{Name: "EMOJI_VERSION", Value: EmojiVersion},
 	{Name: "MAX_REACTION_KEY_BYTES", Value: MaxReactionKeyBytes},
 	{Name: "MAX_REACTION_KEY_CODE_POINTS", Value: MaxReactionKeyCodePoints},
@@ -186,6 +201,33 @@ var TSConstants = []TSConstant{
 	{Name: "TRANSLATION_REQUEST_ID_PATTERN", Value: TranslationRequestIDPattern},
 	{Name: "MAX_TRANSLATION_NEVER_TRANSLATE", Value: MaxTranslationNeverTranslate},
 	{Name: "LANGUAGE_TAG_PATTERN", Value: LanguageTagPattern},
+
+	// Server chatbots (issue #2924, docs/design/server-chatbots.md §2.1,
+	// §2.5): the profile form's bounds and defaults, and the channel
+	// policy's opt-in bound.
+	{Name: "MAX_BOT_PERSONA_LENGTH", Value: MaxBotPersonaLength},
+	{Name: "MAX_BOT_RETENTION_LENGTH", Value: MaxBotRetentionLength},
+	{Name: "MAX_BOT_MODEL_LENGTH", Value: MaxBotModelLength},
+	{Name: "MAX_BOT_CONTEXT_MESSAGES", Value: MaxBotContextMessages},
+	{Name: "DEFAULT_BOT_CONTEXT_MESSAGES", Value: DefaultBotContextMessages},
+	{Name: "DEFAULT_BOT_CONTEXT_MAX_AGE_SECONDS", Value: DefaultBotContextMaxAgeSeconds},
+	{Name: "MAX_BOT_CONTEXT_MAX_AGE_SECONDS", Value: MaxBotContextMaxAgeSeconds},
+	{Name: "MAX_CHANNEL_BOT_OPT_INS", Value: MaxChannelBotOptIns},
+
+	// Signed desktop updates (ADR-022, issue #2972, design §3.2 and §3.4):
+	// the caps the desktop verifier (#2902) refuses at before it verifies or
+	// parses anything, and the signing domain. desktop/ imports them; the
+	// browser bundle does not.
+	{Name: "UPDATE_FEED_VERSION", Value: UpdateFeedVersion},
+	{Name: "UPDATE_FEED_MAX_BYTES", Value: UpdateFeedMaxBytes},
+	{Name: "UPDATE_FEED_MAX_RELEASES", Value: UpdateFeedMaxReleases},
+	{Name: "UPDATE_FEED_MAX_SERVERS", Value: UpdateFeedMaxServers},
+	{Name: "UPDATE_ASSET_MAX_BYTES", Value: UpdateAssetMaxBytes},
+	{Name: "UPDATE_FEED_SIGNING_DOMAIN", Value: UpdateFeedSigningDomain},
+	{Name: "UPDATE_FEED_SIGNATURES_VERSION", Value: UpdateFeedSignaturesVersion},
+	{Name: "UPDATE_FEED_SIGNATURES_MAX_BYTES", Value: UpdateFeedSignaturesMaxBytes},
+	{Name: "UPDATE_FEED_MAX_SIGNATURES", Value: UpdateFeedMaxSignatures},
+	{Name: "UPDATE_KEY_ID_BYTES", Value: UpdateKeyIDBytes},
 }
 
 // TSTypes is every struct the web client reads or sends, and the refusal
@@ -519,6 +561,8 @@ var TSTypes = []TSType{
 	{Value: AuthStateV1{}, Family: "auth-state-v1"},
 	{Value: TOTPEnrollmentV1{}, Family: "totp-enrollment-v1"},
 	{Value: ConfirmTOTPRequestV1{}, Family: "confirm-totp-request-v1"},
+	{Value: RemoveTOTPRequestV1{}, Family: "remove-totp-request-v1"},
+	{Value: RemoveTOTPResponseV1{}, Family: "remove-totp-response-v1"},
 	{Value: RedeemSetupTokenRequestV1{}, Family: "redeem-setup-token-request-v1"},
 	{Value: RedeemSetupTokenResponseV1{}, Family: "redeem-setup-token-response-v1"},
 	{Value: CreateDeviceLinkRequestV1{}, Family: "create-device-link-request-v1"},
@@ -536,6 +580,40 @@ var TSTypes = []TSType{
 	{Value: RecoveryCodeStatusV1{}, Family: "recovery-code-status-v1"},
 	{Value: RedeemRecoveryCodeRequestV1{}, Family: "redeem-recovery-code-request-v1"},
 	{Value: ListRecoveryRequestsResponseV1{}, Family: "list-recovery-requests-response-v1"},
+
+	// Passkeys (ADR-025 decision 9, docs/design/passkeys.md §9, issue
+	// #3083): Your passkeys, the WebAuthn options and credentials in their
+	// JSON forms, beginning and finishing a ceremony, the second-factor
+	// and recovery-reset steps, the desktop hand-off, and what a password
+	// change or sign-out everywhere removed.
+	{Value: PasskeyV1{}, Family: "passkey-v1"},
+	{Value: ListPasskeysResponseV1{}, Family: "list-passkeys-response-v1"},
+	{Value: RenamePasskeyRequestV1{}, Family: "rename-passkey-request-v1"},
+	{Value: PasskeyRelyingPartyV1{}},
+	{Value: PasskeyUserV1{}},
+	{Value: PasskeyCredentialParameterV1{}},
+	{Value: PasskeyCredentialDescriptorV1{}},
+	{Value: PasskeyAuthenticatorSelectionV1{}},
+	{Value: PasskeyCreationOptionsV1{}, Family: "passkey-creation-options-v1"},
+	{Value: PasskeyRequestOptionsV1{}, Family: "passkey-request-options-v1"},
+	{Value: PasskeyAttestationResponseV1{}},
+	{Value: PasskeyRegistrationV1{}, Family: "passkey-registration-v1"},
+	{Value: PasskeyAssertionResponseV1{}},
+	{Value: PasskeyAssertionV1{}, Family: "passkey-assertion-v1"},
+	{Value: BeginPasskeyResponseV1{}, Family: "begin-passkey-response-v1"},
+	{Value: FinishPasskeyRegistrationRequestV1{}, Family: "finish-passkey-registration-request-v1"},
+	{Value: PasskeyLoginRequestV1{}, Family: "passkey-login-request-v1"},
+	{Value: PasskeySecondFactorRequestV1{}, Family: "passkey-second-factor-request-v1"},
+	{Value: FinishRecoveryCodeResetRequestV1{}, Family: "finish-recovery-code-reset-request-v1"},
+	{Value: PasskeyHandoffRequestV1{}, Family: "passkey-handoff-request-v1"},
+	{Value: PasskeyHandoffV1{}, Family: "passkey-handoff-v1"},
+	{Value: RedeemPasskeyHandoffRequestV1{}, Family: "redeem-passkey-handoff-request-v1"},
+	{Value: BeginPasskeyHandoffCeremonyRequestV1{}, Family: "begin-passkey-handoff-ceremony-request-v1"},
+	{Value: BeginPasskeyHandoffCeremonyResponseV1{}, Family: "begin-passkey-handoff-ceremony-response-v1"},
+	{Value: FinishPasskeyHandoffCeremonyRequestV1{}, Family: "finish-passkey-handoff-ceremony-request-v1"},
+	{Value: FinishPasskeyHandoffCeremonyResponseV1{}, Family: "finish-passkey-handoff-ceremony-response-v1"},
+	{Value: PasskeysRemovedV1{}, Family: "passkeys-removed-v1"},
+	{Value: RevokeAllCredentialsRequestV1{}, Family: "revoke-all-credentials-request-v1"},
 
 	// The server's health, which carries its version (the sign-in page shows
 	// it). Not a versioned payload, so it has no fixture family.
@@ -574,6 +652,13 @@ var TSTypes = []TSType{
 	{Value: PermissionRowV1{}},
 	{Value: PermissionPresetV1{}},
 	{Value: IssuedByOperatorV1{}},
+	// The limits block (Permissions V2 B6, issue #3156): one limit of the
+	// document, and one set or clear of a PUT.
+	{Value: PermissionLimitV1{}},
+	{Value: PermissionLimitChangeV1{}},
+	// Member profiles (Permissions V2 B6, issue #3159): one profile as the
+	// server defines it, in the answer and in a PUT's profile_values.
+	{Value: MemberProfileV1{}},
 	{Value: PermissionsResponseV1{}, Family: "permissions-response-v1"},
 	{Value: PermissionChangeV1{}},
 	{Value: PutPermissionsRequestV1{}, Family: "put-permissions-request-v1"},
@@ -582,11 +667,38 @@ var TSTypes = []TSType{
 	// the answer is PermissionsResponseV1, whose setup_choice says whether
 	// to ask.
 	{Value: PermissionsSetupRequestV1{}, Family: "permissions-setup-request-v1"},
+	// Who can, and why (Permissions V2 B7a-2, issue #3251): whether a
+	// person or an agent may do one action now, and the chain behind it.
+	{Value: PermissionWhyLinkV1{}},
+	{Value: PermissionWhyResponseV1{}, Family: "permission-why-response-v1"},
+	// The permission audit view (Permissions V2 B7a-4, issue #3253): one
+	// page of the audit trail narrowed to a category, newest first, with the
+	// activity counts; its rows are the export's own.
+	{Value: AuditEventV1{}, Family: "audit-event-v1", Schema: AuditEventSchemaV1},
+	{Value: PermissionAuditActivityV1{}},
+	{Value: PermissionAuditPageV1{}, Family: "permission-audit-page-v1"},
+	// Dry runs of permission writes (Permissions V2 B7a, issue #3250): the
+	// consequences, the dry run of PUT /v1/permissions and of the two brake
+	// routes.
+	{Value: PermissionPersonV1{}},
+	{Value: PermissionPeopleV1{}},
+	{Value: PermissionLinksConsequenceV1{}},
+	{Value: PermissionGrantsConsequenceV1{}},
+	{Value: PermissionProfileChangeV1{}},
+	{Value: PermissionLimitConsequenceV1{}},
+	{Value: PermissionConsequencesV1{}},
+	{Value: PermissionsDryRunResponseV1{}, Family: "permissions-dry-run-response-v1"},
+	{Value: PrincipalBrakeDryRunResponseV1{}, Family: "principal-brake-dry-run-response-v1"},
 
 	// Preview as member (issue #1007, docs/design/permission-preview.md
 	// §6.1): the entry read's answer, the previewed member's standing and
 	// effective permissions, which the page feeds to the same controls it
 	// keys on whoami. The other preview reads answer existing shapes.
+	// The agent block of an agent target's answer (issue #3252,
+	// permissions-v2 03 §5.6, D-B7-5).
+	{Value: PreviewAgentBrakesV1{}},
+	{Value: PreviewSponsorV1{}},
+	{Value: PreviewAgentV1{}},
 	{Value: PreviewResponseV1{}, Family: "preview-response-v1"},
 	// What an operator issued to others, on disable and on the owner's
 	// revoke-all of it (issue #1024, ADR-014 O13); the demotion answer is
@@ -605,6 +717,7 @@ var TSTypes = []TSType{
 	{Value: CreateChannelResponseV1{}, Family: "create-channel-response-v1"},
 	{Value: ChannelListingV1{}, Family: "channel-listing-v1"},
 	{Value: ChannelDirectoryResponseV1{}, Family: "channel-directory-response-v1"},
+	{Value: JoinChannelRequestV1{}, Family: "join-channel-request-v1"},
 	{Value: JoinChannelResponseV1{}, Family: "join-channel-response-v1"},
 	{Value: ChannelSettingsRequestV1{}, Family: "channel-settings-request-v1"},
 	{Value: ChannelSettingsResponseV1{}, Family: "channel-settings-response-v1"},
@@ -613,6 +726,12 @@ var TSTypes = []TSType{
 	{Value: CreateInviteResponseV2{}, Family: "create-invite-response-v2"},
 	{Value: ListInvitesResponseV2{}, Family: "list-invites-response-v2"},
 	{Value: InvitePreviewV2{}, Family: "invite-preview-v2"},
+	// Member link requests (Permissions V2 B2b, issue #2949): the request
+	// form and the requester's status of a request.
+	{Value: CreateMemberLinkRequestRequestV1{}, Family: "create-member-link-request-request-v1"},
+	{Value: MemberLinkRequestV1{}, Family: "member-link-request-v1"},
+	{Value: MemberLinkRequestListV1{}, Family: "member-link-request-list-v1"},
+	{Value: ClaimMemberLinkRequestResponseV1{}, Family: "claim-member-link-request-response-v1"},
 	{Value: ServerMemberV1{}, Family: "server-member-v1"},
 	{Value: ServerMembersResponseV1{}, Family: "server-members-response-v1"},
 	{Value: DirectoryChangedV1{}, Family: "directory-changed-v1", Schema: DirectoryChangedSchemaV1},
@@ -642,7 +761,25 @@ var TSTypes = []TSType{
 	{Value: RateLimit{}},
 	{Value: AgentManifestV1{}, Family: "agent-manifest-v1", Schema: AgentManifestSchemaV1},
 	{Value: PutAgentManifestRequestV1{}, Family: "put-agent-manifest-request-v1"},
+	// Agent sponsors and the grant ceiling (Permissions V2 B5, issue #3146):
+	// a grant the ceiling suspends, which the manifest answer below lists,
+	// and after it the owner's reassignment body and its answer, which
+	// carries the PrincipalAdminV1 listed above. ChannelMemberV1,
+	// PrincipalAdminV1 and AccountNoticeV1 above carry the phase's other
+	// additive fields and values.
+	{Value: SuspendedGrantV1{}, Family: "suspended-grant-v1"},
 	{Value: GetAgentManifestResponseV1{}, Family: "get-agent-manifest-response-v1"},
+	{Value: PutAgentSponsorRequestV1{}, Family: "put-agent-sponsor-request-v1"},
+	{Value: PutAgentSponsorResponseV1{}, Family: "put-agent-sponsor-response-v1"},
+	// Agent scope re-approval (Permissions V2 B5g, issue #3151): a held
+	// widening, the list of them, and the agent settings that name the
+	// channel they are raised in, after the manifest write's answer, whose
+	// additive scope_request a held write's 202 carries.
+	{Value: PutAgentManifestResponseV1{}, Family: "put-agent-manifest-response-v1"},
+	{Value: AgentScopeRequestV1{}, Family: "agent-scope-request-v1"},
+	{Value: AgentScopeRequestListV1{}, Family: "agent-scope-request-list-v1"},
+	{Value: AgentSettingsV1{}, Family: "agent-settings-v1"},
+	{Value: PutAgentSettingsRequestV1{}, Family: "put-agent-settings-request-v1"},
 
 	// Phone push and notification preferences (issue #1712,
 	// docs/design/mobile-notifications.md §9.1): the wake, a credential's
@@ -692,6 +829,9 @@ var TSTypes = []TSType{
 	{Value: PersonStreamHelloV1{}, Family: "person-stream-hello-v1", Schema: PersonStreamHelloSchemaV1},
 	{Value: NotificationSummaryV2{}, Family: "notification-summary-v2", Schema: NotificationSummarySchemaV2},
 	{Value: ListPendingNotificationsResponseV2{}, Family: "list-pending-notifications-response-v2"},
+	// Missed calls in the v2 feed (issue #2240): an optional list beside
+	// the summaries.
+	{Value: MissedCallNotificationV1{}, Family: "missed-call-notification-v1", Schema: MissedCallNotificationSchemaV1},
 	// Personal blocks (issue #1832, docs/design/blocks.md): one entry, the
 	// caller's list, and the events signal that their list changed.
 	{Value: BlockV1{}, Family: "block-v1"},
@@ -736,6 +876,38 @@ var TSTypes = []TSType{
 	{Value: PutTranslationSettingsRequestV1{}, Family: "put-translation-settings-request-v1"},
 	{Value: TranslationReadyV1{}, Family: "translation-ready-v1", Schema: TranslationReadySchemaV1},
 	{Value: TranslationResetV1{}, Family: "translation-reset-v1", Schema: TranslationResetSchemaV1},
+
+	// Server chatbots (issue #2924, docs/design/server-chatbots.md §2.1,
+	// §2.5): the profile (the disclosure card and the admin form) and the
+	// channel bot policy with its PUT form and answer. The worker-only
+	// shapes (bots/me, the context route, the cancel-only intervention) are
+	// not read by any page.
+	{Value: BotProfileV1{}, Family: "bot-profile-v1", Schema: BotProfileSchemaV1},
+	{Value: PutBotProfileRequestV1{}, Family: "put-bot-profile-request-v1"},
+	{Value: ChannelBotPolicyV1{}, Family: "channel-bot-policy-v1", Schema: ChannelBotPolicySchemaV1},
+	{Value: BotHostedOptInV1{}},
+	{Value: PutChannelBotPolicyRequestV1{}, Family: "put-channel-bot-policy-request-v1"},
+	{Value: PutChannelBotPolicyResponseV1{}, Family: "put-channel-bot-policy-response-v1"},
+	// Channel notices (issue #3189, design §2.5): the server-written lines
+	// the message list shows, from GET /v1/channels/{c}/notices and the
+	// events socket.
+	{Value: ChannelNoticeV1{}, Family: "channel-notice-v1", Schema: ChannelNoticeSchemaV1},
+	{Value: ListChannelNoticesResponseV1{}, Family: "list-channel-notices-response-v1"},
+
+	// Signed desktop updates (ADR-022, issue #2972): the feed and the
+	// signature list beside it, for the desktop verifier (#2902). The shape
+	// validators check keys and types only; the rules between fields are
+	// UpdateFeedV1.Validate's, which the verifier implements in TypeScript.
+	// update-feed-v1.json.sigs is not a .json file, so the list has no
+	// fixture family here. The key list is internal/updatekeys/keys.json,
+	// which the desktop build reads. The release manifest is read by Go and
+	// jq only.
+	{Value: UpdateFeedV1{}, Family: "update-feed-v1"},
+	{Value: UpdateFeedReleaseV1{}},
+	{Value: UpdateFeedSignaturesV1{}},
+	{Value: UpdateFeedSignatureV1{}},
+	{Value: UpdateKeysV1{}, Family: "update-keys-v1"},
+	{Value: UpdateKeyV1{}},
 
 	// The body of every refusal.
 	{Value: Error{}, Name: "ErrorV0", Family: "error"},
@@ -787,14 +959,15 @@ var TSUnions = []TSUnion{
 			string(EscalationTargetNtfyTopic): {"topic"},
 		},
 	},
-	// What a sign-in answers: a credential, or a challenge for the TOTP
-	// step (LoginResponseV1.Validate).
+	// What a sign-in answers: a credential, a challenge for the TOTP step,
+	// or a challenge with the passkey step's options (LoginResponseV1.Validate).
 	{
 		Value: LoginResponseV1{},
 		Tag:   "next",
 		Variants: map[string][]string{
-			string(LoginNextSignedIn): {"principal", "credential", "token"},
-			string(LoginNextTOTP):     {"challenge", "challenge_expires_at"},
+			string(LoginNextSignedIn):     {"principal", "credential", "token"},
+			string(LoginNextTOTP):         {"challenge", "challenge_expires_at"},
+			string(LoginNextSecondFactor): {"challenge", "challenge_expires_at", "factors", "passkey_options"},
 		},
 	},
 	// What the admin door answers: the dispatched route's answer, or the
@@ -849,9 +1022,27 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	"PermissionPreset":   TSTolerant,
 	"PermissionsWarning": TSTolerant,
 	"IssuedKind":         TSTolerant,
+	// A hook's body format (hook.go, issue #3036): a later vendor format,
+	// which a hook list shows by name.
+	"HookFormat": TSTolerant,
 	// The setup choice (permission.go, Permissions V2 B1): a later way a
 	// server began, which the page shows by name; it asks only on pending.
 	"SetupChoice": TSTolerant,
+	// The limits block (permission_limits.go, Permissions V2 B6): a later
+	// limit (the lifetime channel cap, the temporary-room quotas), which the
+	// page lists by name.
+	"PermissionLimit": TSTolerant,
+	// Member profiles (member_profile.go, Permissions V2 B6): a later
+	// profile, which the page shows by name.
+	"MemberProfile": TSTolerant,
+	// Who can, and why (permission_why.go, Permissions V2 B7a-2): a later
+	// action or link kind, which the page shows by name.
+	"PermissionWhyAction":   TSTolerant,
+	"PermissionWhyLinkKind": TSTolerant,
+	// The permission audit view (audit_permissions.go, Permissions V2
+	// B7a-4): a later category (temporary_rooms filling, a later phase's
+	// own), which the page lists by name.
+	"PermissionAuditCategory": TSTolerant,
 	// Account notices (account_notice.go): a later kind of notice.
 	"AccountNoticeKind": TSTolerant,
 	// Joining and the community model (guest.go, invite_v2.go, ADR-013):
@@ -859,6 +1050,20 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	"JoinWarning":    TSTolerant,
 	"InviteKindV2":   TSTolerant,
 	"DirectoryScope": TSTolerant,
+	// Member link requests (member_link_request.go, issue #2949): a later
+	// state of a request, which the page shows by its value.
+	"MemberLinkRequestState": TSTolerant,
+	// Agent sponsors and the grant ceiling (channel_member.go,
+	// agent_sponsor.go; Permissions V2 B5, issue #3146): a later way a
+	// membership is made, and a later reason a grant is suspended, each of
+	// which the page shows by name. The page decides nothing by either.
+	"ChannelMembershipVia": TSTolerant,
+	"SuspendedGrantReason": TSTolerant,
+	// Agent scope re-approval (agent_scope_request.go, issue #3151): a
+	// later state of a request, or a later reason one was voided, which the
+	// page shows by its value.
+	"AgentScopeRequestState": TSTolerant,
+	"AgentScopeVoidReason":   TSTolerant,
 	// AI administrators (admin_action.go, issue #1326): a later catalog row,
 	// and a later kind of thing one acts on, which the page shows by name.
 	"AdminAction":     TSTolerant,
@@ -869,6 +1074,14 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	// Local direct messages (issue #2016): a later hint at what changed in
 	// a conversation; the client re-reads it whatever the kind.
 	"DMChangeKind": TSTolerant,
+	// Passkeys (passkey.go, issue #3083): a later second factor, which a
+	// client passes over and offers the ones it knows; a later mint
+	// factor, registration proof or reason passkeys were left, which a
+	// page shows by name.
+	"SecondFactor":          TSTolerant,
+	"AuthFactor":            TSTolerant,
+	"PasskeyRegisteredWith": TSTolerant,
+	"PasskeysLeft":          TSTolerant,
 
 	// Strict: a union's tag. tagged() picks the variant by it and has no
 	// shape for a value it does not know.
@@ -1024,4 +1237,44 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	"TranslationResetScope":  TSStrict,
 	"TranslationReason":      TSTolerant,
 	"TranslationResetReason": TSTolerant,
+
+	// Server chatbots (issue #2924, docs/design/server-chatbots.md §2.1,
+	// §2.5). Tolerant: the provider adapter, which the disclosure card shows
+	// by name, so a later adapter is an addition. Strict: the locality the
+	// card discloses (a page must not guess whether text leaves the server),
+	// and the trigger, memory and channel policy a settings page switches on.
+	"BotProviderAdapter":  TSTolerant,
+	"BotProviderLocality": TSStrict,
+	"BotTrigger":          TSStrict,
+	"BotMemory":           TSStrict,
+	"ChannelBotsPolicy":   TSStrict,
+	// Channel notices (channel_notice.go, issue #3189): a later kind of
+	// notice, which a page shows by its body.
+	"ChannelNoticeKind": TSTolerant,
+
+	// Passkeys (passkey.go, issue #3083). Strict: the hand-off's purpose
+	// and return, which the desktop writes itself, and the WebAuthn
+	// enumerations of the options the server writes and the browser
+	// parses: a value parseCreationOptionsFromJSON does not know is not
+	// one to pass it.
+	"PasskeyHandoffPurpose":          TSStrict,
+	"PasskeyHandoffReturn":           TSStrict,
+	"PasskeyCredentialType":          TSStrict,
+	"PasskeyAttestation":             TSStrict,
+	"PasskeyUserVerification":        TSStrict,
+	"PasskeyResidentKey":             TSStrict,
+	"PasskeyAuthenticatorAttachment": TSStrict,
+	"PasskeyHint":                    TSStrict,
+
+	// Signed desktop updates (ADR-022, issue #2972). Strict, every one: the
+	// update documents are decoded strictly
+	// (pkg/updateschema/update_strict.go), and a value an app does not know
+	// is a feed it refuses, never one it half reads.
+	"UpdateFeedType":           TSStrict,
+	"UpdateFeedSignaturesType": TSStrict,
+	"UpdateManifestType":       TSStrict,
+	"UpdateKeysType":           TSStrict,
+	"UpdateComponent":          TSStrict,
+	"UpdateChannel":            TSStrict,
+	"UpdatePlatform":           TSStrict,
 }

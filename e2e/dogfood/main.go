@@ -862,6 +862,13 @@ func happyPath(bin binaries) error {
 	}); err != nil {
 		return err
 	}
+	// Step 7a: dual-identity audit (issue #3149). Every row the agent is
+	// the actor of names its sponsor, the operator who created it; the
+	// rows of the human's decision and the system's notifications name
+	// none.
+	if err := assertSponsoredAudit(proc, created.ID, agentID); err != nil {
+		return err
+	}
 
 	// Step 7b: a second agent, permitted only to exchange messages in another
 	// channel, cannot reach "ops" or raise approvals anywhere.
@@ -1177,6 +1184,46 @@ func restartPath(bin binaries) error {
 	}
 
 	fmt.Println("restart path: OK (two notifications owed at the kill were made and audited at the next start; the loop closed)")
+	return nil
+}
+
+// assertSponsoredAudit checks dual-identity audit (issue #3149) on the whole
+// log: each row whose actor is agentID names the agent's sponsor, each other
+// row names none, and the approval's request row is among the agent's.
+func assertSponsoredAudit(proc *conchdProc, approvalID, agentID int64) error {
+	events, err := proc.auditEvents()
+	if err != nil {
+		return fmt.Errorf("read audit events: %w", err)
+	}
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(proc.dataDir, "conch.db"))
+	if err != nil {
+		return err
+	}
+	sponsorID, found, err := st.AgentSponsor(ctx, agentID)
+	_ = st.Close()
+	if err != nil {
+		return fmt.Errorf("read the agent's sponsor: %w", err)
+	}
+	if !found {
+		return fmt.Errorf("agent %d has no sponsor", agentID)
+	}
+	agent, sponsor := fmt.Sprintf("principal:%d", agentID), fmt.Sprintf("principal:%d", sponsorID)
+	subject := fmt.Sprintf("approval:%d", approvalID)
+	var requested bool
+	for _, e := range events {
+		switch {
+		case e.Actor == agent && e.Sponsor != sponsor:
+			return fmt.Errorf("audit row %d %s by the agent names sponsor %q, want %q", e.ID, e.Action, e.Sponsor, sponsor)
+		case e.Actor != agent && e.Sponsor != "":
+			return fmt.Errorf("audit row %d %s by %s names sponsor %q, want none", e.ID, e.Action, e.Actor, e.Sponsor)
+		}
+		requested = requested || (e.Subject == subject && e.Action == store.AuditApprovalCreated && e.Actor == agent)
+	}
+	if !requested {
+		return fmt.Errorf("no %s row by the agent for %s", store.AuditApprovalCreated, subject)
+	}
+	fmt.Println("ok  audit: the agent's rows name its sponsor " + sponsor + "; no other row names one")
 	return nil
 }
 

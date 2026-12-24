@@ -154,6 +154,11 @@ func New(st *store.Store, notifier Notifier) *Manager {
 // finish. The manager must not be used afterwards. A notification step still
 // waiting to be retried is dropped here; the next start finds its transition
 // without a notify row and makes the attempt then (§5.1).
+//
+// A Manager runs once: Close, then a new Manager, never Rehydrate again on
+// this one. A cell host's Stop then Start is a restart in this sense (#3283):
+// the cell's next Server builds a new Manager over the same store, which
+// rehydrates from it, so an overdue deadline fires once, on that start.
 func (m *Manager) Close() {
 	m.mu.Lock()
 	m.closed = true

@@ -63,6 +63,29 @@ declare module 'node:child_process' {
   ): SpawnSyncResult;
 }
 
+declare module 'node:http' {
+  // The fake translation provider of translation-world.ts (issue #2837): a
+  // loopback HTTP server speaking the LibreTranslate API.
+  export interface IncomingMessage {
+    readonly method?: string;
+    readonly url?: string;
+    readonly socket: { destroy(): void };
+    on(event: 'data', listener: (chunk: Uint8Array) => void): IncomingMessage;
+    on(event: 'end', listener: () => void): IncomingMessage;
+  }
+  export interface ServerResponse {
+    writeHead(status: number, headers?: Record<string, string>): ServerResponse;
+    end(body?: string): void;
+  }
+  export interface Server {
+    listen(port: number, host: string, listener: () => void): Server;
+    address(): { readonly port: number } | string | null;
+    close(listener?: () => void): Server;
+    closeAllConnections(): void;
+  }
+  export function createServer(handler: (request: IncomingMessage, response: ServerResponse) => void): Server;
+}
+
 declare const process: {
   readonly env: Record<string, string | undefined>;
   kill(pid: number, signal: 'SIGTERM' | 'SIGKILL' | 0): true;
@@ -70,4 +93,14 @@ declare const process: {
 
 interface ImportMeta {
   readonly dirname: string;
+}
+
+declare module 'node:sqlite' {
+  // 96-setup-choice.spec.ts writes the row the B1 freeze migration writes
+  // into a stopped server's database (issue #2676).
+  export class DatabaseSync {
+    constructor(path: string);
+    prepare(sql: string): { run(...params: (string | number | null)[]): unknown };
+    close(): void;
+  }
 }

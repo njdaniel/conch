@@ -62,6 +62,14 @@ func (r inviteRow) wireV2(landing []schema.InviteChannelV1, joiners int64) schem
 		n := r.maxUses.Int64
 		inv.MaxUses = &n
 	}
+	if r.approvedBy.Valid {
+		by := r.approvedBy.Int64
+		inv.ApprovedBy = &by
+	}
+	if r.requestID.Valid {
+		id := r.requestID.Int64
+		inv.RequestID = &id
+	}
 	if len(landing) > 0 {
 		if r.link == linkMember {
 			inv.LandingChannels = landing
@@ -169,7 +177,6 @@ func (s *Store) CreateMemberLink(ctx context.Context, actor string, creatorID in
 	if err := req.Validate(now); err != nil {
 		return schema.CreateInviteResponseV2{}, fmt.Errorf("%w: %w", ErrInviteRequestInvalid, err)
 	}
-	allowance := opts.allowance()
 	lifetimeMs := req.EffectiveCredentialLifetime().Milliseconds()
 	code, err := NewInviteCode()
 	if err != nil {
@@ -179,8 +186,14 @@ func (s *Store) CreateMemberLink(ctx context.Context, actor string, creatorID in
 	var out schema.InviteV2
 	err = s.withImmediateTx(ctx, func(tx execer) error {
 		// First, so a link that needs a proof is answered so whatever else
-		// holds, as the recent-auth gate answered it before #2830.
+		// holds, as the recent-auth gate answered it before #2830. The
+		// allowance is read under the write lock, where it binds:
+		// unreadable refuses the link (limits.go).
 		if opts.WithoutProof {
+			allowance, err := s.memberLinkAllowanceTx(ctx, tx)
+			if err != nil {
+				return err
+			}
 			if err := limitedLinkTx(ctx, tx, creatorID, req, allowance, now); err != nil {
 				return err
 			}
@@ -244,6 +257,10 @@ func (s *Store) CreateMemberLink(ctx context.Context, actor string, creatorID in
 			if err != nil {
 				return fmt.Errorf("store: create member link: %w", err)
 			}
+			allowance, err := s.memberLinkAllowanceTx(ctx, tx)
+			if err != nil {
+				return err
+			}
 			if outstanding >= allowance {
 				return ErrInviteAllowanceExceeded
 			}
@@ -267,10 +284,16 @@ func (s *Store) CreateMemberLink(ctx context.Context, actor string, creatorID in
 		if req.MaxUses != nil {
 			maxUses = *req.MaxUses
 		}
+		// Whose credential made it, so its landings are judged by that
+		// principal too (issue #3147, landingViaTx).
+		issuer, err := inviteCredentialIssuerTx(ctx, tx, creatorID)
+		if err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO invites (kind, code_hash, created_by, created_at, expires_at, max_uses, voice, may_invite, credential_lifetime_ms, join_as, link)
-			 VALUES ('open', ?, ?, ?, ?, ?, 0, 0, ?, 'account', 'member')`,
-			HashInviteCode(code), creatorID, now.UnixMilli(), expires, maxUses, lifetimeMs)
+			`INSERT INTO invites (kind, code_hash, created_by, created_at, expires_at, max_uses, voice, may_invite, credential_lifetime_ms, join_as, link, credential_issuer)
+			 VALUES ('open', ?, ?, ?, ?, ?, 0, 0, ?, 'account', 'member', ?)`,
+			HashInviteCode(code), creatorID, now.UnixMilli(), expires, maxUses, lifetimeMs, issuer)
 		if err != nil {
 			return fmt.Errorf("store: create member link: insert: %w", err)
 		}
