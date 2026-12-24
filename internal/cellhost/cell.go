@@ -152,6 +152,7 @@ func (c *cell) open(ctx context.Context) (Reason, error) {
 	// Its series carry its opaque id (metrics.go); the host serves the one
 	// metrics endpoint, so a cell's own MetricsListen is left to refuse.
 	cfg.Host = h.services.ForCell(string(c.spec.ID))
+	cfg.ShareKey = h.shareKey(c.spec.ID)
 	cfg.DataDir = c.spec.Dir
 	srv, err := newServer(cfg, st)
 	if err != nil {
@@ -163,12 +164,14 @@ func (c *cell) open(ctx context.Context) (Reason, error) {
 		return ReasonStart, err
 	}
 
-	// Step 5, rehydrate approvals: not yet. The host runs no approvals
-	// manager until #3283 moves Rehydrate into Run (before ready), and a
-	// failure there will quarantine the cell with ReasonRehydrate.
-
-	// Step 6: the jobs. Run's context is the host's values without its
-	// cancellation: only this cell's stop cancels it.
+	// Steps 5 and 6, inside Run: rehydrate this cell's approvals (its own
+	// manager over its own store, notifying through its own Config.Ntfy),
+	// then the jobs; ready follows both, so no request reaches the cell
+	// before its timers are armed. A rehydrate failure is ReasonRehydrate.
+	// The manager is closed when Run ends, on this cell's stop alone; the
+	// next Start builds a new Server and so a new manager (decision Q9:
+	// overdue timers fire then). Run's context is the host's values without
+	// its cancellation: only this cell's stop cancels it.
 	runCtx, cancel := context.WithCancel(h.base)
 	ready := make(chan struct{})
 	var readyErr error // written before ready is closed
@@ -198,9 +201,16 @@ func (c *cell) open(ctx context.Context) (Reason, error) {
 		ranOut := isClosed(runDone)
 		cancel()
 		<-runDone
+		reason := ReasonStart
 		switch {
 		case isReady:
 			err = readyErr
+		case errors.Is(runErr, server.ErrRehydrate):
+			// Whether or not Run had ended before this open was cancelled:
+			// a rehydrate that failed (on the cancellation too) is the
+			// approvals' failure, and the reason says so.
+			reason = ReasonRehydrate
+			err = fmt.Errorf("cellhost: run: %w", runErr)
 		case ranOut && runErr != nil:
 			err = fmt.Errorf("cellhost: run: %w", runErr)
 		case ranOut:
@@ -209,7 +219,7 @@ func (c *cell) open(ctx context.Context) (Reason, error) {
 			err = fmt.Errorf("cellhost: open cancelled: %w", ctx.Err())
 		}
 		closeStore(err)
-		return ReasonStart, err
+		return reason, err
 	}
 
 	// Step 7: active. Dispatch hands it requests from here on.
@@ -314,7 +324,12 @@ func (c *cell) drain() {
 	<-runDone
 	<-c.idleCh()
 	c.h.services.ReleaseCell(string(c.spec.ID))
-	closeErr := st.Close()
+	// A test kill here is a process that died mid-stop, its Run (and so its
+	// approval timers) gone and its store left open.
+	var closeErr error
+	if !errors.Is(c.h.hooks.point(pointStopDrained, c.spec.ID, st), errKilled) {
+		closeErr = st.Close()
+	}
 
 	c.mu.Lock()
 	c.handler, c.st, c.cancelRun, c.runDone = nil, nil, nil, nil
@@ -414,13 +429,15 @@ func (c *cell) stopForShutdown() {
 // point is a crash-test kill point of the open sequence.
 type point int
 
-// The kill points: after the store is open, after server.New, and inside
-// Run's start (in its ready, once every job runs and before the cell is
-// active).
+// The kill points: after the store is open, after server.New, inside Run's
+// start (in its ready, once the approvals are rehydrated and every job runs,
+// and before the cell is active), and in a stop once Run has returned and
+// before the store is closed.
 const (
 	pointStoreOpened point = iota + 1
 	pointServerBuilt
 	pointRunReady
+	pointStopDrained
 )
 
 // errKilled is what a test's hook returns to kill the open at a point: the

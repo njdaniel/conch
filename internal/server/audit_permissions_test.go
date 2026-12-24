@@ -430,8 +430,9 @@ func TestPermissionAuditGuard(t *testing.T) {
 }
 
 // An agent whose manifest grants read_audit_log reads the trail through the
-// admin door only (export_audit), as before; the view, like the export, is
-// refused to it on the route itself.
+// admin door only (export_audit, and the view through read_permission_audit,
+// TestAdminPermissionAuditDoor); the view, like the export, is refused to it
+// on the route itself.
 func TestPermissionAuditAgentWithTheGrant(t *testing.T) {
 	f := newActAsFixture(t, schema.PermReadAuditLog)
 	if got := f.exportAudit(t, f.agentTok); got != http.StatusOK {
@@ -441,6 +442,194 @@ func TestPermissionAuditAgentWithTheGrant(t *testing.T) {
 		rec := f.do(t, "GET", path, f.agentTok, "")
 		assertErrorBody(t, rec, http.StatusForbidden, "forbidden")
 	}
+}
+
+// doorPermissionAudit submits read_permission_audit as tok with params and
+// returns the door's result, which ran.
+func doorPermissionAudit(t *testing.T, d *doorFixture, tok, params string) schema.AdminActionResultV1 {
+	t.Helper()
+	rec := d.do(t, "POST", "/v1/admin/actions", tok, submitBody(schema.AdminActionReadPermissionAudit, nil, params, ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("read_permission_audit %s = %d %s", params, rec.Code, rec.Body)
+	}
+	res := decodeBody[schema.AdminActionResultV1](t, rec)
+	if err := res.Validate(); err != nil || res.Status != schema.AdminActionRan {
+		t.Fatalf("read_permission_audit result = %+v (%v), want a valid ran", res, err)
+	}
+	return res
+}
+
+// viewedRows is every permission_audit_viewed row, oldest first.
+func viewedRows(t *testing.T, f *authFixture) []store.AuditEvent {
+	t.Helper()
+	var out []store.AuditEvent
+	for _, e := range f.audit(t) {
+		if e.Action == AuditPermissionAuditViewed {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// TestAdminPermissionAuditDoor (issue #3272): an AI administrator holding
+// read_audit_log reads the permission audit view through the door's
+// read_permission_audit, direct, and gets the page an owner reading the route
+// gets; one without the grant is refused as on export_audit, before anything
+// is dispatched or recorded; and the route judges the params, so a bad
+// category, cursor or limit is its 400.
+func TestAdminPermissionAuditDoor(t *testing.T) {
+	t.Run("granted", func(t *testing.T) {
+		d := newDoorFixture(t, schema.PermReadAuditLog)
+		res := doorPermissionAudit(t, d, d.agentTok, `{"category":"agents","limit":5}`)
+		if res.HTTPStatus != http.StatusOK {
+			t.Fatalf("the route answered %d %s through the door, want 200", res.HTTPStatus, res.Result)
+		}
+		dec := json.NewDecoder(strings.NewReader(string(res.Result)))
+		dec.DisallowUnknownFields()
+		var got schema.PermissionAuditPageV1
+		if err := dec.Decode(&got); err != nil {
+			t.Fatalf("the door's result is not a page: %v (%s)", err, res.Result)
+		}
+		want := permissionAuditPage(t, d.authFixture, d.rootTok, "?category=agents&limit=5")
+		if len(got.Events) == 0 {
+			t.Fatal("the agents category is empty; the fixture wrote the agent's manifest")
+		}
+		if gb, _ := json.Marshal(got); string(gb) != string(mustJSON(t, want)) {
+			t.Errorf("through the door:\n%s\nthe owner on the route:\n%s", gb, mustJSON(t, want))
+		}
+		// The route itself still refuses the agent.
+		assertErrorBody(t, d.do(t, "GET", "/v1/audit/permissions?category=agents", d.agentTok, ""), http.StatusForbidden, "forbidden")
+	})
+	t.Run("not granted", func(t *testing.T) {
+		d := newDoorFixture(t, schema.PermManageMembers)
+		before := len(viewedRows(t, d.authFixture))
+		rec := d.do(t, "POST", "/v1/admin/actions", d.agentTok, submitBody(schema.AdminActionReadPermissionAudit, nil, `{"category":"agents"}`, ""))
+		assertErrorBody(t, rec, http.StatusForbidden, schema.ErrorCodePermissionDenied)
+		if e := decodeBody[schema.Error](t, rec); e.Permission != schema.PermReadAuditLog {
+			t.Errorf("refusal names %q, want read_audit_log", e.Permission)
+		}
+		if after := len(viewedRows(t, d.authFixture)); after != before {
+			t.Errorf("a refused submit wrote %d permission_audit_viewed rows", after-before)
+		}
+	})
+	t.Run("bad params", func(t *testing.T) {
+		d := newDoorFixture(t, schema.PermReadAuditLog)
+		// The route's 400, carried in the door's result.
+		for _, params := range []string{
+			`{"category":"nope"}`, `{"category":"ALL"}`, `{"category":""}`,
+			`{"before":0}`, `{"before":-3}`, `{"before":"x"}`, `{"before":1.5}`,
+			`{"limit":0}`, `{"limit":201}`, `{"limit":1.5}`, `{"limit":"abc"}`, `{"limit":true}`,
+		} {
+			t.Run(params, func(t *testing.T) {
+				before := len(viewedRows(t, d.authFixture))
+				res := doorPermissionAudit(t, d, d.agentTok, params)
+				var e schema.Error
+				if err := json.Unmarshal(res.Result, &e); err != nil || res.HTTPStatus != http.StatusBadRequest || e.Code != "invalid_request" {
+					t.Errorf("the route answered %d %s, want 400 invalid_request", res.HTTPStatus, res.Result)
+				}
+				if after := len(viewedRows(t, d.authFixture)); after != before {
+					t.Errorf("a refused read wrote %d permission_audit_viewed rows", after-before)
+				}
+			})
+		}
+		// What the door itself refuses: a param the route does not take,
+		// and params that are not an object.
+		for _, params := range []string{`{"after":1}`, `{"category":"agents","cursor":2}`, `["agents"]`, `{"limit":null}`} {
+			t.Run(params, func(t *testing.T) {
+				rec := d.do(t, "POST", "/v1/admin/actions", d.agentTok, submitBody(schema.AdminActionReadPermissionAudit, nil, params, ""))
+				assertErrorBody(t, rec, http.StatusBadRequest, "invalid_request")
+			})
+		}
+	})
+}
+
+// TestAdminPermissionAuditDoorViewedRow (issue #3272): a read through the
+// door writes permission_audit_viewed exactly as an owner's read of the route
+// does, under the same ten-minute throttle per credential and category, with
+// the same detail; the agent's row names the agent as actor and its sponsor
+// (#3149), the owner's names no sponsor.
+func TestAdminPermissionAuditDoorViewedRow(t *testing.T) {
+	steps := []struct {
+		name    string
+		params  string
+		advance time.Duration
+		wantNew bool
+		detail  string
+	}{
+		{"the first read", `{"category":"agents"}`, 0, true, "category=agents before=0 limit=50"},
+		{"the same category again", `{"category":"agents"}`, 0, false, ""},
+		{"another page", `{"category":"agents","before":1000000,"limit":10}`, 0, false, ""},
+		{"another category", `{"category":"brakes","limit":7}`, 0, true, "category=brakes before=0 limit=7"},
+		{"the default category is all", ``, 0, true, "category=all before=0 limit=50"},
+		{"all by name", `{"category":"all"}`, 0, false, ""},
+		{"still inside the window", `{"category":"agents"}`, 9 * time.Minute, false, ""},
+		{"the window over", `{"category":"agents"}`, time.Minute, true, "category=agents before=0 limit=50"},
+	}
+	for _, reader := range []string{"an owner on the route", "an AI administrator through the door"} {
+		t.Run(reader, func(t *testing.T) {
+			ctx := context.Background()
+			d := newDoorFixture(t, schema.PermReadAuditLog)
+			var mu sync.Mutex
+			clock := time.Now()
+			d.srv.now = func() time.Time {
+				mu.Lock()
+				defer mu.Unlock()
+				return clock
+			}
+			agentDoor := reader != "an owner on the route"
+			wantActor, wantSponsor := principalActorOf(d.root.ID), ""
+			if agentDoor {
+				sponsor, found, err := d.srv.store.AgentSponsor(ctx, d.agent.ID)
+				if err != nil || !found {
+					t.Fatalf("the agent's sponsor: %d, %t, %v", sponsor, found, err)
+				}
+				wantActor, wantSponsor = principalActorOf(d.agent.ID), principalActorOf(sponsor)
+			}
+			for _, st := range steps {
+				mu.Lock()
+				clock = clock.Add(st.advance)
+				mu.Unlock()
+				before := len(viewedRows(t, d.authFixture))
+				if agentDoor {
+					if res := doorPermissionAudit(t, d, d.agentTok, st.params); res.HTTPStatus != http.StatusOK {
+						t.Fatalf("%s: the route answered %d %s", st.name, res.HTTPStatus, res.Result)
+					}
+				} else {
+					permissionAuditPage(t, d.authFixture, d.rootTok, queryOf(t, st.params))
+				}
+				rows := viewedRows(t, d.authFixture)
+				if got := len(rows) > before; got != st.wantNew {
+					t.Fatalf("%s: wrote a row = %t, want %t", st.name, got, st.wantNew)
+				}
+				if !st.wantNew {
+					continue
+				}
+				last := rows[len(rows)-1]
+				if len(rows) != before+1 || last.Actor != wantActor || last.Sponsor != wantSponsor || last.Subject != "audit:permissions" || last.Detail != st.detail {
+					t.Errorf("%s: %d new rows, last %+v; want one by %s sponsored by %q, detail %q", st.name, len(rows)-before, last, wantActor, wantSponsor, st.detail)
+				}
+			}
+		})
+	}
+}
+
+// queryOf is read_permission_audit's params as the route's query, as the
+// door's builder sends them.
+func queryOf(t *testing.T, params string) string {
+	t.Helper()
+	if params == "" {
+		return ""
+	}
+	entry := adminCatalogByAction[schema.AdminActionReadPermissionAudit]
+	ctx := context.WithValue(context.Background(), adminBuildingKey{}, entry)
+	req, _, refusal := entry.build(ctx, nil, adminBuildInput{params: json.RawMessage(params)})
+	if refusal != nil {
+		t.Fatalf("params %s refused: %+v", params, refusal)
+	}
+	if req.query == "" {
+		return ""
+	}
+	return "?" + req.query
 }
 
 func TestPermissionAuditBadQuery(t *testing.T) {

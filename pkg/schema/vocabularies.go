@@ -314,6 +314,7 @@ var Vocabularies = map[string][]string{
 		AdminActionListChannelBans, AdminActionBanChannelMember, AdminActionUnbanChannelMember,
 		AdminActionSetChannelTopic, AdminActionRemoveMessage,
 		AdminActionListRecoveryRequests, AdminActionIssueRecoveryResetLink, AdminActionSetChannelPosting,
+		AdminActionReadPermissionAudit,
 	),
 	"AdminGate": values(AdminGateDirect, AdminGateApproval),
 	"AdminTargetKind": values(
