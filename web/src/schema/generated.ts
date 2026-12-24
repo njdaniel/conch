@@ -7085,7 +7085,8 @@ export type KnownAdminAction =
   | 'remove_message'
   | 'list_recovery_requests'
   | 'issue_recovery_reset_link'
-  | 'set_channel_posting';
+  | 'set_channel_posting'
+  | 'read_permission_audit';
 export type AdminAction = KnownAdminAction | (string & {});
 
 export const adminAction = tolerant<KnownAdminAction>({
@@ -7137,6 +7138,7 @@ export const adminAction = tolerant<KnownAdminAction>({
   list_recovery_requests: true,
   issue_recovery_reset_link: true,
   set_channel_posting: true,
+  read_permission_audit: true,
 });
 
 // schema.AgentAdminV1
