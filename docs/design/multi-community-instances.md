@@ -1,7 +1,9 @@
 # Multi-community Conch instances
 
 - **Status:** Design for ADR-024 (`docs/adr/ADR-024-multi-community-instances.md`, moved
-  there by PR #3141), accepted 2026-12-18; **revision 4** (2026-12-16). Revision 4 answers the rev-3
+  there by PR #3141), accepted 2026-12-18; **revision 5** (2026-12-23) records the P1
+  spike's amendments and Nick's decisions of 2026-12-23 (§6.3), pending his merge.
+  Revision 4 (2026-12-16) answers the rev-3
   re-reviews: technical R3 and the R2 leftovers; the security re-review approved revision 3
   (§6.2). Revision 3 answered both rev-2
   re-reviews: technical R1–R2 plus non-blocking items, and security R1–R3 plus non-blocking
@@ -10,7 +12,9 @@
   CHANGES, S-M1–M13, S-F1–F12) on PR #3022.
   - Architecture research for epic [#3017](https://github.com/njdaniel/conch/issues/3017).
   - **This design follows ADR-024, accepted 2026-12-18.** Nothing here is implemented yet.
-    Building beyond the P1 spike still waits on ADR-024's Decision 1.
+    Building beyond the P1 spike still waits on ADR-024's Decision 1. *(Revision 5: Nick
+    decided D0 = build C on 2026-12-23; implementation issues follow once the P1 amendments
+    merge.)*
   - Until then ADR-013's "one server is one community" stands.
 - **ADR text:** [ADR-024 (Accepted)](../adr/ADR-024-multi-community-instances.md),
   in its own PR (#3021).
@@ -101,7 +105,7 @@ without Conch Cloud.
 | [1. Audit](multi-community/01-audit.md) | Every one-server assumption with `file:line`. Revision 2 adds §1.15 (identity interleaved with the store) and §1.16 (fleet tooling for separate instances). |
 | [2. Alternatives](multi-community/02-alternatives.md) | A–E, cost estimates (§2.3), revised comparison (§2.4), the staged recommendation (§2.5), the C architecture with three classes of process state (§2.8) |
 | [3. Identity and permissions](multi-community/03-identity-authz.md) | Shadow credentials and the single resolver, audience rules, session class and authority epoch, instance-admin rules, the break-glass class, the trust matrix |
-| [4. Data model and threats](multi-community/04-data-model-threats.md) | ER diagrams; threats T1–T34; isolation rows I-1–I-51; the write-order table (§4.5) |
+| [4. Data model and threats](multi-community/04-data-model-threats.md) | ER diagrams; threats T1–T36; isolation rows I-1–I-53; the write-order table (§4.5), amended by the P1 spike (§4.5.1–§4.5.3) |
 | [5. Voice and streaming](multi-community/05-media.md) | LiveKit topology, namespaces, safe sweeps, cross-community voice |
 | [6. Clients and API](multi-community/06-clients-api.md) | Three route families, the auth wire family for D12, the summary stream, qualified approvals, compatibility |
 | [7. Migration](multi-community/07-migration.md) | Layout and guard stub, enable and disable, all-or-nothing rollback, ops scripts, hardened import and claims, exports |
@@ -129,13 +133,13 @@ revision 2 change.
 
 | # | Decision | Recommendation |
 | --- | --- | --- |
-| D0 *(new)* | **Build C at all?** | Not yet. Build A-agg now and approve only C's P1 spike. Decide after the spike, using its re-baselined estimate and B-11, on this criterion: is one account inside one trust domain worth about 43–73 worker-PR-weeks against about 12–20 for A + A-agg + #24 plus an IdP? A-agg is built either way and about half of it is reused by C, so the real marginal choice is C's remaining ~40–68 against #24's 6–10 (the latter optimistic). Leaning: yes, for the stated ask. |
+| D0 *(new)* | **Build C at all?** | Not yet. Build A-agg now and approve only C's P1 spike. Decide after the spike, using its re-baselined estimate and B-11, on this criterion: is one account inside one trust domain worth about 43–73 worker-PR-weeks against about 12–20 for A + A-agg + #24 plus an IdP? A-agg is built either way and about half of it is reused by C, so the real marginal choice is C's remaining ~40–68 against #24's 6–10 (the latter optimistic). Leaning: yes, for the stated ask. **Decided 2026-12-23 (Nick): build C.** The refined estimate is about 41–66 (spike report §9.6). P2 must include per-cell admission (a request and CPU share per cell) and a per-community share of the instance sign-in pool; P2's exit check reruns B-3 on a quiet host (08 §8.5). |
 | D1 | **Deployment default** | Single mode by default, byte-identical. Multi only by `communities enable`. `disable` writes current secrets back, bumps generations, and refuses while accounts with no default-community link exist (unless explicitly dropped). *(Changed.)* |
 | D2 † | **Database architecture** | One SQLite per community plus `instance.db` (C/E). No B, no PostgreSQL in Core. |
-| D2b *(new)* | **Credentials in the cells** | Per-community shadow credential rows, with `instance.db` as the single resolver. Fall back to rewriting the store paths if P1 shows that shadows cost more. Decided at P1's exit. |
+| D2b *(new)* | **Credentials in the cells** | Per-community shadow credential rows, with `instance.db` as the single resolver. Fall back to rewriting the store paths if P1 shows that shadows cost more. Decided at P1's exit. **Decided 2026-12-23 (Nick): shadow credentials, option (a)** (03 §3.5). |
 | D3 | **Addressing** | `/c/<slug>/` for community routes; `/v1/instance/…` for instance routes; every existing root route default-only; authenticate before resolving the slug. Codes through `/v1/instance/codes/{code}`; non-default webhook ingest through `/v1/instance/hooks/{token}`; root hooks default-only. Subdomains deferred. *(Changed.)* |
 | D4 | **Instance admin power** | Create, suspend, delete, restore, quotas, account disable. TOTP always; a step-up for every action; nothing over MCP. No community content or decisions. Resets and disables of authority holders, and disabling a community's last owner, follow break-glass rules. *(Changed.)* |
-| D4b *(new)* | **Break-glass** | A restricted principal, for 1 hour: reads, moderates, and one ownership transfer. Cannot remove or ban an owner who can still sign in. No minting, granting or deciding. Expiry revokes anything it created. Both audits; owners notified. |
+| D4b *(new)* | **Break-glass** | A restricted principal, for 1 hour: reads, moderates, and one ownership transfer. Cannot remove or ban an owner who can still sign in. No minting, granting or deciding. Expiry revokes anything it created. Both audits; owners notified. **Revision 5 (decided 2026-12-23):** also the documented recovery for the owner-guard write skew (04 §4.5.3); P3 promises no atomic guard. |
 | D5 | **Deletion and transfer** | Deletion with a 7-day hold. Transfer by the owner, or by break-glass's single action. |
 | D6 | **Who creates communities** | Instance admins only by default. |
 | D7 | **Identity** | One account. Per-community name **asked at join**, avatar and profile. No instance directory. Accept the shared-account risk. *(Changed: no username default.)* |
@@ -179,7 +183,7 @@ revision 2 change.
 | T-S8 | ADR gaps | ADR-011, ADR-021, static MCP tokens, Litestream, name reservation in the ADR's amendments table and 02 §2.8 / 07 §7.1 |
 | T-F1 | Issues executable cold; missing issues | 09 §9.3: template required on filing; issues 5–7, 26, 30 added |
 | T-F2 | P1 exit criteria | 09 P1 |
-| T-F3 | Echo header | `Conch-Community` on every response (06 §6.1) |
+| T-F3 | Echo header | `Conch-Community` on every response (06 §6.1); revision 5: every response that reached a community |
 | T-F4 | Reference style | The ADR uses "Decision N" and "O#" consistently |
 | T-F5 | ADR form fine | No change |
 
@@ -266,3 +270,30 @@ re-review's must-fix and both reviewers' text notes.
 | sec (non-blocking) | One answer on `/v1/instance/hooks/{token}` | One identical answer for an unknown token, a revoked hook and a suspended or deleting community (06 §6.1, T10) |
 
 No disagreements in revision 4.
+
+### 6.3 Revision 5: the P1 spike and Nick's decisions of 2026-12-23
+
+The spike (#3205, branch `spike/multi-community-p1`, not merged) built two cells behind a
+router over the unmodified server and store, ran every §4.5 row under crash injection and
+ran B-1, B-3, B-10 and B-11. Its report is the source for this revision. The benchmarks ran
+on a shared desktop host under load, so their figures are noisy.
+
+| Item | What changed | Where |
+| --- | --- | --- |
+| §4.5: `removing` | Removal and leave use a link state of their own; `suspended` means only a failed two-way check, which repair never acts on | 04 §4.2, §4.5 |
+| §4.5: the instance chooses the ref | For joins (kept with the ticket) and claims (kept in the claim) | 04 §4.1, §4.5 |
+| §4.5: claims repair | Redo steps 2 and 3, not "finish 3" | 04 §4.5 |
+| §4.5: restore read | The outgoing file's revoked shadows are read before step 2's transaction (lock order) | 04 §4.5, §4.5.1; 07 §7.3 |
+| §4.5: journal | `COMMUNITY_OP` for suspend, delete and restore | 04 §4.1, §4.5 |
+| §4.5: second community | Two steps: index rows in the instance transaction, link rows by each cell | 04 §4.5 |
+| §4.5: repair | TTL-gated runtime pass beside the unbounded start-up pass; fan-out bound; the one stated exception to "repair never widens access" | 04 §4.5.2 |
+| §4.5: owner guard | Write skew accepted; D4b break-glass is the recovery | 04 §4.5.3, 03 §3.9, D4b |
+| Routing: echo header | On every response that reached a community; refusals carry none (oracle) | 06 §6.1, 04 T2 |
+| Routing: mismatch | The router suspends a link on a two-way mismatch, not only refuses | 04 §4.2 |
+| D0 | Build C; P2 adds per-cell admission and a per-community sign-in pool share; B-3 rerun on a quiet host is P2's exit check | §5, 08 §8.5, 09 |
+| D2b | Shadow credentials (a) | §5, 03 §3.5 |
+| Estimate | ~41–66 (P3 8–12) | 09 §9.2 |
+| Managed-host gap 1 | Externally managed grants marked and checked for freshness; refused when unconfirmed | 03 §3.12, T35, I-52 |
+| Managed-host gap 5 (restore) | Full-instance restore held closed until rechecked; recovery codes and reset and enrollment links invalidated; recovery email rechecked | 07 §7.3.1, T36, I-53 |
+
+Deferred to a managed-host phase: gaps 2–4 and the rest of gap 5 (#3017).

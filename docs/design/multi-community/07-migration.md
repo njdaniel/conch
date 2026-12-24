@@ -15,6 +15,10 @@ Revision 2 changes:
 - pending approvals at import (T-S4);
 - untrusted import input (S-F2).
 
+Revision 5 (2026-12-23): the community restore row follows 04 §4.5's amended order (the
+outgoing file read first, a journal); a new §7.3.1 states what a full-instance restore must
+do before it serves anyone (managed-host gap 5, decided by Nick on #3017).
+
 ## 7.1 (a) Upgrading one instance in place
 
 **Step 0: binary upgrade.** Nothing changes. Single mode keeps `<data>/conch.db` and today's
@@ -185,12 +189,43 @@ window closes.
 | Operation | Behaviour | Peers |
 | --- | --- | --- |
 | **Backup** | the community directory (DB + files), which holds no account secrets; `instance/` separately | none |
-| **Restore** | `restoring` → bump the restore generation and set `restore_generation_started_at` in `instance.db`, so only credentials issued after it mint shadows here, and copy the outgoing file's revoked shadows into `SHADOW_REVOCATION` (04 §4.5, revision 4) → swap the directory → bump every authority epoch → revoke all shadows → verify every link both ways (mismatches `suspended`, §4.2) → `active`. Instance accounts untouched | none |
+| **Restore** | `restoring` (revision 5: with a journal row; the cell's jobs stopped and the outgoing file's revoked shadows read, 04 §4.5) → bump the restore generation and set `restore_generation_started_at` in `instance.db`, so only credentials issued after it mint shadows here, and copy the outgoing file's revoked shadows into `SHADOW_REVOCATION` (04 §4.5, revision 4) → swap the directory → bump every authority epoch → revoke all shadows → verify every link both ways (mismatches `suspended`, §4.2) → `active`. Instance accounts untouched | none |
 | **Restore into a populated instance** | as import, keeping the id if the community still exists | none |
 | **Export, owner-started** | a standalone data dir with **every secret table stripped**. On a standalone instance, accounts are recovered through owner-issued reset links. Plus files and a manifest | none |
 | **Export, instance-admin-started** | as above. With `--with-account-secrets`, it includes the secrets **only of accounts whose only live link is this community** (S-M10). Never those of multi-community accounts | none |
 | **Deletion** | hold (D5) → directory removed → links `removed` → code index rows dropped → instance audit kept | none |
-| **Instance-wide DR** | `instance/`, the TOTP and VAPID keys, every community directory. The repair pass reconciles skew without rebinding (§4.5) | — |
+| **Instance-wide DR** | `instance/`, the TOTP and VAPID keys, every community directory. The repair pass reconciles skew without rebinding (§4.5). Revision 5: held closed until access is rechecked (§7.3.1) | — |
+
+### 7.3.1 Full-instance restore (revision 5, managed-host gap 5)
+
+Decided 2026-12-23 (Nick) as a design requirement before the build. It matters for
+self-hosters as much as for a managed host. A per-community restore is covered by 04 §4.5
+(restore generation, issued-after rule, terminal records in `instance.db`). A restore of
+`instance/` itself rolls back those records too, so a backup can bring back recovery
+material and access that was revoked or used after it was taken. The standalone restore
+already closes links and deletes recovery codes (`internal/server/store/restore.go`); the
+instance restore must do at least as much.
+
+**Requirements:**
+1. **Held closed.** A restored instance serves no community and no account until access is
+   rechecked: roles, grants, invitations, sign-in factors and enrollment settings. The
+   recheck is audited, and is the only thing the instance admits while closed; whether an
+   instance admin or the host performs it is for the implementing issue. Until it is done,
+   sign-in, code redemption, webhook ingest and media admission are refused.
+2. **Recovery codes invalidated.** Every recovery code in the restored files is void, as in
+   today's standalone restore.
+3. **Reset and enrollment links invalidated**, both instance-issued and any community-issued
+   ones the restore brings back.
+4. **Recovery email rechecked.** A verified recovery address (ADR-018 B-3) restored from the
+   backup is treated as unverified: no reset link is sent to it until its holder verifies it
+   again.
+5. The rules of 04 §4.5 for each community (restore generation, issued-after, epochs, link
+   checks both ways) still apply to every community directory restored with it.
+
+The format of a versioned export and manifest, and the rest of gap 5, are deferred to a
+managed-host phase.
+
+**Isolation:** T36, I-53 (04).
 
 ## 7.4 Compatibility during migration
 
