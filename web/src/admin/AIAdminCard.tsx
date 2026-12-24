@@ -11,6 +11,7 @@ import * as api from '../api';
 import type { ServerMemberV1, WhoAmIResponseV1 } from '../schema/principal';
 import { canDo, permissionName } from './permissions';
 import { personRefusal } from './PersonActions';
+import { PreviewAgentButton } from '../preview/PreviewAgentButton';
 
 // A community-directory request as the session numbers it: ticket orders it
 // against every other request, generation is the count of directory changes
@@ -144,6 +145,8 @@ export function AIAdminCard({ who, person, onChanged, onUnauthorized }: AIAdminC
         <p>{`AI administrator: ${grant.map(permissionName).join(', ')}`}</p>
       )}
       {sponsor === null || removed ? null : <p>{`Sponsor: ${sponsor}`}</p>}
+      {/* Previewing an AI administrator is the owner's alone (#3252). */}
+      {removed || who.owner !== true ? null : <PreviewAgentButton agent={person} />}
       {may && !removed ? (
         asking ? (
           <div role="group" aria-label={`Remove access from ${name}`} className="member-confirm">
