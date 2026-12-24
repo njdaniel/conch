@@ -35,7 +35,18 @@ type Reads = ReturnType<typeof apiModule.previewAs>;
 // the channel directory and the member directory together, then the member
 // list of the channel to show. The first failure is the answer.
 export async function loadPreview(reads: Reads, open: string | null, now: number, again = true): Promise<PreviewLoad> {
-  const [summary, channels, channelDirectory, directory] = await Promise.all([reads.summary(), reads.channels(), reads.channelDirectory(), reads.directoryMembers()]);
+  const [summary, channels, browse, people] = await Promise.all([reads.summary(), reads.channels(), reads.channelDirectory(), reads.directoryMembers()]);
+  // An agent reads the two directories on a capability (channels.join_public,
+  // directory.read; issue #3152), and without it the server answers 403
+  // forbidden as the agent: that is its view, nothing to browse and nobody
+  // listed, not a refusal to preview it (issue #3255). The summary, read with
+  // them, still ends the preview when the administrator may no longer look.
+  // The preview gate's own forbidden (caller standing, owner or AI
+  // administrator protection) fails the summary too, so reading an agent's
+  // 403 here as empty never hides a refusal to preview.
+  const agent = summary.ok && summary.value.kind === 'agent';
+  const channelDirectory = agent && withheld(browse) ? { ok: true as const, value: [] } : browse;
+  const directory = agent && withheld(people) ? { ok: true as const, value: { members: [] } } : people;
   for (const result of [summary, channels, channelDirectory, directory]) {
     if (!result.ok) return failed(result);
   }
@@ -51,6 +62,10 @@ export async function loadPreview(reads: Reads, open: string | null, now: number
       if (list.failure === 'invalid' && list.code === 'channel_not_found') {
         if (again) return loadPreview(reads, open, now, false);
         members.set(shown, []);
+      } else if (agent && withheld(list)) {
+        // An agent whose grant here is missing or suspended may not list the
+        // channel's people: it sees nobody (issue #3255).
+        members.set(shown, []);
       } else return failed(list);
     } else members.set(shown, list.value);
   }
@@ -58,6 +73,11 @@ export async function loadPreview(reads: Reads, open: string | null, now: number
     ok: true,
     store: { target: summary.value, channels: channels.value, channelDirectory: channelDirectory.value, directory: directory.value, members, loadedAt: now },
   };
+}
+
+// withheld is the agent's own 403 for a directory read.
+function withheld(result: { readonly ok: boolean; readonly failure?: string; readonly code?: string; readonly status?: number }): boolean {
+  return !result.ok && result.failure === 'invalid' && result.code === 'forbidden';
 }
 
 function failed(result: { readonly failure: 'unauthorized' | 'network' | 'invalid'; readonly code?: string; readonly permission?: string }): PreviewLoad {

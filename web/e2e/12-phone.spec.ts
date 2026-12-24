@@ -796,11 +796,11 @@ for (const [size, options] of phoneSizes) {
 }
 
 // Issue #1018, #1019: an operator's Settings, on a phone, lists the administration
-// sections that exist (Requests, Server, Roles and permissions, Members, Channels, Recovery requests, Reports, Permission history; issue #3256 added the first and last); each opens as its own page with a
+// sections that exist (Requests, Server, Roles and permissions, Who can and why, Members, Channels, Recovery requests, Reports, Permission history; issue #3256 added Requests and Permission history, #3255 Who can and why); each opens as its own page with a
 // Back control, nothing scrolls sideways, and every target is at least 44 px
 // high. One case for each built section.
 for (const [size, options] of phones) {
-  for (const section of ['Server', 'Roles and permissions', 'Members', 'Channels', 'Recovery requests', 'Reports'] as const) {
+  for (const section of ['Server', 'Roles and permissions', 'Who can, and why', 'Members', 'Channels', 'Recovery requests', 'Reports'] as const) {
     test(`P1018 at ${size} the ${section} section opens as a page with Back, fits the screen and has 44 px targets`, async ({ meet, world }) => {
       const { page } = await meet(options);
       await page.goto(world.appUrl);
@@ -812,7 +812,7 @@ for (const [size, options] of phones) {
       const dialog = page.getByRole('dialog', { name: 'Settings' });
       // The sections that exist are a list; the page of one is not drawn yet.
       const list = dialog.getByRole('list', { name: 'Server administration' });
-      await expect(list.getByRole('button')).toHaveText(['Requests', 'Server', 'Roles and permissions', 'Members', 'Channels', 'Recovery requests', 'Reports', 'Permission history']);
+      await expect(list.getByRole('button')).toHaveText(['Requests', 'Server', 'Roles and permissions', 'Who can, and why', 'Members', 'Channels', 'Recovery requests', 'Reports', 'Permission history']);
       await expect(dialog.getByRole('group', { name: 'Server settings' })).toHaveCount(0);
       await expectFits(page, `${size}: the list of administration sections`);
       await expectTargets(dialog, `${size}: the list of administration sections`);
@@ -862,6 +862,12 @@ for (const [size, options] of phones) {
         await expect(queue).toBeVisible();
         await expect(queue.getByRole('status').filter({ hasText: 'Loading recovery requests' })).toHaveCount(0);
         await expect(queue.getByRole('alert')).toHaveCount(0);
+      } else if (section === 'Who can, and why') {
+        // The question form (issue #3255): its pickers fit and are big enough
+        // to tap; asking is covered by 100-who-can.
+        const form = dialog.getByRole('form', { name: 'Who can, and why' });
+        await expect(form).toBeVisible();
+        await expect(form.getByRole('combobox').first()).toBeVisible();
       } else {
         await dialog.getByRole('button', { name: 'Reports', exact: true }).tap();
         await expect(dialog.getByRole('region', { name: 'Reports' })).toBeVisible();
