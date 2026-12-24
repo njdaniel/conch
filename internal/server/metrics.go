@@ -141,7 +141,11 @@ func metricsDisconnectReasons() []string {
 // The gauges of state the server already keeps (who is online, voice) are not
 // here: stateCollector reads them at scrape time.
 type serverMetrics struct {
-	reg            *prometheus.Registry
+	reg *prometheus.Registry
+	// unpublished is a cell's collectors until publish puts them in the
+	// host's registry, as New's last step; nil once published, and always
+	// in single mode, whose registry is its own and not served until Serve.
+	unpublished    []prometheus.Collector
 	httpRequests   *prometheus.CounterVec
 	httpDuration   *prometheus.HistogramVec
 	wsConnections  *prometheus.GaugeVec
@@ -217,14 +221,21 @@ func newServerMetrics(s *Server) *serverMetrics {
 		ConstLabels: prometheus.Labels{"version": s.cfg.Version},
 	})
 	buildInfo.Set(1)
+	if cell {
+		m.live = &cellLive{}
+	}
 	own := []prometheus.Collector{
 		m.httpRequests, m.httpDuration, m.wsConnections, m.wsDisconnects,
 		m.voiceTokens, m.messagesPosted, m.authFailures, m.problemReports,
 		m.pushWakes, m.pushFailures,
-		buildInfo, newStateCollector(s),
+		buildInfo, newStateCollector(s, m.live),
 	}
 	if cell {
-		m.live = s.cfg.Host.metrics.register(s.cfg.Host.community, own...)
+		// Not registered yet: the host's registry is scraped while other
+		// cells run, and a collector reads Server fields New sets after
+		// this (the LiveKit client, issue #3287), so New publishes them
+		// last.
+		m.unpublished = own
 	} else {
 		m.reg.MustRegister(own...)
 		m.reg.MustRegister(
@@ -256,6 +267,18 @@ func newServerMetrics(s *Server) *serverMetrics {
 		m.pushFailures.WithLabelValues(push.TransportWebPush, c)
 	}
 	return m
+}
+
+// publish registers a cell's collectors in the host's registry, labelled
+// with its community. New calls it last, once every Server field a scrape
+// reads is set; registering takes the registry's write lock and a scrape
+// its read lock, so the scrape sees them. It does nothing in single mode.
+func (m *serverMetrics) publish(s *Server) {
+	if m.unpublished == nil {
+		return
+	}
+	s.cfg.Host.metrics.register(s.cfg.Host.community, m.live, m.unpublished...)
+	m.unpublished = nil
 }
 
 // observeRequest counts one answered request. route must already be a
@@ -335,13 +358,18 @@ func (s *Server) metricsRoute(r *http.Request, traced string) string {
 // keeps, rather than keeping a second count that could drift from it: who is
 // online (the sessions table) and voice (the presence poller's rooms).
 type stateCollector struct {
-	s                                   *Server
+	s *Server
+	// live is the cell's liveness in a host, nil in single mode. It is the
+	// collector's own, given before the collector is registered: a host's
+	// scrape can run while New is still building the Server, so Collect
+	// never reads s.metrics, which New assigns after registering.
+	live                                *cellLive
 	online, rooms, participants, shares *prometheus.Desc
 }
 
-func newStateCollector(s *Server) *stateCollector {
+func newStateCollector(s *Server, live *cellLive) *stateCollector {
 	return &stateCollector{
-		s: s,
+		s: s, live: live,
 		online: prometheus.NewDesc("conch_principals_online",
 			"Principals with a session that is online, by kind.", []string{"kind"}, nil),
 		rooms: prometheus.NewDesc("conch_voice_rooms_active",
@@ -368,7 +396,7 @@ func (c *stateCollector) Collect(ch chan<- prometheus.Metric) {
 
 	// In a host, a cell that has stopped is skipped quietly: its store is
 	// closing or closed, and its series are being dropped.
-	if live := c.s.metrics.live; live != nil {
+	if live := c.live; live != nil {
 		live.mu.RLock()
 		defer live.mu.RUnlock()
 		if live.gone {

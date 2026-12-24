@@ -594,6 +594,9 @@ func New(cfg Config, st *store.Store) *Server {
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	// Last: in a host, a scrape of the shared registry can reach this
+	// Server's collectors as soon as they are registered.
+	s.metrics.publish(s)
 	return s
 }
 

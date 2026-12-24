@@ -60,20 +60,19 @@ func newHostMetrics() *hostMetrics {
 
 // register puts cs in the registry labelled community=id, in place of any
 // the same id registered before (a cell started again, or one whose open
-// failed after its Server was built). The result is the cell's liveness.
-func (m *hostMetrics) register(id string, cs ...prometheus.Collector) *cellLive {
+// failed after its Server was built), under live, the cell's liveness, which
+// the caller makes first so its collectors hold it before any scrape.
+func (m *hostMetrics) register(id string, live *cellLive, cs ...prometheus.Collector) {
 	w := prometheus.WrapRegistererWith(prometheus.Labels{communityLabel: id}, m.reg)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.dropLocked(id)
 	w.MustRegister(cs...)
-	live := &cellLive{}
 	m.cells[id] = &cellSeries{live: live, undo: func() {
 		for _, c := range cs {
 			w.Unregister(c)
 		}
 	}}
-	return live
 }
 
 func (m *hostMetrics) dropCell(id string) {

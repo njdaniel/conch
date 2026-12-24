@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/njdaniel/conch/internal/server/livekit"
 )
 
 // Tests of the host's metrics (issue #3287).
@@ -21,7 +23,7 @@ var metricIDs = map[string]CellID{"alpha": "c-3f9a01", "bravo": "c-b27d44", "gon
 
 // metricsFixture is a host of alpha and bravo (active) and "gone", whose
 // directory does not exist, so it is quarantined; and its scrape function.
-func metricsFixture(t *testing.T) (*testHost, func() string) {
+func metricsFixture(t *testing.T, tune ...func(*CellSpec)) (*testHost, func() string) {
 	t.Helper()
 	mk := func(slug string) CellSpec {
 		var dir string
@@ -32,6 +34,9 @@ func metricsFixture(t *testing.T) (*testHost, func() string) {
 		}
 		spec := specOf(slug, dir)
 		spec.ID = metricIDs[slug]
+		for _, f := range tune {
+			f(&spec)
+		}
 		return spec
 	}
 	specs := []CellSpec{mk("alpha"), mk("bravo"), mk("gone")}
@@ -294,7 +299,29 @@ func TestNewRefusesIDWithSlug(t *testing.T) {
 // starts neither panic nor race, log no warning for the cell's closed store,
 // and leave the stopped cell no Server series.
 func TestHostMetricsScrapeWhileStopping(t *testing.T) {
-	h, scrape := metricsFixture(t)
+	for _, tc := range []struct {
+		name string
+		tune []func(*CellSpec)
+	}{
+		{"no voice", nil},
+		// With voice configured, New builds the LiveKit client after the
+		// metrics: a scrape of a cell's collectors before New's end would
+		// read it half-set (the collectors are published last, issue #3287).
+		// The API address is never dialled by a scrape.
+		{"voice configured", []func(*CellSpec){func(c *CellSpec) {
+			lk, err := livekit.ParseConfig("ws://voice.test:7880", "http://127.0.0.1:9", "devkey-not-real", "voice-secret-not-real-0123456789")
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.Config.LiveKit = lk
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { scrapeWhileStopping(t, tc.tune...) })
+	}
+}
+
+func scrapeWhileStopping(t *testing.T, tune ...func(*CellSpec)) {
+	h, scrape := metricsFixture(t, tune...)
 	alpha := metricIDs["alpha"]
 	label := `community="` + string(alpha) + `"`
 
