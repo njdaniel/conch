@@ -18,6 +18,8 @@ import { timeOf } from '../time';
 import { ago } from './format';
 import { joinMembers, type Entry } from './join';
 import { RunsList } from './RunsList';
+import * as api from '../api';
+import { PreviewAgentButton } from '../preview/PreviewAgentButton';
 import type { Agents } from './useAgents';
 
 function SessionRow({ session, runs, now, onOpen }: {
@@ -69,6 +71,32 @@ function SessionRow({ session, runs, now, onOpen }: {
   );
 }
 
+// AgentPreviewEntry is "Preview as this agent" on the agent's row. Previewing
+// an AI administrator is the owner's alone (#3252), so for anyone else the
+// button waits for the agent's manifest and is drawn only when it holds no
+// administrator grant: AIAdminCard's test (a grant is a non-empty
+// permissions list). No manifest (404) holds none. The server decides again.
+export function AgentPreviewEntry({ id, name, owner }: { readonly id: number; readonly name: string; readonly owner: boolean }) {
+  const [admin, setAdmin] = useState<boolean | null>(owner ? false : null);
+  useEffect(() => {
+    if (owner) {
+      setAdmin(false);
+      return;
+    }
+    let current = true;
+    setAdmin(null);
+    void api.agentManifest(id).then((result) => {
+      if (!current) return;
+      if (result.ok) setAdmin((result.value.permissions ?? []).length > 0);
+      else setAdmin(result.failure !== 'unauthorized' && result.status === 404 ? false : null);
+    });
+    return () => {
+      current = false;
+    };
+  }, [id, owner]);
+  return admin === false ? <PreviewAgentButton agent={{ id, name }} /> : null;
+}
+
 function AgentRow({ entry, approval, lastPost, expanded, onToggle, sessionRuns, now, onOpen, controls, onProfileDisappear }: {
   readonly entry: Entry;
   readonly approval: number | undefined;
@@ -88,15 +116,19 @@ function AgentRow({ entry, approval, lastPost, expanded, onToggle, sessionRuns, 
     <MemberRow key={`${String(controls.channel.id)}:${String(entry.id)}`} {...controls} principalId={entry.id} className={`ag-agent state-${entry.state}`} showIdentity={false}
       after={
         expanded ? (
-          entry.sessions.length === 0 ? (
-            <p className="hint">No sessions</p>
-          ) : (
-            <ul className="ag-sessions" aria-label={`Sessions of ${entry.name}`}>
-              {entry.sessions.map((s) => (
-                <SessionRow key={s.id} session={s} runs={sessionRuns[s.id] ?? []} now={now} onOpen={onOpen} />
-              ))}
-            </ul>
-          )
+          <>
+            {entry.sessions.length === 0 ? (
+              <p className="hint">No sessions</p>
+            ) : (
+              <ul className="ag-sessions" aria-label={`Sessions of ${entry.name}`}>
+                {entry.sessions.map((s) => (
+                  <SessionRow key={s.id} session={s} runs={sessionRuns[s.id] ?? []} now={now} onOpen={onOpen} />
+                ))}
+              </ul>
+            )}
+            {/* Preview as this agent (issue #3255), where the page offers a preview. */}
+            <AgentPreviewEntry id={entry.id} name={entry.name} owner={controls.viewer.owner === true} />
+          </>
         ) : null
       }
     >
