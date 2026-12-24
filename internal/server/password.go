@@ -21,6 +21,7 @@ import (
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/njdaniel/conch/internal/fairshare"
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
@@ -380,7 +381,7 @@ const (
 var errHashPoolBusy = errors.New("server: password work is at capacity")
 
 // hashPool bounds password work. The zero value is not usable; see
-// newHashPool.
+// newHashPool and newHostHashPool.
 type hashPool struct {
 	name    string
 	slots   chan struct{}
@@ -388,10 +389,23 @@ type hashPool struct {
 	waiting int
 	queued  int
 	maxWait time.Duration
+	// host, when set, is the host's fair-share pool of this kind, shared by
+	// every cell (design 10-p2-cells.md §10.4.3, issue #3284), and key the
+	// share this pool's work is charged to. The fields above are then
+	// unused: the host pool has the same figures, divided per key.
+	host *fairshare.Pool
+	key  fairshare.ShareKey
 }
 
 func newHashPool(name string, running, queued int, maxWait time.Duration) *hashPool {
 	return &hashPool{name: name, slots: make(chan struct{}, running), queued: queued, maxWait: maxWait}
+}
+
+// newHostHashPool is a pool drawing on the host's shared pool under key.
+// The key is the caller's choice, not the cell's identity: P3 may charge an
+// instance sign-in to another key (decision Q10).
+func newHostHashPool(name string, host *fairshare.Pool, key fairshare.ShareKey) *hashPool {
+	return &hashPool{name: name, host: host, key: key}
 }
 
 // do runs fn holding one of the pool's slots. It returns errHashPoolBusy when
@@ -400,6 +414,24 @@ func newHashPool(name string, running, queued int, maxWait time.Duration) *hashP
 // to the end: Argon2 cannot be stopped part way, and the slot is held until
 // it is done, so the memory bound holds even for a caller that has gone.
 func (p *hashPool) do(ctx context.Context, fn func()) error {
+	if p.host != nil {
+		release, err := p.host.Acquire(ctx, p.key)
+		if err != nil {
+			if errors.Is(err, fairshare.ErrBusy) {
+				return errHashPoolBusy
+			}
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr
+			}
+			// Any other refusal (today only the zero key) is busy too, on
+			// purpose: a pool that will not grant a slot never means "hash
+			// without one". Keep every error kind failing closed here.
+			return errHashPoolBusy
+		}
+		defer release()
+		fn()
+		return nil
+	}
 	select {
 	case p.slots <- struct{}{}:
 	default:
@@ -452,17 +484,28 @@ type passwords struct {
 	hashes atomic.Int64
 }
 
-func newPasswords() *passwords {
+// newPasswords is a server's own hashing, with two pools of its own: single
+// mode's, as always.
+func newPasswords() *passwords { return newPasswordsFor(nil, fairshare.ShareKey{}) }
+
+// newPasswordsFor is a server's hashing. With host nil (single mode) it is
+// newPasswords; with a host its two pools draw on the host's shared ones,
+// each under key.
+func newPasswordsFor(host *HostServices, key fairshare.ShareKey) *passwords {
 	h, err := newPasswordHasher(passwordConfigForNew.params, passwordConfigForNew.bounds)
 	if err != nil {
 		// The parameters are constants of this file, checked by its tests.
 		panic(err)
 	}
-	return &passwords{
-		hasher:        h,
-		anonymous:     newHashPool("anonymous", hashPoolRunning, hashPoolQueued, hashPoolMaxWait),
-		authenticated: newHashPool("authenticated", hashPoolRunning, hashPoolQueued, hashPoolMaxWait),
+	pw := &passwords{hasher: h}
+	if hp := host.hashPools(); hp != nil {
+		pw.anonymous = newHostHashPool("anonymous", hp.anonymous, key)
+		pw.authenticated = newHostHashPool("authenticated", hp.authenticated, key)
+		return pw
 	}
+	pw.anonymous = newHashPool("anonymous", hashPoolRunning, hashPoolQueued, hashPoolMaxWait)
+	pw.authenticated = newHashPool("authenticated", hashPoolRunning, hashPoolQueued, hashPoolMaxWait)
+	return pw
 }
 
 // hashIn hashes a normalized password in pool.
