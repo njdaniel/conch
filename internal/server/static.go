@@ -164,7 +164,7 @@ func (s *Server) webRoutes() []route {
 		return nil
 	}
 	return []route{
-		route{pattern: "GET /app/", access: accessExempt, handler: &staticHandler{src: src, csp: webCSPFor(s.cfg.LiveKit.URL)}}.policy(agentsAllowed, breakGlassRefused),
+		route{pattern: "GET /app/", access: accessExempt, handler: &staticHandler{src: src, csp: webCSPFor(s.cfg.LiveKit.URL), gzWorkers: s.gzWorkers}}.policy(agentsAllowed, breakGlassRefused),
 		route{pattern: "GET /{$}", access: accessExempt, handler: http.RedirectHandler("/app/", http.StatusFound)}.policy(agentsAllowed, breakGlassRefused),
 	}
 }
@@ -227,6 +227,11 @@ type staticHandler struct {
 	src webSource
 	// csp is the Content-Security-Policy to send; empty means webCSP.
 	csp string
+	// gzWorkers bounds the compressions running at once: the Server's pool,
+	// its own or its host's (host.go). A request that finds none free is
+	// served plain rather than queued, so a burst of cold requests costs at
+	// most its capacity in buffers. Nil compresses nothing.
+	gzWorkers chan struct{}
 
 	gzMu    sync.Mutex
 	gzCache map[string]gzEntry
@@ -445,11 +450,6 @@ var gzCompress = func(dst io.Writer, src io.Reader) error {
 	return zw.Close()
 }
 
-// gzWorkers bounds the compressions running at once. A request that finds
-// none free is served plain rather than queued, so a burst of cold requests
-// costs at most this many buffers.
-var gzWorkers = make(chan struct{}, 2)
-
 // gzipped returns the gzip form of f (read from its start), cached by name
 // until the file's size or modification time changes. A file gzip cannot
 // shrink, or one past the cache's limits, is remembered as plain, so nothing
@@ -471,8 +471,8 @@ func (h *staticHandler) gzipped(name string, fi fs.FileInfo, f io.Reader) ([]byt
 		return nil, false
 	}
 	select {
-	case gzWorkers <- struct{}{}:
-		defer func() { <-gzWorkers }()
+	case h.gzWorkers <- struct{}{}:
+		defer func() { <-h.gzWorkers }()
 	default:
 		return nil, false
 	}
