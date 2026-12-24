@@ -81,7 +81,10 @@ test('A1019 at 1440×900 the owner applies Personal, then Group, from the preset
     await expect(region.locator('tfoot').getByText('Owners hold every permission.')).toBeVisible();
     await expect(region.getByText('In their channels: add and remove members, rename, stop a share, moderate. Set per channel in Channels.')).toBeVisible();
 
+    // A preset is chosen, dry-run (#3254), then saved.
     await region.getByRole('button', { name: 'Use Personal preset' }).click();
+    await expect(region.getByRole('region', { name: 'What this changes' })).toBeVisible();
+    await region.getByRole('button', { name: 'Save changes' }).click();
     await expect(region.getByText('Applied Personal server.')).toBeVisible();
     const personal = await read(world);
     expect(personal.preset).toBe('personal');
@@ -93,6 +96,7 @@ test('A1019 at 1440×900 the owner applies Personal, then Group, from the preset
     // Group chooses Community (D-B6-2): members make public channels and
     // links but not private channels, which no preset's column equals.
     await region.getByRole('button', { name: 'Use Group preset' }).click();
+    await region.getByRole('button', { name: 'Save changes' }).click();
     await expect(region.getByText('Applied Group server.')).toBeVisible();
     const group = await read(world);
     expect(group.preset ?? '').toBe('');
@@ -101,7 +105,7 @@ test('A1019 at 1440×900 the owner applies Personal, then Group, from the preset
     await expect(region.getByRole('region', { name: 'Member profile' })).toContainText('Member profile: Community');
     await expect(region.getByRole('checkbox', { name: 'Create public channels, Members' })).toBeChecked();
     await expect(region.getByRole('checkbox', { name: 'Create private channels, Members' })).not.toBeChecked();
-    await expect(region.getByRole('checkbox', { name: 'Make member links, Members' })).toBeChecked();
+    await expect(region.getByRole('checkbox', { name: 'Bring new people in, Members' })).toBeChecked();
     await expectFits(page, '1440×900: Roles and permissions');
   } finally {
     await restore(world, before);

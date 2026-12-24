@@ -3,7 +3,8 @@
 // a list of sections, each one an issue of its own:
 //
 //   Server (#1018), Roles and permissions (A7, #1019), Members (A8, #1020)
-//   and Channels (A9, #1021), then Reports (#1029).
+//   and Channels (A9, #1021), then Reports (#1029). Requests and Permission
+//   history (Permissions V2 B7a-7, #3256) come first and last.
 //
 // A section whose issue has not merged is omitted, never shown as working: a
 // later issue adds its row to `sections` below and nothing else here moves.
@@ -14,7 +15,8 @@
 //
 // Every control inside keys on whoami (admin/permissions.ts). The server
 // decides every request again: nothing here is enforcement.
-import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import * as api from './api';
 import { JoiningSettings, SettingsOpen } from './joiningSettings';
 import { usePhone } from './phone';
 import type { ChannelV0 } from './schema/channel';
@@ -23,15 +25,19 @@ import type { WhoAmIResponseV1 } from './schema/principal';
 import { canDo } from './admin/permissions';
 import { ChannelsSection } from './admin/ChannelsSection';
 import { MembersSection } from './admin/MembersSection';
+import { PermissionAudit } from './admin/PermissionAudit';
 import { PermissionsSection } from './admin/PermissionsSection';
 import { ReportsSection } from './admin/ReportsSection';
 import { RecoveryRequests, useRecoveryQueue } from './admin/RecoveryRequests';
+import { RequestsInbox } from './admin/RequestsInbox';
 import { ServerSection } from './admin/ServerSection';
 import { WhoCanPanel } from './admin/WhyPanel';
 
 interface Section {
   readonly id: string;
   readonly label: string;
+  // The heading of the section's page on a phone, when it is not the label.
+  readonly title?: string;
   readonly badge?: string;
   readonly render: () => ReactNode;
 }
@@ -58,7 +64,11 @@ export function AdminConsole({ who, origin, channels, names, permissionsChanged,
   const [page, setPage] = useState<string | null>(null);
   const shown = useContext(SettingsOpen);
   const canRecover = who.role === 'operator' && canDo(who, 'act_as_members');
-  const recovery = useRecoveryQueue(shown && canRecover, phone && page === 'recovery', onUnauthorized);
+  // The inbox lists the recovery queue too, so opening its page reads it again.
+  const recovery = useRecoveryQueue(shown && canRecover, phone && (page === 'recovery' || page === 'requests'), onUnauthorized);
+  const serverName = useServerName(shown, onUnauthorized);
+  const where = serverName === null || serverName === '' ? 'this server' : serverName;
+  const channelNames = useMemo(() => new Map(channels.map((c) => [c.id, c.name])), [channels]);
   const pending = recovery.queue === null || recovery.queue === 'failed' ? 0 : recovery.queue.length;
   const recoveryBadge = pending > 0 ? `${String(pending)} pending` : '';
   const heading = useRef<HTMLHeadingElement>(null);
@@ -77,6 +87,32 @@ export function AdminConsole({ who, origin, channels, names, permissionsChanged,
 
   // The sections that exist, in order.
   const sections: readonly Section[] = [
+    // Requests (issue #3256): what waits on someone, each opening the place
+    // where it is decided. Every operator: the server lists what is theirs.
+    {
+      id: 'requests',
+      label: 'Requests',
+      title: `Requests in ${where}`,
+      render: () => (
+        <>
+          {phone ? null : <h4 className="recovery-heading">Requests in {where}</h4>}
+          <RequestsInbox
+            who={who}
+            channels={channelNames}
+            {...(canRecover
+              ? {
+                  recovery,
+                  onOpenRecovery: () => {
+                    if (phone) setPage('recovery');
+                    else document.getElementById(`${id}-recovery`)?.focus();
+                  },
+                }
+              : {})}
+            onUnauthorized={onUnauthorized}
+          />
+        </>
+      ),
+    },
     {
       id: 'server',
       label: 'Server',
@@ -141,7 +177,7 @@ export function AdminConsole({ who, origin, channels, names, permissionsChanged,
       badge: recoveryBadge,
       render: () => shown ? (
         <>
-          {phone ? null : <h4 className="recovery-heading">Recovery requests {recoveryBadge ? <span className="recovery-badge">{recoveryBadge}</span> : null}</h4>}
+          {phone ? null : <h4 id={`${id}-recovery`} tabIndex={-1} className="recovery-heading">Recovery requests {recoveryBadge ? <span className="recovery-badge">{recoveryBadge}</span> : null}</h4>}
           <RecoveryRequests origin={origin} state={recovery} onUnauthorized={onUnauthorized} />
         </>
       ) : null,
@@ -151,6 +187,18 @@ export function AdminConsole({ who, origin, channels, names, permissionsChanged,
       label: 'Reports',
       render: () => <ReportsSection {...(names === undefined ? {} : { names })} onUnauthorized={onUnauthorized} />,
     },
+    // Permission history (issue #3256): for a holder of read_audit_log, the
+    // one the server lets read the trail.
+    ...(canDo(who, 'read_audit_log')
+      ? [
+          {
+            id: 'history',
+            label: 'Permission history',
+            title: `Permission history in ${where}`,
+            render: () => <PermissionAudit heading={`Permission history in ${where}`} channels={channelNames} alwaysOpen={phone} onUnauthorized={onUnauthorized} />,
+          },
+        ]
+      : []),
   ];
 
   const current = sections.find((s) => s.id === page) ?? null;
@@ -218,9 +266,29 @@ export function AdminConsole({ who, origin, channels, names, permissionsChanged,
         Back to administration
       </button>
       <h3 ref={heading} tabIndex={-1}>
-        {current.label}
+        {current.title ?? current.label}
       </h3>
       {current.render()}
     </div>
   );
+}
+
+// useServerName reads the server's name each time Settings opens, for the
+// headings "Requests in <name>" and "Permission history in <name>"; null
+// until it is read, or when it cannot be.
+function useServerName(shown: boolean, onUnauthorized: () => void): string | null {
+  const [name, setName] = useState<string | null>(null);
+  useEffect(() => {
+    if (!shown) return;
+    let live = true;
+    void api.joinSettings().then((result) => {
+      if (!live) return;
+      if (result.ok) setName(result.value.server_name);
+      else if (result.failure === 'unauthorized') onUnauthorized();
+    });
+    return () => {
+      live = false;
+    };
+  }, [shown, onUnauthorized]);
+  return name;
 }

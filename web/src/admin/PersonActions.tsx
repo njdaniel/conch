@@ -14,16 +14,21 @@
 // and the permission it names; the server's message is never shown. A link, a
 // credential or a hook acts as the person: each is worded so and its secret is
 // shown once (SecretOnce.tsx).
+//
+// The two brakes (voice, member links) are sent first as a dry run
+// (?dry_run=1, Permissions V2 B7a, #3250): the row asks the question with
+// what the change would do in plain words, and Yes is offered only once that
+// answer is on the page.
 import { useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject, type SyntheticEvent } from 'react';
 import * as api from '../api';
 import { memberActions, voiceOffLine, voiceRoleOff, type MemberAction, type MemberActionId } from '../memberActions';
 import { OperatorJoinConfirm } from '../OperatorJoinConfirm';
 import { ActionsMenu, type MenuItem } from '../MessageMenu';
 import { deviceLink } from '../route';
-import type { IssuedByOperatorV1, PermissionRowV1 } from '../schema/permission';
+import type { IssuedByOperatorV1, PermissionRowV1, PrincipalBrakeDryRunResponseV1 } from '../schema/permission';
 import type { ServerMemberV1, WhoAmIResponseV1 } from '../schema/principal';
 import type { SignInLinkPurpose } from '../schema/signin';
-import { canDo, refusalLine, type Refusal } from './permissions';
+import { canDo, consequenceLines, refusalLine, type Refusal } from './permissions';
 import { AIAdminCard } from './AIAdminCard';
 import { SecretPanel } from './SecretOnce';
 import { timeOf } from '../time';
@@ -38,7 +43,12 @@ type Panel =
   | { readonly kind: 'link' }
   | { readonly kind: 'credential' }
   | { readonly kind: 'hook' }
-  | { readonly kind: 'channel' };
+  | { readonly kind: 'channel' }
+  // A brake, and the value it would be set to, while its dry run is shown.
+  | { readonly kind: 'brake'; readonly id: 'voice' | 'invites'; readonly to: boolean };
+
+// A brake's dry run: in flight, refused (the page's line), or answered.
+type BrakePreview = 'checking' | { readonly refused: string } | { readonly result: PrincipalBrakeDryRunResponseV1 };
 
 // The panel an item opens, by the item that opens it.
 const panelFor: Partial<Record<MemberActionId, Panel>> = {
@@ -52,7 +62,15 @@ const panelFor: Partial<Record<MemberActionId, Panel>> = {
   channel: { kind: 'channel' },
 };
 
-const panelAction = (panel: Panel): MemberActionId => (panel.kind === 'ask' ? panel.id : panel.kind);
+const panelAction = (panel: Panel): MemberActionId => (panel.kind === 'ask' || panel.kind === 'brake' ? panel.id : panel.kind);
+
+// The words of a brake's question and its Yes.
+function brakeWords(id: 'voice' | 'invites', to: boolean, name: string): { readonly text: string; readonly yes: string; readonly nothing: string } {
+  if (id === 'voice') return to ? { text: `Turn voice on for ${name}?`, yes: 'Yes, turn voice on', nothing: 'Voice was not changed.' } : { text: `Turn voice off for ${name}?`, yes: 'Yes, turn voice off', nothing: 'Voice was not changed.' };
+  return to
+    ? { text: `Let ${name} make member links again?`, yes: 'Yes, allow member links', nothing: 'Member links were not changed.' }
+    : { text: `Stop member links for ${name}?`, yes: 'Yes, stop member links', nothing: 'Member links were not changed.' };
+}
 
 // personRefusal is the page's own words for a write to a person the server did
 // not make: the codes of these routes first, then the shared lines by code and
@@ -195,8 +213,31 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
   // The panel takes focus: Cancel on a question, the first field of a form.
   useEffect(() => {
     if (panel === null) return;
-    group.current?.querySelector<HTMLElement>(panel.kind === 'ask' ? 'button.cancel' : 'input, select')?.focus();
-  }, [panel?.kind, panel?.kind === 'ask' ? panel.id : null]);
+    group.current?.querySelector<HTMLElement>(panel.kind === 'ask' || panel.kind === 'brake' ? 'button.cancel' : 'input, select')?.focus();
+  }, [panel?.kind, panel?.kind === 'ask' || panel?.kind === 'brake' ? panel.id : null]);
+
+  // A brake's question shows its dry run; Yes waits for the answer. One
+  // answer for an earlier question is dropped.
+  const [brake, setBrake] = useState<BrakePreview | null>(null);
+  const brakeKey = panel?.kind === 'brake' ? `${panel.id}:${String(panel.to)}` : null;
+  useEffect(() => {
+    if (panel?.kind !== 'brake') {
+      setBrake(null);
+      return;
+    }
+    const { id, to } = panel;
+    let current = true;
+    setBrake('checking');
+    void (id === 'voice' ? api.dryRunVoicePermission(person.id, to) : api.dryRunInvitePermission(person.id, to)).then((result) => {
+      if (!current) return;
+      if (result.ok) setBrake({ result: result.value });
+      else if (result.failure === 'unauthorized') onUnauthorized();
+      else setBrake({ refused: personRefusal(result, brakeWords(id, to, person.name).nothing) });
+    });
+    return () => {
+      current = false;
+    };
+  }, [brakeKey, person.id]);
 
   // The channels the forms choose from are read when one opens.
   const wantsChannels = panel?.kind === 'channel' || panel?.kind === 'hook';
@@ -295,12 +336,9 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
         return {
           ...item,
           onSelect: () => {
-            send(
-              'voice',
-              () => api.setVoicePermission(person.id, to),
-              'Voice was not changed.',
-              (v) => `Voice is ${v.voice_allowed ? 'on' : 'off'} for ${name}.`,
-            );
+            setLine(null);
+            setSecret(null);
+            setPanel({ kind: 'brake', id: 'voice', to });
           },
         };
       }
@@ -309,7 +347,9 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
         return {
           ...item,
           onSelect: () => {
-            send('invites', () => api.setInvitePermission(person.id, to), 'Member links were not changed.', () => `${name} ${to ? 'may make' : 'may no longer make'} member links.`);
+            setLine(null);
+            setSecret(null);
+            setPanel({ kind: 'brake', id: 'invites', to });
           },
         };
       }
@@ -360,6 +400,22 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
                   });
                 }
                 else send('remove', () => api.hidePrincipal(person.id), 'Nobody was removed.', () => `${name} is removed from the server.`);
+              }}
+              onCancel={close}
+            />
+          ) : null}
+          {panel.kind === 'brake' ? (
+            <BrakeAsk
+              words={brakeWords(panel.id, panel.to, name)}
+              preview={brake}
+              busy={busy}
+              onYes={() => {
+                const to = panel.to;
+                if (panel.id === 'voice') {
+                  send('voice', () => api.setVoicePermission(person.id, to), 'Voice was not changed.', (v) => `Voice is ${v.voice_allowed ? 'on' : 'off'} for ${name}.`);
+                } else {
+                  send('invites', () => api.setInvitePermission(person.id, to), 'Member links were not changed.', () => `${name} ${to ? 'may make' : 'may no longer make'} member links.`);
+                }
               }}
               onCancel={close}
             />
@@ -504,6 +560,39 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
         </p>
       )}
     </>
+  );
+}
+
+// BrakeAsk is a brake's question with its dry run's answer in plain words;
+// Yes is offered once that answer is on the page.
+function BrakeAsk({ words, preview, busy, onYes, onCancel }: { readonly words: ReturnType<typeof brakeWords>; readonly preview: BrakePreview | null; readonly busy: boolean; readonly onYes: () => void; readonly onCancel: () => void }) {
+  const answered = preview !== null && preview !== 'checking' && 'result' in preview ? preview.result : null;
+  const lines = answered === null ? [] : consequenceLines(answered.consequences);
+  return (
+    <div role="group" aria-label={words.text} className="signout-confirm brake-confirm">
+      <p>{words.text}</p>
+      <section className="consequences" aria-label="What this changes" aria-live="polite">
+        {preview === null || preview === 'checking' ? <p className="hint">Checking what this changes…</p> : null}
+        {preview !== null && preview !== 'checking' && 'refused' in preview ? <p className="notice">{preview.refused}</p> : null}
+        {answered === null ? null : (
+          <ul>
+            {!answered.changed ? <li>It is already so: nothing changes.</li> : null}
+            {lines.map((l) => (
+              <li key={l}>{l}</li>
+            ))}
+            {answered.changed && lines.length === 0 ? <li>Nothing else changes.</li> : null}
+          </ul>
+        )}
+      </section>
+      <div className="actions">
+        <button type="button" className={words.yes.includes('off') || words.yes.includes('stop') ? 'danger' : undefined} disabled={busy || answered === null} onClick={onYes}>
+          {words.yes}
+        </button>
+        <button type="button" className="cancel" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
   );
 }
 

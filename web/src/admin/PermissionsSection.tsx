@@ -1,27 +1,59 @@
 // The console's Roles and permissions section (ADR-014 design §4, §6, §8.2,
-// §10.2, §10.3, issue #1019): the two preset cards, the matrix of permissions
-// by role, and the save path.
+// §10.2, §10.3, issue #1019; Permissions V2 B7a, issue #3254): the
+// permissions page. Its heading names the scope ("Permissions in <server>").
+// Above the table: the setup choice while it is pending, or the member
+// profile's badge and the profiles to choose from, the preset cards and the
+// warnings (the document's, and "Members created N channels this week" from
+// the permission audit view's activity). The table's rows are actions in
+// plain words; its columns are Members and Operators, the cells, and Agents,
+// read-only, the agents whose manifests reach the row. Under it, the limits
+// block with its numbers editable.
 //
 // Everything here is drawn from GET /v1/permissions: the rows and their order,
-// the fixed cells, the columns the caller may edit (`editable`) and the
-// presets. The page holds no copy of the preset table. Everything also keys on
-// whoami (permissions.ts), and the server decides each request again; hiding
-// or disabling is never enforcement.
+// the fixed cells, the columns the caller may edit (`editable`), the presets,
+// the profiles and their tables, and the limits. The page holds no copy of a
+// table. Everything also keys on whoami (permissions.ts), and the server
+// decides each request again; hiding or disabling is never enforcement.
 //
-// A write is a patch: only the cells that changed, with the revision just
-// read. A stale answer reads the document again and says what changed, and
-// never sends the patch a second time by itself. Every line about a refusal is
-// the page's own, chosen by the server's code and the permission it names; the
-// server's message is never shown (it is only searched for the name of a
-// permission the page already knows).
-import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+// A write is one change of one kind, as the route takes it: the cells that
+// changed, the limits that changed, a preset or a profile, with the revision
+// just read. Every change is first sent as a dry run (PUT
+// /v1/permissions?dry_run=1, #3250), and Save is offered only once the dry
+// run's consequences for exactly that change are on the page; Save sends the
+// very body the dry run was sent. A dry run that needs a recent proof asks
+// for it once, and the save that follows reuses it. A stale answer reads the
+// document again and says what changed, and never sends the change a second
+// time by itself. Every line about a refusal is the page's own, chosen by the
+// server's code and the permission it names; the server's message is never
+// shown (it is only searched for the name of a permission the page already
+// knows).
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type SyntheticEvent } from 'react';
 import * as api from '../api';
 import { SettingsOpen } from '../joiningSettings';
 import { isOwner } from '../memberActions';
 import { usePhone } from '../phone';
-import type { IssuedByOperatorV1, KnownMemberProfile, KnownPermission, KnownPermissionPreset, MemberProfile, Permission, PermissionChangeV1, PermissionLimitV1, PermissionPreset, PermissionRowV1, PermissionsResponseV1, PermissionsWarning, PutPermissionsRequestV1 } from '../schema/permission';
+import type {
+  IssuedByOperatorV1,
+  KnownMemberProfile,
+  KnownPermission,
+  KnownPermissionPreset,
+  MemberProfile,
+  MemberProfileV1,
+  Permission,
+  PermissionAuditActivityV1,
+  PermissionChangeV1,
+  PermissionLimitChangeV1,
+  PermissionLimitV1,
+  PermissionPreset,
+  PermissionRowV1,
+  PermissionsDryRunResponseV1,
+  PermissionsResponseV1,
+  PermissionsWarning,
+  PutPermissionsRequestV1,
+} from '../schema/permission';
 import type { WhoAmIResponseV1 } from '../schema/principal';
-import { canDo, limitLine, reasonFor, refusalLine, shownPermissionsWarnings } from './permissions';
+import { ManifestReads } from './AIAdminCard';
+import { agentHolds, canDo, consequenceLines, limitDiffers, limitLine, limitName, profileTable, reasonFor, refusalLine, shownPermissionsWarnings, type Refusal } from './permissions';
 import { WhyButton } from './WhyPanel';
 import { presetChanges } from './ServerSection';
 import { dateTimeOf } from '../time';
@@ -43,18 +75,22 @@ export const actAsMembersPrivate = 'It does not reach their direct messages or c
 export const actAsMembersNotEnded = 'Taking this away does not end credentials and hooks already issued; the answer lists them.';
 export const ownersLine = 'Owners hold every permission.';
 export const managersBlock = 'In their channels: add and remove members, rename, stop a share, moderate. Set per channel in Channels.';
+// What Agents column says about itself (ADR-014 decision 1: an agent holds
+// no cell; its manifest grants what it may do).
+export const agentsLine = 'Agents hold no cell: the Agents column counts the agents whose grants reach each action, and lists them with their grants.';
 
 interface RowInfo {
   readonly label: string;
   readonly text: string;
 }
 
-// The page's words for each permission it knows (design §4.1, shortened), in
+// The page's words for each permission it knows (design §4.1, shortened;
+// Permissions V2 design §7 item 2: the rows are actions in plain words), in
 // catalog order. A permission not here is shown by its name and is read-only.
 const info: Readonly<Record<KnownPermission, RowInfo>> = {
   create_public_channels: { label: 'Create public channels', text: 'Create a public channel, and manage it.' },
   create_private_channels: { label: 'Create private channels', text: 'Create a private channel, and manage it.' },
-  make_member_links: { label: 'Make member links', text: 'Make links that bring people onto the server.' },
+  make_member_links: { label: 'Bring new people in', text: 'Make member links that bring people onto the server.' },
   see_member_directory: { label: 'See the member directory', text: 'See everyone on the server, not just the people in shared channels.' },
   use_voice: { label: 'Use voice', text: 'Join voice in the channels they are in.' },
   share_screen: { label: 'Share a screen', text: 'Share a screen in voice. Needs voice.' },
@@ -120,13 +156,22 @@ function warningText(warning: PermissionsWarning): string {
   }
 }
 
+// activityLines are the permission audit view's counts as warnings (design
+// §7 item 4, D-B7-6): only a count above 0 is said.
+export function activityLines(activity: PermissionAuditActivityV1 | null): string[] {
+  if (activity === null) return [];
+  const n = activity.member_channels_created_7d;
+  return n > 0 ? [`Members created ${String(n)} ${n === 1 ? 'channel' : 'channels'} this week.`] : [];
+}
+
 function labels(permissions: readonly string[]): string {
   return permissions.map(labelOf).join(', ');
 }
 
 // lockedReason says why a cell cannot be changed here, or null when it can.
-// `value` is the cell as shown (with an unsaved edit).
-function lockedReason(doc: PermissionsResponseV1, who: WhoAmIResponseV1, row: PermissionRowV1, role: Role, value: boolean, busy: boolean): string | null {
+// `value` is the cell as shown (with an unsaved edit); `other` is true while
+// a change of another kind (limits, a preset or a profile) waits.
+function lockedReason(doc: PermissionsResponseV1, who: WhoAmIResponseV1, row: PermissionRowV1, role: Role, value: boolean, busy: boolean, other = false): string | null {
   if (!known(row.permission)) return 'This page has no words for this permission, so it is shown by its name and cannot be changed here.';
   if (fixedOf(row, role)) {
     if (role === 'member') return 'Fixed: members cannot hold this permission.';
@@ -138,8 +183,12 @@ function lockedReason(doc: PermissionsResponseV1, who: WhoAmIResponseV1, row: Pe
   // the page does not offer it.
   if (!value && !canDo(who, row.permission)) return 'You do not hold this permission yourself, so you cannot give it to others.';
   if (busy) return 'Saving…';
+  if (other) return otherFirst;
   return null;
 }
+
+// The route takes one kind of change at a time.
+const otherFirst = 'Save or discard the other change first.';
 
 // ruleBreak finds, in the cells as they would stand, the first rule of the
 // design §4.4 they break, in the page's own words; null when none.
@@ -177,8 +226,9 @@ function permissionIn(message: string | undefined): Permission | null {
 }
 
 // movedCells says, in the page's words, which cells differ between two
-// versions of the document.
-export function movedCells(before: PermissionsResponseV1, after: PermissionsResponseV1): string[] {
+// versions of the document. `now` is the word for the new state: "is now"
+// for what changed on the server, "would be" for a dry run's document.
+export function movedCells(before: PermissionsResponseV1, after: PermissionsResponseV1, now = 'is now'): string[] {
   const was = new Map(before.rows.map((row) => [row.permission, row]));
   const said: string[] = [];
   for (const row of after.rows) {
@@ -187,12 +237,26 @@ export function movedCells(before: PermissionsResponseV1, after: PermissionsResp
       if (old === undefined) {
         said.push(`${labelOf(row.permission)} for ${roleLabels[role].toLowerCase()} is new`);
       } else if (cellOf(old, role) !== cellOf(row, role)) {
-        said.push(`${labelOf(row.permission)} for ${roleLabels[role].toLowerCase()} is now ${cellOf(row, role) ? 'on' : 'off'}`);
+        said.push(`${labelOf(row.permission)} for ${roleLabels[role].toLowerCase()} ${now} ${cellOf(row, role) ? 'on' : 'off'}`);
       }
     }
   }
   return said;
 }
+
+// An agent the Agents column counts: its name, and the permission rows its
+// manifest reaches (permissions.ts agentHolds), with the words for each.
+export interface AgentHolding {
+  readonly id: number;
+  readonly name: string;
+  readonly holds: ReadonlySet<string>;
+}
+
+// The most agent manifests the page reads at once.
+export const manifestReadsAtOnce = 4;
+
+// The agents as the section has read them: not yet, failed, or the list.
+export type AgentsRead = readonly AgentHolding[] | 'reading' | 'failed';
 
 interface MatrixProps {
   readonly doc: PermissionsResponseV1;
@@ -204,7 +268,20 @@ interface MatrixProps {
   readonly stale: boolean;
   readonly flagged: string | null;
   readonly busy: boolean;
+  // True while a change of another kind waits (limits, a preset, a profile).
+  readonly other?: boolean;
+  // The stored profile's table and its words, for the customized markers.
+  readonly profile?: { readonly name: string; readonly table: MemberProfileV1 } | null;
+  // The Agents column; absent, it is not drawn.
+  readonly agents?: AgentsRead;
   readonly onToggle: (permission: Permission, role: Role) => void;
+}
+
+// customizedOf reports whether a member cell, as shown, differs from the
+// stored profile's table (B6): a profile names every member-grantable cell.
+function customizedOf(props: MatrixProps, row: PermissionRowV1, role: Role, value: boolean): boolean {
+  if (role !== 'member' || props.profile == null || fixedOf(row, role) || !known(row.permission)) return false;
+  return props.profile.table.member.includes(row.permission) !== value;
 }
 
 // A cell: a checkbox that stays focusable when it is locked (aria-disabled,
@@ -225,9 +302,10 @@ function Cell({
   const { doc, who, edits, stale, busy, onToggle } = props;
   const edit = edits[keyOf(row.permission, role)];
   const value = edit ?? cellOf(row, role);
-  const reason = lockedReason(doc, who, row, role, value, busy);
+  const reason = lockedReason(doc, who, row, role, value, busy, props.other === true);
   const reasonId = `${id}-reason`;
   const changed = edit !== undefined;
+  const custom = customizedOf(props, row, role, value);
   return (
     <span className={`cell${reason === null ? '' : ' locked'}${changed ? (stale ? ' edited stale' : ' edited') : ''}`} title={reason ?? undefined}>
       <input
@@ -245,6 +323,11 @@ function Cell({
         }}
       />
       {changed ? <span className="edit-mark">{stale ? ' (unsaved, may be stale)' : ' (unsaved)'}</span> : null}
+      {custom && props.profile != null ? (
+        <span className="custom-mark" data-custom={keyOf(row.permission, role)} title={`Differs from the ${props.profile.name} profile.`}>
+          {' '}customized
+        </span>
+      ) : null}
       {reason === null ? null : (
         <span id={reasonId} role="tooltip" className="reason">
           {reason}
@@ -264,20 +347,58 @@ function Describe({ row }: { readonly row: PermissionRowV1 }) {
   );
 }
 
+const agentWord = (n: number) => `${String(n)} ${n === 1 ? 'agent' : 'agents'}`;
+
+// grantsOf is what an agent's manifest reaches, in the page's words.
+function grantsOf(agent: AgentHolding): string {
+  return [...agent.holds].map(labelOf).join(', ');
+}
+
+// AgentsCell is a row's Agents column: how many agents' grants reach the
+// action, and, opened, each of them with all of its grants. Read-only.
+function AgentsCell({ row, agents }: { readonly row: PermissionRowV1; readonly agents: AgentsRead }) {
+  if (agents === 'reading') return <span className="hint">…</span>;
+  if (agents === 'failed') return <span className="hint" title="The agents could not be read.">?</span>;
+  const holding = agents.filter((a) => a.holds.has(row.permission));
+  if (holding.length === 0) return <span className="hint agents-none">None</span>;
+  return (
+    <details className="agents-cell">
+      <summary aria-label={`${labelOf(row.permission)}, Agents: ${agentWord(holding.length)}`}>{agentWord(holding.length)}</summary>
+      <ul aria-label={`Agents that can ${labelOf(row.permission).toLowerCase()}`}>
+        {holding.map((a) => (
+          <li key={a.id}>
+            <strong>{a.name}</strong>
+            <span className="what">Grants: {grantsOf(a)}</span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+// agentsLineOf is a row's Agents column as one line, for the phone list.
+function agentsLineOf(row: PermissionRowV1, agents: AgentsRead): string | null {
+  if (agents === 'reading' || agents === 'failed') return null;
+  const holding = agents.filter((a) => a.holds.has(row.permission));
+  return holding.length === 0 ? null : `Agents: ${holding.map((a) => a.name).join(', ')}`;
+}
+
 // PermissionMatrix is the matrix: a table at desktop width, and on a phone one
 // list of permissions with one switch per row for the column chosen above.
 export function PermissionMatrix(props: MatrixProps) {
-  const { doc, phone, column } = props;
+  const { doc, phone, column, agents } = props;
   const id = useId();
   if (phone) {
     return (
       <ul className="matrix-list" aria-label={`${roleLabels[column]} permissions`}>
         {doc.rows.map((row) => {
+          const line = agents === undefined ? null : agentsLineOf(row, agents);
           return (
             <li key={row.permission} className={props.flagged === row.permission ? 'flagged' : undefined}>
               <label className="switch-row">
                 <span className="describe">
                   <Describe row={row} />
+                  {line === null ? null : <span className="what agents-line">{line}</span>}
                 </span>
                 <Cell id={`${id}-${row.permission}`} row={row} role={column} props={props} label={`${labelOf(row.permission)}, ${roleLabels[column]}`} />
               </label>
@@ -293,10 +414,10 @@ export function PermissionMatrix(props: MatrixProps) {
       <caption className="sr-only">Permissions by role</caption>
       <thead>
         <tr>
-          <th scope="col">Permission</th>
+          <th scope="col">Action</th>
           <th scope="col">Members</th>
           <th scope="col">Operators</th>
-          <th scope="col">Owners</th>
+          {agents === undefined ? null : <th scope="col" className="agents-col">Agents</th>}
         </tr>
       </thead>
       <tbody>
@@ -310,20 +431,17 @@ export function PermissionMatrix(props: MatrixProps) {
                 <Cell id={`${id}-${row.permission}-${role}`} row={row} role={role} props={props} label={`${labelOf(row.permission)}, ${roleLabels[role]}`} />
               </td>
             ))}
-            <td>
-              <span className="cell locked">
-                <input type="checkbox" checked readOnly aria-disabled="true" aria-label={`${labelOf(row.permission)}, Owners`} aria-describedby={`${id}-${row.permission}-owners`} />
-                <span id={`${id}-${row.permission}-owners`} role="tooltip" className="reason">
-                  {ownersLine}
-                </span>
-              </span>
-            </td>
+            {agents === undefined ? null : (
+              <td className="agents">
+                <AgentsCell row={row} agents={agents} />
+              </td>
+            )}
           </tr>
         ))}
       </tbody>
       <tfoot>
         <tr>
-          <td colSpan={4}>{ownersLine}</td>
+          <td colSpan={agents === undefined ? 3 : 4}>{ownersLine}</td>
         </tr>
       </tfoot>
     </table>
@@ -332,24 +450,140 @@ export function PermissionMatrix(props: MatrixProps) {
 
 type Line = { readonly text: string; readonly refused: boolean } | null;
 
-// LimitsList is the limits block (Permissions V2 B6), read-only: each limit's
-// bound in force, where it comes from and the host's ceiling. Nothing here
-// writes; a server from before the block sends none and the list is not
-// drawn.
-export function LimitsList({ limits }: { readonly limits: readonly PermissionLimitV1[] | undefined }) {
+// What the limits block may edit: the unsaved changes by limit, the stored
+// profile's table for the customized markers, why nothing may be changed now
+// (null when it may), and the three ways to change one.
+export interface LimitsEditing {
+  readonly edits: Readonly<Record<string, PermissionLimitChangeV1>>;
+  readonly profile: { readonly name: string; readonly table: MemberProfileV1 } | null;
+  readonly locked: string | null;
+  readonly onSet: (limit: string, value: number) => void;
+  readonly onClear: (limit: string) => void;
+  readonly onUndo: (limit: string) => void;
+}
+
+// The most a value may be, whatever the ceiling (pkg/schema
+// MaxPermissionLimitValue).
+const maxLimitValue = 1_000_000;
+
+// LimitRow is one limit, and with `edit` its form: a number, at most the
+// ceiling as the page shows it (the server refuses more, limit_above_ceiling,
+// whatever this field says), and Use the default for a stored value.
+function LimitRow({ l, edit, profile }: { readonly l: PermissionLimitV1; readonly edit: LimitsEditing | undefined; readonly profile: LimitsEditing['profile'] }) {
+  const id = useId();
+  const [draft, setDraft] = useState('');
+  const [bad, setBad] = useState(false);
+  const line = limitLine(l);
+  const pending = edit?.edits[l.limit];
+  const shown = pending === undefined ? l.value : pending.clear === true ? undefined : pending.value;
+  const custom = profile !== null && limitDiffers(profile.table, l.limit, shown);
+  const mark = custom ? (
+    <span className="custom-mark" title={`Differs from the ${profile.name} profile.`}>
+      {' '}customized
+    </span>
+  ) : null;
+  const read = (
+    <>
+      <strong>{line.name}</strong>: <span className="limit-effective">{line.effective}</span> <span className="hint">({line.detail})</span>
+    </>
+  );
+  if (edit === undefined) {
+    return (
+      <li data-limit={l.limit}>
+        {read}
+        {mark}
+      </li>
+    );
+  }
+  const name = limitName(l.limit);
+  function submit(event: SyntheticEvent) {
+    event.preventDefault();
+    if (edit === undefined || edit.locked !== null) return;
+    const n = Number(draft);
+    if (draft.trim() === '' || !Number.isInteger(n) || n < 0 || n > maxLimitValue) {
+      setBad(true);
+      return;
+    }
+    setBad(false);
+    setDraft('');
+    edit.onSet(l.limit, n);
+  }
+  return (
+    <li data-limit={l.limit}>
+      {read}
+      {pending === undefined ? null : (
+        <span className="edit-mark"> (unsaved: {pending.clear === true ? 'back to the default' : `set to ${String(pending.value ?? '')}`})</span>
+      )}
+      {mark}
+      <form className="limit-form" noValidate aria-label={`Change ${name}`} onSubmit={submit}>
+        <label htmlFor={`${id}-value`}>New value</label>
+        <input
+          id={`${id}-value`}
+          type="number"
+          inputMode="numeric"
+          min={0}
+          {...(l.ceiling === undefined ? {} : { max: l.ceiling })}
+          value={draft}
+          aria-invalid={bad ? true : undefined}
+          aria-describedby={bad ? `${id}-bad` : undefined}
+          disabled={edit.locked !== null}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            setBad(false);
+          }}
+        />
+        <button type="submit" disabled={edit.locked !== null} title={edit.locked ?? undefined} aria-label={`Set ${name}`}>
+          Set
+        </button>
+        {l.value === undefined || pending?.clear === true ? null : (
+          <button
+            type="button"
+            disabled={edit.locked !== null}
+            title={edit.locked ?? undefined}
+            aria-label={`Use the default for ${name}`}
+            onClick={() => {
+              edit.onClear(l.limit);
+            }}
+          >
+            Use the default
+          </button>
+        )}
+        {pending === undefined ? null : (
+          <button
+            type="button"
+            aria-label={`Undo the change to ${name}`}
+            onClick={() => {
+              edit.onUndo(l.limit);
+            }}
+          >
+            Undo
+          </button>
+        )}
+        {l.ceiling === undefined ? null : <span className="hint">At most {String(l.ceiling)}.</span>}
+        {bad ? (
+          <span id={`${id}-bad`} className="notice">
+            Enter a whole number, 0 or more.
+          </span>
+        ) : null}
+      </form>
+    </li>
+  );
+}
+
+// LimitsList is the limits block (Permissions V2 B6): each limit's bound in
+// force, where it comes from and the host's ceiling, and with `edit` a form
+// to set it or clear it back to its default (B7a). A server from before the
+// block sends none and the list is not drawn.
+export function LimitsList({ limits, edit, profile }: { readonly limits: readonly PermissionLimitV1[] | undefined; readonly edit?: LimitsEditing; readonly profile?: LimitsEditing['profile'] }) {
   if (limits === undefined || limits.length === 0) return null;
   return (
     <section className="limits-list" aria-label="Limits">
       <h4>Limits</h4>
+      {edit?.locked == null ? null : <p className="hint">{edit.locked}</p>}
       <ul>
-        {limits.map((l) => {
-          const line = limitLine(l);
-          return (
-            <li key={l.limit}>
-              <strong>{line.name}</strong>: <span className="limit-effective">{line.effective}</span> <span className="hint">({line.detail})</span>
-            </li>
-          );
-        })}
+        {limits.map((l) => (
+          <LimitRow key={l.limit} l={l} edit={edit} profile={profile ?? edit?.profile ?? null} />
+        ))}
       </ul>
     </section>
   );
@@ -373,15 +607,18 @@ function knownProfile(profile: string): profile is KnownMemberProfile {
   return Object.hasOwn(profileNames, profile);
 }
 
-// ProfileLabel is the stored member profile (Permissions V2 B6), read-only:
-// choosing one here is the permissions page's (B7a); `conch admin
-// permissions profile` chooses one today. The label decides nothing; the
-// cells below do. A server from before profiles, or one that has stored
-// none yet, sends no label and nothing is drawn. A profile this bundle does
-// not know is shown by its name.
+// profileName is a profile's words, or its name when this page has none.
+export function profileName(profile: string): string {
+  return knownProfile(profile) ? profileNames[profile] : profile;
+}
+
+// ProfileLabel is the stored member profile's badge (Permissions V2 B6). The
+// label decides nothing; the cells below do. A server from before profiles,
+// or one that has stored none yet, sends no label and nothing is drawn. A
+// profile this bundle does not know is shown by its name.
 export function ProfileLabel({ profile }: { readonly profile: MemberProfile | undefined }) {
   if (profile === undefined || profile === '') return null;
-  const name = knownProfile(profile) ? profileNames[profile] : profile;
+  const name = profileName(profile);
   const hint = knownProfile(profile) ? profileHints[profile] : null;
   return (
     <section className="member-profile" aria-label="Member profile">
@@ -391,6 +628,17 @@ export function ProfileLabel({ profile }: { readonly profile: MemberProfile | un
       </p>
     </section>
   );
+}
+
+// The change waiting to be saved, of the one kind the route takes at a time.
+type Choice = { readonly preset: PermissionPreset } | { readonly profile: MemberProfile } | null;
+
+// The dry run of the change shown: the body it was sent, by its key, and
+// the server's answer.
+interface Preview {
+  readonly key: string;
+  readonly request: PutPermissionsRequestV1;
+  readonly result: PermissionsDryRunResponseV1;
 }
 
 export interface PermissionsSectionProps {
@@ -407,10 +655,13 @@ export interface PermissionsSectionProps {
 
 export function PermissionsSection({ who, refresh, names, focus, onUnauthorized }: PermissionsSectionProps) {
   const shown = useContext(SettingsOpen);
+  const manifests = useContext(ManifestReads);
   const phone = usePhone();
   const [doc, setDoc] = useState<PermissionsResponseV1 | null>(null);
   const [readLine, setReadLine] = useState<string | null>(null);
   const [edits, setEdits] = useState<Readonly<Record<string, boolean>>>({});
+  const [limitEdits, setLimitEdits] = useState<Readonly<Record<string, PermissionLimitChangeV1>>>({});
+  const [choice, setChoice] = useState<Choice>(null);
   const [stale, setStale] = useState(false);
   const [moved, setMoved] = useState<readonly string[] | null>(null);
   const [column, setColumn] = useState<Role>('member');
@@ -420,18 +671,40 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
   const [flagged, setFlagged] = useState<string | null>(null);
   // The list a write answered with; it stays (empty once all are revoked) until dismissed.
   const [issued, setIssued] = useState<readonly IssuedByOperatorV1[] | null>(null);
+  // The dry run of the change shown, the key of one in flight, and the line
+  // for one refused; `retry` counts the asks to run it again.
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [checking, setChecking] = useState<string | null>(null);
+  const [previewLine, setPreviewLine] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0);
+  const [serverName, setServerName] = useState<string | null>(null);
+  const [activity, setActivity] = useState<PermissionAuditActivityV1 | null>(null);
+  const [agents, setAgents] = useState<AgentsRead>('reading');
   const root = useRef<HTMLElement>(null);
   // Counts the reads and answers started, so an answer to an earlier one is
   // dropped: the newest request wins.
   const reads = useRef(0);
+  const dryRuns = useRef(0);
   const docRef = useRef<PermissionsResponseV1 | null>(null);
   const editsRef = useRef(edits);
   editsRef.current = edits;
+  const limitEditsRef = useRef(limitEdits);
+  limitEditsRef.current = limitEdits;
+  const choiceRef = useRef(choice);
+  choiceRef.current = choice;
   const whoRef = useRef(who);
   whoRef.current = who;
   const handled = useRef(0);
+  // Read through refs by the reads made when the page opens, so a parent's
+  // new callback, or the manifest gate's, sends none of them again.
+  const unauthorized = useRef(onUnauthorized);
+  unauthorized.current = onUnauthorized;
+  const mayReadManifest = useRef(manifests.mayRead);
+  mayReadManifest.current = manifests.mayRead;
 
   const canWrite = canDo(who, 'change_server_settings');
+  const readsAudit = canDo(who, 'read_audit_log');
+  const operator = who.role === 'operator';
 
   const take = useCallback((next: PermissionsResponseV1) => {
     docRef.current = next;
@@ -462,13 +735,39 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
           kept[key] = value;
         }
         setEdits(kept);
+        // So with the limits and the choice: one the document now holds is
+        // no longer a change, and one for a limit it no longer has goes.
+        const left: Record<string, PermissionLimitChangeV1> = {};
+        for (const [limit, change] of Object.entries(limitEditsRef.current)) {
+          const l = next.limits?.find((x) => x.limit === limit);
+          if (l === undefined) {
+            dropped.push(`${limitName(limit)} is no longer on this server, so your edit to it was dropped`);
+            continue;
+          }
+          if (change.clear === true ? l.value === undefined : change.value === l.value) continue;
+          left[limit] = change;
+        }
+        setLimitEdits(left);
+        const was = choiceRef.current;
+        const still =
+          was === null
+            ? null
+            : 'preset' in was
+              ? next.presets.some((p) => p.preset === was.preset) && next.preset !== was.preset
+                ? was
+                : null
+              : (next.profiles ?? []).some((p) => p.profile === was.profile) && next.profile !== was.profile
+                ? was
+                : null;
+        setChoice(still);
+        const pending = Object.keys(kept).length > 0 || Object.keys(left).length > 0 || still !== null;
         take(next);
         setReadLine(null);
         if (after !== undefined) setLine({ text: after, refused: true });
         if (before !== null && (before.revision !== next.revision || dropped.length > 0)) {
           setMoved([...(before.revision === next.revision ? [] : movedCells(before, next)), ...dropped]);
-          setStale(Object.keys(kept).length > 0);
-        } else if (Object.keys(kept).length === 0) {
+          setStale(pending);
+        } else if (!pending) {
           setStale(false);
         }
       } else if (result.failure === 'unauthorized') onUnauthorized();
@@ -484,6 +783,73 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
   useEffect(() => {
     if (shown) read();
   }, [shown, refresh, read]);
+
+  // The server's name, for the heading, when Settings opens.
+  useEffect(() => {
+    if (!shown || !operator) return;
+    let current = true;
+    void api.joinSettings().then((result) => {
+      if (current && result.ok) setServerName(result.value.server_name);
+    });
+    return () => {
+      current = false;
+    };
+  }, [shown, operator]);
+
+  // The activity counts, once each time the page opens: every read of the
+  // permission audit view is recorded in the trail. Without read_audit_log,
+  // or without a recent proof, there is no count to say.
+  useEffect(() => {
+    if (!shown || !readsAudit) {
+      setActivity(null);
+      return;
+    }
+    let current = true;
+    void api.permissionActivity().then((result) => {
+      if (!current) return;
+      if (result.ok) setActivity(result.value);
+      else if (result.failure === 'unauthorized') unauthorized.current();
+      else setActivity(null);
+    });
+    return () => {
+      current = false;
+    };
+  }, [shown, readsAudit]);
+
+  // The agents and their manifests, for the Agents column, once each time
+  // the page opens, at most manifestReadsAtOnce at a time. An agent whose
+  // manifest cannot be read is counted as holding nothing.
+  useEffect(() => {
+    if (!shown || !operator) return;
+    const gone = new AbortController();
+    // A call, so the check after the manifests are read is made afresh.
+    const stopped = () => gone.signal.aborted;
+    void api.directoryMembers().then(async (result) => {
+      if (stopped()) return;
+      if (!result.ok) {
+        if (result.failure === 'unauthorized') unauthorized.current();
+        else setAgents('failed');
+        return;
+      }
+      const listed = result.value.members.filter((m) => m.kind === 'agent');
+      const read: AgentHolding[] = listed.map((agent) => ({ id: agent.id, name: agent.name, holds: new Set<string>() }));
+      let next = 0;
+      const worker = async () => {
+        while (next < listed.length && !stopped()) {
+          const i = next++;
+          const agent = listed[i];
+          if (agent === undefined || !mayReadManifest.current(agent.id)) continue;
+          const manifest = await api.agentManifest(agent.id);
+          if (manifest.ok) read[i] = { id: agent.id, name: agent.name, holds: agentHolds(manifest.value) };
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(manifestReadsAtOnce, listed.length) }, worker));
+      if (!stopped()) setAgents(read);
+    });
+    return () => {
+      gone.abort();
+    };
+  }, [shown, operator]);
 
   // Losing the permission closes a confirmation that was open: it never sends.
   const operatorEditable = doc?.editable.includes('operator') ?? false;
@@ -527,10 +893,106 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
     return out;
   }, [doc, edits]);
 
+  // The limits that changed, in the block's order.
+  const limitPatch = useMemo(() => {
+    const out: PermissionLimitChangeV1[] = [];
+    for (const l of doc?.limits ?? []) {
+      const edit = limitEdits[l.limit];
+      if (edit !== undefined) out.push(edit);
+    }
+    return out;
+  }, [doc, limitEdits]);
+
+  // The one body this change is, against the revision read; null for none.
+  const request = useMemo((): PutPermissionsRequestV1 | null => {
+    if (doc === null) return null;
+    if (choice !== null) return 'preset' in choice ? { revision: doc.revision, preset: choice.preset } : { revision: doc.revision, profile: choice.profile };
+    if (limitPatch.length > 0) return { revision: doc.revision, limits: limitPatch };
+    if (patch.length > 0) return { revision: doc.revision, changes: patch };
+    return null;
+  }, [doc, choice, limitPatch, patch]);
+  const requestKey = request === null ? null : JSON.stringify(request);
+  const requestRef = useRef(request);
+  requestRef.current = request;
+
   const turnsOnActAs = patch.some((c) => c.permission === 'act_as_members' && c.role === 'operator' && c.granted);
 
+  // refused is the line for a refused dry run or write, and the cell it
+  // names; a stale answer reads the document again. nothing says what was
+  // left as it was.
+  function refused(result: Refusal, nothing: string, sent: PutPermissionsRequestV1): { readonly text: string; readonly flagged: string | null } {
+    if (result.failure !== 'network' && result.code === 'permissions_conflict' && doc !== null && sent.changes !== undefined) {
+      const broken = ruleBreak(doc.rows, valueOf);
+      if (broken !== null) return { text: `${broken.line} ${nothing}`, flagged: broken.permission };
+      const named = permissionIn(result.message);
+      if (named !== null) return { text: `This server does not enforce “${labelOf(named)}” yet, so that cell cannot be changed. ${nothing}`, flagged: named };
+    }
+    if (result.failure !== 'network' && result.code === 'limit_above_ceiling' && doc !== null) {
+      const over = (sent.limits ?? []).find((c) => {
+        const l = doc.limits?.find((x) => x.limit === c.limit);
+        return c.value !== undefined && l?.ceiling !== undefined && c.value > l.ceiling;
+      });
+      const ceiling = doc.limits?.find((x) => x.limit === over?.limit)?.ceiling;
+      if (over !== undefined && ceiling !== undefined) return { text: `“${limitName(over.limit)}” can be at most ${String(ceiling)} on this host. ${nothing}`, flagged: null };
+    }
+    return { text: refusalLine(result, nothing), flagged: null };
+  }
+
+  // Every change is sent as a dry run first, and its consequences shown;
+  // Save waits for the answer to this very body. An answer to an earlier
+  // body is dropped.
+  useEffect(() => {
+    const sent = requestRef.current;
+    if (sent === null || requestKey === null || !canWrite) {
+      dryRuns.current++;
+      setChecking(null);
+      setPreviewLine(null);
+      return;
+    }
+    const mine = ++dryRuns.current;
+    setChecking(requestKey);
+    setPreviewLine(null);
+    void api.dryRunPermissions(sent).then((result) => {
+      if (mine !== dryRuns.current) return;
+      setChecking(null);
+      if (result.ok) {
+        setPreview({ key: requestKey, request: sent, result: result.value });
+        return;
+      }
+      if (result.failure === 'unauthorized') {
+        onUnauthorized();
+        return;
+      }
+      setPreview(null);
+      const nothing = 'Nothing was saved.';
+      if (result.code === 'permissions_stale') {
+        const said = refusalLine(result, nothing);
+        setPreviewLine(`${said} Reading them again…`);
+        read(`${said} They have been read again; check your changes and save again.`);
+        return;
+      }
+      const why = refused(result, nothing, sent);
+      setFlagged(why.flagged);
+      setPreviewLine(why.text);
+    });
+    // The body is read through requestRef: requestKey is its value.
+  }, [requestKey, canWrite, retry]);
+
+  const ready = preview !== null && requestKey !== null && preview.key === requestKey && checking === null;
+
+  function clearPending() {
+    setEdits({});
+    setLimitEdits({});
+    setChoice(null);
+    setPreview(null);
+    setPreviewLine(null);
+    setStale(false);
+    setConfirming(false);
+    setFlagged(null);
+  }
+
   function toggle(permission: Permission, role: Role) {
-    if (doc === null || busy || !canWrite) return;
+    if (doc === null || busy || !canWrite || choice !== null || limitPatch.length > 0) return;
     const row = doc.rows.find((r) => r.permission === permission);
     if (row === undefined) return;
     const key = keyOf(permission, role);
@@ -545,18 +1007,34 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
     if (Object.keys(next).length === 0) setStale(false);
   }
 
+  function editLimit(limit: string, change: PermissionLimitChangeV1 | null) {
+    if (doc === null || busy || !canWrite || choice !== null || patch.length > 0) return;
+    const next = Object.fromEntries(Object.entries(limitEdits).filter(([k]) => k !== limit));
+    const l = doc.limits?.find((x) => x.limit === limit);
+    // Setting the value stored, or clearing none, is no change.
+    if (change !== null && l !== undefined && !(change.clear === true ? l.value === undefined : change.value === l.value)) next[limit] = change;
+    setLimitEdits(next);
+    setLine(null);
+    setFlagged(null);
+  }
+
+  function choose(next: Choice) {
+    if (doc === null || busy || !canWrite || patch.length > 0 || limitPatch.length > 0) return;
+    setChoice(next);
+    setLine(null);
+    setFlagged(null);
+  }
+
   // After a write answered: the document and what it left.
-  function answered(result: Awaited<ReturnType<typeof api.putPermissions>>, done: string) {
+  function answered(result: Awaited<ReturnType<typeof api.putPermissions>>, done: string, sent: PutPermissionsRequestV1) {
     setBusy(false);
     setConfirming(false);
     if (result.ok) {
       // Anything read before this answer is older than it.
       reads.current++;
       take(result.value);
-      setEdits({});
-      setStale(false);
+      clearPending();
       setMoved(null);
-      setFlagged(null);
       setLine({ text: done, refused: false });
       if (result.value.issued_to_others !== undefined) setIssued(result.value.issued_to_others);
       return;
@@ -573,54 +1051,45 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
       read(`${said} They have been read again; check your changes and save again.`);
       return;
     }
-    if (result.code === 'permissions_conflict' && doc !== null) {
-      const broken = ruleBreak(doc.rows, valueOf);
-      if (broken !== null) {
-        setFlagged(broken.permission);
-        setLine({ text: `${broken.line} ${nothing}`, refused: true });
-        return;
-      }
-      const named = permissionIn(result.message);
-      if (named !== null) {
-        setFlagged(named);
-        setLine({ text: `This server does not enforce “${labelOf(named)}” yet, so that cell cannot be changed. ${nothing}`, refused: true });
-        return;
-      }
-    }
-    setLine({ text: refusalLine(result, nothing), refused: true });
+    const why = refused(result, nothing, sent);
+    setFlagged(why.flagged);
+    setLine({ text: why.text, refused: true });
   }
 
-  function send(request: PutPermissionsRequestV1, done: string) {
-    setBusy(true);
-    setLine(null);
-    setFlagged(null);
-    void api.putPermissions(request).then((result) => {
-      answered(result, done);
-    });
+  // doneLine is what a saved change says.
+  function doneLine(sent: PutPermissionsRequestV1): string {
+    if (sent.preset !== undefined) return `Applied ${presetLabel(presetNames, sent.preset)}.`;
+    if (sent.profile !== undefined) return `Chose the ${profileName(sent.profile)} profile.`;
+    return 'Saved.';
   }
 
+  // save sends the body the dry run on the page was sent, and nothing else.
   function save() {
-    if (doc === null || busy || !canWrite || patch.length === 0) return;
+    if (doc === null || busy || !canWrite || !ready) return;
     if (turnsOnActAs && !confirming) {
       setConfirming(true);
       return;
     }
-    send({ revision: doc.revision, changes: patch }, 'Saved.');
+    const sent = preview.request;
+    setBusy(true);
+    setLine(null);
+    setFlagged(null);
+    void api.putPermissions(sent).then((result) => {
+      answered(result, doneLine(sent), sent);
+    });
   }
 
-  function applyPreset(preset: PermissionPreset) {
-    if (doc === null || busy || !canWrite || patch.length > 0 || !doc.editable.includes('member')) return;
-    send({ revision: doc.revision, preset }, `Applied ${presetLabel(presetNames, preset)}.`);
-  }
-
-  const dirty = patch.length > 0;
+  const dirty = request !== null;
   const writeReason = !canWrite ? reasonFor('change_server_settings') : doc !== null && doc.editable.length === 0 ? 'You may not change any column.' : null;
   const canPreset = canWrite && doc !== null && doc.editable.includes('member');
+  const table = doc === null ? null : profileTable(doc);
+  const profile = table === null ? null : { name: profileName(table.profile), table };
+  const heading = serverName === null || serverName === '' ? 'Permissions on this server' : `Permissions in ${serverName}`;
 
   if (doc === null) {
     return (
       <section ref={root} className="roles-section" aria-label="Roles and permissions">
-        {phone ? null : <h4>Roles and permissions</h4>}
+        <h4>{heading}</h4>
         {readLine === null ? (
           <p className="hint" role="status">
             Reading the permissions…
@@ -634,9 +1103,20 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
     );
   }
 
+  const warnings = [...shownPermissionsWarnings(doc).map(warningText), ...activityLines(activity)];
+  const choosable = (doc.profiles ?? []).filter((p) => p.profile !== 'custom');
+  const pendingProfile = choice !== null && 'profile' in choice ? choice.profile : null;
+  const pendingPreset = choice !== null && 'preset' in choice ? choice.preset : null;
+  const cellsPending = patch.length > 0;
+  const limitsPending = limitPatch.length > 0;
+  const lines = ready ? consequenceLines(preview.result.consequences, profileName) : [];
+  const cellsLines = ready ? movedCells(doc, preview.result.document, 'would be') : [];
+  const issuedAfter = ready ? (preview.result.document.issued_to_others?.length ?? 0) : 0;
+  const limitsLocked = !canWrite ? reasonFor('change_server_settings') : busy ? 'Saving…' : cellsPending || choice !== null ? otherFirst : null;
+
   return (
     <section ref={root} className="roles-section" aria-label="Roles and permissions">
-      {phone ? null : <h4>Roles and permissions</h4>}
+      <h4>{heading}</h4>
       {readLine === null ? null : (
         <p role="alert" className="notice">
           {readLine}
@@ -655,19 +1135,55 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
         </div>
       )}
 
-      <ProfileLabel profile={doc.profile} />
+      {doc.setup_choice === 'pending' ? (
+        <section className="member-profile setup-pending" aria-label="Setup choice">
+          <p>
+            Setup choice: <strong>not made yet</strong>
+            <span className="hint"> (the owner chooses what members can do on the card at the top of the page)</span>
+          </p>
+        </section>
+      ) : (
+        <ProfileLabel profile={doc.profile} />
+      )}
+
+      {choosable.length === 0 || !canPreset ? null : (
+        <div role="group" aria-label="Member profiles" className="profile-choices">
+          {choosable.map((p) => {
+            const here = doc.profile === p.profile;
+            const picked = pendingProfile === p.profile;
+            return (
+              <button
+                key={p.profile}
+                type="button"
+                aria-pressed={picked}
+                disabled={busy || here || cellsPending || limitsPending || pendingPreset !== null}
+                title={here ? 'This is the stored profile.' : cellsPending || limitsPending || pendingPreset !== null ? otherFirst : undefined}
+                onClick={() => {
+                  choose(picked ? null : { profile: p.profile });
+                }}
+              >
+                Use {profileName(p.profile)} profile
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       <div className="preset-cards">
         {doc.presets.map((p) => {
           const changes = presetChanges(doc, p.preset);
           const here = doc.preset === p.preset;
+          const picked = pendingPreset === p.preset;
+          const none = changes === null || (changes.on.length === 0 && changes.off.length === 0);
+          const other = cellsPending || limitsPending || pendingProfile !== null;
           return (
             <section key={p.preset} className={`preset-card${here ? ' current' : ''}`} aria-label={`${presetLabel(presetShort, p.preset)} preset`}>
               <h5>
                 {presetLabel(presetNames, p.preset)}
                 {here ? <span className="current-mark"> (the members’ column matches this)</span> : null}
+                {picked ? <span className="edit-mark"> (chosen, not saved)</span> : null}
               </h5>
-              {changes === null || (changes.on.length === 0 && changes.off.length === 0) ? (
+              {none ? (
                 <p className="hint">Changes nothing in the members’ column now.</p>
               ) : (
                 <>
@@ -677,10 +1193,11 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
               )}
               <button
                 type="button"
-                disabled={!canPreset || busy || dirty || here || changes === null || (changes.on.length === 0 && changes.off.length === 0)}
-                title={dirty ? 'Save or discard your changes first.' : here || changes === null || (changes.on.length === 0 && changes.off.length === 0) ? 'Already applied.' : undefined}
+                aria-pressed={picked}
+                disabled={!canPreset || busy || other || here || none}
+                title={other ? 'Save or discard your changes first.' : here || none ? 'Already applied.' : undefined}
                 onClick={() => {
-                  applyPreset(p.preset);
+                  choose(picked ? null : { preset: p.preset });
                 }}
               >
                 Use {presetLabel(presetShort, p.preset)} preset
@@ -689,12 +1206,12 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
           );
         })}
       </div>
-      {dirty ? <p className="hint">Save or discard your changes below before using a preset.</p> : null}
+      {cellsPending || limitsPending ? <p className="hint">Save or discard your changes below before using a preset.</p> : null}
 
-      {shownPermissionsWarnings(doc).length === 0 ? null : (
+      {warnings.length === 0 ? null : (
         <ul className="join-warnings" aria-label="Warnings about these permissions">
-          {shownPermissionsWarnings(doc).map((w) => (
-            <li key={w}>{warningText(w)}</li>
+          {warnings.map((w) => (
+            <li key={w}>{w}</li>
           ))}
         </ul>
       )}
@@ -723,31 +1240,97 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
         </div>
       ) : null}
 
-      <PermissionMatrix doc={doc} who={who} phone={phone} column={column} edits={edits} stale={stale} flagged={flagged} busy={busy} onToggle={toggle} />
+      <PermissionMatrix
+        doc={doc}
+        who={who}
+        phone={phone}
+        column={column}
+        edits={edits}
+        stale={stale}
+        flagged={flagged}
+        busy={busy}
+        other={choice !== null || limitsPending}
+        profile={profile}
+        {...(operator ? { agents } : {})}
+        onToggle={toggle}
+      />
 
       <p className="managers-block">{managersBlock}</p>
+      {operator ? <p className="hint agents-note">{agentsLine}</p> : null}
 
-      <LimitsList limits={doc.limits} />
+      <LimitsList
+        limits={doc.limits}
+        profile={profile}
+        // The forms are the writer's alone; anyone else reads the block.
+        {...(canWrite ? { edit: {
+          edits: limitEdits,
+          profile,
+          locked: limitsLocked,
+          onSet: (limit, value) => {
+            editLimit(limit, { limit, value });
+          },
+          onClear: (limit) => {
+            editLimit(limit, { limit, clear: true });
+          },
+          onUndo: (limit) => {
+            editLimit(limit, null);
+          },
+        } } : {})}
+      />
+
+      {dirty ? (
+        <section className="consequences" aria-label="What this changes" aria-live="polite">
+          <h5>What this changes</h5>
+          {checking !== null ? (
+            <p className="hint">Checking what this changes…</p>
+          ) : previewLine !== null ? (
+            <>
+              <p className="notice">{previewLine}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setRetry((n) => n + 1);
+                }}
+              >
+                Check again
+              </button>
+            </>
+          ) : ready ? (
+            <ul>
+              {cellsLines.length === 0 ? null : <li>{cellsLines.join('; ')}.</li>}
+              {lines.map((l) => (
+                <li key={l}>{l}</li>
+              ))}
+              {lines.length === 0 ? <li>Nobody loses anything they have now.</li> : null}
+              {issuedAfter > 0 ? <li>Operators issued {String(issuedAfter)} credentials and hooks to other people; they keep working after this change.</li> : null}
+            </ul>
+          ) : null}
+        </section>
+      ) : null}
 
       <div className="actions">
-        <button type="button" disabled={!dirty || !canWrite || busy} aria-busy={busy} onClick={save}>
+        <button
+          type="button"
+          disabled={!dirty || !canWrite || busy || !ready}
+          title={dirty && !ready ? 'Save waits until what this changes is shown.' : undefined}
+          aria-busy={busy}
+          onClick={save}
+        >
           {busy ? 'Saving…' : 'Save changes'}
         </button>
         <button
           type="button"
           disabled={!dirty || busy}
           onClick={() => {
-            setEdits({});
-            setStale(false);
+            clearPending();
             setMoved(null);
-            setConfirming(false);
             setLine(null);
-            setFlagged(null);
           }}
         >
           Discard changes
         </button>
-        {dirty ? <span className="hint">{String(patch.length)} unsaved {patch.length === 1 ? 'change' : 'changes'}</span> : null}
+        {cellsPending ? <span className="hint">{String(patch.length)} unsaved {patch.length === 1 ? 'change' : 'changes'}</span> : null}
+        {limitsPending ? <span className="hint">{String(limitPatch.length)} unsaved {limitPatch.length === 1 ? 'limit' : 'limits'}</span> : null}
       </div>
 
       {confirming && canWrite && operatorEditable && turnsOnActAs ? (

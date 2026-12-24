@@ -2284,6 +2284,13 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
             },
           } : {})}
           onUnauthorized={onUnauthorized}
+          onOpenApproval={(approval: number, channel: number) => {
+            // From the console's Requests section (issue #3256): the card is
+            // in the approval's channel, which the caller is in or the
+            // section offers no button.
+            const at = channels.channels.find((c) => c.id === channel);
+            if (at !== undefined) openDecision({ id: approval, title: '', channel: at.name });
+          }}
           {...(auth.principal.may_invite === true && channels.channels.length > 0
             ? {
                 onAddPerson: () => {

@@ -8810,6 +8810,17 @@ button.link {
   width: 46%;
 }
 
+/* With the Agents column the action column gives up room, so the three
+   narrow columns share the rest evenly and no header breaks inside a word. */
+.matrix:has(th.agents-col) th:first-child {
+  width: 37%;
+}
+
+.matrix thead th:not(:first-child) {
+  overflow-wrap: normal;
+  hyphens: none;
+}
+
 .matrix th[scope='row'] {
   font-weight: normal;
 }
@@ -8879,6 +8890,17 @@ button.link {
 .cell:hover .reason,
 .cell:focus-within .reason {
   display: block;
+}
+
+/* In the table the tooltip is centred under its cell and narrower, so in the
+   Settings drawer it stays inside the drawer from either cell column
+   (issue #3254: anchored at the cell's right it ran past the drawer's left
+   edge from the Members column). */
+.matrix .cell .reason {
+  left: 50%;
+  right: auto;
+  width: 12rem;
+  transform: translateX(-50%);
 }
 
 .matrix-list {
@@ -8969,6 +8991,98 @@ button.link {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s2);
+}
+
+/* The permissions page (Permissions V2 B7a, issue #3254): the profile choices,
+   the customized markers, the Agents column, the limits' forms and the
+   consequences of the change waiting to be saved. Nothing scrolls sideways. */
+.profile-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.profile-choices button[aria-pressed='true'],
+.preset-card button[aria-pressed='true'] {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+}
+
+.custom-mark {
+  display: block;
+  color: var(--warn);
+  font-size: var(--small);
+}
+
+.limits-list ul {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: var(--s2);
+}
+
+.limits-list li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.limits-list .limit-form {
+  margin-top: var(--s1);
+}
+
+.limits-list .custom-mark,
+.limits-list .edit-mark {
+  display: inline;
+}
+
+.limit-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.limit-form input[type='number'] {
+  width: 6rem;
+  min-width: 0;
+}
+
+.matrix td.agents {
+  overflow-wrap: anywhere;
+}
+
+.agents-cell summary {
+  cursor: pointer;
+}
+
+.agents-cell ul {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: var(--s1);
+  text-align: left;
+}
+
+.agents-note {
+  color: var(--muted);
+}
+
+.consequences {
+  display: grid;
+  gap: var(--s2);
+  padding: var(--s3);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.consequences ul {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: grid;
+  gap: var(--s1);
 }
 
 @media (max-width: 699px) {
