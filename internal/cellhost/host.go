@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -173,6 +174,9 @@ func New(specs []CellSpec, opts Options) (*Host, error) {
 			return nil, fmt.Errorf("cellhost: cell %s: slug %q is not 1 to 63 lowercase letters, digits and inner hyphens", spec.ID, spec.Slug)
 		case spec.Dir == "":
 			return nil, fmt.Errorf("cellhost: cell %s has no directory", spec.ID)
+		case strings.Contains(strings.ToLower(string(spec.ID)), strings.ToLower(spec.Slug)):
+			// The id is the metrics label (T19): it must never carry the slug.
+			return nil, fmt.Errorf("cellhost: cell %s: the id contains the slug", spec.ID)
 		}
 		if _, dup := h.byID[spec.ID]; dup {
 			return nil, fmt.Errorf("cellhost: cell id %s is given twice", spec.ID)
@@ -200,6 +204,7 @@ func New(specs []CellSpec, opts Options) (*Host, error) {
 		ids = append(ids, c.spec.ID)
 	}
 	h.admission = newAdmission(ids, opts.Admission, realClock{})
+	h.services.Registerer().MustRegister(newCellCollector(h))
 	return h, nil
 }
 

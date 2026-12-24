@@ -152,13 +152,23 @@ type serverMetrics struct {
 	problemReports prometheus.Counter
 	pushWakes      *prometheus.CounterVec
 	pushFailures   *prometheus.CounterVec
+	// live is the cell's liveness in a host (hostmetrics.go); nil in single mode.
+	live *cellLive
 }
 
 // newServerMetrics builds s's registry: its own metrics, the state collector,
 // the build info, and the client library's Go and process collectors.
 func newServerMetrics(s *Server) *serverMetrics {
+	// In a cell host (issue #3287) the Server registers in the host's one
+	// registry, every series carrying the cell's community label; the Go
+	// and process collectors are the host's, registered once.
+	cell := s.cfg.Host != nil && s.cfg.Host.metrics != nil && s.cfg.Host.community != ""
+	reg := prometheus.NewRegistry()
+	if cell {
+		reg = s.cfg.Host.metrics.reg
+	}
 	m := &serverMetrics{
-		reg: prometheus.NewRegistry(),
+		reg: reg,
 		httpRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "conch_http_requests_total",
 			Help: "HTTP requests answered, by route pattern and status class.",
@@ -207,14 +217,21 @@ func newServerMetrics(s *Server) *serverMetrics {
 		ConstLabels: prometheus.Labels{"version": s.cfg.Version},
 	})
 	buildInfo.Set(1)
-	m.reg.MustRegister(
+	own := []prometheus.Collector{
 		m.httpRequests, m.httpDuration, m.wsConnections, m.wsDisconnects,
 		m.voiceTokens, m.messagesPosted, m.authFailures, m.problemReports,
 		m.pushWakes, m.pushFailures,
 		buildInfo, newStateCollector(s),
-		collectors.NewGoCollector(),
-		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
-	)
+	}
+	if cell {
+		m.live = s.cfg.Host.metrics.register(s.cfg.Host.community, own...)
+	} else {
+		m.reg.MustRegister(own...)
+		m.reg.MustRegister(
+			collectors.NewGoCollector(),
+			collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+		)
+	}
 	// Every fixed series exists from the start, at zero, so a dashboard and a
 	// rate() see the first event rather than a series appearing from nothing.
 	for _, k := range metricsSocketKinds {
@@ -349,6 +366,15 @@ func (c *stateCollector) Collect(ch chan<- prometheus.Metric) {
 	ch <- prometheus.MustNewConstMetric(c.participants, prometheus.GaugeValue, float64(participants))
 	ch <- prometheus.MustNewConstMetric(c.shares, prometheus.GaugeValue, float64(shares))
 
+	// In a host, a cell that has stopped is skipped quietly: its store is
+	// closing or closed, and its series are being dropped.
+	if live := c.s.metrics.live; live != nil {
+		live.mu.RLock()
+		defer live.mu.RUnlock()
+		if live.gone {
+			return
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), metricsStoreTimeout)
 	defer cancel()
 	online, err := c.s.store.OnlinePrincipals(ctx)

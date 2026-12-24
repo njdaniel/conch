@@ -144,6 +144,14 @@ Provisional values (`store.DefaultCellOpenOptions`, the one place they live): `M
 - **Metrics:** every existing series gains a `community` label holding the opaque id, never
   the name (T19). A per-cell health gauge (`active`, `quarantined`, `restoring`). Per-cell
   DB size and WAL size.
+  *As built in P2 (#3287):* the host has one registry and one metrics endpoint
+  (`cellhost.Host.MetricsHandler`, bound on loopback by the host's caller); the Go and process
+  collectors are registered once. Each cell's series carry `community=<CellID>`. The host adds
+  `conch_cell_state{community,state}` (one-hot over the lifecycle states `loading`, `active`,
+  `quarantined`, `stopping`, `stopped`), `conch_cell_db_size_bytes` and
+  `conch_cell_wal_size_bytes`, read at scrape time. A stopped cell's own series are dropped;
+  its state and sizes stay. `restoring` arrives with restore (P4). Single mode is unchanged:
+  no label, its own registry and listener. No cell serves `/metrics`.
 - **Health:** `/healthz` stays process-level. An instance-admin route reports per-cell
   health.
 - **Retention:** there is no retention job today (§1.9). Any future retention policy is per

@@ -18,6 +18,7 @@ cellhost.Host.running shared the host lifecycle flag (Run has begun); holds no c
 cellhost.Host.services shared the HostServices every cell's Config.Host points at; each service in it has its own row in server
 cellhost.Host.wg shared counts the host's goroutines so none outlives Run; holds no community data
 cellhost.busyBody immutable the one 503 server_busy refusal body, encoded once at init; read-only; names no community
+cellhost.metricsStates immutable every cell state, in lifecycle order, for the conch_cell_state series (#3287); a literal, never written
 cellhost.notFoundBody immutable the one refusal body, encoded once at init; read-only
 cellhost.routeClasses immutable the admission route-class table (10 10.3.2), a literal; never written
 avatar.ErrTooCostly immutable error value or refusal built once at init; read-only

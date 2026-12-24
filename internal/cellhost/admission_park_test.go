@@ -82,7 +82,7 @@ func TestAdmissionCloseNeverHoldsTheFanOutToken(t *testing.T) {
 	deadTok := addCredential(t, w[0].dir, 1, "dead-peer")
 	h := runHostWith(t, []CellSpec{specOf(w[0].slug, w[0].dir), specOf(w[1].slug, w[1].dir)},
 		Options{Admission: AdmissionOptions{InFlight: 8}}, hooks{}, func(h *Host) {
-			h.admission.byID["id-alpha"].fan = make(chan struct{}, 1)
+			h.admission.byID[idOf("alpha")].fan = make(chan struct{}, 1)
 		})
 	deadPeer(t, h, "/c/alpha/v2/ws?channel=general", deadTok)
 	live := dialCell(t, h, "/c/alpha/v2/ws?channel=general", w[0].token)
@@ -110,7 +110,7 @@ func TestAdmissionCloseNeverHoldsTheFanOutToken(t *testing.T) {
 			break
 		}
 	}
-	waitFor(t, "alpha's token to be free", func() bool { return len(h.admission.byID["id-alpha"].fan) == 0 })
+	waitFor(t, "alpha's token to be free", func() bool { return len(h.admission.byID[idOf("alpha")].fan) == 0 })
 }
 
 // mcpCall calls one MCP tool on a cell through the host's listener.

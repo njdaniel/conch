@@ -15,6 +15,10 @@ const defaultGzipWorkers = 2
 // among them. Config.Host nil, conchd's single mode, means each Server
 // builds every one of these for itself, exactly as it always has.
 //
+// ForCell copies this struct by value, so every field must be a reference
+// type (a pointer, chan, map or func) shared by all copies, and a value field
+// such as a mutex or a counter must sit behind a pointer.
+//
 // Every field is nil-able, and nil means "this Server builds its own". The
 // fields are unexported so that only this package decides a shared budget's
 // capacity: a host gets one from NewHostServices and hands the same pointer
@@ -25,13 +29,21 @@ type HostServices struct {
 	// every Server holding this host (static.go). Its capacity is the bound.
 	// A nil one gives each Server a pool of defaultGzipWorkers.
 	gzWorkers chan struct{}
+	// metrics is the host's one metrics registry set (hostmetrics.go,
+	// issue #3287), shared by every ForCell copy. Nil gives each Server a
+	// registry of its own, as single mode always has.
+	metrics *hostMetrics
+	// community is the opaque id of the cell a ForCell copy is for, the
+	// value of the community label on every series of that cell's Server.
+	// Empty on the host's own services and in single mode: no label.
+	community string
 }
 
 // NewHostServices builds the services a host shares among its Servers, each
 // at the capacity one Server has on its own today. Pass the one result as
 // Config.Host of every Server in the process.
 func NewHostServices() *HostServices {
-	return &HostServices{gzWorkers: make(chan struct{}, defaultGzipWorkers)}
+	return &HostServices{gzWorkers: make(chan struct{}, defaultGzipWorkers), metrics: newHostMetrics()}
 }
 
 // gzipWorkers is the compression pool a Server built over h uses: the

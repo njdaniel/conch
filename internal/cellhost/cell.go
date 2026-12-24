@@ -137,6 +137,7 @@ func (c *cell) open(ctx context.Context) (Reason, error) {
 		if errors.Is(err, errKilled) {
 			return
 		}
+		h.services.ReleaseCell(string(c.spec.ID))
 		if cerr := st.Close(); cerr != nil {
 			h.log.Error("cellhost: close the store of a cell that failed to open", "cell", string(c.spec.ID), "error", cerr)
 		}
@@ -148,7 +149,9 @@ func (c *cell) open(ctx context.Context) (Reason, error) {
 
 	// Step 4: the server, over this cell's store and directory alone.
 	cfg := c.spec.Config
-	cfg.Host = h.services
+	// Its series carry its opaque id (metrics.go); the host serves the one
+	// metrics endpoint, so a cell's own MetricsListen is left to refuse.
+	cfg.Host = h.services.ForCell(string(c.spec.ID))
 	cfg.DataDir = c.spec.Dir
 	srv, err := newServer(cfg, st)
 	if err != nil {
@@ -310,6 +313,7 @@ func (c *cell) drain() {
 	cancel()
 	<-runDone
 	<-c.idleCh()
+	c.h.services.ReleaseCell(string(c.spec.ID))
 	closeErr := st.Close()
 
 	c.mu.Lock()
