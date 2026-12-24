@@ -22,7 +22,10 @@
 // The package needs no SQL of its own and imports no database/sql, so the
 // message-visibility guard of internal/server (issue #116) is untouched.
 //
-// Out of this package for now: admission (#3285), the approvals manager in
-// the cell lifecycle (#3283), the shared hash pools and budgets (#3284,
-// #3286) and metrics (#3287).
+// Each cell's approvals manager is its Server's own: Server.Run rehydrates
+// its timers before the cell is active and closes it when the cell stops
+// (#3283), and a rehydrate failure quarantines the cell alone.
+//
+// Out of this package for now: admission (#3285), the shared hash pools and
+// budgets (#3284, #3286) and metrics (#3287).
 package cellhost
