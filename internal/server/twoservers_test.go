@@ -15,6 +15,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
+	"github.com/njdaniel/conch/internal/server/approvals"
 	"github.com/njdaniel/conch/internal/server/push"
 	"github.com/njdaniel/conch/internal/server/push/pushtest"
 	"github.com/njdaniel/conch/internal/server/store"
@@ -527,8 +528,9 @@ func approvalState(t *testing.T, srv *Server, id int64) schema.ApprovalState {
 }
 
 // TestServeUnchanged: Serve still binds, rehydrates the approvals manager,
-// serves, and on shutdown closes every socket
-// registry. Run, beside it, does not touch approvals (#3283 moves them).
+// serves, and on shutdown closes every socket registry. Run, beside it,
+// rehydrates its own manager before ready, as Serve does before it accepts
+// (#3283), and closes it when it ends.
 func TestServeUnchanged(t *testing.T) {
 	t.Run("Serve", func(t *testing.T) {
 		srv := newTestServerWithConfig(t, Config{AuthMode: AuthRequired})
@@ -564,14 +566,36 @@ func TestServeUnchanged(t *testing.T) {
 			t.Error("Serve returned with a socket registry open")
 		}
 	})
-	t.Run("Run leaves approvals alone", func(t *testing.T) {
+	t.Run("Run rehydrates approvals before ready", func(t *testing.T) {
 		srv := newTestServerWithConfig(t, Config{AuthMode: AuthRequired})
 		id := pastDueApproval(t, srv)
-		stop := runServer(t, srv)
-		time.Sleep(300 * time.Millisecond)
-		stop()
-		if s := approvalState(t, srv, id); s != schema.ApprovalStatePending {
-			t.Errorf("after Run the approval is %s; Run must not rehydrate approvals", s)
+		before, err := srv.store.LastAuditID(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Rehydrate writes this start's approvals_started row before it arms
+		// a timer, so by ready the row is there.
+		var startedAtReady bool
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		readied := make(chan struct{})
+		go func() {
+			done <- srv.Run(ctx, func() {
+				e, err := srv.store.LastAuditEvent(context.Background(), approvals.AuditApprovalsStarted)
+				startedAtReady = err == nil && e.ID > before
+				close(readied)
+			})
+		}()
+		<-readied
+		if !startedAtReady {
+			t.Error("Run called ready before it rehydrated the approvals")
+		}
+		waitUntil(t, "Run's rehydrate arms the past-due approval", func() bool {
+			return approvalState(t, srv, id) != schema.ApprovalStatePending
+		})
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Run: %v", err)
 		}
 	})
 }

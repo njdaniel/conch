@@ -20,8 +20,8 @@ import * as api from './api';
 import { dateTimeOf } from './time';
 import type { AccountNoticeV1 } from './schema/signin';
 
-// noticeText is the sentence for a notice. A kind this page does not know is
-// shown by its name, as the schema's vocabulary allows.
+// noticeText is the sentence for a notice. A kind this page does not know gets
+// a generic sentence; the code is never shown.
 export function noticeText(notice: AccountNoticeV1): string {
   if (notice.kind === 'password_set_by_link') {
     const by = notice.by_name === '' ? 'another person' : notice.by_name;
@@ -42,7 +42,23 @@ export function noticeText(notice: AccountNoticeV1): string {
   }
   if (notice.kind === 'operator_joined_by_standing' || notice.kind === 'operator_granted_manages_by_standing') return standingNoticeText(notice);
   if (notice.kind === 'recovery_requested') return 'A member requested password help. Open Recovery requests in server administration.';
-  return `Notice: ${notice.kind}`;
+  if (notice.kind === 'agent_paused_sponsor_lost') {
+    return `${agentOf(notice)} was paused because its sponsor was disabled, removed or demoted. Open Permissions to give it a new sponsor, or retire it.`;
+  }
+  if (notice.kind === 'agent_grants_over_ceiling') {
+    return `Some of the access given to ${agentOf(notice)} is above its sponsor's own access, so those grants are suspended. Its other access keeps working. Open Permissions to see which.`;
+  }
+  if (notice.kind === 'agent_sponsor_reassigned') {
+    return `${agentOf(notice)} was given a new sponsor, an owner, because its access was above its old sponsor's own access. Nothing was suspended. Open Permissions to review it.`;
+  }
+  // A kind this page does not know yet: a plain sentence, never the bare code.
+  return 'There is a notice for you. Open Settings to see it.';
+}
+
+// agentOf names the agent a notice is about, or says "An agent" when the
+// server sent no name.
+function agentOf(notice: AccountNoticeV1): string {
+  return notice.agent_name === undefined || notice.agent_name === '' ? 'An agent' : notice.agent_name;
 }
 
 // standingNoticeText is the sentence for a membership of a private channel

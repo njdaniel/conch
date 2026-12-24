@@ -151,6 +151,7 @@ func (b *botStream) run(ctx context.Context, conn *websocket.Conn, credID int64,
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
+		fanOutGive(ctx) // see streamWSV2
 		select {
 		case <-ctx.Done():
 			closeWS(ctx, conn, schema.SocketCloseClient, websocket.StatusNormalClosure, "")
@@ -164,6 +165,7 @@ func (b *botStream) run(ctx context.Context, conn *websocket.Conn, credID int64,
 				return
 			}
 		case msg, ok := <-b.sub.Messages():
+			fanOutTake(ctx)
 			if !ok {
 				s.closeDropped(ctx, conn, b.channelID, b.botID, credID)
 				return

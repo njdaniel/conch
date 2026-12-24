@@ -16,7 +16,7 @@ package server
 //   - test_hook: a package var a test replaces; only _test.go files assign it.
 //
 // The test parses every non-test file under internal/server (the root package
-// and each subpackage) and internal/cellhost, lists the package-level vars
+// and each subpackage), internal/cellhost and internal/fairshare, lists the package-level vars
 // and the fields of server.Server and cellhost.Host, and compares them with
 // testdata/stateclass.txt. It fails,
 // naming the item, for an item with no row and for a row with no item. Error
@@ -283,7 +283,7 @@ func checkStateClass(roots []string, table string) ([]string, error) {
 
 // stateClassRoots are the trees the lint walks, checked together against
 // the one table.
-var stateClassRoots = []string{".", "../cellhost"}
+var stateClassRoots = []string{".", "../cellhost", "../fairshare"}
 
 func TestStateClassTable(t *testing.T) {
 	table, err := os.ReadFile(filepath.Join("testdata", "stateclass.txt"))
@@ -379,6 +379,8 @@ func TestStateClassBudgetRows(t *testing.T) {
 	}
 	sort.Strings(got)
 	want := []string{
+		// The admission budget (design 10 section 10.6, issue #3285).
+		"cellhost.Host.admission",
 		"server.Server.avatarSlots",
 		"server.Server.connLogs",
 		"server.Server.inviteLimits",

@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/njdaniel/conch/internal/fairshare"
 	"github.com/njdaniel/conch/internal/server"
 )
 
@@ -38,6 +40,18 @@ type Options struct {
 	// StopTimeout is how long a stopping cell's requests may drain before
 	// its Run is cancelled, which closes its sockets. Zero means 10 s.
 	StopTimeout time.Duration
+	// Admission is per-cell admission (§10.3, issue #3285); the zero value
+	// is on, at the defaults. A host with one cell has none: it is a
+	// pass-through (§10.1).
+	Admission AdmissionOptions
+	// FairShareDisabled charges every cell's work to one key in the host's
+	// fair-share budgets (the password-hash pools, issue #3284; #3286's
+	// budgets when they join): each budget is then one host pool with no
+	// share per cell, as the spike's B-3 ran (for cellhostd's comparison
+	// runs, #3290). The host totals, and so the memory bound, hold either
+	// way. The zero value is the fair share of §10.4: each cell under its
+	// own key.
+	FairShareDisabled bool
 	// Now is the clock of Status.Since. Nil means time.Now.
 	Now func() time.Time
 }
@@ -72,8 +86,8 @@ const (
 	// ReasonStart: server.New or Server.Run failed before the cell was
 	// ready, or the open was cancelled before it was.
 	ReasonStart Reason = "start_failed"
-	// ReasonRehydrate is reserved for the approvals rehydrate, once #3283
-	// moves it into Run. Nothing sets it yet.
+	// ReasonRehydrate: Server.Run could not rehydrate the cell's approval
+	// timers from its store (#3283). No timer of the cell is armed.
 	ReasonRehydrate Reason = "rehydrate_failed"
 	// ReasonRun: Server.Run returned after the cell was ready, with an
 	// error or without being stopped.
@@ -117,6 +131,9 @@ type Host struct {
 	log *slog.Logger
 	// hooks are the crash-test kill points; all nil outside the tests.
 	hooks hooks
+	// admission is the per-cell admission of §10.3, built in New; nil when
+	// it is disabled or the host has one cell.
+	admission *admission
 
 	// mu guards base, running and closing.
 	mu sync.Mutex
@@ -135,7 +152,8 @@ type Host struct {
 // New checks the specs (non-empty unique ids, valid unique slugs, non-empty
 // directories) and builds the host's shared services. It opens nothing.
 func New(specs []CellSpec, opts Options) (*Host, error) {
-	if opts.OpenConcurrency < 0 || opts.StopTimeout < 0 {
+	if opts.OpenConcurrency < 0 || opts.StopTimeout < 0 ||
+		opts.Admission.InFlight < 0 || opts.Admission.Queued < 0 || opts.Admission.MaxWait < 0 {
 		return nil, errors.New("cellhost: negative option")
 	}
 	if opts.OpenConcurrency == 0 {
@@ -165,6 +183,9 @@ func New(specs []CellSpec, opts Options) (*Host, error) {
 			return nil, fmt.Errorf("cellhost: cell %s: slug %q is not 1 to 63 lowercase letters, digits and inner hyphens", spec.ID, spec.Slug)
 		case spec.Dir == "":
 			return nil, fmt.Errorf("cellhost: cell %s has no directory", spec.ID)
+		case strings.Contains(strings.ToLower(string(spec.ID)), strings.ToLower(spec.Slug)):
+			// The id is the metrics label (T19): it must never carry the slug.
+			return nil, fmt.Errorf("cellhost: cell %s: the id contains the slug", spec.ID)
 		}
 		if _, dup := h.byID[spec.ID]; dup {
 			return nil, fmt.Errorf("cellhost: cell id %s is given twice", spec.ID)
@@ -187,7 +208,26 @@ func New(specs []CellSpec, opts Options) (*Host, error) {
 		h.byID[spec.ID] = c
 		h.bySlug[spec.Slug] = c
 	}
+	ids := make([]CellID, 0, len(specs))
+	for _, c := range h.cells {
+		ids = append(ids, c.spec.ID)
+	}
+	h.admission = newAdmission(ids, opts.Admission, realClock{})
+	h.services.Registerer().MustRegister(newCellCollector(h))
 	return h, nil
+}
+
+// unsharedKey is the one key every cell is charged to when
+// Options.FairShareDisabled is set.
+var unsharedKey = fairshare.Community("cellhost/unshared")
+
+// shareKey is the key cell id's work is charged to in the host's fair-share
+// budgets (§10.5): the community's own, by its opaque id, never its slug.
+func (h *Host) shareKey(id CellID) fairshare.ShareKey {
+	if h.opts.FairShareDisabled {
+		return unsharedKey
+	}
+	return fairshare.Community(string(id))
 }
 
 // canonicalDir is dir made absolute and cleaned, with its symlinks

@@ -3,6 +3,8 @@ package cellhost
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"log/slog"
 	"net/http"
@@ -161,9 +163,16 @@ func cellConfig() server.Config {
 	return server.Config{AuthMode: server.AuthRequired, Version: "cellhost-test", MaxUploadBytes: 1 << 20}
 }
 
+// idOf is the opaque id a test gives the cell of slug: it never contains the
+// slug (New refuses one that does, issue #3287), and is stable for it.
+func idOf(slug string) CellID {
+	sum := sha256.Sum256([]byte(slug))
+	return CellID("c-" + hex.EncodeToString(sum[:4]))
+}
+
 // specOf is the spec of a cell in dir.
 func specOf(slug, dir string) CellSpec {
-	return CellSpec{ID: CellID("id-" + slug), Slug: slug, Dir: dir, Config: cellConfig()}
+	return CellSpec{ID: idOf(slug), Slug: slug, Dir: dir, Config: cellConfig()}
 }
 
 // logBuffer collects a host's log lines.

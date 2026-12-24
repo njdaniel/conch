@@ -1,5 +1,13 @@
 package server
 
+import (
+	"context"
+	"errors"
+	"sync"
+
+	"github.com/njdaniel/conch/internal/fairshare"
+)
+
 // defaultGzipWorkers is how many static-file compressions one Server runs at
 // once when its host shares no pool (static.go).
 const defaultGzipWorkers = 2
@@ -8,6 +16,10 @@ const defaultGzipWorkers = 2
 // Decision 5; docs/design/multi-community/02-alternatives.md §2.8) shares
 // among them. Config.Host nil, conchd's single mode, means each Server
 // builds every one of these for itself, exactly as it always has.
+//
+// ForCell copies this struct by value, so every field must be a reference
+// type (a pointer, chan, map or func) shared by all copies, and a value field
+// such as a mutex or a counter must sit behind a pointer.
 //
 // Every field is nil-able, and nil means "this Server builds its own". The
 // fields are unexported so that only this package decides a shared budget's
@@ -19,13 +31,55 @@ type HostServices struct {
 	// every Server holding this host (static.go). Its capacity is the bound.
 	// A nil one gives each Server a pool of defaultGzipWorkers.
 	gzWorkers chan struct{}
+	// metrics is the host's one metrics registry set (hostmetrics.go,
+	// issue #3287), shared by every ForCell copy. Nil gives each Server a
+	// registry of its own, as single mode always has.
+	metrics *hostMetrics
+	// community is the opaque id of the cell a ForCell copy is for, the
+	// value of the community label on every series of that cell's Server.
+	// Empty on the host's own services and in single mode: no label.
+	community string
+	// passwords is the two password-hash pools every cell's sign-in and
+	// password work draws on, each under the cell's Config.ShareKey
+	// (password.go, issue #3284). Nil gives each Server two of its own.
+	passwords *hostHashPools
+}
+
+// hostHashPools is the host's anonymous and authenticated hash pools: one
+// of each kind, at one Server's figures, divided by the fair-share rule
+// (design 10-p2-cells.md §10.4.3). Two pools of two hashes bound the host's
+// Argon2 memory to today's, whatever the number of cells.
+type hostHashPools struct {
+	anonymous, authenticated *fairshare.Pool
 }
 
 // NewHostServices builds the services a host shares among its Servers, each
 // at the capacity one Server has on its own today. Pass the one result as
-// Config.Host of every Server in the process.
+// Config.Host of every Server in the process, each with its own
+// Config.ShareKey.
 func NewHostServices() *HostServices {
-	return &HostServices{gzWorkers: make(chan struct{}, defaultGzipWorkers)}
+	return &HostServices{
+		gzWorkers: make(chan struct{}, defaultGzipWorkers),
+		metrics:   newHostMetrics(),
+		passwords: newHostHashPools(),
+	}
+}
+
+// newHostHashPools builds the two shared hash pools.
+func newHostHashPools() *hostHashPools {
+	opts := fairshare.Options{Running: hashPoolRunning, Queued: hashPoolQueued, MaxWait: hashPoolMaxWait}
+	return &hostHashPools{
+		anonymous:     fairshare.New("anonymous", opts),
+		authenticated: fairshare.New("authenticated", opts),
+	}
+}
+
+// hashPools is the host's shared hash pools, or nil for a Server's own.
+func (h *HostServices) hashPools() *hostHashPools {
+	if h == nil {
+		return nil
+	}
+	return h.passwords
 }
 
 // gzipWorkers is the compression pool a Server built over h uses: the
@@ -35,4 +89,137 @@ func (h *HostServices) gzipWorkers() chan struct{} {
 		return h.gzWorkers
 	}
 	return make(chan struct{}, defaultGzipWorkers)
+}
+
+// AnonymousHashUsage reports, in one snapshot, what each of keys holds and
+// has waiting in the host's anonymous hash pool (sign-in, signup, invite
+// redemption, reset), for the host's tests and metrics. Nil for a host
+// without shared pools.
+func (h *HostServices) AnonymousHashUsage(keys ...fairshare.ShareKey) []fairshare.KeyUsage {
+	hp := h.hashPools()
+	if hp == nil {
+		return nil
+	}
+	return hp.anonymous.Usage(keys...)
+}
+
+// RoutePatterns lists the pattern of every route s serves, in table order.
+// The cell host classifies each one for admission (internal/cellhost,
+// issue #3285), and its test fails on a pattern it has not classified.
+func (s *Server) RoutePatterns() []string {
+	out := make([]string, 0, len(s.routes))
+	for _, rt := range s.routes {
+		out = append(out, rt.pattern)
+	}
+	return out
+}
+
+// Admission is what a cell host puts in the context of a request it has
+// admitted (docs/design/multi-community/10-p2-cells.md §10.3, issue #3285).
+// There is none in single mode: conchd builds no host, so no request carries
+// one, and every caller below then does exactly what it did before.
+type Admission interface {
+	// Park gives the request's admission slot back, runs wait, then queues
+	// for a slot again under the same cell. It returns wait's error,
+	// ErrParkBusy when the way back is refused (the cell's queue is full or
+	// its longest wait passes), or ctx's error.
+	Park(ctx context.Context, wait func(context.Context) error) error
+	// FanOut takes one of the cell's fan-out tokens, for a socket's work
+	// building a frame (§10.3.6). It reports false only when ctx ended
+	// first. The token is given back by calling release, never held across
+	// a network write.
+	FanOut(ctx context.Context) (release func(), ok bool)
+}
+
+// ErrParkBusy is Park's answer when the request could not get a slot back.
+// The request then answers with what it last read; it never makes a state
+// up (§10.3.3).
+var ErrParkBusy = errors.New("server: no admission slot to come back to")
+
+type admissionKey struct{}
+
+// WithAdmission is ctx carrying a, for the handlers of the request a cell
+// host has admitted.
+func WithAdmission(ctx context.Context, a Admission) context.Context {
+	return context.WithValue(ctx, admissionKey{}, a)
+}
+
+func admissionFrom(ctx context.Context) (Admission, bool) {
+	a, ok := ctx.Value(admissionKey{}).(Admission)
+	return a, ok && a != nil
+}
+
+// park runs wait outside the request's admission slot when a host admitted
+// it, and directly, as always, when none did.
+func park(ctx context.Context, wait func(context.Context) error) error {
+	if a, ok := admissionFrom(ctx); ok {
+		return a.Park(ctx, wait)
+	}
+	return wait(ctx)
+}
+
+// fanOutTurn is one socket goroutine's hold on its cell's fan-out token
+// (§10.3.6): taken when a frame leaves the subscription, given back before
+// the frame's network write, so a dead peer cannot pin it. It lives in the
+// socket's context, and only when a host admitted the socket.
+type fanOutTurn struct {
+	a       Admission
+	mu      sync.Mutex
+	release func()
+}
+
+type fanOutTurnKey struct{}
+
+// withFanOutTurn gives a socket's context its turn, when the request was
+// admitted by a host; otherwise ctx is returned as it is.
+func withFanOutTurn(ctx context.Context) context.Context {
+	a, ok := admissionFrom(ctx)
+	if !ok {
+		return ctx
+	}
+	return context.WithValue(ctx, fanOutTurnKey{}, &fanOutTurn{a: a})
+}
+
+// hasFanOutTurn reports whether ctx is a socket's under a cell host.
+func hasFanOutTurn(ctx context.Context) bool {
+	t, _ := ctx.Value(fanOutTurnKey{}).(*fanOutTurn)
+	return t != nil
+}
+
+// fanOutTake takes the socket's fan-out token if it does not hold it. It
+// does nothing without a host. If ctx ends first it goes on without one:
+// the socket is closing.
+func fanOutTake(ctx context.Context) {
+	t, _ := ctx.Value(fanOutTurnKey{}).(*fanOutTurn)
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	held := t.release != nil
+	t.mu.Unlock()
+	if held {
+		return
+	}
+	release, ok := t.a.FanOut(ctx)
+	if !ok {
+		return
+	}
+	t.mu.Lock()
+	t.release = release
+	t.mu.Unlock()
+}
+
+// fanOutGive gives the socket's token back if it holds it.
+func fanOutGive(ctx context.Context) {
+	t, _ := ctx.Value(fanOutTurnKey{}).(*fanOutTurn)
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	release := t.release
+	t.release = nil
+	t.mu.Unlock()
+	if release != nil {
+		release()
+	}
 }
