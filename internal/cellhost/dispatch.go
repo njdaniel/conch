@@ -20,7 +20,7 @@ import (
 // denyPermissionsPolicy is the Permissions-Policy every cell answers with
 // outside /app/ (internal/server's denyPermissionsPolicy, ADR-015). The
 // host's refusal carries it too; a test pins the two equal by asking a cell.
-const denyPermissionsPolicy = "camera=(), microphone=(), display-capture=()"
+const denyPermissionsPolicy = "camera=(), microphone=(), display-capture=(), publickey-credentials-get=(), publickey-credentials-create=()"
 
 // notFoundBody is the one refusal body (§10.2.5): schema.Error encoded by
 // json.Encoder, with its trailing newline, as a cell writes its own errors.

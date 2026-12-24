@@ -296,6 +296,9 @@ func (s *Server) passwordUpdated(ctx context.Context, res store.PasswordUpdate) 
 // carries a token.
 func writePasswordUpdated(w http.ResponseWriter, res store.PasswordUpdate) {
 	out := schema.PasswordUpdatedResponseV1{Revoked: res.Revoked}
+	if res.PasskeysRemoved != nil {
+		out.PasskeysRemoved = &schema.PasskeysRemovedV1{Removed: res.PasskeysRemoved}
+	}
 	if res.Token != "" {
 		cred := res.Credential
 		out.Credential, out.Token = &cred, res.Token
@@ -419,7 +422,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	change := store.PasswordChange{
 		PrincipalID: caller.ID, CredentialID: credID, AuthGeneration: subj.AuthGeneration,
-		Record: subj.Record, NewRecord: record,
+		Record: subj.Record, NewRecord: record, KeepPasskeys: req.KeepPasskeys,
 	}
 	if isOperator(caller) && !passwordOnly {
 		change.SecondFactor = s.totpCheck(caller.ID, req.Code)

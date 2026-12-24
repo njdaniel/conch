@@ -8,6 +8,8 @@ package communities
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -130,7 +132,7 @@ func (n *ntfyServer) topics() map[string]int {
 
 // spec is c's cell, notifying on <slug>-approvals and <slug>-urgent.
 func (c community) spec(ntfy *ntfyServer) cellhost.CellSpec {
-	return cellhost.CellSpec{ID: cellhost.CellID("id-" + c.slug), Slug: c.slug, Dir: c.dir, Config: server.Config{
+	return cellhost.CellSpec{ID: cellIDOf(c.slug), Slug: c.slug, Dir: c.dir, Config: server.Config{
 		AuthMode: server.AuthRequired, Version: "communities-e2e",
 		Ntfy: approvals.NtfyConfig{Server: ntfy.URL, ApprovalsTopic: c.slug + "-approvals", UrgentTopic: c.slug + "-urgent", Timeout: 2 * time.Second},
 	}}
@@ -415,4 +417,12 @@ func union(a, b map[string]int) map[string]int {
 	out := maps.Clone(a)
 	maps.Copy(out, b)
 	return out
+}
+
+// cellIDOf is the opaque id this test gives the cell of slug: stable for it,
+// and never containing it, since the host refuses an id that holds the slug
+// (issue #3287).
+func cellIDOf(slug string) cellhost.CellID {
+	sum := sha256.Sum256([]byte(slug))
+	return cellhost.CellID("c-" + hex.EncodeToString(sum[:4]))
 }

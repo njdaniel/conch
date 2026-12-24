@@ -1,8 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 
@@ -223,7 +226,28 @@ func (s *Server) handleRevokeAllCredentials(w http.ResponseWriter, r *http.Reque
 	if authed {
 		actorID = caller.ID
 	}
-	n, err := s.store.RevokeAllCredentialsAs(ctx, auditActor(ctx), actorID, id, authed && !isOwner(caller))
+	// The holder's own sign-out everywhere also decides their passkeys
+	// (ADR-025 decision 5, design §7.1): its optional body names the ones
+	// kept. On another principal the body is never read and no passkey is
+	// touched (T2).
+	var (
+		n       int
+		err     error
+		removed *schema.PasskeysRemovedV1
+	)
+	cred, hasCred := requestCredentialFrom(ctx)
+	if authed && caller.ID == id && hasCred {
+		req, ok := decodeOptionalRevokeAllBody(w, r)
+		if !ok {
+			return
+		}
+		var out schema.PasskeysRemovedV1
+		n, out, err = s.store.SignOutEverywhere(ctx, auditActor(ctx), id,
+			store.OwnSignOut{CredentialID: cred.ID, KeepPasskeys: req.KeepPasskeys}, !isOwner(caller))
+		removed = &out
+	} else {
+		n, err = s.store.RevokeAllCredentialsAs(ctx, auditActor(ctx), actorID, id, authed && !isOwner(caller))
+	}
 	switch {
 	case errors.Is(err, store.ErrManageMembersRequired):
 		s.denyForbiddenFor(w, r, caller, "forbidden", "operator role or the principal itself required",
@@ -249,7 +273,39 @@ func (s *Server) handleRevokeAllCredentials(w http.ResponseWriter, r *http.Reque
 	// Revoking every credential ends the principal's sessions.
 	s.events.notifyRosters()
 	s.voicePrincipalLostAccess(ctx, id, voiceReasonCredsRevoked)
-	writeJSON(w, http.StatusOK, schema.RevokeAllCredentialsResponseV1{Revoked: n})
+	writeJSON(w, http.StatusOK, schema.RevokeAllCredentialsResponseV1{Revoked: n, PasskeysRemoved: removed})
+}
+
+// revokeAllBodyMaxBytes bounds the holder's own revoke-all body: at most
+// schema.MaxKeepPasskeys ids.
+const revokeAllBodyMaxBytes = 8 << 10
+
+// decodeOptionalRevokeAllBody reads the holder's own revoke-all body, which
+// may be empty (the request as it has always been made) or a
+// RevokeAllCredentialsRequestV1. It writes a 400 and returns false for
+// anything else.
+func decodeOptionalRevokeAllBody(w http.ResponseWriter, r *http.Request) (schema.RevokeAllCredentialsRequestV1, bool) {
+	var req schema.RevokeAllCredentialsRequestV1
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, revokeAllBodyMaxBytes))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "request body is too large or unreadable")
+		return req, false
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return req, true
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	var extra any
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || decoder.Decode(&req) != nil || !errors.Is(decoder.Decode(&extra), io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be one JSON object with only keep_passkeys")
+		return req, false
+	}
+	if err := req.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return req, false
+	}
+	return req, true
 }
 
 // lastOperatorMessage explains a 409 last_operator: the action would leave no

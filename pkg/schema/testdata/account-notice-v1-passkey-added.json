@@ -1,0 +1,7 @@
+{
+  "id": 5,
+  "kind": "passkey_added",
+  "by_name": "Browser",
+  "at": "2026-12-18T12:00:00.000Z",
+  "device_name": "YubiKey"
+}
