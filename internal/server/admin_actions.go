@@ -274,6 +274,12 @@ var adminCatalog = []adminCatalogEntry{
 	{action: schema.AdminActionIssueRecoveryResetLink, pattern: "POST /v1/password/recovery/requests/{id}/issue", permission: pMembers,
 		decisionPermission: schema.PermActAsMembers, gate: approval, target: schema.AdminTargetRecoveryRequest, build: noBody},
 	{action: schema.AdminActionSetChannelPosting, pattern: "PUT /v1/channels/{id}/settings", permission: pChannels, gate: approval, target: tChannel, build: buildSetChannelPosting, changesTarget: true},
+
+	// The permission audit view (issue #3272): export_audit's gate and
+	// permission, as the view's rows are the export's, narrowed. The route
+	// validates category, before and limit and writes permission_audit_viewed
+	// under its own throttle, the agent as actor; the door adds nothing.
+	{action: schema.AdminActionReadPermissionAudit, pattern: "GET /v1/audit/permissions", permission: pAudit, gate: direct, build: queryParams("category", "before", "limit")},
 }
 
 // adminCatalogByAction indexes adminCatalog.

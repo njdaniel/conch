@@ -121,6 +121,9 @@ sets:
 
 The benchmarks record the values used.
 
+Provisional values (`store.DefaultCellOpenOptions`, the one place they live): `MaxOpenConns` 32,
+`CacheSizeKiB` 8192, `WALAutocheckpointPages` 1000; `secure_delete(1)` stays on in every mode.
+
 ## 8.6 Operational validation (before any real migration)
 
 1. **In-place enable and disable rehearsal** (§7.1) on a copy of a real backup, in the

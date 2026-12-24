@@ -1454,7 +1454,9 @@ label {
 .drawer-head {
   position: sticky;
   top: 0;
-  z-index: 1;
+  /* Above any tooltip that opens inside the drawer (a locked permission's
+     reason is z-index 2; issue #3267). */
+  z-index: 3;
   display: flex;
   align-items: center;
   justify-content: space-between;
