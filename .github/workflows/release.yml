@@ -681,6 +681,7 @@ jobs:
     permissions:
       contents: read # read the tag commit and check main ancestry
       actions: read # read this commit's CI run and exact attempt's jobs
+      pull-requests: read # a hotfix commit's release-branch pull request (#3388)
     outputs:
       evidence: ${{ steps.gates.outputs.evidence }}
     steps:
