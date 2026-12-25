@@ -135,6 +135,10 @@ const limitWords: Readonly<Record<KnownPermissionLimit, string>> = {
   member_links_per_hour: 'Member links one person makes per hour',
   channels_per_day: 'Channels one member creates per day',
   channels_per_member: 'Channels one member creates in all',
+  temporary_rooms_owned_per_person: 'Temporary rooms one person owns at once',
+  temporary_room_creations_per_hour: 'Temporary rooms one person makes per hour',
+  temporary_rooms_at_once: 'Temporary rooms on the server at once',
+  temporary_room_max_capacity: 'Largest capacity of a temporary room',
 };
 
 const limitWordsByName: ReadonlyMap<string, string> = new Map(Object.entries(limitWords));
