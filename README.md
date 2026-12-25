@@ -29,7 +29,7 @@ The Get Conch page at **[conchvoice.com](https://conchvoice.com)** has the Linux
 
 ## What you can use
 
-### Available in alpha.33.1
+### Available in v0.1.0-alpha.33.1
 
 See the [alpha.33.1 release notes](CHANGELOG.md#010-alpha331---2026-12-25), a fix on top of [alpha.33](CHANGELOG.md#010-alpha33---2026-12-19).
 
