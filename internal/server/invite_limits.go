@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/njdaniel/conch/internal/fairshare"
 	"github.com/njdaniel/conch/internal/server/store"
 )
 
@@ -235,9 +236,24 @@ type inviteLimiter struct {
 	// 0, which no principal has; the kinds are a fixed handful of strings, so
 	// it cannot be grown by varying a request.
 	audits denialCoalescer
+	// host, when set, is the host's server-wide redeem limit, shared by
+	// every cell with a fair share each (design 10-p2-cells.md §10.6, issue
+	// #3286), and key the share this cell's redemptions are charged to.
+	// global and limits.redeemGlobal's figures are then unused: the host's
+	// total is today's 20 a minute, whatever the number of cells.
+	host *fairshare.Rate
+	key  fairshare.ShareKey
 }
 
 func newInviteLimiter(l inviteLimits) *inviteLimiter { return &inviteLimiter{limits: l} }
+
+// newInviteLimiterFor is the limiter of a Server over host (nil in single
+// mode: newInviteLimiter's), charging its redemptions to key.
+func newInviteLimiterFor(l inviteLimits, host *HostServices, key fairshare.ShareKey) *inviteLimiter {
+	lim := newInviteLimiter(l)
+	lim.host, lim.key = host.redeemRate(), key
+	return lim
+}
 
 // takeAddress spends one preview or redeem attempt of addr.
 func (l *inviteLimiter) takeAddress(redeem bool, addr netip.Addr, now time.Time) (inviteLimit, bool, time.Duration) {
@@ -253,7 +269,14 @@ func (l *inviteLimiter) takeAddress(redeem bool, addr netip.Addr, now time.Time)
 
 // takeGlobal reserves one server-wide redemption. A redemption that then
 // fails gives it back with refundGlobal, so only those that succeed count.
+//
+// Under a cell host it is the host's limit, under the cell's key: a refusal
+// there, the zero key's included, is a refusal (fail closed).
 func (l *inviteLimiter) takeGlobal(now time.Time) (inviteLimit, bool, time.Duration) {
+	if l.host != nil {
+		ok, retry := l.host.Take(l.key, now)
+		return l.limits.redeemGlobal, ok, retry
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	ok, retry := l.global.take(l.limits.redeemGlobal, now)
@@ -261,6 +284,10 @@ func (l *inviteLimiter) takeGlobal(now time.Time) (inviteLimit, bool, time.Durat
 }
 
 func (l *inviteLimiter) refundGlobal(now time.Time) {
+	if l.host != nil {
+		l.host.Refund(l.key, now)
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.global.refund(l.limits.redeemGlobal, now)
@@ -339,8 +366,10 @@ func (l *inviteLimiter) refundMemberLink(principalID int64, perHour int, now tim
 // setInviteLimits replaces the limits and forgets every bucket, and hands
 // the store the new per-person create burst as the ceiling of links per
 // hour (limitCeilings). For tests, before the server serves.
+//
+// A Server over a host keeps drawing on the host's server-wide redeem limit.
 func (s *Server) setInviteLimits(l inviteLimits) {
-	s.inviteLimits = newInviteLimiter(l)
+	s.inviteLimits = newInviteLimiterFor(l, s.cfg.Host, s.cfg.ShareKey)
 	s.store.SetLimitCeilings(s.limitCeilings())
 }
 
