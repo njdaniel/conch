@@ -398,6 +398,8 @@ LiveKit tokens can't be revoked, and LiveKit's own refreshed tokens keep a conne
 - **KA3:** a second connection with the same identity replaces the first.
 - **KA4:** the lifetime of LiveKit's own refreshed participant tokens, and that after rotation none of them admits to the new room.
 
+**Measured on 1.13.7, 2026-12-24 (#3239): all four pass.** The results are in [05-livekit-measurements.md](05-livekit-measurements.md). LiveKit's refreshed tokens live 600 s from each issue, and after rotation every one is refused (404, the room is gone).
+
 #### Audit: actual media joins and leaves
 
 Token issue isn't presence, so the rows that say an agent was in a room come from what LiveKit reports:
