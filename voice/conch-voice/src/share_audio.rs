@@ -56,8 +56,8 @@ use tokio::time::Instant;
 
 use crate::sdk::{RoomHandle, SdkError, ShareAudioFeed, ShareAudioTrack};
 use crate::share_capture::{
-    Engine, FRAME_QUEUE, KeptDecision, Report, Reported, Selection, Selector, ShareCounters,
-    ShareSource, StreamDecision, Target,
+    BACKLOG_FRAMES, Engine, FRAME_QUEUE, KeptDecision, Report, Reported, Selection, Selector,
+    ShareCounters, ShareSource, StreamDecision, Target,
 };
 
 /// How long publishing the share's track may take. Past it the publish counts as refused.
@@ -967,9 +967,76 @@ async fn stop_track<T: ShareAudioTrack>(track: T, unpublish: bool) {
     }
 }
 
+/// One in how many frames is let go while the share's sound lags more than
+/// [`BACKLOG_FRAMES`] behind, when none of them is silent (see [`Lag`]).
+const DRAIN_EVERY: u32 = 4;
+
+/// How far the share's sound lags behind the moment it was mixed, as the feeder can know it,
+/// and the drain that brings it back (issue #3314).
+///
+/// The track's audio source plays one 10 ms frame every 10 ms while it holds one, and
+/// silence while it holds none (`webrtc-sys`'s `AudioTrackSource`). So when the engine is
+/// late the source plays silence, and the frames made up afterwards play that much later:
+/// nothing plays faster than real time, and that lag would stay for the rest of the share,
+/// each stall adding to it until the queue is full and frames are dropped there anyway.
+/// The lag is the frames the source still holds (modelled from what was handed to it and
+/// when: it plays them back to back from the first, and nothing while it is empty) and the
+/// frames waiting in the queue. Past [`BACKLOG_FRAMES`] it is drained:
+///
+/// - a silent frame is let go at once, which nobody can hear;
+/// - otherwise one frame in [`DRAIN_EVERY`] is let go, each a 10 ms splice on its own, kept
+///   apart by whole frames. Cutting the excess in one piece would cut a word or a note out
+///   whole; letting every other frame go would garble the sound for that time. One in four
+///   plays it a third fast: after a 120 ms stall, 8 frames are let go and the lag is back
+///   within the backlog about 190 ms after the frames made up for arrive
+///   (`the_lag_a_late_engine_leaves_drains_back_to_the_backlog`).
+///
+/// Within the backlog nothing is let go: those frames are the cushion that carries the sound
+/// over the next short stall without silence.
+#[derive(Debug, Default)]
+struct Lag {
+    /// When the source will have played every frame handed to it.
+    played_until: Option<Instant>,
+    /// Frames kept since the last one let go, while draining.
+    kept: u32,
+}
+
+impl Lag {
+    /// Whether `frame`, taken from the queue at `now` with `queued` more behind it, is to be
+    /// handed to the source.
+    fn keep(&mut self, now: Instant, queued: usize, frame: &StereoFrame) -> bool {
+        let frame_time = Duration::from_millis(u64::from(conch_voice_audio::FRAME_MS));
+        let held = self.played_until.map_or(0, |until| {
+            let ahead = until.saturating_duration_since(now).as_nanos();
+            usize::try_from(ahead.div_ceil(frame_time.as_nanos())).unwrap_or(usize::MAX)
+        });
+        if held.saturating_add(queued) <= BACKLOG_FRAMES {
+            self.kept = 0;
+            return true;
+        }
+        if frame.iter().all(|sample| *sample == 0.0) {
+            return false;
+        }
+        self.kept += 1;
+        if self.kept >= DRAIN_EVERY {
+            self.kept = 0;
+            return false;
+        }
+        true
+    }
+
+    /// `now`, one frame was handed to the source.
+    fn handed(&mut self, now: Instant) {
+        let frame_time = Duration::from_millis(u64::from(conch_voice_audio::FRAME_MS));
+        let start = self.played_until.map_or(now, |until| until.max(now));
+        self.played_until = Some(start + frame_time);
+    }
+}
+
 /// Hands each mixed frame to the track's audio source, until the engine and the share let go
 /// of the queue. While the share is muted nothing is handed over: the frame is taken from the
-/// queue, so that the engine is never held up, and let go.
+/// queue, so that the engine is never held up, and let go. A lag that a late engine left
+/// behind is drained back to the backlog ([`Lag`]).
 async fn feed_mix<F: ShareAudioFeed>(
     mut feed: F,
     mut frames: mpsc::Receiver<StereoFrame>,
@@ -978,11 +1045,14 @@ async fn feed_mix<F: ShareAudioFeed>(
     leave_lock: crate::transmit::TrackLock,
     mut leaving: watch::Receiver<bool>,
 ) {
+    let mut lag = Lag::default();
     while let Some(frame) = frames.recv().await {
         if leave_flag.load(Ordering::SeqCst) || *leaving.borrow() {
             break;
         }
-        if !muted.load(Ordering::SeqCst) {
+        let now = Instant::now();
+        if !muted.load(Ordering::SeqCst) && lag.keep(now, frames.len(), &frame) {
+            lag.handed(now);
             // Leave wins a race with a send already in flight: the pending future is
             // dropped here rather than being allowed to hand its frame over later.
             tokio::select! {
@@ -1071,6 +1141,124 @@ mod tests {
                 .hand_over(|| async { self.0.lock().unwrap().frames += 1 })
                 .await;
         }
+    }
+
+    /// The track's audio source as `webrtc-sys` has it, fed on the paused clock: each frame
+    /// handed over is recorded when it was.
+    #[derive(Clone, Default)]
+    struct Source(Arc<Mutex<Vec<Instant>>>);
+
+    impl ShareAudioFeed for Source {
+        async fn send(&mut self, _frame: &StereoFrame, leaving: &crate::transmit::TrackLock) {
+            leaving
+                .hand_over(|| async { self.0.lock().unwrap().push(Instant::now()) })
+                .await;
+        }
+    }
+
+    impl Source {
+        /// The frames the source still holds at `now`: it plays the frames it was handed
+        /// back to back, one every 10 ms from the first, and silence while it holds none.
+        fn held(&self, now: Instant) -> u128 {
+            let tick = Duration::from_millis(10);
+            let mut played_until: Option<Instant> = None;
+            for at in self.0.lock().unwrap().iter() {
+                let start = played_until.map_or(*at, |until| until.max(*at));
+                played_until = Some(start + tick);
+            }
+            played_until.map_or(0, |until| {
+                until
+                    .saturating_duration_since(now)
+                    .as_nanos()
+                    .div_ceil(tick.as_nanos())
+            })
+        }
+
+        fn handed(&self) -> usize {
+            self.0.lock().unwrap().len()
+        }
+    }
+
+    /// Issue #3314: after the engine was late by 120 ms, the source played silence for it and
+    /// the 12 frames made up afterwards came at once. That lag drains back to the backlog,
+    /// one frame in four let go, and stays there; nothing is let go while there is no lag.
+    #[tokio::test(start_paused = true)]
+    async fn the_lag_a_late_engine_leaves_drains_back_to_the_backlog() {
+        let source = Source::default();
+        let (frames, feeding) = mpsc::channel(FRAME_QUEUE);
+        let lock = crate::transmit::TrackLock::new();
+        lock.reopen();
+        let (_leave, leaving) = watch::channel(false);
+        let feeder = tokio::spawn(feed_mix(
+            source.clone(),
+            feeding,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            lock,
+            leaving,
+        ));
+        let tone = [0.25_f32; conch_voice_audio::STEREO_FRAME_LEN];
+        let tick = Duration::from_millis(10);
+        for _ in 0..50 {
+            frames.send(tone).await.unwrap();
+            tokio::time::sleep(tick).await;
+            assert!(source.held(Instant::now()) <= 1);
+        }
+        assert_eq!(source.handed(), 50, "nothing is let go without a lag");
+
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        for _ in 0..12 {
+            frames.send(tone).await.unwrap();
+        }
+        let mut recovered = None;
+        for at in 0..100 {
+            frames.send(tone).await.unwrap();
+            tokio::time::sleep(tick).await;
+            let lag = source.held(Instant::now()) + frames.max_capacity() as u128
+                - frames.capacity() as u128;
+            if at == 0 {
+                assert!(lag > BACKLOG_FRAMES as u128, "the stall left no lag: {lag}");
+            }
+            match recovered {
+                None if lag <= BACKLOG_FRAMES as u128 => recovered = Some(at),
+                None => {}
+                Some(_) => assert!(lag <= BACKLOG_FRAMES as u128, "the lag came back: {lag}"),
+            }
+        }
+        let recovered = recovered.expect("the lag never drained back to the backlog");
+        // 8 frames beyond the backlog, one let go in every 4: 19 frames, 190 ms, on this
+        // clock; the bound leaves room for a frame's rounding either way.
+        assert!(recovered <= 25, "the lag took {recovered} frames to drain");
+        let let_go = 50 + 12 + 100 - source.handed();
+        assert!((7..=10).contains(&let_go), "{let_go} frames were let go");
+        drop(frames);
+        feeder.await.unwrap();
+    }
+
+    /// A silent frame is let go at once while the sound lags; within the backlog none is,
+    /// and a sounding frame is let go one in [`DRAIN_EVERY`].
+    #[test]
+    fn a_lag_lets_silence_go_first_and_then_one_frame_in_four() {
+        let tone = [0.25_f32; conch_voice_audio::STEREO_FRAME_LEN];
+        let silence = conch_voice_audio::STEREO_SILENCE;
+        let now = Instant::now();
+        let mut lag = Lag::default();
+        assert!(
+            lag.keep(now, BACKLOG_FRAMES, &silence),
+            "within the backlog"
+        );
+        assert!(!lag.keep(now, BACKLOG_FRAMES + 1, &silence));
+        let kept: Vec<bool> = (0..8)
+            .map(|_| lag.keep(now, BACKLOG_FRAMES + 1, &tone))
+            .collect();
+        assert_eq!(kept, [true, true, true, false, true, true, true, false]);
+        // What the source holds counts as lag too.
+        let mut lag = Lag::default();
+        for _ in 0..BACKLOG_FRAMES + 1 {
+            lag.handed(now);
+        }
+        assert!(!lag.keep(now, 0, &silence));
+        assert!(lag.keep(now + Duration::from_millis(10), 0, &silence));
     }
 
     #[derive(Clone)]
