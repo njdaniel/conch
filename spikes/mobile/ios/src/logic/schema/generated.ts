@@ -255,7 +255,8 @@ export type KnownPermission =
   | 'manage_channels'
   | 'change_server_settings'
   | 'read_audit_log'
-  | 'use_camera';
+  | 'use_camera'
+  | 'create_temporary_rooms';
 export type Permission = KnownPermission | (string & {});
 
 export const permission = tolerant<KnownPermission>({
@@ -271,6 +272,7 @@ export const permission = tolerant<KnownPermission>({
   change_server_settings: true,
   read_audit_log: true,
   use_camera: true,
+  create_temporary_rooms: true,
 });
 
 // schema.WhoAmICapabilitiesV1
@@ -6158,6 +6160,7 @@ export type KnownPermissionWhyAction =
   | 'change_server_settings'
   | 'read_audit_log'
   | 'use_camera'
+  | 'create_temporary_rooms'
   | 'read'
   | 'post'
   | 'join_voice'
@@ -6181,6 +6184,7 @@ export const permissionWhyAction = tolerant<KnownPermissionWhyAction>({
   change_server_settings: true,
   read_audit_log: true,
   use_camera: true,
+  create_temporary_rooms: true,
   read: true,
   post: true,
   join_voice: true,

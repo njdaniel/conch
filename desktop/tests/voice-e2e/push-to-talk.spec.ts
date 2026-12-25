@@ -41,7 +41,7 @@ import { livePage } from '../smoke/launch.ts';
 import { startMicrophoneInput } from './echo.ts';
 import { activateDesktopControl, desktopSignIn, joinBrowserVoice, launchSharer, showVoice, signIn, startServer, stopSharer, voice, voiceStep } from './harness.ts';
 import { RIGHT_CTRL, cannotRun, grantByHand, installTestRules, keyboardA, keyboardB, readable, restore, runShownCommands, startKeyboard, type VirtualKeyboard } from './keyboard.ts';
-import { analysePress, pressProblem, startListening, stopListening, toneSamples, quietCheckMs, type PressResult } from './listener.ts';
+import { analysePress, startListening, takeMeasuredPress, stopListening, toneSamples, quietCheckMs, type PressResult } from './listener.ts';
 import { keepConnections } from './watcher.ts';
 
 // The dock's words (web/src/voice/native/words.ts, issue #2632), as a person reads them.
@@ -238,12 +238,20 @@ async function press(keyboard: VirtualKeyboard, where: string, measured: boolean
   // starts after this release's budget.
   await delay(quietCheckMs + 500);
   const result = analysePress(await toneSamples(ear.page), down, up);
-  if (measured) {
-    presses.push({ ...result, where });
-    const problem = pressProblem(result);
-    expect(problem, `${where}: ${problem ?? ''}`).toBeNull();
-  }
+  if (measured) presses.push({ ...result, where });
   return result;
+}
+
+// A timed press. One whose listener sampling had a gap is retaken (a few
+// times, each logged); one that was measured and is wrong fails at once.
+async function timedPress(keyboard: VirtualKeyboard, where: string): Promise<void> {
+  let take = 0;
+  const { verdict, takes } = await takeMeasuredPress(
+    () => press(keyboard, `${where}${take++ === 0 ? '' : `, retake ${String(take - 1)}`}`, true),
+    (message) => { console.log(`${where}: ${message}`); },
+  );
+  const problem = verdict.kind === 'ok' ? null : verdict.problem;
+  expect(problem, `${where}${takes > 1 ? ` (take ${String(takes)})` : ''}: ${problem ?? ''}`).toBeNull();
 }
 
 // The first press after a join may wait for the subscription; it is not
@@ -364,7 +372,7 @@ test('holding the key sends the tone to a listener within 300 ms, and releasing 
   if (worldA === undefined) throw new Error('no server A');
   listener = await openListener(browser, worldA.server, 'server-a');
   await warmUp(kbA(), 'server A, warm-up');
-  for (let i = 1; i <= 3; i++) await press(kbA(), `server A, press ${String(i)}`, true);
+  for (let i = 1; i <= 3; i++) await timedPress(kbA(), `server A, press ${String(i)}`);
 });
 
 test('the key set on server A works on server B', async ({ browser }, info) => {
@@ -393,7 +401,7 @@ test('the key set on server A works on server B', async ({ browser }, info) => {
   await expect(line()).toHaveText('');
   listener = await openListener(browser, b, 'server-b');
   await warmUp(kbA(), 'server B, warm-up');
-  await press(kbA(), 'server B, press', true);
+  await timedPress(kbA(), 'server B, press');
 });
 
 test('saving a mute key on another keyboard leaves push-to-talk working', async ({}, info) => {
@@ -422,7 +430,7 @@ test('saving a mute key on another keyboard leaves push-to-talk working', async 
   // The ready label can show before the listener has the rejoined desktop's
   // new audio track: wait for it there, with an untimed press, then time one.
   await warmUp(kbA(), 'server B, after the mute key save, warm-up');
-  await press(kbA(), 'server B, after the mute key save', true);
+  await timedPress(kbA(), 'server B, after the mute key save');
 });
 
 test('the helper log names its key source and no key', () => {

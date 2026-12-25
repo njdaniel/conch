@@ -104,13 +104,19 @@ func TestPermissionsProfileRoute(t *testing.T) {
 			if got := countAction(f.audit(t), schema.AuditActionProfileChosen); got != chosen+1 {
 				t.Errorf("%d profile_chosen rows written, want 1", got-chosen)
 			}
-			// The answer's cells are the profile's.
+			// The answer's cells are the profile's. A preset leaves a cell
+			// chosen by name only at its default, off (D-B3-7).
 			values, _ := store.MemberProfileValues(tt.want)
+			preset := tt.req(1).Preset != ""
 			for _, row := range doc.Rows {
 				if row.MemberFixed {
 					continue
 				}
-				if want := slices.Contains(values.Member, row.Permission); row.Member != want {
+				want := slices.Contains(values.Member, row.Permission)
+				if preset && row.Permission.ChosenByNameOnly() {
+					want = false
+				}
+				if row.Member != want {
 					t.Errorf("member.%s = %t, want %t", row.Permission, row.Member, want)
 				}
 			}
@@ -144,14 +150,16 @@ func TestPermissionsProfileGetAnswer(t *testing.T) {
 // the profile's name and its expansion, so the decider sees what is
 // applied; nothing changes until the owner decides; the agent runs it once
 // and the label and cells are the profile's; the trail says so in order. A
-// preset is stored as the profile it chooses.
+// preset is stored as it is (D-B3-7): the route chooses the nearest
+// profile, and leaves create_temporary_rooms off.
 func TestAdminSetPermissionsProfileFullChain(t *testing.T) {
 	for _, tt := range []struct {
 		name, params string
 		want         schema.MemberProfile
+		preset       schema.PermissionPreset
 	}{
-		{"a profile", `{"revision":%d,"profile":"private"}`, schema.ProfilePrivate},
-		{"a preset", `{"revision":%d,"preset":"group"}`, schema.ProfileCommunity},
+		{"a profile", `{"revision":%d,"profile":"private"}`, schema.ProfilePrivate, ""},
+		{"a preset", `{"revision":%d,"preset":"group"}`, schema.ProfileCommunity, schema.PresetGroup},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -170,8 +178,16 @@ func TestAdminSetPermissionsProfileFullChain(t *testing.T) {
 			var shown schema.PutPermissionsRequestV1
 			_, params, _ := strings.Cut(a.Body, "Parameters: ")
 			params, _, _ = strings.Cut(params, "\n")
-			if err := json.Unmarshal([]byte(params), &shown); err != nil || shown.Profile != tt.want || shown.Preset != "" ||
-				shown.ProfileValues == nil || !reflect.DeepEqual(*shown.ProfileValues, values) {
+			err = json.Unmarshal([]byte(params), &shown)
+			switch {
+			case tt.preset != "":
+				// A preset is shown as it is: as a profile by name it would
+				// turn create_temporary_rooms on (D-B3-7).
+				if err != nil || shown.Preset != tt.preset || shown.Profile != "" || shown.ProfileValues != nil {
+					t.Errorf("approval body does not show the preset %s as it is (%v):\n%s", tt.preset, err, a.Body)
+				}
+			case err != nil || shown.Profile != tt.want || shown.Preset != "" ||
+				shown.ProfileValues == nil || !reflect.DeepEqual(*shown.ProfileValues, values):
 				t.Errorf("approval body does not show the profile and its expansion %+v (%v):\n%s", values, err, a.Body)
 			}
 			if rec, _ := d.srv.store.MemberProfile(ctx); rec.Profile != "" {
@@ -221,5 +237,40 @@ func TestAdminSetPermissionsProfileFullChain(t *testing.T) {
 				t.Errorf("audit chain:\n got %q\nwant %q", chain, want)
 			}
 		})
+	}
+}
+
+// TestAdminSetPermissionsCommunityNeedsTemporaryRooms (#3230): Community by
+// name turns create_temporary_rooms on for members, and a writer who is not
+// an owner may only give what it holds. An AI administrator never holds it
+// (it is not agent-grantable), so the door's run of that choice is refused,
+// 403 permission_denied naming it, and nothing changes. A preset, which
+// leaves the cell alone (D-B3-7), runs (TestAdminSetPermissionsProfileFullChain).
+func TestAdminSetPermissionsCommunityNeedsTemporaryRooms(t *testing.T) {
+	ctx := context.Background()
+	d := newDoorFixture(t, schema.PermChangeServerSettings)
+	doc, err := d.srv.store.Permissions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := d.submitGated(t, submitBody(schema.AdminActionSetPermissions, nil, fmt.Sprintf(`{"revision":%d,"profile":"community"}`, doc.Revision), "shape the server"))
+	d.waitNtfy(t, 1, "approval request")
+	d.decide(t, id, "run")
+	d.waitNtfy(t, 2, "approval resolution")
+	rec := d.run(t, id, d.agentTok)
+	res := decodeBody[schema.AdminActionResultV1](t, rec)
+	if res.HTTPStatus != http.StatusForbidden {
+		t.Fatalf("run = %d %+v, want the route's 403", rec.Code, res)
+	}
+	var refusal schema.Error
+	if err := json.Unmarshal(res.Result, &refusal); err != nil || refusal.Code != schema.ErrorCodePermissionDenied || refusal.Permission != schema.PermCreateTemporaryRooms {
+		t.Errorf("refusal %+v, %v; want permission_denied naming create_temporary_rooms", refusal, err)
+	}
+	if stored, err := d.srv.store.MemberProfile(ctx); err != nil || stored.Profile != "" {
+		t.Errorf("label %+v, %v; want none stored", stored, err)
+	}
+	after, err := d.srv.store.Permissions(ctx)
+	if err != nil || after.Revision != doc.Revision {
+		t.Errorf("revision %d -> %d, %v; want unchanged", doc.Revision, after.Revision, err)
 	}
 }

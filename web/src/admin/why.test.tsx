@@ -153,7 +153,7 @@ describe('the console panel', () => {
 
 describe("the member's own Why?", () => {
   it('lists the denied items, brakes included, and asks about themselves', async () => {
-    expect(deniedOwn(member)).toEqual(['create_private_channels', 'make_member_links', 'see_member_directory', 'use_voice', 'share_screen', 'use_camera']);
+    expect(deniedOwn(member)).toEqual(['create_private_channels', 'make_member_links', 'see_member_directory', 'use_voice', 'share_screen', 'use_camera', 'create_temporary_rooms']);
     api.permissionWhy.mockResolvedValue({ ok: true, value: { allowed: false, action: 'use_voice', principal: 7, chain: [{ kind: 'role_cell', holds: true, detail: '' }, { kind: 'brake', holds: false, detail: '' }] } });
     render(<OwnWhy who={member} onUnauthorized={() => undefined} />);
     expect(api.permissionWhy).not.toHaveBeenCalled();
