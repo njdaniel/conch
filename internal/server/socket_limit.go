@@ -2,7 +2,9 @@ package server
 
 import (
 	"net/http"
+	"strconv"
 	"sync"
+	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -16,11 +18,53 @@ import (
 // to spare. It is a constant, not a flag.
 const maxSocketsPerCredential = 32
 
+// personConnectLimit bounds how fast one credential may open
+// /v1/events/person/ws (issue #2917): a burst of 30 connects, then one every
+// two seconds. maxSocketsPerCredential bounds how many are open at once, not
+// how fast they come; every connect reads the person's DM snapshot and their
+// current private call, so a connect-and-close loop would otherwise cost
+// SQLite reads without limit. It is the same budget GET /v1/calls/current has
+// (#2916), in a bucket of its own, so a client that reconnects and also
+// reads the current call is not refused by the other route's spending.
+// Connects past it are refused before the upgrade with 429 rate_limited and
+// Retry-After, the answer every rate limit gives. It is fixed, not a flag.
+var personConnectLimit = inviteLimit{"person_stream_connect", 30, time.Minute}
+
 // socketCounter counts open sockets per credential, in memory: a restart
 // forgets them, and so do the sockets. The zero value is ready to use.
 type socketCounter struct {
 	mu   sync.Mutex
 	open map[int64]int
+	// personConnects is personConnectLimit's buckets, by credential.
+	personConnects bucketSet
+}
+
+// takePersonConnect spends one person-stream connect of the credential and
+// reports whether it was within personConnectLimit, and if not how long until
+// one is.
+func (c *socketCounter) takePersonConnect(credentialID int64, now time.Time) (bool, time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := strconv.FormatInt(credentialID, 10)
+	return c.personConnects.bucket(personConnectLimit, key, inviteOverflowKey, now).take(personConnectLimit, now)
+}
+
+// admitPersonConnect charges the request's person-stream connect to its
+// authenticated credential (personConnectLimit). The handler calls it as soon
+// as the credential is known and before any read, so a refused connect costs
+// no SQLite read. At the limit it has written 429 rate_limited with
+// Retry-After and the handler must return. It fails closed: a request without
+// a credential is refused, though personStreamCaller has already refused one.
+func (s *Server) admitPersonConnect(w http.ResponseWriter, credentialID int64) bool {
+	if credentialID <= 0 {
+		writeUnauthenticated(w)
+		return false
+	}
+	if ok, retry := s.sockets.takePersonConnect(credentialID, s.now()); !ok {
+		writeRateLimited(w, &rateLimitedError{retryAfter: retry})
+		return false
+	}
+	return true
 }
 
 // acquire counts one more socket for the credential and reports whether it
