@@ -737,7 +737,8 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
         if (who.member.name === 'alice') await expect(strip.getByText('Not in voice', { exact: true })).toBeVisible();
         // Other pages learn that Alice left when the poller observes the
         // departure and pushes the new snapshot to each socket.
-        const roster = strip.locator('.voice-roster .who');
+        // The strip's roster on a phone; beside the channel list its rows (#3365).
+        const roster = who.page.locator('.voice-roster .who, .in-voice-people .voice-person-name').filter({ visible: true });
         await expect(roster).toHaveCount(remain.length, { timeout: 11_000 });
         expect((await roster.allTextContents()).sort()).toEqual([...remain].sort());
         expect(await who.page.getByText('alice stopped sharing.', { exact: true }).isVisible()).toBe(false);

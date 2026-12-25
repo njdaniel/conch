@@ -19,7 +19,7 @@ import { ShareQualityMenu, autoNote, sourceSixtyNote } from './ShareQualityMenu'
 import { useTalkKeys } from './talkKeys';
 import { reloadSharePreview, resetSharePreview, SelfShareView } from './ShareView';
 import { useState } from 'react';
-import { MicTestShown, VoicePhase, VoiceSheet, VoiceStrip } from '../phone';
+import { MicTestShown, RosterInList, VoicePhase, VoiceSheet, VoiceStrip } from '../phone';
 import { StageHost } from '../stage';
 import type { Snapshot, VoiceControl } from './useVoice';
 import { followsNote, hearLabel, meterNote, meterStripNote, missingNote, noOtherOutputs, noOutputChoice, processingLabel, processingOffNote, processingUseNote, reportedNote, stoppedFor, thresholdHint, Roster, VoicePanel } from './VoicePanel';
@@ -2300,7 +2300,7 @@ describe('what the strip says is true', () => {
     const stale = room(one(3), one(4), one(7));
     const fresh = room(one(3), one(4));
 
-    function withSidebar(state: VoiceState) {
+    function withSidebar(state: VoiceState, inList = false) {
       const people = new Map([...bob, [4, { name: 'carol', kind: null }]]);
       const voiceNames = new Map([[3, 'bob'], [4, 'carol'], [7, 'alice']]);
       const voice = control(state, [], stale);
@@ -2311,10 +2311,10 @@ describe('what the strip says is true', () => {
         const key = ids.join(',');
         const occupancy = documents.get(key) ?? new Map([[1, { count: ids.length, people: ids }]]);
         documents.set(key, occupancy);
-        return <>
+        return <RosterInList.Provider value={inList}>
           <ChannelList channels={channels} selected={viewed} unread={new Map()} occupancy={occupancy} voiceNames={voiceNames} viewer={7} onOpen={() => undefined} />
           <VoicePanel voice={{ ...voice, state, snapshot }} viewer={7} viewerName="alice" people={people} viewed={viewed} channels={channels} occupancy={occupancy} onOpen={() => undefined} />
-        </>;
+        </RosterInList.Provider>;
       };
       const view = render(draw(state, stale, all, 'c'));
       const strip = within(screen.getByRole('region', { name: 'Voice' }));
@@ -2322,12 +2322,32 @@ describe('what the strip says is true', () => {
       const redraw = (next: VoiceState, snapshot: Snapshot, ids: readonly number[] = all, viewed = 'c') => {
         view.rerender(draw(next, snapshot, ids, viewed));
       };
-      return { strip, sidebar, redraw };
+      return { strip, sidebar, redraw, voice };
     }
 
     // The connection this page left, as the client names it: one(7)'s
     // listing, exactly as presence showed it while this page was in voice.
     const left: VoiceState = { ...initialVoice, departed: { channel: 1, joinedAt: '2026-10-18T00:00:00Z' } };
+
+    // Issue #3365: where the channel list is beside the section, the section
+    // has no roster, only how many are in voice, and the list's rows say who
+    // speaks or sends, the viewer included, and set each person's volume.
+    it('leaves who is in voice to the channel list where the list is beside it', () => {
+      const state = joined({ speaking: new Set([3]) });
+      const { strip, sidebar, redraw, voice } = withSidebar(state, true);
+      const setVolume = vi.spyOn(voice.client, 'setVolume').mockImplementation(() => undefined);
+      expect(strip.queryByRole('list', { name: / in voice$/ })).toBeNull();
+      expect(strip.queryByRole('heading', { name: / in voice$/ })).toBeNull();
+      expect(strip.getByText('3 in voice')).toBeTruthy();
+      expect(sidebar.getByRole('button', { name: 'bob, speaking' })).toBeTruthy();
+      redraw({ ...state, speaking: new Set([7]) }, stale);
+      expect(sidebar.getByRole('button', { name: 'alice, speaking' })).toBeTruthy();
+      expect(sidebar.getByRole('button', { name: 'bob' })).toBeTruthy();
+      fireEvent.click(sidebar.getByRole('button', { name: 'bob' }));
+      const volume = screen.getByRole('slider', { name: 'Volume of bob' });
+      fireEvent.change(volume, { target: { value: '25' } });
+      expect(setVolume).toHaveBeenCalledWith(3, 0.25);
+    });
 
     // Issue #2692 (UI-talk-4): the sidebar's list of who is in the joined
     // room says who is speaking too, as the roster chip does.
@@ -2350,7 +2370,7 @@ describe('what the strip says is true', () => {
 
     // Issue #2692: while the room's presence is not live, as through a
     // reconnect, the sidebar says nobody speaks; someone the room reports
-    // muted is not said to speak, as their chip says muted.
+    // muted is not said to speak: their row says muted, as their chip does (#3365).
     it('says nobody speaks through a reconnect, nor someone muted', () => {
       const speaking = joined({ speaking: new Set([3]) });
       const { sidebar, redraw } = withSidebar(speaking);
@@ -2361,8 +2381,9 @@ describe('what the strip says is true', () => {
       expect(sidebar.getByRole('button', { name: 'bob, speaking' })).toBe(row);
       const muted: Snapshot = { kind: 'presence', presence: { ...presence, rooms: [{ participants: [{ ...one(3), muted: true, transmitting: true }, one(4), one(7)] }] } };
       redraw(speaking, muted);
-      expect(sidebar.getByRole('button', { name: 'bob' })).toBe(row);
+      expect(sidebar.getByRole('button', { name: 'bob, muted' })).toBe(row);
       expect(row.closest('li')?.classList.contains('speaking')).toBe(false);
+      expect(row.closest('li')?.classList.contains('muted')).toBe(true);
     });
 
     it.each(['presence', 'occupancy'] as const)('drops the local leaver before either feed catches up, with %s updating first', (first) => {
@@ -2402,7 +2423,7 @@ describe('what the strip says is true', () => {
       expect(strip.getByText('alice (on another device)')).toBeTruthy();
       expect(strip.getByText(elsewhere)).toBeTruthy();
       expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy();
-      expect(sidebar.getByRole('button', { name: 'alice' })).toBeTruthy();
+      expect(sidebar.getByRole('button', { name: 'alice (on another device)' })).toBeTruthy();
     });
 
     it('hides nothing when the room held another connection of the person as this page left', () => {
@@ -2415,7 +2436,7 @@ describe('what the strip says is true', () => {
         expect(strip.getByText('alice (on another device)')).toBeTruthy();
         expect(strip.getByText(elsewhere)).toBeTruthy();
         expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy();
-        expect(sidebar.getByRole('button', { name: 'alice' })).toBeTruthy();
+        expect(sidebar.getByRole('button', { name: 'alice (on another device)' })).toBeTruthy();
         cleanup();
       }
     });
@@ -2444,7 +2465,7 @@ describe('what the strip says is true', () => {
         act(() => { vi.advanceTimersByTime(1); });
         expect(strip.getByText('alice (on another device)')).toBeTruthy();
         expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy();
-        expect(sidebar.getByRole('button', { name: 'alice' })).toBeTruthy();
+        expect(sidebar.getByRole('button', { name: 'alice (on another device)' })).toBeTruthy();
         redraw(left, stale);
         expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy();
       } finally {

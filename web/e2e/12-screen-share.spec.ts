@@ -21,7 +21,7 @@ import type { Browser, BrowserContextOptions, Locator, Page } from '@playwright/
 import type { VoicePresenceV2 } from '../src/schema/voice';
 import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
 import { resumeLimit } from '../src/voice/share';
-import { drawDesktopStrip, expect, expectFits, openChannel, phones, showView, test } from './fixtures';
+import { drawDesktopStrip, expect, expectFits, inVoiceList, openChannel, phones, showView, test } from './fixtures';
 import { enter, expectClean as expectCleanPage, inbound, joinVoice, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from './voice-world';
 
@@ -531,10 +531,9 @@ test.describe('screen share with LiveKit', () => {
       await expect(shareView(b.page)).toContainText('with sound', { timeout: 15_000 });
       const sound = (await inbound(b.page)).audioBytes;
       await expect.poll(async () => (await inbound(b.page)).audioBytes, { timeout: 15_000 }).toBeGreaterThan(sound + 2000);
-      const sharer = voiceRegion(b.page).getByRole('listitem', { name: 'alice, sharing their screen' });
-      await expect(sharer.getByText('LIVE', { exact: true })).toBeVisible();
-      // The channel list says so too, from the occupancy document (#2555,
-      // part 2): alice's row under the channel carries the LIVE pill.
+      // The channel list says so, from the occupancy document (#2555, part
+      // 2): alice's row under the channel carries the LIVE pill. Beside the
+      // list the strip has no roster of its own (#3365).
       const listed = (page: Page) => page.getByRole('navigation', { name: 'Channels' }).getByRole('list', { name: 'In voice in #voice-room' });
       const listedLive = (page: Page) => listed(page).getByRole('button', { name: 'alice, sharing their screen' });
       await expect(listedLive(b.page).getByText('LIVE', { exact: true })).toBeVisible({ timeout: 15_000 });
@@ -795,7 +794,7 @@ test.describe('screen share with LiveKit', () => {
       // Receiving the stream does not mean conchd has listed Bob yet. A watch
       // lost before that first listing only gets endingLimit to learn whether
       // the room was deleted. Start the renewal with Bob listed in this room.
-      const bobListed = voiceRegion(b.page).getByRole('list', { name: /^\d+ in voice$/ }).getByText('bob', { exact: true });
+      const bobListed = inVoiceList(b.page).getByText('bob', { exact: true });
       await expect(bobListed).toBeVisible();
       // Where the browser has video PiP (#1839), the viewer pops the picture
       // out first: it stays out through the renewal, in the same element,

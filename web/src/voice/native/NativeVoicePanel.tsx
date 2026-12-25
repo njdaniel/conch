@@ -13,7 +13,8 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { isArchived } from '../../archived';
 import { Glyph } from '../../Icons';
-import { useReportVoicePhase, VoiceStrip } from '../../phone';
+import { RosterInList, useReportVoicePhase, VoiceStrip } from '../../phone';
+import { useSidebarRoom, type SidebarRoom } from '../../ChannelList';
 import type { NativeVoiceView } from '../../platform/desktop/bridge';
 import type { NativeVoice, NativeVoiceError } from '../../platform/types';
 import type { ChannelV0 } from '../../schema/channel';
@@ -22,9 +23,9 @@ import type { Person } from '../../useLiveChannel';
 import { useChannelJoin } from '../channelJoin';
 import type { Phase } from '../connection';
 import { occupants, sharers } from '../presence';
-import { nameOf, Options, Roster, useOptionsDisclosure, VoiceIconLabel } from '../VoicePanel';
+import { nameOf, occupantState, Options, Roster, useOptionsDisclosure, VoiceIconLabel } from '../VoicePanel';
 import { VoiceDiagnostics } from '../VoiceDiagnostics';
-import { voiceSilence } from '../VoiceSilence';
+import { voiceSilence, type Silence } from '../VoiceSilence';
 import { useVoiceNames } from '../useVoiceNames';
 import { usePresence } from './usePresence';
 import { usePresenceState } from '../usePresenceState';
@@ -36,6 +37,9 @@ import type { Companion } from './useCompanion';
 import { useShareSound } from './useShareSound';
 import { savedBindingWords, TalkKeySetup } from './TalkKeySetup';
 import { focusMayMove } from './setupFocus';
+
+const noSpeaking: ReadonlySet<number> = new Set();
+const noVolumes: ReadonlyMap<number, number> = new Map();
 
 // How long the duplicate-identity warning waits for a second Join.
 export const confirmWithin = 10_000;
@@ -289,8 +293,6 @@ export function NativeVoicePanel({
 
   const available = presence !== null && presence.available && presence.configured;
   const cutOff = presence !== null && !presence.available;
-  const noSpeaking: ReadonlySet<number> = new Set();
-  const noVolumes: ReadonlyMap<number, number> = new Map();
 
   const why = view.status === 'unavailable' ? unavailableWhy(view.problem, view.cause) : null;
   const unavailable = view.status === 'unavailable';
@@ -308,6 +310,30 @@ export function NativeVoicePanel({
   usePresenceState(signedIn && voiceAllowed && live ? joined : null, helper?.participantSid, muted, deafened, canReportPresence, true);
   // The helper's mute or deafen takes precedence over sending in room presence.
   const ownSilence = session ? voiceSilence({ muted, deafened }) ?? null : undefined;
+  // The channel list's rows for the room say what the roster's chips do
+  // (issue #3365): sending, mute or deafen, and the viewer's place on another
+  // device. Where the list is beside the strip (RosterInList), the strip has
+  // no roster and those rows are who is in voice. This app plays no one at
+  // another volume and moderates nothing from the strip, so the rows offer no
+  // menu. The room is published again only when what it says changes.
+  const inList = useContext(RosterInList);
+  const listChannel = presence !== null && presence.available ? presence.channel_id : null;
+  const listed = roster.map((o) => ({ principal: o.principal, ...occupantState(o, viewer, duplicate, ownSilence, noSpeaking) }));
+  const listKey = `${String(listChannel)}|${String(duplicate)}|${listed.map((o) => `${String(o.principal)}:${o.silence ?? o.mark ?? ''}`).join(',')}`;
+  const buildRoom = (): SidebarRoom | null => {
+    if (listChannel === null) return null;
+    const marks = new Map<number, 'speaking' | 'sending'>();
+    const silences = new Map<number, Silence>();
+    for (const o of listed) {
+      if (o.silence !== undefined) silences.set(o.principal, o.silence);
+      else if (o.mark !== undefined) marks.set(o.principal, o.mark);
+    }
+    return { channel: listChannel, viewer, marks, silences, elsewhere: duplicate, volumes: noVolumes, onVolume: null, moderate: null };
+  };
+  const [held, setHeld] = useState(() => ({ key: `${String(viewer)}/${listKey}`, room: buildRoom() }));
+  if (held.key !== `${String(viewer)}/${listKey}`) setHeld({ key: `${String(viewer)}/${listKey}`, room: buildRoom() });
+  const listRoom = held.room;
+  useSidebarRoom(listRoom);
   // Push-to-talk that cannot work is never silent (issue #2632): from the
   // helper's report, on join and whenever it changes, whatever else the
   // status line says (muted, connecting).
@@ -380,7 +406,7 @@ export function NativeVoicePanel({
   return (
     <section aria-label="Voice" className={`voice phase-${phase}${transmitting ? ' sending' : ''}`}>
       <div className="voice-bar" inert={covered}>
-        {roster.length === 0 ? null : <Roster roster={roster} people={named} viewer={viewer} viewerName={viewerName} elsewhere={duplicate} ownSilence={ownSilence} speaking={noSpeaking} liveStreams={liveStreams} volumes={noVolumes} />}
+        {roster.length === 0 || inList ? null : <Roster roster={roster} people={named} viewer={viewer} viewerName={viewerName} elsewhere={duplicate} ownSilence={ownSilence} speaking={noSpeaking} liveStreams={liveStreams} volumes={noVolumes} />}
         <div className="voice-row">
           <div className="voice-state">
             <p className="voice-phase">

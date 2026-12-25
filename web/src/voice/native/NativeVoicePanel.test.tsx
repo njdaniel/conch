@@ -4,7 +4,8 @@ import { act, cleanup, createEvent, fireEvent, render, renderHook, screen, waitF
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '../../api';
-import { VoicePhase, VoiceStrip } from '../../phone';
+import { ChannelList } from '../../ChannelList';
+import { RosterInList, VoicePhase, VoiceStrip } from '../../phone';
 import { setSoundAudience, sounds } from '../../sounds';
 import type { NativeVoiceHelper, NativeVoiceView, VoiceKeyDevicesResult, VoiceTalkBindingResult } from '../../platform/desktop/bridge';
 import type { NativeVoice, NativeVoiceError, NativeVoiceOutcome } from '../../platform/types';
@@ -518,6 +519,29 @@ describe('NativeVoicePanel', () => {
     const list = screen.getByRole('list');
     expect(within(list).getByText('You')).toBeTruthy();
     expect(within(list).getByText('Ada')).toBeTruthy();
+  });
+
+  // Issue #3365: beside the channel list the strip has no roster; the list's
+  // rows for the room say who sends and who is muted, and offer no menu.
+  it('leaves who is in voice to the channel list where the list is beside it', async () => {
+    const fake = new Fake(running({ muted: true }));
+    const occupancy = new Map([[1, { count: 2, people: [1, 2] }]]);
+    const general: ChannelV0[] = [{ id: 1, name: 'general', created_at: '2026-01-01T00:00:00Z' }];
+    render(
+      <RosterInList.Provider value>
+        <ChannelList channels={general} selected="general" unread={new Map()} occupancy={occupancy} voiceNames={new Map([[1, 'nick'], [2, 'Ada']])} viewer={1} onOpen={() => undefined} />
+        <NativeVoicePanel source={fake.nv} signedIn channel="general" viewer={1} viewerName="nick" people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />
+      </RosterInList.Provider>,
+    );
+    const p = presence([1, '2026-01-01T00:00:00Z'], [2, '2026-01-01T00:00:01Z']);
+    const second = p.rooms[0]?.participants[1];
+    if (second !== undefined) second.transmitting = true;
+    await frame(p);
+    const voice = within(screen.getByRole('region', { name: 'Voice' }));
+    expect(voice.queryByRole('list')).toBeNull();
+    const rows = within(screen.getByRole('list', { name: 'In voice in #general' }));
+    expect(rows.getByRole('button', { name: 'Ada, sending' }).hasAttribute('aria-expanded')).toBe(false);
+    expect(rows.getByRole('button', { name: 'nick, muted' })).toBeTruthy();
   });
 
   describe('the viewer in the roster (#1481)', () => {

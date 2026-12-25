@@ -1147,7 +1147,9 @@ interface Presence {
   show: (who: readonly number[], sharing?: { id: number; camera?: boolean }) => void;
 }
 
-async function servePresence(page: Page, world: World, token: string, channel: string, who: readonly number[]): Promise<Presence> {
+// With occupancy, the occupancy feed says the same people, so the channel
+// list's rows under the channel list them as well (#3365).
+async function servePresence(page: Page, world: World, token: string, channel: string, who: readonly number[], { occupancy = false }: { readonly occupancy?: boolean } = {}): Promise<Presence> {
   const real = await ok(world, token, 'GET', `/v1/channels/${encodeURIComponent(channel)}/voice?schema=conch.voice_presence.v2`, voicePresenceV2);
   const doc = (people: readonly number[], sharing?: { id: number; camera?: boolean }): string => {
     const presence: VoicePresenceV2 = {
@@ -1163,8 +1165,20 @@ async function servePresence(page: Page, world: World, token: string, channel: s
     expect(voicePresenceV2(presence), 'the faked presence document').toEqual([]);
     return JSON.stringify(presence);
   };
+  const occupied = (people: readonly number[], sharing?: { id: number }): string => {
+    const doc: VoiceOccupancyV1 = {
+      schema: 'conch.voice_occupancy.v1',
+      configured: true,
+      available: true,
+      channels: people.length === 0 ? [] : [{ channel_id: real.channel_id, in_voice: people.length, principal_ids: [...people], ...(sharing === undefined ? {} : { sharing_principal_ids: [sharing.id] }) }],
+    };
+    expect(voiceOccupancyV1(doc), 'the faked occupancy document').toEqual([]);
+    return JSON.stringify(doc);
+  };
   let current = doc(who);
+  let currentOccupancy = occupied(who);
   const sockets: WebSocketRoute[] = [];
+  const occupancySockets: WebSocketRoute[] = [];
   await page.routeWebSocket(/\/v1\/voice\/ws/, (ws) => {
     sockets.push(ws);
     ws.send(current);
@@ -1173,10 +1187,23 @@ async function servePresence(page: Page, world: World, token: string, channel: s
     if (route.request().method() !== 'GET') return route.fallback();
     return route.fulfill({ status: 200, contentType: 'application/json', body: current });
   });
+  if (occupancy) {
+    await page.routeWebSocket(/\/v1\/voice\/occupancy\/ws/, (ws) => {
+      // Connected, so that the page's ticket is spent (eight unspent ones a
+      // credential is the bound, and this test opens eight pages), and the
+      // server's own documents dropped for the faked one.
+      ws.connectToServer().onMessage(() => undefined);
+      occupancySockets.push(ws);
+      ws.send(currentOccupancy);
+    });
+    await page.route(/\/v1\/voice\/occupancy$/, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: currentOccupancy }));
+  }
   return {
     show: (people, sharing) => {
       current = doc(people, sharing);
+      currentOccupancy = occupied(people, sharing);
       for (const ws of sockets) ws.send(current);
+      for (const ws of occupancySockets) ws.send(currentOccupancy);
     },
   };
 }
@@ -1726,15 +1753,24 @@ test("P587 the voice roster shows everyone and how many, and the strip's control
 
   for (const [size, options, phone] of rosterSizes) {
     const { page } = await meet(options);
-    const presence = await servePresence(page, world, me.token, channel, [me.id]);
+    const presence = await servePresence(page, world, me.token, channel, [me.id], { occupancy: true });
     await signIn(page, world, me.token, me.name);
     await openChannel(page, channel);
     // On a phone the voice section is the Voice view's.
     if (phone) await showView(page, 'Voice');
     const strip = page.getByRole('region', { name: 'Voice', exact: true });
-    const roster = strip.getByRole('list', { name: /in voice$/ });
-    await expect(strip.getByRole('heading', { name: '1 in voice' })).toBeVisible();
-    await expect(roster).toHaveAccessibleName('1 in voice');
+    // Beside the channel list (700 px and wider) who is in voice is the
+    // list's rows under the channel, and the strip has no roster (#3365).
+    const stripRoster = strip.getByRole('list', { name: /in voice$/ });
+    const roster = phone ? stripRoster : page.getByRole('navigation', { name: 'Channels' }).getByRole('list', { name: `In voice in #${channel}`, exact: true });
+    if (phone) {
+      await expect(strip.getByRole('heading', { name: '1 in voice' })).toBeVisible();
+      await expect(roster).toHaveAccessibleName('1 in voice');
+    } else {
+      await expect(roster.getByRole('listitem')).toHaveCount(1);
+      await expect(stripRoster).toHaveCount(0);
+      await expect(strip.getByRole('heading', { name: /in voice$/ })).toHaveCount(0);
+    }
     // Not in voice, the controls are Join voice and Watch only, in the row
     // and at its end, where Leave voice is once joined.
     const control = strip.getByRole('button', { name: /^Watch only/ });
@@ -1742,13 +1778,19 @@ test("P587 the voice roster shows everyone and how many, and the strip's control
     const alone = await boxOf(control, `${size}: Watch only`);
 
     presence.show(everyone);
-    await expect(strip.getByRole('heading', { name: '8 in voice' })).toBeVisible();
-    await expect(roster).toHaveAccessibleName('8 in voice');
-    for (const name of names) await expect(roster).toContainText(name);
+    if (phone) {
+      await expect(strip.getByRole('heading', { name: '8 in voice' })).toBeVisible();
+      await expect(roster).toHaveAccessibleName('8 in voice');
+      for (const name of names) await expect(roster).toContainText(name);
+    } else {
+      await expect(page.getByRole('navigation', { name: 'Channels' }).getByRole('img', { name: '8 in voice' })).toBeVisible();
+      for (const name of names.slice(0, 5)) await expect(roster).toContainText(name);
+      await expect(stripRoster).toHaveCount(0);
+    }
     // Every chip, those a phone hides too (which are not list items while
-    // hidden).
+    // hidden); in the channel list five rows and "+3 more".
     const chips = roster.locator('li');
-    await expect(chips).toHaveCount(8);
+    await expect(chips).toHaveCount(phone ? 8 : 6);
 
     if (phone) {
       // The Voice view shows everyone, by name (issue #929): the compact
@@ -1761,42 +1803,52 @@ test("P587 the voice roster shows everyone and how many, and the strip's control
       }
     } else {
       await expect(strip.getByRole('button', { name: /more$/ })).toBeHidden();
-      // With everyone shown, the controls are where they were with one.
+      // With everyone in voice, the controls are where they were with one.
       const crowd = await boxOf(control, `${size}: Watch only`);
       expect(Math.abs(crowd.x - alone.x), `${size}: Watch only moved sideways`).toBeLessThanOrEqual(1);
       expect(Math.abs(crowd.y - alone.y), `${size}: Watch only moved up or down`).toBeLessThanOrEqual(1);
     }
 
     // On a phone the dock is capped at part of the screen and scrolls within
-    // itself, so each chip is scrolled to before it is measured.
-    for (let i = 0; i < 8; i++) {
+    // itself, so each chip is scrolled to before it is measured. A row of the
+    // channel list stays inside the channel sidebar.
+    const holder = phone ? strip : page.getByRole('region', { name: 'Channel sidebar' });
+    for (let i = 0; i < (phone ? 8 : 6); i++) {
       const chip = chips.nth(i);
       await expect(chip).toBeVisible();
       await chip.scrollIntoViewIfNeeded();
-      await expectInside(page, chip, await boxOf(strip, `${size}: the voice strip`), `${size}: ${names[i] ?? ''}'s chip`);
+      await expectInside(page, chip, await boxOf(holder, `${size}: who is in voice`), `${size}: ${names[i] ?? ''}'s ${phone ? 'chip' : 'row'}`);
     }
 
     // With the roster growth measured, start a share beyond the compact
     // roster's first three chips. The phone Voice view shows that publisher
-    // with the LIVE pill (#2555).
+    // with the LIVE pill (#2555); the channel list lists them first, with it.
     const publisher = others[3];
     if (publisher === undefined) throw new Error('missing publisher');
     presence.show(everyone, { id: publisher.id });
-    const live = roster.getByRole('listitem', { name: `${publisher.name}, sharing their screen` });
-    const badge = live.getByText('LIVE', { exact: true });
-    await expectUncovered(page, badge, `${size}: the LIVE pill`);
-    const pill = await boxOf(badge, `${size}: the LIVE pill`);
-    const publisherName = live.locator('.who');
-    const name = await boxOf(publisherName, `${size}: the publisher name`);
-    const chip = await boxOf(live, `${size}: the publisher chip`);
-    const nameLayout = await publisherNameLayout(publisherName);
-    expect(nameLayout.lines, `${size}: the publisher name stays on one line`).toBe(1);
-    if (options.viewport?.width === 320 || options.viewport?.width === 360) {
-      expect(nameLayout.elided, `${size}: the long publisher name is elided`).toBe(true);
+    if (!phone) {
+      const row = roster.getByRole('button', { name: `${publisher.name}, sharing their screen` });
+      const badge = row.getByText('LIVE', { exact: true });
+      await expectUncovered(page, badge, `${size}: the LIVE pill`);
+      await expect(roster.getByRole('listitem').first()).toContainText(publisher.name);
+      await expectInside(page, badge, await boxOf(row, `${size}: the publisher row`), `${size}: the LIVE pill in its row`);
+    } else {
+      const live = roster.getByRole('listitem', { name: `${publisher.name}, sharing their screen` });
+      const badge = live.getByText('LIVE', { exact: true });
+      await expectUncovered(page, badge, `${size}: the LIVE pill`);
+      const pill = await boxOf(badge, `${size}: the LIVE pill`);
+      const publisherName = live.locator('.who');
+      const name = await boxOf(publisherName, `${size}: the publisher name`);
+      const chip = await boxOf(live, `${size}: the publisher chip`);
+      const nameLayout = await publisherNameLayout(publisherName);
+      expect(nameLayout.lines, `${size}: the publisher name stays on one line`).toBe(1);
+      if (options.viewport?.width === 320 || options.viewport?.width === 360) {
+        expect(nameLayout.elided, `${size}: the long publisher name is elided`).toBe(true);
+      }
+      expect(pill.x, `${size}: the pill follows the name`).toBeGreaterThanOrEqual(name.x + name.width);
+      expect(pill.x + pill.width, `${size}: the pill fits inside the chip`).toBeLessThanOrEqual(chip.x + chip.width);
+      expect(Math.abs(pill.y + pill.height / 2 - name.y - name.height / 2), `${size}: the pill is on the name's line`).toBeLessThanOrEqual(1);
     }
-    expect(pill.x, `${size}: the pill follows the name`).toBeGreaterThanOrEqual(name.x + name.width);
-    expect(pill.x + pill.width, `${size}: the pill fits inside the chip`).toBeLessThanOrEqual(chip.x + chip.width);
-    expect(Math.abs(pill.y + pill.height / 2 - name.y - name.height / 2), `${size}: the pill is on the name's line`).toBeLessThanOrEqual(1);
     await expectFits(page, `${size}: the lobby with eight in voice`);
     if (phone) await showView(page, 'Chat');
     await expectUncovered(page, page.getByLabel(`Message #${channel}`), `${size}: the composer`);
@@ -2013,7 +2065,8 @@ for (const [size, options] of channelListSizes) {
     const name = await boxOf(first.locator('.live-name > :first-child'), `${size}: the sharer's name`);
     expect(Math.abs(name.x - channelName.x - 12), `${size}: the first name is indented by about 12 px`).toBeLessThanOrEqual(3);
 
-    const otherLeft = await list.getByRole('button', { name: other.name, exact: true }).evaluate((el) => {
+    // The name's text, after the avatar (#3365).
+    const otherLeft = await list.getByRole('button', { name: other.name, exact: true }).locator('.voice-person-name').evaluate((el) => {
       const text = document.createRange();
       text.selectNodeContents(el);
       return text.getBoundingClientRect().left;
