@@ -29,6 +29,10 @@
 // Dispatch runs every request through per-cell admission (admission.go,
 // §10.3, issue #3285) unless the host has one cell or admission is disabled.
 //
+// With voice, every cell names its rooms under a prefix of its own, and one
+// room poller lists the shared LiveKit for all of them and gates every
+// orphan sweep on all cells being active (rooms.go, issue #3288).
+//
 // Out of this package for now: the shared hash pools and budgets (#3284,
 // #3286) and metrics (#3287).
 package cellhost

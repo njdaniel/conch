@@ -14,6 +14,7 @@ cellhost.Host.log immutable the host's logger, set in New
 cellhost.Host.mu shared guards the host lifecycle fields; holds no community data
 cellhost.Host.openSlots shared the bound on cells opened at once (OpenConcurrency); unkeyed, holds no community data
 cellhost.Host.opts immutable the host's options, defaulted in New; never written after
+cellhost.Host.rooms shared the one LiveKit room poller of every cell and the gate of every orphan sweep (rooms.go, #3288): its listing is filtered per cell by exact room-name shape, so no cell is fed another's rooms; built in New, nil without voice
 cellhost.Host.running shared the host lifecycle flag (Run has begun); holds no community data
 cellhost.Host.services shared the HostServices every cell's Config.Host points at; each service in it has its own row in server
 cellhost.Host.wg shared counts the host's goroutines so none outlives Run; holds no community data

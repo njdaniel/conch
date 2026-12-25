@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/njdaniel/conch/internal/fairshare"
 	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -702,6 +703,9 @@ type presenceFixture struct {
 type presenceOpts struct {
 	auth         AuthMode
 	unconfigured bool
+	// host, when set, is the server's Config.Host, as a cell host's
+	// ForCell gives it (issue #3288); nil is single mode.
+	host *HostServices
 }
 
 func newPresenceFixture(t *testing.T, o presenceOpts) *presenceFixture {
@@ -711,6 +715,9 @@ func newPresenceFixture(t *testing.T, o presenceOpts) *presenceFixture {
 	cfg := Config{AuthMode: o.auth}
 	if !o.unconfigured {
 		cfg.LiveKit = voiceConfig(t, lk.URL)
+	}
+	if o.host != nil {
+		cfg.Host, cfg.ShareKey = o.host, fairshare.Community(o.host.community)
 	}
 	srv := newTestServerWithConfig(t, cfg)
 	clock := newTestClock()
