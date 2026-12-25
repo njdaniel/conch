@@ -1276,3 +1276,124 @@ func (s *Store) MissedCallPushTargets(ctx context.Context, callID string, revisi
 	}
 	return scanPushWakeTargets(rows, "missed call push targets")
 }
+
+// Ring wakes (issue #2867; ADR-016's amendment "Direct messages and 1:1 calls
+// in the Android app", item 4). A ringing attempt sends the callee one
+// content-free wake, and its end sends one more, so that a phone in the
+// background can ring and then withdraw the ring. A timeout sends neither the
+// end wake nor anything here: its missed-call wake (MissedCallPushTargets) is
+// also its end of ringing.
+//
+// An attempt is created ringing at revision 1 (or unavailable, which is
+// terminal and queues nothing), and every transition raises the revision by
+// exactly 1, so revision 1 is the ring and revision 2 is the one way out of
+// ringing (schema.PrivateCallTransitions: ringing is entered only from none).
+
+// RingCallRevision is the revision at which an attempt rings, and
+// RingEndCallRevision the one at which it leaves ringing.
+const (
+	RingCallRevision    int64 = 1
+	RingEndCallRevision int64 = 2
+)
+
+// RingingCallPushTargets returns the registrations that a ring wake
+// (revision RingCallRevision) or an end-of-ringing wake (RingEndCallRevision)
+// of the attempt goes to: the callee's own, never the caller's, under
+// DMPushTargets' rule for the credential (a live, self-made sign-in whose
+// policy is mentions or all, so no act-as registration and none under off),
+// with the conversation visible to the callee. The pair must still be one the
+// callee could be called by now: the caller may contact the callee
+// (dmContactTx: standing, the DM switches, a block either way, the callee's
+// contact preference, and each may know the other), the pair is reachable
+// (dmPairReachableTx), the call history admits it (privateCallPairTx), and
+// the callee is a human who may use voice. A callee whose eligibility changes
+// mid-ring therefore gets no further wake, and where the end came from a block
+// or a revocation the rule may leave nobody, which the ring deadline covers.
+//
+// A ring wake needs the attempt still ringing at revision 1, before its
+// deadline: a stale ring wakes nobody. An end-of-ringing wake needs the
+// attempt past ringing and not missed. It admits a later revision too: an
+// answer is followed within seconds by the join (revision 3), and the phone
+// that still rings needs its ring withdrawn all the same. Any other revision
+// wakes nobody. The sender calls it again before every attempt. Only
+// registration data leaves the store.
+func (s *Store) RingingCallPushTargets(ctx context.Context, callID string, revision int64, now time.Time) ([]PushWakeTarget, error) {
+	if revision != RingCallRevision && revision != RingEndCallRevision {
+		return nil, nil
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var caller, callee, conversation, stored int64
+	var state schema.PrivateCallState
+	var deadline sql.NullInt64
+	switch err := tx.QueryRowContext(ctx, `SELECT caller, callee, conversation_id, revision, state, deadline FROM private_calls WHERE id = ?`,
+		callID).Scan(&caller, &callee, &conversation, &stored, &state, &deadline); {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("store: ringing call push targets: %w", err)
+	}
+	if !ringWakeDue(revision, stored, state, deadline, now) {
+		return nil, nil
+	}
+	// Every question is asked before the answers are combined, as an invite
+	// asks them (calleeAvailable), and each failure is the same nobody.
+	contactErr := dmContactTx(ctx, tx, caller, callee, dmActCall)
+	if contactErr != nil && !errors.Is(contactErr, ErrDMContactUnavailable) {
+		return nil, contactErr
+	}
+	reachable, err := dmPairReachableTx(ctx, tx, caller, callee)
+	if err != nil {
+		return nil, err
+	}
+	pair, err := missedCallPairTx(ctx, tx, callee, conversation)
+	if err != nil {
+		return nil, err
+	}
+	voice, err := privateCallVoiceAllowed(ctx, tx, callee)
+	if err != nil {
+		return nil, err
+	}
+	if contactErr != nil || !reachable || !pair || !voice {
+		return nil, nil
+	}
+	// The statement names the revision just read, in the same read
+	// transaction, so the rows are the callee's for that one revision.
+	rows, err := tx.QueryContext(ctx, `SELECT r.id, r.credential_id, r.principal_id, r.endpoint, r.p256dh, r.auth,
+		r.last_wake_at, r.last_fetch_at
+		FROM private_calls pc
+		JOIN dm_conversations d ON d.id = pc.conversation_id
+		JOIN push_registrations r ON r.principal_id = pc.callee
+		JOIN credentials c ON c.id = r.credential_id AND c.principal_id = r.principal_id
+		JOIN principals p ON p.id = c.principal_id
+		JOIN notification_preferences np ON np.credential_id = c.id
+		WHERE pc.id = ?1 AND pc.revision = ?2 AND p.id <> pc.caller AND p.kind = 'human'
+		AND r.state = 'active' AND r.transport = 'webpush'
+		AND `+liveCredentialWhere(now)+` AND `+dmSelfMadeCond+`
+		AND np.policy IN ('mentions', 'all') AND `+dmVisibleSQL("d", "p.id")+`
+		ORDER BY r.id LIMIT ?3`, // #nosec G202 -- only constant predicates and the server clock
+		callID, stored, pushTargetScanBound)
+	if err != nil {
+		return nil, fmt.Errorf("store: ringing call push targets: %w", err)
+	}
+	return scanPushWakeTargets(rows, "ringing call push targets")
+}
+
+// ringWakeDue reports whether a ring wake (revision RingCallRevision) or an
+// end-of-ringing wake (RingEndCallRevision) still says something true of the
+// attempt as stored: still ringing before its deadline, or past ringing by a
+// way other than a timeout (whose missed-call wake stands for its end).
+func ringWakeDue(revision, stored int64, state schema.PrivateCallState, deadline sql.NullInt64, now time.Time) bool {
+	switch revision {
+	case RingCallRevision:
+		return stored == RingCallRevision && state == schema.PrivateCallStateRinging &&
+			deadline.Valid && now.UnixMilli() < deadline.Int64
+	case RingEndCallRevision:
+		return stored >= RingEndCallRevision && state != schema.PrivateCallStateRinging &&
+			state != schema.PrivateCallStateMissed && state != schema.PrivateCallStateUnavailable
+	}
+	return false
+}
