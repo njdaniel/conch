@@ -75,6 +75,17 @@ describe('change your name', () => {
   });
 
   it.each([
+    ['Konigsberg ', 'Konigsberg'],
+    ['  Königsberg  ', 'Königsberg'],
+  ])('sends %j as %j, without the space at either end', async (typed, sent) => {
+    const calls = serve(member, (name) => json({ principal: { id: 2, kind: 'human', name, created_at } }));
+    const form = await signInAndOpen();
+    submit(form, typed);
+    await screen.findByText(`Your name is now ${sent}`);
+    expect(calls.filter((c) => c.method === 'PUT')).toEqual([{ method: 'PUT', path: '/v1/principals/2/name', body: { name: sent } }]);
+  });
+
+  it.each([
     ['a name that is taken or looks the same', 409, 'principal_exists', 'That name is taken, or looks too much like someone else’s'],
     ['too many renames today', 429, 'rate_limited', 'You have changed or tried to change your name too often today. Try again tomorrow'],
     ['a name the server will not take', 400, 'invalid_request', 'That name cannot be used: it needs a letter you can see, and no spaces at either end or control characters'],
