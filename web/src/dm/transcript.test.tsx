@@ -666,8 +666,9 @@ describe('the transcript', () => {
     ['Attach', () => screen.queryByRole('button', { name: 'Attach' })],
     ['Download', () => screen.queryByRole('button', { name: 'Download draft.pdf' })],
   ] as const)('hides %s while its route is unserved', async (_label, query) => {
-    // The file routes are served (#2023); a server without them is simulated.
-    mockOperationAvailability({ uploadDmFile: false, dmFileMeta: false, dmFileBytes: false });
+    // The file (#2023) and search (#2024) routes are served; a server
+    // without them is simulated.
+    mockOperationAvailability({ uploadDmFile: false, dmFileMeta: false, dmFileBytes: false, searchDmMessages: false });
     mount(fake());
     await ready();
     expect(screen.getByRole('textbox', { name: 'Message to Grace' })).toBeDefined();
@@ -690,7 +691,6 @@ describe('the transcript', () => {
   });
 
   it('reads files and searches through the conversation’s own endpoints', async () => {
-    mockOperationAvailability({ searchDmMessages: true, dmFileMeta: true, dmFileBytes: true });
     const f = fake();
     mount(f);
     await ready();

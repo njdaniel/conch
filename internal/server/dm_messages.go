@@ -2,8 +2,10 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/njdaniel/conch/internal/server/store"
@@ -67,6 +69,66 @@ func (s *Server) handleListDMMessages(w http.ResponseWriter, r *http.Request) {
 		} else {
 			resp.NextAfter = rows[limit-1].ID
 		}
+	}
+	resp.Messages = make([]schema.DMMessageV1, len(rows))
+	for i, m := range rows {
+		resp.Messages[i] = dmMessageFromStore(m)
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleSearchDMMessages serves GET /v1/dms/{conversation}/search (issue
+// #2024): the messages of one conversation that contain every word of q,
+// newest first. It parses q, before and limit as channel search does
+// (handleSearchMessagesV2) and answers with that route's errors.
+//
+// It refuses exactly as handleListDMMessages does: the route guards
+// (requireDMCredential) refuse agents, guests and act-as credentials, and
+// the store authorizes the viewer in the same transaction as the match, so
+// an outsider gets the masked not-found before any row is read. Removed
+// messages never match. Nothing is audited: no row names the conversation.
+func (s *Server) handleSearchDMMessages(w http.ResponseWriter, r *http.Request) {
+	caller, ok := dmCaller(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathID(w, r, "conversation", "conversation")
+	if !ok {
+		return
+	}
+	q := r.URL.Query().Get("q")
+	words := strings.Fields(q)
+	if len(words) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "q is required")
+		return
+	}
+	if len(q) > maxSearchQueryBytes {
+		writeError(w, http.StatusBadRequest, "invalid_request", "q must be at most 256 bytes")
+		return
+	}
+	before, err := nonNegativeQueryInt64(r, "before", 0)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	parsedLimit, err := nonNegativeQueryInt64(r, "limit", schema.DefaultDMPageSize)
+	if err != nil || parsedLimit == 0 || parsedLimit > schema.MaxDMPageSize {
+		writeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("limit must be between 1 and %d", schema.MaxDMPageSize))
+		return
+	}
+	limit := int(parsedLimit)
+
+	// One extra row, so next_before is set only when the page is full and
+	// a further match exists.
+	rows, err := s.store.SearchDMMessages(r.Context(), caller.ID, id, words, before, limit+1)
+	if err != nil {
+		writeDMMessageError(w, r, err)
+		return
+	}
+	resp := schema.SearchDMMessagesResponseV1{}
+	if len(rows) > limit {
+		rows = rows[:limit]
+		resp.NextBefore = rows[limit-1].ID
 	}
 	resp.Messages = make([]schema.DMMessageV1, len(rows))
 	for i, m := range rows {

@@ -163,10 +163,11 @@ func checkMessageReads(t *testing.T, fset *token.FileSet, path string, file *ast
 						t.Errorf("%s: %s calls %s outside the DM publisher", path, fset.Position(x.Pos()), name)
 					}
 					return true
-				case "ListDMMessagesPage", "InsertDMMessageFromCredential", "EditDMMessageFromCredential", "RemoveDMMessageFromCredential":
+				case "ListDMMessagesPage", "SearchDMMessages", "InsertDMMessageFromCredential", "EditDMMessageFromCredential", "RemoveDMMessageFromCredential":
 					// These store methods apply pair visibility through dmViewTx.
-					// TestDMMessageRouteAccess exercises the request's caller and
-					// credential on each of the DM message routes.
+					// TestDMMessageRouteAccess and TestDMSearchAnswersAsTheList
+					// exercise the request's caller and credential on each of the
+					// DM message routes.
 					if filepath.Base(path) != "dm_messages.go" {
 						t.Errorf("%s: %s calls %s outside the DM message handlers", path, fset.Position(x.Pos()), name)
 					}
