@@ -396,6 +396,7 @@ func (l *live) run(ctx context.Context) error {
 		{"camera", l.camera},
 		{"camera load test", l.cameraLoadtest},
 		{"companion and viewer", l.companion},
+		{"agent marks (KA1–KA4)", l.agentMarks},
 		{"LiveKit down", l.liveKitDown},
 	}
 	for _, s := range steps {

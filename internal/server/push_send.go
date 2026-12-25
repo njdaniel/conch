@@ -159,6 +159,8 @@ func (s *Server) newPushSender() *push.Sender {
 		AllowPrivate: cfg.AllowPrivate,
 		Expire:       cfg.Expire,
 		MaxPerMinute: cfg.MaxPerMinute,
+		Host:         s.cfg.Host.pushWakeRate(),
+		ShareKey:     s.cfg.ShareKey,
 		Now:          func() time.Time { return s.now() },
 		AfterFunc:    cfg.afterFunc,
 		QueueSize:    cfg.queueSize,

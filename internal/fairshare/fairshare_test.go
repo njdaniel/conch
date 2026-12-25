@@ -534,6 +534,52 @@ func TestTryAcquire(t *testing.T) {
 	}
 }
 
+// A key that only ever asks with TryAcquire, and is refused, still counts
+// toward A for the window W: a flooder that took every slot first is held
+// to its share once the refused key has asked, and the refused key gets the
+// next slot freed (#3286 security review: without this, the flooder retook
+// each freed slot and the refused key, never counted, starved). Past W with
+// no new ask, the refused key is forgotten and the flooder may borrow again.
+func TestTryAcquireRefusalCountsAsActive(t *testing.T) {
+	h := newHarness(t, 2, 0, time.Hour)
+	alpha, bravo := key(1), key(2)
+	r1, ok1 := h.p.TryAcquire(alpha)
+	r2, ok2 := h.p.TryAcquire(alpha)
+	if !ok1 || !ok2 {
+		t.Fatal("alpha, alone, did not get both slots")
+	}
+	if _, ok := h.p.TryAcquire(bravo); ok {
+		t.Fatal("bravo got a slot with none free")
+	}
+	h.clk.Advance(DefaultActiveWindow / 4)
+	r1() // one of alpha's requests ends, and alpha asks again at once
+	if rel, ok := h.p.TryAcquire(alpha); ok {
+		rel()
+		t.Fatal("alpha retook the freed slot while bravo, refused, waits to retry")
+	}
+	rb, ok := h.p.TryAcquire(bravo) // bravo's retry
+	if !ok {
+		t.Fatal("bravo refused the slot alpha was held off")
+	}
+	rb()
+	r2()
+	// bravo stops asking: past W it no longer holds alpha to a share.
+	h.clk.Advance(DefaultActiveWindow + time.Second)
+	ra1, ok1 := h.p.TryAcquire(alpha)
+	ra2, ok2 := h.p.TryAcquire(alpha)
+	if !ok1 || !ok2 {
+		t.Error("alpha, alone again past W, could not borrow both slots")
+	}
+	for _, rel := range []func(){ra1, ra2} {
+		if rel != nil {
+			rel()
+		}
+	}
+	if _, kept := h.p.keys[bravo]; kept {
+		t.Error("bravo, refused and idle past W, is still kept: the pool's keys would grow")
+	}
+}
+
 // The zero key is refused: a caller that forgot its key must not share one
 // with every other such caller.
 func TestZeroKeyRefused(t *testing.T) {
