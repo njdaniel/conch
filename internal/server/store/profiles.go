@@ -31,8 +31,10 @@ import (
 // The table is a literal (memberProfilesB6), as B1's freeze is
 // (setup_choice_migration.go): never derived from schema.Default or the
 // presets, so a later change of a default moves no server. A test pins it
-// against the hand-written fixture pkg/schema/testdata/member-profiles-b6.json.
-// The upgrade's labelling (profile_migration.go) reads the same table.
+// against the hand-written fixture pkg/schema/testdata/member-profiles-b3.json,
+// and its B6 cells (asB6) against member-profiles-b6.json, which is
+// published and stays byte-identical. The upgrade's labelling
+// (profile_migration.go) reads the same table, as B6 wrote it.
 
 // profileCell is one member cell a profile names, and its value.
 type profileCell struct {
@@ -57,8 +59,14 @@ type profileTable struct {
 // memberProfilesB6 is ADR-014 amendment B6-B's table: the member cells and
 // limits of each profile, in schema.MemberProfiles order. These are literals
 // on purpose. Change them only with the design and the fixture, never by a
-// call into the catalog. create_temporary_rooms waits for B3 (D-B6-4): until
-// it exists a profile writes no row for it.
+// call into the catalog.
+//
+// create_temporary_rooms joined with Permissions V2 B3 (issue #3230; ADR-014
+// amendment B6-B and its paragraph "create_temporary_rooms belongs to B3";
+// D-B3-7): Private off, Community and Workplace on. It is a cell a profile
+// writes only when chosen by name (cellsByNameOnly): a request naming a
+// preset, the setup choice and the upgrade's labelling read the table as B6
+// wrote it (asB6), so none of them turns it on.
 var memberProfilesB6 = []profileTable{
 	{profile: "private", member: []profileCell{
 		{"create_public_channels", false},
@@ -68,6 +76,7 @@ var memberProfilesB6 = []profileTable{
 		{"use_voice", true},
 		{"share_screen", true},
 		{"use_camera", true},
+		{"create_temporary_rooms", false},
 	}, limits: []profileLimit{{"channels_per_member", 0}}},
 	{profile: "community", member: []profileCell{
 		{"create_public_channels", true},
@@ -77,6 +86,7 @@ var memberProfilesB6 = []profileTable{
 		{"use_voice", true},
 		{"share_screen", true},
 		{"use_camera", true},
+		{"create_temporary_rooms", true},
 	}, limits: []profileLimit{{"channels_per_member", 10}}},
 	{profile: "workplace", member: []profileCell{
 		{"create_public_channels", true},
@@ -86,7 +96,29 @@ var memberProfilesB6 = []profileTable{
 		{"use_voice", true},
 		{"share_screen", true},
 		{"use_camera", true},
+		{"create_temporary_rooms", true},
 	}, limits: []profileLimit{{"channels_per_member", 25}}},
+}
+
+// cellsByNameOnly are the member cells a profile writes only when an owner
+// chooses it by name (PUT /v1/permissions with profile): cells that joined
+// the catalog after B6 (D-B3-7). A request naming the group or personal
+// preset, PUT /v1/permissions/setup with open or restricted, and the
+// upgrade's labelling never write or compare them, so each such cell stays
+// as it stands: on a server that never changed it, its default, which is
+// off (ADR-014 decision 2). A literal, like the table.
+var cellsByNameOnly = map[string]bool{"create_temporary_rooms": true}
+
+// asB6 is t as B6 wrote it: its member cells without cellsByNameOnly, and
+// its limits. The slices are new.
+func (t profileTable) asB6() profileTable {
+	out := profileTable{profile: t.profile, limits: append([]profileLimit(nil), t.limits...)}
+	for _, c := range t.member {
+		if !cellsByNameOnly[c.permission] {
+			out.member = append(out.member, c)
+		}
+	}
+	return out
 }
 
 // profileTableOf is p's table; ok is false for custom and for an unknown
@@ -471,6 +503,11 @@ func (s *Store) putProfileTx(ctx context.Context, tx execer, writer Principal, d
 	if values != nil && !sameProfileValues(t, *values) {
 		return PermissionsWrite{}, &PermissionError{Err: ErrPermissionsStale,
 			Reason: fmt.Sprintf("the %s profile's values changed since the request was made", profile)}
+	}
+	if strings.HasPrefix(source, "preset:") {
+		// A preset is not a profile chosen by name (D-B3-7): it writes the
+		// cells B6 wrote, and leaves the later ones as they stand.
+		t = t.asB6()
 	}
 	pw := expandProfile(d, t)
 	after := d.with(pw.write)

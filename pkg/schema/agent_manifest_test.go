@@ -815,6 +815,7 @@ var adminPolicyCases = []struct {
 	{name: "use_voice", mutate: func(m *AgentManifestV1) { m.Permissions = []Permission{PermUseVoice} }, wantErr: `permission "use_voice" cannot be granted to an agent`},
 	{name: "share_screen", mutate: func(m *AgentManifestV1) { m.Permissions = []Permission{PermShareScreen} }, wantErr: `permission "share_screen" cannot be granted to an agent`},
 	{name: "use_camera", mutate: func(m *AgentManifestV1) { m.Permissions = []Permission{PermUseCamera} }, wantErr: `permission "use_camera" cannot be granted to an agent`},
+	{name: "create_temporary_rooms", mutate: func(m *AgentManifestV1) { m.Permissions = []Permission{PermCreateTemporaryRooms} }, wantErr: `permission "create_temporary_rooms" cannot be granted to an agent`},
 	{name: "unknown permission", mutate: func(m *AgentManifestV1) { m.Permissions = []Permission{"owner"} }, wantErr: `permission "owner" is not in the catalog`},
 	{name: "empty permission", mutate: func(m *AgentManifestV1) { m.Permissions = []Permission{""} }, wantErr: `permission "" is not in the catalog`},
 	{name: "wildcard permission", mutate: func(m *AgentManifestV1) { m.Permissions = []Permission{"*"} }, wantErr: `permission "*" is not in the catalog`},

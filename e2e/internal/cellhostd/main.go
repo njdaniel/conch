@@ -32,7 +32,7 @@
 // Usage:
 //
 //	cellhostd --dir DIR [--cells N] [--listen ADDR] [--admin-listen ADDR]
-//	          [--seed=true] [--admission off] [--livekit-url URL --livekit-api-url URL]
+//	          [--seed=true] [--admission on|off] [--livekit-url URL --livekit-api-url URL]
 //
 // The LiveKit key and secret come from CONCHD_LIVEKIT_API_KEY and
 // CONCHD_LIVEKIT_API_SECRET, as for conchd.
@@ -89,9 +89,7 @@ func parseFlags(args []string) (options, error) {
 	fs.StringVar(&o.listen, "listen", "127.0.0.1:0", "front listener (loopback only)")
 	fs.StringVar(&o.adminListen, "admin-listen", "127.0.0.1:0", "admin listener for seeding (loopback only)")
 	fs.BoolVar(&o.seed, "seed", true, "make each cell's operator and serve the communities route on the admin listener")
-	// TODO(#3285): wire per-cell admission when it merges. Until then the only
-	// accepted value is "off", which is what the host does today.
-	fs.StringVar(&o.admission, "admission", "off", "per-cell admission, on or off (on is wired once #3285 merges)")
+	fs.StringVar(&o.admission, "admission", "off", "per-cell admission (#3285), on or off; off hands requests straight to the cells, for the B-3 comparison")
 	fs.StringVar(&o.lkURL, "livekit-url", "", "LiveKit URL given to clients (voice off when empty)")
 	fs.StringVar(&o.lkAPIURL, "livekit-api-url", "", "LiveKit API URL the cells call")
 	// TODO(#3284): the hash-pool share flags (per-community share of the
@@ -106,9 +104,7 @@ func parseFlags(args []string) (options, error) {
 		return o, errors.New("--cells must be from 1 to 99")
 	}
 	switch o.admission {
-	case "off":
-	case "on":
-		return o, errors.New("--admission on is not available until #3285 merges")
+	case "off", "on":
 	default:
 		return o, fmt.Errorf("--admission %q: want on or off", o.admission)
 	}
@@ -129,6 +125,12 @@ func loopbackOnly(flagName, addr string) error {
 		return fmt.Errorf("%s %q is not a loopback address", flagName, addr)
 	}
 	return nil
+}
+
+// hostOptions is the host's options for the parsed flags. The zero value of
+// cellhost.Options has admission on, so off must be asked for.
+func hostOptions(o options) cellhost.Options {
+	return cellhost.Options{Admission: cellhost.AdmissionOptions{Disabled: o.admission != "on"}}
 }
 
 func run(ctx context.Context, args []string, stdout io.Writer) error {
@@ -169,7 +171,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 			},
 		})
 	}
-	host, err := cellhost.New(specs, cellhost.Options{})
+	host, err := cellhost.New(specs, hostOptions(o))
 	if err != nil {
 		return err
 	}

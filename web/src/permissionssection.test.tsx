@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { AdminConsole } from './AdminConsole';
 import { SettingsOpen } from './joiningSettings';
-import { actAsMembersNotEnded, actAsMembersPrivate, actAsMembersSentence, auditSentence, LimitsList, managersBlock, movedCells, ownersLine, PermissionMatrix, PermissionsSection, ProfileLabel } from './admin/PermissionsSection';
+import { actAsMembersNotEnded, actAsMembersPrivate, actAsMembersSentence, auditSentence, LimitsList, managersBlock, movedCells, ownersLine, PermissionMatrix, PermissionsSection, ProfileLabel, temporaryRoomsDisclosure } from './admin/PermissionsSection';
 import type { IssuedByOperatorV1, KnownPermission, Permission, PermissionLimitV1, PermissionsResponseV1 } from './schema/permission';
 import { PreviewEntry } from './preview/entry';
 import type { WhoAmIResponseV1 } from './schema/principal';
@@ -36,12 +36,14 @@ const catalog: KnownPermission[] = [
   'change_server_settings',
   'read_audit_log',
   'use_camera',
+  'create_temporary_rooms',
 ];
 const memberRights: Permission[] = catalog.slice(0, 6);
 const operatorRights: Permission[] = catalog.slice(0, 9);
 // Rows 7 to 11 are operator-only, so their member cell is fixed; row 12
-// (use_camera, ADR-015) is configurable in both columns and off by default.
-const memberFixed = (permission: Permission, i: number) => i >= 6 && permission !== 'use_camera';
+// (use_camera, ADR-015) and row 13 (create_temporary_rooms, #3230) are
+// configurable in both columns.
+const memberFixed = (permission: Permission, i: number) => i >= 6 && permission !== 'use_camera' && permission !== 'create_temporary_rooms';
 const personalRights: Permission[] = ['use_voice', 'share_screen'];
 const auth = { scope: 'full', password_set: true, totp_enrolled: false, setup_complete: true, expires_at: later, idle_expires_at: later } as const;
 
@@ -269,6 +271,7 @@ describe('the matrix', () => {
       'Change server settings',
       'Read the audit log',
       'Use a camera',
+      'Start temporary voice rooms',
     ]);
     expect(within(region).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Action', 'Members', 'Operators', 'Agents']);
     // The sentences the design fixes.
@@ -320,6 +323,39 @@ describe('the matrix', () => {
       expect(input.checked).toBe(false);
       expect(locked(input)).toBe(false);
     }
+  });
+
+  it('shows the temporary-rooms row (#3230) with its words and the restricted-server disclosure beside it', async () => {
+    serve(owner, { 'GET /v1/permissions': () => json(permissionsDoc(2, { operator: [...operatorRights, 'create_temporary_rooms'] })) });
+    const region = await open(ownerToken);
+    const header = within(region).getByRole('rowheader', { name: /Start temporary voice rooms/ });
+    expect(header.querySelector('strong')?.textContent).toBe('Start temporary voice rooms');
+    expect(header.textContent).toContain('Start a temporary voice room from a lobby. Needs voice.');
+    // Design 03 §6.2, word for word, in the row itself.
+    expect(temporaryRoomsDisclosure).toBe('Members who can start rooms can make them invite-only, with a chat only the people they add can read, while the room lasts.');
+    expect(header.textContent).toContain(temporaryRoomsDisclosure);
+    // Off for members and on for operators by default; open in both columns.
+    expect(cell(region, 'create_temporary_rooms', 'member').checked).toBe(false);
+    expect(cell(region, 'create_temporary_rooms', 'operator').checked).toBe(true);
+    for (const role of ['member', 'operator'] as const) expect(locked(cell(region, 'create_temporary_rooms', role))).toBe(false);
+  });
+
+  it('words the server’s refusal of temporary rooms on where voice is off, naming the cell', async () => {
+    serve(owner, {
+      'GET /v1/permissions': () =>
+        json(
+          permissionsDoc(2, {
+            operator: [...operatorRights.filter((p) => p !== 'use_voice' && p !== 'share_screen'), 'create_temporary_rooms'],
+            member: memberRights.filter((p) => p !== 'use_voice' && p !== 'share_screen'),
+          }),
+        ),
+      'PUT /v1/permissions': () => refusal(409, 'permissions_conflict', 'create_temporary_rooms requires use_voice for member'),
+    });
+    const region = await open(ownerToken);
+    fireEvent.click(cell(region, 'create_temporary_rooms', 'member'));
+    await save(region);
+    expect(await within(region).findByText('“Start temporary voice rooms” needs “Use voice” in the same column. Nothing was saved.')).toBeDefined();
+    expect(cell(region, 'create_temporary_rooms', 'member').closest('tr')?.className).toContain('flagged');
   });
 
   it('words the server’s refusal of a camera on where voice is off, naming the cell', async () => {
@@ -466,6 +502,7 @@ function info(p: KnownPermission): string {
     change_server_settings: 'Change server settings',
     read_audit_log: 'Read the audit log',
     use_camera: 'Use a camera',
+    create_temporary_rooms: 'Start temporary voice rooms',
   };
   return words[p];
 }
