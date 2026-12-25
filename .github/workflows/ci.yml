@@ -2584,13 +2584,24 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      # 30 seconds a target. A failing input is written under
-      # internal/webauthn/testdata/fuzz/ on this runner only; the log names
-      # it, and the same command reproduces it locally.
+      # About 30 seconds a target, as an execution count and not a time
+      # (issue #3309). With -fuzztime 30s, FuzzCBOR once failed with
+      # "context deadline exceeded" at 31s with 0 execs in the last second:
+      # the Go fuzz engine's shutdown at the deadline, not a slow input (the
+      # decoder is bounded: 16 KiB input, depth 4, linear map checks; three
+      # minutes locally ran 14M execs with no stall). A count ends the run
+      # by itself, so no deadline can race the workers. Each count is about
+      # what a CI runner did in 30 seconds (a passing main run, 2026-12-24),
+      # so coverage stays the same; a runner three times slower still fits
+      # the job's timeout.
+      # A failing input is written under internal/webauthn/testdata/fuzz/ on
+      # this runner only; the log names it, and the same command reproduces
+      # it locally.
       - name: fuzz internal/webauthn
         run: |
-          for target in FuzzCBOR FuzzClientData FuzzAuthData FuzzRegistration FuzzAssertion; do
-            go test -run '^$' -fuzz "^${target}\$" -fuzztime 30s ./internal/webauthn
+          for spec in FuzzCBOR:700000x FuzzClientData:350000x FuzzAuthData:1000000x FuzzRegistration:900000x FuzzAssertion:500000x; do
+            target="${spec%%:*}"
+            go test -run '^$' -fuzz "^${target}\$" -fuzztime "${spec##*:}" ./internal/webauthn
           done
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
