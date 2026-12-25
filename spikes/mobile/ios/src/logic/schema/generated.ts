@@ -6445,7 +6445,8 @@ export type Capability =
   | 'files.upload'
   | 'channels.create_owned'
   | 'channels.join_public'
-  | 'directory.read';
+  | 'directory.read'
+  | 'voice.join';
 
 export const capability = vocab<Capability>({
   'messages.read': true,
@@ -6460,6 +6461,7 @@ export const capability = vocab<Capability>({
   'channels.create_owned': true,
   'channels.join_public': true,
   'directory.read': true,
+  'voice.join': true,
 });
 
 // schema.ChannelPermission
@@ -6469,7 +6471,9 @@ export type ChannelPermission =
   | 'post_net'
   | 'whisper'
   | 'whisper_agent'
-  | 'attach';
+  | 'attach'
+  | 'voice_listen'
+  | 'voice_talk';
 
 export const channelPermission = vocab<ChannelPermission>({
   read: true,
@@ -6478,6 +6482,8 @@ export const channelPermission = vocab<ChannelPermission>({
   whisper: true,
   whisper_agent: true,
   attach: true,
+  voice_listen: true,
+  voice_talk: true,
 });
 
 // schema.ChannelGrant
@@ -6496,13 +6502,19 @@ export const channelGrant = object<ChannelGrant>({
 export type KnownSuspendedGrantReason =
   | 'sponsor_lacks_permission'
   | 'sponsor_not_member'
-  | 'sponsor_membership_by_operator_standing';
+  | 'sponsor_membership_by_operator_standing'
+  | 'sponsor_lacks_use_voice'
+  | 'sponsor_lacks_use_camera'
+  | 'sponsor_lacks_share_screen';
 export type SuspendedGrantReason = KnownSuspendedGrantReason | (string & {});
 
 export const suspendedGrantReason = tolerant<KnownSuspendedGrantReason>({
   sponsor_lacks_permission: true,
   sponsor_not_member: true,
   sponsor_membership_by_operator_standing: true,
+  sponsor_lacks_use_voice: true,
+  sponsor_lacks_use_camera: true,
+  sponsor_lacks_share_screen: true,
 });
 
 // schema.SuspendedGrantV1

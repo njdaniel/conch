@@ -35,10 +35,12 @@ var Vocabularies = map[string][]string{
 		CapabilitySessionsManage, CapabilityRunsManage, CapabilityAdminAct,
 		CapabilityFilesUpload,
 		CapabilityChannelsCreateOwned, CapabilityChannelsJoinPublic, CapabilityDirectoryRead,
+		CapabilityVoiceJoin,
 	),
 	"ChannelPermission": values(
 		ChannelPermissionRead, ChannelPermissionPost, ChannelPermissionPostNet,
 		ChannelPermissionWhisper, ChannelPermissionWhisperAgent, ChannelPermissionAttach,
+		ChannelPermissionVoiceListen, ChannelPermissionVoiceTalk,
 	),
 	"DiagnosticEventKind": values(
 		DiagnosticSocketOpen, DiagnosticSocketClose, DiagnosticReconnect,
@@ -280,6 +282,7 @@ var Vocabularies = map[string][]string{
 	"SuspendedGrantReason": values(
 		SuspendedGrantSponsorLacksPermission, SuspendedGrantSponsorNotMember,
 		SuspendedGrantSponsorMembershipByOperatorStanding,
+		SuspendedGrantSponsorLacksUseVoice, SuspendedGrantSponsorLacksUseCamera, SuspendedGrantSponsorLacksShareScreen,
 	),
 	// Agent scope re-approval (Permissions V2 B5g, issue #3151): where a
 	// held widening is, and why one was voided. Both closed and
