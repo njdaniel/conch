@@ -5,10 +5,15 @@
 // explicit ShareKey. Output: a slot (and the function that gives it back),
 // or a refusal, ErrBusy, when the key's queue is full or its wait runs out.
 // It owns the slots, the per-key FIFOs and the per-key activity; nothing of
-// it is package-level, so every pool is its own.
+// it is package-level, so every pool is its own. Rate (rate.go, issue #3286)
+// applies the same share to a host token bucket, for budgets counted per
+// window rather than held.
 //
 // The rule, §10.4: a key is active while it holds a slot, waits, or released
-// one within the activity window W. With A active keys, a key's share is
+// one or was refused one within the activity window W. Counting a refusal
+// keeps a key that only ever asks with TryAcquire (or meets a full queue)
+// in A between its retries, so a key holding every slot is held to its
+// share and the refused key gets the next one freed (#3286 review). With A active keys, a key's share is
 // s = ceil(T / A) and its queue bound max(1, ceil(Q / A)). While another key
 // waits a key may hold up to s; otherwise it may borrow up to
 // max(s, T − (A − 1)), so while two or more keys are active none holds every
@@ -144,6 +149,7 @@ type keyState struct {
 	holding  int
 	waiters  []*waiter // FIFO
 	released time.Time // the last release; zero if none
+	refused  time.Time // the last refused request; zero if none
 	// lastGrant orders the round robin: the key granted least recently
 	// goes first. Zero for a key never granted, which then goes first.
 	lastGrant uint64
@@ -239,7 +245,7 @@ func (p *Pool) enqueue(key ShareKey) (*waiter, error) {
 	k := p.keyLocked(key)
 	w, ok := p.arriveLocked(k, now, p.queueBoundLocked(k, now))
 	if !ok {
-		p.pruneLocked(k, now)
+		k.refused = now
 		return nil, ErrBusy
 	}
 	if !w.granted {
@@ -291,7 +297,7 @@ func (p *Pool) TryAcquire(key ShareKey) (release func(), ok bool) {
 		if ok {
 			p.removeLocked(w)
 		}
-		p.pruneLocked(k, now)
+		k.refused = now
 		return nil, false
 	}
 	return p.releaser(k), true
@@ -383,7 +389,8 @@ func (p *Pool) removeLocked(w *waiter) {
 // activeLocked reports whether k counts toward A at now (§10.4.1).
 func (p *Pool) activeLocked(k *keyState, now time.Time) bool {
 	return k.holding > 0 || len(k.waiters) > 0 ||
-		(!k.released.IsZero() && now.Sub(k.released) < p.window)
+		(!k.released.IsZero() && now.Sub(k.released) < p.window) ||
+		(!k.refused.IsZero() && now.Sub(k.refused) < p.window)
 }
 
 // activeCountLocked is A, with asking counted whether or not it is active.
