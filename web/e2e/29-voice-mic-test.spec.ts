@@ -90,8 +90,13 @@ test.describe('the private microphone test', () => {
         await openChannel(page, vw.channel);
         await showView(page, 'Voice');
         const voice = voiceRegion(page);
+        // The test is in Voice options, offered while not in voice (#3366),
+        // not in the strip.
+        await expect(voice.getByRole('button', { name: 'Test microphone' })).toHaveCount(0);
+        await voice.getByRole('button', { name: 'Voice options' }).click();
         const start = voice.getByRole('button', { name: 'Test microphone' });
         await expect(start).toBeVisible();
+        await expect(voice.getByText('Private: nothing is sent or recorded, and you are not in voice.')).toBeVisible();
 
         // The meter moves on the fake microphone's tone; Stop releases it.
         await start.click();
@@ -120,11 +125,14 @@ test.describe('the private microphone test', () => {
         await expect(start).toBeVisible();
         expect(await peers(page)).toBe(0);
 
-        // Joining voice with the test running takes the test away first.
+        // Closing Voice options with the test running takes the test away
+        // first, and joining voice follows.
         await start.click();
         await expect.poll(async () => (await states(page)).at(-1)).toBe('live');
-        await voice.getByRole('button', { name: 'Join voice' }).click();
+        await voice.getByRole('button', { name: 'Close', exact: true }).click();
         await expect(voice.getByRole('button', { name: /test microphone|stop test/i })).toHaveCount(0);
+        await expect.poll(async () => (await states(page)).at(-1)).toBe('ended');
+        await voice.getByRole('button', { name: 'Join voice' }).click();
         await expect(voice).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
         const after = await states(page);
         expect(after[after.length - 2]).toBe('ended');

@@ -4281,6 +4281,20 @@ dd > .identity-agent {
   }
 }
 
+/* Not in voice, on a wide layout, the dock is one row of about 52 px (issue
+   #3366): the state, Join voice, Watch only and Voice options, on a tighter
+   pad than the in-voice dock, which grows with its roster and notes. */
+@media (min-width: 700px) {
+  .dock:has(> .voice.phase-idle:not(.strip)) {
+    padding-block: var(--s1);
+    padding-bottom: calc(var(--s1) + env(safe-area-inset-bottom));
+  }
+
+  .voice.phase-idle .voice-row {
+    align-items: center;
+  }
+}
+
 .voice-watch {
   display: flex;
   flex-wrap: wrap;

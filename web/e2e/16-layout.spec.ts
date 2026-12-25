@@ -1240,6 +1240,55 @@ for (const [size, options] of [phoneSizes[2], ['1440×900', { viewport: { width:
   });
 }
 
+// Issue #3366 (CMP-2): while not in voice the strip is one row of at most 56 px
+// holding the state, Join voice and Watch only. The Watch only explanation is
+// that button's description, and the microphone test, its device and its
+// privacy note are in Voice options, which opens while not in voice.
+for (const [size, options, desktopStrip] of [
+  ['1440×900', { viewport: { width: 1440, height: 900 } }, false],
+  ['1215×900 desktop layout', { viewport: { width: 1215, height: 900 } }, true],
+] as const) {
+  test(`P3366 the not-in-voice strip is one row of at most 56 px at ${size}`, async ({ meet, secrets, world }) => {
+    const channel = `p3366-${desktopStrip ? 'desktop' : 'browser'}-${Date.now().toString(36)}`;
+    await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+    const me = await member(world, channel, `${channel}-me`);
+    secrets.push(me.token);
+    const { page } = await meet(options);
+    await servePresence(page, world, me.token, channel, []);
+    await signIn(page, world, me.token, me.name);
+    await openChannel(page, channel);
+    if (desktopStrip) await drawDesktopStrip(page);
+    const voice = page.getByRole('region', { name: 'Voice', exact: true });
+    const join = voice.getByRole('button', { name: /^Join voice/ });
+    const watch = voice.getByRole('button', { name: /^Watch only/ });
+    await expect(join).toBeEnabled();
+    await expect(voice.locator('.voice-state')).toHaveText('Not in voice');
+
+    const dock = page.locator('.dock');
+    const height = (await boxOf(dock, 'the voice dock')).height;
+    expect(height, `the idle strip is ${String(Math.round(height))} px tall`).toBeLessThanOrEqual(56);
+    // One row: Join voice, Watch only and the state share a line.
+    const [stateBox, joinBox, watchBox] = [await boxOf(voice.locator('.voice-state'), 'the state'), await boxOf(join, 'Join voice'), await boxOf(watch, 'Watch only')];
+    expect(Math.abs((stateBox.y + stateBox.height / 2) - (joinBox.y + joinBox.height / 2)), 'the state and Join voice are level').toBeLessThanOrEqual(8);
+    expect(Math.abs(joinBox.y - watchBox.y), 'Join voice and Watch only are level').toBeLessThanOrEqual(2);
+    // The explanation is the button's description, not a line of the strip.
+    await expect(watch).toHaveAccessibleDescription('Watch only: hear the room and see shares with your microphone off.');
+    await expect(voice.getByText('Private: nothing is sent or recorded', { exact: false })).toHaveCount(0);
+    await expect(voice.getByRole('button', { name: 'Test microphone' })).toHaveCount(0);
+
+    // The test is in Voice options, whole and on screen, with its note.
+    await voice.getByRole('button', { name: 'Voice options' }).click();
+    const test3366 = page.locator('#voice-options');
+    await expect(test3366.getByRole('button', { name: 'Test microphone' })).toBeInViewport({ ratio: 1 });
+    await expect(test3366.getByRole('combobox', { name: 'Microphone' })).toBeInViewport({ ratio: 1 });
+    await expect(test3366.getByText('Private: nothing is sent or recorded, and you are not in voice.')).toBeInViewport({ ratio: 1 });
+    expect((await boxOf(dock, 'the voice dock')).height, 'opening Voice options moves nothing under it').toBe(height);
+    await test3366.getByRole('button', { name: 'Close' }).click();
+    await expect(page.locator('#voice-options')).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Test microphone' })).toHaveCount(0);
+  });
+}
+
 // Issue #3185: the joined voice controls are one compact bar on desktop, with
 // Talk key, diagnostics and About talking in Voice options. A phone groups the
 // same controls without clipping or reducing their touch targets.
@@ -2638,7 +2687,8 @@ test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', 
   const dock = page.locator('.dock');
   await expect(log.getByRole('button', { name: 'Enlarge sample-5.png' })).toBeVisible();
 
-  for (const height of [900, 560]) {
+  // 500, not 560: the not-in-voice strip is one row now (issue #3366), so 560 px no longer overflows the page.
+  for (const height of [900, 500]) {
     await page.setViewportSize({ width: 1215, height });
     await log.evaluate((element) => {
       window.scrollTo(0, 0);
@@ -2650,7 +2700,7 @@ test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', 
     await log.evaluate((element) => { element.scrollTop = element.scrollHeight; });
     const maximum = await log.evaluate((element) => element.scrollHeight - element.clientHeight);
     expect(maximum).toBeGreaterThan(0);
-    if (height === 560) {
+    if (height === 500) {
       expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeGreaterThan(height);
     }
     const before = await boxOf(composer, 'the composer before scrolling');
@@ -2674,7 +2724,7 @@ test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', 
     expect(after.y).toBeCloseTo(before.y, 0);
     expect(after.y + after.height).toBeCloseTo((await boxOf(dock, 'the voice dock')).y, 0);
 
-    if (height === 560) {
+    if (height === 500) {
       const header = await boxOf(page.locator('.topbar'), 'the top bar');
       await page.mouse.move(header.x + 20, header.y + header.height / 2);
       await page.mouse.wheel(0, 2000);
