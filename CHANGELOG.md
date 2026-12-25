@@ -8,9 +8,11 @@ release that Nick publishes.
 
 ## [Unreleased]
 
-## [0.1.0-alpha.33.1] - 2026-12-25
+## [0.1.0-alpha.33.2] - 2026-12-25
 
-A hotfix on top of alpha.33: channel names typed with a space at the end (as phone keyboards add) were refused. Upgrade the server and the desktop app together: a release desktop build signs in only to the server version it was built with, so an alpha.33 desktop app refuses an alpha.33.1 server until it is upgraded to the alpha.33.1 build. The browser app comes with the server.
+A hotfix on top of alpha.33: channel names typed with a space at the end (as phone keyboards add) were refused. Upgrade the server and the desktop app together: a release desktop build signs in only to the server version it was built with, so an alpha.33 desktop app refuses an alpha.33.2 server until it is upgraded to the alpha.33.2 build. The browser app comes with the server.
+
+There is no alpha.33.1 release: that tag was made, but its Android build refused a hotfix version number and nothing was published. alpha.33.2 is the same fix, with the Android version code widened so a hotfix has one (#3378).
 
 ### Fixed
 - **Channel names with a space at the start or end are accepted again** (#3361). A name typed with a trailing space (phone keyboards add one after a word) was refused with "it needs a letter you can see". The server now removes spaces at either end of a channel name when the channel is made or renamed, and the web forms for a new channel, a channel rename, a name change and sign-up do the same before sending. Spaces inside the name are kept.
