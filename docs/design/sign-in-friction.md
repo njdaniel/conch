@@ -1,8 +1,8 @@
 # Less sign-in friction for one person across their own servers
 
-- **Status:** Accepted design, **revision 3, 2026-12-24.** Nick adopted the operator sign-in model of §0 on 2026-12-24 ("Adopt it (Recommended)", the decision comment on this PR, repeated on #2893 and #2894), and this revision rewrites the design to it and to that day's security review. Where it says **Accepted** below, Nick decided; where it says **Recommended**, the choice is an open question in the ADR draft. Nothing here takes effect in the code until the ADR-012 amendment merges.
+- **Status:** Accepted design, **revision 3, 2026-12-24.** Nick adopted the operator sign-in model of §0 on 2026-12-24 ("Adopt it (Recommended)", the decision comment on this PR, repeated on #2893 and #2894), and this revision rewrites the design to it and to that day's security review. Where it says **Accepted** below, Nick decided. Nick approved the amendment and decided its questions Q1–Q8 on 2026-12-24: Q1–Q7 as recommended, and Q8 as "swap silently" (§5.7). Nothing here takes effect in the code until that amendment is in ADR-012 (#3324).
 - **History:** revision 1 (2026-12-15) and Nick's answers to its Q1–Q12 (2026-12-16) were built in part (#3100: the sliding proof and the kept sign-in's member-link and audit-export proofs). On 2026-12-18 "Operators sign in like members" (#3121, built in #3137) removed every proof before administration on servers that are not `required`. Revision 3 brings the proofs back for a named list of sensitive actions, on every server, and keeps operators signed in.
-- **ADR text:** the draft `docs/adr/drafts/ADR-012-amendment-operator-step-up.md`, on branch `design/adr012-operator-stepup`, in its own PR, which Nick merges. Its open questions Q1–Q8 are listed in §10.
+- **ADR text:** [ADR-012](../adr/ADR-012-optional-operator-totp.md)'s amendment "Step-up for sensitive actions on every server, and operator sign-ins that last while used" (#3324, which Nick merges; its draft was #3305). Its questions Q1–Q8, and Nick's answers, are listed in §10.
 - **Supersedes:** the kept-browser design of PR #2893 (`docs/design/browser-kept-sign-in.md`, never merged) and its ADR draft on PR #2894. §5 carries over the parts of #2893's mechanism that the adopted model keeps and says what is dropped (§5.8). Both PRs can be closed as superseded once this one merges.
 - **Builds on:** [ADR-009](../adr/ADR-009-guests-and-open-joining.md) item 6, [ADR-010](../adr/ADR-010-delegated-administration.md), [ADR-012](../adr/ADR-012-optional-operator-totp.md) and its amendments, [ADR-018](../adr/ADR-018-account-recovery.md), [ADR-025](../adr/ADR-025-passkeys.md) and the [passkeys design](passkeys.md), the [permissions v2 design](permissions-v2/03-design.md), and the [desktop design](linux-desktop.md) §4.
 
@@ -86,7 +86,7 @@ For **human sessions** (`RequestCredential.Session`: a credential made by signin
 | 5 | Passkey register and remove | ADR-025's routes (PK slices), under the same check |
 | 6 | Admin-door writes: `POST /v1/admin/actions` and `POST /v1/admin/actions/{approval_id}/run` from a human session | the door dispatches through the guarded mux, so the dispatched route's rule applies; **pinned by a test** over every catalog action whose REST route is in the class |
 
-**Brakes are exempt:** revoking a hook, closing a link (member link or device link), pausing invites, ending one's own sign-ins (one, the current one, or one's own sign-out everywhere).
+**Brakes are exempt:** revoking a hook (`DELETE /v1/hooks/{id}`), closing a link (`DELETE /v1/invites/{id}`, `DELETE /v1/sign-in-links/mine/{id}`), pausing invites, and ending one's own sign-ins (`DELETE /v1/credentials/mine/{id}`, `DELETE /v1/credentials/current`, one's own sign-out everywhere). These are the routes of the ADR's item 1.
 
 **Requests that carry their own proof.** Row 4's password change and two-factor enrol and remove already carry the password (and the factor where enrolled) in the request (#3121 item 3). Such a request is its own proof: it needs no standing one and writes one, as `POST /v1/reauth` would, so the person types once. Recovery codes, recovery email and device links take a standing proof, as today.
 
@@ -142,7 +142,7 @@ Set-Cookie: __Host-conch-keep-<instance>=conch_keep_<family>.<secret>; Path=/; S
 
 ### 5.2 The exchange
 
-**Exactly three routes touch the cookie:** the success branch of the sign-in step that completes the factors (`POST /v1/login` for an operator who is not enrolled; `POST /v1/login/totp` or ADR-025's passkey step for one who is) sets it; `POST /v1/sign-ins/resume` reads, rotates and clears it. Every other route reads only `Authorization`; a route-table test sends the cookie alone to each and expects 401.
+**Exactly three routes touch the cookie:** the success branch of the sign-in step that completes the factors (`POST /v1/login` for an operator who is not enrolled; `POST /v1/login/totp` or ADR-025's passkey step for one who is) sets it; `POST /v1/sign-ins/resume` reads, rotates and clears it. In its swap branch (the upgrade, §5.7), resume also sets it, once, in exchange for a stored bearer. No other route sets it. Every other route reads only `Authorization`; a route-table test sends the cookie alone to each and expects 401.
 
 `POST /v1/sign-ins/resume`:
 
@@ -197,7 +197,8 @@ Cookies ignore ports. Keeping is refused, at mint and every resume, when `Host` 
 - Every existing revocation path ends the row, its family and its access tokens in one transaction: revoke from Your sign-ins, sign out everywhere, an owner's revoke, disable, a password change or reset, a recovery code, `conchd operator recover`, a switch to `required`, a replay. Sign-out in this browser (`DELETE /v1/credentials/current` with an access token) revokes the parent; the page then sends one resume, which answers 401 and clears the cookie.
 - **Old clients** never send the cookie. **An old server** ignores the browser declaration and answers a member-class credential; the new page keeps it as it does today.
 - **The desktop app** runs the same bundle on the desktop platform and never asks for a cookie. **The installed PWA** shares Chrome's cookie jar. The service worker holds no credential.
-- **The upgrade** (Q8): the page drops and revokes its stored operator bearer after its first cookie sign-in; one release later the server stops renewing browser-declared operator sign-ins that are not of the cookie class.
+- **The upgrade** (Q8, decided by Nick 2026-12-24: swap silently): no operator signs in again because of the upgrade. When the class ships, the web client trades an operator's stored `localStorage` bearer for a cookie sign-in in the background, with no prompt. The trade is a branch of `POST /v1/sign-ins/resume`: with no cookie present, resume accepts the page's stored bearer in `Authorization` when it is a live, browser-declared operator sign-in that is not of the cookie class, on a server that is not `required`, under the CSRF checks of §5.4 and the Host rule of §5.5. In one transaction it sets the cookie, revokes the bearer and returns an access token, as any resume does. The page then deletes the bearer from `localStorage`. The swap is audited; it carries no proof (§4.2) and writes no new-sign-in notice (§4.4), because it is not a new sign-in. A revoked bearer cannot swap again. When a swap is refused or fails, the page keeps its stored bearer, goes on using it and tries again on a later load.
+- **The old bearers.** A client that has swapped holds no bearer. From the release that ships the class, a browser-declared operator sign-in that is not of the cookie class lapses after **30 days unused**, like a cookie sign-in (§4.3), instead of at the invite lifetime. It is never cut off while in use, so an operator whose swap keeps failing is never signed out by it; one in a browser that never loads the new client lapses after 30 days unused. Nothing is revoked at the upgrade itself: each stored bearer is revoked only by its own swap, by the lapse or by the ordinary revocation paths.
 - **Members** stay in `localStorage` until the follow-up (Q7).
 
 ### 5.8 What #2893 proposed that is dropped
@@ -280,19 +281,19 @@ One issue, one branch, one PR each (CLAUDE.md rule 5). **AP** = approval-path (e
 
 | Slice | Issue | Area | Blocked by | Flags |
 | --- | --- | --- | --- | --- |
-| S0 | ADR-012 amendment draft merged | docs | Nick | — |
-| S1 | **Step-up on every server:** remove the `operatorsAsMembers` return from `recentAuthGate`; `reauthNonOwners` exempts owners only on short-lived sessions; `POST /v2/invites` becomes `reauthOperators` (drop `reauthOperatorsUnlessLimited` and `proofDeferringRoutes`); `TestRecentAuthClass` under `optional` and `required`, with short- and long-lived rows; brakes admitted | server | S0 | SEC |
-| S2 | **Approval decisions need a proof from every human session:** `requireRecentAuthTx` in `checkDeciderAuthorityTx`, slid in the deciding transaction; audit of start time, factor and passkey | server, store | S0, Q1 | **AP**, SEC |
+| S0 | Amendment appended to ADR-012 (#3324), Q1–Q8 decided (Nick, 12-24) | docs | Nick | — |
+| S1 | **Step-up on every server:** remove the `operatorsAsMembers` return from `recentAuthGate`; `reauthNonOwners` exempts owners only on short-lived sessions; `POST /v2/invites` becomes `reauthOperators` (drop `reauthOperatorsUnlessLimited` and `proofDeferringRoutes`); `TestRecentAuthClass` under `optional` and `required`, with short- and long-lived rows; brakes admitted; **a sign-in comes with a 10-minute proof** when it proved the proof's factors at that moment (password and factor, or a UV passkey), never on a resume, renewal, restore or desktop resume (ADR item 3, Q2) | server, store | S0 | SEC |
+| S2 | **Approval decisions need a proof from every human session:** `requireRecentAuthTx` in `checkDeciderAuthorityTx`, slid in the deciding transaction; audit of start time, factor and passkey | server, store | S0 | **AP**, SEC |
 | S3 | **The account's own security on every server:** proofs for recovery codes, recovery email and device links without the `operatorsAsMembersTx` short-circuits; password change and two-factor enrol and remove accept their in-request factors as the proof and write one | server, store | S0 | SEC |
 | S4 | **Admin-door pin:** a test that every catalog action whose REST route is in the class is refused to a human session without a proof through `POST /v1/admin/actions` and `/run`, and admitted with one | server (tests) | S1 | SEC, **AP** (exercises the door's resolve and run) |
 | S5 | **Web, desktop, Android and CLI prompt again:** `Reauth.tsx` and its desktop, Android and `conch reauth` counterparts on every server; the "admin unlocked" chip | web, desktop, android, cli | S1–S3 | — |
-| S6 | **The new-sign-in notice on every operator sign-in path,** with the new notice kind | schema, server, web | S0 | SEC |
-| S7 | **Lapse windows:** 30 days for browser-declared and 90 days for app and CLI operator sign-ins, renewing, no hard limit | server, store | S0, Q6 | SEC |
-| S8a | **Cookie class, server:** the cookie, the three routes, resume, access tokens, rotation and replay, CSRF checks, the Host rule, `Max-Age` on each rotation, the route-table test | schema, server, store | S0, S7 | **AP** (mints deciding sign-ins), SEC |
+| S6 | **The new-sign-in notice on every operator sign-in path,** with the new notice kind; **dismissing it from a long-lived sign-in needs a proof** (ADR item 5), with a test that a dismissal without one is refused and one within a proof is admitted | schema, server, web | S0 | SEC |
+| S7 | **Lapse windows:** 30 days for browser-declared and 90 days for app and CLI operator sign-ins, renewing, no hard limit; **`docs/deploy.md`:** the one-host-name rule (§5.5), the lapse windows, and `required` as the way back | server, store, docs | S0 | SEC |
+| S8a | **Cookie class, server:** the cookie, the three routes, resume, access tokens, rotation and replay (the replay's account notice uses S6's kind), CSRF checks, the Host rule, `Max-Age` on each rotation, the route-table test; resume's swap branch (§5.7), admitted once for a live non-cookie browser operator bearer with no cookie present, revoking it in the same transaction with no proof and no notice, refused for any other credential and on `required` | schema, server, store | S0, S6, S7 | **AP** (the mint and the swap make deciding sign-ins), SEC |
 | S8b | **Cookie class, connections:** `CredentialRef` liveness at every site, hard close at token expiry, `POST /v1/voice/rebind`, DM-call endpoints | server | S8a | SEC |
-| S8c | **Cookie class, web client:** the platform, memory place, tab sharing, locks, re-ticketing, rebind; drop and revoke the `localStorage` operator bearer after the first cookie sign-in (retires #3170's interim); Playwright tests | web | S8a, S8b | SEC |
-| S8d | **Stop renewing browser-declared operator sign-ins that are not cookie-class,** one release after S8c | server | S8c, Q8 | SEC |
-| S9 | **Mandatory owner notice** on reset and first-password links | server | S0, Q5 | SEC |
+| S8c | **Cookie class, web client:** the platform, memory place, tab sharing, locks, re-ticketing, rebind; on first load, **swap the `localStorage` operator bearer for a cookie sign-in silently**, with no prompt, and delete it (§5.7; retires #3170's interim); Playwright tests, one of which upgrades a page holding a stored operator bearer and asserts it is signed in with no prompt | web | S8a, S8b | SEC |
+| S8d | **Old bearers lapse after 30 days unused:** from the release that ships the cookie class, a browser-declared operator sign-in that is not of the cookie class lapses after 30 days unused instead of at the invite lifetime, and is never cut off while in use; a test pins the lapse moving on use and ending at 30 days unused | server, store | S7 | SEC |
+| S9 | **Mandatory owner notice** on reset and first-password links | server | S0 | SEC |
 | S10a | **Server tests:** a reset link sets a first password on a passwordless member; isolation rows for guest, agent, operator, disabled | server (tests) | — | — |
 | S10b | **Desktop: two accounts on one server** (§6.3), with the `linux-desktop.md` §4 change | desktop | — | — |
 | S10c | **Desktop: provision my account on my servers** (C3), with §6.4's rules | desktop | S1, S9, S10a, S10b | SEC |
@@ -312,16 +313,18 @@ Order: S1, S2 and S3 first (they close the review's main finding on Nick's serve
 - **2026-12-23:** no being kicked off; extra security only for certain admin actions (#2893). Stands.
 - **2026-12-24:** the model of §0 adopted; the #3170 interim shipped.
 
-### 10.2 Open, in the ADR draft (recommendations followed above)
+### 10.2 The ADR draft's questions, decided by Nick (2026-12-24)
 
-- **Q1.** Who needs a proof to decide: every human session (recommended), or operators and gated approvals only.
-- **Q2.** A sign-in comes with a 10-minute proof when it proved the proof's factors (recommended yes).
-- **Q3.** `required` keeps its classes; the step-up list and notice apply there too; the cookie class and lapse windows do not (recommended).
-- **Q4.** A browser proof is bound to the parent credential, not the access token (recommended).
-- **Q5.** The mandatory owner notice goes to every owner other than the issuer, for every reset or first-password link (recommended).
-- **Q6.** No hard limit on operator sign-ins (recommended); alternative one year.
-- **Q7.** Members move to the cookie class in a follow-up under the same ADR item (recommended).
-- **Q8.** The `localStorage` operator bearers: replaced at the first cookie sign-in, no longer renewed one release later (recommended).
+Q1–Q7 as recommended; Q8 changed from the recommendation ("asks for one sign-in") to a silent swap.
+
+- **Q1.** Every human session needs a proof to decide an approval (S2).
+- **Q2.** A sign-in comes with a 10-minute proof when it proved the proof's factors at that moment (S1).
+- **Q3.** `required` keeps its classes; the step-up list and notice apply there too; the cookie class and lapse windows do not.
+- **Q4.** A browser proof is bound to the parent credential, not the access token.
+- **Q5.** The mandatory owner notice goes to every owner other than the issuer, for every reset or first-password link (S9).
+- **Q6.** No hard limit on operator sign-ins (S7).
+- **Q7.** Members move to the cookie class in a follow-up under the same ADR item.
+- **Q8.** Swap silently: when the cookie class ships, the web client trades an operator's stored `localStorage` bearer for a cookie sign-in through resume's swap branch, with no prompt, and no operator signs in again because of the upgrade. Old bearers lapse after 30 days unused and are never cut off while in use (§5.7, S8a, S8c, S8d).
 
 ## 11. Out of scope, and follow-ups
 
