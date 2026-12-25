@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"time"
 
@@ -63,6 +64,12 @@ func dmPersonRESTRows() []row {
 			probe: func(_ *world, s subject) probe {
 				return put("/v1/dms/"+id(s.id)+"/state", schema.SetDMStateRequestV1{State: schema.DMStateHidden})
 			}},
+		// Search (#2024) refuses as history does, and B's own conversation
+		// never matches A's text.
+		{route: "GET /v1/dms/{conversation}/search", what: "searches A's conversation for A's message text", pick: aConversation, want: dmNotFound, withoutPassword: personNotOwn,
+			probe: func(w *world, s subject) probe { return get(dmSearchPath(s.id, w.aName("word-dm"))) }},
+		{route: "GET /v1/dms/{conversation}/search", what: "searches her own conversation for A's message text", own: true, withoutPassword: personNotOwn, inspect: checkDMSearchEmpty,
+			probe: func(w *world, _ subject) probe { return get(dmSearchPath(w.b.dmID, w.aName("word-dm"))) }},
 	}
 
 	for _, r := range dmMessageRoutes {
@@ -180,6 +187,27 @@ var dmMessageRoutes = []struct {
 
 func dmMessagesPath(conversation int64) string {
 	return "/v1/dms/" + id(conversation) + "/messages"
+}
+
+func dmSearchPath(conversation int64, q string) string {
+	return "/v1/dms/" + id(conversation) + "/search?q=" + url.QueryEscape(q)
+}
+
+// checkDMSearchEmpty: B's own conversation holds none of A's text.
+func checkDMSearchEmpty(_ *world, _ api, body []byte) error {
+	var page schema.SearchDMMessagesResponseV1
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&page); err != nil {
+		return fmt.Errorf("the search is not a DM search page: %w", err)
+	}
+	if err := page.Validate(); err != nil {
+		return err
+	}
+	if len(page.Messages) != 0 || page.NextBefore != 0 {
+		return fmt.Errorf("searching B's conversation for A's text returned %+v", page)
+	}
+	return nil
 }
 
 func aDMMessage(w *world) subject {
