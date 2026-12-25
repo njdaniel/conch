@@ -158,14 +158,14 @@ function AccountNotice({ notice, dismiss }: { readonly notice: AccountNoticeV1; 
       {summary === null ? null : (
         <div className="account-notice-summary">
           <p>{summary}</p>
-          <button type="button" aria-expanded={expanded} aria-controls={detailsId} onClick={() => { setExpanded((open) => !open); }}>
+          <button type="button" className="quiet" aria-expanded={expanded} aria-controls={detailsId} onClick={() => { setExpanded((open) => !open); }}>
             Details
           </button>
         </div>
       )}
       <div id={detailsId} className="account-notice-body">
         <p>{noticeText(notice)}</p>
-        <button type="button" onClick={() => { dismiss(notice.id); }}>Dismiss</button>
+        <button type="button" className="quiet" onClick={() => { dismiss(notice.id); }}>Dismiss</button>
       </div>
     </div>
   );

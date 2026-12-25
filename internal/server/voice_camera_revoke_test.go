@@ -182,7 +182,7 @@ var cameraRevocations = []struct {
 		f.srv.endWithheldCameras(context.Background())
 	}, false, nil},
 	{"permissions PUT/use_voice", true, func(t *testing.T, f *presenceFixture) {
-		f.setCells(t, []schema.Permission{schema.PermUseCamera, schema.PermShareScreen, schema.PermUseVoice}, bothRoles...)
+		f.setCells(t, []schema.Permission{schema.PermUseCamera, schema.PermShareScreen, schema.PermCreateTemporaryRooms, schema.PermUseVoice}, bothRoles...)
 		f.srv.voiceWithheld(context.Background())
 		f.srv.endWithheldCameras(context.Background())
 	}, false, nil},
@@ -413,7 +413,7 @@ func TestVoiceCameraHooksEndBeforeAnswer(t *testing.T) {
 			func(t *testing.T, f *presenceFixture) string { return f.cameraOffBody(t, schema.PermUseCamera) }, http.StatusOK, "access_lost"},
 		{"PUT use_voice off", nil, http.MethodPut, func(*presenceFixture) string { return "/v1/permissions" },
 			func(t *testing.T, f *presenceFixture) string {
-				return f.cameraOffBody(t, schema.PermUseCamera, schema.PermShareScreen, schema.PermUseVoice)
+				return f.cameraOffBody(t, schema.PermUseCamera, schema.PermShareScreen, schema.PermCreateTemporaryRooms, schema.PermUseVoice)
 			}, http.StatusOK, "access_lost"},
 		{"the voice switch", nil, http.MethodPut, func(f *presenceFixture) string {
 			return fmt.Sprintf("/v1/principals/%d/voice-permission", f.ids["ann"])

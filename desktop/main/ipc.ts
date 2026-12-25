@@ -639,9 +639,14 @@ function parseDevices(args: readonly unknown[]): readonly unknown[] | null {
 const isInviteHandle = (value: unknown): value is string => typeof value === 'string' && /^invite-[0-9a-f]{32}$/u.test(value);
 
 // The person's confirmation that a switch may end an operator's window-only
-// sign-in (issue #2724): exactly { endOperatorSignIn: true }, a fresh copy.
+// sign-in (issue #2724) and/or leave the live call (issue #2726): one or both
+// of endOperatorSignIn and leaveCall, each exactly true, a fresh copy.
 function parseSwitchOptions(options: unknown): ProfileSwitchOptions | null {
-  return isRecord(options) && hasExactKeys(options, ['endOperatorSignIn']) && options['endOperatorSignIn'] === true ? { endOperatorSignIn: true } : null;
+  if (!isRecord(options)) return null;
+  const keys = Object.keys(options);
+  if (keys.length === 0 || !keys.every((key) => key === 'endOperatorSignIn' || key === 'leaveCall')) return null;
+  if (keys.some((key) => options[key] !== true)) return null;
+  return { ...(options['endOperatorSignIn'] === true ? { endOperatorSignIn: true as const } : {}), ...(options['leaveCall'] === true ? { leaveCall: true as const } : {}) };
 }
 
 // A handle and exactly one target: { profile: <profile id> } or { add: true },

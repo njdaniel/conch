@@ -9,7 +9,8 @@ import { useEffect, useState } from 'react';
 
 import { usePageModal } from '../../../pageModal';
 import { bridge, inviteBridge } from '../access';
-import type { InviteCheck, ProfilesView } from '../bridge';
+import type { InviteCheck, ProfileSwitchRefusal, ProfilesView } from '../bridge';
+import { CallLeave } from './CallLeave';
 import { DevelopmentNote, Incompatible } from './Compat';
 import { DesktopSettings } from './DesktopSettings';
 import { Inbox } from './Inbox';
@@ -36,6 +37,14 @@ export function ProfileBar({ initial }: { readonly initial: ProfilesView }) {
   // shown (issue #2724).
   const [leaving, setLeaving] = useState<string | null>(null);
   const [leavingBusy, setLeavingBusy] = useState(false);
+  // The switch main refused because a call is live (issue #2726): the server
+  // asked for, where the call is, and whether the same switch also ends an
+  // operator's window-only sign-in.
+  const [callLeaving, setCallLeaving] = useState<{ readonly target: string; readonly where: string; readonly sharing: boolean; readonly operator: boolean } | null>(null);
+  function refused(target: string, refusal: ProfileSwitchRefusal): void {
+    if (refusal === 'operator-window-only') setLeaving(target);
+    else setCallLeaving({ target, where: refusal.where, sharing: refusal.sharing === true, operator: refusal.endsOperatorSignIn === true });
+  }
 
   // Asked for once at mount (a cold start's link waited for this page) and
   // whenever main says one arrived.
@@ -114,7 +123,7 @@ export function ProfileBar({ initial }: { readonly initial: ProfilesView }) {
         onManage={() => {
           setOpen(!open);
         }}
-        onRefused={setLeaving}
+        onRefused={refused}
         inboxOpen={inboxOpen}
         onInbox={() => {
           setInboxOpen(!inboxOpen);
@@ -147,9 +156,34 @@ export function ProfileBar({ initial }: { readonly initial: ProfilesView }) {
           onClose={() => {
             setInboxOpen(false);
           }}
-          onRefused={setLeaving}
+          onRefused={refused}
         />
       ) : null}
+      {callLeaving === null ? null : (
+        <CallLeave
+          target={view.profiles.find((p) => p.id === callLeaving.target)?.label ?? 'that server'}
+          where={callLeaving.where}
+          sharing={callLeaving.sharing}
+          {...(callLeaving.operator ? { operatorServer: current?.host ?? 'this server' } : {})}
+          busy={leavingBusy}
+          onConfirm={() => {
+            const b = bridge();
+            if (b === undefined || leavingBusy) return;
+            setLeavingBusy(true);
+            // The confirmation goes with this click (main checks the act).
+            void b
+              .profileSwitch(callLeaving.target, { leaveCall: true, ...(callLeaving.operator ? { endOperatorSignIn: true as const } : {}) })
+              .catch(() => undefined)
+              .finally(() => {
+                setLeavingBusy(false);
+                setCallLeaving(null);
+              });
+          }}
+          onStay={() => {
+            setCallLeaving(null);
+          }}
+        />
+      )}
       {leaving === null ? null : (
         <OperatorLeave
           server={current?.host ?? 'this server'}
