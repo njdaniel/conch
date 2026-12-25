@@ -41,6 +41,11 @@ import (
 //     vacuously: nothing reads it until C4 (#1241) adds
 //     POST /v1/channels/{channel}/voice/camera, whose route asks it. Until
 //     then an owner may turn the cell on, and it grants nothing.
+//   - Row 13 (create_temporary_rooms) joined with Permissions V2 B3a
+//     (#3230), enforced vacuously in the same way: nothing reads it until
+//     POST /v1/channels/{channel}/temporary-rooms (D-B3-3) exists, whose
+//     route asks it. Until then the cell can be turned on and grants
+//     nothing.
 //
 // TestEnforcedPermissionsAreHonest fails when a permission is listed here
 // while one of its gates still reads only the role or the brake.
@@ -57,6 +62,7 @@ var enforcedPermissions = []schema.Permission{
 	schema.PermChangeServerSettings,
 	schema.PermReadAuditLog,
 	schema.PermUseCamera,
+	schema.PermCreateTemporaryRooms,
 }
 
 // handleGetPermissions serves GET /v1/permissions: the document, for any
@@ -427,11 +433,15 @@ func (s *Server) unenforcedChange(w http.ResponseWriter, r *http.Request, req sc
 	}
 	if profile != "" {
 		// A profile (or a preset, which chooses one) as the member cells it
-		// writes (store.MemberProfileValues).
+		// writes (store.MemberProfileValues). A preset leaves a cell chosen
+		// by name only (create_temporary_rooms, D-B3-7) as it stands.
 		values, _ := store.MemberProfileValues(profile)
 		changes = nil
 		for _, perm := range schema.Permissions {
 			if fixed, _ := perm.Fixed(schema.PermissionRoleMember); fixed {
+				continue
+			}
+			if req.Preset != "" && perm.ChosenByNameOnly() {
 				continue
 			}
 			changes = append(changes, schema.PermissionChangeV1{Permission: perm, Role: schema.PermissionRoleMember, Granted: slices.Contains(values.Member, perm)})

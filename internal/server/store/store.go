@@ -1644,6 +1644,12 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// made its proof. Nothing is backfilled. The statements are in
 	// passkeys.go.
 	{name: "passkeys", stmts: passkeysMigrationStatements},
+	// 92: temporary_rooms_voice (issue #3230): where a role's use_voice is
+	// stored off, its new create_temporary_rooms (which requires voice and
+	// defaults on for operators) is stored off too, so an upgraded server's
+	// permissions stay a valid document. What anyone holds is unchanged.
+	// The step is in temporary_rooms_default.go.
+	{name: "temporary_rooms_voice", step: pinTemporaryRoomsWithVoice},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of
