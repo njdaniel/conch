@@ -27,7 +27,7 @@ export async function openDesktopSignIn(page: Page, world: Pick<World, 'appUrl'>
 export async function signInDesktop(page: Page, world: Pick<World, 'appUrl'>, member: Member, addSecret: (secret: string) => void): Promise<Member> {
   await openDesktopSignIn(page, world);
   await signInWithPassword(page, member.name);
-  await expect(statusLine(page).locator('.status-who'), 'password sign-in reached the lobby').toHaveText(member.name);
+  await expect(statusLine(page).locator('.status-who, .user-who'), 'password sign-in reached the lobby').toHaveText(member.name);
   await expect(statusLine(page)).toContainText('Connected');
   const token = await page.evaluate(() => window.localStorage.getItem('conch.web.token'));
   if (token === null) throw new Error('The password sign-in kept no credential');

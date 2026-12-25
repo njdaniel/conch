@@ -920,6 +920,112 @@ label {
   color: var(--muted);
 }
 
+/* The user panel: you, your server, the connection and Settings, pinned to the
+   foot of the sidebar on a desktop-width window. The sidebar scrolls above it;
+   the connection is a dot on the avatar and, unless Connected, words as well. */
+.lobby:not(.phone) .channels {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 0;
+}
+
+.lobby:not(.phone) .channels > * {
+  flex: none;
+}
+
+.user-panel {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  margin: auto calc(-1 * var(--s3)) 0;
+  padding: var(--s2) var(--s3);
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+
+.user-status {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.user-face {
+  position: relative;
+  display: flex;
+  flex: none;
+}
+
+.user-face .avatar {
+  width: 2rem;
+  height: 2rem;
+  font-size: 0.9rem;
+}
+
+.user-dot {
+  position: absolute;
+  right: -0.1rem;
+  bottom: -0.1rem;
+  width: 0.7rem;
+  height: 0.7rem;
+  box-sizing: border-box;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  background: currentcolor;
+}
+
+.user-text {
+  display: grid;
+  min-width: 0;
+}
+
+.user-text > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-who {
+  font-weight: 600;
+}
+
+.user-server,
+.user-conn {
+  color: var(--muted);
+  font-size: var(--small);
+}
+
+.user-conn.conn-reconnecting {
+  color: var(--warn);
+}
+
+/* Connected needs no words on screen; they are still read out. */
+.user-conn-ok {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.user-panel .icon-button {
+  flex: none;
+}
+
+.user-panel .label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .topbar-actions {
   display: flex;
   align-items: center;
