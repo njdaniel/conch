@@ -26,8 +26,8 @@ use dmn_audio::{
 };
 
 use crate::share_capture::{
-    BACKLOG_FRAMES, Capture, CaptureSpec, Captures, Graph, Health, Look, OpenFailed, OpenGraph,
-    ReadTree, Registry, ShareSource, Taken,
+    Capture, CaptureSpec, Captures, Graph, Health, Look, OpenFailed, OpenGraph, ReadTree, Registry,
+    ShareSource, Taken,
 };
 use crate::share_eligibility::{Proc, StreamFacts, read_tree};
 
@@ -167,11 +167,13 @@ pub(super) fn health(
 }
 
 /// What one take does with a capture's ring: nothing unless it is streaming in the share's
-/// format (what waits then is thrown away), the oldest frames beyond [`BACKLOG_FRAMES`]
-/// dropped and counted, and then one whole frame, oldest first.
+/// format (what waits then is thrown away), the oldest frames beyond `keep` (the engine's
+/// backlog and the frames its wake still has to mix: `Capture::take`) dropped and counted,
+/// and then one whole frame, oldest first.
 fn take_from(
     ring: &mut StreamReader,
     usable: bool,
+    keep: usize,
     frame: &mut StereoFrame,
     scratch: &mut StereoFrame,
 ) -> Taken {
@@ -180,7 +182,7 @@ fn take_from(
         while ring.queued() > 0 && ring.pop(scratch) > 0 {}
         return taken;
     }
-    while ring.queued() > BACKLOG_FRAMES * STEREO_FRAME_LEN {
+    while ring.queued() > keep.saturating_mul(STEREO_FRAME_LEN) {
         if ring.pop(scratch) == 0 {
             break;
         }
@@ -203,11 +205,11 @@ impl Capture for PipeWireCapture {
         )
     }
 
-    fn take(&mut self, frame: &mut StereoFrame) -> Taken {
+    fn take(&mut self, frame: &mut StereoFrame, keep: usize) -> Taken {
         let usable = self.status.state() == CaptureState::Streaming
             && self.status.delivered_format() == Some(self.want);
         let mut scratch = [0.0; STEREO_FRAME_LEN];
-        take_from(&mut self.reader, usable, frame, &mut scratch)
+        take_from(&mut self.reader, usable, keep, frame, &mut scratch)
     }
 
     fn stop(self: Box<Self>) {

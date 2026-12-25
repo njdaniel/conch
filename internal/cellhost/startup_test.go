@@ -192,7 +192,13 @@ func TestRunFailureQuarantines(t *testing.T) {
 	if s := h.state(t, idOf("alpha")); s.Reason != ReasonRun {
 		t.Errorf("reason = %s, want %s", s.Reason, ReasonRun)
 	}
-	if lines := h.logs.lines("cell quarantined", "cell="+string(idOf("alpha"))+" ", "reason=run_failed", "disk on fire"); len(lines) != 1 {
+	// The state is set before the line is logged (cell.go's run-failure
+	// path), so wait for the line too, then check there is exactly one.
+	quarantineLines := func() []string {
+		return h.logs.lines("cell quarantined", "cell="+string(idOf("alpha"))+" ", "reason=run_failed", "disk on fire")
+	}
+	waitFor(t, "alpha's quarantine is logged", func() bool { return len(quarantineLines()) > 0 })
+	if lines := quarantineLines(); len(lines) != 1 {
 		t.Errorf("quarantine log lines = %q, want one", lines)
 	}
 	if err := h.Start(context.Background(), idOf("alpha")); err != nil {

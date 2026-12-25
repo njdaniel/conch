@@ -99,6 +99,44 @@ export function pressProblem(press: PressResult): string | null {
   return null;
 }
 
+// How many times one press may be taken (the first take and the retakes).
+export const maxPressTakes = 3;
+
+// What a press shows. 'invalid': the listener's sampling had a gap over the
+// limit, so nothing is known about the audio in it (a stalled listener on a
+// loaded runner, not a verdict on the sender): the press is retaken. 'failed':
+// the listener sampled in time and what it measured is wrong (too slow, tone
+// before the key, silence it heard, a tone that stopped between samples taken
+// in time): that is a real failure and is never retaken. A "tone stopped for
+// N ms" with no sampling gap is the second kind: every stretch of it was
+// sampled, so the listener heard silence. With a gap, the gap check comes
+// first and the press is invalid.
+export type PressVerdict =
+  | { readonly kind: 'ok' }
+  | { readonly kind: 'invalid'; readonly problem: string }
+  | { readonly kind: 'failed'; readonly problem: string };
+
+export function pressVerdict(press: PressResult): PressVerdict {
+  const problem = pressProblem(press);
+  if (problem === null) return { kind: 'ok' };
+  return { kind: press.longestGapMs > maxSampleGapMs ? 'invalid' : 'failed', problem };
+}
+
+// Takes a press until it is measurable, at most maxPressTakes times, and
+// returns the last take's result and verdict. Each invalid take is reported
+// to log; a failed take returns at once.
+export async function takeMeasuredPress(
+  take: () => Promise<PressResult>,
+  log: (message: string) => void,
+): Promise<{ readonly result: PressResult; readonly verdict: PressVerdict; readonly takes: number }> {
+  for (let n = 1; ; n++) {
+    const result = await take();
+    const verdict = pressVerdict(result);
+    if (verdict.kind !== 'invalid' || n >= maxPressTakes) return { result, verdict, takes: n };
+    log(`take ${String(n)} of ${String(maxPressTakes)} could not be measured, retaking: ${verdict.problem}`);
+  }
+}
+
 interface ListenerWindow extends Window {
   voiceTestConnections?: RTCPeerConnection[];
   pttTone?: {
