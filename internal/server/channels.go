@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/njdaniel/conch/internal/server/store"
@@ -27,6 +28,8 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be valid JSON")
 		return
 	}
+	// A phone keyboard adds a trailing space; the name is what is between.
+	req.Name = strings.TrimSpace(req.Name)
 	if err := req.Validate(); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -94,6 +97,8 @@ func (s *Server) handleCreateChannelV1(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be valid JSON")
 		return
 	}
+	// A phone keyboard adds a trailing space; the name is what is between.
+	req.Name = strings.TrimSpace(req.Name)
 	if err := req.Validate(); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -313,6 +318,8 @@ func (s *Server) handleRenameChannel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be valid JSON")
 		return
 	}
+	// A phone keyboard adds a trailing space; the name is what is between.
+	req.Name = strings.TrimSpace(req.Name)
 	if err := req.Validate(); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
