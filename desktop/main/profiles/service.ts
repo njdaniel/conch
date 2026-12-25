@@ -154,6 +154,10 @@ export interface ProfilesDeps {
   // recheck), so the update notice can say again which release matches it
   // (issue #2905). Nothing is fetched for it.
   readonly onCompatChange?: () => void;
+  // What call is live now (issue #2726), read-only: "#lounge", "a private
+  // call" or "#lounge (sharing your screen)", or null when none is. Only a
+  // display name: never a credential. Absent: no call is ever in force.
+  readonly callInForce?: () => { readonly name: string; readonly sharing?: true } | null;
   // The badges of servers not in force (issue #2727, badges.ts): the reads
   // of one poll, with the credential this service hands it for that call
   // only; the poller's state for a profile, for the view; and the profile
@@ -1935,6 +1939,18 @@ export class ProfilesService {
     return removed;
   }
 
+  // callNow: where the live call is, as a display string for the person
+  // ("#lounge on Camp Conch"), and whether it is only a share; null when no
+  // call is live. The profile's saved label is the server's name; nothing
+  // else leaves main with it.
+  callNow(): { readonly where: string; readonly sharing?: true } | null {
+    const live = this.#deps.callInForce?.() ?? null;
+    if (live === null) return null;
+    const activeId = this.#deps.store.active;
+    const label = activeId === null ? undefined : this.#deps.store.get(activeId)?.label;
+    return { where: label === undefined || label === '' ? live.name : `${live.name} on ${label}`, ...(live.sharing === true ? { sharing: true as const } : {}) };
+  }
+
   // windowOnlyOperator: whether the sign-in in force is an operator's for this
   // window only (ADR-012), which a switch ends (as it ends a guest's).
   windowOnlyOperator(): boolean {
@@ -1964,6 +1980,10 @@ export class ProfilesService {
     if (profile === undefined) return false;
     if (id !== null && this.#removing.has(id)) return false;
     const leaving = this.windowOnlyOperator() ? this.#switcher.current : null;
+    // A live call is never ended silently (issue #2726): the media hooks end
+    // it, so the person is asked first, whichever path asked for the switch.
+    const now = options.leaveCall === true ? null : this.callNow();
+    if (now !== null) return { refusal: 'in-call', ...now, ...(leaving !== null ? { endsOperatorSignIn: true as const } : {}) };
     if (leaving !== null && options.endOperatorSignIn !== true) return 'operator-window-only';
     this.#stopRestoreRetry();
     this.#setNotice(null);

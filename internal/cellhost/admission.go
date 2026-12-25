@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/njdaniel/conch/internal/fairshare"
 	"github.com/njdaniel/conch/internal/server"
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -87,12 +88,8 @@ func writeBusy(w http.ResponseWriter) {
 }
 
 // clock is admission's time: real in a host, fake in the scheduler's tests.
-type clock interface {
-	Now() time.Time
-	// AfterFunc calls f once d has passed, unless stop is called first;
-	// stop reports whether it prevented the call.
-	AfterFunc(d time.Duration, f func()) (stop func() bool)
-}
+// It is the fair-share pool's clock, so one fake moves both.
+type clock = fairshare.Clock
 
 type realClock struct{}
 
@@ -104,12 +101,17 @@ func (realClock) AfterFunc(d time.Duration, f func()) func() bool {
 
 // admission is one host's scheduler. Its state is per (host, cell): it is
 // built by New, held by the Host, and nothing of it is package-level.
+//
+// The fair-share rule itself (shares, queue bounds, the borrowing cap, the
+// grant tiers and their order, FIFO, no trimming) is one fairshare.Pool,
+// keyed by cell (#3301): admission adds only what is its own, the busy-time
+// rank and the CPU-share borrowing limit (a fairshare.Policy, §10.3.4,
+// decision Q16) and the route-class limit (Request.NoBorrow, decision Q15b).
 type admission struct {
 	clock   clock
 	running int           // T = B
 	queued  int           // Q, the host queue total
 	maxWait time.Duration // the longest wait in a queue
-	window  time.Duration // W
 	alpha   float64       // the EWMA's weight per tick
 	// deadlines are the slot deadlines per route class (Q15a); a copy per
 	// host, so a test can shorten its own.
@@ -117,41 +119,41 @@ type admission struct {
 	// routes classifies a request by the cells' route table.
 	routes *routeClassifier
 
+	// pool holds the slots, the queues and the activity of every cell.
+	pool *fairshare.Pool
 	// byID is each cell's share, by cell id; fixed after New.
 	byID map[CellID]*cellShare
+	// byKey is each cell's share, by its pool key; fixed after New.
+	byKey map[fairshare.ShareKey]*cellShare
 
+	// mu guards the busy-time accounting and the release functions. The
+	// pool calls admission's policy with its own lock held, and the policy
+	// takes mu: so mu is never held while calling the pool.
 	mu       sync.Mutex
 	cells    []*cellShare // spec order; fixed after New
-	held     int          // slots held across the host
+	held     int          // slots held across the host, the pool's, as holding
 	lastTick time.Time    // the end of the last whole tick
-	rr       int          // the cell the round robin looks at first
 }
 
 // cellShare is one cell's part of the scheduler. Guarded by admission.mu,
-// except fan, a channel.
+// except key (fixed) and fan, a channel.
 type cellShare struct {
-	idx     int
-	holding int // request slots held now
+	key fairshare.ShareKey
+	// holding is the request slots held now: the pool's count, followed
+	// through the policy's Changed in the same critical section, for the
+	// busy time.
+	holding int
 	// fanHolding is the fan-out tokens held now; their time counts toward
 	// the cell's busy time with the slots' (§10.3.4).
 	fanHolding int
 	t          time.Time // when acc was last brought up to date
 	acc        float64   // slot-nanoseconds since the last tick
 	busy       float64   // the EWMA of slots held on average
-	released   time.Time // the last release; zero if none
-	waiters    []*waiter // FIFO
+	// releases give back the pool slots the cell holds; any one gives back
+	// one slot of the cell.
+	releases []func()
 	// fan is the cell's fan-out tokens (§10.3.6).
 	fan chan struct{}
-}
-
-// waiter is one queued request.
-type waiter struct {
-	c       *cellShare
-	bounded bool
-	done    chan struct{} // closed when granted or refused
-	granted bool
-	refused bool
-	stop    func() bool // the longest wait's timer
 }
 
 // newAdmission is the scheduler for the cells ids, or nil when there is none: the
@@ -178,19 +180,28 @@ func newAdmission(ids []CellID, opts AdmissionOptions, clk clock) *admission {
 		running:   running,
 		queued:    queued,
 		maxWait:   maxWait,
-		window:    activeWindow,
 		alpha:     math.Pow(0.5, float64(busyTick)/float64(busyHalfLife)),
 		deadlines: defaultDeadlines(),
 		routes:    newRouteClassifier(),
 		byID:      make(map[CellID]*cellShare, len(ids)),
+		byKey:     make(map[fairshare.ShareKey]*cellShare, len(ids)),
 	}
+	a.pool = fairshare.New("admission", fairshare.Options{
+		Running:      running,
+		Queued:       queued,
+		MaxWait:      maxWait,
+		ActiveWindow: activeWindow,
+		Policy:       policy{a},
+		Clock:        clk,
+	})
 	now := clk.Now()
 	a.lastTick = now
 	tokens := max(1, procs/2)
-	for i, id := range ids {
-		c := &cellShare{idx: i, t: now, fan: make(chan struct{}, tokens)}
+	for _, id := range ids {
+		c := &cellShare{key: fairshare.Community(string(id)), t: now, fan: make(chan struct{}, tokens)}
 		a.cells = append(a.cells, c)
 		a.byID[id] = c
+		a.byKey[c.key] = c
 	}
 	return a
 }
@@ -235,41 +246,19 @@ func (a *admission) advanceLocked(now time.Time) {
 	}
 }
 
-// activeLocked reports whether c counts toward A at now (§10.4.1).
-func (a *admission) activeLocked(c *cellShare, now time.Time) bool {
-	return c.holding > 0 || len(c.waiters) > 0 ||
-		(!c.released.IsZero() && now.Sub(c.released) < a.window)
-}
-
-// activeCountLocked is A, with asking counted whether or not it is active.
-func (a *admission) activeCountLocked(asking *cellShare, now time.Time) int {
-	n := 0
-	for _, c := range a.cells {
-		if c == asking || a.activeLocked(c, now) {
-			n++
-		}
-	}
-	return n
-}
-
 // params are the share s, the borrowing cap and the per-cell queue bound at
-// A active cells (§10.4.1, §10.4.2).
+// A active cells (§10.4.1, §10.4.2): the pool's own figures.
 func (a *admission) params(active int) (share, borrow, queue int) {
-	active = max(1, active)
-	share = ceilDiv(a.running, active)
-	borrow = max(share, a.running-(active-1))
-	queue = max(1, ceilDiv(a.queued, active))
-	return share, borrow, queue
+	return fairshare.Params(a.running, a.queued, active)
 }
-
-func ceilDiv(x, y int) int { return (x + y - 1) / y }
 
 // cpuShareLocked is c's busy-time share over the active cells: busy_c / Σ
-// busy, 0 when the sum is 0 (§10.3.4).
-func (a *admission) cpuShareLocked(c *cellShare, now time.Time) float64 {
+// busy, 0 when the sum is 0 (§10.3.4). a.mu is held, and the pool's lock,
+// for v.
+func (a *admission) cpuShareLocked(c *cellShare, v fairshare.View) float64 {
 	var sum float64
 	for _, o := range a.cells {
-		if o == c || a.activeLocked(o, now) {
+		if o == c || v.IsActive(o.key) {
 			sum += o.busy
 		}
 	}
@@ -279,175 +268,89 @@ func (a *admission) cpuShareLocked(c *cellShare, now time.Time) float64 {
 	return c.busy / sum
 }
 
-// overShareLocked reports whether c is over its CPU share, 1/A, while
-// another cell is active (decision Q16): then it may not borrow.
-func (a *admission) overShareLocked(c *cellShare, active int, now time.Time) bool {
-	return active > 1 && a.cpuShareLocked(c, now) > 1/float64(active)
+// policy is admission's part of the pool's rule. The pool calls it with its
+// lock held; each method takes a.mu and brings the busy time up to the
+// decision's time first.
+type policy struct{ a *admission }
+
+var _ fairshare.Policy = policy{}
+
+// Rank orders waiting cells: max(0, share_c − 1/A). Every cell at or under
+// its share ranks 0, and those over it go after, the largest last.
+func (p policy) Rank(key fairshare.ShareKey, v fairshare.View) float64 {
+	c := p.a.byKey[key]
+	if c == nil {
+		return 0
+	}
+	p.a.mu.Lock()
+	defer p.a.mu.Unlock()
+	p.a.advanceLocked(v.Now())
+	active := max(1, v.Active())
+	return max(0, p.a.cpuShareLocked(c, v)-1/float64(active))
 }
 
-// rankLocked orders waiting cells: max(0, share_c − 1/A). Every cell at or
-// under its share ranks 0, and those over it go after, the largest last.
-func (a *admission) rankLocked(c *cellShare, active int, now time.Time) float64 {
-	return max(0, a.cpuShareLocked(c, now)-1/float64(max(1, active)))
+// MayBorrow is decision Q16: a cell over its CPU share, 1/A, while another
+// cell is active may not borrow. (Q15b, bounded work only, is each
+// request's NoBorrow.) A key that is no cell's never borrows: fail closed.
+func (p policy) MayBorrow(key fairshare.ShareKey, v fairshare.View) bool {
+	c := p.a.byKey[key]
+	if c == nil {
+		return false
+	}
+	p.a.mu.Lock()
+	defer p.a.mu.Unlock()
+	p.a.advanceLocked(v.Now())
+	active := v.Active()
+	return active <= 1 || p.a.cpuShareLocked(c, v) <= 1/float64(active)
 }
 
-// mayBorrowLocked reports whether a request of c may take a slot above the
-// share s: only bounded work (Q15b), and never a cell over its CPU share
-// while another is active (Q16).
-func (a *admission) mayBorrowLocked(c *cellShare, bounded bool, active int, now time.Time) bool {
-	return bounded && !a.overShareLocked(c, active, now)
+// Changed follows the cell's held slots for its busy time: the time up to
+// now is integrated at the old count.
+func (p policy) Changed(key fairshare.ShareKey, delta int, now time.Time) {
+	c := p.a.byKey[key]
+	if c == nil {
+		return
+	}
+	p.a.mu.Lock()
+	defer p.a.mu.Unlock()
+	p.a.advanceLocked(now)
+	c.holding += delta
+	p.a.held += delta
 }
 
 // acquire waits for a slot for one request of c, per §10.4.2. bounded is
-// the route's time class. It returns errAdmissionBusy when c's queue is full
-// or the longest wait passes, and ctx's error when ctx ends first. Either
-// way the request's work has not run.
-//
-// An arrival joins its cell's FIFO and the grant runs at once: it is granted
-// then if a slot is free and the rules of dispatchLocked give it one, which
-// is the arrival rule of §10.4.2 (a slot free, the cell under its cap, no
-// one ahead of it in its own queue).
+// the route's time class: only bounded work borrows above the share
+// (decision Q15b). It returns errAdmissionBusy when c's queue is full or the
+// longest wait passes, and ctx's error when ctx ends first. Either way the
+// request's work has not run. Any other refusal of the pool is
+// errAdmissionBusy too: fail closed.
 func (a *admission) acquire(ctx context.Context, c *cellShare, bounded bool) error {
-	a.mu.Lock()
-	now := a.clock.Now()
-	a.advanceLocked(now)
-	_, _, queue := a.params(a.activeCountLocked(c, now))
-	// Only new arrivals meet the bound: waiters already queued when A rose
-	// are never trimmed (decision Q17).
-	if len(c.waiters) >= queue {
-		a.mu.Unlock()
+	rel, err := a.pool.AcquireRequest(ctx, c.key, fairshare.Request{NoBorrow: !bounded})
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
 		return errAdmissionBusy
 	}
-	w := &waiter{c: c, bounded: bounded, done: make(chan struct{}), stop: func() bool { return false }}
-	c.waiters = append(c.waiters, w)
-	a.dispatchLocked(now)
-	if w.granted {
-		a.mu.Unlock()
-		return nil
-	}
-	w.stop = a.clock.AfterFunc(a.maxWait, func() { a.expire(w) })
+	a.mu.Lock()
+	c.releases = append(c.releases, rel)
 	a.mu.Unlock()
-
-	select {
-	case <-w.done:
-	case <-ctx.Done():
-		a.mu.Lock()
-		granted := w.granted
-		if !granted && !w.refused {
-			a.removeLocked(w)
-			w.refused = true
-			w.stop()
-			now := a.clock.Now()
-			a.advanceLocked(now)
-			a.dispatchLocked(now)
-		}
-		a.mu.Unlock()
-		if granted {
-			a.release(c)
-		}
-		return ctx.Err()
-	}
-	if w.refused {
-		return errAdmissionBusy
-	}
 	return nil
-}
-
-// expire refuses w when its longest wait passes before a grant.
-func (a *admission) expire(w *waiter) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if w.granted || w.refused {
-		return
-	}
-	a.removeLocked(w)
-	w.refused = true
-	close(w.done)
-	now := a.clock.Now()
-	a.advanceLocked(now)
-	a.dispatchLocked(now)
-}
-
-// removeLocked takes w out of its cell's queue.
-func (a *admission) removeLocked(w *waiter) {
-	q := w.c.waiters
-	for i, o := range q {
-		if o == w {
-			w.c.waiters = append(q[:i:i], q[i+1:]...)
-			return
-		}
-	}
-}
-
-// grantLocked gives c a slot.
-func (a *admission) grantLocked(c *cellShare) {
-	c.holding++
-	a.held++
-	a.rr = (c.idx + 1) % len(a.cells)
 }
 
 // release gives back a slot of c and hands it on.
 func (a *admission) release(c *cellShare) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	now := a.clock.Now()
-	a.advanceLocked(now)
-	c.holding--
-	a.held--
-	c.released = now
-	a.dispatchLocked(now)
-}
-
-// dispatchLocked grants free slots to waiters, in the two tiers of §10.4.2:
-// first cells holding fewer than s, then cells that may borrow, below their
-// borrowing cap. Within a tier, by rank, then round robin.
-func (a *admission) dispatchLocked(now time.Time) {
-	for a.held < a.running {
-		c := a.pickLocked(now)
-		if c == nil {
-			return
-		}
-		w := c.waiters[0]
-		c.waiters = c.waiters[1:]
-		w.stop()
-		w.granted = true
-		a.grantLocked(c)
-		close(w.done)
+	n := len(c.releases)
+	if n == 0 {
+		a.mu.Unlock()
+		return
 	}
-}
-
-// pickLocked is the cell whose head waiter gets the next free slot, or nil.
-func (a *admission) pickLocked(now time.Time) *cellShare {
-	active := a.activeCountLocked(nil, now)
-	share, borrow, _ := a.params(active)
-	for tier := 1; tier <= 2; tier++ {
-		var best *cellShare
-		bestRank := math.Inf(1)
-		n := len(a.cells)
-		for i := 0; i < n; i++ {
-			c := a.cells[(a.rr+i)%n]
-			if len(c.waiters) == 0 {
-				continue
-			}
-			switch tier {
-			case 1:
-				if c.holding >= share {
-					continue
-				}
-			case 2:
-				if c.holding >= borrow || !a.mayBorrowLocked(c, c.waiters[0].bounded, active, now) {
-					continue
-				}
-			}
-			if r := a.rankLocked(c, active, now); r < bestRank {
-				best, bestRank = c, r
-			}
-		}
-		if best != nil {
-			return best
-		}
-	}
-	return nil
+	rel := c.releases[n-1]
+	c.releases[n-1] = nil
+	c.releases = c.releases[:n-1]
+	a.mu.Unlock()
+	rel() // outside a.mu: the pool calls the policy, which takes it
 }
 
 // fanOut takes one of c's fan-out tokens, counting its time toward c's busy

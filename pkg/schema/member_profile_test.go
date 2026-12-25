@@ -24,6 +24,10 @@ func TestMemberProfileGoldenFixtures(t *testing.T) {
 		// The admin door's get_permissions output: the route's body,
 		// verbatim, so it carries the label too.
 		{"admin-action-result-v1-get-permissions-profile.json", func() any { return new(AdminActionResultV1) }},
+		// Permissions V2 B3a (#3230): the thirteen-row document of a server
+		// that chose Community by name, and the door's get_permissions of it.
+		{"permissions-response-v1-temporary-rooms.json", func() any { return new(PermissionsResponseV1) }},
+		{"admin-action-result-v1-get-permissions-temporary-rooms.json", func() any { return new(AdminActionResultV1) }},
 	} {
 		t.Run(tt.file, func(t *testing.T) {
 			assertGoldenFixture(t, tt.file, tt.new)
@@ -58,6 +62,64 @@ func TestMemberProfileFixturesValidate(t *testing.T) {
 	var inner PermissionsResponseV1
 	if err := json.Unmarshal(door.Result, &inner); err != nil || inner.Profile != ProfilePrivate {
 		t.Errorf("door result profile %q, %v", inner.Profile, err)
+	}
+}
+
+// The thirteen-row fixtures (#3230): the whole catalog in order, the fixed
+// cells as the catalog says, create_temporary_rooms on for members because
+// Community was chosen by name and on for operators by default, and every
+// profile as the table now states it: Community and Workplace name it,
+// Private does not. The door's result is the route's body, verbatim.
+func TestTemporaryRoomsFixtures(t *testing.T) {
+	var r PermissionsResponseV1
+	readFixture(t, "permissions-response-v1-temporary-rooms.json", &r)
+	if got := rowPermissions(r.Rows); !reflect.DeepEqual(got, Permissions) {
+		t.Fatalf("rows %v, want the whole catalog %v", got, Permissions)
+	}
+	for i, row := range r.Rows {
+		for _, c := range []struct {
+			role       PermissionRole
+			value, fix bool
+		}{{PermissionRoleMember, row.Member, row.MemberFixed}, {PermissionRoleOperator, row.Operator, row.OperatorFixed}} {
+			fixed, value := row.Permission.Fixed(c.role)
+			if c.fix != fixed || (fixed && c.value != value) {
+				t.Errorf("rows[%d] %s cell = %v fixed %v, want fixed %v value %v", i, c.role, c.value, c.fix, fixed, value)
+			}
+		}
+	}
+	last := r.Rows[len(r.Rows)-1]
+	if last.Permission != PermCreateTemporaryRooms || !last.Member || !last.Operator || last.MemberFixed || last.OperatorFixed {
+		t.Errorf("row 13 = %+v, want create_temporary_rooms on in both columns, nothing fixed", last)
+	}
+	if r.Profile != ProfileCommunity || r.Preset != "" {
+		t.Errorf("profile %q preset %q, want community and no preset", r.Profile, r.Preset)
+	}
+	var member []Permission
+	for _, row := range r.Rows {
+		if row.Member {
+			member = append(member, row.Permission)
+		}
+	}
+	for _, p := range r.Profiles {
+		if err := p.validate(); err != nil {
+			t.Errorf("profiles %s: %v", p.Profile, err)
+		}
+		names := false
+		for _, m := range p.Member {
+			names = names || m == PermCreateTemporaryRooms
+		}
+		if names == (p.Profile == ProfilePrivate) {
+			t.Errorf("profile %s names create_temporary_rooms %v", p.Profile, names)
+		}
+		if p.Profile == ProfileCommunity && !reflect.DeepEqual(p.Member, member) {
+			t.Errorf("the member column %v is not Community's %v", member, p.Member)
+		}
+	}
+	var door AdminActionResultV1
+	readFixture(t, "admin-action-result-v1-get-permissions-temporary-rooms.json", &door)
+	var inner PermissionsResponseV1
+	if err := json.Unmarshal(door.Result, &inner); err != nil || !reflect.DeepEqual(inner, r) {
+		t.Errorf("door result %+v, %v; want the route's body", inner, err)
 	}
 }
 

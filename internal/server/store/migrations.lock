@@ -89,3 +89,4 @@
 89 agent_owned_channels unreleased
 90 channel_notices unreleased
 91 passkeys unreleased
+92 temporary_rooms_voice unreleased
