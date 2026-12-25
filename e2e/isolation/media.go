@@ -29,7 +29,7 @@ import (
 type voiceA struct {
 	room  string
 	annLK *lkit.Headless
-	amy   *lkit.SignalConn
+	amyLK *lkit.Headless
 }
 
 // session asks for a voice session in channel as m and registers its tokens
@@ -180,7 +180,11 @@ func linesNamingSID(hl *lkit.Headless, sid string) []string {
 
 // voiceA puts A in voice: ann joins through lk, publishing a microphone,
 // claims the share and publishes a screen and its sound on the same
-// connection; amy joins with a bare signalling connection.
+// connection; amy joins through lk too, publishing nothing and subscribed to
+// ann. amy needs a media connection, not a bare signalling one: LiveKit
+// closes a participant whose peer connection never comes up 60 s after it
+// joined (reason JOIN_TIMEOUT), and mediaB, which needs her in the room,
+// runs later than that on a slow machine (issue #3316).
 func (w *world) startVoiceA() (*voiceA, error) {
 	lk := w.lk
 	ann, amy := w.a.people[0], w.a.people[2]
@@ -240,8 +244,19 @@ func (w *world) startVoiceA() (*voiceA, error) {
 	if err != nil {
 		return nil, err
 	}
-	if v.amy, err = w.joinSignal(sm.Rooms[0]); err != nil {
+	if v.amyLK, err = w.h.kit.StartLK(lk.lkBin, lk.hostPort(), sm.Rooms[0].Token, nil, "--auto-subscribe"); err != nil {
 		return nil, fmt.Errorf("amy joins A's room: %w", err)
+	}
+	// A subscription is the media connection up: from then on LiveKit keeps
+	// amy, where a participant that only signals is closed after 60 s.
+	if err := waitFor("amy to be subscribed to ann's microphone in A's room", 30*time.Second, func() (bool, string) {
+		got := linesNaming(v.amyLK, ann.id, "track subscribed")
+		if v.amyLK.Exited() {
+			return false, "lk exited: " + v.amyLK.Tail()
+		}
+		return len(got) > 0, fmt.Sprintf("%d subscriptions to ann", len(got))
+	}); err != nil {
+		return nil, err
 	}
 	if err := waitFor("LiveKit to list amy in A's room", 30*time.Second, func() (bool, string) {
 		ok, _, saw := lk.has(v.room, amy.id)
@@ -249,7 +264,7 @@ func (w *world) startVoiceA() (*voiceA, error) {
 	}); err != nil {
 		return nil, err
 	}
-	w.h.say("ok   A in voice: ann talks and shares a screen with its sound through lk, amy is connected (LiveKit lists both)")
+	w.h.say("ok   A in voice: ann talks and shares a screen with its sound through lk, amy is connected through lk and hears her (LiveKit lists both)")
 	return v, nil
 }
 
