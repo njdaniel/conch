@@ -78,8 +78,11 @@ func TestEveryPermissionIsChecked(t *testing.T) {
 // the issue that wires its gate (ADR-014 design §12). Rows 1 and 2 left with
 // #981 (member channel creation), row 4 with I4 (#983), row 5 with A4
 // (#1016), rows 10 and 11 with A3b (#1015), and row 12, use_camera, with the
-// camera routes (C4, #1241). It is empty: every permission is checked.
-var notYetGated = map[schema.Permission]string{}
+// camera routes (C4, #1241). Row 13, create_temporary_rooms (B3a, #3230),
+// waits for the temporary-room route of D-B3-3 (B3d onward, #3233).
+var notYetGated = map[schema.Permission]string{
+	schema.PermCreateTemporaryRooms: "#3233: POST /v1/channels/{channel}/temporary-rooms (D-B3-3)",
+}
 
 // permissionConsts names each schema.Permission constant, so the scan can
 // tell which are named in code. TestEveryPermissionIsChecked keeps it in
@@ -97,6 +100,7 @@ var permissionConsts = map[string]schema.Permission{
 	"PermChangeServerSettings":  schema.PermChangeServerSettings,
 	"PermReadAuditLog":          schema.PermReadAuditLog,
 	"PermUseCamera":             schema.PermUseCamera,
+	"PermCreateTemporaryRooms":  schema.PermCreateTemporaryRooms,
 }
 
 func permissionValues() []schema.Permission {
