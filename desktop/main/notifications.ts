@@ -438,8 +438,13 @@ export function lifecycleNoticeHooks(messages: { setLocked(locked: boolean): voi
 // The part of the profiles service a notice's click uses.
 export interface ServerNoticeProfiles {
   badgeTargets(): readonly string[];
-  switchTo(id: string): Promise<unknown>;
+  switchTo(id: string, options?: { readonly leaveCall: true }): Promise<unknown>;
 }
+
+// Whether the person chose to leave the live call for the server clicked
+// (issue #2726): asked by main, in its own dialog, since a click has no page
+// to ask in. Only ever false when they stayed.
+export type ConfirmLeaveCall = (id: string, where: string, sharing: boolean) => Promise<boolean>;
 
 // serverNoticeOpener is what a click on a notice does (issue #3037). Only a
 // profile the poll may still ask about is acted on: one in force, being
@@ -447,11 +452,20 @@ export interface ServerNoticeProfiles {
 // all, not even raise the window. Otherwise the window is shown and the
 // profiles service's own switch runs, with no options: a switch away from an
 // operator's window-only sign-in is refused there, never ended by a click.
-export function serverNoticeOpener(deps: { readonly profiles: ServerNoticeProfiles; readonly showWindow: () => void; readonly log: (line: string) => void }): (id: string) => void {
+// A switch refused because a call is live (issue #2726) is never silent: the
+// person is asked (confirmLeave) and the switch runs again with leaveCall
+// only if they chose to leave. A refusal that would also end an operator's
+// sign-in is not offered here: a click never ends one.
+export function serverNoticeOpener(deps: { readonly profiles: ServerNoticeProfiles; readonly showWindow: () => void; readonly log: (line: string) => void; readonly confirmLeave?: ConfirmLeaveCall }): (id: string) => void {
   return (id) => {
     if (!deps.profiles.badgeTargets().includes(id)) return;
     deps.showWindow();
-    void deps.profiles.switchTo(id).catch(() => {
+    void (async () => {
+      const answer = await deps.profiles.switchTo(id);
+      if (typeof answer !== 'object' || answer === null || !('refusal' in answer) || answer.refusal !== 'in-call') return;
+      if (deps.confirmLeave === undefined || !('where' in answer) || typeof answer.where !== 'string' || 'endsOperatorSignIn' in answer) return;
+      if (await deps.confirmLeave(id, answer.where, 'sharing' in answer)) await deps.profiles.switchTo(id, { leaveCall: true });
+    })().catch(() => {
       deps.log('notifications: the switch to another server failed');
     });
   };

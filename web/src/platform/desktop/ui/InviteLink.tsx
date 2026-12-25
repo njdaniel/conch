@@ -16,8 +16,9 @@
 import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
 
 import { inviteBridge } from '../access';
-import type { InviteCheck, InviteTarget } from '../bridge';
+import type { InviteCheck, InviteTarget, ProfileSwitchOptions } from '../bridge';
 import { takeInvite } from '../invite';
+import { CallLeave } from './CallLeave';
 import { OperatorLeave } from './OperatorLeave';
 import { inviteAcceptLines, inviteRefusalLines } from './text';
 
@@ -54,6 +55,9 @@ export function InviteLink({ clientMounted, arrival, onArrivalTaken, onInviteArr
   // The choice main refused because it would end an operator's window-only
   // sign-in: the confirmation is shown for it.
   const [confirming, setConfirming] = useState<InviteTarget | null>(null);
+  // The choice main refused because a call is live (issue #2726): the same
+  // dialog as the server list's, with where the call is.
+  const [callConfirming, setCallConfirming] = useState<{ readonly target: InviteTarget; readonly where: string; readonly sharing: boolean; readonly operator: boolean } | null>(null);
   const [line, setLine] = useState('');
   const [busy, setBusy] = useState(false);
   // True for SWAP_GUARD_MS after a different link replaced the one on show.
@@ -185,19 +189,26 @@ export function InviteLink({ clientMounted, arrival, onArrivalTaken, onInviteArr
     }
   }
 
-  async function open(target: InviteTarget, confirmed = false): Promise<void> {
+  async function open(target: InviteTarget, confirmed?: ProfileSwitchOptions): Promise<void> {
     const b = inviteBridge();
     if (b?.inviteAccept === undefined || checked === null || busy) return;
     setBusy(true);
     setLine('');
     try {
-      const answer = confirmed ? await b.inviteAccept(checked.handle, target, { endOperatorSignIn: true }) : await b.inviteAccept(checked.handle, target);
+      const answer = confirmed === undefined ? await b.inviteAccept(checked.handle, target) : await b.inviteAccept(checked.handle, target, confirmed);
       if (!answer.ok && answer.refusal === 'operator-window-only') {
         // Main kept the handle and switched nothing: the person is asked.
         setConfirming(target);
         return;
       }
+      if (!answer.ok && answer.refusal === 'in-call') {
+        // Main kept the handle and switched nothing: the person is asked.
+        setConfirming(null);
+        setCallConfirming({ target, where: answer.where, sharing: answer.sharing === true, operator: answer.endsOperatorSignIn === true });
+        return;
+      }
       setConfirming(null);
+      setCallConfirming(null);
       if (!answer.ok && answer.refusal === 'just-arrived') {
         // Main did not spend the handle: the choice stays, and the person
         // chooses again once they have read the server.
@@ -293,13 +304,28 @@ export function InviteLink({ clientMounted, arrival, onArrivalTaken, onInviteArr
           <button type="button" onClick={cancel}>
             Cancel
           </button>
+          {callConfirming === null ? null : (
+            <CallLeave
+              target={checked.origin}
+              where={callConfirming.where}
+              sharing={callConfirming.sharing}
+              {...(callConfirming.operator ? { operatorServer: leaving?.server ?? 'this server' } : {})}
+              busy={busy || swapped}
+              onConfirm={() => {
+                void open(callConfirming.target, { leaveCall: true, ...(callConfirming.operator ? { endOperatorSignIn: true as const } : {}) });
+              }}
+              onStay={() => {
+                setCallConfirming(null);
+              }}
+            />
+          )}
           {confirming === null ? null : (
             <OperatorLeave
               server={leaving?.server ?? 'this server'}
               help={leaving?.help ?? null}
               busy={busy || swapped}
               onConfirm={() => {
-                void open(confirming, true);
+                void open(confirming, { endOperatorSignIn: true });
               }}
               onStay={() => {
                 setConfirming(null);

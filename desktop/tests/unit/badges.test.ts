@@ -1126,6 +1126,43 @@ describe('a notice about another server, in the app (issue #3037)', () => {
     return { open, raised, switched };
   }
 
+  // A click while a call is live is refused by the service (issue #2726); the
+  // person is asked in main's own dialog, never ignored.
+  describe('while a call is live', () => {
+    const refusal = { refusal: 'in-call', where: '#lounge on home' } as const;
+    function fake(confirm: boolean) {
+      const calls: unknown[][] = [];
+      const asked: string[] = [];
+      const raised: number[] = [];
+      const profiles = {
+        badgeTargets: () => ['p1'],
+        switchTo: (id: string, options?: { leaveCall: true }) => {
+          calls.push([id, options]);
+          return Promise.resolve(options?.leaveCall === true ? true : refusal);
+        },
+      };
+      const open = serverNoticeOpener({ profiles, showWindow: () => raised.push(1), log: () => undefined, confirmLeave: (id, where) => { asked.push(`${id} ${where}`); return Promise.resolve(confirm); } });
+      return { open, calls, asked, raised };
+    }
+    const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    it('asks, and Leave switches with leaveCall', async () => {
+      const f = fake(true);
+      f.open('p1');
+      await settle();
+      expect(f.asked).toEqual(['p1 #lounge on home']);
+      expect(f.calls).toEqual([['p1', undefined], ['p1', { leaveCall: true }]]);
+    });
+
+    it('asks, and Stay switches nothing', async () => {
+      const f = fake(false);
+      f.open('p1');
+      await settle();
+      expect(f.asked).toHaveLength(1);
+      expect(f.calls).toEqual([['p1', undefined]]);
+    });
+  });
+
   it('a click switches to that profile with no options, and raises the window', async () => {
     const s = await service();
     const { a } = await signInOnAThenLeave(s, ADA, 'tok-ada');
