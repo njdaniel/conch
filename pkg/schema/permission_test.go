@@ -151,7 +151,8 @@ func catalogPrefix(got []Permission) error {
 }
 
 // The fixture rule itself: an eleven-row document (a server before
-// use_camera) and the full twelve-row one pass; anything that is not a prefix
+// use_camera), a twelve-row one (before create_temporary_rooms) and the full
+// thirteen-row one pass; anything that is not a prefix
 // of the catalog in order fails.
 func TestPermissionFixtureRowRule(t *testing.T) {
 	eleven := Permissions[:11]
@@ -168,7 +169,8 @@ func TestPermissionFixtureRowRule(t *testing.T) {
 		{name: "repeated", rows: []Permission{PermCreatePublicChannels, PermCreatePublicChannels}, wantErr: "rows[1] = create_public_channels, want create_private_channels"},
 		{name: "gapped", rows: append(slices.Clone(Permissions[:10]), PermUseCamera), wantErr: "rows[10] = use_camera, want read_audit_log"},
 		{name: "not a prefix: use_camera first", rows: []Permission{PermUseCamera}, wantErr: "rows[0] = use_camera, want create_public_channels"},
-		{name: "a thirteenth row", rows: append(slices.Clone(Permissions), "pin_messages"), wantErr: "13 rows, the catalog has 12"},
+		{name: "twelve rows, from before create_temporary_rooms", rows: Permissions[:12]},
+		{name: "a fourteenth row", rows: append(slices.Clone(Permissions), "pin_messages"), wantErr: "14 rows, the catalog has 13"},
 		{name: "a row outside the catalog", rows: append(slices.Clone(eleven), "pin_messages"), wantErr: "rows[11] = pin_messages, want use_camera"},
 	}
 	for _, tt := range tests {
@@ -201,7 +203,7 @@ func TestPermissionsCatalog(t *testing.T) {
 	want := []string{
 		"create_public_channels", "create_private_channels", "make_member_links", "see_member_directory",
 		"use_voice", "share_screen", "manage_members", "act_as_members", "manage_channels",
-		"change_server_settings", "read_audit_log", "use_camera",
+		"change_server_settings", "read_audit_log", "use_camera", "create_temporary_rooms",
 	}
 	if got := values(Permissions...); !reflect.DeepEqual(got, want) {
 		t.Errorf("Permissions = %q,\nwant %q", got, want)
@@ -244,6 +246,9 @@ var permissionTable = map[Permission]permissionCell{
 	PermReadAuditLog:          {memberFixed: true, operatorOnly: true},
 	// ADR-015: off for both, member-grantable, nothing fixed.
 	PermUseCamera: {member: true, operator: true}, // on by default since issue #1361
+	// Permissions V2 B3 (#3230): off for members, on for operators,
+	// member-grantable, nothing fixed.
+	PermCreateTemporaryRooms: {operator: true},
 }
 
 // TestUseCameraDefaults is the dedicated test the security review of
@@ -257,8 +262,8 @@ func TestUseCameraDefaults(t *testing.T) {
 	if !PermUseCamera.Valid() {
 		t.Fatal("use_camera is not in the catalog")
 	}
-	if got := Permissions[len(Permissions)-1]; got != PermUseCamera {
-		t.Errorf("the last permission is %s, want use_camera", got)
+	if got := Permissions[11]; got != PermUseCamera {
+		t.Errorf("row 12 is %s, want use_camera", got)
 	}
 	for _, r := range []PermissionRole{PermissionRoleMember, PermissionRoleOperator} {
 		if !PermUseCamera.Default(r) {
@@ -296,6 +301,59 @@ func TestUseCameraDefaults(t *testing.T) {
 	}
 }
 
+// TestCreateTemporaryRoomsDefaults is row 13's own statement (Permissions
+// V2 B3, issue #3230; ADR-014's 2026-12-15 amendment A3), written out and not
+// derived from the table above: last in the catalog, off for members and on
+// for operators by default, configurable in both columns, member-grantable,
+// requiring exactly use_voice, not agent-grantable, in neither preset, and
+// independent of channel creation (neither requires the other).
+func TestCreateTemporaryRoomsDefaults(t *testing.T) {
+	p := PermCreateTemporaryRooms
+	if !p.Valid() || string(p) != "create_temporary_rooms" {
+		t.Fatalf("%q is not in the catalog", p)
+	}
+	if got := Permissions[len(Permissions)-1]; got != p {
+		t.Errorf("the last permission is %s, want create_temporary_rooms", got)
+	}
+	if len(Permissions) != 13 {
+		t.Errorf("the catalog has %d permissions, want 13", len(Permissions))
+	}
+	for _, tc := range []struct {
+		role PermissionRole
+		want bool
+	}{{PermissionRoleMember, false}, {PermissionRoleOperator, true}} {
+		if got := p.Default(tc.role); got != tc.want {
+			t.Errorf("Default(%s) = %v, want %v", tc.role, got, tc.want)
+		}
+		if fixed, value := p.Fixed(tc.role); fixed || value {
+			t.Errorf("Fixed(%s) = (%v, %v), want (false, false)", tc.role, fixed, value)
+		}
+	}
+	if p.OperatorOnly() {
+		t.Error("OperatorOnly() = true: members may be granted create_temporary_rooms")
+	}
+	if p.AgentGrantable() {
+		t.Error("AgentGrantable() = true: an agent manifest may not list create_temporary_rooms")
+	}
+	// A stored manifest listing it anyway holds nothing (fails closed).
+	if (AgentManifestV1{Permissions: []Permission{p}}).HoldsPermission(p) {
+		t.Error("a manifest listing create_temporary_rooms holds it")
+	}
+	if got := p.Requires(); !slices.Equal(got, []Permission{PermUseVoice}) {
+		t.Errorf("Requires() = %v, want exactly [use_voice]", got)
+	}
+	for preset, on := range PresetMemberPermissions {
+		if slices.Contains(on, p) {
+			t.Errorf("preset %s turns create_temporary_rooms on: %v", preset, on)
+		}
+	}
+	for _, c := range []Permission{PermCreatePublicChannels, PermCreatePrivateChannels} {
+		if slices.Contains(c.Requires(), p) || slices.Contains(p.Requires(), c) {
+			t.Errorf("%s and create_temporary_rooms depend on each other: they are independent", c)
+		}
+	}
+}
+
 // TestPermissionDefaultsUnchanged pins every existing permission's default,
 // by name, against the reshaped Default: the six on for both, the three on
 // for operators, the two off for both, and use_camera off for both. The
@@ -315,7 +373,8 @@ func TestPermissionDefaultsUnchanged(t *testing.T) {
 		PermManageChannels:        {false, true},
 		PermChangeServerSettings:  {false, false},
 		PermReadAuditLog:          {false, false},
-		PermUseCamera:             {true, true}, // issue #1361
+		PermUseCamera:             {true, true},  // issue #1361
+		PermCreateTemporaryRooms:  {false, true}, // issue #3230
 	}
 	if len(want) != len(Permissions) {
 		t.Fatalf("the list has %d rows, the catalog %d", len(want), len(Permissions))
@@ -409,6 +468,8 @@ func TestPermissionRequires(t *testing.T) {
 		PermShareScreen:  {PermUseVoice},
 		PermActAsMembers: {PermManageMembers},
 		PermUseCamera:    {PermUseVoice},
+		// The voice brake withholds it through use_voice (#3230).
+		PermCreateTemporaryRooms: {PermUseVoice},
 	}
 	for _, p := range Permissions {
 		t.Run(string(p), func(t *testing.T) {
@@ -692,8 +753,10 @@ func TestPermissionUnknownFieldsTolerated(t *testing.T) {
 		if err := w.Validate(); err != nil {
 			t.Errorf("Validate() = %v, want nil", err)
 		}
-		if !slices.Equal(w.Permissions, Permissions) {
-			t.Errorf("permissions = %v, want the whole catalog in order", w.Permissions)
+		// A published fixture from a twelve-permission server: the catalog as
+		// it was then, in order (create_temporary_rooms came later, #3230).
+		if !slices.Equal(w.Permissions, Permissions[:12]) {
+			t.Errorf("permissions = %v, want the first twelve of the catalog in order", w.Permissions)
 		}
 	})
 	t.Run("whoami with a later permission", func(t *testing.T) {

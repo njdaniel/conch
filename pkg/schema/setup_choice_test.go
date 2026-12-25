@@ -58,8 +58,10 @@ func TestSetupChoiceFixturesValidate(t *testing.T) {
 		if len(r.Warnings) != 1 || r.Warnings[0] != PermissionsWarningMemberLinksWhileInviteOnly {
 			t.Errorf("warnings = %v, want [member_links_while_invite_only]", r.Warnings)
 		}
-		if len(r.Rows) != len(Permissions) {
-			t.Errorf("%d rows, want the whole catalog", len(r.Rows))
+		// A published fixture: the whole catalog as its server knew it (twelve
+		// rows, before create_temporary_rooms, #3230).
+		if err := catalogPrefix(rowPermissions(r.Rows)); err != nil || len(r.Rows) < 12 {
+			t.Errorf("%d rows (%v), want the catalog of a twelve-permission server or later", len(r.Rows), err)
 		}
 		for i, row := range r.Rows {
 			if row.Permission != Permissions[i] {

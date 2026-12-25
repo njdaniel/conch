@@ -74,6 +74,9 @@ export const auditSentence = "sees every member and every private channel's name
 // the operator can still reach messages through the database.
 export const actAsMembersPrivate = 'It does not reach their direct messages or calls directly; a password set or reset through a link someone else made is recorded in the audit log and the member is told.';
 export const actAsMembersNotEnded = 'Taking this away does not end credentials and hooks already issued; the answer lists them.';
+// The restricted-server disclosure beside "Start temporary voice rooms"
+// (Permissions V2 design 03 §6.2, issue #3230), word for word.
+export const temporaryRoomsDisclosure = 'Members who can start rooms can make them invite-only, with a chat only the people they add can read, while the room lasts.';
 export const ownersLine = 'Owners hold every permission.';
 export const managersBlock = 'In their channels: add and remove members, rename, stop a share, moderate. Set per channel in Channels.';
 // What Agents column says about itself (ADR-014 decision 1: an agent holds
@@ -101,6 +104,7 @@ const info: Readonly<Record<KnownPermission, RowInfo>> = {
   change_server_settings: { label: 'Change server settings', text: 'Change joining, open sign-up, the default link expiry and what members may do.' },
   read_audit_log: { label: 'Read the audit log', text: `Holders ${auditSentence}.` },
   use_camera: { label: 'Use a camera', text: 'Turn on a camera in voice. Needs voice.' },
+  create_temporary_rooms: { label: 'Start temporary voice rooms', text: 'Start a temporary voice room from a lobby. Needs voice.' },
 };
 
 function known(permission: string): permission is KnownPermission {
@@ -203,6 +207,7 @@ function ruleBreak(rows: readonly PermissionRowV1[], valueOf: (row: PermissionRo
   const needs: readonly (readonly [Permission, Permission])[] = [
     ['share_screen', 'use_voice'],
     ['use_camera', 'use_voice'],
+    ['create_temporary_rooms', 'use_voice'],
     ['act_as_members', 'manage_members'],
   ];
   for (const [dependent, base] of needs) {
@@ -347,6 +352,7 @@ function Describe({ row }: { readonly row: PermissionRowV1 }) {
       <strong>{labelOf(row.permission)}</strong>
       <span className="what">{known(row.permission) ? info[row.permission].text : 'A permission this page has no words for.'}</span>
       {row.permission === 'act_as_members' ? <span className="what">{actAsMembersNotEnded}</span> : null}
+      {row.permission === 'create_temporary_rooms' ? <span className="what">{temporaryRoomsDisclosure}</span> : null}
     </>
   );
 }

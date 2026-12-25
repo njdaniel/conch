@@ -212,11 +212,12 @@ var Vocabularies = map[string][]string{
 	"VoiceTransmitState":     values(VoiceTransmitStateStarted, VoiceTransmitStateStopped),
 
 	// Roles and permissions (ADR-014, issue #1012). Permission is in catalog
-	// order, the order of Permissions. Row 12, use_camera, is ADR-015's.
+	// order, the order of Permissions. Row 12, use_camera, is ADR-015's;
+	// row 13, create_temporary_rooms, is Permissions V2 B3's (#3230).
 	"Permission": values(
 		PermCreatePublicChannels, PermCreatePrivateChannels, PermMakeMemberLinks, PermSeeMemberDirectory,
 		PermUseVoice, PermShareScreen, PermManageMembers, PermActAsMembers, PermManageChannels,
-		PermChangeServerSettings, PermReadAuditLog, PermUseCamera,
+		PermChangeServerSettings, PermReadAuditLog, PermUseCamera, PermCreateTemporaryRooms,
 	),
 	"PermissionRole":   values(PermissionRoleMember, PermissionRoleOperator),
 	"PermissionPreset": values(PresetPersonal, PresetGroup),
