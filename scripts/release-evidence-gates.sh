@@ -29,7 +29,7 @@ else
         | [.[] | select(.merged_at != null and .merge_commit_sha == $sha and
             .base.repo.full_name == "njdaniel/conch" and
             (.base.ref | type == "string" and
-                test("^release/[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$")))]
+                test("^release/[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*\\z")))]
         | if length == 1 then .[0].base.ref
           else error("expected one pull request merged into a release branch") end') || {
         echo 'the candidate tag commit is not on main, nor the merge commit of one pull request into a release branch' >&2

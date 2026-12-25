@@ -14,7 +14,7 @@ yq_version=$(yq --version)
 # the same PR. The contract and the allowlist lexer below are a second layer
 # that says why an edit is unsafe; they are best effort, and the pin is the
 # control.
-release_evidence_pin=db690df1b7496aebcb903ba36eb0220ea74384a705f2ee70e241eea6f5514f95
+release_evidence_pin=b2e477474a0fe1cb4b91f84223b1998a0f24c4c1e9b6902965ae309ce676c77e
 
 # Lint the shell subset used by attest and publish. Check literal command names
 # (including inside $() and compound commands) and options that load programs.
@@ -348,9 +348,9 @@ check() {
         | $jobs["android-sign"] as $sign
         | $jobs.attest as $attest
         | $jobs.publish as $publish
-        | require(($gate | safe_runner and .permissions == {actions:"read",contents:"read"}
+        | require(($gate | safe_runner and .permissions == {actions:"read",contents:"read","pull-requests":"read"}
                   and .if == "github.event_name == \u0027push\u0027" and .["timeout-minutes"] == 35);
-                  "evidence-gates requires a bounded hosted runner with contents and actions read only") ,
+                  "evidence-gates requires a bounded hosted runner with contents, actions and pull-requests read only") ,
           require($gate.needs == ["release","desktop-deb","desktop-windows","android"] and
                   $sign.needs == ["android","android-release-guard","evidence-gates"] and
                   $sign.if == "github.event_name == \u0027push\u0027 && startsWith(github.ref, \u0027refs/tags/v\u0027) && github.run_attempt == 1" and
