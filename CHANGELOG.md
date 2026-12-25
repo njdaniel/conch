@@ -8,6 +8,13 @@ release that Nick publishes.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.33.1] - 2026-12-25
+
+A hotfix on top of alpha.33: channel names typed with a space at the end (as phone keyboards add) were refused. Upgrade the server and the desktop app together: a release desktop build signs in only to the server version it was built with, so an alpha.33 desktop app refuses an alpha.33.1 server until it is upgraded to the alpha.33.1 build. The browser app comes with the server.
+
+### Fixed
+- **Channel names with a space at the start or end are accepted again** (#3361). A name typed with a trailing space (phone keyboards add one after a word) was refused with "it needs a letter you can see". The server now removes spaces at either end of a channel name when the channel is made or renamed, and the web forms for a new channel, a channel rename, a name change and sign-up do the same before sending. Spaces inside the name are kept.
+
 ## [0.1.0-alpha.33] - 2026-12-19
 
 This pre-release changes how operators sign in and adds more for people who use several servers. Unless the host requires an authenticator, operators now sign in and stay signed in like members do, and two-factor becomes each operator's own choice (ADR-012 amendment, #3093). The desktop app badges your other saved servers, notifies you about them and has one inbox across them, the web client lists your other servers in Settings, and members can ask for a member link. Incoming hooks accept Discord- and Slack-shaped posts. The desktop app is stricter about revoking sign-ins it will no longer keep, and a round of phone and screen-share layout fixes follows the second UI pass.

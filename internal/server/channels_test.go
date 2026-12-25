@@ -85,7 +85,7 @@ func TestCreateChannelValidation(t *testing.T) {
 
 // TestCreateChannelNameRule applies issue #204's name rule to channel names:
 // the accepted examples are created; names with control characters,
-// separators, bidi controls or fringe whitespace are refused with 400 and a
+// separators or bidi controls are refused (fringe spaces are trimmed first, issue #3361, see TestChannelNameTrimmed) with 400 and a
 // message naming the rule.
 func TestCreateChannelNameRule(t *testing.T) {
 	srv := newTestServer(t)
@@ -101,6 +101,25 @@ func TestCreateChannelNameRule(t *testing.T) {
 		})
 	}
 
+	// Spaces at either end are trimmed, not refused (issue #3361): the
+	// channel is made under the trimmed name.
+	for _, tt := range []struct{ name, input, stored string }{
+		{"leading space", " ops", "ops"},
+		{"trailing space", "alerts ", "alerts"},
+	} {
+		t.Run("trimmed/"+tt.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v0/channels",
+				bytes.NewBufferString(fmt.Sprintf(`{"name":%s}`, jsonString(t, tt.input)))))
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("status = %d, want 201; body = %s", rec.Code, rec.Body.String())
+			}
+			if got := decodeBody[schema.CreateChannelResponse](t, rec).Channel.Name; got != tt.stored {
+				t.Errorf("name = %q, want %q", got, tt.stored)
+			}
+		})
+	}
+
 	refused := []struct {
 		name    string
 		input   string
@@ -110,8 +129,6 @@ func TestCreateChannelNameRule(t *testing.T) {
 		{"newline", "ops\nalerts", "control characters"},
 		{"paragraph separator", "a\u2029b", "control characters"},
 		{"bidi override", "a\u202eb", "bidi controls"},
-		{"leading space", " ops", "whitespace"},
-		{"trailing space", "ops ", "whitespace"},
 		{"over length", strings.Repeat("a", schema.MaxChannelNameLength+1), "at most"},
 	}
 	for _, tt := range refused {
