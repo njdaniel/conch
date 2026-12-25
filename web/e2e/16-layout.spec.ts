@@ -3103,6 +3103,58 @@ test('P2168 a private channel at the end of a long list adds no stray scroll', a
   }
 });
 
+// Issue #3363 (UI review CMP-1): the chrome controls rest as text with no
+// border, show a fill on hover and a 2px ring on keyboard focus; the form
+// buttons keep their border.
+test('P3363 header, channel-list and member-row buttons are quiet at rest', async ({ meet, secrets, world }) => {
+  const tag = `p3363-${Date.now().toString(36)}`;
+  const channel = `${tag}-room`;
+  await must(world, world.tokens.operator, 'POST', '/v1/channels', { name: channel, visibility: 'private' });
+  const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: 4, landing_channels: [channel] });
+  secrets.push(code);
+  const meName = `${tag}-me`;
+  const otherName = `${tag}-other`;
+  const me = await ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name: meName, password: accountPassword });
+  const other = await ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name: otherName, password: accountPassword });
+  secrets.push(me.token, other.token);
+
+  for (const [size, options] of [['1440×900', { viewport: { width: 1440, height: 900 } }], ['1215×900', { viewport: { width: 1215, height: 900 } }]] as const) {
+    const { page } = await meet(options);
+    await page.goto(world.appUrl);
+    await signInWithPassword(page, meName);
+    await expect(statusLine(page)).toContainText('Connected');
+    await openChannel(page, channel);
+    const borderOf = (locator: Locator) => locator.evaluate((element) => Number.parseFloat(getComputedStyle(element).borderTopWidth) * (getComputedStyle(element).borderTopStyle === 'none' ? 0 : 1));
+    const topbar = page.locator('.topbar-actions');
+    const quiet = [
+      topbar.getByRole('button', { name: 'Notifications' }),
+      topbar.getByRole('button', { name: 'Members' }),
+      topbar.getByRole('button', { name: 'Settings' }),
+      page.getByRole('button', { name: 'Browse channels' }),
+      page.getByRole('button', { name: 'New channel' }),
+      page.locator('.ag-person').filter({ hasText: otherName }).getByRole('button', { name: /^Message/ }),
+    ];
+    for (const button of quiet) {
+      await expect(button, `${size}: the button is shown`).toBeVisible();
+      expect.soft(await borderOf(button), `${size}: ${await button.innerText()} has no border at rest`).toBe(0);
+    }
+    const first = quiet[0];
+    if (first === undefined) throw new Error('no quiet buttons');
+    await first.hover();
+    expect.soft(await first.evaluate((element) => getComputedStyle(element).backgroundColor), `${size}: a hovered button is filled`).not.toBe('rgba(0, 0, 0, 0)');
+    await page.mouse.move(0, 0);
+    await first.focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(first).toBeFocused();
+    expect.soft(await first.evaluate((element) => Number.parseFloat(getComputedStyle(element).outlineWidth)), `${size}: keyboard focus shows a 2px ring`).toBeGreaterThanOrEqual(2);
+    // A form's button keeps its border.
+    await page.getByRole('button', { name: 'New channel' }).click();
+    const form = page.getByRole('form', { name: 'New channel' });
+    expect.soft(await borderOf(form.locator('button[type="submit"]')), `${size}: a form's button keeps its border`).toBeGreaterThan(0);
+  }
+});
+
 test('P2703 Members opens at the top with the viewer’s Approver badge in view', async ({ meet, secrets, world }) => {
   const tag = `p2703-${Date.now().toString(36)}`;
   const first = `${tag}-first`;

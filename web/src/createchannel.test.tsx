@@ -133,6 +133,18 @@ describe('new channel', () => {
     expect(within(form).getByRole('button', { name: 'Create channel' }).hasAttribute('disabled')).toBe(false);
   });
 
+  it.each([
+    ['Konigsberg ', 'Konigsberg'],
+    ['  Königsberg  ', 'Königsberg'],
+  ])('sends %j as %j, without the space at either end', async (typed, sent) => {
+    const calls = serve(operator, (name) => made(name));
+    const form = await open();
+    type(form, typed);
+    fireEvent.click(within(form).getByRole('button', { name: 'Create channel' }));
+    await screen.findByText(`Created #${sent}`);
+    expect(creates(calls)).toEqual([{ method: 'POST', path: '/v1/channels', body: { name: sent, visibility: 'public' } }]);
+  });
+
   it('sends one request however often it is submitted while waiting for the answer', async () => {
     let answer: (res: Response) => void = () => undefined;
     const calls = serve(operator, () => new Promise<Response>((resolve) => (answer = resolve)));
