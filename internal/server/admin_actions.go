@@ -824,13 +824,15 @@ func buildMemberLink(ctx context.Context, s *Server, in adminBuildInput) (adminR
 }
 
 // buildSetPermissions is set_permissions: the route's body, as passBody
-// gives it, except that a profile choice, or a preset, which chooses the
-// nearest profile (ADR-014 amendment D-B6-2), is stored as the profile's
-// name and its expansion (profile_values, store.MemberProfileValues), so
-// what a decider sees is what is applied. The run sends both, and the route
+// gives it, except that a profile choice is stored as the profile's name
+// and its expansion (profile_values, store.MemberProfileValues), so what a
+// decider sees is what is applied. The run sends both, and the route
 // refuses it as stale if the profile's table changed since the request was
-// raised (ADR-014 amendment B6-A). Params that are not one
-// PutPermissionsRequestV1 pass as they are, and the route refuses them.
+// raised (ADR-014 amendment B6-A). A preset, which chooses the nearest
+// profile (D-B6-2), passes as it is: stored as the profile by name it would
+// turn create_temporary_rooms on, which a request naming a preset never
+// does (D-B3-7). Params that are not one PutPermissionsRequestV1 pass as
+// they are, and the route refuses them.
 func buildSetPermissions(ctx context.Context, s *Server, in adminBuildInput) (adminRequest, adminTouches, *adminRefusal) {
 	pass := passBody("")
 	if emptyParams(in.params) {
@@ -841,11 +843,8 @@ func buildSetPermissions(ctx context.Context, s *Server, in adminBuildInput) (ad
 		return pass(ctx, s, in)
 	}
 	profile := req.Profile
-	if profile == "" && req.Preset != "" && req.Changes == nil && req.Limits == nil {
-		profile = req.Preset.Profile()
-	}
 	values, ok := store.MemberProfileValues(profile)
-	if !ok || req.ProfileValues != nil || (req.Profile != "" && req.Preset != "") {
+	if !ok || req.ProfileValues != nil || req.Preset != "" {
 		return pass(ctx, s, in)
 	}
 	req.Profile, req.Preset, req.ProfileValues = profile, "", &values

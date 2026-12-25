@@ -255,9 +255,9 @@ export function WhyButton({ action, label, onUnauthorized }: { readonly action: 
 
 // The items of a member's own list (ADR-014 O10) that a "Why?" is offered
 // for: what the member line speaks of. A brake counts as denied.
-const ownItems: readonly Permission[] = ['create_public_channels', 'create_private_channels', 'make_member_links', 'see_member_directory', 'use_voice', 'share_screen', 'use_camera'];
+const ownItems: readonly Permission[] = ['create_public_channels', 'create_private_channels', 'make_member_links', 'see_member_directory', 'use_voice', 'share_screen', 'use_camera', 'create_temporary_rooms'];
 
-const voiceHeld: ReadonlySet<string> = new Set(['use_voice', 'share_screen', 'use_camera']);
+const voiceHeld: ReadonlySet<string> = new Set(['use_voice', 'share_screen', 'use_camera', 'create_temporary_rooms']);
 
 // deniedOwn is the caller's own denied items, from whoami: a permission not
 // held, or held under a brake. Empty where whoami carries no permissions.

@@ -236,11 +236,13 @@ func TestChooseSetup(t *testing.T) {
 				t.Errorf("turned off %v on %v clamped %v, want %v %v %v", out.TurnedOff, out.TurnedOn, out.Clamped, tt.wantOff, tt.wantOn, tt.wantClamped)
 			}
 			// Every configurable cell has a row: the profile's member value
-			// (open is Community, restricted Private; D-B6-2), clamped, and
-			// the operator cell as it stood.
+			// as B6 wrote it (open is Community, restricted Private; D-B6-2),
+			// clamped, and the operator cell as it stood. A member cell the
+			// B6 table does not name (create_temporary_rooms, D-B3-7) stays
+			// as it stood: its default, off, on these servers.
 			stored := storedCells(t, s)
 			profile, _ := setupProfile(tt.choice)
-			member := profileMemberCells(t, profile)
+			member := profileB6MemberCells(t, profile)
 			for cell := range configurableCells() {
 				v, ok := stored[cell]
 				if !ok {
@@ -248,8 +250,8 @@ func TestChooseSetup(t *testing.T) {
 					continue
 				}
 				want := beforeCell(before, cell)
-				if cell.role == schema.PermissionRoleMember {
-					want = member[cell.perm] && beforeCell(before, permissionCell{schema.PermissionRoleOperator, cell.perm})
+				if named, ok := member[cell.perm]; ok && cell.role == schema.PermissionRoleMember {
+					want = named && beforeCell(before, permissionCell{schema.PermissionRoleOperator, cell.perm})
 					if tt.choice == schema.SetupChoiceRestricted {
 						want = want && beforeCell(before, cell)
 					}

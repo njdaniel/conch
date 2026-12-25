@@ -211,6 +211,7 @@ store.botContractMigration immutable schema migration statements; read-only
 store.botProfileFields immutable constant lookup table or value built at init; never written
 store.botProfilesMigration immutable schema migration statements; read-only
 store.BotWriteRateCaps immutable constant lookup table or value built at init; never written
+store.cellsByNameOnly immutable constant lookup table or value built at init; never written
 store.channelCapNoCapStatements immutable constant lookup table or value built at init; never written
 store.channelFileAutoincrementMigration immutable schema migration statements; read-only
 store.channelNoticesMigration immutable schema migration statements; read-only
