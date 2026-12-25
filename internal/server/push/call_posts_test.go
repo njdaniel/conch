@@ -81,9 +81,9 @@ func TestCallPostsCoalesceAndCap(t *testing.T) {
 		h.clk.Advance(time.Second)
 		h.sender.Enqueue(ringEndPost)
 		h.prov.WaitFor(t, 2, 5*time.Second)
-		if got := h.obs.wake(OutcomeSent); got != 2 {
-			t.Errorf("sent = %d, want 2", got)
-		}
+		// The outcome is recorded after the provider has answered, so wait for
+		// it rather than reading it the moment the second request arrives.
+		waitFor(t, "two sent", func() bool { return h.obs.wake(OutcomeSent) == 2 })
 	})
 	t.Run("capped", func(t *testing.T) {
 		h := newHarness(t, harnessOpts{})
