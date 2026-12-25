@@ -32,10 +32,13 @@
 //!   since a connection that saw it go may never hear from it again.
 //! - **Never in the microphone's way.** The engine is a thread of its own. It hands each mix
 //!   to a bounded queue ([`FRAME_QUEUE`]) and drops a frame, counted, when the queue is full;
-//!   a capture whose ring has more than [`BACKLOG_FRAMES`] waiting has the oldest dropped,
-//!   counted. Mixing uses fixed arrays and [`StereoMixer`] without allocating or taking
-//!   locks. Reporting can inspect the audio system's error when a capture fails. Logs carry
-//!   counts and reasons without names, serials or pids. The PipeWire callbacks are `dmn-audio`'s.
+//!   a capture whose ring has more than [`BACKLOG_FRAMES`] waiting, beyond the frames a late
+//!   wake still has to mix, has the oldest dropped, counted. A wake late by less than a ring
+//!   ([`CATCH_UP_FRAMES`]) mixes every frame the rings kept, so a busy computer delays the
+//!   share's sound and does not cut it (issue #3314). Mixing uses fixed arrays and
+//!   [`StereoMixer`] without allocating or taking locks. Reporting can inspect the audio
+//!   system's error when a capture fails. Logs carry counts and reasons without names,
+//!   serials or pids. The PipeWire callbacks are `dmn-audio`'s.
 //! - **Closing is bounded and complete.** Captures are closed as a group, each on a short
 //!   thread of its own, within [`STOP_BUDGET`] (inside `VoiceControlCaptureStopMS`), not one
 //!   after another. A capture whose close is late is still closed by its thread, counted
@@ -98,12 +101,16 @@ pub const MAX_COUNT_HOLD: Duration = Duration::from_millis(300);
 const _: () = assert!(MAX_COUNT_HOLD.as_millis() == 2 * APP_PID_GRACE.as_millis());
 /// How long closing every capture is given, together: within the protocol's 500 ms.
 pub const STOP_BUDGET: Duration = Duration::from_millis(400);
-/// Frames a capture may have waiting before the oldest are dropped.
+/// Frames a capture may have waiting, beyond those a late wake still has to mix, before the
+/// oldest are dropped.
 pub const BACKLOG_FRAMES: usize = 4;
-/// Mixed frames that may wait for the track's audio source.
-pub const FRAME_QUEUE: usize = 8;
-/// The most frames one wake of the engine makes up for after it was late.
-const CATCH_UP_FRAMES: u32 = 5;
+/// The most frames one wake of the engine makes up for after it was late: as many as a
+/// capture's ring holds, so that a wake late by less than the ring loses nothing the rings
+/// kept (issue #3314). Later than that, the rings themselves have lost audio.
+pub const CATCH_UP_FRAMES: usize = (CAPTURE_RING_MS / FRAME_MS) as usize;
+/// Mixed frames that may wait for the track's audio source: a whole catch-up and the backlog,
+/// so that the frames one late wake makes up for are handed on and not dropped at the queue.
+pub const FRAME_QUEUE: usize = CATCH_UP_FRAMES + BACKLOG_FRAMES;
 /// The stack of a thread that closes one capture.
 const STOPPER_STACK: usize = 256 * 1024;
 
@@ -213,8 +220,10 @@ pub trait Capture: Send {
     /// How it is doing.
     fn health(&self) -> Health;
     /// Writes the next whole frame into `frame` if the capture is streaming in the share's
-    /// format and a frame is waiting.
-    fn take(&mut self, frame: &mut StereoFrame) -> Taken;
+    /// format and a frame is waiting, after dropping (and counting) the oldest of those beyond
+    /// `keep` whole frames: [`BACKLOG_FRAMES`] and the frames this wake of the engine still
+    /// has to mix after this one.
+    fn take(&mut self, frame: &mut StereoFrame, keep: usize) -> Taken;
     /// Closes it. May wait for the audio system; called on a thread of its own.
     fn stop(self: Box<Self>);
 }
@@ -560,6 +569,18 @@ struct Worker {
     out: StereoFrame,
 }
 
+/// How many frames are due at `now` when the next one was due at `next_tick`, one every
+/// `frame`: none before it, then one more each `frame` since, at most [`CATCH_UP_FRAMES`].
+fn due_frames(next_tick: Instant, now: Instant, frame: Duration) -> usize {
+    if next_tick > now || frame.is_zero() {
+        return 0;
+    }
+    let behind = now.duration_since(next_tick).as_nanos() / frame.as_nanos();
+    usize::try_from(behind)
+        .map_or(CATCH_UP_FRAMES, |behind| behind.saturating_add(1))
+        .min(CATCH_UP_FRAMES)
+}
+
 impl Worker {
     fn run(mut self, commands: &std_mpsc::Receiver<Command>, stop: &AtomicBool) {
         let frame = Duration::from_millis(u64::from(FRAME_MS));
@@ -604,11 +625,12 @@ impl Worker {
                 self.report();
             }
             let now = Instant::now();
-            let mut made = 0;
-            while next_tick <= now && made < CATCH_UP_FRAMES {
-                self.mix_one();
+            let due = due_frames(next_tick, now, frame);
+            for made in 0..due {
+                // The frames still to be mixed in this wake are waiting in the rings: they
+                // are kept for it, not dropped as a backlog by the first take (issue #3314).
+                self.mix_one(BACKLOG_FRAMES + (due - 1 - made));
                 next_tick += frame;
-                made += 1;
             }
             if next_tick <= now {
                 // Too far behind: the rest is not made up for.
@@ -797,10 +819,11 @@ impl Worker {
         stop_group(all, STOP_BUDGET, &self.counters);
     }
 
-    /// One tick: a frame of each capture that has one, mixed, and handed on.
-    fn mix_one(&mut self) {
+    /// One tick: a frame of each capture that has one, mixed, and handed on. Each capture
+    /// keeps at most `keep` frames waiting before its frame is taken (`Capture::take`).
+    fn mix_one(&mut self, keep: usize) {
         for capture in self.captures.values_mut() {
-            let taken = capture.take(&mut self.scratch);
+            let taken = capture.take(&mut self.scratch, keep);
             if taken.dropped > 0 {
                 self.counters
                     .dropped
@@ -1044,7 +1067,7 @@ impl Capture for ToneCapture {
         Health::Streaming
     }
 
-    fn take(&mut self, frame: &mut StereoFrame) -> Taken {
+    fn take(&mut self, frame: &mut StereoFrame, _keep: usize) -> Taken {
         for pair in frame.chunks_exact_mut(2) {
             let sample = self.amplitude * self.phase.sin() as f32;
             pair[0] = sample;
@@ -1195,7 +1218,7 @@ mod tests {
             self.0
         }
 
-        fn take(&mut self, _frame: &mut StereoFrame) -> Taken {
+        fn take(&mut self, _frame: &mut StereoFrame, _keep: usize) -> Taken {
             Taken::default()
         }
 
@@ -1757,6 +1780,148 @@ mod tests {
     }
 
     #[test]
+    fn the_frames_due_are_counted_from_the_tick_that_was_due() {
+        let frame = Duration::from_millis(u64::from(FRAME_MS));
+        let at = Instant::now();
+        assert_eq!(due_frames(at + frame, at, frame), 0);
+        assert_eq!(due_frames(at, at, frame), 1);
+        assert_eq!(due_frames(at, at + frame / 2, frame), 1);
+        assert_eq!(due_frames(at, at + frame * 12, frame), 13);
+        assert_eq!(due_frames(at, at + frame * 1_000, frame), CATCH_UP_FRAMES);
+        assert_eq!(due_frames(at, at + frame, Duration::ZERO), 0);
+    }
+
+    /// A capture fed as PipeWire feeds one: a frame lands in its ring every 10 ms whether or
+    /// not the engine is there to take it, the ring holds [`CAPTURE_RING_MS`] and loses its
+    /// oldest beyond that, and a take drops what waits beyond `keep` first, as the Linux
+    /// capture's does. Every frame carries its number, 1 to 1000 and round again.
+    struct Realtime {
+        start: Instant,
+        /// The number of the oldest frame neither taken nor dropped.
+        next: u64,
+    }
+
+    impl Capture for Realtime {
+        fn health(&self) -> Health {
+            Health::Streaming
+        }
+
+        fn take(&mut self, frame: &mut StereoFrame, keep: usize) -> Taken {
+            let landed = (self.start.elapsed().as_millis() / u128::from(FRAME_MS)) as u64;
+            let ring = u64::from(CAPTURE_RING_MS / FRAME_MS);
+            self.next = self.next.max(landed.saturating_sub(ring));
+            let mut taken = Taken::default();
+            while landed - self.next > keep as u64 {
+                self.next += 1;
+                taken.dropped += 1;
+            }
+            if landed > self.next {
+                frame.fill(((self.next % 1_000) + 1) as f32 / 1_000.0);
+                self.next += 1;
+                taken.frame = true;
+            }
+            taken
+        }
+
+        fn stop(self: Box<Self>) {}
+    }
+
+    /// One application whose capture is [`Realtime`], and a look at the registry that takes
+    /// as long as `stall_ms` says, once: a busy computer, or a slow read of the graph.
+    #[derive(Clone)]
+    struct Stalling {
+        stall_ms: Arc<AtomicU64>,
+    }
+
+    impl Graph for Stalling {
+        fn look(&mut self, since: Option<u64>) -> Look {
+            let stall = self.stall_ms.swap(0, Ordering::SeqCst);
+            if stall > 0 {
+                std::thread::sleep(Duration::from_millis(stall));
+            }
+            if since == Some(1) {
+                return Look::Unchanged;
+            }
+            Look::Changed(Registry {
+                generation: 1,
+                streams: vec![StreamFacts {
+                    application_process_id: Some(9002),
+                    ..other(2)
+                }],
+            })
+        }
+
+        fn open_capture(&mut self, _spec: CaptureSpec) -> Result<Box<dyn Capture>, OpenFailed> {
+            Ok(Box::new(Realtime {
+                start: Instant::now(),
+                next: 0,
+            }))
+        }
+    }
+
+    /// Issue #3314: a wake of the engine that comes late by less than a ring mixes every
+    /// frame the ring kept, in order, and drops none. Before, the first take after it kept
+    /// [`BACKLOG_FRAMES`] and dropped the rest, and the wake made up for five frames at most:
+    /// on a busy computer the share's sound skipped, many times a second.
+    #[test]
+    fn a_late_wake_mixes_every_frame_the_rings_kept() {
+        let stall_ms = Arc::new(AtomicU64::new(0));
+        let graph = Stalling {
+            stall_ms: Arc::clone(&stall_ms),
+        };
+        let captures = Captures {
+            graph: Arc::new(move |_| Some(Box::new(graph.clone()) as Box<dyn Graph>)),
+            tree: Arc::new(tree),
+            own_pid: Some(OWN),
+        };
+        let (frames_tx, mut frames) = mpsc::channel(FRAME_QUEUE);
+        let (reports_tx, mut reports) = mpsc::unbounded_channel();
+        let counters = Arc::new(ShareCounters::default());
+        let engine = Engine::spawn(
+            &captures,
+            "Conch".to_owned(),
+            Selector::new(Target::System, "Conch"),
+            7,
+            frames_tx,
+            reports_tx,
+            Arc::clone(&counters),
+        )
+        .unwrap();
+        until_report(&mut reports, Report::Sources(1));
+
+        let mut numbers = Vec::new();
+        let mut read_for = |how_long: Duration, numbers: &mut Vec<u64>| {
+            let until = Instant::now() + how_long;
+            while Instant::now() < until {
+                match frames.try_recv() {
+                    // Silence was mixed before the capture opened.
+                    Ok(frame) if frame[0] != 0.0 => {
+                        assert!(frame.iter().all(|sample| *sample == frame[0]));
+                        numbers.push((f64::from(frame[0]) * 1_000.0).round() as u64);
+                    }
+                    Ok(_) => {}
+                    Err(_) => std::thread::sleep(Duration::from_millis(1)),
+                }
+            }
+        };
+        read_for(Duration::from_millis(200), &mut numbers);
+        // Twice the backlog, and 120 ms short of a ring: this test runs on the wall clock
+        // (the engine is a thread that sleeps), so the margin is what a loaded runner may be
+        // late by, on top of the stall, before the ring itself would lose frames.
+        stall_ms.store(80, Ordering::SeqCst);
+        read_for(Duration::from_millis(600), &mut numbers);
+        assert_eq!(stall_ms.load(Ordering::SeqCst), 0, "the look never stalled");
+
+        assert!(numbers.len() > 40, "too few frames: {}", numbers.len());
+        for pair in numbers.windows(2) {
+            assert_eq!(pair[1], pair[0] % 1_000 + 1, "the mix skipped: {numbers:?}");
+        }
+        assert_eq!(counters.dropped.load(Ordering::Relaxed), 0);
+        engine.stop();
+        until_report(&mut reports, Report::Closed);
+    }
+
+    #[test]
     fn without_a_tree_every_capture_is_closed_until_there_is_one() {
         let mut run = running(vec![other(2), other(3)]);
         until_report(&mut run.reports, Report::Sources(2));
@@ -1814,7 +1979,7 @@ mod tests {
         fn health(&self) -> Health {
             Health::Streaming
         }
-        fn take(&mut self, _frame: &mut StereoFrame) -> Taken {
+        fn take(&mut self, _frame: &mut StereoFrame, _keep: usize) -> Taken {
             Taken::default()
         }
         fn stop(self: Box<Self>) {
@@ -1888,7 +2053,7 @@ mod tests {
         assert!(graph.open_capture(CaptureSpec::of_stream(99)).is_err());
         let mut capture = graph.open_capture(CaptureSpec::of_stream(2)).unwrap();
         let mut frame = STEREO_SILENCE;
-        assert!(capture.take(&mut frame).frame);
+        assert!(capture.take(&mut frame, BACKLOG_FRAMES).frame);
         assert!(frame.iter().any(|sample| *sample != 0.0));
         assert!(
             frame

@@ -231,9 +231,9 @@ impl Capture for WorldCapture {
     fn health(&self) -> Health {
         self.tone.health()
     }
-    fn take(&mut self, frame: &mut StereoFrame) -> Taken {
+    fn take(&mut self, frame: &mut StereoFrame, keep: usize) -> Taken {
         self.taken.fetch_add(1, Ordering::SeqCst);
-        self.tone.take(frame)
+        self.tone.take(frame, keep)
     }
     fn stop(self: Box<Self>) {
         self.open.fetch_sub(1, Ordering::SeqCst);
