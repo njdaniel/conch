@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/njdaniel/conch/internal/fairshare"
 	"github.com/njdaniel/conch/internal/server"
 )
 
@@ -96,11 +99,11 @@ func newSched(t *testing.T, cells, running, queued int) *sched {
 
 func (s *sched) cell(i int) *cellShare { return s.a.cells[i] }
 
-// state is cell i's held slots and waiters now.
+// state is cell i's held slots and waiters now, from the fair-share pool
+// that holds them (#3301).
 func (s *sched) state(i int) (holding, waiting int) {
-	s.a.mu.Lock()
-	defer s.a.mu.Unlock()
-	return s.cell(i).holding, len(s.cell(i).waiters)
+	u := s.a.pool.Usage(s.cell(i).key)[0]
+	return u.Holding, u.Waiting
 }
 
 func (s *sched) held() int {
@@ -758,4 +761,308 @@ func TestAdmissionPark(t *testing.T) {
 			t.Errorf("held = %d", s.held())
 		}
 	})
+}
+
+// The fair-share rule has one copy, internal/fairshare, and admission draws
+// on it (#3301). These tests run the worked examples of §10.4 against both
+// callers, and pin admission's DoS boundary on the shared primitive: a
+// flooding cell takes no more than its share from a quiet one, every
+// refusal is the one server_busy answer, byte for byte.
+
+// fairCaller is one caller of the fair-share rule under test, by key index.
+type fairCaller interface {
+	ask(i int) (*ask, outcome)
+	release(i int)
+	state(i int) (holding, waiting int)
+	advance(d time.Duration)
+}
+
+// admissionCaller is the scheduler, every request bounded.
+type admissionCaller struct{ s *sched }
+
+func (c admissionCaller) ask(i int) (*ask, outcome)          { return c.s.ask(i, true) }
+func (c admissionCaller) release(i int)                      { c.s.release(i, 1) }
+func (c admissionCaller) state(i int) (holding, waiting int) { return c.s.state(i) }
+func (c admissionCaller) advance(d time.Duration)            { c.s.clk.Advance(d) }
+
+// poolCaller is a bare fairshare.Pool, as the hash pools use it.
+type poolCaller struct {
+	t   *testing.T
+	p   *fairshare.Pool
+	clk *fakeClock
+
+	mu   sync.Mutex
+	rels map[int][]func()
+}
+
+func newPoolCaller(t *testing.T, running, queued int) *poolCaller {
+	clk := newFakeClock()
+	return &poolCaller{t: t, clk: clk, rels: map[int][]func(){},
+		p: fairshare.New("test", fairshare.Options{Running: running, Queued: queued, MaxWait: defaultMaxWait, ActiveWindow: activeWindow, Clock: clk})}
+}
+
+func poolKey(i int) fairshare.ShareKey { return fairshare.Community(fmt.Sprintf("c%d", i)) }
+
+func (c *poolCaller) state(i int) (holding, waiting int) {
+	u := c.p.Usage(poolKey(i))[0]
+	return u.Holding, u.Waiting
+}
+
+func (c *poolCaller) ask(i int) (*ask, outcome) {
+	c.t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	c.t.Cleanup(cancel)
+	_, before := c.state(i)
+	r := &ask{done: make(chan error, 1), cancel: cancel}
+	go func() {
+		rel, err := c.p.Acquire(ctx, poolKey(i))
+		if err == nil {
+			c.mu.Lock()
+			c.rels[i] = append(c.rels[i], rel)
+			c.mu.Unlock()
+		}
+		r.done <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		select {
+		case err := <-r.done:
+			r.done <- err
+			if err == nil {
+				return r, granted
+			}
+			return r, refused
+		default:
+		}
+		if _, w := c.state(i); w > before {
+			return r, queued
+		}
+		if time.Now().After(deadline) {
+			c.t.Fatal("an acquire neither returned nor queued")
+		}
+		runtime.Gosched()
+	}
+}
+
+func (c *poolCaller) release(i int) {
+	c.mu.Lock()
+	rs := c.rels[i]
+	if len(rs) == 0 {
+		c.mu.Unlock()
+		c.t.Fatalf("release under key %d, which holds nothing", i)
+	}
+	rel := rs[len(rs)-1]
+	c.rels[i] = rs[:len(rs)-1]
+	c.mu.Unlock()
+	rel()
+}
+
+func (c *poolCaller) advance(d time.Duration) { c.clk.Advance(d) }
+
+// TestFairShareWorkedExamplesBothCallers is the issue's required test: the
+// worked examples of §10.4.3 (the hash pool, 2 running, 8 queued) and
+// §10.4.4 (a budget of 32, and the droplet's 16), run against a bare
+// fairshare.Pool and against admission. With every key active, a flooder
+// gets exactly the borrowing cap and its queue bound and is refused the
+// rest at once; the quiet keys take the slots left free at once; and while
+// a quiet key waits, no freed slot goes to the flooder.
+func TestFairShareWorkedExamplesBothCallers(t *testing.T) {
+	tests := []struct {
+		name                       string
+		running, queued, n         int
+		share, borrow, queuePerKey int // the design's figures
+	}{
+		{"10.4.3 N=1", 2, 8, 1, 2, 2, 8},
+		{"10.4.3 N=2", 2, 8, 2, 1, 1, 4},
+		{"10.4.3 N=10", 2, 8, 10, 1, 1, 1},
+		{"10.4.4 T=32 N=10", 32, 64, 10, 4, 23, 7},
+		{"10.4.4 droplet N=10", 16, 32, 10, 2, 7, 4},
+		{"droplet N=2", 16, 32, 2, 8, 15, 16},
+	}
+	callers := []struct {
+		name string
+		new  func(t *testing.T, running, queued, n int) fairCaller
+	}{
+		{"fairshare.Pool", func(t *testing.T, running, queued, _ int) fairCaller {
+			return newPoolCaller(t, running, queued)
+		}},
+		{"admission", func(t *testing.T, running, queued, n int) fairCaller {
+			// admission needs two cells to exist; at N = 1 the second never asks.
+			return admissionCaller{newSched(t, max(2, n), running, queued)}
+		}},
+	}
+	for _, tt := range tests {
+		for _, cl := range callers {
+			t.Run(tt.name+"/"+cl.name, func(t *testing.T) {
+				if s, b, q := fairshare.Params(tt.running, tt.queued, tt.n); s != tt.share || b != tt.borrow || q != tt.queuePerKey {
+					t.Fatalf("Params = %d, %d, %d; the design says %d, %d, %d", s, b, q, tt.share, tt.borrow, tt.queuePerKey)
+				}
+				c := cl.new(t, tt.running, tt.queued, tt.n)
+				for i := 1; i < tt.n; i++ { // every quiet key active
+					if _, got := c.ask(i); got != granted {
+						t.Fatalf("quiet key %d's first request: %v", i, got)
+					}
+					c.release(i)
+				}
+				const excess = 5
+				counts := map[outcome]int{}
+				for k := 0; k < tt.borrow+tt.queuePerKey+excess; k++ {
+					_, got := c.ask(0)
+					counts[got]++
+				}
+				if counts[granted] != tt.borrow || counts[queued] != tt.queuePerKey || counts[refused] != excess {
+					t.Fatalf("flooder: %v; want %d granted, %d queued, %d refused", counts, tt.borrow, tt.queuePerKey, excess)
+				}
+				free := tt.running - tt.borrow
+				var waiting, holders []int
+				asks := map[int]*ask{}
+				for i := 1; i < tt.n; i++ {
+					r, got := c.ask(i)
+					asks[i] = r
+					switch {
+					case free > 0 && got == granted:
+						free--
+						holders = append(holders, i)
+					case free == 0 && got == queued:
+						waiting = append(waiting, i)
+					default:
+						t.Fatalf("quiet key %d with %d slots free: %v", i, free, got)
+					}
+				}
+				// Free slots one by one, the flooder's first: each goes to a
+				// waiting quiet key, never to the flooder, until none waits.
+				for len(waiting) > 0 {
+					fh, fw := c.state(0)
+					if fh > 0 {
+						c.release(0)
+						fh--
+					} else {
+						c.release(holders[0])
+						holders = holders[1:]
+					}
+					if h, w := c.state(0); h != fh || w != fw {
+						t.Fatalf("a freed slot went to the flooder (holds %d, waits %d) while quiet keys wait", h, w)
+					}
+					next := waiting[0]
+					waiting = waiting[1:]
+					if h, _ := c.state(next); h != 1 {
+						t.Fatalf("quiet key %d did not get the freed slot", next)
+					}
+					if err := asks[next].result(t); err != nil {
+						t.Fatalf("quiet key %d: %v", next, err)
+					}
+					holders = append(holders, next)
+				}
+				c.advance(defaultMaxWait) // the flooder's waiters are refused
+				if _, w := c.state(0); w != 0 {
+					t.Errorf("the flooder still has %d waiting after the longest wait", w)
+				}
+			})
+		}
+	}
+}
+
+// TestAdmissionFloodHeldToShare (a DoS boundary): once a flooding cell's
+// busy time puts it over its CPU share, it holds at most its share s while
+// the quiet cells are active, however long it keeps asking, and each quiet
+// cell's request is admitted at once, every round.
+func TestAdmissionFloodHeldToShare(t *testing.T) {
+	for _, n := range []int{2, 3, 10} {
+		t.Run(fmt.Sprintf("%d cells", n), func(t *testing.T) {
+			const running, queued = 16, 32
+			s := newSched(t, n, running, queued)
+			share, borrow, _ := s.a.params(n)
+			for i := 1; i < n; i++ {
+				s.touch(i)
+			}
+			for k := 0; k < borrow; k++ {
+				s.ask(0, true)
+			}
+			s.clk.Advance(time.Second) // its slots are its busy time now
+			for k := 0; k < borrow-share; k++ {
+				s.release(0, 1)
+			}
+			for round := 0; round < 40; round++ {
+				// The flooder asks again and again; each of its requests
+				// ends and it asks once more.
+				for k := 0; k < 3; k++ {
+					s.ask(0, true)
+				}
+				if h, _ := s.state(0); h > share {
+					t.Fatalf("round %d: the flooder holds %d, above its share %d", round, h, share)
+				}
+				for i := 1; i < n; i++ {
+					if _, got := s.ask(i, true); got != granted {
+						t.Fatalf("round %d: quiet cell %d's request %v, want admitted at once", round, i, got)
+					}
+				}
+				for i := 1; i < n; i++ {
+					s.release(i, 1)
+				}
+				if h, _ := s.state(0); h > 0 {
+					s.release(0, 1)
+				}
+				s.clk.Advance(busyTick)
+			}
+		})
+	}
+}
+
+// TestAdmissionRefusalUnchanged: every way the pool can refuse (a full
+// queue, the longest wait, a key no pool accepts) is errAdmissionBusy, and
+// errAdmissionBusy is written as exactly one answer, byte for byte the
+// server_busy refusal of §10.3.5: the scheduler's move onto the pool
+// changed no refusal.
+func TestAdmissionRefusalUnchanged(t *testing.T) {
+	tests := []struct {
+		name   string
+		refuse func(t *testing.T, s *sched) error
+	}{
+		{"queue full", func(t *testing.T, s *sched) error {
+			s.hold(0, 1)
+			s.ask(0, true) // A = 1: the whole host queue, 2 places
+			s.ask(0, true)
+			r, got := s.ask(0, true)
+			if got != refused {
+				t.Fatalf("past the bound: %v", got)
+			}
+			return r.result(t)
+		}},
+		{"longest wait", func(t *testing.T, s *sched) error {
+			s.hold(0, 1)
+			r, got := s.ask(0, true)
+			if got != queued {
+				t.Fatalf("waiter: %v", got)
+			}
+			s.clk.Advance(defaultMaxWait)
+			return r.result(t)
+		}},
+		{"no key: fail closed", func(t *testing.T, s *sched) error {
+			return s.a.acquire(context.Background(), &cellShare{}, true)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newSched(t, 2, 1, 2)
+			if err := tt.refuse(t, s); !errors.Is(err, errAdmissionBusy) {
+				t.Fatalf("refusal: %v, want errAdmissionBusy", err)
+			}
+			rec := httptest.NewRecorder()
+			writeBusy(rec)
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Errorf("status %d, want 503", rec.Code)
+			}
+			want := http.Header{
+				"Content-Type":       {"application/json"},
+				"Permissions-Policy": {denyPermissionsPolicy},
+				"Retry-After":        {"1"},
+			}
+			if fmt.Sprint(rec.Header()) != fmt.Sprint(want) {
+				t.Errorf("headers %v, want exactly %v", rec.Header(), want)
+			}
+			if got := rec.Body.String(); got != `{"code":"server_busy","message":"the server is busy; retry shortly","retry_after_seconds":1}`+"\n" {
+				t.Errorf("body %q, not the server_busy refusal", got)
+			}
+		})
+	}
 }
