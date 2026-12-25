@@ -3008,8 +3008,9 @@ mod tests {
         fn take(
             &mut self,
             frame: &mut conch_voice_audio::StereoFrame,
+            keep: usize,
         ) -> crate::share_capture::Taken {
-            self.0.take(frame)
+            self.0.take(frame, keep)
         }
 
         fn stop(self: Box<Self>) {
