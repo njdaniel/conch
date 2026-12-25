@@ -10,15 +10,43 @@ set -euo pipefail
 
 repo_api=repos/njdaniel/conch
 main=$(gh api "$repo_api/git/ref/heads/main" | "${JQ:-jq}" -er '.object.sha | strings | select(test("^[0-9a-f]{40}$"))')
-if ! gh api "$repo_api/compare/$TAG_COMMIT...$main" | "${JQ:-jq}" -e '.behind_by == 0' >/dev/null; then
-    echo 'the candidate tag commit must be on main' >&2
+behind=$(gh api "$repo_api/compare/$TAG_COMMIT...$main" | "${JQ:-jq}" -er '.behind_by | numbers | select(. >= 0 and . == floor)') || {
+    echo 'could not tell whether the candidate tag commit is on main' >&2
     exit 1
+}
+
+# Which CI run is the evidence (#3388). A commit on main needs main's push run.
+# A hotfix commit is not on main: scripts/release-ancestry-guard.sh, run by
+# every job this one needs, has proved it is reached from main only through
+# pull requests merged into one protected release/** branch. Its evidence is a
+# ci.yml run started by hand (workflow_dispatch) on that branch at exactly this
+# commit, with the same required jobs. Anything unexpected fails closed.
+if (( behind == 0 )); then
+    event=push branch=main what='main CI run'
+else
+    branch=$(gh api "$repo_api/commits/$TAG_COMMIT/pulls" | "${JQ:-jq}" -er --arg sha "$TAG_COMMIT" '
+        if type != "array" then error("invalid pull request list") else . end
+        | [.[] | select(.merged_at != null and .merge_commit_sha == $sha and
+            .base.repo.full_name == "njdaniel/conch" and
+            (.base.ref | type == "string" and
+                test("^release/[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$")))]
+        | if length == 1 then .[0].base.ref
+          else error("expected one pull request merged into a release branch") end') || {
+        echo 'the candidate tag commit is not on main, nor the merge commit of one pull request into a release branch' >&2
+        exit 1
+    }
+    if ! gh api "$repo_api/branches/$branch" |
+        "${JQ:-jq}" -e --arg branch "$branch" '.name == $branch and .protected == true' >/dev/null; then
+        echo "the hotfix release branch $branch is not reported as protected" >&2
+        exit 1
+    fi
+    event=workflow_dispatch what="$branch CI run (workflow_dispatch)"
 fi
 
 # Query by workflow file, event, branch and SHA, then check the returned
 # identity as well. Use the server's total_count and every page, for runs
 # and jobs; a truncated response must never make duplicates invisible.
-runs_endpoint="$repo_api/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$TAG_COMMIT&per_page=100"
+runs_endpoint="$repo_api/actions/workflows/ci.yml/runs?event=$event&branch=$branch&head_sha=$TAG_COMMIT&per_page=100"
 jobs='["check","dogfood-check","p2-hardening-check","p3-local-check","web-e2e (1/3)","web-e2e (2/3)","web-e2e (3/3)","desktop-smoke"]'
 
 pages() {
@@ -40,10 +68,10 @@ pages() {
 find_run() {
     local runs
     runs=$(pages workflow_runs "$runs_endpoint" "$@") || return
-    "${JQ:-jq}" -ce --arg sha "$TAG_COMMIT" '
-            map(select(.path == ".github/workflows/ci.yml" and .event == "push" and
-                .head_branch == "main" and .head_sha == $sha))
-            | if length > 1 then error("expected exactly one matching main CI run")
+    "${JQ:-jq}" -ce --arg sha "$TAG_COMMIT" --arg event "$event" --arg branch "$branch" --arg what "$what" '
+            map(select(.path == ".github/workflows/ci.yml" and .event == $event and
+                .head_branch == $branch and .head_sha == $sha))
+            | if length > 1 then error("expected exactly one matching " + $what)
               elif length == 0 then {} else
                 .[0] | if (.run_attempt | type == "number" and . > 0 and . == floor)
                     then {id, run_attempt, status, conclusion} else error("invalid CI run attempt") end
@@ -66,14 +94,14 @@ for ((poll=1; poll<=90; poll++)); do
     else
         status=$?
         if (( status != 2 )); then exit "$status"; fi
-        echo "could not query main CI run (poll $poll)" >&2
+        echo "could not query $what (poll $poll)" >&2
         delay=$backoff
         if (( backoff < 20 )); then backoff=$((backoff * 2)); fi
     fi
     if [[ -n $run && $run != '{}' ]]; then
         identity=$("${JQ:-jq}" -c '{id, run_attempt}' <<<"$run")
         if [[ -n $pinned && $pinned != "$identity" ]]; then
-            echo 'main CI run was superseded' >&2
+            echo "$what was superseded" >&2
             exit 1
         fi
         pinned=$identity
@@ -81,7 +109,7 @@ for ((poll=1; poll<=90; poll++)); do
             break
         fi
     elif [[ $run = '{}' && -n $pinned ]]; then
-        echo 'pinned main CI run disappeared' >&2
+        echo "pinned $what disappeared" >&2
         exit 1
     fi
     remaining=$((deadline - SECONDS))
@@ -90,11 +118,11 @@ for ((poll=1; poll<=90; poll++)); do
     sleep "$delay"
 done
 if [[ -z $run ]]; then
-    echo 'could not query main CI run within the wait bound' >&2
+    echo "could not query $what within the wait bound" >&2
     exit 1
 fi
 if ! "${JQ:-jq}" -e '.status == "completed" and .conclusion == "success"' <<<"$run" >/dev/null; then
-    echo 'main CI run did not complete successfully within the wait bound' >&2
+    echo "$what did not complete successfully within the wait bound" >&2
     exit 1
 fi
 id=$("${JQ:-jq}" -r .id <<<"$run")
@@ -109,7 +137,7 @@ gate_evidence=$(pages jobs "$repo_api/actions/runs/$id/attempts/$attempt/jobs?pe
               else error("expected one successful CI job named " + $name) end]
         | {commit: $sha, ci: {run_id: $id, run_attempt: $attempt, results: from_entries}}')
 if [[ $(find_run) != "$run" ]]; then
-    echo 'main CI run changed while reading its jobs' >&2
+    echo "$what changed while reading its jobs" >&2
     exit 1
 fi
 printf 'evidence=%s\n' "$gate_evidence" >>"$GITHUB_OUTPUT"

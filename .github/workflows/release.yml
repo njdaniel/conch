@@ -25,9 +25,11 @@ name: Release
 #                environment admits only v* tags and has a required reviewer,
 #                and the release certificate is pinned (#2348).
 #   android      the APK, built unsigned, with no environment or secrets.
-#   evidence-gates  reads the required main CI results for the tagged commit
-#                before any release approval. It fails closed on hotfix tags
-#                without main CI until P2.8 defines their waiver.
+#   evidence-gates  reads the required CI results for the tagged commit
+#                before any release approval: main's push run, or for a hotfix
+#                tag (the merge commit of a PR into a protected release/**
+#                branch) a manual ci.yml run on that branch at that commit
+#                (#3388).
 #   android-sign after the guard, android and evidence-gates, in the `release` environment,
 #                the only job that reads the Android signing key: on a fresh
 #                runner with its own hash-checked apksigner, it signs the
