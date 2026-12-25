@@ -249,3 +249,170 @@ func TestJoinTokenCompanionRefusesCanPublish(t *testing.T) {
 		t.Fatalf("token %q, err %v; want an error", tok, err)
 	}
 }
+
+// claimsWithoutJTI decodes token's claims as the exact JSON bytes LiveKit
+// receives, with the random "jti" value replaced by JTI, so that a test can
+// compare the whole body byte for byte.
+func claimsWithoutJTI(t *testing.T, token, secret string) string {
+	t.Helper()
+	_, cl := decodeJWT(t, token, secret)
+	id, _ := cl["jti"].(string)
+	if len(id) != 16 {
+		t.Fatalf("jti = %v, want 16 characters", cl["jti"])
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.Split(token, ".")[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Replace(string(raw), `"jti":"`+id+`"`, `"jti":"JTI"`, 1)
+}
+
+// Every token conchd's routes issue today, over the inputs of the tests
+// above and the metadata channel voice sets, is byte for byte what main
+// issued before Name and Attributes existed (issue #3239). The wanted bodies
+// were captured from main's token.go, before the change. This is the voice
+// regression test: no route sets Name or Attributes.
+func TestJoinTokenUnchangedWithoutMarks(t *testing.T) {
+	tests := []struct {
+		name string
+		p    JoinParams
+		want string
+	}{
+		{
+			name: "publisher",
+			p:    JoinParams{Identity: "p7", Room: "conch-abc", CanPublish: true, Lifetime: 60 * time.Second, BackdateNotBefore: 30 * time.Second},
+			want: `{"iss":"devkey","sub":"p7","jti":"JTI","nbf":1791547170,"exp":1791547260,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["microphone"]}}`,
+		},
+		{
+			name: "listener only",
+			p:    JoinParams{Identity: "p7", Room: "conch-abc", Lifetime: 60 * time.Second, BackdateNotBefore: 30 * time.Second},
+			want: `{"iss":"devkey","sub":"p7","jti":"JTI","nbf":1791547170,"exp":1791547260,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":true,"canPublish":false,"canPublishData":false,"canPublishSources":["microphone"]}}`,
+		},
+		{
+			name: "no backdate",
+			p:    JoinParams{Identity: "p7", Room: "conch-abc", CanPublish: true, Lifetime: 5 * time.Minute},
+			want: `{"iss":"devkey","sub":"p7","jti":"JTI","nbf":1791547200,"exp":1791547500,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["microphone"]}}`,
+		},
+		{
+			name: "channel voice with its presence-owner metadata",
+			p:    JoinParams{Identity: "p7", Room: "conch-abc", CanPublish: true, Metadata: "owner-marker", Lifetime: 15 * time.Second},
+			want: `{"iss":"devkey","sub":"p7","jti":"JTI","nbf":1791547200,"exp":1791547215,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["microphone"],"canUpdateOwnMetadata":false},"metadata":"owner-marker"}`,
+		},
+		{
+			name: "companion that subscribes",
+			p:    JoinParams{Identity: "p7.screen", Room: "conch-abc", Companion: &CompanionJoin{CanSubscribe: true, PublishScreen: true}, Lifetime: 15 * time.Second},
+			want: `{"iss":"devkey","sub":"p7.screen","jti":"JTI","nbf":1791547200,"exp":1791547215,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["screen_share"]}}`,
+		},
+		{
+			name: "publish-only companion",
+			p:    JoinParams{Identity: "p7.screen", Room: "conch-abc", Companion: &CompanionJoin{PublishScreen: true}, Lifetime: 15 * time.Second},
+			want: `{"iss":"devkey","sub":"p7.screen","jti":"JTI","nbf":1791547200,"exp":1791547215,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":false,"canPublish":true,"canPublishData":false,"canPublishSources":["screen_share"]}}`,
+		},
+		{
+			name: "viewer with metadata",
+			p:    JoinParams{Identity: "p7.view", Room: "conch-abc", Companion: &CompanionJoin{CanSubscribe: true}, Metadata: "owner-marker", Lifetime: 15 * time.Second},
+			want: `{"iss":"devkey","sub":"p7.view","jti":"JTI","nbf":1791547200,"exp":1791547215,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":true,"canPublish":false,"canPublishData":false,"canPublishSources":[],"canUpdateOwnMetadata":false},"metadata":"owner-marker"}`,
+		},
+		{
+			name: "an empty attribute map is unset",
+			p:    JoinParams{Identity: "p7", Room: "conch-abc", CanPublish: true, Attributes: map[string]string{}, Lifetime: 5 * time.Minute},
+			want: `{"iss":"devkey","sub":"p7","jti":"JTI","nbf":1791547200,"exp":1791547500,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["microphone"]}}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := testClient(t, "http://unused")
+			tok, err := c.JoinToken(tt.p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Split(tok, ".")[0]; got != jwtHeader {
+				t.Errorf("header = %q, want %q", got, jwtHeader)
+			}
+			if got := claimsWithoutJTI(t, tok, "s3cret-value"); got != tt.want {
+				t.Errorf("claims =\n%s\nwant\n%s", got, tt.want)
+			}
+		})
+	}
+}
+
+// Name and Attributes write exactly the "name" and "attributes" claims, and
+// either one makes the grant forbid the participant changing its own name,
+// metadata or attributes (03-design §5.2, marking). Nothing else changes.
+func TestJoinTokenNameAndAttributes(t *testing.T) {
+	const base = `"iss":"devkey","sub":"p9","jti":"JTI","nbf":1791547200,"exp":1791547215,"video":{"roomJoin":true,"room":"conch-abc","canSubscribe":true,"canPublish":true,"canPublishData":false,"canPublishSources":["microphone"],"canUpdateOwnMetadata":false}`
+	tests := []struct {
+		name  string
+		p     JoinParams
+		want  string
+		nAttr int
+	}{
+		{
+			name: "name only",
+			p:    JoinParams{Name: "[agent] ka-bot"},
+			want: `{` + base + `,"name":"[agent] ka-bot"}`,
+		},
+		{
+			name:  "attributes only, keys in sorted order",
+			p:     JoinParams{Attributes: map[string]string{"conch.principal": "9", "conch.kind": "agent"}},
+			want:  `{` + base + `,"attributes":{"conch.kind":"agent","conch.principal":"9"}}`,
+			nAttr: 2,
+		},
+		{
+			name:  "metadata, name and attributes",
+			p:     JoinParams{Metadata: "owner-marker", Name: "[agent] ka-bot", Attributes: map[string]string{"conch.kind": "agent"}},
+			want:  `{` + base + `,"metadata":"owner-marker","name":"[agent] ka-bot","attributes":{"conch.kind":"agent"}}`,
+			nAttr: 1,
+		},
+		{
+			name:  "an attribute with an empty value is written",
+			p:     JoinParams{Attributes: map[string]string{"conch.kind": ""}},
+			want:  `{` + base + `,"attributes":{"conch.kind":""}}`,
+			nAttr: 1,
+		},
+		{
+			name: "JSON-significant characters are escaped, not injected",
+			p:    JoinParams{Name: `a","video":{"roomAdmin":true}`},
+			want: `{` + base + `,"name":"a\",\"video\":{\"roomAdmin\":true}"}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := testClient(t, "http://unused")
+			p := tt.p
+			p.Identity, p.Room, p.CanPublish, p.Lifetime = "p9", "conch-abc", true, 15*time.Second
+			tok, err := c.JoinToken(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := claimsWithoutJTI(t, tok, "s3cret-value"); got != tt.want {
+				t.Errorf("claims =\n%s\nwant\n%s", got, tt.want)
+			}
+			_, cl := decodeJWT(t, tok, "s3cret-value")
+			if p.Name != "" && cl["name"] != p.Name {
+				t.Errorf("name = %v, want %q", cl["name"], p.Name)
+			}
+			attrs, _ := cl["attributes"].(map[string]any)
+			if len(attrs) != tt.nAttr {
+				t.Errorf("attributes = %v, want %d", cl["attributes"], tt.nAttr)
+			}
+			for k, v := range p.Attributes {
+				if attrs[k] != v {
+					t.Errorf("attribute %q = %v, want %q", k, attrs[k], v)
+				}
+			}
+			if v := cl["video"].(map[string]any); v["roomAdmin"] != nil {
+				t.Errorf("video grant gained roomAdmin: %v", v)
+			}
+		})
+	}
+}
+
+// An attribute needs a key: LiveKit cannot address an empty one.
+func TestJoinTokenRefusesEmptyAttributeKey(t *testing.T) {
+	c := testClient(t, "http://unused")
+	tok, err := c.JoinToken(JoinParams{Identity: "p9", Room: "r", Attributes: map[string]string{"": "x"}, Lifetime: time.Second})
+	if err == nil || tok != "" {
+		t.Fatalf("token %q, err %v; want an error", tok, err)
+	}
+}

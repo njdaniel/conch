@@ -37,9 +37,9 @@ var shareRevokeHooks = []struct {
 	// a column whose share_screen is on (share_screen requires it: 409
 	// permissions_conflict), so share_screen goes off in the same PUT, as an
 	// owner turning voice off must send it; so does use_camera, on by default
-	// since issue #1361.
+	// since issue #1361, and create_temporary_rooms, on for operators (#3230).
 	{"permissions PUT/use_voice route", nil, func(t *testing.T, f *presenceFixture) {
-		rec := f.do(t, http.MethodPut, "/v1/permissions", f.rootTok, f.cameraOffBody(t, schema.PermShareScreen, schema.PermUseCamera, schema.PermUseVoice))
+		rec := f.do(t, http.MethodPut, "/v1/permissions", f.rootTok, f.cameraOffBody(t, schema.PermShareScreen, schema.PermUseCamera, schema.PermCreateTemporaryRooms, schema.PermUseVoice))
 		if rec.Code != http.StatusOK {
 			t.Errorf("use_voice off = %d %s, want 200", rec.Code, rec.Body)
 		}

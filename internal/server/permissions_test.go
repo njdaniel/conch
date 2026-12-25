@@ -160,8 +160,9 @@ func TestPermissionsGet(t *testing.T) {
 }
 
 // TestPermissionsGetAnswersTheFullCatalog (ADR-015 C2, #1238): conchd
-// answers every permission of the catalog, in order, use_camera last and off
-// for both roles with nothing fixed. The schema's fixture rule accepts a
+// answers every permission of the catalog, in order: use_camera twelfth and
+// on for both roles (issue #1361), create_temporary_rooms last (#3230), off
+// for members and on for operators, with nothing fixed. The schema's fixture rule accepts a
 // shorter document, because one from an older server must stay valid; this
 // is what stops this server from ever shipping a short catalog.
 func TestPermissionsGetAnswersTheFullCatalog(t *testing.T) {
@@ -175,10 +176,25 @@ func TestPermissionsGetAnswersTheFullCatalog(t *testing.T) {
 			t.Errorf("row %d is %s, want %s", i, row.Permission, schema.Permissions[i])
 		}
 	}
-	last := doc.Rows[len(doc.Rows)-1]
+	camera := doc.Rows[11]
 	want := schema.PermissionRowV1{Permission: schema.PermUseCamera, Member: true, Operator: true}
-	if last != want {
-		t.Errorf("the last row = %+v, want use_camera on for both and nothing fixed (issue #1361)", last)
+	if camera != want {
+		t.Errorf("row 12 = %+v, want use_camera on for both and nothing fixed (issue #1361)", camera)
+	}
+	last := doc.Rows[len(doc.Rows)-1]
+	if want := (schema.PermissionRowV1{Permission: schema.PermCreateTemporaryRooms, Operator: true}); last != want {
+		t.Errorf("the last row = %+v, want create_temporary_rooms off for members, on for operators, nothing fixed (#3230)", last)
+	}
+	// whoami: the owner and the operator hold it, a member does not.
+	for _, tc := range []struct {
+		who  string
+		tok  string
+		held bool
+	}{{"owner", f.rootTok, true}, {"operator", f.opTok, true}, {"member", f.memberTok, false}} {
+		who := decodeBody[schema.WhoAmIResponseV1](t, f.do(t, "GET", "/v1/whoami", tc.tok, ""))
+		if got := slices.Contains(who.Permissions, schema.PermCreateTemporaryRooms); got != tc.held {
+			t.Errorf("%s holds create_temporary_rooms = %v, want %v (permissions %v)", tc.who, got, tc.held, who.Permissions)
+		}
 	}
 	// On a new server everyone holds it (issue #1361). whoami says so.
 	for _, tc := range []struct {
@@ -766,8 +782,12 @@ var permissionGates = map[schema.Permission][][2]string{
 	},
 }
 
-// vacuousGates is empty: the camera route (C4, #1241) was the last.
-var vacuousGates = map[schema.Permission][]string{}
+// vacuousGates are the permissions enforced vacuously, each with the route
+// that will ask it: create_temporary_rooms (#3230) gates nothing until the
+// room route of D-B3-3 exists (B3d onward).
+var vacuousGates = map[schema.Permission][]string{
+	schema.PermCreateTemporaryRooms: {"POST /v1/channels/{channel}/temporary-rooms"},
+}
 
 // TestEnforcedPermissionsAreHonest is the safety net's own check (SF-3):
 // every permission in enforcedPermissions is asked by each of its gates, or
