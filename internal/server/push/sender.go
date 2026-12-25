@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/njdaniel/conch/internal/fairshare"
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
@@ -187,6 +188,12 @@ type SenderConfig struct {
 	Expire time.Duration
 	// MaxPerMinute is the per-server budget. Zero means DefaultMaxPerMinute.
 	MaxPerMinute int
+	// Host, when set, is a cell host's wake budget, shared by every cell's
+	// sender with a fair share each (issue #3286): a wake needs a token
+	// there under ShareKey as well as one of MaxPerMinute. Nil, as in
+	// single mode, is MaxPerMinute alone.
+	Host     *fairshare.Rate
+	ShareKey fairshare.ShareKey
 
 	// Now, AfterFunc, Workers and QueueSize are seams for tests; nil and zero
 	// mean the clock, time.AfterFunc, Workers and QueueSize.
@@ -296,7 +303,7 @@ func NewSender(cfg SenderConfig) (*Sender, error) {
 		ttl:     strconv.FormatInt(int64(cfg.Expire/time.Second), 10),
 		posts:   make(chan Post, size),
 		jobs:    make(chan *job, size),
-		limits:  newLimiter(cfg.MaxPerMinute, cfg.Now),
+		limits:  newLimiter(cfg.MaxPerMinute, cfg.Now).sharing(cfg.Host, cfg.ShareKey),
 		workers: workers,
 		pending: map[*job]func() bool{},
 	}, nil

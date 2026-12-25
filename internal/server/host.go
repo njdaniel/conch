@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/njdaniel/conch/internal/fairshare"
+	"github.com/njdaniel/conch/internal/server/push"
 )
 
 // defaultGzipWorkers is how many static-file compressions one Server runs at
@@ -43,6 +45,29 @@ type HostServices struct {
 	// password work draws on, each under the cell's Config.ShareKey
 	// (password.go, issue #3284). Nil gives each Server two of its own.
 	passwords *hostHashPools
+	// budgets is the host's other fair-share budgets (issue #3286): the
+	// avatar decoder, the large-MCP places, the server-wide redeem limit
+	// and the push wake budget, each cell charged under its
+	// Config.ShareKey. Nil gives each Server its own, as today.
+	budgets *hostBudgets
+}
+
+// hostBudgets is the instance budgets of design 10-p2-cells.md §10.6 that
+// #3286 makes host-wide, each at one Server's figures today, divided by the
+// fair-share rule (§10.4). Adding a cell never adds to any of them.
+type hostBudgets struct {
+	// avatars is the one avatar decoder (T = 1, §10.4.2): turns in round
+	// robin by community, each community's queue bounded (avatars.go).
+	avatars *fairshare.Pool
+	// mcpLarge is the two places for /mcp requests over the ordinary bound,
+	// taken without waiting (mcp_auth.go).
+	mcpLarge *fairshare.Pool
+	// redeem is the server-wide redemption limit, 20 a minute across the
+	// host, with a share per community (invite_limits.go).
+	redeem *fairshare.Rate
+	// pushWakes is the push wake budget, 600 a minute across the host, with
+	// a share per community, beside each cell's own (push/limiter.go).
+	pushWakes *fairshare.Rate
 }
 
 // hostHashPools is the host's anonymous and authenticated hash pools: one
@@ -62,7 +87,74 @@ func NewHostServices() *HostServices {
 		gzWorkers: make(chan struct{}, defaultGzipWorkers),
 		metrics:   newHostMetrics(),
 		passwords: newHostHashPools(),
+		budgets:   newHostBudgets(),
 	}
+}
+
+// newHostBudgets builds the host's other fair-share budgets at today's
+// per-Server figures.
+func newHostBudgets() *hostBudgets {
+	return &hostBudgets{
+		avatars: fairshare.New("avatars", fairshare.Options{
+			Running: avatarDecodeSlots, Queued: avatarHostQueued, MaxWait: avatarSlotWait}),
+		mcpLarge: fairshare.New("mcp_large", fairshare.Options{Running: mcpLargeRequestSlots}),
+		redeem: fairshare.NewRate(defaultInviteLimits().redeemGlobal.name, fairshare.RateOptions{
+			Burst: defaultRedeemGlobal, Window: defaultRedeemGlobalWindow}),
+		pushWakes: fairshare.NewRate("push_wakes", fairshare.RateOptions{
+			Burst: push.DefaultMaxPerMinute, Window: time.Minute}),
+	}
+}
+
+// hostBudgetsOf is h's budgets, or nil for a Server's own.
+func (h *HostServices) hostBudgetsOf() *hostBudgets {
+	if h == nil {
+		return nil
+	}
+	return h.budgets
+}
+
+// avatarPool is the host's avatar decoder, or nil for a Server's own.
+func (h *HostServices) avatarPool() *fairshare.Pool {
+	if b := h.hostBudgetsOf(); b != nil {
+		return b.avatars
+	}
+	return nil
+}
+
+// mcpLargePool is the host's large-MCP places, or nil for a Server's own.
+func (h *HostServices) mcpLargePool() *fairshare.Pool {
+	if b := h.hostBudgetsOf(); b != nil {
+		return b.mcpLarge
+	}
+	return nil
+}
+
+// redeemRate is the host's server-wide redeem limit, or nil for a
+// Server's own.
+func (h *HostServices) redeemRate() *fairshare.Rate {
+	if b := h.hostBudgetsOf(); b != nil {
+		return b.redeem
+	}
+	return nil
+}
+
+// pushWakeRate is the host's push wake budget, or nil for none beyond each
+// Server's own.
+func (h *HostServices) pushWakeRate() *fairshare.Rate {
+	if b := h.hostBudgetsOf(); b != nil {
+		return b.pushWakes
+	}
+	return nil
+}
+
+// AvatarUsage reports, in one snapshot, what each of keys holds and has
+// waiting in the host's avatar decoder, for the host's tests and metrics.
+// Nil for a host without shared budgets.
+func (h *HostServices) AvatarUsage(keys ...fairshare.ShareKey) []fairshare.KeyUsage {
+	if p := h.avatarPool(); p != nil {
+		return p.Usage(keys...)
+	}
+	return nil
 }
 
 // newHostHashPools builds the two shared hash pools.

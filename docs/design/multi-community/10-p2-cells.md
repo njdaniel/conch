@@ -611,6 +611,34 @@ Where the build departs from §10.4 and §10.5, or settles what they left open:
 | Cross-cell visibility | accepted | one community's members can infer another's sign-in load from added latency or a 429: any shared budget shows its pressure. The refusal itself is the same bytes whichever cell caused it, and never depends on whether an account exists (security review of #3284) |
 | B-3 comparison | `cellhost.Options.FairShareDisabled` charges every cell to one key: one host pool with no share, as the spike ran | for #3290's with and without runs (`cellhostd`, #3282); the host totals, so the memory bound, hold either way |
 
+### 10.4.6 As built (#3286)
+
+The other instance budgets of §10.6 draw on the host through one more `HostServices`
+field, `budgets` (`internal/server/host.go`), each under the cell's `Config.ShareKey`.
+With `Config.Host` nil none of it is reached: each `Server` keeps today's code path
+and figures, pinned by each budget's own tests, unedited, and by
+`TestHostBudgetsNilInSingleMode`.
+
+| Budget | Under a host | Keyed by |
+| --- | --- | --- |
+| Avatar decoder | one `fairshare.Pool`, T = 1, 8 queued, 5 s wait: turns in round robin by community | community |
+| Large `/mcp` places | one `fairshare.Pool`, T = 2, no queue (`TryAcquire`), as today's refusal at once | community; the one-per-principal map stays the cell's, so (community, principal) |
+| gzip workers | the host channel of 2 (#3279), unkeyed (decision Q11) | none |
+| Server-wide redeem | one `fairshare.Rate` of 20 a minute; each community's share `ceil(20 / A)` | community |
+| Push wakes | each cell's own limiter as today, plus one host `fairshare.Rate` of 600 a minute | (community, registration); the host rate by community |
+| Login lockout, socket cap, connection log | each cell's own, as built per `Server` | (community, name, address); (community, cell credential) |
+
+Where the build settles what §10.4 and §10.6 left open:
+
+| Item | As built | Why |
+| --- | --- | --- |
+| Rate budgets | `fairshare.Rate`: a host bucket of B per window and a bucket per key of `s = ceil(B / A)`, refilled at s per window; a take needs a token in both. A key is active while it asks or asked within the window | one key gives exactly one bucket of B (`TestRateOneKeyIsOneBucket`, grant for grant and `Retry-After` for `Retry-After`); the host total never grows with the cells |
+| Rate clock | the caller passes the time | the invite routes and the push sender each have their own test clock |
+| Avatar queue | 8 across the host, divided per community | single mode bounds waiters only by the 5 s wait; under a host each waiter holds its read body, and at about a second a decode more than a few would outwait 5 s anyway |
+| Push host rate | beside the cell's own `MaxPerMinute`, not in place of it | the cell's setting still bounds the cell; the host's bounds all cells together (S-F5) |
+| Fail closed | every refusal of a host budget, the zero key's included, is the budget's ordinary refusal (503 `avatar_busy`, 503 `server_busy`, 429, `over_budget`) | never work run without a slot or token |
+| Not built here | the per-server cap of password-recovery requests and the setup limiter (§10.6 rows `recoveryLimits`, `setupLimits`) stay each cell's own | #3286's issue lists neither; the recovery cap guards Argon2 work the host hash pools (#3284) already bound, and setup redemptions spend the host's redeem rate |
+
 ## 10.5 D. The share key
 
 ```go
