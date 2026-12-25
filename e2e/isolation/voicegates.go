@@ -645,15 +645,30 @@ func (w *world) liveCamera(channel, who string, operator bool) (m *member, room 
 }
 
 // cameraStoppedAccessLost reports whether the audit trail holds a
-// voice_camera_stopped row with reason=access_lost naming principal id.
-func (w *world) cameraStoppedAccessLost(id int64) (bool, error) {
+// voice_camera_stopped row with reason=access_lost naming principal id. When
+// it holds none, saw names the reasons of the rows it does hold for them (or
+// says there are none), so that a wait that runs out says how the camera
+// ended if it was not the cut (issue #3310).
+func (w *world) cameraStoppedAccessLost(id int64) (held bool, saw string, err error) {
 	stopped, err := w.auditRows(store.AuditVoiceCameraStopped)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
-	return slices.ContainsFunc(stopped, func(r schema.AuditEventV1) bool {
-		return strings.Contains(r.Detail, "principal="+itoa(id)+" ") && strings.Contains(r.Detail, "reason=access_lost")
-	}), nil
+	var reasons []string
+	for _, r := range stopped {
+		if !strings.Contains(r.Detail, "principal="+itoa(id)+" ") {
+			continue
+		}
+		if strings.Contains(r.Detail, "reason=access_lost") {
+			return true, "", nil
+		}
+		_, reason, _ := strings.Cut(r.Detail, "reason=")
+		reasons = append(reasons, reason)
+	}
+	if len(reasons) == 0 {
+		return false, "no voice_camera_stopped row names them at all", nil
+	}
+	return false, "their voice_camera_stopped rows give reason " + strings.Join(reasons, ", "), nil
 }
 
 // cameraGateRows are camerasWithheld's row (voice_camera.go) and
@@ -704,11 +719,11 @@ func (w *world) cameraGateRows(channel string, name func(string) string) (rows i
 		if cameraTrack(p) {
 			return false, fmt.Sprintf("sources %v", p.Sources())
 		}
-		held, err := w.cameraStoppedAccessLost(cam.id)
+		held, saw, err := w.cameraStoppedAccessLost(cam.id)
 		if err != nil {
 			return false, err.Error()
 		}
-		return held, "no voice_camera_stopped row with reason=access_lost for the member"
+		return held, "no voice_camera_stopped row with reason=access_lost for the member; " + saw
 	}); err != nil {
 		return 0, fmt.Errorf("a camera whose use_camera was cut in the store (camerasWithheld): %w", err)
 	}
@@ -754,11 +769,11 @@ func (w *world) cameraGateRows(channel string, name func(string) string) (rows i
 		if cameraTrack(p) {
 			return false, fmt.Sprintf("sources %v", p.Sources())
 		}
-		held, err := w.cameraStoppedAccessLost(op.id)
+		held, saw, err := w.cameraStoppedAccessLost(op.id)
 		if err != nil {
 			return false, err.Error()
 		}
-		return held, "no voice_camera_stopped row with reason=access_lost for the demoted member"
+		return held, "no voice_camera_stopped row with reason=access_lost for the demoted member; " + saw
 	}); err != nil {
 		return rows, fmt.Errorf("a camera held by a member demoted to a role without use_camera (endCameraIfWithheld): %w", err)
 	}
