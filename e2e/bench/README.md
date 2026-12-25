@@ -12,9 +12,10 @@ It compares two setups under the same load and the same cgroup limits:
   `/c/<slug>/`. `cellhostd` is test-only (decision Q1): `conchd` has no flag
   for it and does not import it.
 
-Setup C signs in through each cell's own `POST /c/<slug>/v1/login`. Per-cell
-admission (`--admission`, #3285) and the hash-pool share flags (#3284) are
-wired in `cellhostd` and `target.go` when those merge (see the TODOs).
+Setup C signs in through each cell's own `POST /c/<slug>/v1/login`. `cellhostd --admission on|off` (default `off`) sets per-cell admission
+(#3285); `off` hands requests straight to the cells, for the B-3 comparison.
+The hash-pool share flags (#3284) are wired in `cellhostd` and `target.go`
+when that merges (see the TODOs).
 
 ## Files
 
