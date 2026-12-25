@@ -158,21 +158,26 @@ func TestRouteAgentPolicyGolden(t *testing.T) {
 
 // goldenBlindSpots are the routes declared agentRefusedElsewhere whose
 // handler refusal the golden requests never reach: the password,
-// recovery-code, reauth and TOTP routes answer https_required first (the
+// recovery-code, reauth, TOTP and own-passkey routes answer https_required first (the
 // test server is plain HTTP), and the voice socket answers 400 to a request
 // without its version and channel. Their declarations are pinned by
 // TestRouteTable alone until a later PR lets the golden pass the HTTPS gate
 // and send the socket a valid request.
 var goldenBlindSpots = map[string]bool{
-	"POST /v1/password/mine":           true,
-	"PUT /v1/password/mine":            true,
-	"GET /v1/password/recovery/codes":  true,
-	"POST /v1/password/recovery/codes": true,
-	"POST /v1/reauth":                  true,
-	"POST /v1/totp/enroll":             true,
-	"POST /v1/totp/confirm":            true,
-	"POST /v1/totp/remove":             true,
-	"GET /v1/voice/ws":                 true,
+	"POST /v1/password/mine":            true,
+	"PUT /v1/password/mine":             true,
+	"GET /v1/password/recovery/codes":   true,
+	"POST /v1/password/recovery/codes":  true,
+	"POST /v1/reauth":                   true,
+	"POST /v1/totp/enroll":              true,
+	"POST /v1/totp/confirm":             true,
+	"POST /v1/totp/remove":              true,
+	"POST /v1/passkeys/register/begin":  true,
+	"POST /v1/passkeys/register/finish": true,
+	"GET /v1/passkeys/mine":             true,
+	"PUT /v1/passkeys/mine/{id}":        true,
+	"DELETE /v1/passkeys/mine/{id}":     true,
+	"GET /v1/voice/ws":                  true,
 }
 
 // TestRefusedElsewhereMatchesGolden holds every route the table declares

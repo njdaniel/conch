@@ -276,6 +276,12 @@ var principalReads = []principalRead{
 	{"store/passwords.go", "bumpAuthGenerationTx", 1, readOwnOrInternal},
 	{"store/passwords.go", "callerCredentialTx", 1, readOwnOrInternal},
 	{"store/passwords.go", "recentAuthTx", 1, readOwnOrInternal},
+	// Passkeys (issue #3084): the registrant's own row and handle, and the
+	// host's start-up and restore list of operators left with nothing.
+	{"store/passkeys.go", "passkeyRegistrantTx", 1, readOwnOrInternal},
+	{"store/passkeys.go", "userHandleTx", 1, readOwnOrInternal},
+	{"store/passkeys.go", "setupUnfinishedTx", 1, readOwnOrInternal},
+	{"store/passkeys.go", "operatorFactorRequiredTx", 1, readOwnOrInternal},
 	{"store/passwords.go", "recheckLoginTx", 1, readOwnOrInternal},
 	{"store/permissions.go", "auditLinkSuspensionsTx", 1, readOwnOrInternal},
 	{"store/permissions.go", "initializePermissions", 1, readOwnOrInternal},

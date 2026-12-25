@@ -4,7 +4,7 @@ Part of [multi-community-instances.md](../multi-community-instances.md). Added
 2026-12-23 by issue #3277 (epic #3017, phase P2), after the ADR-024 amendment of
 2026-12-23 (PR #3262). **Facts as of:** `main` at `824d1231`.
 
-**Status: design, being built.** Part B (admission) is built by #3285; §10.3.7 records how. Every package, type and flag marked
+**Status: design, being built.** Part B (admission) is built by #3285; §10.3.7 records how. Part C's primitive and the hash pools are built by #3284; §10.4.5 records how. Every package, type and flag marked
 *(proposed)* is a contract for the P2 issues that build it: #3279 (`Server.Run`,
 `Config.Host`), #3281 (the cell host), #3283 (approvals per cell), #3284 (the
 fair-share primitive and the hash pools), #3285 (admission), #3286 (the other
@@ -79,6 +79,7 @@ type Options struct {
 	OpenConcurrency int              // cells opened at once; default 2
 	StopTimeout     time.Duration    // drain limit for a stopping cell; default 10 s
 	Admission       AdmissionOptions // §10.3; the zero value is the defaults
+	FairShareDisabled bool           // #3284: every cell under one key (§10.4.5)
 	Now             func() time.Time // nil = time.Now; tests use a fake clock
 }
 
@@ -588,6 +589,55 @@ The admission budget on a 4-vCPU host: T = 32, host queue 64, 2 s.
 
 On the droplet (B = 16) the same rule gives s = 2, a borrowing cap of 7 and a queue
 of 4 per cell.
+
+### 10.4.5 As built (#3284)
+
+The primitive is `internal/fairshare` (`fairshare.go`), and the hash pools draw on it
+through `HostServices` (`internal/server/host.go`, `password.go`). The worked examples
+of §10.4.3 and §10.4.4 are pinned by `TestParams`; the N = 2 row end to end by
+`internal/cellhost`'s `TestHashShareFloodCannotStarve` (alpha floods `/c/alpha/v1/login`;
+bravo's sign-ins all succeed, alpha never holds both slots, bravo never waits for one).
+Where the build departs from §10.4 and §10.5, or settles what they left open:
+
+| Item | As built | Why |
+| --- | --- | --- |
+| The cell's key | `server.Config.ShareKey`, not a `HostServices.Key` field; the host sets `fairshare.Community(<cell id>)` | `HostServices` is one pointer every cell shares (#3279), as §10.3.7 found for the fan-out tokens. `Serve` and `Run` refuse a `Config.Host` with no key, and every pool refuses the zero key: fail closed, never run unshared |
+| `HostServices` | one unexported field, `passwords`, holding the anonymous and authenticated host pools (2 running, 8 queued, 5 s each), built by `NewHostServices` | the fields stay unexported so only `internal/server` sets a budget's size (#3279); #3286 adds its budgets the same way |
+| Single mode | `Config.Host` nil keeps today's `hashPool` code path itself (a channel of 2, a counter of 8), not the primitive at one key | "byte-identical" by construction: `password_test.go` runs unedited. A host with one cell uses the primitive, which at one key gives the same figures |
+| Round robin | "the key granted least recently", then the oldest head waiter | the same order as an index ring when keys are fixed, and it needs no index upkeep when keys come and go |
+| Keys | made on first use, forgotten once inactive (no slot, no waiter, no release within W) | a pool's memory follows its active keys; P3's keys need not be known in advance |
+| `Options` | `Clock` (`Now` and `AfterFunc`) in place of `Now`; no `Quota` | the fake clock must fire the longest wait; quotas are P4's, and an `Options` field is added without changing any caller |
+| Admission | keeps its own copy of the rule in `internal/cellhost/admission.go` | it weaves the busy-time rank (§10.3.4) and the route-class borrowing limit (Q15b) into the same lock as its scheduler, and was built and reviewed first (#3285). Folding it onto `fairshare.Pool` needs a per-waiter borrow flag and a change hook; a follow-up, not P2's exit (#3301) |
+| Cross-cell visibility | accepted | one community's members can infer another's sign-in load from added latency or a 429: any shared budget shows its pressure. The refusal itself is the same bytes whichever cell caused it, and never depends on whether an account exists (security review of #3284) |
+| B-3 comparison | `cellhost.Options.FairShareDisabled` charges every cell to one key: one host pool with no share, as the spike ran | for #3290's with and without runs (`cellhostd`, #3282); the host totals, so the memory bound, hold either way |
+
+### 10.4.6 As built (#3286)
+
+The other instance budgets of §10.6 draw on the host through one more `HostServices`
+field, `budgets` (`internal/server/host.go`), each under the cell's `Config.ShareKey`.
+With `Config.Host` nil none of it is reached: each `Server` keeps today's code path
+and figures, pinned by each budget's own tests, unedited, and by
+`TestHostBudgetsNilInSingleMode`.
+
+| Budget | Under a host | Keyed by |
+| --- | --- | --- |
+| Avatar decoder | one `fairshare.Pool`, T = 1, 8 queued, 5 s wait: turns in round robin by community | community |
+| Large `/mcp` places | one `fairshare.Pool`, T = 2, no queue (`TryAcquire`), as today's refusal at once | community; the one-per-principal map stays the cell's, so (community, principal) |
+| gzip workers | the host channel of 2 (#3279), unkeyed (decision Q11) | none |
+| Server-wide redeem | one `fairshare.Rate` of 20 a minute; each community's share `ceil(20 / A)` | community |
+| Push wakes | each cell's own limiter as today, plus one host `fairshare.Rate` of 600 a minute | (community, registration); the host rate by community |
+| Login lockout, socket cap, connection log | each cell's own, as built per `Server` | (community, name, address); (community, cell credential) |
+
+Where the build settles what §10.4 and §10.6 left open:
+
+| Item | As built | Why |
+| --- | --- | --- |
+| Rate budgets | `fairshare.Rate`: a host bucket of B per window and a bucket per key of `s = ceil(B / A)`, refilled at s per window; a take needs a token in both. A key is active while it asks or asked within the window | one key gives exactly one bucket of B (`TestRateOneKeyIsOneBucket`, grant for grant and `Retry-After` for `Retry-After`); the host total never grows with the cells |
+| Rate clock | the caller passes the time | the invite routes and the push sender each have their own test clock |
+| Avatar queue | 8 across the host, divided per community | single mode bounds waiters only by the 5 s wait; under a host each waiter holds its read body, and at about a second a decode more than a few would outwait 5 s anyway |
+| Push host rate | beside the cell's own `MaxPerMinute`, not in place of it | the cell's setting still bounds the cell; the host's bounds all cells together (S-F5) |
+| Fail closed | every refusal of a host budget, the zero key's included, is the budget's ordinary refusal (503 `avatar_busy`, 503 `server_busy`, 429, `over_budget`) | never work run without a slot or token |
+| Not built here | the per-server cap of password-recovery requests and the setup limiter (§10.6 rows `recoveryLimits`, `setupLimits`) stay each cell's own | #3286's issue lists neither; the recovery cap guards Argon2 work the host hash pools (#3284) already bound, and setup redemptions spend the host's redeem rate |
 
 ## 10.5 D. The share key
 

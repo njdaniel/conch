@@ -158,6 +158,25 @@ func (s *Server) takeMCPLargeSlot(principalID int64, principals *mcpLargePrincip
 	if principals.active[principalID] {
 		return nil, false
 	}
+	if pool := s.cfg.Host.mcpLargePool(); pool != nil {
+		// Under a cell host the places are the host's two, shared by
+		// fair share among communities and never waited for (issue
+		// #3286). The principal map stays this cell's: its ids are the
+		// cell's, so the map is keyed by (community, principal). Every
+		// refusal, the zero key's included, is a refusal: never a place
+		// taken without the pool.
+		release, ok := pool.TryAcquire(s.cfg.ShareKey)
+		if !ok {
+			return nil, false
+		}
+		principals.active[principalID] = true
+		return func() {
+			principals.mu.Lock()
+			defer principals.mu.Unlock()
+			delete(principals.active, principalID)
+			release()
+		}, true
+	}
 	select {
 	case s.mcpLargeSlots <- struct{}{}:
 		principals.active[principalID] = true

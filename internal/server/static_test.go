@@ -251,6 +251,8 @@ func TestStaticPermissionsPolicy(t *testing.T) {
 		{"microphone", "microphone=(self)"},
 		{"camera", "camera=(self)"},
 		{"display-capture", "display-capture=(self)"},
+		{"publickey-credentials-get", "publickey-credentials-get=(self)"},
+		{"publickey-credentials-create", "publickey-credentials-create=(self)"},
 	}
 	if len(directives) != len(tests) {
 		t.Fatalf("Permissions-Policy has %d directives, want %d: %q", len(directives), len(tests), webPermissionsPolicy)
@@ -732,7 +734,7 @@ func TestStaticCSPWithVoice(t *testing.T) {
 				}
 				// Screen capture is the page's own since #444, as the
 				// microphone is since #442 and the camera since #1242.
-				if got := resp.Header.Get("Permissions-Policy"); got != "microphone=(self), camera=(self), display-capture=(self)" {
+				if got := resp.Header.Get("Permissions-Policy"); got != "microphone=(self), camera=(self), display-capture=(self), publickey-credentials-get=(self), publickey-credentials-create=(self)" {
 					t.Errorf("Permissions-Policy = %q", got)
 				}
 			})

@@ -161,7 +161,7 @@ func TestApprovalsRehydratePerCell(t *testing.T) {
 		}
 		_, err := st.LastAuditEvent(context.Background(), approvals.AuditApprovalsStarted)
 		rec := httptest.NewRecorder()
-		slug := strings.TrimPrefix(string(id), "id-")
+		slug := map[CellID]string{idOf("alpha"): "alpha", idOf("bravo"): "bravo"}[id]
 		first.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/c/"+slug+"/healthz", nil))
 		mu.Lock()
 		rehydrated[id] = err == nil
@@ -170,7 +170,7 @@ func TestApprovalsRehydratePerCell(t *testing.T) {
 		return nil
 	}}
 	h := runHostWith(t, []CellSpec{approvalSpec(alpha.slug, alpha.dir, na), approvalSpec(bravo.slug, bravo.dir, nb)}, Options{}, k, func(h *Host) { first = h })
-	for _, id := range []CellID{"id-alpha", "id-bravo"} {
+	for _, id := range []CellID{idOf("alpha"), idOf("bravo")} {
 		mu.Lock()
 		r, f := rehydrated[id], refused[id]
 		mu.Unlock()
@@ -217,7 +217,7 @@ func TestApprovalsStopClosesOnlyItsTimers(t *testing.T) {
 	if time.Now().After(alphaDue) {
 		t.Fatal("the host took longer to start than alpha's deadline leaves; the test proves nothing")
 	}
-	if err := h.Stop(context.Background(), "id-alpha"); err != nil {
+	if err := h.Stop(context.Background(), idOf("alpha")); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "bravo's approval 1 escalates and is notified", func() bool {
@@ -231,7 +231,7 @@ func TestApprovalsStopClosesOnlyItsTimers(t *testing.T) {
 		t.Fatalf("stopped alpha's approval 1 is %s; a stopped cell's timers must not fire", s)
 	}
 
-	if err := h.Start(context.Background(), "id-alpha"); err != nil {
+	if err := h.Start(context.Background(), idOf("alpha")); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "alpha's overdue approval 1 escalates on Start", func() bool {
@@ -265,10 +265,10 @@ func TestApprovalsRehydrateFailureQuarantines(t *testing.T) {
 	na, nb := newFakeNtfy(t), newFakeNtfy(t)
 	h := runHost(t, []CellSpec{approvalSpec(alpha.slug, alpha.dir, na), approvalSpec(bravo.slug, bravo.dir, nb)}, Options{})
 
-	if s := h.state(t, "id-alpha"); s.State != StateQuarantined || s.Reason != ReasonRehydrate {
+	if s := h.state(t, idOf("alpha")); s.State != StateQuarantined || s.Reason != ReasonRehydrate {
 		t.Fatalf("alpha = %s (%s), want quarantined (%s)", s.State, s.Reason, ReasonRehydrate)
 	}
-	if lines := h.logs.lines("cell quarantined", "cell=id-alpha ", "reason=rehydrate_failed", "rehydrate approvals"); len(lines) != 1 {
+	if lines := h.logs.lines("cell quarantined", "cell="+string(idOf("alpha"))+" ", "reason=rehydrate_failed", "rehydrate approvals"); len(lines) != 1 {
 		t.Errorf("quarantine log lines = %q, want one", lines)
 	}
 	if got := h.call(t, "GET", "/c/alpha/healthz", "", nil); got.status != http.StatusNotFound || got.body != string(notFoundBody) {
@@ -277,10 +277,10 @@ func TestApprovalsRehydrateFailureQuarantines(t *testing.T) {
 	waitFor(t, "bravo's approval 1 escalates and is notified", func() bool {
 		return slices.Equal(h.chain(t, bravo), escalatedChain)
 	})
-	if err := h.Start(context.Background(), "id-alpha"); err == nil {
+	if err := h.Start(context.Background(), idOf("alpha")); err == nil {
 		t.Error("Start of alpha with the same unreadable approval succeeded")
 	}
-	if s := h.state(t, "id-alpha"); s.State != StateQuarantined || s.Reason != ReasonRehydrate {
+	if s := h.state(t, idOf("alpha")); s.State != StateQuarantined || s.Reason != ReasonRehydrate {
 		t.Errorf("alpha after Start = %s (%s), want quarantined (%s)", s.State, s.Reason, ReasonRehydrate)
 	}
 	time.Sleep(300 * time.Millisecond)
@@ -341,7 +341,7 @@ func TestApprovalsNotifierPanicInOneCell(t *testing.T) {
 		t.Errorf("bravo's ntfy = %v, want one post on /bravo-urgent", got)
 	}
 	for _, c := range w {
-		if s := h.state(t, CellID("id-"+c.slug)); s.State != StateActive {
+		if s := h.state(t, idOf(c.slug)); s.State != StateActive {
 			t.Errorf("%s = %s, want active", c.slug, s.State)
 		}
 		if got := h.call(t, "GET", "/c/"+c.slug+"/healthz", "", nil); got.status != http.StatusOK {
@@ -403,7 +403,7 @@ func TestApprovalsCrashBetweenRehydrateAndActive(t *testing.T) {
 			var first *Host
 			var refused, rehydrated, escalatedInOpen bool
 			k := hooks{at: func(p point, id CellID, st *store.Store) error {
-				if p != pointRunReady || id != "id-alpha" {
+				if p != pointRunReady || id != idOf("alpha") {
 					return nil
 				}
 				t.Cleanup(func() { _ = st.Close() })
@@ -426,13 +426,13 @@ func TestApprovalsCrashBetweenRehydrateAndActive(t *testing.T) {
 			if !rehydrated || !refused || !escalatedInOpen {
 				t.Fatalf("at the kill point: rehydrated %v, refused %v, escalated %v; want all", rehydrated, refused, escalatedInOpen)
 			}
-			if s := h.state(t, "id-alpha"); s.State == StateActive {
+			if s := h.state(t, idOf("alpha")); s.State == StateActive {
 				t.Fatal("a killed open became active")
 			}
 			h.stop()
 
 			fresh := runHost(t, specs, Options{})
-			if s := fresh.state(t, "id-alpha"); s.State != StateActive {
+			if s := fresh.state(t, idOf("alpha")); s.State != StateActive {
 				t.Fatalf("after the crash alpha = %s (%s)", s.State, s.Reason)
 			}
 			time.Sleep(300 * time.Millisecond)
@@ -466,7 +466,7 @@ func TestApprovalsCrashDuringStop(t *testing.T) {
 	var killed bool
 	var stateAtKill schema.ApprovalState
 	k := hooks{at: func(p point, id CellID, st *store.Store) error {
-		if p != pointStopDrained || id != "id-alpha" || killed {
+		if p != pointStopDrained || id != idOf("alpha") || killed {
 			return nil
 		}
 		killed = true
@@ -481,7 +481,7 @@ func TestApprovalsCrashDuringStop(t *testing.T) {
 	if time.Now().After(alphaDue) {
 		t.Fatal("the host took longer to start than alpha's deadline leaves; the test proves nothing")
 	}
-	if err := first.Stop(context.Background(), "id-alpha"); err != nil {
+	if err := first.Stop(context.Background(), idOf("alpha")); err != nil {
 		t.Fatal(err)
 	}
 	if stateAtKill != schema.ApprovalStatePending {

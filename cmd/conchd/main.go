@@ -232,6 +232,12 @@ Flags for serve:
                          is 10 on a server created from this release and none on one upgraded
                          to it; 0 allows none; holders of manage_channels are not bounded
                          (env CONCHD_CHANNELS_PER_MEMBER, default unset: no ceiling)
+  --passkey-rp-id        the instance's exact host name, such as chat.example.org, that
+                         passkeys are bound to (env CONCHD_PASSKEY_RP_ID, default none:
+                         passkeys off). Never a parent domain, an IP address or a .local
+                         name; non-ASCII names in their xn-- form. CONCHD_PASSKEY_ORIGIN
+                         sets the one browser origin (default https://<rp-id>); see
+                         docs/deploy.md. Changing it leaves every passkey unusable.
   --server-name          the server's label on its front door, GET /v1/join, at most 64
                          characters; no guest may take it as a label and no account as a
                          name (env CONCHD_SERVER_NAME, default conch). It may not begin with
@@ -381,6 +387,10 @@ type serveOptions struct {
 	// translation is the optional chat-translation provider (issue #2836);
 	// the zero value is off.
 	translation server.TranslationConfig
+	// passkeys is the passkey relying party (issue #3084); the zero value
+	// is off. passkeyWarnings are logged at start.
+	passkeys        server.PasskeySettings
+	passkeyWarnings []string
 }
 
 // parseServeArgs resolves the serve flags and their environment fallbacks.
@@ -475,6 +485,7 @@ func parseServeArgs(args []string) (serveOptions, error) {
 	// a service file by accident, a flag has to be typed.
 	relaxInviteLimits := fs.Bool("test-relax-invite-limits", false, "TEST SERVERS ONLY: raise the per-address and per-person invite and sign-in-link limits (loopback listeners only)")
 	serverName := fs.String("server-name", os.Getenv("CONCHD_SERVER_NAME"), "the server's label on its front door (default "+server.DefaultServerName+")")
+	passkeyRPID := fs.String("passkey-rp-id", os.Getenv("CONCHD_PASSKEY_RP_ID"), "the instance's exact host name passkeys are bound to (default none: passkeys off)")
 	maxUpload := fs.Int64("max-upload-bytes", server.DefaultMaxUploadBytes, "largest file an upload may carry, in bytes; 0 disables uploads")
 	// The environment seeds the default; a flag given on the command line
 	// wins because the flag set parses it afterwards.
@@ -558,6 +569,12 @@ func parseServeArgs(args []string) (serveOptions, error) {
 		if err := server.ValidateServerName(*serverName); err != nil {
 			return serveOptions{}, fmt.Errorf("serve: --server-name: %w", err)
 		}
+	}
+	// Passkeys (ADR-025, issue #3084): the RP ID and origin are read here,
+	// at start, and never from a request.
+	passkeys, passkeyWarnings, err := server.ParsePasskeySettings(*passkeyRPID, os.Getenv("CONCHD_PASSKEY_ORIGIN"), os.Getenv("CONCHD_PASSKEY_RELATED_ORIGINS"))
+	if err != nil {
+		return serveOptions{}, fmt.Errorf("serve: %w", err)
 	}
 	trustedProxies, err := server.ParseTrustedProxies(*trustedProxiesRaw)
 	if err != nil {
@@ -646,8 +663,8 @@ func parseServeArgs(args []string) (serveOptions, error) {
 		metricsListen: *metricsListen, metricsRemote: *metricsRemote, relaxInviteLimits: *relaxInviteLimits,
 		pushWebPush: *pushWebPush, pushAllowPrivate: *pushAllowPrivate,
 		pushSubject: *pushSubject, pushMaxPerMinute: *pushMaxPerMinute, pushExpire: *pushExpire,
-		translation: translation,
-		serverName:  *serverName, mode: mode, operatorTOTP: operatorTOTP, operatorKeepSignIn: operatorKeepSignIn,
+		translation: translation, passkeys: passkeys, passkeyWarnings: passkeyWarnings,
+		serverName: *serverName, mode: mode, operatorTOTP: operatorTOTP, operatorKeepSignIn: operatorKeepSignIn,
 		dataDir: *dataDir, listen: *listen, authMode: authMode, mcpTokens: mcpTokens,
 		ntfyServer: *ntfyServer, ntfyTopic: *ntfyTopic, ntfyUrgentTopic: *ntfyUrgentTopic,
 	}, nil
@@ -771,6 +788,11 @@ func runServe(args []string) error {
 		return err
 	}
 	logServerMode(opts.mode, opts.operatorTOTP, started)
+	passkeyStart, err := st.StartPasskeys(ctx, opts.passkeys.RPID, opts.passkeys.Origin, time.Now())
+	if err != nil {
+		return err
+	}
+	logPasskeys(opts.passkeys, opts.passkeyWarnings, passkeyStart)
 
 	srv := server.New(server.Config{
 		DisableOperatorKeepSignIn: !opts.operatorKeepSignIn,
@@ -804,6 +826,7 @@ func runServe(args []string) error {
 		OperatorTOTP:          opts.operatorTOTP,
 		Push:                  pushCfg,
 		Translation:           opts.translation,
+		Passkeys:              opts.passkeys,
 		Ntfy: approvals.NtfyConfig{
 			Server:         opts.ntfyServer,
 			ApprovalsTopic: opts.ntfyTopic,
@@ -826,6 +849,29 @@ func runServe(args []string) error {
 		fmt.Println("conchd metrics: off")
 	}
 	return srv.Serve(ctx)
+}
+
+// logPasskeys says, on a line of its own, whether passkeys are on and for
+// which RP ID (design §6.1); when the RP ID changed, how many passkeys are
+// unusable until it is moved back; and names each operator left enrolled
+// with nothing usable, whom the host re-enrols with conchd operator setup.
+// It does not refuse the start.
+func logPasskeys(p server.PasskeySettings, warnings []string, started store.PasskeyStart) {
+	if p.On() {
+		slog.Info("passkeys: on", "rp_id", p.RPID, "origin", p.Origin)
+	} else {
+		slog.Info("passkeys: off: no passkey RP ID is set (CONCHD_PASSKEY_RP_ID or --passkey-rp-id)")
+	}
+	for _, w := range warnings {
+		slog.Warn(w)
+	}
+	if started.Changed {
+		slog.Warn("passkeys: the RP ID changed: passkeys registered under the old one cannot be used until it is set back; nothing was removed",
+			"previous_rp_id", started.PreviousRPID, "rp_id", p.RPID, "unusable", started.Unusable)
+	}
+	for _, name := range started.SetupUnfinished {
+		slog.Warn("passkeys: an operator has no usable second factor and cannot sign in: set them up again with conchd operator setup", "operator", name)
+	}
 }
 
 // logServerMode says which mode the server starts in (ADR-011 item 1) and,

@@ -335,6 +335,16 @@ var botRouteDispositions = map[string]botDisposition{
 	"PUT /v1/voice/preferences":                                          botRefuse,
 	"PUT /v2/channels/{channel}/messages/{message_id}/body":              botRefuse,
 	"PUT /v2/channels/{channel}/messages/{message_id}/reactions/{emoji}": botRefuse,
+	// The passkey routes (issue #3084): a bot holds no passkey and manages
+	// none, as it holds no password or second factor.
+	"DELETE /v1/passkeys/mine/{id}":     botRefuse,
+	"DELETE /v1/passkeys/{id}":          botRefuse,
+	"GET /.well-known/webauthn":         botRefuse,
+	"GET /v1/passkeys/mine":             botRefuse,
+	"GET /v1/principals/{id}/passkeys":  botRefuse,
+	"POST /v1/passkeys/register/begin":  botRefuse,
+	"POST /v1/passkeys/register/finish": botRefuse,
+	"PUT /v1/passkeys/mine/{id}":        botRefuse,
 }
 
 // botToolDispositions is the disposition of every registered MCP tool

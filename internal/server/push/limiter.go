@@ -3,6 +3,8 @@ package push
 import (
 	"sync"
 	"time"
+
+	"github.com/njdaniel/conch/internal/fairshare"
 )
 
 // limiter holds the limits of §5.6 and §5.7, in memory and bounded:
@@ -44,6 +46,13 @@ type limiter struct {
 	principals map[int64]*bucket
 	global     bucket
 	share      int // the principal bucket's size
+	// host, when set, is the host's wake budget, shared by every cell with
+	// a fair share each (design 10-p2-cells.md §10.6, issue #3286; S-F5),
+	// and key the share this sender's wakes are charged to. A wake then
+	// needs a token there too, beside this sender's own budget: the cell's
+	// budget bounds the cell, the host's bounds every cell together.
+	host *fairshare.Rate
+	key  fairshare.ShareKey
 }
 
 // bucket is a token bucket.
@@ -95,6 +104,13 @@ func newLimiter(maxPerMinute int, now func() time.Time) *limiter {
 		global:     bucket{rate: float64(maxPerMinute) / 60, burst: float64(maxPerMinute), tokens: float64(maxPerMinute), updated: now()},
 		share:      share,
 	}
+}
+
+// sharing makes l draw on host under key as well as on its own budget, and
+// returns l. A nil host leaves l as it is.
+func (l *limiter) sharing(host *fairshare.Rate, key fairshare.ShareKey) *limiter {
+	l.host, l.key = host, key
+	return l
 }
 
 // admit decides whether t gets a wake now: "" when it does, else the outcome
@@ -152,6 +168,15 @@ func (l *limiter) admitUndo(t Target) (string, func()) {
 		pb.refund()
 		return OutcomeOverBudget, nil
 	}
+	if l.host != nil {
+		// Any refusal, the zero key's included, is over budget: never a
+		// wake sent without the host's token.
+		if ok, _ := l.host.Take(l.key, now); !ok {
+			l.global.refund()
+			pb.refund()
+			return OutcomeOverBudget, nil
+		}
+	}
 	prev := st.lastWake
 	st.lastWake = now
 	st.wakes = append(st.wakes, now)
@@ -160,6 +185,9 @@ func (l *limiter) admitUndo(t Target) (string, func()) {
 		defer l.mu.Unlock()
 		l.global.refund()
 		pb.refund()
+		if l.host != nil {
+			l.host.Refund(l.key, l.now())
+		}
 		if n := len(st.wakes); n > 0 && st.wakes[n-1].Equal(now) {
 			st.wakes = st.wakes[:n-1]
 		}

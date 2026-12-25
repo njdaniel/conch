@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
+
+	"github.com/njdaniel/conch/internal/fairshare"
+	"github.com/njdaniel/conch/internal/server/push"
 )
 
 // defaultGzipWorkers is how many static-file compressions one Server runs at
@@ -15,6 +19,10 @@ const defaultGzipWorkers = 2
 // among them. Config.Host nil, conchd's single mode, means each Server
 // builds every one of these for itself, exactly as it always has.
 //
+// ForCell copies this struct by value, so every field must be a reference
+// type (a pointer, chan, map or func) shared by all copies, and a value field
+// such as a mutex or a counter must sit behind a pointer.
+//
 // Every field is nil-able, and nil means "this Server builds its own". The
 // fields are unexported so that only this package decides a shared budget's
 // capacity: a host gets one from NewHostServices and hands the same pointer
@@ -25,13 +33,145 @@ type HostServices struct {
 	// every Server holding this host (static.go). Its capacity is the bound.
 	// A nil one gives each Server a pool of defaultGzipWorkers.
 	gzWorkers chan struct{}
+	// metrics is the host's one metrics registry set (hostmetrics.go,
+	// issue #3287), shared by every ForCell copy. Nil gives each Server a
+	// registry of its own, as single mode always has.
+	metrics *hostMetrics
+	// community is the opaque id of the cell a ForCell copy is for, the
+	// value of the community label on every series of that cell's Server.
+	// Empty on the host's own services and in single mode: no label.
+	community string
+	// passwords is the two password-hash pools every cell's sign-in and
+	// password work draws on, each under the cell's Config.ShareKey
+	// (password.go, issue #3284). Nil gives each Server two of its own.
+	passwords *hostHashPools
+	// budgets is the host's other fair-share budgets (issue #3286): the
+	// avatar decoder, the large-MCP places, the server-wide redeem limit
+	// and the push wake budget, each cell charged under its
+	// Config.ShareKey. Nil gives each Server its own, as today.
+	budgets *hostBudgets
+}
+
+// hostBudgets is the instance budgets of design 10-p2-cells.md §10.6 that
+// #3286 makes host-wide, each at one Server's figures today, divided by the
+// fair-share rule (§10.4). Adding a cell never adds to any of them.
+type hostBudgets struct {
+	// avatars is the one avatar decoder (T = 1, §10.4.2): turns in round
+	// robin by community, each community's queue bounded (avatars.go).
+	avatars *fairshare.Pool
+	// mcpLarge is the two places for /mcp requests over the ordinary bound,
+	// taken without waiting (mcp_auth.go).
+	mcpLarge *fairshare.Pool
+	// redeem is the server-wide redemption limit, 20 a minute across the
+	// host, with a share per community (invite_limits.go).
+	redeem *fairshare.Rate
+	// pushWakes is the push wake budget, 600 a minute across the host, with
+	// a share per community, beside each cell's own (push/limiter.go).
+	pushWakes *fairshare.Rate
+}
+
+// hostHashPools is the host's anonymous and authenticated hash pools: one
+// of each kind, at one Server's figures, divided by the fair-share rule
+// (design 10-p2-cells.md §10.4.3). Two pools of two hashes bound the host's
+// Argon2 memory to today's, whatever the number of cells.
+type hostHashPools struct {
+	anonymous, authenticated *fairshare.Pool
 }
 
 // NewHostServices builds the services a host shares among its Servers, each
 // at the capacity one Server has on its own today. Pass the one result as
-// Config.Host of every Server in the process.
+// Config.Host of every Server in the process, each with its own
+// Config.ShareKey.
 func NewHostServices() *HostServices {
-	return &HostServices{gzWorkers: make(chan struct{}, defaultGzipWorkers)}
+	return &HostServices{
+		gzWorkers: make(chan struct{}, defaultGzipWorkers),
+		metrics:   newHostMetrics(),
+		passwords: newHostHashPools(),
+		budgets:   newHostBudgets(),
+	}
+}
+
+// newHostBudgets builds the host's other fair-share budgets at today's
+// per-Server figures.
+func newHostBudgets() *hostBudgets {
+	return &hostBudgets{
+		avatars: fairshare.New("avatars", fairshare.Options{
+			Running: avatarDecodeSlots, Queued: avatarHostQueued, MaxWait: avatarSlotWait}),
+		mcpLarge: fairshare.New("mcp_large", fairshare.Options{Running: mcpLargeRequestSlots}),
+		redeem: fairshare.NewRate(defaultInviteLimits().redeemGlobal.name, fairshare.RateOptions{
+			Burst: defaultRedeemGlobal, Window: defaultRedeemGlobalWindow}),
+		pushWakes: fairshare.NewRate("push_wakes", fairshare.RateOptions{
+			Burst: push.DefaultMaxPerMinute, Window: time.Minute}),
+	}
+}
+
+// hostBudgetsOf is h's budgets, or nil for a Server's own.
+func (h *HostServices) hostBudgetsOf() *hostBudgets {
+	if h == nil {
+		return nil
+	}
+	return h.budgets
+}
+
+// avatarPool is the host's avatar decoder, or nil for a Server's own.
+func (h *HostServices) avatarPool() *fairshare.Pool {
+	if b := h.hostBudgetsOf(); b != nil {
+		return b.avatars
+	}
+	return nil
+}
+
+// mcpLargePool is the host's large-MCP places, or nil for a Server's own.
+func (h *HostServices) mcpLargePool() *fairshare.Pool {
+	if b := h.hostBudgetsOf(); b != nil {
+		return b.mcpLarge
+	}
+	return nil
+}
+
+// redeemRate is the host's server-wide redeem limit, or nil for a
+// Server's own.
+func (h *HostServices) redeemRate() *fairshare.Rate {
+	if b := h.hostBudgetsOf(); b != nil {
+		return b.redeem
+	}
+	return nil
+}
+
+// pushWakeRate is the host's push wake budget, or nil for none beyond each
+// Server's own.
+func (h *HostServices) pushWakeRate() *fairshare.Rate {
+	if b := h.hostBudgetsOf(); b != nil {
+		return b.pushWakes
+	}
+	return nil
+}
+
+// AvatarUsage reports, in one snapshot, what each of keys holds and has
+// waiting in the host's avatar decoder, for the host's tests and metrics.
+// Nil for a host without shared budgets.
+func (h *HostServices) AvatarUsage(keys ...fairshare.ShareKey) []fairshare.KeyUsage {
+	if p := h.avatarPool(); p != nil {
+		return p.Usage(keys...)
+	}
+	return nil
+}
+
+// newHostHashPools builds the two shared hash pools.
+func newHostHashPools() *hostHashPools {
+	opts := fairshare.Options{Running: hashPoolRunning, Queued: hashPoolQueued, MaxWait: hashPoolMaxWait}
+	return &hostHashPools{
+		anonymous:     fairshare.New("anonymous", opts),
+		authenticated: fairshare.New("authenticated", opts),
+	}
+}
+
+// hashPools is the host's shared hash pools, or nil for a Server's own.
+func (h *HostServices) hashPools() *hostHashPools {
+	if h == nil {
+		return nil
+	}
+	return h.passwords
 }
 
 // gzipWorkers is the compression pool a Server built over h uses: the
@@ -41,6 +181,18 @@ func (h *HostServices) gzipWorkers() chan struct{} {
 		return h.gzWorkers
 	}
 	return make(chan struct{}, defaultGzipWorkers)
+}
+
+// AnonymousHashUsage reports, in one snapshot, what each of keys holds and
+// has waiting in the host's anonymous hash pool (sign-in, signup, invite
+// redemption, reset), for the host's tests and metrics. Nil for a host
+// without shared pools.
+func (h *HostServices) AnonymousHashUsage(keys ...fairshare.ShareKey) []fairshare.KeyUsage {
+	hp := h.hashPools()
+	if hp == nil {
+		return nil
+	}
+	return hp.anonymous.Usage(keys...)
 }
 
 // RoutePatterns lists the pattern of every route s serves, in table order.

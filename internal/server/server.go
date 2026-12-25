@@ -16,12 +16,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/njdaniel/conch/internal/fairshare"
 	"github.com/njdaniel/conch/internal/server/approvals"
 	"github.com/njdaniel/conch/internal/server/avatar"
 	"github.com/njdaniel/conch/internal/server/hub"
 	"github.com/njdaniel/conch/internal/server/livekit"
 	"github.com/njdaniel/conch/internal/server/push"
 	"github.com/njdaniel/conch/internal/server/store"
+	"github.com/njdaniel/conch/internal/webauthn"
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
@@ -152,6 +154,11 @@ type Config struct {
 	// was recorded, so a Config that allows password-only over a store that
 	// does not still asks for the code.
 	OperatorTOTP store.OperatorTOTP
+	// Passkeys is the relying party passkeys run as (ADR-025, issue #3084):
+	// the zero value is passkeys off, and every passkey route answers 503
+	// passkeys_unavailable. conchd makes it with ParsePasskeySettings and
+	// records it with store.StartPasskeys before New.
+	Passkeys PasskeySettings
 	// DisableOperatorKeepSignIn turns off the ADR-012 desktop opt-in.
 	// conchd also records the policy in the store before serving traffic.
 	DisableOperatorKeepSignIn bool
@@ -171,6 +178,12 @@ type Config struct {
 	// process (host.go), when a cell host runs several. Nil, as conchd's
 	// single mode leaves it, means the Server builds every one for itself.
 	Host *HostServices
+	// ShareKey is this Server's key in the host's fair-share budgets, for
+	// its cell-local work (design 10-p2-cells.md §10.5, issue #3284): the
+	// cell host sets fairshare.Community(the cell's id). It is per Server
+	// because Host is one pointer every cell shares. Serve and Run refuse a
+	// Host without a key; with Host nil it is unused.
+	ShareKey fairshare.ShareKey
 }
 
 // temporary reports whether the server runs in temporary mode. It decides
@@ -422,6 +435,11 @@ type Server struct {
 	addressMAC []byte
 	// pendingCursorKey signs pending notification cursors and lives in memory.
 	pendingCursorKey []byte
+	// passkeyCeremonies holds the pending passkey ceremonies, in memory
+	// only (internal/webauthn); nil while passkeys are off. passkeyCaps
+	// counts them per principal and per address (passkey_settings.go).
+	passkeyCeremonies *webauthn.Ceremonies
+	passkeyCaps       *passkeyCeremonyCaps
 	// beforeLoginIssue, when a test sets it, runs between a sign-in's
 	// password verification and the transaction that issues what it earned,
 	// so a test can land a disable or a password change in that gap. Nil in
@@ -481,19 +499,31 @@ func New(cfg Config, st *store.Store) *Server {
 				"missing", strings.Join(missing, ", "), "not_sent", ntfyNotSent(missing))
 		}
 	}
-	s := &Server{cfg: cfg, store: st, hub: hub.New(), approvals: approvals.New(st, notifier), broadcaster: broadcaster, credRecheckInterval: defaultCredentialRecheckInterval, sessionSweepInterval: defaultSessionSweepInterval, now: time.Now, renameFile: os.Rename, inviteLimits: newInviteLimiter(inviteLimitsFor(cfg)), reportLimits: newReportLimiter(defaultReportLimit()), reactionLimits: newReactionLimiter(defaultReactionLimit()), channelWriteLimits: newChannelWriteLimiter(defaultChannelWriteLimit()), notificationLimits: newNotificationLimiter(defaultNotificationWriteLimit(), defaultNotificationReadLimit()), voicePreferenceLimits: newVoicePreferenceLimiter(defaultVoicePreferenceWriteLimit(), defaultVoicePreferenceReadLimit()), agentUploadLimits: newAgentUploadLimiter(cfg.AgentUploadsPerHour), mcpLargeSlots: make(chan struct{}, mcpLargeRequestSlots), avatarSlots: make(chan struct{}, avatarDecodeSlots), avatarSlotWait: avatarSlotWait, renderAvatar: avatar.Render,
+	s := &Server{cfg: cfg, store: st, hub: hub.New(), approvals: approvals.New(st, notifier), broadcaster: broadcaster, credRecheckInterval: defaultCredentialRecheckInterval, sessionSweepInterval: defaultSessionSweepInterval, now: time.Now, renameFile: os.Rename, inviteLimits: newInviteLimiterFor(inviteLimitsFor(cfg), cfg.Host, cfg.ShareKey), reportLimits: newReportLimiter(defaultReportLimit()), reactionLimits: newReactionLimiter(defaultReactionLimit()), channelWriteLimits: newChannelWriteLimiter(defaultChannelWriteLimit()), notificationLimits: newNotificationLimiter(defaultNotificationWriteLimit(), defaultNotificationReadLimit()), voicePreferenceLimits: newVoicePreferenceLimiter(defaultVoicePreferenceWriteLimit(), defaultVoicePreferenceReadLimit()), agentUploadLimits: newAgentUploadLimiter(cfg.AgentUploadsPerHour), mcpLargeSlots: make(chan struct{}, mcpLargeRequestSlots), avatarSlots: make(chan struct{}, avatarDecodeSlots), avatarSlotWait: avatarSlotWait, renderAvatar: avatar.Render,
 		dmNewLimits:    newDMWriteLimiter(defaultDMNewLimit()),
 		dmSendLimits:   newDMWriteLimiter(inviteLimit{"dm_sends_per_principal", 20, 40 * time.Second}),
 		dmUploadLimits: newDMWriteLimiter(inviteLimit{"dm_uploads_per_principal", 20, 40 * time.Second}),
 		dmEditLimits:   newDMWriteLimiter(defaultMessageEditLimit()),
 		dmRemoveLimits: newDMWriteLimiter(inviteLimit{"dm_removals_per_principal", 10, time.Minute}),
 		dmReadLimits:   newDMWriteLimiter(inviteLimit{"dm_read_marks_per_principal", 20, 40 * time.Second}),
-		passwords:      newPasswords(), logins: newLoginLimiter(loginLimitsFor(cfg)), addressMAC: newAddressMACKey(),
+		passwords:      newPasswordsFor(cfg.Host, cfg.ShareKey), logins: newLoginLimiter(loginLimitsFor(cfg)), addressMAC: newAddressMACKey(),
 		pendingCursorKey: newPendingCursorKey(),
 		setupLimits:      newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit()),
 		gzWorkers: cfg.Host.gzipWorkers()}
 	if ntfy != nil && strings.TrimSpace(cfg.Ntfy.ApprovalsTopic) != "" {
 		s.recoveryNtfy = ntfy
+	}
+	s.passkeyCaps = newPasskeyCeremonyCaps()
+	if cfg.Passkeys.On() {
+		c, err := webauthn.New(webauthn.Config{RPID: cfg.Passkeys.RPID, Origin: cfg.Passkeys.Origin})
+		if err != nil {
+			// The settings were checked at start; a refusal here leaves
+			// passkeys off, and everything else works (ADR-002).
+			slog.Error("passkeys: off: the relying party could not be set up", "error", err)
+			s.cfg.Passkeys = PasskeySettings{}
+		} else {
+			s.passkeyCeremonies = c
+		}
 	}
 	// The server's name is a permanent name nobody may take (issue #760):
 	// the store refuses it on every write of a name from here on.
@@ -587,6 +617,9 @@ func New(cfg Config, st *store.Store) *Server {
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	// Last: in a host, a scrape of the shared registry can reach this
+	// Server's collectors as soon as they are registered.
+	s.metrics.publish(s)
 	return s
 }
 
@@ -822,6 +855,11 @@ func (s *Server) Run(ctx context.Context, ready func()) error {
 // refuse settings that cannot work, start translation when it is configured,
 // and reconcile private calls. What it starts it pushes onto stops.
 func (s *Server) prepareJobs(ctx context.Context, stops *stopList) error {
+	// A cell with no share key would charge its work to no community's
+	// share: refused (fail closed) rather than run unshared.
+	if s.cfg.Host != nil && s.cfg.ShareKey.IsZero() {
+		return errors.New("server: Config.Host is set but Config.ShareKey is not; a cell's work needs its share key")
+	}
 	// Before anything is bound or started: thresholds that cannot work are a
 	// configuration error, not something to discover when sessions misbehave.
 	stale, offline := s.sessionThresholds()
@@ -948,6 +986,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		DB:           schema.HealthOK,
 		Voice:        s.voice.health(),
 		DownloadPage: true,
+		// Passkeys are offered only where an RP ID is set and accounts
+		// exist (ADR-025 decision 4).
+		Passkeys: s.passkeysOn(),
 	}
 	// Public on purpose (ADR-011 item 2.3): the sign-in page shows the
 	// banner before anyone signs in. Normal mode says nothing.

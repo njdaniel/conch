@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/njdaniel/conch/internal/fairshare"
 	"github.com/njdaniel/conch/internal/server/avatar"
 	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
@@ -46,6 +47,13 @@ const (
 	// avatarSlotWait is how long an upload waits for the slot before it is
 	// refused 503 avatar_busy.
 	avatarSlotWait = 5 * time.Second
+	// avatarHostQueued is the host total of uploads waiting for the host's
+	// one decoder under a cell host (issue #3286), divided among the
+	// communities waiting (design 10-p2-cells.md §10.4.1). A Server of its
+	// own bounds its waiters only by the wait. Each waiter holds its read
+	// body, and at about a second a decode, more than a few would outwait
+	// avatarSlotWait anyway.
+	avatarHostQueued = 8
 	// avatarBusyRetry is the Retry-After of an upload refused busy.
 	avatarBusyRetry = 2 * time.Second
 	// avatarReadTimeout is how long an upload's body may take to arrive:
@@ -213,10 +221,13 @@ func writeAvatarBusy(w http.ResponseWriter) {
 // s.avatarSlotWait and as long as ctx lasts. It answers ok = false if
 // the wait times out or ctx is done when the slot is taken.
 func (s *Server) takeAvatarSlot(ctx context.Context) (release func(), ok bool) {
-	release = func() { <-s.avatarSlots }
 	if ctx.Err() != nil {
 		return nil, false
 	}
+	if pool := s.cfg.Host.avatarPool(); pool != nil {
+		return takeHostAvatarSlot(ctx, pool, s.cfg.ShareKey)
+	}
+	release = func() { <-s.avatarSlots }
 	// A free slot is taken at once without starting a timer.
 	select {
 	case s.avatarSlots <- struct{}{}:
@@ -233,6 +244,23 @@ func (s *Server) takeAvatarSlot(ctx context.Context) (release func(), ok bool) {
 	}
 	// If the slot and ctx.Done() both become ready, select can take the
 	// slot. Recheck before handing it to the decoder.
+	if ctx.Err() != nil {
+		release()
+		return nil, false
+	}
+	return release, true
+}
+
+// takeHostAvatarSlot is takeAvatarSlot under a cell host: the host's one
+// decoder, in turns by community (design 10-p2-cells.md §10.4.2, T = 1),
+// waited for at most avatarSlotWait. Every refusal, whatever its kind (a
+// full queue, the wait, the zero key), is ok = false: a pool that will not
+// grant the slot never means "decode without one".
+func takeHostAvatarSlot(ctx context.Context, pool *fairshare.Pool, key fairshare.ShareKey) (func(), bool) {
+	release, err := pool.Acquire(ctx, key)
+	if err != nil {
+		return nil, false
+	}
 	if ctx.Err() != nil {
 		release()
 		return nil, false
