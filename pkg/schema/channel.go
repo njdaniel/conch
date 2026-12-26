@@ -39,6 +39,23 @@ type ChannelV0 struct {
 	Topic string `json:"topic,omitempty"`
 	// Posting is the channel write policy. An omitted value means everyone.
 	Posting ChannelPosting `json:"posting,omitempty"`
+	// The temporary-room fields (Permissions V2 B3, issue #3231, additive;
+	// 03-design.md §6). Temporary is true on a temporary voice room, which a
+	// member made from a lobby and which is deleted when empty. LobbyID is
+	// the lobby it came from. RoomOwnerID is the principal who owns it;
+	// absent means ownerless (and absent on a channel that is not a room).
+	// Capacity is the most people it admits. TemporaryRoomLobby is true on a
+	// lobby, the voice channel rooms are made from. All are omitted when
+	// false or absent, and by a server that predates them; a reader takes
+	// that as an ordinary channel.
+	Temporary          bool  `json:"temporary,omitempty"`
+	LobbyID            int64 `json:"lobby_id,omitempty"`
+	RoomOwnerID        int64 `json:"room_owner_id,omitempty"`
+	Capacity           int64 `json:"capacity,omitempty"`
+	TemporaryRoomLobby bool  `json:"temporary_room_lobby,omitempty"`
+	// TemporaryRoomTemplate is a lobby's room template (additive), what a
+	// room made from it starts as. Omitted on a channel that has none.
+	TemporaryRoomTemplate *TemporaryRoomTemplateV1 `json:"temporary_room_template,omitempty"`
 }
 
 // The community model (ADR-013, docs/design/community-model.md §3.2, issue
@@ -194,6 +211,20 @@ type ChannelListingV1 struct {
 	Topic string `json:"topic,omitempty"`
 	// Posting is the channel write policy. An omitted value means everyone.
 	Posting ChannelPosting `json:"posting,omitempty"`
+	// The temporary-room fields (Permissions V2 B3, issue #3231, additive;
+	// 03-design.md §6). Temporary is true on a temporary voice room, which a
+	// member made from a lobby and which is deleted when empty. LobbyID is
+	// the lobby it came from. RoomOwnerID is the principal who owns it;
+	// absent means ownerless (and absent on a channel that is not a room).
+	// Capacity is the most people it admits. TemporaryRoomLobby is true on a
+	// lobby, the voice channel rooms are made from. All are omitted when
+	// false or absent, and by a server that predates them; a reader takes
+	// that as an ordinary channel.
+	Temporary          bool  `json:"temporary,omitempty"`
+	LobbyID            int64 `json:"lobby_id,omitempty"`
+	RoomOwnerID        int64 `json:"room_owner_id,omitempty"`
+	Capacity           int64 `json:"capacity,omitempty"`
+	TemporaryRoomLobby bool  `json:"temporary_room_lobby,omitempty"`
 }
 
 // ChannelDirectoryResponseV1 is the body of GET /v1/directory/channels.
@@ -237,13 +268,22 @@ type ChannelSettingsRequestV1 struct {
 	Default    *bool              `json:"default,omitempty"`
 	Archived   *bool              `json:"archived,omitempty"`
 	Posting    *ChannelPosting    `json:"posting,omitempty"`
+	// TemporaryRoomLobby marks a public voice channel as a lobby, or unmarks
+	// it (Permissions V2 B3, issue #3231, additive). Making a lobby private,
+	// archiving it or unmarking it while a room from it is live is 409
+	// temporary_rooms_live.
+	TemporaryRoomLobby *bool `json:"temporary_room_lobby,omitempty"`
+	// TemporaryRoomTemplate sets the lobby's room template; an empty
+	// template clears it.
+	TemporaryRoomTemplate *TemporaryRoomTemplateV1 `json:"temporary_room_template,omitempty"`
 }
 
 // Validate reports whether the request changes something and names a known
 // visibility when it names one. Whether the result is consistent with the
 // channel (a default channel is public) is the server's to decide.
 func (r ChannelSettingsRequestV1) Validate() error {
-	if r.Visibility == nil && r.Default == nil && r.Archived == nil && r.Posting == nil {
+	if r.Visibility == nil && r.Default == nil && r.Archived == nil && r.Posting == nil &&
+		r.TemporaryRoomLobby == nil && r.TemporaryRoomTemplate == nil {
 		return errors.New("schema: the request changes no setting")
 	}
 	if r.Visibility != nil && !r.Visibility.Valid() {
@@ -251,6 +291,9 @@ func (r ChannelSettingsRequestV1) Validate() error {
 	}
 	if r.Posting != nil && !r.Posting.Valid() {
 		return fmt.Errorf("schema: channel posting must be one of: %s", strings.Join(Vocabularies["ChannelPosting"], ", "))
+	}
+	if r.TemporaryRoomTemplate != nil {
+		return r.TemporaryRoomTemplate.Validate()
 	}
 	return nil
 }
@@ -375,6 +418,20 @@ type ChannelDocV1 struct {
 	Topic string `json:"topic,omitempty"`
 	// Posting is the channel write policy. An omitted value means everyone.
 	Posting ChannelPosting `json:"posting,omitempty"`
+	// The temporary-room fields (Permissions V2 B3, issue #3231, additive;
+	// 03-design.md §6). Temporary is true on a temporary voice room, which a
+	// member made from a lobby and which is deleted when empty. LobbyID is
+	// the lobby it came from. RoomOwnerID is the principal who owns it;
+	// absent means ownerless (and absent on a channel that is not a room).
+	// Capacity is the most people it admits. TemporaryRoomLobby is true on a
+	// lobby, the voice channel rooms are made from. All are omitted when
+	// false or absent, and by a server that predates them; a reader takes
+	// that as an ordinary channel.
+	Temporary          bool  `json:"temporary,omitempty"`
+	LobbyID            int64 `json:"lobby_id,omitempty"`
+	RoomOwnerID        int64 `json:"room_owner_id,omitempty"`
+	Capacity           int64 `json:"capacity,omitempty"`
+	TemporaryRoomLobby bool  `json:"temporary_room_lobby,omitempty"`
 }
 
 // Validate reports whether the document is structurally well-formed: the v1
@@ -399,6 +456,9 @@ func (d ChannelDocV1) Validate() error {
 	}
 	if d.Posting != "" && !d.Posting.Valid() {
 		return fmt.Errorf("schema: channel posting must be one of: %s", strings.Join(Vocabularies["ChannelPosting"], ", "))
+	}
+	if d.LobbyID < 0 || d.RoomOwnerID < 0 || d.Capacity < 0 {
+		return errors.New("schema: channel lobby_id, room_owner_id and capacity must not be negative")
 	}
 	return validateChannelTopic(d.Topic)
 }

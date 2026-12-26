@@ -1,0 +1,33 @@
+{
+  "display_name": "voice-helper",
+  "tier": "C",
+  "capabilities": [
+    "messages.read",
+    "messages.post",
+    "voice.join"
+  ],
+  "channels": [
+    {
+      "channel_id": 7,
+      "permissions": [
+        "read",
+        "post",
+        "voice_listen",
+        "voice_talk"
+      ]
+    },
+    {
+      "channel_id": 9,
+      "permissions": [
+        "voice_listen"
+      ]
+    }
+  ],
+  "rate_limits": [
+    {
+      "capability": "voice.join",
+      "max": 10,
+      "window_seconds": 60
+    }
+  ]
+}

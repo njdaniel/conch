@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/njdaniel/conch/internal/server/store"
@@ -27,6 +28,8 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be valid JSON")
 		return
 	}
+	// A phone keyboard adds a trailing space; the name is what is between.
+	req.Name = strings.TrimSpace(req.Name)
 	if err := req.Validate(); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -109,6 +112,8 @@ func (s *Server) handleCreateChannelV1(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be valid JSON")
 		return
 	}
+	// A phone keyboard adds a trailing space; the name is what is between.
+	req.Name = strings.TrimSpace(req.Name)
 	if err := req.Validate(); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -264,6 +269,18 @@ func (s *Server) handleChannelSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	// The lobby fields are named and valid in the schema (B3b, #3231), but
+	// store.ChannelSettingsChange cannot carry them, so a write of one would
+	// answer 200 and change nothing. Refuse it before the write, so a mixed
+	// request changes nothing either: 400 invalid_request, as before the
+	// fields existed (clients read channel_settings_conflict as the
+	// default-channel conflict). B3c (#3232) wires them through and removes
+	// this.
+	if req.TemporaryRoomLobby != nil || req.TemporaryRoomTemplate != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request",
+			"this server does not support temporary_room_lobby or temporary_room_template yet")
+		return
+	}
 	if req.Posting != nil && caller.Kind == store.PrincipalAgent {
 		dispatch, ok := dispatchedHere(r)
 		if !ok || dispatch.action != schema.AdminActionSetChannelPosting || dispatch.approvalID == 0 {
@@ -368,6 +385,8 @@ func (s *Server) handleRenameChannel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be valid JSON")
 		return
 	}
+	// A phone keyboard adds a trailing space; the name is what is between.
+	req.Name = strings.TrimSpace(req.Name)
 	if err := req.Validate(); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return

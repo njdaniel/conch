@@ -61,6 +61,7 @@ var selfMadeCredentialRoutes = map[string]dmGuestPolicy{
 	"PUT /v1/dms/{conversation}/state": dmGuestForbidden,
 	// Retained DM history and author sends, edits and removals (#2021).
 	"GET /v1/dms/{conversation}/messages":              dmGuestForbidden,
+	"GET /v1/dms/{conversation}/search":                dmGuestForbidden,
 	"POST /v1/dms/{conversation}/messages":             dmGuestForbidden,
 	"PATCH /v1/dms/{conversation}/messages/{message}":  dmGuestForbidden,
 	"DELETE /v1/dms/{conversation}/messages/{message}": dmGuestForbidden,

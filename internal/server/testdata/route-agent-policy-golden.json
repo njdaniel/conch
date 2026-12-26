@@ -1493,6 +1493,32 @@
       ]
     }
   },
+  "GET /v1/dms/{conversation}/search": {
+    "agent_no_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/dms/{conversation}/search capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "agent_manifest": {
+      "status": 403,
+      "code": "forbidden",
+      "message": "agents cannot use a person's direct messages or calls",
+      "denied": [
+        "GET /v1/dms/{conversation}/search capability=n/a target=none reason=agents_use_mcp"
+      ]
+    },
+    "human": {
+      "status": 403,
+      "code": "own_sign_in_required",
+      "message": "this action requires your own sign-in. Sign in with your password or a device link you made, then try again",
+      "denied": [
+        "GET /v1/dms/{conversation}/search own_sign_in_required"
+      ]
+    }
+  },
   "GET /v1/events/person/ws": {
     "agent_no_manifest": {
       "status": 403,

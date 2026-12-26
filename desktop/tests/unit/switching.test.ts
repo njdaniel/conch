@@ -369,7 +369,7 @@ describe('leaving an operator’s window-only sign-in', () => {
 describe('leaving a guest’s sign-in (issue #3047)', () => {
   const guestLines = (s: Setup): string[] => s.log.filter((line) => line.includes('guest sign-in was ended by a switch'));
 
-  it.each<[string, (s: Setup, b: string) => Promise<boolean | string>]>([
+  it.each<[string, (s: Setup, b: string) => Promise<boolean | string | { readonly refusal: string }>]>([
     ['to another server', (s, b) => s.service.switchTo(b)],
     ['to the server list', (s) => s.service.switchTo(null)],
   ])('a switch %s ends it at its own origin, after the sockets close and before the requests are aborted', async (_name, leave) => {

@@ -348,6 +348,20 @@ describe('the rename control', () => {
 });
 
 describe('an operator renames the open channel', () => {
+  it.each([
+    ['Konigsberg ', 'Konigsberg'],
+    ['  Königsberg  ', 'Königsberg'],
+  ])('sends %j as %j, without the space at either end', async (typed, sent) => {
+    await open();
+    openForm('general');
+    type(typed);
+    fireEvent.click(within(screen.getByRole('form', { name: 'Rename channel' })).getByRole('button', { name: 'Rename channel' }));
+    await waitFor(() => {
+      expect(renames()).toHaveLength(1);
+    });
+    expect(renames()).toEqual([{ method: 'PUT', path: '/v1/channels/7/name', body: { name: sent, from: 'general' } }]);
+  });
+
   it('sends one PUT by id with the name the list shows, and the page moves without reloading or reopening anything', async () => {
     const { chat, events } = await open();
     const socketsBefore = FakeSocket.all.length;

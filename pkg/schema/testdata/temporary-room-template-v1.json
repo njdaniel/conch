@@ -1,0 +1,5 @@
+{
+  "name_pattern": "{owner}'s room",
+  "default_capacity": 8,
+  "default_access": "member_visible"
+}

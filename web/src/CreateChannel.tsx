@@ -110,7 +110,7 @@ export function CreateChannel({
     sending.current = true;
     setBusy(true);
     setLine(null);
-    void api.createChannel(value, visibility).then((result) => {
+    void api.createChannel(value.trim(), visibility).then((result) => {
       sending.current = false;
       if (!live.current) return;
       setBusy(false);

@@ -19,6 +19,7 @@ import { ShareQualityMenu, autoNote, sourceSixtyNote } from './ShareQualityMenu'
 import { useTalkKeys } from './talkKeys';
 import { reloadSharePreview, resetSharePreview, SelfShareView } from './ShareView';
 import { useState } from 'react';
+import { privateNote } from './MicTest';
 import { MicTestShown, RosterInList, VoicePhase, VoiceSheet, VoiceStrip } from '../phone';
 import { StageHost } from '../stage';
 import type { Snapshot, VoiceControl } from './useVoice';
@@ -146,24 +147,43 @@ describe('an archived channel (issue #844)', () => {
   });
 });
 
+// The test is in Voice options (issue #3366), not in the strip.
 describe('the private microphone test (issue #846)', () => {
-  it('is offered before joining, and joining voice takes it away', () => {
+  const options = (voice: HTMLElement) => within(voice).queryByRole('button', { name: 'Voice options' });
+  const test = (voice: HTMLElement) => within(voice).queryByRole('button', { name: /test microphone|stop test/i });
+
+  it('is in Voice options before joining, not in the strip, and joining voice takes it away', () => {
     const { voice, redraw } = panel(initialVoice, 'general');
+    expect(test(voice)).toBeNull();
+    expect(voice.querySelector('.mic-test')).toBeNull();
+    const toggle = options(voice);
+    if (toggle === null) throw new Error('Voice options is offered while not in voice');
+    fireEvent.click(toggle);
     expect(within(voice).getByRole('button', { name: 'Test microphone' })).toBeTruthy();
+    expect(within(voice).getByText(privateNote)).toBeTruthy();
     redraw(inVoice('connecting', 'general'));
-    expect(within(voice).queryByRole('button', { name: /test microphone|stop test/i })).toBeNull();
+    expect(test(voice)).toBeNull();
+  });
+
+  it('ends with Voice options: closing it takes the test away', () => {
+    const { voice } = panel(initialVoice, 'general');
+    const toggle = options(voice);
+    if (toggle === null) throw new Error('Voice options is offered while not in voice');
+    fireEvent.click(toggle);
+    expect(test(voice)).not.toBeNull();
+    fireEvent.click(within(voice).getByRole('button', { name: 'Close' }));
+    expect(test(voice)).toBeNull();
   });
 
   it('is offered only when Join is: not while voice is down or the server is gone', () => {
     const { voice, redraw } = panel(initialVoice, 'general');
-    const test = () => within(voice).queryByRole('button', { name: /test microphone|stop test/i });
-    expect(test()).not.toBeNull();
+    expect(options(voice)).not.toBeNull();
     redraw(initialVoice, { kind: 'presence', presence: { ...presence, available: false } });
-    expect(test()).toBeNull();
+    expect(options(voice)).toBeNull();
     redraw(initialVoice, { kind: 'gone' });
-    expect(test()).toBeNull();
+    expect(options(voice)).toBeNull();
     redraw(initialVoice, { kind: 'presence', presence });
-    expect(test()).not.toBeNull();
+    expect(options(voice)).not.toBeNull();
   });
 });
 
@@ -270,7 +290,10 @@ describe('Join voice and Watch only', () => {
     const watch = within(voice).getByRole('button', { name: 'Watch only in #general', description: watchHint });
     const hint = document.getElementById(watch.getAttribute('aria-describedby') ?? '');
     expect(hint?.textContent).toBe(watchHint);
-    expect(hint?.classList.contains('hint')).toBe(true);
+    // One row (issue #3366): the words are the button's tooltip and its
+    // description, not a line beside it, on a desktop layout.
+    expect(hint?.classList.contains('vh')).toBe(true);
+    expect(watch.getAttribute('title')).toBe(watchHint);
     expect(watch.nextElementSibling).toBe(hint);
     const join = within(voice).getByRole('button', { name: 'Join voice in #general' });
     expect(watch.parentElement).not.toBe(join.parentElement);
@@ -3181,9 +3204,11 @@ describe('what the strip reports to the phone layout (issue #929)', () => {
 
   it('draws the microphone test only where the layout shows it: the phone layout hides it outside the Voice view, which ends a running test', () => {
     mount('idle', false);
+    expect(screen.queryByRole('button', { name: 'Voice options' })).toBeNull();
     expect(screen.queryByRole('button', { name: /test microphone|stop test/i })).toBeNull();
     cleanup();
     mount('idle', true);
+    fireEvent.click(screen.getByRole('button', { name: 'Voice options' }));
     expect(screen.getByRole('button', { name: 'Test microphone' })).toBeTruthy();
   });
 });
