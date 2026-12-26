@@ -714,7 +714,13 @@ func (w *world) hideVoiceRows(hw *hideWorld, pub string) (int, error) {
 			f.close()
 		}
 	}()
-	var conns []*lkit.SignalConn
+	// bob and zed join with a media connection, not a bare signalling one
+	// (issue #3343): the row checks that alice's occupancy names bob, and
+	// names nothing of zed only because zed is hidden from her, over waits
+	// that together can run past the 60 s after which LiveKit closes a
+	// participant whose peer connection never came up (JOIN_TIMEOUT). Leave
+	// lets LiveKit drop them at once for the last check.
+	var conns []*lkit.Headless
 	for _, j := range []struct {
 		who     *member
 		channel string
@@ -723,7 +729,7 @@ func (w *world) hideVoiceRows(hw *hideWorld, pub string) (int, error) {
 		if err != nil {
 			return rows, fmt.Errorf("%s: %s's session in %s: %w", row, j.who.name, j.channel, err)
 		}
-		c, err := w.joinSignal(s.Rooms[0])
+		c, err := w.joinMedia(j.who.name, s.Rooms[0])
 		if err != nil {
 			return rows, fmt.Errorf("%s: %s joins %s's room: %w", row, j.who.name, j.channel, err)
 		}
@@ -731,7 +737,7 @@ func (w *world) hideVoiceRows(hw *hideWorld, pub string) (int, error) {
 	}
 	leave := func() {
 		for _, c := range conns {
-			c.Close()
+			c.Leave()
 		}
 	}
 	defer leave()

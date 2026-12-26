@@ -92,7 +92,15 @@ export async function startConchd(options: {
   const port = await freePort();
   const origin = `http://127.0.0.1:${String(port)}`;
   const livekit = options.livekit;
-  const child: ChildProcess = spawn(binary, ['serve', '--data', data, '--listen', `127.0.0.1:${String(port)}`, '--auth', 'required', ...(options.web === true ? ['--web-dir', WEB_DIST] : ['--no-web']), '--test-relax-invite-limits', ...(livekit === undefined ? [] : ['--livekit-url', livekit.url, '--livekit-api-url', livekit.apiUrl])], {
+  // Each disposable server names its rooms under a prefix of its own (issue
+  // #3353). Every conchd sweeps its LiveKit each 30 s and deletes the rooms
+  // under its prefix that its database does not know (issue #782): two
+  // servers on one LiveKit with the default prefix end each other's calls,
+  // mid-press. A room name is its prefix and exactly 26 base32 characters,
+  // and a prefix ends in '-', so a server never matches a room under
+  // another's prefix (store.IsVoiceRoomName).
+  const roomPrefix = `e2e${randomBytes(4).toString('hex')}-`;
+  const child: ChildProcess = spawn(binary, ['serve', '--data', data, '--listen', `127.0.0.1:${String(port)}`, '--auth', 'required', ...(options.web === true ? ['--web-dir', WEB_DIST] : ['--no-web']), '--test-relax-invite-limits', ...(livekit === undefined ? [] : ['--livekit-url', livekit.url, '--livekit-api-url', livekit.apiUrl, '--livekit-room-prefix', roomPrefix])], {
     stdio: 'ignore',
     env: { ...env, ...(livekit === undefined ? {} : { CONCHD_LIVEKIT_API_KEY: livekit.key, CONCHD_LIVEKIT_API_SECRET: livekit.secret }) },
   });
