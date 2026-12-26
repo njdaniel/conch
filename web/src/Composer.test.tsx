@@ -308,6 +308,36 @@ describe('Mark as spoiler on a draft (issue #1500)', () => {
   });
 });
 
+describe('the composer is one bar (issue #3364)', () => {
+  it('holds Attach, the To: chip, the text, Aa, Add emoji and Send in one box, in that order', () => {
+    const { container } = render(<Harness onSend={vi.fn()} />);
+    const box = container.querySelector('.composer-box');
+    expect(box).not.toBeNull();
+    const order = Array.from(box?.querySelectorAll('button:not([role="toolbar"] button), select, textarea') ?? []).map((el) => el.getAttribute('aria-label') ?? el.id);
+    expect(order).toEqual(['Attach', 'composer-to', 'composer-text', 'Formatting', 'Add emoji', '']);  // Send is named by its text
+    expect(container.querySelector('.audience-row')).toBeNull();
+    expect(box?.contains(screen.getByLabelText('To:'))).toBe(true);
+    expect(box?.contains(screen.getByLabelText('Message #general'))).toBe(true);
+  });
+
+  it('keeps the accessible names, and the placeholder says where the message goes', () => {
+    render(<Harness onSend={vi.fn()} />);
+    const text = screen.getByLabelText('Message #general');
+    expect(text.getAttribute('placeholder')).toBe('Message #general');
+    expect(screen.getByLabelText('To:').tagName).toBe('SELECT');
+  });
+
+  it('closes the formatting toolbar with a second click on Aa', () => {
+    render(<Harness onSend={vi.fn()} />);
+    const toggle = screen.getByRole('button', { name: 'Formatting' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  });
+});
+
 describe('Up to edit the last message', () => {
   const box = () => screen.getByLabelText('Message #general');
   it('calls the edit handler only for an empty draft and consumes only a successful edit', () => {
