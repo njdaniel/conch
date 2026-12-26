@@ -2,7 +2,9 @@
 // voice client's design relies on (issue #178; docs/design/conch-voice.md §13,
 // rows 1 to 4, 10 and 12), against a real LiveKit server; and, asked for by
 // name, whether one process can be and publish in several rooms (issue #3392),
-// and whether sound ever crosses from one room to another (issue #3400).
+// whether sound ever crosses from one room to another (issue #3400), and how
+// fast somebody is cut off from a room and whether they can come back (issue
+// #3402).
 //
 // It starts the pinned livekit/livekit-server image in Docker (the image and
 // settings e2e/voice uses: localhost only, automatic room creation off; and no
@@ -23,17 +25,34 @@
 //	                                       loss, and what it costs (about 11 minutes); not part of "everything"
 //	go run ./e2e/sdkprobe -only isolation  whether sound crosses between rooms (about 22 minutes); not
 //	                                       part of "everything"
-//	go run ./e2e/sdkprobe -trials 6        fewer utterances for each row of these two (default 60)
+//	go run ./e2e/sdkprobe -only autocreate whether a token for a room that does not exist is any good (10
+//	                                       seconds)
+//	go run ./e2e/sdkprobe -only cutoff     when the last packet comes after leaving a room and after its
+//	                                       deletion (about 20 minutes)
+//	go run ./e2e/sdkprobe -only return     whether old tokens and requests to reconnect bring somebody back
+//	                                       into a deleted room (about 40 minutes)
+//	go run ./e2e/sdkprobe -only race       joining a room at the moment when it is deleted (about 30 minutes)
+//	                                       None of these four is part of "everything" either.
+//	go run ./e2e/sdkprobe -trials 6        fewer utterances for each row of marker and isolation, or fewer
+//	                                       trials for each row of cutoff (default 60)
+//	go run ./e2e/sdkprobe -return-for 1m   a shorter time of trying in return (default 30m)
+//	go run ./e2e/sdkprobe -attempts 20     fewer attempts in race (default 300)
 //	go run ./e2e/sdkprobe -reps 2          fewer repetitions (default 5)
-//	go run ./e2e/sdkprobe -raw DIR         also keep every probe's lines in DIR
+//	go run ./e2e/sdkprobe -raw DIR         also keep every probe's lines in DIR, and what this program itself saw
+//	                                       in each trial of cutoff, return and race
 //
 // It is a measurement, not a check: it is not part of `make check` or CI, and
-// it exits 0 when it ran, also when a number missed its target. It exits 1 when
-// isolation saw anything cross from one room to another, even if a signal ended
-// the run later; when it could not run; when a measurement that -only names
-// could not be made; when a container of its own is left behind; or when a
-// token, the API secret or a room name turned up in anything a probe wrote. It
-// exits 130 when a signal ended it and nothing had crossed.
+// it exits 0 when it ran, also when a number missed its target. It exits 1
+// when isolation saw anything cross from one room to another, when somebody
+// came back into a deleted room or was sent anything of it in return, when
+// somebody stayed in a deleted room or got into it with an old token in race,
+// or when somebody stayed in a deleted room or was sent a packet more than 2
+// s after the request to delete it in cutoff, even if a signal ended the run
+// later; when a row that has to find something on purpose did not; when it
+// could not run; when a measurement that -only names could not be made; when
+// a container of its own is left behind; or when a token, the API secret or a
+// room name turned up in anything a probe wrote. It exits 130 when a signal
+// ended it and none of that had happened.
 //
 // marker and isolation use a coded signal, which says who spoke, what and when
 // (voice/conch-voice/examples/support/marker.rs). Coded tracks are sent at 64
@@ -52,6 +71,17 @@
 // this machine. What isolation can show is that no crossing was seen in a
 // steady state, with a few rooms and clients and nobody joining or leaving
 // while sound flows (isolation.go).
+//
+// autocreate, cutoff, return and race use the relay too. This program deletes the
+// rooms and says when it asked and when LiveKit answered, and the relay says when
+// the last packet came. They begin with what production has: no automatic creation
+// of rooms, and LiveKit's own times for clearing away empty ones (server.go); where
+// the other setting is measured as well, the output says so. return plays somebody
+// who does not go when told to: the probe keeps the tokens that it was given and
+// those that LiveKit sent it, and tries them again; they never leave it. On one
+// machine, with one LiveKit without Redis, these say nothing about the time that a
+// network adds, about a LiveKit of several nodes or one under load, or about other
+// clients than the Rust SDK.
 //
 // What was not measured is said, and is never a pass. A row in which nothing may
 // be heard has a control in every trial that must be: without it the trial is
@@ -76,6 +106,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -105,10 +136,12 @@ type run struct {
 	rawDir     string // when set, each probe's lines are also written here
 	reps       int
 	trials     int               // utterances for each row of the measurements with the coded signal
+	attempts   int               // to join in race
+	returnFor  time.Duration     // how long somebody tries to come back in return
 	nextCode   int               // which speaker of the coded signal the next client is
 	nextNumber [codeSpeakers]int // the number of each one's next utterance
 	label      string            // the value of labelKey on every container of this run
-	crossed    []string          // what isolation saw cross from one room to another, by row
+	crossed    []string          // what must never happen and did: a row of isolation, cutoff, return or race
 	clkTck     float64           // clock ticks per second, for /proc/self/stat
 
 	srv *server
@@ -131,13 +164,15 @@ func main() {
 }
 
 func realMain() int {
-	only := flag.String("only", "", "comma-separated measurements to run: mute, sent, reasons, resume, cost, logs (default: all of these), or rooms, marker, isolation")
+	only := flag.String("only", "", "comma-separated measurements to run: mute, sent, reasons, resume, cost, logs (default: all of these), or rooms, marker, isolation, autocreate, cutoff, return, race")
 	reps := flag.Int("reps", 5, "repetitions of each measurement")
-	trials := flag.Int("trials", defaultTrials, "utterances for each row of marker and isolation")
+	trials := flag.Int("trials", defaultTrials, "utterances for each row of marker and isolation, and trials for each row of cutoff")
+	returnFor := flag.Duration("return-for", 30*time.Minute, "how long somebody tries to come back into deleted rooms, in return")
+	attempts := flag.Int("attempts", 300, "attempts to join in race")
 	raw := flag.String("raw", "", "directory to also write each probe's lines to (they hold no token, secret or room name)")
 	flag.Parse()
-	if *reps < 1 || *trials < 1 {
-		fmt.Fprintln(os.Stderr, "sdkprobe: -reps and -trials must be at least 1")
+	if *reps < 1 || *trials < 1 || *attempts < 1 || *returnFor < time.Second {
+		fmt.Fprintln(os.Stderr, "sdkprobe: -reps, -trials and -attempts must be at least 1, and -return-for 1s")
 		return 2
 	}
 	want, err := selection(*only)
@@ -151,7 +186,7 @@ func realMain() int {
 		fmt.Fprintln(os.Stderr, "sdkprobe: FAIL:", err)
 		return 1
 	}
-	r.trials = *trials
+	r.trials, r.attempts, r.returnFor = *trials, *attempts, *returnFor
 	sigs := make(chan os.Signal, 8)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
 	go func() {
@@ -196,7 +231,7 @@ func realMain() int {
 		r.say("LEFT BEHIND: a container with this run's label is still there: %s", left)
 	}
 	for _, what := range r.crossed {
-		r.say("SOUND CROSSED BETWEEN ROOMS: %s", what)
+		r.say("%s", what)
 	}
 	interrupted := stopCtx.Err() != nil
 	switch {
@@ -230,7 +265,7 @@ func exitCode(interrupted bool, err error, crossed, unclean bool) int {
 var measurements = []string{"mute", "sent", "reasons", "resume", "cost", "logs"}
 
 // byNameOnly are the measurements that run only when -only names them.
-var byNameOnly = []string{"rooms", "marker", "isolation"}
+var byNameOnly = []string{"rooms", "marker", "isolation", "autocreate", "cutoff", "return", "race"}
 
 func selection(only string) (map[string]bool, error) {
 	want := map[string]bool{}
@@ -313,26 +348,31 @@ func (r *run) all(want map[string]bool) error {
 		}
 	}
 
+	direct, relayed := settings{}, settings{relayed: true}
 	steps := []struct {
-		name    string
-		relayed bool // whether media goes through the relay
-		fn      func() error
+		name string
+		set  settings // of the LiveKit it begins with
+		fn   func() error
 	}{
-		{"mute", false, r.measureMute},
-		{"sent", false, r.measureSent},
-		{"reasons", false, r.measureReasons},
-		{"resume", false, r.measureResume},
-		{"cost", false, r.measureCost},
-		{"logs", false, r.measureLogs},
-		{"rooms", false, r.measureRooms},
-		{"marker", true, r.measureMarker},
-		{"isolation", true, r.measureIsolation},
+		{"mute", direct, r.measureMute},
+		{"sent", direct, r.measureSent},
+		{"reasons", direct, r.measureReasons},
+		{"resume", direct, r.measureResume},
+		{"cost", direct, r.measureCost},
+		{"logs", direct, r.measureLogs},
+		{"rooms", direct, r.measureRooms},
+		{"marker", relayed, r.measureMarker},
+		{"isolation", relayed, r.measureIsolation},
+		{"autocreate", production, r.measureAutocreate},
+		{"cutoff", production, r.measureCutoff},
+		{"return", production, r.measureReturn},
+		{"race", production, r.measureRace},
 	}
 	for _, step := range steps {
 		if !want[step.name] {
 			continue
 		}
-		if err := r.serve(step.relayed); err != nil {
+		if err := r.serve(step.set); err != nil {
 			return err
 		}
 		began := time.Now()
@@ -355,15 +395,15 @@ func (r *run) all(want map[string]bool) error {
 	return nil
 }
 
-// serve makes sure that LiveKit runs, with the relay in front of it or without.
-func (r *run) serve(relayed bool) error {
+// serve makes sure that LiveKit runs with these settings.
+func (r *run) serve(set settings) error {
 	if r.srv != nil {
-		if (r.srv.relay != nil) == relayed {
+		if r.srv.settings == set {
 			return nil
 		}
 		r.srv.remove()
 	}
-	srv, err := r.startLiveKit(relayed)
+	srv, err := r.startLiveKit(set)
 	if err != nil {
 		return err
 	}
@@ -375,9 +415,10 @@ func (r *run) serve(relayed bool) error {
 		return err
 	}
 	how := fmt.Sprintf("signalling on 127.0.0.1 only; %d repetitions", r.reps)
-	if relayed {
+	if set.relayed {
 		how = "on Docker's bridge with no port published; media only through this program's relay"
 	}
+	how += "; " + set.onOff()
 	r.say("LiveKit %s is up, %s; join tokens live %s", livekitVersion, how, tokenLifetime)
 	return nil
 }
@@ -489,7 +530,13 @@ func (r *run) redact(s string) string {
 	return s
 }
 
-// leak reports the first registered secret found in text, by what it is.
+// tokenShape is what a JWT or its claims look like. The tokens that LiveKit
+// sends a connected client are known only to the probe that has them, so they
+// can be found by their shape alone.
+var tokenShape = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{16,}`)
+
+// leak reports the first registered secret found in text, or anything that
+// looks like a token, by what it is.
 func (r *run) leak(text string) (string, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -497,6 +544,9 @@ func (r *run) leak(text string) (string, bool) {
 		if strings.Contains(text, v) {
 			return what, true
 		}
+	}
+	if tokenShape.MatchString(text) {
+		return "something that looks like a token", true
 	}
 	return "", false
 }
@@ -518,7 +568,12 @@ func (r *run) noteLeak(what, where string) {
 // of it that are its own, as secrets. The first part of a JWT is the same for
 // every token signed this way and is not registered.
 func (r *run) token(identity, room string) (string, error) {
-	tok, err := r.api.JoinToken(livekit.JoinParams{Identity: identity, Room: room, CanPublish: true, Lifetime: tokenLifetime})
+	return r.tokenFor(identity, room, tokenLifetime)
+}
+
+// tokenFor is token with another lifetime.
+func (r *run) tokenFor(identity, room string, lifetime time.Duration) (string, error) {
+	tok, err := r.api.JoinToken(livekit.JoinParams{Identity: identity, Room: room, CanPublish: true, Lifetime: lifetime})
 	if err != nil {
 		return "", err
 	}
