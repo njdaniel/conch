@@ -721,6 +721,14 @@ var TSTypes = []TSType{
 	{Value: JoinChannelResponseV1{}, Family: "join-channel-response-v1"},
 	{Value: ChannelSettingsRequestV1{}, Family: "channel-settings-request-v1"},
 	{Value: ChannelSettingsResponseV1{}, Family: "channel-settings-response-v1"},
+	// Temporary voice rooms (Permissions V2 B3, issue #3231): the settings,
+	// the lobby template, and the writes of a room and its owner.
+	{Value: TemporaryRoomSettingsV1{}, Family: "temporary-room-settings-v1"},
+	{Value: PutTemporaryRoomSettingsRequestV1{}, Family: "put-temporary-room-settings-request-v1"},
+	{Value: TemporaryRoomTemplateV1{}, Family: "temporary-room-template-v1"},
+	{Value: CreateTemporaryRoomRequestV1{}, Family: "create-temporary-room-request-v1"},
+	{Value: PutTemporaryRoomRequestV1{}, Family: "put-temporary-room-request-v1"},
+	{Value: PutTemporaryRoomOwnerRequestV1{}, Family: "put-temporary-room-owner-request-v1"},
 	{Value: InviteV2{}, Family: "invite-v2"},
 	{Value: CreateInviteRequestV2{}, Family: "create-invite-request-v2"},
 	{Value: CreateInviteResponseV2{}, Family: "create-invite-response-v2"},
@@ -1032,6 +1040,11 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	// limit (the lifetime channel cap, the temporary-room quotas), which the
 	// page lists by name.
 	"PermissionLimit": TSTolerant,
+	// Temporary voice rooms (temporary_room.go, Permissions V2 B3): a later
+	// access, owner-change or close reason, which a client shows by name.
+	"TemporaryRoomAccess":            TSTolerant,
+	"TemporaryRoomOwnerChangeReason": TSTolerant,
+	"TemporaryRoomCloseReason":       TSTolerant,
 	// Member profiles (member_profile.go, Permissions V2 B6): a later
 	// profile, which the page shows by name.
 	"MemberProfile": TSTolerant,

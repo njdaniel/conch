@@ -73,14 +73,18 @@ func (w *world) removalsOf(id int64) (int, error) {
 	return n, nil
 }
 
-// joinAs connects a bare signalling participant on m's own session in
-// channel, and answers the room, the grant's token and the connection.
-func (w *world) joinAs(m *member, channel string) (room string, c *lkit.SignalConn, err error) {
+// joinAs has m join on their own session in channel, with a media connection
+// (joinMedia), and answers the room and the participant, which Leave ends.
+// Every caller checks the participant's presence later (requireListed,
+// requireStays, a share claim, or a removal it must be in the room for), so
+// it is not a bare signalling connection, which LiveKit closes 60 s after it
+// joined (JOIN_TIMEOUT, issue #3343).
+func (w *world) joinAs(m *member, channel string) (room string, c *lkit.Headless, err error) {
 	s, err := w.session(m, channel)
 	if err != nil {
 		return "", nil, err
 	}
-	c, err = w.joinSignal(s.Rooms[0])
+	c, err = w.joinMedia(m.name, s.Rooms[0])
 	if err != nil {
 		return "", nil, err
 	}
@@ -165,7 +169,7 @@ func (w *world) voiceGateRows(channel string, name func(string) string) (rows in
 	} else if n == 0 {
 		return rows, errors.New("the hook of the voice switch: no voice_participant_removed row for the member when the PUT has answered")
 	}
-	live.Close()
+	live.Leave()
 	rows++
 
 	// The stale token connects (LiveKit knows nothing of the switch) and the
@@ -174,6 +178,11 @@ func (w *world) voiceGateRows(channel string, name func(string) string) (rows in
 	if err != nil {
 		return rows, err
 	}
+	// A bare signalling connection is enough here (issue #3343): the row
+	// checks its removal, and the removal must be audited with the voice
+	// reason, which LiveKit's own JOIN_TIMEOUT (60 s after the join) never
+	// writes; and the wait for it starts at the join and gives up after
+	// voiceGatePasses (30 s), well inside those 60 s.
 	late, err := w.joinSignal(stale.Rooms[0])
 	if err != nil {
 		return rows, fmt.Errorf("a token signed before the switch no longer connects (the pass is not what refuses it): %w", err)
@@ -206,14 +215,14 @@ func (w *world) voiceGateRows(channel string, name func(string) string) (rows in
 	if err != nil {
 		return rows, fmt.Errorf("the control: with the voice switch back the member joins: %w", err)
 	}
-	defer back.Close()
+	defer back.Leave()
 	if err := w.requireListed("LiveKit to list the member with the voice switch back", room, v); err != nil {
 		return rows, err
 	}
 	if err := w.requireStays("the control: with the voice switch back", room, v); err != nil {
 		return rows, err
 	}
-	back.Close()
+	back.Leave()
 
 	// -- share_screen cut in the store: the pass ends the share.
 	n, err := w.sharesWithheldRow(channel, name)
@@ -273,10 +282,8 @@ func (w *world) sharesWithheldRow(channel string, name func(string) string) (row
 	}); err != nil {
 		return 0, err
 	}
-	select {
-	case <-gate.Held():
-	case <-time.After(30 * time.Second):
-		return 0, errors.New("the sharer's lk did not try to publish its share tracks within 30 s")
+	if err := awaitPublish("the sharer", "its share tracks", hl, gate.Held()); err != nil {
+		return 0, err
 	}
 	if err := sharer.api.call(http.MethodPost, "/v1/channels/"+channel+"/voice/share", nil, nil); err != nil {
 		return 0, fmt.Errorf("the control: a member who holds share_screen claims the share: %w", err)
@@ -400,10 +407,8 @@ func (w *world) liveSharer(channel, who string) (*member, string, error) {
 	}); err != nil {
 		return nil, "", err
 	}
-	select {
-	case <-gate.Held():
-	case <-time.After(30 * time.Second):
-		return nil, "", fmt.Errorf("%s's lk did not try to publish its share tracks within 30 s", who)
+	if err := awaitPublish(who, "its share tracks", hl, gate.Held()); err != nil {
+		return nil, "", err
 	}
 	if err := m.api.call(http.MethodPost, "/v1/channels/"+channel+"/voice/share", nil, nil); err != nil {
 		return nil, "", fmt.Errorf("%s claims a share: %w", who, err)
@@ -623,10 +628,8 @@ func (w *world) liveCamera(channel, who string, operator bool) (m *member, room 
 	}); err != nil {
 		return nil, "", nil, fail(err)
 	}
-	select {
-	case <-gate.Held():
-	case <-time.After(30 * time.Second):
-		return nil, "", nil, fail(fmt.Errorf("%s's lk did not try to publish its camera within 30 s", who))
+	if err := awaitPublish(who, "its camera", hl, gate.Held()); err != nil {
+		return nil, "", nil, fail(err)
 	}
 	if err := claimCamera(m, channel); err != nil {
 		return nil, "", nil, fail(fmt.Errorf("the control: %s claims a camera: %w", who, err))
@@ -820,7 +823,7 @@ func (w *world) voiceWithheldAmongRow(channel string) error {
 	if err != nil {
 		return err
 	}
-	defer live.Close()
+	defer live.Leave()
 	if err := w.requireListed("the column-cut participant", room, m); err != nil {
 		return err
 	}
@@ -851,7 +854,7 @@ func (w *world) voiceWithheldAmongRow(channel string) error {
 	if err != nil {
 		return fmt.Errorf("the control: with use_voice back: %w", err)
 	}
-	defer back.Close()
+	defer back.Leave()
 	if err := w.requireListed("the restored-cell participant", room, m); err != nil {
 		return err
 	}

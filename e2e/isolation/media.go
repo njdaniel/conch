@@ -217,10 +217,8 @@ func (w *world) startVoiceA() (*voiceA, error) {
 	}); err != nil {
 		return nil, err
 	}
-	select {
-	case <-gate.Held():
-	case <-time.After(30 * time.Second):
-		return nil, errors.New("ann's lk did not try to publish its share tracks within 30 s")
+	if err := awaitPublish("ann", "its share tracks", v.annLK, gate.Held()); err != nil {
+		return nil, err
 	}
 	var share schema.VoiceShareV1
 	if err := ann.api.call(http.MethodPost, "/v1/channels/"+camp+"/voice/share", nil, &share); err != nil {
@@ -249,11 +247,8 @@ func (w *world) startVoiceA() (*voiceA, error) {
 	}
 	// A subscription is the media connection up: from then on LiveKit keeps
 	// amy, where a participant that only signals is closed after 60 s.
-	if err := waitFor("amy to be subscribed to ann's microphone in A's room", 30*time.Second, func() (bool, string) {
+	if err := waitLK("amy to be subscribed to ann's microphone in A's room", 30*time.Second, v.amyLK, func() (bool, string) {
 		got := linesNaming(v.amyLK, ann.id, "track subscribed")
-		if v.amyLK.Exited() {
-			return false, "lk exited: " + v.amyLK.Tail()
-		}
 		return len(got) > 0, fmt.Sprintf("%d subscriptions to ann", len(got))
 	}); err != nil {
 		return nil, err
@@ -268,7 +263,133 @@ func (w *world) startVoiceA() (*voiceA, error) {
 	return v, nil
 }
 
+// lkConnected is what lk room join logs once Connect has returned, which the
+// SDK does only after the peer connection is up (RTCEngine waits for it
+// before it reports a join).
+const lkConnected = "connected to room"
+
+// Bounds on lk's own steps, which a loaded runner slows. lk v2.19.0 makes one
+// join attempt against a local URL and gives it 5 s (its ConnectTimeout) for
+// signalling and the peer connection together. LiveKit lists the participant
+// as soon as the signalling join is done; if the peer connection is not up
+// by the 5 s, lk logs "could not connect after timeout" and exits, never
+// having tried to publish. That is the mechanism behind issue #3343's "did
+// not try to publish within 30 s" on a loaded machine: the old wait did not
+// watch lk, so it sat out 30 s on a gate nobody would reach and kept no
+// reason. (Reproduced by holding lk's signalling back: listed at 0.06 s,
+// exited at 5.05 s.) The waits (waitLK) now end as soon as lk exits, with
+// its tail, so lkConnectBound is only a backstop. After "connected to room" lk sends its
+// first publish request at once (it publishes in order, the gated track
+// first), so lkPublishBound is only for a starved machine.
+const (
+	lkConnectBound = 60 * time.Second
+	lkPublishBound = 30 * time.Second
+)
+
+// waitLK is waitFor for a condition only hl's lk can meet: it also ends,
+// with lk's tail, as soon as lk exits, rather than polling a process that is
+// gone until the deadline. fn is asked once more after the exit, since lk
+// may have logged what fn looks for just before it ended.
+func waitLK(what string, within time.Duration, hl *lkit.Headless, fn func() (bool, string)) error {
+	deadline := time.NewTimer(within)
+	defer deadline.Stop()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	last := "nothing observed"
+	for {
+		ok, saw := fn()
+		if ok {
+			return nil
+		}
+		if saw != "" {
+			last = saw
+		}
+		select {
+		case <-hl.Done():
+			if ok, _ := fn(); ok {
+				return nil
+			}
+			return fmt.Errorf("waiting for %s: lk exited (last saw: %s): %s", what, last, hl.Tail())
+		case <-deadline.C:
+			return fmt.Errorf("timed out after %s waiting for %s (last saw: %s)", within, what, last)
+		case <-stopCtx.Done():
+			return fmt.Errorf("waiting for %s: %w", what, errInterrupted)
+		case <-tick.C:
+		}
+	}
+}
+
+// awaitLKConnected waits until hl logs that it is connected: its media
+// connection is up. It fails as soon as lk exits (waitLK).
+func awaitLKConnected(who string, hl *lkit.Headless) error {
+	return waitLK(who+"'s lk to connect its media", lkConnectBound, hl, func() (bool, string) {
+		return len(hl.LogLines(lkConnected)) > 0, "lk has not logged " + lkConnected
+	})
+}
+
+// awaitPublish waits until held is closed: hl's lk has sent the publish
+// request its relay's gate holds back. lk sends it as soon as it has
+// connected, so the wait is in two steps, each on an event with its own
+// bound: lk's "connected to room" line (awaitLKConnected), then the gate.
+// A wait that fails says which step did not happen, and lk's tail; lk
+// exiting ends either step as soon as it happens. what names the tracks for the message.
+func awaitPublish(who, what string, hl *lkit.Headless, held <-chan struct{}) error {
+	isHeld := func() bool {
+		select {
+		case <-held:
+			return true
+		default:
+			return false
+		}
+	}
+	if err := waitLK(who+"'s lk to connect its media", lkConnectBound, hl, func() (bool, string) {
+		return isHeld() || len(hl.LogLines(lkConnected)) > 0, "lk has not logged " + lkConnected
+	}); err != nil {
+		return fmt.Errorf("%s's lk did not try to publish %s: %w", who, what, err)
+	}
+	timer := time.NewTimer(lkPublishBound)
+	defer timer.Stop()
+	select {
+	case <-held:
+		return nil
+	case <-hl.Done():
+		// select picks at random among ready cases: the gate may have
+		// been reached just before lk ended.
+		if isHeld() {
+			return nil
+		}
+		return fmt.Errorf("%s's lk exited after connecting without trying to publish %s: %s", who, what, hl.Tail())
+	case <-timer.C:
+		return fmt.Errorf("%s's lk connected but did not try to publish %s within %s: %s", who, what, lkPublishBound, hl.Tail())
+	case <-stopCtx.Done():
+		return errInterrupted
+	}
+}
+
+// joinMedia has the holder of grant g join its room through lk, with a media
+// connection and nothing to publish, and waits until lk says the connection
+// is up. A participant whose presence a row checks later joins this way, not
+// with joinSignal: LiveKit closes a participant whose peer connection never
+// comes up 60 s after it joined (reason JOIN_TIMEOUT), and a later check can
+// run past that on a slow runner (issue #3343). Leave (not Stop) is how such a
+// participant leaves mid-run, so that LiveKit lets it go at once.
+func (w *world) joinMedia(who string, g schema.VoiceRoomGrant) (*lkit.Headless, error) {
+	hl, err := w.h.kit.StartLK(w.lk.lkBin, w.lk.hostPort(), g.Token, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := awaitLKConnected(who, hl); err != nil {
+		hl.Stop()
+		return nil, err
+	}
+	return hl, nil
+}
+
 // joinSignal connects a bare signalling participant on a grant conchd issued.
+// LiveKit drops it 60 s after it joined (JOIN_TIMEOUT: its peer connection
+// never comes up), so it suits a row that checks a refusal, or one whose
+// check of its presence is provably done within that; anything else joins
+// with joinMedia.
 func (w *world) joinSignal(g schema.VoiceRoomGrant) (*lkit.SignalConn, error) {
 	ctx, cancel := context.WithTimeout(stopCtx, 15*time.Second)
 	defer cancel()
@@ -720,10 +841,8 @@ func (w *world) startCameraA(v *voiceA) (*cameraA, error) {
 	}); err != nil {
 		return c, err
 	}
-	select {
-	case <-gate.Held():
-	case <-time.After(30 * time.Second):
-		return c, errors.New("cam's lk did not try to publish its camera within 30 s")
+	if err := awaitPublish("cam", "its camera", camLK, gate.Held()); err != nil {
+		return c, err
 	}
 	if err := claimCamera(cam, camp); err != nil {
 		return c, fmt.Errorf("cam claims a camera: %w", err)
@@ -831,11 +950,9 @@ func (w *world) cameraRowsA(v *voiceA, c *cameraA) error {
 			return err
 		}
 		if k.claim {
-			select {
-			case <-gate.Held():
-			case <-time.After(30 * time.Second):
+			if err := awaitPublish(k.who, "its track", hl, gate.Held()); err != nil {
 				hl.Stop()
-				return fmt.Errorf("%s's lk did not try to publish within 30 s", k.who)
+				return err
 			}
 			if err := claimCamera(m, camp); err != nil {
 				hl.Stop()
@@ -844,11 +961,9 @@ func (w *world) cameraRowsA(v *voiceA, c *cameraA) error {
 			gate.Release()
 		}
 		if k.share {
-			select {
-			case <-gate.Held():
-			case <-time.After(30 * time.Second):
+			if err := awaitPublish(k.who, "its track", hl, gate.Held()); err != nil {
 				hl.Stop()
-				return fmt.Errorf("%s's lk did not try to publish within 30 s", k.who)
+				return err
 			}
 			// Several shares can be held at once (issue #1483), so this claim
 			// succeeds at once, whatever the row before it left in den: the

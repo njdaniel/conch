@@ -35,10 +35,12 @@ var Vocabularies = map[string][]string{
 		CapabilitySessionsManage, CapabilityRunsManage, CapabilityAdminAct,
 		CapabilityFilesUpload,
 		CapabilityChannelsCreateOwned, CapabilityChannelsJoinPublic, CapabilityDirectoryRead,
+		CapabilityVoiceJoin,
 	),
 	"ChannelPermission": values(
 		ChannelPermissionRead, ChannelPermissionPost, ChannelPermissionPostNet,
 		ChannelPermissionWhisper, ChannelPermissionWhisperAgent, ChannelPermissionAttach,
+		ChannelPermissionVoiceListen, ChannelPermissionVoiceTalk,
 	),
 	"DiagnosticEventKind": values(
 		DiagnosticSocketOpen, DiagnosticSocketClose, DiagnosticReconnect,
@@ -232,7 +234,16 @@ var Vocabularies = map[string][]string{
 	"SetupChoice": values(SetupChoicePending, SetupChoiceOpen, SetupChoiceRestricted, SetupChoiceExisting),
 	// The limits block (Permissions V2 B6, issue #3156), in the block's
 	// order, the order of PermissionLimits.
-	"PermissionLimit": values(LimitMemberLinkAllowance, LimitMemberLinksPerHour, LimitChannelsPerDay, LimitChannelsPerMember),
+	"PermissionLimit": values(
+		LimitMemberLinkAllowance, LimitMemberLinksPerHour, LimitChannelsPerDay, LimitChannelsPerMember,
+		LimitTemporaryRoomsOwnedPerPerson, LimitTemporaryRoomCreationsPerHour, LimitTemporaryRoomsAtOnce, LimitTemporaryRoomMaxCapacity,
+	),
+	// Temporary voice rooms (Permissions V2 B3, issue #3231): who may open
+	// a room, why its owner changed and why it closed. Closed and
+	// client-tolerant: a client shows one it does not know by its name.
+	"TemporaryRoomAccess":            values(TemporaryRoomMemberVisible, TemporaryRoomInviteOnly),
+	"TemporaryRoomOwnerChangeReason": values(TemporaryRoomOwnerLeft, TemporaryRoomOwnerIneligible, TemporaryRoomOwnerBanned, TemporaryRoomOwnerReassigned, TemporaryRoomOwnerNoneEligible, TemporaryRoomOwnerFilled),
+	"TemporaryRoomCloseReason":       values(TemporaryRoomCloseEmpty, TemporaryRoomCloseEnded, TemporaryRoomCloseFeatureOff, TemporaryRoomCloseReconciled),
 	// Member profiles (Permissions V2 B6, issue #3159): the three a writer
 	// may choose, in MemberProfiles order, then custom, which only the
 	// server stores.
@@ -281,6 +292,7 @@ var Vocabularies = map[string][]string{
 	"SuspendedGrantReason": values(
 		SuspendedGrantSponsorLacksPermission, SuspendedGrantSponsorNotMember,
 		SuspendedGrantSponsorMembershipByOperatorStanding,
+		SuspendedGrantSponsorLacksUseVoice, SuspendedGrantSponsorLacksUseCamera, SuspendedGrantSponsorLacksShareScreen,
 	),
 	// Agent scope re-approval (Permissions V2 B5g, issue #3151): where a
 	// held widening is, and why one was voided. Both closed and

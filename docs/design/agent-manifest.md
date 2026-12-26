@@ -50,6 +50,7 @@ Type `Capability`, a closed string enum. Names describe the permission (`<resour
 | `channels.create_owned` | `CapabilityChannelsCreateOwned` | Creating a public or private channel of its own (`POST /v1/channels`; Permissions V2 B5h, #3152, §11), and adding an agent with the same sponsor to one it created (`PUT /v1/channels/{channel}/members/{principal_id}`). It gives read and post in each channel it created, while it is held within the ceiling (§10). Checked without a channel. |
 | `channels.join_public` | `CapabilityChannelsJoinPublic` | Listing the channel directory as a member sees it, joining a public channel and leaving a channel the agent joined or made (§11). Joining gives no read or post: those are still channel grants. Checked without a channel. |
 | `directory.read` | `CapabilityDirectoryRead` | Reading the member directory (`GET /v1/directory/members`) as its sponsor may see it, never more (§11). Checked without a channel. |
+| `voice.join` | `CapabilityVoiceJoin` | Using voice as a person does (Permissions V2 B4, #3240, §12): being issued a voice session, and its share companion's and viewer's, on a channel where it also holds `voice_listen` or `voice_talk` (§4). The capability alone joins nothing. No tool is mapped to it: an agent calls the REST voice routes with its credential, as it does for uploads. |
 
 Message and approval capabilities are independent, and each approval operation is its own grant (#79): an agent that may post cannot thereby raise approvals, and one that may raise them cannot thereby observe them. The two P3 capabilities are independent of those and of each other in the same way, and so is `admin.act`: an AI administrator that must watch its own gated actions also needs `approvals.await` or `approvals.check` and `read` in its approval channel.
 
@@ -72,13 +73,15 @@ Message and approval capabilities are independent, and each approval operation i
 
 `post_message` is one tool with one capability, `messages.post`. A call that carries `attachments` (#1798) needs `files.upload` as well, and `attach` in the channel: the server checks both inside the tool, before the post's own permission, because this table holds one capability for each tool. A call without `attachments` is not asked for either. `TestFilesUploadCapabilityAndAttachPermission` holds the table to that: no tool maps to `files.upload`.
 
+`voice.join` (#3240) has no row and gets none: voice is a LiveKit connection the agent makes with a session the REST routes issue, so there is no tool to map. `TestVoiceGrantVocabulary` holds the table to that, and the server's structural test of the table against the registered tools is unchanged.
+
 A tool absent from the table returns `ok == false`, which enforcement must treat as a denial. A test pins the table to exactly the registered names; `pkg/schema` cannot import the server, so that list is restated in the test, and the server's own structural tests hold the table and the tools it registers to the same set.
 
 The mapping is keyed by MCP tool name, but the capability is the unit of authorization: a REST or WebSocket path that acts for an agent principal checks the same capability (parity, rule 4).
 
 ## 4. Channel permissions
 
-Type `ChannelPermission`, a closed string enum; `ChannelPermissions()` returns the vocabulary. A `ChannelGrant` is `{channel_id, permissions}` with a positive channel id and a non-empty, duplicate-free permission list. The permissions are independent: none implies another. In particular `post` does not imply `read`, `post_net` does not imply `post`, `whisper` does not imply `whisper_agent`, and `attach` and `post` do not imply each other.
+Type `ChannelPermission`, a closed string enum; `ChannelPermissions()` returns the vocabulary. A `ChannelGrant` is `{channel_id, permissions}` with a positive channel id and a non-empty, duplicate-free permission list. The permissions are independent: none implies another. In particular `post` does not imply `read`, `post_net` does not imply `post`, `whisper` does not imply `whisper_agent`, `attach` and `post` do not imply each other, and `voice_listen` and `voice_talk` imply neither each other nor `read` or `post`.
 
 | Permission | Constant | Permits |
 |---|---|---|
@@ -88,6 +91,8 @@ Type `ChannelPermission`, a closed string enum; `ChannelPermissions()` returns t
 | `whisper` | `ChannelPermissionWhisper` | Posting with `{"kind": "principals"}` to a list of human principals in the channel. |
 | `whisper_agent` | `ChannelPermissionWhisperAgent` | The whisper list may include other agents. Separate from `whisper` for the same reason the roadmap's `reply-to-agent` capability exists: agent-to-agent traffic no human reads is its own risk. |
 | `attach` | `ChannelPermissionAttach` | Uploading an image to the channel (#1798), together with the capability `files.upload`. It is not a way to post: the message that carries the image needs its own permission (`post`, `post_net` or `whisper`). |
+| `voice_listen` | `ChannelPermissionVoiceListen` | Receiving the channel's voice room as a person does (#3240, §12), together with the capability `voice.join`: every track a person there receives, microphones, cameras, and screen-share video and audio alike. It publishes nothing. |
+| `voice_talk` | `ChannelPermissionVoiceTalk` | Publishing in the channel's voice room as a member may (#3240, §12), together with the capability `voice.join`: the microphone, and a camera and a screen share (with its audio) through the claim routes a person uses, when the member cells of `use_camera` and `share_screen` allow them. It receives nothing. |
 
 The three scoped-speaking permissions were added as a compatible change; existing fixtures are byte-identical and `agent-manifest-v1-nets.json` exercises them. They are enforced for the REST post (#116) and for the MCP `post_message` tool (#117) by one function, `authorizeScopedPost`; a refusal is `forbidden`, audited with reason `audience_not_granted`. Whether the agent is on the net, and as a member or a monitor, is the net's roster and not the manifest. An agent with `post_net` or `whisper` but not `messages.post` still cannot post anywhere, because the capability and the channel permission are both required.
 
@@ -111,7 +116,7 @@ Budgets are per capability, which gives #80 its required separation: reads have 
 
 ## 6. How the vocabulary grows
 
-Later decisions add permissions. Transmitting on a net and whispering ([ADR-005](../adr/ADR-005-nets-and-whispers.md)) landed in #114 as the per-channel permissions `post_net`, `whisper` and `whisper_agent` (§4), following this procedure, and posting images in #1798 as the capability `files.upload` with the per-channel permission `attach`; voice publishing is still to come.
+Later decisions add permissions. Transmitting on a net and whispering ([ADR-005](../adr/ADR-005-nets-and-whispers.md)) landed in #114 as the per-channel permissions `post_net`, `whisper` and `whisper_agent` (§4), following this procedure, posting images in #1798 as the capability `files.upload` with the per-channel permission `attach`, and voice in #3240 as the capability `voice.join` with the per-channel permissions `voice_listen` and `voice_talk` (§12).
 
 - **Adding a value is compatible** and needs no version bump: add the constant, add it to `Valid()` (and to `Capabilities()` for a capability), add a row to the tables here, and add a *new* fixture that uses it. Existing fixtures stay byte-identical, which is what `scripts/schema-compat.sh` gates. Per-channel grants such as net transmit and whisper are new `ChannelPermission` constants; server-wide ones such as voice publishing are new `Capability` constants.
 - **A new MCP tool** adds a row to the tool mapping in the same PR that registers the tool. Until then it is unmapped and denied.
@@ -171,6 +176,8 @@ Permissions V2 B5f ([#3150](https://github.com/njdaniel/conch/issues/3150); ADR-
 | `channels.create_owned` (#3152) | holds `create_public_channels` or `create_private_channels` now (`permittedTx`) | `capability` |
 | `channels.join_public` (#3152) | is eligible to sponsor (always within, beyond that) | `capability` |
 | `directory.read` (#3152) | holds `see_member_directory` now | `capability` |
+| `voice.join`, `voice_listen`, `voice_talk` (#3240; enforced by #3247) | is a member of the channel as for any channel grant, and holds `use_voice` now | `capability` or `channel_id` + `channel_permission`, reason `sponsor_lacks_use_voice` |
+| the camera and the screen share of `voice_talk` (#3240; enforced by #3247) | holds `use_camera`, or `share_screen`, now | `channel_id` + `voice_talk`, reason `sponsor_lacks_use_camera` or `sponsor_lacks_share_screen`; only that use is suspended, the microphone keeps working |
 | the implicit grant of a channel the agent created (#3152) | holds the create permission of the channel's visibility now; refused at use like a suspended channel grant, but not recorded: the stored manifest never held it | none |
 
 It is held at three moments, all in the store (`internal/server/store/sponsor_ceiling.go`, one function per element kind):
@@ -192,6 +199,17 @@ Permissions V2 B5h ([#3152](https://github.com/njdaniel/conch/issues/3152); ADR-
 - **`directory.read`.** `GET /v1/directory/members` answers the sponsor's may-know view: everyone when the sponsor holds `see_member_directory` and the member cell is on, else the people the sponsor shares a channel with; never the operator fields, whatever the sponsor's role.
 
 No MCP tool is mapped to the three yet: the REST routes come first (ADR-001), and a tool's row is added by the PR that registers it.
+
+## 12. Voice grants
+
+Permissions V2 B4 ([#3240](https://github.com/njdaniel/conch/issues/3240) for the schema; ADR-004 as amended on 2026-12-24; [03-design.md](permissions-v2/03-design.md) §5.2 "Grants", decisions D-B4-1 to D-B4-6 on #3227). Agents are like people in voice: they receive and publish what a member may, are marked as agents in metadata they cannot change, and their joins and leaves are audited.
+
+- **The values.** The capability `voice.join` (§3) and the channel permissions `voice_listen` and `voice_talk` (§4). An agent uses voice in a channel with `voice.join`, at least one of the two on that channel, and membership. `voice_listen` is all or nothing, as a person's subscription is (LiveKit's token has no audio-only switch). They were added as a compatible change: no version bump, every older fixture byte-identical and decoding with no voice. `agent-manifest-v1-voice-listen.json`, `agent-manifest-v1-voice-talk.json`, `agent-manifest-v1-voice.json`, `put-agent-manifest-request-v1-voice.json` and `get-agent-manifest-response-v1-voice.json` exercise them, and `TestManifestGoldenResponseVoice` holds the server's PUT and GET answers to the last.
+- **Schema first, no behaviour yet.** After #3240 a manifest carrying them is accepted and stored, and grants nothing: every voice route still refuses every agent with `agents_no_voice` (`TestAgentVoiceGrantsStillRefused`) until the routes take the agent branch (#3241, #3242). In B4 only an owner writes them, as for `permissions` (03 §5.2, Q7); a sponsor's delegation within the ceiling (§10) is #3247. The store holds it at write (`checkManifestCeilingTx`): a writer who is neither an owner nor the host is refused `voice.join` (it is not sponsor-delegable, §10) and refused adding `voice_listen` or `voice_talk` with `409 delegation_exceeds_sponsor`. A held scope request is applied through the same check as the sponsor's write, so one carrying them is voided `over_ceiling` and writes nothing, whoever approved it. A voice grant an owner stored is not asked again.
+- **For #3247.** `withoutSuspended` (`sponsor_ceiling.go`) drops a suspended channel entry whole, so a camera or screen-share reason on `voice_talk` would cut the microphone too. `suspensionKey` gives the camera and the screen-share reasons on one `voice_talk` the same primary key, so only one of the two can be recorded.
+- **The ceiling's reasons.** `SuspendedGrantReason` gains `sponsor_lacks_use_voice`, `sponsor_lacks_use_camera` and `sponsor_lacks_share_screen`, so the owner's list says which media permission the sponsor lacks. `SuspendedGrantV1.Validate` takes `sponsor_lacks_use_voice` only on `voice.join`, `voice_listen` or `voice_talk`, and the other two only on `voice_talk`, the one that publishes. They are client-tolerant, as the other reasons are.
+- **Audit reasons.** The voice audit rows' reasons are the server's audit detail, not a `pkg/schema` vocabulary (`internal/server/voice_presence.go`, `internal/server/store/voice.go`), so the children that write them add them: `voice_participant_removed` with `reason=identity_mismatch` (an agent's reported name or attributes differ from what conchd derived), `voice_left` with `reason=unobserved_restart` (restart reconciliation), and the holder-invalid rotation reasons `agent_manifest` (the manifest no longer grants voice on the channel), `agent_brake` (the agent's voice brake, or the member cell of `use_voice`, is off) and `agent_issuer` (the credential's issuer could no longer hold the grant).
+- **Downgrading.** A binary older than #3240 refuses a manifest naming `voice.join`, `voice_listen` or `voice_talk` (§6): downgrading a server that stores one denies that agent everything until the manifest is rewritten without them. The release note says so.
 
 ## Open questions
 

@@ -635,6 +635,8 @@ and figures, pinned by each budget's own tests, unedited, and by
 | gzip workers | the host channel of 2 (#3279), unkeyed (decision Q11) | none |
 | Server-wide redeem | one `fairshare.Rate` of 20 a minute; each community's share `ceil(20 / A)` | community |
 | Push wakes | each cell's own limiter as today, plus one host `fairshare.Rate` of 600 a minute | (community, registration); the host rate by community |
+| Recovery per-server cap (#3312) | one `fairshare.Rate` of 20 a minute in place of each cell's bucket; the per-address and per-name buckets stay the cell's | community; (community, address), (community, name) |
+| Setup total (#3312) | one `fairshare.Rate` of 20 a minute, spent by every setup try past the cell's per-address limit; single mode has none | community; the per-address limit (community, address) |
 | Login lockout, socket cap, connection log | each cell's own, as built per `Server` | (community, name, address); (community, cell credential) |
 
 Where the build settles what §10.4 and §10.6 left open:
@@ -646,7 +648,18 @@ Where the build settles what §10.4 and §10.6 left open:
 | Avatar queue | 8 across the host, divided per community | single mode bounds waiters only by the 5 s wait; under a host each waiter holds its read body, and at about a second a decode more than a few would outwait 5 s anyway |
 | Push host rate | beside the cell's own `MaxPerMinute`, not in place of it | the cell's setting still bounds the cell; the host's bounds all cells together (S-F5) |
 | Fail closed | every refusal of a host budget, the zero key's included, is the budget's ordinary refusal (503 `avatar_busy`, 503 `server_busy`, 429, `over_budget`) | never work run without a slot or token |
-| Not built here | the per-server cap of password-recovery requests and the setup limiter (§10.6 rows `recoveryLimits`, `setupLimits`) stay each cell's own | #3286's issue lists neither; the recovery cap guards Argon2 work the host hash pools (#3284) already bound, and setup redemptions spend the host's redeem rate |
+| Recovery and setup | built by #3312, below | #3286's issue listed neither |
+
+Recovery and setup, as built by #3312 (`recovery_requests.go`, `operator_auth.go`,
+`HostServices.budgets.recovery` and `.setup`):
+
+| Item | As built | Why |
+| --- | --- | --- |
+| Recovery cap | the host rate replaces the cell's 20-a-minute bucket; a refusal there gives the name's try back, as the bucket's did | one community alone answers as single mode, grant for grant and `Retry-After` for `Retry-After` (`TestRecoverySetupLimitsOneCellIsSingleMode`) |
+| Setup total | §10.6's "inside one host total" is a host rate of its own at the redeem limit's figures (20 a minute), taken after the cell's per-address bucket on every try, success or not; a host refusal gives the address's try back and answers 429 `setup_redeem_per_server`. Decided under Nick's overnight delegation (2026-12-24), on this section's recommendation | the redeem rate counts only redemptions that succeed (a failed one is refunded), so without a total of its own a flood of bad setup tokens across communities had no host bound; the setup route's policy is the redeem limiter's, so its figure is too |
+| Single mode | `Config.Host` nil reaches neither rate; no setup total; today's figures and answers pinned by `TestRecoverySetupLimitsSingleMode` and the existing route tests, unedited | §10.1 |
+| Refusals | the zero key is refused (fail closed); a refusal is today's 429 body and `Retry-After`, byte for byte, the same for a name that exists and one that does not (`TestRecoverySetupLimitsRefusalRevealsNothing`) | no account oracle |
+| Memory | the host rates hold a bucket per active community and prune the rest; the cell's buckets keep today's key bounds | §10.4 |
 
 ## 10.5 D. The share key
 
