@@ -24,6 +24,28 @@ const shownFrames = (video: Locator) =>
     return { frames: v.getVideoPlaybackQuality().totalVideoFrames, width: v.videoWidth, height: v.videoHeight };
   });
 
+// The preview layer's longer side, and how long a new preview may take to
+// reach it. LiveKit may start a new subscription on a larger layer, though the
+// page asked for the lowest before that, until the lowest layer's next
+// keyframe (issue #3439: 1920 for up to 0.55 s). Longer than this is a fault.
+const previewSide = 320;
+const previewSettlesMs = 2_000;
+
+const longerSide = async (video: Locator) => {
+  const { width, height } = await shownFrames(video);
+  return Math.max(width, height);
+};
+
+// keepSides notes the longer side of the picture, now and at every change of
+// its size from here on: a preview that grows again, however briefly, shows.
+const keepSides = (video: Locator) =>
+  video.evaluateHandle((el) => {
+    const v = el as HTMLVideoElement;
+    const sides = [Math.max(v.videoWidth, v.videoHeight)];
+    v.addEventListener('resize', () => sides.push(Math.max(v.videoWidth, v.videoHeight)));
+    return sides;
+  });
+
 // expectMoving is a video element showing frames that keep coming.
 async function expectMoving(video: Locator): Promise<void> {
   await expect.poll(async () => (await shownFrames(video)).width, { timeout: 30_000 }).toBeGreaterThan(0);
@@ -139,12 +161,13 @@ test.describe('live stream previews', () => {
 
       // Two stream tiles, each a moving preview at the preview layer, with
       // Watch stream, and no sound anywhere in them.
+      const kept: { readonly name: string; readonly sides: Awaited<ReturnType<typeof keepSides>> }[] = [];
       for (const name of ['alice', 'bob']) {
         await expect(tile(c.page, name).getByRole('button', { name: 'Watch stream' })).toBeVisible({ timeout: 30_000 });
         const preview = tile(c.page, name).getByLabel(`Preview of ${name}'s screen`);
         await expectMoving(preview);
-        const { width, height } = await shownFrames(preview);
-        expect(Math.max(width, height), `${name}'s preview is the preview layer`).toBeLessThanOrEqual(320);
+        await expect.poll(() => longerSide(preview), { timeout: previewSettlesMs, message: `${name}'s preview is the preview layer` }).toBeLessThanOrEqual(previewSide);
+        kept.push({ name, sides: await keepSides(preview) });
         await expect(preview).toHaveJSProperty('muted', true);
       }
       await expect(c.page.locator('.call-share audio')).toHaveCount(0);
@@ -160,7 +183,11 @@ test.describe('live stream previews', () => {
       for (const { kbps, width } of rates) {
         expect(kbps, 'the preview is received').toBeGreaterThan(0);
         expect(kbps).toBeLessThanOrEqual(previewBudgetKbps);
-        expect(width).toBeLessThanOrEqual(320);
+        expect(width).toBeLessThanOrEqual(previewSide);
+      }
+      // And each stayed there from the moment it got there.
+      for (const { name, sides } of kept) {
+        expect(Math.max(...(await sides.jsonValue())), `${name}'s preview stays the preview layer`).toBeLessThanOrEqual(previewSide);
       }
       // Still no share sound after the measurement.
       expect(await expectVoicesAlone(c.page)).toEqual(voices);
