@@ -1,14 +1,15 @@
 // Command sdkprobe measures what LiveKit's Rust SDK does in the situations the
 // voice client's design relies on (issue #178; docs/design/conch-voice.md §13,
 // rows 1 to 4, 10 and 12), against a real LiveKit server; and, asked for by
-// name, whether one process can be and publish in several rooms (issue #3392).
+// name, whether one process can be and publish in several rooms (issue #3392),
+// and whether sound ever crosses from one room to another (issue #3400).
 //
 // It starts the pinned livekit/livekit-server image in Docker (the image and
 // settings e2e/voice uses: localhost only, automatic room creation off; and no
 // public STUN servers for the clients), with
 // an API secret made up for this run; builds the Rust probe
 // (voice/conch-voice/examples/sdk_probe.rs, and room_probe.rs beside it for
-// the measurement called rooms); creates rooms and mints 15-second
+// the measurements that only run when they are named); creates rooms and mints 15-second
 // join tokens with internal/server/livekit, as conchd does; runs probe
 // processes, doing to the server what each measurement needs (deleting a room,
 // removing a participant, freezing and stopping the container); and prints
@@ -18,14 +19,43 @@
 //	go run ./e2e/sdkprobe -only mute,logs  some of it: mute, sent, reasons, resume, cost, logs
 //	go run ./e2e/sdkprobe -only rooms      two clients in 1, 3, 5 and 7 rooms at once (about 3 minutes
 //	                                       a repetition); not part of "everything"
+//	go run ./e2e/sdkprobe -only marker     whether the coded signal arrives whole, on a clean line and with
+//	                                       loss, and what it costs (about 11 minutes); not part of "everything"
+//	go run ./e2e/sdkprobe -only isolation  whether sound crosses between rooms (about 22 minutes); not
+//	                                       part of "everything"
+//	go run ./e2e/sdkprobe -trials 6        fewer utterances for each row of these two (default 60)
 //	go run ./e2e/sdkprobe -reps 2          fewer repetitions (default 5)
 //	go run ./e2e/sdkprobe -raw DIR         also keep every probe's lines in DIR
 //
 // It is a measurement, not a check: it is not part of `make check` or CI, and
-// it exits 0 when it ran, whatever it measured. It exits 1 when it could not
-// run, when a measurement that -only names could not be made, when a container
-// of its own is left behind, or when a token, the API secret or a room name
-// turned up in anything a probe wrote.
+// it exits 0 when it ran, also when a number missed its target. It exits 1 when
+// isolation saw anything cross from one room to another, even if a signal ended
+// the run later; when it could not run; when a measurement that -only names
+// could not be made; when a container of its own is left behind; or when a
+// token, the API secret or a room name turned up in anything a probe wrote. It
+// exits 130 when a signal ended it and nothing had crossed.
+//
+// marker and isolation use a coded signal, which says who spoke, what and when
+// (voice/conch-voice/examples/support/marker.rs). Coded tracks are sent at 64
+// kbit/s; the SDK's default is 48, at which Opus distorts the signal now and
+// then (CODED_BITRATE in room_probe.rs). The two also use a LiveKit of their own
+// that can be reached only through a relay in this program. The relay loses
+// packets when it is asked to, and counts what LiveKit sends to each client.
+// That count does not depend on the client. Which track a stream is, and so
+// which room it belongs to, only the clients say (relay.go, server.go). This
+// program plays the authority: what they test is LiveKit and the SDK, not
+// conchd's rules about who may have a token.
+//
+// The relay makes LiveKit's settings differ from production: media goes over
+// UDP to one port. So these two say nothing about TCP, TURN or a range of
+// ports; nor about browsers and phones, as every client is the Rust SDK on
+// this machine. What isolation can show is that no crossing was seen in a
+// steady state, with a few rooms and clients and nobody joining or leaving
+// while sound flows (isolation.go).
+//
+// What was not measured is said, and is never a pass. A row in which nothing may
+// be heard has a control in every trial that must be: without it the trial is
+// void.
 //
 // Tokens reach a probe in its environment or on its standard input, never on a
 // command line, and rooms are called by an index in what is printed. Nothing
@@ -68,13 +98,18 @@ const tokenLifetime = 15 * time.Second
 
 // run is the state of one run.
 type run struct {
-	repo     string
-	tmp      string // every file this run writes lives under it; removed at the end
-	probeBin string
-	roomBin  string // the probe that holds several rooms; built only when it is needed
-	rawDir   string // when set, each probe's lines are also written here
-	reps     int
-	clkTck   float64 // clock ticks per second, for /proc/self/stat
+	repo       string
+	tmp        string // every file this run writes lives under it; removed at the end
+	probeBin   string
+	roomBin    string // the probe that holds several rooms; built only when it is needed
+	rawDir     string // when set, each probe's lines are also written here
+	reps       int
+	trials     int               // utterances for each row of the measurements with the coded signal
+	nextCode   int               // which speaker of the coded signal the next client is
+	nextNumber [codeSpeakers]int // the number of each one's next utterance
+	label      string            // the value of labelKey on every container of this run
+	crossed    []string          // what isolation saw cross from one room to another, by row
+	clkTck     float64           // clock ticks per second, for /proc/self/stat
 
 	srv *server
 	api *livekit.Client
@@ -96,12 +131,13 @@ func main() {
 }
 
 func realMain() int {
-	only := flag.String("only", "", "comma-separated measurements to run: mute, sent, reasons, resume, cost, logs (default: all of these), or rooms")
+	only := flag.String("only", "", "comma-separated measurements to run: mute, sent, reasons, resume, cost, logs (default: all of these), or rooms, marker, isolation")
 	reps := flag.Int("reps", 5, "repetitions of each measurement")
+	trials := flag.Int("trials", defaultTrials, "utterances for each row of marker and isolation")
 	raw := flag.String("raw", "", "directory to also write each probe's lines to (they hold no token, secret or room name)")
 	flag.Parse()
-	if *reps < 1 {
-		fmt.Fprintln(os.Stderr, "sdkprobe: -reps must be at least 1")
+	if *reps < 1 || *trials < 1 {
+		fmt.Fprintln(os.Stderr, "sdkprobe: -reps and -trials must be at least 1")
 		return 2
 	}
 	want, err := selection(*only)
@@ -115,6 +151,7 @@ func realMain() int {
 		fmt.Fprintln(os.Stderr, "sdkprobe: FAIL:", err)
 		return 1
 	}
+	r.trials = *trials
 	sigs := make(chan os.Signal, 8)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
 	go func() {
@@ -158,17 +195,34 @@ func realMain() int {
 	} else {
 		r.say("LEFT BEHIND: a container with this run's label is still there: %s", left)
 	}
+	for _, what := range r.crossed {
+		r.say("SOUND CROSSED BETWEEN ROOMS: %s", what)
+	}
+	interrupted := stopCtx.Err() != nil
 	switch {
-	case stopCtx.Err() != nil:
+	case interrupted:
 		fmt.Fprintln(os.Stderr, "sdkprobe: interrupted")
-		return 130
 	case err != nil:
 		fmt.Fprintln(os.Stderr, "sdkprobe: FAIL:", r.redact(err.Error()))
+	}
+	code := exitCode(interrupted, err, len(r.crossed) > 0, len(r.leaks) > 0 || left != "")
+	if code == 0 {
+		r.say("sdkprobe: done in %s", time.Since(start).Round(time.Second))
+	}
+	return code
+}
+
+// exitCode is what the run ends with. A crossing between rooms comes before the
+// signal that ended the run: it was found, whatever came after it.
+func exitCode(interrupted bool, err error, crossed, unclean bool) int {
+	switch {
+	case crossed:
 		return 1
-	case len(r.leaks) > 0 || left != "":
+	case interrupted:
+		return 130
+	case err != nil || unclean:
 		return 1
 	}
-	r.say("sdkprobe: done in %s", time.Since(start).Round(time.Second))
 	return 0
 }
 
@@ -176,7 +230,7 @@ func realMain() int {
 var measurements = []string{"mute", "sent", "reasons", "resume", "cost", "logs"}
 
 // byNameOnly are the measurements that run only when -only names them.
-var byNameOnly = []string{"rooms"}
+var byNameOnly = []string{"rooms", "marker", "isolation"}
 
 func selection(only string) (map[string]bool, error) {
 	want := map[string]bool{}
@@ -223,7 +277,7 @@ func newRun(reps int, rawDir string) (*run, error) {
 			return nil, err
 		}
 	}
-	r := &run{repo: repo, tmp: tmp, rawDir: rawDir, reps: reps, clkTck: 100, secrets: map[string]string{}, stray: map[string]int{}}
+	r := &run{repo: repo, tmp: tmp, rawDir: rawDir, reps: reps, trials: defaultTrials, label: randHex(6), clkTck: 100, secrets: map[string]string{}, stray: map[string]int{}}
 	if out, err := exec.Command("getconf", "CLK_TCK").Output(); err == nil {
 		if n, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64); err == nil && n > 0 {
 			r.clkTck = n
@@ -253,40 +307,33 @@ func (r *run) all(want map[string]bool) error {
 			return err
 		}
 	}
-	if want["rooms"] {
+	if slices.ContainsFunc(byNameOnly, func(m string) bool { return want[m] }) {
 		if err := r.buildRoomProbe(); err != nil {
 			return err
 		}
 	}
-	srv, err := r.startLiveKit()
-	if err != nil {
-		return err
-	}
-	r.srv = srv
-	cfg, err := livekit.ParseConfig(srv.wsURL, srv.apiURL, srv.key, srv.secret)
-	if err != nil {
-		return err
-	}
-	if r.api, err = livekit.New(cfg); err != nil {
-		return err
-	}
-	r.say("LiveKit %s is up, signalling on 127.0.0.1 only; %d repetitions; join tokens live %s", livekitVersion, r.reps, tokenLifetime)
 
 	steps := []struct {
-		name string
-		fn   func() error
+		name    string
+		relayed bool // whether media goes through the relay
+		fn      func() error
 	}{
-		{"mute", r.measureMute},
-		{"sent", r.measureSent},
-		{"reasons", r.measureReasons},
-		{"resume", r.measureResume},
-		{"cost", r.measureCost},
-		{"logs", r.measureLogs},
-		{"rooms", r.measureRooms},
+		{"mute", false, r.measureMute},
+		{"sent", false, r.measureSent},
+		{"reasons", false, r.measureReasons},
+		{"resume", false, r.measureResume},
+		{"cost", false, r.measureCost},
+		{"logs", false, r.measureLogs},
+		{"rooms", false, r.measureRooms},
+		{"marker", true, r.measureMarker},
+		{"isolation", true, r.measureIsolation},
 	}
 	for _, step := range steps {
 		if !want[step.name] {
 			continue
+		}
+		if err := r.serve(step.relayed); err != nil {
+			return err
 		}
 		began := time.Now()
 		err := step.fn()
@@ -305,6 +352,33 @@ func (r *run) all(want map[string]bool) error {
 		}
 		r.say("(%s took %s)", step.name, time.Since(began).Round(time.Second))
 	}
+	return nil
+}
+
+// serve makes sure that LiveKit runs, with the relay in front of it or without.
+func (r *run) serve(relayed bool) error {
+	if r.srv != nil {
+		if (r.srv.relay != nil) == relayed {
+			return nil
+		}
+		r.srv.remove()
+	}
+	srv, err := r.startLiveKit(relayed)
+	if err != nil {
+		return err
+	}
+	cfg, err := livekit.ParseConfig(srv.wsURL, srv.apiURL, srv.key, srv.secret)
+	if err != nil {
+		return err
+	}
+	if r.api, err = livekit.New(cfg); err != nil {
+		return err
+	}
+	how := fmt.Sprintf("signalling on 127.0.0.1 only; %d repetitions", r.reps)
+	if relayed {
+		how = "on Docker's bridge with no port published; media only through this program's relay"
+	}
+	r.say("LiveKit %s is up, %s; join tokens live %s", livekitVersion, how, tokenLifetime)
 	return nil
 }
 
@@ -381,7 +455,7 @@ func (r *run) leftover() string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	out, err := docker(ctx, "ps", "-aq", "--filter", "label="+r.srv.label)
+	out, err := docker(ctx, "ps", "-aq", "--filter", "label="+labelKey+"="+r.label)
 	if err != nil {
 		return "docker ps failed: " + out
 	}

@@ -84,6 +84,9 @@
 //!   that of the louder one.
 //! - **`duplicate_ms` is the one for a verdict.** `twice` alone does not prove a duplicate: audio
 //!   that was held up and repeated in the meantime sets it too.
+//! - Steps of 10 ms in the received audio (a jitter buffer makes them) near the middle of an
+//!   utterance can make `duplicate_ms` too small. Through LiveKit that was so in 5 of 60 in each
+//!   of two runs, by up to 17 and 23 ms.
 //! - A copy of a part is found from 8 slots on, though not always if it is one of the last slots
 //!   and comes 200 ms late or more. The slot next to it can by chance be in `twice`.
 //! - A copy of a shorter part is not reported. If it is one of the last slots, the last frame is

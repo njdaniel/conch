@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -145,4 +146,26 @@ func shownBy(seen []sighting, t, until time.Time, transmitting bool) float64 {
 		}
 	}
 	return math.NaN()
+}
+
+// quantiles is "p50 / p95 / p99 / worst unit (n=N)" of the values that are
+// numbers, each one that was measured (the nearest rank). Of fewer than 100
+// the 99th is the worst, and is left out.
+func quantiles(values []float64, unit string) string {
+	xs := slices.DeleteFunc(slices.Clone(values), math.IsNaN)
+	if len(xs) == 0 {
+		return "no samples"
+	}
+	slices.Sort(xs)
+	text := fmt.Sprintf("p50 %s, p95 %s", short(quantile(xs, 50)), short(quantile(xs, 95)))
+	if len(xs) >= 100 {
+		text += ", p99 " + short(quantile(xs, 99))
+	}
+	return fmt.Sprintf("%s, worst %s %s (n=%d)", text, short(xs[len(xs)-1]), unit, len(xs))
+}
+
+// quantile is the smallest of the sorted values that at least that percentage
+// of them do not exceed.
+func quantile(sorted []float64, percent int) float64 {
+	return sorted[max(1, (len(sorted)*percent+99)/100)-1]
 }
