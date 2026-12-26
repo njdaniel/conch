@@ -231,6 +231,7 @@ func TestSelfMadeCredentialRoutesIncludeRequired(t *testing.T) {
 		"GET /v1/dms/{conversation}/changes",
 		"PUT /v1/dms/{conversation}/read-state",
 		"GET /v1/dms/{conversation}/messages",
+		"GET /v1/dms/{conversation}/search", // search one conversation (#2024)
 		"POST /v1/dms/{conversation}/messages",
 		"PATCH /v1/dms/{conversation}/messages/{message}",
 		"DELETE /v1/dms/{conversation}/messages/{message}",

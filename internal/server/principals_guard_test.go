@@ -126,6 +126,9 @@ var principalReads = []principalRead{
 	// #2240: the missed-call wake reads the callee's own credential and
 	// generation, and returns only registration targets.
 	{"store/dm_visibility.go", "Store.MissedCallPushTargets", 1, readOwnOrInternal},
+	// #2867: the ring and end-of-ringing wakes read the callee's own
+	// credential, kind and generation, and return only registration targets.
+	{"store/dm_visibility.go", "Store.RingingCallPushTargets", 1, readOwnOrInternal},
 	// #1715: the push sender's target query reads each candidate's name (for
 	// the mention rule), kind, disabled, hidden and generation, to decide whom
 	// to wake. It serves nothing: a wake carries only a registration id.

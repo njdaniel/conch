@@ -102,6 +102,46 @@ func (w *world) ringOutA() error {
 	w.a.missedCallID = invite.Call.ID
 	w.marks.str("A's missed call attempt", w.a.missedCallID)
 	w.a.missedCallEnds = time.Now().Add((schema.PrivateCallRingSeconds + 1) * time.Second)
+	return w.checkRingHiddenFromB()
+}
+
+// ringWakeReads are the reads a push wake makes a phone do with nobody at it
+// (wakeReadRoutes, internal/server/auth.go): a ring's wake and its
+// end-of-ringing wake (issue #2867) lead only here.
+var ringWakeReads = []string{"/v1/calls/current", "/v1/notifications/pending", "/v2/notifications/pending"}
+
+// checkRingHiddenFromB makes each of B's people do what a ring's wake makes a
+// phone do while amy's call to abe still rings: the wake goes to abe's own
+// registrations alone, and a B person who woke anyway finds no call of hers
+// and nothing of A's, the attempt id and the conversation included.
+func (w *world) checkRingHiddenFromB() error {
+	for _, m := range w.b.people {
+		for _, path := range ringWakeReads {
+			status, body, err := m.api.do(http.MethodGet, path, nil)
+			if err != nil {
+				return err
+			}
+			if leaks := w.leaks(body, asked{}); len(leaks) > 0 {
+				return fmt.Errorf("%s's %s while A's call rings holds %v", m.name, path, leaks)
+			}
+			if status == http.StatusForbidden && path == "/v1/calls/current" {
+				// ola's credential was made on her behalf (act-as): the call
+				// routes refuse it before anything is looked up.
+				if err := checkRefusal(result{status: status, body: body}, personNotOwn, asked{}); err != nil {
+					return fmt.Errorf("%s's %s while A's call rings: %w", m.name, path, err)
+				}
+				continue
+			}
+			if status != http.StatusOK {
+				return fmt.Errorf("%s's %s while A's call rings: %d", m.name, path, status)
+			}
+			if path == "/v1/calls/current" {
+				if err := checkNoCurrentCall(w, m.api, body); err != nil {
+					return fmt.Errorf("%s while A's call rings: %w", m.name, err)
+				}
+			}
+		}
+	}
 	return nil
 }
 

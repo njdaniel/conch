@@ -3,10 +3,12 @@
 // output; these tests exercise Conch's own share sound (all apps but the call by
 // default, one app once chosen) with named PipeWire applications and a real
 // watcher. They need PipeWire, a real session and a LiveKit: the voice-e2e job.
+import { execFile } from 'node:child_process';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import { chromium, expect, test as base, type Browser, type Page, type TestInfo } from '@playwright/test';
 
 import { activateDesktopControl, desktopSignIn, joinBrowserVoice, launchSharer, openPattern, sharedScreen, showVoice, signIn, startServer, stopSharer, voice, voiceStep } from './harness.ts';
@@ -15,6 +17,7 @@ import { applicationHz, monitorSpeakers, otherApplicationHz, pairSpeakerSamples,
 
 const applicationName = 'Conch E2E application A';
 const otherApplicationName = 'Conch E2E application B';
+const run = promisify(execFile);
 
 interface Shared {
   readonly desktop: Page;
@@ -150,6 +153,32 @@ async function startWatching({ desktop, watcher }: Shared): Promise<void> {
     { timeout: 10_000, message: 'the captured pattern moves' }).toBe(true);
 }
 
+// The packaged helper's microphone never became ready after the join in five
+// CI runs (#3193, #3197, #3352), with the FIFO fed from before the join and
+// nothing in pipewire-pulse.log to say why. The helper's capture is the
+// PipeWire stream dmn.capture: keep the helper's view and the graph (its
+// state, its format, its links to conch_mic) so the next failure names the
+// cause. PipeWire's graph holds no token and no room name. Evidence only:
+// it never changes what the test asserts.
+async function saveMicrophoneEvidence(desktop: Page, info: TestInfo): Promise<void> {
+  const view = await desktop.evaluate(async () => {
+    const w = window as Window & { conchDesktop?: { voiceState?: () => Promise<{ readonly helper?: Record<string, unknown> }> } };
+    const now = await w.conchDesktop?.voiceState?.().catch(() => undefined);
+    const h = now?.helper;
+    return h === undefined ? null : { phase: h.phase, capture: h.capture, blocked: h.blocked, talkMode: h.talkMode, muted: h.muted };
+  }).catch((error: unknown) => ({ unread: String(error) }));
+  await writeFile(info.outputPath('microphone-view.json'), JSON.stringify(view, null, 2));
+  for (const [file, command, args] of [
+    ['pipewire-graph.json', 'pw-dump', []],
+    ['pulse-sources.txt', 'pactl', ['list', 'sources']],
+    ['pulse-source-outputs.txt', 'pactl', ['list', 'source-outputs']],
+  ] as const) {
+    const out = await run(command, [...args], { timeout: 5_000, maxBuffer: 16 * 1024 * 1024 })
+      .then(({ stdout }) => stdout, (error: unknown) => `${command} failed: ${String(error)}`);
+    await writeFile(info.outputPath(file), out);
+  }
+}
+
 // Both tests play two applications and send the call's tone back through the
 // sharer's speakers; `narrow` chooses application A first.
 async function twoApplications({ shared, info, narrow }: { shared: Shared; info: TestInfo; narrow: boolean }): Promise<void> {
@@ -167,7 +196,19 @@ async function twoApplications({ shared, info, narrow }: { shared: Shared; info:
     await activateDesktopControl(desktop.getByRole('button', { name: 'Use open microphone', exact: true }));
     await expect(desktop.getByRole('radio', { name: 'Open microphone' })).toBeChecked();
     await desktop.keyboard.press('Escape');
-    await expect(micReady, 'the packaged sharer’s open microphone captures before the share starts').toBeVisible({ timeout: 20_000 });
+    try {
+      await expect(micReady, 'the packaged sharer’s open microphone captures before the share starts').toBeVisible({ timeout: 20_000 });
+    } catch (error) {
+      // Evidence must never hide or delay the real failure: it gets 15 s,
+      // and any error of its own is dropped.
+      let bounded: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        saveMicrophoneEvidence(desktop, info),
+        new Promise<void>((resolve) => { bounded = setTimeout(resolve, 15_000); }),
+      ]).catch(() => undefined);
+      clearTimeout(bounded);
+      throw error;
+    }
 
     await joinBrowserVoice(watcher, 'Join voice');
     await startWatching(shared);
