@@ -671,10 +671,13 @@ type roomReport struct {
 }
 
 func (pair *roomPair) report(client int) (roomReport, error) {
-	p := pair.clients[client]
+	return pair.clients[client].report(pair.inRooms(client))
+}
+
+// report asks for one, and waits for the answer of each of these rooms.
+func (p *probe) report(rooms []int) (roomReport, error) {
 	rep := roomReport{audio: map[int]event{}, rtp: map[int]event{}}
 	from := p.mark()
-	rooms := pair.inRooms(client)
 	if err := p.send("report"); err != nil {
 		return rep, err
 	}
@@ -821,20 +824,27 @@ func (r *run) measureRooms() error {
 type roomArm struct {
 	rooms, asked int
 	runs         []roomsRun
+	cut          bool // a signal ended the run before the arm was finished or begun
 }
 
 // measureArms makes every arm. once returns nil when a repetition gave no
 // result, and a result with an error when only its first part could be
 // measured: that is kept. An arm ends with its first error, the next ones are
-// still made, and the error names each that failed.
+// still made, and the error names each that failed. After a signal no arm is
+// made any more, and the one it ended and the ones it prevented are cut.
 func measureArms(reps int, once func(rooms, rep int) (*roomsRun, error), report func(rooms int, runs []roomsRun)) ([]roomArm, error) {
 	var arms []roomArm
 	var failed []error
-	for _, n := range roomArms {
+	for i, n := range roomArms {
 		arm := roomArm{rooms: n, asked: reps}
 		for rep := range reps {
 			one, err := once(n, rep)
 			if errors.Is(err, errInterrupted) {
+				arm.cut = true
+				arms = append(arms, arm)
+				for _, later := range roomArms[i+1:] {
+					arms = append(arms, roomArm{rooms: later, asked: reps, cut: true})
+				}
 				return arms, err
 			}
 			if one != nil {
@@ -856,17 +866,45 @@ func measureArms(reps int, once func(rooms, rep int) (*roomsRun, error), report 
 func (r *run) sayTables(arms []roomArm) {
 	r.say("")
 	r.say("one room after another (medians, but the longest gap of all; milliseconds from b's request, the process's first room / its others; CPU in %% of one core,")
-	r.say("with making and analysing the signal; resident memory in MB; the largest peak of a tone where it was not sent, of the 1000 that count as found)")
+	r.say("with making and analysing the signal; resident memory in MB. Unsent peak: the largest peak of any tone in a track that it was not sent in; from")
+	r.say("1000 on a tone counts as found, and one that is sent has about 5000; - when no track was reported)")
 	r.say("%s", tableHead)
 	for _, a := range arms {
 		r.say("%s", roomsRow(a))
 	}
 	r.say("")
-	r.say("b asks for all rooms at once (milliseconds from the request; the longest gap is after a tone was first heard; the unsent peak is of this part)")
+	r.say("b asks for all rooms at once (milliseconds from the request; the longest gap is after a tone was first heard; unsent peak as above, of this part)")
 	r.say("%s", atOnceHead)
 	for _, a := range arms {
 		r.say("%s", atOnceRow(a))
 	}
+	if note := cutNote(arms); note != "" {
+		r.say("%s", note)
+	}
+}
+
+// cutNote says which arms a signal cut off, so that a row with less in it is
+// not taken for a result. "" when it cut none.
+func cutNote(arms []roomArm) string {
+	var cut []string
+	for _, a := range arms {
+		if a.cut {
+			cut = append(cut, fmt.Sprintf("%d rooms after %d of %d repetitions", a.rooms, len(a.runs), a.asked))
+		}
+	}
+	if len(cut) == 0 {
+		return ""
+	}
+	return "INTERRUPTED: these arms were cut off by a signal, and their rows are not complete: " + strings.Join(cut, ", ")
+}
+
+// peakCell is the largest peak of a tone where it was not sent, or a dash when
+// no track was reported: then none was looked for, and 0 would say otherwise.
+func (u unsentTones) peakCell() string {
+	if u.tracks == 0 {
+		return "-"
+	}
+	return short(u.peak)
 }
 
 // roomsOnce is one repetition of an arm: see measureArms for what it returns.
@@ -1291,7 +1329,7 @@ func roomsRow(arm roomArm) string {
 		least = [2]int{min(least[0], one.joined[0]), min(least[1], one.joined[1])}
 		joined = fmt.Sprintf("%d of %d, %d of %d", least[0], arm.rooms, least[1], arm.rooms)
 		unsent = unsent.and(one.unsent)
-		peak = short(unsent.peak)
+		peak = unsent.peakCell()
 		for c := range heard {
 			heard[c] = append(heard[c], one.heard[c])
 		}
@@ -1328,7 +1366,7 @@ func atOnceRow(arm roomArm) string {
 		}
 	}
 	if tried > 0 {
-		joined, peak = fmt.Sprintf("%d of %d", least, arm.rooms), short(unsent.peak)
+		joined, peak = fmt.Sprintf("%d of %d", least, arm.rooms), unsent.peakCell()
 		slow, nothing = fmt.Sprintf("%d of %d", slowConnects(arm.runs), tried), fmt.Sprintf("%d of %d", silent, tried)
 	}
 	if unknown > 0 {
