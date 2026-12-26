@@ -100,7 +100,7 @@ describe('parseInviteLink', () => {
 });
 
 // A real profiles service over in-memory parts: what the router sees in use.
-async function setup(options: { voice?: boolean; probe?: 'ok' | 'unreachable' } = {}) {
+async function setup(options: { voice?: boolean; probe?: 'ok' | 'unreachable'; call?: { what: string | null; sharing?: true } } = {}) {
   const files = memoryFiles();
   const store = new ProfileStore(files);
   const factory = fakeFactory();
@@ -111,6 +111,7 @@ async function setup(options: { voice?: boolean; probe?: 'ok' | 'unreachable' } 
     hooks: new TeardownHooks(),
     createActivation: factory.create,
     probe: () => Promise.resolve(options.probe ?? 'ok'),
+    callInForce: () => (options.call?.what == null ? null : { name: options.call.what, ...(options.call.sharing === true ? { sharing: true as const } : {}) }),
     platform: 'linux',
     now: () => 0,
     log: (line) => log.push(line),
@@ -756,5 +757,107 @@ describe('deliverInvite', () => {
     deliverInvite({ contents: () => null, gate: () => gate(true) });
     deliverInvite({ contents: () => ({ send }), gate: () => gate(false) });
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+// A live call is never ended silently (issue #2726): the same refusal as
+// profileSwitch's, for the invite path, with the handle kept.
+describe('an invite while a call is live', () => {
+  it('refuses a switch to another saved server, switches nothing and keeps the handle; leaveCall then goes ahead', async () => {
+    const call = { what: '#lounge' as string | null };
+    const s = await setup({ call });
+    const work = await s.add(ORIGIN_A);
+    const other = await s.add(ORIGIN_B);
+    await s.profiles.switchTo(other, { leaveCall: true });
+    const answer = checked(s, link(ORIGIN_A));
+    s.clock.now += SWAP_GUARD_MS + 1;
+    const refused = await s.invites.accept(answer.handle, { profile: work });
+    expect(refused.ok).toBe(false);
+    expect(refused).toMatchObject({ ok: false, refusal: 'in-call' });
+    expect((refused as { where?: string }).where).toMatch(/^#lounge on /u);
+    expect(s.profiles.view().active).toBe(other);
+    expect(await s.invites.accept(answer.handle, { profile: work }, { leaveCall: true })).toMatchObject({ ok: true, switched: true });
+    expect(s.profiles.view().active).toBe(work);
+  });
+
+  it('refuses adding a server too, and adds nothing', async () => {
+    const s = await setup({ call: { what: 'a private call' } });
+    await s.add(ORIGIN_A);
+    const before = s.profiles.view().profiles.length;
+    const answer = checked(s, link(ORIGIN_B));
+    s.clock.now += SWAP_GUARD_MS + 1;
+    expect(await s.invites.accept(answer.handle, { add: true })).toMatchObject({ ok: false, refusal: 'in-call' });
+    expect(s.profiles.view().profiles).toHaveLength(before);
+  });
+
+  it('asks nothing when no call is live', async () => {
+    const s = await setup({ call: { what: null } });
+    const work = await s.add(ORIGIN_A);
+    await s.add(ORIGIN_B);
+    const answer = checked(s, link(ORIGIN_A));
+    s.clock.now += SWAP_GUARD_MS + 1;
+    expect(await s.invites.accept(answer.handle, { profile: work })).toMatchObject({ ok: true });
+  });
+});
+
+describe('an invite during an operator sign-in and a live call', () => {
+  it('gives one in-call refusal that carries endsOperatorSignIn, and both confirmations then go ahead', async () => {
+    const s = await setup();
+    const work = await s.add(ORIGIN_A);
+    const other = await s.add(ORIGIN_B);
+    await s.profiles.switchTo(other);
+    const switched: unknown[][] = [];
+    const invites = new Invites({
+      profiles: {
+        findByOrigin: (o) => s.profiles.findByOrigin(o),
+        view: () => s.profiles.view(),
+        add: (a) => s.profiles.add(a),
+        switchTo: (id, options) => { switched.push([id, options]); return Promise.resolve(true); },
+        windowOnlyOperator: () => true,
+        callNow: () => ({ where: '#lounge on Camp' }),
+      },
+      voiceRunning: () => false,
+      now: () => s.clock.now,
+      log: () => undefined,
+    });
+    const answer = invites.check(link(ORIGIN_A));
+    if (!answer.ok) throw new Error('refused');
+    s.clock.now += SWAP_GUARD_MS + 1;
+    expect(await invites.accept(answer.handle, { profile: work })).toEqual({ ok: false, refusal: 'in-call', where: '#lounge on Camp', endsOperatorSignIn: true });
+    expect(switched).toEqual([]);
+    expect(await invites.accept(answer.handle, { profile: work }, { leaveCall: true, endOperatorSignIn: true })).toMatchObject({ ok: true, switched: true });
+    expect(switched).toEqual([[work, { leaveCall: true, endOperatorSignIn: true }]]);
+  });
+
+  it('a share alone is flagged sharing', async () => {
+    const s = await setup({ call: { what: '#lounge', sharing: true } });
+    const first = await s.add(ORIGIN_A);
+    const second = await s.add(ORIGIN_B);
+    await s.profiles.switchTo(first, { leaveCall: true });
+    expect(await s.profiles.switchTo(second)).toMatchObject({ refusal: 'in-call', sharing: true });
+  });
+});
+
+describe('profiles.switchTo while a call is live (issue #2726)', () => {
+  it.each(['#lounge', 'a private call'])('refuses with in-call for %s, switches nothing, and goes ahead with leaveCall', async (what) => {
+    const call = { what: what as string | null };
+    const s = await setup({ call });
+    const first = await s.add(ORIGIN_A);
+    const second = await s.add(ORIGIN_B);
+    await s.profiles.switchTo(first, { leaveCall: true });
+    const answer = await s.profiles.switchTo(second);
+    expect(answer).toMatchObject({ refusal: 'in-call' });
+    expect((answer as { where?: string }).where).toContain(what);
+    expect(s.profiles.view().active).toBe(first);
+    expect(await s.profiles.switchTo(second, { leaveCall: true })).toBe(true);
+    expect(s.profiles.view().active).toBe(second);
+  });
+
+  it('switches with no refusal when no call is live', async () => {
+    const s = await setup({ call: { what: null } });
+    const first = await s.add(ORIGIN_A);
+    const second = await s.add(ORIGIN_B);
+    await s.profiles.switchTo(first);
+    expect(await s.profiles.switchTo(second)).toBe(true);
   });
 });

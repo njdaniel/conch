@@ -52,7 +52,7 @@ function install(options: { switchTo?: (id: string | null) => Promise<boolean | 
   return { profileSwitch, settingsSet };
 }
 
-function draw(v: ProfilesView = three, handlers: { onAdd?: () => void; onManage?: () => void; onRefused?: (id: string) => void } = {}) {
+function draw(v: ProfilesView = three, handlers: { onAdd?: () => void; onManage?: () => void; onRefused?: (id: string, refusal: ProfileSwitchRefusal) => void } = {}) {
   return render(
     <ServerRail view={v} manageOpen={false} onAdd={handlers.onAdd ?? (() => undefined)} onManage={handlers.onManage ?? (() => undefined)} onRefused={handlers.onRefused ?? (() => undefined)} />,
   );
@@ -265,7 +265,20 @@ describe('switching', () => {
       fireEvent.click(entry('work — grace'));
       await Promise.resolve();
     });
-    expect(onRefused).toHaveBeenCalledWith(ID_B);
+    expect(onRefused).toHaveBeenCalledWith(ID_B, 'operator-window-only');
+  });
+
+  it('a refusal for a live call goes to the confirmation, with where the call is (issue #2726)', async () => {
+    const refusal: ProfileSwitchRefusal = { refusal: 'in-call', where: '#lounge on home' };
+    install({ switchTo: () => Promise.resolve(refusal) });
+    const onRefused = vi.fn();
+    draw(three, { onRefused });
+    await settle();
+    await act(async () => {
+      fireEvent.click(entry('work — grace'));
+      await Promise.resolve();
+    });
+    expect(onRefused).toHaveBeenCalledWith(ID_B, refusal);
   });
 });
 

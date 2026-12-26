@@ -861,6 +861,13 @@ describe('gating by permission', () => {
     expect(canDo(owner, 'use_camera')).toBe(true);
   });
 
+  it('words the temporary-rooms permission (#3230)', () => {
+    expect(permissionName('create_temporary_rooms')).toBe('start temporary voice rooms');
+    expect(memberLine({ ...member, permissions: ['use_voice', 'create_temporary_rooms'] })).toBe('You can start temporary voice rooms. Voice is on.');
+    expect(canDo({ ...member, permissions: ['use_voice'] }, 'create_temporary_rooms')).toBe(false);
+    expect(canDo(owner, 'create_temporary_rooms')).toBe(true);
+  });
+
   it('words each refusal by its code', () => {
     const cases: [Parameters<typeof refusalLine>[0], string][] = [
       [{ failure: 'network' }, 'Cannot reach the server. X'],

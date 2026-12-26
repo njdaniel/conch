@@ -222,6 +222,8 @@ export interface InvitesDeps {
     view(): { readonly active: string | null };
     add(address: string): Promise<{ readonly ok: true; readonly id: string } | { readonly ok: false; readonly refusal: string }>;
     switchTo(id: string | null, options?: Partial<ProfileSwitchOptions>): Promise<boolean | ProfileSwitchRefusal>;
+    // Where the live call is, for the person (issue #2726), or null.
+    callNow?(): { readonly where: string; readonly sharing?: true } | null;
     // Whether the sign-in in force is an operator's for this window only,
     // which a switch ends (issue #2724).
     windowOnlyOperator(): boolean;
@@ -253,7 +255,7 @@ interface Staged {
   readonly expiresAt: number;
 }
 
-type AcceptRefusal = Extract<InviteAccept, { ok: false }>['refusal'];
+type AcceptRefusal = Exclude<Extract<InviteAccept, { ok: false }>['refusal'], 'in-call'>;
 const ADD_REFUSALS: readonly AcceptRefusal[] = ['full', 'unreachable', 'certificate', 'not-conch'];
 
 interface Arrival {
@@ -383,6 +385,15 @@ export class Invites {
     // A handle that just arrived is refused and kept: the person may have
     // meant the choice it replaced, and chooses again after reading it.
     if (pending !== undefined && pending.shownAt !== null && this.#deps.now() - pending.shownAt < SWAP_GUARD_MS) return { ok: false, refusal: 'just-arrived' };
+    if (pending !== undefined && pending.expiresAt > this.#deps.now() && options.leaveCall !== true) {
+      // A live call is never ended silently (issue #2726): the same refusal as
+      // profileSwitch's, the handle kept, for any choice that switches.
+      const now = this.#deps.profiles.callNow?.() ?? null;
+      const chosen = 'profile' in target ? this.#deps.profiles.findByOrigin(pending.origin).find((p) => p.id === target.profile) : undefined;
+      if (now !== null && (!('profile' in target) || (chosen !== undefined && !chosen.active))) {
+        return { ok: false, refusal: 'in-call', ...now, ...(this.#deps.profiles.windowOnlyOperator() ? { endsOperatorSignIn: true as const } : {}) };
+      }
+    }
     if (pending !== undefined && pending.expiresAt > this.#deps.now() && options.endOperatorSignIn !== true && this.#deps.profiles.windowOnlyOperator()) {
       // Adding always switches; a saved profile switches unless it is the
       // one in force (an unknown one is refused below, as before).
@@ -399,10 +410,10 @@ export class Invites {
       if (chosen === undefined) return { ok: false, refusal: 'unknown-profile' };
       profileId = chosen.id;
       switched = !chosen.active;
-      if (switched && !pending.voice && this.#deps.voiceRunning()) return { ok: false, refusal: 'voice-started' };
+      if (switched && !pending.voice && options.leaveCall !== true && this.#deps.voiceRunning()) return { ok: false, refusal: 'voice-started' };
     } else {
       // Adding always switches.
-      if (!pending.voice && this.#deps.voiceRunning()) return { ok: false, refusal: 'voice-started' };
+      if (!pending.voice && options.leaveCall !== true && this.#deps.voiceRunning()) return { ok: false, refusal: 'voice-started' };
       const added = await this.#deps.profiles.add(pending.origin);
       if (!added.ok) {
         const known = ADD_REFUSALS.find((r) => r === added.refusal);

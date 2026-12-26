@@ -4,7 +4,7 @@ Part of [multi-community-instances.md](../multi-community-instances.md). Added
 2026-12-23 by issue #3277 (epic #3017, phase P2), after the ADR-024 amendment of
 2026-12-23 (PR #3262). **Facts as of:** `main` at `824d1231`.
 
-**Status: design, being built.** Part B (admission) is built by #3285; §10.3.7 records how. Part C's primitive and the hash pools are built by #3284; §10.4.5 records how. Every package, type and flag marked
+**Status: design, being built.** Part B (admission) is built by #3285; §10.3.7 records how. Part C's primitive and the hash pools are built by #3284; §10.4.5 records how. #3301 folds admission onto that primitive. Every package, type and flag marked
 *(proposed)* is a contract for the P2 issues that build it: #3279 (`Server.Run`,
 `Config.Host`), #3281 (the cell host), #3283 (approvals per cell), #3284 (the
 fair-share primitive and the hash pools), #3285 (admission), #3286 (the other
@@ -73,6 +73,11 @@ type CellSpec struct {
 	Slug   string        // the /c/<slug>/ segment; compared byte for byte
 	Dir    string        // the cell's data directory (conch.db, files/)
 	Config server.Config // per-cell settings; the host sets Config.Host
+	// LegacyRooms (#3288) marks the default community's cell, the one fed
+	// legacy-shaped rooms ("conch-" and the random part). It only selects
+	// which room shapes the cell is fed and cannot bring a cell up: the cell
+	// still passes the whole open.
+	LegacyRooms bool
 }
 
 type Options struct {
@@ -483,8 +488,12 @@ the text above, or settles what it left open:
 | A host with one cell | builds no admission at all | the pass-through of §10.1, pinned by `TestAdmissionOneCellIdentical` |
 | Arrival | the request joins its cell's FIFO and the grant of §10.4.2 runs at once | the arrival rule and the release rule are then one rule; a tier-2 borrower may borrow while another cell waits at its own cap, as tier 2 says |
 | Refusal headers | the 503 also carries the deny-all `Permissions-Policy`, as the host's 404 does | |
-| Activity | A counts slots held, waiters and releases within W; fan-out tokens count toward busy time only | |
+| Activity | A counts slots held, waiters, and releases and refusals within W (refusals since #3301); fan-out tokens count toward busy time only | |
 | Close handshake | `closeWS` gives the socket's fan-out token back before `conn.Close` | the close waits on the peer (up to about 25 s for a dead one); holding the token there would stall the cell's whole fan-out (security review of #3285) |
+| The rule's copy | since #3301, one `fairshare.Pool` keyed by `fairshare.Community(<cell id>)`: admission adds a `fairshare.Policy` (the busy-time rank; `MayBorrow`, decision Q16; `Changed`, which follows each cell's held slots for its busy time) and asks unbounded routes with `fairshare.Request{NoBorrow: true}` (Q15b) | one copy of §10.4 for every budget, so admission and the hash pools cannot drift; `TestFairShareWorkedExamplesBothCallers` runs §10.4.3 and §10.4.4 against both. `Park` and the refusal are unchanged |
+| Round robin | the pool's: the cell granted least recently, then the oldest head waiter (§10.4.5), in place of #3285's index ring | the same turns while cells keep waiting; one order for every pool |
+| Activity | a refused request counts as activity for W, as in every pool (#3286 review) | a cell refused at its queue bound stays in A, so a flooder that keeps the host full is held to its share and the refused cell gets the next freed slot |
+| Lock order | the pool's lock, then admission's (busy time, release functions); admission never holds its own while calling the pool | the policy runs under the pool's lock and reads busy time |
 
 **Known gap, for #3290 and P3.** At A = 1 the share is s = B, so one cell alone can fill
 all B slots with unbounded work (uploads, long reads), which §10.4.2 allows: only
@@ -607,7 +616,7 @@ Where the build departs from §10.4 and §10.5, or settles what they left open:
 | Round robin | "the key granted least recently", then the oldest head waiter | the same order as an index ring when keys are fixed, and it needs no index upkeep when keys come and go |
 | Keys | made on first use, forgotten once inactive (no slot, no waiter, no release within W) | a pool's memory follows its active keys; P3's keys need not be known in advance |
 | `Options` | `Clock` (`Now` and `AfterFunc`) in place of `Now`; no `Quota` | the fake clock must fire the longest wait; quotas are P4's, and an `Options` field is added without changing any caller |
-| Admission | keeps its own copy of the rule in `internal/cellhost/admission.go` | it weaves the busy-time rank (§10.3.4) and the route-class borrowing limit (Q15b) into the same lock as its scheduler, and was built and reviewed first (#3285). Folding it onto `fairshare.Pool` needs a per-waiter borrow flag and a change hook; a follow-up, not P2's exit (#3301) |
+| Admission | draws on `fairshare.Pool` since #3301 (§10.3.7): the per-waiter borrow flag is `Request.NoBorrow`, and the busy-time rank, Q16's limit and the change hook are a `Policy` (`Rank` and `MayBorrow`, each given a `View` of A and of which keys are active, and `Changed`). `Options.Rank` stays for a pool with no policy. `fairshare.Params` gives the figures to both | #3285 kept its own copy while it was in review; two copies of one rule could drift |
 | Cross-cell visibility | accepted | one community's members can infer another's sign-in load from added latency or a 429: any shared budget shows its pressure. The refusal itself is the same bytes whichever cell caused it, and never depends on whether an account exists (security review of #3284) |
 | B-3 comparison | `cellhost.Options.FairShareDisabled` charges every cell to one key: one host pool with no share, as the spike ran | for #3290's with and without runs (`cellhostd`, #3282); the host totals, so the memory bound, hold either way |
 
@@ -821,6 +830,10 @@ dispatcher's request; also reflected in 02 §2.8):
   `recoveryNtfy` (the community's own ntfy settings).
 - **Q13, `voice`:** per cell in P2. #3288, which waits on the voice freeze (Q4),
   replaces the per-cell LiveKit polling with one shared poller that feeds each cell.
+  The host itself deletes no room (security review of #3288, 2026-12-25): a room
+  whose prefix is no cell's may be a single-mode server's or another host's on the
+  same LiveKit, so a removed community's rooms are deleted by its removal flow
+  (P3/P6), which knows its exact prefix.
 - **Q14, `connLogs`:** an instance budget in form (one host map keyed by community and
   credential, today's bounds) with no new host write budget. Socket opens already hold
   an admission slot during the handshake.
