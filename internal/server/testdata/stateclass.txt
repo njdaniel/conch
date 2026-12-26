@@ -174,7 +174,7 @@ server.Server.pingTimeout per_cell state of this Server (one cell)
 server.Server.pushSender instance_budget owns the push wake limiter (push/limiter.go), built per Server, so keyed (community, registration); under a host each wake also takes the host's fair-share wake rate (HostServices.budgets.pushWakes, 600/min across cells) under Config.ShareKey (S-F5, #3286)
 server.Server.reactionBeforeRead per_cell test hook on the Server; set per instance in tests, nil in production
 server.Server.reactionLimits per_cell state of this Server (one cell)
-server.Server.recoveryLimits instance_budget keyed by address and name with a per-server cap guarding dummy Argon2 work; N cells would multiply the limit (S-F9)
+server.Server.recoveryLimits instance_budget keyed by address and name, each the Server's own, so (community, address) and (community, name) under a host; the per-server cap guarding dummy Argon2 work is, under a host, the host's one fair-share rate (HostServices.budgets.recovery, 20/min across cells) under Config.ShareKey, so N cells never multiply it (S-F9, #3312)
 server.Server.recoveryNtfy shared stateless client with an instance topic; the prompt carries no community yet
 server.Server.renameFile per_cell injectable seam on the Server; per cell
 server.Server.renderAvatar per_cell injectable seam on the Server; per cell
@@ -184,7 +184,7 @@ server.Server.reportLimits per_cell state of this Server (one cell)
 server.Server.routeByPattern per_cell state of this Server (one cell)
 server.Server.routes per_cell state of this Server (one cell)
 server.Server.sessionSweepInterval per_cell state of this Server (one cell)
-server.Server.setupLimits instance_budget per address; mirrors the redeem limiter (operator_auth.go:458-474)
+server.Server.setupLimits instance_budget per address, the Server's own, so (community, address) under a host; mirrors the redeem limiter; under a host every try also spends the host's one setup total (HostServices.budgets.setup, 20/min across cells) under Config.ShareKey (#3312)
 server.Server.sockets instance_budget open-socket cap of 32 per credential; built per Server, so per (community, cell credential) under a host (I-45 P2 row, #3286); P3 rekeys it to the instance credential
 server.Server.store per_cell this cell community store
 server.Server.tickets per_cell state of this Server (one cell)
@@ -193,6 +193,7 @@ server.Server.uploadSweepInterval per_cell state of this Server (one cell)
 server.Server.voice per_cell the poller must see only its own community prefixed rooms
 server.Server.voicePreferenceLimits per_cell state of this Server (one cell)
 server.Server.whySelfAudits per_cell state of this Server (one cell)
+server.setupPerServer immutable the host setup total's figures (#3312), a literal; never written
 server.setupScopeRoutes immutable constant lookup table or value built at init; never written
 server.setupTOTPOnlyRoutes immutable constant lookup table or value built at init; never written
 server.slackEntities immutable constant lookup table or value built at init; never written
