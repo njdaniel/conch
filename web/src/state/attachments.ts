@@ -99,8 +99,14 @@ export function audienceScope(audience: Audience | undefined): string {
   return normalized.kind === 'net' ? `net:${String(normalized.net_id)}` : `principals:${normalized.principal_ids.join(',')}`;
 }
 
+// One empty list for every draft with no files, so that the composer's effect
+// on its files does not run, and set state, at every render. That was one of
+// two things that fed the update loop of issue #3105 (the alerts were the
+// other); its cause was a synchronous render for each message, see useFrames.
+export const noDraftAttachments: readonly DraftAttachment[] = [];
+
 export function attachmentsFor(state: AttachmentDrafts, channel: string, audience?: Audience): readonly DraftAttachment[] {
-  return state.channels[channel]?.[audienceScope(audience)] ?? [];
+  return state.channels[channel]?.[audienceScope(audience)] ?? noDraftAttachments;
 }
 
 export function remainingAttachmentSlots(state: AttachmentDrafts, channel: string, audience?: Audience): number {
