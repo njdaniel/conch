@@ -1,11 +1,14 @@
 // Command sdkprobe measures what LiveKit's Rust SDK does in the situations the
 // voice client's design relies on (issue #178; docs/design/conch-voice.md §13,
-// rows 1 to 4, 10 and 12), against a real LiveKit server.
+// rows 1 to 4, 10 and 12), against a real LiveKit server; and, asked for by
+// name, whether one process can be and publish in several rooms (issue #3392).
 //
 // It starts the pinned livekit/livekit-server image in Docker (the image and
-// settings e2e/voice uses: localhost only, automatic room creation off), with
+// settings e2e/voice uses: localhost only, automatic room creation off; and no
+// public STUN servers for the clients), with
 // an API secret made up for this run; builds the Rust probe
-// (voice/conch-voice/examples/sdk_probe.rs); creates rooms and mints 15-second
+// (voice/conch-voice/examples/sdk_probe.rs, and room_probe.rs beside it for
+// the measurement called rooms); creates rooms and mints 15-second
 // join tokens with internal/server/livekit, as conchd does; runs probe
 // processes, doing to the server what each measurement needs (deleting a room,
 // removing a participant, freezing and stopping the container); and prints
@@ -13,15 +16,19 @@
 //
 //	go run ./e2e/sdkprobe                  everything (about 30 minutes)
 //	go run ./e2e/sdkprobe -only mute,logs  some of it: mute, sent, reasons, resume, cost, logs
+//	go run ./e2e/sdkprobe -only rooms      two clients in 1, 3, 5 and 7 rooms at once (about 3 minutes
+//	                                       a repetition); not part of "everything"
 //	go run ./e2e/sdkprobe -reps 2          fewer repetitions (default 5)
 //	go run ./e2e/sdkprobe -raw DIR         also keep every probe's lines in DIR
 //
 // It is a measurement, not a check: it is not part of `make check` or CI, and
 // it exits 0 when it ran, whatever it measured. It exits 1 when it could not
-// run, when a container of its own is left behind, or when a token, the API
-// secret or a room name turned up in anything a probe wrote.
+// run, when a measurement that -only names could not be made, when a container
+// of its own is left behind, or when a token, the API secret or a room name
+// turned up in anything a probe wrote.
 //
-// Tokens reach a probe in its environment, never on a command line. Nothing
+// Tokens reach a probe in its environment or on its standard input, never on a
+// command line, and rooms are called by an index in what is printed. Nothing
 // here prints a token, the secret or a room name: every line passes through
 // redact, and every line a probe writes is searched for them first. A SIGINT
 // or SIGTERM stops the run and removes the container.
@@ -39,6 +46,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -63,6 +71,7 @@ type run struct {
 	repo     string
 	tmp      string // every file this run writes lives under it; removed at the end
 	probeBin string
+	roomBin  string // the probe that holds several rooms; built only when it is needed
 	rawDir   string // when set, each probe's lines are also written here
 	reps     int
 	clkTck   float64 // clock ticks per second, for /proc/self/stat
@@ -79,6 +88,7 @@ type run struct {
 	stray      map[string]int // lines on a probe's standard output that the probe did not write
 	maxDriftMS float64        // largest disagreement between a probe's monotonic and wall clocks
 	serial     int
+	failed     []string // the measurements that could not be made
 }
 
 func main() {
@@ -86,7 +96,7 @@ func main() {
 }
 
 func realMain() int {
-	only := flag.String("only", "", "comma-separated measurements to run: mute, sent, reasons, resume, cost, logs (default: all)")
+	only := flag.String("only", "", "comma-separated measurements to run: mute, sent, reasons, resume, cost, logs (default: all of these), or rooms")
 	reps := flag.Int("reps", 5, "repetitions of each measurement")
 	raw := flag.String("raw", "", "directory to also write each probe's lines to (they hold no token, secret or room name)")
 	flag.Parse()
@@ -124,7 +134,7 @@ func realMain() int {
 	}()
 
 	start := time.Now()
-	err = r.guarded(want)
+	err = errors.Join(r.guarded(want), notMade(*only, r.failed))
 	r.teardown()
 	left := r.leftover()
 
@@ -162,7 +172,11 @@ func realMain() int {
 	return 0
 }
 
+// measurements are the default selection.
 var measurements = []string{"mute", "sent", "reasons", "resume", "cost", "logs"}
+
+// byNameOnly are the measurements that run only when -only names them.
+var byNameOnly = []string{"rooms"}
 
 func selection(only string) (map[string]bool, error) {
 	want := map[string]bool{}
@@ -172,18 +186,24 @@ func selection(only string) (map[string]bool, error) {
 		}
 		return want, nil
 	}
+	all := slices.Concat(measurements, byNameOnly)
 	for _, name := range strings.Split(only, ",") {
 		name = strings.TrimSpace(name)
-		known := false
-		for _, m := range measurements {
-			known = known || m == name
-		}
-		if !known {
-			return nil, fmt.Errorf("unknown measurement %q; the measurements are %s", name, strings.Join(measurements, ", "))
+		if !slices.Contains(all, name) {
+			return nil, fmt.Errorf("unknown measurement %q; the measurements are %s", name, strings.Join(all, ", "))
 		}
 		want[name] = true
 	}
 	return want, nil
+}
+
+// notMade is an error when a measurement that was asked for by name could not
+// be made. In the default selection such a one is only reported.
+func notMade(only string, failed []string) error {
+	if only == "" || len(failed) == 0 {
+		return nil
+	}
+	return fmt.Errorf("asked for and could not be measured: %s", strings.Join(failed, ", "))
 }
 
 func newRun(reps int, rawDir string) (*run, error) {
@@ -228,8 +248,15 @@ func (r *run) all(want map[string]bool) error {
 		return errors.New("docker is not installed: this program needs it to run LiveKit")
 	}
 	r.say("== setup ==")
-	if err := r.buildProbe(); err != nil {
-		return err
+	if slices.ContainsFunc(measurements, func(m string) bool { return want[m] }) {
+		if err := r.buildProbe(); err != nil {
+			return err
+		}
+	}
+	if want["rooms"] {
+		if err := r.buildRoomProbe(); err != nil {
+			return err
+		}
 	}
 	srv, err := r.startLiveKit()
 	if err != nil {
@@ -255,6 +282,7 @@ func (r *run) all(want map[string]bool) error {
 		{"resume", r.measureResume},
 		{"cost", r.measureCost},
 		{"logs", r.measureLogs},
+		{"rooms", r.measureRooms},
 	}
 	for _, step := range steps {
 		if !want[step.name] {
@@ -269,6 +297,7 @@ func (r *run) all(want map[string]bool) error {
 		if err != nil {
 			// One measurement that could not be made does not stop the others.
 			r.say("COULD NOT MEASURE %s: %s", step.name, err)
+			r.failed = append(r.failed, step.name)
 			if herr := r.srv.heal(); herr != nil {
 				return fmt.Errorf("LiveKit did not come back after %s: %w", step.name, herr)
 			}
@@ -279,40 +308,56 @@ func (r *run) all(want map[string]bool) error {
 	return nil
 }
 
-// buildProbe builds the Rust probe with the pinned toolchain and copies it
-// into this run's directory, so that another build cannot replace it under
-// a running measurement. Cargo's metadata names the target directory even
-// when CARGO_TARGET_DIR is unset or a Cargo configuration file sets it.
-func (r *run) buildProbe() error {
-	script := `. scripts/voice-env.sh && cd voice && cargo build --locked --release -p conch-voice --example sdk_probe 1>&2 && cargo metadata --locked --no-deps --format-version 1`
-	cmd := exec.CommandContext(stopCtx, "bash", "-c", script) // #nosec G204 -- a constant script
+func (r *run) buildProbe() (err error) {
+	r.probeBin, err = r.buildExample("sdk_probe")
+	if err == nil {
+		r.say("built the probe (release profile)")
+	}
+	return err
+}
+
+func (r *run) buildRoomProbe() (err error) {
+	r.roomBin, err = r.buildExample("room_probe")
+	if err == nil {
+		r.say("built the probe for several rooms (release profile)")
+	}
+	return err
+}
+
+// buildExample builds one of the Rust probes with the pinned toolchain and
+// copies it into this run's directory, so that another build cannot replace it
+// under a running measurement; it returns the copy's path. Cargo's metadata
+// names the target directory even when CARGO_TARGET_DIR is unset or a Cargo
+// configuration file sets it.
+func (r *run) buildExample(name string) (string, error) {
+	script := `. scripts/voice-env.sh && cd voice && cargo build --locked --release -p conch-voice --example ` + name + ` 1>&2 && cargo metadata --locked --no-deps --format-version 1`
+	cmd := exec.CommandContext(stopCtx, "bash", "-c", script) // #nosec G204 -- a constant script; name is one of this program's own two
 	cmd.Dir = r.repo
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if stopCtx.Err() != nil {
-		return errInterrupted
+		return "", errInterrupted
 	}
 	if err != nil {
-		return fmt.Errorf("building the probe: %w\n%s", err, tail(stderr.String(), 2000))
+		return "", fmt.Errorf("building the probe: %w\n%s", err, tail(stderr.String(), 2000))
 	}
 	var metadata struct {
 		TargetDirectory string `json:"target_directory"`
 	}
 	if err := json.Unmarshal(out, &metadata); err != nil || !filepath.IsAbs(metadata.TargetDirectory) {
-		return errors.New("cargo metadata did not name an absolute target directory")
+		return "", errors.New("cargo metadata did not name an absolute target directory")
 	}
-	built := filepath.Join(metadata.TargetDirectory, "release", "examples", "sdk_probe")
+	built := filepath.Join(metadata.TargetDirectory, "release", "examples", name)
 	data, err := os.ReadFile(built) // #nosec G304 -- the binary cargo just built
 	if err != nil {
-		return fmt.Errorf("the probe was built but is not where cargo puts examples: %w", err)
+		return "", fmt.Errorf("the probe was built but is not where cargo puts examples: %w", err)
 	}
-	r.probeBin = filepath.Join(r.tmp, "sdk_probe")
-	if err := os.WriteFile(r.probeBin, data, 0o700); err != nil { // #nosec G306 G703 -- an executable only this user runs, in this run's own directory
-		return err
+	bin := filepath.Join(r.tmp, name)
+	if err := os.WriteFile(bin, data, 0o700); err != nil { // #nosec G306 G703 -- an executable only this user runs, in this run's own directory
+		return "", err
 	}
-	r.say("built the probe (release profile)")
-	return nil
+	return bin, nil
 }
 
 // teardown stops every probe, removes the container and this run's files.

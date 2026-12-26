@@ -51,6 +51,10 @@ type server struct {
 // key pair in the environment of the docker command, passed on by name, so
 // the secret is on no command line. The container is registered for removal
 // before it is started.
+//
+// One setting is this program's own: stun_servers. Without it LiveKit hands
+// every client the addresses of public STUN servers (Google's and Twilio's),
+// and each probe would send them packets. Nothing listens on the one here.
 func (r *run) startLiveKit() (*server, error) {
 	httpPort, err := freePort()
 	if err != nil {
@@ -80,6 +84,7 @@ rtc:
   port_range_start: %d
   port_range_end: %d
   use_external_ip: false
+  stun_servers: ["127.0.0.1:9"]
 room:
   auto_create: false
   empty_timeout: 5
@@ -273,9 +278,10 @@ func (s *server) heal() error {
 
 // remove removes the container, running, frozen or stopped. It is safe to
 // call twice. When docker run never reported an id, the container is looked
-// up by the name and label this run gave it.
+// up by the name and label this run gave it. Docker needs minutes for this when
+// the disk is busy, and goes on with it even if nobody waits: so this waits.
 func (s *server) remove() {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	id := s.id
 	if id == "" {
