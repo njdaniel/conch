@@ -135,7 +135,7 @@ runs:
         export LIVEKIT_KEYS="$LINUX_VOICE_E2E_LIVEKIT_KEY: $secret"
         docker run -d --label "conch-linux-voice-e2e=$LINUX_VOICE_E2E_RUN" --network host \
           -e LIVEKIT_KEYS -v "$RUNNER_TEMP/linux-voice-e2e-livekit.yaml:/etc/livekit.yaml:ro" \
-          livekit/livekit-server:v1.13.7@sha256:6fd3b7088874c4d119160dd688798dfec852bc014786d392caad15f6f63912a3 \
+          livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c \
           --config /etc/livekit.yaml --node-ip 127.0.0.1
 
     # The packaged renderer accepts LiveKit over WSS. Use a short-lived

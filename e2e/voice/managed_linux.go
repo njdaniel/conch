@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/njdaniel/conch/e2e/internal/lkit"
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
@@ -106,7 +107,7 @@ func runManaged(ctx context.Context, h *harness) (string, error) {
 		return "", err
 	}
 	lv.srv, lv.adm = srv, srv.Admin()
-	h.say("ok   LiveKit %s is up on %s (container %s, auto_create off)", "v1.13.7", srv.APIURL, srv.Name)
+	h.say("ok   LiveKit %s is up on %s (container %s, auto_create off)", lkit.ImageVersion(), srv.APIURL, srv.Name)
 	d, err := h.startConchd("managed", settingsOf(srv))
 	if err != nil {
 		return "", err

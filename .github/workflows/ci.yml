@@ -1233,6 +1233,14 @@ jobs:
           ./scripts/actions-pinned-check-test.sh
           ./scripts/actions-pinned-check.sh
 
+      # The LiveKit image is the same everywhere it is pinned (#3412), as in
+      # `make livekit-pins`. Needs only git and awk, so it runs on docs-only
+      # pull requests too: the manual and the runbook name the image.
+      - name: LiveKit pins agree
+        run: |
+          ./scripts/livekit-pins-check-test.sh
+          ./scripts/livekit-pins-check.sh
+
       - name: release workflow cache check
         run: |
           ./scripts/release-no-cache-check-test.sh

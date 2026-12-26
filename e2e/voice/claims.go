@@ -202,6 +202,9 @@ func checkPublishPermission(perm map[string]any, share, camera bool) error {
 		"agent":                    false,
 		"can_subscribe_metrics":    false,
 		"can_manage_agent_session": false,
+		// Reported since LiveKit 1.14.0 (1.13.7 has no such field): the
+		// classes of sensitive data it may be sent. None.
+		"can_receive_sensitive_data": []any{},
 	}
 	if !reflect.DeepEqual(perm, want) {
 		return fmt.Errorf("permission is %v, want exactly %v", perm, want)
