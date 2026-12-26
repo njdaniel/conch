@@ -10,6 +10,7 @@ import (
 	"go/token"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -308,6 +309,40 @@ func TestPermissionsLimitsWrite(t *testing.T) {
 	// A malformed limit is refused before anything is read.
 	rec = f.do(t, http.MethodPut, "/v1/permissions", f.rootTok, `{"revision":9,"limits":[{"limit":"channels_per_day","value":-1}]}`)
 	assertErrorBody(t, rec, http.StatusBadRequest, "invalid_request")
+}
+
+// The temporary-room limits are valid in the schema but not enforced yet
+// (B3b, #3231): a write naming one is refused, never a 200 that wrote
+// nothing, and a request that also names an enforced limit writes nothing
+// either. A request carries one kind of change, so a cell cannot be mixed in.
+// B3c removes the refusal.
+func TestPermissionsLimitsUnenforcedRefused(t *testing.T) {
+	f := newLimitsFixture(t)
+	doc := decodeBody[schema.PermissionsResponseV1](t, f.do(t, http.MethodGet, "/v1/permissions", f.rootTok, ""))
+	for _, tt := range []struct {
+		name   string
+		limits string
+		query  string
+	}{
+		{"only a temporary-room limit", `[{"limit":"temporary_rooms_at_once","value":5}]`, ""},
+		{"a clear of one", `[{"limit":"temporary_room_max_capacity","clear":true}]`, ""},
+		{"mixed with an enforced limit", `[{"limit":"member_link_allowance","value":1},{"limit":"temporary_room_creations_per_hour","value":3}]`, ""},
+		{"dry run, only one", `[{"limit":"temporary_rooms_owned_per_person","value":2}]`, "?dry_run=1"},
+		{"dry run, mixed", `[{"limit":"channels_per_day","value":1},{"limit":"temporary_rooms_owned_per_person","value":2}]`, "?dry_run=1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"revision":%d,"limits":%s}`, doc.Revision, tt.limits)
+			rec := f.do(t, http.MethodPut, "/v1/permissions"+tt.query, f.rootTok, body)
+			assertErrorBody(t, rec, http.StatusConflict, schema.ErrorCodePermissionsConflict)
+			if !strings.Contains(rec.Body.String(), "does not enforce temporary_room") {
+				t.Errorf("body = %s, want it to name the unenforced limit", rec.Body)
+			}
+			after := decodeBody[schema.PermissionsResponseV1](t, f.do(t, http.MethodGet, "/v1/permissions", f.rootTok, ""))
+			if !reflect.DeepEqual(after, doc) {
+				t.Errorf("the document changed after a refused write:\nbefore %+v\nafter  %+v", doc, after)
+			}
+		})
+	}
 }
 
 // Each limit at 0 is none allowed, through the act it bounds.

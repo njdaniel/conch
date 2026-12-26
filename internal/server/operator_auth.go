@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/njdaniel/conch/internal/fairshare"
 	"github.com/njdaniel/conch/internal/server/names"
 	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
@@ -461,26 +462,52 @@ func (s *Server) handleRedeemSetupToken(w http.ResponseWriter, r *http.Request) 
 // round. A setup token is 256 random bits; the limit bounds the work, not the
 // odds of a guess. Like the invite limits it is in memory only, and the
 // test-only relaxed limits raise it (Config.TestRelaxInviteLimits).
+//
+// Under a cell host (design 10-p2-cells.md §10.4.6, issue #3312) the
+// per-address bucket stays the cell's, so it is keyed (community, address),
+// and every try that passes it also spends one of the host's setup total,
+// setupPerServer, under the cell's Config.ShareKey: N cells never take more
+// tries than that between them, and a flood in one takes only its share.
 type setupLimiter struct {
 	mu     sync.Mutex
 	limit  inviteLimit
 	byAddr bucketSet
+	// host is the host's setup total, or nil in single mode, which has
+	// none; key is the share this cell's tries are charged to.
+	host *fairshare.Rate
+	key  fairshare.ShareKey
 }
+
+// setupPerServer is the host's setup total: every setup try, success or
+// not, across a host's cells, at the server-wide redeem limit's figures,
+// the setup route's policy being the redeem limiter's. Single mode has no
+// such total (the setup redemption's successes spend the redeem limit).
+var setupPerServer = inviteLimit{"setup_redeem_per_server", defaultRedeemGlobal, defaultRedeemGlobalWindow}
 
 func newSetupLimiter(cfg Config) *setupLimiter {
 	l := inviteLimit{"setup_redeem_per_address", defaultRedeemPerAddress, defaultAddressWindow}
 	if cfg.TestRelaxInviteLimits {
 		l.burst = testRelaxedBurst
 	}
-	return &setupLimiter{limit: l}
+	return &setupLimiter{limit: l, host: cfg.Host.setupRate(), key: cfg.ShareKey}
 }
 
-// take spends one of addr's tries.
+// take spends one of addr's tries and, under a cell host, one of the host's
+// setup total. A refusal by the host, the zero key's included, is a refusal
+// (fail closed), and gives addr's try back: the host's flood is not the
+// address's.
 func (l *setupLimiter) take(addr netip.Addr, now time.Time) (inviteLimit, bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	ok, retry := l.byAddr.bucket(l.limit, limitKey(addr), overflowKey(addr), now).take(l.limit, now)
-	return l.limit, ok, retry
+	b := l.byAddr.bucket(l.limit, limitKey(addr), overflowKey(addr), now)
+	if ok, retry := b.take(l.limit, now); !ok || l.host == nil {
+		return l.limit, ok, retry
+	}
+	if ok, retry := l.host.Take(l.key, now); !ok {
+		b.refund(l.limit, now)
+		return setupPerServer, false, retry
+	}
+	return l.limit, true, 0
 }
 
 func writeSetupTokenInvalid(w http.ResponseWriter) {

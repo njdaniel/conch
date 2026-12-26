@@ -337,6 +337,29 @@ export type ChannelPosting = 'everyone' | 'managers';
 
 export const channelPosting = vocab<ChannelPosting>({ everyone: true, managers: true });
 
+// schema.TemporaryRoomAccess: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownTemporaryRoomAccess is the known ones.
+export type KnownTemporaryRoomAccess = 'member_visible' | 'invite_only';
+export type TemporaryRoomAccess = KnownTemporaryRoomAccess | (string & {});
+
+export const temporaryRoomAccess = tolerant<KnownTemporaryRoomAccess>({
+  member_visible: true,
+  invite_only: true,
+});
+
+// schema.TemporaryRoomTemplateV1
+export interface TemporaryRoomTemplateV1 {
+  name_pattern?: string;
+  default_capacity?: number;
+  default_access?: TemporaryRoomAccess;
+}
+
+export const temporaryRoomTemplateV1 = object<TemporaryRoomTemplateV1>({
+  name_pattern: optional(str),
+  default_capacity: optional(int),
+  default_access: optional(temporaryRoomAccess),
+});
+
 // schema.ChannelV0
 export interface ChannelV0 {
   id: number;
@@ -348,6 +371,12 @@ export interface ChannelV0 {
   archived_at?: string;
   topic?: string;
   posting?: ChannelPosting;
+  temporary?: boolean;
+  lobby_id?: number;
+  room_owner_id?: number;
+  capacity?: number;
+  temporary_room_lobby?: boolean;
+  temporary_room_template?: TemporaryRoomTemplateV1;
 }
 
 export const channelV0 = object<ChannelV0>({
@@ -360,6 +389,12 @@ export const channelV0 = object<ChannelV0>({
   archived_at: optional(timestamp),
   topic: optional(str),
   posting: optional(channelPosting),
+  temporary: optional(bool),
+  lobby_id: optional(int),
+  room_owner_id: optional(int),
+  capacity: optional(int),
+  temporary_room_lobby: optional(bool),
+  temporary_room_template: optional(temporaryRoomTemplateV1),
 });
 
 // schema.ListChannelsResponse
@@ -422,6 +457,11 @@ export interface ChannelDocV1 {
   archived_at?: string;
   topic?: string;
   posting?: ChannelPosting;
+  temporary?: boolean;
+  lobby_id?: number;
+  room_owner_id?: number;
+  capacity?: number;
+  temporary_room_lobby?: boolean;
 }
 
 export const channelDocV1 = object<ChannelDocV1>({
@@ -434,6 +474,11 @@ export const channelDocV1 = object<ChannelDocV1>({
   archived_at: optional(timestamp),
   topic: optional(str),
   posting: optional(channelPosting),
+  temporary: optional(bool),
+  lobby_id: optional(int),
+  room_owner_id: optional(int),
+  capacity: optional(int),
+  temporary_room_lobby: optional(bool),
 });
 
 // schema.SetChannelTopicRequestV1
@@ -5921,7 +5966,11 @@ export type KnownPermissionLimit =
   | 'member_link_allowance'
   | 'member_links_per_hour'
   | 'channels_per_day'
-  | 'channels_per_member';
+  | 'channels_per_member'
+  | 'temporary_rooms_owned_per_person'
+  | 'temporary_room_creations_per_hour'
+  | 'temporary_rooms_at_once'
+  | 'temporary_room_max_capacity';
 export type PermissionLimit = KnownPermissionLimit | (string & {});
 
 export const permissionLimit = tolerant<KnownPermissionLimit>({
@@ -5929,6 +5978,10 @@ export const permissionLimit = tolerant<KnownPermissionLimit>({
   member_links_per_hour: true,
   channels_per_day: true,
   channels_per_member: true,
+  temporary_rooms_owned_per_person: true,
+  temporary_room_creations_per_hour: true,
+  temporary_rooms_at_once: true,
+  temporary_room_max_capacity: true,
 });
 
 // schema.PermissionLimitV1
@@ -6449,7 +6502,8 @@ export type Capability =
   | 'files.upload'
   | 'channels.create_owned'
   | 'channels.join_public'
-  | 'directory.read';
+  | 'directory.read'
+  | 'voice.join';
 
 export const capability = vocab<Capability>({
   'messages.read': true,
@@ -6464,6 +6518,7 @@ export const capability = vocab<Capability>({
   'channels.create_owned': true,
   'channels.join_public': true,
   'directory.read': true,
+  'voice.join': true,
 });
 
 // schema.ChannelPermission
@@ -6473,7 +6528,9 @@ export type ChannelPermission =
   | 'post_net'
   | 'whisper'
   | 'whisper_agent'
-  | 'attach';
+  | 'attach'
+  | 'voice_listen'
+  | 'voice_talk';
 
 export const channelPermission = vocab<ChannelPermission>({
   read: true,
@@ -6482,6 +6539,8 @@ export const channelPermission = vocab<ChannelPermission>({
   whisper: true,
   whisper_agent: true,
   attach: true,
+  voice_listen: true,
+  voice_talk: true,
 });
 
 // schema.ChannelGrant
@@ -6500,13 +6559,19 @@ export const channelGrant = object<ChannelGrant>({
 export type KnownSuspendedGrantReason =
   | 'sponsor_lacks_permission'
   | 'sponsor_not_member'
-  | 'sponsor_membership_by_operator_standing';
+  | 'sponsor_membership_by_operator_standing'
+  | 'sponsor_lacks_use_voice'
+  | 'sponsor_lacks_use_camera'
+  | 'sponsor_lacks_share_screen';
 export type SuspendedGrantReason = KnownSuspendedGrantReason | (string & {});
 
 export const suspendedGrantReason = tolerant<KnownSuspendedGrantReason>({
   sponsor_lacks_permission: true,
   sponsor_not_member: true,
   sponsor_membership_by_operator_standing: true,
+  sponsor_lacks_use_voice: true,
+  sponsor_lacks_use_camera: true,
+  sponsor_lacks_share_screen: true,
 });
 
 // schema.SuspendedGrantV1
@@ -6652,6 +6717,11 @@ export interface ChannelListingV1 {
   archived_at?: string;
   topic?: string;
   posting?: ChannelPosting;
+  temporary?: boolean;
+  lobby_id?: number;
+  room_owner_id?: number;
+  capacity?: number;
+  temporary_room_lobby?: boolean;
 }
 
 export const channelListingV1 = object<ChannelListingV1>({
@@ -6667,6 +6737,11 @@ export const channelListingV1 = object<ChannelListingV1>({
   archived_at: optional(timestamp),
   topic: optional(str),
   posting: optional(channelPosting),
+  temporary: optional(bool),
+  lobby_id: optional(int),
+  room_owner_id: optional(int),
+  capacity: optional(int),
+  temporary_room_lobby: optional(bool),
 });
 
 // schema.ChannelDirectoryResponseV1
@@ -6704,6 +6779,8 @@ export interface ChannelSettingsRequestV1 {
   default?: boolean;
   archived?: boolean;
   posting?: ChannelPosting;
+  temporary_room_lobby?: boolean;
+  temporary_room_template?: TemporaryRoomTemplateV1;
 }
 
 export const channelSettingsRequestV1 = object<ChannelSettingsRequestV1>({
@@ -6711,6 +6788,8 @@ export const channelSettingsRequestV1 = object<ChannelSettingsRequestV1>({
   default: optional(bool),
   archived: optional(bool),
   posting: optional(channelPosting),
+  temporary_room_lobby: optional(bool),
+  temporary_room_template: optional(temporaryRoomTemplateV1),
 });
 
 // schema.ChannelSettingsResponseV1
@@ -6724,6 +6803,63 @@ export const channelSettingsResponseV1 = object<ChannelSettingsResponseV1>({
   channel: channelV0,
   open_signup_turned_off: optional(bool),
   warnings: optional(array(permissionsWarning)),
+});
+
+// schema.TemporaryRoomSettingsV1
+export interface TemporaryRoomSettingsV1 {
+  enabled: boolean;
+  grace_seconds: number;
+}
+
+export const temporaryRoomSettingsV1 = object<TemporaryRoomSettingsV1>({
+  enabled: bool,
+  grace_seconds: int,
+});
+
+// schema.PutTemporaryRoomSettingsRequestV1
+export interface PutTemporaryRoomSettingsRequestV1 {
+  enabled?: boolean;
+  grace_seconds?: number;
+}
+
+export const putTemporaryRoomSettingsRequestV1 = object<PutTemporaryRoomSettingsRequestV1>({
+  enabled: optional(bool),
+  grace_seconds: optional(int),
+});
+
+// schema.CreateTemporaryRoomRequestV1
+export interface CreateTemporaryRoomRequestV1 {
+  name?: string;
+  access?: TemporaryRoomAccess;
+  capacity?: number;
+}
+
+export const createTemporaryRoomRequestV1 = object<CreateTemporaryRoomRequestV1>({
+  name: optional(str),
+  access: optional(temporaryRoomAccess),
+  capacity: optional(int),
+});
+
+// schema.PutTemporaryRoomRequestV1
+export interface PutTemporaryRoomRequestV1 {
+  name?: string;
+  capacity?: number;
+  access?: TemporaryRoomAccess;
+}
+
+export const putTemporaryRoomRequestV1 = object<PutTemporaryRoomRequestV1>({
+  name: optional(str),
+  capacity: optional(int),
+  access: optional(temporaryRoomAccess),
+});
+
+// schema.PutTemporaryRoomOwnerRequestV1
+export interface PutTemporaryRoomOwnerRequestV1 {
+  principal_id: number;
+}
+
+export const putTemporaryRoomOwnerRequestV1 = object<PutTemporaryRoomOwnerRequestV1>({
+  principal_id: int,
 });
 
 // schema.InviteKindV2: closed on the server and client-tolerant, so a value this

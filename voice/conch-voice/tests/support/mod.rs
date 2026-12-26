@@ -202,6 +202,9 @@ pub fn quick() -> Timings {
         // The real clock. A test whose microphone is a script gives the transmit task one
         // that counts the script's frames instead ([`script::Played::clock`]).
         transmit_clock: transmit::TxClock::real(),
+        // The design's: a test of the retry shortens it itself.
+        mic_retry_first: conch_voice::session::MIC_RETRY_FIRST,
+        mic_retry_longest: conch_voice::session::MIC_RETRY_LONGEST,
     }
 }
 

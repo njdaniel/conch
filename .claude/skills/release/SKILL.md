@@ -201,7 +201,16 @@ must not ship yet, release the fix from a branch cut from the deployed tag
    the CHANGELOG section and run `scripts/release-prep.sh v0.1.0-alpha.N.M`
    so `voice/Cargo.toml` and `desktop/build/compat.json` say the hotfix
    version.
-4. **Tag `v0.1.0-alpha.N.M`** (for example `v0.1.0-alpha.25.1`) on **the
+4. **Run CI by hand on the release branch before tagging** (#3388). A hotfix
+   commit is not on `main`, so main's push run can't be its evidence. After
+   the PR merges, run `gh workflow run ci.yml --ref release/conchd/<version>`.
+   Then check that the run's `headSha` is the PR's merge commit, and wait
+   until it is green. `release.yml`'s `evidence-gates` job accepts exactly one
+   successful `workflow_dispatch` run of `ci.yml` on that branch, at the
+   tagged commit, with the same eight required jobs as main. It waits up to
+   30 minutes for that run to appear and finish, so start it first.
+   alpha.33.2 never published for want of this step.
+5. **Tag `v0.1.0-alpha.N.M`** (for example `v0.1.0-alpha.25.1`) on **the
    merge commit of that PR** (`gh pr view <n> --json mergeCommit`),
    annotated, pushed by Nick, as in step 3 of the procedure. `release.yml`
    runs `scripts/release-ancestry-guard.sh` in every job that builds or
@@ -216,7 +225,7 @@ must not ship yet, release the fix from a branch cut from the deployed tag
    got there. A chain longer than 50 commits, a commit with no PR, or an API
    error fails the release (fail-closed). A second hotfix of the same
    release goes on the same branch, by PR, and is tagged `.M+1`.
-5. **The desktop app is built from the same tag.** The exact-tag gate still
+6. **The desktop app is built from the same tag.** The exact-tag gate still
    holds: a release build signs in only to the servers its manifest lists,
    by exact match (its own tag plus `desktop/build/compat-extra.json`;
    `scripts/desktop-build.sh`, `desktop/main/compat.ts`), so a

@@ -92,8 +92,8 @@ test('P2716 the desktop capture shows the server and password account with deskt
   await openChannel(page, name);
   await drawDesktopStrip(page, { origin: world.origin, account: name });
   const strip = page.locator('.desktop-bar');
-  await expect(statusLine(page).locator('.status-server')).toHaveText(world.origin);
-  await expect(statusLine(page).locator('.status-who')).toHaveText(name);
+  await expect(statusLine(page).locator('.user-server')).toHaveText(world.origin);
+  await expect(statusLine(page).locator('.user-who')).toHaveText(name);
   await expect(strip.locator('.desktop-bar-host')).toHaveText(host);
   await expect(strip.locator('.desktop-bar-account')).toHaveText(name);
   await expect(strip).toBeInViewport({ ratio: 1 });
@@ -1020,6 +1020,62 @@ test('P536 at every size the lobby fits, its composer and voice strip are uncove
   }
 });
 
+// Issue #3368: at desktop widths your own avatar, name, server and Settings are
+// a panel at the foot of the channel sidebar, not in the top bar, which keeps
+// Notifications, Invite someone and Members. The sidebar scrolls above the
+// panel, which stays on screen and uncovered. A phone keeps them in its top bar.
+test('P3368 at desktop widths the user panel is at the foot of the sidebar, not the top bar', async ({ meet, secrets, world }) => {
+  const tag = `p3368-${String(Date.now())}`;
+  const channel = `${tag}-general`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const me = await member(world, channel, `${tag}-someone`);
+  secrets.push(me.token);
+  for (let i = 0; i < 30; i++) await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: `${tag}-filler-${String(i)}` });
+  for (const [size, options] of sizes) {
+    const width = options.viewport?.width ?? 1000;
+    const { page } = await meet(options);
+    await signIn(page, world, me.token, me.name);
+    const topbar = page.locator('header.topbar');
+    const sidebar = page.getByRole('region', { name: 'Channel sidebar' });
+    const settings = page.getByRole('button', { name: /^Settings/ });
+    if (width < 700) {
+      await expect(topbar.getByRole('button', { name: /^Settings/ }), `${size}: a phone keeps Settings in its top bar`).toBeVisible();
+      await expect(page.locator('.user-panel')).toHaveCount(0);
+      continue;
+    }
+    const panel = sidebar.locator('.user-panel');
+    await expect(panel, `${size}: the user panel is in the sidebar`).toBeVisible();
+    await expect(panel).toContainText(me.name);
+    await expect(panel).toContainText(new URL(world.origin).host);
+    await expect(statusLine(page), `${size}: the connection is read out`).toContainText('Connected');
+    await expect(panel.getByRole('button', { name: 'Settings' })).toBeVisible();
+    await expect(topbar.getByRole('button', { name: /^Settings/ }), `${size}: Settings is not in the top bar`).toHaveCount(0);
+    await expect(topbar.getByRole('status', { name: 'Status' })).toHaveCount(0);
+    await expect(topbar.getByRole('button', { name: 'Members', exact: true })).toBeVisible();
+    // At the foot of the sidebar, whole, and not scrolled away with the list.
+    const sb = await sidebar.boundingBox();
+    const pb = await panel.boundingBox();
+    expect(sb, 'the sidebar').not.toBeNull();
+    expect(pb, 'the user panel').not.toBeNull();
+    if (sb !== null && pb !== null) {
+      expect(Math.abs(pb.y + pb.height - (sb.y + sb.height)), `${size}: the panel sits on the sidebar's bottom edge`).toBeLessThanOrEqual(1);
+      expect(pb.x, `${size}: the panel is inside the sidebar`).toBeGreaterThanOrEqual(sb.x - 1);
+      expect(pb.x + pb.width).toBeLessThanOrEqual(sb.x + sb.width + 1);
+    }
+    await expectUncovered(page, settings, `${size}: Settings`);
+    await sidebar.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    const last = await panel.boundingBox();
+    // To a pixel: how far the sidebar scrolls is rounded to a whole one.
+    expect(Math.abs((last?.y ?? NaN) - (pb?.y ?? NaN)), `${size}: the panel stays put as the sidebar scrolls`).toBeLessThanOrEqual(1);
+    await expectFits(page, `${size}: the lobby with the user panel`);
+    await settings.click();
+    await expect(page.getByRole('heading', { name: 'Settings' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog', { name: 'Settings' })).toBeHidden();
+    await expect(settings).toBeFocused();
+  }
+});
+
 // Issue #3267: in Settings -> Permissions a locked cell's reason (a tooltip
 // that opens under its cell) was drawn over the sticky Settings header while
 // the drawer scrolled, because the tooltip's z-index outranked the header's.
@@ -1237,6 +1293,55 @@ for (const [size, options] of [phoneSizes[2], ['1440×900', { viewport: { width:
     } finally {
       release();
     }
+  });
+}
+
+// Issue #3366 (CMP-2): while not in voice the strip is one row of at most 56 px
+// holding the state, Join voice and Watch only. The Watch only explanation is
+// that button's description, and the microphone test, its device and its
+// privacy note are in Voice options, which opens while not in voice.
+for (const [size, options, desktopStrip] of [
+  ['1440×900', { viewport: { width: 1440, height: 900 } }, false],
+  ['1215×900 desktop layout', { viewport: { width: 1215, height: 900 } }, true],
+] as const) {
+  test(`P3366 the not-in-voice strip is one row of at most 56 px at ${size}`, async ({ meet, secrets, world }) => {
+    const channel = `p3366-${desktopStrip ? 'desktop' : 'browser'}-${Date.now().toString(36)}`;
+    await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+    const me = await member(world, channel, `${channel}-me`);
+    secrets.push(me.token);
+    const { page } = await meet(options);
+    await servePresence(page, world, me.token, channel, []);
+    await signIn(page, world, me.token, me.name);
+    await openChannel(page, channel);
+    if (desktopStrip) await drawDesktopStrip(page);
+    const voice = page.getByRole('region', { name: 'Voice', exact: true });
+    const join = voice.getByRole('button', { name: /^Join voice/ });
+    const watch = voice.getByRole('button', { name: /^Watch only/ });
+    await expect(join).toBeEnabled();
+    await expect(voice.locator('.voice-state')).toHaveText('Not in voice');
+
+    const dock = page.locator('.dock');
+    const height = (await boxOf(dock, 'the voice dock')).height;
+    expect(height, `the idle strip is ${String(Math.round(height))} px tall`).toBeLessThanOrEqual(56);
+    // One row: Join voice, Watch only and the state share a line.
+    const [stateBox, joinBox, watchBox] = [await boxOf(voice.locator('.voice-state'), 'the state'), await boxOf(join, 'Join voice'), await boxOf(watch, 'Watch only')];
+    expect(Math.abs((stateBox.y + stateBox.height / 2) - (joinBox.y + joinBox.height / 2)), 'the state and Join voice are level').toBeLessThanOrEqual(8);
+    expect(Math.abs(joinBox.y - watchBox.y), 'Join voice and Watch only are level').toBeLessThanOrEqual(2);
+    // The explanation is the button's description, not a line of the strip.
+    await expect(watch).toHaveAccessibleDescription('Watch only: hear the room and see shares with your microphone off.');
+    await expect(voice.getByText('Private: nothing is sent or recorded', { exact: false })).toHaveCount(0);
+    await expect(voice.getByRole('button', { name: 'Test microphone' })).toHaveCount(0);
+
+    // The test is in Voice options, whole and on screen, with its note.
+    await voice.getByRole('button', { name: 'Voice options' }).click();
+    const test3366 = page.locator('#voice-options');
+    await expect(test3366.getByRole('button', { name: 'Test microphone' })).toBeInViewport({ ratio: 1 });
+    await expect(test3366.getByRole('combobox', { name: 'Microphone' })).toBeInViewport({ ratio: 1 });
+    await expect(test3366.getByText('Private: nothing is sent or recorded, and you are not in voice.')).toBeInViewport({ ratio: 1 });
+    expect((await boxOf(dock, 'the voice dock')).height, 'opening Voice options moves nothing under it').toBe(height);
+    await test3366.getByRole('button', { name: 'Close' }).click();
+    await expect(page.locator('#voice-options')).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Test microphone' })).toHaveCount(0);
   });
 }
 
@@ -2612,7 +2717,7 @@ test('P2725 at the desktop-app size the server rail sits beside the client, clea
   const r = await boxOf(rail, 'the rail');
   expect(c.x, 'the card is beside the rail').toBeGreaterThanOrEqual(r.x + r.width);
   await expect(card).toBeInViewport({ ratio: 1 });
-  await expect(statusLine(page).locator('.conn'), 'the desktop layout finishes connected').toHaveText('Connected');
+  await expect(statusLine(page).locator('.user-conn'), 'the desktop layout finishes connected').toHaveText('Connected');
   await expect(field, 'the composer is still usable').toBeEnabled();
   expect(channelSockets.length, 'the selected channel opened a message socket').toBeGreaterThan(0);
   expect(channelSockets.some((socket) => socket.isClosed()), 'the selected channel kept its message socket open').toBe(false);
@@ -2709,7 +2814,8 @@ test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', 
   const dock = page.locator('.dock');
   await expect(log.getByRole('button', { name: 'Enlarge sample-5.png' })).toBeVisible();
 
-  for (const height of [900, 480]) {
+  // 440: with the slim composer (#3364) and the one-row not-in-voice strip (#3366) the page stops shrinking at 473 px.
+  for (const height of [900, 440]) {
     await page.setViewportSize({ width: 1215, height });
     await log.evaluate((element) => {
       window.scrollTo(0, 0);
@@ -2721,7 +2827,7 @@ test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', 
     await log.evaluate((element) => { element.scrollTop = element.scrollHeight; });
     const maximum = await log.evaluate((element) => element.scrollHeight - element.clientHeight);
     expect(maximum).toBeGreaterThan(0);
-    if (height === 480) {
+    if (height === 440) {
       expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeGreaterThan(height);
     }
     const before = await boxOf(composer, 'the composer before scrolling');
@@ -2745,7 +2851,7 @@ test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', 
     expect(after.y).toBeCloseTo(before.y, 0);
     expect(after.y + after.height).toBeCloseTo((await boxOf(dock, 'the voice dock')).y, 0);
 
-    if (height === 480) {
+    if (height === 440) {
       const header = await boxOf(page.locator('.topbar'), 'the top bar');
       await page.mouse.move(header.x + 20, header.y + header.height / 2);
       await page.mouse.wheel(0, 2000);
@@ -3121,6 +3227,59 @@ test('P2168 a private channel at the end of a long list adds no stray scroll', a
     const overflow = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
     expect.soft(overflow, `${size}: the document has no scroll of its own`).toBeLessThanOrEqual(1);
     await expect.soft(last, `${size}: the private row is still in view at the end of the column`).toBeInViewport({ ratio: 1 });
+  }
+});
+
+// Issue #3363 (UI review CMP-1): the chrome controls rest as text with no
+// border, show a fill on hover and a 2px ring on keyboard focus; the form
+// buttons keep their border.
+test('P3363 header, channel-list and member-row buttons are quiet at rest', async ({ meet, secrets, world }) => {
+  const tag = `p3363-${Date.now().toString(36)}`;
+  const channel = `${tag}-room`;
+  await must(world, world.tokens.operator, 'POST', '/v1/channels', { name: channel, visibility: 'private' });
+  const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: 4, landing_channels: [channel] });
+  secrets.push(code);
+  const meName = `${tag}-me`;
+  const otherName = `${tag}-other`;
+  const me = await ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name: meName, password: accountPassword });
+  const other = await ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name: otherName, password: accountPassword });
+  secrets.push(me.token, other.token);
+
+  for (const [size, options] of [['1440×900', { viewport: { width: 1440, height: 900 } }], ['1215×900', { viewport: { width: 1215, height: 900 } }]] as const) {
+    const { page } = await meet(options);
+    await page.goto(world.appUrl);
+    await signInWithPassword(page, meName);
+    await expect(statusLine(page)).toContainText('Connected');
+    await openChannel(page, channel);
+    const borderOf = (locator: Locator) => locator.evaluate((element) => Number.parseFloat(getComputedStyle(element).borderTopWidth) * (getComputedStyle(element).borderTopStyle === 'none' ? 0 : 1));
+    const topbar = page.locator('.topbar-actions');
+    const quiet = [
+      topbar.getByRole('button', { name: 'Notifications' }),
+      topbar.getByRole('button', { name: 'Members' }),
+      // Settings moved from the header to the user panel (#3368); it stays quiet there.
+      page.locator('.user-panel').getByRole('button', { name: 'Settings' }),
+      page.getByRole('button', { name: 'Browse channels' }),
+      page.getByRole('button', { name: 'New channel' }),
+      page.locator('.ag-person').filter({ hasText: otherName }).getByRole('button', { name: /^Message/ }),
+    ];
+    for (const button of quiet) {
+      await expect(button, `${size}: the button is shown`).toBeVisible();
+      expect.soft(await borderOf(button), `${size}: ${await button.innerText()} has no border at rest`).toBe(0);
+    }
+    const first = quiet[0];
+    if (first === undefined) throw new Error('no quiet buttons');
+    await first.hover();
+    expect.soft(await first.evaluate((element) => getComputedStyle(element).backgroundColor), `${size}: a hovered button is filled`).not.toBe('rgba(0, 0, 0, 0)');
+    await page.mouse.move(0, 0);
+    await first.focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(first).toBeFocused();
+    expect.soft(await first.evaluate((element) => Number.parseFloat(getComputedStyle(element).outlineWidth)), `${size}: keyboard focus shows a 2px ring`).toBeGreaterThanOrEqual(2);
+    // A form's button keeps its border.
+    await page.getByRole('button', { name: 'New channel' }).click();
+    const form = page.getByRole('form', { name: 'New channel' });
+    expect.soft(await borderOf(form.locator('button[type="submit"]')), `${size}: a form's button keeps its border`).toBeGreaterThan(0);
   }
 });
 

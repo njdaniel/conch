@@ -456,9 +456,72 @@ button.primary:hover:not(:disabled) {
   background: var(--accent-hover);
 }
 
-button.quiet {
+/* Quiet buttons (issue #3363): chrome controls (the top bar, the channel
+   list's actions, a member row's Message and menu, a notice's Dismiss) rest as
+   text with no border, so nothing but the primary action reads as a box. The
+   hover fill is the plain button's; the focus ring is the global 2px one,
+   restated so a transparent border never hides it. Buttons inside forms and
+   dialogs, and the voice strip, keep their border. */
+button.quiet,
+.topbar-actions > button,
+.topbar-actions > .notification-center > .icon-button,
+.topbar-actions > .invites > .icon-button,
+.conversation [id='channel-search-open'],
+.channel-directory > button,
+.create-channel > button,
+.edit-groups > button,
+.ag-person > .dm-message-action > button,
+.ag-person .message-menu > .more-actions,
+.account-notice button {
   background: transparent;
-  border-color: transparent;
+  border: 0;
+}
+
+:is(button.quiet,
+.topbar-actions > button,
+.topbar-actions > .notification-center > .icon-button,
+.topbar-actions > .invites > .icon-button,
+.conversation [id='channel-search-open'],
+.channel-directory > button,
+.create-channel > button,
+.edit-groups > button,
+.ag-person > .dm-message-action > button,
+.ag-person .message-menu > .more-actions,
+.account-notice button):is(:hover, :focus-visible):not(:disabled) {
+  background: var(--hover);
+}
+
+:is(button.quiet,
+.topbar-actions > button,
+.topbar-actions > .notification-center > .icon-button,
+.topbar-actions > .invites > .icon-button,
+.conversation [id='channel-search-open'],
+.channel-directory > button,
+.create-channel > button,
+.edit-groups > button,
+.ag-person > .dm-message-action > button,
+.ag-person .message-menu > .more-actions,
+.account-notice button):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* In forced-colors mode the hover fill is forced away and a borderless button
+   reads as plain text: give the quiet ones the system button outline there. */
+@media (forced-colors: active) {
+  :is(button.quiet,
+  .topbar-actions > button,
+  .topbar-actions > .notification-center > .icon-button,
+  .topbar-actions > .invites > .icon-button,
+  .conversation [id='channel-search-open'],
+  .channel-directory > button,
+  .create-channel > button,
+  .edit-groups > button,
+  .ag-person > .dm-message-action > button,
+  .ag-person .message-menu > .more-actions,
+  .account-notice button) {
+    border: 1px solid ButtonText;
+  }
 }
 
 button.danger {
@@ -920,6 +983,112 @@ label {
   color: var(--muted);
 }
 
+/* The user panel: you, your server, the connection and Settings, pinned to the
+   foot of the sidebar on a desktop-width window. The sidebar scrolls above it;
+   the connection is a dot on the avatar and, unless Connected, words as well. */
+.lobby:not(.phone) .channels {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 0;
+}
+
+.lobby:not(.phone) .channels > * {
+  flex: none;
+}
+
+.user-panel {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  margin: auto calc(-1 * var(--s3)) 0;
+  padding: var(--s2) var(--s3);
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+
+.user-status {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.user-face {
+  position: relative;
+  display: flex;
+  flex: none;
+}
+
+.user-face .avatar {
+  width: 2rem;
+  height: 2rem;
+  font-size: 0.9rem;
+}
+
+.user-dot {
+  position: absolute;
+  right: -0.1rem;
+  bottom: -0.1rem;
+  width: 0.7rem;
+  height: 0.7rem;
+  box-sizing: border-box;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  background: currentcolor;
+}
+
+.user-text {
+  display: grid;
+  min-width: 0;
+}
+
+.user-text > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-who {
+  font-weight: 600;
+}
+
+.user-server,
+.user-conn {
+  color: var(--muted);
+  font-size: var(--small);
+}
+
+.user-conn.conn-reconnecting {
+  color: var(--warn);
+}
+
+/* Connected needs no words on screen; they are still read out. */
+.user-conn-ok {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.user-panel .icon-button {
+  flex: none;
+}
+
+.user-panel .label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .topbar-actions {
   display: flex;
   align-items: center;
@@ -1053,7 +1222,8 @@ label {
 }
 
 .channels h2,
-.ag-panel h3 {
+.ag-panel h3,
+.community-members > h3 {
   margin: var(--s4) 0 var(--s2);
   color: var(--muted);
   font-size: 0.75rem;
@@ -3301,12 +3471,15 @@ label {
   overflow-wrap: anywhere;
 }
 
-/* Online and Offline, under People: quieter than the section headings. */
+/* Online and Offline, under People: the one column-heading style of the
+   section headings (small caps, muted), a step lighter in weight (issue #3363). */
 .ag-panel h4 {
   margin: var(--s2) 0 var(--s1);
   color: var(--muted);
   font-size: 0.75rem;
   font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
 .ag-agent {
@@ -3352,14 +3525,15 @@ label {
   grid-row: 2;
   display: flex;
   align-items: center;
-  gap: 0.0625rem;
+  gap: 0.25rem;
   min-width: 0;
   font-size: 0.6875rem;
   line-height: 1.45;
   white-space: nowrap;
 }
 
-/* Fit presence and full badge labels on a single line at 320px. The optional
+/* Fit presence and full badge labels on a single line at 320px, a quarter
+   rem apart so the badges do not run together (issue #3363). The optional
    session count uses the space left on the detail line. */
 .member-details > :is(.ag-status, .identity-mark) {
   flex: none;
@@ -4369,6 +4543,20 @@ dd > .identity-agent {
 
   .voice-controls {
     flex-wrap: nowrap;
+  }
+}
+
+/* Not in voice, on a wide layout, the dock is one row of about 52 px (issue
+   #3366): the state, Join voice, Watch only and Voice options, on a tighter
+   pad than the in-voice dock, which grows with its roster and notes. */
+@media (min-width: 700px) {
+  .dock:has(> .voice.phase-idle:not(.strip)) {
+    padding-block: var(--s1);
+    padding-bottom: calc(var(--s1) + env(safe-area-inset-bottom));
+  }
+
+  .voice.phase-idle .voice-row {
+    align-items: center;
   }
 }
 

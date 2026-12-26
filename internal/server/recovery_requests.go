@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/njdaniel/conch/internal/fairshare"
 	"github.com/njdaniel/conch/internal/server/names"
 	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
@@ -32,6 +33,21 @@ type recoveryRequestLimiter struct {
 	names     bucketSet
 	server    tokenBucket
 	audits    denialCoalescer
+	// host, when set, is the host's per-server recovery cap, shared by
+	// every cell with a fair share each (design 10-p2-cells.md §10.4.6,
+	// issue #3312), and key the share this cell's requests are charged to.
+	// server is then unused: the host's total is recoveryPerServer's 20 a
+	// minute, whatever the number of cells. The address and name buckets
+	// stay the cell's, so they are keyed (community, address) and
+	// (community, name).
+	host *fairshare.Rate
+	key  fairshare.ShareKey
+}
+
+// useHost charges l's per-server cap to host's recovery rate (nil in
+// single mode: l keeps its own bucket) under key.
+func (l *recoveryRequestLimiter) useHost(host *HostServices, key fairshare.ShareKey) {
+	l.host, l.key = host.recoveryRate(), key
 }
 
 func (l *recoveryRequestLimiter) takeAddress(addr netip.Addr, now time.Time) (bool, time.Duration) {
@@ -47,11 +63,21 @@ func (l *recoveryRequestLimiter) takeNameAndServer(name string, now time.Time) (
 	if ok, retry := b.take(recoveryPerName, now); !ok {
 		return recoveryPerName, false, retry
 	}
-	ok, retry := l.server.take(recoveryPerServer, now)
+	ok, retry := l.takeServer(now)
 	if !ok {
 		b.refund(recoveryPerName, now)
 	}
 	return recoveryPerServer, ok, retry
+}
+
+// takeServer spends one of the per-server cap. Under a cell host it is the
+// host's rate, under the cell's key: a refusal there, the zero key's
+// included, is a refusal (fail closed). The caller holds l.mu.
+func (l *recoveryRequestLimiter) takeServer(now time.Time) (bool, time.Duration) {
+	if l.host != nil {
+		return l.host.Take(l.key, now)
+	}
+	return l.server.take(recoveryPerServer, now)
 }
 
 func (s *Server) handleRequestPasswordRecovery(w http.ResponseWriter, r *http.Request) {

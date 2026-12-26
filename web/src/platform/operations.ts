@@ -592,7 +592,7 @@ export const operations = {
   removeDmMessage: op('DELETE', '/v1/dms/{conversation}/messages/{message}', 'bearer'),
   markDmRead: op('PUT', '/v1/dms/{conversation}/read-state', 'bearer', { request: check(markReadRequestV1), response: reply(dmReadStateV1) }),
   setDmState: op('PUT', '/v1/dms/{conversation}/state', 'bearer', { request: check(setDMStateRequestV1), response: reply(dmConversationV1) }),
-  searchDmMessages: op('GET', '/v1/dms/{conversation}/search', 'bearer', { awaitingServer: true, response: reply(searchDMMessagesResponseV1) }),
+  searchDmMessages: op('GET', '/v1/dms/{conversation}/search', 'bearer', { response: reply(searchDMMessagesResponseV1) }),
   uploadDmFile: op('POST', '/v1/dms/{conversation}/files', 'bearer', { response: reply(dmFileV1) }),
   dmFileMeta: op('GET', '/v1/dms/{conversation}/files/{file}', 'bearer', { response: reply(dmFileV1) }),
   dmFileBytes: op('GET', '/v1/dms/{conversation}/files/{file}/content', 'bearer'),
