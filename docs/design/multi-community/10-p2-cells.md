@@ -73,6 +73,11 @@ type CellSpec struct {
 	Slug   string        // the /c/<slug>/ segment; compared byte for byte
 	Dir    string        // the cell's data directory (conch.db, files/)
 	Config server.Config // per-cell settings; the host sets Config.Host
+	// LegacyRooms (#3288) marks the default community's cell, the one fed
+	// legacy-shaped rooms ("conch-" and the random part). It only selects
+	// which room shapes the cell is fed and cannot bring a cell up: the cell
+	// still passes the whole open.
+	LegacyRooms bool
 }
 
 type Options struct {
@@ -825,6 +830,10 @@ dispatcher's request; also reflected in 02 §2.8):
   `recoveryNtfy` (the community's own ntfy settings).
 - **Q13, `voice`:** per cell in P2. #3288, which waits on the voice freeze (Q4),
   replaces the per-cell LiveKit polling with one shared poller that feeds each cell.
+  The host itself deletes no room (security review of #3288, 2026-12-25): a room
+  whose prefix is no cell's may be a single-mode server's or another host's on the
+  same LiveKit, so a removed community's rooms are deleted by its removal flow
+  (P3/P6), which knows its exact prefix.
 - **Q14, `connLogs`:** an instance budget in form (one host map keyed by community and
   credential, today's bounds) with no new host write budget. Socket opens already hold
   an admission slot during the handshake.
