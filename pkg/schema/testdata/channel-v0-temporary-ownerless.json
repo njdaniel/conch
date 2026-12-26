@@ -1,0 +1,9 @@
+{
+  "id": 31,
+  "name": "Ada's room",
+  "created_at": "2026-12-25T10:00:00Z",
+  "visibility": "private",
+  "temporary": true,
+  "lobby_id": 21,
+  "capacity": 8
+}
