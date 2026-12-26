@@ -236,8 +236,10 @@ describe('Join', () => {
     // Asking is not an out-of-date directory: it is not read again.
     expect(directory).toHaveBeenCalledTimes(1);
     expect(document.body.textContent).not.toContain('needs confirm_operator_standing');
-    // Focus is on Cancel, the safe answer.
-    expect(document.activeElement).toBe(within(ask).getByRole('button', { name: 'Cancel' }));
+    // Focus is on Cancel, the safe answer (waited for, as below).
+    await waitFor(() => {
+      expect(document.activeElement).toBe(within(ask).getByRole('button', { name: 'Cancel' }));
+    });
     const channel = asChannel(ideas);
     join.mockResolvedValueOnce({ ok: true, value: { channel, member: { principal_id: 2, created_at: at, kind: 'human', can_decide: false, manages: false } } });
     fireEvent.click(within(ask).getByRole('button', { name: 'Join anyway' }));
@@ -253,7 +255,14 @@ describe('Join', () => {
     await opened();
     fireEvent.click(within(rowOf('ideas')).getByRole('button', { name: 'Join ideas' }));
     const ask = await within(rowOf('ideas')).findByRole('group');
-    fireEvent.click(within(ask).getByRole('button', { name: 'Cancel' }));
+    const cancel = within(ask).getByRole('button', { name: 'Cancel' });
+    // The question is on the page a moment before its effect focuses Cancel
+    // (issue #3439): a click in between is followed by that effect, which takes
+    // focus back from Join just before the question and its button are removed.
+    await waitFor(() => {
+      expect(document.activeElement).toBe(cancel);
+    });
+    fireEvent.click(cancel);
     expect(within(rowOf('ideas')).queryByRole('group')).toBeNull();
     expect(join).toHaveBeenCalledTimes(1);
     expect(seen.joined).toEqual([]);
