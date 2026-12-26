@@ -452,7 +452,7 @@ self_test() (
             exit 1
         fi
     done <<'FIXTURES'
-/^  evidence-gates:/,/^  android-sign:/s/actions: read/actions: write/|contents and actions read only
+/^  evidence-gates:/,/^  android-sign:/s/actions: read/actions: write/|contents, actions and pull-requests read only
 s/, android-release-guard, evidence-gates/, android-release-guard/|only android-sign can request approval
 s/ && github.run_attempt == 1//|only android-sign can request approval
 s/GITHUB_RUN_ATTEMPT = 1/GITHUB_RUN_ATTEMPT = 2/g|must refuse re-runs before work
