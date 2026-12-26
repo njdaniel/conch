@@ -1000,7 +1000,7 @@ func (s *Store) JoinAsAccount(ctx context.Context, name, record string, now time
 		exp := now.Add(lifetime)
 		// Self-made (issue #2042): the person joins with a password they
 		// chose, and the principal is created here.
-		cred, err := insertCredentialTx(ctx, tx, pid, AccountCredentialLabel, token, now, &exp, lifetime, issuerOf(actor), madeBySelf)
+		cred, err := insertCredentialTx(ctx, tx, pid, AccountCredentialLabel, token, now, &exp, lifetime, issuerOf(actor), madeBySelf, madeWithNothing())
 		if err != nil {
 			return err
 		}

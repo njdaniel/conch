@@ -508,7 +508,7 @@ func issueSignInCredentialTx(ctx context.Context, tx execer, principalID int64, 
 	}
 	exp := now.Add(lifetime)
 	// A password sign-in is the person's own (issue #2042).
-	return insertCredentialTx(ctx, tx, principalID, PasswordSignInLabel, token, now, &exp, lifetime, principalID, madeBySelf)
+	return insertCredentialTx(ctx, tx, principalID, PasswordSignInLabel, token, now, &exp, lifetime, principalID, madeBySelf, madeWithNothing())
 }
 
 // IssuePasswordOnlyOperatorSession issues an operator the sign-in a verified
