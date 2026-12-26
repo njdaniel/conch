@@ -80,7 +80,7 @@ It opens the four shared objects and never creates one. The first try comes at t
 
 `go_on` and `close_box` act at once, also in the middle of a call. Everything else is taken in the order of sending, once the running call has ended. During a `bulk` that is between two questions. Only another `bulk` waits for the last question, and whatever follows it waits as well. To do something after a whole `bulk`, wait for its `done`.
 
-A time that a command gives, `for_ms` or `pause_ms`, is at most 24 hours.
+A time that a command gives, `for_ms` or `pause_ms`, is at most 24 hours. The fake game keeps it by the shared clock, the one of `at_ns` (G-909): in the records it is never shorter than ordered, only a little longer. Go's own timers can end up to a tick of Windows' clock too soon by that measure, so the program waits for the rest as well.
 
 **When the input closes** (G-910), the running call still comes to its end: an open box is closed, and a stop without a time is over. A stop with a time runs out first. **Commands that still wait are left out,** and the record `end` gives their number in `skipped`. That includes the rest of a `bulk`, which isn't counted. So keep the input open until the last answer has come: `fakegame < file` ends before it has done much. If nobody reads the last records, the program waits for 5 seconds and then ends without them.
 

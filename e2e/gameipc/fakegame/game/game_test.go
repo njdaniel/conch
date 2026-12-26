@@ -643,7 +643,7 @@ func TestAnswers(t *testing.T) {
 		if steps(got) != askSteps+" 6.9a" || m.Load32(layout.Answer) != length || s.answer.on {
 			t.Errorf("an answer of %d bytes: steps %s, length afterwards %d", length, steps(got), m.Load32(layout.Answer))
 		}
-		if wait := num(got["answer"].(map[string]any)["wait_ns"]); wait > 100e6 {
+		if wait := num(got["answer"].(map[string]any)["wait_ns"]); wait > 500e6 { // without the signal it takes 1000 ms
 			t.Errorf("a signal left over ended the wait after %d ns", wait)
 		}
 	}
@@ -783,7 +783,7 @@ func (p *program) events(from int) string {
 // of sending. A second bulk waits, and so does all behind it (G-910).
 func TestCommandsDuringABulk(t *testing.T) {
 	t.Parallel()
-	for _, pause := range []int64{0, 150} {
+	for _, pause := range []int64{0, 500} { // long enough that a slow computer doesn't miss it
 		t.Run(fmt.Sprintf("pause %d", pause), func(t *testing.T) {
 			s, _, p := attached(t, Options{})
 			s.serve(t, 0)
@@ -808,7 +808,7 @@ func TestCommandsDuringABulk(t *testing.T) {
 			if d := num(two["begin_ns"]) - num(one["at_ns"]); d < pause*1e6 {
 				t.Errorf("a pause of %d ns, want %d ms", d, pause)
 			}
-			if d := num(between["begin_ns"]) - num(one["at_ns"]); pause > 0 && d > 100e6 {
+			if d := num(between["begin_ns"]) - num(one["at_ns"]); pause > 0 && d >= pause*1e6 {
 				t.Errorf("the call came %d ns after the question, so not during the pause", d)
 			}
 			for range 2 {
@@ -840,6 +840,43 @@ func TestSilenceDuringABulk(t *testing.T) {
 			t.Errorf("pause %d ms and silence 80 ms: the next question came after %d ns", pause, d)
 		}
 	}
+}
+
+// Every time that a command gives is kept by the shared clock, which the records
+// are written with, also where Go's timers end too soon by that clock (G-909).
+func TestTimesByTheSharedClock(t *testing.T) {
+	t.Parallel()
+	s := newSim()
+	s.slow = true
+	s.keepAlive(t)
+	s.serve(t, 0)
+	p := start(t, s, Options{})
+	p.next("attach")
+	atLeast := func(what string, from, to map[string]any, member string, ms int64) {
+		t.Helper()
+		if d := num(to[member]) - num(from["at_ns"]); d < ms*1e6 {
+			t.Errorf("%s took %d ns, want at least %d ms", what, d, ms)
+		}
+	}
+	p.send(`{"cmd":"stop_at","step":"6.8","for_ms":60}`)
+	p.send(`{"cmd":"bulk","questions":2,"min_names":2,"max_names":5,"pause_ms":60}`)
+	stopped := p.next("stopped")
+	atLeast("a stop", stopped, p.next("resumed"), "at_ns", 60)
+	one := p.next("call")
+	atLeast("a pause", one, p.next("call"), "begin_ns", 60)
+
+	p.send(`{"cmd":"stop_at","step":"6.8"}`)
+	p.send(`{"cmd":"bulk","questions":2,"min_names":2,"max_names":5,"pause_ms":60}`)
+	p.next("stopped")
+	p.send(`{"cmd":"silent","for_ms":60}`)
+	p.send(`{"cmd":"go_on"}`)
+	one = p.next("call")
+	atLeast("a pause with a silence", one, p.next("call"), "begin_ns", 120)
+
+	p.send(`{"cmd":"summary"}`)
+	before := p.next("summary")
+	p.send(`{"cmd":"silent","for_ms":60}`)
+	atLeast("a silence", before, p.next("done"), "at_ns", 60)
 }
 
 // A bulk text through call counts as the last question (G-505). With two

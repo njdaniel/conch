@@ -494,7 +494,7 @@ func watchComputer() {
 
 // stoodStill is how long the computer let its threads wait between two moments.
 func stoodStill(from, to int64) int64 {
-	time.Sleep(4 * napMS * time.Millisecond) // a nap that is still going on gets its end
+	time.Sleep(8 * napMS * time.Millisecond) // a nap that is still going on gets its end, also if this sleep ends a tick too soon
 	naps.Lock()
 	defer naps.Unlock()
 	most := int64(0)

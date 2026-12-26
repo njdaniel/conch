@@ -407,6 +407,17 @@ func (s *server) answer(b []byte, signal bool) error {
 	return answered.Set()
 }
 
+// sleep waits for at least so long by the shared clock. Go's own timers follow
+// the ticks of the system and can end too soon by it, so the rest is waited for
+// as well.
+func sleep(ms int64) {
+	const inMS = int64(time.Millisecond)
+	end := winmem.Clock() + ms*inMS
+	for left := ms * inMS; left > 0; left = end - winmem.Clock() {
+		time.Sleep(time.Duration(left))
+	}
+}
+
 // loop is work that goes on beside the hands.
 type loop struct{ end, ended chan struct{} }
 
@@ -517,7 +528,7 @@ func (s *server) turn(c *command, request eventer, fixed []byte, own bool) error
 	}
 	if len(all) > 0 && all[0].kind == "question" && !c.Mute {
 		if c.DelayMS > 0 {
-			time.Sleep(time.Duration(c.DelayMS) * time.Millisecond)
+			sleep(c.DelayMS)
 		}
 		b := fixed
 		if !own {

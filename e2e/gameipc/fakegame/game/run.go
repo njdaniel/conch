@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"io"
 	"runtime"
-	"time"
 )
 
 // lineReader reads lines of any length.
@@ -49,11 +48,11 @@ func (g *Game) run(w *waiting) *EndRecord {
 	}
 	var running *bulk
 	for {
-		var due *time.Time
+		var due *int64
 		if running != nil {
 			due = &running.due
 		}
-		c, open := w.next(due)
+		c, open := w.next(g.sys, due)
 		if !open {
 			return &EndRecord{T: "end", Code: ExitOK, Reason: "input_closed"}
 		}
@@ -68,7 +67,7 @@ func (g *Game) run(w *waiting) *EndRecord {
 		default:
 			end, err = g.do(c)
 			if c.Cmd == "silent" && running != nil {
-				running.due = running.due.Add(time.Duration(*c.ForMS) * time.Millisecond)
+				running.due += *c.ForMS * nsPerMS
 			}
 		}
 		if running != nil && running.asked == *running.Questions {
@@ -90,16 +89,16 @@ func (g *Game) run(w *waiting) *EndRecord {
 type bulk struct {
 	*command
 	asked int64
-	due   time.Time // of the next question
+	due   int64 // when the next question comes, by the shared clock
 }
 
 // question asks the next question of a bulk.
 func (g *Game) question(b *bulk) (end bool, err error) {
 	end, err = g.Call("bulk", g.bulkText(*b.MinNames, *b.MaxNames))
 	b.asked++
-	b.due = time.Now()
+	b.due = g.sys.Clock()
 	if b.PauseMS != nil {
-		b.due = b.due.Add(time.Duration(*b.PauseMS) * time.Millisecond)
+		b.due += *b.PauseMS * nsPerMS
 	}
 	return end, err
 }
@@ -110,7 +109,7 @@ func (g *Game) do(c *command) (end bool, err error) {
 	case "call":
 		return g.Call("call", c.bytes)
 	case "silent":
-		g.control.rest(*c.ForMS)
+		g.control.rest(g.sys, *c.ForMS)
 	case "stop_at":
 		g.control.arm(stop{step: *c.Step, forMS: c.ForMS})
 	case "summary":

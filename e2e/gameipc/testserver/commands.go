@@ -12,7 +12,6 @@ import (
 	"io"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/njdaniel/conch/e2e/gameipc/winmem"
 )
@@ -225,7 +224,7 @@ func (s *server) do(c *command) error {
 	case "serve":
 		err = s.serve(c)
 	case "sleep":
-		time.Sleep(time.Duration(c.WaitMS) * time.Millisecond)
+		sleep(int64(c.WaitMS))
 	default:
 		err = errors.New("unknown command")
 	}

@@ -129,22 +129,18 @@ func (w *waiting) close() {
 }
 
 // next waits for a command. During a bulk, due says when its next question
-// comes: then next returns nil if nothing is to be done before. A further bulk
-// stays in the list meanwhile, with all that was sent behind it (G-910). When
-// the input has closed, open is false, also if commands are left.
-func (w *waiting) next(due *time.Time) (c *command, open bool) {
-	if due != nil {
-		if d := time.Until(*due); d > 0 {
-			defer time.AfterFunc(d, func() {
-				w.mu.Lock() // so that it can't come between the look and the wait below
-				defer w.mu.Unlock()
-				w.wake.Signal()
-			}).Stop()
-		}
-	}
+// comes, by the shared clock: then next returns nil if nothing is to be done
+// before. A further bulk stays in the list meanwhile, with all that was sent
+// behind it (G-910). When the input has closed, open is false, also if commands
+// are left.
+func (w *waiting) next(sys System, due *int64) (c *command, open bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for {
+		left := int64(0)
+		if due != nil {
+			left = *due - sys.Clock()
+		}
 		switch {
 		case w.closed:
 			return nil, false
@@ -152,10 +148,21 @@ func (w *waiting) next(due *time.Time) (c *command, open bool) {
 			c = w.list[0]
 			w.list = w.list[1:]
 			return c, true
-		case due != nil && !time.Now().Before(*due):
+		case due == nil:
+			w.wake.Wait()
+		case left <= 0:
 			return nil, true
+		default:
+			// The timer can end too soon, as in sleep. Then the next round waits
+			// for the rest.
+			timer := time.AfterFunc(time.Duration(left), func() {
+				w.mu.Lock() // so that it can't come before the wait below
+				defer w.mu.Unlock()
+				w.wake.Signal()
+			})
+			w.wake.Wait()
+			timer.Stop()
 		}
-		w.wake.Wait()
 	}
 }
 

@@ -71,7 +71,7 @@ func (c *control) reach(g *Game, s step, call int64) {
 		g.out.emit(&StopRecord{T: "stopped", AtNS: g.sys.Clock(), Call: call, Step: s, ForMS: a.forMS})
 		by := byTime
 		if a.forMS != nil {
-			time.Sleep(time.Duration(*a.forMS) * time.Millisecond)
+			sleep(g.sys, *a.forMS, nil)
 		} else {
 			by = <-goOn
 			c.mu.Lock()
@@ -138,12 +138,21 @@ func (c *control) closeInput() {
 }
 
 // rest is the command `silent`: no call for so long. The end of the input ends it.
-func (c *control) rest(ms int64) {
-	if ms == 0 {
-		return
-	}
-	select {
-	case <-time.After(time.Duration(ms) * time.Millisecond):
-	case <-c.input:
+func (c *control) rest(sys System, ms int64) { sleep(sys, ms, c.input) }
+
+const nsPerMS = int64(time.Millisecond)
+
+// sleep waits for so long by the shared clock, or until early is closed. On
+// Windows Go's timers follow a clock that only moves with the ticks of the
+// system, so by the shared clock they can end too soon. Then the rest is waited
+// for as well.
+func sleep(sys System, ms int64, early <-chan struct{}) {
+	end := sys.Clock() + ms*nsPerMS
+	for left := ms * nsPerMS; left > 0; left = end - sys.Clock() {
+		select {
+		case <-time.After(time.Duration(left)):
+		case <-early:
+			return
+		}
 	}
 }

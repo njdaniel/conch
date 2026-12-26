@@ -23,6 +23,7 @@ type sim struct {
 	mu      sync.Mutex
 	changed *sync.Cond
 	start   time.Time
+	slow    bool              // the shared clock is behind Go's
 	missing map[string]uint32 // the error number with which an object can't be opened
 	opened  []string          // what the game has opened, with its rights
 	mapErr  uint32
@@ -118,7 +119,16 @@ func (s *sim) until(ms uint32, ready func() bool) bool {
 	return true
 }
 
-func (s *sim) Clock() int64    { return int64(time.Since(s.start)) }
+// Clock is the shared clock. On Windows Go's timers follow another one, and by
+// this one they can end too soon. With slow they always do, by a tenth.
+func (s *sim) Clock() int64 {
+	ns := int64(time.Since(s.start))
+	if s.slow {
+		ns -= ns / 10
+	}
+	return ns
+}
+
 func (s *sim) FileTime() int64 { return time.Now().UnixNano()/100 + unixEpoch }
 func (s *sim) BothClocks() (clock, fileTime int64) {
 	return s.Clock(), s.FileTime()
