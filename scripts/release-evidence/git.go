@@ -275,6 +275,11 @@ func checkPR(ctx context.Context, repo, base, head string) error {
 			return err
 		}
 		if root.base.Base != nil {
+			for _, r := range records {
+				if err := verifyDeploymentExecutable(r, root.base); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		// CI's shallow checkout cannot establish ancestry for seed tags.

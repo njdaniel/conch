@@ -181,6 +181,7 @@ func (f *fixture) makeRelease(mode string) {
 	}
 	f.baseHash = putJSON(f.t, filepath.Join(dir, baseFile), f.base)
 	put(f.t, filepath.Join(dir, "attested-base"), []byte(f.baseHash+"\n"), 0o644)
+	put(f.t, filepath.Join(dir, "attested-source"), []byte(f.commit+"\n"), 0o644)
 }
 
 func fixtureCIJobs() map[string]schema.ReleaseEvidenceJobV1 {
