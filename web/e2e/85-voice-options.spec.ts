@@ -106,7 +106,9 @@ test.describe('Voice options', () => {
   test('P2189 a panel taller than its room scrolls inside itself and moves nothing', async ({ browser }) => {
     let p: Someone | undefined;
     try {
-      p = await enter(browser, vw, vw.alice, { context: { viewport: { width: 1440, height: 520 } } });
+      // Short enough that the page itself has somewhere to scroll (checked
+      // below): the chat stops shrinking a little under 500 px of window.
+      p = await enter(browser, vw, vw.alice, { context: { viewport: { width: 1440, height: 440 } } });
       const page = p.page;
       await joinVoice(p, 'Join voice');
       const strip = voice(page);
