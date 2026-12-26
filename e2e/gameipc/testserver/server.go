@@ -71,6 +71,8 @@ func (s *server) create(c *command, done *record) error {
 // keep takes a new handle into use. If there was one already, the loops end
 // first, because they work with the old one.
 func (s *server) keep(what string, made closer) error {
+	s.replacing.Lock()
+	defer s.replacing.Unlock()
 	s.mu.Lock()
 	old := s.objects[what]
 	s.mu.Unlock()
@@ -131,6 +133,8 @@ func (s *server) withView(f func(v viewer) error) error {
 }
 
 func (s *server) closeObjects(c *command) error {
+	s.replacing.Lock()
+	defer s.replacing.Unlock()
 	s.stopLoops()
 	if slices.Contains(c.What, "memory") {
 		if err := s.replaceView(nil); err != nil {
@@ -193,8 +197,12 @@ func (s *server) useLock(c *command, done *record) error {
 		return errNoObjects
 	}
 	if c.Cmd == "unlock" {
+		// The lock gets free between these two moments.
 		done.AtNS = winmem.Clock()
-		return lock.Release()
+		err := lock.Release()
+		after := winmem.Clock()
+		done.ReleasedNS = &after
+		return err
 	}
 	g, err := lock.Wait(c.WaitMS)
 	done.AtNS = winmem.Clock()

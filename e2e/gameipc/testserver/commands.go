@@ -85,6 +85,8 @@ type record struct {
 	Outcome   string   `json:"outcome,omitempty"`
 	Signalled *bool    `json:"signalled,omitempty"`
 
+	ReleasedNS *int64 `json:"released_ns,omitempty"`
+
 	Memory  *memory  `json:"memory,omitempty"`
 	Changed []change `json:"changed,omitempty"`
 

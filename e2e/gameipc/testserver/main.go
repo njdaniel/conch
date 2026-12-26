@@ -73,6 +73,10 @@ func main() {
 
 // server is everything that the hands share.
 type server struct {
+	// replacing is held from the look at an old handle until it is closed, so
+	// that no two hands close the same one. It comes before all other locks.
+	replacing sync.Mutex
+
 	mu        sync.Mutex // guards what follows, never held while waiting
 	hands     map[string]chan *command
 	running   sync.WaitGroup

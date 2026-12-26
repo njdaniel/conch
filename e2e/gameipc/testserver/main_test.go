@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // The example of spec-adapter 3.2 gives two lengths and two texts. The
@@ -108,6 +110,47 @@ func TestMemoryIsReplaced(t *testing.T) {
 	do(command{Cmd: "close", What: all})
 	close(s.records)
 	<-drained
+}
+
+// handle counts how often it is closed. On Windows a second time could hit
+// another handle that has got the same number.
+type handle struct{ closed atomic.Int32 }
+
+func (h *handle) Close() error { h.closed.Add(1); return nil }
+
+// While one hand replaces an object and waits for a loop to end, another one
+// replaces or closes the same object.
+func TestHandlesAreClosedOnce(t *testing.T) {
+	for _, second := range []string{"create", "close"} {
+		old, first, last := &handle{}, &handle{}, &handle{}
+		s := &server{objects: map[string]closer{"lock": old}}
+		turn := make(chan struct{})
+		s.start(&s.beating, func() { <-turn })
+		errs := make(chan error, 2)
+		go func() { errs <- s.keep("lock", first) }()
+		for waiting := false; !waiting; time.Sleep(time.Millisecond) {
+			s.mu.Lock()
+			waiting = s.beating == nil
+			s.mu.Unlock()
+		}
+		go func() {
+			if second == "close" {
+				errs <- s.closeObjects(&command{What: []string{"lock"}})
+				return
+			}
+			errs <- s.keep("lock", last)
+		}()
+		time.Sleep(100 * time.Millisecond) // time for the second hand to go wrong
+		close(turn)
+		for range 2 {
+			if err := <-errs; err != nil {
+				t.Errorf("%s: %v", second, err)
+			}
+		}
+		if a, b, c := old.closed.Load(), first.closed.Load(), last.closed.Load(); a != 1 || b != 1 || c != 0 {
+			t.Errorf("%s: the handles were closed %d, %d and %d times, want 1, 1 and 0", second, a, b, c)
+		}
+	}
 }
 
 func TestFileOfTexts(t *testing.T) {

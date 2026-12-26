@@ -285,6 +285,7 @@ type serverRecord struct {
 	Existed   []string `json:"existed"`
 	Outcome   string   `json:"outcome"`
 	Signalled bool     `json:"signalled"`
+	Released  int64    `json:"released_ns"`
 	Kind      string   `json:"kind"`
 	Place     int      `json:"place"`
 	Length    int64    `json:"length"`

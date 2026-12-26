@@ -165,7 +165,8 @@ Each command has an `id`, which comes back in its record, and a `hand`. A hand i
 | `create` | `what`: a list of objects; `size`; `security` as SDDL; `kind`: another kind of object under this name | creates or opens them. `existed` lists those that were there. If one is replaced, `beat` and `serve` end |
 | `close` | `what` | ends `beat` and `serve`, then closes them |
 | `event` | `what`: one event; `do`: `set`, `reset`, `look` or `wait`; `wait_ms` | `signalled` in the record |
-| `lock`, `unlock` | `wait_ms` | `outcome`: `granted`, `timeout` or `abandoned` |
+| `lock` | `wait_ms` | `outcome`: `granted`, `timeout` or `abandoned` |
+| `unlock` | | gives the lock back. `at_ns` is the time before that and `released_ns` the time after it |
 | `die` | | ends the hand's thread. If it has the lock, the lock is abandoned |
 | `write` | `size`, `count`, `game_heartbeat`, `server_heartbeat`, `server_age_ms`, `settings`, `question_length`, `answer_length` | writes the given fields, without the lock |
 | `read`, `place`, `bytes` | `place`: a number from 0 to 300; `from`, `to` | the header and the two slots; a queue slot; raw bytes |

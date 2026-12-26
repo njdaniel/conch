@@ -721,11 +721,12 @@ func TestH05LockIsHeld(t *testing.T) {
 					if tooLong(t, late, "the wait for the lock", rec.BeginNS, rec.WaitNS, 560*ms) {
 						return
 					}
-					// How much of the wait the lock was really held for.
-					held := released.AtNS - rec.BeginNS
+					// How much of the wait the lock was held for: at least held, and
+					// less than free.
+					held, free := released.AtNS-rec.BeginNS, released.Released-rec.BeginNS
 					if hold == 400 {
-						if held < 300*ms || held > 480*ms {
-							late("the lock was held for %d ns of the wait, want about 400 ms", held)
+						if held < 300*ms || free > 480*ms {
+							late("the lock got free %d to %d ns after the wait began, want about 400 ms", held, free)
 							return
 						}
 						wantResult(t, c, map[string]string{"message": wordOK, "question": wordPong}[kind])
