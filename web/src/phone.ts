@@ -84,6 +84,13 @@ export const MicTestShown = createContext(true);
 // Null in the Voice view and at 700 px and wider, where the section is whole.
 export const VoiceStrip = createContext<(() => void) | null>(null);
 
+// Whether the channel list is beside the voice section (issue #3365): at
+// 700 px and wider it is, and its occupant rows under each voice channel are
+// who is in voice, so the section shows no roster of its own. On a phone the
+// list is a view of its own, and the Voice view keeps its roster. False where
+// no lobby says (a section on its own, as in its tests): it has its roster.
+export const RosterInList = createContext(false);
+
 // The voice section's Voice options as a bottom sheet is modal (issue #2189):
 // it reports when it is open, so the lobby makes what it covers inert beside
 // its own modals (Settings, re-authentication), as one owner of every inert.

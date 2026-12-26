@@ -13,7 +13,7 @@ import type { Browser, Page } from '@playwright/test';
 import { createChannelResponse, listChannelsResponse, renameChannelResponseV1, type CreateChannelRequest, type RenameChannelRequestV1 } from '../src/schema/channel';
 import { errorV0 } from '../src/schema/error';
 import { post } from './api';
-import { notSendingText, sendingText, closeAll, channelButton, credentialField, expect, messages, rememberPushToTalk, signIn, statusLine, test } from './fixtures';
+import { inVoiceList, notSendingText, sendingText, closeAll, channelButton, credentialField, expect, messages, rememberPushToTalk, signIn, statusLine, test } from './fixtures';
 import { dockerAvailable, startVoiceWorld, watchPage, type Member, type VoiceWorld } from './voice-world';
 import { call, ok, type World } from './world';
 
@@ -233,7 +233,7 @@ test.describe('in voice, with LiveKit', () => {
         await voiceRegion(p.page).getByRole('button', { name: 'Join voice' }).click();
         await expect(voiceRegion(p.page)).toContainText(/Connected · #voice-room/, { timeout: 30_000 });
       }
-      const inVoice = voiceRegion(a.page).getByRole('list', { name: 'In voice' });
+      const inVoice = inVoiceList(a.page);
       await expect(inVoice).toContainText(a.member.name);
       await expect(inVoice).toContainText('dave');
       await expect(panel(a.page).getByRole('heading', { name: 'People' })).toBeVisible();

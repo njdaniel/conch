@@ -9,7 +9,7 @@
 import type { Browser, BrowserContextOptions, Locator, Page } from '@playwright/test';
 import type { PostMessageRequestV2 } from '../src/schema/generated';
 import { liveKitJoinFallbackLog, withoutJoinTokenInSocketRefusals } from './console-lines';
-import { rosterChip, notSendingText, sendingText, closeAll, channelButton, chooseMicrophone, conversation, credentialField, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phones, rememberPushToTalk, showView, signIn, statusLine, test } from './fixtures';
+import { inVoiceList, occupantRow, rosterChip, notSendingText, sendingText, closeAll, channelButton, chooseMicrophone, conversation, credentialField, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phones, rememberPushToTalk, showView, signIn, statusLine, test } from './fixtures';
 import { enter, expectClean as expectCleanPage, inbound, joinVoice, keepConnections, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, watchLiveKitJoin, watchPage, type Member, type VoiceWorld } from './voice-world';
 
@@ -140,7 +140,9 @@ test.describe('with LiveKit', () => {
         try {
           await expect(voice.locator('.voice-tx')).toHaveText('Sending', { timeout: 10_000 });
           await expect(talk.getByText('Talking', { exact: true })).toBeVisible();
-          await expect(talk).toHaveCSS('background-color', accent);
+          // Beside the channel list the one light is the ring in its rows
+          // (#3365): Talking is the neutral pressed look, not the accent.
+          await expect(talk).not.toHaveCSS('background-color', accent);
           await expect(key).toBeHidden();
           await expect(talk).toBeInViewport({ ratio: 1 });
           await expectFits(page, 'while sending');
@@ -527,8 +529,8 @@ test.describe('with LiveKit', () => {
       // open microphone (issue #1244), so it chooses.
       for (const p of [a, b]) await chooseMicrophone(voiceRegion(p.page), 'push to talk');
       // The roster of each page names both.
-      await expect(voiceRegion(b.page).getByRole('list', { name: 'In voice' })).toContainText('alice');
-      await expect(voiceRegion(a.page).getByRole('list', { name: 'In voice' })).toContainText('bob');
+      await expect(inVoiceList(b.page)).toContainText('alice');
+      await expect(inVoiceList(a.page)).toContainText('bob');
 
       // Silent while the gate is shut.
       await a.page.getByRole('heading', { name: 'Conch' }).click();
@@ -536,12 +538,12 @@ test.describe('with LiveKit', () => {
 
       // A holds the talk key; B's audio bytes rise, and the roster shows A talking.
       await a.page.keyboard.down('Backquote');
-      await expect(rosterChip(voiceRegion(b.page).getByRole('list', { name: 'In voice' }), 'alice')).toHaveCount(1, { timeout: 15_000 });
+      await expect(rosterChip(inVoiceList(b.page), 'alice')).toHaveCount(1, { timeout: 15_000 });
       await expect(voiceRegion(a.page).locator('.voice-tx')).toHaveText(sendingText);
       const loud = await delta(b.page, 2000);
       await a.page.keyboard.up('Backquote');
       expect(loud, `bytes while A talks (${String(loud)}) versus quiet (${String(quiet)})`).toBeGreaterThan(quiet * 4 + 2000);
-      await expect(rosterChip(voiceRegion(b.page).getByRole('list', { name: 'In voice' }), 'alice')).toHaveCount(0, { timeout: 15_000 });
+      await expect(rosterChip(inVoiceList(b.page), 'alice')).toHaveCount(0, { timeout: 15_000 });
       const after = await delta(b.page, 2000);
       expect(after).toBeLessThan(loud / 4);
 
@@ -560,6 +562,80 @@ test.describe('with LiveKit', () => {
       // its addresses, its storage or its cookies; each page's join token and
       // room name included.
       for (const p of [a, b]) await expectClean(p);
+    } finally {
+      await closeAll(a.context);
+      await closeAll(b.context);
+    }
+  });
+
+  // Issue #3365: beside the channel list (desktop and tablet) who is in voice
+  // is the list's rows under the channel, each with the person's avatar: the
+  // strip has no roster chips, only how many. The one light is a ring around
+  // the avatar: a ring with a gap while someone's voice comes through, one
+  // flush with it while the viewer's own push to talk sends, and the row's
+  // name says which. A phone's Voice view keeps its roster.
+  test('P3365 beside the channel list its rows are who is in voice, ringed while speaking or sending; a phone keeps the roster', async ({ browser }) => {
+    const a = await person(browser, 'alice', { viewport: { width: 1440, height: 900 } });
+    const b = await person(browser, 'bob', { viewport: { width: 1440, height: 900 } });
+    try {
+      for (const p of [a, b]) await joinVoice(p, 'Join voice');
+      const rows = (p: { readonly page: Page }) => p.page.getByRole('navigation', { name: 'Channels' }).getByRole('list', { name: `In voice in #${vw.channel}`, exact: true });
+      const ring = (row: Locator) => row.locator('.voice-person-face .avatar').evaluate((el) => {
+        const style = getComputedStyle(el);
+        return { style: style.outlineStyle, offset: style.outlineOffset };
+      });
+      for (const p of [a, b]) {
+        const strip = voiceRegion(p.page);
+        await expect(rows(p).getByRole('listitem')).toHaveCount(2, { timeout: 15_000 });
+        await expect(strip.getByRole('list')).toHaveCount(0);
+        await expect(strip.getByRole('heading', { name: / in voice$/ })).toHaveCount(0);
+        await expect(strip.getByText('2 in voice', { exact: true })).toBeVisible();
+        for (const name of ['alice', 'bob']) {
+          const avatar = occupantRow(rows(p), name).locator('.voice-person-face > .avatar');
+          await expect(avatar).toBeVisible();
+          await expect(avatar).toHaveAttribute('data-initial', name.slice(0, 1).toUpperCase());
+        }
+      }
+      // Quiet: no ring anywhere.
+      await a.page.getByRole('heading', { name: 'Conch' }).click();
+      expect(await ring(occupantRow(rows(b), 'alice'))).toMatchObject({ style: 'none' });
+
+      // alice holds the talk key: bob's row for her says it and is ringed; so
+      // is her own, sending, and her strip draws no light of its own.
+      await a.page.keyboard.down('Backquote');
+      const heard = rows(b).getByRole('button', { name: /^alice, (speaking|sending)$/ });
+      await expect(heard).toBeVisible({ timeout: 15_000 });
+      await expect(rows(b).getByRole('button', { name: 'alice, speaking', exact: true })).toBeVisible({ timeout: 15_000 });
+      expect(await ring(rows(b).getByRole('button', { name: 'alice, speaking', exact: true }))).toMatchObject({ style: 'solid' });
+      const own = rows(a).getByRole('button', { name: /^alice, (speaking|sending)$/ });
+      await expect(own).toBeVisible({ timeout: 15_000 });
+      const drawn = await ring(own);
+      expect(drawn.style).toBe('solid');
+      expect(drawn.offset).toBe(await own.getAttribute('aria-label') === 'alice, speaking' ? '2px' : '0px');
+      await expect(voiceRegion(a.page).locator('.voice-tx')).toHaveText(sendingText);
+      const talk = voiceRegion(a.page).locator('button.talk.transmitting');
+      const fill = await talk.evaluate((el) => getComputedStyle(el).backgroundColor);
+      const accent = await a.page.evaluate(() => {
+        const probe = document.createElement('div');
+        probe.style.backgroundColor = 'var(--accent)';
+        document.body.append(probe);
+        const colour = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        return colour;
+      });
+      expect(fill, 'Hold to talk is not lit in the accent').not.toBe(accent);
+      expect(await voiceRegion(a.page).locator('.voice-tx').evaluate((el) => getComputedStyle(el).color), 'Sending is not lit in the accent').not.toBe(accent);
+      await a.page.keyboard.up('Backquote');
+      await expect(rows(b).getByRole('button', { name: 'alice', exact: true })).toBeVisible({ timeout: 15_000 });
+      expect(await ring(rows(b).getByRole('button', { name: 'alice', exact: true }))).toMatchObject({ style: 'none' });
+
+      // A phone keeps the Voice view's roster.
+      await b.page.setViewportSize({ width: 390, height: 844 });
+      await showView(b.page, 'Voice');
+      const roster = voiceRegion(b.page).getByRole('list', { name: '2 in voice' });
+      await expect(roster).toBeVisible();
+      await expect(roster.locator('.who')).toHaveText(['alice', 'bob']);
+      await expect(voiceRegion(b.page).locator('.voice-count-line')).toHaveCount(0);
     } finally {
       await closeAll(a.context);
       await closeAll(b.context);
@@ -956,7 +1032,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       await expect.poll(settled, { timeout: 15_000 }).toBe(true);
       const before = (await transmits()).length;
       const pair = ['voice_transmit_started', 'voice_transmit_stopped'];
-      const heard = voiceRegion(b.page).getByRole('list', { name: 'In voice' });
+      const heard = inVoiceList(b.page);
 
       const talk = voice.getByRole('button', { name: 'Hold to talk' });
       await tabTo(talk);
@@ -1031,7 +1107,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
           await voice.getByRole('button', { name: 'Join voice' }).click();
           await expect(voice).toContainText('Connected · #voice-room', { timeout: 30_000 });
           await chooseMicrophone(voice, 'push to talk');
-          await expect(voice.getByRole('list', { name: 'In voice' }).getByRole('listitem')).toHaveCount(3, { timeout: 15_000 });
+          await expect(inVoiceList(voice).getByRole('listitem')).toHaveCount(3, { timeout: 15_000 });
           const more = voice.getByRole('button', { name: 'More about sharing' });
           // The talk key and sharing notes are behind About talking in Voice
           // options, closed to begin with (issue #3185).
@@ -1110,7 +1186,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       await expect(voice.getByRole('button', { name: 'Hold to talk' })).toBeVisible();
       // F18: no talk-key line shows on a touch screen.
       expect(await voice.locator('.talk-key-note:visible').count(), `${size}: no talk-key line on a phone`).toBe(0);
-      await expect(voice.getByRole('list', { name: 'In voice' }).getByRole('listitem')).toHaveCount(3, { timeout: 15_000 });
+      await expect(inVoiceList(voice).getByRole('listitem')).toHaveCount(3, { timeout: 15_000 });
       await expectFits(a.page, `${size}: the Voice view, joined`);
       // Back under Chat the strip stays, one row of four controls (issue
       // #1028): where voice is, Hold to talk, Mute and Leave voice. The line
@@ -1404,7 +1480,11 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
         await expect(voice).toContainText('Connected · #voice-room');
         await expect(voice).not.toContainText('Reconnecting');
         await expect(back).toHaveCount(0);
-        await expect(voice.getByRole('list', { name: 'In voice' })).toContainText(a.member.name);
+        // Presence lists alice: the phone's roster names her; beside the
+        // channel list the strip says how many (#3365), the list's rows
+        // following the occupancy feed, which this test holds.
+        if (phone) await expect(inVoiceList(voice)).toContainText(a.member.name);
+        else await expect(voice.locator('.voice-count-line')).toHaveText('1 in voice');
         expect(sessions, `${size}: no new voice session`).toBe(1);
         await expectFits(a.page, `${size}: the strip after going back`);
 
@@ -1483,7 +1563,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
     try {
       const bob = voiceRegion(b.page);
       const alice = voiceRegion(a.page);
-      const listed = bob.getByRole('list', { name: 'In voice' }).getByText('alice', { exact: true });
+      const listed = inVoiceList(bob).getByText('alice', { exact: true });
       // Live before anyone joins, and alice from another test is gone.
       await expect(bob.getByRole('button', { name: 'Join voice in #voice-room', exact: true })).toBeEnabled();
       await expect(listed).toHaveCount(0, { timeout: 60_000 });
@@ -1535,13 +1615,14 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       for (const who of people) await joinVoice(who, 'Join voice');
 
       const alice = voiceRegion(a.page);
-      const bob = voiceRegion(b.page);
       const sidebar = (page: Page) => page.getByRole('navigation', { name: 'Channels' });
       const sidebarRoster = (page: Page) => sidebar(page).getByRole('list', { name: `In voice in #${vw.channel}` });
-      await expect(alice.getByRole('list', { name: '3 in voice' })).toContainText('alice', { timeout: rosterBound });
+      // Beside the channel list its rows are who is in voice (#3365).
+      await expect(sidebarRoster(a.page)).toContainText('alice', { timeout: rosterBound });
+      await expect(alice.getByRole('list', { name: / in voice$/ })).toHaveCount(0);
       await expect(sidebar(a.page).getByRole('img', { name: '3 in voice' })).toBeVisible({ timeout: rosterBound });
       await expect(sidebarRoster(a.page).getByRole('button', { name: 'alice', exact: true })).toBeVisible();
-      await expect(bob.getByRole('list', { name: '3 in voice' })).toContainText('alice', { timeout: rosterBound });
+      await expect(sidebarRoster(b.page)).toContainText('alice', { timeout: rosterBound });
 
       await alice.getByRole('button', { name: 'Share screen' }).click();
       await b.page.locator('.call-share').filter({ hasText: 'alice · LIVE' }).getByRole('button', { name: 'Watch stream' }).click();
@@ -1557,15 +1638,13 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       const leftAt = Date.now();
       await alice.getByRole('button', { name: 'Leave voice' }).click();
       await expect(alice.getByText('Not in voice', { exact: true })).toBeVisible({ timeout: 10_000 });
-      const roster = alice.getByRole('list', { name: '2 in voice' });
-      await expect(roster.locator('.who')).toHaveText(['bob', 'carol']);
       await expect(sidebar(a.page).getByRole('img', { name: '2 in voice' })).toBeVisible();
       await expect(sidebarRoster(a.page).getByRole('button')).toHaveText(['bob', 'carol']);
 
       // Bob learns of the leave only from the server: LiveKit drops alice's
       // connection, and the poller's next pass (at most 1.5 s on) pushes the
       // new presence. The lag is recorded, for the issue (#2681).
-      await expect(bob.getByRole('list', { name: '2 in voice' })).not.toContainText('alice', { timeout: rosterBound });
+      await expect(sidebarRoster(b.page)).not.toContainText('alice', { timeout: rosterBound });
       test.info().annotations.push({ type: 'bob-presence-lag-ms', description: String(Date.now() - leftAt) });
       await expect(sidebar(b.page).getByRole('img', { name: '2 in voice' })).toBeVisible({ timeout: rosterBound });
       await expect(sidebarRoster(b.page).getByRole('button', { name: 'alice', exact: true })).toHaveCount(0);
@@ -1600,7 +1679,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
 
       await channelButton(a.page, other).click();
       await expect(conversation(a.page).getByRole('heading', { name: other })).toBeVisible();
-      const roster = alice.getByRole('list', { name: 'In voice' });
+      const roster = inVoiceList(alice);
       await expect(roster).toContainText(a.member.name);
       await expect(roster).toContainText('bob');
       await expect(roster).not.toContainText(/Member \d+/);
@@ -1736,7 +1815,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       await voiceRegion(max.page).getByRole('button', { name: `Open #${room}`, exact: true }).click();
       await expect(conversation(max.page).getByRole('heading', { name: room })).toBeVisible();
       await expect(voiceRegion(max.page)).toContainText('Not in voice');
-      await expect(voiceRegion(max.page).getByRole('list', { name: 'In voice' })).toContainText(kim.name);
+      await expect(inVoiceList(max.page)).toContainText(kim.name);
       await expect(voiceRegion(max.page).getByRole('button', { name: `Join voice in #${room}`, exact: true })).toBeEnabled();
       // Its people are the roster now, not the line.
       await expect(elsewhere(max.page)).toHaveCount(0);
@@ -1786,10 +1865,13 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
   //
   // expectHeld checks that what shows is still there at every look, four a
   // second, for ms.
-  async function expectHeld(what: Locator, text: string, ms: number): Promise<void> {
+  // Speaking, as the channel list's row says it beside the list (#3365) and
+  // the roster's chip on a phone: the class that draws the ring.
+  const speakingClass = /(^|\s)speaking(\s|$)/;
+  async function expectHeld(what: Locator, ms: number): Promise<void> {
     const until = Date.now() + ms;
     while (Date.now() < until) {
-      expect(await what.innerText(), `"${text}" held for ${String(ms)} ms`).toContain(text);
+      expect(await what.getAttribute('class'), `speaking held for ${String(ms)} ms`).toMatch(speakingClass);
       await new Promise((r) => setTimeout(r, 250));
     }
   }
@@ -1814,24 +1896,24 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
         }),
       );
       if (talker === undefined || listener === undefined) throw new Error('no people');
-      const heard = listener.voice.getByRole('list', { name: 'In voice' }).getByRole('listitem').filter({ hasText: 'ivy' });
+      const heard = inVoiceList(listener.page).getByRole('listitem').filter({ hasText: 'ivy' });
       await expect(heard).toBeVisible({ timeout: 15_000 });
-      await expect(heard).not.toContainText('speaking');
+      await expect(heard).not.toHaveClass(speakingClass);
 
       await talker.page.getByRole('heading', { name: 'Conch' }).click();
       await talker.page.keyboard.down('Backquote');
-      await expect(heard).toContainText('speaking', { timeout: 3000 });
+      await expect(heard).toHaveClass(speakingClass, { timeout: 3000 });
       // And held while the key is: on the beep it comes and goes.
-      await expectHeld(heard, 'speaking', 2000);
+      await expectHeld(heard, 2000);
       await talker.page.keyboard.up('Backquote');
-      await expect(heard).not.toContainText('speaking', { timeout: 5000 });
+      await expect(heard).not.toHaveClass(speakingClass, { timeout: 5000 });
 
       await talker.voice.getByRole('button', { name: 'Voice options' }).click();
       await talker.voice.getByLabel('Open microphone').check();
-      await expect(heard).toContainText('speaking', { timeout: 10_000 });
-      await expectHeld(heard, 'speaking', 2000);
+      await expect(heard).toHaveClass(speakingClass, { timeout: 10_000 });
+      await expectHeld(heard, 2000);
       await talker.voice.getByLabel('Push to talk').check();
-      await expect(heard).not.toContainText('speaking', { timeout: 5000 });
+      await expect(heard).not.toHaveClass(speakingClass, { timeout: 5000 });
       for (const p of [talker, listener]) {
         await p.voice.getByRole('button', { name: 'Leave voice' }).click();
         await expect(p.voice).toContainText('Not in voice', { timeout: 10_000 });
@@ -1850,7 +1932,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
     const listener = await vw.addMember('ned');
     const talker = await vw.addMember('opal');
     const b = await person(browser, listener);
-    const heard = voiceRegion(b.page).getByRole('list', { name: 'In voice' });
+    const heard = inVoiceList(b.page);
     const a = await person(browser, talker, undefined, undefined, 'unchosen');
     try {
       await voiceRegion(b.page).getByRole('button', { name: 'Join voice' }).click();
@@ -2121,8 +2203,8 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
 
       await here.getByRole('button', { name: 'Join voice' }).click();
       await expect(here).toContainText('Connected · #voice-room', { timeout: 30_000 });
-      await expect(here.getByRole('list', { name: 'In voice' }).getByText(cy.name, { exact: true })).toBeVisible();
-      await expect(there.getByRole('list', { name: 'In voice' }).getByText(`${cy.name} (on another device)`, { exact: true })).toBeVisible();
+      await expect(inVoiceList(here).getByText(cy.name, { exact: true })).toBeVisible();
+      await expect(inVoiceList(there).getByText(`${cy.name} (on another device)`, { exact: true })).toBeVisible();
       await expect(there).toContainText(said);
       await expect(there).toContainText('Not in voice');
       // Nothing stops the join there.
@@ -2130,9 +2212,9 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
 
       await here.getByRole('button', { name: 'Leave voice' }).click();
       await expect(here).toContainText('Not in voice', { timeout: 10_000 });
-      await expect(there.getByRole('list', { name: 'In voice' }).getByText(/^You/)).toHaveCount(0);
+      await expect(inVoiceList(there).getByText(/^You/)).toHaveCount(0);
       await expect(there).not.toContainText(said);
-      await expect(here.getByRole('list', { name: 'In voice' }).getByText(/^You/)).toHaveCount(0);
+      await expect(inVoiceList(here).getByText(/^You/)).toHaveCount(0);
       expect(await first.evaluate(() => (window as unknown as { __elsewhere: boolean }).__elsewhere), 'the page in voice said "another device" of itself').toBe(false);
     } finally {
       for (const context of contexts) await closeAll(context);
@@ -2284,7 +2366,7 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
     const listener = await vw.addMember('zed');
     const talker = await vw.addMember('yan');
     const b = await person(browser, listener);
-    const heard = voiceRegion(b.page).getByRole('list', { name: 'In voice' });
+    const heard = inVoiceList(b.page);
     try {
       await voiceRegion(b.page).getByRole('button', { name: 'Join voice' }).click();
       await expect(voiceRegion(b.page)).toContainText('Connected · #voice-room', { timeout: 30_000 });

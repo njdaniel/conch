@@ -1356,7 +1356,8 @@ label {
    row, on a line of its own, one person a row. The dots and names are
    left-aligned and indented under the channel's name at every width (#2587).
    The names are quieter than the channel's name. A row opens the channel,
-   as the row above does; nothing here joins. */
+   as the row above does, or the person's menu (issue #3365); nothing here
+   joins. */
 .channel-list .in-voice-people {
   flex: 1 0 100%;
   /* Never wider than the row: a long name must not widen the column (#2555). */
@@ -1364,7 +1365,11 @@ label {
   display: flex;
   flex-direction: column;
   margin: 0 0 var(--s1);
-  padding: 0 0 0 1.75rem;
+  /* The avatar (#3365) and the ring's room after it sit where the dot and
+     the space before it did, so the names are indented as before (#2587):
+     this inset, the avatar's 1.25rem and its 0.25rem margin come to the
+     2.15rem of the old 1.75rem inset and 0.4rem dot. */
+  padding: 0 0 0 0.65rem;
   list-style: none;
 }
 
@@ -1372,9 +1377,8 @@ label {
   display: block;
 }
 
-.channel-list .in-voice-people button {
+.channel-list .in-voice-people > li > button {
   --voice-person-padding: 0.6rem;
-  --voice-person-dot-size: 0.4rem;
 
   position: relative;
   display: flex;
@@ -1382,7 +1386,7 @@ label {
   justify-content: flex-start;
   gap: 0.35rem;
   width: 100%;
-  min-height: 1.6rem;
+  min-height: 1.75rem;
   padding: 0 var(--voice-person-padding);
   color: var(--muted);
   font-size: 0.85rem;
@@ -1395,47 +1399,79 @@ label {
   border-radius: var(--radius-sm);
 }
 
-/* Reserve the original dot's slot outside the button's text content. */
-.channel-list .in-voice-people button::before {
+/* Each person's avatar beside their name (issue #3365), the size the
+   column has room for. The "+M more" row keeps the avatar's slot, and the
+   ring's room after it, empty, so its text lines up with the names. */
+.channel-list .in-voice-people .voice-person-face {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.channel-list .in-voice-people .voice-person-face {
+  /* Room for the ring's 2px offset, so it never touches the name. */
+  margin-inline-end: 0.25rem;
+}
+
+.channel-list .in-voice-people .voice-person-face .avatar {
+  width: 1.25rem;
+  height: 1.25rem;
+  font-size: 0.65rem;
+}
+
+.channel-list .in-voice-people .more > button::before {
   content: '';
-  flex: 0 0 var(--voice-person-dot-size);
-  height: var(--voice-person-dot-size);
-  background: var(--accent);
-  border-radius: 50%;
+  flex: 0 0 1.25rem;
+  margin-inline-end: 0.25rem;
 }
 
-/* Someone in the joined room speaking (#2692, #2775): the waveform extends
-   into the button padding and gap, keeping the name in place. Its
-   currentColor stroke follows the system foreground in forced colors. The
-   row's name says "speaking". */
-.channel-list .in-voice-people .voice-person-mark {
-  --voice-person-icon-size: 0.875rem;
-
-  display: none;
-  position: absolute;
-  top: 50%;
-  inset-inline-start: calc(var(--voice-person-padding) + (var(--voice-person-dot-size) - var(--voice-person-icon-size)) / 2);
-  width: var(--voice-person-icon-size);
-  height: var(--voice-person-icon-size);
-  transform: translateY(-50%);
-  color: var(--accent);
+/* The one light for voice (#2692, #2775, #3365): a ring around the avatar.
+   Speaking, someone's voice coming through, is a ring with a gap, which
+   pulses where motion is welcome; sending, audio leaving their microphone
+   before any level says speech (the viewer's own push to talk among them),
+   is a ring flush with the avatar. An outline, so it follows the system
+   colour in forced colors, and the row's name says the word either way. */
+.channel-list .in-voice-people li.speaking .voice-person-face .avatar {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
-.channel-list .in-voice-people li.speaking .voice-person-mark {
-  display: block;
+.channel-list .in-voice-people li.sending .voice-person-face .avatar {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
 }
 
-.channel-list .in-voice-people .voice-person-mark .icon {
-  display: block;
-  width: 100%;
-  height: 100%;
+/* Someone silenced (#3365): the roster's mute or deafen badge after the
+   name, smaller in the narrow column. */
+.channel-list .in-voice-people .voice-silence {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
 }
 
-.channel-list .in-voice-people :is(li.speaking, .more) button::before {
-  visibility: hidden;
+.channel-list .in-voice-people .voice-silence .icon {
+  width: 0.7rem;
+  height: 0.7rem;
 }
 
-.channel-list .in-voice-people .more button {
+/* Someone else's camera on (ADR-015, #3365): the roster chip's camera tag,
+   as a glyph after the name; the row's name says "camera". */
+.channel-list .in-voice-people .voice-person-camera {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 1rem;
+  height: 1rem;
+}
+
+.channel-list .in-voice-people .voice-person-camera .icon {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
+.channel-list .in-voice-people .more > button {
   color: var(--muted);
   font-style: italic;
 }
@@ -1447,9 +1483,55 @@ label {
   min-width: 0;
 }
 
-.channel-list .in-voice-people button:hover {
+.channel-list .in-voice-people > li > button:hover,
+.channel-list .in-voice-people > li > button[aria-expanded='true'] {
   color: var(--text);
   background: var(--raised);
+}
+
+/* How loud this page plays someone, while it is not 100% (#661, #3365):
+   after the name, as the roster's chip said it. */
+.channel-list .in-voice-people .voice-person-volume {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.15rem;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.channel-list .in-voice-people .voice-person-volume .icon {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
+/* An occupant row's menu (issue #3365): under the row, the column's width,
+   the person's volume and a moderator's Remove from voice with its
+   confirmation. The volume's label takes its own line, the slider and value
+   the next, so nothing in the narrow column runs out of it. */
+.channel-list .voice-person-menu {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  margin: var(--s1) 0 var(--s2);
+  padding: var(--s2);
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+/* A moderator's confirmation of a removal, under the rows (issue #3365). */
+.channel-list .in-voice-people > .voice-person-confirm {
+  padding: 0 var(--s2) var(--s2);
+}
+
+.channel-list .voice-person-menu .voice-volume {
+  grid-template-columns: minmax(0, 1fr) 2.5rem;
+}
+
+.channel-list .voice-person-menu .voice-volume label,
+.channel-list .voice-person-menu .voice-volume-unmute {
+  grid-column: 1 / -1;
 }
 
 /* A row's ⋯ menu (issue #1135): after the badges, in the row's line, not
@@ -3948,6 +4030,15 @@ dd > .identity-agent {
   font-size: var(--small);
 }
 
+/* How many are in voice, beside the state, where the channel list is who
+   (issue #3365). */
+.voice-count-line {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--small);
+  white-space: nowrap;
+}
+
 .sending .voice-tx {
   color: var(--accent);
   font-weight: 600;
@@ -4644,6 +4735,21 @@ dd > .identity-agent {
 .voice .talk.transmitting {
   background: var(--accent);
   color: var(--on-accent);
+}
+
+/* Beside the channel list, voice has one light (issue #3365): the ring
+   around the avatar in the occupant rows. Hold to talk says "Talking" in the
+   neutral pressed look, and the status line says "Sending" in its weight,
+   neither in a colour of its own. A phone's strip and Voice view keep theirs. */
+@media (min-width: 700px) {
+  .voice .talk.transmitting {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .sending .voice-tx {
+    color: inherit;
+  }
 }
 
 /* Mute is pressed while muted, and says "Unmute": the neutral pressed look,
@@ -7370,7 +7476,7 @@ button.link {
 
   /* The people in a channel's voice keep a 44 px target each on a phone
      (issue #1103), under the row inside its card. */
-  .lobby.phone .channel-list .in-voice-people button {
+  .lobby.phone .channel-list .in-voice-people > li > button {
     min-height: 2.75rem;
     font-size: 0.95rem;
   }
@@ -8506,10 +8612,21 @@ button.link {
   }
 }
 
-/* The desktop's outer speaking ring pulses where there is room for it. */
+/* The desktop's outer speaking ring pulses where there is room for it, in
+   the channel list's occupant rows (#3365) as in a roster. */
 @media (min-width: 700px) and (prefers-reduced-motion: no-preference) {
   .voice-roster li.speaking .avatar {
     animation: speaking 1.2s ease-in-out infinite;
+  }
+
+  .channel-list .in-voice-people li.speaking .voice-person-face .avatar {
+    animation: occupant-speaking 1.2s ease-in-out infinite;
+  }
+}
+
+@keyframes occupant-speaking {
+  50% {
+    outline-offset: 3px;
   }
 }
 

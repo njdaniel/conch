@@ -356,7 +356,8 @@ test('decoding survives two member joins and leaves and the sharer’s mute togg
       await third.goto(`${server.origin}/app/`);
       await signIn(third, member);
       await showVoice(third);
-      const chip = watcher.locator('#voice-roster').getByText(member.name, { exact: true });
+      // The strip's roster, or beside the channel list its rows (#3365).
+      const chip = watcher.locator('#voice-roster, .in-voice-people').getByText(member.name, { exact: true });
       const mic = voice(desktop).getByRole('button', { name: /^(Mute|Unmute)$/ });
       for (let turn = 0; turn < 2; turn++) {
         await joinBrowserVoice(third, 'Join voice');

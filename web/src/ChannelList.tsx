@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react';
 import * as api from './api';
 import { isArchived } from './archived';
-import { Glyph } from './Icons';
+import { Avatar, Glyph } from './Icons';
 import { ActionsMenu, useOpeners, type MenuItem } from './MessageMenu';
 import { leaveLine } from './leaveChannel';
 import type { SettingsChange } from './ChannelSettingsAsk';
@@ -13,6 +13,10 @@ import { decisionsText } from './useOpenApprovals';
 import { nobody, type InVoice, type Voices } from './voice/useOccupancy';
 import { LiveBadge, sharingLabel } from './voice/LiveBadge';
 import { useVisibleOccupancy } from './voice/departure';
+import { percent, PersonVolume, volumeWords } from './voice/PersonVolume';
+import { VoiceSilence, type Silence } from './voice/VoiceSilence';
+import { ModerationConfirm } from './Moderation';
+import { usePhone } from './phone';
 import { ChannelNotificationMenu, muteLine } from './ChannelNotificationMenu';
 import { defaultChannelNotifications } from './notificationLevels';
 import type { ChannelNotificationsV1, NotificationLevel, NotificationMute, NotificationPolicy } from './schema/generated';
@@ -116,42 +120,84 @@ export function voiceOrder(people: readonly number[], sharing: readonly number[]
   return [...people.filter((id) => sharing.includes(id)), ...people.filter((id) => !sharing.includes(id))];
 }
 
-// The voice panel supplies speaker activity for the room this page has joined.
-// Occupancy supplies the sidebar's people and has no speaker activity (#2692).
-const speakerListeners = new Set<() => void>();
-let speakingRoom: { readonly channel: number; readonly viewer: number; readonly speakers: ReadonlySet<number> } | null = null;
-
-function subscribeSpeakers(listener: () => void): () => void {
-  speakerListeners.add(listener);
-  return () => { speakerListeners.delete(listener); };
+// What the voice panel knows of one room beyond who is in it, for that
+// room's rows in the list: occupancy supplies the people and has no speaker
+// activity (#2692). The panel publishes the room it shows, the joined one in
+// voice or else the one on screen; where the channel list is beside the voice
+// section the section has no roster, and these rows are who is in voice
+// (issue #3365).
+export interface SidebarRoom {
+  readonly channel: number;
+  readonly viewer: number;
+  // Each person's speaking or sending, and mute or deafen, as their roster
+  // chip would say it (occupantState): never both at once in a row.
+  readonly marks: ReadonlyMap<number, 'speaking' | 'sending'>;
+  readonly silences: ReadonlyMap<number, Silence>;
+  // Who else has a camera on, as their chip said "camera" (ADR-015): the
+  // viewer's own is said by the voice section's state line.
+  readonly cameras: ReadonlySet<number>;
+  // The viewer listed is in voice on another device, not on this page.
+  readonly elsewhere: boolean;
+  // How loud this page plays each person not at full volume (issue #661),
+  // and the way to change it: null while this page is not in the room.
+  readonly volumes: ReadonlyMap<number, number>;
+  readonly onVolume: ((principal: number, volume: number) => void) | null;
+  // The channel's name where the viewer may remove people from its voice.
+  readonly moderate: string | null;
 }
 
-export function useSidebarSpeakers(channel: number | null, viewer: number, speakers: ReadonlySet<number>): void {
+const roomListeners = new Set<() => void>();
+let sidebarRoom: SidebarRoom | null = null;
+
+function subscribeRoom(listener: () => void): () => void {
+  roomListeners.add(listener);
+  return () => { roomListeners.delete(listener); };
+}
+
+// useSidebarRoom publishes the room for as long as it is given: a new object
+// is a change, so the caller keeps one while nothing in it changed.
+export function useSidebarRoom(room: SidebarRoom | null): void {
   useLayoutEffect(() => {
-    if (channel === null) return;
-    const room = { channel, viewer, speakers };
-    speakingRoom = room;
-    for (const listener of speakerListeners) listener();
+    if (room === null) return;
+    sidebarRoom = room;
+    for (const listener of roomListeners) listener();
     return () => {
-      if (speakingRoom !== room) return;
-      speakingRoom = null;
-      for (const listener of speakerListeners) listener();
+      if (sidebarRoom !== room) return;
+      sidebarRoom = null;
+      for (const listener of roomListeners) listener();
     };
-  }, [channel, viewer, speakers]);
+  }, [room]);
 }
+
+// What a row says of someone: mute or deafen before speaking or sending, as
+// on their chip.
+type PersonState = Silence | 'speaking' | 'sending';
 
 // Who is in a channel's voice (issue #1103), nested under its row: a list
 // named for the channel, one row a person, up to shownInVoice of them and
 // then "+M more". Someone sharing a screen (issue #2555) is listed first and
 // carries the voice panel's LIVE pill, and their row's name says "sharing
-// their screen", so the pill's colour is never the only sign. Each row opens
-// the channel, as the channel's own button does on a single click. The rows
-// are outside the tab order, since the channel's button, which is in it, does
-// what they do; they are read as text under the channel. For the joined room
-// the sidebar mirrors the voice bar's speaking label, and counts speakers
-// among the folded rows (#2692). A waveform is centred over the dot's slot
-// and the row's name says "speaking". The voice bar's roster
-// has room for the word and also shows mute and deafen.
+// their screen", so the pill's colour is never the only sign. The rows are
+// read as text under the channel. For the room the voice panel shows, the
+// rows say what its roster's chips did (#2692, #3365): speaking or sending,
+// a ring around the person's avatar, and muted or deafened, a badge after the
+// name, each with the word in the row's name; someone else's camera, a glyph
+// and the word "camera"; a volume that is not 100%; the
+// viewer's place on another device; and the folded rows' speakers are
+// counted. Every row has the person's avatar beside the name.
+// Where the list is beside the voice section (not on a phone), and the row
+// has something to offer, its row opens a small menu instead (issue #3365):
+// the person's volume while this page is in the room, and Remove from voice
+// for a moderator, with the roster's confirmation. Those rows are in the tab
+// order, and "+M more" there shows everyone. Any other row opens the channel,
+// as the channel's own button does on a single click, and is outside the tab
+// order, since the channel's button, which is in it, does what it does.
+// The removal being confirmed is the channel row's (kick, onKick), and the
+// list stays while it is open, with no one else in it: occupancy can drop the
+// channel for a moment, or for good when the last person goes, and the
+// confirmation still says how it went, as the roster's did. Closed, it hands
+// focus to the person's row, or to the channel's button (onFocusChannel)
+// once they are gone.
 function VoicePeople({
   channel,
   people,
@@ -159,6 +205,9 @@ function VoicePeople({
   names,
   viewer,
   onOpen,
+  kick,
+  onKick: setKick,
+  onFocusChannel,
 }: {
   readonly channel: ChannelV0;
   readonly people: readonly number[];
@@ -166,49 +215,188 @@ function VoicePeople({
   readonly names: ReadonlyMap<number, string>;
   readonly viewer: number;
   readonly onOpen: (name: string) => void;
+  readonly kick: VoiceKick | null;
+  readonly onKick: (kick: VoiceKick | null) => void;
+  readonly onFocusChannel: () => void;
 }) {
-  const speakers = useSyncExternalStore(subscribeSpeakers, () => (
-    speakingRoom?.channel === channel.id && speakingRoom.viewer === viewer ? speakingRoom.speakers : null
+  const room = useSyncExternalStore(subscribeRoom, () => (
+    sidebarRoom?.channel === channel.id && sidebarRoom.viewer === viewer ? sidebarRoom : null
   ));
-  if (people.length === 0) return null;
+  const menus = !usePhone() && room !== null && (room.onVolume !== null || room.moderate !== null);
+  const [all, setAll] = useState(false);
+  const [menuFor, setMenuFor] = useState<number | null>(null);
+  const listId = useId();
+  // A removal is confirmed only by a moderator of the room shown.
+  const confirming = kick !== null && room?.moderate === kick.channel ? kick : null;
+  if (people.length === 0 && confirming === null) return null;
   const ordered = voiceOrder(people, sharing);
-  const shown = ordered.slice(0, shownInVoice);
-  const more = people.length - shown.length;
-  const hiddenSpeakers = speakers === null ? 0 : ordered.slice(shownInVoice).filter((id) => speakers.has(id)).length;
+  const shown = menus && all ? ordered : ordered.slice(0, shownInVoice);
+  const more = people.length - Math.min(people.length, shownInVoice);
+  const stateOf = (id: number): PersonState | undefined => room?.silences.get(id) ?? room?.marks.get(id);
+  const hiddenSpeakers = room === null ? 0 : ordered.slice(shownInVoice).filter((id) => stateOf(id) === 'speaking').length;
   const open = () => {
     onOpen(channel.name);
   };
   return (
-    <ul className="in-voice-people" aria-label={`In voice in #${channel.name}`}>
+    <ul id={listId} className="in-voice-people" aria-label={`In voice in #${channel.name}`}>
       {shown.map((id) => {
-        const name = voiceName(id, viewer, names);
+        const own = voiceName(id, viewer, names);
+        const name = id === viewer && room?.elsewhere === true ? `${own} (on another device)` : own;
         const live = sharing.includes(id);
-        const speaking = speakers?.has(id) === true;
-        const label = [name, ...(live ? [sharingLabel] : []), ...(speaking ? ['speaking'] : [])].join(', ');
+        const state = stateOf(id);
+        const level = id === viewer ? undefined : room?.volumes.get(id);
+        const volume = volumeWords(level);
+        const camera = id !== viewer && room?.cameras.has(id) === true;
+        const label = [name, ...(live ? [sharingLabel] : []), ...(state === undefined ? [] : [state]), ...(camera ? ['camera'] : []), ...(volume === null ? [] : [volume])].join(', ');
+        const setVolume = menus && id !== viewer ? room.onVolume : null;
+        const moderate = menus ? room.moderate : null;
+        const menu = setVolume !== null || moderate !== null;
+        const content = (
+          <>
+            {/* The one light for voice on desktop (issue #3365): a ring around
+                the avatar, for someone's voice coming through and for the
+                viewer's own sending, told apart by its shape and the word. */}
+            <span className="voice-person-face"><Avatar id={id} name={own} /></span>
+            {live ? (
+              <span className="live-name">
+                <span>{name}</span>
+                <LiveBadge named />
+              </span>
+            ) : (
+              <span className="voice-person-name">{name}</span>
+            )}
+            {state === 'muted' || state === 'deafened' ? <VoiceSilence silence={state} decorative /> : null}
+            {camera ? <span className="voice-person-camera" aria-hidden="true"><Glyph name="camera" /></span> : null}
+            {volume === null || level === undefined ? null : <span className="voice-person-volume" aria-hidden="true"><Glyph name="speaker" />{`${String(percent(level))}%`}</span>}
+          </>
+        );
         return (
-          <li key={id} className={[live ? 'live' : '', speaking ? 'speaking' : ''].filter((c) => c !== '').join(' ') || undefined}>
-            <button type="button" tabIndex={-1} onClick={open} aria-label={live || speaking ? label : undefined}>
-              <span className="voice-person-mark" aria-hidden="true"><Glyph name="wave" /></span>
-              {live ? (
-                <span className="live-name">
-                  <span>{name}</span>
-                  <LiveBadge named />
-                </span>
-              ) : (
-                <span className="voice-person-name">{name}</span>
-              )}
-            </button>
+          <li key={id} className={[live ? 'live' : '', state ?? '', id === viewer ? 'me' : ''].filter((c) => c !== '').join(' ') || undefined}>
+            {menu ? (
+              <OccupantMenu
+                id={id}
+                name={own}
+                label={label}
+                open={menuFor === id}
+                onOpenChange={(next) => { setMenuFor(next ? id : null); }}
+                volume={setVolume === null ? null : { value: level, set: setVolume }}
+                onRemove={moderate === null ? null : () => { setMenuFor(null); setKick({ id, name: own, channel: moderate }); }}
+                channelId={channel.id}
+              >
+                {content}
+              </OccupantMenu>
+            ) : (
+              <button type="button" tabIndex={-1} onClick={open} aria-label={label === name ? undefined : label}>
+                {content}
+              </button>
+            )}
           </li>
         );
       })}
       {more > 0 ? (
         <li className="more">
-          <button type="button" tabIndex={-1} onClick={open} aria-label={hiddenSpeakers > 0 ? `+${String(more)} more, ${String(hiddenSpeakers)} speaking` : undefined}>
-            +{more} more
-          </button>
+          {menus ? (
+            <button type="button" aria-expanded={all} aria-controls={listId} aria-label={!all && hiddenSpeakers > 0 ? `+${String(more)} more, ${String(hiddenSpeakers)} speaking` : undefined} onClick={() => { setAll(!all); }}>
+              {all ? 'Show fewer' : `+${String(more)} more`}
+            </button>
+          ) : (
+            <button type="button" tabIndex={-1} onClick={open} aria-label={hiddenSpeakers > 0 ? `+${String(more)} more, ${String(hiddenSpeakers)} speaking` : undefined}>
+              +{more} more
+            </button>
+          )}
         </li>
       ) : null}
+      {confirming === null ? null : (
+        <li className="voice-person-confirm">
+          <ModerationConfirm key={confirming.id} op="kickVoice" channel={confirming.channel} id={confirming.id} name={confirming.name} onClose={() => {
+            const row = document.getElementById(occupantId(channel.id, confirming.id));
+            setKick(null);
+            if (row === null) onFocusChannel();
+            else row.focus();
+          }} />
+        </li>
+      )}
     </ul>
+  );
+}
+
+const occupantId = (channel: number, id: number) => `in-voice-${String(channel)}-${String(id)}`;
+
+// A removal from a channel's voice being confirmed (issue #3365): under the
+// rows, not in the person's row, so that it says how it went after they are
+// gone from the list.
+interface VoiceKick {
+  readonly id: number;
+  readonly name: string;
+  readonly channel: string;
+}
+
+// OccupantMenu is an occupant row that opens a small menu under it (issue
+// #3365): the person's volume, with the same slider as Voice options, and for
+// a moderator Remove from voice, which asks the roster's confirmation under
+// the rows (onRemove) and makes its call.
+// Escape, or a press outside, closes it; Escape puts focus back on the row.
+function OccupantMenu({ id, name, label, open, onOpenChange, volume, onRemove, channelId, children }: {
+  readonly id: number;
+  readonly name: string;
+  readonly label: string;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly volume: { readonly value: number | undefined; readonly set: (principal: number, volume: number) => void } | null;
+  readonly onRemove: (() => void) | null;
+  readonly channelId: number;
+  readonly children: ReactNode;
+}) {
+  const row = useRef<HTMLButtonElement>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const menuId = useId();
+  const change = useRef(onOpenChange);
+  change.current = onOpenChange;
+  useEffect(() => {
+    if (!open) return;
+    box.current?.querySelector<HTMLElement>('input, button')?.focus();
+    const outside = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Node && (box.current?.contains(target) === true || row.current?.contains(target) === true)) return;
+      change.current(false);
+    };
+    document.addEventListener('pointerdown', outside);
+    return () => { document.removeEventListener('pointerdown', outside); };
+  }, [open]);
+  const close = () => {
+    onOpenChange(false);
+    row.current?.focus();
+  };
+  return (
+    <>
+      <button ref={row} id={occupantId(channelId, id)} type="button" aria-label={label} aria-expanded={open} aria-controls={open ? menuId : undefined} onClick={() => { onOpenChange(!open); }}>
+        {children}
+      </button>
+      {open ? (
+        <div
+          ref={box}
+          id={menuId}
+          role="group"
+          aria-label={`${name} in voice`}
+          className="voice-person-menu"
+          onKeyDown={(event: KeyboardEvent) => {
+            if (event.key !== 'Escape') return;
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+          }}
+        >
+          {volume === null ? null : (
+            <PersonVolume id={`in-voice-volume-${String(channelId)}-${String(id)}`} principal={id} name={name} volume={volume.value} onVolume={volume.set} />
+          )}
+          {onRemove === null ? null : (
+            <button type="button" className="danger" onClick={onRemove}>
+              Remove from voice
+            </button>
+          )}
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -295,6 +483,8 @@ function ChannelRow({
   // The settings change being confirmed or sent (issue #1183), in place under the row.
   const [change, setChange] = useState<SettingsChange | null>(null);
   const [askingLeave, setAskingLeave] = useState(false);
+  // A removal from this channel's voice being confirmed (VoicePeople).
+  const [kick, setKick] = useState<VoiceKick | null>(null);
   const [leaveBusy, setLeaveBusy] = useState(false);
   const [leaveRefusal, setLeaveRefusal] = useState<string | null>(null);
   const leaveSending = useRef(false);
@@ -601,8 +791,8 @@ function ChannelRow({
       {items.length === 0 ? null : (
         <ActionsMenu label={`Actions for ${channel.name}`} items={items} open={menuOpen} onOpenChange={setMenuOpen} button={more} />
       )}
-      {voiced?.people === null || voiced?.people === undefined ? null : (
-        <VoicePeople channel={channel} people={voiced.people} sharing={voiced.sharing ?? []} names={voiceNames} viewer={viewer} onOpen={onOpen} />
+      {(voiced?.people === null || voiced?.people === undefined) && kick === null ? null : (
+        <VoicePeople channel={channel} people={voiced?.people ?? []} sharing={voiced?.sharing ?? []} names={voiceNames} viewer={viewer} onOpen={onOpen} kick={kick} onKick={setKick} onFocusChannel={() => { main.current?.focus(); }} />
       )}
       {renaming && mayRename && renderRename !== undefined
         ? renderRename(channel, () => {

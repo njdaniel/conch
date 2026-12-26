@@ -13,7 +13,7 @@
 // What it does not: other machines, real devices, other engines.
 import type { Page } from '@playwright/test';
 import { history, post } from './api';
-import { expect, messages, say, signIn, statusLine, test } from './fixtures';
+import { inVoiceList, expect, messages, say, signIn, statusLine, test } from './fixtures';
 import { enter, expectClean, joinVoice, leave, leaveVoice, leaveWithin, type Someone } from './people';
 import { answered } from './livekit-admin';
 import { dockerAvailable, emptiesWithin, startVoiceWorld, type VoiceWorld } from './voice-world';
@@ -86,7 +86,7 @@ test.describe('@smoke @cross @voice with LiveKit', () => {
 
       // Each page's roster names the other two.
       for (const p of people) {
-        const roster = p.page.getByRole('region', { name: 'Voice', exact: true }).getByRole('list', { name: 'In voice' });
+        const roster = inVoiceList(p.page.getByRole('region', { name: 'Voice', exact: true }));
         for (const other of members.filter((m) => m !== p.member)) await expect(roster).toContainText(other.name, { timeout: 15_000 });
       }
 

@@ -16,7 +16,7 @@
 // tests fail when CI is set and are skipped otherwise, as in 10-voice.
 import { chromium, devices, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from '@playwright/test';
 import type { VoicePresenceV1 } from '../src/schema/voice';
-import { closeAll, credentialField, expect, openChannel, rememberPushToTalk, say, signIn, test } from './fixtures';
+import { closeAll, credentialField, expect, inVoiceList, occupantRow, openChannel, rememberPushToTalk, say, signIn, test } from './fixtures';
 import { toneFile } from './tone';
 import { dockerAvailable, startVoiceWorld, watchPage, type Member, type VoiceWorld, type Watch } from './voice-world';
 
@@ -190,7 +190,11 @@ test.describe('the camera with LiveKit', () => {
       // The other page is told, and opens the view when asked.
       const show = voiceRegion(b.page).getByRole('button', { name: 'Show video (1)' });
       await expect(show).toBeVisible({ timeout: 15_000 });
-      await expect(voiceRegion(b.page).getByRole('listitem').filter({ hasText: 'alice' })).toContainText('camera');
+      // Alice's row in the channel list, who is in voice there (#3365), says
+      // her camera, in its name and with the camera glyph.
+      const aliceRow = occupantRow(inVoiceList(b.page, vw.channel), vw.alice.name);
+      await expect(aliceRow).toHaveAccessibleName(/, camera(,|$)/);
+      await expect(aliceRow.locator('.voice-person-camera')).toBeVisible();
       await show.click();
       const tile = callView(b.page).getByLabel("alice's camera");
       await expect.poll(() => tile.evaluate((v) => (v as HTMLVideoElement).videoWidth), { timeout: 30_000 }).toBeGreaterThan(0);

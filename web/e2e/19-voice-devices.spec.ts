@@ -32,7 +32,7 @@
 // (voice-world.ts): without Docker it fails when CI is set and is skipped
 // otherwise.
 import type { Locator, Page } from '@playwright/test';
-import { notSendingText, sendingText, closeAll, channelButton, chooseMicrophone, expect, rememberPushToTalk, signIn, test } from './fixtures';
+import { notSendingText, sendingText, closeAll, channelButton, chooseMicrophone, expect, inVoiceList, occupantRow, rememberPushToTalk, signIn, test } from './fixtures';
 import { dockerAvailable, startVoiceWorld, watchPage, type VoiceWorld } from './voice-world';
 
 const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
@@ -411,10 +411,13 @@ test.describe('choosing the microphone', () => {
       await expect.poll(() => volumes(a.page), { timeout: 15_000 }).toEqual([1]);
 
       // Bob turned right down on Alice's page: the element that plays him
-      // there, at once; nothing on Bob's page; and his chip says so.
+      // there, at once; nothing on Bob's page; and his row says so, in its
+      // name and its mark, where the channel list is who is in voice (#3365).
       await slider.fill('0');
       await expect.poll(() => volumes(a.page), { timeout: 2_000 }).toEqual([0]);
-      await expect(voice.getByRole('listitem').filter({ hasText: vw.bob.name })).toContainText('volume 0%');
+      const bobRow = occupantRow(inVoiceList(a.page, vw.channel), vw.bob.name);
+      await expect(bobRow).toHaveAccessibleName(/, volume 0%$/);
+      await expect(bobRow.locator('.voice-person-volume')).toHaveText('0%');
       await expect.poll(() => volumes(b.page), { timeout: 15_000 }).toEqual([1]);
 
       // A change of speakers keeps it.

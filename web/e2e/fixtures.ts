@@ -452,15 +452,36 @@ export async function expectStateReadable(page: Page, word: string, state = stat
 export const sendingText = /^(Sending|Open mic: sending)$/;
 export const notSendingText = /^(Push to talk|Open mic|Muted): not sending$/;
 
-// rosterChip is the person's own chip in the In voice list when it says they
+// rosterChip is the person's chip in the In voice list when it says they
 // send audio: one badge, "speaking" when the level says so, else "sending"
 // (issue #2198, UI-talk-4). It is the chip whose name is exactly theirs, so
 // another name that ends in theirs is not matched; assert it with
-// toHaveCount(1), or toHaveCount(0) for no badge.
+// toHaveCount(1), or toHaveCount(0) for no badge. The list may be the channel
+// list's rows of who is in voice (inVoiceList, issue #3365): there it is the
+// row whose name is theirs, then that state.
 export const rosterChip = (list: Locator, name: string): Locator => {
-  const exact = new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|$)`);
-  return list
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const exact = new RegExp(`^${escaped}(\\s|$)`);
+  const chip = list
     .getByRole('listitem')
     .filter({ has: list.page().locator('.who', { hasText: exact }) })
     .filter({ has: list.page().locator('.said', { hasText: /\b(sending|speaking)\b/ }) });
+  const row = list.getByRole('button', { name: new RegExp(`^${escaped}(, [^,]+)*, (sending|speaking)(,|$)`) });
+  return chip.or(row);
 };
+
+// inVoiceList is who is in voice as the page shows it (issue #3365): at
+// 700 px and wider the channel list's rows under the voice channel, the
+// voice section having no roster there; on a phone the Voice view's roster.
+// Name the channel where another one may list people too.
+export const inVoiceList = (where: Page | Locator, channel?: string): Locator => {
+  const page = 'goto' in where ? where : where.page();
+  return page.getByRole('navigation', { name: 'Channels' }).getByRole('list', { name: channel === undefined ? /^In voice in #/ : `In voice in #${channel}`, exact: true })
+    .or(page.getByRole('region', { name: 'Voice', exact: true }).getByRole('list', { name: / in voice$/ }))
+    .filter({ visible: true });
+};
+
+// occupantRow is someone's row in the channel list's In voice list, by the
+// start of its name: the name, then what is said of them (", speaking").
+export const occupantRow = (list: Locator, name: string): Locator =>
+  list.getByRole('button', { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(,|$)`) });

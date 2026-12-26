@@ -46,7 +46,7 @@
 //                          config leaves at their defaults). Measured: see
 //                          vanishedWithin below.
 import type { Browser, Locator, Page, WebSocketRoute } from '@playwright/test';
-import { rosterChip, expect, messages, say, test } from './fixtures';
+import { inVoiceList, rosterChip, expect, messages, say, test } from './fixtures';
 import { enter, expectClean, inbound, joinVoice, leave, leaveVoice, leaveWithin, type Someone } from './people';
 import { answered, mustAnswer, noAnswer, type NoAnswer } from './livekit-admin';
 import { dockerAvailable, emptiesWithin, startVoiceWorld, type Member, type VoiceWorld } from './voice-world';
@@ -95,7 +95,7 @@ const vanishedWithin = 22_000 + margin;
 const offlineFailure = /^GET \/v1\/approvals net::ERR_INTERNET_DISCONNECTED$/;
 
 const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
-const roster = (page: Page) => voiceRegion(page).getByRole('list', { name: 'In voice' });
+const roster = (page: Page) => inVoiceList(page);
 
 // The signal socket of one page: passed through to LiveKit until cut().
 class Signal {

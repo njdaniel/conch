@@ -27,7 +27,7 @@ import { ServerVersion, TemporaryBanner, useServerHealth } from './ServerVersion
 import { AddPerson, JoiningSettings, OpenApproval, SettingsOpen, type JoiningRequest, type OpenApprovalCard } from './joiningSettings';
 import { DrawerOver, LeaveDrawer, OverlayReport, setPageModal, usePageModal } from './pageModal';
 import { ShowConversation } from './NotificationCenter';
-import { MicTestShown, phoneViews, phoneVoiceLabel, ShowChat, useAppHeight, usePhone, useRoomForBanner, VoicePhase, VoiceWatching, VoiceSheet, VoiceStrip, type PhoneView } from './phone';
+import { MicTestShown, phoneViews, RosterInList, phoneVoiceLabel, ShowChat, useAppHeight, usePhone, useRoomForBanner, VoicePhase, VoiceWatching, VoiceSheet, VoiceStrip, type PhoneView } from './phone';
 import { platform } from './platform';
 import { DesktopOS } from './platform/os';
 import type { ChannelV0 } from './schema/channel';
@@ -1097,11 +1097,13 @@ export function Lobby({
            <VoiceWatching.Provider value={setWatchingShare}>
             <MicTestShown.Provider value={!phone || view === 'voice'}>
               <VoiceStrip.Provider value={phone && view !== 'voice' ? openVoice : null}>
+               <RosterInList.Provider value={!phone}>
                 <StageHost.Provider value={stage}>
                   <VoiceSheet.Provider value={sheetLink}>
                     <ChannelJoin.Provider value={joinVoice}>{voice}</ChannelJoin.Provider>
                   </VoiceSheet.Provider>
                 </StageHost.Provider>
+               </RosterInList.Provider>
               </VoiceStrip.Provider>
             </MicTestShown.Provider>
            </VoiceWatching.Provider>

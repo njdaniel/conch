@@ -15,7 +15,7 @@
 // test runs against a conchd with LiveKit of its own (voice-world.ts):
 // without Docker it fails when CI is set and is skipped otherwise.
 import type { BrowserContextOptions, Page } from '@playwright/test';
-import { channelButton, consoleErrors, conversation, expect, expectFits, messages, openChannel, openCommunityMembers, phones, showView, signIn, statusLine, test } from './fixtures';
+import { inVoiceList, channelButton, consoleErrors, conversation, expect, expectFits, messages, openChannel, openCommunityMembers, phones, showView, signIn, statusLine, test } from './fixtures';
 import { dockerAvailable, startVoiceWorld, type VoiceWorld } from './voice-world';
 import { findLeak } from './traffic';
 import { watchTraffic, type Traffic } from './watch';
@@ -427,7 +427,7 @@ test.describe('with LiveKit', () => {
     await showView(b.page, 'Voice');
     await voiceRegion(b.page).getByRole('button', { name: 'Join voice' }).tap();
     await expect(voiceRegion(b.page)).toContainText(`Connected · #${bChannel}`, { timeout: 30_000 });
-    const inVoice = voiceRegion(b.page).getByRole('list', { name: 'In voice' });
+    const inVoice = inVoiceList(b.page);
     await expect(inVoice).toContainText(bea.name, { timeout: 15_000 });
     // B's own count rises when B's person joins, so the silence about A
     // below means something.
@@ -472,9 +472,9 @@ test.describe('with LiveKit', () => {
 
     await showView(b.page, 'Voice');
     await voiceRegion(b.page).getByRole('button', { name: 'Join voice' }).tap();
-    await expect(voiceRegion(b.page).getByRole('list', { name: 'In voice' })).toContainText(bea.name, { timeout: 15_000 });
+    await expect(inVoiceList(b.page)).toContainText(bea.name, { timeout: 15_000 });
     await dropSockets(b.page);
-    await expect(voiceRegion(b.page).getByRole('list', { name: 'In voice' })).toContainText(bea.name, { timeout: 15_000 });
+    await expect(inVoiceList(b.page)).toContainText(bea.name, { timeout: 15_000 });
     expect(await aliceInVoice(), 'alice is still in A\'s voice room').toBe(true);
     await expectNothingOf(b.page, traffic, markersOfA, 'after a reconnect');
     expectOnlyOwn(occupancy, bIds, aIds, 'after a reconnect', idsInRoomOfA);
