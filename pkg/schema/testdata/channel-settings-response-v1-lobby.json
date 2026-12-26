@@ -1,0 +1,14 @@
+{
+  "channel": {
+    "id": 21,
+    "name": "Lobby",
+    "created_at": "2026-12-25T09:00:00Z",
+    "visibility": "public",
+    "temporary_room_lobby": true,
+    "temporary_room_template": {
+      "name_pattern": "{owner}'s room",
+      "default_capacity": 8,
+      "default_access": "member_visible"
+    }
+  }
+}
