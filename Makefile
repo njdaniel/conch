@@ -39,6 +39,7 @@ fmt-check:
 
 check: fmt-check invisible-check actions-pinned release-no-cache ci-no-droplet-creds dev-artifacts-check ci-image-check go-scope vet lint test schema-compat schema-ts emoji-catalog depgate deploy-test agent-claim-test docs-check rust-check release-check merge-queue-test web-check desktop-check
 	$(MAKE) quarantine-check
+	@echo 'check: not run here: the Windows part of e2e/gameipc (its tests, go vet and the linter for windows/amd64). The CI job gameipc-windows checks it (issue #3407).'
 
 # The flake quarantine (issue #2367): ci/quarantine.yml's entries are well
 # formed, name tests that exist, are at most 14 days old unless Nick waived
