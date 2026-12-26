@@ -1,10 +1,16 @@
 //! `room_probe`: one process that is in up to seven LiveKit rooms at once, publishes one
 //! microphone track in each room it is told to and listens to everybody else's (issue #3392).
+//! It sends plain tones, or with `--coded` a coded signal that says who spoke and what (#3400).
 //!
 //! Input: options on the command line; the LiveKit address in `ROOM_PROBE_URL`; and one
 //! command per line on standard input (`support/rooms.rs` has the exact form):
 //!
-//! - `join ROOM publish=HZ[+HZ...] NAME TOKEN` or `join ROOM listen NAME TOKEN`
+//! - `join ROOM publish=HZ[+HZ...] NAME TOKEN`, `join ROOM coded NAME TOKEN` or
+//!   `join ROOM listen NAME TOKEN`
+//! - `say ROOM SPEAKER UTTERANCE SLOTS [copy=MS]`, in a room joined with `coded`: one utterance
+//!   of `support/marker.rs`, SLOTS x 100 ms long, if asked for with a second copy MS later in the
+//!   same track. Between utterances such a track is silent. Those asked for at once follow
+//!   each other without a pause; the marker needs one of 400 ms.
 //! - `leave ROOM`, `mute ROOM`, `unmute ROOM`
 //! - `report`, for the process's statistics and what every joined room sent and received
 //! - `quit`, which the end of the input also means
@@ -18,6 +24,28 @@
 //! and `t_ms`; the first and last lines also carry the wall clock. What happened in a room has
 //! `room`, its index, and `session`, which counts the joins of that room. It never prints a
 //! token or a room name: every string from the SDK goes through `Secrets::redact` first.
+//!
+//! A coded track is sent at 64 kbit/s, more than the SDK's default (`CODED_BITRATE` says why);
+//! `published` has what was asked for as `max_bitrate`, null for the default, and `rtp` what the
+//! encoder aims at as `target_bitrate`.
+//!
+//! With `--coded`, every received track has an analyser of its own (`support/coded.rs`), and:
+//!
+//! - `saying` and `said`: this client's utterance begins, and has been handed to the SDK, which
+//!   sends each frame up to 20 ms later.
+//! - `utterance` and `sound`: one was recognised; a track was loud. Both carry the first and the
+//!   last frame on both clocks: `first_ms` and `last_ms` as in `t_ms`, `first_unix_us` and
+//!   `last_unix_us` from the wall clock. A frame's moment is when this process got it.
+//! - `first_packet`, and in `track_over` and `audio` the last one too: from WebRTC's statistics,
+//!   read every 50 ms, which is how long WebRTC keeps an answer. `support/coded.rs` says how
+//!   exact that is. The SDK gives no access to the packets themselves.
+//! - `connection`: the ICE user names of the connection, which are in every STUN request, so
+//!   that something on the path can tell whose packets it sees. They are no secret.
+//! - `track_announced`: LiveKit says that somebody has a track, whether it is received or not.
+//!   Its `sid` is the one in the `published` of the client that sends it.
+//!
+//! `--signal-cost=SECS` joins nothing: it makes that much of the coded signal and analyses it,
+//! and says what each took in CPU time, so that a reader can take it off the cost of a room.
 //!
 //! Each room is a task of its own, with its own connection, audio source and track. A join
 //! that fails, a room that is lost and a task that panics end that room (`room_over` says
@@ -33,7 +61,8 @@
 //! in single mode (src/rtc_engine/rtc_session.rs:618 and 921).
 //!
 //! It needs a LiveKit server, so it is an example and not a test. `go run ./e2e/sdkprobe
-//! -only rooms` starts the server, mints the tokens and reads these lines.
+//! -only rooms` (or `marker`, or `isolation`) starts the server, mints the tokens and reads
+//! these lines.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -45,7 +74,7 @@ use std::time::Duration;
 
 use conch_voice_audio::{FRAME_LEN, SAMPLE_RATE};
 use futures_util::StreamExt;
-use livekit::options::TrackPublishOptions;
+use livekit::options::{AudioEncoding, TrackPublishOptions};
 use livekit::prelude::*;
 use livekit::webrtc::audio_frame::AudioFrame;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
@@ -57,13 +86,16 @@ use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, Id, JoinSet};
 use tokio::time::MissedTickBehavior;
 
+use support::coded::{CodedEar, Packets, Reading, Speech, on_both_clocks};
 use support::report::{SECRETS, emit, emit_at, lock, now_ms, stats, unix_us};
-use support::rooms::{Command, Join, MAX_ROOMS, Slots, parse, tones};
-use support::signal::{Analyser, analyser, signal};
+use support::rooms::{Command, Content, Join, MAX_ROOMS, Say, Slots, parse, tones};
+use support::signal::{Analyser, Moment, analyser, signal};
 
 // The paths of the modules declared here are support/*.rs, beside this file. Files directly in
 // examples/ would each be an example of their own.
 mod support {
+    pub mod coded;
+    pub mod marker;
     pub mod report;
     pub mod rooms;
     pub mod signal;
@@ -79,11 +111,22 @@ const LAST_EVENT_WAIT: Duration = Duration::from_millis(500);
 const STATS_WAIT: Duration = Duration::from_secs(5);
 /// No frame from a subscribed track for this long is reported as a stall.
 const STALL: Duration = Duration::from_millis(200);
+/// The bit rate of a coded track. Tones keep the SDK's default, which is 48 kbit/s at most
+/// (`audio::MUSIC`). At that rate Opus can take the two tones of the marker for speech when they
+/// begin after a pause, and then distorts them up to full scale, mostly for 0.2 to 0.6 s: a
+/// whole utterance can arrive and not be recognised. libopus 1.4 by itself, set as WebRTC does
+/// for speech (mono, DTX, FEC, 20 ms), did that to 35 of 960 utterances of 1 s at 48 kbit/s
+/// (2 not recognised), to 81 of 960 at 24 kbit/s (7), and to none of 960 at 64 kbit/s. Through
+/// LiveKit, with the speakers it hits most, it was 40 of 180 by default and none of 180 at 64.
+const CODED_BITRATE: u64 = 64_000;
+/// How often a track's packets are counted, with `--coded`. WebRTC gives the same answer again
+/// for 50 ms, so more often says nothing new.
+const PACKETS_EVERY: Duration = Duration::from_millis(50);
 
 #[derive(Debug, thiserror::Error)]
 enum ProbeError {
     #[error(
-        "{0}\nusage: ROOM_PROBE_URL=ws://... room_probe [--listen-for=HZ[+HZ...]] [--dual] [--max-secs=N]"
+        "{0}\nusage: ROOM_PROBE_URL=ws://... room_probe [--listen-for=HZ[+HZ...] | --coded] [--dual] [--max-secs=N]\n       room_probe --signal-cost=SECS"
     )]
     Usage(String),
     #[error("cannot start the runtime: {0}")]
@@ -94,18 +137,24 @@ struct Config {
     url: String,
     /// The tones every received track is searched for.
     listen_for: Vec<u32>,
+    /// Search every received track for the coded signal, not for tones, and count its packets.
+    coded: bool,
     /// Ask for two peer connections in each room, not for the SDK's default.
     dual: bool,
     max_secs: u64,
+    /// Only measure what the coded signal costs, on this many seconds of audio.
+    signal_cost: Option<u64>,
 }
 
 fn config() -> Result<Config, ProbeError> {
     let usage = |why: &str| ProbeError::Usage(why.to_owned());
     let mut cfg = Config {
-        url: std::env::var("ROOM_PROBE_URL").map_err(|_| usage("ROOM_PROBE_URL is not set"))?,
+        url: std::env::var("ROOM_PROBE_URL").unwrap_or_default(),
         listen_for: Vec::new(),
+        coded: false,
         dual: false,
         max_secs: 600,
+        signal_cost: None,
     };
     for arg in std::env::args().skip(1) {
         let (name, value) = arg.split_once('=').unwrap_or((arg.as_str(), ""));
@@ -114,17 +163,33 @@ fn config() -> Result<Config, ProbeError> {
                 cfg.listen_for =
                     tones(value).map_err(|_| usage("--listen-for needs frequencies"))?;
             }
+            "--coded" => cfg.coded = true,
             "--dual" => cfg.dual = true,
             "--max-secs" => {
                 cfg.max_secs = value
                     .parse()
                     .map_err(|_| usage("--max-secs needs a number"))?;
             }
+            "--signal-cost" => {
+                let secs = value.parse();
+                cfg.signal_cost = Some(secs.map_err(|_| usage("--signal-cost needs a number"))?);
+            }
             // Not the argument itself: it could be a token that somebody put there.
             _ => return Err(usage("unknown option")),
         }
     }
+    if cfg.url.is_empty() && cfg.signal_cost.is_none() {
+        return Err(usage("ROOM_PROBE_URL is not set"));
+    }
     Ok(cfg)
+}
+
+/// Now, on both clocks.
+fn moment() -> Moment {
+    Moment {
+        t_ms: now_ms(),
+        unix_us: unix_us(),
+    }
 }
 
 // ------------------------------------------------------------------- rooms
@@ -154,6 +219,7 @@ impl Here {
 enum Order {
     Leave,
     Mute(bool),
+    Say(Say),
     Report,
 }
 
@@ -161,6 +227,8 @@ struct Published {
     track: LocalAudioTrack,
     publication: LocalTrackPublication,
     voice: Arc<Voice>,
+    /// What to say on a coded track; `None` for tones.
+    say: Option<mpsc::UnboundedSender<Say>>,
     /// The task that feeds the track: it ends with this.
     _feeder: JoinSet<()>,
 }
@@ -173,31 +241,24 @@ struct Voice {
     fed: AtomicU64,
 }
 
-/// Hands the source a frame every 10 ms.
-async fn feed(here: Here, voice: Arc<Voice>, tones: Vec<u32>) {
-    let mut signal = signal(&tones);
-    let mut tick = tokio::time::interval(Duration::from_millis(10));
-    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut samples = vec![0i16; FRAME_LEN];
-    let mut failed = false;
-    loop {
-        tick.tick().await;
-        if !voice.open.load(Ordering::Relaxed) {
-            continue;
+impl Voice {
+    /// Hands the source one frame, unless the gate is closed.
+    async fn capture(&self, here: Here, samples: &[i16], failed: &mut bool) {
+        if !self.open.load(Ordering::Relaxed) {
+            return;
         }
-        signal.fill(&mut samples);
         let frame = AudioFrame {
-            data: Cow::Borrowed(samples.as_slice()),
+            data: Cow::Borrowed(samples),
             sample_rate: SAMPLE_RATE,
             num_channels: 1,
             samples_per_channel: FRAME_LEN as u32,
         };
-        match voice.source.capture_frame(&frame).await {
+        match self.source.capture_frame(&frame).await {
             Ok(()) => {
-                voice.fed.fetch_add(1, Ordering::Relaxed);
+                self.fed.fetch_add(1, Ordering::Relaxed);
             }
-            Err(err) if !failed => {
-                failed = true;
+            Err(err) if !*failed => {
+                *failed = true;
                 here.emit(
                     "capture_error",
                     json!({"error": SECRETS.redact(&format!("{err:?}"))}),
@@ -208,7 +269,66 @@ async fn feed(here: Here, voice: Arc<Voice>, tones: Vec<u32>) {
     }
 }
 
-async fn publish(here: Here, room: &Room, tones: Vec<u32>) -> Result<Published, String> {
+/// Speaks what it is asked to, one utterance after another. In between the source makes
+/// silence by itself.
+async fn speak(here: Here, voice: Arc<Voice>, mut asked: mpsc::UnboundedReceiver<Say>) {
+    let mut failed = false;
+    while let Some(say) = asked.recv().await {
+        let Some(speech) = Speech::new(say) else {
+            here.emit("refused", json!({"why": "the code has no such utterance"}));
+            continue;
+        };
+        let mut fields = json!({
+            "code": say.speaker,
+            "utterance": say.utterance,
+            "slots": say.slots,
+            "copy_ms": say.copy_frames.map(|frames| frames * 10),
+        });
+        // A late tick is made up for at once, so that no frame is left out.
+        let mut tick = tokio::time::interval(Duration::from_millis(10));
+        let fed = voice.fed.load(Ordering::Relaxed);
+        let (mut first, mut last, mut longest_wait, mut frames) = (None, None, 0.0f64, 0u64);
+        for samples in speech {
+            tick.tick().await;
+            let now = moment();
+            if first.is_none() {
+                first = Some(now);
+                on_both_clocks(&mut fields, "first", first);
+                here.emit_at(now.t_ms, "saying", fields.clone());
+            }
+            if let Some(before) = last.replace(now) {
+                longest_wait = longest_wait.max(now.t_ms - before.t_ms);
+            }
+            frames += 1;
+            voice.capture(here, &samples, &mut failed).await;
+        }
+        on_both_clocks(&mut fields, "last", last);
+        // Two that show whether the sender itself is why something is missing.
+        fields["longest_wait_ms"] = json!((longest_wait * 1000.0).round() / 1000.0);
+        fields["frames_not_sent"] = json!(frames - (voice.fed.load(Ordering::Relaxed) - fed));
+        here.emit("said", fields);
+    }
+}
+
+/// Hands the source a frame of tones every 10 ms.
+async fn feed(here: Here, voice: Arc<Voice>, tones: Vec<u32>) {
+    let mut signal = signal(&tones);
+    let mut tick = tokio::time::interval(Duration::from_millis(10));
+    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut samples = vec![0i16; FRAME_LEN];
+    let mut failed = false;
+    loop {
+        tick.tick().await;
+        // Nothing is made while the gate is closed: the tones go on where they were.
+        if !voice.open.load(Ordering::Relaxed) {
+            continue;
+        }
+        signal.fill(&mut samples);
+        voice.capture(here, &samples, &mut failed).await;
+    }
+}
+
+async fn publish(here: Here, room: &Room, content: Content) -> Result<Published, String> {
     let source = NativeAudioSource::new(AudioSourceOptions::default(), SAMPLE_RATE, 1, QUEUE_MS);
     let voice = Arc::new(Voice {
         source: source.clone(),
@@ -216,12 +336,24 @@ async fn publish(here: Here, room: &Room, tones: Vec<u32>) -> Result<Published, 
         fed: AtomicU64::new(0),
     });
     let mut feeder = JoinSet::new();
-    feeder.spawn(feed(here, voice.clone(), tones));
+    let max_bitrate = matches!(content, Content::Coded).then_some(CODED_BITRATE);
+    let say = match content {
+        Content::Tones(tones) => {
+            feeder.spawn(feed(here, voice.clone(), tones));
+            None
+        }
+        Content::Coded => {
+            let (say, asked) = mpsc::unbounded_channel();
+            feeder.spawn(speak(here, voice.clone(), asked));
+            Some(say)
+        }
+    };
     let track = LocalAudioTrack::create_audio_track("mic", RtcAudioSource::Native(source));
     let began = now_ms();
     here.emit_at(began, "publish_call", json!({}));
     let options = TrackPublishOptions {
         source: TrackSource::Microphone,
+        audio_encoding: max_bitrate.map(|max_bitrate| AudioEncoding { max_bitrate }),
         ..Default::default()
     };
     let publication = room
@@ -233,12 +365,18 @@ async fn publish(here: Here, room: &Room, tones: Vec<u32>) -> Result<Published, 
     here.emit_at(
         returned,
         "published",
-        json!({"publish_ms": returned - began, "muted": publication.is_muted()}),
+        json!({
+            "publish_ms": returned - began,
+            "muted": publication.is_muted(),
+            "sid": publication.sid().to_string(),
+            "max_bitrate": max_bitrate,
+        }),
     );
     Ok(Published {
         track,
         publication,
         voice,
+        say,
         _feeder: feeder,
     })
 }
@@ -258,6 +396,8 @@ struct Ear {
     frames: u64,
     stalls: u64,
     analyser: Box<dyn Analyser>,
+    /// Only with `--coded`.
+    packets: Option<Packets>,
 }
 
 impl Ear {
@@ -267,6 +407,7 @@ impl Ear {
             "frames": self.frames,
             "stalls": self.stalls,
             "signal": self.analyser.totals(),
+            "packets": self.packets.as_ref().map(Packets::fields),
         })
     }
 }
@@ -277,7 +418,49 @@ impl Heard {
         let mut ear = lock(&self.ear);
         if !ear.over {
             ear.over = true;
+            for (ev, fields) in ear.analyser.finish() {
+                self.found(now_ms(), ev, fields);
+            }
             self.here.emit("track_over", ear.totals(&self.speaker));
+        }
+    }
+
+    fn found(&self, t_ms: f64, ev: &str, mut fields: Value) {
+        fields["speaker"] = json!(self.speaker);
+        fields["sid"] = json!(self.track.sid().to_string());
+        self.here.emit_at(t_ms, ev, fields);
+    }
+}
+
+/// Counts the packets of one remote track for as long as it is listened to.
+async fn count_packets(heard: Arc<Heard>) {
+    let mut tick = tokio::time::interval(PACKETS_EVERY);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        // A track that gives no statistics has no packets to tell of: they stay null.
+        let Ok(stats) = heard.track.get_stats().await else {
+            continue;
+        };
+        let at = moment();
+        let mut ear = lock(&heard.ear);
+        if ear.over {
+            return;
+        }
+        for stat in stats {
+            let RtcStats::InboundRtp(rtp) = stat else {
+                continue;
+            };
+            let reading = Reading {
+                ssrc: rtp.stream.ssrc,
+                packets: rtp.received.packets_received,
+                last_unix_ms: rtp.inbound.last_packet_received_timestamp,
+            };
+            if let Some(packets) = &mut ear.packets
+                && packets.read(at, reading)
+            {
+                heard.found(at.t_ms, "first_packet", packets.fields());
+            }
         }
     }
 }
@@ -312,7 +495,8 @@ async fn hear(heard: Arc<Heard>) {
                 continue;
             }
         };
-        let t = now_ms();
+        let at = moment();
+        let t = at.t_ms;
         if first {
             first = false;
             here.emit_at(
@@ -330,11 +514,8 @@ async fn hear(heard: Arc<Heard>) {
             );
         }
         ear.frames += 1;
-        for (ev, mut fields) in ear.analyser.push(&frame.data) {
-            if let Value::Object(map) = &mut fields {
-                map.insert("speaker".into(), json!(speaker));
-            }
-            here.emit_at(t, ev, fields);
+        for (ev, fields) in ear.analyser.push(at, &frame.data) {
+            heard.found(t, ev, fields);
         }
         last_frame = t;
     }
@@ -343,11 +524,11 @@ async fn hear(heard: Arc<Heard>) {
 /// One room while it is joined: everybody who is heard there.
 struct Listening {
     here: Here,
-    listen_for: Vec<u32>,
-    /// Each track with its task. The task has to be ended with the track: in a single peer
+    cfg: Arc<Config>,
+    /// Each track with its tasks. They have to be ended with the track: in a single peer
     /// connection the speaker's next track comes over the same receiver, and the old stream
     /// would yield its audio a second time.
-    heard: Vec<(Arc<Heard>, AbortHandle)>,
+    heard: Vec<(Arc<Heard>, Vec<AbortHandle>)>,
     /// The tasks; they end with this.
     tasks: JoinSet<()>,
 }
@@ -355,14 +536,21 @@ struct Listening {
 impl Listening {
     /// Stops listening to the tracks that are not to be kept.
     fn keep(&mut self, kept: impl Fn(&Heard) -> bool) {
-        self.heard.retain(|(heard, task)| {
+        self.heard.retain(|(heard, tasks)| {
             let keep = kept(heard);
             if !keep {
-                task.abort();
+                tasks.iter().for_each(AbortHandle::abort);
                 heard.finish();
             }
             keep
         });
+    }
+
+    fn announced(&self, who: &RemoteParticipant, track: &RemoteTrackPublication) {
+        self.here.emit(
+            "track_announced",
+            json!({"who": who.identity().to_string(), "sid": track.sid().to_string()}),
+        );
     }
 
     /// Reports one event. Returns the reason when it was the end of the connection.
@@ -394,12 +582,33 @@ impl Listening {
                     json!({"who": p.identity().to_string()}),
                 );
             }
+            // Who was there before this client came, and who came later.
+            RoomEvent::Connected {
+                participants_with_tracks,
+            } => {
+                for (participant, tracks) in &participants_with_tracks {
+                    for track in tracks {
+                        self.announced(participant, track);
+                    }
+                }
+            }
+            RoomEvent::TrackPublished {
+                publication,
+                participant,
+            } => self.announced(&participant, &publication),
             RoomEvent::TrackSubscribed {
                 track, participant, ..
             } => {
                 let speaker = participant.identity().to_string();
-                here.emit("track_subscribed", json!({"who": speaker}));
+                let sid = track.sid().to_string();
+                here.emit("track_subscribed", json!({"who": speaker, "sid": sid}));
                 if let RemoteTrack::Audio(track) = track {
+                    let coded = self.cfg.coded;
+                    let analyser: Box<dyn Analyser> = if coded {
+                        Box::new(CodedEar::default())
+                    } else {
+                        analyser(&self.cfg.listen_for)
+                    };
                     let heard = Arc::new(Heard {
                         here,
                         speaker,
@@ -408,11 +617,15 @@ impl Listening {
                             over: false,
                             frames: 0,
                             stalls: 0,
-                            analyser: analyser(&self.listen_for),
+                            analyser,
+                            packets: coded.then(Packets::default),
                         }),
                     });
-                    let task = self.tasks.spawn(hear(heard.clone()));
-                    self.heard.push((heard, task));
+                    let mut tasks = vec![self.tasks.spawn(hear(heard.clone()))];
+                    if coded {
+                        tasks.push(self.tasks.spawn(count_packets(heard.clone())));
+                    }
+                    self.heard.push((heard, tasks));
                 }
             }
             RoomEvent::TrackUnsubscribed {
@@ -477,6 +690,7 @@ impl Listening {
                     // One receiver, so one incoming stream.
                     for stat in stats {
                         if let RtcStats::InboundRtp(rtp) = stat {
+                            line["ssrc"] = json!(rtp.stream.ssrc);
                             line["packets"] = json!(rtp.received.packets_received);
                             line["bytes"] = json!(rtp.inbound.bytes_received);
                             line["lost"] = json!(rtp.received.packets_lost);
@@ -495,14 +709,16 @@ impl Listening {
         });
         match room.get_stats().await {
             Ok(stats) => {
-                let (mut packets, mut bytes) = (0, 0);
+                let (mut packets, mut bytes, mut target) = (0, 0, 0.0f64);
                 for stat in stats.publisher_stats.iter().chain(&stats.subscriber_stats) {
                     if let RtcStats::OutboundRtp(out) = stat {
                         packets += out.sent.packets_sent;
                         bytes += out.sent.bytes_sent;
+                        // One track, so one outgoing stream.
+                        target = target.max(out.outbound.target_bitrate);
                     }
                 }
-                all["sent"] = json!({"packets": packets, "bytes": bytes});
+                all["sent"] = json!({"packets": packets, "bytes": bytes, "target_bitrate": target});
                 all["publisher_records"] = json!(stats.publisher_stats.len());
                 all["subscriber_records"] = json!(stats.subscriber_stats.len());
             }
@@ -510,6 +726,19 @@ impl Listening {
         }
         all
     }
+}
+
+/// Says by what names the room's connection can be recognised on the network.
+async fn name_connection(here: Here, room: &Room) {
+    let mut names = Vec::new();
+    if let Ok(Ok(stats)) = tokio::time::timeout(STATS_WAIT, room.get_stats()).await {
+        for stat in stats.publisher_stats.iter().chain(&stats.subscriber_stats) {
+            if let RtcStats::Transport(transport) = stat {
+                names.push(transport.transport.ice_local_username_fragment.clone());
+            }
+        }
+    }
+    here.emit("connection", json!({"ice_names": names}));
 }
 
 /// How many peer connections the SDK says this room has.
@@ -575,7 +804,7 @@ async fn hold(
 
     let mut listening = Listening {
         here,
-        listen_for: cfg.listen_for.clone(),
+        cfg: cfg.clone(),
         heard: Vec::new(),
         tasks: JoinSet::new(),
     };
@@ -584,8 +813,11 @@ async fn hold(
         // Beside the events and not before them, so that somebody already talking is heard
         // while this client's own track is still on its way.
         let publishing = async {
+            if cfg.coded {
+                name_connection(here, &room).await;
+            }
             match join.publish {
-                Some(tones) => publish(here, &room, tones).await.map(Some),
+                Some(content) => publish(here, &room, content).await.map(Some),
                 None => Ok(None),
             }
         };
@@ -620,6 +852,12 @@ async fn hold(
                         Some(p) => set_mute(here, p, mute),
                         None => here.emit("refused", json!({"why": "nothing is published in the room"})),
                     },
+                    Some(Order::Say(say)) => {
+                        let asked = published.as_ref().and_then(|p| p.say.as_ref());
+                        if asked.is_none_or(|asked| asked.send(say).is_err()) {
+                            here.emit("refused", json!({"why": "no coded track is published in the room"}));
+                        }
+                    }
                     Some(Order::Report) => {
                         here.emit("audio", listening.audio(published.as_ref()));
                         match tokio::time::timeout(STATS_WAIT, listening.rtp(&room)).await {
@@ -706,6 +944,13 @@ impl Rooms {
             }
             Command::Mute { room } => (room, "mute", self.mute(room, true)),
             Command::Unmute { room } => (room, "unmute", self.mute(room, false)),
+            Command::Say { room, say } => {
+                let done = self.slots.check_joined(room);
+                if done.is_ok() {
+                    self.order(room, Order::Say(say));
+                }
+                (room, "say", done)
+            }
             Command::Report => {
                 emit("stats", stats());
                 for room in self.slots.busy() {
@@ -853,6 +1098,56 @@ async fn run(cfg: Config) {
     rooms.leave_all().await;
 }
 
+/// Makes and analyses that much of the coded signal as fast as it can, in this thread, and
+/// says what each took. The audio is that of a busy track: 2 s of speech, half a second not.
+fn signal_cost(secs: u64) {
+    let second = 100;
+    let utterance = |number: u64| {
+        let say = Say {
+            speaker: 7,
+            utterance: number as usize % 1024,
+            slots: 20,
+            copy_frames: None,
+        };
+        let pause = std::iter::repeat_n([0i16; FRAME_LEN], second / 2);
+        Speech::new(say).into_iter().flatten().chain(pause)
+    };
+    let cpu = || {
+        let stats = stats();
+        stats["utime_ticks"].as_u64().unwrap_or(0) + stats["stime_ticks"].as_u64().unwrap_or(0)
+    };
+    // A minute of it at a time, not the whole in memory.
+    let (mut make, mut hear, mut hear_silence, mut found) = (0, 0, 0, 0);
+    let (mut ear, mut idle_ear) = (CodedEar::default(), CodedEar::default());
+    let minutes = secs.div_ceil(60);
+    for minute in 0..minutes {
+        let began = cpu();
+        let audio: Vec<_> = (0..24).flat_map(|n| utterance(minute * 24 + n)).collect();
+        let made = cpu();
+        for frame in &audio {
+            found += ear.push(moment(), frame).len();
+        }
+        let heard = cpu();
+        for _ in &audio {
+            found += idle_ear.push(moment(), &[0; FRAME_LEN]).len();
+        }
+        make += made - began;
+        hear += heard - made;
+        hear_silence += cpu() - heard;
+    }
+    emit(
+        "signal_cost",
+        json!({
+            "audio_s": minutes * 60,
+            "make_ticks": make,
+            "hear_ticks": hear,
+            "hear_silence_ticks": hear_silence,
+            // Two for each utterance but those still open, or the ear did not do its work.
+            "findings": found,
+        }),
+    );
+}
+
 fn main() -> ExitCode {
     // A panic in one room's task ends that room only. Its message may quote the SDK, so it
     // is written as an event like any other.
@@ -877,6 +1172,11 @@ fn main() -> ExitCode {
         }
     };
     emit("stats_at_start", stats());
+    if let Some(secs) = cfg.signal_cost {
+        signal_cost(secs);
+        emit("exit", json!({"unix_us": unix_us()}));
+        return ExitCode::SUCCESS;
+    }
     runtime.block_on(run(cfg));
     emit("stats", stats());
     emit("exit", json!({"unix_us": unix_us()}));
