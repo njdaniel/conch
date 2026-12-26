@@ -107,6 +107,22 @@ const (
 	// the member cell of see_member_directory allows, and never the
 	// operator fields.
 	CapabilityDirectoryRead Capability = "directory.read"
+
+	// CapabilityVoiceJoin permits an agent to use voice as a person does
+	// (Permissions V2 B4, issue #3240; ADR-004 as amended on 2026-12-24;
+	// docs/design/permissions-v2/03-design.md §5.2 "Grants"): to be issued a
+	// voice session, and its share companion's and viewer's, on a channel
+	// where it also holds voice_listen or voice_talk. The capability alone
+	// joins nothing: what the agent may do in a room is the channel grant
+	// (voice_listen to receive it, voice_talk to publish), and the member
+	// column's use_voice, use_camera and share_screen cells and the agent's
+	// voice brake apply to it as they do to a member. In B4 only an owner
+	// may write it, as for Permissions.
+	//
+	// It has no MCP tool and no row in mcpToolCapabilities: an agent calls
+	// the REST voice routes with its credential, as it does for uploads, and
+	// MCPToolCapability is unchanged by it.
+	CapabilityVoiceJoin Capability = "voice.join"
 )
 
 // Valid reports whether c is a recognized capability.
@@ -116,7 +132,8 @@ func (c Capability) Valid() bool {
 		CapabilityApprovalsRequest, CapabilityApprovalsAwait, CapabilityApprovalsCheck,
 		CapabilitySessionsManage, CapabilityRunsManage, CapabilityAdminAct,
 		CapabilityFilesUpload,
-		CapabilityChannelsCreateOwned, CapabilityChannelsJoinPublic, CapabilityDirectoryRead:
+		CapabilityChannelsCreateOwned, CapabilityChannelsJoinPublic, CapabilityDirectoryRead,
+		CapabilityVoiceJoin:
 		return true
 	default:
 		return false
@@ -139,6 +156,7 @@ func Capabilities() []Capability {
 		CapabilityChannelsCreateOwned,
 		CapabilityChannelsJoinPublic,
 		CapabilityDirectoryRead,
+		CapabilityVoiceJoin,
 	}
 }
 
@@ -162,6 +180,10 @@ func Capabilities() []Capability {
 // The member-like capabilities of issue #3152 have no tool yet: their REST
 // routes come first (ADR-001), and a tool for each is added, with its row
 // here, by the PR that registers it (agent-manifest.md §6).
+//
+// voice.join (issue #3240) has no tool, and gets none: voice is a LiveKit
+// connection the agent makes with a session the REST routes issue, so an
+// agent calls those routes with its credential, as it does for uploads.
 var mcpToolCapabilities = map[string]Capability{
 	"post_message":     CapabilityMessagesPost,
 	"read_channel":     CapabilityMessagesRead,
@@ -242,6 +264,19 @@ const (
 	// way to post: the message that carries the image needs its own
 	// permission (post, post_net or whisper), and attach implies none of them.
 	ChannelPermissionAttach ChannelPermission = "attach"
+	// ChannelPermissionVoiceListen permits receiving the channel's voice
+	// room as a person does (issue #3240, design §5.2): every track a person
+	// there receives, microphones, cameras, and screen-share video and audio
+	// alike. It needs the capability voice.join as well. It publishes
+	// nothing, and implies neither voice_talk nor read.
+	ChannelPermissionVoiceListen ChannelPermission = "voice_listen"
+	// ChannelPermissionVoiceTalk permits publishing in the channel's voice
+	// room as a member may (issue #3240, design §5.2): the microphone, and a
+	// camera and a screen share, with its audio, through the same claim
+	// routes a person uses, when the member cells of use_camera and
+	// share_screen allow them. It needs the capability voice.join as well.
+	// It receives nothing, and implies neither voice_listen nor post.
+	ChannelPermissionVoiceTalk ChannelPermission = "voice_talk"
 )
 
 // Valid reports whether p is a recognized channel permission.
@@ -249,7 +284,7 @@ func (p ChannelPermission) Valid() bool {
 	switch p {
 	case ChannelPermissionRead, ChannelPermissionPost,
 		ChannelPermissionPostNet, ChannelPermissionWhisper, ChannelPermissionWhisperAgent,
-		ChannelPermissionAttach:
+		ChannelPermissionAttach, ChannelPermissionVoiceListen, ChannelPermissionVoiceTalk:
 		return true
 	default:
 		return false
@@ -266,6 +301,8 @@ func ChannelPermissions() []ChannelPermission {
 		ChannelPermissionWhisper,
 		ChannelPermissionWhisperAgent,
 		ChannelPermissionAttach,
+		ChannelPermissionVoiceListen,
+		ChannelPermissionVoiceTalk,
 	}
 }
 

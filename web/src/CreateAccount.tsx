@@ -82,7 +82,7 @@ export function CreateAccount({
     const repeated = again.current?.value ?? '';
     const said = passwordProblem(chosen, repeated);
     let refused: AccountProblem | null = null;
-    if (name === '') refused = { line: 'Choose a name.', field: 'name' };
+    if (name.trim() === '') refused = { line: 'Choose a name.', field: 'name' };
     else if (said !== null) refused = { line: said, field: 'password' };
     setLocal(refused);
     if (refused !== null) {
@@ -94,9 +94,10 @@ export function CreateAccount({
       }
       return;
     }
-    // What was typed is sent as it is: the server decides whether it is a
-    // name, and whether the password is good enough.
-    onSubmit(name, chosen);
+    // Only the space at either end of the name is dropped (a phone keyboard
+    // adds one); the server decides whether it is a name, and whether the
+    // password is good enough.
+    onSubmit(name.trim(), chosen);
   }
 
   const submitLabel = purpose === 'convert' ? 'Create my account' : 'Create account';

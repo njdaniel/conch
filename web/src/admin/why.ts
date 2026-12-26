@@ -25,6 +25,7 @@ const actionWords: Readonly<Record<KnownPermissionWhyAction, string>> = {
   change_server_settings: 'change server settings',
   read_audit_log: 'read the audit log',
   use_camera: 'use a camera',
+  create_temporary_rooms: 'start temporary voice rooms',
   read: 'read messages',
   post: 'post',
   join_voice: 'join voice',

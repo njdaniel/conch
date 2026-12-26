@@ -15,24 +15,60 @@ cat >"$work/gh" <<'STANDIN'
 set -euo pipefail
 [[ $1 = api ]] || exit 9
 repo=repos/njdaniel/conch
+rb=release/conchd/0.1.0-alpha.33
+# HOTFIX=1: the tagged commit is a release branch's merge commit, not on main
+# (#3388). PR_MODE and BRANCH_MODE shape the pull request and branch answers.
+if [[ ${HOTFIX:-} ]]; then
+    query="event=workflow_dispatch&branch=$rb" event=workflow_dispatch branch=$rb
+else
+    query="event=push&branch=main" event=push branch=main
+fi
 case "$*" in
     "api $repo/git/ref/heads/main")
         "${JQ:-jq}" -n --arg sha "$TAG_COMMIT" '{object:{sha:$sha}}'
         ;;
     "api $repo/compare/$TAG_COMMIT...$TAG_COMMIT")
-        if [[ $TEST_MODE = hotfix ]]; then printf '{"behind_by":1}\n'; else printf '{"behind_by":0}\n'; fi
+        if [[ $TEST_MODE = compare-error ]]; then echo 'HTTP 502: Bad Gateway' >&2; exit 1; fi
+        if [[ $TEST_MODE = hotfix || ${HOTFIX:-} ]]; then printf '{"behind_by":1}\n'; else printf '{"behind_by":0}\n'; fi
         ;;
-    "api --paginate --slurp $repo/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$TAG_COMMIT&per_page=100")
+    "api $repo/commits/$TAG_COMMIT/pulls")
+        if [[ ${PR_MODE:-none} = api-error ]]; then echo 'HTTP 502: Bad Gateway' >&2; exit 1; fi
+        "${JQ:-jq}" -n --arg sha "$TAG_COMMIT" --arg rb "$rb" --arg mode "${PR_MODE:-none}" '
+            {merged_at: "2026-12-25T20:00:00Z", merge_commit_sha: $sha,
+             base: {ref: $rb, repo: {full_name: "njdaniel/conch"}}} as $pr
+            | if $mode == "one" then [$pr]
+              elif $mode == "two" then [$pr, ($pr | .base.ref = "release/conchd/0.1.0-alpha.32")]
+              elif $mode == "unmerged" then [$pr | .merged_at = null]
+              elif $mode == "other-commit" then [$pr | .merge_commit_sha = "f" * 40]
+              elif $mode == "other-base" then [$pr | .base.ref = "main"]
+              elif $mode == "odd-base" then [$pr | .base.ref = "release/x&branch=main"]
+              elif $mode == "fork" then [$pr | .base.repo.full_name = "some/fork"]
+              elif $mode == "not-array" then {message: "Not Found"}
+              else [] end'
+        ;;
+    "api $repo/branches/$rb")
+        case ${BRANCH_MODE:-protected} in
+            protected) "${JQ:-jq}" -n --arg rb "$rb" '{name: $rb, protected: true}' ;;
+            unprotected) "${JQ:-jq}" -n --arg rb "$rb" '{name: $rb, protected: false}' ;;
+            other-name) "${JQ:-jq}" -n '{name: "main", protected: true}' ;;
+            *) echo 'HTTP 404: Branch not found' >&2; exit 1 ;;
+        esac
+        ;;
+    "api --paginate --slurp $repo/actions/workflows/ci.yml/runs?$query&head_sha=$TAG_COMMIT&per_page=100")
         ticks=$(wc -l <"$TEST_DIR/ticks")
         if [[ $TEST_MODE = api-unavailable ||
             ( $TEST_MODE = transient || $TEST_MODE = superseded ) && ( $ticks = 1 || $ticks = 2 ) ]]; then
             echo 'HTTP 502: Bad Gateway' >&2
             exit 1
         fi
-        "${JQ:-jq}" -n --arg sha "$TAG_COMMIT" --arg mode "$TEST_MODE" --argjson ticks "$ticks" '
-            {id: 44, run_attempt: 2, path: ".github/workflows/ci.yml", event: "push", head_branch: "main",
+        "${JQ:-jq}" -n --arg sha "$TAG_COMMIT" --arg mode "$TEST_MODE" --argjson ticks "$ticks" \
+            --arg event "$event" --arg branch "$branch" '
+            {id: 44, run_attempt: 2, path: ".github/workflows/ci.yml", event: $event, head_branch: $branch,
              head_sha: $sha, status: "completed", conclusion: "success"} as $run
-            | if $mode == "no-match" then [{total_count: 1, workflow_runs: [($run | .path = ".github/workflows/other.yml")]}]
+            | if $mode == "wrong-event" then [{total_count: 1, workflow_runs: [($run | .event = "push")]}]
+              elif $mode == "wrong-branch" then [{total_count: 1, workflow_runs: [($run | .head_branch = "main")]}]
+              elif $mode == "wrong-sha" then [{total_count: 1, workflow_runs: [($run | .head_sha = ("f" * 40))]}]
+              elif $mode == "no-match" then [{total_count: 1, workflow_runs: [($run | .path = ".github/workflows/other.yml")]}]
               elif $mode == "cancelled" then [{total_count: 1, workflow_runs: [($run | .conclusion = "cancelled")]}]
               elif $mode == "duplicates" then
                   [{total_count: 2, workflow_runs: [$run]},
@@ -84,6 +120,41 @@ for mode in pass wait transient; do
         transient) [[ $(cat "$work/ticks") = $'20\n5\n10' ]] ;;
     esac
 done
+# A hotfix commit with one merged release-branch pull request, a protected
+# branch and a successful dispatched run on it gives the same evidence (#3388).
+HOTFIX=1 PR_MODE=one TEST_MODE=pass run_gate || { cat "$work/log" >&2; exit 1; }
+# shellcheck disable=SC2016 # jq variables
+sed -n 's/^evidence=//p' "$GITHUB_OUTPUT" |
+    "${JQ:-jq}" -e --arg sha "$TAG_COMMIT" '.commit == $sha and .ci.run_id == 44 and .ci.run_attempt == 2 and
+        (.ci.results | length == 8 and all(.[]; .conclusion == "success"))' >/dev/null
+# Each hotfix fixture: PR_MODE|BRANCH_MODE|TEST_MODE|the expected refusal.
+while IFS='|' read -r pr branch mode expected; do
+    if HOTFIX=1 PR_MODE=$pr BRANCH_MODE=$branch TEST_MODE=$mode run_gate || [[ -s $GITHUB_OUTPUT ]] ||
+        ! grep -Fq "$expected" "$work/log"; then
+        printf 'unexpected result for hotfix %s/%s/%s\n' "$pr" "$branch" "$mode" >&2
+        cat "$work/log" >&2
+        exit 1
+    fi
+done <<'FIXTURES'
+none|protected|pass|nor the merge commit of one pull request into a release branch
+two|protected|pass|nor the merge commit of one pull request into a release branch
+unmerged|protected|pass|nor the merge commit of one pull request into a release branch
+other-commit|protected|pass|nor the merge commit of one pull request into a release branch
+other-base|protected|pass|nor the merge commit of one pull request into a release branch
+odd-base|protected|pass|nor the merge commit of one pull request into a release branch
+fork|protected|pass|nor the merge commit of one pull request into a release branch
+not-array|protected|pass|nor the merge commit of one pull request into a release branch
+api-error|protected|pass|nor the merge commit of one pull request into a release branch
+one|unprotected|pass|is not reported as protected
+one|other-name|pass|is not reported as protected
+one|missing|pass|is not reported as protected
+one|protected|wrong-event|(workflow_dispatch) did not complete successfully within the wait bound
+one|protected|wrong-branch|(workflow_dispatch) did not complete successfully within the wait bound
+one|protected|wrong-sha|(workflow_dispatch) did not complete successfully within the wait bound
+one|protected|cancelled|did not complete successfully
+one|protected|skipped|expected one successful CI job named check
+one|protected|duplicates|expected exactly one matching release/conchd/0.1.0-alpha.33 CI run (workflow_dispatch)
+FIXTURES
 # shellcheck disable=SC2034 # exported fixture variables read by the stand-ins
 while IFS='|' read -r mode expected; do
     if TEST_MODE=$mode run_gate || [[ -s $GITHUB_OUTPUT ]] || ! grep -Fq "$expected" "$work/log"; then
@@ -97,7 +168,8 @@ while IFS='|' read -r mode expected; do
         no-match) [[ $(wc -l <"$work/ticks") = 89 ]] ;;
     esac
 done <<'FIXTURES'
-hotfix|must be on main
+hotfix|nor the merge commit of one pull request into a release branch
+compare-error|could not tell whether the candidate tag commit is on main
 cancelled|did not complete successfully
 superseded|main CI run was superseded
 duplicates|expected exactly one matching main CI run

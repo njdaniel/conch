@@ -686,3 +686,168 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+// testPolicy is a Policy whose answers a test sets, and which follows each
+// key's held slots through Changed.
+type testPolicy struct {
+	rank    map[ShareKey]float64
+	noLoan  map[ShareKey]bool
+	changed map[ShareKey]int
+	sawA    int
+}
+
+func newTestPolicy() *testPolicy {
+	return &testPolicy{rank: map[ShareKey]float64{}, noLoan: map[ShareKey]bool{}, changed: map[ShareKey]int{}}
+}
+
+func (tp *testPolicy) Rank(k ShareKey, v View) float64 { tp.sawA = v.Active(); return tp.rank[k] }
+
+func (tp *testPolicy) MayBorrow(k ShareKey, v View) bool {
+	if !v.IsActive(k) {
+		panic("MayBorrow asked about a key the pool does not count active")
+	}
+	return !tp.noLoan[k]
+}
+
+func (tp *testPolicy) Changed(k ShareKey, delta int, _ time.Time) { tp.changed[k] += delta }
+
+// The hooks admission needs (#3301): a request with NoBorrow, and a key the
+// Policy will not lend to, are held to the share s while slots are free;
+// the Policy's Rank orders a tier in place of Options.Rank; and Changed
+// follows every grant and release, a grant given back as its ctx ended
+// among them.
+func TestPolicyHooks(t *testing.T) {
+	alpha, bravo := key(1), key(2)
+	tests := []struct {
+		name string
+		run  func(t *testing.T, h *harness, tp *testPolicy)
+	}{
+		{"NoBorrow is held to s", func(t *testing.T, h *harness, _ *testPolicy) {
+			h.mustArrive(bravo)
+			h.release(bravo) // bravo active: A = 2, s = 2, cap 3
+			for i := 0; i < 2; i++ {
+				if w, err := h.p.enqueueRequest(alpha, Request{NoBorrow: true}); err != nil || !w.granted {
+					t.Fatalf("NoBorrow request %d under s: granted %v, err %v", i+1, w != nil && w.granted, err)
+				}
+			}
+			if w, err := h.p.enqueueRequest(alpha, Request{NoBorrow: true}); err != nil || w.granted {
+				t.Fatalf("NoBorrow request above s with slots free: granted %v, err %v; want queued", w != nil && w.granted, err)
+			}
+			if w := h.mustArrive(bravo); !w.granted {
+				t.Error("bravo was not granted behind alpha's held-back request")
+			}
+		}},
+		{"a borrowing request borrows", func(t *testing.T, h *harness, _ *testPolicy) {
+			h.mustArrive(bravo)
+			h.release(bravo)
+			for i := 0; i < 3; i++ {
+				if w := h.mustArrive(alpha); !w.granted {
+					t.Fatalf("request %d up to the cap of 3: not granted", i+1)
+				}
+			}
+		}},
+		{"MayBorrow false is held to s", func(t *testing.T, h *harness, tp *testPolicy) {
+			tp.noLoan[alpha] = true
+			h.mustArrive(bravo)
+			h.release(bravo)
+			h.mustArrive(alpha)
+			h.mustArrive(alpha)
+			if w := h.mustArrive(alpha); w.granted {
+				t.Fatal("a key the policy holds to s borrowed")
+			}
+			if h.holding(alpha) != 2 || h.held() != 2 {
+				t.Errorf("alpha holds %d, host %d; want 2 and 2", h.holding(alpha), h.held())
+			}
+		}},
+		{"Policy.Rank orders a tier", func(t *testing.T, h *harness, tp *testPolicy) {
+			tp.rank[alpha] = 1
+			holder := key(3)
+			for i := 0; i < 4; i++ {
+				h.mustArrive(holder)
+			}
+			wa := h.mustArrive(alpha)
+			wb := h.mustArrive(bravo)
+			h.release(holder)
+			if !wb.granted || wa.granted {
+				t.Error("the lower-ranked key was not served first")
+			}
+			if tp.sawA != 3 {
+				t.Errorf("Rank saw A = %d, want 3", tp.sawA)
+			}
+		}},
+		{"Changed follows the slots", func(t *testing.T, h *harness, tp *testPolicy) {
+			rel, err := h.p.Acquire(context.Background(), alpha)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.mustArrive(bravo)
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			if _, err := h.p.AcquireRequest(ctx, alpha, Request{}); err == nil {
+				t.Fatal("a cancelled ctx was granted")
+			}
+			if tp.changed[alpha] != 1 || tp.changed[bravo] != 1 {
+				t.Fatalf("Changed counts %v, want 1 each", tp.changed)
+			}
+			rel()
+			rel()
+			h.release(bravo)
+			if tp.changed[alpha] != 0 || tp.changed[bravo] != 0 {
+				t.Errorf("Changed counts %v after every release, want 0", tp.changed)
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clk := newFakeClock()
+			tp := newTestPolicy()
+			h := &harness{t: t, clk: clk, p: New("test", Options{Running: 4, Queued: 8, MaxWait: time.Hour, Clock: clk, Policy: tp})}
+			tt.run(t, h, tp)
+		})
+	}
+}
+
+// Memory stays bounded under many keys (#3301, a DoS boundary): a refusal
+// keeps its key for W and no longer, a key refused again and again keeps
+// one fixed-size state, and a flood of distinct keys is forgotten once W
+// has passed.
+func TestManyKeysBoundedMemory(t *testing.T) {
+	h := newHarness(t, 2, 0, time.Hour) // no queue: every refusal is at once
+	holder := key(0)
+	r1, _ := h.p.TryAcquire(holder)
+	r2, _ := h.p.TryAcquire(holder)
+	if r1 == nil || r2 == nil {
+		t.Fatal("the holder did not get both slots")
+	}
+	keys := func() int { h.p.mu.Lock(); defer h.p.mu.Unlock(); return len(h.p.keys) }
+
+	repeat := Community("repeat")
+	for i := 0; i < 1_000; i++ {
+		if _, ok := h.p.TryAcquire(repeat); ok {
+			t.Fatal("a slot with none free")
+		}
+	}
+	h.p.mu.Lock()
+	ks := h.p.keys[repeat]
+	waiters := len(ks.waiters)
+	h.p.mu.Unlock()
+	if n := keys(); n != 2 || waiters != 0 {
+		t.Fatalf("after 1 000 refusals of one key: %d keys, %d waiters; want 2 and 0", n, waiters)
+	}
+
+	const many = 2_000
+	for i := 0; i < many; i++ {
+		if _, ok := h.p.TryAcquire(Community(fmt.Sprintf("flood-%d", i))); ok {
+			t.Fatal("a slot with none free")
+		}
+	}
+	if n := keys(); n > many+2 {
+		t.Fatalf("%d keys after %d distinct refusals, want at most %d", n, many, many+2)
+	}
+	h.clk.Advance(DefaultActiveWindow)
+	r1()
+	if n := keys(); n != 1 {
+		t.Errorf("%d keys kept past W, want 1 (the holder)", n)
+	}
+	r2()
+}

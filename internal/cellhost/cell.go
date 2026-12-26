@@ -142,6 +142,14 @@ func (c *cell) open(ctx context.Context) (Reason, error) {
 			h.log.Error("cellhost: close the store of a cell that failed to open", "cell", string(c.spec.ID), "error", cerr)
 		}
 	}
+	// Every room the cell names from here on is under its own prefix, from
+	// its opaque id (rooms.go, issue #3288).
+	if prefix, ok := h.roomPrefix(c.spec.ID); ok {
+		if err := st.SetVoiceRoomPrefix(prefix); err != nil {
+			closeStore(err)
+			return ReasonStoreOpen, err
+		}
+	}
 	if err := h.hooks.point(pointStoreOpened, c.spec.ID, st); err != nil {
 		closeStore(err)
 		return ReasonStoreOpen, err

@@ -122,15 +122,18 @@ const (
 // with the attempts, inside RetryWindow.
 var retryBackoff = [MaxRetries]time.Duration{2 * time.Second, 10 * time.Second}
 
-// Post names a committed message, or a missed call (issue #2240). It holds no
-// text. A missed call has CallID and CallRevision set, ConversationID its
-// conversation, AuthorID its caller and MessageID zero; it is rechecked
-// before every attempt as a DM is, since ConversationID is set. The wake it
-// becomes is the same content-free wake as a message's.
+// Post names a committed message, a missed call (issue #2240), or a call
+// that rings or stops ringing (issue #2867). It holds no text. A call post
+// has CallID and CallRevision set, ConversationID its conversation, AuthorID
+// its caller and MessageID zero; CallRing tells a ring or end-of-ringing post
+// from a missed one, for the Source alone. It is rechecked before every
+// attempt as a DM is, since ConversationID is set. The wake it becomes is the
+// same content-free wake as a message's: nothing in it says which it was.
 type Post struct {
 	ChannelID, ConversationID, MessageID, AuthorID int64
 	CallID                                         string
 	CallRevision                                   int64
+	CallRing                                       bool
 }
 
 // Target is one registration to wake, as a Source gives it.
