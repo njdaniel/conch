@@ -8,7 +8,8 @@
 import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
 
 import { bridge } from '../access';
-import type { InviteCheck, ProfileView, ProfilesView } from '../bridge';
+import type { InviteCheck, ProfileSwitchOptions, ProfileView, ProfilesView } from '../bridge';
+import { CallLeave } from './CallLeave';
 import { InviteLink } from './InviteLink';
 import { OperatorLeave } from './OperatorLeave';
 import { StorageStatus } from './StorageStatus';
@@ -41,6 +42,8 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
   const [removing, setRemoving] = useState<string | null>(null);
   // The profile a refused switch was for: the operator confirmation is shown.
   const [leaving, setLeaving] = useState<string | null>(null);
+  // The switch main refused because a call is live (issue #2726).
+  const [callLeaving, setCallLeaving] = useState<{ readonly target: string; readonly where: string; readonly sharing: boolean; readonly operator: boolean } | null>(null);
   const field = useRef<HTMLInputElement>(null);
   const addOptions = useRef<HTMLDetailsElement>(null);
   const id = useId();
@@ -81,13 +84,17 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
 
   // switchTo asks main to switch; the confirmation, when the person gave it,
   // goes with the same click. A refusal switched nothing: the person is asked.
-  async function switchTo(target: string, confirmed: boolean): Promise<void> {
+  async function switchTo(target: string, confirmed?: ProfileSwitchOptions): Promise<void> {
     const b = bridge();
     if (b === undefined) return;
-    const answer = confirmed ? await b.profileSwitch(target, { endOperatorSignIn: true }) : await b.profileSwitch(target);
+    const answer = confirmed === undefined ? await b.profileSwitch(target) : await b.profileSwitch(target, confirmed);
     if (answer === 'operator-window-only') {
       setLine('');
       setLeaving(target);
+    } else if (answer !== true && answer !== false) {
+      setLine('');
+      setLeaving(null);
+      setCallLeaving({ target, where: answer.where, sharing: answer.sharing === true, operator: answer.endsOperatorSignIn === true });
     }
   }
 
@@ -109,7 +116,7 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
       // Main replaces this page with the new server's. The promise may not
       // settle for the page that asked.
       setLine('Opening…');
-      await switchTo(added.id, false);
+      await switchTo(added.id);
     });
   }
 
@@ -281,7 +288,7 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
                     disabled={busy}
                     aria-label={`Switch to ${profile.label}`}
                     onClick={() => {
-                      void act(() => switchTo(profile.id, false));
+                      void act(() => switchTo(profile.id));
                     }}
                   >
                     Switch
@@ -311,13 +318,31 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
         ))}
       </ul>
       <p className="hint">{switchingPrivacy}</p>
+      {callLeaving === null ? null : (
+        <CallLeave
+          target={view.profiles.find((p) => p.id === callLeaving.target)?.label ?? 'that server'}
+          where={callLeaving.where}
+          sharing={callLeaving.sharing}
+          {...(callLeaving.operator ? { operatorServer: current?.host ?? 'this server' } : {})}
+          busy={busy}
+          onConfirm={() => {
+            void act(async () => {
+              await switchTo(callLeaving.target, { leaveCall: true, ...(callLeaving.operator ? { endOperatorSignIn: true as const } : {}) });
+              setCallLeaving(null);
+            });
+          }}
+          onStay={() => {
+            setCallLeaving(null);
+          }}
+        />
+      )}
       {leaving === null ? null : (
         <OperatorLeave
           server={current?.host ?? 'this server'}
           help={view.keepHelp}
           busy={busy}
           onConfirm={() => {
-            void act(() => switchTo(leaving, true));
+            void act(() => switchTo(leaving, { endOperatorSignIn: true }));
           }}
           onStay={() => {
             setLeaving(null);

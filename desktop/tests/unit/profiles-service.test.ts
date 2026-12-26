@@ -3980,7 +3980,7 @@ describe('a switch to a profile and its removal, in either order (issue #3081)',
     return { wait, open };
   };
 
-  type Seen = { readonly switched: boolean | string; readonly removed: boolean; readonly opened: readonly FakeActivation[] };
+  type Seen = { readonly switched: boolean | string | { readonly refusal: string }; readonly removed: boolean; readonly opened: readonly FakeActivation[] };
   type Order = (s: Setup, a: string, stalled: Gate) => Promise<Seen>;
 
   // The switch comes while remove(A) waits on A's server (its /healthz

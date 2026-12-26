@@ -17,7 +17,8 @@ import (
 // whose sign-ins asked to hear about it. messageCommitted and
 // dmMessageCommitted tie those side effects to a new post in each context
 // (TestNewMessagesReachPushThroughOneHelper). Both use the same wake queue,
-// as does privateCallCommitted for a missed call (issue #2240).
+// as does privateCallCommitted for a missed call (issue #2240) and for a
+// call that rings or stops ringing (issue #2867).
 //
 // The post's part in push is one non-blocking send to a bounded channel
 // (push.Sender.Enqueue). Whom to wake, the limits, the encryption and the
@@ -48,19 +49,37 @@ func (s *Server) enqueueMessageWake(post push.Post) {
 }
 
 // privateCallCommitted is the store's post-commit callback for a call
-// revision: it offers the revision to the participants' sockets and, when
-// the revision is the one that made the attempt missed, queues its one
-// content-free wake for the callee (issue #2240). The store commits each
-// revision once and an attempt becomes missed at one revision, so an attempt
-// queues at most one wake; whom it reaches is MissedCallPushTargets'.
+// revision: it offers the revision to the participants' sockets and queues
+// the callee's content-free wakes. The revision that made the attempt missed
+// queues the missed-call wake (issue #2240), which is also its end of
+// ringing. The ring (revision 1) queues a ring wake, and the one way out of
+// ringing other than a timeout (revision 2: answered, declined, cancelled,
+// revoked, failed) queues an end-of-ringing wake (issue #2867), so that a
+// phone rings in the background and then stops. The store commits each
+// revision once, so an attempt queues at most two wakes; whom each reaches
+// is MissedCallPushTargets' or RingingCallPushTargets', asked again at send.
 func (s *Server) privateCallCommitted(update store.PrivateCallUpdate) {
 	s.person.publishPrivateCall(update)
-	if update.State == schema.PrivateCallStateMissed {
-		s.enqueueMessageWake(push.Post{
-			ConversationID: update.ConversationID, AuthorID: update.CallerID,
-			CallID: update.ID, CallRevision: update.Revision,
-		})
+	if post, ok := privateCallWake(update); ok {
+		s.enqueueMessageWake(post)
 	}
+}
+
+// privateCallWake is the wake a call revision queues, if any.
+func privateCallWake(update store.PrivateCallUpdate) (push.Post, bool) {
+	post := push.Post{
+		ConversationID: update.ConversationID, AuthorID: update.CallerID,
+		CallID: update.ID, CallRevision: update.Revision,
+	}
+	switch {
+	case update.State == schema.PrivateCallStateMissed:
+		return post, true
+	case update.Revision == store.RingCallRevision && update.State == schema.PrivateCallStateRinging,
+		update.Revision == store.RingEndCallRevision:
+		post.CallRing = true
+		return post, true
+	}
+	return push.Post{}, false
 }
 
 // pushSource gives the sender its targets and records what came of a send. It
@@ -71,6 +90,8 @@ func (p pushSource) Targets(ctx context.Context, post push.Post, now time.Time) 
 	var found []store.PushWakeTarget
 	var err error
 	switch {
+	case post.CallID != "" && post.CallRing:
+		found, err = p.st.RingingCallPushTargets(ctx, post.CallID, post.CallRevision, now)
 	case post.CallID != "":
 		found, err = p.st.MissedCallPushTargets(ctx, post.CallID, post.CallRevision, now)
 	case post.ConversationID != 0:

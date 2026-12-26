@@ -256,6 +256,23 @@ func IsVoiceRoomName(prefix, name string) bool {
 	return true
 }
 
+// CellVoiceRoomPrefix is the room prefix of the cell of community, under a
+// cell host (issue #3288; design multi-community 05 §5.1, D11):
+// DefaultVoiceRoomPrefix, the community's opaque id, then "-". It is built
+// from the random id and never from the slug, so a rename never orphans a
+// room. An id that would not make a valid prefix (ValidateVoiceRoomPrefix:
+// lower-case letters, digits and '-', 32 bytes in all) is refused.
+func CellVoiceRoomPrefix(community string) (string, error) {
+	if community == "" {
+		return "", errors.New("store: a cell room prefix needs a community id")
+	}
+	p := DefaultVoiceRoomPrefix + community + "-"
+	if err := ValidateVoiceRoomPrefix(p); err != nil {
+		return "", fmt.Errorf("store: community %q: %w", community, err)
+	}
+	return p, nil
+}
+
 // IsOwnVoiceRoomName reports whether name is a room name this instance makes
 // (IsVoiceRoomName with its prefix).
 func (s *Store) IsOwnVoiceRoomName(name string) bool { return IsVoiceRoomName(s.roomPrefix(), name) }
