@@ -66,6 +66,8 @@ import { WindowMaximized } from './window.ts';
 import { Diagnostics, DiagnosticSamples, diagnosticsLogger, LogRing } from './diagnostics.ts';
 import { saveChosenFile } from './save-file.ts';
 import { parseManifest, SCHEME, SCHEME_PRIVILEGES } from './scheme.ts';
+import { callLeave } from '../../web/src/platform/desktop/ui/text.ts';
+import { liveCallName, type LiveCall } from './live-call.ts';
 import { electronStorage } from './vault/electron-storage.ts';
 import { profileConfigDir } from './vault/files.ts';
 import { createVault, type Vault } from './vault/vault.ts';
@@ -385,8 +387,12 @@ export async function start(): Promise<void> {
     },
     live,
   );
+  // What call is live (issue #2726), set once voice and the companion exist:
+  // a switch asks it (profiles.callNow) and is refused while one is.
+  let liveCall: () => LiveCall | null = () => null;
   const profiles = new ProfilesService({
     store,
+    callInForce: () => liveCall(),
     vault,
     hooks: teardownHooks,
     createActivation: async (spec) => {
@@ -669,6 +675,9 @@ export async function start(): Promise<void> {
     endCompanion: () => companion.end('leave'),
   });
   const leaveVoice = () => privateCalls.leaveVoice();
+  // Read-only: a display name only, never a credential or an id. Being in
+  // voice counts whether or not the person talks; watching a stream does not.
+  liveCall = () => liveCallName(voice.state(), companion.current()?.channel ?? null);
   liveOrigin = () => companion.liveOrigin();
   if (shareAudio) {
     const made = new ShareSound({
@@ -788,7 +797,26 @@ export async function start(): Promise<void> {
     quiet: () => lifecycle.locked || lifecycle.sleeping,
     label: (id) => store.get(id)?.label ?? null,
     current: (id) => badges?.view(id)?.counts ?? null,
-    open: serverNoticeOpener({ profiles, showWindow, log }),
+    open: serverNoticeOpener({
+      profiles,
+      showWindow,
+      log,
+      // The same words and buttons as the page's dialog (CallLeave).
+      confirmLeave: async (id, where, sharing) => {
+        const window = parent();
+        if (window === null) return false;
+        const answer = await dialog.showMessageBox(window, {
+          type: 'question',
+          title: callLeave.name,
+          message: `Switch to ${store.get(id)?.label ?? 'that server'}?`,
+          detail: callLeave.line(where, sharing),
+          buttons: [callLeave.confirm, callLeave.stay],
+          defaultId: 1,
+          cancelId: 1,
+        });
+        return answer.response === 0;
+      },
+    }),
     now: Date.now,
     after: timer,
     // The rules told the message notifications before this existed.

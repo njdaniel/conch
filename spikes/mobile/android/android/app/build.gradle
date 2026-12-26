@@ -73,16 +73,25 @@ def enableProguardInReleaseBuilds = false
 /**
  * The release version comes from the release tag (#2348). release.yml sets
  * CONCH_RELEASE_VERSION to the tag, vMAJOR.MINOR.PATCH with an optional
- * -alpha.N, -beta.N or -rc.N; versionName is the tag itself. versionCode is
+ * -alpha.N, -beta.N or -rc.N, and on a pre-release an optional hotfix number,
+ * -alpha.N.M (the release skill's hotfix flow, #2371); versionName is the tag
+ * itself. versionCode is
  *
- *     MAJOR * 10_000_000 + MINOR * 100_000 + PATCH * 1_000 + STAGE
+ *     MAJOR * 100_000_000 + MINOR * 1_000_000 + PATCH * 10_000 + STAGE * 10 + M
  *
  * where STAGE is N for alpha.N, 300 + N for beta.N, 600 + N for rc.N and 999
- * for a stable tag (N is 1 to 299; MINOR and PATCH are at most 99; MAJOR at
- * most 209, under Android's 2_100_000_000). So v0.1.0-alpha.25 is 100025,
- * v0.1.0-beta.1 is 100301, v0.1.0-rc.1 is 100601, v0.1.0 is 100999 and
- * v0.2.0-alpha.1 is 200001: every later tag has a larger code, which Android
- * requires to install an update over the previous build.
+ * for a stable tag, and M is the hotfix number, 0 to 9 (N is 1 to 299; MINOR
+ * and PATCH are at most 99; MAJOR at most 20, under Android's 2_100_000_000).
+ * So v0.1.0-alpha.25 is 1_000_250, v0.1.0-alpha.33.2 is 1_000_332,
+ * v0.1.0-beta.1 is 1_003_010, v0.1.0 is 1_009_990 and v0.2.0-alpha.1 is
+ * 2_000_010: every later tag has a larger code, which Android requires to
+ * install an update over the previous build.
+ *
+ * The digit for M was added for the first hotfix (#3378). Until then the code
+ * was MAJOR * 10_000_000 + MINOR * 100_000 + PATCH * 1_000 + STAGE, which left
+ * no code between alpha.N and alpha.N+1. Every tag shipped under it is
+ * v0.1.0-alpha.N with a code of 100_033 or less, below every code here, so an
+ * installed app still updates.
  *
  * A build without the variable (debug, spike, a local build) is versionCode 1,
  * versionName "0.0.0-dev". A release build, signed or not, refuses to start
@@ -90,9 +99,13 @@ def enableProguardInReleaseBuilds = false
  */
 def releaseTag = providers.environmentVariable("CONCH_RELEASE_VERSION").getOrNull()
 def releaseVersionCode = { String tag ->
-    def m = tag =~ /^v(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?$/
+    def m = tag =~ /^v(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+)(?:\.(\d+))?)?$/
     if (!m.matches()) {
-        throw new GradleException("CONCH_RELEASE_VERSION=${tag} is not vMAJOR.MINOR.PATCH with an optional -alpha.N, -beta.N or -rc.N")
+        throw new GradleException("CONCH_RELEASE_VERSION=${tag} is not vMAJOR.MINOR.PATCH with an optional -alpha.N, -beta.N or -rc.N, and an optional hotfix number .M after it")
+    }
+    int hotfix = m.group(6) == null ? 0 : (m.group(6) as int)
+    if (hotfix > 9) {
+        throw new GradleException("CONCH_RELEASE_VERSION=${tag}: the hotfix number must be at most 9")
     }
     int major = m.group(1) as int, minor = m.group(2) as int, patch = m.group(3) as int
     int stage = 999
@@ -103,10 +116,10 @@ def releaseVersionCode = { String tag ->
         }
         stage = [alpha: 0, beta: 300, rc: 600][m.group(4)] + n
     }
-    if (major > 209 || minor > 99 || patch > 99) {
-        throw new GradleException("CONCH_RELEASE_VERSION=${tag}: MAJOR must be at most 209, MINOR and PATCH at most 99")
+    if (major > 20 || minor > 99 || patch > 99) {
+        throw new GradleException("CONCH_RELEASE_VERSION=${tag}: MAJOR must be at most 20, MINOR and PATCH at most 99")
     }
-    return major * 10_000_000 + minor * 100_000 + patch * 1_000 + stage
+    return major * 100_000_000 + minor * 1_000_000 + patch * 10_000 + stage * 10 + hotfix
 }
 
 /**

@@ -22,9 +22,10 @@
 // least recently. With one key the pool is a plain bounded pool of T running
 // and Q queued: exactly the per-server pools it replaces.
 //
-// The per-cell admission of internal/cellhost (#3285) applies the same rule
-// with its own busy-time rank and its route-class borrowing limit woven into
-// its scheduler; it predates this package and keeps its own copy (§10.3.7).
+// The per-cell admission of internal/cellhost (#3285) is a pool too (#3301):
+// its busy-time rank and its CPU-share borrowing limit (decision Q16) are a
+// Policy, and its unbounded routes ask with Request.NoBorrow (decision Q15b).
+// One copy of the rule serves every caller.
 package fairshare
 
 import (
@@ -120,10 +121,59 @@ type Options struct {
 	ActiveWindow time.Duration
 	// Rank orders keys within a grant tier, lowest first. Nil is 0 for
 	// every key. It is called with the pool's lock held, so it must not
-	// call back into the pool.
+	// call back into the pool. A Policy's Rank takes its place.
 	Rank func(ShareKey) float64
+	// Policy is what a caller adds to the rule (admission's busy-time rank
+	// and its borrowing limit). Nil adds nothing.
+	Policy Policy
 	// Clock is the pool's time. Nil is the real clock.
 	Clock Clock
+}
+
+// Policy is a caller's part of the rule, for a pool whose order and
+// borrowing depend on state the caller keeps (admission's busy time,
+// §10.3.4). Every method is called with the pool's lock held: it must not
+// call back into the pool, and any lock it takes must never be held by
+// its caller while that caller calls the pool.
+type Policy interface {
+	// Rank orders keys within a grant tier, lowest first.
+	Rank(key ShareKey, v View) float64
+	// MayBorrow reports whether key may take a slot above its share s
+	// now; false holds it to s (decision Q16). A Request's NoBorrow holds
+	// a request to s whatever this answers.
+	MayBorrow(key ShareKey, v View) bool
+	// Changed is called as the slots key holds change by delta (+1 at a
+	// grant, -1 at a release), at now, before the pool's own count moves.
+	Changed(key ShareKey, delta int, now time.Time)
+}
+
+// View is the pool's state as a Policy sees it during one call; it is not
+// valid after the call returns.
+type View struct {
+	p      *Pool
+	now    time.Time
+	active int
+}
+
+// Now is the pool's time of the decision.
+func (v View) Now() time.Time { return v.now }
+
+// Active is A, the number of active keys (§10.4.1).
+func (v View) Active() int { return v.active }
+
+// IsActive reports whether key counts toward A now.
+func (v View) IsActive(key ShareKey) bool {
+	k := v.p.keys[key]
+	return k != nil && v.p.activeLocked(k, v.now)
+}
+
+// Request is one request's part in the rule beyond its key.
+type Request struct {
+	// NoBorrow holds the request to its key's share s: it never takes a
+	// slot above it (admission's unbounded routes, decision Q15b). While
+	// it is its key's head waiter, the key's later requests wait behind
+	// it (FIFO).
+	NoBorrow bool
 }
 
 // Pool is one fair-share budget. Build it with New; it is safe for
@@ -135,6 +185,7 @@ type Pool struct {
 	maxWait time.Duration
 	window  time.Duration
 	rank    func(ShareKey) float64
+	policy  Policy
 	clock   Clock
 
 	mu   sync.Mutex
@@ -156,12 +207,13 @@ type keyState struct {
 }
 
 type waiter struct {
-	k       *keyState
-	seq     uint64
-	done    chan struct{} // closed when granted or refused
-	granted bool
-	refused bool
-	stop    func() bool
+	k        *keyState
+	seq      uint64
+	noBorrow bool
+	done     chan struct{} // closed when granted or refused
+	granted  bool
+	refused  bool
+	stop     func() bool
 }
 
 // New builds a pool. name is for the caller's messages; the pool logs
@@ -174,6 +226,7 @@ func New(name string, opts Options) *Pool {
 		maxWait: max(0, opts.MaxWait),
 		window:  opts.ActiveWindow,
 		rank:    opts.Rank,
+		policy:  opts.Policy,
 		clock:   opts.Clock,
 		keys:    make(map[ShareKey]*keyState),
 	}
@@ -223,10 +276,15 @@ func (p *Pool) Usage(keys ...ShareKey) []KeyUsage {
 // ends first; the caller's work has not run in either case. release gives
 // the slot back; calling it more than once does nothing more.
 func (p *Pool) Acquire(ctx context.Context, key ShareKey) (release func(), err error) {
+	return p.AcquireRequest(ctx, key, Request{})
+}
+
+// AcquireRequest is Acquire for a request with its own part in the rule.
+func (p *Pool) AcquireRequest(ctx context.Context, key ShareKey, req Request) (release func(), err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	w, err := p.enqueue(key)
+	w, err := p.enqueueRequest(key, req)
 	if err != nil {
 		return nil, err
 	}
@@ -236,6 +294,10 @@ func (p *Pool) Acquire(ctx context.Context, key ShareKey) (release func(), err e
 // enqueue is Acquire's arrival: the request is granted at once, queued with
 // its longest wait running, or refused.
 func (p *Pool) enqueue(key ShareKey) (*waiter, error) {
+	return p.enqueueRequest(key, Request{})
+}
+
+func (p *Pool) enqueueRequest(key ShareKey, req Request) (*waiter, error) {
 	if key.IsZero() {
 		return nil, errZeroKey
 	}
@@ -243,7 +305,7 @@ func (p *Pool) enqueue(key ShareKey) (*waiter, error) {
 	defer p.mu.Unlock()
 	now := p.clock.Now()
 	k := p.keyLocked(key)
-	w, ok := p.arriveLocked(k, now, p.queueBoundLocked(k, now))
+	w, ok := p.arriveLocked(k, now, p.queueBoundLocked(k, now), req)
 	if !ok {
 		k.refused = now
 		return nil, ErrBusy
@@ -292,7 +354,7 @@ func (p *Pool) TryAcquire(key ShareKey) (release func(), ok bool) {
 	defer p.mu.Unlock()
 	now := p.clock.Now()
 	k := p.keyLocked(key)
-	w, ok := p.arriveLocked(k, now, 1)
+	w, ok := p.arriveLocked(k, now, 1, Request{})
 	if !ok || !w.granted {
 		if ok {
 			p.removeLocked(w)
@@ -325,7 +387,7 @@ func (p *Pool) queueBoundLocked(k *keyState, now time.Time) int {
 //
 // Only new arrivals meet the bound: waiters already queued when A rose are
 // never trimmed (decision Q17).
-func (p *Pool) arriveLocked(k *keyState, now time.Time, bound int) (*waiter, bool) {
+func (p *Pool) arriveLocked(k *keyState, now time.Time, bound int, req Request) (*waiter, bool) {
 	// A pool with no queue still grants a free slot at once, so its bound
 	// is one place, held only for the grant below.
 	if p.queued == 0 {
@@ -335,7 +397,7 @@ func (p *Pool) arriveLocked(k *keyState, now time.Time, bound int) (*waiter, boo
 		return nil, false
 	}
 	p.seq++
-	w := &waiter{k: k, seq: p.seq, done: make(chan struct{}), stop: func() bool { return false }}
+	w := &waiter{k: k, seq: p.seq, noBorrow: req.NoBorrow, done: make(chan struct{}), stop: func() bool { return false }}
 	k.waiters = append(k.waiters, w)
 	p.dispatchLocked(now)
 	if !w.granted && p.queued == 0 {
@@ -355,6 +417,9 @@ func (p *Pool) release(k *keyState) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := p.clock.Now()
+	if p.policy != nil {
+		p.policy.Changed(k.key, -1, now)
+	}
 	k.holding--
 	p.held--
 	k.released = now
@@ -407,10 +472,18 @@ func (p *Pool) activeCountLocked(asking *keyState, now time.Time) int {
 // params are the share s, the borrowing cap and the per-key queue bound at
 // A active keys (§10.4.1, §10.4.2).
 func (p *Pool) params(active int) (share, borrow, queue int) {
+	return Params(p.running, p.queued, active)
+}
+
+// Params are the share s, the borrowing cap and the per-key queue bound of
+// a pool of running slots and a host queue of queued at active keys
+// (§10.4.1, §10.4.2): s = ceil(T / A), the cap max(s, T − (A − 1)) and the
+// bound max(1, ceil(Q / A)). An active below 1 counts as 1.
+func Params(running, queued, active int) (share, borrow, queue int) {
 	active = max(1, active)
-	share = ceilDiv(p.running, active)
-	borrow = max(share, p.running-(active-1))
-	queue = max(1, ceilDiv(p.queued, active))
+	share = ceilDiv(running, active)
+	borrow = max(share, running-(active-1))
+	queue = max(1, ceilDiv(queued, active))
 	return share, borrow, queue
 }
 
@@ -436,6 +509,9 @@ func (p *Pool) dispatchLocked(now time.Time) {
 		k.waiters = k.waiters[1:]
 		w.stop()
 		w.granted = true
+		if p.policy != nil {
+			p.policy.Changed(k.key, +1, now)
+		}
 		k.holding++
 		p.held++
 		p.seq++
@@ -452,20 +528,28 @@ func (p *Pool) dispatchLocked(now time.Time) {
 }
 
 // pickLocked is the key whose head waiter gets the next free slot, or nil:
-// tier 1, keys under s; then tier 2, keys under the borrowing cap. Within a
-// tier by rank, then the key granted least recently, then the oldest head
-// waiter.
+// tier 1, keys under s; then tier 2, keys under the borrowing cap whose head
+// waiter may borrow. Within a tier by rank, then the key granted least
+// recently, then the oldest head waiter.
 func (p *Pool) pickLocked(now time.Time) *keyState {
-	share, borrow, _ := p.params(p.activeCountLocked(nil, now))
-	for _, limit := range [2]int{share, borrow} {
+	active := p.activeCountLocked(nil, now)
+	v := View{p: p, now: now, active: active}
+	share, borrow, _ := p.params(active)
+	for tier, limit := range [2]int{share, borrow} {
 		var best *keyState
 		bestRank := math.Inf(1)
 		for _, k := range p.keys {
 			if len(k.waiters) == 0 || k.holding >= limit {
 				continue
 			}
+			if tier == 1 && k.holding >= share && !p.mayBorrowLocked(k, v) {
+				continue
+			}
 			r := 0.0
-			if p.rank != nil {
+			switch {
+			case p.policy != nil:
+				r = p.policy.Rank(k.key, v)
+			case p.rank != nil:
 				r = p.rank(k.key)
 			}
 			if best == nil || r < bestRank ||
@@ -479,4 +563,13 @@ func (p *Pool) pickLocked(now time.Time) *keyState {
 		}
 	}
 	return nil
+}
+
+// mayBorrowLocked reports whether k's head waiter may take a slot above the
+// share: not a NoBorrow request, and not a key its Policy holds to s.
+func (p *Pool) mayBorrowLocked(k *keyState, v View) bool {
+	if k.waiters[0].noBorrow {
+		return false
+	}
+	return p.policy == nil || p.policy.MayBorrow(k.key, v)
 }

@@ -34,7 +34,7 @@ export const inviteRefusalLines: Readonly<Record<InviteRefusal, string>> = {
   malformed: 'That is not an invite link.',
 };
 
-export const inviteAcceptLines: Readonly<Record<Extract<InviteAccept, { ok: false }>['refusal'], string>> = {
+export const inviteAcceptLines: Readonly<Record<Exclude<Extract<InviteAccept, { ok: false }>['refusal'], 'in-call'>, string>> = {
   expired: 'That invite link was not used in time. Paste it again.',
   'just-arrived': 'A new invite link just arrived. Check the server, then choose again.',
   'voice-started': 'Voice started after the link was checked, and opening the invite on that server would leave it. Check the link again.',
@@ -184,6 +184,20 @@ export const operatorLeave = {
   confirm: 'Switch and sign out',
   stay: 'Stay',
   help: keepText.help,
+} as const;
+
+// The confirmation before a switch leaves a live call (issue #2726;
+// docs/design/mobile-app-ux.md section 5.4). `where` is main's display string
+// ("#lounge on Camp Conch"); the label is the server being switched to.
+export const callLeave = {
+  name: 'Leave your call',
+  title: (label: string): string => `Switch to ${label}?`,
+  line: (where: string, sharing = false): string =>
+    sharing ? `You are sharing your screen in ${where}. Switching stops the share.` : `You are in voice in ${where}. Switching leaves that call.`,
+  alsoOperator: (server: string): string =>
+    `It also signs you out of your operator sign-in on ${server}; coming back needs your password and code.`,
+  confirm: 'Leave voice and switch',
+  stay: 'Stay here',
 } as const;
 
 // The warning when the development override lets an untested release through

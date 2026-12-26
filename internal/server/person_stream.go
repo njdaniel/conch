@@ -543,7 +543,7 @@ func (s *Server) personStillAllowed(ctx context.Context, principalID, credID int
 func (s *Server) handlePersonEventsWS(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	caller, credID, ok := personStreamCaller(w, r)
-	if !ok {
+	if !ok || !s.admitPersonConnect(w, credID) {
 		return
 	}
 	instanceID, err := newInstanceID()

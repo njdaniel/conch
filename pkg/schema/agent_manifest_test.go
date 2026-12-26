@@ -30,6 +30,12 @@ func TestAgentManifestGoldenFixtures(t *testing.T) {
 		{"agent-manifest-v1-admin.json", func() any { return new(AgentManifestV1) }},
 		{"agent-manifest-v1-files.json", func() any { return new(AgentManifestV1) }},
 		{"agent-manifest-v1-member-grants.json", func() any { return new(AgentManifestV1) }},
+		// Voice grants (issue #3240): listen-only, talk-only and both.
+		{"agent-manifest-v1-voice-listen.json", func() any { return new(AgentManifestV1) }},
+		{"agent-manifest-v1-voice-talk.json", func() any { return new(AgentManifestV1) }},
+		{"agent-manifest-v1-voice.json", func() any { return new(AgentManifestV1) }},
+		{"put-agent-manifest-request-v1-voice.json", func() any { return new(PutAgentManifestRequestV1) }},
+		{"get-agent-manifest-response-v1-voice.json", func() any { return new(GetAgentManifestResponseV1) }},
 		{"put-agent-manifest-request-v1.json", func() any { return new(PutAgentManifestRequestV1) }},
 		{"put-agent-manifest-request-v1-admin.json", func() any { return new(PutAgentManifestRequestV1) }},
 		{"put-agent-manifest-response-v1.json", func() any { return new(PutAgentManifestResponseV1) }},
@@ -623,6 +629,7 @@ func TestSessionAndRunCapabilities(t *testing.T) {
 		CapabilitySessionsManage, CapabilityRunsManage, CapabilityAdminAct,
 		CapabilityFilesUpload,
 		CapabilityChannelsCreateOwned, CapabilityChannelsJoinPublic, CapabilityDirectoryRead,
+		CapabilityVoiceJoin,
 	}
 	if got := Capabilities(); strings.Join(capabilityStrings(got), ",") != strings.Join(capabilityStrings(want), ",") {
 		t.Errorf("Capabilities() = %v, want %v", got, want)
@@ -721,6 +728,8 @@ func TestChannelPermissionsListsTheWholeVocabulary(t *testing.T) {
 		ChannelPermissionWhisper,
 		ChannelPermissionWhisperAgent,
 		ChannelPermissionAttach,
+		ChannelPermissionVoiceListen,
+		ChannelPermissionVoiceTalk,
 	}
 	if len(all) != len(want) {
 		t.Fatalf("ChannelPermissions() = %v, want %v", all, want)
@@ -806,6 +815,7 @@ var adminPolicyCases = []struct {
 	{name: "use_voice", mutate: func(m *AgentManifestV1) { m.Permissions = []Permission{PermUseVoice} }, wantErr: `permission "use_voice" cannot be granted to an agent`},
 	{name: "share_screen", mutate: func(m *AgentManifestV1) { m.Permissions = []Permission{PermShareScreen} }, wantErr: `permission "share_screen" cannot be granted to an agent`},
 	{name: "use_camera", mutate: func(m *AgentManifestV1) { m.Permissions = []Permission{PermUseCamera} }, wantErr: `permission "use_camera" cannot be granted to an agent`},
+	{name: "create_temporary_rooms", mutate: func(m *AgentManifestV1) { m.Permissions = []Permission{PermCreateTemporaryRooms} }, wantErr: `permission "create_temporary_rooms" cannot be granted to an agent`},
 	{name: "unknown permission", mutate: func(m *AgentManifestV1) { m.Permissions = []Permission{"owner"} }, wantErr: `permission "owner" is not in the catalog`},
 	{name: "empty permission", mutate: func(m *AgentManifestV1) { m.Permissions = []Permission{""} }, wantErr: `permission "" is not in the catalog`},
 	{name: "wildcard permission", mutate: func(m *AgentManifestV1) { m.Permissions = []Permission{"*"} }, wantErr: `permission "*" is not in the catalog`},
@@ -1004,8 +1014,10 @@ func TestFilesUploadCapabilityAndAttachPermission(t *testing.T) {
 	if all := Capabilities(); len(all) < 9 || all[8] != CapabilityFilesUpload {
 		t.Errorf("Capabilities() = %v, want files.upload ninth", all)
 	}
-	if all := ChannelPermissions(); all[len(all)-1] != ChannelPermissionAttach {
-		t.Errorf("ChannelPermissions() ends in %q, want attach last", all[len(all)-1])
+	// Sixth, where it was added: the voice grants of issue #3240 come
+	// after it.
+	if all := ChannelPermissions(); len(all) < 6 || all[5] != ChannelPermissionAttach {
+		t.Errorf("ChannelPermissions() = %v, want attach sixth", all)
 	}
 	for _, c := range []Capability{"files", "files.*", "files.upload ", "FILES.UPLOAD", "files_upload", "files.read", "files.fetch"} {
 		if c.Valid() {

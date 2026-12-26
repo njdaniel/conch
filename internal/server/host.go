@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/njdaniel/conch/internal/fairshare"
+	"github.com/njdaniel/conch/internal/server/livekit"
 	"github.com/njdaniel/conch/internal/server/push"
 )
 
@@ -51,6 +52,43 @@ type HostServices struct {
 	// the setup total, each cell charged under its Config.ShareKey. Nil
 	// gives each Server its own, as today.
 	budgets *hostBudgets
+	// rooms is the host's one LiveKit room listing (issue #3288,
+	// internal/cellhost/rooms.go), which feeds each cell only the rooms of
+	// its own exact name shape and gates every cell's orphan sweep. Nil, as
+	// in single mode, gives each Server its own ListRooms, exactly as today.
+	rooms RoomFeed
+}
+
+// RoomFeed is a cell host's shared LiveKit room poller (issue #3288; design
+// docs/design/multi-community/05-media.md §5.1). One host lists LiveKit's
+// rooms once for every cell, where N Servers would list everything N times.
+type RoomFeed interface {
+	// Rooms is LiveKit's rooms whose name has exactly the shape the rooms
+	// of community have (store.IsVoiceRoomName with that community's
+	// prefix), from the host's latest listing, or that listing's error.
+	// It never returns a room of another community, a room whose prefix
+	// merely begins like this community's, or a legacy-shaped room unless
+	// the community's prefix is the legacy one. community is the opaque id
+	// ForCell was given.
+	Rooms(ctx context.Context, community string) ([]livekit.Room, error)
+	// MaySweep reports whether a cell may delete rooms of its shape that
+	// its store does not hold (the orphan sweep). It is false while any
+	// cell of the host is not active (loading, quarantined, stopping or
+	// stopped): a registry that is not all loaded never deletes a room.
+	MaySweep() bool
+}
+
+// SetRoomFeed makes f the room listing of every Server built over h's
+// ForCell copies. Call it before the first ForCell; a copy made earlier
+// keeps its own listing.
+func (h *HostServices) SetRoomFeed(f RoomFeed) { h.rooms = f }
+
+// roomFeed is the host's room listing, or nil for a Server's own.
+func (h *HostServices) roomFeed() RoomFeed {
+	if h == nil {
+		return nil
+	}
+	return h.rooms
 }
 
 // hostBudgets is the instance budgets of design 10-p2-cells.md §10.6 that
