@@ -75,5 +75,11 @@ tempfile = { version = "3.27", default-features = false }
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 x11rb = { version = "=0.14.0", default-features = false, features = ["xinput", "xtest"] }
 
+# Named here only so that `cargo test` runs its unit tests (issue #3392): by default an example
+# is built and not tested. sdk_probe has none, and cargo finds it by itself.
+[[example]]
+name = "room_probe"
+test = true
+
 [lints]
 workspace = true

@@ -11,7 +11,7 @@
 //! carry the wall clock, so a reader can put several probes on one timeline. A line that is
 //! not JSON is not the probe's: native code the SDK links can write to standard output.
 //! It never prints a token or a room name: every string that came from the SDK goes through
-//! [`Secrets::redact`] first, and the log search reports counts and places, never a record.
+//! `Secrets::redact` first, and the log search reports counts and places, never a record.
 //!
 //! It needs a LiveKit server, so it is an example and not a test. `go run ./e2e/sdkprobe`
 //! starts the server, mints the tokens, arranges each situation and reads these lines.
@@ -19,11 +19,11 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::{BufRead, Write};
+use std::io::BufRead;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use conch_voice_audio::{FRAME_LEN, SAMPLE_RATE};
 use futures_util::StreamExt;
@@ -36,6 +36,14 @@ use livekit::webrtc::audio_stream::native::NativeAudioStream;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::time::MissedTickBehavior;
+
+use support::report::{SECRETS, emit, emit_at, jwt_spans, lock, now_ms, stats, unix_us};
+
+// The path of a module declared here is support/report.rs, beside this file. Files directly in
+// examples/ would each be an example of their own.
+mod support {
+    pub mod report;
+}
 
 /// Peak of the tone a publisher feeds its audio source, muted or not, unless `--amp` says otherwise.
 const TONE_AMP: f64 = 8000.0;
@@ -50,127 +58,6 @@ const MARK_RMS: f64 = 11000.0;
 const CLOSE_WAIT: Duration = Duration::from_secs(60);
 /// No frame from a subscribed track for this long is reported as a stall.
 const STALL: Duration = Duration::from_millis(200);
-
-// ------------------------------------------------------------------ output
-
-static START: OnceLock<Instant> = OnceLock::new();
-
-/// Milliseconds since the process started, from the monotonic clock.
-fn now_ms() -> f64 {
-    let micros = START.get_or_init(Instant::now).elapsed().as_micros();
-    micros as f64 / 1000.0
-}
-
-fn unix_us() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_micros() as u64)
-        .unwrap_or(0)
-}
-
-/// Writes one event that happened at `t_ms`. A reader that has gone away ends the probe.
-fn emit_at(t_ms: f64, ev: &str, mut fields: Value) {
-    if let Value::Object(map) = &mut fields {
-        map.insert("t_ms".into(), json!((t_ms * 1000.0).round() / 1000.0));
-        map.insert("ev".into(), json!(ev));
-    }
-    let mut out = std::io::stdout().lock();
-    if writeln!(out, "{fields}")
-        .and_then(|()| out.flush())
-        .is_err()
-    {
-        std::process::exit(3);
-    }
-}
-
-fn emit(ev: &str, fields: Value) {
-    emit_at(now_ms(), ev, fields);
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-// ----------------------------------------------------------------- secrets
-
-/// The values that must never be printed, each with the name it is replaced by.
-struct Secrets {
-    known: Mutex<Vec<(String, String)>>,
-}
-
-static SECRETS: Secrets = Secrets {
-    known: Mutex::new(Vec::new()),
-};
-
-impl Secrets {
-    fn add(&self, name: &str, value: &str) {
-        if value.is_empty() {
-            return;
-        }
-        let mut known = lock(&self.known);
-        if !known.iter().any(|(_, v)| v == value) {
-            known.push((name.to_owned(), value.to_owned()));
-            // Longest first, so a whole token is replaced before one of its segments.
-            known.sort_by_key(|(_, v)| std::cmp::Reverse(v.len()));
-        }
-    }
-
-    fn snapshot(&self) -> Vec<(String, String)> {
-        lock(&self.known).clone()
-    }
-
-    /// `text` with every known secret, and anything shaped like a JWT, replaced.
-    fn redact(&self, text: &str) -> String {
-        let mut out = text.to_owned();
-        for (name, value) in self.snapshot() {
-            out = out.replace(&value, &format!("[{name}]"));
-        }
-        let mut cleaned = String::with_capacity(out.len());
-        let mut from = 0;
-        for (start, end) in jwt_spans(&out) {
-            cleaned.push_str(&out[from..start]);
-            cleaned.push_str("[jwt]");
-            from = end;
-        }
-        cleaned.push_str(&out[from..]);
-        cleaned
-    }
-}
-
-/// Byte ranges of `text` that look like a JWT: three runs of base64url characters joined by
-/// dots, the first two starting with `eyJ` (a JSON object, base64-encoded).
-fn jwt_spans(text: &str) -> Vec<(usize, usize)> {
-    let bytes = text.as_bytes();
-    let run = |from: usize| -> usize {
-        let mut i = from;
-        while i < bytes.len()
-            && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'-' | b'_'))
-        {
-            i += 1;
-        }
-        i
-    };
-    let mut spans = Vec::new();
-    let mut i = 0;
-    while let Some(found) = text[i..].find("eyJ") {
-        let start = i + found;
-        let first = run(start);
-        i = first.max(start + 3);
-        if bytes.get(first) != Some(&b'.') || !text[first + 1..].starts_with("eyJ") {
-            continue;
-        }
-        let second = run(first + 1);
-        if bytes.get(second) != Some(&b'.') {
-            continue;
-        }
-        let third = run(second + 1);
-        if third > second + 1 {
-            spans.push((start, third));
-            i = third;
-        }
-    }
-    spans
-}
 
 // ------------------------------------------------------------- log capture
 
@@ -664,35 +551,6 @@ fn audio_snapshot(heard: &HeardMap, published: Option<&Published>) -> Value {
 }
 
 // ------------------------------------------------------------------- stats
-
-/// CPU time in clock ticks (user, system) from `/proc/self/stat`, and resident memory and
-/// thread count from `/proc/self/status`. The reader turns ticks into seconds.
-fn stats() -> Value {
-    let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
-    // The fields after the command name, which is in brackets and may contain spaces.
-    let fields: Vec<&str> = stat
-        .rsplit(')')
-        .next()
-        .unwrap_or("")
-        .split_whitespace()
-        .collect();
-    let ticks = |i: usize| fields.get(i).and_then(|v| v.parse::<u64>().ok());
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let field = |name: &str| {
-        status
-            .lines()
-            .find_map(|line| line.strip_prefix(name))
-            .and_then(|rest| rest.trim_start_matches(':').split_whitespace().next())
-            .and_then(|v| v.parse::<u64>().ok())
-    };
-    json!({
-        "utime_ticks": ticks(11),
-        "stime_ticks": ticks(12),
-        "rss_kb": field("VmRSS"),
-        "rss_peak_kb": field("VmHWM"),
-        "threads": field("Threads"),
-    })
-}
 
 /// What this client has sent as RTP so far, from WebRTC's own statistics: the packets and
 /// payload bytes of every outgoing stream.
