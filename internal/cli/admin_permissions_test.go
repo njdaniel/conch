@@ -73,7 +73,7 @@ use_camera               on       on         -
 create_temporary_rooms   off      on         -
 act_as_members: can sign in as, and post as, any member who isn't an owner. It does not reach their direct messages or calls directly; a password set or reset through a link someone else made is recorded in the audit log and the member is told
 read_audit_log: sees every member and every private channel's name in the audit trail
-create_temporary_rooms: Start temporary voice rooms. Members who can start rooms can make them invite-only, with a chat only the people they add can read, while the room lasts.
+create_temporary_rooms: Start temporary voice rooms. Not available yet: turning this on changes nothing until a later release adds them. Members who can start rooms can make them invite-only, with a chat only the people they add can read, while the room lasts.
 LIMIT                  SET  DEFAULT  EFFECTIVE  CEILING
 member_link_allowance  -    5        5          5
 member_links_per_hour  -    20       20         20
