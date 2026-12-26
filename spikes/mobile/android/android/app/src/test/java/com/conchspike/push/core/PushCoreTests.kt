@@ -1,8 +1,9 @@
 package com.conchspike.push.core
 
+import com.conchspike.updates.releaseResponseCases
 import kotlin.system.exitProcess
 
-// The push core's JVM tests (#2866). They run with `./gradlew pushCoreTest`
+// The native JVM tests for push (#2866) and update checks (#2955). They run with `./gradlew pushCoreTest`
 // (app/build.gradle), on the build machine, with no device, network or test
 // framework: a JUnit dependency would be a new dependency, so this file is
 // its own small runner. Each case is a name and a block; a failed check
@@ -541,6 +542,8 @@ fun main() {
     eq(null, port.kept, "kept")
   }
 
-  println("push core: $passed passed, $failures failed")
+  releaseResponseCases(::case)
+
+  println("native JVM tests: $passed passed, $failures failed")
   if (failures > 0) exitProcess(1)
 }
