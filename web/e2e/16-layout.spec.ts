@@ -3184,7 +3184,8 @@ test('P3363 header, channel-list and member-row buttons are quiet at rest', asyn
     const quiet = [
       topbar.getByRole('button', { name: 'Notifications' }),
       topbar.getByRole('button', { name: 'Members' }),
-      topbar.getByRole('button', { name: 'Settings' }),
+      // Settings moved from the header to the user panel (#3368); it stays quiet there.
+      page.locator('.user-panel').getByRole('button', { name: 'Settings' }),
       page.getByRole('button', { name: 'Browse channels' }),
       page.getByRole('button', { name: 'New channel' }),
       page.locator('.ag-person').filter({ hasText: otherName }).getByRole('button', { name: /^Message/ }),
