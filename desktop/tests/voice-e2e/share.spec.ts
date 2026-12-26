@@ -17,6 +17,10 @@ interface Shared {
   readonly watcher: Page;
   readonly samples: Samples;
   readonly server: Disposable;
+  // The virtual microphone, fed (silence until a tone is asked for) from before
+  // the helper joins until after it has gone. Only the share-audio test, which
+  // is the one with `injectedEcho`, uses it.
+  readonly microphone: ReturnType<typeof startMicrophoneInput> | undefined;
 }
 
 const test = base.extend<{ shared: Shared; injectedEcho: boolean }, { world: Awaited<ReturnType<typeof startServer>> }>({
@@ -31,6 +35,7 @@ const test = base.extend<{ shared: Shared; injectedEcho: boolean }, { world: Awa
     let app: ReturnType<typeof launchSharer> | undefined;
     let cdp: Browser | undefined;
     let userData: string | undefined;
+    let microphone: ReturnType<typeof startMicrophoneInput> | undefined;
     let setupFailed = false;
     try {
       if (injectedEcho) userData = mkdtempSync('/tmp/conch-voice-echo-');
@@ -56,6 +61,12 @@ const test = base.extend<{ shared: Shared; injectedEcho: boolean }, { world: Awa
         await signIn(page, world.server.other);
         await showVoice(page);
       }, { timeout: 15_000 });
+      // The CI microphone is a PipeWire pipe-source on a FIFO that delivers
+      // nothing while nothing writes to it, and the helper linking its capture
+      // to it at join then wedges the graph for that source: the Voice panel says
+      // "no microphone" for the whole test (#3193, #3197). So it is fed before the
+      // join, as share-app-audio.spec.ts and push-to-talk.spec.ts do.
+      if (injectedEcho) microphone = startMicrophoneInput();
       await voiceStep('Join voice in the packaged desktop and wait for Share screen', async () => {
         await desktop.evaluate(keepConnections, true);
         await showVoice(desktop, activateDesktopControl);
@@ -67,7 +78,7 @@ const test = base.extend<{ shared: Shared; injectedEcho: boolean }, { world: Awa
       // Give the packaged desktop the output during sign-in and voice join.
       // The moving pattern only needs to be present once capture begins.
       pattern = await openPattern();
-      await use({ desktop, watcher: page, samples, server: world.server });
+      await use({ desktop, watcher: page, samples, server: world.server, microphone });
       if (info.status === 'passed') {
         // Give conchd both leaves before the next test signs in the same
         // accounts. On failure Playwright starts a fresh worker and world.
@@ -92,6 +103,7 @@ const test = base.extend<{ shared: Shared; injectedEcho: boolean }, { world: Awa
           if (app !== undefined) await stopSharer(app, info, cdp);
         } finally {
           try {
+            microphone?.stop();
             await pattern?.close();
           } finally {
             if (userData !== undefined) rmSync(userData, { recursive: true, force: true });
@@ -374,9 +386,9 @@ test.describe('share audio', () => {
   test.use({ injectedEcho: true });
   test('whole-computer share carries its tone and excludes the returned microphone tone', async ({ shared }, info) => {
     test.setTimeout(210_000);
-    const { desktop, watcher } = shared;
+    const { desktop, watcher, microphone } = shared;
+    if (microphone === undefined) throw new Error('the share-audio test needs the virtual microphone from its fixture');
     const writeStates = await recordVoiceStates(desktop);
-    const microphone = startMicrophoneInput();
     const speakers = monitorSpeakers();
     const patternTone = startPatternTone();
     // The helper opens its PipeWire microphone at the join, seconds before
@@ -434,7 +446,6 @@ test.describe('share audio', () => {
       expect(peakLeakage, 'peak returned microphone amplitude as a fraction of a calibrated full leak').toBeLessThan(maxReturnedToneFraction);
     } finally {
       speakers.stop();
-      microphone.stop();
       await patternTone.stop();
       await watcher.keyboard.up('Space');
       await writeStates(info).catch(() => undefined);

@@ -1,0 +1,21 @@
+{
+  "schema": "conch.agent_manifest.v1",
+  "principal_id": 3,
+  "display_name": "announcer",
+  "tier": "C",
+  "capabilities": [
+    "messages.read",
+    "voice.join"
+  ],
+  "channels": [
+    {
+      "channel_id": 7,
+      "permissions": [
+        "read",
+        "voice_talk"
+      ]
+    }
+  ],
+  "created_at": "2026-12-24T12:00:00.000Z",
+  "updated_at": "2026-12-24T12:00:00.000Z"
+}

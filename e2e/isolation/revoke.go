@@ -640,7 +640,11 @@ func (w *world) revoke(v *voiceA, bounds voiceBounds) ([]timing, error) {
 			if err != nil {
 				return nil, err
 			}
-			if _, err := w.joinSignal(sess.Rooms[0]); err != nil {
+			// A media connection, not a bare signalling one (issue #3343):
+			// the measure below requires LiveKit to stop listing each joiner
+			// within its bound of the disable, which a JOIN_TIMEOUT drop (60 s
+			// after a join whose peer connection never came up) would fake.
+			if _, err := w.joinMedia(m.name, sess.Rooms[0]); err != nil {
 				return nil, fmt.Errorf("%s joins A's room: %w", m.name, err)
 			}
 			if err := waitFor("LiveKit to list "+m.name, 30*time.Second, func() (bool, string) {

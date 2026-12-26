@@ -143,6 +143,7 @@ var botRouteDispositions = map[string]botDisposition{
 	"GET /v1/dms/{conversation}/files/{file}":                    botRefuse,
 	"GET /v1/dms/{conversation}/files/{file}/content":            botRefuse,
 	"GET /v1/dms/{conversation}/messages":                        botRefuse,
+	"GET /v1/dms/{conversation}/search":                          botRefuse,
 	"GET /v1/events/person/ws":                                   botRefuse,
 	"GET /v1/events/ws":                                          botRefuse,
 	"GET /v1/guests":                                             botRefuse,

@@ -198,12 +198,26 @@ export interface ProfilesView {
 // Why main did not switch (issue #2724). operator-window-only: the sign-in in
 // force is an operator's for this window only, and a switch ends it; main
 // switches only with the person's confirmation (ProfileSwitchOptions).
-export type ProfileSwitchRefusal = 'operator-window-only';
+// in-call (issue #2726): a channel call, a private call or an own screen share
+// is live, and a switch leaves it; `where` is a display string ("#lounge on
+// Camp Conch"), never a credential. endsOperatorSignIn is set when the same
+// switch would also end an operator's window-only sign-in, so one dialog
+// asks for both. Main switches only with the person's confirmation.
+export interface InCallRefusal {
+  readonly refusal: 'in-call';
+  readonly where: string;
+  // Only a screen share is live (no voice): the dialog says the share stops.
+  readonly sharing?: true;
+  readonly endsOperatorSignIn?: true;
+}
+export type ProfileSwitchRefusal = 'operator-window-only' | InCallRefusal;
 
 // The person's confirmation that a switch may end an operator's window-only
-// sign-in. Main accepts it only right after the person's own click or key.
+// sign-in (endOperatorSignIn) and/or leave the live call (leaveCall). Main
+// accepts it only right after the person's own click or key.
 export interface ProfileSwitchOptions {
-  readonly endOperatorSignIn: true;
+  readonly endOperatorSignIn?: true;
+  readonly leaveCall?: true;
 }
 
 export type ProfileAddResult =
@@ -756,7 +770,8 @@ export type InviteAccept =
       // force, and this page takes it now.
       readonly switched: boolean;
     }
-  | { readonly ok: false; readonly refusal: 'expired' | 'just-arrived' | 'voice-started' | 'unknown-profile' | 'unsupported' | 'full' | 'unreachable' | 'certificate' | 'not-conch' | ProfileSwitchRefusal };
+  | { readonly ok: false; readonly refusal: 'expired' | 'just-arrived' | 'voice-started' | 'unknown-profile' | 'unsupported' | 'full' | 'unreachable' | 'certificate' | 'not-conch' | 'operator-window-only' }
+  | ({ readonly ok: false } & InCallRefusal);
 
 export interface DesktopInviteBridge {
   inviteCheck(link: string): Promise<InviteCheck>;
