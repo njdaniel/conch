@@ -712,6 +712,31 @@ func TestChannelSettings(t *testing.T) {
 		f := newChannelV1Fixture(t)
 		assertErrorBody(t, f.putSettings(t, f.chanA.ID, `{}`), http.StatusBadRequest, "invalid_request")
 	})
+	t.Run("a lobby field is 400 until B3c, and changes nothing", func(t *testing.T) {
+		f := newChannelV1Fixture(t)
+		before := len(f.audit(t))
+		for _, body := range []string{
+			`{"temporary_room_lobby":true}`,
+			`{"temporary_room_template":{}}`,
+			`{"visibility":"private","temporary_room_lobby":true}`,
+		} {
+			rec := f.putSettings(t, f.pubJoined.ID, body)
+			assertErrorBody(t, rec, http.StatusBadRequest, "invalid_request")
+			if !strings.Contains(rec.Body.String(), "does not support temporary_room_lobby") {
+				t.Errorf("%s: body = %s, want it to name the unsupported fields", body, rec.Body)
+			}
+		}
+		if ch, err := f.srv.store.ChannelByID(ctx, f.pubJoined.ID); err != nil || ch.Visibility != schema.ChannelPublic {
+			t.Errorf("after the refusals town-square = %+v, %v; want it still public", ch, err)
+		}
+		if n := len(f.audit(t)) - before; n != 0 {
+			t.Errorf("the refusals wrote %d audit rows, want 0", n)
+		}
+		// The control: without the lobby field the same visibility change applies.
+		if rec := f.putSettings(t, f.pubJoined.ID, `{"visibility":"private"}`); rec.Code != http.StatusOK {
+			t.Errorf("the control = %d %s, want 200", rec.Code, rec.Body)
+		}
+	})
 	t.Run("a private default is 409", func(t *testing.T) {
 		f := newChannelV1Fixture(t)
 		before := len(f.audit(t))

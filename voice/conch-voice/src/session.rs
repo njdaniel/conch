@@ -328,6 +328,12 @@ pub struct Timings {
     /// What the transmit task measures the open microphone's hang, and the cut of a release
     /// tail, by. Tokio's clock outside tests ([`transmit::TxClock`]).
     pub transmit_clock: transmit::TxClock,
+    /// How long a microphone that has gone away, or could not be opened, is waited for
+    /// before its stream is opened again (issue #3355). Each further try waits twice as
+    /// long as the one before, up to [`Timings::mic_retry_longest`].
+    pub mic_retry_first: Duration,
+    /// The longest wait between two tries at opening a microphone that is not there.
+    pub mic_retry_longest: Duration,
 }
 
 impl Default for Timings {
@@ -348,7 +354,68 @@ impl Default for Timings {
             presence: PresenceTimings::default(),
             jitter: random,
             transmit_clock: transmit::TxClock::real(),
+            mic_retry_first: MIC_RETRY_FIRST,
+            mic_retry_longest: MIC_RETRY_LONGEST,
         }
+    }
+}
+
+/// The first wait before a microphone that is not there is opened again. Longer than a
+/// stream takes to start streaming (about 100 ms), so a stream that is only slow to start
+/// is not closed before it does.
+pub const MIC_RETRY_FIRST: Duration = Duration::from_secs(1);
+/// The longest wait between two tries: a microphone that comes back is used within this,
+/// and one that never does costs a stream opened this often, never a loop.
+pub const MIC_RETRY_LONGEST: Duration = Duration::from_secs(10);
+
+/// The shortest wait between two tries, whatever the timings say.
+const MIC_RETRY_FLOOR: Duration = Duration::from_millis(100);
+
+/// When a microphone that is not there is next opened again, and how many tries there
+/// have been since it was last there (issue #3355).
+///
+/// A stream can be left by the audio system in a state it never leaves: open, and never
+/// delivering (seen in CI as `capture: unavailable` about 100 ms after joining, for the
+/// rest of the call). Nothing but a new stream brings it back, so one that has had nothing
+/// to give for a while is closed and opened again, as a switch to the same name would, with
+/// a wait that doubles from [`Timings::mic_retry_first`] to [`Timings::mic_retry_longest`].
+/// The tries stop when the microphone is there again, when the user names another one
+/// (which starts them afresh), and when the session ends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct MicRetry {
+    /// When the next try is due; `None` while none is.
+    at: Option<Instant>,
+    /// Tries made since the microphone was last there.
+    tries: u32,
+}
+
+impl MicRetry {
+    /// How long the try after `tries` tries waits: doubling, never longer than `longest`,
+    /// and never shorter than [`MIC_RETRY_FLOOR`], whatever the timings say, so that the
+    /// tries can never become a loop.
+    fn wait(first: Duration, longest: Duration, tries: u32) -> Duration {
+        first
+            .checked_mul(1_u32 << tries.min(16))
+            .map_or(longest, |wait| wait.min(longest))
+            .max(MIC_RETRY_FLOOR)
+    }
+
+    /// Makes a try due, unless one already is.
+    fn due_after(&mut self, now: Instant, timings: &Timings) {
+        if self.at.is_none() {
+            let wait = Self::wait(
+                timings.mic_retry_first,
+                timings.mic_retry_longest,
+                self.tries,
+            );
+            self.at = Some(now + wait);
+        }
+    }
+
+    /// The microphone is there, or another is named: no try is due, and the next one that
+    /// is waits the shortest wait.
+    fn reset(&mut self) {
+        *self = Self::default();
     }
 }
 
@@ -936,6 +1003,8 @@ struct Session<T: Transport> {
     talk_key: bool,
     /// The microphone, for the owner's `capture`.
     mic: Mic,
+    /// When a microphone that is not there is next opened again.
+    mic_retry: MicRetry,
     /// The speakers, for the owner's `playback`.
     playback: Playback,
     /// The owner's screen share's sound (v3): its track, its captures and its state.
@@ -1180,6 +1249,7 @@ impl<T: Transport> Session<T> {
             key_state: None,
             talk_key: true,
             mic: Mic::NotOpened,
+            mic_retry: MicRetry::default(),
             playback,
             share: ShareAudio::new(share_audio),
         };
@@ -1205,6 +1275,7 @@ impl<T: Transport> Session<T> {
                 .as_ref()
                 .and_then(|live| live.reconnecting_since)
                 .map(|since| since + self.timings.reconnect_grace);
+            let mic_retry_at = self.mic_retry_at();
             tokio::select! {
                 // What the SDK says about the connection comes first, so a republished
                 // track is muted before anything else is done; then what the gate says.
@@ -1225,6 +1296,7 @@ impl<T: Transport> Session<T> {
                 }
                 // The machine's own deadline: a press that has reached the transmit limit.
                 () = sleep_until(tick_at) => self.tell(PttInput::Tick),
+                () = sleep_until(mic_retry_at) => self.retry_microphone(),
                 () = sleep_until(grace_ends) => self.disconnected(Ended {
                     outcome: Outcome::ConnectionLost,
                     reason: "reconnect_timed_out",
@@ -1521,6 +1593,12 @@ impl<T: Transport> Session<T> {
     /// not yet taken to be there: the machine is told so by the transmit task's word on
     /// its first frame, or on its having none (a switch, §20.5).
     fn open_microphone_as(&mut self, present: bool) {
+        self.open_microphone_with(present, false);
+    }
+
+    /// As [`Session::open_microphone_as`]; `retrying` when this is a try at a microphone
+    /// that was not there ([`MicRetry`]), whose failure to open was shown the first time.
+    fn open_microphone_with(&mut self, present: bool, retrying: bool) {
         let Some(name) = self.input.opened_as() else {
             // A name nothing is opened for: no microphone, and none other in its place.
             self.mic = Mic::Unavailable;
@@ -1539,6 +1617,11 @@ impl<T: Transport> Session<T> {
             Ok(None) => self.mic = Mic::Unavailable,
             Err(error) => {
                 self.mic = Mic::Unavailable;
+                // A stream that could not be made now may be made later: it is tried again.
+                self.mic_retry.due_after(Instant::now(), &self.timings);
+                if retrying {
+                    return;
+                }
                 // A managed helper names no device in anything it writes (§20.7), and an
                 // opener's error may hold the name: it is told in words of this program's
                 // own. `join` shows its own person why their microphone did not open.
@@ -1825,6 +1908,13 @@ impl<T: Transport> Session<T> {
             // still on its way, is about nothing the gate can send from.
             TxEvent::Microphone { present, changes } => {
                 if self.transmitter.is_current_microphone(changes) {
+                    // A microphone that is there needs no other try; one that has nothing to
+                    // give is opened again if it still has nothing by then (issue #3355).
+                    if present {
+                        self.mic_retry.reset();
+                    } else if self.mic == Mic::Open && !self.stopping() {
+                        self.mic_retry.due_after(Instant::now(), &self.timings);
+                    }
                     self.tell(PttInput::Microphone(present));
                 }
             }
@@ -2020,6 +2110,8 @@ impl<T: Transport> Session<T> {
             return;
         }
         self.input = name;
+        // Another microphone: whatever was tried for the last one is not owed to this one.
+        self.mic_retry.reset();
         match self.mic {
             // Listen-only, or not yet connected: what is opened when publishing is first
             // allowed is the new name. Or closed as the session ends: nothing is opened.
@@ -2042,6 +2134,40 @@ impl<T: Transport> Session<T> {
         self.transmitter.send(TxCommand::CloseMicrophone);
         self.mic = Mic::Unavailable;
         self.open_microphone_as(false);
+    }
+
+    /// When the next try at a microphone that is not there is due: never once the session
+    /// is ending, nor for a microphone that is not open or was closed.
+    fn mic_retry_at(&self) -> Option<Instant> {
+        if self.stopping() || !matches!(self.mic, Mic::Open | Mic::Unavailable) {
+            return None;
+        }
+        self.mic_retry.at
+    }
+
+    /// A try at a microphone that has had nothing to give (issue #3355): its stream is
+    /// closed and the same name opened again, by the path a switch takes, so the gate is
+    /// shut and the new stream is no microphone to the machine until the transmit task has
+    /// read it. The next try is made due now, and is called off when it is there. The user's
+    /// mute and the name chosen are not touched.
+    fn retry_microphone(&mut self) {
+        self.mic_retry.at = None;
+        if self.stopping() || !matches!(self.mic, Mic::Open | Mic::Unavailable) {
+            return;
+        }
+        self.mic_retry.tries = self.mic_retry.tries.saturating_add(1);
+        // No name: names are never logged (tui-voice.md §20.7).
+        log::info!(
+            "the microphone has had nothing to give: opening it again (try {})",
+            self.mic_retry.tries
+        );
+        self.tell(PttInput::Microphone(false));
+        if self.mic == Mic::Open {
+            self.transmitter.send(TxCommand::CloseMicrophone);
+        }
+        self.mic = Mic::Unavailable;
+        self.open_microphone_with(false, true);
+        self.mic_retry.due_after(Instant::now(), &self.timings);
     }
 
     /// Opens the speakers `name` names and plays the mix to them from now on; the old ones
@@ -3342,6 +3468,49 @@ mod tests {
         switch_speakers(&mut session, "default");
         assert_eq!(session.playback, Playback::On);
         assert_eq!(opened(&names).last(), Some(&None));
+    }
+
+    /// Issue #3355: the wait before each try at a microphone that is not there doubles
+    /// from the first and stops growing at the longest, however many tries there have been;
+    /// a try already due is not moved, and a reset makes the next wait the first again.
+    #[test]
+    fn the_tries_at_a_microphone_wait_longer_each_time_up_to_a_bound() {
+        let first = MIC_RETRY_FIRST;
+        let longest = MIC_RETRY_LONGEST;
+        let waits: Vec<Duration> = (0..6)
+            .map(|tries| MicRetry::wait(first, longest, tries))
+            .collect();
+        let secs = |s| Duration::from_secs(s);
+        assert_eq!(
+            waits,
+            [secs(1), secs(2), secs(4), secs(8), secs(10), secs(10)]
+        );
+        for tries in [16, 17, 31, 32, u32::MAX] {
+            assert_eq!(MicRetry::wait(first, longest, tries), longest, "{tries}");
+        }
+        assert!(waits.iter().all(|wait| *wait >= first));
+        assert_eq!(
+            MicRetry::wait(Duration::ZERO, Duration::ZERO, 0),
+            MIC_RETRY_FLOOR
+        );
+
+        let timings = Timings::default();
+        let now = Instant::now();
+        let mut retry = MicRetry::default();
+        retry.due_after(now, &timings);
+        assert_eq!(retry.at, Some(now + first));
+        retry.due_after(now + secs(5), &timings);
+        assert_eq!(
+            retry.at,
+            Some(now + first),
+            "a try already due is not moved"
+        );
+        retry.at = None;
+        retry.tries = 3;
+        retry.due_after(now, &timings);
+        assert_eq!(retry.at, Some(now + secs(8)));
+        retry.reset();
+        assert_eq!(retry, MicRetry::default());
     }
 
     /// Only the exact `default` is the default. A name from a switch that `dmn-audio` would

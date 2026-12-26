@@ -246,17 +246,21 @@ var validators = map[string]func(string) bool{
 	"VoiceControlShareAudioStreamReason": validOf[VoiceControlShareAudioStreamReason](),
 
 	// Roles and permissions (ADR-014, issue #1012).
-	"Permission":              validOf[Permission](),
-	"PermissionRole":          validOf[PermissionRole](),
-	"PermissionPreset":        validOf[PermissionPreset](),
-	"PermissionsWarning":      validOf[PermissionsWarning](),
-	"SetupChoice":             validOf[SetupChoice](),
-	"PermissionLimit":         validOf[PermissionLimit](),
-	"MemberProfile":           validOf[MemberProfile](),
-	"PermissionAuditCategory": validOf[PermissionAuditCategory](),
-	"PermissionWhyAction":     validOf[PermissionWhyAction](),
-	"PermissionWhyLinkKind":   validOf[PermissionWhyLinkKind](),
-	"IssuedKind":              validOf[IssuedKind](),
+	"Permission":         validOf[Permission](),
+	"PermissionRole":     validOf[PermissionRole](),
+	"PermissionPreset":   validOf[PermissionPreset](),
+	"PermissionsWarning": validOf[PermissionsWarning](),
+	"SetupChoice":        validOf[SetupChoice](),
+	"PermissionLimit":    validOf[PermissionLimit](),
+	// Temporary voice rooms (Permissions V2 B3, issue #3231).
+	"TemporaryRoomAccess":            validOf[TemporaryRoomAccess](),
+	"TemporaryRoomOwnerChangeReason": validOf[TemporaryRoomOwnerChangeReason](),
+	"TemporaryRoomCloseReason":       validOf[TemporaryRoomCloseReason](),
+	"MemberProfile":                  validOf[MemberProfile](),
+	"PermissionAuditCategory":        validOf[PermissionAuditCategory](),
+	"PermissionWhyAction":            validOf[PermissionWhyAction](),
+	"PermissionWhyLinkKind":          validOf[PermissionWhyLinkKind](),
+	"IssuedKind":                     validOf[IssuedKind](),
 
 	// Preview as member (issue #1007).
 	"PreviewSimulation": validOf[PreviewSimulation](),

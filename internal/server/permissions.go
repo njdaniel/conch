@@ -286,6 +286,19 @@ func (s *Server) handlePutPermissions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The temporary-room limits are named and valid in the schema (B3b,
+	// #3231) but the store reads only schema.PermissionLimits, so a write of
+	// one would answer 200 and change nothing. Refuse it, before the dry run
+	// and the write, so a mixed request writes nothing either. B3c
+	// (#3232/#3233) appends the limits to PermissionLimits and removes this.
+	for _, c := range req.Limits {
+		if !slices.Contains(schema.PermissionLimits, c.Limit) {
+			writeError(w, http.StatusConflict, schema.ErrorCodePermissionsConflict,
+				fmt.Sprintf("this server does not enforce %s yet", c.Limit))
+			return
+		}
+	}
+
 	if dry {
 		s.dryRunPermissions(w, r, caller, req)
 		return

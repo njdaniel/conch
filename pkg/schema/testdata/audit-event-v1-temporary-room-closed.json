@@ -1,0 +1,9 @@
+{
+  "schema": "conch.audit_event.v1",
+  "id": 74,
+  "actor": "system",
+  "action": "temporary_room_closed",
+  "subject": "channel:31",
+  "detail": "reason=empty",
+  "created_at": "2026-12-25T10:00:00.000Z"
+}

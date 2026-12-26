@@ -1,0 +1,9 @@
+{
+  "schema": "conch.audit_event.v1",
+  "id": 71,
+  "actor": "principal:5",
+  "action": "temporary_room_created",
+  "subject": "channel:31",
+  "detail": "lobby=21 owner=principal:5",
+  "created_at": "2026-12-25T10:00:00.000Z"
+}

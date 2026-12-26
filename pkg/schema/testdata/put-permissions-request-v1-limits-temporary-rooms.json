@@ -1,0 +1,21 @@
+{
+  "revision": 5,
+  "limits": [
+    {
+      "limit": "temporary_rooms_owned_per_person",
+      "value": 2
+    },
+    {
+      "limit": "temporary_room_creations_per_hour",
+      "value": 0
+    },
+    {
+      "limit": "temporary_rooms_at_once",
+      "clear": true
+    },
+    {
+      "limit": "temporary_room_max_capacity",
+      "value": 50
+    }
+  ]
+}

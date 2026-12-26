@@ -2875,6 +2875,91 @@ async fn a_microphone_switch_during_a_transmission_ends_it_and_a_fresh_press_is_
     assert_eq!(rig.sdk.frames_while_muted(), 0);
 }
 
+/// Issue #3355: a microphone stream that opens and never delivers (seen in CI as
+/// `capture: unavailable` with `no_microphone` about 100 ms after joining, for the rest of
+/// the call) is closed and opened again, with the same name, until one delivers: the state
+/// returns to `capture: on`, a press sends from it, and the call stays connected throughout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_microphone_stream_that_never_delivers_is_opened_again_until_one_does() {
+    let (mut rig, world) = world_rig("", |world| world.stall_next_opens(2)).await;
+    rig.send_start_v2();
+    rig.until_v2("the stalled microphone", |state| {
+        state.phase.as_str() == "connected"
+            && state.capture.as_str() == "unavailable"
+            && state.blocks(conch_voice_api::VoiceControlBlock::NoMicrophone)
+    })
+    .await;
+    // Back without leaving: the first try (after 1 s) is stalled too, the second (2 s
+    // later) delivers.
+    rig.ready_v2().await;
+    assert_eq!(
+        world.mic_names(),
+        [None, None, None],
+        "the same name each time"
+    );
+    assert_eq!(rig.mic_closed(), 2, "each stalled stream is closed");
+    let states = rig.states_v2();
+    let connected = states
+        .iter()
+        .position(|state| state.phase.as_str() == "connected")
+        .unwrap();
+    assert!(
+        states[connected..]
+            .iter()
+            .all(|state| state.phase.as_str() == "connected"),
+        "the call stays connected"
+    );
+
+    // Frames flow from the stream that delivers, through the gate.
+    let before = rig.sdk.frames();
+    rig.press_talk();
+    rig.transmitting_v2(true).await;
+    rig.until("audio from the reopened microphone", |rig| {
+        rig.sdk.frames() > before + 3
+    })
+    .await;
+    rig.release_talk();
+    rig.transmitting_v2(false).await;
+    assert_eq!(rig.sdk.frames_while_muted(), 0);
+    // There now: no further try.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(
+        world.mic_names().len(),
+        3,
+        "nothing is opened while it delivers"
+    );
+    rig.close();
+    assert_eq!(rig.exit_code().await, 0);
+}
+
+/// Issue #3355: the tries at a microphone that never delivers wait longer each time (1 s,
+/// then 2 s), so a stream is never opened in a loop, and they stop when the helper leaves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_tries_at_a_microphone_back_off_and_stop_on_leave() {
+    let (mut rig, world) = world_rig("", |world| world.stall_next_opens(u32::MAX)).await;
+    rig.send_start_v2();
+    rig.until("the first try", |rig| rig.mic_opened() >= 2)
+        .await;
+    // The next try waits 2 s: none in the next second.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        rig.mic_opened(),
+        2,
+        "the second wait is longer than the first"
+    );
+    let state = rig.state_v2().unwrap();
+    assert_eq!(state.phase.as_str(), "connected");
+    assert_eq!(state.capture.as_str(), "unavailable");
+
+    let opened = rig.mic_opened();
+    rig.send(&ManagedRig::command_v2("leave", 2, json!({})));
+    assert_eq!(rig.exit_code().await, 0);
+    assert_eq!(rig.mic_opened(), opened, "nothing is tried while leaving");
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(rig.mic_opened(), opened, "nothing is tried after leaving");
+    assert!(world.mic_names().iter().all(Option::is_none));
+}
+
 /// A device that is not there after `set_devices` is acknowledged `ok`: the state before
 /// the ack says `capture: unavailable` with `no_microphone`, or `playback: unavailable`,
 /// nothing is captured or played from another device meanwhile, and a press sends nothing.

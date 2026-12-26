@@ -149,7 +149,7 @@ func TestPutPermissionsLimitsValidate(t *testing.T) {
 		{"no revision", PutPermissionsRequestV1{Limits: []PermissionLimitChangeV1{clearOf(LimitChannelsPerDay)}}, "revision must be positive"},
 		{"set the lifetime channel cap", req(set(LimitChannelsPerMember, 25)), ""},
 		{"clear the lifetime channel cap", req(clearOf(LimitChannelsPerMember)), ""},
-		{"unknown limit", req(set("rooms_at_once", 1)), "limits[0].limit must be one of: member_link_allowance, member_links_per_hour, channels_per_day, channels_per_member"},
+		{"unknown limit", req(set("rooms_at_once", 1)), "limits[0].limit must be one of: member_link_allowance, member_links_per_hour, channels_per_day, channels_per_member, temporary_rooms_owned_per_person, temporary_room_creations_per_hour, temporary_rooms_at_once, temporary_room_max_capacity"},
 		{"empty limit", req(clearOf("")), "limits[0].limit must be one of"},
 		{"twice", req(set(LimitChannelsPerDay, 1), clearOf(LimitChannelsPerDay)), "limits[1] sets channels_per_day a second time"},
 		{"neither value nor clear", req(PermissionLimitChangeV1{Limit: LimitChannelsPerDay}), "limits[0] must give exactly one of value and clear"},

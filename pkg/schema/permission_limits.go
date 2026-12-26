@@ -50,6 +50,33 @@ const (
 	// then Default and Effective are absent. A holder of manage_channels is
 	// not bounded by it.
 	LimitChannelsPerMember PermissionLimit = "channels_per_member"
+	// The temporary-room quotas (Permissions V2 B3, issue #3231, decision
+	// D-B3-2; 03-design.md §6.6). Each has a host flag as its ceiling and
+	// its own compiled default below. A holder of manage_channels is not
+	// bounded by the per-person ones.
+	//
+	// LimitTemporaryRoomsOwnedPerPerson: how many temporary rooms one person
+	// owns at once (default 1).
+	LimitTemporaryRoomsOwnedPerPerson PermissionLimit = "temporary_rooms_owned_per_person"
+	// LimitTemporaryRoomCreationsPerHour: how many temporary rooms one
+	// person may create in an hour (default 6).
+	LimitTemporaryRoomCreationsPerHour PermissionLimit = "temporary_room_creations_per_hour"
+	// LimitTemporaryRoomsAtOnce: how many temporary rooms may be live on the
+	// server at once (default 20).
+	LimitTemporaryRoomsAtOnce PermissionLimit = "temporary_rooms_at_once"
+	// LimitTemporaryRoomMaxCapacity: the largest capacity a room owner may
+	// set on a temporary room (default 25).
+	LimitTemporaryRoomMaxCapacity PermissionLimit = "temporary_room_max_capacity"
+)
+
+// The defaults of the temporary-room limits (03-design.md §6.6). They are
+// what a limit reads when no value is stored and the host flag does not
+// lower it; a ceiling is the host's and is not here.
+const (
+	DefaultTemporaryRoomsOwnedPerPerson  int64 = 1
+	DefaultTemporaryRoomCreationsPerHour int64 = 6
+	DefaultTemporaryRoomsAtOnce          int64 = 20
+	DefaultTemporaryRoomMaxCapacity      int64 = 25
 )
 
 // PermissionLimits is every limit, in the order the block lists them.
@@ -57,10 +84,22 @@ var PermissionLimits = []PermissionLimit{
 	LimitMemberLinkAllowance, LimitMemberLinksPerHour, LimitChannelsPerDay, LimitChannelsPerMember,
 }
 
+// TemporaryRoomLimits are the four temporary-room quotas, in the order the
+// block lists them after PermissionLimits. They are named, valid and in the
+// vocabulary from B3b, but the server does not read them yet, so they are
+// not in PermissionLimits: a document that listed them would show each as
+// "no cap", which is false. B3c (issue #3232) appends them to
+// PermissionLimits in the same change that gives each its compiled bound
+// and its host-flag ceiling in store/limits.go.
+var TemporaryRoomLimits = []PermissionLimit{
+	LimitTemporaryRoomsOwnedPerPerson, LimitTemporaryRoomCreationsPerHour, LimitTemporaryRoomsAtOnce, LimitTemporaryRoomMaxCapacity,
+}
+
 // Valid reports whether l is a known limit.
 func (l PermissionLimit) Valid() bool {
 	switch l {
-	case LimitMemberLinkAllowance, LimitMemberLinksPerHour, LimitChannelsPerDay, LimitChannelsPerMember:
+	case LimitMemberLinkAllowance, LimitMemberLinksPerHour, LimitChannelsPerDay, LimitChannelsPerMember,
+		LimitTemporaryRoomsOwnedPerPerson, LimitTemporaryRoomCreationsPerHour, LimitTemporaryRoomsAtOnce, LimitTemporaryRoomMaxCapacity:
 		return true
 	default:
 		return false

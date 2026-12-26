@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import { PrivateCallBanner, PrivateCallProvider, type PrivateCallOptions } from './calls/PrivateCallControls';
 import { ChannelList, type ChannelNotificationControls } from './ChannelList';
 import { ChannelNav, usePageShortcuts } from './ChannelNav';
+import { UserPanel } from './UserPanel';
 import { GroupsPanel } from './ChannelGroups';
 import { visualOrder } from './arrangement';
 import { formattingControls } from './Composer';
@@ -883,14 +884,18 @@ export function Lobby({
         ) : null}
         <header className="topbar" inert={settingsOpen || asking || voiceSheet || membersOver}>
           <h1 className="brand">Conch</h1>
-          <div role="status" aria-label="Status" className="status">
-            <Avatar id={me} name={name} avatar={avatar} />
-            <span className="status-who">{name}</span>
-            {/* The full address wraps in Settings for hosts that are cut short here. */}
-            <span className="status-server">{phone ? origin.replace(/^https?:\/\//, '') : origin}</span>
-            <span className={`conn conn-${connection}`}>{connectionLabel(connection)}</span>
-            {phone ? <span className="status-voice">{voiceLabel}</span> : null}
-          </div>
+          {/* A phone keeps who you are and the connection up here; wider windows
+              have them in the user panel at the foot of the sidebar. */}
+          {phone ? (
+            <div role="status" aria-label="Status" className="status">
+              <Avatar id={me} name={name} avatar={avatar} />
+              <span className="status-who">{name}</span>
+              {/* The full address wraps in Settings for hosts that are cut short here. */}
+              <span className="status-server">{origin.replace(/^https?:\/\//, '')}</span>
+              <span className={`conn conn-${connection}`}>{connectionLabel(connection)}</span>
+              <span className="status-voice">{voiceLabel}</span>
+            </div>
+          ) : null}
           <div className="topbar-actions">
             <ShowConversation.Provider value={showChat}>{notificationCenter}</ShowConversation.Provider>
             <DrawerOver.Provider value={membersOver}>{invites}</DrawerOver.Provider>
@@ -908,21 +913,23 @@ export function Lobby({
               <Glyph name="members" />
               <span className="label">Members</span>
             </button>
-            <button
-              ref={settingsButton}
-              type="button"
-              className="icon-button"
-              aria-expanded={settingsOpen}
-              aria-controls="settings-panel"
-              aria-label={phone ? `Settings, signed in as ${name}` : undefined}
-              onClick={() => {
-                if (settingsOpen) closeSettings();
-                else setSettingsOpen(true);
-              }}
-            >
-              <Glyph name="settings" />
-              <span className="label">Settings</span>
-            </button>
+            {phone ? (
+              <button
+                ref={settingsButton}
+                type="button"
+                className="icon-button"
+                aria-expanded={settingsOpen}
+                aria-controls="settings-panel"
+                aria-label={`Settings, signed in as ${name}`}
+                onClick={() => {
+                  if (settingsOpen) closeSettings();
+                  else setSettingsOpen(true);
+                }}
+              >
+                <Glyph name="settings" />
+                <span className="label">Settings</span>
+              </button>
+            ) : null}
           </div>
         </header>
         {band}
@@ -1024,6 +1031,13 @@ export function Lobby({
           </nav>
             <DmInbox onOpen={openDirect} />
             {channels.loaded && visit === undefined && channels.channels.length > 0 ? <GroupsPanel controls={arranged} /> : null}
+            {phone ? null : (
+              <UserPanel id={me} name={name} avatar={avatar} origin={origin} connection={connection} settingsOpen={settingsOpen}
+                settingsButton={settingsButton} onToggleSettings={() => {
+                  if (settingsOpen) closeSettings();
+                  else setSettingsOpen(true);
+                }} />
+            )}
           </div>
           <main ref={centre} className="centre" inert={membersOver}>
             <div ref={setStage} className="stage" />

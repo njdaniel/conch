@@ -92,8 +92,8 @@ test('P2716 the desktop capture shows the server and password account with deskt
   await openChannel(page, name);
   await drawDesktopStrip(page, { origin: world.origin, account: name });
   const strip = page.locator('.desktop-bar');
-  await expect(statusLine(page).locator('.status-server')).toHaveText(world.origin);
-  await expect(statusLine(page).locator('.status-who')).toHaveText(name);
+  await expect(statusLine(page).locator('.user-server')).toHaveText(world.origin);
+  await expect(statusLine(page).locator('.user-who')).toHaveText(name);
   await expect(strip.locator('.desktop-bar-host')).toHaveText(host);
   await expect(strip.locator('.desktop-bar-account')).toHaveText(name);
   await expect(strip).toBeInViewport({ ratio: 1 });
@@ -1014,6 +1014,61 @@ test('P536 at every size the lobby fits, its composer and voice strip are uncove
     await expect(page.getByRole('heading', { name: 'Settings' })).toBeFocused();
     await expect(page.getByRole('dialog', { name: 'Settings' })).toContainText(me.name);
     await expectFits(page, `${size}: the settings panel`);
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog', { name: 'Settings' })).toBeHidden();
+    await expect(settings).toBeFocused();
+  }
+});
+
+// Issue #3368: at desktop widths your own avatar, name, server and Settings are
+// a panel at the foot of the channel sidebar, not in the top bar, which keeps
+// Notifications, Invite someone and Members. The sidebar scrolls above the
+// panel, which stays on screen and uncovered. A phone keeps them in its top bar.
+test('P3368 at desktop widths the user panel is at the foot of the sidebar, not the top bar', async ({ meet, secrets, world }) => {
+  const tag = `p3368-${String(Date.now())}`;
+  const channel = `${tag}-general`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const me = await member(world, channel, `${tag}-someone`);
+  secrets.push(me.token);
+  for (let i = 0; i < 30; i++) await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: `${tag}-filler-${String(i)}` });
+  for (const [size, options] of sizes) {
+    const width = options.viewport?.width ?? 1000;
+    const { page } = await meet(options);
+    await signIn(page, world, me.token, me.name);
+    const topbar = page.locator('header.topbar');
+    const sidebar = page.getByRole('region', { name: 'Channel sidebar' });
+    const settings = page.getByRole('button', { name: /^Settings/ });
+    if (width < 700) {
+      await expect(topbar.getByRole('button', { name: /^Settings/ }), `${size}: a phone keeps Settings in its top bar`).toBeVisible();
+      await expect(page.locator('.user-panel')).toHaveCount(0);
+      continue;
+    }
+    const panel = sidebar.locator('.user-panel');
+    await expect(panel, `${size}: the user panel is in the sidebar`).toBeVisible();
+    await expect(panel).toContainText(me.name);
+    await expect(panel).toContainText(new URL(world.origin).host);
+    await expect(statusLine(page), `${size}: the connection is read out`).toContainText('Connected');
+    await expect(panel.getByRole('button', { name: 'Settings' })).toBeVisible();
+    await expect(topbar.getByRole('button', { name: /^Settings/ }), `${size}: Settings is not in the top bar`).toHaveCount(0);
+    await expect(topbar.getByRole('status', { name: 'Status' })).toHaveCount(0);
+    await expect(topbar.getByRole('button', { name: 'Members', exact: true })).toBeVisible();
+    // At the foot of the sidebar, whole, and not scrolled away with the list.
+    const sb = await sidebar.boundingBox();
+    const pb = await panel.boundingBox();
+    expect(sb, 'the sidebar').not.toBeNull();
+    expect(pb, 'the user panel').not.toBeNull();
+    if (sb !== null && pb !== null) {
+      expect(Math.abs(pb.y + pb.height - (sb.y + sb.height)), `${size}: the panel sits on the sidebar's bottom edge`).toBeLessThanOrEqual(1);
+      expect(pb.x, `${size}: the panel is inside the sidebar`).toBeGreaterThanOrEqual(sb.x - 1);
+      expect(pb.x + pb.width).toBeLessThanOrEqual(sb.x + sb.width + 1);
+    }
+    await expectUncovered(page, settings, `${size}: Settings`);
+    await sidebar.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    const last = await panel.boundingBox();
+    expect(last?.y, `${size}: the panel stays put as the sidebar scrolls`).toBe(pb?.y);
+    await expectFits(page, `${size}: the lobby with the user panel`);
+    await settings.click();
+    await expect(page.getByRole('heading', { name: 'Settings' })).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog', { name: 'Settings' })).toBeHidden();
     await expect(settings).toBeFocused();
@@ -2661,7 +2716,7 @@ test('P2725 at the desktop-app size the server rail sits beside the client, clea
   const r = await boxOf(rail, 'the rail');
   expect(c.x, 'the card is beside the rail').toBeGreaterThanOrEqual(r.x + r.width);
   await expect(card).toBeInViewport({ ratio: 1 });
-  await expect(statusLine(page).locator('.conn'), 'the desktop layout finishes connected').toHaveText('Connected');
+  await expect(statusLine(page).locator('.user-conn'), 'the desktop layout finishes connected').toHaveText('Connected');
   await expect(field, 'the composer is still usable').toBeEnabled();
   expect(channelSockets.length, 'the selected channel opened a message socket').toBeGreaterThan(0);
   expect(channelSockets.some((socket) => socket.isClosed()), 'the selected channel kept its message socket open').toBe(false);
@@ -3129,7 +3184,8 @@ test('P3363 header, channel-list and member-row buttons are quiet at rest', asyn
     const quiet = [
       topbar.getByRole('button', { name: 'Notifications' }),
       topbar.getByRole('button', { name: 'Members' }),
-      topbar.getByRole('button', { name: 'Settings' }),
+      // Settings moved from the header to the user panel (#3368); it stays quiet there.
+      page.locator('.user-panel').getByRole('button', { name: 'Settings' }),
       page.getByRole('button', { name: 'Browse channels' }),
       page.getByRole('button', { name: 'New channel' }),
       page.locator('.ag-person').filter({ hasText: otherName }).getByRole('button', { name: /^Message/ }),
