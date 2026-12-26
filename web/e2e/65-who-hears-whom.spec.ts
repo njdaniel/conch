@@ -35,7 +35,7 @@
 // not: real microphones, echo cancellation, speakers, other machines, or the
 // desktop helper's audio.
 import type { Page } from '@playwright/test';
-import { rosterChip, sendingText, chooseMicrophone, expect, test } from './fixtures';
+import { inVoiceList, rosterChip, sendingText, chooseMicrophone, expect, test } from './fixtures';
 import { enter, expectClean, inbound, joinVoice, leave, type Someone } from './people';
 import { floorOf, heardBy, recordHeard, syntheticMicrophone, table, toneLevels, tracksAt, type TrackLevel } from './synthetic-mic';
 import { answered } from './livekit-admin';
@@ -58,7 +58,7 @@ const minFloorDb = -60;
 // that leaked while nobody had pressed a key.
 const maxIdleDb = -60;
 const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
-const roster = (page: Page) => voiceRegion(page).getByRole('list', { name: 'In voice' });
+const roster = (page: Page) => inVoiceList(page);
 
 // @cross @voice (#1707): Firefox's analyser read silence on a runner with no
 // audio output device (heavy runs 42819479322, 42842835221), though it passed
