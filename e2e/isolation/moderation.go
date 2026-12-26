@@ -638,7 +638,12 @@ func (m *mod) hold(p *member) (*held, error) {
 			return nil, err
 		}
 		h.room = sess.Rooms[0].Room
-		if _, err := w.joinSignal(sess.Rooms[0]); err != nil {
+		// A media connection, not a bare signalling one (issue #3343): the
+		// rows check much later that the participant is still in the room
+		// (wil beside vic) or that a removal took it out within a bound,
+		// which LiveKit's JOIN_TIMEOUT, 60 s after a join whose peer
+		// connection never came up, would fake or break.
+		if _, err := w.joinMedia(p.name, sess.Rooms[0]); err != nil {
 			return nil, fmt.Errorf("%s joins the room: %w", p.name, err)
 		}
 		if err := waitFor("LiveKit to list "+p.name, modWait, func() (bool, string) {
@@ -1943,6 +1948,11 @@ func (m *mod) voiceKick() error {
 		if err != nil {
 			return fmt.Errorf("%s asking for a session after being removed from voice: %w", a.who, err)
 		}
+		// A bare signalling connection is enough (issue #3343): the row
+		// checks only that LiveKit admits and lists her again, and the wait
+		// starts at the join and gives up after modWait (30 s), inside the
+		// 60 s after which LiveKit would drop her (JOIN_TIMEOUT). Nothing
+		// later needs her in the room.
 		if _, err := w.joinSignal(sess.Rooms[0]); err != nil {
 			return fmt.Errorf("%s joining after being removed from voice: %w", a.who, err)
 		}

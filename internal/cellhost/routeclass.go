@@ -128,6 +128,7 @@ var routeClasses = map[string]routeClass{
 	"GET /v1/channels/{channel}/messages":             classLongRead,
 	"GET /v1/dms/{conversation}/files/{file}/content": classLongRead,
 	"GET /v1/dms/{conversation}/messages":             classLongRead,
+	"GET /v1/dms/{conversation}/search":               classLongRead,
 	"GET /v1/principals/{id}/avatar":                  classLongRead,
 	"GET /v2/channels/{channel}/messages":             classLongRead,
 	"GET /v2/channels/{channel}/messages/search":      classLongRead,

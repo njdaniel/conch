@@ -8,15 +8,16 @@ import (
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
-// profileMemberCells is profile p's member column, from the literal table.
-func profileMemberCells(t *testing.T, p schema.MemberProfile) map[schema.Permission]bool {
+// profileB6MemberCells is profile p's member column as B6 wrote it
+// (asB6): what a preset or the setup choice writes (D-B3-7).
+func profileB6MemberCells(t *testing.T, p schema.MemberProfile) map[schema.Permission]bool {
 	t.Helper()
 	table, ok := profileTableOf(p)
 	if !ok {
 		t.Fatalf("no table for profile %q", p)
 	}
 	out := make(map[schema.Permission]bool, len(table.member))
-	for _, c := range table.member {
+	for _, c := range table.asB6().member {
 		out[schema.Permission(c.permission)] = c.granted
 	}
 	return out

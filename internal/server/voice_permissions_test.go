@@ -98,7 +98,9 @@ func (f *presenceFixture) revision(t *testing.T) int64 {
 var (
 	// Turning voice off takes what needs it: the share, and the camera, on by
 	// default since issue #1361.
-	voiceCells = []schema.Permission{schema.PermShareScreen, schema.PermUseCamera, schema.PermUseVoice}
+	// create_temporary_rooms (#3230) needs use_voice too, so it is turned
+	// off with it; nothing reads it yet.
+	voiceCells = []schema.Permission{schema.PermShareScreen, schema.PermUseCamera, schema.PermCreateTemporaryRooms, schema.PermUseVoice}
 	shareCell  = []schema.Permission{schema.PermShareScreen}
 	bothRoles  = []schema.PermissionRole{schema.PermissionRoleMember, schema.PermissionRoleOperator}
 	memberCol  = []schema.PermissionRole{schema.PermissionRoleMember}

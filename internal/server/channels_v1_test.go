@@ -857,3 +857,58 @@ func TestEventsChannelSettings(t *testing.T) {
 		t.Fatalf("frame after the change = %v, want %+v", fr, want)
 	}
 }
+
+// TestChannelNameTrimmed: a name's leading and trailing whitespace is dropped
+// before it is validated, on create and rename (issue #3361); the inner text
+// is kept, and a name of nothing else is still refused.
+func TestChannelNameTrimmed(t *testing.T) {
+	tests := []struct {
+		name   string
+		typed  string
+		status int
+		want   string
+	}{
+		{"trailing space", "Konigsberg ", http.StatusCreated, "Konigsberg"},
+		{"both ends", " Königsberg  ", http.StatusCreated, "Königsberg"},
+		{"inner kept", " two  words ", http.StatusCreated, "two  words"},
+		{"all whitespace", "   ", http.StatusBadRequest, ""},
+	}
+	for _, tc := range tests {
+		t.Run("create "+tc.name, func(t *testing.T) {
+			f := newChannelV1Fixture(t)
+			rec := f.do(t, http.MethodPost, "/v1/channels", f.rootTok, createChannelV1Body(tc.typed, schema.ChannelPrivate))
+			if rec.Code != tc.status {
+				t.Fatalf("status %d, want %d: %s", rec.Code, tc.status, rec.Body)
+			}
+			if tc.status != http.StatusCreated {
+				return
+			}
+			var got struct {
+				Channel struct {
+					Name string `json:"name"`
+				} `json:"channel"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Channel.Name != tc.want {
+				t.Errorf("name %q, want %q", got.Channel.Name, tc.want)
+			}
+		})
+		t.Run("rename "+tc.name, func(t *testing.T) {
+			f := newChannelV1Fixture(t)
+			body := string(mustJSONString(schema.RenameChannelRequestV1{Name: tc.typed, From: f.pubOther.Name}))
+			rec := f.do(t, http.MethodPut, channelNamePath(f.pubOther.ID), f.rootTok, body)
+			wantStatus := http.StatusOK
+			if tc.status != http.StatusCreated {
+				wantStatus = tc.status
+			}
+			if rec.Code != wantStatus {
+				t.Fatalf("status %d, want %d: %s", rec.Code, wantStatus, rec.Body)
+			}
+			if wantStatus == http.StatusOK && !strings.Contains(rec.Body.String(), fmt.Sprintf("%q", tc.want)) {
+				t.Errorf("body %s lacks name %q", rec.Body, tc.want)
+			}
+		})
+	}
+}

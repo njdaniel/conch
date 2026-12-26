@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/njdaniel/conch/internal/fairshare"
+	"github.com/njdaniel/conch/internal/server/livekit"
 	"github.com/njdaniel/conch/internal/server/push"
 )
 
@@ -45,11 +46,49 @@ type HostServices struct {
 	// password work draws on, each under the cell's Config.ShareKey
 	// (password.go, issue #3284). Nil gives each Server two of its own.
 	passwords *hostHashPools
-	// budgets is the host's other fair-share budgets (issue #3286): the
-	// avatar decoder, the large-MCP places, the server-wide redeem limit
-	// and the push wake budget, each cell charged under its
-	// Config.ShareKey. Nil gives each Server its own, as today.
+	// budgets is the host's other fair-share budgets (issues #3286,
+	// #3312): the avatar decoder, the large-MCP places, the server-wide
+	// redeem limit, the push wake budget, the per-server recovery cap and
+	// the setup total, each cell charged under its Config.ShareKey. Nil
+	// gives each Server its own, as today.
 	budgets *hostBudgets
+	// rooms is the host's one LiveKit room listing (issue #3288,
+	// internal/cellhost/rooms.go), which feeds each cell only the rooms of
+	// its own exact name shape and gates every cell's orphan sweep. Nil, as
+	// in single mode, gives each Server its own ListRooms, exactly as today.
+	rooms RoomFeed
+}
+
+// RoomFeed is a cell host's shared LiveKit room poller (issue #3288; design
+// docs/design/multi-community/05-media.md §5.1). One host lists LiveKit's
+// rooms once for every cell, where N Servers would list everything N times.
+type RoomFeed interface {
+	// Rooms is LiveKit's rooms whose name has exactly the shape the rooms
+	// of community have (store.IsVoiceRoomName with that community's
+	// prefix), from the host's latest listing, or that listing's error.
+	// It never returns a room of another community, a room whose prefix
+	// merely begins like this community's, or a legacy-shaped room unless
+	// the community's prefix is the legacy one. community is the opaque id
+	// ForCell was given.
+	Rooms(ctx context.Context, community string) ([]livekit.Room, error)
+	// MaySweep reports whether a cell may delete rooms of its shape that
+	// its store does not hold (the orphan sweep). It is false while any
+	// cell of the host is not active (loading, quarantined, stopping or
+	// stopped): a registry that is not all loaded never deletes a room.
+	MaySweep() bool
+}
+
+// SetRoomFeed makes f the room listing of every Server built over h's
+// ForCell copies. Call it before the first ForCell; a copy made earlier
+// keeps its own listing.
+func (h *HostServices) SetRoomFeed(f RoomFeed) { h.rooms = f }
+
+// roomFeed is the host's room listing, or nil for a Server's own.
+func (h *HostServices) roomFeed() RoomFeed {
+	if h == nil {
+		return nil
+	}
+	return h.rooms
 }
 
 // hostBudgets is the instance budgets of design 10-p2-cells.md §10.6 that
@@ -68,6 +107,14 @@ type hostBudgets struct {
 	// pushWakes is the push wake budget, 600 a minute across the host, with
 	// a share per community, beside each cell's own (push/limiter.go).
 	pushWakes *fairshare.Rate
+	// recovery is the per-server cap of password-recovery requests, 20 a
+	// minute across the host, with a share per community
+	// (recovery_requests.go, issue #3312).
+	recovery *fairshare.Rate
+	// setup is the setup total, every setup try across the host, 20 a
+	// minute, with a share per community (operator_auth.go, issue #3312).
+	// Single mode has no such total.
+	setup *fairshare.Rate
 }
 
 // hostHashPools is the host's anonymous and authenticated hash pools: one
@@ -102,6 +149,10 @@ func newHostBudgets() *hostBudgets {
 			Burst: defaultRedeemGlobal, Window: defaultRedeemGlobalWindow}),
 		pushWakes: fairshare.NewRate("push_wakes", fairshare.RateOptions{
 			Burst: push.DefaultMaxPerMinute, Window: time.Minute}),
+		recovery: fairshare.NewRate(recoveryPerServer.name, fairshare.RateOptions{
+			Burst: recoveryPerServer.burst, Window: recoveryPerServer.window}),
+		setup: fairshare.NewRate(setupPerServer.name, fairshare.RateOptions{
+			Burst: setupPerServer.burst, Window: setupPerServer.window}),
 	}
 }
 
@@ -143,6 +194,23 @@ func (h *HostServices) redeemRate() *fairshare.Rate {
 func (h *HostServices) pushWakeRate() *fairshare.Rate {
 	if b := h.hostBudgetsOf(); b != nil {
 		return b.pushWakes
+	}
+	return nil
+}
+
+// recoveryRate is the host's per-server recovery cap, or nil for a
+// Server's own.
+func (h *HostServices) recoveryRate() *fairshare.Rate {
+	if b := h.hostBudgetsOf(); b != nil {
+		return b.recovery
+	}
+	return nil
+}
+
+// setupRate is the host's setup total, or nil for none (single mode).
+func (h *HostServices) setupRate() *fairshare.Rate {
+	if b := h.hostBudgetsOf(); b != nil {
+		return b.setup
 	}
 	return nil
 }

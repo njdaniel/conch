@@ -35,7 +35,7 @@ import { usePageModal } from '../../../pageModal';
 import { connectionLabel, usePublishedConnection, type ConnectionState } from '../../../state/connection';
 import { isTyping } from '../../../voice/keys';
 import { bridge, settingsBridge } from '../access';
-import type { ProfileView, ProfilesView } from '../bridge';
+import type { ProfileSwitchRefusal, ProfileView, ProfilesView } from '../bridge';
 import { decisionsBadge, decisionsWaiting, rail, railInitial, railName, signInWords } from './text';
 import './rail.css';
 
@@ -48,8 +48,9 @@ interface Props {
   // Opens or closes the panel.
   readonly onManage: () => void;
   // Main refused the switch: the sign-in in force is an operator's for this
-  // window only (issue #2724). The person is asked before it is tried again.
-  readonly onRefused: (target: string) => void;
+  // window only (issue #2724), or a call is live (issue #2726). The person is
+  // asked before it is tried again.
+  readonly onRefused: (target: string, refusal: ProfileSwitchRefusal) => void;
   // Whether the inbox is open, and the button that opens or closes it
   // (issue #3037). Absent: no Inbox button.
   readonly inboxOpen?: boolean;
@@ -186,7 +187,7 @@ export function ServerRail({ view, manageOpen, onAdd, onManage, onRefused, inbox
     void b.profileSwitch(target.id)
       .then(
         (answer) => {
-          if (answer === 'operator-window-only') onRefused(target.id);
+          if (answer !== true && answer !== false) onRefused(target.id, answer);
         },
         () => undefined,
       )
