@@ -172,7 +172,7 @@ describe('profile pictures', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Save picture' }));
     await screen.findByText('Profile picture saved.');
     await waitFor(() => {
-      expect(container.querySelector('.status .avatar img')?.getAttribute('src')).toBe('blob:avatar-1');
+      expect(container.querySelector('.user-status .avatar img')?.getAttribute('src')).toBe('blob:avatar-1');
       expect(container.querySelector('.drawer .who .avatar img')?.getAttribute('src')).toBe('blob:avatar-1');
       expect(screen.getByRole('img', { name: 'Current profile picture' }).querySelector('img')?.getAttribute('src')).toBe('blob:avatar-1');
     });
@@ -187,7 +187,7 @@ describe('profile pictures', () => {
       { method: 'PUT', auth: `Bearer ${secret}`, body: bytes },
       { method: 'DELETE', auth: `Bearer ${secret}`, body: undefined },
     ]);
-    expect(container.querySelector('.status .avatar')?.getAttribute('data-initial')).toBe('A');
+    expect(container.querySelector('.user-status .avatar')?.getAttribute('data-initial')).toBe('A');
     expect(container.querySelector('.drawer .who .avatar')?.getAttribute('data-initial')).toBe('A');
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Yes, sign out' }));
@@ -303,7 +303,7 @@ describe('profile pictures', () => {
     });
     const { container } = render(<App origin={origin} />);
     signIn();
-    const avatar = () => container.querySelector('.status .avatar');
+    const avatar = () => container.querySelector('.user-status .avatar');
     await waitFor(() => { expect(avatar()?.querySelector('img')?.src).toBe('blob:avatar-1'); });
     const socket = await waitFor(() => {
       const event = sockets.find((s) => s.url.includes('/v1/events/ws'));
@@ -347,7 +347,7 @@ describe('profile pictures', () => {
     });
     const { container, rerender } = render(<App origin={origin} />);
     signIn();
-    const src = () => container.querySelector('.status .avatar img')?.getAttribute('src');
+    const src = () => container.querySelector('.user-status .avatar img')?.getAttribute('src');
     await waitFor(() => { expect(src()).toBe('blob:avatar-1'); });
     rerender(<App origin="https://other.example" />);
     await waitFor(() => { expect(src()).toBe('blob:avatar-2'); });

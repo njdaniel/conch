@@ -106,9 +106,10 @@ test.describe('Voice options', () => {
   test('P2189 a panel taller than its room scrolls inside itself and moves nothing', async ({ browser }) => {
     let p: Someone | undefined;
     try {
-      // Short enough that the page scrolls as a document; the strip has no
-      // roster row beside the channel list (#3365), so 520 px no longer does.
-      p = await enter(browser, vw, vw.alice, { context: { viewport: { width: 1440, height: 460 } } });
+      // Short enough that the page itself has somewhere to scroll (checked
+      // below): with the slim composer (#3364) and no roster row in the strip
+      // (#3365), the page fits a 440 px window, so this one is 400.
+      p = await enter(browser, vw, vw.alice, { context: { viewport: { width: 1440, height: 400 } } });
       const page = p.page;
       await joinVoice(p, 'Join voice');
       const strip = voice(page);

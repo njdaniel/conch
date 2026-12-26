@@ -47,7 +47,7 @@ func (e event) flag(key string) bool {
 	return b
 }
 
-// probe is one running sdk_probe process.
+// probe is one running probe process.
 type probe struct {
 	r     *run
 	name  string // for messages: never a room name
@@ -64,12 +64,21 @@ type probe struct {
 	errOut  bytes.Buffer
 }
 
-// start runs the probe in the given mode. The token and the room name reach
-// it in its environment; args are options that hold nothing secret. Its home
-// and configuration directories are a throwaway directory of this run, and it
-// has no session bus or audio socket to find, so nothing it links can read or
-// write the user's own configuration or open a device.
+// start runs sdk_probe in the given mode. The token and the room name reach
+// it in its environment; args are options that hold nothing secret.
 func (r *run) start(name, mode, token, room string, args ...string) (*probe, error) {
+	return r.launch(name, r.probeBin, append([]string{mode}, args...),
+		"SDK_PROBE_URL="+r.srv.wsURL,
+		"SDK_PROBE_TOKEN="+token,
+		"SDK_PROBE_ROOM="+room,
+	)
+}
+
+// launch runs a probe this run built, with env beside what every probe gets.
+// Its home and configuration directories are a throwaway directory of this
+// run, and it has no session bus or audio socket to find, so nothing it links
+// can read or write the user's own configuration or open a device.
+func (r *run) launch(name, bin string, args []string, env ...string) (*probe, error) {
 	if stopCtx.Err() != nil {
 		return nil, errInterrupted
 	}
@@ -77,18 +86,15 @@ func (r *run) start(name, mode, token, room string, args ...string) (*probe, err
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(r.probeBin, append([]string{mode}, args...)...) // #nosec G204 -- the binary this run built; args are this program's own
+	cmd := exec.Command(bin, args...) // #nosec G204 -- the binary this run built; args are this program's own
 	cmd.Dir = home
-	cmd.Env = []string{
+	cmd.Env = append([]string{
 		"PATH=/usr/bin:/bin",
 		"HOME=" + home,
 		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
 		"XDG_DATA_HOME=" + filepath.Join(home, ".local", "share"),
 		"XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
-		"SDK_PROBE_URL=" + r.srv.wsURL,
-		"SDK_PROBE_TOKEN=" + token,
-		"SDK_PROBE_ROOM=" + room,
-	}
+	}, env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -298,8 +304,13 @@ func (p *probe) first(from int, pred func(event) bool) (event, bool) {
 
 // send writes one command to the probe.
 func (p *probe) send(command string) error {
+	return p.sendSecret(command, command)
+}
+
+// sendSecret is send for a command that holds a token: an error calls it what.
+func (p *probe) sendSecret(command, what string) error {
 	if _, err := io.WriteString(p.stdin, command+"\n"); err != nil {
-		return fmt.Errorf("%s: sending %q: %w", p.name, command, errNoProbe)
+		return fmt.Errorf("%s: sending %q: %w", p.name, what, errNoProbe)
 	}
 	return nil
 }

@@ -163,15 +163,19 @@ test('C2 fallbacks: uncertain, unsupported, already in the target, and Translate
 
 test('C4 a delayed completion: the original readable, "Translating…" shown, and no scroll jump', async ({ meet, secrets }) => {
   const who = await reader(secrets);
-  const bodies = Array.from({ length: 30 }, (_, i) => spanish(100 + i));
+  // Rows enough that the reading row, scrolled to the top, leaves the log well short
+  // of its end: the "Jump to latest" pill takes a row (#2684), so a reading row near
+  // the end would shift when the pill goes.
+  const bodies = Array.from({ length: 60 }, (_, i) => spanish(100 + i));
+  const last = bodies[bodies.length - 1] ?? '';
   for (const body of bodies) await server.post(author.token, who.channel, body);
   const { page } = await meet({ viewport: { width: 1280, height: 700 } });
   await open(page, who);
-  await expect(row(page, bodies[29] ?? '')).toBeVisible();
+  await expect(row(page, last)).toBeVisible();
   // Accept the disclosure once, on a message that is not under test.
-  await choose(page, bodies[29] ?? '', 'Translate');
+  await choose(page, last, 'Translate');
   await page.getByRole('dialog', { name: 'Before you translate' }).getByRole('button', { name: 'Accept and translate' }).click();
-  await expect(row(page, translated('en', bodies[29] ?? ''))).toBeVisible({ timeout: 15_000 });
+  await expect(row(page, translated('en', last))).toBeVisible({ timeout: 15_000 });
 
   providerA.delayMs = 5_000;
   const target = bodies[10] ?? '';
@@ -184,6 +188,7 @@ test('C4 a delayed completion: the original readable, "Translating…" shown, an
   await row(page, reading).evaluate((el) => { el.scrollIntoView({ block: 'start' }); });
   const log = messages(page);
   const offset = async () => (await row(page, reading).boundingBox())?.y ?? Number.NaN;
+  expect(await log.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight), 'the reading row is well short of the log end').toBeGreaterThan(100);
   const before = await offset();
   expect(await log.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
   await expect(row(page, translated('en', target))).toHaveCount(1, { timeout: 15_000 });
