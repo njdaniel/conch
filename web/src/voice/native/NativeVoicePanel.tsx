@@ -311,24 +311,27 @@ export function NativeVoicePanel({
   // The helper's mute or deafen takes precedence over sending in room presence.
   const ownSilence = session ? voiceSilence({ muted, deafened }) ?? null : undefined;
   // The channel list's rows for the room say what the roster's chips do
-  // (issue #3365): sending, mute or deafen, and the viewer's place on another
-  // device. Where the list is beside the strip (RosterInList), the strip has
-  // no roster and those rows are who is in voice. This app plays no one at
-  // another volume and moderates nothing from the strip, so the rows offer no
-  // menu. The room is published again only when what it says changes.
+  // (issue #3365): sending, mute or deafen, someone else's camera, and the
+  // viewer's place on another device. Where the list is beside the strip
+  // (RosterInList), the strip has no roster and those rows are who is in
+  // voice. This app plays no one at another volume and moderates nothing
+  // from the strip, so the rows offer no menu. The room is published again
+  // only when what it says changes.
   const inList = useContext(RosterInList);
   const listChannel = presence !== null && presence.available ? presence.channel_id : null;
-  const listed = roster.map((o) => ({ principal: o.principal, ...occupantState(o, viewer, duplicate, ownSilence, noSpeaking) }));
-  const listKey = `${String(listChannel)}|${String(duplicate)}|${listed.map((o) => `${String(o.principal)}:${o.silence ?? o.mark ?? ''}`).join(',')}`;
+  const listed = roster.map((o) => ({ principal: o.principal, camera: o.camera && o.principal !== viewer, ...occupantState(o, viewer, duplicate, ownSilence, noSpeaking) }));
+  const listKey = `${String(listChannel)}|${String(duplicate)}|${listed.map((o) => `${String(o.principal)}:${o.silence ?? o.mark ?? ''}${o.camera ? ':camera' : ''}`).join(',')}`;
   const buildRoom = (): SidebarRoom | null => {
     if (listChannel === null) return null;
     const marks = new Map<number, 'speaking' | 'sending'>();
     const silences = new Map<number, Silence>();
+    const cameras = new Set<number>();
     for (const o of listed) {
       if (o.silence !== undefined) silences.set(o.principal, o.silence);
       else if (o.mark !== undefined) marks.set(o.principal, o.mark);
+      if (o.camera) cameras.add(o.principal);
     }
-    return { channel: listChannel, viewer, marks, silences, elsewhere: duplicate, volumes: noVolumes, onVolume: null, moderate: null };
+    return { channel: listChannel, viewer, marks, silences, cameras, elsewhere: duplicate, volumes: noVolumes, onVolume: null, moderate: null };
   };
   const [held, setHeld] = useState(() => ({ key: `${String(viewer)}/${listKey}`, room: buildRoom() }));
   if (held.key !== `${String(viewer)}/${listKey}`) setHeld({ key: `${String(viewer)}/${listKey}`, room: buildRoom() });

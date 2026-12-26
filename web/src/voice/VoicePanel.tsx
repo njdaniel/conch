@@ -500,12 +500,13 @@ export function VoicePanel({
   // The channel list's rows for the roster's room say what its chips do
   // (issue #3365), and are who is in voice where the list is beside this
   // section (RosterInList), which then has no roster of its own: speaking or
-  // sending, mute or deafen, volumes and, for a moderator, Remove from voice.
-  // They reflect the media room even when the viewer browses another channel
-  // or hides the roster by switching to Chat or Channels on a phone. The room
-  // is registered for as long as this page shows it; nobody is said to speak
-  // while the room's presence is not live, as through a reconnect, and
-  // someone muted or deafened is said to be that (#2692).
+  // sending, mute or deafen, someone else's camera, volumes and, for a
+  // moderator, Remove from voice. They reflect the media room even when the
+  // viewer browses another channel or hides the roster by switching to Chat
+  // or Channels on a phone. The room is registered for as long as this page
+  // shows it; nobody is said to speak while the room's presence is not live,
+  // as through a reconnect, and someone muted or deafened is said to be that
+  // (#2692).
   const inList = useContext(RosterInList);
   const ownSilence = (inVoice || lingers) && !state.viewer ? voiceSilence(state) ?? null : undefined;
   const speechChannel = inVoice ? channels.find((channel) => channel.name === state.channel)?.id ?? null : null;
@@ -517,11 +518,13 @@ export function VoicePanel({
     if (rosterId === null) return null;
     const marks = new Map<number, 'speaking' | 'sending'>();
     const silences = new Map<number, Silence>();
+    const cameras = new Set<number>();
     if (roomLive) {
       for (const person of shownRoster) {
         const { silence, mark } = occupantState(person, viewer, elsewhere, ownSilence, speechLive ? state.speaking : noSpeakers);
         if (silence !== undefined) silences.set(person.principal, silence);
         else if (mark !== undefined) marks.set(person.principal, mark);
+        if (person.camera && person.principal !== viewer) cameras.add(person.principal);
       }
     }
     return {
@@ -529,6 +532,7 @@ export function VoicePanel({
       viewer,
       marks,
       silences,
+      cameras,
       elsewhere,
       volumes: inVoice ? state.volumes : noVolumes,
       onVolume: inVoice ? setVolume : null,

@@ -162,9 +162,11 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
         const width = await quiet.evaluate((button) => {
           const style = getComputedStyle(button);
           const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
-          // The avatar occupies 1.25rem (#3365). Preserve the same line width
-          // for wrapping a non-sharing name, even in a channel with speech.
-          return button.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - parseFloat(style.columnGap) - 1.25 * rem;
+          // The avatar occupies 1.25rem, and 0.25rem after it is the room its
+          // ring needs not to touch the name (#3365). Preserve the same line
+          // width for wrapping a non-sharing name, even in a channel with
+          // speech: nothing else in the row takes any of it.
+          return button.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - parseFloat(style.columnGap) - (1.25 + 0.25) * rem;
         });
         const nameBox = await boxOf(name);
         expect(Math.abs(nameBox.width - width), 'the name keeps all its wrapping width').toBeLessThanOrEqual(1);

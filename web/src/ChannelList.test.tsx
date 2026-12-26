@@ -250,6 +250,7 @@ describe('who is in voice', () => {
     viewer: 7,
     marks: new Map([...speakers].map((id) => [id, 'speaking' as const])),
     silences: new Map(),
+    cameras: new Set(),
     elsewhere: false,
     volumes: new Map(),
     onVolume: null,
@@ -389,20 +390,22 @@ describe('an occupant row\'s menu', () => {
     viewer: 7,
     marks: new Map(),
     silences: new Map(),
+    cameras: new Set(),
     elsewhere: false,
     volumes: new Map(),
     onVolume: null,
     moderate: null,
     ...over,
   });
-  function Room({ value, onOpen = () => undefined, people = [7, 11, 12] }: { readonly value: SidebarRoom; readonly onOpen?: (name: string) => void; readonly people?: readonly number[] }) {
+  // People null is occupancy with nothing for the channel.
+  function Room({ value, onOpen = () => undefined, people = [7, 11, 12] }: { readonly value: SidebarRoom; readonly onOpen?: (name: string) => void; readonly people?: readonly number[] | null }) {
     useSidebarRoom(value);
     return (
       <ChannelList
         channels={channels}
         selected="general"
         unread={new Map()}
-        occupancy={new Map([[3, { count: people.length, people }]])}
+        occupancy={people === null ? new Map() : new Map([[3, { count: people.length, people }]])}
         voiceNames={names}
         viewer={7}
         onOpen={onOpen}
@@ -471,6 +474,32 @@ describe('an occupant row\'s menu', () => {
     }
   });
 
+  // The confirmation is the channel row's: occupancy dropping the channel for
+  // a moment, or the last person going, keeps it and its answer, and its
+  // Close then hands focus to the channel's button.
+  it('keeps a removal\'s confirmation and answer while the channel is out of occupancy, and closes to the channel', async () => {
+    const moderate = vi.spyOn(api, 'moderate').mockResolvedValue({ ok: true, value: null });
+    try {
+      const value = room({ moderate: 'game-night' });
+      const view = render(<Room value={value} people={[11]} />);
+      fireEvent.click(people().getByRole('button', { name: 'bob' }));
+      fireEvent.click(within(screen.getByRole('group', { name: 'bob in voice' })).getByRole('button', { name: 'Remove from voice' }));
+      view.rerender(<Room value={value} people={null} />);
+      const confirm = within(people().getByRole('group', { name: 'Confirm moderation' }));
+      fireEvent.click(confirm.getByRole('button', { name: 'Remove from voice' }));
+      await act(() => Promise.resolve());
+      expect(moderate).toHaveBeenCalledExactlyOnceWith('game-night', 'kickVoice', 11);
+      view.rerender(<Room value={value} people={[]} />);
+      expect(within(people().getByRole('group', { name: 'Confirm moderation' })).getByRole('status').textContent).toBe('Removed or already absent/removed.');
+      expect(people().queryAllByRole('button', { name: 'bob' })).toEqual([]);
+      fireEvent.click(within(people().getByRole('group', { name: 'Confirm moderation' })).getByRole('button', { name: 'Close' }));
+      expect(screen.queryByRole('list', { name: 'In voice in #game-night' })).toBeNull();
+      expect(document.activeElement?.querySelector('.channel-name')?.textContent).toBe('game-night');
+    } finally {
+      moderate.mockRestore();
+    }
+  });
+
   it('says speaking, sending, muted and deafened in the row\'s name and its mark, one at a time', () => {
     const view = render(<Room value={room({ marks: new Map([[11, 'speaking'], [12, 'sending']]), silences: new Map([[7, 'deafened']]) })} />);
     expect(people().getByRole('button', { name: 'bob, speaking' }).closest('li')?.className).toBe('speaking');
@@ -495,6 +524,20 @@ describe('an occupant row\'s menu', () => {
     }
     expect(people().getByRole('button', { name: 'alice, sending' }).closest('li')?.className).toBe('sending me');
     expect(people().getByRole('button', { name: 'bob, speaking' }).closest('li')?.className).toBe('speaking');
+  });
+
+  // A desktop viewer has no roster beside the list (#3365), so the row says
+  // what the chip's camera tag did: someone else's camera, in the row's name
+  // and as a glyph after it. The viewer's own camera is the voice section's.
+  it('says someone else\'s camera in the row\'s name and as a glyph, never the viewer\'s own', () => {
+    render(<Room value={room({ cameras: new Set([7, 11]), onVolume: vi.fn(), volumes: new Map([[11, 0.4]]) })} />);
+    const bob = people().getByRole('button', { name: 'bob, camera, volume 40%' });
+    const glyph = bob.querySelector('.voice-person-camera');
+    expect(glyph?.getAttribute('aria-hidden')).toBe('true');
+    expect(glyph?.querySelector('.icon')).not.toBeNull();
+    const alice = people().getByRole('button', { name: 'alice' });
+    expect(alice.querySelector('.voice-person-camera')).toBeNull();
+    expect(people().getByRole('button', { name: 'carol' }).querySelector('.voice-person-camera')).toBeNull();
   });
 
   it('names the viewer listed from another device', () => {

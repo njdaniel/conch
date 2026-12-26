@@ -522,7 +522,8 @@ describe('NativeVoicePanel', () => {
   });
 
   // Issue #3365: beside the channel list the strip has no roster; the list's
-  // rows for the room say who sends and who is muted, and offer no menu.
+  // rows for the room say who sends, who is muted and whose camera is on, and
+  // offer no menu.
   it('leaves who is in voice to the channel list where the list is beside it', async () => {
     const fake = new Fake(running({ muted: true }));
     const occupancy = new Map([[1, { count: 2, people: [1, 2] }]]);
@@ -535,12 +536,16 @@ describe('NativeVoicePanel', () => {
     );
     const p = presence([1, '2026-01-01T00:00:00Z'], [2, '2026-01-01T00:00:01Z']);
     const second = p.rooms[0]?.participants[1];
-    if (second !== undefined) second.transmitting = true;
+    if (second !== undefined) {
+      second.transmitting = true;
+      second.camera = true;
+    }
     await frame(p);
     const voice = within(screen.getByRole('region', { name: 'Voice' }));
     expect(voice.queryByRole('list')).toBeNull();
     const rows = within(screen.getByRole('list', { name: 'In voice in #general' }));
-    expect(rows.getByRole('button', { name: 'Ada, sending' }).hasAttribute('aria-expanded')).toBe(false);
+    // Someone else's camera is said on their row, as their chip's tag did.
+    expect(rows.getByRole('button', { name: 'Ada, sending, camera' }).hasAttribute('aria-expanded')).toBe(false);
     expect(rows.getByRole('button', { name: 'nick, muted' })).toBeTruthy();
   });
 

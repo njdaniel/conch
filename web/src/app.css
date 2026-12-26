@@ -1259,9 +1259,11 @@ label {
   display: flex;
   flex-direction: column;
   margin: 0 0 var(--s1);
-  /* The avatar (#3365) sits where the dot and the space before it did, so
-     the names are indented as before. */
-  padding: 0 0 0 0.9rem;
+  /* The avatar (#3365) and the ring's room after it sit where the dot and
+     the space before it did, so the names are indented as before (#2587):
+     this inset, the avatar's 1.25rem and its 0.25rem margin come to the
+     2.15rem of the old 1.75rem inset and 0.4rem dot. */
+  padding: 0 0 0 0.65rem;
   list-style: none;
 }
 
@@ -1292,8 +1294,8 @@ label {
 }
 
 /* Each person's avatar beside their name (issue #3365), the size the
-   column has room for. The "+M more" row keeps the avatar's slot empty, so
-   its text lines up with the names. */
+   column has room for. The "+M more" row keeps the avatar's slot, and the
+   ring's room after it, empty, so its text lines up with the names. */
 .channel-list .in-voice-people .voice-person-face {
   display: inline-grid;
   flex: none;
@@ -1316,6 +1318,7 @@ label {
 .channel-list .in-voice-people .more > button::before {
   content: '';
   flex: 0 0 1.25rem;
+  margin-inline-end: 0.25rem;
 }
 
 /* The one light for voice (#2692, #2775, #3365): a ring around the avatar.
@@ -1345,6 +1348,21 @@ label {
 .channel-list .in-voice-people .voice-silence .icon {
   width: 0.7rem;
   height: 0.7rem;
+}
+
+/* Someone else's camera on (ADR-015, #3365): the roster chip's camera tag,
+   as a glyph after the name; the row's name says "camera". */
+.channel-list .in-voice-people .voice-person-camera {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 1rem;
+  height: 1rem;
+}
+
+.channel-list .in-voice-people .voice-person-camera .icon {
+  width: 0.75rem;
+  height: 0.75rem;
 }
 
 .channel-list .in-voice-people .more > button {

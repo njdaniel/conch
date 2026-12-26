@@ -2409,6 +2409,20 @@ describe('what the strip says is true', () => {
       expect(row.closest('li')?.classList.contains('muted')).toBe(true);
     });
 
+    // Issue #3365: with no roster beside the list, someone else's row says
+    // their camera, as their chip's tag did; the viewer's own is the strip's.
+    it('says someone else\'s camera on their row, and not the viewer\'s own', () => {
+      const state = joined();
+      const { sidebar, redraw } = withSidebar(state, true);
+      const cameras: Snapshot = { kind: 'presence', presence: { ...presence, rooms: [{ participants: [{ ...one(3), camera: true }, one(4), { ...one(7), camera: true }] }] } };
+      redraw(state, cameras);
+      expect(sidebar.getByRole('button', { name: 'bob, camera' }).querySelector('.voice-person-camera')).not.toBeNull();
+      expect(sidebar.getByRole('button', { name: 'carol' }).querySelector('.voice-person-camera')).toBeNull();
+      expect(sidebar.getByRole('button', { name: 'alice' }).querySelector('.voice-person-camera')).toBeNull();
+      redraw(state, stale);
+      expect(sidebar.getByRole('button', { name: 'bob' }).querySelector('.voice-person-camera')).toBeNull();
+    });
+
     it.each(['presence', 'occupancy'] as const)('drops the local leaver before either feed catches up, with %s updating first', (first) => {
       const { strip, sidebar, redraw } = withSidebar(joined());
       expect(strip.getByRole('list', { name: '3 in voice' }).textContent).toContain('alice');

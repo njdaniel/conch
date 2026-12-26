@@ -133,6 +133,9 @@ export interface SidebarRoom {
   // chip would say it (occupantState): never both at once in a row.
   readonly marks: ReadonlyMap<number, 'speaking' | 'sending'>;
   readonly silences: ReadonlyMap<number, Silence>;
+  // Who else has a camera on, as their chip said "camera" (ADR-015): the
+  // viewer's own is said by the voice section's state line.
+  readonly cameras: ReadonlySet<number>;
   // The viewer listed is in voice on another device, not on this page.
   readonly elsewhere: boolean;
   // How loud this page plays each person not at full volume (issue #661),
@@ -178,7 +181,8 @@ type PersonState = Silence | 'speaking' | 'sending';
 // read as text under the channel. For the room the voice panel shows, the
 // rows say what its roster's chips did (#2692, #3365): speaking or sending,
 // a ring around the person's avatar, and muted or deafened, a badge after the
-// name, each with the word in the row's name; a volume that is not 100%; the
+// name, each with the word in the row's name; someone else's camera, a glyph
+// and the word "camera"; a volume that is not 100%; the
 // viewer's place on another device; and the folded rows' speakers are
 // counted. Every row has the person's avatar beside the name.
 // Where the list is beside the voice section (not on a phone), and the row
@@ -188,6 +192,12 @@ type PersonState = Silence | 'speaking' | 'sending';
 // order, and "+M more" there shows everyone. Any other row opens the channel,
 // as the channel's own button does on a single click, and is outside the tab
 // order, since the channel's button, which is in it, does what it does.
+// The removal being confirmed is the channel row's (kick, onKick), and the
+// list stays while it is open, with no one else in it: occupancy can drop the
+// channel for a moment, or for good when the last person goes, and the
+// confirmation still says how it went, as the roster's did. Closed, it hands
+// focus to the person's row, or to the channel's button (onFocusChannel)
+// once they are gone.
 function VoicePeople({
   channel,
   people,
@@ -195,6 +205,9 @@ function VoicePeople({
   names,
   viewer,
   onOpen,
+  kick,
+  onKick: setKick,
+  onFocusChannel,
 }: {
   readonly channel: ChannelV0;
   readonly people: readonly number[];
@@ -202,6 +215,9 @@ function VoicePeople({
   readonly names: ReadonlyMap<number, string>;
   readonly viewer: number;
   readonly onOpen: (name: string) => void;
+  readonly kick: VoiceKick | null;
+  readonly onKick: (kick: VoiceKick | null) => void;
+  readonly onFocusChannel: () => void;
 }) {
   const room = useSyncExternalStore(subscribeRoom, () => (
     sidebarRoom?.channel === channel.id && sidebarRoom.viewer === viewer ? sidebarRoom : null
@@ -209,12 +225,10 @@ function VoicePeople({
   const menus = !usePhone() && room !== null && (room.onVolume !== null || room.moderate !== null);
   const [all, setAll] = useState(false);
   const [menuFor, setMenuFor] = useState<number | null>(null);
-  // The removal being confirmed: under the rows, not in the person's row, so
-  // that it says how it went after they are gone from the list, as the
-  // roster's did.
-  const [kick, setKick] = useState<{ readonly id: number; readonly name: string; readonly channel: string } | null>(null);
   const listId = useId();
-  if (people.length === 0) return null;
+  // A removal is confirmed only by a moderator of the room shown.
+  const confirming = kick !== null && room?.moderate === kick.channel ? kick : null;
+  if (people.length === 0 && confirming === null) return null;
   const ordered = voiceOrder(people, sharing);
   const shown = menus && all ? ordered : ordered.slice(0, shownInVoice);
   const more = people.length - Math.min(people.length, shownInVoice);
@@ -232,7 +246,8 @@ function VoicePeople({
         const state = stateOf(id);
         const level = id === viewer ? undefined : room?.volumes.get(id);
         const volume = volumeWords(level);
-        const label = [name, ...(live ? [sharingLabel] : []), ...(state === undefined ? [] : [state]), ...(volume === null ? [] : [volume])].join(', ');
+        const camera = id !== viewer && room?.cameras.has(id) === true;
+        const label = [name, ...(live ? [sharingLabel] : []), ...(state === undefined ? [] : [state]), ...(camera ? ['camera'] : []), ...(volume === null ? [] : [volume])].join(', ');
         const setVolume = menus && id !== viewer ? room.onVolume : null;
         const moderate = menus ? room.moderate : null;
         const menu = setVolume !== null || moderate !== null;
@@ -251,6 +266,7 @@ function VoicePeople({
               <span className="voice-person-name">{name}</span>
             )}
             {state === 'muted' || state === 'deafened' ? <VoiceSilence silence={state} decorative /> : null}
+            {camera ? <span className="voice-person-camera" aria-hidden="true"><Glyph name="camera" /></span> : null}
             {volume === null || level === undefined ? null : <span className="voice-person-volume" aria-hidden="true"><Glyph name="speaker" />{`${String(percent(level))}%`}</span>}
           </>
         );
@@ -290,11 +306,13 @@ function VoicePeople({
           )}
         </li>
       ) : null}
-      {kick === null || room?.moderate !== kick.channel ? null : (
+      {confirming === null ? null : (
         <li className="voice-person-confirm">
-          <ModerationConfirm key={kick.id} op="kickVoice" channel={kick.channel} id={kick.id} name={kick.name} onClose={() => {
+          <ModerationConfirm key={confirming.id} op="kickVoice" channel={confirming.channel} id={confirming.id} name={confirming.name} onClose={() => {
+            const row = document.getElementById(occupantId(channel.id, confirming.id));
             setKick(null);
-            document.getElementById(occupantId(channel.id, kick.id))?.focus();
+            if (row === null) onFocusChannel();
+            else row.focus();
           }} />
         </li>
       )}
@@ -303,6 +321,15 @@ function VoicePeople({
 }
 
 const occupantId = (channel: number, id: number) => `in-voice-${String(channel)}-${String(id)}`;
+
+// A removal from a channel's voice being confirmed (issue #3365): under the
+// rows, not in the person's row, so that it says how it went after they are
+// gone from the list.
+interface VoiceKick {
+  readonly id: number;
+  readonly name: string;
+  readonly channel: string;
+}
 
 // OccupantMenu is an occupant row that opens a small menu under it (issue
 // #3365): the person's volume, with the same slider as Voice options, and for
@@ -456,6 +483,8 @@ function ChannelRow({
   // The settings change being confirmed or sent (issue #1183), in place under the row.
   const [change, setChange] = useState<SettingsChange | null>(null);
   const [askingLeave, setAskingLeave] = useState(false);
+  // A removal from this channel's voice being confirmed (VoicePeople).
+  const [kick, setKick] = useState<VoiceKick | null>(null);
   const [leaveBusy, setLeaveBusy] = useState(false);
   const [leaveRefusal, setLeaveRefusal] = useState<string | null>(null);
   const leaveSending = useRef(false);
@@ -762,8 +791,8 @@ function ChannelRow({
       {items.length === 0 ? null : (
         <ActionsMenu label={`Actions for ${channel.name}`} items={items} open={menuOpen} onOpenChange={setMenuOpen} button={more} />
       )}
-      {voiced?.people === null || voiced?.people === undefined ? null : (
-        <VoicePeople channel={channel} people={voiced.people} sharing={voiced.sharing ?? []} names={voiceNames} viewer={viewer} onOpen={onOpen} />
+      {(voiced?.people === null || voiced?.people === undefined) && kick === null ? null : (
+        <VoicePeople channel={channel} people={voiced?.people ?? []} sharing={voiced?.sharing ?? []} names={voiceNames} viewer={viewer} onOpen={onOpen} kick={kick} onKick={setKick} onFocusChannel={() => { main.current?.focus(); }} />
       )}
       {renaming && mayRename && renderRename !== undefined
         ? renderRename(channel, () => {
