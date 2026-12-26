@@ -1,5 +1,7 @@
 //! Where captured audio comes from: the microphone trait, and a tone for tests.
 
+use std::sync::Arc;
+
 use crate::{AudioError, Frame, SAMPLE_RATE};
 
 /// What a [`MicSource`] had for one read.
@@ -26,6 +28,20 @@ pub enum Pacing {
     Ring,
 }
 
+/// What the stream behind a [`MicSource`] is doing, for a log line: fixed words and a count,
+/// never a device's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MicState {
+    /// The stream's state, in lower-case words of the backend's own fixed set.
+    pub stream: &'static str,
+    /// How many samples the audio system has delivered to it since it was opened.
+    pub samples: u64,
+}
+
+/// Asks for a [`MicState`], from any thread, for as long as it is kept: the microphone itself
+/// may be in another task by then, or closed.
+pub type MicWatch = Arc<dyn Fn() -> MicState + Send + Sync>;
+
 /// A microphone: something that yields captured audio one frame at a time.
 ///
 /// What it yields is captured audio and nothing more. It is not for sending until it has
@@ -47,6 +63,12 @@ pub trait MicSource {
     /// captured before the press. A source that holds nothing between reads (a tone, a
     /// file) has nothing to forget, which is the default.
     fn forget_waiting(&mut self) {}
+
+    /// How to ask later what the stream is doing, for a source that has one. It reads no
+    /// audio and does not keep the stream open.
+    fn watch(&self) -> Option<MicWatch> {
+        None
+    }
 }
 
 /// A microphone for tests: a steady sine tone, always [`MicRead::Ready`].

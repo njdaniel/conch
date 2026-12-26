@@ -261,8 +261,12 @@ class Run {
   stopped: Promise<void> | null = null;
   // Whether the helper's one line about its key source was logged (#2657).
   keySourceLogged = false;
+  // How many of the helper's lines about its microphone were logged (#3419).
+  microphoneLines = 0;
   readonly reaped: Promise<void>;
   markReaped: () => void = () => undefined;
+  // Told each line of the helper's standard error, redacted.
+  stderrLine: (line: string) => void = () => undefined;
   helloSeen: (hello: VoiceControlHelloV1) => void = () => undefined;
   broken: (reason: LossReason) => void = () => undefined;
 
@@ -272,7 +276,9 @@ class Run {
     readonly windows = false,
   ) {
     this.secrets = [...secrets];
-    this.stderr = new StderrTail(this.secrets, windows);
+    this.stderr = new StderrTail(this.secrets, windows, (line) => {
+      this.stderrLine(line);
+    });
     this.reaped = new Promise((resolve) => {
       this.markReaped = resolve;
     });
@@ -319,6 +325,13 @@ function viewOf(state: VoiceControlStateV1 | VoiceControlStateV2 | VoiceControlS
 // choose): the source, and why in parentheses.
 const KEY_SOURCE_PREFIX = 'conch-voice: warn: ';
 const KEY_SOURCE_LINE = /^conch-voice: warn: keys: source: (?:evdev|xwayland|neither) \([\x20-\x7e]{1,300}\)$/u;
+
+// The helper's lines about opening its microphone again (voice/conch-voice/src/
+// session.rs, retry_line, back_line and MIC_LINES_LAST; #3419): fixed words
+// and counts. The helper stops after ten of them, so that STDERR_LINES has
+// room for the others; the bound here holds whatever it writes.
+const MICROPHONE_LINE = /^conch-voice: warn: (microphone: (?:opening it again \(try \d{1,10}\): the stream before (?:could not be opened|gave nothing|is [a-z ]{1,24}, \d{1,20} samples in)|back \(tries: \d{1,10}\)|no more lines about it are logged in this run))$/u;
+const MICROPHONE_LINES_MAX = 64;
 
 // printable keeps a stderr line showable: printable ASCII, bounded, with
 // every secret replaced.
@@ -396,11 +409,14 @@ export class StderrTail {
   constructor(
     private readonly secrets: readonly string[],
     private readonly nonceShape = false,
+    // Told each line as it is kept, already redacted.
+    private readonly kept: (line: string) => void = () => undefined,
   ) {}
 
   private keep(line: string): void {
     this.lines.push(line);
     if (this.lines.length > STDERR_LINES) this.lines.shift();
+    this.kept(line);
   }
 
   push(chunk: string): void {
@@ -718,6 +734,9 @@ export class Supervisor {
     // dropped. Standard error is kept, redacted and bounded.
     child.stdout.resume();
     child.stderr.setEncoding('utf8');
+    run.stderrLine = (line) => {
+      this.logMicrophone(run, line);
+    };
     child.stderr.on('data', (chunk: string) => {
       run.stderr.push(chunk);
       this.logKeySource(run);
@@ -778,6 +797,18 @@ export class Supervisor {
     if (line === undefined) return;
     run.keySourceLogged = true;
     this.log(`voice: helper ${String(run.generation)} ${line.slice(KEY_SOURCE_PREFIX.length)}`);
+  }
+
+  // logMicrophone writes the helper's lines about opening its microphone again
+  // to the local log at once: how often it tried, what became of each stream,
+  // and that it is back. The state says only that there is no microphone, so
+  // without them one that stays away cannot be explained (#3419). A line is
+  // matched whole, so it names no device.
+  private logMicrophone(run: Run, line: string): void {
+    const words = MICROPHONE_LINE.exec(line)?.[1];
+    if (words === undefined || run.microphoneLines >= MICROPHONE_LINES_MAX) return;
+    run.microphoneLines++;
+    this.log(`voice: helper ${String(run.generation)} ${words}`);
   }
 
   // logStderr writes the helper's redacted stderr tail to the local log when it

@@ -1,12 +1,15 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { closeSync, constants, openSync, writeSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { expect, type Page } from '@playwright/test';
+import { promisify } from 'node:util';
+import { expect, type Locator, type Page, type TestInfo } from '@playwright/test';
 
 import { needed } from './harness.ts';
-import { microphoneAnchor, microphoneChunkSamples, microphoneChunksDue } from './mic-pacing.ts';
+import { recordMicrophone } from './mic-recording.ts';
+import { microphoneAnchor, microphoneChunkSamples, microphoneChunksDue, microphoneVerdict, type MicrophoneSource } from './mic-pacing.ts';
 
 export const microphoneHz = 440;
 export const patternHz = 997;
@@ -80,7 +83,14 @@ export function returnedToneFraction({ speakers, share }: ToneWindow): number {
 
 export const maxReturnedToneFraction = 0.25;
 
-export function startMicrophoneInput(): { readonly playTone: () => Promise<void>; readonly stop: () => void } {
+interface MicrophoneInput {
+  readonly playTone: () => Promise<void>;
+  // What the FIFO has taken so far, and in the last second (#3419).
+  readonly fed: () => { readonly fedBytes: number; readonly fedLastSecond: number };
+  readonly stop: () => void;
+}
+
+export function startMicrophoneInput(): MicrophoneInput {
   const fifo = openSync(needed('CONCH_CI_MIC_FIFO'), constants.O_RDWR | constants.O_NONBLOCK);
   // PipeWire's pipe source reads the FIFO in real time. If the FIFO runs dry
   // it underruns and zero-fills about 170 ms when it resyncs (#3354), so the
@@ -95,9 +105,14 @@ export function startMicrophoneInput(): { readonly playTone: () => Promise<void>
   let chunks = 0;
   let sample = 0;
   let playing = false;
+  let fedBytes = 0;
+  // When each chunk of the last second was taken, oldest first.
+  let recent: number[] = [];
   const pcm = Buffer.alloc(microphoneChunkSamples * 2);
+  const elapsed = () => Number(process.hrtime.bigint() - startedAt) / 1e6;
   const feed = () => {
-    const elapsedMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
+    const elapsedMs = elapsed();
+    if (recent.length > 200) recent = recent.filter((at) => at > elapsedMs - 1_000);
     ({ chunks, sample } = microphoneAnchor(elapsedMs, chunks, sample));
     for (let due = microphoneChunksDue(elapsedMs, chunks); due > 0; due--) {
       if (playing) {
@@ -106,7 +121,8 @@ export function startMicrophoneInput(): { readonly playTone: () => Promise<void>
         }
       }
       try {
-        writeSync(fifo, pcm);
+        fedBytes += writeSync(fifo, pcm);
+        recent.push(elapsedMs);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EAGAIN') throw error;
         return; // The pipe is full: it is ahead enough. Retry on the next tick.
@@ -124,11 +140,67 @@ export function startMicrophoneInput(): { readonly playTone: () => Promise<void>
       await delay(1_200);
       playing = true;
     },
+    fed: () => {
+      const since = elapsed() - 1_000;
+      return { fedBytes, fedLastSecond: recent.filter((at) => at > since).length * pcm.length };
+    },
     stop: () => {
       clearInterval(timer);
       closeSync(fifo);
     },
   };
+}
+
+// The packaged helper's microphone was away for good in several CI runs
+// (#3193, #3197, #3352, #3419), with the FIFO fed from before the join and
+// nothing in pipewire-pulse.log to say why. The helper's capture is the
+// PipeWire stream dmn.capture: keep the helper's view and the graph (its
+// state, its format, its links to conch_mic), then see whether conch_mic
+// gives anyone else anything. The graph is read first, since the recording
+// changes it. PipeWire's graph holds no token and no room name.
+async function saveMicrophoneEvidence(desktop: Page, info: TestInfo, microphone: MicrophoneInput): Promise<string> {
+  const fed = microphone.fed();
+  const view = await desktop.evaluate(async () => {
+    const w = window as Window & { conchDesktop?: { voiceState?: () => Promise<{ readonly helper?: Record<string, unknown> }> } };
+    const now = await w.conchDesktop?.voiceState?.().catch(() => undefined);
+    const h = now?.helper;
+    return h === undefined ? undefined : { phase: h.phase, capture: h.capture, blocked: h.blocked, talkMode: h.talkMode, muted: h.muted };
+  }).catch(() => undefined);
+  const save = async (file: string, command: string, args: string[]) => {
+    const out = await promisify(execFile)(command, args, { timeout: 3_000, maxBuffer: 16 * 1024 * 1024 })
+      .then(({ stdout }) => stdout, (error: unknown) => `${command} failed: ${String(error)}`);
+    await writeFile(info.outputPath(file), out);
+  };
+  await save('pipewire-graph.json', 'pw-dump', []);
+  await Promise.all([
+    save('pulse-sources.txt', 'pactl', ['list', 'sources']),
+    save('pulse-source-outputs.txt', 'pactl', ['list', 'source-outputs']),
+  ]);
+  // At the worst 3 s and 3 s above, then 5 s to connect and 2 s to listen:
+  // within the 15 s its caller allows.
+  const source: MicrophoneSource = { ...fed, recording: await recordMicrophone(), helperCapture: typeof view?.capture === 'string' ? view.capture : undefined };
+  await writeFile(info.outputPath('microphone-view.json'), JSON.stringify({ view: view ?? null, source }, null, 2));
+  return microphoneVerdict(source);
+}
+
+// Waits for the packaged sharer's microphone (`ready` is its line in the Voice
+// panel). A failure says whether the virtual microphone was silent for another
+// recording too, if that could be seen. That never changes what is asserted, and
+// never hides or delays the real failure: it gets 15 s, and any error of its
+// own is dropped.
+export async function microphoneReady({ desktop, info, microphone, ready, message }: { desktop: Page; info: TestInfo; microphone: MicrophoneInput; ready: Locator; message: string }): Promise<void> {
+  try {
+    await expect(ready, message).toBeVisible({ timeout: 20_000 });
+  } catch (error) {
+    let bounded: ReturnType<typeof setTimeout> | undefined;
+    const verdict = await Promise.race([
+      saveMicrophoneEvidence(desktop, info, microphone).catch(() => undefined),
+      new Promise<undefined>((resolve) => { bounded = setTimeout(() => { resolve(undefined); }, 15_000); }),
+    ]);
+    clearTimeout(bounded);
+    if (verdict !== undefined) throw new Error(`${message}: it did not. ${verdict} The helper's tries at it are in desktop-output.log.`, { cause: error });
+    throw error;
+  }
 }
 
 interface PlaybackTone {
