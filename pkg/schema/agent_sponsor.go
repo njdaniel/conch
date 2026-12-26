@@ -156,13 +156,36 @@ const (
 	// (ChannelMembershipViaOperatorStanding), which never counts toward a
 	// ceiling.
 	SuspendedGrantSponsorMembershipByOperatorStanding SuspendedGrantReason = "sponsor_membership_by_operator_standing"
+
+	// The voice reasons (Permissions V2 B4, issue #3240; design §5.3 item
+	// 1, "Voice and media no wider than the sponsor's own"). Each names the
+	// media permission the sponsor does not hold now, so the owner's list
+	// says which, where sponsor_lacks_permission would not. They are given
+	// only on a voice grant's entry, never on a permission's.
+
+	// SuspendedGrantSponsorLacksUseVoice: the sponsor does not hold
+	// use_voice now. Given on the capability voice.join, or on a channel's
+	// voice_listen or voice_talk; the agent cannot use voice there at all.
+	SuspendedGrantSponsorLacksUseVoice SuspendedGrantReason = "sponsor_lacks_use_voice"
+	// SuspendedGrantSponsorLacksUseCamera: the sponsor does not hold
+	// use_camera now. Given on a channel's voice_talk only, and it suspends
+	// only the camera that grant would let the agent publish: its
+	// microphone, and its screen share where that is not suspended too,
+	// keep working.
+	SuspendedGrantSponsorLacksUseCamera SuspendedGrantReason = "sponsor_lacks_use_camera"
+	// SuspendedGrantSponsorLacksShareScreen: the sponsor does not hold
+	// share_screen now. Given on a channel's voice_talk only, and it
+	// suspends only the screen share (with its audio) that grant would let
+	// the agent publish, as sponsor_lacks_use_camera does for the camera.
+	SuspendedGrantSponsorLacksShareScreen SuspendedGrantReason = "sponsor_lacks_share_screen"
 )
 
 // Valid reports whether r is a recognized reason.
 func (r SuspendedGrantReason) Valid() bool {
 	switch r {
 	case SuspendedGrantSponsorLacksPermission, SuspendedGrantSponsorNotMember,
-		SuspendedGrantSponsorMembershipByOperatorStanding:
+		SuspendedGrantSponsorMembershipByOperatorStanding,
+		SuspendedGrantSponsorLacksUseVoice, SuspendedGrantSponsorLacksUseCamera, SuspendedGrantSponsorLacksShareScreen:
 		return true
 	default:
 		return false
@@ -211,7 +234,9 @@ type SuspendedGrantV1 struct {
 // form, a known capability, channel permission or catalog permission, a
 // positive channel, and a known reason. The two membership reasons are about
 // a channel, so they are refused on a capability's entry and on a
-// permission's.
+// permission's. The voice reasons are about a voice grant: sponsor_lacks_use_voice
+// is given on voice.join, voice_listen or voice_talk, and the camera and
+// screen-share reasons on voice_talk only, since only it publishes.
 func (g SuspendedGrantV1) Validate() error {
 	channel := g.ChannelID != 0 || g.ChannelPermission != ""
 	forms := 0
@@ -241,6 +266,18 @@ func (g SuspendedGrantV1) Validate() error {
 	}
 	if !channel && (g.Reason == SuspendedGrantSponsorNotMember || g.Reason == SuspendedGrantSponsorMembershipByOperatorStanding) {
 		return fmt.Errorf("schema: suspended grant reason %q is about a channel, and the entry names no channel grant", g.Reason)
+	}
+	voiceGrant := g.Capability == CapabilityVoiceJoin ||
+		g.ChannelPermission == ChannelPermissionVoiceListen || g.ChannelPermission == ChannelPermissionVoiceTalk
+	switch g.Reason {
+	case SuspendedGrantSponsorLacksUseVoice:
+		if !voiceGrant {
+			return fmt.Errorf("schema: suspended grant reason %q is about voice, and the entry names no voice grant (voice.join, voice_listen or voice_talk)", g.Reason)
+		}
+	case SuspendedGrantSponsorLacksUseCamera, SuspendedGrantSponsorLacksShareScreen:
+		if g.ChannelPermission != ChannelPermissionVoiceTalk {
+			return fmt.Errorf("schema: suspended grant reason %q is about publishing, and the entry names no voice_talk channel grant", g.Reason)
+		}
 	}
 	return nil
 }

@@ -84,7 +84,8 @@ export function RenameChannel({
   function submit(event: SyntheticEvent) {
     event.preventDefault();
     if (sending.current || value.trim() === '') return;
-    if (value === channel.name) {
+    const name = value.trim();
+    if (name === channel.name) {
       setLine({ text: 'That is already the channel’s name.', refused: true });
       return;
     }
@@ -92,7 +93,7 @@ export function RenameChannel({
     setBusy(true);
     setLine(null);
     const id = channel.id;
-    void api.renameChannel(id, channel.name, value).then(async (result) => {
+    void api.renameChannel(id, channel.name, name).then(async (result) => {
       if (result.ok) {
         sending.current = false;
         onRenamed(result.value);

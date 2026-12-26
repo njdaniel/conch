@@ -36,6 +36,10 @@ var (
 		// on for both on a new server, configurable in both columns, and
 		// needs use_voice. An upgraded server has it stored off (migration 44).
 		schema.PermUseCamera: {true, true},
+		// Row 13 (Permissions V2 B3, issue #3230): off for members and on
+		// for operators, configurable in both columns, needs use_voice, so
+		// the voice brake withholds it.
+		schema.PermCreateTemporaryRooms: {false, true},
 	}
 	designFixed = map[permissionCell]bool{
 		{schema.PermissionRoleMember, schema.PermManageMembers}:        false,
@@ -46,9 +50,10 @@ var (
 		{schema.PermissionRoleOperator, schema.PermSeeMemberDirectory}: true,
 	}
 	designRequires = map[schema.Permission]schema.Permission{
-		schema.PermShareScreen:  schema.PermUseVoice,
-		schema.PermActAsMembers: schema.PermManageMembers,
-		schema.PermUseCamera:    schema.PermUseVoice,
+		schema.PermShareScreen:          schema.PermUseVoice,
+		schema.PermActAsMembers:         schema.PermManageMembers,
+		schema.PermUseCamera:            schema.PermUseVoice,
+		schema.PermCreateTemporaryRooms: schema.PermUseVoice,
 	}
 	// designPresets are the member cells each preset turns on (§6).
 	designPresets = map[schema.PermissionPreset][]schema.Permission{
@@ -337,6 +342,12 @@ func permDocuments() []struct {
 		{"operator manage_members off with act_as_members on", []storedRow{{"operator", "manage_members", 0}, {"operator", "act_as_members", 1}}},
 		{"members above operators by hand", []storedRow{{"operator", "create_public_channels", 0}, {"member", "create_public_channels", 1}}},
 		{"settings and audit for operators", []storedRow{{"operator", "change_server_settings", 1}, {"operator", "read_audit_log", 1}}},
+		// create_temporary_rooms (#3230): on for members, then with the
+		// member voice cell off (stored by hand), then off for operators.
+		{"member temporary rooms on", []storedRow{{"member", "create_temporary_rooms", 1}}},
+		{"member temporary rooms on with use_voice off", []storedRow{{"member", "create_temporary_rooms", 1}, {"member", "use_voice", 0}}},
+		{"operator temporary rooms off", []storedRow{{"operator", "create_temporary_rooms", 0}}},
+		{"operator use_voice off with temporary rooms on", []storedRow{{"operator", "use_voice", 0}, {"operator", "create_temporary_rooms", 1}}},
 	}...)
 	return docs
 }
@@ -923,7 +934,8 @@ func TestPutPermissions(t *testing.T) {
 		{
 			name: "preset personal after the operators' voice was cut",
 			setup: []schema.PermissionChangeV1{member(schema.PermShareScreen, false), member(schema.PermUseCamera, false), member(schema.PermUseVoice, false),
-				operatorCell(schema.PermShareScreen, false), operatorCell(schema.PermUseCamera, false), operatorCell(schema.PermUseVoice, false)},
+				operatorCell(schema.PermShareScreen, false), operatorCell(schema.PermUseCamera, false), operatorCell(schema.PermCreateTemporaryRooms, false),
+				operatorCell(schema.PermUseVoice, false)},
 			writer: "owner",
 			req:    preset(schema.PresetPersonal),
 			want:   result{ErrPermissionsConflict, schema.PermUseVoice},
@@ -1047,12 +1059,14 @@ func preset(p schema.PermissionPreset) func(int64) schema.PutPermissionsRequestV
 // A preset is checked exactly as the same cells sent by hand: from each
 // starting column, by each writer, both answer alike and leave alike. A
 // preset chooses the nearest member profile (D-B6-2), so "by hand" is that
-// profile's member column (profiles.go).
+// profile's member column as B6 wrote it (profiles.go): a preset never
+// writes create_temporary_rooms, which only a profile chosen by name turns
+// on (D-B3-7).
 func TestPermissionPresetIsItsCells(t *testing.T) {
 	starts := map[string][]schema.PermissionChangeV1{
 		"defaults":         nil,
 		"voice cut":        {member(schema.PermShareScreen, false), member(schema.PermUseCamera, false), member(schema.PermUseVoice, false)},
-		"operators' voice": {member(schema.PermShareScreen, false), member(schema.PermUseCamera, false), member(schema.PermUseVoice, false), operatorCell(schema.PermShareScreen, false), operatorCell(schema.PermUseCamera, false), operatorCell(schema.PermUseVoice, false)},
+		"operators' voice": {member(schema.PermShareScreen, false), member(schema.PermUseCamera, false), member(schema.PermUseVoice, false), operatorCell(schema.PermShareScreen, false), operatorCell(schema.PermUseCamera, false), operatorCell(schema.PermCreateTemporaryRooms, false), operatorCell(schema.PermUseVoice, false)},
 		"operators' links": {member(schema.PermMakeMemberLinks, false), operatorCell(schema.PermMakeMemberLinks, false)},
 		"directory off":    {member(schema.PermSeeMemberDirectory, false)},
 	}
@@ -1077,7 +1091,11 @@ func TestPermissionPresetIsItsCells(t *testing.T) {
 								if _, fixed := designFixed[permissionCell{schema.PermissionRoleMember, p}]; fixed {
 									continue
 								}
-								req.Changes = append(req.Changes, member(p, profileMemberCells(t, pr.Profile())[p]))
+								v, named := profileB6MemberCells(t, pr.Profile())[p]
+								if !named {
+									continue
+								}
+								req.Changes = append(req.Changes, member(p, v))
 							}
 						}
 						w, err := f.put(writer, req)

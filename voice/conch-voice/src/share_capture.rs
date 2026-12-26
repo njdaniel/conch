@@ -391,32 +391,15 @@ impl Engine {
     ) -> std::io::Result<Self> {
         let (commands, received) = std_mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
-        let worker = Worker {
-            open_graph: Arc::clone(&captures.graph),
-            tree: Arc::clone(&captures.tree),
-            own_pid: captures.own_pid,
+        let worker = Worker::new(
+            captures,
+            application_name,
             selector,
-            unpidded: BTreeMap::new(),
-            name: application_name,
-            selection: None,
-            graph: None,
-            lost: false,
-            seen: None,
-            captures: BTreeMap::new(),
-            capture_reasons: Vec::new(),
-            candidates: Vec::new(),
-            pending: BTreeMap::new(),
-            held_since: None,
-            problem: None,
-            sent: None,
             generation,
             frames,
             reports,
             counters,
-            mixer: StereoMixer::new(),
-            scratch: STEREO_SILENCE,
-            out: STEREO_SILENCE,
-        };
+        );
         let stopping = Arc::clone(&stop);
         std::thread::Builder::new()
             .name("conch-voice-share".to_owned())
@@ -582,6 +565,44 @@ fn due_frames(next_tick: Instant, now: Instant, frame: Duration) -> usize {
 }
 
 impl Worker {
+    /// A worker that has looked at nothing yet and captures nothing.
+    fn new(
+        captures: &Captures,
+        application_name: String,
+        selector: Selector,
+        generation: u64,
+        frames: mpsc::Sender<StereoFrame>,
+        reports: mpsc::UnboundedSender<Reported>,
+        counters: Arc<ShareCounters>,
+    ) -> Self {
+        Self {
+            open_graph: Arc::clone(&captures.graph),
+            tree: Arc::clone(&captures.tree),
+            own_pid: captures.own_pid,
+            selector,
+            unpidded: BTreeMap::new(),
+            name: application_name,
+            selection: None,
+            graph: None,
+            lost: false,
+            seen: None,
+            captures: BTreeMap::new(),
+            capture_reasons: Vec::new(),
+            candidates: Vec::new(),
+            pending: BTreeMap::new(),
+            held_since: None,
+            problem: None,
+            sent: None,
+            generation,
+            frames,
+            reports,
+            counters,
+            mixer: StereoMixer::new(),
+            scratch: STEREO_SILENCE,
+            out: STEREO_SILENCE,
+        }
+    }
+
     fn run(mut self, commands: &std_mpsc::Receiver<Command>, stop: &AtomicBool) {
         let frame = Duration::from_millis(u64::from(FRAME_MS));
         let mut next_tick = Instant::now();
@@ -624,18 +645,7 @@ impl Worker {
                     };
                 self.report();
             }
-            let now = Instant::now();
-            let due = due_frames(next_tick, now, frame);
-            for made in 0..due {
-                // The frames still to be mixed in this wake are waiting in the rings: they
-                // are kept for it, not dropped as a backlog by the first take (issue #3314).
-                self.mix_one(BACKLOG_FRAMES + (due - 1 - made));
-                next_tick += frame;
-            }
-            if next_tick <= now {
-                // Too far behind: the rest is not made up for.
-                next_tick = now + frame;
-            }
+            next_tick = self.mix_due(next_tick, Instant::now(), frame);
             self.report();
             let wake = next_tick.min(next_look);
             std::thread::sleep(wake.saturating_duration_since(Instant::now()));
@@ -817,6 +827,23 @@ impl Worker {
     fn close_all(&mut self) {
         let all: Vec<Box<dyn Capture>> = std::mem::take(&mut self.captures).into_values().collect();
         stop_group(all, STOP_BUDGET, &self.counters);
+    }
+
+    /// Mixes the frames due at `now`, one every `frame` from `next_tick` (at most
+    /// [`CATCH_UP_FRAMES`]), and says when the next one is due.
+    fn mix_due(&mut self, mut next_tick: Instant, now: Instant, frame: Duration) -> Instant {
+        let due = due_frames(next_tick, now, frame);
+        for made in 0..due {
+            // The frames still to be mixed in this wake are waiting in the rings: they
+            // are kept for it, not dropped as a backlog by the first take (issue #3314).
+            self.mix_one(BACKLOG_FRAMES + (due - 1 - made));
+            next_tick += frame;
+        }
+        if next_tick <= now {
+            // Too far behind: the rest is not made up for.
+            next_tick = now + frame;
+        }
+        next_tick
     }
 
     /// One tick: a frame of each capture that has one, mixed, and handed on. Each capture
@@ -1791,12 +1818,14 @@ mod tests {
         assert_eq!(due_frames(at, at + frame, Duration::ZERO), 0);
     }
 
-    /// A capture fed as PipeWire feeds one: a frame lands in its ring every 10 ms whether or
-    /// not the engine is there to take it, the ring holds [`CAPTURE_RING_MS`] and loses its
-    /// oldest beyond that, and a take drops what waits beyond `keep` first, as the Linux
-    /// capture's does. Every frame carries its number, 1 to 1000 and round again.
+    /// A capture fed as PipeWire feeds one, on a clock the test moves: a frame lands in its
+    /// ring every 10 ms whether or not the engine is there to take it, the ring holds
+    /// [`CAPTURE_RING_MS`] and loses its oldest beyond that, and a take drops what waits
+    /// beyond `keep` first, as the Linux capture's does. Every frame carries its number, 1 to
+    /// 1000 and round again.
     struct Realtime {
-        start: Instant,
+        /// Milliseconds since the capture opened.
+        clock: Arc<AtomicU64>,
         /// The number of the oldest frame neither taken nor dropped.
         next: u64,
     }
@@ -1807,7 +1836,7 @@ mod tests {
         }
 
         fn take(&mut self, frame: &mut StereoFrame, keep: usize) -> Taken {
-            let landed = (self.start.elapsed().as_millis() / u128::from(FRAME_MS)) as u64;
+            let landed = self.clock.load(Ordering::SeqCst) / u64::from(FRAME_MS);
             let ring = u64::from(CAPTURE_RING_MS / FRAME_MS);
             self.next = self.next.max(landed.saturating_sub(ring));
             let mut taken = Taken::default();
@@ -1826,99 +1855,95 @@ mod tests {
         fn stop(self: Box<Self>) {}
     }
 
-    /// One application whose capture is [`Realtime`], and a look at the registry that takes
-    /// as long as `stall_ms` says, once: a busy computer, or a slow read of the graph.
-    #[derive(Clone)]
-    struct Stalling {
-        stall_ms: Arc<AtomicU64>,
-    }
-
-    impl Graph for Stalling {
-        fn look(&mut self, since: Option<u64>) -> Look {
-            let stall = self.stall_ms.swap(0, Ordering::SeqCst);
-            if stall > 0 {
-                std::thread::sleep(Duration::from_millis(stall));
-            }
-            if since == Some(1) {
-                return Look::Unchanged;
-            }
-            Look::Changed(Registry {
-                generation: 1,
-                streams: vec![StreamFacts {
-                    application_process_id: Some(9002),
-                    ..other(2)
-                }],
-            })
-        }
-
-        fn open_capture(&mut self, _spec: CaptureSpec) -> Result<Box<dyn Capture>, OpenFailed> {
-            Ok(Box::new(Realtime {
-                start: Instant::now(),
-                next: 0,
-            }))
-        }
-    }
-
     /// Issue #3314: a wake of the engine that comes late by less than a ring mixes every
     /// frame the ring kept, in order, and drops none. Before, the first take after it kept
     /// [`BACKLOG_FRAMES`] and dropped the rest, and the wake made up for five frames at most:
     /// on a busy computer the share's sound skipped, many times a second.
+    ///
+    /// The engine's wakes are driven on a clock the test moves, not the wall clock, so a slow
+    /// runner cannot make a wake later than the ring (issue #3349: on macOS CI a sleeping
+    /// engine thread woke more than 200 ms late, and the ring itself lost frames).
     #[test]
     fn a_late_wake_mixes_every_frame_the_rings_kept() {
-        let stall_ms = Arc::new(AtomicU64::new(0));
-        let graph = Stalling {
-            stall_ms: Arc::clone(&stall_ms),
-        };
         let captures = Captures {
-            graph: Arc::new(move |_| Some(Box::new(graph.clone()) as Box<dyn Graph>)),
+            graph: Arc::new(|_| None),
             tree: Arc::new(tree),
             own_pid: Some(OWN),
         };
-        let (frames_tx, mut frames) = mpsc::channel(FRAME_QUEUE);
-        let (reports_tx, mut reports) = mpsc::unbounded_channel();
-        let counters = Arc::new(ShareCounters::default());
-        let engine = Engine::spawn(
-            &captures,
-            "Conch".to_owned(),
-            Selector::new(Target::System, "Conch"),
-            7,
-            frames_tx,
-            reports_tx,
-            Arc::clone(&counters),
-        )
-        .unwrap();
-        until_report(&mut reports, Report::Sources(1));
-
-        let mut numbers = Vec::new();
-        let mut read_for = |how_long: Duration, numbers: &mut Vec<u64>| {
-            let until = Instant::now() + how_long;
-            while Instant::now() < until {
-                match frames.try_recv() {
-                    // Silence was mixed before the capture opened.
-                    Ok(frame) if frame[0] != 0.0 => {
-                        assert!(frame.iter().all(|sample| *sample == frame[0]));
-                        numbers.push((f64::from(frame[0]) * 1_000.0).round() as u64);
+        let frame = Duration::from_millis(u64::from(FRAME_MS));
+        // Wakes a little late, out of step with the capture, and then late by up to just
+        // under a ring at once: a busy computer, or a slow read of the graph.
+        for stall_ms in [20, 50, 80, 120, 150, CAPTURE_RING_MS - 2 * FRAME_MS] {
+            let (frames_tx, mut frames) = mpsc::channel(FRAME_QUEUE);
+            let (reports_tx, _reports) = mpsc::unbounded_channel();
+            let counters = Arc::new(ShareCounters::default());
+            let mut worker = Worker::new(
+                &captures,
+                "Conch".to_owned(),
+                Selector::new(Target::System, "Conch"),
+                7,
+                frames_tx,
+                reports_tx,
+                Arc::clone(&counters),
+            );
+            let clock = Arc::new(AtomicU64::new(0));
+            worker.captures.insert(
+                2,
+                Box::new(Realtime {
+                    clock: Arc::clone(&clock),
+                    next: 0,
+                }),
+            );
+            // The capture opened 3 ms after the engine's first tick.
+            let start = Instant::now();
+            let opened = 3;
+            let mut next_tick = start;
+            let mut numbers = Vec::new();
+            let mut wake = |at_ms: u64, next_tick: &mut Instant, numbers: &mut Vec<u64>| {
+                clock.store(at_ms.saturating_sub(opened), Ordering::SeqCst);
+                *next_tick =
+                    worker.mix_due(*next_tick, start + Duration::from_millis(at_ms), frame);
+                // A reader that keeps up: everything mixed is taken before the next wake.
+                while let Ok(mixed) = frames.try_recv() {
+                    // Silence is mixed before the capture's first frame lands.
+                    if mixed[0] != 0.0 {
+                        assert!(mixed.iter().all(|sample| *sample == mixed[0]));
+                        numbers.push((f64::from(mixed[0]) * 1_000.0).round() as u64);
                     }
-                    Ok(_) => {}
-                    Err(_) => std::thread::sleep(Duration::from_millis(1)),
                 }
+            };
+            let mut at = 0;
+            for _ in 0..20 {
+                wake(at, &mut next_tick, &mut numbers);
+                at += 10 + 1;
             }
-        };
-        read_for(Duration::from_millis(200), &mut numbers);
-        // Twice the backlog, and 120 ms short of a ring: this test runs on the wall clock
-        // (the engine is a thread that sleeps), so the margin is what a loaded runner may be
-        // late by, on top of the stall, before the ring itself would lose frames.
-        stall_ms.store(80, Ordering::SeqCst);
-        read_for(Duration::from_millis(600), &mut numbers);
-        assert_eq!(stall_ms.load(Ordering::SeqCst), 0, "the look never stalled");
+            at += u64::from(stall_ms);
+            for _ in 0..40 {
+                wake(at, &mut next_tick, &mut numbers);
+                at += 10;
+            }
 
-        assert!(numbers.len() > 40, "too few frames: {}", numbers.len());
-        for pair in numbers.windows(2) {
-            assert_eq!(pair[1], pair[0] % 1_000 + 1, "the mix skipped: {numbers:?}");
+            let landed = (at - 10 - opened) / u64::from(FRAME_MS);
+            assert_eq!(numbers.first(), Some(&1), "stall {stall_ms} ms");
+            for pair in numbers.windows(2) {
+                assert_eq!(
+                    pair[1],
+                    pair[0] % 1_000 + 1,
+                    "stall {stall_ms} ms: the mix skipped: {numbers:?}"
+                );
+            }
+            // Every frame that landed was mixed, but for the backlog still waiting.
+            let last = numbers.last().copied().unwrap_or(0);
+            assert!(
+                landed - last <= BACKLOG_FRAMES as u64,
+                "stall {stall_ms} ms: {landed} landed, {last} mixed"
+            );
+            assert_eq!(
+                counters.dropped.load(Ordering::Relaxed),
+                0,
+                "stall {stall_ms} ms"
+            );
         }
-        assert_eq!(counters.dropped.load(Ordering::Relaxed), 0);
-        engine.stop();
-        until_report(&mut reports, Report::Closed);
     }
 
     #[test]

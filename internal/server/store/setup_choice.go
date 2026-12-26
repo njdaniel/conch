@@ -204,8 +204,10 @@ func (s *Store) ChooseSetup(ctx context.Context, actorID int64, req schema.Permi
 //     it is the current one. The bootstrap commands pass nil: they run
 //     offline, before anyone has read a revision;
 //  4. every configurable cell gets an explicit row: the member column the
-//     choice's member profile (setupProfile; ADR-014 amendment D-B6-2:
-//     open is Community, restricted is Private), each cell clamped to the
+//     choice's member profile as B6 wrote it (setupProfile; ADR-014
+//     amendment D-B6-2: open is Community, restricted is Private; a cell
+//     chosen by name only, create_temporary_rooms, keeps its value as it
+//     stands, D-B3-7), each cell clamped to the
 //     operator cell as it stands (members never exceed operators), and the
 //     operator column as it stands. Restricted never turns a member cell
 //     on: its member value is the profile's AND the cell as it stands AND
@@ -239,6 +241,10 @@ func chooseSetupTx(ctx context.Context, tx execer, s *Store, actorID int64, choi
 	if !ok {
 		return SetupChoiceWrite{}, fmt.Errorf("store: no table for the %s profile", profile)
 	}
+	// The setup choice is not a profile chosen by name (D-B3-7): it writes
+	// the cells B6 wrote, and a later cell (create_temporary_rooms) keeps
+	// its value as it stands, its default on a server that never changed it.
+	table = table.asB6()
 	// 1. The owner mark, as this transaction reads it.
 	if adminDispatched(ctx) {
 		return SetupChoiceWrite{}, ErrSetupOwnerRequired
@@ -282,8 +288,10 @@ func chooseSetupTx(ctx context.Context, tx execer, s *Store, actorID int64, choi
 				continue
 			}
 			v := before.cell(r, perm)
+			if named, ok := member[perm]; ok && r == schema.PermissionRoleMember {
+				v = named
+			}
 			if r == schema.PermissionRoleMember {
-				v = member[perm]
 				if v && !before.cell(schema.PermissionRoleOperator, perm) {
 					v = false
 					out.Clamped = append(out.Clamped, perm)

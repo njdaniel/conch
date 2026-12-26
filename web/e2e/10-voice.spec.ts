@@ -1262,24 +1262,24 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
           await expect(voice.locator('.voice-state'), view).toHaveText('Not in voice');
           await expect(voice, view).not.toContainText('You hear the room');
           await expect(watch, view).toHaveAccessibleDescription(description);
+          // Issue #3366: beside a desktop strip the words are the button's
+          // tooltip and description, so the strip is one row. A phone has no
+          // hover, and keeps them under the button.
+          if (!phone) {
+            await expect(watch, view).toHaveAttribute('title', description);
+            await expectFits(a.page, view);
+            return;
+          }
           await expect(hint, view).toBeVisible();
           await expect(hint, view).toBeInViewport({ ratio: 1 });
           const buttonBox = await watch.boundingBox();
           const hintBox = await hint.boundingBox();
           if (buttonBox === null || hintBox === null) throw new Error(`${view}: Watch only and its hint must have boxes`);
-          if (phone) {
-            expect(Math.abs(hintBox.x - buttonBox.x), `${view}: the hint starts at Watch only's left edge`).toBeLessThanOrEqual(1);
-            expect(hintBox.x + hintBox.width, `${view}: the hint fits in Watch only's column`).toBeLessThanOrEqual(buttonBox.x + buttonBox.width + 1);
-            const gap = hintBox.y - (buttonBox.y + buttonBox.height);
-            expect(gap, `${view}: the hint is below Watch only`).toBeGreaterThanOrEqual(0);
-            expect(gap, `${view}: the hint is close to Watch only`).toBeLessThanOrEqual(16);
-          } else {
-            const gap = hintBox.x - (buttonBox.x + buttonBox.width);
-            expect(gap, `${view}: the hint follows Watch only`).toBeGreaterThanOrEqual(0);
-            expect(gap, `${view}: the hint is close to Watch only`).toBeLessThanOrEqual(16);
-            const centerOffset = (hintBox.y + hintBox.height / 2) - (buttonBox.y + buttonBox.height / 2);
-            expect(Math.abs(centerOffset), `${view}: the hint is centered beside Watch only`).toBeLessThanOrEqual(1);
-          }
+          expect(Math.abs(hintBox.x - buttonBox.x), `${view}: the hint starts at Watch only's left edge`).toBeLessThanOrEqual(1);
+          expect(hintBox.x + hintBox.width, `${view}: the hint fits in Watch only's column`).toBeLessThanOrEqual(buttonBox.x + buttonBox.width + 1);
+          const gap = hintBox.y - (buttonBox.y + buttonBox.height);
+          expect(gap, `${view}: the hint is below Watch only`).toBeGreaterThanOrEqual(0);
+          expect(gap, `${view}: the hint is close to Watch only`).toBeLessThanOrEqual(16);
           await expectFits(a.page, view);
         };
         await expect(join, size).toBeEnabled();
@@ -1446,7 +1446,8 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
       const watch = voice.getByRole('button', { name: `Watch only in #${name}`, exact: true });
       await expect(watch).toBeEnabled();
       await expect(watch).toBeInViewport({ ratio: 1 });
-      await expect(voice.locator('#voice-watch-hint')).toBeInViewport({ ratio: 1 });
+      // One row (issue #3366): the hint is the button's description.
+      await expect(watch).toHaveAccessibleDescription('Watch only: hear the room and see shares with your microphone off.');
       const overflow = await a.page.locator('.dock').evaluate((dock) => dock.scrollWidth - dock.clientWidth);
       expect(overflow, 'the voice dock has no horizontal overflow').toBe(0);
     } finally {

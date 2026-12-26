@@ -24,15 +24,18 @@ import (
 // to B6-C).
 
 // profilesFixtureFile is the hand-written fixture the literal table is
-// pinned against: not generated, and not computed by this binary.
-const profilesFixtureFile = "../../../pkg/schema/testdata/member-profiles-b6.json"
+// pinned against: not generated, and not computed by this binary. The table
+// as B6 wrote it (asB6) is pinned against profilesB6FixtureFile, which is
+// published and stays byte-identical.
+const (
+	profilesFixtureFile   = "../../../pkg/schema/testdata/member-profiles-b3.json"
+	profilesB6FixtureFile = "../../../pkg/schema/testdata/member-profiles-b6.json"
+)
 
-// TestMemberProfilesAreLiteral: the table equals the checked-in fixture,
-// profile for profile and cell for cell, in order, and names every
-// member-grantable permission of the catalog (and no operator-only one) and
-// only known limits.
-func TestMemberProfilesAreLiteral(t *testing.T) {
-	raw, err := os.ReadFile(profilesFixtureFile)
+// readProfilesFixture decodes one hand-written profiles fixture into tables.
+func readProfilesFixture(t *testing.T, file string) []profileTable {
+	t.Helper()
+	raw, err := os.ReadFile(file) // #nosec G304 -- a constant of this file
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +57,7 @@ func TestMemberProfilesAreLiteral(t *testing.T) {
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&fixture); err != nil {
-		t.Fatalf("decode %s: %v", profilesFixtureFile, err)
+		t.Fatalf("decode %s: %v", file, err)
 	}
 	got := make([]profileTable, 0, len(fixture.Profiles))
 	for _, p := range fixture.Profiles {
@@ -67,8 +70,33 @@ func TestMemberProfilesAreLiteral(t *testing.T) {
 		}
 		got = append(got, pt)
 	}
-	if !reflect.DeepEqual(got, memberProfilesB6) {
+	return got
+}
+
+// TestMemberProfilesAreLiteral: the table equals the checked-in fixture,
+// profile for profile and cell for cell, in order, and names every
+// member-grantable permission of the catalog (and no operator-only one) and
+// only known limits. As B6 wrote it, without the cells chosen by name only,
+// it equals B6's published fixture.
+func TestMemberProfilesAreLiteral(t *testing.T) {
+	if got := readProfilesFixture(t, profilesFixtureFile); !reflect.DeepEqual(got, memberProfilesB6) {
 		t.Errorf("memberProfilesB6 = %+v,\nfixture = %+v", memberProfilesB6, got)
+	}
+	var b6 []profileTable
+	for _, pt := range memberProfilesB6 {
+		b6 = append(b6, pt.asB6())
+	}
+	if got := readProfilesFixture(t, profilesB6FixtureFile); !reflect.DeepEqual(got, b6) {
+		t.Errorf("memberProfilesB6 as B6 wrote it = %+v,\nB6 fixture = %+v", b6, got)
+	}
+	if !reflect.DeepEqual(cellsByNameOnly, map[string]bool{"create_temporary_rooms": true}) {
+		t.Errorf("cellsByNameOnly = %v, want only create_temporary_rooms (D-B3-7)", cellsByNameOnly)
+	}
+	// The literal agrees with what clients are told (schema.ChosenByNameOnly).
+	for _, p := range schema.Permissions {
+		if p.ChosenByNameOnly() != cellsByNameOnly[string(p)] {
+			t.Errorf("%s: schema says chosen by name only %v, the table %v", p, p.ChosenByNameOnly(), cellsByNameOnly[string(p)])
+		}
 	}
 
 	var memberGrantable []string

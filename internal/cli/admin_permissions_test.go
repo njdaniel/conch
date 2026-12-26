@@ -70,8 +70,10 @@ manage_channels          off      on         members
 change_server_settings   off      off        members
 read_audit_log           off      off        members
 use_camera               on       on         -
+create_temporary_rooms   off      on         -
 act_as_members: can sign in as, and post as, any member who isn't an owner. It does not reach their direct messages or calls directly; a password set or reset through a link someone else made is recorded in the audit log and the member is told
 read_audit_log: sees every member and every private channel's name in the audit trail
+create_temporary_rooms: Start temporary voice rooms. Members who can start rooms can make them invite-only, with a chat only the people they add can read, while the room lasts.
 LIMIT                  SET  DEFAULT  EFFECTIVE  CEILING
 member_link_allowance  -    5        5          5
 member_links_per_hour  -    20       20         20
@@ -459,8 +461,8 @@ func TestWhoAmIPermissions(t *testing.T) {
 		// The owner holds every permission; operators and members hold
 		// use_camera too, on by default since issue #1361, and personal
 		// keeps it.
-		{"owner", "permissions: create_public_channels, create_private_channels, make_member_links, see_member_directory, use_voice, share_screen, manage_members, act_as_members, manage_channels, change_server_settings, read_audit_log, use_camera\n"},
-		{"operator-1", "permissions: create_public_channels, create_private_channels, make_member_links, see_member_directory, use_voice, share_screen, manage_members, act_as_members, manage_channels, use_camera\n"},
+		{"owner", "permissions: create_public_channels, create_private_channels, make_member_links, see_member_directory, use_voice, share_screen, manage_members, act_as_members, manage_channels, change_server_settings, read_audit_log, use_camera, create_temporary_rooms\n"},
+		{"operator-1", "permissions: create_public_channels, create_private_channels, make_member_links, see_member_directory, use_voice, share_screen, manage_members, act_as_members, manage_channels, use_camera, create_temporary_rooms\n"},
 		{"member", "permissions: use_voice, share_screen, use_camera\n"},
 	}
 	for _, tt := range tests {

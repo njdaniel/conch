@@ -87,6 +87,7 @@ const capabilityWords: Readonly<Record<Capability, string>> = {
   'channels.create_owned': 'create channels of its own',
   'channels.join_public': 'join public channels',
   'directory.read': 'read the member directory',
+  'voice.join': 'use voice',
 };
 
 const channelPermissionWords: Readonly<Record<ChannelPermission, string>> = {
@@ -96,12 +97,17 @@ const channelPermissionWords: Readonly<Record<ChannelPermission, string>> = {
   whisper: 'whisper',
   whisper_agent: 'whisper to agents',
   attach: 'attach files',
+  voice_listen: 'listen in voice',
+  voice_talk: 'talk in voice',
 };
 
 const suspendedWords: Readonly<Record<KnownSuspendedGrantReason, string>> = {
   sponsor_lacks_permission: "its sponsor doesn't hold this",
   sponsor_not_member: "its sponsor isn't a member of that channel",
   sponsor_membership_by_operator_standing: 'its sponsor is in that channel only as an operator',
+  sponsor_lacks_use_voice: "its sponsor can't use voice",
+  sponsor_lacks_use_camera: "its sponsor can't use a camera",
+  sponsor_lacks_share_screen: "its sponsor can't share a screen",
 };
 
 const byName = (table: Readonly<Record<string, string>>) => new Map(Object.entries(table));
