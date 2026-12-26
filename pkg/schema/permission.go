@@ -79,6 +79,18 @@ const (
 	// (ADR-014 decision 2). Owners always hold it. The voice_allowed brake
 	// withholds it; there is no camera-only brake.
 	PermUseCamera Permission = "use_camera"
+	// PermCreateTemporaryRooms: start a temporary voice room from a lobby
+	// (Permissions V2 B3, issue #3230; docs/design/permissions-v2/03-design.md
+	// §6.1; ADR-014's 2026-12-15 amendment, item A3). Requires PermUseVoice
+	// in the same column, so the voice_allowed brake withholds it as it
+	// withholds share_screen. Members: off by default, because before it
+	// existed nobody could start a room and an upgrade changes nothing
+	// (ADR-014 decision 2). Operators: on by default. Nothing is fixed. Not
+	// agent-grantable. It is independent of channel creation: it never grants
+	// create_public_channels or create_private_channels, and they never grant
+	// it. The Community and Workplace member profiles turn it on, when one is
+	// chosen by name (ADR-014 amendment B6-B).
+	PermCreateTemporaryRooms Permission = "create_temporary_rooms"
 )
 
 // Permissions is the catalog in wire order: the order of every list of
@@ -96,6 +108,7 @@ var Permissions = []Permission{
 	PermChangeServerSettings,
 	PermReadAuditLog,
 	PermUseCamera,
+	PermCreateTemporaryRooms,
 }
 
 // Valid reports whether p is a permission of the catalog.
@@ -103,7 +116,7 @@ func (p Permission) Valid() bool {
 	switch p {
 	case PermCreatePublicChannels, PermCreatePrivateChannels, PermMakeMemberLinks, PermSeeMemberDirectory,
 		PermUseVoice, PermShareScreen, PermManageMembers, PermActAsMembers, PermManageChannels,
-		PermChangeServerSettings, PermReadAuditLog, PermUseCamera:
+		PermChangeServerSettings, PermReadAuditLog, PermUseCamera, PermCreateTemporaryRooms:
 		return true
 	default:
 		return false
@@ -112,13 +125,13 @@ func (p Permission) Valid() bool {
 
 // OperatorOnly reports whether p can never be granted to members: rows 7 to
 // 11 of the catalog (manage_members, act_as_members, manage_channels,
-// change_server_settings, read_audit_log). Rows 1 to 6 and row 12
-// (use_camera) are member-grantable. An unknown permission is operator-only,
+// change_server_settings, read_audit_log). Rows 1 to 6, row 12 (use_camera)
+// and row 13 (create_temporary_rooms) are member-grantable. An unknown permission is operator-only,
 // so it can never reach a member: the fall-through fails closed and stays.
 func (p Permission) OperatorOnly() bool {
 	switch p {
 	case PermCreatePublicChannels, PermCreatePrivateChannels, PermMakeMemberLinks, PermSeeMemberDirectory,
-		PermUseVoice, PermShareScreen, PermUseCamera:
+		PermUseVoice, PermShareScreen, PermUseCamera, PermCreateTemporaryRooms:
 		return false
 	default:
 		return true
@@ -132,7 +145,8 @@ func (p Permission) OperatorOnly() bool {
 // change_server_settings, read_audit_log). Never act_as_members, which is
 // the one power the design rules out, and never a member permission: an
 // agent has no voice and no camera, does not browse the directory as a
-// member, and creates channels through manage_channels. An unknown
+// member, and creates channels through manage_channels. Nor
+// create_temporary_rooms, a member permission that needs voice. An unknown
 // permission is not grantable, so the fall-through fails closed and stays.
 func (p Permission) AgentGrantable() bool {
 	switch p {
@@ -171,9 +185,12 @@ func (p Permission) Fixed(r PermissionRole) (fixed, value bool) {
 // Default reports p's default for role r: the value a cell has while no row
 // is stored for it (design §4.1). Members hold rows 1 to 6 (channel
 // creation, member links, the directory, voice and screen share) and row 12
-// (use_camera); operators hold rows 1 to 9 and row 12;
-// change_server_settings and read_audit_log are off for both. Rows 1 to 11
-// reproduce what a server did before the permission existed (ADR-014
+// (use_camera); operators hold rows 1 to 9, row 12 and row 13
+// (create_temporary_rooms); change_server_settings and read_audit_log are
+// off for both. create_temporary_rooms is off for members: before it
+// existed no one could start a temporary room (ADR-014 decision 2), and only
+// choosing the Community or Workplace profile by name turns it on. Rows 1
+// to 11 reproduce what a server did before the permission existed (ADR-014
 // decision 2). use_camera is on by Nick's decision of 2026-11-05 (issue
 // #1361, amending ADR-015 decisions 2 and 5); a server that existed before
 // that keeps camera off, because migration 44 stored its cells as off. An
@@ -191,7 +208,7 @@ func (p Permission) Default(r PermissionRole) bool {
 	case PermCreatePublicChannels, PermCreatePrivateChannels, PermMakeMemberLinks,
 		PermSeeMemberDirectory, PermUseVoice, PermShareScreen, PermUseCamera:
 		return true
-	case PermManageMembers, PermActAsMembers, PermManageChannels:
+	case PermManageMembers, PermActAsMembers, PermManageChannels, PermCreateTemporaryRooms:
 		return r == PermissionRoleOperator
 	default:
 		return false
@@ -199,14 +216,15 @@ func (p Permission) Default(r PermissionRole) bool {
 }
 
 // Requires lists the permissions p depends on in the same column (design
-// §4.4.2): share_screen and use_camera need use_voice, and act_as_members
+// §4.4.2): share_screen, use_camera and create_temporary_rooms need
+// use_voice, and act_as_members
 // needs manage_members. A cell may be on only while every cell it requires
 // in its column is on; the store checks this on every write and ANDs it into
 // every answer. Nil for a permission with no dependency. The slice is the
 // caller's.
 func (p Permission) Requires() []Permission {
 	switch p {
-	case PermShareScreen, PermUseCamera:
+	case PermShareScreen, PermUseCamera, PermCreateTemporaryRooms:
 		return []Permission{PermUseVoice}
 	case PermActAsMembers:
 		return []Permission{PermManageMembers}

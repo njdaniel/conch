@@ -646,6 +646,14 @@ func checkManifestCeilingTx(ctx context.Context, tx execer, actor string, agentI
 			if was.AllowsChannel(g.ChannelID, p) {
 				continue
 			}
+			// The voice grants (issue #3240) are owner-only in B4, as
+			// voice.join is (not in sponsorDelegableCapabilities): a
+			// sponsor who is not an owner may not add them, directly or
+			// by a held scope request, which is applied through this
+			// function as the sponsor. Their delegation is #3247.
+			if !host && !owner && (p == schema.ChannelPermissionVoiceListen || p == schema.ChannelPermissionVoiceTalk) {
+				return &DelegationExceedsSponsorError{Grant: schema.SuspendedGrantV1{ChannelID: g.ChannelID, ChannelPermission: p}}
+			}
 			ok, _, err := channelGrantWithinCeilingTx(ctx, tx, sp, g.ChannelID, p)
 			if err != nil {
 				return err

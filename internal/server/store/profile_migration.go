@@ -71,13 +71,16 @@ func labelMemberProfile(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// profileByMemberCells is the profile of memberProfilesB6 whose every
-// member cell equals member's, or "custom". A cell the profile names that
-// member lacks never matches.
+// profileByMemberCells is the profile of memberProfilesB6, as B6 wrote it
+// (asB6), whose every member cell equals member's, or "custom". A cell the
+// profile names that member lacks never matches. The cells that joined after
+// B6 (cellsByNameOnly: create_temporary_rooms, issue #3230) are not
+// compared: this migration ran before they existed, and the B1 snapshot it
+// reads has no row for them.
 func profileByMemberCells(member map[string]bool) string {
 	for _, t := range memberProfilesB6 {
 		match := true
-		for _, c := range t.member {
+		for _, c := range t.asB6().member {
 			if v, ok := member[c.permission]; !ok || v != c.granted {
 				match = false
 				break

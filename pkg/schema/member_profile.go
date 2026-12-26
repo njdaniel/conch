@@ -82,6 +82,18 @@ func (p PermissionPreset) Profile() MemberProfile {
 	}
 }
 
+// ChosenByNameOnly reports whether p is a member cell a profile writes only
+// when an owner chooses the profile by name (Permissions V2 B3, issue #3230;
+// ADR-014 amendment B6-B; D-B3-7): a cell that joined the catalog after B6,
+// today create_temporary_rooms alone. A request naming a preset, which
+// chooses the nearest profile, and the setup choice (open, restricted) leave
+// such a cell as it stands, so a client previewing either leaves it too.
+// The answer's profiles (PermissionsResponseV1.Profiles) still list it where
+// the profile turns it on.
+func (p Permission) ChosenByNameOnly() bool {
+	return p == PermCreateTemporaryRooms
+}
+
 // AuditActionProfileChosen records a stored member profile: a PUT
 // /v1/permissions that chose one (directly, or by naming a preset), and a
 // setup choice, which stores its profile. Actor the writer; subject

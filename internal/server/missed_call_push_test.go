@@ -20,8 +20,11 @@ import (
 
 // TestMissedCallFeedAndWake drives issue #2240 through the real routes, the
 // sweep and a recording push provider: a ring that times out gives the callee
-// one entry in GET /v2/notifications/pending and one content-free wake, the
-// caller and an outsider neither, and a declined or cancelled ring nothing.
+// one entry in GET /v2/notifications/pending and one content-free wake beside
+// the ring's own (issue #2867), the caller and an outsider neither, and a
+// declined or cancelled ring no entry and no wake past the ring's: its
+// end-of-ringing wake falls inside the ring's coalescing window, since the
+// callee has not fetched (ring_push_test.go sends it after a fetch).
 func TestMissedCallFeedAndWake(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -85,6 +88,8 @@ func TestMissedCallFeedAndWake(t *testing.T) {
 
 			call := decodePrivateCallResponse(t, f.do(t, http.MethodPost, fmt.Sprintf("/v1/dms/%d/calls", conv.ID),
 				caller.tok, `{"action_id":"ring"}`), http.StatusCreated).Call
+			// The ring's wake goes out before the clock moves.
+			waitFor(t, "the ring's wake", f.srv.pushSender.Idle)
 			switch test.end {
 			case "timeout":
 				offset.Store(int64((schema.PrivateCallRingSeconds + 1) * time.Second))
@@ -94,6 +99,7 @@ func TestMissedCallFeedAndWake(t *testing.T) {
 				decodePrivateCallResponse(t, f.do(t, http.MethodPost, "/v1/calls/"+call.ID+"/cancel", caller.tok, privateCallTestCommand(call, "cancel")), http.StatusOK)
 			case "accept":
 				decodePrivateCallResponse(t, f.do(t, http.MethodPost, "/v1/calls/"+call.ID+"/accept", callee.tok, privateCallTestCommand(call, "accept")), http.StatusOK)
+				waitFor(t, "the end of ringing's wake", f.srv.pushSender.Idle)
 				offset.Store(int64((schema.PrivateCallRingSeconds + 1) * time.Second))
 			}
 			// The sweep makes the ring missed; a second one must change nothing.
@@ -110,9 +116,9 @@ func TestMissedCallFeedAndWake(t *testing.T) {
 			if decryptErr != nil {
 				t.Fatal(decryptErr)
 			}
-			wantCallee := 0
+			wantCallee := 1
 			if test.missed {
-				wantCallee = 1
+				wantCallee = 2
 			}
 			if got := len(wakes["callee"]); got != wantCallee {
 				t.Fatalf("callee wakes = %d, want %d", got, wantCallee)

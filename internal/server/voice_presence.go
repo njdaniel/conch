@@ -891,7 +891,7 @@ func (p *voicePoller) runSweep(ctx context.Context) bool {
 	if held {
 		return false
 	}
-	listed, err := p.s.lk.ListRooms(ctx)
+	listed, err := p.listRooms(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			p.fail(ctx, err)
@@ -957,7 +957,7 @@ func (p *voicePoller) runSweep(ctx context.Context) bool {
 	// room reads succeeded, so a failed read cannot cause a false orphan.
 	if callRoomsErr == nil {
 		p.sweepRetiredPrivateCallRooms(ctx, callRooms)
-		if retiredErr == nil {
+		if retiredErr == nil && p.maySweepOrphans() {
 			p.sweepOrphans(ctx, p.orphanRooms(listed, stored, retired, callRooms))
 		}
 	}
@@ -979,6 +979,33 @@ func (p *voicePoller) runSweep(ctx context.Context) bool {
 		} else if n > 0 {
 			slog.InfoContext(ctx, "voice: pruned retired rooms LiveKit no longer has", "rooms", n)
 		}
+	}
+	return true
+}
+
+// listRooms is the sweep's one room listing. In single mode (Config.Host
+// nil, or a host without a room feed) it is this Server's own ListRooms, as
+// it always was. Under a cell host it is the host's shared listing (issue
+// #3288), which holds only the rooms of this cell's exact name shape: one
+// ListRooms for the whole host, never one per cell. A listing the host took
+// a moment ago is still taken before this sweep reads the store, which is
+// all the orphan rule needs (runSweep).
+func (p *voicePoller) listRooms(ctx context.Context) ([]livekit.Room, error) {
+	if feed := p.s.cfg.Host.roomFeed(); feed != nil {
+		return feed.Rooms(ctx, p.s.cfg.Host.community)
+	}
+	return p.s.lk.ListRooms(ctx)
+}
+
+// maySweepOrphans reports whether this sweep may delete the rooms of this
+// instance's shape that its store does not hold. Always in single mode.
+// Under a cell host, only while every cell of the host is active (issue
+// #3288): a peer that is loading, quarantined or stopped may hold rows the
+// host cannot see, so no orphan is deleted until all are loaded. Retired
+// rooms, which this store names itself, are deleted either way.
+func (p *voicePoller) maySweepOrphans() bool {
+	if feed := p.s.cfg.Host.roomFeed(); feed != nil {
+		return feed.MaySweep()
 	}
 	return true
 }

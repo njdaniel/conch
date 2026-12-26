@@ -26,7 +26,9 @@ import { ModerationConfirm, useMayModerate, useMayModerateIn } from '../Moderati
 //
 // Before joining there is a private microphone test (issue #846): a level
 // meter, and the person's own voice played back if they ask, with nothing
-// sent. Joining voice ends it.
+// sent. It is in Voice options, which also opens while not in voice (issue
+// #3366), so the strip stays one row: where you are, Join voice, Watch only.
+// Joining voice, or closing Voice options, ends it.
 //
 // And a volume for each other person in voice (issue #661), on this page
 // only: a slider each, under Voice options, and on a person's chip in the
@@ -382,11 +384,32 @@ export function VoicePanel({
     };
   }, [voice]);
 
+  // Only on a live snapshot that says voice is up: not while loading, while
+  // the server cannot be reached, or after the socket was closed for good.
+  const viewedChannel = channels.find((channel) => channel.name === viewed);
+  const canJoin = voice.secure && presence !== null && presence.available && (viewedChannel === undefined || presence.channel_id === viewedChannel.id);
+  // While not in voice, Voice options holds the private microphone test,
+  // offered only when Join is (a live connection, voice up) and where the
+  // layout shows the test (P3-09; issue #3366).
+  const micTestOffered = !inVoice && canJoin && micTestShown;
   const { options, setOptions, covered, button: optionButton, panel, onClose, onShrink, sheet, onSheet } = useOptionsDisclosure({
-    hidden: strip || !inVoice,
+    hidden: strip || (!inVoice && !micTestOffered),
     capturing: voice.capturing,
     toAbout,
   });
+
+  // Voice options starts closed on every join and every leave: the idle panel
+  // (the microphone test) and the in-voice panel are different contents.
+  useEffect(() => {
+    setOptions(false);
+  }, [inVoice, setOptions]);
+
+  // And it closes when the microphone test stops being offered while it is
+  // open (voice went down, the connection dropped), so it does not reopen by
+  // itself when Join comes back.
+  useEffect(() => {
+    if (!inVoice && !micTestOffered) setOptions(false);
+  }, [inVoice, micTestOffered, setOptions]);
 
   // The talk key capture ends with the panel it was started in, by whatever
   // route the panel closes (outside press, its button, the phone's strip, or
@@ -569,10 +592,6 @@ export function VoicePanel({
   const cutOff = inVoice && presence !== null && !presence.available;
   const roster = cutOff ? [] : [...shownRoster].sort((a, b) => a.principal - b.principal);
   const speaking = state.speaking;
-  // Only on a live snapshot that says voice is up: not while loading, while
-  // the server cannot be reached, or after the socket was closed for good.
-  const viewedChannel = channels.find((channel) => channel.name === viewed);
-  const canJoin = voice.secure && presence !== null && presence.available && (viewedChannel === undefined || presence.channel_id === viewedChannel.id);
   const silenced = state.muted || state.deafened;
   const ownSilence = (inVoice || lingers) && !state.viewer ? voiceSilence(state) ?? null : undefined;
   // One tile per live stream, beside the camera tiles. An unwatched tile shows
@@ -864,14 +883,28 @@ export function VoicePanel({
                   <span className="btn-text">Join voice {dest}</span>
                 </button>
                 <div className="voice-watch">
-                  <button type="button" onClick={() => { voice.watchOnly(elsewhere); }} disabled={!canJoin || voice.privateAudioBusy} aria-describedby={canJoin ? 'voice-watch-hint' : undefined}>
+                  {/* What Watch only means is the button's tooltip and its
+                      accessible description, so the strip stays one row
+                      (issue #3366). A phone has no hover, and keeps the
+                      words under the button. When joins are unavailable, the
+                      notes below explain why. */}
+                  <button type="button" onClick={() => { voice.watchOnly(elsewhere); }} disabled={!canJoin || voice.privateAudioBusy} aria-describedby={canJoin ? 'voice-watch-hint' : undefined} title={canJoin && !narrow ? watchOnlyHint : undefined}>
                     <span className="btn-text">Watch only {dest}</span>
                   </button>
-                  {/* When joins are unavailable, the notes below explain why. */}
                   {canJoin ? (
-                    <p id="voice-watch-hint" className="hint">Watch only: hear the room and see shares with your microphone off.</p>
+                    <p id="voice-watch-hint" className={narrow ? 'hint' : 'vh'}>{watchOnlyHint}</p>
                   ) : null}
                 </div>
+                {/* The private microphone test and its device are in Voice
+                    options, offered only when Join is. */}
+                {micTestOffered ? (
+                  <div className="voice-end-controls">
+                    <button type="button" className="quiet voice-icon" aria-label="Voice options" {...optionButton}>
+                      <Glyph name="options" />
+                      <VoiceIconLabel label="Voice options" />
+                    </button>
+                  </div>
+                ) : null}
               </>
             )}
           </div>
@@ -951,14 +984,20 @@ export function VoicePanel({
             ) : snapshot.kind === 'gone' ? (
               <p className="hint">Voice status could not be read.</p>
             ) : null}
-            {/* Private, and only while not in voice: joining takes this
-                out of the tree, which releases the microphone first. Offered
-                only when Join is (a live connection, voice up), so a page
-                that lost the server offers nothing to press here (P3-09). */}
-            {canJoin && micTestShown ? <MicTest /> : null}
           </>
         )}
       </div>
+
+      {/* Private, and only while not in voice, in Voice options: joining or
+          closing the panel takes it out of the tree, which releases the
+          microphone first. Offered only when Join is (a live connection,
+          voice up), so a page that lost the server offers nothing to press
+          here (P3-09; issue #3366). */}
+      {micTestOffered ? (
+        <Options panel={panel} onClose={onClose} onShrink={onShrink} sheet={sheet} onSheet={onSheet} open={options && !strip}>
+          {options ? <MicTest /> : null}
+        </Options>
+      ) : null}
 
       {inVoice ? (
         <Options panel={panel} onClose={onClose} onShrink={onShrink} sheet={sheet} onSheet={onSheet} open={options && !strip}>
@@ -1069,6 +1108,8 @@ function talkKeyNote(key: string): string {
   return `Talk key: ${keyLabel(key)}. It works only while this tab has focus, and not while you are typing.`;
 }
 
+// What Watch only does, said by its button (issue #3366).
+const watchOnlyHint = 'Watch only: hear the room and see shares with your microphone off.';
 // What Hold to talk says where the session cannot send.
 const listenOnlyTalkNote = 'Hold to talk is off: this session is listen only.';
 const viewerTalkNote = 'Hold to talk is off: you are watching beside your voice on another device.';

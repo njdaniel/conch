@@ -20,7 +20,7 @@ import { useId, type KeyboardEvent } from 'react';
 import { usePublishedConnection, type ConnectionState } from '../../../state/connection';
 import { usePublishedWaiting } from '../../../state/unread';
 import { bridge } from '../access';
-import type { ProfileView, ProfilesView } from '../bridge';
+import type { ProfileSwitchRefusal, ProfileView, ProfilesView } from '../bridge';
 import { decisionsWaiting, inboxText, rail, railName, signInWords } from './text';
 import './inbox.css';
 
@@ -108,7 +108,7 @@ interface Props {
   readonly onClose: () => void;
   // Main refused the switch: the sign-in in force is an operator's for this
   // window only (issue #2724). The person is asked before it is tried again.
-  readonly onRefused: (target: string) => void;
+  readonly onRefused: (target: string, refusal: ProfileSwitchRefusal) => void;
 }
 
 export function Inbox({ view, onClose, onRefused }: Props) {
@@ -125,7 +125,7 @@ export function Inbox({ view, onClose, onRefused }: Props) {
     // Main replaces this page when the switch lands. A refusal switched nothing.
     void b.profileSwitch(profile.id).then(
       (answer) => {
-        if (answer === 'operator-window-only') onRefused(profile.id);
+        if (answer !== true && answer !== false) onRefused(profile.id, answer);
       },
       () => undefined,
     );

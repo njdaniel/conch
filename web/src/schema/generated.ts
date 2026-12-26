@@ -255,7 +255,8 @@ export type KnownPermission =
   | 'manage_channels'
   | 'change_server_settings'
   | 'read_audit_log'
-  | 'use_camera';
+  | 'use_camera'
+  | 'create_temporary_rooms';
 export type Permission = KnownPermission | (string & {});
 
 export const permission = tolerant<KnownPermission>({
@@ -271,6 +272,7 @@ export const permission = tolerant<KnownPermission>({
   change_server_settings: true,
   read_audit_log: true,
   use_camera: true,
+  create_temporary_rooms: true,
 });
 
 // schema.WhoAmICapabilitiesV1
@@ -6158,6 +6160,7 @@ export type KnownPermissionWhyAction =
   | 'change_server_settings'
   | 'read_audit_log'
   | 'use_camera'
+  | 'create_temporary_rooms'
   | 'read'
   | 'post'
   | 'join_voice'
@@ -6181,6 +6184,7 @@ export const permissionWhyAction = tolerant<KnownPermissionWhyAction>({
   change_server_settings: true,
   read_audit_log: true,
   use_camera: true,
+  create_temporary_rooms: true,
   read: true,
   post: true,
   join_voice: true,
@@ -6445,7 +6449,8 @@ export type Capability =
   | 'files.upload'
   | 'channels.create_owned'
   | 'channels.join_public'
-  | 'directory.read';
+  | 'directory.read'
+  | 'voice.join';
 
 export const capability = vocab<Capability>({
   'messages.read': true,
@@ -6460,6 +6465,7 @@ export const capability = vocab<Capability>({
   'channels.create_owned': true,
   'channels.join_public': true,
   'directory.read': true,
+  'voice.join': true,
 });
 
 // schema.ChannelPermission
@@ -6469,7 +6475,9 @@ export type ChannelPermission =
   | 'post_net'
   | 'whisper'
   | 'whisper_agent'
-  | 'attach';
+  | 'attach'
+  | 'voice_listen'
+  | 'voice_talk';
 
 export const channelPermission = vocab<ChannelPermission>({
   read: true,
@@ -6478,6 +6486,8 @@ export const channelPermission = vocab<ChannelPermission>({
   whisper: true,
   whisper_agent: true,
   attach: true,
+  voice_listen: true,
+  voice_talk: true,
 });
 
 // schema.ChannelGrant
@@ -6496,13 +6506,19 @@ export const channelGrant = object<ChannelGrant>({
 export type KnownSuspendedGrantReason =
   | 'sponsor_lacks_permission'
   | 'sponsor_not_member'
-  | 'sponsor_membership_by_operator_standing';
+  | 'sponsor_membership_by_operator_standing'
+  | 'sponsor_lacks_use_voice'
+  | 'sponsor_lacks_use_camera'
+  | 'sponsor_lacks_share_screen';
 export type SuspendedGrantReason = KnownSuspendedGrantReason | (string & {});
 
 export const suspendedGrantReason = tolerant<KnownSuspendedGrantReason>({
   sponsor_lacks_permission: true,
   sponsor_not_member: true,
   sponsor_membership_by_operator_standing: true,
+  sponsor_lacks_use_voice: true,
+  sponsor_lacks_use_camera: true,
+  sponsor_lacks_share_screen: true,
 });
 
 // schema.SuspendedGrantV1

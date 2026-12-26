@@ -768,6 +768,12 @@ func (w *world) controlB(round int) (controls, error) {
 			if err != nil {
 				return c, err
 			}
+			// A bare signalling connection is enough (issue #3343): the
+			// control is the voice frame naming the joiner, which conchd sends
+			// when its poller first sees the join and the socket keeps; no
+			// check needs the joiner still in the room later (the occupancy
+			// one compares two live reads of the same presence), so LiveKit's
+			// JOIN_TIMEOUT, 60 s on, only adds a frame of B's own.
 			if _, err := w.joinSignal(s.Rooms[0]); err != nil {
 				return c, fmt.Errorf("%s joins %s's room: %w", joiner.name, ch, err)
 			}

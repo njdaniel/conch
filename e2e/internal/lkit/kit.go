@@ -667,6 +667,28 @@ func (hl *Headless) Stop() {
 	hl.Relay.Close()
 }
 
+// leaveBound is how long Leave gives lk to say goodbye before it is killed.
+// Its disconnect is one signalling message, so the bound is only for a
+// loaded machine.
+const leaveBound = 10 * time.Second
+
+// Leave ends lk as a person leaving does: lk room join disconnects on
+// SIGINT, telling LiveKit it is leaving, so the participant goes at once.
+// Stop (SIGKILL) instead leaves LiveKit to notice the lost connection, which
+// took it about 20 s when measured against the pinned LiveKit. lk is killed
+// if it has not ended within leaveBound. It is safe to call twice, and after
+// Stop.
+func (hl *Headless) Leave() {
+	if hl.cmd.Process != nil && !hl.Exited() {
+		_ = syscall.Kill(-hl.cmd.Process.Pid, syscall.SIGINT)
+		select {
+		case <-hl.done:
+		case <-time.After(leaveBound):
+		}
+	}
+	hl.Stop()
+}
+
 // Done is closed when lk has ended.
 func (hl *Headless) Done() <-chan struct{} { return hl.done }
 
