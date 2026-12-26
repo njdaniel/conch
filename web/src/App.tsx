@@ -2,7 +2,6 @@ import { ModerationScope } from './Moderation';
 // The browser client's top level: sign-in, the operator warning, then the
 // lobby. The auth, connection and channels reducers hold the state; src/api.ts
 // does every call and is the only code that sees the credential.
-import { flushSync } from 'react-dom';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import * as api from './api';
 import { privateCallAPI, type PrivateCallMedia } from './calls/api';
@@ -58,6 +57,7 @@ import {
   attachmentDraftsReducer,
   attachmentPayload,
   attachmentsFor,
+  noDraftAttachments,
   initialAttachmentDrafts,
   normalizeAudience,
   type AttachmentDraftAction,
@@ -74,6 +74,7 @@ import { NotificationCenter } from './NotificationCenter';
 import { NotificationSettings } from './NotificationSettings';
 import { SearchPanel } from './SearchPanel';
 import { useReadState } from './useReadState';
+import { useFrames } from './useFrames';
 import { useChannelRefresh } from './useChannelRefresh';
 import { MembersPanel } from './agents/MembersPanel';
 import { CommunityMembers } from './Members';
@@ -678,19 +679,12 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     refreshOwnChannels();
     previewSignal();
   }, [refreshOwnChannels, previewSignal]);
-  const [readStateEvent, setReadStateEvent] = useState<ReadStateV1 | null>(null);
-  const [messageEvent, setMessageEvent] = useState<MessageV2 | null>(null);
-  const [editEvent, setEditEvent] = useState<MessageV2 | null>(null);
-  const onMessageFrame = useCallback((message: MessageV2) => {
-    flushSync(() => {
-      setMessageEvent(message);
-    });
-  }, []);
+  const { frames, push: pushFrame, clear: clearFrames } = useFrames();
+  const onMessageFrame = useCallback((message: MessageV2) => { pushFrame({ kind: 'message', message }); }, [pushFrame]);
+  const onReadStateFrame = useCallback((state: ReadStateV1) => { pushFrame({ kind: 'readState', state }); }, [pushFrame]);
   useEffect(() => {
-    setReadStateEvent(null);
-    setMessageEvent(null);
-    setEditEvent(null);
-  }, [signedIn, principal?.id]);
+    clearFrames();
+  }, [clearFrames, signedIn, principal?.id]);
   // File ids belong to one server and one sign-in: the stored names recorded
   // from their metadata (spoilerFiles) are dropped when the session ends or is
   // replaced (sign-out, another account, another origin, unmount on restart or
@@ -706,9 +700,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   useEffect(() => api.watchRemovals((message) => {
     const name = nameOf(message.channel_id);
     if (name !== null) dispatchChat({ type: 'removed', channel: name, message });
-    setEditEvent(message);
-    setMessageEvent((old) => old?.id === message.id ? null : old);
-  }), [nameOf]);
+    pushFrame({ kind: 'edited', message });
+  }), [nameOf, pushFrame]);
   const editFinal = useCallback((id: number) => {
     if (selected !== null) dispatchChat({ type: 'editFinal', channel: selected, id });
   }, [selected, dispatchChat]);
@@ -720,9 +713,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     if (name !== null) dispatchChat({ type: 'noticesLoaded', channel: name, channelId: notice.channel_id, notices: [notice] });
   }, [nameOf, dispatchChat]);
   const onMessageEdited = useCallback((message: MessageV2) => {
-    setEditEvent(message);
+    pushFrame({ kind: 'edited', message });
     edited(message);
-  }, [edited]);
+  }, [edited, pushFrame]);
   // The server's word that the permissions changed (ADR-014 design §8.6):
   // whoami is read again, and what the console shows from them via the tick.
   const [permissionsTick, setPermissionsTick] = useState(0);
@@ -760,10 +753,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     onChannel,
     onManages,
     onMissing,
-    onReadState: setReadStateEvent,
-    // Synchronous, so two frames handled in one tick each reach the
-    // notification hook: it is fed through this one slot, and its cursor
-    // moves past a frame the slot overwrote before a render (issue #1824).
+    onReadState: onReadStateFrame,
     onMessage: onMessageFrame,
     onMessageEdited,
     onChannelNotice,
@@ -874,7 +864,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     atBottom: bottom.channel === channelId ? bottom.atBottom : true,
     status: live.status,
     eventsLive: agents.state.link === 'live',
-    event: readStateEvent,
+    frames,
     me: principal?.id ?? 0,
     onUnauthorized,
     onMissing,
@@ -891,9 +881,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     channels: channels.channels,
     loaded: channels.loaded,
     eventsLive: agents.state.link === 'live',
-    event: messageEvent,
-    editEvent,
-    readStateEvent,
+    frames,
     onOpen,
     blocked: blocks.blocked,
     channelSettingsAllowed: principal !== null && principal.kind === 'human' && visit === null,
@@ -1769,7 +1757,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     if (selected !== null) dispatchTargets({ type: 'edited', channel: selected });
   };
   const composerAttachments: ComposerAttachmentContextValue = {
-    attachments: selected === null ? [] : attachmentsFor(attachmentDrafts, selected, composerAudience),
+    attachments: selected === null ? noDraftAttachments : attachmentsFor(attachmentDrafts, selected, composerAudience),
     editing: editedImages,
     add: (files: readonly NewDraftAttachment[]) => {
       if (selected === null || channelId === null) return;

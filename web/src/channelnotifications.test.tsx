@@ -9,6 +9,7 @@ import { ChannelList, type ChannelNotificationControls } from './ChannelList';
 import { muteEnd } from './ChannelNotificationMenu';
 import { NotificationSettings } from './NotificationSettings';
 import { useNotifications, type NotificationAlert } from './useNotifications';
+import { noFrames } from './useFrames';
 import type { ChannelNotificationsV1 } from './schema/generated';
 import type { ChannelV0 } from './schema/channel';
 import type { MessageV2 } from './schema/message';
@@ -31,8 +32,7 @@ const props = (): Props => ({
   channels,
   loaded: true,
   eventsLive: true,
-  event: null,
-  readStateEvent: null,
+  frames: noFrames,
   onOpen: vi.fn(),
 });
 
@@ -56,7 +56,7 @@ describe('the browser decides by the channel rule', () => {
     const view = renderHook((p: Props) => useNotifications(p), { initialProps: props() });
     await waitFor(() => { expect(list).toHaveBeenCalled(); });
     await act(async () => { await Promise.resolve(); });
-    const emit = (m: MessageV2) => { view.rerender({ ...props(), event: m }); };
+    const emit = (m: MessageV2) => { view.rerender({ ...props(), frames: [{ kind: 'message', message: m }] }); };
     return { ...view, emit };
   }
 
