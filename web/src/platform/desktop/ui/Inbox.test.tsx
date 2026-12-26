@@ -140,7 +140,7 @@ describe('Inbox', () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(onRefused).toHaveBeenCalledWith(ID_B);
+    expect(onRefused).toHaveBeenCalledWith(ID_B, 'operator-window-only');
   });
 
   it('is reachable by keyboard: rows are buttons in the tab order, Escape closes', () => {

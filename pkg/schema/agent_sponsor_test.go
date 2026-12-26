@@ -42,6 +42,11 @@ func TestAgentSponsorGoldenFixtures(t *testing.T) {
 		{"suspended-grant-v1-capability.json", func() any { return new(SuspendedGrantV1) }},
 		{"suspended-grant-v1-operator-standing.json", func() any { return new(SuspendedGrantV1) }},
 		{"suspended-grant-v1-permission.json", func() any { return new(SuspendedGrantV1) }},
+		// The voice reasons (issue #3240): use_voice on voice.join, and the
+		// camera and the screen share on a channel's voice_talk.
+		{"suspended-grant-v1-sponsor-lacks-use-voice.json", func() any { return new(SuspendedGrantV1) }},
+		{"suspended-grant-v1-sponsor-lacks-use-camera.json", func() any { return new(SuspendedGrantV1) }},
+		{"suspended-grant-v1-sponsor-lacks-share-screen.json", func() any { return new(SuspendedGrantV1) }},
 		{"get-agent-manifest-response-v1-suspended.json", func() any { return new(GetAgentManifestResponseV1) }},
 		{"get-agent-manifest-response-v1-suspended-permission.json", func() any { return new(GetAgentManifestResponseV1) }},
 		{"put-agent-manifest-response-v1-suspended.json", func() any { return new(PutAgentManifestResponseV1) }},
@@ -167,6 +172,8 @@ func TestAgentSponsorFixturesValidate(t *testing.T) {
 		for _, file := range []string{
 			"suspended-grant-v1.json", "suspended-grant-v1-capability.json",
 			"suspended-grant-v1-operator-standing.json", "suspended-grant-v1-permission.json",
+			"suspended-grant-v1-sponsor-lacks-use-voice.json", "suspended-grant-v1-sponsor-lacks-use-camera.json",
+			"suspended-grant-v1-sponsor-lacks-share-screen.json",
 		} {
 			var g SuspendedGrantV1
 			readFixture(t, file, &g)
@@ -480,7 +487,10 @@ func TestChannelMembersKeepUnknownVia(t *testing.T) {
 }
 
 func TestSuspendedGrantReason(t *testing.T) {
-	want := []string{"sponsor_lacks_permission", "sponsor_not_member", "sponsor_membership_by_operator_standing"}
+	want := []string{
+		"sponsor_lacks_permission", "sponsor_not_member", "sponsor_membership_by_operator_standing",
+		"sponsor_lacks_use_voice", "sponsor_lacks_use_camera", "sponsor_lacks_share_screen",
+	}
 	if got := Vocabularies["SuspendedGrantReason"]; !reflect.DeepEqual(got, want) {
 		t.Errorf("Vocabularies[SuspendedGrantReason] = %q, want %q", got, want)
 	}
@@ -489,7 +499,8 @@ func TestSuspendedGrantReason(t *testing.T) {
 			t.Errorf("SuspendedGrantReason(%q).Valid() = false, want true", r)
 		}
 	}
-	for _, r := range []SuspendedGrantReason{"", "sponsor_ceiling", "sponsor_lost", "sponsor_not_eligible", "Sponsor_Not_Member", "sponsor-not-member", "sponsor_membership_by_break_glass", "*"} {
+	for _, r := range []SuspendedGrantReason{"", "sponsor_ceiling", "sponsor_lost", "sponsor_not_eligible", "Sponsor_Not_Member", "sponsor-not-member", "sponsor_membership_by_break_glass", "*",
+		"sponsor_lacks_voice", "sponsor_lacks_use_voice ", "SPONSOR_LACKS_USE_CAMERA", "sponsor_lacks_share-screen", "sponsor_lacks_use_screen"} {
 		if r.Valid() {
 			t.Errorf("SuspendedGrantReason(%q).Valid() = true, want false", r)
 		}
@@ -537,6 +548,28 @@ func TestSuspendedGrantValidate(t *testing.T) {
 		{name: "a capability, operator standing", grant: SuspendedGrantV1{Capability: CapabilityAdminAct, Reason: SuspendedGrantSponsorMembershipByOperatorStanding}, wantErr: "is about a channel"},
 		{name: "a permission, sponsor not a member", grant: SuspendedGrantV1{Permission: PermReadAuditLog, Reason: SuspendedGrantSponsorNotMember}, wantErr: "is about a channel"},
 		{name: "a permission, operator standing", grant: SuspendedGrantV1{Permission: PermReadAuditLog, Reason: SuspendedGrantSponsorMembershipByOperatorStanding}, wantErr: "is about a channel"},
+
+		// The voice reasons (issue #3240) are given only on a voice grant:
+		// use_voice on any of the three, the camera and the screen share on
+		// voice_talk, the one that publishes.
+		{name: "voice.join, sponsor lacks use_voice", grant: SuspendedGrantV1{Capability: CapabilityVoiceJoin, Reason: SuspendedGrantSponsorLacksUseVoice}},
+		{name: "voice_listen, sponsor lacks use_voice", grant: SuspendedGrantV1{ChannelID: 7, ChannelPermission: ChannelPermissionVoiceListen, Reason: SuspendedGrantSponsorLacksUseVoice}},
+		{name: "voice_talk, sponsor lacks use_voice", grant: SuspendedGrantV1{ChannelID: 7, ChannelPermission: ChannelPermissionVoiceTalk, Reason: SuspendedGrantSponsorLacksUseVoice}},
+		{name: "voice_talk, sponsor lacks use_camera", grant: SuspendedGrantV1{ChannelID: 7, ChannelPermission: ChannelPermissionVoiceTalk, Reason: SuspendedGrantSponsorLacksUseCamera}},
+		{name: "voice_talk, sponsor lacks share_screen", grant: SuspendedGrantV1{ChannelID: 7, ChannelPermission: ChannelPermissionVoiceTalk, Reason: SuspendedGrantSponsorLacksShareScreen}},
+		{name: "voice_listen, sponsor not a member", grant: SuspendedGrantV1{ChannelID: 7, ChannelPermission: ChannelPermissionVoiceListen, Reason: SuspendedGrantSponsorNotMember}},
+		{name: "voice_talk, operator standing", grant: SuspendedGrantV1{ChannelID: 7, ChannelPermission: ChannelPermissionVoiceTalk, Reason: SuspendedGrantSponsorMembershipByOperatorStanding}},
+		{name: "voice.join, sponsor lacks permission", grant: SuspendedGrantV1{Capability: CapabilityVoiceJoin, Reason: SuspendedGrantSponsorLacksPermission}},
+
+		{name: "a non-voice capability, use_voice", grant: SuspendedGrantV1{Capability: CapabilityMessagesPost, Reason: SuspendedGrantSponsorLacksUseVoice}, wantErr: "names no voice grant"},
+		{name: "a non-voice channel grant, use_voice", grant: SuspendedGrantV1{ChannelID: 7, ChannelPermission: ChannelPermissionPost, Reason: SuspendedGrantSponsorLacksUseVoice}, wantErr: "names no voice grant"},
+		{name: "a permission, use_voice", grant: SuspendedGrantV1{Permission: PermReadAuditLog, Reason: SuspendedGrantSponsorLacksUseVoice}, wantErr: "names no voice grant"},
+		{name: "voice_listen, use_camera", grant: SuspendedGrantV1{ChannelID: 7, ChannelPermission: ChannelPermissionVoiceListen, Reason: SuspendedGrantSponsorLacksUseCamera}, wantErr: "names no voice_talk channel grant"},
+		{name: "voice_listen, share_screen", grant: SuspendedGrantV1{ChannelID: 7, ChannelPermission: ChannelPermissionVoiceListen, Reason: SuspendedGrantSponsorLacksShareScreen}, wantErr: "names no voice_talk channel grant"},
+		{name: "voice.join, use_camera", grant: SuspendedGrantV1{Capability: CapabilityVoiceJoin, Reason: SuspendedGrantSponsorLacksUseCamera}, wantErr: "names no voice_talk channel grant"},
+		{name: "voice.join, share_screen", grant: SuspendedGrantV1{Capability: CapabilityVoiceJoin, Reason: SuspendedGrantSponsorLacksShareScreen}, wantErr: "names no voice_talk channel grant"},
+		{name: "a post channel grant, use_camera", grant: SuspendedGrantV1{ChannelID: 7, ChannelPermission: ChannelPermissionPost, Reason: SuspendedGrantSponsorLacksUseCamera}, wantErr: "names no voice_talk channel grant"},
+		{name: "a permission, share_screen", grant: SuspendedGrantV1{Permission: PermShareScreen, Reason: SuspendedGrantSponsorLacksShareScreen}, wantErr: "names no voice_talk channel grant"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

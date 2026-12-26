@@ -2,11 +2,13 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -471,5 +473,92 @@ func TestSocketCapAuthOff(t *testing.T) {
 	}
 	if n := len(srv.sockets.open); n != 0 {
 		t.Fatalf("counted %d credentials with authentication off", n)
+	}
+}
+
+// The person stream limits how fast one credential connects (issue #2917):
+// a burst of personConnectLimit.burst, then one per refill, refused past it
+// with 429 rate_limited and Retry-After, before any upgrade. The bucket is the
+// credential's, not the principal's.
+func TestPersonStreamConnectRateLimit(t *testing.T) {
+	f := newPersonFixture(t)
+	base := wsTestServer(t, f.srv)
+	var clock atomic.Int64
+	clock.Store(time.Now().UnixNano())
+	f.srv.now = func() time.Time { return time.Unix(0, clock.Load()) }
+
+	// Another sign-in of Alice's, her own like the fixture's.
+	secondID, secondTok := f.newCred(t, f.alice.ID)
+	markSelfMade(t, f.srv, secondID)
+
+	burst := personConnectLimit.burst
+	refill := personConnectLimit.window / time.Duration(burst)
+	if burst >= maxSocketsPerCredential {
+		t.Fatalf("burst %d is not under the open-socket cap %d: this test would measure the cap", burst, maxSocketsPerCredential)
+	}
+	for _, tt := range []struct {
+		name           string
+		token          string
+		connects       int
+		advance        time.Duration
+		wantRetryAfter string
+	}{
+		{name: "initial burst", token: f.aliceTok, connects: burst},
+		{name: "burst exhausted", token: f.aliceTok, connects: 2, wantRetryAfter: "2"},
+		{name: "another credential of Alice's", token: secondTok, connects: 1},
+		{name: "another principal", token: f.bobTok, connects: 1},
+		{name: "one connect refilled", token: f.aliceTok, connects: 1, advance: refill},
+		{name: "refilled connect spent", token: f.aliceTok, connects: 1, wantRetryAfter: "2"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			clock.Add(int64(tt.advance))
+			for i := range tt.connects {
+				conn, resp, err := capDial(base, personPath, tt.token)
+				if tt.wantRetryAfter == "" {
+					if err != nil {
+						status := 0
+						if resp != nil {
+							status = resp.StatusCode
+							_ = resp.Body.Close()
+						}
+						t.Fatalf("connect %d = %v (status %d), want an upgrade", i+1, err, status)
+					}
+					// Closed at once: the limit is on connects, not on
+					// sockets held open.
+					_ = conn.CloseNow()
+					continue
+				}
+				if err == nil {
+					_ = conn.CloseNow()
+					t.Fatalf("connect %d upgraded, want 429", i+1)
+				}
+				if resp != nil {
+					if got := resp.Header.Get("Retry-After"); got != tt.wantRetryAfter {
+						t.Errorf("Retry-After = %q, want %q", got, tt.wantRetryAfter)
+					}
+				}
+				if err := checkCapRefusal(resp, err, http.StatusTooManyRequests, schema.ErrorCodeRateLimited); err != nil {
+					t.Fatalf("connect %d: %v", i+1, err)
+				}
+			}
+		})
+	}
+}
+
+// markSelfMade records a credential as its principal's own sign-in, as
+// newPersonFixture does for the fixture's.
+func markSelfMade(t *testing.T, srv *Server, credID int64) {
+	t.Helper()
+	path, ok := testDBPaths.Load(srv)
+	if !ok {
+		t.Fatal("no database path for the test server")
+	}
+	db, err := sql.Open("sqlite", "file:"+path.(string)+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Exec("UPDATE credentials SET self_made = 1 WHERE id = ?", credID); err != nil {
+		t.Fatal(err)
 	}
 }

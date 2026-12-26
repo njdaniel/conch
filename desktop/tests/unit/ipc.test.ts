@@ -357,9 +357,25 @@ describe('profileSwitch (issue #2724)', () => {
     expect(f.calls).toEqual([['profiles.switchTo', [ID, { endOperatorSignIn: true }]]]);
   });
 
+  // Leaving a live call (issue #2726) is the person's act too, alone or with
+  // the operator confirmation, and nothing else is accepted.
+  it('needs the person’s act to leave a call, and passes a fresh copy on', async () => {
+    const f = fixture();
+    f.input.recent = false;
+    expect(await f.ipc.invoke(f.event(), 'profileSwitch', [ID, { leaveCall: true }])).toEqual({ ok: false, kind: 'refused' });
+    expect(f.calls).toEqual([]);
+    f.input.recent = true;
+    expect((await f.ipc.invoke(f.event(), 'profileSwitch', [ID, { leaveCall: true, endOperatorSignIn: true }])).ok).toBe(true);
+    expect((await f.ipc.invoke(f.event(), 'profileSwitch', [ID, { leaveCall: true }])).ok).toBe(true);
+    expect(f.calls).toEqual([['profiles.switchTo', [ID, { endOperatorSignIn: true, leaveCall: true }]], ['profiles.switchTo', [ID, { leaveCall: true }]]]);
+  });
+
   it.each([
     [[]],
     [['short']],
+    [[ID, { leaveCall: false }]],
+    [[ID, { leaveCall: 'true' }]],
+    [[ID, { leaveCall: true, extra: 1 }]],
     [[ID, {}]],
     [[ID, { endOperatorSignIn: false }]],
     [[ID, { endOperatorSignIn: 'true' }]],

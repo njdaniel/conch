@@ -50,6 +50,8 @@ func TestAdminPermissionsProfile(t *testing.T) {
 			wantErr: "(permission: change_server_settings)"},
 		{name: "workplace confirmed", who: "owner", stdin: "y\n", args: []string{"permissions", "profile", "workplace"},
 			wantOutHas: []string{"  make_member_links: members on -> off\n", "  channels_per_member: 10 -> 25\n",
+				// Workplace by name turns create_temporary_rooms on (#3230).
+				"  create_temporary_rooms: members off -> on\n",
 				"It turns off for members: make_member_links.\n", "chose the workplace profile (revision 2)\n"},
 			wantOutNot: []string{"see_member_directory", "Members won't see"}},
 		{name: "show the label", who: "owner", args: []string{"permissions", "show"},
@@ -60,6 +62,14 @@ func TestAdminPermissionsProfile(t *testing.T) {
 			wantOutHas: []string{"use_camera: members off, operators on (revision 3)\n"}},
 		{name: "the label is custom", who: "owner", args: []string{"permissions", "show"},
 			wantOutHas: []string{"profile: custom (edited since a profile was stored)\n"}},
+		// The group preset chooses Community but leaves create_temporary_rooms
+		// as it stands (D-B3-7), on here since Workplace: the preview says
+		// nothing of it.
+		{name: "the group preset leaves temporary rooms", who: "owner", stdin: "n\n", args: []string{"permissions", "preset", "group"},
+			wantOutHas: []string{"the group preset chooses the community profile"},
+			wantOutNot: []string{"create_temporary_rooms"}, wantErr: "not applied"},
+		{name: "community by name previews temporary rooms staying on", who: "owner", stdin: "n\n", args: []string{"permissions", "profile", "community"},
+			wantOutNot: []string{"create_temporary_rooms"}, wantErr: "not chosen"},
 	}
 	for _, st := range steps {
 		t.Run(st.name, func(t *testing.T) {

@@ -22,7 +22,7 @@ import (
 // client-tolerant on the wire: a client shows a later action by its name.
 type PermissionWhyAction string
 
-// The actions of who-can-and-why. The first twelve are the catalog, each
+// The actions of who-can-and-why. The first thirteen are the catalog, each
 // spelled as its Permission (TestPermissionWhyActionsAreTheCatalog pins
 // that); the rest are the channel acts, which need a channel.
 const (
@@ -38,6 +38,8 @@ const (
 	PermissionWhyChangeServerSettings  PermissionWhyAction = "change_server_settings"
 	PermissionWhyReadAuditLog          PermissionWhyAction = "read_audit_log"
 	PermissionWhyUseCamera             PermissionWhyAction = "use_camera"
+	// PermissionWhyCreateTemporaryRooms is row 13 of the catalog (#3230).
+	PermissionWhyCreateTemporaryRooms PermissionWhyAction = "create_temporary_rooms"
 
 	// PermissionWhyRead: read the channel's messages.
 	PermissionWhyRead PermissionWhyAction = "read"
@@ -66,7 +68,7 @@ func PermissionWhyActions() []PermissionWhyAction {
 		PermissionWhyCreatePublicChannels, PermissionWhyCreatePrivateChannels, PermissionWhyMakeMemberLinks,
 		PermissionWhySeeMemberDirectory, PermissionWhyUseVoice, PermissionWhyShareScreen, PermissionWhyManageMembers,
 		PermissionWhyActAsMembers, PermissionWhyManageChannels, PermissionWhyChangeServerSettings,
-		PermissionWhyReadAuditLog, PermissionWhyUseCamera,
+		PermissionWhyReadAuditLog, PermissionWhyUseCamera, PermissionWhyCreateTemporaryRooms,
 		PermissionWhyRead, PermissionWhyPost, PermissionWhyJoinVoice, PermissionWhyTalk,
 		PermissionWhyShareScreenIn, PermissionWhyUseCameraIn, PermissionWhyManageChannel,
 		PermissionWhyDecideApprovals,
@@ -79,7 +81,7 @@ func (a PermissionWhyAction) Valid() bool {
 	case PermissionWhyCreatePublicChannels, PermissionWhyCreatePrivateChannels, PermissionWhyMakeMemberLinks,
 		PermissionWhySeeMemberDirectory, PermissionWhyUseVoice, PermissionWhyShareScreen, PermissionWhyManageMembers,
 		PermissionWhyActAsMembers, PermissionWhyManageChannels, PermissionWhyChangeServerSettings,
-		PermissionWhyReadAuditLog, PermissionWhyUseCamera,
+		PermissionWhyReadAuditLog, PermissionWhyUseCamera, PermissionWhyCreateTemporaryRooms,
 		PermissionWhyRead, PermissionWhyPost, PermissionWhyJoinVoice, PermissionWhyTalk,
 		PermissionWhyShareScreenIn, PermissionWhyUseCameraIn, PermissionWhyManageChannel,
 		PermissionWhyDecideApprovals:

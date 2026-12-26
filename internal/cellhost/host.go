@@ -12,6 +12,7 @@ import (
 
 	"github.com/njdaniel/conch/internal/fairshare"
 	"github.com/njdaniel/conch/internal/server"
+	"github.com/njdaniel/conch/internal/server/livekit"
 )
 
 // CellID is a community's opaque, stable id. It is never the slug, so a
@@ -28,6 +29,12 @@ type CellSpec struct {
 	// the host creates nothing, and a missing directory quarantines the
 	// cell.
 	Dir string
+	// LegacyRooms marks the default community's cell: besides the rooms of
+	// its own prefix it is fed the rooms of the exact legacy shape
+	// ("conch-" and the random part) it named as a single-mode conchd, so
+	// that its retired ones are still deleted (issue #3288). At most one
+	// cell of a host may set it.
+	LegacyRooms bool
 	// Config is the cell's server settings. The host sets Config.Host to the
 	// services it shares and Config.DataDir to Dir, whatever they held.
 	Config server.Config
@@ -134,6 +141,10 @@ type Host struct {
 	// admission is the per-cell admission of §10.3, built in New; nil when
 	// it is disabled or the host has one cell.
 	admission *admission
+	// rooms is the one LiveKit room poller of every cell and the gate of
+	// every orphan sweep (rooms.go, issue #3288); nil when no cell has
+	// voice.
+	rooms *roomPoller
 
 	// mu guards base, running and closing.
 	mu sync.Mutex
@@ -213,6 +224,21 @@ func New(specs []CellSpec, opts Options) (*Host, error) {
 		ids = append(ids, c.spec.ID)
 	}
 	h.admission = newAdmission(ids, opts.Admission, realClock{})
+	lk, err := sharedLiveKit(specs)
+	if err != nil {
+		return nil, err
+	}
+	if lk.Configured() {
+		client, err := livekit.New(lk)
+		if err != nil {
+			return nil, fmt.Errorf("cellhost: %w", err)
+		}
+		if h.rooms, err = newRoomPoller(h, client); err != nil {
+			return nil, err
+		}
+		// Before any ForCell, so every cell's Server lists through it.
+		h.services.SetRoomFeed(h.rooms)
+	}
 	h.services.Registerer().MustRegister(newCellCollector(h))
 	return h, nil
 }
@@ -282,6 +308,13 @@ func (h *Host) Run(ctx context.Context) error {
 		go func() {
 			defer h.wg.Done()
 			_ = h.load(ctx, c)
+		}()
+	}
+	if h.rooms != nil {
+		h.wg.Add(1)
+		go func() {
+			defer h.wg.Done()
+			h.rooms.loop(ctx)
 		}()
 	}
 
