@@ -6,7 +6,7 @@
 // LiveKit of voice-world.ts: without Docker it fails when CI is set and is
 // skipped otherwise.
 import type { Locator, Page } from '@playwright/test';
-import { drawDesktopStrip, expect, test } from './fixtures';
+import { inVoiceList, drawDesktopStrip, expect, test } from './fixtures';
 import { enter, joinVoice, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, type VoiceWorld } from './voice-world';
 
@@ -70,7 +70,7 @@ test.describe('Voice options', () => {
         const button = strip.getByRole('button', { name: 'Voice options' });
         const panel = page.locator('#voice-options');
 
-        await expect(strip.getByRole('list', { name: / in voice$/ })).toContainText(p.member.name, { timeout: 30_000 });
+        await expect(inVoiceList(page)).toContainText(p.member.name, { timeout: 30_000 });
         await settled(strip, 'the strip');
         const before = { conversation: await box(conversation, 'the conversation'), strip: await box(strip, 'the strip') };
         await button.click();
@@ -107,13 +107,14 @@ test.describe('Voice options', () => {
     let p: Someone | undefined;
     try {
       // Short enough that the page itself has somewhere to scroll (checked
-      // below): the chat stops shrinking a little under 500 px of window.
-      p = await enter(browser, vw, vw.alice, { context: { viewport: { width: 1440, height: 440 } } });
+      // below): with the slim composer (#3364) and no roster row in the strip
+      // (#3365), the page fits a 440 px window, so this one is 400.
+      p = await enter(browser, vw, vw.alice, { context: { viewport: { width: 1440, height: 400 } } });
       const page = p.page;
       await joinVoice(p, 'Join voice');
       const strip = voice(page);
       const panel = page.locator('#voice-options');
-      await expect(strip.getByRole('list', { name: / in voice$/ })).toContainText(p.member.name, { timeout: 30_000 });
+      await expect(inVoiceList(page)).toContainText(p.member.name, { timeout: 30_000 });
       // This short window scrolls as a document: bring the button into view
       // first, so the click itself does not scroll what is measured.
       await strip.getByRole('button', { name: 'Voice options' }).scrollIntoViewIfNeeded();

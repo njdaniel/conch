@@ -35,7 +35,7 @@
 #      desktop-deb-touched.outputs.build is "false".
 #
 #   job                  class  reason
-#   go, go-test-server, go-test, rust, voice-windows, web, desktop,
+#   go, go-test-server, go-test, gameipc-windows, rust, voice-windows, web, desktop,
 #   desktop-windows, desktop-smoke, web-e2e, desktop-voice-check,
 #   web-embedded, rust-advisories, web-advisories, nets-check,
 #   conch-bot-check, p2-hardening-check, p3-local-check, voice-check,
@@ -58,7 +58,7 @@ APPROVAL_PATH=${APPROVAL_PATH:-false}
 # shellcheck disable=SC2016 # jq variables
 bad=$("${JQ:-jq}" -r --arg event "$EVENT" --arg label "$APPROVAL_PATH" '
   def table: {
-    "go":"a","go-test-server":"a","go-test":"a","rust":"a","voice-windows":"a",
+    "go":"a","go-test-server":"a","go-test":"a","gameipc-windows":"a","rust":"a","voice-windows":"a",
     "web":"a","desktop":"a","desktop-windows":"a","desktop-smoke":"a",
     "web-e2e":"a","desktop-voice-check":"a","web-embedded":"a",
     "rust-advisories":"a","web-advisories":"a","nets-check":"a",

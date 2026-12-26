@@ -8,7 +8,7 @@
 // Against the pinned LiveKit of voice-world.ts: without Docker it fails when
 // CI is set and is skipped otherwise.
 import type { Locator, Page } from '@playwright/test';
-import { chooseMicrophone, drawDesktopStrip, expect, showView, test } from './fixtures';
+import { chooseMicrophone, drawDesktopStrip, expect, inVoiceList, showView, test } from './fixtures';
 import { enter, joinVoice, leaveVoice, type Someone } from './people';
 import { syntheticMicrophone } from './synthetic-mic';
 import { dockerAvailable, startVoiceWorld, type VoiceWorld } from './voice-world';
@@ -61,7 +61,9 @@ test.describe('the voice strip status', () => {
       const [alice, bob, carol] = joined;
       if (alice === undefined || bob === undefined || carol === undefined) throw new Error('all three members must join voice');
       const strip = voice(alice.page);
-      const chips = [bob, carol].map((observer) => voice(observer.page).getByRole('list', { name: '3 in voice' }).getByRole('listitem').filter({ has: observer.page.getByText('alice', { exact: true }) }));
+      // Beside the channel list, alice's row there is what they see (#3365):
+      // its class draws the ring or the badge, and its name says the word.
+      const chips = [bob, carol].map((observer) => inVoiceList(observer.page).getByRole('listitem').filter({ has: observer.page.getByText('alice', { exact: true }) }));
       await Promise.all(chips.map((chip) => expect(chip).toBeVisible()));
       await voice(bob.page).getByRole('button', { name: 'Camera', exact: true }).click();
       await voice(carol.page).getByRole('button', { name: 'Show video (1)', exact: true }).click();
@@ -69,20 +71,22 @@ test.describe('the voice strip status', () => {
         .locator('.call-tile').filter({ has: observer.page.locator('.call-person-name').filter({ hasText: /^alice$/ }) }));
       await Promise.all(tiles.map((tile) => expect(tile).toBeVisible()));
       await chooseMicrophone(strip, 'open', 'click');
-      await Promise.all(chips.map((chip) => expect(chip.locator('.state')).toBeVisible({ timeout: 15_000 })));
+      await Promise.all(chips.map((chip) => expect(chip).toHaveClass(/\b(sending|speaking)\b/, { timeout: 15_000 })));
 
-      const badges = [...chips, ...tiles];
-      const see = (label: string) => Promise.all(badges.map((place) => expect(place.getByRole('img', { name: label })).toBeVisible({ timeout: 1000 })));
+      const see = (label: string) => Promise.all([
+        ...chips.map((chip) => expect(chip).toHaveClass(new RegExp(`\\b${label.toLowerCase()}\\b`), { timeout: 1000 })),
+        ...tiles.map((place) => expect(place.getByRole('img', { name: label })).toBeVisible({ timeout: 1000 })),
+      ]);
       for (const [on, off, label] of [['Mute', 'Unmute', 'Muted'], ['Deafen', 'Undeafen', 'Deafened']] as const) {
         await strip.getByRole('button', { name: on, exact: true }).click();
         await see(label);
-        await Promise.all(chips.map(async (chip) => {
-          await expect(chip.locator('.state')).toHaveCount(0);
-          await expect(chip).not.toHaveClass(/\bspeaking\b/);
-        }));
+        await Promise.all(chips.map((chip) => expect(chip).not.toHaveClass(/\b(sending|speaking)\b/)));
         await Promise.all(tiles.map((tile) => expect(tile).not.toHaveClass(/\bspeaking\b/)));
         await strip.getByRole('button', { name: off, exact: true }).click();
-        await Promise.all(badges.map((place) => expect(place.getByRole('img', { name: label })).toHaveCount(0, { timeout: 1000 })));
+        await Promise.all([
+          ...chips.map((chip) => expect(chip).not.toHaveClass(new RegExp(`\\b${label.toLowerCase()}\\b`), { timeout: 1000 })),
+          ...tiles.map((place) => expect(place.getByRole('img', { name: label })).toHaveCount(0, { timeout: 1000 })),
+        ]);
       }
 
       await strip.getByRole('button', { name: 'Mute', exact: true }).click();
@@ -119,7 +123,13 @@ test.describe('the voice strip status', () => {
         const phrase = strip.locator('.voice-tx');
         await expect(phrase).toHaveText('Push to talk: not sending');
         await expect(strip.getByText('Microphone in use')).toHaveCount(0);
-        const chip = strip.getByRole('list', { name: '1 in voice' }).getByRole('listitem');
+        // At 700 px and wider the channel list's row is who is in voice
+        // (#3365): its name says the state, its class draws the badge.
+        const listed = width >= 700;
+        const item = listed ? inVoiceList(page).getByRole('listitem') : strip.getByRole('list', { name: '1 in voice' }).getByRole('listitem');
+        const chip = listed ? item.getByRole('button') : item;
+        const badge = (label: string) => listed ? expect(item).toHaveClass(new RegExp(`\\b${label.toLowerCase()}\\b`)) : expect(chip.getByRole('img', { name: label })).toBeVisible();
+        const noMark = () => listed ? expect(item).not.toHaveClass(/\b(sending|speaking)\b/) : expect(chip.locator('.state')).toHaveCount(0);
         await expect(chip).toBeVisible();
         const chipBox = await chip.boundingBox();
         if (chipBox === null) throw new Error('the roster chip has no box');
@@ -132,8 +142,8 @@ test.describe('the voice strip status', () => {
         else await mute.tap();
         await expect(phrase).toHaveText('Muted: not sending');
         await expect(chip).toHaveAccessibleName('alice, muted');
-        await expect(chip.getByRole('img', { name: 'Muted' })).toBeVisible();
-        await expect(chip.locator('.state')).toHaveCount(0);
+        await badge('Muted');
+        await noMark();
         expect(await chip.boundingBox()).toMatchObject({ width: chipBox.width, height: chipBox.height });
         const muted = await oneLine(phrase);
         expect(muted.height, `${name}: the muted phrase is ${String(muted.height)} px high, one line is ${String(muted.line)} px`).toBeLessThanOrEqual(muted.line + 1);
@@ -143,12 +153,12 @@ test.describe('the voice strip status', () => {
         if (desktop) await deafen.click();
         else await deafen.tap();
         await expect(chip).toHaveAccessibleName('alice, deafened');
-        await expect(chip.getByRole('img', { name: 'Deafened' })).toBeVisible();
-        await expect(chip.locator('.state')).toHaveCount(0);
+        await badge('Deafened');
+        await noMark();
         expect(await chip.boundingBox()).toMatchObject({ width: chipBox.width, height: chipBox.height });
         if (desktop) await deafen.click();
         else await deafen.tap();
-        await expect(chip.getByRole('img')).toHaveCount(0);
+        await expect(listed ? item.locator('.voice-silence') : chip.getByRole('img')).toHaveCount(0);
         // The open microphone says its own mode.
         await chooseMicrophone(strip, 'open', desktop ? 'click' : 'tap');
         await expect(phrase).toHaveText('Open mic: not sending');
