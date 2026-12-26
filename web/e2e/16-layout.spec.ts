@@ -1065,7 +1065,8 @@ test('P3368 at desktop widths the user panel is at the foot of the sidebar, not 
     await expectUncovered(page, settings, `${size}: Settings`);
     await sidebar.evaluate((el) => { el.scrollTop = el.scrollHeight; });
     const last = await panel.boundingBox();
-    expect(last?.y, `${size}: the panel stays put as the sidebar scrolls`).toBe(pb?.y);
+    // To a pixel: how far the sidebar scrolls is rounded to a whole one.
+    expect(Math.abs((last?.y ?? NaN) - (pb?.y ?? NaN)), `${size}: the panel stays put as the sidebar scrolls`).toBeLessThanOrEqual(1);
     await expectFits(page, `${size}: the lobby with the user panel`);
     await settings.click();
     await expect(page.getByRole('heading', { name: 'Settings' })).toBeFocused();
@@ -2722,6 +2723,77 @@ test('P2725 at the desktop-app size the server rail sits beside the client, clea
   expect(channelSockets.some((socket) => socket.isClosed()), 'the selected channel kept its message socket open').toBe(false);
 });
 
+// The composer is one slim bar at every width (issue #3364, UI review CMP-4):
+// [attach] [To: chip] [text] [Aa] [emoji] [send] in one row, with the
+// formatting toolbar behind Aa instead of a second row, at the wide size and
+// on a phone.
+test('P3364 the composer is one slim bar, with formatting behind Aa and the To chip inside it', async ({ meet, secrets, world }) => {
+  const channel = `bar-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const me = await member(world, channel, `${channel}-member`);
+  secrets.push(me.token);
+  for (const [width, options] of [[1440, { viewport: { width: 1440, height: 900 } }], [390, phoneSizes[2][1]]] as const) {
+  const { page } = await meet(options);
+  await servePresence(page, world, me.token, channel, []);
+  await signIn(page, world, me.token, me.name);
+  await openChannel(page, channel);
+
+  const composer = page.locator('.composer');
+  const box = page.locator('.composer-box');
+  const field = page.getByLabel(`Message #${channel}`);
+  await expect(field).toBeEnabled();
+  const toggle = box.getByRole('button', { name: 'Formatting', exact: true });
+  const toolbar = box.getByRole('toolbar', { name: 'Formatting' });
+  const chip = box.locator('.audience-chip');
+  const send = box.getByRole('button', { name: 'Send', exact: true });
+
+  {
+    const where = `${String(width)} px wide`;
+    // The bar is one row: at most 64 px with an empty draft.
+    await expect(async () => {
+      const c = await boxOf(composer, `${where}: the composer`);
+      expect(c.height, `${where}: the composer is ${String(c.height)} px tall`).toBeLessThanOrEqual(64);
+    }).toPass({ timeout: 5000 });
+    // No toolbar at rest; Aa opens it above the bar, and Esc closes it and
+    // gives the focus back to the text.
+    await expect(toolbar, `${where}: the toolbar is closed until Aa`).toBeHidden();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await toggle.click();
+    await expect(toolbar, `${where}: Aa opens the toolbar`).toBeVisible();
+    const t = await boxOf(toolbar, `${where}: the toolbar`);
+    const b = await boxOf(box, `${where}: the bar`);
+    expect(t.y + t.height, `${where}: the toolbar opens above the bar`).toBeLessThanOrEqual(b.y + 0.5);
+    await toolbar.getByRole('button', { name: 'Bold' }).focus();
+    await page.keyboard.press('Escape');
+    await expect(toolbar).toBeHidden();
+    await expect(field, `${where}: Esc gives the focus back to the text`).toBeFocused();
+    await toggle.click();
+    await expect(toolbar).toBeVisible();
+    await toggle.click();
+    await expect(toolbar, `${where}: a second click closes it`).toBeHidden();
+    // The To: chip and Send are in the text's row, inside the bar.
+    const f = await boxOf(field, `${where}: the text`);
+    for (const [name, control] of [['the To: chip', chip], ['Send', send]] as const) {
+      const c = await boxOf(control, `${where}: ${name}`);
+      expect(Math.abs((c.y + c.height / 2) - (f.y + f.height / 2)), `${where}: ${name} is in the text's row`).toBeLessThanOrEqual(8);
+      expect(c.x, `${where}: ${name} starts inside the bar`).toBeGreaterThanOrEqual(b.x - 0.5);
+      expect(c.x + c.width, `${where}: ${name} ends inside the bar`).toBeLessThanOrEqual(b.x + b.width + 0.5);
+      await expectUncovered(page, control, `${where}: ${name}`);
+    }
+    await expect(chip.getByRole('combobox', { name: 'To:' })).toBeVisible();
+    expect(f.width, `${where}: the text is ${String(f.width)} px wide`).toBeGreaterThanOrEqual(width < 700 ? 60 : 200);
+    await expectFits(page, where);
+    if (width < 700) {
+      for (const [name, control] of [['Attach', box.getByRole('button', { name: 'Attach', exact: true })], ['Aa', toggle], ['Add emoji', box.getByRole('button', { name: 'Add emoji' })], ['Send', send]] as const) {
+        const c = await boxOf(control, `${where}: ${name}`);
+        expect(c.width, `${where}: ${name} is ${String(c.width)} px wide`).toBeGreaterThanOrEqual(44 - 0.5);
+        expect(c.height, `${where}: ${name} is ${String(c.height)} px tall`).toBeGreaterThanOrEqual(44 - 0.5);
+      }
+    }
+  }
+  }
+});
+
 test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', async ({ meet, secrets, world }) => {
   const channel = `composer-${Date.now().toString(36)}`;
   await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
@@ -2742,8 +2814,8 @@ test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', 
   const dock = page.locator('.dock');
   await expect(log.getByRole('button', { name: 'Enlarge sample-5.png' })).toBeVisible();
 
-  // 500, not 560: the not-in-voice strip is one row now (issue #3366), so 560 px no longer overflows the page.
-  for (const height of [900, 500]) {
+  // 440: with the slim composer (#3364) and the one-row not-in-voice strip (#3366) the page stops shrinking at 473 px.
+  for (const height of [900, 440]) {
     await page.setViewportSize({ width: 1215, height });
     await log.evaluate((element) => {
       window.scrollTo(0, 0);
@@ -2755,7 +2827,7 @@ test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', 
     await log.evaluate((element) => { element.scrollTop = element.scrollHeight; });
     const maximum = await log.evaluate((element) => element.scrollHeight - element.clientHeight);
     expect(maximum).toBeGreaterThan(0);
-    if (height === 500) {
+    if (height === 440) {
       expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeGreaterThan(height);
     }
     const before = await boxOf(composer, 'the composer before scrolling');
@@ -2779,7 +2851,7 @@ test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', 
     expect(after.y).toBeCloseTo(before.y, 0);
     expect(after.y + after.height).toBeCloseTo((await boxOf(dock, 'the voice dock')).y, 0);
 
-    if (height === 500) {
+    if (height === 440) {
       const header = await boxOf(page.locator('.topbar'), 'the top bar');
       await page.mouse.move(header.x + 20, header.y + header.height / 2);
       await page.mouse.wheel(0, 2000);

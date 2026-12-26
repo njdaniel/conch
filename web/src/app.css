@@ -3023,28 +3023,54 @@ label {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 0.35rem;
-  padding: var(--s2) var(--s4) var(--s3);
+  padding: var(--s1) var(--s4) var(--s2);
 }
 
-.audience-row {
-  display: flex;
-  flex-wrap: wrap;
+/* The audience is a chip inside the bar (issue #3364, UI review CMP-4): the
+   composer is one slim row at every width, and it still says where the message
+   goes (K5). The "Message #channel" label is read out only; the textarea's
+   placeholder shows the same words. */
+.audience-chip {
+  display: inline-flex;
+  flex: none;
   align-items: center;
-  gap: var(--s1) var(--s2);
+  align-self: center;
+  gap: var(--s1);
+  min-width: 0;
+  max-width: 9rem;
+  padding: 0 var(--s1) 0 var(--s2);
   color: var(--muted);
   font-size: var(--small);
-  min-width: 0;
+  background: var(--hover);
+  border-radius: var(--radius);
 }
 
-.audience-row select {
+.audience-chip select {
+  flex: 0 1 auto;
   min-width: 0;
-  padding: 0.15rem 0.4rem;
+  max-width: 100%;
+  padding: 0.15rem 0.2rem;
   font-size: var(--small);
+  text-overflow: ellipsis;
+  background: transparent;
+  border: 0;
 }
 
-.composer.narrowed .composer-label {
+/* The channel composer only: its chip and placeholder name the audience. The
+   DM composer keeps its visible "Message to …" label. */
+.composer:not(.dm-composer) .composer-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.composer.narrowed textarea::placeholder {
   color: var(--warn);
   font-weight: 600;
+  opacity: 1;
 }
 
 .composer-box {
@@ -3148,6 +3174,57 @@ label {
 .composer-formatting code {
   font-size: var(--small);
 }
+/* The channel composer shows Aa at every width (issue #3364): the toolbar is
+   closed until the button opens it above the bar. The thread's reply box
+   (.reply-box) keeps the width-based rules above. */
+.composer-box .format-toggle {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+}
+
+/* Where the composer is narrow (a window with wide side columns, the desktop
+   app's rail, a phone), the chip is only the audience and the gaps close, so
+   the text keeps its room: "To:" is then read out only. */
+@container composer (max-width: 38rem) {
+  .composer-box {
+    gap: var(--s1);
+  }
+
+  .audience-chip {
+    max-width: 5rem;
+    padding-left: var(--s1);
+  }
+
+  .composer-box > button:not(.format-toggle) {
+    padding-inline: var(--s2);
+  }
+
+  .audience-chip label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+.composer-box .composer-formatting {
+  display: none;
+}
+
+.composer-box .composer-formatting.open {
+  display: flex;
+  position: absolute;
+  bottom: calc(100% + var(--s1));
+  left: 0;
+  padding: var(--s1);
+  background: var(--raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+}
+
 
 .spoiler > button {
   display: inline;
@@ -3236,7 +3313,7 @@ label {
 
 .composer-box {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   gap: var(--s2);
   padding: 0.3rem 0.3rem 0.3rem var(--s3);
   background: var(--raised);
@@ -3256,6 +3333,20 @@ label {
   resize: none;
   background: transparent;
   border: 0;
+}
+
+/* One line while empty, then it grows with the text up to max-height (an empty
+   one would size itself to its placeholder and wrap it in a narrow bar). */
+.composer:not(.dm-composer) textarea:not(:placeholder-shown) {
+  field-sizing: content;
+}
+
+/* An empty one keeps its placeholder on a single line, cut with an ellipsis
+   where the bar is narrow (the chip and the label still say where it goes). */
+.composer:not(.dm-composer) textarea:placeholder-shown {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .composer textarea:focus-visible {
@@ -6689,13 +6780,34 @@ button.link {
   }
 
   .composer {
-    padding: var(--s2) var(--s3);
+    padding: var(--s1) var(--s3);
   }
 
   /* Match the Aa toggle to the icon buttons in the phone composer's row. */
   .composer-box > button {
     min-width: 2.75rem;
     padding-inline: var(--s2);
+  }
+
+  /* Five controls and the text in one 390 px row (issue #3364): a tighter gap,
+     and the To: chip is just the audience, its "To:" read out only. */
+  .composer-box {
+    gap: var(--s1);
+    padding-left: var(--s2);
+  }
+
+  .audience-chip {
+    max-width: 4.5rem;
+    padding-left: var(--s1);
+  }
+
+  .audience-chip label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .stage {
@@ -7283,8 +7395,20 @@ button.link {
     min-width: 2.75rem;
   }
 
-  .audience-row select {
+  .audience-chip select {
     min-height: 2.75rem;
+  }
+}
+
+/* At 320 px even the phone row leaves the text almost nothing: the chip is "#"
+   and its arrow, and the bar's side padding closes (issue #3364). */
+@media (max-width: 359px) {
+  .composer {
+    padding-inline: var(--s2);
+  }
+
+  .audience-chip {
+    max-width: 2.75rem;
   }
 }
 

@@ -36,6 +36,8 @@ test('F1496 two accounts send and read formatted text and a keyboard-accessible 
   const secret = `secret-${Date.now().toString(36)}`;
   await box.fill(`${spoilerTag} ${secret}`);
   await select(box, spoilerTag.length + 1, spoilerTag.length + 1 + secret.length);
+  // The toolbar is behind Aa at every width (issue #3364).
+  await sender.getByRole('button', { name: 'Formatting', exact: true }).click();
   await sender.getByRole('button', { name: 'Spoiler', exact: true }).click();
   await expect(box).toHaveValue(`${spoilerTag} ||${secret}||`);
   await box.press('Enter');
@@ -68,6 +70,7 @@ test('F1496 the toolbar adds no height to the composer, and is one tab stop', as
   const { page } = await meet({ viewport: { width: 1440, height: 900 } });
   await signIn(page, world, world.tokens.browser, 'browser-test');
   const toolbar = page.getByRole('toolbar', { name: 'Formatting' });
+  await page.getByRole('button', { name: 'Formatting', exact: true }).click();
   await expect(toolbar).toBeVisible();
   const with_ = await boxHeight(page);
   const raw = page.locator('.composer-formatting');
