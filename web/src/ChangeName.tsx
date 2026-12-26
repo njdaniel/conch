@@ -36,13 +36,14 @@ export function ChangeName({
   function submit(event: SyntheticEvent) {
     event.preventDefault();
     if (busy) return;
-    if (value === name) {
+    const typed = value.trim();
+    if (typed === name) {
       setLine({ text: 'That is already your name', refused: true });
       return;
     }
     setBusy(true);
     setLine(null);
-    void api.renamePrincipal(id, value).then((result) => {
+    void api.renamePrincipal(id, typed).then((result) => {
       setBusy(false);
       if (result.ok) {
         setLine({ text: `Your name is now ${result.value.name}`, refused: false });

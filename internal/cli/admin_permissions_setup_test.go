@@ -136,9 +136,11 @@ func TestAdminPermissionsSetupShowsTheRealDiff(t *testing.T) {
 		choice      string
 		has, hasNot []string
 	}{
-		{"restricted", []string{"  see_member_directory: members on -> off"}, []string{"use_voice", "share_screen", "use_camera"}},
+		// Neither choice touches create_temporary_rooms (D-B3-7), although
+		// open chooses Community, which names it.
+		{"restricted", []string{"  see_member_directory: members on -> off"}, []string{"use_voice", "share_screen", "use_camera", "create_temporary_rooms"}},
 		{"open", []string{"  use_voice: members off -> on", "  share_screen: members off -> on", "  use_camera: members off -> on"},
-			[]string{"see_member_directory: members"}},
+			[]string{"see_member_directory: members", "create_temporary_rooms"}},
 	} {
 		t.Run(tt.choice, func(t *testing.T) {
 			stdout, _, err := e.admin(t, e.operatorToken, "n\n", "permissions", "setup", tt.choice)

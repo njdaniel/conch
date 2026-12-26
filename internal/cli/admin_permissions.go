@@ -26,6 +26,9 @@ import (
 var permissionDescriptions = map[schema.Permission]string{
 	schema.PermActAsMembers: "can sign in as, and post as, any member who isn't an owner. It does not reach their direct messages or calls directly; a password set or reset through a link someone else made is recorded in the audit log and the member is told",
 	schema.PermReadAuditLog: "sees every member and every private channel's name in the audit trail",
+	// Row 13 (Permissions V2 B3, issue #3230): its plain-language name, and
+	// the restricted-server disclosure of design 03 §6.2, word for word.
+	schema.PermCreateTemporaryRooms: "Start temporary voice rooms. Members who can start rooms can make them invite-only, with a chat only the people they add can read, while the room lasts.",
 }
 
 // warningTexts say what a warning of the document means. A warning this
@@ -335,9 +338,11 @@ func docProfile(doc schema.PermissionsResponseV1, p schema.MemberProfile) (schem
 
 // profileDiff is what choosing v would change on doc: one line per member
 // cell and limit whose value moves, and the member cells it turns off.
-func profileDiff(doc schema.PermissionsResponseV1, v schema.MemberProfileV1) (diff []string, off []schema.Permission) {
+// byName is false for a preset, which chooses v but leaves a cell chosen by
+// name only (create_temporary_rooms, D-B3-7) as it stands.
+func profileDiff(doc schema.PermissionsResponseV1, v schema.MemberProfileV1, byName bool) (diff []string, off []schema.Permission) {
 	for _, row := range doc.Rows {
-		if row.MemberFixed {
+		if row.MemberFixed || (!byName && row.Permission.ChosenByNameOnly()) {
 			continue
 		}
 		if want := slices.Contains(v.Member, row.Permission); want != row.Member {
@@ -371,7 +376,7 @@ func profileDiff(doc schema.PermissionsResponseV1, v schema.MemberProfileV1) (di
 // chooseProfile previews, confirms and sends a profile choice (req names v's
 // profile, or a preset that chooses it). note, when set, opens the preview.
 func (r *adminRun) chooseProfile(ctx context.Context, cmd string, doc schema.PermissionsResponseV1, v schema.MemberProfileV1, note string, req schema.PutPermissionsRequestV1) error {
-	diff, off := profileDiff(doc, v)
+	diff, off := profileDiff(doc, v, req.Preset == "")
 	if len(diff) == 0 && doc.Profile == v.Profile {
 		if r.opts.asJSON {
 			return r.printJSON(doc)
@@ -610,7 +615,9 @@ func setupDiff(doc schema.PermissionsResponseV1, choice schema.SetupChoice) ([]s
 	}
 	var diff []string
 	for _, row := range doc.Rows {
-		if row.MemberFixed {
+		// The setup choice leaves a cell chosen by name only as it stands
+		// (create_temporary_rooms, D-B3-7).
+		if row.MemberFixed || row.Permission.ChosenByNameOnly() {
 			continue
 		}
 		want := slices.Contains(member, row.Permission) && row.Operator
@@ -623,7 +630,7 @@ func setupDiff(doc schema.PermissionsResponseV1, choice schema.SetupChoice) ([]s
 	}
 	if hasProfile {
 		// The profile's limits (the server stores at most each ceiling).
-		limits, _ := profileDiff(schema.PermissionsResponseV1{Limits: doc.Limits}, profile)
+		limits, _ := profileDiff(schema.PermissionsResponseV1{Limits: doc.Limits}, profile, false)
 		diff = append(diff, limits...)
 	}
 	return diff, nil

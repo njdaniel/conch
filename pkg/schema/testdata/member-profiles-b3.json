@@ -1,0 +1,135 @@
+{
+  "issue": 3230,
+  "comment": "Hand-written: the member profiles as of Permissions V2 B3 (ADR-014 amendment B6-B and its paragraph \"create_temporary_rooms belongs to B3\"; D-B3-7), every member cell and limit each one names. member-profiles-b6.json is the same table without create_temporary_rooms, as B6 wrote it. Never generated, never edited to make a test pass.",
+  "profiles": [
+    {
+      "profile": "private",
+      "member": [
+        {
+          "permission": "create_public_channels",
+          "granted": false
+        },
+        {
+          "permission": "create_private_channels",
+          "granted": false
+        },
+        {
+          "permission": "make_member_links",
+          "granted": false
+        },
+        {
+          "permission": "see_member_directory",
+          "granted": false
+        },
+        {
+          "permission": "use_voice",
+          "granted": true
+        },
+        {
+          "permission": "share_screen",
+          "granted": true
+        },
+        {
+          "permission": "use_camera",
+          "granted": true
+        },
+        {
+          "permission": "create_temporary_rooms",
+          "granted": false
+        }
+      ],
+      "limits": [
+        {
+          "limit": "channels_per_member",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "profile": "community",
+      "member": [
+        {
+          "permission": "create_public_channels",
+          "granted": true
+        },
+        {
+          "permission": "create_private_channels",
+          "granted": false
+        },
+        {
+          "permission": "make_member_links",
+          "granted": true
+        },
+        {
+          "permission": "see_member_directory",
+          "granted": true
+        },
+        {
+          "permission": "use_voice",
+          "granted": true
+        },
+        {
+          "permission": "share_screen",
+          "granted": true
+        },
+        {
+          "permission": "use_camera",
+          "granted": true
+        },
+        {
+          "permission": "create_temporary_rooms",
+          "granted": true
+        }
+      ],
+      "limits": [
+        {
+          "limit": "channels_per_member",
+          "value": 10
+        }
+      ]
+    },
+    {
+      "profile": "workplace",
+      "member": [
+        {
+          "permission": "create_public_channels",
+          "granted": true
+        },
+        {
+          "permission": "create_private_channels",
+          "granted": true
+        },
+        {
+          "permission": "make_member_links",
+          "granted": false
+        },
+        {
+          "permission": "see_member_directory",
+          "granted": true
+        },
+        {
+          "permission": "use_voice",
+          "granted": true
+        },
+        {
+          "permission": "share_screen",
+          "granted": true
+        },
+        {
+          "permission": "use_camera",
+          "granted": true
+        },
+        {
+          "permission": "create_temporary_rooms",
+          "granted": true
+        }
+      ],
+      "limits": [
+        {
+          "limit": "channels_per_member",
+          "value": 25
+        }
+      ]
+    }
+  ]
+}

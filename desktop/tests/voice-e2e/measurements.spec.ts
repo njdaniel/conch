@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 import { maxReturnedToneFraction, microphoneHz, patternHz, returnedToneFraction, toneAmplitudes } from './echo.ts';
-import { analysePress, maxSampleGapMs, pressBudgetMs, pressProblem, type ToneSample } from './listener.ts';
+import { analysePress, maxPressTakes, maxSampleGapMs, pressBudgetMs, pressProblem, pressVerdict, takeMeasuredPress, type PressResult, type ToneSample } from './listener.ts';
 import { screenProgress, type ScreenSample } from './watcher.ts';
 
 const stripeA = 'ccccmmmm....'.repeat(120);
@@ -103,4 +103,47 @@ test('a press is not passed on samples that are missing or on a burst of tone', 
   // A short burst of tone, then quiet, while the key is still held.
   const short = samples.map((s) => (s.at >= down + 300 && s.at < up ? { ...s, amplitude: 0.001 } : s));
   expect(pressProblem(analysePress(short, down, up))).toMatch(/tone stopped for/);
+});
+
+test('a sampling gap invalidates a press and it is retaken; a measured fault fails at once', async () => {
+  const down = 10_000;
+  const up = 11_500;
+  const make = (samples: ToneSample[]) => analysePress(samples, down, up);
+  const good = make(tone(down, up, 150, 120));
+  // A stall across the release: no sample to judge by.
+  const gapped = make(tone(down, up, 150, 120).filter((s) => s.at < up + 100 || s.at > up + 200));
+  // A tone that stopped for 250 ms while held, with samples every 10 ms: the listener heard silence.
+  const silent = make(tone(down, up, 150, 120).map((s) => (s.at >= down + 500 && s.at < down + 750 ? { ...s, amplitude: 0.001 } : s)));
+  const slow = make(tone(down, up, 400, 120));
+  expect(pressVerdict(good).kind).toBe('ok');
+  expect(pressVerdict(gapped).kind).toBe('invalid');
+  expect(pressVerdict(silent)).toMatchObject({ kind: 'failed', problem: expect.stringMatching(/tone stopped for/) });
+  expect(pressVerdict(slow).kind).toBe('failed');
+
+  const run = async (results: PressResult[]) => {
+    const logs: string[] = [];
+    let taken = 0;
+    const out = await takeMeasuredPress(() => Promise.resolve(results[taken++] ?? good), (m) => logs.push(m));
+    return { out, logs, taken };
+  };
+  // Invalid, then good: one retake, logged, and the press passes.
+  const retaken = await run([gapped, good]);
+  expect(retaken.taken).toBe(2);
+  expect(retaken.logs).toHaveLength(1);
+  expect(retaken.logs[0]).toMatch(/take 1 of 3 could not be measured, retaking: .*no sample for/);
+  expect(retaken.out.verdict.kind).toBe('ok');
+  // Always invalid: stops at the fixed number and still reports invalid.
+  const stuck = await run([gapped, gapped, gapped, good]);
+  expect(stuck.taken).toBe(maxPressTakes);
+  expect(stuck.logs).toHaveLength(maxPressTakes - 1);
+  expect(stuck.out.verdict.kind).toBe('invalid');
+  // A slow press, or sampled silence, fails at once with no retake.
+  for (const bad of [slow, silent]) {
+    const once = await run([bad, good]);
+    expect(once.taken).toBe(1);
+    expect(once.logs).toHaveLength(0);
+    expect(once.out.verdict.kind).toBe('failed');
+  }
+  // A gap does not hide what the gap check says first.
+  expect(pressProblem(gapped)).toMatch(/no sample for/);
 });
