@@ -1,14 +1,11 @@
-//! What a probe says in a room, and how it recognises what it hears: the one place where
-//! another signal is plugged in.
+//! What a probe says in a room, and how it recognises what it hears: the interface, and the
+//! plain tones. The coded signal is in `coded.rs`.
 //!
 //! Input: 10 ms frames of 48 kHz mono 16-bit audio. Output: a [`Signal`] fills the frames
 //! that are published in one room; an [`Analyser`] is given every frame of one received track
 //! and says what it found. Both own only their own state: no LiveKit, no clock, no I/O.
 //!
-//! To use another signal, implement the two traits and return them from [`signal`] and
-//! [`analyser`], which are all `room_probe` calls.
-//!
-//! This one is plain tones. A published track carries one or more steady tones; the analyser
+//! The plain tones: A published track carries one or more steady tones; the analyser
 //! looks for each frequency it was told to in windows of 50 ms (a Goertzel filter behind a
 //! Hann window). Frequencies must be 100 Hz or more apart. It says which tones arrive and
 //! when each starts and stops, to within a window. It cannot say how old the audio is, nor
@@ -42,13 +39,24 @@ pub trait Signal: Send {
     fn fill(&mut self, frame: &mut [i16]);
 }
 
+/// One moment: `t_ms` as in every event, and the wall clock in microseconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moment {
+    pub t_ms: f64,
+    pub unix_us: u64,
+}
+
 /// Something an analyser wants written down at once: an event's name and its fields.
 pub type Finding = (&'static str, Value);
 
 /// What listens to one received track.
 pub trait Analyser: Send {
-    /// Takes the next frame, and returns what is worth an event of its own.
-    fn push(&mut self, frame: &[i16]) -> Vec<Finding>;
+    /// Takes the next frame and when it came, and returns what is worth an event of its own.
+    fn push(&mut self, at: Moment, frame: &[i16]) -> Vec<Finding>;
+    /// Ends the track, and returns what was not said yet.
+    fn finish(&mut self) -> Vec<Finding> {
+        Vec::new()
+    }
     /// Everything counted since the track began. A reader subtracts two of these.
     fn totals(&self) -> Value;
 }
@@ -185,7 +193,7 @@ fn tone_peak(shaped: &[f64], coefficient: f64) -> f64 {
 }
 
 impl Analyser for ToneEar {
-    fn push(&mut self, frame: &[i16]) -> Vec<Finding> {
+    fn push(&mut self, _: Moment, frame: &[i16]) -> Vec<Finding> {
         let mut findings = Vec::new();
         for sample in frame {
             self.window.push(*sample);
@@ -230,7 +238,11 @@ mod tests {
         for _ in 0..frames {
             let mut frame = [0i16; FRAME_LEN];
             source.fill(&mut frame);
-            for (ev, fields) in ear.push(&frame) {
+            let at = Moment {
+                t_ms: 0.0,
+                unix_us: 0,
+            };
+            for (ev, fields) in ear.push(at, &frame) {
                 found.push((ev, fields["hz"].clone()));
             }
         }
