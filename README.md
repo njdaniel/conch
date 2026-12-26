@@ -29,9 +29,9 @@ The Get Conch page at **[conchvoice.com](https://conchvoice.com)** has the Linux
 
 ## What you can use
 
-### Available in v0.1.0-alpha.33.2
+### Available in v0.1.0-alpha.33.3
 
-See the [alpha.33.2 release notes](CHANGELOG.md#010-alpha332---2026-12-25), a fix on top of [alpha.33](CHANGELOG.md#010-alpha33---2026-12-19).
+See the [alpha.33.3 release notes](CHANGELOG.md#010-alpha333---2026-12-25), a fix on top of [alpha.33](CHANGELOG.md#010-alpha33---2026-12-19).
 
 - **Chat.** Use channels with threads, attachments, reactions and search, or send text and files in direct messages on the same server. In a channel, you can also address a named group or selected members. [Direct messages](docs/manual.md#local-direct-messages) · [Nets and whispers](docs/manual.md#7-nets-and-whispers-the-squad-layout)
 - **Calls and screen sharing.** With LiveKit, join channel voice or make one-to-one voice calls in the browser and desktop app. Share your screen or use a camera where your client and server allow it.
