@@ -184,6 +184,8 @@ pub struct World(Arc<WorldState>);
 struct WorldState {
     absent: Mutex<Vec<String>>,
     broken: Mutex<Vec<String>>,
+    /// How many more microphone streams are opened stalled (issue #3355).
+    stalled: AtomicU32,
     quiet: AtomicBool,
     frames: AtomicU64,
     mic_names: Mutex<Vec<Option<String>>>,
@@ -213,6 +215,23 @@ impl World {
             }
             _ => Ok(()),
         }
+    }
+
+    /// The next `opens` microphone streams, whatever their name, open and then never
+    /// deliver: a stream the audio system left short of streaming, which nothing but a new
+    /// stream brings back (issue #3355). `u32::MAX` is every stream from now on.
+    pub fn stall_next_opens(&self, opens: u32) {
+        self.0.stalled.store(opens, Ordering::SeqCst);
+    }
+
+    /// Whether the stream being opened is to be a stalled one, counting it if so.
+    fn take_stalled(&self) -> bool {
+        self.0
+            .stalled
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                (left > 0).then(|| if left == u32::MAX { left } else { left - 1 })
+            })
+            .is_ok()
     }
 
     /// The device of this name is there.
@@ -261,11 +280,13 @@ impl World {
 struct WorldMic {
     name: Option<String>,
     world: World,
+    /// Open and never delivering, whatever the world says ([`World::stall_next_opens`]).
+    stalled: bool,
 }
 
 impl MicSource for WorldMic {
     fn read(&mut self, frame: &mut Frame) -> MicRead {
-        if !self.world.is_there(self.name.as_deref()) {
+        if self.stalled || !self.world.is_there(self.name.as_deref()) {
             return MicRead::NoMicrophone;
         }
         let quiet = self.world.0.quiet.load(Ordering::SeqCst);
@@ -513,6 +534,7 @@ impl ManagedRig {
                         let mic = WorldMic {
                             name,
                             world: world.clone(),
+                            stalled: world.take_stalled(),
                         };
                         Ok(Some(Box::new(Closing(mic, Arc::clone(&closed))) as BoxedMic))
                     }),

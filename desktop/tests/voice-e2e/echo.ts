@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { expect, type Page } from '@playwright/test';
 
 import { needed } from './harness.ts';
+import { microphoneAnchor, microphoneChunkSamples, microphoneChunksDue } from './mic-pacing.ts';
 
 export const microphoneHz = 440;
 export const patternHz = 997;
@@ -81,23 +82,41 @@ export const maxReturnedToneFraction = 0.25;
 
 export function startMicrophoneInput(): { readonly playTone: () => Promise<void>; readonly stop: () => void } {
   const fifo = openSync(needed('CONCH_CI_MIC_FIFO'), constants.O_RDWR | constants.O_NONBLOCK);
-  // Write 10 ms at a time, preserving phase across writes.
+  // PipeWire's pipe source reads the FIFO in real time. If the FIFO runs dry
+  // it underruns and zero-fills about 170 ms when it resyncs (#3354), so the
+  // feed must stay ahead of the reader even when the timer fires late. A
+  // setInterval that writes one chunk per tick falls behind at every late
+  // tick. Instead, write by elapsed wall time, keeping the pipe a fixed 50 ms
+  // ahead. What bounds the lead is the re-anchor: after a stall, chunks whose
+  // time has passed are skipped (microphoneAnchor), so the queue is never more
+  // than the lead plus one tick, and stalls do not add up toward the FIFO's
+  // size. EAGAIN on a full FIFO is only a backstop. Phase is preserved.
+  const startedAt = process.hrtime.bigint();
+  let chunks = 0;
   let sample = 0;
   let playing = false;
-  const pcm = Buffer.alloc(480 * 2);
-  const timer = setInterval(() => {
-    if (playing) {
-      for (let i = 0; i < 480; i++) {
-        pcm.writeInt16LE(Math.round(22_000 * Math.sin(2 * Math.PI * microphoneHz * (sample + i) / 48_000)), i * 2);
+  const pcm = Buffer.alloc(microphoneChunkSamples * 2);
+  const feed = () => {
+    const elapsedMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
+    ({ chunks, sample } = microphoneAnchor(elapsedMs, chunks, sample));
+    for (let due = microphoneChunksDue(elapsedMs, chunks); due > 0; due--) {
+      if (playing) {
+        for (let i = 0; i < microphoneChunkSamples; i++) {
+          pcm.writeInt16LE(Math.round(22_000 * Math.sin(2 * Math.PI * microphoneHz * (sample + i) / 48_000)), i * 2);
+        }
       }
+      try {
+        writeSync(fifo, pcm);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EAGAIN') throw error;
+        return; // The pipe is full: it is ahead enough. Retry on the next tick.
+      }
+      chunks++;
+      sample = (sample + microphoneChunkSamples) % 48_000;
     }
-    try {
-      writeSync(fifo, pcm);
-      sample = (sample + 480) % 48_000;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EAGAIN') throw error;
-    }
-  }, 10);
+  };
+  feed();
+  const timer = setInterval(feed, 5);
   return {
     playTone: async () => {
       // After entering open mic the native gate needs to hear quiet for its
