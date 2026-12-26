@@ -234,7 +234,16 @@ var Vocabularies = map[string][]string{
 	"SetupChoice": values(SetupChoicePending, SetupChoiceOpen, SetupChoiceRestricted, SetupChoiceExisting),
 	// The limits block (Permissions V2 B6, issue #3156), in the block's
 	// order, the order of PermissionLimits.
-	"PermissionLimit": values(LimitMemberLinkAllowance, LimitMemberLinksPerHour, LimitChannelsPerDay, LimitChannelsPerMember),
+	"PermissionLimit": values(
+		LimitMemberLinkAllowance, LimitMemberLinksPerHour, LimitChannelsPerDay, LimitChannelsPerMember,
+		LimitTemporaryRoomsOwnedPerPerson, LimitTemporaryRoomCreationsPerHour, LimitTemporaryRoomsAtOnce, LimitTemporaryRoomMaxCapacity,
+	),
+	// Temporary voice rooms (Permissions V2 B3, issue #3231): who may open
+	// a room, why its owner changed and why it closed. Closed and
+	// client-tolerant: a client shows one it does not know by its name.
+	"TemporaryRoomAccess":            values(TemporaryRoomMemberVisible, TemporaryRoomInviteOnly),
+	"TemporaryRoomOwnerChangeReason": values(TemporaryRoomOwnerLeft, TemporaryRoomOwnerIneligible, TemporaryRoomOwnerBanned, TemporaryRoomOwnerReassigned, TemporaryRoomOwnerNoneEligible, TemporaryRoomOwnerFilled),
+	"TemporaryRoomCloseReason":       values(TemporaryRoomCloseEmpty, TemporaryRoomCloseEnded, TemporaryRoomCloseFeatureOff, TemporaryRoomCloseReconciled),
 	// Member profiles (Permissions V2 B6, issue #3159): the three a writer
 	// may choose, in MemberProfiles order, then custom, which only the
 	// server stores.

@@ -1,0 +1,9 @@
+{
+  "schema": "conch.audit_event.v1",
+  "id": 75,
+  "actor": "principal:2",
+  "action": "temporary_room_settings_changed",
+  "subject": "server",
+  "detail": "enabled=true grace_seconds=120",
+  "created_at": "2026-12-25T10:00:00.000Z"
+}
