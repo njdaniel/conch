@@ -1,6 +1,6 @@
 module github.com/njdaniel/conch
 
-go 1.25.0
+go 1.26.12
 
 // web/ is the browser client, desktop/ the Electron shell, and spikes/mobile/
 // the mobile spikes (all Node). The go command must not treat Go files that
