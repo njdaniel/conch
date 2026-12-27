@@ -8,6 +8,9 @@
 //! time, and says whether it is playing ([`Speakers`]). Owns: the one connection to PipeWire
 //! ([`AudioSystem`]), the capture stream from the moment the microphone is opened until it is
 //! dropped, and the playback stream from the moment the speakers are opened until they are.
+//! A connection that is lost (PipeWire restarted, or `dmn-audio` gave it up after an error) is
+//! made again when the microphone is next opened, which the session does for one that has
+//! nothing to give, and by the speakers themselves (issue #3419).
 //! A switch of device inside a session opens a new stream for the new name and drops the
 //! old one, so a name that is absent, or names a device of the other kind, is treated the
 //! same for the first stream and for every later one: never replaced by another device.
@@ -35,7 +38,7 @@
 //! [`PlayedReference`] (what the speakers played, for the echo canceller).
 
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use conch_voice_audio::{
@@ -78,11 +81,58 @@ fn audio_error(doing: &'static str, detail: impl std::fmt::Display) -> Error {
     }
 }
 
+/// A connection shared by everything opened through it, and replaced once it is lost (issue
+/// #3419). `dmn-audio` ends a lost connection's thread for good and still takes commands for
+/// it: a stream opened on it stays `idle` for ever, however often it is opened again.
+struct Shared<C>(Mutex<Arc<C>>);
+
+impl<C> Shared<C> {
+    /// The connection as it is, lost or not.
+    fn held(&self) -> Arc<C> {
+        Arc::clone(&self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The connection to open a stream on: the one held, or a new one in its place if that
+    /// one is lost. One that cannot be made leaves the lost one, for the next caller to try.
+    fn live(
+        &self,
+        lost: impl FnOnce(&C) -> bool,
+        connect: impl FnOnce() -> Result<C, Error>,
+    ) -> Result<Arc<C>, Error> {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if lost(&held) {
+            *held = Arc::new(connect()?);
+        }
+        Ok(Arc::clone(&held))
+    }
+}
+
+fn connect() -> Result<PipeWireContext, Error> {
+    PipeWireContext::connect().map_err(|error| audio_error("connect to PipeWire", error))
+}
+
+fn is_lost(context: &PipeWireContext) -> bool {
+    context.nodes().disconnected.is_some()
+}
+
+/// What a log line says of a stream whose connection to PipeWire is lost, from `dmn-audio`'s
+/// reason: the server went away, or closed this client; or it reported an error, which
+/// `dmn-audio` takes for the same although the server is still there. Of the reason itself
+/// nothing is repeated.
+fn loss_words(why: &str) -> &'static str {
+    if why.starts_with("connection error") {
+        "cut off from pipewire"
+    } else {
+        "cut off by an error"
+    }
+}
+
 /// The connection to PipeWire, shared by the microphone and the speakers. Cloning shares it;
-/// the connection closes when the last clone and everything opened through it are gone.
+/// the connection closes when the last clone and everything opened through it are gone. One
+/// that is lost is made again when the microphone or the speakers are next opened.
 #[derive(Clone)]
 pub struct AudioSystem {
-    context: Arc<PipeWireContext>,
+    connection: Arc<Shared<PipeWireContext>>,
 }
 
 impl AudioSystem {
@@ -92,10 +142,8 @@ impl AudioSystem {
     ///
     /// [`Error::AudioSystem`] if there is none to reach.
     pub fn connect() -> Result<Self, Error> {
-        let context = PipeWireContext::connect()
-            .map_err(|error| audio_error("connect to PipeWire", error))?;
         Ok(Self {
-            context: Arc::new(context),
+            connection: Arc::new(Shared(Mutex::new(Arc::new(connect()?)))),
         })
     }
 
@@ -103,14 +151,14 @@ impl AudioSystem {
     /// table says whether it finished (`synced`).
     #[must_use]
     pub fn nodes(&self, wait: Duration) -> NodeTable {
-        self.context.wait_for_sync(wait)
+        self.connection.held().wait_for_sync(wait)
     }
 
     /// Where a screen share's sound is captured from: this same connection, one capture per
     /// eligible application stream (`share_capture_linux.rs`). Nothing is opened here.
     #[must_use]
     pub fn share_source(&self) -> crate::share_capture::ShareSource {
-        crate::share_capture::linux::pipewire_source(Some(Arc::clone(&self.context)))
+        crate::share_capture::linux::pipewire_source(Some(self.connection.held()))
     }
 
     /// [`AudioSystem::nodes`] as the backend-neutral table that `devices` formats. Always
@@ -129,16 +177,14 @@ impl AudioSystem {
     ///
     /// # Errors
     ///
-    /// [`Error::AudioSystem`] if the stream cannot be created.
+    /// [`Error::AudioSystem`] if the stream cannot be created, or the connection was lost and
+    /// cannot be made again.
     pub fn microphone(&self, configured: Option<&str>) -> Result<PipeWireMic, Error> {
+        let context = self.connection.live(is_lost, connect)?;
         let target = CaptureTarget::mic(configured.unwrap_or_default());
-        let mut capture = MicCapture::new(
-            Arc::clone(&self.context),
-            target,
-            SAMPLE_RATE,
-            CAPTURE_RING_MS,
-        )
-        .map_err(|error| audio_error("open the microphone", error))?;
+        let mut capture =
+            MicCapture::new(Arc::clone(&context), target, SAMPLE_RATE, CAPTURE_RING_MS)
+                .map_err(|error| audio_error("open the microphone", error))?;
         let status = capture.status();
         let ring = capture
             .start()
@@ -147,6 +193,7 @@ impl AudioSystem {
             capture,
             ring,
             status,
+            connection: Arc::downgrade(&context),
             was: None,
         })
     }
@@ -157,26 +204,35 @@ impl AudioSystem {
     ///
     /// # Errors
     ///
-    /// [`Error::AudioSystem`] if the stream cannot be created.
+    /// [`Error::AudioSystem`] if the stream cannot be created, or the connection was lost and
+    /// cannot be made again.
     pub fn speakers(&self, configured: Option<&str>) -> Result<PipeWireSpeakers, Error> {
+        Ok(PipeWireSpeakers {
+            stream: self.playback(configured)?,
+            audio: self.clone(),
+            configured: configured.map(str::to_owned),
+            comeback: Comeback::default(),
+            idle: IdleClock::default(),
+            reference: PlayedReference::default(),
+        })
+    }
+
+    /// The speakers' stream, on a connection that is not lost.
+    fn playback(&self, configured: Option<&str>) -> Result<PlaybackStream, Error> {
+        let context = self.connection.live(is_lost, connect)?;
         let target = SinkTarget::from_config(configured.unwrap_or_default());
-        let mut playback = Playback::new(
-            Arc::clone(&self.context),
-            target,
-            SAMPLE_RATE,
-            PLAYBACK_RING_MS,
-        )
-        .map_err(|error| audio_error("open the speakers", error))?;
+        let mut playback =
+            Playback::new(Arc::clone(&context), target, SAMPLE_RATE, PLAYBACK_RING_MS)
+                .map_err(|error| audio_error("open the speakers", error))?;
         let status = playback.status();
         let ring = playback
             .start()
             .map_err(|error| audio_error("open the speakers", error))?;
-        Ok(PipeWireSpeakers {
+        Ok(PlaybackStream {
             playback,
             ring,
             status,
-            idle: IdleClock::default(),
-            reference: PlayedReference::default(),
+            context,
         })
     }
 }
@@ -322,6 +378,8 @@ pub struct PipeWireMic {
     capture: MicCapture,
     ring: MicReader,
     status: Arc<MicStatus>,
+    /// The connection the stream is on, only to say that it was lost ([`MicSource::watch`]).
+    connection: Weak<PipeWireContext>,
     /// What the last read found, so that only a change is logged.
     was: Option<Availability>,
 }
@@ -381,8 +439,16 @@ impl MicSource for PipeWireMic {
     /// The stream's counters, which outlive it.
     fn watch(&self) -> Option<MicWatch> {
         let status = Arc::clone(&self.status);
+        let connection = self.connection.clone();
         Some(Arc::new(move || {
-            mic_state(availability_of(&status), status.pushed())
+            let state = mic_state(availability_of(&status), status.pushed());
+            match connection.upgrade().and_then(|c| c.nodes().disconnected) {
+                Some(why) => MicState {
+                    stream: loss_words(&why),
+                    ..state
+                },
+                None => state,
+            }
         }))
     }
 }
@@ -569,9 +635,54 @@ impl PlayedReference {
     }
 }
 
-/// The speakers: PipeWire's default output, or the one named in the configuration. The
-/// stream is open from [`AudioSystem::speakers`] until it is dropped.
-pub struct PipeWireSpeakers {
+/// When speakers that are not playing are next looked at for a lost connection, and opened
+/// again if it is (issue #3419). A stream only waiting for its device is left alone: it is
+/// followed by `dmn-audio`.
+#[derive(Debug, Default)]
+struct Comeback {
+    /// Not before this; `None` at once.
+    next: Option<Instant>,
+    /// Openings that failed since one last succeeded.
+    failed: u32,
+    /// When an opening was last logged.
+    logged: Option<Instant>,
+}
+
+impl Comeback {
+    /// Between two looks, and before the second opening; it doubles with each that fails.
+    const FIRST: Duration = Duration::from_secs(1);
+    /// The longest wait between two openings.
+    const LONGEST: Duration = Duration::from_secs(10);
+    /// Between two log lines, for a connection that is lost again and again.
+    const LOG_EVERY: Duration = Duration::from_secs(60);
+
+    /// Whether to look now. If so, the next look is due after a wait.
+    fn due(&mut self, now: Instant) -> bool {
+        if self.next.is_some_and(|next| now < next) {
+            return false;
+        }
+        let wait = Self::FIRST * (1 << self.failed.min(4));
+        self.next = Some(now + wait.min(Self::LONGEST));
+        true
+    }
+
+    /// An opening succeeded. The next look still waits, so a connection that is lost at once
+    /// is not made again without a pause. Returns whether to log it.
+    fn opened(&mut self, now: Instant) -> bool {
+        self.failed = 0;
+        self.next = Some(now + Self::FIRST);
+        let log = self
+            .logged
+            .is_none_or(|at| now.duration_since(at) >= Self::LOG_EVERY);
+        if log {
+            self.logged = Some(now);
+        }
+        log
+    }
+}
+
+/// The speakers' stream, and the connection it is on.
+struct PlaybackStream {
     // Declaration order is drop order: the stream closes before its ring goes.
     #[expect(
         dead_code,
@@ -580,31 +691,68 @@ pub struct PipeWireSpeakers {
     playback: Playback,
     ring: PlaybackWriter,
     status: Arc<PlaybackStatus>,
+    context: Arc<PipeWireContext>,
+}
+
+/// The speakers: PipeWire's default output, or the one named in the configuration. The
+/// stream is open from [`AudioSystem::speakers`] until it is dropped, and is opened again,
+/// for the same name, when the connection to PipeWire was lost.
+pub struct PipeWireSpeakers {
+    stream: PlaybackStream,
+    audio: AudioSystem,
+    /// The name they were opened for; never logged.
+    configured: Option<String>,
+    comeback: Comeback,
     idle: IdleClock,
     /// What has been played, for the echo canceller: kept only while it is on.
     reference: PlayedReference,
 }
 
 impl PipeWireSpeakers {
-    /// The stream's counters (`PlaybackStatus::played`, `silence`, `underruns`), shared with
-    /// the stream: still readable after the speakers have been handed to the mix task.
+    /// The counters (`PlaybackStatus::played`, `silence`, `underruns`) of the stream open now,
+    /// shared with it: still readable after the speakers have been handed to the mix task.
     #[must_use]
     pub fn status(&self) -> Arc<PlaybackStatus> {
-        Arc::clone(&self.status)
+        Arc::clone(&self.stream.status)
     }
 }
 
 impl PipeWireSpeakers {
     /// Whether the stream is up and playing the ring.
     fn playing(&self) -> bool {
-        self.status.state() == CaptureState::Streaming && self.status.playing_rate().is_some()
+        let status = &self.stream.status;
+        status.state() == CaptureState::Streaming && status.playing_rate().is_some()
+    }
+
+    /// Opens the stream again if its connection was lost, a look at a time ([`Comeback`]).
+    fn come_back(&mut self, now: Instant) {
+        if !self.comeback.due(now) || !is_lost(&self.stream.context) {
+            return;
+        }
+        match self.audio.playback(self.configured.as_deref()) {
+            Ok(stream) => {
+                if self.comeback.opened(now) {
+                    log::warn!(
+                        "the speakers' connection to PipeWire was lost: they are opened again"
+                    );
+                }
+                self.reference = PlayedReference::default();
+                let old = std::mem::replace(&mut self.stream, stream);
+                // Closing a stream may wait a second for the lost connection's thread, which
+                // the mix must not. If no thread can be had, it is closed here all the same.
+                let _ = std::thread::Builder::new()
+                    .name("conch-speakers-close".into())
+                    .spawn(move || drop(old));
+            }
+            Err(_) => self.comeback.failed = self.comeback.failed.saturating_add(1),
+        }
     }
 }
 
 impl SpeakerSink for PipeWireSpeakers {
     fn play(&mut self, frame: &Frame) {
         let playing = self.playing();
-        put_frame(&mut self.ring, playing, frame);
+        put_frame(&mut self.stream.ring, playing, frame);
     }
 
     /// The sound card's clock paces the mix: a frame is made whenever the ring is short.
@@ -614,7 +762,11 @@ impl SpeakerSink for PipeWireSpeakers {
 
     fn frames_wanted(&mut self) -> usize {
         let playing = self.playing();
-        frames_wanted(&self.ring, playing, &mut self.idle, Instant::now())
+        let now = Instant::now();
+        if !playing {
+            self.come_back(now);
+        }
+        frames_wanted(&self.stream.ring, playing, &mut self.idle, now)
     }
 }
 
@@ -629,14 +781,15 @@ impl Speakers for PipeWireSpeakers {
     /// played it ([`Self::heard`]); one it drops is never handed on.
     fn play_heard(&mut self, frame: &Frame, _heard: &mut dyn FnMut(&Frame)) {
         let playing = PipeWireSpeakers::playing(self);
-        if put_frame(&mut self.ring, playing, frame) == Put::Queued {
+        if put_frame(&mut self.stream.ring, playing, frame) == Put::Queued {
             self.reference.written(frame);
         }
     }
 
     fn heard(&mut self, heard: &mut dyn FnMut(&Frame)) {
-        let queued = Room::queued(&self.ring);
-        self.reference.look(queued, self.status.silence(), heard);
+        let queued = Room::queued(&self.stream.ring);
+        self.reference
+            .look(queued, self.stream.status.silence(), heard);
     }
 }
 
@@ -728,6 +881,86 @@ mod tests {
         ] {
             assert_eq!(mic_state(now, samples), MicState { stream, samples });
             assert!(stream.chars().all(|c| c.is_ascii_lowercase() || c == ' '));
+        }
+    }
+
+    /// Issue #3419: every try at a microphone that is away opens it on the connection this
+    /// gives. A lost one is replaced, once, and everything opened later shares the new one;
+    /// while none can be made each caller tries again; one that is not lost is kept.
+    #[test]
+    fn a_lost_connection_is_replaced_for_the_next_stream_and_a_live_one_is_kept() {
+        let shared = Shared(Mutex::new(Arc::new(1)));
+        let lost = std::cell::Cell::new(0);
+        let is_lost = |c: &i32| *c == lost.get();
+        let never = || -> Result<i32, Error> { panic!("a live connection was replaced") };
+        assert_eq!(*shared.live(is_lost, never).unwrap(), 1);
+
+        lost.set(1);
+        for _ in 0..2 {
+            let gone = || Err(audio_error("connect to PipeWire", "FAKE: no server"));
+            assert!(shared.live(is_lost, gone).is_err());
+        }
+        let new = shared.live(is_lost, || Ok(2)).unwrap();
+        assert_eq!(*new, 2);
+        assert!(Arc::ptr_eq(&new, &shared.live(is_lost, never).unwrap()));
+        assert!(Arc::ptr_eq(&new, &shared.held()));
+    }
+
+    /// Issue #3419: speakers that do not play are looked at at once, then once a second;
+    /// openings that fail wait twice as long each time, up to ten seconds.
+    #[test]
+    fn speakers_that_do_not_play_are_looked_at_with_a_growing_wait() {
+        let start = Instant::now();
+        let mut comeback = Comeback::default();
+        let mut looks = Vec::new();
+        for ms in 0..40_000 {
+            if comeback.due(start + Duration::from_millis(ms)) {
+                looks.push(ms);
+                if looks.len() > 2 {
+                    comeback.failed += 1;
+                }
+            }
+        }
+        assert_eq!(
+            looks,
+            [0, 1_000, 2_000, 3_000, 5_000, 9_000, 17_000, 27_000, 37_000]
+        );
+    }
+
+    /// Issue #3419: a connection that is lost again as soon as it is made is made once a
+    /// second, not at every look of the mix, and logged once a minute.
+    #[test]
+    fn speakers_that_lose_every_connection_open_and_log_with_a_pause() {
+        let start = Instant::now();
+        let mut comeback = Comeback {
+            failed: 4,
+            ..Comeback::default()
+        };
+        let (mut opened, mut logged) = (Vec::new(), Vec::new());
+        for ms in (0..120_000).step_by(2) {
+            let now = start + Duration::from_millis(ms);
+            if comeback.due(now) {
+                opened.push(ms);
+                if comeback.opened(now) {
+                    logged.push(ms);
+                }
+            }
+        }
+        assert_eq!(opened, (0..120).map(|s| s * 1_000).collect::<Vec<_>>());
+        assert_eq!(logged, [0, 60_000]);
+    }
+
+    /// Issue #3419: a lost connection's words tell a server that is gone from an error it
+    /// reported, repeat nothing of the reason, and fit the desktop app's pattern for them.
+    #[test]
+    fn a_lost_connection_has_words_for_the_log() {
+        for (why, words) in [
+            ("connection error (-32)", "cut off from pipewire"),
+            ("unknown resource 12 op:7 (-2)", "cut off by an error"),
+        ] {
+            assert_eq!(loss_words(why), words);
+            assert!(words.len() <= 24);
+            assert!(words.chars().all(|c| c.is_ascii_lowercase() || c == ' '));
         }
     }
 
