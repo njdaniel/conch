@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -137,17 +138,28 @@ func TestRenderMigrationLock(t *testing.T) {
 // TestUpgradeFromEveryVersion builds a database at each schema version from 0
 // (empty) to the one before the newest, opens it with this build, and expects
 // it at the newest version with every migration applied (issue #2370).
+//
+// Each version is a parallel subtest with a database of its own. The test runs
+// every migration once per version, so it grows with the square of their
+// number, and one CI shard has to hold it whole: one after the other the
+// versions were a sixth of the package's time (issue #3460). No other test
+// runs beside them, because the package's next test waits for the subtests.
 func TestUpgradeFromEveryVersion(t *testing.T) {
 	newest := len(namedMigrations)
-	for pre := 0; pre < newest; pre++ {
-		s, _ := migrateTo(t, pre, nil)
-		var version int
-		if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != newest {
-			t.Errorf("from %d: user_version = %d, %v; want %d", pre, version, err, newest)
-		}
-		if err := s.Close(); err != nil {
-			t.Fatal(err)
-		}
+	for pre := range newest {
+		t.Run(fmt.Sprintf("from_%d", pre), func(t *testing.T) {
+			t.Parallel()
+			s, _ := migrateTo(t, pre, nil)
+			defer func() {
+				if err := s.Close(); err != nil {
+					t.Errorf("Close: %v", err)
+				}
+			}()
+			var version int
+			if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != newest {
+				t.Errorf("user_version = %d, %v; want %d", version, err, newest)
+			}
+		})
 	}
 }
 
