@@ -642,8 +642,10 @@ impl PlayedReference {
 struct Comeback {
     /// Not before this; `None` at once.
     next: Option<Instant>,
-    /// Openings that failed since the speakers last played.
+    /// Openings that failed since one last succeeded.
     failed: u32,
+    /// When an opening was last logged.
+    logged: Option<Instant>,
 }
 
 impl Comeback {
@@ -651,6 +653,8 @@ impl Comeback {
     const FIRST: Duration = Duration::from_secs(1);
     /// The longest wait between two openings.
     const LONGEST: Duration = Duration::from_secs(10);
+    /// Between two log lines, for a connection that is lost again and again.
+    const LOG_EVERY: Duration = Duration::from_secs(60);
 
     /// Whether to look now. If so, the next look is due after a wait.
     fn due(&mut self, now: Instant) -> bool {
@@ -660,6 +664,20 @@ impl Comeback {
         let wait = Self::FIRST * (1 << self.failed.min(4));
         self.next = Some(now + wait.min(Self::LONGEST));
         true
+    }
+
+    /// An opening succeeded. The next look still waits, so a connection that is lost at once
+    /// is not made again without a pause. Returns whether to log it.
+    fn opened(&mut self, now: Instant) -> bool {
+        self.failed = 0;
+        self.next = Some(now + Self::FIRST);
+        let log = self
+            .logged
+            .is_none_or(|at| now.duration_since(at) >= Self::LOG_EVERY);
+        if log {
+            self.logged = Some(now);
+        }
+        log
     }
 }
 
@@ -713,8 +731,11 @@ impl PipeWireSpeakers {
         }
         match self.audio.playback(self.configured.as_deref()) {
             Ok(stream) => {
-                log::warn!("the speakers' connection to PipeWire was lost: they are opened again");
-                self.comeback = Comeback::default();
+                if self.comeback.opened(now) {
+                    log::warn!(
+                        "the speakers' connection to PipeWire was lost: they are opened again"
+                    );
+                }
                 self.reference = PlayedReference::default();
                 let old = std::mem::replace(&mut self.stream, stream);
                 // Closing a stream may wait a second for the lost connection's thread, which
@@ -904,6 +925,29 @@ mod tests {
             looks,
             [0, 1_000, 2_000, 3_000, 5_000, 9_000, 17_000, 27_000, 37_000]
         );
+    }
+
+    /// Issue #3419: a connection that is lost again as soon as it is made is made once a
+    /// second, not at every look of the mix, and logged once a minute.
+    #[test]
+    fn speakers_that_lose_every_connection_open_and_log_with_a_pause() {
+        let start = Instant::now();
+        let mut comeback = Comeback {
+            failed: 4,
+            ..Comeback::default()
+        };
+        let (mut opened, mut logged) = (Vec::new(), Vec::new());
+        for ms in (0..120_000).step_by(2) {
+            let now = start + Duration::from_millis(ms);
+            if comeback.due(now) {
+                opened.push(ms);
+                if comeback.opened(now) {
+                    logged.push(ms);
+                }
+            }
+        }
+        assert_eq!(opened, (0..120).map(|s| s * 1_000).collect::<Vec<_>>());
+        assert_eq!(logged, [0, 60_000]);
     }
 
     /// Issue #3419: a lost connection's words tell a server that is gone from an error it
