@@ -40,7 +40,7 @@ export function noticeText(notice: AccountNoticeV1): string {
   if (notice.kind === 'passkey_added') {
     const key = notice.device_name === undefined || notice.device_name === '' ? 'A passkey' : `A passkey, ${notice.device_name},`;
     const from = notice.by_name === '' ? '' : ` from ${notice.by_name}`;
-    return `${key} was added to your account${from} at ${dateTimeOf(notice.at)}. If that was not you, remove it in Settings, tell the server's operator, and change your password.`;
+    return `${key} was added to your account${from} at ${dateTimeOf(notice.at)}. If that was not you, change your password in Settings and tell the server's operator, who can remove the passkey.`;
   }
   if (notice.kind === 'passkey_removed') {
     const key = notice.device_name === undefined || notice.device_name === '' ? 'A passkey' : `Your passkey ${notice.device_name}`;
