@@ -51,7 +51,7 @@ pub use jitter::{JITTER_CAP_MS, JITTER_TARGET_MS, JitterBuffer, JitterStats, Pop
 pub use level::{LevelChange, LevelConfig, LevelDetector};
 pub use mixer::Mixer;
 pub use sink::{CountingSink, SignalMeter, SpeakerSink};
-pub use source::{MicRead, MicSource, Pacing, ToneSource};
+pub use source::{MicRead, MicSource, MicState, MicWatch, Pacing, ToneSource};
 pub use stereo_mixer::{STEREO_FRAME_LEN, STEREO_SILENCE, StereoFrame, StereoMixer};
 pub use wav::WavSource;
 

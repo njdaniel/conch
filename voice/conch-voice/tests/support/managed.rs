@@ -42,7 +42,9 @@ use conch_voice_api::{
     Secret, VoiceControlAckV2, VoiceControlEvent, VoiceControlEventV2, VoiceControlHelloV1,
     VoiceControlStateV2, parse_event, parse_event_v2,
 };
-use conch_voice_audio::{CountingSink, FRAME_LEN, Frame, MicRead, MicSource, ToneSource};
+use conch_voice_audio::{
+    CountingSink, FRAME_LEN, Frame, MicRead, MicSource, MicState, MicWatch, ToneSource,
+};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -186,6 +188,10 @@ struct WorldState {
     broken: Mutex<Vec<String>>,
     /// How many more microphone streams are opened stalled (issue #3355).
     stalled: AtomicU32,
+    /// How many microphone streams were opened, and how many of them, the first ones, have
+    /// dropped ([`World::drop_open_streams`]).
+    streams: AtomicU32,
+    dropped: AtomicU32,
     quiet: AtomicBool,
     frames: AtomicU64,
     mic_names: Mutex<Vec<Option<String>>>,
@@ -222,6 +228,13 @@ impl World {
     /// stream brings back (issue #3355). `u32::MAX` is every stream from now on.
     pub fn stall_next_opens(&self, opens: u32) {
         self.0.stalled.store(opens, Ordering::SeqCst);
+    }
+
+    /// Every microphone stream open now stops delivering, for good, while the device stays:
+    /// only a new stream delivers (issue #3419).
+    pub fn drop_open_streams(&self) {
+        let opened = self.0.streams.load(Ordering::SeqCst);
+        self.0.dropped.store(opened, Ordering::SeqCst);
     }
 
     /// Whether the stream being opened is to be a stalled one, counting it if so.
@@ -282,11 +295,14 @@ struct WorldMic {
     world: World,
     /// Open and never delivering, whatever the world says ([`World::stall_next_opens`]).
     stalled: bool,
+    /// Which stream this is, from 0 ([`World::drop_open_streams`]).
+    number: u32,
 }
 
 impl MicSource for WorldMic {
     fn read(&mut self, frame: &mut Frame) -> MicRead {
-        if self.stalled || !self.world.is_there(self.name.as_deref()) {
+        let dropped = self.number < self.world.0.dropped.load(Ordering::SeqCst);
+        if self.stalled || dropped || !self.world.is_there(self.name.as_deref()) {
             return MicRead::NoMicrophone;
         }
         let quiet = self.world.0.quiet.load(Ordering::SeqCst);
@@ -298,6 +314,19 @@ impl MicSource for WorldMic {
         *frame = [level; FRAME_LEN];
         self.world.0.frames.fetch_add(1, Ordering::SeqCst);
         MicRead::Ready
+    }
+
+    fn watch(&self) -> Option<MicWatch> {
+        let (stalled, number, world) = (self.stalled, self.number, self.world.clone());
+        Some(Arc::new(move || {
+            let dropped = number < world.0.dropped.load(Ordering::SeqCst);
+            let (stream, samples) = match (stalled, dropped) {
+                (true, _) => ("stalled", 0),
+                (false, true) => ("dropped", FRAME_LEN as u64),
+                (false, false) => ("streaming", FRAME_LEN as u64),
+            };
+            MicState { stream, samples }
+        }))
     }
 }
 
@@ -349,6 +378,10 @@ struct Closing<M>(M, Arc<AtomicU32>);
 impl<M: MicSource> MicSource for Closing<M> {
     fn read(&mut self, frame: &mut conch_voice_audio::Frame) -> conch_voice_audio::MicRead {
         self.0.read(frame)
+    }
+
+    fn watch(&self) -> Option<MicWatch> {
+        self.0.watch()
     }
 }
 
@@ -535,6 +568,7 @@ impl ManagedRig {
                             name,
                             world: world.clone(),
                             stalled: world.take_stalled(),
+                            number: world.0.streams.fetch_add(1, Ordering::SeqCst),
                         };
                         Ok(Some(Box::new(Closing(mic, Arc::clone(&closed))) as BoxedMic))
                     }),
