@@ -659,9 +659,12 @@ impl<R: RoomHandle> ShareAudio<R> {
                     tokio::spawn(unpublish_within(track));
                     return;
                 }
-                // The grant was taken back while the publish was under way: an event said
-                // so meanwhile, or the permission the SDK holds now does.
-                if std::mem::take(&mut self.revoked_while_publishing) || !track.is_allowed() {
+                // The grant was taken back while the publish was under way: an event said so
+                // meanwhile. The permission the SDK holds now is not asked: the server took
+                // the track, so it had granted the share, but the SDK applies that grant
+                // apart from this answer and may still hold the permission before it (issue
+                // #3404). A revoke not read yet comes as an event and ends the sound then.
+                if std::mem::take(&mut self.revoked_while_publishing) {
                     log::info!(
                         "share audio: the share's grant was taken back during the publish; its track is unpublished"
                     );
@@ -1683,6 +1686,59 @@ mod tests {
             ShareView::unavailable(VoiceControlShareAudioProblem::PublishRefused)
         );
         assert_eq!(share.counters().opened.load(Ordering::SeqCst), 0);
+        until_unpublished(&room, 1).await;
+    }
+
+    /// Issue #3404: conchd grants the share just before the owner's command, and the SDK
+    /// applies that grant apart from the server's answer to the publish, so the answer can
+    /// come while the permission it holds is still the one before. The server took the
+    /// track, so the sound starts on this command; the grant's own change, when it comes,
+    /// changes nothing, and a real revoke after it still ends the sound.
+    #[tokio::test]
+    async fn a_publish_answered_before_the_grant_is_applied_here_is_kept() {
+        let world = World::default();
+        world.play(&[2]);
+        let room = Room::default();
+        let mut share: ShareAudio<Room> = ShareAudio::new(source(&world));
+        // What the SDK holds is still the permission from before the grant.
+        room.0.lock().unwrap().revoked = true;
+        share.request(start("Conch"), &link(&room));
+        settle(&mut share, &room).await;
+        assert_eq!(share.view(), ShareView::on(1));
+
+        // The grant is applied, and its change is passed on.
+        room.0.lock().unwrap().revoked = false;
+        share.permission_changed(true);
+        settle(&mut share, &room).await;
+        assert_eq!(share.view(), ShareView::on(1));
+        {
+            let book = room.0.lock().unwrap();
+            assert_eq!((book.published, book.unpublished), (1, 0));
+        }
+
+        room.0.lock().unwrap().revoked = true;
+        share.permission_changed(false);
+        settle(&mut share, &room).await;
+        assert_eq!(share.view(), ShareView::OFF);
+        until_unpublished(&room, 1).await;
+    }
+
+    /// A revoke whose change is read only after the publish's answer ends the sound then.
+    #[tokio::test]
+    async fn a_revoke_read_just_after_the_publish_answered_ends_the_sound() {
+        let world = World::default();
+        world.play(&[2]);
+        let room = Room::default();
+        let mut share: ShareAudio<Room> = ShareAudio::new(source(&world));
+        share.request(start("Conch"), &link(&room));
+        room.0.lock().unwrap().revoked = true;
+        let wake = share.wake().await;
+        assert!(matches!(wake, Wake::Published(Ok(_))));
+        share.on_wake(wake, &link(&room));
+        share.permission_changed(false);
+        settle(&mut share, &room).await;
+        assert_eq!(share.view(), ShareView::OFF);
+        assert_eq!(share.counters().open.load(Ordering::SeqCst), 0);
         until_unpublished(&room, 1).await;
     }
 
