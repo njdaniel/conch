@@ -54,11 +54,11 @@ import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, us
 import { createPortal } from 'react-dom';
 import { readHideNonVideo, writeHideNonVideo } from '../api';
 import { archivedLine } from '../archived';
-import { useSidebarSpeakers } from '../ChannelList';
+import { useSidebarRoom, type SidebarRoom } from '../ChannelList';
 import { Avatar, Glyph, type IconName } from '../Icons';
 import { IdentityMarks } from '../Identity';
 import type { ChannelV0 } from '../schema/channel';
-import { MicTestShown, onPhoneCamera, useCoarsePointer, usePhone, useReportVoicePhase, useReportVoiceWatching, voicePhaseLabel, VoiceSheet, VoiceStrip, voiceStripLabel } from '../phone';
+import { MicTestShown, onPhoneCamera, RosterInList, useCoarsePointer, usePhone, useReportVoicePhase, useReportVoiceWatching, voicePhaseLabel, VoiceSheet, VoiceStrip, voiceStripLabel } from '../phone';
 import { platform } from '../platform';
 import { StageHost } from '../stage';
 import { MicTest } from './MicTest';
@@ -82,6 +82,7 @@ import { nobody, type InVoice } from './useOccupancy';
 import { VoiceDiagnostics } from './VoiceDiagnostics';
 import type { VoiceControl } from './useVoice';
 import { VoiceSilence, voiceSilence, type Silence } from './VoiceSilence';
+import { PersonVolume, volumeWords } from './PersonVolume';
 import { microphoneCaptured, transmitLabel, VoiceStatus } from './VoiceStatus';
 
 // The keys that hold Hold to talk down while it has focus.
@@ -496,18 +497,49 @@ export function VoicePanel({
   // its moderation action, question, request and standing all follow it.
   const rosterChannel = (inVoice ? state.channel : null) ?? viewed;
   const mayModerateRoster = useMayModerateIn(rosterChannel, viewed, channels);
-  // The sidebar reflects the media room even when the viewer browses another
-  // channel or hides the roster by switching to Chat or Channels on a phone.
-  // The room is registered for as long as this page is in it; nobody is said
-  // to speak while the room's presence is not live, as through a reconnect.
-  // Someone muted or deafened is not said to speak, as their chip shows the
-  // mute or deafen word (#2692).
+  // The channel list's rows for the roster's room say what its chips do
+  // (issue #3365), and are who is in voice where the list is beside this
+  // section (RosterInList), which then has no roster of its own: speaking or
+  // sending, mute or deafen, someone else's camera, volumes and, for a
+  // moderator, Remove from voice. They reflect the media room even when the
+  // viewer browses another channel or hides the roster by switching to Chat
+  // or Channels on a phone. The room is registered for as long as this page
+  // shows it; nobody is said to speak while the room's presence is not live,
+  // as through a reconnect, and someone muted or deafened is said to be that
+  // (#2692).
+  const inList = useContext(RosterInList);
+  const ownSilence = (inVoice || lingers) && !state.viewer ? voiceSilence(state) ?? null : undefined;
   const speechChannel = inVoice ? channels.find((channel) => channel.name === state.channel)?.id ?? null : null;
   const speechLive = state.phase === 'connected' && presence?.available === true && presence.channel_id === speechChannel;
-  const sidebarSpeakers = useMemo(() => new Set(speechLive ? reportedRoster
-    .filter((person) => person.principal !== viewer && state.speaking.has(person.principal) && voiceSilence(person) === undefined)
-    .map((person) => person.principal) : []), [speechLive, reportedRoster, state.speaking, viewer]);
-  useSidebarSpeakers(speechChannel, viewer, sidebarSpeakers);
+  const rosterId = channels.find((channel) => channel.name === rosterChannel)?.id ?? null;
+  const roomLive = presence?.available === true && presence.channel_id === rosterId;
+  const setVolume = useCallback((principal: number, volume: number) => { client.setVolume(principal, volume); }, [client]);
+  const listRoom = useMemo((): SidebarRoom | null => {
+    if (rosterId === null) return null;
+    const marks = new Map<number, 'speaking' | 'sending'>();
+    const silences = new Map<number, Silence>();
+    const cameras = new Set<number>();
+    if (roomLive) {
+      for (const person of shownRoster) {
+        const { silence, mark } = occupantState(person, viewer, elsewhere, ownSilence, speechLive ? state.speaking : noSpeakers);
+        if (silence !== undefined) silences.set(person.principal, silence);
+        else if (mark !== undefined) marks.set(person.principal, mark);
+        if (person.camera && person.principal !== viewer) cameras.add(person.principal);
+      }
+    }
+    return {
+      channel: rosterId,
+      viewer,
+      marks,
+      silences,
+      cameras,
+      elsewhere,
+      volumes: inVoice ? state.volumes : noVolumes,
+      onVolume: inVoice ? setVolume : null,
+      moderate: mayModerateRoster && rosterChannel !== null ? rosterChannel : null,
+    };
+  }, [rosterId, roomLive, shownRoster, viewer, elsewhere, ownSilence, speechLive, state.speaking, inVoice, state.volumes, setVolume, mayModerateRoster, rosterChannel]);
+  useSidebarRoom(listRoom);
 
   // Where else people are talking, while this page is not in voice: in voice,
   // the strip describes the viewer's own connection.
@@ -593,7 +625,6 @@ export function VoicePanel({
   const roster = cutOff ? [] : [...shownRoster].sort((a, b) => a.principal - b.principal);
   const speaking = state.speaking;
   const silenced = state.muted || state.deafened;
-  const ownSilence = (inVoice || lingers) && !state.viewer ? voiceSilence(state) ?? null : undefined;
   // One tile per live stream, beside the camera tiles. An unwatched tile shows
   // a live preview where the plan gives it one, and offers Watch stream, which
   // watches the stream and puts it on the stage (issue #2556); a watched one
@@ -794,7 +825,9 @@ export function VoicePanel({
   return (
     <section aria-label="Voice" className={`voice phase-${state.phase}${state.transmitting && !silenced ? ' sending' : ''}${strip ? ' strip' : ''}`}>
       {/* Who is in voice on top, and below it where you are and the controls
-          (issue #587). The browser's talk-key warning, until dismissed, sits
+          (issue #587); where the channel list is beside the section, who is
+          in voice is its rows under the channel, and here only how many
+          (issue #3365). The browser's talk-key warning, until dismissed, sits
           beside the state line, or above the controls in the phone's strip
           (issue #2691). The dock sits on the window's bottom edge, so a
           roster that grows, or a longer status, moves the strip's top and
@@ -802,7 +835,7 @@ export function VoicePanel({
           controls in one row (issue #1028). */}
       <div className="voice-bar" inert={covered}>
         {inVoice ? <BlockedVoiceMute voice={voice} others={others} /> : null}
-        {strip ? null : (
+        {strip || inList ? null : (
           <Roster channel={rosterChannel ?? undefined} mayModerate={mayModerateRoster} reserve={inVoice} roster={roster} people={people} viewer={viewer} viewerName={viewerName} elsewhere={elsewhere} ownSilence={ownSilence} speaking={speaking} liveStreams={liveStreams} volumes={inVoice ? state.volumes : noVolumes} />
         )}
         {awayLine}
@@ -821,6 +854,7 @@ export function VoicePanel({
                   {voicePhaseLabel[state.phase]}
                   {where}
                 </p>
+                {inList && inVoice && roster.length > 0 ? <p className="voice-count-line">{roster.length} in voice</p> : null}
                 {focusWarning}
               </div>
               {/* Outside voice, "microphone off" appears only in the Watch only hint. */}
@@ -1363,6 +1397,22 @@ function RosterName({ name }: { readonly name: string }) {
   );
 }
 
+// occupantState is what someone's chip says of them: mute or deafen (the
+// local connection's own for the viewer on this page, else presence's), and
+// speaking or sending. Someone silenced is not marked, unless presence still
+// sees another person send. The channel list's occupant rows say the same
+// (issue #3365), so the two never disagree.
+export function occupantState(o: Occupant, viewer: number, elsewhere: boolean, ownSilence: Silence | null | undefined, speaking: ReadonlySet<number>): { readonly silence: Silence | undefined; readonly mark: 'speaking' | 'sending' | undefined } {
+  const local = o.principal === viewer && !elsewhere && ownSilence !== undefined;
+  const silence = local ? ownSilence ?? undefined : voiceSilence(o);
+  let mark: 'speaking' | 'sending' | undefined;
+  if (silence === undefined || (!local && o.transmitting)) {
+    if (speaking.has(o.principal)) mark = 'speaking';
+    else if (o.transmitting) mark = 'sending';
+  }
+  return { silence, mark };
+}
+
 // Roster is who is in voice, with how many as its heading, which also names
 // the list. A publisher in the room's live streams has a pill beside their
 // name. The avatar, name and pill stay together as the rest of the chip wraps.
@@ -1441,13 +1491,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
       </h2>
       <ul id="voice-roster" aria-labelledby="voice-count" className={['voice-roster', capped ? 'capped' : '', moderated ? 'moderated' : ''].filter((c) => c !== '').join(' ')}>
         {roster.flatMap((o, i) => {
-          const local = o.principal === viewer && !elsewhere && ownSilence !== undefined;
-          const silence = local ? ownSilence ?? undefined : voiceSilence(o);
-          let mark: 'speaking' | 'sending' | undefined;
-          if (silence === undefined || (!local && o.transmitting)) {
-            if (speaking.has(o.principal)) mark = 'speaking';
-            else if (o.transmitting) mark = 'sending';
-          }
+          const { silence, mark } = occupantState(o, viewer, elsewhere, ownSilence, speaking);
           const name = nameOf(people, o.principal, viewer, elsewhere, viewerName);
           const sharing = liveStreams?.has(o.principal) === true;
           const labels = [silence, sharing ? sharingLabel : undefined].filter(Boolean);
@@ -1512,6 +1556,8 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
 
 // Nobody turned down: the roster while this page is not in voice.
 const noVolumes: ReadonlyMap<number, number> = new Map();
+// Nobody speaking: the channel list's room while its speech is not live.
+const noSpeakers: ReadonlySet<number> = new Set();
 // BlockedVoiceMute holds the default mute of blocked people (issue #1832)
 // while this page is in voice: a component, so its hooks run in a fixed order
 // whatever the panel shows. It renders nothing.
@@ -1526,60 +1572,27 @@ function BlockedVoiceMute({ voice, others }: { readonly voice: VoiceControl; rea
   return null;
 }
 
-// percent is a volume as the page shows it: 0.4 is 40.
-const percent = (volume: number): number => Math.round(volume * 100);
-
 // VolumeTag says on a chip that this page plays the person at other than
 // full volume (issue #661): why they may sound quiet.
 function VolumeTag({ volume }: { readonly volume: number | undefined }) {
-  if (volume === undefined || percent(volume) === 100) return null;
-  return <Tag text={`volume ${String(percent(volume))}%`} glyph="speaker" />;
+  const words = volumeWords(volume);
+  if (words === null) return null;
+  return <Tag text={words} glyph="speaker" />;
 }
 
 // Volumes is a slider for each other person in the room, 0 to 100% in steps
-// of 5%. It changes only how loud this page plays them.
+// of 5%. It changes only how loud this page plays them. A channel list
+// occupant row's menu holds the same slider (PersonVolume, issue #3365).
 function Volumes({ voice, others }: { readonly voice: VoiceControl; readonly others: readonly { readonly principal: number; readonly name: string }[] }) {
   const { state, client } = voice;
-  const { blocked } = useBlocksContext();
+  const setVolume = useCallback((principal: number, volume: number) => { client.setVolume(principal, volume); }, [client]);
   if (others.length === 0) return null;
   return (
     <fieldset className="voice-volumes">
       <legend>Volume of each person</legend>
-      {others.map((o) => {
-        const id = `voice-volume-${String(o.principal)}`;
-        const value = percent(state.volumes.get(o.principal) ?? 1);
-        return (
-          <div key={o.principal} className="voice-volume">
-            <label htmlFor={id}>Volume of {o.name}</label>
-            <input
-              id={id}
-              type="range"
-              min={0}
-              max={100}
-              step={5}
-              value={value}
-              aria-valuetext={`${String(value)}%`}
-              onChange={(e) => {
-                client.setVolume(o.principal, Number(e.target.value) / 100);
-              }}
-            />
-            <span className="voice-volume-value" aria-hidden="true">
-              {value}%
-            </span>
-            {value === 0 && blocked.has(o.principal) ? (
-              <button
-                type="button"
-                className="voice-volume-unmute"
-                onClick={() => {
-                  client.setVolume(o.principal, 1);
-                }}
-              >
-                Unmute {o.name} (blocked, muted for you)
-              </button>
-            ) : null}
-          </div>
-        );
-      })}
+      {others.map((o) => (
+        <PersonVolume key={o.principal} id={`voice-volume-${String(o.principal)}`} principal={o.principal} name={o.name} volume={state.volumes.get(o.principal)} onVolume={setVolume} />
+      ))}
     </fieldset>
   );
 }

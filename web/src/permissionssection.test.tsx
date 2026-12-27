@@ -332,7 +332,7 @@ describe('the matrix', () => {
     expect(header.querySelector('strong')?.textContent).toBe('Start temporary voice rooms');
     expect(header.textContent).toContain('Start a temporary voice room from a lobby. Needs voice.');
     // Design 03 §6.2, word for word, in the row itself.
-    expect(temporaryRoomsDisclosure).toBe('Members who can start rooms can make them invite-only, with a chat only the people they add can read, while the room lasts.');
+    expect(temporaryRoomsDisclosure).toBe('Not available yet: turning this on changes nothing until a later release adds temporary voice rooms. Members who can start rooms can make them invite-only, with a chat only the people they add can read, while the room lasts.');
     expect(header.textContent).toContain(temporaryRoomsDisclosure);
     // Off for members and on for operators by default; open in both columns.
     expect(cell(region, 'create_temporary_rooms', 'member').checked).toBe(false);

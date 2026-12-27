@@ -1,8 +1,10 @@
 // Saved server profiles in the packaged app (issue #945), against two
 // disposable conchd with two accounts (same machine, separate principals):
 // add both, switch, fence a delayed response and a delayed frame of the server
-// that was left, remove, restart with session-only storage and look for the
-// token on disk, and one instance per data root.
+// that was left, remove (with the removed server's answers held, so that the
+// removal ends after the server list has read the profiles: issue #2467),
+// restart with session-only storage and look for the token on disk, and one
+// instance per data root.
 //
 // Storage is forced session-only with --password-store=basic (Chromium's
 // hardcoded-key backend, which the app classifies as not protected), so the run
@@ -58,6 +60,7 @@ test.describe('saved server profiles', () => {
   let a: Disposable;
   let b: Disposable;
   let proxyA: DelayProxy;
+  let proxyB: DelayProxy;
   let userData: string;
   let app: Launched;
   let browser: Browser;
@@ -71,7 +74,8 @@ test.describe('saved server profiles', () => {
     b = await startConchd();
     proxyA = await delayProxy(Number(new URL(a.origin).port));
     hostA = new URL(proxyA.origin).host;
-    hostB = new URL(b.origin).host;
+    proxyB = await delayProxy(Number(new URL(b.origin).port));
+    hostB = new URL(proxyB.origin).host;
     // Under /tmp where it exists: the data root's ancestors must not be
     // writable by others (main/instance.ts).
     userData = mkdtempSync(join(existsSync('/tmp') ? '/tmp' : tmpdir(), 'conch-desktop-profiles-'));
@@ -83,6 +87,7 @@ test.describe('saved server profiles', () => {
     await browser.close();
     await app.stop();
     await proxyA.stop();
+    await proxyB.stop();
     await a.stop();
     await b.stop();
     rmSync(userData, { recursive: true, force: true });
@@ -107,7 +112,7 @@ test.describe('saved server profiles', () => {
 
   test('adds the second server, as another account, and the list shows both with their accounts', async () => {
     await page.getByRole('button', { name: 'Manage servers' }).click();
-    await page.getByLabel('Server address').fill(b.origin);
+    await page.getByLabel('Server address').fill(proxyB.origin);
     page = await swap(browser, page, () => page.getByRole('button', { name: 'Continue' }).click());
     await expect(bar(page)).toContainText(hostB);
     await expect(bar(page)).toContainText('not signed in yet');
@@ -213,7 +218,7 @@ test.describe('saved server profiles', () => {
     } catch {
       throw new Error('profiles.json contains invalid JSON');
     }
-    const bId = ids.find((p) => p.origin === b.origin)?.id ?? '';
+    const bId = ids.find((p) => p.origin === proxyB.origin)?.id ?? '';
     const aId = ids.find((p) => p.origin === proxyA.origin)?.id ?? '';
     expect(/^[0-9a-f]{32}$/.test(bId), 'second profile has a 32-hex ID').toBe(true);
     expect(existsSync(join(userData, 'profiles', bId))).toBe(true);
@@ -222,9 +227,19 @@ test.describe('saved server profiles', () => {
     await expect(page.getByRole('alertdialog')).toContainText('deletes its saved sign-in');
     expect(existsSync(join(userData, 'profiles', bId))).toBe(true);
     // B was the active server: removing it ends it, and the list is shown.
+    // B's answers are held, so the removal waits out its revocation bound
+    // (6 s) before it deletes the profile: the list is up, and has read the
+    // profiles with B still in them, well before that (issue #2467).
+    proxyB.hold();
     page = await swap(browser, page, () => page.getByRole('button', { name: `Remove ${hostB}`, exact: true }).click());
-    await expect(page.getByRole('region', { name: 'Servers' })).not.toContainText(hostB);
-    await expect(page.getByRole('region', { name: 'Servers' })).toContainText(hostA);
+    const list = page.getByRole('region', { name: 'Servers' });
+    await expect(list).toContainText(hostB);
+    expect(readFileSync(join(userData, 'profiles.json'), 'utf8').includes(bId), 'the removal ended before the list was shown').toBe(true);
+    // The list follows the removal once it ends, without a reload: the bound,
+    // the vault delete, and one refresh of the list.
+    await expect(list).not.toContainText(hostB, { timeout: 30_000 });
+    await expect(list).toContainText(hostA);
+    proxyB.release();
     expect(existsSync(join(userData, 'profiles', bId))).toBe(false);
     expect(existsSync(join(userData, 'profiles', aId))).toBe(true);
     expect(readFileSync(join(userData, 'profiles.json'), 'utf8').includes(bId), 'removed profile ID present in profiles.json').toBe(false);

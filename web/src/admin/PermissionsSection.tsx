@@ -74,9 +74,10 @@ export const auditSentence = "sees every member and every private channel's name
 // the operator can still reach messages through the database.
 export const actAsMembersPrivate = 'It does not reach their direct messages or calls directly; a password set or reset through a link someone else made is recorded in the audit log and the member is told.';
 export const actAsMembersNotEnded = 'Taking this away does not end credentials and hooks already issued; the answer lists them.';
-// The restricted-server disclosure beside "Start temporary voice rooms"
-// (Permissions V2 design 03 §6.2, issue #3230), word for word.
-export const temporaryRoomsDisclosure = 'Members who can start rooms can make them invite-only, with a chat only the people they add can read, while the room lasts.';
+// Beside "Start temporary voice rooms": that nothing uses the permission yet
+// (issue #3414), then the restricted-server disclosure of Permissions V2
+// design 03 §6.2 (issue #3230), word for word.
+export const temporaryRoomsDisclosure = 'Not available yet: turning this on changes nothing until a later release adds temporary voice rooms. Members who can start rooms can make them invite-only, with a chat only the people they add can read, while the room lasts.';
 export const ownersLine = 'Owners hold every permission.';
 export const managersBlock = 'In their channels: add and remove members, rename, stop a share, moderate. Set per channel in Channels.';
 // What Agents column says about itself (ADR-014 decision 1: an agent holds
@@ -1551,7 +1552,7 @@ export function IssuedList({
           disabled={busy !== null}
           onClick={() => {
             setAsking({
-              text: `Revoke everything ${revokeAllFor.name} issued to other people? The ${counts(credentials, hooks)} listed here end at once, and so does any that has run out but was never revoked. Whatever was issued to an owner stays. This cannot be undone.`,
+              text: `Revoke everything ${revokeAllFor.name} issued to other people? The ${counts(credentials, hooks)} listed here end at once, and so does any that has run out but was never revoked. This also ends what other people made while using a credential ${revokeAllFor.name} gave them, including credentials and hooks of agents. Sign-ins of their own stay. Whatever was issued to an owner stays. This cannot be undone.`,
               yes: 'Yes, revoke all',
               go: revokeAll,
             });

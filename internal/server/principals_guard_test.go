@@ -182,9 +182,8 @@ var principalReads = []principalRead{
 	{"store/directory.go", "mayKnowTx", 1, readPredicate},
 	{"store/disable.go", "liveOperatorCredentialsTx", 2, readOwnOrInternal},
 	{"store/disable.go", "principalState", 1, readOperatorOrMaker},
-	{"store/issued.go", "Store.RevokeIssued", 2, readOperatorOrMaker},
 	{"store/issued.go", "backfillIssuedBy", 2, readOwnOrInternal},
-	{"store/issued.go", "issuedToOthersTx", 2, readOperatorOrMaker},
+	{"store/issued.go", "issuedRowsTx", 2, readOperatorOrMaker},
 	{"store/guests.go", "conversionPolicyTx", 1, readOwnOrInternal},
 	{"store/guests.go", "liveGuestTx", 1, readOwnOrInternal},
 	{"store/guests.go", "reservedGuestNamesTx", 1, readOwnOrInternal},
@@ -231,7 +230,7 @@ var principalReads = []principalRead{
 	// #2286: the subset rule reads a target's kind and an issuer's owner mark
 	// to decide a refusal; neither is returned to anyone.
 	{"store/act_as_subset.go", "agentGrantTx", 1, readOwnOrInternal},
-	{"store/act_as_subset.go", "Store.CredentialMayUseAgentGrant", 1, readOwnOrInternal},
+	{"store/act_as_subset.go", "ownerMarkTx", 1, readOwnOrInternal},
 	{"store/members.go", "Store.AddChannelMemberIfAbsent", 1, readGated},
 	{"store/members.go", "Store.CanDecideApprovals", 1, readGated},
 	{"store/members.go", "Store.ListChannelMembersBare", 1, readGated},

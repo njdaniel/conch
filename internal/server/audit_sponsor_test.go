@@ -39,6 +39,7 @@ func sponsoredAgent(t *testing.T) (*doorFixture, store.Principal) {
 	if _, err := d.srv.store.SetAgentSponsor(ctx, "system", 0, d.agent.ID, sponsor.ID); err != nil {
 		t.Fatal(err)
 	}
+	d.agentTok = newAgentToken(t, d.srv, d.agent.ID)
 	req := adminManifest(d, []schema.Capability{
 		schema.CapabilityMessagesPost, schema.CapabilityApprovalsRequest, schema.CapabilityApprovalsAwait,
 		schema.CapabilityApprovalsCheck, schema.CapabilitySessionsManage, schema.CapabilityRunsManage,
@@ -107,6 +108,9 @@ func TestAgentApprovalAuditNamesSponsorFullChain(t *testing.T) {
 		fmt.Sprintf(`{"sponsor_id":%d}`, second.ID)); rec.Code != http.StatusOK {
 		t.Fatalf("reassign the sponsor = %d %s", rec.Code, rec.Body)
 	}
+	// The move ended the agent's credential (issue #3416): it goes on with
+	// the one it is given next.
+	d.agentTok = newAgentToken(t, d.srv, d.agent.ID)
 
 	// The agent awaits; the owner decides; ntfy hears the resolution.
 	awaited := make(chan mcpToolResult, 1)

@@ -24,7 +24,9 @@ import (
 //     spelling of it.
 //   - Set at creation, on every path: createPrincipal writes the row in the
 //     creating transaction, or refuses the agent (setCreatedAgentSponsorTx).
-//   - Reassignment is an owner's alone (SetAgentSponsor).
+//   - Reassignment is an owner's alone (SetAgentSponsor), and a move
+//     ends every credential and hook the agent had, whoever made them, and
+//     the invite links it made (issue #3416).
 //   - Sponsor lost: a disable, a hide or a demotion of the sponsor pauses
 //     (disables) each of its enabled agents in the same transaction
 //     (pauseAgentsOfLostSponsorTx), audited and noticed to every enabled
@@ -308,12 +310,26 @@ func setCreatedAgentSponsorTx(ctx context.Context, tx execer, actor string, agen
 // (ErrSponsorNotEligible, also for an id with no principal).
 //
 // A move to the sponsor the agent has already writes nothing. Otherwise the
-// row is written and agent_sponsor_reassigned audited, from and to. A paused
-// agent stays paused: reassigning lets an owner enable it, and does not.
-// The answer is the agent's admin record as it now is.
+// row is written and agent_sponsor_reassigned audited, from and to, and every
+// live credential and hook of the agent is revoked and every link it made
+// closed (revokeMovedAgentAccessTx), except when the agent had no sponsor: naming its first moves it from nobody,
+// and an agent from before sponsors keeps the access it was run with. A paused
+// agent stays paused: reassigning lets an owner enable it, and does not. The
+// answer is the agent's admin record as it now is.
 func (s *Store) SetAgentSponsor(ctx context.Context, actor string, actorID, agentID, sponsorID int64) (schema.PrincipalAdminV1, error) {
+	adm, _, err := s.SetAgentSponsorRevoking(ctx, actor, actorID, agentID, sponsorID)
+	return adm, err
+}
+
+// SetAgentSponsorRevoking is SetAgentSponsor that also returns the ids of the
+// credentials the move revoked (issue #3416), for the caller to drop their
+// open sockets.
+func (s *Store) SetAgentSponsorRevoking(ctx context.Context, actor string, actorID, agentID, sponsorID int64) (schema.PrincipalAdminV1, []int64, error) {
+	var runs []EndedRun
+	var revokedIDs []int64
 	var out schema.PrincipalAdminV1
 	err := s.withImmediateTx(ctx, func(tx execer) error {
+		runs, revokedIDs = nil, nil
 		switch {
 		case actorID != 0:
 			owner, err := actorIsOwnerTx(ctx, tx, principalActor(actorID))
@@ -363,6 +379,13 @@ func (s *Store) SetAgentSponsor(ctx context.Context, actor string, actorID, agen
 				"from="+from+" to="+principalActor(sponsorID), now); err != nil {
 				return err
 			}
+			// Whoever ran the agent for the sponsor it leaves is cut off
+			// (issue #3416). A first sponsor takes it from nobody.
+			if had {
+				if revokedIDs, err = revokeMovedAgentAccessTx(ctx, tx, actor, agentID, now, &runs); err != nil {
+					return err
+				}
+			}
 			// The agent's grants are held to the new sponsor's ceiling
 			// from this transaction on (issue #3150).
 			if err := reconcileAgentCeilingTx(ctx, tx, actor, agentID, now); err != nil {
@@ -378,9 +401,61 @@ func (s *Store) SetAgentSponsor(ctx context.Context, actor string, actorID, agen
 		return err
 	})
 	if err != nil {
-		return schema.PrincipalAdminV1{}, err
+		return schema.PrincipalAdminV1{}, nil, err
 	}
-	return out, nil
+	s.announceRunsEnded(runs)
+	return out, revokedIDs, nil
+}
+
+// sponsorMovedReason is the reason= of the rows a move writes for the access
+// it ended.
+const sponsorMovedReason = "sponsor changed"
+
+// InviteCloseSponsorChanged is the reason= of the invite_closed row of a link
+// an agent made, closed because the agent was moved to another sponsor (issue
+// #3416).
+const InviteCloseSponsorChanged = "sponsor_changed"
+
+// revokeMovedAgentAccessTx revokes every live credential and hook of agent
+// agentID, just moved to another sponsor in tx (issue #3416). From this
+// transaction on the agent is held to the new sponsor's ceiling, so whoever
+// still held one could read and post through it what only the new sponsor may.
+//
+// It asks nothing of who made them, unlike revokeForeignIssuedAccessTx:
+// issued_by says who made a credential, not who holds it. An owner (or the
+// host) commonly makes one for the sponsor, who runs the agent with it, and
+// that owner may be the very person the agent is moved to. So the rule is the
+// one a person can check: after a move, only what was made since works.
+//
+// Each is audited credential_revoked or hook_revoked, and one
+// agent_access_revoked row counts them. A paused agent has no live credential
+// left, only the hooks a disable leaves in place, so nothing is revoked or
+// audited twice.
+//
+// The invite links the agent made close too, as a disable closes them, each
+// audited invite_closed: a link lets people in for as long as its maker may
+// invite, which is now judged by the new sponsor's ceiling, and whoever ran
+// the agent may still hold one.
+//
+// It returns the ids of the credentials it revoked; the runs their sessions
+// failed are added to ended.
+func revokeMovedAgentAccessTx(ctx context.Context, tx execer, actor string, agentID int64, now time.Time, ended *[]EndedRun) ([]int64, error) {
+	credIDs, err := revokeCredentialsWhereTx(ctx, tx, actor, agentID, 0, "", sponsorMovedReason, SessionEndedByRevocation, now, ended)
+	if err != nil {
+		return nil, err
+	}
+	hooks, err := revokePrincipalHooksTx(ctx, tx, actor, agentID, sponsorMovedReason, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := closeCreatorInvitesTx(ctx, tx, actor, agentID, selectEveryInvite, InviteCloseSponsorChanged, now); err != nil {
+		return nil, err
+	}
+	if len(credIDs)+hooks == 0 {
+		return nil, nil
+	}
+	return credIDs, appendAuditEventTx(ctx, tx, actor, AuditAgentAccessRevoked, principalActor(agentID),
+		fmt.Sprintf("credentials=%d hooks=%d reason=%s", len(credIDs), hooks, sponsorMovedReason), now)
 }
 
 // pauseAgentsOfLostSponsorTx pauses the agents of sponsorID if, after the

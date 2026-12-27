@@ -1,7 +1,7 @@
-// Two message frames handled in one tick both reach the notification hook
-// (issue #1824), against a fake conchd (fetch) and a fake WebSocket. No
-// network, no browser.
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+// Message frames handled in one tick all reach the notification hook (issue
+// #1824), and a burst of them does not take the page down (#3105), against a
+// fake conchd (fetch) and a fake WebSocket. No network, no browser.
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 
@@ -148,7 +148,7 @@ afterEach(() => {
 });
 
 describe('message frames and notifications', () => {
-  it('gives the notification hook both of two frames handled before a render', async () => {
+  async function openEvents() {
     server.events = true;
     window.localStorage.setItem(`conch.web.notifications.v1.${origin}.2`, JSON.stringify({ policy: 'all', muted: [], native: false }));
     await openChat();
@@ -161,10 +161,97 @@ describe('message frames and notifications', () => {
     await act(async () => {
       await Promise.resolve();
     });
-    act(() => {
-      events.onmessage?.({ data: JSON.stringify(message(2)) });
-      events.onmessage?.({ data: JSON.stringify(message(3)) });
-    });
+    // The frames in one tick, before the page can draw any of them.
+    return (...frames: readonly unknown[]) => {
+      act(() => {
+        for (const frame of frames) events.onmessage?.({ data: JSON.stringify(frame) });
+      });
+    };
+  }
+
+  it('gives the notification hook both of two frames handled before a render', async () => {
+    const send = await openEvents();
+    send(message(2), message(3));
+    expect(await screen.findByText('Notifications (2)')).toBeDefined();
+  });
+
+  // Issue #3105: a synchronous render per frame counts as nested in the last
+  // one when an effect sets state, as the alerts here do, and React throws
+  // after 50; the page went blank. Every channel's messages come on this socket.
+  it('keeps the page through a burst of frames far past the nested update limit', async () => {
+    const send = await openEvents();
+    send(...Array.from({ length: 200 }, (_, i) => message(i + 2)));
+    expect(await screen.findByText('Notifications (10)')).toBeDefined();
+    expect(screen.getByRole('log', { name: 'Messages' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Search' })).toBeDefined();
+    // Nothing is stuck: the next message still arrives, as the newest alert.
+    send(message(500, 'after the burst'));
+    fireEvent.click(screen.getByText('Notifications (10)'));
+    expect(screen.getByText(/after the burst/)).toBeDefined();
+  });
+
+  it('raises no alert for a message whose read mark is handled with it, and one for a message after the mark', async () => {
+    const send = await openEvents();
+    send(message(2), state(7, 0, 2), message(3));
+    expect(await screen.findByText('Notifications (1)')).toBeDefined();
+  });
+
+  it('shows the edited text when the edit is handled with its message', async () => {
+    const send = await openEvents();
+    send(message(2, 'helo'), { schema: 'conch.message_edited.v1', message: { ...message(2, 'hello'), edited_at: '2026-10-14T10:43:00Z' } });
+    fireEvent.click(await screen.findByText('Notifications (1)'));
+    expect(screen.getByText(/hello/)).toBeDefined();
+    expect(screen.queryByText(/helo/)).toBeNull();
+  });
+
+  it('applies the marks of two channels, each to its own messages', async () => {
+    const send = await openEvents();
+    send({ ...message(2), channel_id: 8 }, state(8, 0, 2), { ...message(3), channel_id: 9 }, state(9, 1, 0));
+    expect(await screen.findByText('Notifications (1)')).toBeDefined();
+    fireEvent.click(screen.getByText('Notifications (1)'));
+    expect(screen.getByText('New message in #dev')).toBeDefined();
+  });
+
+  it('applies the edits of two messages, each to its own alert', async () => {
+    const send = await openEvents();
+    const edit = (id: number, body: string) => ({ schema: 'conch.message_edited.v1', message: { ...message(id, body), edited_at: '2026-10-14T10:43:00Z' } });
+    send(message(2, 'first old'), edit(2, 'first new'), message(3, 'second old'), edit(3, 'second new'));
+    fireEvent.click(await screen.findByText('Notifications (2)'));
+    expect(screen.getByText('first new')).toBeDefined();
+    expect(screen.getByText('second new')).toBeDefined();
+    expect(screen.queryByText(/old$/)).toBeNull();
+  });
+
+  // The mark at 0 with nothing unread is what the server sends for a channel
+  // the person can no longer see.
+  it('leaves no alert of a channel whose access ended with its message', async () => {
+    const send = await openEvents();
+    send({ ...message(2), channel_id: 8 }, state(8, 0));
+    send(message(3));
+    expect(await screen.findByText('Notifications (1)')).toBeDefined();
+    fireEvent.click(screen.getByText('Notifications (1)'));
+    expect(screen.queryByText('New message in #ops')).toBeNull();
+  });
+
+  // Issue #3422: the server sends the marks of a busy moment back to back.
+  it.each([
+    ['with a message between them', () => [state(8, 2), message(5), state(9, 3)]],
+    ['back to back', () => [state(8, 2), state(9, 3)]],
+  ])('shows the count of each channel whose mark came in one tick, %s', async (_, frames) => {
+    const send = await openEvents();
+    send(...frames());
+    const list = within(screen.getByRole('navigation', { name: 'Channels' }));
+    expect(await list.findByRole('img', { name: '3 unread' })).toBeDefined();
+    expect(list.getByRole('img', { name: '2 unread' })).toBeDefined();
+  });
+
+  // A batch ends when it is drawn: a mark handed over again with later frames
+  // would dismiss the alerts for messages that came after it.
+  it('acts on each frame once, not again with the frames of later ticks', async () => {
+    const send = await openEvents();
+    send(state(8, 0, 2));
+    send({ ...message(3), channel_id: 8 });
+    send({ ...message(4), channel_id: 8 });
     expect(await screen.findByText('Notifications (2)')).toBeDefined();
   });
 });

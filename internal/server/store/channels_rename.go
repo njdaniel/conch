@@ -28,6 +28,10 @@ const AuditChannelRenamed = "channel_renamed"
 // detail deliberately carries neither the requested nor the existing name.
 const AuditChannelRenameRefused = "channel_rename_refused"
 
+// channelRenameLimitedDetail marks a channel_renamed or channel_created row
+// as one that counts against its actor's daily bound. It is always the
+// detail's last field: channelWriteLimitTx matches it at the end, so a field
+// written after it would leave the row uncounted (issue #3421).
 const channelRenameLimitedDetail = " limited=1"
 
 // ErrChannelNameStale is returned by RenameChannel when the name the caller

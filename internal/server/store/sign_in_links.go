@@ -239,10 +239,16 @@ func createSignInLinkTx(ctx context.Context, tx execer, actor string, creatorID,
 	}
 	expires := req.EffectiveExpiry(now).Truncate(time.Millisecond)
 	purpose := req.EffectivePurpose()
+	// Who made the credential the maker acts with stands behind the link, and
+	// so behind the credential it issues (issue #3415).
+	madeWith, err := madeWithTx(ctx, tx, creatorID)
+	if err != nil {
+		return schema.CreateSignInLinkResponseV1{}, err
+	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO sign_in_links (code_hash, principal_id, created_by, created_at, expires_at, purpose, auth_generation)
-		 SELECT ?, ?, ?, ?, ?, ?, auth_generation FROM principals WHERE id = ?`,
-		HashSignInLinkCode(code), principalID, creatorID, now.UnixMilli(), expires.UnixMilli(), string(purpose), principalID)
+		`INSERT INTO sign_in_links (code_hash, principal_id, created_by, created_at, expires_at, purpose, auth_generation, made_with)
+		 SELECT ?, ?, ?, ?, ?, ?, auth_generation, ? FROM principals WHERE id = ?`,
+		HashSignInLinkCode(code), principalID, creatorID, now.UnixMilli(), expires.UnixMilli(), string(purpose), madeWith, principalID)
 	if err != nil {
 		return schema.CreateSignInLinkResponseV1{}, fmt.Errorf("store: create sign-in link: insert: %w", err)
 	}
@@ -279,6 +285,8 @@ type usableLink struct {
 	// own (issue #2042): a device link its person made on a self-made
 	// credential. Every other link is made by another.
 	selfMade bool
+	// madeWith is the row's sign_in_links.made_with (issue #3415).
+	madeWith sql.NullInt64
 }
 
 // liveLink is a link whose row still works, before anything about its
@@ -289,6 +297,8 @@ type liveLink struct {
 	label                      string
 	// selfMade is the row's sign_in_links.self_made (issue #2042).
 	selfMade bool
+	// madeWith is the row's sign_in_links.made_with (issue #3415).
+	madeWith sql.NullInt64
 }
 
 // liveSignInLinkTx finds the link whose code hashes to codeHash and returns
@@ -308,9 +318,9 @@ func liveSignInLinkTx(ctx context.Context, tx execer, codeHash string, now time.
 	)
 	switch err := tx.QueryRowContext(ctx,
 		`SELECT l.id, l.code_hash, l.principal_id, l.created_by, l.expires_at, l.used_at, l.closed_at, l.purpose, l.label,
-		        l.auth_generation = p.auth_generation, l.self_made
+		        l.auth_generation = p.auth_generation, l.self_made, l.made_with
 		 FROM sign_in_links l JOIN principals p ON p.id = l.principal_id WHERE l.code_hash = ?`, codeHash,
-	).Scan(&l.id, &storedHash, &l.principalID, &l.createdBy, &expiresAt, &usedAt, &closedAt, &purpose, &label, &current, &l.selfMade); {
+	).Scan(&l.id, &storedHash, &l.principalID, &l.createdBy, &expiresAt, &usedAt, &closedAt, &purpose, &label, &current, &l.selfMade, &l.madeWith); {
 	case errors.Is(err, sql.ErrNoRows):
 		return liveLink{}, ErrSignInLinkInvalid
 	case err != nil:
@@ -394,7 +404,7 @@ func usableSignInLinkTx(ctx context.Context, tx execer, codeHash string, now tim
 	// made by someone else (an act_as_members holder), whatever its row says
 	// (issue #2042).
 	self := l.purpose == schema.SignInLinkPurposeDevice && l.createdBy == l.principalID && l.selfMade
-	return usableLink{id: l.id, purpose: l.purpose, label: l.label, principal: p, createdBy: l.createdBy, selfMade: self}, nil
+	return usableLink{id: l.id, purpose: l.purpose, label: l.label, principal: p, createdBy: l.createdBy, selfMade: self, madeWith: l.madeWith}, nil
 }
 
 // usableLinkOfTx is usableSignInLinkTx for a route that takes only the
@@ -492,8 +502,10 @@ func (s *Store) RedeemSignInLink(ctx context.Context, codeHash string, now time.
 		// Issued by the link, not by a principal: issued_by stays NULL, as
 		// the credential_created row's actor is the link (issue #1024). Its
 		// provenance is the link's (issue #2042): self-made only for the
-		// person's own device link made on a self-made credential.
-		cred, err := insertCredentialTx(ctx, tx, p.ID, label, token, now, &exp, lifetime, 0, credentialMaker(l.selfMade))
+		// person's own device link made on a self-made credential. So is
+		// what stands behind it (issue #3415); the link's own maker is found
+		// through the link.
+		cred, err := insertCredentialTx(ctx, tx, p.ID, label, token, now, &exp, lifetime, 0, credentialMaker(l.selfMade), l.madeWith)
 		if err != nil {
 			return err
 		}
@@ -701,10 +713,15 @@ func (s *Store) CreateDeviceLink(ctx context.Context, actor string, principalID,
 		if err != nil {
 			return err
 		}
+		// So does everyone who stands behind it (issue #3415).
+		madeWith, err := madeWithCredentialTx(ctx, tx, credentialID, principalID)
+		if err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO sign_in_links (code_hash, principal_id, created_by, created_at, expires_at, purpose, label, auth_generation, self_made)
-			 SELECT ?, ?, ?, ?, ?, 'device', ?, auth_generation, ? FROM principals WHERE id = ?`,
-			HashSignInLinkCode(code), principalID, principalID, now.UnixMilli(), expires.UnixMilli(), label, bool(maker), principalID)
+			`INSERT INTO sign_in_links (code_hash, principal_id, created_by, created_at, expires_at, purpose, label, auth_generation, self_made, made_with)
+			 SELECT ?, ?, ?, ?, ?, 'device', ?, auth_generation, ?, ? FROM principals WHERE id = ?`,
+			HashSignInLinkCode(code), principalID, principalID, now.UnixMilli(), expires.UnixMilli(), label, bool(maker), madeWith, principalID)
 		if err != nil {
 			return fmt.Errorf("store: create device link: insert: %w", err)
 		}
@@ -900,10 +917,14 @@ func (s *Store) CreateConversionPermit(ctx context.Context, actor string, creato
 		if err := liveGuestTx(ctx, tx, guestID); err != nil {
 			return err
 		}
+		madeWith, err := madeWithTx(ctx, tx, creatorID)
+		if err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO sign_in_links (code_hash, principal_id, created_by, created_at, expires_at, purpose, auth_generation)
-			 SELECT ?, ?, ?, ?, ?, 'conversion', auth_generation FROM principals WHERE id = ?`,
-			HashSignInLinkCode(code), guestID, creatorID, now.UnixMilli(), expires.UnixMilli(), guestID)
+			`INSERT INTO sign_in_links (code_hash, principal_id, created_by, created_at, expires_at, purpose, auth_generation, made_with)
+			 SELECT ?, ?, ?, ?, ?, 'conversion', auth_generation, ? FROM principals WHERE id = ?`,
+			HashSignInLinkCode(code), guestID, creatorID, now.UnixMilli(), expires.UnixMilli(), madeWith, guestID)
 		if err != nil {
 			return fmt.Errorf("store: create conversion permit: insert: %w", err)
 		}

@@ -165,6 +165,11 @@ describe('every notice kind has words', () => {
     expect(text).toContain('Open Permissions');
   });
 
+  it('tells who did not add a passkey to change the password and tell the operator (#3414)', () => {
+    const text = noticeText({ id: 5, kind: 'passkey_added', by_name: '', at: '2026-11-19T12:00:00.000Z', device_name: 'YubiKey' });
+    expect(text.endsWith("If that was not you, change your password in Settings and tell the server's operator, who can remove the passkey.")).toBe(true);
+  });
+
   it('names the passkey and who removed it', () => {
     const text = noticeText({ id: 4, kind: 'passkey_removed', by_name: 'opal', at: '2026-11-19T12:00:00.000Z', device_name: 'YubiKey' });
     expect(text).toContain('YubiKey');

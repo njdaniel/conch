@@ -863,7 +863,8 @@ describe('gating by permission', () => {
 
   it('words the temporary-rooms permission (#3230)', () => {
     expect(permissionName('create_temporary_rooms')).toBe('start temporary voice rooms');
-    expect(memberLine({ ...member, permissions: ['use_voice', 'create_temporary_rooms'] })).toBe('You can start temporary voice rooms. Voice is on.');
+    // There are none to start yet (#3414), so the member line says nothing of them.
+    expect(memberLine({ ...member, permissions: ['use_voice', 'create_temporary_rooms'] })).toBe('You can read and write in the channels you are in. Voice is on.');
     expect(canDo({ ...member, permissions: ['use_voice'] }, 'create_temporary_rooms')).toBe(false);
     expect(canDo(owner, 'create_temporary_rooms')).toBe(true);
   });
