@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, expect, test as base, type Browser, type Page, type TestInfo } from '@playwright/test';
 
 import { activateDesktopControl, desktopSignIn, joinBrowserVoice, launchSharer, openPattern, sharedScreen, showVoice, signIn, startServer, stopSharer, voice, voiceStep } from './harness.ts';
+import { shareSoundArrived } from './share-sound.ts';
 import { keepConnections, patternMoved, patternPixels, recordScreen, saveMedia, screenStats, type Samples } from './watcher.ts';
 import { applicationHz, microphoneReady, monitorSpeakers, otherApplicationHz, pairSpeakerSamples, readShareTones, returnTheMicrophone, startApplicationTone, startMicrophoneInput } from './echo.ts';
 
@@ -125,6 +126,14 @@ async function selectApplication(page: Page, name: string): Promise<void> {
   await expect(controls.getByText(`Sound: ${name}`, { exact: true })).toBeVisible({ timeout: 20_000 });
 }
 
+// Narrows the live share to one app and waits for the sound that follows. The
+// old track is noted first: it can still be there when the strip names the app.
+async function narrowTo({ desktop, watcher }: Shared, name: string): Promise<void> {
+  const before = await shareSoundArrived(watcher);
+  await selectApplication(desktop, name);
+  await shareSoundArrived(watcher, { after: before });
+}
+
 // Start the existing whole-output portal capture with sound and attach the
 // browser watcher to its decoded LiveKit tracks.
 async function startWatching({ desktop, watcher }: Shared): Promise<void> {
@@ -171,7 +180,7 @@ async function twoApplications({ shared, info, narrow }: { shared: Shared; info:
 
     await joinBrowserVoice(watcher, 'Join voice');
     await startWatching(shared);
-    if (narrow) await selectApplication(desktop, applicationName);
+    if (narrow) await narrowTo(shared, applicationName);
     else await expectAllApps(desktop);
     const mode = voice(watcher).getByRole('button', { name: 'Open mic', exact: true });
     // Keep the browser mic publication active while returning the received
@@ -232,7 +241,7 @@ test('the chosen application follows a replacement PipeWire stream', async ({ sh
   try {
     await joinBrowserVoice(watcher, 'Watch only');
     await startWatching(shared);
-    await selectApplication(shared.desktop, applicationName);
+    await narrowTo(shared, applicationName);
     await pairSpeakerSamples(watcher, speakers.tones);
     await expect.poll(async () =>
       Math.max(...(await readShareTones(watcher, 600)).map(({ share }) => share.application)),
@@ -262,6 +271,7 @@ test('an application that starts after the default share began joins it', async 
     await joinBrowserVoice(watcher, 'Watch only');
     await startWatching(shared);
     await expectAllApps(desktop);
+    await shareSoundArrived(watcher);
     await pairSpeakerSamples(watcher, speakers.tones);
     await expect.poll(async () =>
       Math.max(...(await readShareTones(watcher, 600)).map(({ share }) => share.application)),
