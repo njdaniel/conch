@@ -3,21 +3,18 @@
 // output; these tests exercise Conch's own share sound (all apps but the call by
 // default, one app once chosen) with named PipeWire applications and a real
 // watcher. They need PipeWire, a real session and a LiveKit: the voice-e2e job.
-import { execFile } from 'node:child_process';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { promisify } from 'node:util';
 import { chromium, expect, test as base, type Browser, type Page, type TestInfo } from '@playwright/test';
 
 import { activateDesktopControl, desktopSignIn, joinBrowserVoice, launchSharer, openPattern, sharedScreen, showVoice, signIn, startServer, stopSharer, voice, voiceStep } from './harness.ts';
 import { keepConnections, patternMoved, patternPixels, recordScreen, saveMedia, screenStats, type Samples } from './watcher.ts';
-import { applicationHz, monitorSpeakers, otherApplicationHz, pairSpeakerSamples, readShareTones, returnTheMicrophone, startApplicationTone, startMicrophoneInput } from './echo.ts';
+import { applicationHz, median, microphoneReady, monitorSpeakers, otherApplicationHz, pairSpeakerSamples, readShareTones, returnTheMicrophone, startApplicationTone, startMicrophoneInput } from './echo.ts';
 
 const applicationName = 'Conch E2E application A';
 const otherApplicationName = 'Conch E2E application B';
-const run = promisify(execFile);
 
 interface Shared {
   readonly desktop: Page;
@@ -153,32 +150,6 @@ async function startWatching({ desktop, watcher }: Shared): Promise<void> {
     { timeout: 10_000, message: 'the captured pattern moves' }).toBe(true);
 }
 
-// The packaged helper's microphone never became ready after the join in five
-// CI runs (#3193, #3197, #3352), with the FIFO fed from before the join and
-// nothing in pipewire-pulse.log to say why. The helper's capture is the
-// PipeWire stream dmn.capture: keep the helper's view and the graph (its
-// state, its format, its links to conch_mic) so the next failure names the
-// cause. PipeWire's graph holds no token and no room name. Evidence only:
-// it never changes what the test asserts.
-async function saveMicrophoneEvidence(desktop: Page, info: TestInfo): Promise<void> {
-  const view = await desktop.evaluate(async () => {
-    const w = window as Window & { conchDesktop?: { voiceState?: () => Promise<{ readonly helper?: Record<string, unknown> }> } };
-    const now = await w.conchDesktop?.voiceState?.().catch(() => undefined);
-    const h = now?.helper;
-    return h === undefined ? null : { phase: h.phase, capture: h.capture, blocked: h.blocked, talkMode: h.talkMode, muted: h.muted };
-  }).catch((error: unknown) => ({ unread: String(error) }));
-  await writeFile(info.outputPath('microphone-view.json'), JSON.stringify(view, null, 2));
-  for (const [file, command, args] of [
-    ['pipewire-graph.json', 'pw-dump', []],
-    ['pulse-sources.txt', 'pactl', ['list', 'sources']],
-    ['pulse-source-outputs.txt', 'pactl', ['list', 'source-outputs']],
-  ] as const) {
-    const out = await run(command, [...args], { timeout: 5_000, maxBuffer: 16 * 1024 * 1024 })
-      .then(({ stdout }) => stdout, (error: unknown) => `${command} failed: ${String(error)}`);
-    await writeFile(info.outputPath(file), out);
-  }
-}
-
 // Both tests play two applications and send the call's tone back through the
 // sharer's speakers; `narrow` chooses application A first.
 async function twoApplications({ shared, info, narrow }: { shared: Shared; info: TestInfo; narrow: boolean }): Promise<void> {
@@ -196,19 +167,7 @@ async function twoApplications({ shared, info, narrow }: { shared: Shared; info:
     await activateDesktopControl(desktop.getByRole('button', { name: 'Use open microphone', exact: true }));
     await expect(desktop.getByRole('radio', { name: 'Open microphone' })).toBeChecked();
     await desktop.keyboard.press('Escape');
-    try {
-      await expect(micReady, 'the packaged sharer’s open microphone captures before the share starts').toBeVisible({ timeout: 20_000 });
-    } catch (error) {
-      // Evidence must never hide or delay the real failure: it gets 15 s,
-      // and any error of its own is dropped.
-      let bounded: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([
-        saveMicrophoneEvidence(desktop, info),
-        new Promise<void>((resolve) => { bounded = setTimeout(resolve, 15_000); }),
-      ]).catch(() => undefined);
-      clearTimeout(bounded);
-      throw error;
-    }
+    await microphoneReady({ desktop, info, microphone, ready: micReady, message: 'the packaged sharer’s open microphone captures before the share starts' });
 
     await joinBrowserVoice(watcher, 'Join voice');
     await startWatching(shared);
@@ -224,7 +183,7 @@ async function twoApplications({ shared, info, narrow }: { shared: Shared; info:
     await expect(talk).toBeFocused();
     await watcher.keyboard.down('Space');
     await expect(voice(watcher).getByText('Sending', { exact: true }), 'the browser watcher opens its microphone publication').toBeVisible({ timeout: 10_000 });
-    await expect(micReady, 'the packaged sharer has an open microphone ready for the tone').toBeVisible({ timeout: 20_000 });
+    await microphoneReady({ desktop, info, microphone, ready: micReady, message: 'the packaged sharer has an open microphone ready for the tone' });
     await microphone.playTone();
     await expect(voice(desktop).getByText('TALKING', { exact: true }), 'the packaged sharer starts sending the microphone tone').toBeVisible({ timeout: 10_000 });
     await returnTheMicrophone(watcher);
@@ -241,12 +200,16 @@ async function twoApplications({ shared, info, narrow }: { shared: Shared; info:
     await writeFile(info.outputPath('application-tone-measurement.json'), JSON.stringify({ windows }, null, 2));
     application.check();
     otherApplication.check();
-    expect(Math.min(...windows.map(({ speakers }) => speakers.application)), 'application A remained audible on the speakers').toBeGreaterThan(0.02);
-    expect(Math.min(...windows.map(({ speakers }) => speakers.otherApplication)), 'application B remained audible on the speakers').toBeGreaterThan(0.02);
-    expect(Math.min(...windows.map(({ speakers }) => speakers.mic)), 'the returned call tone remained audible on the speakers').toBeGreaterThan(0.002);
-    expect(Math.min(...windows.map(({ share }) => share.application)), 'application A remains audible in the share; a zero measurement means no share sound').toBeGreaterThan(0.01);
+    expect(Math.min(...windows.map(({ speakers }) => speakers.levels.application)), 'application A remained audible on the speakers').toBeGreaterThan(0.02);
+    expect(Math.min(...windows.map(({ speakers }) => speakers.levels.otherApplication)), 'application B remained audible on the speakers').toBeGreaterThan(0.02);
+    expect(Math.min(...windows.map(({ speakers }) => speakers.levels.mic)), 'the returned call tone remained audible on the speakers').toBeGreaterThan(0.002);
+    expect(Math.min(...windows.map(({ share }) => share.levels.application)), 'application A remains audible in the share; a zero measurement means no share sound').toBeGreaterThan(0.01);
+    // The levels above also accept a tone that keeps losing its phase. One slip
+    // is the runner's; most windows of a sound share still hold the whole tone.
+    expect(median(windows.map(({ share }) => share.application)), 'application A is a steady tone in the share').toBeGreaterThan(0.01);
+    if (!narrow) expect(median(windows.map(({ share }) => share.otherApplication)), 'application B is a steady tone in the share').toBeGreaterThan(0.01);
     if (narrow) expect(Math.max(...windows.map(({ share }) => share.otherApplication)), 'the unselected application is absent from the narrowed share').toBeLessThan(0.01);
-    else expect(Math.min(...windows.map(({ share }) => share.otherApplication)), 'application B is in the default share (all apps but the call)').toBeGreaterThan(0.01);
+    else expect(Math.min(...windows.map(({ share }) => share.levels.otherApplication)), 'application B is in the default share (all apps but the call)').toBeGreaterThan(0.01);
     expect(Math.max(...windows.map(({ share }) => share.mic)), 'the returned call tone is absent from the application share (#1999)').toBeLessThan(0.01);
   } finally {
     speakers.stop();

@@ -21,6 +21,13 @@ import (
 // already ended.
 var errNoProbe = errors.New("the probe exited")
 
+// errNotInTime is a wait that ran out while the probe was still running.
+var errNotInTime = errors.New("the probe is running and did not say so")
+
+// errStayed is a wait for the end of a room that was deleted, or that the client
+// was told to leave, which ran out in that way: by all it says it is still in.
+var errStayed = errors.New("STILL IN, by what the client says")
+
 // event is one line a probe wrote.
 type event struct {
 	T      float64        // the probe's monotonic clock: milliseconds since it started
@@ -280,11 +287,27 @@ func (p *probe) next(from int, within time.Duration, what string, pred func(even
 		select {
 		case <-changed:
 		case <-timeout.C:
-			return event{}, fmt.Errorf("%s: no %s within %s", p.name, what, within)
+			p.mu.Lock()
+			exited = p.exited
+			p.mu.Unlock()
+			if exited {
+				return event{}, fmt.Errorf("%s: waiting for %s: %w", p.name, what, errNoProbe)
+			}
+			return event{}, fmt.Errorf("%s: no %s within %s: %w", p.name, what, within, errNotInTime)
 		case <-stopCtx.Done():
 			return event{}, errInterrupted
 		}
 	}
+}
+
+// untilOver waits until a client says that a room is over. If it does not, though its
+// process is running, that is errStayed; a process that ended says nothing.
+func (p *probe) untilOver(from int, within time.Duration, over func(event) bool) error {
+	_, err := p.next(from, within, "end of the room", over)
+	if errors.Is(err, errNotInTime) {
+		err = fmt.Errorf("%w: %w", errStayed, err)
+	}
+	return err
 }
 
 // wait is next for an event by name.
@@ -393,4 +416,32 @@ func (r *run) joined(name, mode, identity, room string, args ...string) (*probe,
 		return nil, fmt.Errorf("%s: %s: %s", p.name, e.Ev, e.str("error"))
 	}
 	return p, nil
+}
+
+// note keeps one line of what this program itself saw, beside those of the
+// probes. What could not be kept is said, and does not end the run.
+func (r *run) note(what string, line map[string]any) {
+	if r.rawDir == "" {
+		return
+	}
+	if err := r.keep(filepath.Join(r.rawDir, "driver-"+what+".jsonl"), line); err != nil {
+		r.say("  a line for the raw data was not kept: %s", err)
+	}
+}
+
+func (r *run) keep(path string, line map[string]any) error {
+	text, err := json.Marshal(line)
+	if err != nil {
+		return err
+	}
+	if leaked, found := r.leak(string(text)); found {
+		r.noteLeak(leaked, "the driver's lines")
+		return errors.New("it would have held " + leaked)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- a directory the caller named
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(text, '\n'))
+	return errors.Join(err, f.Close())
 }

@@ -78,7 +78,7 @@ func (l *live) agentMarks(ctx context.Context) error {
 		l.h.say("finding %s: PASS: %s", r.name, measured)
 	}
 	if len(failed) > 0 {
-		return fmt.Errorf("%s failed on LiveKit %s: B4 stops and comes back to Nick (03-design §5.2)", strings.Join(failed, ", "), "v1.13.7")
+		return fmt.Errorf("%s failed on LiveKit %s: B4 stops and comes back to Nick (03-design §5.2)", strings.Join(failed, ", "), lkit.ImageVersion())
 	}
 	return nil
 }
@@ -169,16 +169,28 @@ func updatePermission(ctx context.Context, lk *livekit.Client, room, identity st
 	return nil
 }
 
+// lkJoinRequestTime is the one attribute LiveKit adds by itself: since 1.14 it
+// stamps when a participant asked to join on the participant's grants, so that
+// ListParticipants and LiveKit's own tokens carry it (issue #3412;
+// docs/design/permissions-v2/05-livekit-measurements.md, "On 1.14.1").
+const lkJoinRequestTime = "lk.rtc.joinRequestTime"
+
+// sameAttrs reports whether a and b are the same attributes, except that
+// lkJoinRequestTime may be in either. That one key only: any other attribute
+// that is not in both, another lk.rtc. one included, makes them differ.
 func sameAttrs(a, b map[string]string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, v := range a {
-		if bv, ok := b[k]; !ok || bv != v {
-			return false
+	covers := func(a, b map[string]string) bool {
+		for k, v := range a {
+			if k == lkJoinRequestTime {
+				continue
+			}
+			if bv, ok := b[k]; !ok || bv != v {
+				return false
+			}
 		}
+		return true
 	}
-	return true
+	return covers(a, b) && covers(b, a)
 }
 
 // ---- KA1: name and attributes are seen

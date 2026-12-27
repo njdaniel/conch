@@ -1,12 +1,15 @@
-//! Commands to a probe that holds several rooms, and which room is in what state.
+//! Commands to a probe that holds several rooms, which room is in what state, and the tokens
+//! that every join was given.
 //!
-//! Input: one line of text per command ([`parse`]), and what happened to a room ([`Slots`]).
-//! Output: a [`Command`], or why the line is not one; and whether a command fits the room's
-//! state. It owns the state of each room's slot and nothing else: no LiveKit, no clock, no I/O.
+//! Input: one line of text per command ([`parse`]), what happened to a room ([`Slots`]), and
+//! tokens ([`Wallet`]). Output: a [`Command`], or why the line is not one; whether a command
+//! fits the room's state; and a token that was kept. It owns the state of each room's slot and
+//! the tokens, and nothing else: no LiveKit, no clock, no I/O.
 //!
 //! A line may hold a join token and a room's name. Neither is in any error here, and the
 //! `Debug` form of a [`Token`] or a [`RoomName`] does not show it.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use super::marker::{MAX_SLOTS, SPEAKERS, UTTERANCES};
@@ -77,11 +80,55 @@ pub struct Join {
     pub name: RoomName,
 }
 
+/// One of the tokens that a join was given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Which {
+    /// The one it joined with.
+    First,
+    /// One that LiveKit sent it while it was connected, counted from 0.
+    Refreshed(usize),
+}
+
+impl fmt::Display for Which {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::First => f.write_str("first"),
+            Self::Refreshed(n) => write!(f, "refreshed={n}"),
+        }
+    }
+}
+
+/// A token that an earlier join of a room was given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kept {
+    pub room: usize,
+    /// Which join of the room, counted from 1 as in the output.
+    pub session: u32,
+    pub which: Which,
+}
+
+/// What to ask LiveKit about a token, without the SDK.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Question {
+    /// Whether it would let the holder in. LiveKit only answers.
+    Validate,
+    /// To resume the connection the token's join had, as the same participant.
+    Reconnect,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     /// `join ROOM publish=HZ[+HZ...] NAME TOKEN`, `join ROOM coded NAME TOKEN` or
     /// `join ROOM listen NAME TOKEN`
     Join { room: usize, join: Join },
+    /// `again ROOM SESSION first|refreshed=N coded|listen`: joins the room once more with a
+    /// token that its join number SESSION was given, whether or not that is still allowed
+    Again {
+        kept: Kept,
+        publish: Option<Content>,
+    },
+    /// `ask ROOM SESSION first|refreshed=N validate|reconnect`
+    Ask { kept: Kept, question: Question },
     /// `leave ROOM`
     Leave { room: usize },
     /// `mute ROOM`
@@ -99,7 +146,7 @@ pub enum Command {
 /// Why a line is not a command. No variant holds any part of the line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CommandError {
-    #[error("not a command: expected join, leave, mute, unmute, say, report or quit")]
+    #[error("not a command: expected join, again, ask, leave, mute, unmute, say, report or quit")]
     Unknown,
     #[error("the first argument must be a room's index, from 0 to 6")]
     Room,
@@ -107,6 +154,12 @@ pub enum CommandError {
     Publish,
     #[error("join needs the room's name and a token")]
     Token,
+    #[error("expected the number of an earlier join of the room, then first or refreshed=N")]
+    Kept,
+    #[error("again needs coded or listen at the end")]
+    Again,
+    #[error("ask needs validate or reconnect at the end")]
+    Question,
     #[error("say needs a speaker, an utterance and a length that the code has")]
     Say,
     #[error("copy= needs a number of milliseconds above zero, a multiple of 10")]
@@ -147,6 +200,26 @@ pub fn parse(line: &str) -> Result<Command, CommandError> {
                     name: RoomName(name.to_owned()),
                 },
             }
+        }
+        "again" => {
+            let room = room()?;
+            let kept = kept(room, words.next(), words.next())?;
+            let publish = match words.next() {
+                Some("listen") => None,
+                Some("coded") => Some(Content::Coded),
+                _ => return Err(CommandError::Again),
+            };
+            Command::Again { kept, publish }
+        }
+        "ask" => {
+            let room = room()?;
+            let kept = kept(room, words.next(), words.next())?;
+            let question = match words.next() {
+                Some("validate") => Question::Validate,
+                Some("reconnect") => Question::Reconnect,
+                _ => return Err(CommandError::Question),
+            };
+            Command::Ask { kept, question }
         }
         "leave" => Command::Leave { room: room()? },
         "mute" => Command::Mute { room: room()? },
@@ -189,6 +262,24 @@ pub fn parse(line: &str) -> Result<Command, CommandError> {
     }
 }
 
+/// Reads `SESSION first|refreshed=N`.
+fn kept(room: usize, session: Option<&str>, which: Option<&str>) -> Result<Kept, CommandError> {
+    let session = session.and_then(|word| word.parse().ok());
+    let which = match which {
+        Some("first") => Some(Which::First),
+        Some(word) => word
+            .strip_prefix("refreshed=")
+            .and_then(|n| n.parse().ok())
+            .map(Which::Refreshed),
+        None => None,
+    };
+    Ok(Kept {
+        room,
+        session: session.ok_or(CommandError::Kept)?,
+        which: which.ok_or(CommandError::Kept)?,
+    })
+}
+
 /// Reads `HZ[+HZ...]`: at least one frequency, each above zero.
 pub fn tones(text: &str) -> Result<Vec<u32>, CommandError> {
     text.split('+')
@@ -216,6 +307,8 @@ pub enum Refusal {
     Leaving,
     #[error("the room is not joined")]
     NotJoined,
+    #[error("that join of the room was given no such token")]
+    NoToken,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -298,6 +391,73 @@ impl Slots {
     }
 }
 
+/// What one join of a room was given.
+struct Held {
+    name: RoomName,
+    first: Token,
+    refreshed: Vec<Token>,
+    /// What LiveKit called the participant, once it was connected.
+    participant: Option<String>,
+}
+
+/// Every token that this process was given for a room, by the room and the number of the
+/// join. Nothing is ever taken out: to use one again after the room is over is the point.
+#[derive(Default)]
+pub struct Wallet(HashMap<(usize, u32), Held>);
+
+impl Wallet {
+    /// Keeps the token that a join was made with.
+    pub fn joined(&mut self, room: usize, session: u32, join: &Join) {
+        let held = Held {
+            name: join.name.clone(),
+            first: join.token.clone(),
+            refreshed: Vec::new(),
+            participant: None,
+        };
+        self.0.insert((room, session), held);
+    }
+
+    /// Keeps a token that LiveKit sent to a join, and returns its number.
+    pub fn refreshed(&mut self, room: usize, session: u32, token: &str) -> Option<usize> {
+        let held = self.0.get_mut(&(room, session))?;
+        held.refreshed.push(Token(token.to_owned()));
+        Some(held.refreshed.len() - 1)
+    }
+
+    /// Keeps what LiveKit calls the participant of a join.
+    pub fn connected(&mut self, room: usize, session: u32, participant: String) {
+        if let Some(held) = self.0.get_mut(&(room, session)) {
+            held.participant = Some(participant);
+        }
+    }
+
+    fn held(&self, kept: Kept) -> Result<(&Held, &Token), Refusal> {
+        let held = self.0.get(&(kept.room, kept.session));
+        let held = held.ok_or(Refusal::NoToken)?;
+        let token = match kept.which {
+            Which::First => Some(&held.first),
+            Which::Refreshed(n) => held.refreshed.get(n),
+        };
+        Ok((held, token.ok_or(Refusal::NoToken)?))
+    }
+
+    /// The join that uses a kept token once more.
+    pub fn again(&self, kept: Kept, publish: Option<Content>) -> Result<Join, Refusal> {
+        let (held, token) = self.held(kept)?;
+        Ok(Join {
+            publish,
+            token: token.clone(),
+            name: held.name.clone(),
+        })
+    }
+
+    /// A kept token, and what LiveKit called the participant that had it.
+    pub fn token(&self, kept: Kept) -> Result<(Token, Option<String>), Refusal> {
+        let (held, token) = self.held(kept)?;
+        Ok((token.clone(), held.participant.clone()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,7 +491,12 @@ mod tests {
 
     #[test]
     fn commands_are_read_or_refused() {
-        let cases: [(&str, Result<Command, CommandError>); 37] = [
+        let kept = |room, session, which| Kept {
+            room,
+            session,
+            which,
+        };
+        let cases = [
             (
                 "join 0 publish=440 fake-room fake-token",
                 Ok(join(0, Some(Content::Tones(vec![440])))),
@@ -347,6 +512,34 @@ mod tests {
             ),
             ("say 1 31 1023 128", Ok(say(1, 31, 1023, 128, None))),
             ("say 0 0 0 1 copy=50", Ok(say(0, 0, 0, 1, Some(5)))),
+            (
+                "again 2 5 first listen",
+                Ok(Command::Again {
+                    kept: kept(2, 5, Which::First),
+                    publish: None,
+                }),
+            ),
+            (
+                "again 0 1 refreshed=3 coded",
+                Ok(Command::Again {
+                    kept: kept(0, 1, Which::Refreshed(3)),
+                    publish: Some(Content::Coded),
+                }),
+            ),
+            (
+                "ask 6 1 first validate",
+                Ok(Command::Ask {
+                    kept: kept(6, 1, Which::First),
+                    question: Question::Validate,
+                }),
+            ),
+            (
+                "ask 6 12 refreshed=0 reconnect",
+                Ok(Command::Ask {
+                    kept: kept(6, 12, Which::Refreshed(0)),
+                    question: Question::Reconnect,
+                }),
+            ),
             ("leave 2", Ok(Command::Leave { room: 2 })),
             ("mute 1", Ok(Command::Mute { room: 1 })),
             ("unmute 5", Ok(Command::Unmute { room: 5 })),
@@ -386,6 +579,19 @@ mod tests {
                 Err(CommandError::Extra),
             ),
             ("quit 1", Err(CommandError::Extra)),
+            ("again 7 1 first listen", Err(CommandError::Room)),
+            ("again 0", Err(CommandError::Kept)),
+            ("again 0 -1 first listen", Err(CommandError::Kept)),
+            ("again 0 1", Err(CommandError::Kept)),
+            ("again 0 1 fake-token listen", Err(CommandError::Kept)),
+            ("again 0 1 refreshed=x listen", Err(CommandError::Kept)),
+            ("again 0 1 first", Err(CommandError::Again)),
+            ("again 0 1 first publish=440", Err(CommandError::Again)),
+            ("again 0 1 first coded more", Err(CommandError::Extra)),
+            ("ask 0 1 second validate", Err(CommandError::Kept)),
+            ("ask 0 1 first", Err(CommandError::Question)),
+            ("ask 0 1 first join", Err(CommandError::Question)),
+            ("ask 0 1 first validate more", Err(CommandError::Extra)),
             ("say", Err(CommandError::Room)),
             ("say 7 0 0 1", Err(CommandError::Room)),
             ("say 0 32 0 1", Err(CommandError::Say)),
@@ -406,6 +612,66 @@ mod tests {
     fn debug_shows_neither_token_nor_room_name() {
         let shown = format!("{:?}", join(0, Some(Content::Tones(vec![440]))));
         assert!(!shown.contains("fake"), "{shown}");
+    }
+
+    /// Every token that a join was given can be had again, and no other: not that of another
+    /// join of the same room, nor of another room.
+    #[test]
+    fn tokens_are_kept_by_the_join_that_was_given_them() {
+        let given = |token: &str| Join {
+            publish: Some(Content::Coded),
+            token: Token(token.into()),
+            name: RoomName(format!("room-of-{token}")),
+        };
+        let mut wallet = Wallet::default();
+        wallet.joined(0, 1, &given("a"));
+        wallet.joined(0, 2, &given("b"));
+        wallet.joined(3, 1, &given("c"));
+        assert_eq!(wallet.refreshed(0, 1, "a0"), Some(0));
+        assert_eq!(wallet.refreshed(3, 1, "c0"), Some(0));
+        assert_eq!(wallet.refreshed(0, 1, "a1"), Some(1));
+        assert_eq!(wallet.refreshed(5, 1, "nobody's"), None);
+        wallet.connected(0, 1, "PA_a".into());
+        wallet.connected(5, 1, "PA_nobody".into());
+
+        let (first, second) = (Which::First, Which::Refreshed(1));
+        for (room, session, which, want) in [
+            (0, 1, first, Some(("a", "room-of-a", Some("PA_a")))),
+            (
+                0,
+                1,
+                Which::Refreshed(0),
+                Some(("a0", "room-of-a", Some("PA_a"))),
+            ),
+            (0, 1, second, Some(("a1", "room-of-a", Some("PA_a")))),
+            (0, 2, first, Some(("b", "room-of-b", None))),
+            (3, 1, Which::Refreshed(0), Some(("c0", "room-of-c", None))),
+            (0, 1, Which::Refreshed(2), None),
+            (0, 2, Which::Refreshed(0), None),
+            (0, 3, first, None),
+            (5, 1, first, None),
+        ] {
+            let kept = Kept {
+                room,
+                session,
+                which,
+            };
+            let had = wallet.again(kept, None);
+            let asked = wallet.token(kept);
+            let Some((token, name, participant)) = want else {
+                assert_eq!(had, Err(Refusal::NoToken), "{kept:?}");
+                assert_eq!(asked, Err(Refusal::NoToken), "{kept:?}");
+                continue;
+            };
+            let join = Join {
+                publish: None,
+                token: Token(token.into()),
+                name: RoomName(name.into()),
+            };
+            assert!(had == Ok(join), "{kept:?}");
+            let want = (Token(token.into()), participant.map(str::to_owned));
+            assert!(asked == Ok(want), "{kept:?}");
+        }
     }
 
     #[test]

@@ -58,6 +58,7 @@ type caught struct {
 	twice        int
 	copyMS       float64   // how much later it came a second time; NaN if it did not
 	from         time.Time // zero when the probe did not know any more
+	lastAt       time.Time // when its last slot ended; zero as well
 }
 
 func (c caught) slots() int { return c.last - c.first + 1 - c.missing }
@@ -110,7 +111,7 @@ func caughtIn(client int, events []event) []caught {
 				code: int(e.num("code")), number: int(e.num("utterance")),
 				first: int(e.num("first_slot")), last: int(e.num("last_slot")),
 				missing: e.count("missing"), twice: e.count("twice"), copyMS: e.num("duplicate_ms"),
-				from: e.clock("first"),
+				from: e.clock("first"), lastAt: e.clock("last"),
 			})
 		}
 	}
@@ -180,16 +181,13 @@ type stage struct {
 func (r *run) newStage(rooms int, people []person) (*stage, error) {
 	s := &stage{r: r, names: make([]string, rooms), people: people, until: map[place]time.Time{}}
 	for _, who := range people {
-		p, err := r.launch("coded-"+who.who, r.roomBin, []string{"--coded", "--max-secs=3600"}, "ROOM_PROBE_URL="+r.srv.wsURL)
+		p, err := r.codedProbe(who.who)
 		if err != nil {
 			return s, err
 		}
 		s.probes = append(s.probes, p)
 		s.codes = append(s.codes, r.nextCode)
 		r.nextCode = (r.nextCode + 1) % codeSpeakers
-		if _, err := p.wait(0, 10*time.Second, "stats_at_start"); err != nil {
-			return s, err
-		}
 	}
 	for room := range rooms {
 		for client := range people {
@@ -204,6 +202,18 @@ func (r *run) newStage(rooms int, people []person) (*stage, error) {
 	return s, s.connected()
 }
 
+// codedProbe starts a client that is in no room yet.
+func (r *run) codedProbe(who string) (*probe, error) {
+	// Longer than any measurement: the longest is return, with its -return-for.
+	most := fmt.Sprintf("--max-secs=%.0f", (2*time.Hour + r.returnFor).Seconds())
+	p, err := r.launch("coded-"+who, r.roomBin, []string{"--coded", most}, "ROOM_PROBE_URL="+r.srv.wsURL)
+	if err != nil {
+		return nil, err
+	}
+	_, err = p.wait(0, 10*time.Second, "stats_at_start")
+	return p, err
+}
+
 // end stops every client, which then report what they had not yet, and
 // deletes the rooms. It may be called twice.
 func (s *stage) end() {
@@ -216,34 +226,42 @@ func (s *stage) end() {
 	}
 }
 
-// join takes a client into a room and waits until it is in and publishes.
+// join takes a client into a room, which is made if there is none yet, and
+// waits until it is in and publishes.
 func (s *stage) join(at place) error {
+	_, err := s.joinFor(at, tokenLifetime)
+	return err
+}
+
+// joinFor is join with a token of another lifetime. It returns the number of
+// this join of the room.
+func (s *stage) joinFor(at place, lifetime time.Duration) (session int, err error) {
 	if s.names[at.room] == "" {
-		// Now, because LiveKit deletes a room that stays empty for five seconds.
+		// Now, because LiveKit deletes a room that stays empty, soon or late (server.go).
 		name, err := s.r.newRoom(true)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		s.names[at.room] = name
 	}
 	p, who := s.probes[at.client], s.people[at.client].who
-	tok, err := s.r.token(who, s.names[at.room])
+	tok, err := s.r.tokenFor(who, s.names[at.room], lifetime)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	from := p.mark()
 	command := fmt.Sprintf("join %d coded %s %s", at.room, s.names[at.room], tok)
 	if err := p.sendSecret(command, fmt.Sprintf("join %d", at.room)); err != nil {
-		return err
+		return 0, err
 	}
 	e, err := p.next(from, settleWait, "join", inRoom(at.room, "room_joined", "room_over"))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if e.Ev == "room_over" {
-		return fmt.Errorf("%s did not get into room %d: %s", p.name, at.room, e.str("how"))
+		return 0, fmt.Errorf("%s did not get into room %d: %s", p.name, at.room, e.str("how"))
 	}
-	return nil
+	return int(e.num("session")), nil
 }
 
 // connected waits until everybody receives a track from everybody else in each

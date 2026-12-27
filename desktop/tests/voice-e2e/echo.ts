@@ -1,12 +1,15 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { closeSync, constants, openSync, writeSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { expect, type Page } from '@playwright/test';
+import { promisify } from 'node:util';
+import { expect, type Locator, type Page, type TestInfo } from '@playwright/test';
 
 import { needed } from './harness.ts';
-import { microphoneAnchor, microphoneChunkSamples, microphoneChunksDue } from './mic-pacing.ts';
+import { recordMicrophone } from './mic-recording.ts';
+import { microphoneAnchor, microphoneChunkSamples, microphoneChunksDue, microphoneVerdict, type MicrophoneSource } from './mic-pacing.ts';
 
 export const microphoneHz = 440;
 export const patternHz = 997;
@@ -22,6 +25,13 @@ interface Tones {
   readonly otherApplication: number;
 }
 
+// One window measured two ways. The tones themselves are one projection over the
+// whole window, which every check that a tone is absent reads. `levels` asks how
+// loud a tone that must be present was (toneLevels).
+export interface ToneReading extends Tones {
+  readonly levels: Tones;
+}
+
 // The watcher's counters for one inbound audio stream, for the failure
 // artifact only (#2752): flat packetsReceived across a silent window means
 // nothing arrived (the sharer's helper or LiveKit); rising packets with
@@ -35,8 +45,8 @@ interface InboundAudio {
 }
 
 interface ToneWindow {
-  readonly speakers: Tones;
-  readonly share: Tones;
+  readonly speakers: ToneReading;
+  readonly share: ToneReading;
   // When the window was read, in ms of the watcher's performance clock, and
   // the watcher's inbound audio as last sampled at or before then (inboundAt,
   // same clock): the share's sound and the sharer's microphone. Sampled apart
@@ -49,7 +59,11 @@ interface ToneWindow {
 // Project the decoded audio on sine and cosine at each known frequency.
 // A Hann window suppresses energy from the much louder 997 Hz tone at 440 Hz
 // and separates the two application tones from the returned call tone.
-export function toneAmplitudes(pcm: Float32Array): Tones {
+export function toneAmplitudes(pcm: Float32Array): ToneReading {
+  return { ...projectTones(pcm), levels: toneLevels(pcm) };
+}
+
+function projectTones(pcm: Float32Array): Tones {
   const amplitude = (hz: number) => {
     let sin = 0;
     let cos = 0;
@@ -72,6 +86,41 @@ export function toneAmplitudes(pcm: Float32Array): Tones {
   };
 }
 
+// How loud each tone was, for checks that it was there. One projection over the
+// whole window also asks that the tone keeps its phase for all of it: when a
+// busy runner drops one 256-frame quantum near the middle, the halves of a
+// 660 Hz tone cancel, and a tone at full level throughout read 0.013 instead of
+// 0.24 (#3442). So project blocks of 85 ms and average their sizes, weighted as
+// the whole window is. Silence counts as before: a tone missing for half of the
+// window reads half, one missing throughout reads zero.
+const levelBlock = 4_096;
+export function toneLevels(pcm: Float32Array): Tones {
+  const sum = { mic: 0, pattern: 0, application: 0, otherApplication: 0 };
+  let total = 0;
+  for (let start = 0; start + levelBlock <= pcm.length; start += levelBlock / 2) {
+    const weight = 0.5 - 0.5 * Math.cos(2 * Math.PI * (start + levelBlock / 2) / pcm.length);
+    const block = projectTones(pcm.subarray(start, start + levelBlock));
+    sum.mic += weight * block.mic;
+    sum.pattern += weight * block.pattern;
+    sum.application += weight * block.application;
+    sum.otherApplication += weight * block.otherApplication;
+    total += weight;
+  }
+  if (total === 0) return sum;
+  return { mic: sum.mic / total, pattern: sum.pattern / total, application: sum.application / total, otherApplication: sum.otherApplication / total };
+}
+
+// The middle one of several readings. A tone that slips in one window leaves it
+// alone; a share that crackles or is off pitch in most windows does not.
+export function median(values: readonly number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = sorted[Math.floor(sorted.length / 2)];
+  if (middle === undefined) throw new Error('No readings to take the median of.');
+  return middle;
+}
+
+const noTones: Tones = { mic: 0, pattern: 0, application: 0, otherApplication: 0 };
+
 // The 997 Hz tone is included in both signals. Use its gain through the
 // share path to estimate the fraction of the 440 Hz speaker tone that leaked.
 export function returnedToneFraction({ speakers, share }: ToneWindow): number {
@@ -80,7 +129,14 @@ export function returnedToneFraction({ speakers, share }: ToneWindow): number {
 
 export const maxReturnedToneFraction = 0.25;
 
-export function startMicrophoneInput(): { readonly playTone: () => Promise<void>; readonly stop: () => void } {
+interface MicrophoneInput {
+  readonly playTone: () => Promise<void>;
+  // What the FIFO has taken so far, and in the last second (#3419).
+  readonly fed: () => { readonly fedBytes: number; readonly fedLastSecond: number };
+  readonly stop: () => void;
+}
+
+export function startMicrophoneInput(): MicrophoneInput {
   const fifo = openSync(needed('CONCH_CI_MIC_FIFO'), constants.O_RDWR | constants.O_NONBLOCK);
   // PipeWire's pipe source reads the FIFO in real time. If the FIFO runs dry
   // it underruns and zero-fills about 170 ms when it resyncs (#3354), so the
@@ -95,9 +151,14 @@ export function startMicrophoneInput(): { readonly playTone: () => Promise<void>
   let chunks = 0;
   let sample = 0;
   let playing = false;
+  let fedBytes = 0;
+  // When each chunk of the last second was taken, oldest first.
+  let recent: number[] = [];
   const pcm = Buffer.alloc(microphoneChunkSamples * 2);
+  const elapsed = () => Number(process.hrtime.bigint() - startedAt) / 1e6;
   const feed = () => {
-    const elapsedMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
+    const elapsedMs = elapsed();
+    if (recent.length > 200) recent = recent.filter((at) => at > elapsedMs - 1_000);
     ({ chunks, sample } = microphoneAnchor(elapsedMs, chunks, sample));
     for (let due = microphoneChunksDue(elapsedMs, chunks); due > 0; due--) {
       if (playing) {
@@ -106,7 +167,8 @@ export function startMicrophoneInput(): { readonly playTone: () => Promise<void>
         }
       }
       try {
-        writeSync(fifo, pcm);
+        fedBytes += writeSync(fifo, pcm);
+        recent.push(elapsedMs);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EAGAIN') throw error;
         return; // The pipe is full: it is ahead enough. Retry on the next tick.
@@ -124,11 +186,67 @@ export function startMicrophoneInput(): { readonly playTone: () => Promise<void>
       await delay(1_200);
       playing = true;
     },
+    fed: () => {
+      const since = elapsed() - 1_000;
+      return { fedBytes, fedLastSecond: recent.filter((at) => at > since).length * pcm.length };
+    },
     stop: () => {
       clearInterval(timer);
       closeSync(fifo);
     },
   };
+}
+
+// The packaged helper's microphone was away for good in several CI runs
+// (#3193, #3197, #3352, #3419), with the FIFO fed from before the join and
+// nothing in pipewire-pulse.log to say why. The helper's capture is the
+// PipeWire stream dmn.capture: keep the helper's view and the graph (its
+// state, its format, its links to conch_mic), then see whether conch_mic
+// gives anyone else anything. The graph is read first, since the recording
+// changes it. PipeWire's graph holds no token and no room name.
+async function saveMicrophoneEvidence(desktop: Page, info: TestInfo, microphone: MicrophoneInput): Promise<string> {
+  const fed = microphone.fed();
+  const view = await desktop.evaluate(async () => {
+    const w = window as Window & { conchDesktop?: { voiceState?: () => Promise<{ readonly helper?: Record<string, unknown> }> } };
+    const now = await w.conchDesktop?.voiceState?.().catch(() => undefined);
+    const h = now?.helper;
+    return h === undefined ? undefined : { phase: h.phase, capture: h.capture, blocked: h.blocked, talkMode: h.talkMode, muted: h.muted };
+  }).catch(() => undefined);
+  const save = async (file: string, command: string, args: string[]) => {
+    const out = await promisify(execFile)(command, args, { timeout: 3_000, maxBuffer: 16 * 1024 * 1024 })
+      .then(({ stdout }) => stdout, (error: unknown) => `${command} failed: ${String(error)}`);
+    await writeFile(info.outputPath(file), out);
+  };
+  await save('pipewire-graph.json', 'pw-dump', []);
+  await Promise.all([
+    save('pulse-sources.txt', 'pactl', ['list', 'sources']),
+    save('pulse-source-outputs.txt', 'pactl', ['list', 'source-outputs']),
+  ]);
+  // At the worst 3 s and 3 s above, then 5 s to connect and 2 s to listen:
+  // within the 15 s its caller allows.
+  const source: MicrophoneSource = { ...fed, recording: await recordMicrophone(), helperCapture: typeof view?.capture === 'string' ? view.capture : undefined };
+  await writeFile(info.outputPath('microphone-view.json'), JSON.stringify({ view: view ?? null, source }, null, 2));
+  return microphoneVerdict(source);
+}
+
+// Waits for the packaged sharer's microphone (`ready` is its line in the Voice
+// panel). A failure says whether the virtual microphone was silent for another
+// recording too, if that could be seen. That never changes what is asserted, and
+// never hides or delays the real failure: it gets 15 s, and any error of its
+// own is dropped.
+export async function microphoneReady({ desktop, info, microphone, ready, message }: { desktop: Page; info: TestInfo; microphone: MicrophoneInput; ready: Locator; message: string }): Promise<void> {
+  try {
+    await expect(ready, message).toBeVisible({ timeout: 20_000 });
+  } catch (error) {
+    let bounded: ReturnType<typeof setTimeout> | undefined;
+    const verdict = await Promise.race([
+      saveMicrophoneEvidence(desktop, info, microphone).catch(() => undefined),
+      new Promise<undefined>((resolve) => { bounded = setTimeout(() => { resolve(undefined); }, 15_000); }),
+    ]);
+    clearTimeout(bounded);
+    if (verdict !== undefined) throw new Error(`${message}: it did not. ${verdict} The helper's tries at it are in desktop-output.log.`, { cause: error });
+    throw error;
+  }
 }
 
 interface PlaybackTone {
@@ -199,7 +317,7 @@ export async function returnTheMicrophone(page: Page): Promise<void> {
 
 // Verify that the microphone tone really reached the sharer's playback sink.
 // Keep only the latest window, aligned with the watcher samples below.
-export function monitorSpeakers(): { readonly tones: () => Tones; readonly stop: () => void } {
+export function monitorSpeakers(): { readonly tones: () => ToneReading; readonly stop: () => void } {
   const child = spawn('parec', ['--raw', '--device=conch_output.monitor', '--format=s16le', '--rate=48000', '--channels=1', '--latency-msec=50'], { stdio: ['ignore', 'pipe', 'inherit'] });
   let recent = Buffer.alloc(0);
   let error: Error | undefined;
@@ -211,7 +329,7 @@ export function monitorSpeakers(): { readonly tones: () => Tones; readonly stop:
     tones: () => {
       if (error !== undefined) throw error;
       if (child.exitCode !== null) throw new Error(`Speaker monitor exited with status ${String(child.exitCode)}`);
-      if (recent.length !== windowSamples * 2) return { mic: 0, pattern: 0, application: 0, otherApplication: 0 };
+      if (recent.length !== windowSamples * 2) return { ...noTones, levels: noTones };
       const pcm = new Float32Array(windowSamples);
       for (let i = 0; i < pcm.length; i++) pcm[i] = recent.readInt16LE(i * 2) / 32768;
       return toneAmplitudes(pcm);
@@ -220,7 +338,7 @@ export function monitorSpeakers(): { readonly tones: () => Tones; readonly stop:
   };
 }
 
-export async function pairSpeakerSamples(page: Page, speakerTones: () => Tones): Promise<void> {
+export async function pairSpeakerSamples(page: Page, speakerTones: () => ToneReading): Promise<void> {
   await page.exposeFunction('voiceTestMeasureWindow', (encoded: string): ToneWindow => {
     const speakers = speakerTones();
     const bytes = Buffer.from(encoded, 'base64');

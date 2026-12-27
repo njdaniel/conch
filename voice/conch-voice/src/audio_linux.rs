@@ -39,7 +39,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use conch_voice_audio::{
-    FRAME_LEN, FRAME_MS, Frame, MicRead, MicSource, Pacing, SAMPLE_RATE, SILENCE, SpeakerSink,
+    FRAME_LEN, FRAME_MS, Frame, MicRead, MicSource, MicState, MicWatch, Pacing, SAMPLE_RATE,
+    SILENCE, SpeakerSink,
 };
 use dmn_audio::{
     CaptureState, CaptureTarget, MicCapture, MicReader, MicStatus, NodeTable, PipeWireContext,
@@ -230,6 +231,28 @@ pub fn availability(state: CaptureState, delivering: bool, stand_in: bool) -> Av
     }
 }
 
+/// What a log line says of a capture stream (issue #3419): the word for its state, and how
+/// much it has been given.
+fn mic_state(now: Availability, samples: u64) -> MicState {
+    MicState {
+        stream: match now {
+            Availability::Streaming => "streaming",
+            Availability::StandIn => "standing in",
+            Availability::Waiting(why) => why,
+        },
+        samples,
+    }
+}
+
+/// Whether the stream `status` is of can be transmitted from now ([`availability`]).
+fn availability_of(status: &MicStatus) -> Availability {
+    availability(
+        status.state(),
+        status.delivered_rate().is_some(),
+        status.fallback(),
+    )
+}
+
 /// The ring a microphone's samples arrive in. A seam for tests: a real one is a `MicReader`.
 pub trait Samples {
     /// Samples waiting.
@@ -338,11 +361,7 @@ impl PipeWireMic {
 
 impl MicSource for PipeWireMic {
     fn read(&mut self, frame: &mut Frame) -> MicRead {
-        let now = availability(
-            self.status.state(),
-            self.status.delivered_rate().is_some(),
-            self.status.fallback(),
-        );
+        let now = availability_of(&self.status);
         self.note(now);
         take_frame(&mut self.ring, now == Availability::Streaming, frame)
     }
@@ -357,6 +376,14 @@ impl MicSource for PipeWireMic {
     fn forget_waiting(&mut self) {
         let all = self.ring.queued();
         discard(&mut self.ring, all);
+    }
+
+    /// The stream's counters, which outlive it.
+    fn watch(&self) -> Option<MicWatch> {
+        let status = Arc::clone(&self.status);
+        Some(Arc::new(move || {
+            mic_state(availability_of(&status), status.pushed())
+        }))
     }
 }
 
@@ -676,6 +703,31 @@ mod tests {
         Fake {
             samples: (from..from + count).map(|i| i as f32).collect(),
             room: None,
+        }
+    }
+
+    /// Issue #3419: a stream that was never started and one that runs and is given nothing
+    /// read differently, in lower-case words the desktop app's pattern for them takes.
+    #[test]
+    fn a_streams_state_for_the_log_is_its_word_and_what_it_was_given() {
+        let connecting = availability(CaptureState::Connecting, false, false);
+        for (now, samples, stream) in [
+            (connecting, 0, "connecting"),
+            (Availability::Streaming, 0, "streaming"),
+            (Availability::StandIn, 480, "standing in"),
+            (
+                availability(CaptureState::Streaming, false, false),
+                0,
+                "negotiating",
+            ),
+            (
+                availability(CaptureState::Error, true, false),
+                7,
+                "in error",
+            ),
+        ] {
+            assert_eq!(mic_state(now, samples), MicState { stream, samples });
+            assert!(stream.chars().all(|c| c.is_ascii_lowercase() || c == ' '));
         }
     }
 

@@ -195,7 +195,7 @@ func TestRelay(t *testing.T) {
 	r.delay([]string{"client-1"}, 80*time.Millisecond)
 	began := time.Now()
 	send(rtp(6))
-	if packets := count(2, 1); packets[1].ssrc != 6 || packets[1].at.Sub(began) < 80*time.Millisecond {
+	if packets := count(2, 1); packets[1].ssrc != 6 || packets[1].size != len(rtp(6)) || packets[1].at.Sub(began) < 80*time.Millisecond {
 		t.Errorf("held up by 80 ms: stream %d after %s", packets[1].ssrc, packets[1].at.Sub(began))
 	}
 
@@ -277,13 +277,30 @@ func TestRelayAccounts(t *testing.T) {
 	answer(known, binding("server:known"), 3)
 	answer(silent, rtp(1), 4)
 	check("without a name", "known", 3, 4)
+	if n := r.unclaimed(map[string]bool{"known": true}); n != 4 {
+		t.Errorf("%d packets that the known client does not account for, want the 4 without a name", n)
+	}
 	answer(silent, binding("server:late"), 0)
 	check("the name came later", "late", 4, 0)
+	if own := r.spoke([]string{"late"}); len(own) != 1 || time.Since(own[0]) > time.Minute {
+		t.Errorf("the client itself sent one RTP packet, and the relay has %v", own)
+	}
+	if own := r.spoke([]string{"known"}); len(own) != 0 {
+		t.Errorf("a client that sent none is said to have sent %v", own)
+	}
 
 	answer(other, binding("server:nobody says this"), 100)
 	packets, dropped, _ := r.sent([]string{"known", "late"})
 	if left := r.total() - len(packets) - dropped; left != 100 || r.unnamed() != 0 {
 		t.Errorf("%d packets that no known client accounts for (%d without a name), want 100", left, r.unnamed())
+	}
+
+	for want, names := range map[int]map[string]bool{
+		107: nil, 104: {"known": true}, 100: {"known": true, "late": true}, 0: {"known": true, "late": true, "nobody says this": true},
+	} {
+		if n := r.unclaimed(names); n != want {
+			t.Errorf("%d packets that %v do not account for, want %d", n, names, want)
+		}
 	}
 
 	answer(known, binding("server:new"), 2)

@@ -31,3 +31,11 @@ turn:
   udp_port: 3478
   cert_file: /certs/turn.example.com.crt
   key_file: /certs/turn.example.com.key
+  # Relays one person may hold in one room at a time. LiveKit's own default,
+  # 24 since 1.14, counts across reconnects, and a dropped connection's relays
+  # are freed only minutes later: someone who needs TURN and lost the network
+  # several times in a row is refused. How soon depends on the client, which
+  # takes a relay per network interface: measured with headless Chromium on a
+  # PC with 3 interfaces up, TURN over UDP only, each join killed abruptly, the
+  # 9th join was refused at 24, and all 12 connected at 64 (issue #3412).
+  per_user_relay_allocation_limit: 64
