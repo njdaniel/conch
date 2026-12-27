@@ -69,7 +69,7 @@ func completeOperatorSessionTx(ctx context.Context, tx execer, principalID int64
 // minted with are the ones enforced for its life.
 func insertKeptOperatorSignInTx(ctx context.Context, tx execer, principalID int64, token, device string, hardSpan, idle time.Duration, now time.Time) (schema.CredentialV1, error) {
 	hard := now.Add(hardSpan)
-	cred, err := insertCredentialTx(ctx, tx, principalID, keptOperatorSignInLabel, token, now, &hard, 0, principalID, madeBySelf)
+	cred, err := insertCredentialTx(ctx, tx, principalID, keptOperatorSignInLabel, token, now, &hard, 0, principalID, madeBySelf, madeWithNothing())
 	if err != nil {
 		return schema.CredentialV1{}, err
 	}

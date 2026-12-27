@@ -18,9 +18,10 @@ func TestSelection(t *testing.T) {
 		want    []string
 		wantErr bool
 	}{
-		// rooms is not part of the default: asking for everything is as it was.
+		// Nothing in byNameOnly is part of the default: asking for everything is as it was.
 		{only: "", want: []string{"mute", "sent", "reasons", "resume", "cost", "logs"}},
 		{only: "rooms", want: []string{"rooms"}},
+		{only: "marker,isolation", want: []string{"marker", "isolation"}},
 		{only: "mute, rooms", want: []string{"mute", "rooms"}},
 		{only: "logs", want: []string{"logs"}},
 		{only: "room", wantErr: true},
@@ -321,15 +322,25 @@ func TestRoomsRow(t *testing.T) {
 	good := judgement{verdict: verdictHeard}
 	void := judgement{verdict: verdictVoid, missing: []int{2}}
 	runs := []roomsRun{
-		{joined: [2]int{3, 3}, heard: [2]judgement{good, good}, connect: [2][]float64{{1, 2, 3}, {600, 100, 120}}, firstFrame: []float64{610, 110, math.NaN()}, gaps: [2][]float64{{0, 50, 0}, {0, 0, 0}}, unsent: unsentTones{peak: 300}},
-		{joined: [2]int{3, 2}, heard: [2]judgement{void, good}, connect: [2][]float64{{1, 2, 3}, {620, 140, math.NaN()}}, gaps: [2][]float64{{0, 0, 12000}, {0, 100, 0}}, unsent: unsentTones{peak: 691}},
+		{joined: [2]int{3, 3}, heard: [2]judgement{good, good}, connect: [2][]float64{{1, 2, 3}, {600, 100, 120}}, firstFrame: []float64{610, 110, math.NaN()}, gaps: [2][]float64{{0, 50, 0}, {0, 0, 0}}, unsent: unsentTones{tracks: 1, peak: 300}},
+		{joined: [2]int{3, 2}, heard: [2]judgement{void, good}, connect: [2][]float64{{1, 2, 3}, {620, 140, math.NaN()}}, gaps: [2][]float64{{0, 0, 12000}, {0, 100, 0}}, unsent: unsentTones{tracks: 1, peak: 691}},
 	}
-	runs[0].again = &atOnce{joined: 3, heard: [2]judgement{good, good}, connect: []float64{100, 200, 300}, gaps: [2][]float64{{0, 0, 50}, {0, 0, 0}}, unsent: unsentTones{peak: 200}}
-	runs[1].again = &atOnce{joined: 2, heard: [2]judgement{void, good}, connect: []float64{100, 17459}, gaps: [2][]float64{{0, 600}, {0, 200}}, silent: []int{2}, unknown: 1, unsent: unsentTones{peak: 1438}}
+	runs[0].again = &atOnce{joined: 3, heard: [2]judgement{good, good}, connect: []float64{100, 200, 300}, gaps: [2][]float64{{0, 0, 50}, {0, 0, 0}}, unsent: unsentTones{tracks: 1, peak: 200}}
+	runs[1].again = &atOnce{joined: 2, heard: [2]judgement{void, good}, connect: []float64{100, 17459}, gaps: [2][]float64{{0, 600}, {0, 200}}, silent: []int{2}, unknown: 1, unsent: unsentTones{tracks: 1, peak: 1438}}
 	both := roomArm{rooms: 3, asked: 2, runs: runs}
 	half := roomArm{rooms: 3, asked: 5, runs: slices.Clone(runs)} // the second one's all-at-once phase failed, and it ended the arm
 	half.runs[1].again = nil
 	none := roomArm{rooms: 3, asked: 5}
+	// Nobody was heard, so no tone was looked for: that is not a peak of 0.
+	deaf := roomArm{rooms: 3, asked: 1, runs: []roomsRun{{joined: [2]int{3, 3}, again: &atOnce{joined: 3}}}}
+	quiet := roomArm{rooms: 3, asked: 1, runs: []roomsRun{{joined: [2]int{3, 3}, unsent: unsentTones{tracks: 1}, again: &atOnce{joined: 3, unsent: unsentTones{tracks: 1}}}}}
+	for want, arm := range map[string]roomArm{"-": deaf, "0": quiet} {
+		for _, row := range []string{roomsRow(arm), atOnceRow(arm)} {
+			if cells := strings.Split(row, " | "); cells[len(cells)-1] != want {
+				t.Errorf("row %q, want it to end with a peak of %q", row, want)
+			}
+		}
+	}
 	// a's connects are not in the table, and b's first room is on its own.
 	for _, tc := range []struct {
 		row  string
@@ -388,8 +399,26 @@ func TestMeasureArms(t *testing.T) {
 
 	calls := 0
 	arms, err = measureArms(2, func(int, int) (*roomsRun, error) { calls++; return nil, errInterrupted }, func(int, []roomsRun) {})
-	if calls != 1 || len(arms) != 0 || !errors.Is(err, errInterrupted) {
+	if calls != 1 || len(arms) != 4 || !errors.Is(err, errInterrupted) {
 		t.Errorf("after a signal: %d calls, %d arms, error %v", calls, len(arms), err)
+	}
+
+	// A signal in the second arm: the first is whole, and every other one is
+	// there with what it has and a note.
+	arms, err = measureArms(2, func(rooms, rep int) (*roomsRun, error) {
+		if rooms == 3 && rep == 1 {
+			return nil, errInterrupted
+		}
+		return &roomsRun{}, nil
+	}, func(int, []roomsRun) {})
+	if !errors.Is(err, errInterrupted) {
+		t.Errorf("error %v after a signal", err)
+	}
+	if got, want := cutNote(arms), "3 rooms after 1 of 2 repetitions, 5 rooms after 0 of 2 repetitions, 7 rooms after 0 of 2 repetitions"; !strings.HasSuffix(got, ": "+want) {
+		t.Errorf("note %q, want it to say %q", got, want)
+	}
+	if got := cutNote(arms[:1]); got != "" {
+		t.Errorf("note %q on an arm that was finished", got)
 	}
 }
 

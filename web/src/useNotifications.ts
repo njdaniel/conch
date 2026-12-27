@@ -9,6 +9,7 @@ import type { NativeNotification } from './platform/types';
 import type { ChannelV0 } from './schema/channel';
 import type { MessageV2 } from './schema/message';
 import type { ReadStateV1 } from './schema/readstate';
+import { noFrames, type Frame } from './useFrames';
 import { isLater } from './state/messages';
 import { useDmNotificationEvents } from './useDmNotificationEvents';
 import { missedCallAlertId, missedCallTitle, useMissedCalls } from './missedCalls';
@@ -98,10 +99,8 @@ export function useNotifications({
   channels,
   loaded,
   eventsLive,
-  event,
-  editEvent = null,
+  frames,
   openChannel = null,
-  readStateEvent,
   onOpen,
   blocked = noBlocks,
   channelSettingsAllowed = true,
@@ -119,12 +118,10 @@ export function useNotifications({
   readonly channels: readonly ChannelV0[];
   readonly loaded: boolean;
   readonly eventsLive: boolean;
-  readonly event: MessageV2 | null;
-  // A message edited (issue #845, conch.message_edited.v1). It updates the
-  // text of an alert already shown, in place, and never notifies, counts or
-  // matches a mention: an edit is not a new message.
-  readonly editEvent?: MessageV2 | null;
-  readonly readStateEvent: ReadStateV1 | null;
+  // The account's messages, edits and read marks since the last batch. An edit
+  // (issue #845, conch.message_edited.v1) updates the text of an alert already
+  // shown, in place, and never notifies, counts or matches a mention.
+  readonly frames: readonly Frame[];
   readonly onOpen: (channel: string) => void;
   // The people this person blocks (issue #1832): their messages and mentions
   // raise no alert, unless they carry a decision (isBlockExempt).
@@ -189,7 +186,7 @@ export function useNotifications({
   }, []);
   const [browserPermission, setBrowserPermission] = useState<BrowserPermission>(permission);
   const natives = useRef(new Map<string, NativeNotification>());
-  const consumed = useRef<MessageV2 | null>(null);
+  const consumed = useRef(noFrames);
   const removed = useRef(new Set<number>());
   const delivered = useRef(new Set<string>());
   const lastSeen = useRef(new Map<number, number>());
@@ -255,7 +252,6 @@ export function useNotifications({
 
   useEffect(() => {
     skipWrite.current = true;
-    consumed.current = null;
     removed.current.clear();
     delivered.current.clear();
     lastSeen.current.clear();
@@ -329,12 +325,6 @@ export function useNotifications({
     const visible = new Set(channels.map((channel) => channel.id));
     dismissWhere((alert) => 'message' in alert && !visible.has(alert.message.channel_id));
   }, [loaded, channels, dismissWhere]);
-
-  useEffect(() => {
-    if (readStateEvent === null || readStateEvent.unread !== 0) return;
-    accessEpoch.current.set(readStateEvent.channel_id, (accessEpoch.current.get(readStateEvent.channel_id) ?? 0) + 1);
-    dismissWhere((alert) => 'message' in alert && alert.message.channel_id === readStateEvent.channel_id);
-  }, [readStateEvent, dismissWhere]);
 
   const navigate = useCallback((alert: NotificationAlert) => {
     const attempt = ++openDmRequest.current;
@@ -484,22 +474,50 @@ export function useNotifications({
     const title = mention ? `Mention in #${channel.name}` : `New message in #${channel.name}`;
     showAlert(alert, title, snippet(messagePreview(message)), channel.name);
   }, [eligible, openChannel, showAlert]);
-  useEffect(() => {
-    if (editEvent === null) return;
-    if (editEvent.removed === true) removed.current.add(editEvent.id);
-    if (consumed.current?.id === editEvent.id && editEvent.removed === true) consumed.current = null;
+  // A read mark: with nothing left unread, the channel's alerts go, and a
+  // reconciliation read asked for before it announces nothing.
+  const readTo = useCallback((state: ReadStateV1) => {
+    if (state.unread !== 0) return;
+    accessEpoch.current.set(state.channel_id, (accessEpoch.current.get(state.channel_id) ?? 0) + 1);
+    dismissWhere((alert) => 'message' in alert && alert.message.channel_id === state.channel_id);
+  }, [dismissWhere]);
+  const edit = useCallback((message: MessageV2) => {
+    if (message.removed === true) removed.current.add(message.id);
     const previous = latestAlerts.current;
-    if (editEvent.removed === true) for (const alert of previous) if ('message' in alert && alert.message.id === editEvent.id) close(alert.id);
+    if (message.removed === true) for (const alert of previous) if ('message' in alert && alert.message.id === message.id) close(alert.id);
     // The alert of this message, under the client rule: an older copy never
     // replaces a newer one.
     const stale = (alert: NotificationAlert): alert is ChannelAlert =>
-      'message' in alert && alert.message !== editEvent && alert.message.id === editEvent.id && alert.message.channel_id === editEvent.channel_id && isLater(editEvent, alert.message);
-    if (previous.some(stale)) updateAlerts(previous.map((alert) => (stale(alert) ? { ...alert, message: editEvent } : alert)));
-  }, [editEvent, close, updateAlerts]);
+      'message' in alert && alert.message !== message && alert.message.id === message.id && alert.message.channel_id === message.channel_id && isLater(message, alert.message);
+    if (previous.some(stale)) updateAlerts(previous.map((alert) => (stale(alert) ? { ...alert, message } : alert)));
+  }, [close, updateAlerts]);
+
+  // In the order in which they arrived: a mark dismisses the alerts of the
+  // messages before it and not of those after, an edit finds its alert.
+  useEffect(() => {
+    if (consumed.current === frames) return;
+    consumed.current = frames;
+    for (const frame of frames) {
+      if (frame.kind === 'readState') readTo(frame.state);
+      else if (frame.kind === 'edited') edit(frame.message);
+      else {
+        const { message } = frame;
+        // A message that arrived live is one the next backfill need not fetch
+        // again: without this the cursor stays where the first read left it, and
+        // a reconnect after a long session re-walks the whole session (and, past
+        // the page cap, delivers nothing). Only while the feed has been live since
+        // the last reconciliation and none is under way: a message that arrives
+        // in the render the socket returns in must not hide the gap behind it.
+        if (eventsLive && previousLive.current && caughtUp.current.has(message.channel_id) && !requests.current.has(message.channel_id)) {
+          lastSeen.current.set(message.channel_id, Math.max(lastSeen.current.get(message.channel_id) ?? 0, message.id));
+        }
+        deliver(message, true);
+      }
+    }
+  }, [frames, readTo, edit, deliver, eventsLive]);
 
   useEffect(() => api.watchRemovals((message) => {
     removed.current.add(message.id);
-    if (consumed.current?.id === message.id) consumed.current = null;
     close(`${origin}:${String(account)}:${String(message.id)}`);
     const previous = latestAlerts.current;
     if (previous.some((alert) => 'message' in alert && alert.message.id === message.id)) {
@@ -511,21 +529,6 @@ export function useNotifications({
   latestDeliver.current = deliver;
   const latestEligible = useRef(eligible);
   latestEligible.current = eligible;
-
-  useEffect(() => {
-    if (event === null || consumed.current === event) return;
-    consumed.current = event;
-    // A message that arrived live is one the next backfill need not fetch
-    // again: without this the cursor stays where the first read left it, and
-    // a reconnect after a long session re-walks the whole session (and, past
-    // the page cap, delivers nothing). Only while the feed has been live since
-    // the last reconciliation and none is under way: a message that arrives
-    // in the render the socket returns in must not hide the gap behind it.
-    if (eventsLive && previousLive.current && caughtUp.current.has(event.channel_id) && !requests.current.has(event.channel_id)) {
-      lastSeen.current.set(event.channel_id, Math.max(lastSeen.current.get(event.channel_id) ?? 0, event.id));
-    }
-    deliver(event, true);
-  }, [event, deliver, eventsLive]);
 
   useEffect(() => {
     const liveChanged = previousLive.current !== eventsLive;

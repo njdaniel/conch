@@ -129,15 +129,18 @@ func agentScopeRequestGatePermission(context.Context, *Store, execer, int64) (sc
 // agentScopeRequestPartiesTx is the agent_scope_requests entry's parties:
 // the principals who may not decide approvalID's request unless an owner,
 // and whose credential decides nothing either (ADR-010 amendment item 4):
-// the writer, the issuer of the writer's credential, the sponsor when the
-// request was raised, and the agent's sponsor now. found is false when no
-// request row links approvalID.
+// the writer, everyone who stands behind the writer's credential (issue
+// #3415; for a request from before migration 93 only its issuer, issuer_id,
+// is on record), the sponsor when the request was raised, and the agent's
+// sponsor now. found is false when no request row links approvalID. Makers
+// who cannot be told are an error, so nobody decides: a request is never
+// raised with such a credential.
 func agentScopeRequestPartiesTx(ctx context.Context, tx execer, approvalID int64) ([]int64, bool, error) {
 	var requestedBy, sponsor, agent int64
-	var issuer sql.NullInt64
+	var issuer, credential sql.NullInt64
 	switch err := tx.QueryRowContext(ctx,
-		"SELECT requested_by, issuer_id, sponsor_id, agent_id FROM agent_scope_requests WHERE approval_id = ?", approvalID,
-	).Scan(&requestedBy, &issuer, &sponsor, &agent); {
+		"SELECT requested_by, issuer_id, sponsor_id, agent_id, credential_id FROM agent_scope_requests WHERE approval_id = ?", approvalID,
+	).Scan(&requestedBy, &issuer, &sponsor, &agent, &credential); {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, false, nil
 	case err != nil:
@@ -146,6 +149,16 @@ func agentScopeRequestPartiesTx(ctx context.Context, tx execer, approvalID int64
 	parties := []int64{requestedBy, sponsor}
 	if issuer.Valid {
 		parties = append(parties, issuer.Int64)
+	}
+	if credential.Int64 != 0 {
+		makers, err := credentialMakersTx(ctx, tx, credential.Int64, requestedBy)
+		if err != nil {
+			return nil, false, err
+		}
+		if makers.unknown {
+			return nil, false, fmt.Errorf("store: the makers of the credential behind approval %d cannot be told", approvalID)
+		}
+		parties = append(parties, makers.ids...)
 	}
 	if now, _, found, err := agentSponsorTx(ctx, tx, agent); err != nil {
 		return nil, false, err
@@ -322,8 +335,9 @@ const (
 // An owner's widening applies directly only when it is the owner's own act
 // (ADR-010: an act made with a credential someone else issued is the
 // issuer's too). Made with a credential another issued, or a sign-in link
-// another made, it applies directly only if that issuer is an owner too;
-// otherwise, and when the issuer cannot be told (fail closed), it is held.
+// another made, it applies directly only if everyone who stands behind that
+// credential (actingMakersTx, issue #3415) is an owner too; otherwise, and
+// when they cannot be told (fail closed), it is held.
 func widenDirectlyTx(ctx context.Context, tx execer, actor string, prev *schema.AgentManifestV1, req schema.PutAgentManifestRequestV1) (widenMode, error) {
 	if !manifestWidens(prev, req) {
 		return widenNone, nil
@@ -338,21 +352,15 @@ func widenDirectlyTx(ctx context.Context, tx execer, actor string, prev *schema.
 	if !owner {
 		return widenHeld, nil
 	}
-	issuer, foreign, err := foreignIssuerTx(ctx, tx, parsePrincipalActor(actor))
+	makers, err := actingMakersTx(ctx, tx, parsePrincipalActor(actor))
 	if err != nil {
 		return "", err
 	}
-	if !foreign {
-		return widenOwner, nil
-	}
-	if issuer == 0 {
-		return widenHeld, nil
-	}
-	issuerOwner, err := actorIsOwnerTx(ctx, tx, principalActor(issuer))
+	allOwners, err := makers.every(func(id int64) (bool, error) { return actorIsOwnerTx(ctx, tx, principalActor(id)) })
 	if err != nil {
 		return "", err
 	}
-	if issuerOwner {
+	if allOwners {
 		return widenOwner, nil
 	}
 	return widenHeld, nil
@@ -391,10 +399,11 @@ type AgentScopeRequestParams struct {
 // agentScopeRequestRow is what checkAgentScopeRequestTx hands
 // insertAgentScopeRequestTx.
 type agentScopeRequestRow struct {
-	facts    AgentScopeRequestFacts
-	issuer   int64 // 0: the writer's own credential
-	manifest string
-	base     sql.NullInt64
+	facts      AgentScopeRequestFacts
+	issuer     int64 // the nearest maker; 0: the writer's own credential
+	credential int64 // the writer's credential; 0: the request came with none
+	manifest   string
+	base       sql.NullInt64
 }
 
 // checkAgentScopeRequestTx runs inside CreateApproval's transaction before
@@ -458,6 +467,7 @@ func checkAgentScopeRequestTx(ctx context.Context, tx execer, p *ApprovalParams)
 	if foreign {
 		row.issuer = issuer
 	}
+	row.credential, _ = actingCredential(ctx)
 	name := func(id int64) (string, error) {
 		q, found, err := queryPrincipal(ctx, tx, id)
 		if err != nil || !found {
@@ -503,9 +513,9 @@ func insertAgentScopeRequestTx(ctx context.Context, tx execer, approvalID int64,
 		base = row.base.Int64
 	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO agent_scope_requests (approval_id, agent_id, requested_by, issuer_id, sponsor_id, manifest, base_updated_at, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		approvalID, row.facts.AgentID, p.RequesterID, issuer, row.facts.SponsorID, row.manifest, base, now.UnixMilli())
+		`INSERT INTO agent_scope_requests (approval_id, agent_id, requested_by, issuer_id, sponsor_id, manifest, base_updated_at, created_at, credential_id)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		approvalID, row.facts.AgentID, p.RequesterID, issuer, row.facts.SponsorID, row.manifest, base, now.UnixMilli(), row.credential)
 	if err != nil {
 		return fmt.Errorf("store: insert agent scope request: %w", err)
 	}

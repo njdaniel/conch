@@ -1552,7 +1552,7 @@ export function IssuedList({
           disabled={busy !== null}
           onClick={() => {
             setAsking({
-              text: `Revoke everything ${revokeAllFor.name} issued to other people? The ${counts(credentials, hooks)} listed here end at once, and so does any that has run out but was never revoked. Whatever was issued to an owner stays. This cannot be undone.`,
+              text: `Revoke everything ${revokeAllFor.name} issued to other people? The ${counts(credentials, hooks)} listed here end at once, and so does any that has run out but was never revoked. This also ends what other people made while using a credential ${revokeAllFor.name} gave them, including credentials and hooks of agents. Sign-ins of their own stay. Whatever was issued to an owner stays. This cannot be undone.`,
               yes: 'Yes, revoke all',
               go: revokeAll,
             });

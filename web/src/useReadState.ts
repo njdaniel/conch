@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as api from './api';
 import type { ChannelV0 } from './schema/channel';
-import type { ReadStateV1 } from './schema/readstate';
+import { noFrames, type Frame } from './useFrames';
 import type { LiveStatus } from './useLiveChannel';
 
 // The least time between two mark requests for one channel; the newest id wins
@@ -68,7 +68,7 @@ export function useReadState({
   atBottom,
   status,
   eventsLive,
-  event,
+  frames,
   me,
   onUnauthorized,
   onMissing,
@@ -87,7 +87,7 @@ export function useReadState({
   readonly atBottom: boolean;
   readonly status: LiveStatus;
   readonly eventsLive: boolean;
-  readonly event: ReadStateV1 | null;
+  readonly frames: readonly Frame[];
   readonly me: number;
   readonly onUnauthorized: () => void;
   // A mark refused with channel_not_found (issue #728): the channel, by id,
@@ -116,7 +116,7 @@ export function useReadState({
     setOpening({ channel: openId, mark: openId === null ? null : marks.current.acked.get(openId) ?? null, settled: openId !== null && marks.current.acked.has(openId) });
   }
   const openingMark = opening.channel === openId ? opening.mark : null;
-  const consumed = useRef<ReadStateV1 | null>(null);
+  const consumed = useRef(noFrames);
   // Set when the server says it holds no read state for this credential (an
   // agent, or authentication off): from then on nothing is asked or shown.
   const off = useRef(false);
@@ -275,20 +275,23 @@ export function useReadState({
   // not only the open one. A frame older than our acknowledged mark cannot
   // resurrect a badge; a newer mark from another client clears it.
   useEffect(() => {
-    if (event === null || consumed.current === event) return;
-    consumed.current = event;
+    if (consumed.current === frames) return;
+    consumed.current = frames;
     if (!signedIn || !loaded || off.current) return;
-    if (!channels.some((channel) => channel.id === event.channel_id)) return;
     const m = marks.current;
-    if (event.last_read_id < (m.acked.get(event.channel_id) ?? 0)) return;
-    m.version++;
-    m.changed.set(event.channel_id, m.version);
-    m.acked.set(event.channel_id, Math.max(m.acked.get(event.channel_id) ?? 0, event.last_read_id));
-    if (event.channel_id === openId) setOpening((previous) => previous.channel === openId && previous.mark === null && previous.settled
-      ? { channel: openId, mark: event.last_read_id, settled: true } : previous);
-    if (event.channel_id === openId && (!ready || reading)) setCount(event.channel_id, 0);
-    else setCount(event.channel_id, event.unread);
-  }, [signedIn, loaded, channels, event, openId, ready, reading, setCount]);
+    for (const frame of frames) {
+      if (frame.kind !== 'readState') continue;
+      const { channel_id: id, last_read_id: mark, unread } = frame.state;
+      if (!channels.some((channel) => channel.id === id)) continue;
+      if (mark < (m.acked.get(id) ?? 0)) continue;
+      m.version++;
+      m.changed.set(id, m.version);
+      m.acked.set(id, mark);
+      if (id === openId) setOpening((previous) => previous.channel === openId && previous.mark === null && previous.settled
+        ? { channel: openId, mark, settled: true } : previous);
+      setCount(id, id === openId && (!ready || reading) ? 0 : unread);
+    }
+  }, [signedIn, loaded, channels, frames, openId, ready, reading, setCount]);
 
   // Whether the tab can be seen.
   useEffect(() => {

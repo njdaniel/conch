@@ -56,6 +56,7 @@ func newAgentPreviewWorld(t *testing.T, withhold schema.Permission, limits ...sc
 	if _, err := st.SetAgentSponsor(ctx, "system", 0, w.bot.ID, w.op2.ID); err != nil {
 		t.Fatalf("SetAgentSponsor: %v", err)
 	}
+	w.botTok = newAgentToken(t, w.srv, w.bot.ID)
 	return w
 }
 

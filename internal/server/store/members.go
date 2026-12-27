@@ -410,8 +410,9 @@ func channelCreatePermission(v schema.ChannelVisibility) schema.Permission {
 // holding manage_channels; claims the name (ErrDuplicate
 // on any collision, ErrNameInvalid); writes the channel with its visibility,
 // audited channel_created with the creator as actor, the bounded ones marked
-// limited=1; and makes the creator its only member and its manager. A
-// collision is recorded by RecordChannelCreateRefused, after this rolls back.
+// limited=1, the detail's last field; and makes the creator its only member
+// and its manager. A collision is recorded by RecordChannelCreateRefused,
+// after this rolls back.
 //
 // An agent creator (channels.create_owned, issue #3152) is held to the same
 // steps with its own standing (agentCreateStandingTx: the capability within
@@ -420,7 +421,7 @@ func channelCreatePermission(v schema.ChannelVisibility) schema.Permission {
 // channels_per_day as a member's do. It is the channel's only member but not
 // its manager: its row has can_decide and manages off, the channel is
 // recorded as its own (agent_owned_channels), and channel_created carries
-// agent_owned=1.
+// agent_owned=1 before limited=1.
 func (s *Store) CreateChannelV1(ctx context.Context, req ChannelCreate, now time.Time) (Channel, error) {
 	now = now.Truncate(time.Millisecond)
 	actor := principalActor(req.CallerID)
@@ -458,7 +459,9 @@ func (s *Store) CreateChannelV1(ctx context.Context, req ChannelCreate, now time
 			return err
 		}
 		if agent {
-			detail += " agent_owned=1"
+			// Before the limit's marker, which ends the detail: the daily
+			// counters match it there (channelRenameLimitedDetail).
+			detail = " agent_owned=1" + detail
 		}
 		ch = Channel{ID: id, Name: req.Name, CreatedAt: now, Visibility: req.Visibility, Manages: !agent, Posting: schema.ChannelPostingEveryone}
 		if err := appendAuditEventTx(ctx, tx, actor, AuditChannelCreated, channelSubject(id),
@@ -888,15 +891,22 @@ func (s *Store) putChannelMember(ctx context.Context, actor string, actorID, cha
 		if err := appendAuditEventTx(ctx, tx, actor, AuditMemberAdded, channelSubject(channelID), detail, now); err != nil {
 			return err
 		}
-		if mgr {
-			if err := appendAuditEventTx(ctx, tx, actor, AuditMemberManageGranted, channelSubject(channelID), memberDetail(principalID), now); err != nil {
-				return err
-			}
-		}
 		// A membership of a private channel written on standing, an
 		// owner's included, is announced to its managers and audited
 		// (issue #3158), in this transaction.
-		return noticeAddByStandingTx(ctx, tx, actor, via, channelID, principalID, actorID, now)
+		if err := noticeAddByStandingTx(ctx, tx, actor, via, channelID, principalID, actorID, now); err != nil {
+			return err
+		}
+		if !mgr {
+			return nil
+		}
+		if err := appendAuditEventTx(ctx, tx, actor, AuditMemberManageGranted, channelSubject(channelID), memberDetail(principalID), now); err != nil {
+			return err
+		}
+		// The manager grant made with the add is announced and audited as
+		// one on an existing member is (issue #3421): after the add's rows,
+		// so one request leaves what an add and then a grant would.
+		return noticeManagesGrantByStandingTx(ctx, tx, actor, ordinary, channelID, principalID, actorID, now)
 	}
 	err = s.withImmediateTx(ctx, func(tx execer) error {
 		added = false
