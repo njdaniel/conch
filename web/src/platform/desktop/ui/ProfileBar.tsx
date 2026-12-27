@@ -17,9 +17,8 @@ import { Inbox } from './Inbox';
 import { OperatorLeave } from './OperatorLeave';
 import { ServerList } from './ServerList';
 import { ServerRail } from './ServerRail';
+import { useProfilesRefresh } from './refresh';
 import { noticeLine, operatorKeepCompletion } from './text';
-
-const POLL_MS = 2_000;
 
 export function ProfileBar({ initial }: { readonly initial: ProfilesView }) {
   const [view, setView] = useState(initial);
@@ -70,37 +69,8 @@ export function ProfileBar({ initial }: { readonly initial: ProfilesView }) {
     };
   }, []);
 
-  useEffect(() => {
-    const b = bridge();
-    if (b === undefined) return;
-    let live = true;
-    let requested = 0;
-    let applied = 0;
-    const refresh = (): void => {
-      const request = ++requested;
-      void b.profiles().then(
-        (next) => {
-          if (live && request > applied) {
-            applied = request;
-            setView(next);
-          }
-        },
-        () => undefined,
-      );
-    };
-    const onVisibility = (): void => {
-      if (document.visibilityState === 'visible') refresh();
-    };
-    const timer = setInterval(refresh, POLL_MS);
-    window.addEventListener('focus', refresh);
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      live = false;
-      clearInterval(timer);
-      window.removeEventListener('focus', refresh);
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
-  }, []);
+  // Asked for periodically, and when the window comes back (./refresh).
+  useProfilesRefresh(setView);
 
   const current = view.profiles.find((p) => p.id === view.active);
   const kept = view.storage.kind === 'protected';

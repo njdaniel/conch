@@ -4,8 +4,10 @@
 // sideways row and its overflow cue of #601 are gone: on a phone the list is
 // the Channels view, one row a channel (issue #929).
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { useMemo } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChannelList, useSidebarSpeakers, voiceName, voiceOrder } from './ChannelList';
+import * as api from './api';
+import { ChannelList, useSidebarRoom, voiceName, voiceOrder, type SidebarRoom } from './ChannelList';
 import { longPressMs } from './MessageMenu';
 import type { ChannelV0 } from './schema/channel';
 
@@ -241,6 +243,19 @@ describe('who is in voice', () => {
   );
   const inVoice = (channel: string) => screen.getByRole('list', { name: `In voice in #${channel}` });
   const rows = (channel: string) => within(inVoice(channel)).getAllByRole('listitem').map((li) => li.textContent);
+  // A room the voice panel would publish: these people speaking, nothing
+  // else said of anyone, no volumes and no menu. Kept while the set is.
+  const useSpeakers = (channel: number, speakers: ReadonlySet<number>): SidebarRoom => useMemo(() => ({
+    channel,
+    viewer: 7,
+    marks: new Map([...speakers].map((id) => [id, 'speaking' as const])),
+    silences: new Map(),
+    cameras: new Set(),
+    elsewhere: false,
+    volumes: new Map(),
+    onVolume: null,
+    moderate: null,
+  }), [channel, speakers]);
 
   it('names the people under the channel, in the order the server lists them, as text outside the channel button', () => {
     render(listed({ 3: [10, 11] }));
@@ -279,7 +294,7 @@ describe('who is in voice', () => {
 
   it('counts speakers folded into the last row without moving the named rows', () => {
     function Room({ speakers }: { readonly speakers: ReadonlySet<number> }) {
-      useSidebarSpeakers(3, 7, speakers);
+      useSidebarRoom(useSpeakers(3, speakers));
       return listed({ 3: [10, 11, 12, 13, 14, 15, 16] });
     }
     const view = render(<Room speakers={new Set([15])} />);
@@ -296,7 +311,7 @@ describe('who is in voice', () => {
   // covered. A room this page has not joined has no speaker activity.
   it('marks a sharer who speaks without changing the row\'s content', () => {
     function Rooms({ speakers }: { readonly speakers: ReadonlySet<number> }) {
-      useSidebarSpeakers(3, 7, speakers);
+      useSidebarRoom(useSpeakers(3, speakers));
       return (
         <ChannelList
           channels={channels}
@@ -361,6 +376,182 @@ describe('who is in voice', () => {
     expect(rows('game-night')).toEqual(['zed']);
     view.rerender(listed({}));
     expect(screen.queryByRole('list', { name: /^In voice in/ })).toBeNull();
+  });
+});
+
+// Issue #3365: where the channel list is beside the voice section, the rows
+// of the room it shows are who is in voice. A row says the person's state,
+// and opens a small menu: their volume while this page is in the room, and
+// for a moderator Remove from voice, with the roster's confirmation and call.
+describe('an occupant row\'s menu', () => {
+  const names = new Map<number, string>([[7, 'alice'], [11, 'bob'], [12, 'carol']]);
+  const room = (over: Partial<SidebarRoom> = {}): SidebarRoom => ({
+    channel: 3,
+    viewer: 7,
+    marks: new Map(),
+    silences: new Map(),
+    cameras: new Set(),
+    elsewhere: false,
+    volumes: new Map(),
+    onVolume: null,
+    moderate: null,
+    ...over,
+  });
+  // People null is occupancy with nothing for the channel.
+  function Room({ value, onOpen = () => undefined, people = [7, 11, 12] }: { readonly value: SidebarRoom; readonly onOpen?: (name: string) => void; readonly people?: readonly number[] | null }) {
+    useSidebarRoom(value);
+    return (
+      <ChannelList
+        channels={channels}
+        selected="general"
+        unread={new Map()}
+        occupancy={people === null ? new Map() : new Map([[3, { count: people.length, people }]])}
+        voiceNames={names}
+        viewer={7}
+        onOpen={onOpen}
+      />
+    );
+  }
+  const people = () => within(screen.getByRole('list', { name: 'In voice in #game-night' }));
+
+  it('sets a person\'s volume from their row, and offers no removal to someone who may not moderate', () => {
+    const onVolume = vi.fn();
+    const opened: string[] = [];
+    render(<Room value={room({ onVolume })} onOpen={(n) => { opened.push(n); }} />);
+    const bob = people().getByRole('button', { name: 'bob' });
+    expect(bob.tabIndex).toBe(0);
+    expect(bob.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(bob);
+    expect(opened).toEqual([]);
+    expect(bob.getAttribute('aria-expanded')).toBe('true');
+    const menu = screen.getByRole('group', { name: 'bob in voice' });
+    const slider = within(menu).getByRole('slider', { name: 'Volume of bob' });
+    expect(document.activeElement).toBe(slider);
+    fireEvent.change(slider, { target: { value: '40' } });
+    expect(onVolume).toHaveBeenCalledExactlyOnceWith(11, 0.4);
+    expect(within(menu).queryByRole('button', { name: 'Remove from voice' })).toBeNull();
+    // The viewer's own row has nothing to offer: it opens the channel.
+    const own = people().getByRole('button', { name: 'alice' });
+    expect(own.tabIndex).toBe(-1);
+    expect(own.hasAttribute('aria-expanded')).toBe(false);
+    // Escape closes the menu and puts focus back on the row.
+    fireEvent.keyDown(slider, { key: 'Escape' });
+    expect(screen.queryByRole('group', { name: 'bob in voice' })).toBeNull();
+    expect(document.activeElement).toBe(bob);
+    fireEvent.click(own);
+    expect(opened).toEqual(['game-night']);
+  });
+
+  it('shows a volume that is not 100% on the row, in its name and as a mark', () => {
+    render(<Room value={room({ onVolume: vi.fn(), volumes: new Map([[11, 0.4], [12, 1]]) })} />);
+    const bob = people().getByRole('button', { name: 'bob, volume 40%' });
+    expect(bob.textContent).toBe('bob40%');
+    expect(people().getByRole('button', { name: 'carol' }).textContent).toBe('carol');
+    fireEvent.click(bob);
+    expect(within(screen.getByRole('group', { name: 'bob in voice' })).getByRole('slider', { name: 'Volume of bob' })).toHaveProperty('value', '40');
+  });
+
+  it('offers Remove from voice to a moderator, with the roster\'s confirmation and call', async () => {
+    const moderate = vi.spyOn(api, 'moderate').mockResolvedValue({ ok: true, value: null });
+    try {
+      render(<Room value={room({ moderate: 'game-night' })} />);
+      // Without this page in the room there is no volume, but removal is offered,
+      // on the viewer's own row too, as on the roster's chips.
+      expect(people().getByRole('button', { name: 'alice' }).getAttribute('aria-expanded')).toBe('false');
+      fireEvent.click(people().getByRole('button', { name: 'bob' }));
+      const menu = within(screen.getByRole('group', { name: 'bob in voice' }));
+      expect(menu.queryByRole('slider')).toBeNull();
+      fireEvent.click(menu.getByRole('button', { name: 'Remove from voice' }));
+      const confirm = within(screen.getByRole('group', { name: 'Confirm moderation' }));
+      expect(confirm.getByText('Remove bob from voice in #game-night now. They can rejoin; chat access is unchanged.')).toBeTruthy();
+      expect(moderate).not.toHaveBeenCalled();
+      fireEvent.click(confirm.getByRole('button', { name: 'Remove from voice' }));
+      await act(() => Promise.resolve());
+      expect(moderate).toHaveBeenCalledExactlyOnceWith('game-night', 'kickVoice', 11);
+      expect(confirm.getByRole('status').textContent).toBe('Removed or already absent/removed.');
+    } finally {
+      moderate.mockRestore();
+    }
+  });
+
+  // The confirmation is the channel row's: occupancy dropping the channel for
+  // a moment, or the last person going, keeps it and its answer, and its
+  // Close then hands focus to the channel's button.
+  it('keeps a removal\'s confirmation and answer while the channel is out of occupancy, and closes to the channel', async () => {
+    const moderate = vi.spyOn(api, 'moderate').mockResolvedValue({ ok: true, value: null });
+    try {
+      const value = room({ moderate: 'game-night' });
+      const view = render(<Room value={value} people={[11]} />);
+      fireEvent.click(people().getByRole('button', { name: 'bob' }));
+      fireEvent.click(within(screen.getByRole('group', { name: 'bob in voice' })).getByRole('button', { name: 'Remove from voice' }));
+      view.rerender(<Room value={value} people={null} />);
+      const confirm = within(people().getByRole('group', { name: 'Confirm moderation' }));
+      fireEvent.click(confirm.getByRole('button', { name: 'Remove from voice' }));
+      await act(() => Promise.resolve());
+      expect(moderate).toHaveBeenCalledExactlyOnceWith('game-night', 'kickVoice', 11);
+      view.rerender(<Room value={value} people={[]} />);
+      expect(within(people().getByRole('group', { name: 'Confirm moderation' })).getByRole('status').textContent).toBe('Removed or already absent/removed.');
+      expect(people().queryAllByRole('button', { name: 'bob' })).toEqual([]);
+      fireEvent.click(within(people().getByRole('group', { name: 'Confirm moderation' })).getByRole('button', { name: 'Close' }));
+      expect(screen.queryByRole('list', { name: 'In voice in #game-night' })).toBeNull();
+      expect(document.activeElement?.querySelector('.channel-name')?.textContent).toBe('game-night');
+    } finally {
+      moderate.mockRestore();
+    }
+  });
+
+  it('says speaking, sending, muted and deafened in the row\'s name and its mark, one at a time', () => {
+    const view = render(<Room value={room({ marks: new Map([[11, 'speaking'], [12, 'sending']]), silences: new Map([[7, 'deafened']]) })} />);
+    expect(people().getByRole('button', { name: 'bob, speaking' }).closest('li')?.className).toBe('speaking');
+    expect(people().getByRole('button', { name: 'carol, sending' }).closest('li')?.className).toBe('sending');
+    expect(people().getByRole('button', { name: 'alice, deafened' }).closest('li')?.className).toBe('deafened me');
+    view.rerender(<Room value={room({ silences: new Map([[11, 'muted']]) })} />);
+    expect(people().getByRole('button', { name: 'bob, muted' }).closest('li')?.className).toBe('muted');
+    expect(people().getByRole('button', { name: 'carol' }).closest('li')?.className).toBe('');
+  });
+
+  // The scope addition to #3365: an avatar beside every name, and the one
+  // light, a ring around it, on the row of whoever speaks and on the
+  // viewer's own while they send (their push to talk).
+  it('puts each person\'s avatar beside their name, ringed while they speak or send', () => {
+    render(<Room value={room({ marks: new Map([[11, 'speaking'], [7, 'sending']]) })} />);
+    for (const [name, initial] of [['alice, sending', 'A'], ['bob, speaking', 'B'], ['carol', 'C']] as const) {
+      const row = people().getByRole('button', { name });
+      const avatar = row.querySelector('.voice-person-face > .avatar');
+      expect(avatar?.getAttribute('data-initial')).toBe(initial);
+      expect(avatar?.getAttribute('aria-hidden')).toBe('true');
+      expect(row.firstElementChild?.classList.contains('voice-person-face')).toBe(true);
+    }
+    expect(people().getByRole('button', { name: 'alice, sending' }).closest('li')?.className).toBe('sending me');
+    expect(people().getByRole('button', { name: 'bob, speaking' }).closest('li')?.className).toBe('speaking');
+  });
+
+  // A desktop viewer has no roster beside the list (#3365), so the row says
+  // what the chip's camera tag did: someone else's camera, in the row's name
+  // and as a glyph after it. The viewer's own camera is the voice section's.
+  it('says someone else\'s camera in the row\'s name and as a glyph, never the viewer\'s own', () => {
+    render(<Room value={room({ cameras: new Set([7, 11]), onVolume: vi.fn(), volumes: new Map([[11, 0.4]]) })} />);
+    const bob = people().getByRole('button', { name: 'bob, camera, volume 40%' });
+    const glyph = bob.querySelector('.voice-person-camera');
+    expect(glyph?.getAttribute('aria-hidden')).toBe('true');
+    expect(glyph?.querySelector('.icon')).not.toBeNull();
+    const alice = people().getByRole('button', { name: 'alice' });
+    expect(alice.querySelector('.voice-person-camera')).toBeNull();
+    expect(people().getByRole('button', { name: 'carol' }).querySelector('.voice-person-camera')).toBeNull();
+  });
+
+  it('names the viewer listed from another device', () => {
+    render(<Room value={room({ elsewhere: true })} />);
+    expect(people().getByRole('button', { name: 'alice (on another device)' })).toBeTruthy();
+  });
+
+  it('shows everyone from +M more where the rows have menus', () => {
+    render(<Room value={room({ onVolume: vi.fn() })} people={[7, 11, 12, 13, 14, 15, 16]} />);
+    const more = people().getByRole('button', { name: '+2 more' });
+    fireEvent.click(more);
+    expect(people().getAllByRole('listitem')).toHaveLength(8);
+    expect(more.textContent).toBe('Show fewer');
+    expect(more.getAttribute('aria-expanded')).toBe('true');
   });
 });
 

@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BodyBoundary, Linkified, previewText } from './Linkified';
 import { useNotifications } from './useNotifications';
+import { noFrames } from './useFrames';
 import { platform } from './platform';
 import { SearchPanel } from './SearchPanel';
 import { NotificationCenter } from './NotificationCenter';
@@ -471,12 +472,12 @@ describe('lists, headings and code controls', () => {
     const initial: Parameters<typeof useNotifications>[0] = {
       signedIn: true, origin: 'https://markdown.example', principal: { id: 2, name: 'ada' },
       channels: [{ id: 7, name: 'general', created_at: '2026-11-18T00:00:00Z' }],
-      loaded: true, eventsLive: true, event: null, readStateEvent: null, onOpen: () => undefined,
+      loaded: true, eventsLive: true, frames: noFrames, onOpen: () => undefined,
     };
     try {
       const { rerender } = renderHook((props: typeof initial) => useNotifications(props), { initialProps: initial });
       await act(async () => { await Promise.resolve(); });
-      rerender({ ...initial, event: { schema: 'conch.message.v2', id: 1836, channel_id: 7, author_id: 3, created_at: '2026-11-18T00:00:00Z', body } });
+      rerender({ ...initial, frames: [{ kind: 'message', message: { schema: 'conch.message.v2', id: 1836, channel_id: 7, author_id: 3, created_at: '2026-11-18T00:00:00Z', body } }] });
       expect(show).toHaveBeenCalledWith('New message in #general', preview.replace(/\s+/g, ' ').trim(), expect.any(String), 'general');
     } finally {
       cleanup();

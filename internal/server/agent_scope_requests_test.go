@@ -128,8 +128,10 @@ func (f *scopeChain) apply(t *testing.T, tok string, request int64) *httptest.Re
 // the write is held and answered 202 with the request, the approval is
 // raised in the agent-scope approval channel and notified, rita (a holder of
 // manage_members who is no party to it) approves, and the sponsor applies it
-// once. Refused on the way: the sponsor deciding, the agent deciding, an
-// apply before the approval, and a second apply. The trail reads request,
+// once. Refused on the way: the sponsor deciding, rita's name on a decision
+// made with a credential the sponsor made and re-issued through itself (issue
+// #3415), the agent deciding, an apply before the approval, and a second
+// apply. The trail reads request,
 // the scope request, decision, resolution, and the apply.
 func TestAgentScopeRequestFullChain(t *testing.T) {
 	ctx := context.Background()
@@ -161,6 +163,24 @@ func TestAgentScopeRequestFullChain(t *testing.T) {
 	}
 	rec := f.decideAs(t, f.sponsorTok, req.ApprovalID, store.AgentScopeApproveOption)
 	assertErrorBody(t, rec, http.StatusForbidden, schema.ErrorCodeDecisionNotPermitted)
+	// The sponsor makes rita a credential and, with it, another in her name:
+	// neither decides, and nothing can be applied.
+	_, madeForRita := f.issueOver(t, f.sponsorTok, f.rita.ID)
+	_, reissued := f.issueOver(t, madeForRita, f.rita.ID)
+	for _, c := range []struct{ name, tok string }{{"re-issued through itself", reissued}, {"made by the sponsor", madeForRita}} {
+		before := len(f.audit(t))
+		rec := f.decideAs(t, c.tok, req.ApprovalID, store.AgentScopeApproveOption)
+		assertErrorBody(t, rec, http.StatusForbidden, schema.ErrorCodeDecisionNotPermitted)
+		if !strings.Contains(rec.Body.String(), "sign in yourself") {
+			t.Errorf("%s: refusal = %s; want the act-as refusal", c.name, rec.Body)
+		}
+		// The refused decision is on record, as rita's, and is all that is.
+		after := f.audit(t)[before:]
+		if len(after) != 1 || after[0].Action != "access_denied" || after[0].Actor != auditPrincipal(f.rita.ID) ||
+			after[0].Subject != "POST /v1/approvals/{id}/decisions" || after[0].Detail != schema.ErrorCodeDecisionNotPermitted {
+			t.Errorf("%s: audit rows since = %+v; want one access_denied for rita's decision", c.name, after)
+		}
+	}
 	_, scoutTok := mustCredential(t, f.authFixture, f.scout.ID, nil)
 	if rec := f.decideAs(t, scoutTok, req.ApprovalID, store.AgentScopeApproveOption); rec.Code != http.StatusForbidden {
 		t.Errorf("the agent's decision = %d %s, want 403", rec.Code, rec.Body)

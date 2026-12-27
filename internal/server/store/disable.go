@@ -82,11 +82,11 @@ func revokeCredentialsExceptTx(ctx context.Context, tx execer, actor string, pri
 	return len(ids), err
 }
 
-// revokeCredentialsWhereTx is revokeCredentialsExceptTx narrowed by where, a
-// constant SQL condition over the credentials table (never built from input),
-// or "" for no narrowing. foreignIssuedCredentialSQL is the one such condition
-// today (issue #2286). It returns the ids it revoked, so a caller can drop
-// their open sockets.
+// revokeCredentialsWhereTx is revokeCredentialsExceptTx narrowed by where, an
+// SQL condition over the credentials table made of constants and row ids
+// (never built from input), or "" for no narrowing. The one such condition
+// today is revokeForeignIssuedAccessTx's (issues #2286 and #3415). It returns
+// the ids it revoked, so a caller can drop their open sockets.
 func revokeCredentialsWhereTx(ctx context.Context, tx execer, actor string, principalID, except int64, where, reason, sessionCause string, now time.Time, ended *[]EndedRun) ([]int64, error) {
 	if where != "" {
 		where = " AND (" + where + ")"

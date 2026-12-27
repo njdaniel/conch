@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -112,9 +113,10 @@ var gateRows = []gateRow{
 				t.Fatal(err)
 			}
 			// The stored writer becomes rita, on the approval and on the
-			// request, so the sponsor is a party by sponsorship only.
+			// request, so the sponsor is a party by sponsorship only. The
+			// credential the request came with is not rita's, so it goes too.
 			d.setRequester(t, id, requester.ID)
-			if _, err := d.db.ExecContext(ctx, "UPDATE agent_scope_requests SET requested_by = ? WHERE approval_id = ?", requester.ID, id); err != nil {
+			if _, err := d.db.ExecContext(ctx, "UPDATE agent_scope_requests SET requested_by = ?, credential_id = 0 WHERE approval_id = ?", requester.ID, id); err != nil {
 				t.Fatal(err)
 			}
 			sponsor, err := d.srv.store.PrincipalByID(ctx, r.SponsorID)
@@ -200,11 +202,80 @@ func ownDecidingCredential(t *testing.T, d *doorFixture, id int64) context.Conte
 	return store.WithDecidingCredential(ctx, cred.ID, time.Now)
 }
 
+// credentialChain makes rita a credential over REST, starting from tok, the
+// token of whoever stands behind it, and returns its id (issue #3415).
+type credentialChain func(t *testing.T, d *doorFixture, tok string, rita store.Principal) int64
+
+// credentialChains are the ways a credential somebody made for rita can be
+// turned into one whose immediate issuer is somebody else, or rita.
+var credentialChains = map[string]credentialChain{
+	"re-issued through itself": func(t *testing.T, d *doorFixture, tok string, rita store.Principal) int64 {
+		_, ritaTok := d.issueOver(t, tok, rita.ID)
+		id, _ := d.issueOver(t, ritaTok, rita.ID)
+		return id
+	},
+	"rotated through itself": func(t *testing.T, d *doorFixture, tok string, rita store.Principal) int64 {
+		first, ritaTok := d.issueOver(t, tok, rita.ID)
+		id := d.rotateOver(t, ritaTok, first)
+		return id
+	},
+	"through a third operator's": func(t *testing.T, d *doorFixture, tok string, rita store.Principal) int64 {
+		_, xenaTok := d.issueOver(t, tok, d.operator(t, "xena").ID)
+		id, _ := d.issueOver(t, xenaTok, rita.ID)
+		return id
+	},
+	"two steps in a row": func(t *testing.T, d *doorFixture, tok string, rita store.Principal) int64 {
+		_, xenaTok := d.issueOver(t, tok, d.operator(t, "xena").ID)
+		second, ritaTok := d.issueOver(t, xenaTok, rita.ID)
+		id := d.rotateOver(t, ritaTok, second)
+		return id
+	},
+}
+
+// lesserIssuerChain is a decision by rita with a credential quinn stands
+// behind by chain, quinn being an ordinary member by then.
+func lesserIssuerChain(chain credentialChain) func(t *testing.T, d *doorFixture, row gateRow, rita store.Principal, id int64) error {
+	return func(t *testing.T, d *doorFixture, row gateRow, rita store.Principal, id int64) error {
+		t.Helper()
+		ctx := context.Background()
+		quinn := d.operator(t, "quinn")
+		_, tok := mustCredential(t, d.authFixture, quinn.ID, nil)
+		cred := chain(t, d, tok, rita)
+		if _, err := d.srv.store.SetRole(ctx, fmt.Sprintf("principal:%d", d.root.ID), d.root.ID, quinn.ID, store.RoleMember, nil); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := d.srv.store.CastMemberDecision(store.WithDecidingCredential(ctx, cred, time.Now), id, rita.ID, row.approveOption(), "x")
+		return err
+	}
+}
+
+// issueOver makes a credential for principal id over REST with tok.
+func (d *doorFixture) issueOver(t *testing.T, tok string, id int64) (int64, string) {
+	t.Helper()
+	rec := d.do(t, "POST", fmt.Sprintf("/v1/principals/%d/credentials", id), tok, `{"label":"issued"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("issue = %d %s", rec.Code, rec.Body)
+	}
+	got := decodeBody[schema.CreateCredentialResponseV1](t, rec)
+	return got.Credential.ID, got.Token
+}
+
+// rotateOver rotates credential id over REST with tok and returns the
+// replacement's id.
+func (d *doorFixture) rotateOver(t *testing.T, tok string, id int64) int64 {
+	t.Helper()
+	rec := d.do(t, "POST", fmt.Sprintf("/v1/credentials/%d/rotate", id), tok, "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("rotate = %d %s", rec.Code, rec.Body)
+	}
+	return decodeBody[schema.RotateCredentialResponseV1](t, rec).Credential.ID
+}
+
 // TestGatedApprovalSelfDecisionRefused is the behavioural test of §3.9,
 // table-driven over every registered gate: the requester as decider gets
 // ErrSelfDecision, a decider without the gate's permission gets
-// ErrDecisionNeedsPermission, an act-as credential from a lesser issuer gets
-// ErrActAsDecision, and an owner succeeds (as requester too: an owner is
+// ErrDecisionNeedsPermission, an act-as credential a lesser issuer stands
+// behind, at any number of steps, gets ErrActAsDecision, and an owner succeeds (as requester too: an owner is
 // exempt). A gate in the registry without a row here fails the test.
 //
 // Today the door only lets its agent request a gated action, and agents
@@ -248,6 +319,10 @@ func TestGatedApprovalSelfDecisionRefused(t *testing.T) {
 			_, _, err = d.srv.store.CastMemberDecision(store.WithDecidingCredential(ctx, cred.ID, time.Now), id, rita.ID, row.approveOption(), "x")
 			return err
 		}},
+		{name: "a lesser issuer's act-as credential, re-issued through itself", want: store.ErrActAsDecision, run: lesserIssuerChain(credentialChains["re-issued through itself"])},
+		{name: "a lesser issuer's act-as credential, rotated through itself", want: store.ErrActAsDecision, run: lesserIssuerChain(credentialChains["rotated through itself"])},
+		{name: "a lesser issuer's act-as credential, through a third operator's", want: store.ErrActAsDecision, run: lesserIssuerChain(credentialChains["through a third operator's"])},
+		{name: "a lesser issuer's act-as credential, two steps in a row", want: store.ErrActAsDecision, run: lesserIssuerChain(credentialChains["two steps in a row"])},
 		{name: "an owner", run: func(t *testing.T, d *doorFixture, row gateRow, _ store.Principal, id int64) error {
 			_, res, err := d.srv.store.CastMemberDecision(ownDecidingCredential(t, d, d.root.ID), id, d.root.ID, row.approveOption(), "x")
 			if err == nil && res == nil {
@@ -291,8 +366,18 @@ func TestGatedApprovalSelfDecisionRefused(t *testing.T) {
 		}
 		return p
 	}
-	partyArms := []arm{
-		sponsorAlone,
+	partyArms := []arm{sponsorAlone}
+	for _, name := range slices.Sorted(maps.Keys(credentialChains)) {
+		partyArms = append(partyArms, arm{name: "a fully permitted decider with the sponsor's credential, " + name, want: store.ErrActAsDecision,
+			run: func(t *testing.T, d *doorFixture, row gateRow, rita store.Principal, id int64) error {
+				sponsor := sponsorOf(t, d, id)
+				_, tok := mustCredential(t, d.authFixture, sponsor.ID, nil)
+				cred := credentialChains[name](t, d, tok, rita)
+				_, _, err := d.srv.store.CastMemberDecision(store.WithDecidingCredential(ctx, cred, time.Now), id, rita.ID, row.approveOption(), "x")
+				return err
+			}})
+	}
+	partyArms = append(partyArms, []arm{
 		{name: "a fully permitted decider with a credential the sponsor issued", want: store.ErrActAsDecision, run: func(t *testing.T, d *doorFixture, row gateRow, rita store.Principal, id int64) error {
 			// rita holds manage_members and may decide; only the credential
 			// is wrong: its issuer is a party.
@@ -345,7 +430,7 @@ func TestGatedApprovalSelfDecisionRefused(t *testing.T) {
 			_, _, err := d.srv.store.CastMemberDecision(ownDecidingCredential(t, d, sponsor.ID), id, sponsor.ID, row.approveOption(), "x")
 			return err
 		}},
-	}
+	}...)
 	for _, row := range gateRows {
 		rowArms := arms
 		if row.sponsor != nil {

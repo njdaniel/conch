@@ -10,7 +10,7 @@ import { chromium, expect, test as base, type Browser, type Page, type TestInfo 
 import type { Disposable } from '../smoke/conchd.ts';
 import { activateDesktopControl, desktopSignIn, joinBrowserVoice, launchSharer, openPattern, sharedScreen, showVoice, signIn, startServer, stopSharer, voice, voiceStep } from './harness.ts';
 import { keepConnections, patternMoved, patternPixels, publisherLayers, recordScreen, saveMedia, screenPublisher, screenStats, watchForProgress, type PublisherLayer, type Samples } from './watcher.ts';
-import { maxReturnedToneFraction, monitorSpeakers, pairSpeakerSamples, readShareTones, returnTheMicrophone, returnedToneFraction, startMicrophoneInput, startPatternTone } from './echo.ts';
+import { maxReturnedToneFraction, microphoneReady, monitorSpeakers, pairSpeakerSamples, readShareTones, returnTheMicrophone, returnedToneFraction, startMicrophoneInput, startPatternTone } from './echo.ts';
 
 interface Shared {
   readonly desktop: Page;
@@ -356,7 +356,8 @@ test('decoding survives two member joins and leaves and the sharer’s mute togg
       await third.goto(`${server.origin}/app/`);
       await signIn(third, member);
       await showVoice(third);
-      const chip = watcher.locator('#voice-roster').getByText(member.name, { exact: true });
+      // The strip's roster, or beside the channel list its rows (#3365).
+      const chip = watcher.locator('#voice-roster, .in-voice-people').getByText(member.name, { exact: true });
       const mic = voice(desktop).getByRole('button', { name: /^(Mute|Unmute)$/ });
       for (let turn = 0; turn < 2; turn++) {
         await joinBrowserVoice(third, 'Join voice');
@@ -408,7 +409,7 @@ test.describe('share audio', () => {
       await desktop.keyboard.press('Escape');
       // Before the share starts, so that a failure here is the microphone's
       // own start, and one at the check before the tone is the share's effect.
-      await expect(micReady, 'the packaged sharer’s open microphone captures before the share starts').toBeVisible({ timeout: 20_000 });
+      await microphoneReady({ desktop, info, microphone, ready: micReady, message: 'the packaged sharer’s open microphone captures before the share starts' });
 
       await joinBrowserVoice(watcher, 'Join voice');
       await startWatching(shared, true);
@@ -422,7 +423,7 @@ test.describe('share audio', () => {
       await expect(talk).toBeFocused();
       await watcher.keyboard.down('Space');
       await expect(voice(watcher).getByText('Sending', { exact: true }), 'the browser watcher opens its microphone publication').toBeVisible({ timeout: 10_000 });
-      await expect(micReady, 'the packaged sharer has an open microphone ready for the tone').toBeVisible({ timeout: 20_000 });
+      await microphoneReady({ desktop, info, microphone, ready: micReady, message: 'the packaged sharer has an open microphone ready for the tone' });
       await microphone.playTone();
       await expect(voice(desktop).getByText('TALKING', { exact: true }), 'the packaged sharer starts sending the microphone tone').toBeVisible({ timeout: 10_000 });
       await returnTheMicrophone(watcher);

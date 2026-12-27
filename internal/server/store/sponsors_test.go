@@ -337,6 +337,223 @@ func TestSetAgentSponsor(t *testing.T) {
 	}
 }
 
+// access seeds agentID with one live credential and one live hook made by
+// each of actors ("" and "system" have no principal on record), and returns
+// what says which of them still work.
+func (f *sponsorFixture) access(t *testing.T, agentID int64, actors map[string]string) (live func() map[string]bool) {
+	t.Helper()
+	ctx := context.Background()
+	creds, hooks := map[string]string{}, map[string]string{}
+	for name, actor := range actors {
+		_, tok, err := f.s.CreateCredential(ctx, actor, agentID, name, nil)
+		if err != nil {
+			t.Fatalf("credential by %s: %v", name, err)
+		}
+		creds[name] = tok
+		hooks[name] = fmt.Sprintf("hook-%d-%s", agentID, name)
+		if _, err := f.s.CreateHook(ctx, actor, hooks[name], f.ops.ID, agentID); err != nil {
+			t.Fatalf("hook by %s: %v", name, err)
+		}
+	}
+	return func() map[string]bool {
+		out := map[string]bool{}
+		for name := range actors {
+			_, err := f.s.ResolveCredential(ctx, creds[name])
+			out["credential by "+name] = err == nil
+			_, err = f.s.HookByToken(ctx, hooks[name])
+			out["hook by "+name] = err == nil
+		}
+		return out
+	}
+}
+
+// TestSetAgentSponsorEndsAccess is issue #3416: a move from one sponsor to
+// another revokes every live credential and hook of the agent, whoever made
+// them, and audits each and their count; the same move again, and an agent's
+// first sponsor, end nothing. Another agent of the old sponsor is untouched.
+func TestSetAgentSponsorEndsAccess(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name string
+		// from is the agent's sponsor before (nil: none), to after.
+		from, to func(f *sponsorFixture) int64
+		ended    bool
+	}{
+		{"operator to operator", func(f *sponsorFixture) int64 { return f.op.ID }, func(f *sponsorFixture) int64 { return f.op2.ID }, true},
+		{"an owner takes it over", func(f *sponsorFixture) int64 { return f.op.ID }, func(f *sponsorFixture) int64 { return f.owner.ID }, true},
+		{"the sponsor it has", func(f *sponsorFixture) int64 { return f.op.ID }, func(f *sponsorFixture) int64 { return f.op.ID }, false},
+		{"its first sponsor", nil, func(f *sponsorFixture) int64 { return f.op.ID }, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newSponsorFixture(t)
+			agent, other := f.agentOf(t, "mover", f.op.ID), f.agentOf(t, "stays", f.op.ID)
+			if tt.from == nil {
+				if _, err := f.s.db.Exec("DELETE FROM agent_sponsors WHERE agent_id = ?", agent.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			makers := map[string]string{
+				"the old sponsor": principalActor(f.op.ID),
+				"the new sponsor": principalActor(f.op2.ID),
+				"an owner":        f.ownerA,
+				"the host":        "system",
+			}
+			live := f.access(t, agent.ID, makers)
+			otherLive := f.access(t, other.ID, makers)
+
+			adm, revoked, err := f.s.SetAgentSponsorRevoking(ctx, f.ownerA, f.owner.ID, agent.ID, tt.to(f))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for what, ok := range live() {
+				if ok == tt.ended {
+					t.Errorf("%s: works = %v after the move, want %v", what, ok, !tt.ended)
+				}
+			}
+			for what, ok := range otherLive() {
+				if !ok {
+					t.Errorf("the other agent's %s was revoked", what)
+				}
+			}
+			wantEach, wantSummary := 0, 0
+			if tt.ended {
+				wantEach, wantSummary = len(makers), 1
+			}
+			if len(revoked) != wantEach || adm.LiveCredentials != len(makers)-wantEach {
+				t.Errorf("revoked ids %v, live_credentials %d; want %d and %d", revoked, adm.LiveCredentials, wantEach, len(makers)-wantEach)
+			}
+			for action, want := range map[string]int{"credential_revoked": wantEach, "hook_revoked": wantEach, AuditAgentAccessRevoked: wantSummary} {
+				var rows []AuditEvent
+				for _, e := range auditRowsOf(t, f.s, action) {
+					if strings.HasSuffix(e.Detail, " reason=sponsor changed") {
+						rows = append(rows, e)
+					}
+				}
+				if len(rows) != want {
+					t.Errorf("%s rows = %+v, want %d", action, rows, want)
+				}
+				for _, e := range rows {
+					if e.Actor != f.ownerA || e.Subject != principalActor(agent.ID) {
+						t.Errorf("%s by %s on %s, want by the owner on the agent", action, e.Actor, e.Subject)
+					}
+					if action == AuditAgentAccessRevoked && e.Detail != "credentials=4 hooks=4 reason=sponsor changed" {
+						t.Errorf("summary detail = %q", e.Detail)
+					}
+				}
+			}
+			// What is made after the move works, and the same move again
+			// leaves it alone.
+			_, tok, err := f.s.CreateCredential(ctx, f.ownerA, agent.ID, "after", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, again, err := f.s.SetAgentSponsorRevoking(ctx, f.ownerA, f.owner.ID, agent.ID, tt.to(f)); err != nil || len(again) != 0 {
+				t.Errorf("the same move again revoked %v, %v", again, err)
+			}
+			if _, err := f.s.ResolveCredential(ctx, tok); err != nil {
+				t.Errorf("a credential made after the move = %v, want live", err)
+			}
+		})
+	}
+}
+
+// TestSetAgentSponsorClosesTheAgentsLinks: an AI administrator's invite links
+// close with the move (issue #3416), a link into a private channel among
+// them, each audited as the mover's; a link of the old sponsor's own stays,
+// and the same move again closes nothing the agent made since.
+func TestSetAgentSponsorClosesTheAgentsLinks(t *testing.T) {
+	ctx := WithAdminDispatch(context.Background())
+	f := newSponsorFixture(t)
+	f.put(t, f.ownerA, schema.PermMakeMemberLinks, schema.PermManageMembers, schema.PermManageChannels)
+	if _, err := f.s.SetAgentSponsor(ctx, f.ownerA, f.owner.ID, f.agent.ID, f.owner2.ID); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if f.admin.Visibility != schema.ChannelPrivate {
+		t.Fatalf("setup: the channel is %s, want private", f.admin.Visibility)
+	}
+	link := func(maker int64) schema.CreateInviteResponseV2 {
+		t.Helper()
+		resp, err := f.s.CreateMemberLink(ctx, principalActor(maker), maker,
+			schema.CreateInviteRequestV2{Kind: schema.InviteKindMember, LandingChannels: []string{f.admin.Name}}, InviteOptions{}, now)
+		if err != nil {
+			t.Fatalf("link by %d: %v", maker, err)
+		}
+		return resp
+	}
+	works := func(inv schema.CreateInviteResponseV2) bool {
+		t.Helper()
+		_, err := f.s.PreviewMemberLink(ctx, HashInviteCode(inv.Code), now)
+		if err != nil && !errors.Is(err, ErrInviteInvalid) {
+			t.Fatal(err)
+		}
+		return err == nil
+	}
+	move := func() {
+		t.Helper()
+		if _, err := f.s.SetAgentSponsor(ctx, f.ownerA, f.owner.ID, f.agent.ID, f.owner.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	byAgent, bySponsor := link(f.agent.ID), link(f.owner2.ID)
+	if !works(byAgent) || !works(bySponsor) {
+		t.Fatal("setup: both links should work")
+	}
+	move()
+	if works(byAgent) {
+		t.Error("the agent's link still works after the move")
+	}
+	if !works(bySponsor) {
+		t.Error("the old sponsor's own link was closed")
+	}
+	rows := auditRowsOf(t, f.s, AuditInviteClosed)
+	if len(rows) != 1 || rows[0].Actor != f.ownerA || rows[0].Subject != inviteSubject(byAgent.Invite.ID) ||
+		!strings.HasSuffix(rows[0].Detail, "reason="+InviteCloseSponsorChanged) {
+		t.Errorf("invite_closed = %+v, want one for the agent's link by the owner", rows)
+	}
+	after := link(f.agent.ID)
+	move()
+	if !works(after) {
+		t.Error("the same move again closed a link made since")
+	}
+}
+
+// TestSetAgentSponsorOfPausedAgent: an agent paused for its lost sponsor has
+// no live credential left, so moving it revokes and audits none a second
+// time. Its hooks a disable only silences, so the move ends them, and
+// enabling the agent brings no hook of the old sponsor's back (#3416).
+func TestSetAgentSponsorOfPausedAgent(t *testing.T) {
+	ctx := context.Background()
+	f := newSponsorFixture(t)
+	agent := f.agentOf(t, "mover", f.op.ID)
+	live := f.access(t, agent.ID, map[string]string{"the old sponsor": principalActor(f.op.ID)})
+	if _, err := f.s.SetRole(ctx, f.ownerA, f.owner.ID, f.op.ID, RoleMember, nil); err != nil {
+		t.Fatal(err)
+	}
+	before := len(auditRowsOf(t, f.s, "credential_revoked"))
+	if _, revoked, err := f.s.SetAgentSponsorRevoking(ctx, f.ownerA, f.owner.ID, agent.ID, f.op2.ID); err != nil || len(revoked) != 0 {
+		t.Fatalf("move = %v, %v; want no credential revoked", revoked, err)
+	}
+	if n := len(auditRowsOf(t, f.s, "credential_revoked")); n != before {
+		t.Errorf("the move wrote %d more credential_revoked rows, want none", n-before)
+	}
+	rows := auditRowsOf(t, f.s, AuditAgentAccessRevoked)
+	if len(rows) != 1 || rows[0].Detail != "credentials=0 hooks=1 reason=sponsor changed" {
+		t.Errorf("agent_access_revoked = %+v, want one counting the hook", rows)
+	}
+	if !f.disabled(t, agent.ID) {
+		t.Fatal("the move enabled the agent")
+	}
+	if _, err := f.s.EnablePrincipal(ctx, f.ownerA, agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	for what, ok := range live() {
+		if ok {
+			t.Errorf("%s works again once the agent is enabled", what)
+		}
+	}
+}
+
 // TestSetAgentSponsorRace: two owners move one agent at once. The writes
 // serialize: both succeed, the stored sponsor is the later one's, and the
 // trail is a chain, each row's from the sponsor the one before left.

@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { microphoneAnchor, microphoneChunksDue } from '../voice-e2e/mic-pacing.ts';
+import { microphoneAnchor, microphoneChunksDue, microphoneVerdict } from '../voice-e2e/mic-pacing.ts';
+import { recordMicrophone } from '../voice-e2e/mic-recording.ts';
 
 // Replays the feed under a fake clock: tick times in ms. The reader drains the
 // pipe in real time, and time it finds the pipe empty is lost (zero-filled),
@@ -60,5 +64,56 @@ describe('microphone feed pacing', () => {
     [300, 5, 4_800, 30],
   ])('re-anchors at %i ms from chunk %i', (ms, chunks, sample, expected) => {
     expect(microphoneAnchor(ms, chunks, sample).chunks).toBe(expected);
+  });
+});
+
+// #3419: the failure of a voice-e2e test names the side that was silent, and
+// only on what was seen.
+describe('the verdict on a missing microphone', () => {
+  const fed = { fedBytes: 1_920_000, fedLastSecond: 96_000 };
+  const written = 'and the feed has written 1920000 bytes, 96000 in the last second.';
+  it.each([
+    ['the source', { connected: true, bytes: 0 }, 'The virtual microphone was silent for another recording too: it connected and got nothing; '],
+    ['not the source', { connected: true, bytes: 180_000 }, 'The virtual microphone was not silent: another recording of it got 180000 bytes; '],
+    ['nothing', { connected: false, bytes: 0 }, 'A recording of the virtual microphone made to compare did not connect and got nothing, which proves nothing about the source; '],
+  ])('blames %s', (_name, recording, words) => {
+    expect(microphoneVerdict({ ...fed, recording, helperCapture: 'unavailable' })).toBe(`${words}the helper's capture was "unavailable", ${written}`);
+    expect(microphoneVerdict({ ...fed, recording, helperCapture: undefined })).toBe(`${words}the helper's capture was not read, ${written}`);
+  });
+});
+
+// A stand-in for parec, first on PATH: no PipeWire is needed.
+describe.skipIf(process.platform === 'win32')('the recording made to compare', () => {
+  let dir = '';
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'conch-parec-')); });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const parec = (script: string) => {
+    writeFileSync(join(dir, 'parec'), `#!/bin/sh\n${script}\n`, { mode: 0o700 });
+    vi.stubEnv('PATH', `${dir}:${process.env['PATH'] ?? ''}`);
+  };
+  const created = 'echo "Stream successfully created." >&2';
+
+  it('listens from the first byte, so a recorder slow to connect is not a silent source', async () => {
+    // Slower to its first byte than the whole time it is listened to.
+    parec('sleep 0.6; head -c 9600 /dev/zero; exec sleep 5');
+    expect(await recordMicrophone({ connectMs: 4_000, listenMs: 300 })).toEqual({ connected: true, bytes: 9_600 });
+  });
+
+  it('listens from when the stream is made', async () => {
+    parec(`sleep 0.6; ${created}; sleep 0.1; head -c 9600 /dev/zero; exec sleep 5`);
+    expect(await recordMicrophone({ connectMs: 4_000, listenMs: 1_000 })).toEqual({ connected: true, bytes: 9_600 });
+  });
+
+  it.each([
+    ['connected and got nothing', `${created}; exec sleep 5`, true],
+    ['never connected', 'echo "Opening a recording stream" >&2; exec sleep 5', false],
+    ['connected and ended by itself with nothing', `${created}; exit 1`, false],
+    ['did not start', 'exit 1', false],
+  ])('one that %s', async (_name, script, connected) => {
+    parec(script);
+    expect(await recordMicrophone({ connectMs: 700, listenMs: 300 })).toEqual({ connected, bytes: 0 });
   });
 });

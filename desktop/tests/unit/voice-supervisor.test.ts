@@ -469,6 +469,39 @@ describe('a failure says why (issue #1850)', () => {
     expect(logs.some((l) => l.line.includes('chatter'))).toBe(false);
   });
 
+  it('the helper\'s tries at a microphone that is away are logged at once, and nothing like them is (#3419)', async () => {
+    const warn = 'conch-voice: warn: ';
+    // The words are the ones voice/conch-voice/src/session.rs tests.
+    const lines = [
+      'microphone: opening it again (try 1): the stream before is connecting, 0 samples in',
+      'microphone: opening it again (try 2): the stream before could not be opened',
+      'microphone: opening it again (try 3): the stream before gave nothing',
+      'microphone: back (tries: 3)',
+      'microphone: no more lines about it are logged in this run',
+    ];
+    const others = [
+      `${warn}microphone: back (tries: 3) Someone's headset`,
+      `${warn}microphone: opening it again (try 4): the stream before is HEADSET-7, 0 samples in`,
+      `${warn}livekit: microphone: back (tries: 3)`,
+    ];
+    s.helper({ transcript: fixture('voice-control-v2/transcript-negotiation-v2-owner.json'), stopAt: 6, stderrLines: [...others, ...lines.map((l) => warn + l)] });
+    const v = supervisor();
+    await v.start(request);
+    await until(() => logs.some((l) => l.line.includes('microphone: no more')), 5000, 'the last microphone line');
+    await v.stop();
+    expect(logs.map((l) => l.line).filter((l) => l.includes('microphone'))).toEqual(lines.map((l) => `voice: helper 1 ${l}`));
+  });
+
+  it('a helper that floods its microphone lines fills no log', async () => {
+    const line = 'conch-voice: warn: microphone: back (tries: 1)';
+    s.helper({ transcript: fixture('voice-control-v2/transcript-negotiation-v2-owner.json'), stopAt: 6, stderrLines: [...Array.from({ length: 200 }, () => line), 'conch-voice: warn: keys: source: neither (the end)'] });
+    const v = supervisor();
+    await v.start(request);
+    await until(() => logs.some((l) => l.line.includes('keys: source:')), 5000, 'the line after them');
+    await v.stop();
+    expect(logs.filter((l) => l.line.includes('microphone: back'))).toHaveLength(64);
+  });
+
   it('a helper that was asked to stop logs no stderr tail', async () => {
     s.helper({ transcript: fixture('voice-control-v2/transcript-negotiation-v2-owner.json'), stopAt: 6, stderrLines: ['chatter'] });
     const v = supervisor();

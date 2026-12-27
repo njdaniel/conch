@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { restore } from './api';
 import { badgeText, markInterval, useReadState } from './useReadState';
+import { noFrames } from './useFrames';
 import { Conversation } from './Conversation';
 import { conversation, snapshot } from './dm/testkit';
 import type { ReadStateV1 } from './schema/readstate';
@@ -995,7 +996,7 @@ describe('read-state recovery and retained history', () => {
   });
   const props = () => ({ signedIn: true, channels, loaded: true, open: 'general' as string | null,
     ready: true, newest: { id: 2, author: 3 }, atBottom: false, status: 'open' as const,
-    eventsLive: true, event: null as ReturnType<typeof state> | null, me: 2, onUnauthorized: vi.fn() });
+    eventsLive: true, frames: noFrames, me: 2, onUnauthorized: vi.fn() });
 
   it.each([500, 0])('marks and clears badges after an initial read failure %i', async (status) => {
     const fetch = vi.mocked(globalThis.fetch);
@@ -1004,7 +1005,7 @@ describe('read-state recovery and retained history', () => {
     const view = renderHook((p) => useReadState(p), { initialProps: initial });
     await act(async () => { await Promise.resolve(); });
     expect(view.result.current.openingMark).toBeNull();
-    view.rerender({ ...initial, event: state(7, 2, 0) });
+    view.rerender({ ...initial, frames: [{ kind: 'readState', state: state(7, 2, 0) }] });
     await waitFor(() => { expect(view.result.current.counts.get('general')).toBe(2); });
     view.rerender({ ...initial, atBottom: true });
     await waitFor(() => { expect(server.puts.map((p) => p.id)).toEqual([2]); });

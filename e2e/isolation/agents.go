@@ -380,11 +380,6 @@ func (w *world) ceilingPhase() (err error) {
 	if err := w.op.call(http.MethodPost, "/v0/principals", schema.CreatePrincipalRequest{Kind: schema.PrincipalAgent, Name: w.bName("ceiling-agent")}, &created); err != nil {
 		return fmt.Errorf("making the agent: %w", err)
 	}
-	var cred schema.CreateCredentialResponseV1
-	if err := w.op.call(http.MethodPost, fmt.Sprintf("/v1/principals/%d/credentials", created.Principal.ID), schema.CreateCredentialRequestV1{Label: "ceiling"}, &cred); err != nil {
-		return fmt.Errorf("the agent's credential: %w", err)
-	}
-	w.h.secret("the ceiling agent's credential", cred.Token)
 	rwGrant := []schema.ChannelPermission{schema.ChannelPermissionRead, schema.ChannelPermissionPost}
 	for _, ch := range []schema.ChannelV0{kept, lost} {
 		if err := w.op.call(http.MethodPut, fmt.Sprintf("/v1/channels/%s/members/%d", ch.Name, created.Principal.ID), nil, nil); err != nil {
@@ -394,6 +389,12 @@ func (w *world) ceilingPhase() (err error) {
 	if err := w.op.call(http.MethodPut, fmt.Sprintf("/v1/principals/%d/sponsor", created.Principal.ID), schema.PutAgentSponsorRequestV1{SponsorID: sponsor.id}, nil); err != nil {
 		return fmt.Errorf("moving the agent to the sponsor: %w", err)
 	}
+	// After the move, which ends every credential made before it (issue #3416).
+	var cred schema.CreateCredentialResponseV1
+	if err := w.op.call(http.MethodPost, fmt.Sprintf("/v1/principals/%d/credentials", created.Principal.ID), schema.CreateCredentialRequestV1{Label: "ceiling"}, &cred); err != nil {
+		return fmt.Errorf("the agent's credential: %w", err)
+	}
+	w.h.secret("the ceiling agent's credential", cred.Token)
 	req := schema.PutAgentManifestRequestV1{DisplayName: created.Principal.Name, Tier: schema.AgentTierA,
 		Capabilities: []schema.Capability{schema.CapabilityMessagesRead, schema.CapabilityMessagesPost},
 		Channels:     []schema.ChannelGrant{{ChannelID: kept.ID, Permissions: rwGrant}, {ChannelID: lost.ID, Permissions: rwGrant}}}
