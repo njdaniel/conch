@@ -8,7 +8,7 @@
 import type { ApiFailure } from '../api';
 import { DESKTOP_UNAVAILABLE, desktopUnavailableLine } from '../appLimit';
 import type { AgentManifestV1 } from '../schema/admin';
-import type { KnownPermissionLimit, MemberProfileV1, Permission, PermissionConsequencesV1, PermissionLimitV1, PermissionPeopleV1, PermissionsResponseV1, PermissionsWarning } from '../schema/permission';
+import type { KnownMemberProfile, KnownPermissionLimit, KnownPermissionPreset, MemberProfileV1, Permission, PermissionConsequencesV1, PermissionLimitV1, PermissionPeopleV1, PermissionsResponseV1, PermissionsWarning } from '../schema/permission';
 import type { WhoAmIResponseV1 } from '../schema/principal';
 
 // canDo reports whether whoami says the caller holds permission. The owner
@@ -243,6 +243,25 @@ export function agentHolds(manifest: Pick<AgentManifestV1, 'permissions' | 'capa
 export function profileTable(doc: Pick<PermissionsResponseV1, 'profile' | 'profiles'>): MemberProfileV1 | null {
   if (doc.profile === undefined || doc.profile === '' || doc.profile === 'custom') return null;
   return doc.profiles?.find((p) => p.profile === doc.profile) ?? null;
+}
+
+// presetProfiles is the member profile each preset chooses (ADR-014 amendment
+// D-B6-2; PermissionPreset.Profile in pkg/schema). What a profile sets is the
+// document's to say.
+const presetProfiles: Readonly<Record<KnownPermissionPreset, KnownMemberProfile>> = { personal: 'private', group: 'community' };
+const presetProfilesByName: ReadonlyMap<string, string> = new Map(Object.entries(presetProfiles));
+
+// presetLimitLines is the limits applying a preset would change, in words;
+// empty when it changes none, and for a server or a preset that sets none.
+export function presetLimitLines(doc: Pick<PermissionsResponseV1, 'limits' | 'profiles'>, preset: string): string[] {
+  const profile = presetProfilesByName.get(preset);
+  const out: string[] = [];
+  for (const set of doc.profiles?.find((p) => p.profile === profile)?.limits ?? []) {
+    const now = doc.limits?.find((l) => l.limit === set.limit);
+    if (now === undefined || set.value === undefined || (now.value ?? now.effective) === set.value) continue;
+    out.push(`${limitName(set.limit)}, from ${countText(now.effective)} to ${countText(set.value)}`);
+  }
+  return out;
 }
 
 // limitDiffers reports whether a limit's stored value, as shown, departs

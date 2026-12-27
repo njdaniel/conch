@@ -1237,6 +1237,74 @@ describe('the permissions page', () => {
     return { promise, resolve };
   }
 
+  // The preset cards against a server whose presets choose member profiles
+  // (D-B6-2, issue #3466): the lists are the server's, as internal/server
+  // pins them.
+  describe('the preset cards', () => {
+    const communityCells: Permission[] = ['create_public_channels', 'make_member_links', 'see_member_directory', 'use_voice', 'share_screen', 'use_camera'];
+    const defaults: Permission[] = [...memberRights, 'use_camera'];
+    const cap = (more: Partial<PermissionLimitV1>): PermissionLimitV1[] => [{ limit: 'channels_per_member', ...more }];
+    const newServerCap = cap({ default: 10, effective: 10 });
+    const after = cap({ value: 10, default: 10, effective: 10 });
+    const answer = (revision: number, member: readonly Permission[], limits: PermissionLimitV1[]): PermissionsResponseV1 => ({
+      ...permissionsDoc(revision, {
+        member,
+        operator: [...operatorRights, 'use_camera', 'create_temporary_rooms'],
+        presets: [
+          { preset: 'personal', member: ['use_voice', 'share_screen', 'use_camera'] },
+          { preset: 'group', member: communityCells },
+        ],
+      }),
+      profiles,
+      limits,
+    });
+    const card = (region: HTMLElement, name: 'Group' | 'Personal') => within(region).getByRole('region', { name: `${name} preset` });
+    const button = (region: HTMLElement, name: 'Group' | 'Personal') => within(region).getByRole<HTMLButtonElement>('button', { name: `Use ${name} preset` });
+
+    for (const server of [
+      { name: 'a new server', limits: newServerCap, line: null },
+      { name: 'an upgraded server', limits: cap({}), line: 'Would change: Channels one member creates in all, from no cap to 10.' },
+    ]) {
+      it(`Group says what it would change on ${server.name}, and offers nothing once it was applied`, async () => {
+        const calls = serve(owner, {
+          'GET /v1/permissions': () => json(answer(2, defaults, server.limits)),
+          'PUT /v1/permissions?dry_run=1': () => dryAnswer(answer(3, communityCells, after)),
+          'PUT /v1/permissions': () => json({ ...answer(3, communityCells, after), profile: 'community' }),
+        });
+        const region = await open(ownerToken);
+        expect(card(region, 'Group').textContent).toContain('Would turn off: Create private channels.');
+        expect(card(region, 'Group').textContent).not.toContain('Would turn on');
+        expect(card(region, 'Group').textContent).not.toContain('matches');
+        if (server.line === null) expect(card(region, 'Group').textContent).not.toContain('Would change');
+        else expect(card(region, 'Group').textContent).toContain(server.line);
+        expect(button(region, 'Group').disabled).toBe(false);
+        fireEvent.click(button(region, 'Group'));
+        await save(region);
+        expect(await within(region).findByText('Applied Group server.')).toBeDefined();
+        expect(puts(calls).map((c) => c.body)).toEqual([{ revision: 2, preset: 'group' }]);
+        expect(card(region, 'Group').textContent).toContain('the members’ column matches this');
+        expect(card(region, 'Group').textContent).toContain('Changes nothing in the members’ column now.');
+        expect(card(region, 'Group').textContent).not.toContain('Would');
+        expect(button(region, 'Group').disabled).toBe(true);
+        expect(button(region, 'Group').title).toBe('Already applied.');
+        expect(card(region, 'Personal').textContent).toContain('Would change: Channels one member creates in all, from 10 to none allowed.');
+      });
+    }
+
+    it('still offers a preset whose cells match while its channel cap would change', async () => {
+      const calls = serve(owner, { 'GET /v1/permissions': () => json(answer(2, communityCells, cap({}))), 'PUT /v1/permissions?dry_run=1': () => dryAnswer(answer(3, communityCells, after)) });
+      const region = await open(ownerToken);
+      expect(card(region, 'Group').textContent).toContain('the members’ column matches this');
+      expect(card(region, 'Group').textContent).toContain('Changes nothing in the members’ column now.');
+      expect(card(region, 'Group').textContent).toContain('Would change: Channels one member creates in all, from no cap to 10.');
+      expect(button(region, 'Group').disabled).toBe(false);
+      fireEvent.click(button(region, 'Group'));
+      await waitFor(() => {
+        expect(dryRuns(calls).map((c) => c.body)).toEqual([{ revision: 2, preset: 'group' }]);
+      });
+    });
+  });
+
   it('names the server in its heading', async () => {
     serve(owner, { 'GET /v1/permissions': () => json(community(2)) });
     const region = await open(ownerToken);

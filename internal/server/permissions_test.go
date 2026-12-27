@@ -97,10 +97,10 @@ func TestPermissionsGet(t *testing.T) {
 			t.Errorf("%s: member_fixed %t, want %t", row.Permission, row.MemberFixed, fixed)
 		}
 	}
-	if owner.Preset != schema.PresetGroup {
-		t.Errorf("preset = %q, want group: the defaults are the group server", owner.Preset)
+	if owner.Preset != "" {
+		t.Errorf("preset = %q, want none: the defaults let members create private channels, group doesn't", owner.Preset)
 	}
-	if len(owner.Presets) != len(schema.PresetMemberPermissions) {
+	if len(owner.Presets) != len(schema.Vocabularies["PermissionPreset"]) {
 		t.Errorf("presets = %+v, want every preset", owner.Presets)
 	}
 	if !slices.Equal(owner.Editable, []schema.PermissionRole{schema.PermissionRoleMember, schema.PermissionRoleOperator}) {
@@ -335,8 +335,8 @@ func TestPermissionsPutUseCamera(t *testing.T) {
 		for _, preset := range []schema.PermissionPreset{schema.PresetPersonal, schema.PresetGroup} {
 			t.Run(string(preset), func(t *testing.T) {
 				f := newRestrictedFixture(t, Config{})
-				if _, _, p := cell(t, f); p != schema.PresetGroup {
-					t.Fatalf("a fresh server matches preset %q, want group", p)
+				if _, _, p := cell(t, f); p != "" {
+					t.Fatalf("a fresh server matches preset %q, want none", p)
 				}
 				ok(t, put(t, f, member(schema.PermUseCamera, false)), "the member cell off")
 				if _, _, p := cell(t, f); p != "" {
@@ -347,18 +347,62 @@ func TestPermissionsPutUseCamera(t *testing.T) {
 				if !op || !mem {
 					t.Errorf("after %s: operator %t member %t, want both on (both presets keep the camera, issue #1361)", preset, op, mem)
 				}
-				// The preset chose its member profile (D-B6-2); personal's
-				// column is Private's, and no preset equals Community.
-				want := preset
-				if preset == schema.PresetGroup {
-					want = ""
-				}
-				if p != want {
-					t.Errorf("after %s the document matches preset %q, want %q", preset, p, want)
+				if p != preset {
+					t.Errorf("after %s the document matches preset %q, want it named", preset, p)
 				}
 			})
 		}
 	})
+}
+
+// TestPermissionsPresetsOnTheWire (issue #3466): what GET /v1/permissions
+// says each preset leaves members with is what a PUT naming it leaves, dry
+// run and real, so a client that only compares presets with the rows (every
+// client since ADR-014) shows the right change; and the answer then names
+// the preset.
+func TestPermissionsPresetsOnTheWire(t *testing.T) {
+	column := func(doc schema.PermissionsResponseV1) []schema.Permission {
+		var out []schema.Permission
+		for _, row := range doc.Rows {
+			if row.Member {
+				out = append(out, row.Permission)
+			}
+		}
+		return out
+	}
+	for _, name := range schema.Vocabularies["PermissionPreset"] {
+		for _, rooms := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, temporary rooms %t", name, rooms), func(t *testing.T) {
+				f := newRestrictedFixture(t, Config{})
+				if rooms {
+					if res := f.putPermissions(t, f.rootTok, schema.PutPermissionsRequestV1{Revision: revisionOf(t, f), Changes: []schema.PermissionChangeV1{
+						{Permission: schema.PermCreateTemporaryRooms, Role: schema.PermissionRoleMember, Granted: true}}}); res.code != http.StatusOK {
+						t.Fatalf("temporary rooms on = %d %s", res.code, res.body)
+					}
+				}
+				doc := decodeBody[schema.PermissionsResponseV1](t, f.do(t, "GET", "/v1/permissions", f.rootTok, ""))
+				i := slices.IndexFunc(doc.Presets, func(p schema.PermissionPresetV1) bool { return string(p.Preset) == name })
+				if i < 0 {
+					t.Fatalf("presets %+v lack %s", doc.Presets, name)
+				}
+				said := doc.Presets[i].Member
+				body, err := json.Marshal(schema.PutPermissionsRequestV1{Revision: doc.Revision, Preset: schema.PermissionPreset(name)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				dry := decodeBody[schema.PermissionsDryRunResponseV1](t, f.do(t, "PUT", "/v1/permissions?dry_run=1", f.rootTok, string(body)))
+				put := decodeBody[schema.PermissionsResponseV1](t, f.do(t, "PUT", "/v1/permissions", f.rootTok, string(body)))
+				for what, after := range map[string]schema.PermissionsResponseV1{"the dry run": dry.Document, "the write": put} {
+					if got := column(after); !slices.Equal(got, said) {
+						t.Errorf("%s leaves members %v, GET said %v", what, got, said)
+					}
+					if string(after.Preset) != name {
+						t.Errorf("%s names the preset %q, want %s", what, after.Preset, name)
+					}
+				}
+			})
+		}
+	}
 }
 
 func TestPermissionsPut(t *testing.T) {

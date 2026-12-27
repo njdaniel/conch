@@ -59,7 +59,7 @@ func TestPermissionFixturesValidate(t *testing.T) {
 		}
 	})
 	// Each response fixture's rows are a prefix of the catalog, in order,
-	// each at most once, and agree with the fixed cells and the preset table.
+	// each at most once, and agree with the fixed cells and publishedPresets.
 	// A prefix, not the whole catalog: the two older fixtures are what a
 	// server before use_camera answered, eleven rows, and they stay valid
 	// and byte-identical (ADR-015 decision 10). Only published fixtures get
@@ -92,8 +92,8 @@ func TestPermissionFixturesValidate(t *testing.T) {
 			}
 			// A published fixture is what a server answered when it was
 			// written, and stays byte-identical (schema-compat). So its member
-			// column agrees with its own preset list, and that list is today's
-			// table as its server knew it: only the permissions its rows
+			// column agrees with its own preset list, and that list is
+			// publishedPresets as its server knew it: only the permissions its rows
 			// carry (an eleven-row fixture predates use_camera), and with
 			// use_camera left out by a server from before issue #1361, which
 			// put it in both presets. Any other difference is drift.
@@ -113,7 +113,7 @@ func TestPermissionFixturesValidate(t *testing.T) {
 			own := map[PermissionPreset][]Permission{}
 			for _, p := range r.Presets {
 				own[p.Preset] = p.Member
-				if want := asKnown(PresetMemberPermissions[p.Preset], p.Member); !slices.Equal(p.Member, want) {
+				if want := asKnown(publishedPresets[p.Preset], p.Member); !slices.Equal(p.Member, want) {
 					t.Errorf("presets[%s] = %v, want %v", p.Preset, p.Member, want)
 				}
 			}
@@ -122,6 +122,20 @@ func TestPermissionFixturesValidate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// publishedPresets is the preset lists the published response fixtures carry:
+// what servers up to v0.1.0-alpha.33 sent, when group was the member
+// defaults. Since a preset chooses a member profile (D-B6-2), the group list
+// a server sends is Community's, without create_private_channels (issue
+// #3466); the lists sent today come from the server's profile table and are
+// pinned there (internal/server/store).
+var publishedPresets = map[PermissionPreset][]Permission{
+	PresetPersonal: {PermUseVoice, PermShareScreen, PermUseCamera},
+	PresetGroup: {
+		PermCreatePublicChannels, PermCreatePrivateChannels, PermMakeMemberLinks,
+		PermSeeMemberDirectory, PermUseVoice, PermShareScreen, PermUseCamera,
+	},
 }
 
 // rowPermissions is the permission of each row, in the rows' order.
@@ -279,11 +293,6 @@ func TestUseCameraDefaults(t *testing.T) {
 	if got := PermUseCamera.Requires(); !slices.Equal(got, []Permission{PermUseVoice}) {
 		t.Errorf("Requires() = %v, want exactly [use_voice]", got)
 	}
-	for preset, on := range PresetMemberPermissions {
-		if !slices.Contains(on, PermUseCamera) {
-			t.Errorf("preset %s leaves use_camera off: %v", preset, on)
-		}
-	}
 	// The reshaped Default falls through to off, and OperatorOnly to
 	// operator-only: a permission the methods do not name is granted to
 	// nobody. Valid is bypassed by a value that is in the catalog but
@@ -341,11 +350,6 @@ func TestCreateTemporaryRoomsDefaults(t *testing.T) {
 	}
 	if got := p.Requires(); !slices.Equal(got, []Permission{PermUseVoice}) {
 		t.Errorf("Requires() = %v, want exactly [use_voice]", got)
-	}
-	for preset, on := range PresetMemberPermissions {
-		if slices.Contains(on, p) {
-			t.Errorf("preset %s turns create_temporary_rooms on: %v", preset, on)
-		}
 	}
 	for _, c := range []Permission{PermCreatePublicChannels, PermCreatePrivateChannels} {
 		if slices.Contains(c.Requires(), p) || slices.Contains(p.Requires(), c) {
@@ -484,15 +488,12 @@ func TestPermissionRequires(t *testing.T) {
 			t.Errorf("after a caller's write, Requires() = %v", got)
 		}
 	})
-	// The defaults, and every preset, satisfy the dependencies and the fixed
-	// cells, and members never exceed operators: a fresh server, and one
-	// with a preset applied, is a document the store would accept.
+	// The defaults satisfy the dependencies and the fixed cells, and members
+	// never exceed operators: a fresh server is a document the store would
+	// accept.
 	columns := map[string]func(Permission) bool{
 		"member defaults":   func(p Permission) bool { return p.Default(PermissionRoleMember) },
 		"operator defaults": func(p Permission) bool { return p.Default(PermissionRoleOperator) },
-	}
-	for preset, on := range PresetMemberPermissions {
-		columns["preset "+string(preset)] = func(p Permission) bool { return slices.Contains(on, p) }
 	}
 	for name, holds := range columns {
 		t.Run(name, func(t *testing.T) {
@@ -519,38 +520,6 @@ func TestPermissionRequires(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestPresetMemberPermissions(t *testing.T) {
-	if got, want := len(PresetMemberPermissions), len(Vocabularies["PermissionPreset"]); got != want {
-		t.Fatalf("%d presets in the table, %d in the vocabulary", got, want)
-	}
-	var defaults []Permission
-	for _, p := range Permissions {
-		if p.Default(PermissionRoleMember) {
-			defaults = append(defaults, p)
-		}
-	}
-	if got := PresetMemberPermissions[PresetGroup]; !slices.Equal(got, defaults) {
-		t.Errorf("group = %v, want the member defaults %v", got, defaults)
-	}
-	if got, want := PresetMemberPermissions[PresetPersonal], []Permission{PermUseVoice, PermShareScreen, PermUseCamera}; !slices.Equal(got, want) {
-		t.Errorf("personal = %v, want %v", got, want)
-	}
-	for preset, on := range PresetMemberPermissions {
-		if !preset.Valid() {
-			t.Errorf("preset %q is not in the vocabulary", preset)
-		}
-		// Catalog order, so the GET answer needs no sort.
-		last := -1
-		for _, p := range on {
-			i := slices.Index(Permissions, p)
-			if i <= last {
-				t.Errorf("preset %s: %v is not in catalog order", preset, on)
-			}
-			last = i
-		}
 	}
 }
 
