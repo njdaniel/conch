@@ -88,7 +88,7 @@ function strip(c: Companion, over: { joined?: string | null; shown?: string | nu
 it('shows capture loss and offers a manual restart in the desktop panel', () => {
   const t = fake({ share: { kind: 'sharing', audio: false }, shareCaptureStalled: true });
   const view = render(<ShareNotes companion={t.companion} joined="general" reason={null} />);
-  expect(screen.getByText(/Screen capture stopped delivering frames/)).toBeTruthy();
+  expect(screen.getByText(/Screen capture is not delivering frames/)).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Restart share' }));
   expect(t.calls).toEqual(['restart']);
   view.rerender(<ShareNotes companion={{ ...t.companion, state: { ...t.companion.state, shareCaptureStalled: false } }} joined="general" reason={null} />);

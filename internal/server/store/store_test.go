@@ -19,12 +19,13 @@ import (
 )
 
 // migratedDB is the file of a database with every migration applied, made
-// once per test binary. Migrating a fresh database takes about a third of a
-// second under -race, and most tests here open a store only to use it; each
-// of those starts from a copy of this file instead (issue #498, as #472 did
-// for the server package). Open still runs on the copy, permission checks and
-// version check included. The tests of the migrations themselves never use
-// it: they build the schema version they name and migrate it with Open.
+// once per test binary. Migrating a fresh database takes about two and a half
+// seconds under -race (93 migrations, issue #3460), and most tests here open a
+// store only to use it; each of those starts from a copy of this file instead
+// (issue #498, as #472 did for the server package). Open still runs on the
+// copy, permission checks and version check included. The tests of the
+// migrations themselves never use it: they build the schema version they name
+// and migrate it with Open.
 var migratedDB struct {
 	once sync.Once
 	data []byte

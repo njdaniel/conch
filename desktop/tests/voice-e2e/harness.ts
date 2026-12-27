@@ -66,6 +66,17 @@ export async function openPattern(): Promise<Browser> {
       const page = await browser.newPage({ viewport: null });
       await page.goto(pathToFileURL(join(import.meta.dirname, 'pattern.html')).href);
       await expect(page.locator('.pattern')).toBeVisible();
+      // xdg-desktop-portal-wlr (0.8.1, and its main branch) can hang when a
+      // share starts: if a Wayland event is pending when Start arrives, Start
+      // consumes it, and the event loop then waits for another one before it
+      // does anything else (wl_display_dispatch on a stale poll result). The
+      // share is live and never has a picture (#3442). Any Wayland event frees
+      // it; an idle headless Sway sends none, so this window's title does.
+      // portal.spec.ts holds this in place.
+      await page.evaluate(() => {
+        let beat = 0;
+        setInterval(() => { document.title = `Conch voice E2E test pattern ${String(++beat % 2)}`; }, 250);
+      });
     }, { timeout: 10_000 });
     return browser;
   } catch (error) {
