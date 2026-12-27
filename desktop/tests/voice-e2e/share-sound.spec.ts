@@ -41,8 +41,8 @@ const loudest = async (page: Page) => Math.max(...(await readShareTones(page, 60
 
 test('a share sound that reaches the watcher 2 s late is waited for and measured', async ({ page }) => {
   await stage(page);
-  await arrive(page, 2_000);
   await expect(readShareTones(page, 600), 'a measurement does not wait by itself').rejects.toThrow('no decoded share audio track');
+  await arrive(page, 2_000);
   await shareSoundArrived(page);
   expect(await loudest(page)).toBeGreaterThan(0.02);
 });
@@ -59,8 +59,10 @@ test('a share sound that goes away while it is measured fails, and is not waited
   await stage(page);
   await arrive(page, 0);
   await shareSoundArrived(page);
+  // The measurement holds the track before the clock for its loss starts.
+  const measured = expect(readShareTones(page, 6_000)).rejects.toThrow('went away while the watcher was measuring it');
   await leave(page, 1_500);
-  await expect(readShareTones(page, 6_000)).rejects.toThrow('went away while the watcher was measuring it');
+  await measured;
   await expect(readShareTones(page, 600)).rejects.toThrow('no decoded share audio track');
 });
 

@@ -126,8 +126,10 @@ async function selectApplication(page: Page, name: string): Promise<void> {
   await expect(controls.getByText(`Sound: ${name}`, { exact: true })).toBeVisible({ timeout: 20_000 });
 }
 
-// Narrows the live share to one app and waits for the sound that follows. The
-// old track is noted first: it can still be there when the strip names the app.
+// Narrows the live share from all apps to one and waits for the sound that
+// follows. The old track is noted first: it can still be there when the strip
+// names the app. Not for going from one app to another: that may keep the
+// publication, and no new track would come.
 async function narrowTo({ desktop, watcher }: Shared, name: string): Promise<void> {
   const before = await shareSoundArrived(watcher);
   await selectApplication(desktop, name);

@@ -31,8 +31,12 @@ export async function shareSoundArrived(page: Page, { after, timeout = shareSoun
       const { voiceTestArrivals } = window as Window & { voiceTestArrivals?: WeakMap<MediaStreamTrack, number> };
       return `${held.id}/${String(voiceTestArrivals?.get(held) ?? 0)}`;
     });
-    if (track !== undefined && track !== after) return track;
     const waited = performance.now() - started;
+    if (track !== undefined && track !== after) {
+      // In the job's log, so that a sound that comes later and later is seen.
+      console.log(`share sound: ${after === undefined ? 'the' : 'a new'} track was there after ${(waited / 1_000).toFixed(1)} s`);
+      return track;
+    }
     if (waited >= timeout) {
       const seconds = (waited / 1_000).toFixed(1);
       throw new Error(track === undefined
