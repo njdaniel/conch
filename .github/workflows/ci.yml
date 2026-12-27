@@ -267,7 +267,7 @@ jobs:
   # shard 4 also takes any test whose name continues with something other
   # than a capital letter, so a test can't fall between the shards, and the
   # package's fuzz targets (#1849), whose seed corpora -run runs as tests.
-  # Shards 1 to 4 took 7 to 18 minutes each in late December 2026.
+  # Shards 1 to 4 took 7 to 19 minutes each in late December 2026.
   # Shards 5 to 9 split the store subpackage the same way (988 tests, counted
   # 2026-12-27), shard 9 taking what shard 4 does: names that continue
   # otherwise, and fuzz targets. In two shards it took 14 to 26 minutes and
@@ -277,6 +277,8 @@ jobs:
   # long over the same tests, plus under 2 minutes to set up and compile. So
   # expect 6 to 13 minutes each. When one passes 15, split again by time:
   #   go test -race -json ./internal/server/store
+  # A test with parallel subtests reports 0 s there: add up its subtests, or
+  # time it alone.
   # Shard 9 holds TestUpgradeFromEveryVersion, which grows with the square of
   # the number of migrations and runs its versions in parallel for that reason.
   # Shard 10 is the other subpackages (approvals, hub, livekit, names...). No
