@@ -51,6 +51,11 @@ test('the portal backend answers after a share starts beside a pending Wayland e
       await busctl('call', backend, session, 'org.freedesktop.impl.portal.Session', 'Close');
     }
   } finally {
-    await pattern.close();
+    // The specs after this one measure the picture at scale 1.
+    try {
+      await outputScale('1');
+    } finally {
+      await pattern.close();
+    }
   }
 });

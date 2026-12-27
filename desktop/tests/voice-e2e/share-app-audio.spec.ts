@@ -11,7 +11,7 @@ import { chromium, expect, test as base, type Browser, type Page, type TestInfo 
 
 import { activateDesktopControl, desktopSignIn, joinBrowserVoice, launchSharer, openPattern, sharedScreen, showVoice, signIn, startServer, stopSharer, voice, voiceStep } from './harness.ts';
 import { keepConnections, patternMoved, patternPixels, recordScreen, saveMedia, screenStats, type Samples } from './watcher.ts';
-import { applicationHz, microphoneReady, monitorSpeakers, otherApplicationHz, pairSpeakerSamples, readShareTones, returnTheMicrophone, startApplicationTone, startMicrophoneInput } from './echo.ts';
+import { applicationHz, median, microphoneReady, monitorSpeakers, otherApplicationHz, pairSpeakerSamples, readShareTones, returnTheMicrophone, startApplicationTone, startMicrophoneInput } from './echo.ts';
 
 const applicationName = 'Conch E2E application A';
 const otherApplicationName = 'Conch E2E application B';
@@ -204,6 +204,10 @@ async function twoApplications({ shared, info, narrow }: { shared: Shared; info:
     expect(Math.min(...windows.map(({ speakers }) => speakers.levels.otherApplication)), 'application B remained audible on the speakers').toBeGreaterThan(0.02);
     expect(Math.min(...windows.map(({ speakers }) => speakers.levels.mic)), 'the returned call tone remained audible on the speakers').toBeGreaterThan(0.002);
     expect(Math.min(...windows.map(({ share }) => share.levels.application)), 'application A remains audible in the share; a zero measurement means no share sound').toBeGreaterThan(0.01);
+    // The levels above also accept a tone that keeps losing its phase. One slip
+    // is the runner's; most windows of a sound share still hold the whole tone.
+    expect(median(windows.map(({ share }) => share.application)), 'application A is a steady tone in the share').toBeGreaterThan(0.01);
+    if (!narrow) expect(median(windows.map(({ share }) => share.otherApplication)), 'application B is a steady tone in the share').toBeGreaterThan(0.01);
     if (narrow) expect(Math.max(...windows.map(({ share }) => share.otherApplication)), 'the unselected application is absent from the narrowed share').toBeLessThan(0.01);
     else expect(Math.min(...windows.map(({ share }) => share.levels.otherApplication)), 'application B is in the default share (all apps but the call)').toBeGreaterThan(0.01);
     expect(Math.max(...windows.map(({ share }) => share.mic)), 'the returned call tone is absent from the application share (#1999)').toBeLessThan(0.01);

@@ -26,8 +26,8 @@ interface Tones {
 }
 
 // One window measured two ways. The tones themselves are one projection over the
-// whole window: the strictest reading of a tone that must be absent. `levels`
-// asks how loud a tone that must be present was (toneLevels).
+// whole window, which every check that a tone is absent reads. `levels` asks how
+// loud a tone that must be present was (toneLevels).
 export interface ToneReading extends Tones {
   readonly levels: Tones;
 }
@@ -108,6 +108,15 @@ export function toneLevels(pcm: Float32Array): Tones {
   }
   if (total === 0) return sum;
   return { mic: sum.mic / total, pattern: sum.pattern / total, application: sum.application / total, otherApplication: sum.otherApplication / total };
+}
+
+// The middle one of several readings. A tone that slips in one window leaves it
+// alone; a share that crackles or is off pitch in most windows does not.
+export function median(values: readonly number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = sorted[Math.floor(sorted.length / 2)];
+  if (middle === undefined) throw new Error('No readings to take the median of.');
+  return middle;
 }
 
 const noTones: Tones = { mic: 0, pattern: 0, application: 0, otherApplication: 0 };

@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { applicationHz, maxReturnedToneFraction, microphoneHz, otherApplicationHz, patternHz, returnedToneFraction, toneAmplitudes } from './echo.ts';
+import { applicationHz, maxReturnedToneFraction, median, microphoneHz, otherApplicationHz, patternHz, returnedToneFraction, toneAmplitudes } from './echo.ts';
 import { analysePress, maxPressTakes, maxSampleGapMs, pressBudgetMs, pressProblem, pressVerdict, takeMeasuredPress, type PressResult, type ToneSample } from './listener.ts';
 import { screenProgress, type ScreenSample } from './watcher.ts';
 
@@ -78,6 +78,13 @@ test('a dropped quantum does not read as a silent application, and silence still
   expect(slipped.otherApplication, 'one projection over the window cancels, as in the failed runs').toBeLessThan(0.02);
   expect(slipped.levels.application).toBeGreaterThan(0.15);
   expect(slipped.levels.otherApplication).toBeGreaterThan(0.15);
+
+  // A share that loses a quantum every 85 ms is loud but not steady: its level
+  // passes, and the steady-tone check on the median window does not.
+  const crackling = toneAmplitudes(applications((i) => ({ at: i + 256 * Math.floor(i / 4_096), on: true })));
+  expect(crackling.levels.otherApplication).toBeGreaterThan(0.01);
+  expect(median([crackling, crackling, steady].map((reading) => reading.otherApplication))).toBeLessThan(0.01);
+  expect(median([slipped, steady, steady].map((reading) => reading.otherApplication))).toBeGreaterThan(0.2);
 
   const silent = toneAmplitudes(applications((i) => ({ at: i, on: false })));
   expect(silent.levels.otherApplication).toBe(0);
