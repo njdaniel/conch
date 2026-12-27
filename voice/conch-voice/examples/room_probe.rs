@@ -11,6 +11,13 @@
 //!   of `support/marker.rs`, SLOTS x 100 ms long, if asked for with a second copy MS later in the
 //!   same track. Between utterances such a track is silent. Those asked for at once follow
 //!   each other without a pause; the marker needs one of 400 ms.
+//! - `again ROOM SESSION TOKEN coded` or `again ROOM SESSION TOKEN listen`: joins ROOM once more
+//!   with a token that its join number SESSION was given, by the SDK as any join (issue #3402).
+//!   TOKEN is `first`, the one it joined with, or `refreshed=N`, one that LiveKit sent it later,
+//!   counted from 0. Whether it is still allowed to is for LiveKit to say
+//! - `ask ROOM SESSION TOKEN validate` or `ask ROOM SESSION TOKEN reconnect`: asks LiveKit
+//!   without the SDK whether that token would let its holder in, or to resume the connection
+//!   which that join had (`support/ask.rs`). It says `asked`, with LiveKit's answer
 //! - `leave ROOM`, `mute ROOM`, `unmute ROOM`
 //! - `report`, for the process's statistics and what every joined room sent and received
 //! - `quit`, which the end of the input also means
@@ -19,6 +26,11 @@
 //! the room's name, which the probe needs only to keep it out of what it writes. A token
 //! comes with its `join`, never as an argument and not in the environment: it lives 15 s, and
 //! seven of them cannot wait there for their turn.
+//!
+//! The probe keeps every token that it is given, and every one that LiveKit sends it while it is
+//! connected, to the end, on purpose: `again` and `ask` play somebody who does not go when told
+//! to. Each join says `token_refreshed` for each of its own. They are never written: they are
+//! called by the join and the number.
 //!
 //! Output: one JSON object per line on standard output, as `sdk_probe` writes, each with `ev`
 //! and `t_ms`; the first and last lines also carry the wall clock. What happened in a room has
@@ -40,7 +52,8 @@
 //!   read every 50 ms, which is how long WebRTC keeps an answer. `support/coded.rs` says how
 //!   exact that is. The SDK gives no access to the packets themselves.
 //! - `connection`: the ICE user names of the connection, which are in every STUN request, so
-//!   that something on the path can tell whose packets it sees. They are no secret.
+//!   that something on the path can tell whose packets it sees. They are no secret. Said again
+//!   after the SDK has reconnected.
 //! - `track_announced`: LiveKit says that somebody has a track, whether it is received or not.
 //!   Its `sid` is the one in the `published` of the client that sends it.
 //!
@@ -61,8 +74,8 @@
 //! in single mode (src/rtc_engine/rtc_session.rs:618 and 921).
 //!
 //! It needs a LiveKit server, so it is an example and not a test. `go run ./e2e/sdkprobe
-//! -only rooms` (or `marker`, or `isolation`) starts the server, mints the tokens and reads
-//! these lines.
+//! -only rooms` (or `marker`, `isolation`, `cutoff`, `return` or `race`) starts the server,
+//! mints the tokens and reads these lines.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -82,18 +95,24 @@ use livekit::webrtc::audio_source::{AudioSourceOptions, RtcAudioSource};
 use livekit::webrtc::audio_stream::native::NativeAudioStream;
 use livekit::webrtc::stats::RtcStats;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, Id, JoinSet};
 use tokio::time::MissedTickBehavior;
 
+use support::ask::{Answer, answer, host, request};
 use support::coded::{CodedEar, Packets, Reading, Speech, on_both_clocks};
 use support::report::{SECRETS, emit, emit_at, lock, now_ms, stats, unix_us};
-use support::rooms::{Command, Content, Join, MAX_ROOMS, Say, Slots, parse, tones};
+use support::rooms::{
+    Command, Content, Join, Kept, MAX_ROOMS, Question, Refusal, Say, Slots, Wallet, parse, tones,
+};
 use support::signal::{Analyser, Moment, analyser, signal};
 
 // The paths of the modules declared here are support/*.rs, beside this file. Files directly in
 // examples/ would each be an example of their own.
 mod support {
+    pub mod ask;
     pub mod coded;
     pub mod marker;
     pub mod report;
@@ -109,6 +128,9 @@ const CLOSE_WAIT: Duration = Duration::from_secs(20);
 const LAST_EVENT_WAIT: Duration = Duration::from_millis(500);
 /// How long a room gets for one reading of WebRTC's statistics.
 const STATS_WAIT: Duration = Duration::from_secs(5);
+/// How long LiveKit gets for an answer to `ask`. It lets go of an attempt to join after about
+/// this long itself.
+const ASK_WAIT: Duration = Duration::from_secs(5);
 /// No frame from a subscribed track for this long is reported as a stall.
 const STALL: Duration = Duration::from_millis(200);
 /// The bit rate of a coded track. Tones keep the SDK's default, which is 48 kbit/s at most
@@ -525,6 +547,7 @@ async fn hear(heard: Arc<Heard>) {
 struct Listening {
     here: Here,
     cfg: Arc<Config>,
+    wallet: Arc<Mutex<Wallet>>,
     /// Each track with its tasks. They have to be ended with the track: in a single peer
     /// connection the speaker's next track comes over the same receiver, and the old stream
     /// would yield its audio a second time.
@@ -568,7 +591,8 @@ impl Listening {
             }
             RoomEvent::TokenRefreshed { token } => {
                 add_token("refreshed_token", &token);
-                here.emit("token_refreshed", json!({}));
+                let number = lock(&self.wallet).refreshed(here.room, here.session, &token);
+                here.emit("token_refreshed", json!({"number": number}));
             }
             RoomEvent::ParticipantConnected(p) => {
                 here.emit(
@@ -764,6 +788,7 @@ fn add_token(name: &str, token: &str) {
 async fn hold(
     here: Here,
     cfg: Arc<Config>,
+    wallet: Arc<Mutex<Wallet>>,
     join: Join,
     mut orders: mpsc::UnboundedReceiver<Order>,
     joined: mpsc::UnboundedSender<Here>,
@@ -793,6 +818,8 @@ async fn hold(
             return "could not connect".to_owned();
         }
     };
+    let participant = room.local_participant().sid().to_string();
+    lock(&wallet).connected(here.room, here.session, participant);
     here.emit(
         "connected",
         json!({
@@ -805,6 +832,7 @@ async fn hold(
     let mut listening = Listening {
         here,
         cfg: cfg.clone(),
+        wallet,
         heard: Vec::new(),
         tasks: JoinSet::new(),
     };
@@ -840,8 +868,13 @@ async fn hold(
                 }
                 event = events.recv() => match event {
                     Some(event) => {
+                        let resumed = matches!(event, RoomEvent::Reconnected);
                         if let Some(reason) = listening.on_event(event) {
                             break format!("lost: {reason}");
+                        }
+                        // It may have other names now.
+                        if resumed && cfg.coded {
+                            name_connection(here, &room).await;
                         }
                     }
                     None => break "lost: the events ended".to_owned(),
@@ -918,12 +951,65 @@ fn set_mute(here: Here, published: &Published, mute: bool) {
     );
 }
 
+/// Asks LiveKit something about a kept token, and says what it answered. A connection that was
+/// resumed this way is let go at once.
+async fn ask(cfg: Arc<Config>, wallet: Arc<Mutex<Wallet>>, kept: Kept, question: Question) {
+    let here = Here {
+        room: kept.room,
+        session: kept.session,
+    };
+    let began = now_ms();
+    let mut fields = json!({
+        "token": kept.which.to_string(),
+        "question": match question {
+            Question::Validate => "validate",
+            Question::Reconnect => "reconnect",
+        },
+        "began_unix_us": unix_us(),
+    });
+    let done = async {
+        let (token, participant) = lock(&wallet).token(kept).map_err(|why| why.to_string())?;
+        let host = host(&cfg.url).ok_or("LiveKit's address is not a plain ws:// one")?;
+        let request = request(host, &token, question, participant.as_deref())
+            .ok_or("there is no participant to reconnect as")?;
+        exchange(host, &request)
+            .await
+            .map_err(|err| format!("no answer: {err}"))
+    };
+    let done = tokio::time::timeout(ASK_WAIT, done).await;
+    match done.unwrap_or_else(|_| Err("no answer in time".to_owned())) {
+        Ok(Answer { status, says }) => {
+            fields["status"] = json!(status);
+            fields["says"] = json!(SECRETS.redact(&says));
+        }
+        Err(why) => fields["error"] = json!(SECRETS.redact(&why)),
+    }
+    fields["took_ms"] = json!(((now_ms() - began) * 1000.0).round() / 1000.0);
+    here.emit("asked", fields);
+}
+
+/// Sends one request and reads until the answer is whole.
+async fn exchange(host: &str, request: &str) -> std::io::Result<Answer> {
+    let mut stream = TcpStream::connect(host).await?;
+    stream.write_all(request.as_bytes()).await?;
+    let mut read = Vec::new();
+    loop {
+        let over = stream.read_buf(&mut read).await? == 0;
+        match answer(&read, over) {
+            Some((answer, false)) => return Ok(answer),
+            None if over => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            _ => {}
+        }
+    }
+}
+
 // ----------------------------------------------------------------- process
 
 /// Every room of this process, and the tasks that hold them.
 struct Rooms {
     cfg: Arc<Config>,
     slots: Slots,
+    wallet: Arc<Mutex<Wallet>>,
     orders: [Option<mpsc::UnboundedSender<Order>>; MAX_ROOMS],
     tasks: JoinSet<String>,
     /// Which join each task is: a task that panicked can say nothing but its id.
@@ -935,6 +1021,12 @@ impl Rooms {
     fn on_command(&mut self, command: Command) {
         let (room, name, done) = match command {
             Command::Join { room, join } => (room, "join", self.join(room, join)),
+            Command::Again { kept, publish } => (kept.room, "again", self.again(kept, publish)),
+            Command::Ask { kept, question } => {
+                // Its end is of no interest: what LiveKit answered is said by the task.
+                tokio::spawn(ask(self.cfg.clone(), self.wallet.clone(), kept, question));
+                return;
+            }
             Command::Leave { room } => {
                 let left = self.slots.leave(room);
                 if left.is_ok() {
@@ -970,17 +1062,24 @@ impl Rooms {
         }
     }
 
-    fn join(&mut self, room: usize, join: Join) -> Result<(), support::rooms::Refusal> {
+    fn again(&mut self, kept: Kept, publish: Option<Content>) -> Result<(), Refusal> {
+        let join = lock(&self.wallet).again(kept, publish)?;
+        self.join(kept.room, join)
+    }
+
+    fn join(&mut self, room: usize, join: Join) -> Result<(), Refusal> {
         // Before anything else: even a join that is refused must not show them.
         SECRETS.add("room_name", join.name.expose());
         add_token("join_token", join.token.expose());
         let session = self.slots.join(room)?;
+        lock(&self.wallet).joined(room, session, &join);
         let here = Here { room, session };
         let (orders, inbox) = mpsc::unbounded_channel();
         self.orders[room] = Some(orders);
         let task = self.tasks.spawn(hold(
             here,
             self.cfg.clone(),
+            self.wallet.clone(),
             join,
             inbox,
             self.joined.clone(),
@@ -989,7 +1088,7 @@ impl Rooms {
         Ok(())
     }
 
-    fn mute(&mut self, room: usize, mute: bool) -> Result<(), support::rooms::Refusal> {
+    fn mute(&mut self, room: usize, mute: bool) -> Result<(), Refusal> {
         self.slots.check_joined(room)?;
         self.order(room, Order::Mute(mute));
         Ok(())
@@ -1069,6 +1168,7 @@ async fn run(cfg: Config) {
     let mut rooms = Rooms {
         cfg: Arc::new(cfg),
         slots: Slots::default(),
+        wallet: Arc::default(),
         orders: Default::default(),
         tasks: JoinSet::new(),
         by_task: HashMap::new(),

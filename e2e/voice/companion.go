@@ -164,6 +164,8 @@ func checkCompanionSources(perm map[string]any, canSubscribe bool, named ...stri
 		"agent":                    false,
 		"can_subscribe_metrics":    false,
 		"can_manage_agent_session": false,
+		// Reported since LiveKit 1.14.0, as in checkPublishPermission.
+		"can_receive_sensitive_data": []any{},
 	}
 	if !reflect.DeepEqual(got, want) {
 		return fmt.Errorf("permission is %v, want exactly %v", perm, want)

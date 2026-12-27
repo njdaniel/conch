@@ -36,8 +36,32 @@ func docker(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
+// settings is how LiveKit runs for a measurement.
+type settings struct {
+	relayed bool // media goes through the relay
+	// autoCreate lets anybody with a token for a room that does not exist make it
+	// by joining. It must be off in production (docs/manual.md, "Voice"), and
+	// ops/deploy/livekit.yaml has it off.
+	autoCreate bool
+	// ownTimes leaves LiveKit its own times for a room that nobody is in, as
+	// ops/deploy/livekit.yaml does: it lives for 5 minutes if nobody came yet and for
+	// 20 s after the last one went. Without it both are 5 s.
+	ownTimes bool
+}
+
+// production is what decides about deleted rooms as production has it.
+var production = settings{relayed: true, ownTimes: true}
+
+func (s settings) onOff() string {
+	if s.autoCreate {
+		return "automatic room creation ON (production forbids this)"
+	}
+	return "automatic room creation off (as in production)"
+}
+
 // server is the LiveKit container this run started.
 type server struct {
+	settings
 	r      *run
 	name   string
 	label  string // labelKey=<this run>
@@ -52,10 +76,10 @@ type server struct {
 }
 
 // startLiveKit runs the pinned image as e2e/voice does: on the host network,
-// signalling bound to localhost, automatic room creation off, the same room
-// timeouts. (The media TCP port listens on every interface whatever
-// bind_addresses says; see docs/manual.md, "Voice (optional)".) The settings go in a file and the
-// key pair in the environment of the docker command, passed on by name, so
+// signalling bound to localhost, and unless the settings say otherwise with
+// automatic room creation off and the same room timeouts. (The media TCP port
+// listens on every interface whatever bind_addresses says; see docs/manual.md,
+// "Voice (optional)".) The settings go in a file and the key pair in the environment of the docker command, passed on by name, so
 // the secret is on no command line. The container is registered for removal
 // before it is started.
 //
@@ -63,7 +87,7 @@ type server struct {
 // every client the addresses of public STUN servers (Google's and Twilio's),
 // and each probe would send them packets. Nothing listens on the one here.
 //
-// With relayed, media goes through a relay of this program's, so that it can be
+// If relayed, media goes through a relay of this program's, so that it can be
 // counted and lost on the way. That needs no right on this machine and changes
 // nothing about its network: the container is on Docker's own bridge instead
 // of the host's network, with no port published, and LiveKit is told to name
@@ -74,7 +98,7 @@ type server struct {
 // reach the clients directly from the bridge). These three differ from
 // production: what is measured this way says nothing about LiveKit's TCP port,
 // TURN or its range of UDP ports.
-func (r *run) startLiveKit(relayed bool) (*server, error) {
+func (r *run) startLiveKit(set settings) (*server, error) {
 	httpPort, err := freePort()
 	if err != nil {
 		return nil, err
@@ -86,34 +110,37 @@ func (r *run) startLiveKit(relayed bool) (*server, error) {
 	// 100 UDP ports for media, above the range e2e/voice draws from.
 	base := 56000 + int(randByte()%40)*100
 	srv := &server{
-		r:      r,
-		name:   "conch-sdk-probe-" + randHex(6),
-		label:  labelKey + "=" + r.label,
-		apiURL: "http://127.0.0.1:" + httpPort,
-		wsURL:  "ws://127.0.0.1:" + httpPort,
-		key:    "sdkprobekey",
-		secret: "sdk-probe-NOT-FOR-PRODUCTION-" + randHex(24),
+		settings: set,
+		r:        r,
+		name:     "conch-sdk-probe-" + randHex(6),
+		label:    labelKey + "=" + r.label,
+		apiURL:   "http://127.0.0.1:" + httpPort,
+		wsURL:    "ws://127.0.0.1:" + httpPort,
+		key:      "sdkprobekey",
+		secret:   "sdk-probe-NOT-FOR-PRODUCTION-" + randHex(24),
 	}
 	r.secret("the LiveKit API secret", srv.secret)
 	media := fmt.Sprintf("  tcp_port: %s\n  port_range_start: %d\n  port_range_end: %d\n", tcpPort, base, base+99)
 	listen, network := "bind_addresses: [\"127.0.0.1\"]\n", []string{"--network", "host"}
-	if relayed {
+	if set.relayed {
 		if srv.relay, err = newRelay(relaySeed); err != nil {
 			return nil, err
 		}
 		media = fmt.Sprintf("  tcp_port: 0\n  udp_port: %d\n  use_ice_lite: true\n", srv.relay.port())
 		listen, network = "", nil
 	}
+	times := "  empty_timeout: 5\n  departure_timeout: 5\n"
+	if set.ownTimes {
+		times = ""
+	}
 	cfg := fmt.Sprintf(`port: %s
 %srtc:
 %s  use_external_ip: false
   stun_servers: ["127.0.0.1:9"]
 room:
-  auto_create: false
-  empty_timeout: 5
-  departure_timeout: 5
-  enable_remote_unmute: true
-`, httpPort, listen, media)
+  auto_create: %t
+%s  enable_remote_unmute: true
+`, httpPort, listen, media, set.autoCreate, times)
 	dir, err := os.MkdirTemp(r.tmp, "livekit-")
 	if err != nil {
 		return nil, err
@@ -147,7 +174,7 @@ room:
 	if err != nil {
 		return nil, fmt.Errorf("docker run: %s", r.redact(out))
 	}
-	if relayed {
+	if set.relayed {
 		at, err := srv.address()
 		if err != nil {
 			return nil, err

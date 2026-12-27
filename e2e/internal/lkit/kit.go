@@ -77,14 +77,22 @@ var errInterrupted = errors.New("interrupted by a signal")
 
 const (
 	// Image is pinned by version and by digest. The digest is that of the
-	// multi-architecture index for v1.13.7.
-	Image = "livekit/livekit-server:v1.13.7@sha256:6fd3b7088874c4d119160dd688798dfec852bc014786d392caad15f6f63912a3"
+	// multi-architecture index for v1.14.1.
+	Image = "livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c"
 
 	// LKVersion is the pinned livekit-cli release. When it changes, recheck
 	// the keys lk logs a participant's identity under: e2e/isolation's
 	// lkParticipantKeys relies on them.
 	LKVersion = "2.19.0"
 )
+
+// ImageVersion is the LiveKit version Image names ("v1.2.3"), for a run's
+// output.
+func ImageVersion() string {
+	ref, _, _ := strings.Cut(Image, "@")
+	_, tag, _ := strings.Cut(ref, ":")
+	return tag
+}
 
 // lkSHA256 are the SHA-256 sums of the lk release archives, from the
 // checksums.txt published with livekit-cli v2.19.0.
