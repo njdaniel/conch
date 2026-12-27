@@ -19,7 +19,7 @@ import { repoRoot, safePath, type World } from './world';
 
 // The same image, by version and digest, as e2e/internal/lkit/kit.go (which
 // e2e/voice and e2e/isolation run).
-const livekitImage = 'livekit/livekit-server:v1.13.7@sha256:6fd3b7088874c4d119160dd688798dfec852bc014786d392caad15f6f63912a3';
+const livekitImage = 'livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c';
 
 export function dockerAvailable(): boolean {
   const r = spawnSync('docker', ['version', '--format', '{{.Server.Version}}'], { encoding: 'utf8', timeout: 20_000 });

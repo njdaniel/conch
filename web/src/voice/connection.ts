@@ -204,7 +204,8 @@ export interface RoomEvents {
   readonly onSpeakers: (principals: readonly number[], local: boolean) => void;
   // This page's published share is gone (share.ts).
   readonly onScreenEnded: (cause: ScreenEnd) => void;
-  // The held screen capture has been muted for 3 s, or has recovered.
+  // The held screen capture has been muted for 3 s or had no first frame for
+  // 5 s, or has recovered.
   readonly onScreenStalled?: (stalled: boolean) => void;
   // Which of one publisher's watched or previewed stream tracks have arrived
   // (#1509, #2556).

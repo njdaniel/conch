@@ -1,6 +1,6 @@
-# LiveKit, in Docker, from the image docs/manual.md pins by digest (change the
-# version in one place: here and in docs/manual.md together). Installed beside
-# conchd; docs/deploy.md has the steps.
+# LiveKit, in Docker, from the image docs/manual.md pins by digest (every place
+# that names it must agree: make livekit-pins). Installed beside conchd;
+# docs/deploy.md has the steps, and those for upgrading a running server.
 #
 # Files it reads, all created by the operator:
 #   /etc/conch/livekit.yaml   settings, no secret (livekit.yaml in this directory)
@@ -37,7 +37,7 @@ ExecStart=/usr/bin/docker run --rm --name livekit --network host \
   --mount type=bind,source=/etc/conch/livekit.yaml,target=/etc/livekit.yaml,readonly \
   --mount type=bind,source=/etc/conch/livekit-keys,target=/etc/livekit-keys,readonly \
   --mount type=bind,source=/var/lib/caddy/.local/share/caddy/certificates/acme-v02.api.letsencrypt.org-directory/turn.example.com,target=/certs,readonly \
-  livekit/livekit-server:v1.13.7@sha256:6fd3b7088874c4d119160dd688798dfec852bc014786d392caad15f6f63912a3 \
+  livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c \
   --config /etc/livekit.yaml --key-file /etc/livekit-keys
 ExecStop=/usr/bin/docker stop livekit
 
