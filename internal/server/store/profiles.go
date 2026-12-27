@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -294,11 +295,11 @@ func selfJoinConfirmationTx(ctx context.Context, tx execer, via schema.ChannelMe
 }
 
 // ownAddTx reports whether actorID's write of memberID's membership is the
-// actor's own join: memberID is actorID (a principal), or memberID is the
-// issuer of the credential the actor acts with (act-as: the issuer's join
-// through another's hands is still the issuer's join). An issuer not on
-// record (ErrActAsDecision: foreign, issuer 0) is no one, so such an add is
-// of someone else.
+// actor's own join: memberID is actorID (a principal), or memberID stands
+// behind the credential the actor acts with, at any number of steps (act-as:
+// their join through another's hands is still their join, issue #3415).
+// Makers who cannot be told might be anyone, so such an add counts as the
+// actor's own and asks for the confirmation.
 func ownAddTx(ctx context.Context, tx execer, memberID, actorID int64) (bool, error) {
 	if actorID == 0 {
 		return false, nil
@@ -306,11 +307,11 @@ func ownAddTx(ctx context.Context, tx execer, memberID, actorID int64) (bool, er
 	if memberID == actorID {
 		return true, nil
 	}
-	issuer, foreign, err := foreignIssuerTx(ctx, tx, actorID)
+	makers, err := actingMakersTx(ctx, tx, actorID)
 	if err != nil {
 		return false, err
 	}
-	return foreign && issuer != 0 && issuer == memberID, nil
+	return makers.unknown || slices.Contains(makers.ids, memberID), nil
 }
 
 // joinConfirmationTx is the rule behind operatorJoinConfirmationTx and

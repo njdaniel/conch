@@ -4,6 +4,9 @@
 // (profiles) and the one that is active; this window shows the active one's
 // client under a strip with its host and account (./ui/ProfileBar), or, with
 // none active, the list of servers to switch to or add (./ui/ServerList).
+// The list asks main for the view again as the strip does (./ui/refresh): a
+// removal of the active server opens it before the profile is gone, and the
+// list follows once it is (issue #2467).
 //
 // A switch or a sign-out replaces this whole page: main creates a new window
 // in a new in-memory session and destroys this one, so nothing of one server's
@@ -31,6 +34,7 @@ import { setServerOrigin } from './state';
 import { blocks, DevelopmentNote, Unsupported } from './ui/Compat';
 import { ProfileBar } from './ui/ProfileBar';
 import { Recovery } from './ui/Recovery';
+import { useProfilesRefresh } from './ui/refresh';
 import { ServerList } from './ui/ServerList';
 import { UpdateNotice } from './ui/UpdateNotice';
 import { UpgradeNotice } from './ui/UpgradeNotice';
@@ -52,6 +56,8 @@ export function DesktopShell({ children }: { readonly children: ReactNode }) {
 function Phases({ children }: { readonly children: ReactNode }) {
   const [phase, setPhase] = useState<Phase>('loading');
   const [view, setView] = useState<ProfilesView | null>(null);
+  // Only the list: the client's strip asks for itself (./ui/ProfileBar).
+  useProfilesRefresh(setView, phase === 'list');
 
   // enter makes the client's stand-in credential if main holds a sign-in.
   async function enter(origin: string): Promise<void> {

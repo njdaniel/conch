@@ -10,6 +10,7 @@ import { listPendingNotificationsResponseV2, privateCallStateV1Schema } from './
 import { fromServer } from './schema/validate';
 import { personHub, type PersonEvent, type PersonHub, type PersonSubscriber } from './state/personHub';
 import { useNotifications } from './useNotifications';
+import { noFrames } from './useFrames';
 
 // Missed calls in the notification feed (issue #2240).
 
@@ -194,7 +195,7 @@ describe('the notification feed', () => {
     const dm = fakeDm();
     const props: Parameters<typeof useNotifications>[0] = {
       signedIn: true, origin, principal: { id: 3, name: 'Ada' }, channels: [], loaded: true, eventsLive: true,
-      event: null, readStateEvent: null, onOpen: vi.fn(), dmApi: dm.api, onOpenDm, ...extra,
+      frames: noFrames, onOpen: vi.fn(), dmApi: dm.api, onOpenDm, ...extra,
     };
     return { onOpenDm, dm, ...renderHook((p: typeof props) => useNotifications(p), { initialProps: props }) };
   };
@@ -260,7 +261,7 @@ describe('the notification feed', () => {
       expect(view.result.current.missedCalls.size, name).toBe(1);
       const props: Parameters<typeof useNotifications>[0] = {
         signedIn: true, origin: 'https://missed.example', principal: { id: 3, name: 'Ada' }, channels: [], loaded: true, eventsLive: true,
-        event: null, readStateEvent: null, onOpen: vi.fn(), dmApi: view.dm.api, onOpenDm: view.onOpenDm,
+        frames: noFrames, onOpen: vi.fn(), dmApi: view.dm.api, onOpenDm: view.onOpenDm,
       };
       view.rerender(change(props));
       await settle();
@@ -291,7 +292,7 @@ describe('the notification feed', () => {
     api.writeNotificationPreferences(mutedOrigin, 3, { policy: 'mentions', muted: [], mutedDms: [12], native: false });
     const muted = renderHook(() => useNotifications({
       signedIn: true, origin: mutedOrigin, principal: { id: 3, name: 'Ada' }, channels: [], loaded: true, eventsLive: true,
-      event: null, readStateEvent: null, onOpen: vi.fn(), dmApi: fakeDm().api,
+      frames: noFrames, onOpen: vi.fn(), dmApi: fakeDm().api,
     }));
     await settle();
     await settle();
@@ -306,7 +307,7 @@ describe('the notification feed', () => {
     vi.spyOn(api, 'pendingNotificationsV2').mockImplementation(off);
     const view = renderHook(() => useNotifications({
       signedIn: true, origin, principal: { id: 3, name: 'Ada' }, channels: [], loaded: true, eventsLive: true,
-      event: null, readStateEvent: null, onOpen: vi.fn(), dmApi: fakeDm().api,
+      frames: noFrames, onOpen: vi.fn(), dmApi: fakeDm().api,
     }));
     await settle();
     expect(off).not.toHaveBeenCalled();
@@ -361,7 +362,7 @@ describe('the notification feed', () => {
     api.writeNotificationPreferences(origin, 3, { policy: 'mentions', muted: [], mutedDms: [12], native: false });
     const muted = renderHook(() => useNotifications({
       signedIn: true, origin, principal: { id: 3, name: 'Ada' }, channels: [], loaded: true, eventsLive: true,
-      event: null, readStateEvent: null, onOpen: vi.fn(), dmApi: fakeDm().api,
+      frames: noFrames, onOpen: vi.fn(), dmApi: fakeDm().api,
     }));
     await settle();
     await tellRing();

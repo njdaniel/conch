@@ -718,7 +718,14 @@ func rotateSessionTx(ctx context.Context, tx execer, actor string, credentialID 
 		idle.Int64 = schema.OperatorSessionIdleSeconds * 1000
 		label = OperatorSessionLabel
 	}
-	c, err := insertCredentialTx(ctx, tx, principalID, label, token, now, millisPtr(expiresAt), time.Duration(renews.Int64)*time.Millisecond, issuerOf(actor), credentialMaker(selfMade))
+	// Who stands behind the session it replaces stands behind it too (issue
+	// #3415): the password proves the person, not who else holds this
+	// session's token. A sign-in made afresh with the password is their own.
+	madeWith, err := madeWithCredentialTx(ctx, tx, credentialID, principalID)
+	if err != nil {
+		return schema.CredentialV1{}, err
+	}
+	c, err := insertCredentialTx(ctx, tx, principalID, label, token, now, millisPtr(expiresAt), time.Duration(renews.Int64)*time.Millisecond, issuerOf(actor), credentialMaker(selfMade), madeWith)
 	if err != nil {
 		return schema.CredentialV1{}, err
 	}

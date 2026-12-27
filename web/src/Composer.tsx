@@ -130,10 +130,10 @@ export const formattingControls: readonly (ShortcutRow & { readonly kind: Format
   { kind: 'spoiler', label: 'Spoiler', visible: 'Spoiler' },
 ];
 
-// The formatting toggle and toolbar beside a text box: the whole toolbar where
-// there is room, one button that opens it where there is not (the CSS decides
-// by the width of the nearest `composer` container). Shared by the channel
-// composer and a thread's reply box.
+// The formatting toggle and toolbar beside a text box: the channel composer
+// always shows the one button (Aa) that opens the toolbar above the bar; the
+// thread's reply box shows the whole toolbar where there is room (the CSS
+// decides by the width of the nearest `composer` container). Shared by both.
 export function FormatBar({ editable, onFormat, onClosed, label = 'Formatting' }: {
   readonly editable: boolean;
   readonly onFormat: (kind: FormatKind) => void;
@@ -485,30 +485,6 @@ export function Composer({
         submit();
       }}
     >
-      <div className="audience-row">
-        <label htmlFor="composer-to">To:</label>{' '}
-        <select
-          id="composer-to"
-          ref={select}
-          value={value}
-          disabled={!enabled || busy}
-          aria-describedby={paused ? pausedId : undefined}
-          onChange={(event) => {
-            choose(event.target.value);
-          }}
-        >
-          <option value={channelValue}>#{channel}</option>
-          {choices.map(([id, name]) => (
-            <option key={id} value={netValue(id)}>
-              net {name}
-            </option>
-          ))}
-          <option value={whisperValue}>Whisper to…</option>
-        </select>
-        <label htmlFor="composer-text" className="composer-label">
-          {threadOpen ? `${label} (outside the thread)` : label}
-        </label>
-      </div>
       {whispering ? (
         <fieldset
           className="whisper-picker"
@@ -607,11 +583,36 @@ export function Composer({
         <Glyph name="image" />
         <span className="label">Attach</span>
       </button>
+      <span className="audience-chip">
+        <label htmlFor="composer-to">To:</label>
+        <select
+          id="composer-to"
+          ref={select}
+          value={value}
+          disabled={!enabled || busy}
+          aria-describedby={paused ? pausedId : undefined}
+          onChange={(event) => {
+            choose(event.target.value);
+          }}
+        >
+          <option value={channelValue}>#{channel}</option>
+          {choices.map(([id, name]) => (
+            <option key={id} value={netValue(id)}>
+              net {name}
+            </option>
+          ))}
+          <option value={whisperValue}>Whisper to…</option>
+        </select>
+      </span>
+      <label htmlFor="composer-text" className="composer-label">
+        {threadOpen ? `${label} (outside the thread)` : label}
+      </label>
       <textarea
         id="composer-text"
         data-shortcut-focus=""
         ref={textarea}
-        rows={2}
+        rows={1}
+        placeholder={threadOpen ? `${label} (outside the thread)` : label}
         value={draft}
         disabled={!enabled}
         readOnly={busy}
@@ -710,7 +711,7 @@ export function Composer({
           key(event);
         }}
       />
-      {/* After the box in tab order, so it costs the log nothing; on a phone it
+      {/* After the box in tab order, so it costs the log nothing; at every width it
           is closed until this button opens it. */}
       <FormatBar editable={editable} onFormat={applyFormatting} onClosed={() => { textarea.current?.focus(); }} />
       <button

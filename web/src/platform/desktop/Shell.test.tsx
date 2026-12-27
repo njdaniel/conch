@@ -139,6 +139,42 @@ describe('with no server active', () => {
     });
   });
 
+  // Issue #2467: removing the active server opens this list first, and main
+  // deletes the profile only once its credential is revoked and its vault
+  // entry gone. The list's first read can still hold it; the list follows.
+  it('drops a server whose removal ends after the list first read the profiles, and keeps one still there', async () => {
+    const both = view({ profiles: [profile(ID_A, 'a.example', 'ada', false), profile(ID_B, 'b.example', 'grace', false)] });
+    let current = both;
+    const profiles = vi.fn(() => Promise.resolve(current));
+    install({ profiles });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    await act(() => {
+      render(<DesktopShell>{child}</DesktopShell>);
+      return Promise.resolve();
+    });
+    const list = screen.getByRole('region', { name: 'Servers' });
+    expect(list.textContent).toContain('b.example');
+    // Still running (or failed, which keeps the profile): still listed.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_100);
+    });
+    expect(list.textContent).toContain('grace');
+    current = view({ profiles: [profile(ID_A, 'a.example', 'ada', false)] });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_100);
+    });
+    expect(list.textContent).not.toContain('b.example');
+    expect(list.textContent).not.toContain('grace');
+    expect(list.textContent).toContain('ada');
+    // The window coming back asks too.
+    current = both;
+    await act(() => {
+      fireEvent.focus(window);
+      return Promise.resolve();
+    });
+    expect(list.textContent).toContain('grace');
+  });
+
   it('shows the recovery screen when the list cannot be read, and only starts a new list when asked', async () => {
     const profilesRecover = vi.fn(() => Promise.resolve(view()));
     install({ profiles: () => Promise.resolve(view({ recovery: true })), profilesRecover });

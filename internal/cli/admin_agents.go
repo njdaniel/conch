@@ -83,7 +83,11 @@ func adminAgentsList(ctx context.Context, r *adminRun) error {
 
 // adminAgentsSponsor moves an agent to another sponsor. Each argument is a
 // principal id or an exact name. The server decides who may (an owner, with
-// recent authentication) and whether the person may sponsor.
+// recent authentication) and whether the person may sponsor. A move from one
+// sponsor to another ends the agent's credentials and hooks (issue #3416), so
+// the line says what to do next. The answer has no field for that: whether
+// this was a move is read from the sponsor the agent was listed with. Whether
+// the server ended them is read from live_credentials, 0 when it did.
 func adminAgentsSponsor(ctx context.Context, r *adminRun) error {
 	all, err := allPrincipals(ctx, r, "sponsor")
 	if err != nil {
@@ -104,11 +108,31 @@ func adminAgentsSponsor(ctx context.Context, r *adminRun) error {
 	if r.opts.asJSON {
 		return r.printJSON(resp)
 	}
-	note := ""
-	if resp.Principal.DisabledAt != nil {
-		note = "; it is still disabled: enable it with conch admin principal enable " + strconv.FormatInt(agentID, 10)
+	var before *int64
+	for _, p := range all {
+		if p.ID == agentID {
+			before = p.SponsorID
+		}
 	}
-	return r.say("agent %d %s is now sponsored by %s%s\n", agentID, safeLine(resp.Principal.Name), safeLine(r.pos[1]), note)
+	name, sponsor := safeLine(resp.Principal.Name), safeLine(r.pos[1])
+	enable := ""
+	if resp.Principal.DisabledAt != nil {
+		enable = "; it is still disabled: enable it with conch admin principal enable " + strconv.FormatInt(agentID, 10)
+	}
+	switch {
+	case before != nil && *before == sponsorID:
+		return r.say("agent %d %s is already sponsored by %s; nothing changed%s\n", agentID, name, sponsor, enable)
+	case before == nil:
+		return r.say("agent %d %s is now sponsored by %s%s\n", agentID, name, sponsor, enable)
+	}
+	if err := r.say("agent %d %s is now sponsored by %s%s\n", agentID, name, sponsor, enable); err != nil {
+		return err
+	}
+	if n := resp.Principal.LiveCredentials; n != 0 {
+		// A server that predates issue #3416 ends nothing.
+		return r.say("WARNING: this server did not end the agent's earlier access: %d of its old credentials still work, and so do its hooks. Revoke them: conch admin credential list %d, then conch admin credential revoke <credential-id>; conch admin hook list, then conch admin hook revoke <hook-id>\n", n, agentID)
+	}
+	return r.say("its earlier credentials and hooks no longer work: give it a new credential with conch admin credential issue %d --label <label>, and make its hooks again\n", agentID)
 }
 
 // principalNamed finds the principal of kind that arg names, by id or by

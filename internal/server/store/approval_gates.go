@@ -47,7 +47,7 @@ type approvalGate struct {
 	// parties, when set, names the principals besides the approval's
 	// requester who may not decide an approval a row links unless an
 	// owner, and whose act-as credentials decide nothing (agent scope
-	// requests: the writer, the issuer of the writer's credential and the
+	// requests: the writer, everyone behind the writer's credential and the
 	// agent's sponsor; ADR-010 amendment item 4). found is false when no
 	// row links approvalID.
 	parties func(ctx context.Context, tx execer, approvalID int64) (ids []int64, found bool, err error)

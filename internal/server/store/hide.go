@@ -229,9 +229,9 @@ func revokePrincipalHooksTx(ctx context.Context, tx execer, actor string, princi
 	return revokePrincipalHooksWhereTx(ctx, tx, actor, principalID, "", reason, now)
 }
 
-// revokePrincipalHooksWhereTx is revokePrincipalHooksTx narrowed by where, a
-// constant SQL condition over the hooks table, or "" for none
-// (foreignIssuedHookSQL, issue #2286).
+// revokePrincipalHooksWhereTx is revokePrincipalHooksTx narrowed by where, an
+// SQL condition over the hooks table made of constants and row ids, or ""
+// for none (revokeForeignIssuedAccessTx, issues #2286 and #3415).
 func revokePrincipalHooksWhereTx(ctx context.Context, tx execer, actor string, principalID int64, where, reason string, now time.Time) (int, error) {
 	if where != "" {
 		where = " AND (" + where + ")"

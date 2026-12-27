@@ -1065,7 +1065,8 @@ test('P3368 at desktop widths the user panel is at the foot of the sidebar, not 
     await expectUncovered(page, settings, `${size}: Settings`);
     await sidebar.evaluate((el) => { el.scrollTop = el.scrollHeight; });
     const last = await panel.boundingBox();
-    expect(last?.y, `${size}: the panel stays put as the sidebar scrolls`).toBe(pb?.y);
+    // To a pixel: how far the sidebar scrolls is rounded to a whole one.
+    expect(Math.abs((last?.y ?? NaN) - (pb?.y ?? NaN)), `${size}: the panel stays put as the sidebar scrolls`).toBeLessThanOrEqual(1);
     await expectFits(page, `${size}: the lobby with the user panel`);
     await settings.click();
     await expect(page.getByRole('heading', { name: 'Settings' })).toBeFocused();
@@ -1202,7 +1203,9 @@ interface Presence {
   show: (who: readonly number[], sharing?: { id: number; camera?: boolean }) => void;
 }
 
-async function servePresence(page: Page, world: World, token: string, channel: string, who: readonly number[]): Promise<Presence> {
+// With occupancy, the occupancy feed says the same people, so the channel
+// list's rows under the channel list them as well (#3365).
+async function servePresence(page: Page, world: World, token: string, channel: string, who: readonly number[], { occupancy = false }: { readonly occupancy?: boolean } = {}): Promise<Presence> {
   const real = await ok(world, token, 'GET', `/v1/channels/${encodeURIComponent(channel)}/voice?schema=conch.voice_presence.v2`, voicePresenceV2);
   const doc = (people: readonly number[], sharing?: { id: number; camera?: boolean }): string => {
     const presence: VoicePresenceV2 = {
@@ -1218,8 +1221,20 @@ async function servePresence(page: Page, world: World, token: string, channel: s
     expect(voicePresenceV2(presence), 'the faked presence document').toEqual([]);
     return JSON.stringify(presence);
   };
+  const occupied = (people: readonly number[], sharing?: { id: number }): string => {
+    const doc: VoiceOccupancyV1 = {
+      schema: 'conch.voice_occupancy.v1',
+      configured: true,
+      available: true,
+      channels: people.length === 0 ? [] : [{ channel_id: real.channel_id, in_voice: people.length, principal_ids: [...people], ...(sharing === undefined ? {} : { sharing_principal_ids: [sharing.id] }) }],
+    };
+    expect(voiceOccupancyV1(doc), 'the faked occupancy document').toEqual([]);
+    return JSON.stringify(doc);
+  };
   let current = doc(who);
+  let currentOccupancy = occupied(who);
   const sockets: WebSocketRoute[] = [];
+  const occupancySockets: WebSocketRoute[] = [];
   await page.routeWebSocket(/\/v1\/voice\/ws/, (ws) => {
     sockets.push(ws);
     ws.send(current);
@@ -1228,10 +1243,23 @@ async function servePresence(page: Page, world: World, token: string, channel: s
     if (route.request().method() !== 'GET') return route.fallback();
     return route.fulfill({ status: 200, contentType: 'application/json', body: current });
   });
+  if (occupancy) {
+    await page.routeWebSocket(/\/v1\/voice\/occupancy\/ws/, (ws) => {
+      // Connected, so that the page's ticket is spent (eight unspent ones a
+      // credential is the bound, and this test opens eight pages), and the
+      // server's own documents dropped for the faked one.
+      ws.connectToServer().onMessage(() => undefined);
+      occupancySockets.push(ws);
+      ws.send(currentOccupancy);
+    });
+    await page.route(/\/v1\/voice\/occupancy$/, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: currentOccupancy }));
+  }
   return {
     show: (people, sharing) => {
       current = doc(people, sharing);
+      currentOccupancy = occupied(people, sharing);
       for (const ws of sockets) ws.send(current);
+      for (const ws of occupancySockets) ws.send(currentOccupancy);
     },
   };
 }
@@ -1830,15 +1858,24 @@ test("P587 the voice roster shows everyone and how many, and the strip's control
 
   for (const [size, options, phone] of rosterSizes) {
     const { page } = await meet(options);
-    const presence = await servePresence(page, world, me.token, channel, [me.id]);
+    const presence = await servePresence(page, world, me.token, channel, [me.id], { occupancy: true });
     await signIn(page, world, me.token, me.name);
     await openChannel(page, channel);
     // On a phone the voice section is the Voice view's.
     if (phone) await showView(page, 'Voice');
     const strip = page.getByRole('region', { name: 'Voice', exact: true });
-    const roster = strip.getByRole('list', { name: /in voice$/ });
-    await expect(strip.getByRole('heading', { name: '1 in voice' })).toBeVisible();
-    await expect(roster).toHaveAccessibleName('1 in voice');
+    // Beside the channel list (700 px and wider) who is in voice is the
+    // list's rows under the channel, and the strip has no roster (#3365).
+    const stripRoster = strip.getByRole('list', { name: /in voice$/ });
+    const roster = phone ? stripRoster : page.getByRole('navigation', { name: 'Channels' }).getByRole('list', { name: `In voice in #${channel}`, exact: true });
+    if (phone) {
+      await expect(strip.getByRole('heading', { name: '1 in voice' })).toBeVisible();
+      await expect(roster).toHaveAccessibleName('1 in voice');
+    } else {
+      await expect(roster.getByRole('listitem')).toHaveCount(1);
+      await expect(stripRoster).toHaveCount(0);
+      await expect(strip.getByRole('heading', { name: /in voice$/ })).toHaveCount(0);
+    }
     // Not in voice, the controls are Join voice and Watch only, in the row
     // and at its end, where Leave voice is once joined.
     const control = strip.getByRole('button', { name: /^Watch only/ });
@@ -1846,13 +1883,19 @@ test("P587 the voice roster shows everyone and how many, and the strip's control
     const alone = await boxOf(control, `${size}: Watch only`);
 
     presence.show(everyone);
-    await expect(strip.getByRole('heading', { name: '8 in voice' })).toBeVisible();
-    await expect(roster).toHaveAccessibleName('8 in voice');
-    for (const name of names) await expect(roster).toContainText(name);
+    if (phone) {
+      await expect(strip.getByRole('heading', { name: '8 in voice' })).toBeVisible();
+      await expect(roster).toHaveAccessibleName('8 in voice');
+      for (const name of names) await expect(roster).toContainText(name);
+    } else {
+      await expect(page.getByRole('navigation', { name: 'Channels' }).getByRole('img', { name: '8 in voice' })).toBeVisible();
+      for (const name of names.slice(0, 5)) await expect(roster).toContainText(name);
+      await expect(stripRoster).toHaveCount(0);
+    }
     // Every chip, those a phone hides too (which are not list items while
-    // hidden).
+    // hidden); in the channel list five rows and "+3 more".
     const chips = roster.locator('li');
-    await expect(chips).toHaveCount(8);
+    await expect(chips).toHaveCount(phone ? 8 : 6);
 
     if (phone) {
       // The Voice view shows everyone, by name (issue #929): the compact
@@ -1865,42 +1908,52 @@ test("P587 the voice roster shows everyone and how many, and the strip's control
       }
     } else {
       await expect(strip.getByRole('button', { name: /more$/ })).toBeHidden();
-      // With everyone shown, the controls are where they were with one.
+      // With everyone in voice, the controls are where they were with one.
       const crowd = await boxOf(control, `${size}: Watch only`);
       expect(Math.abs(crowd.x - alone.x), `${size}: Watch only moved sideways`).toBeLessThanOrEqual(1);
       expect(Math.abs(crowd.y - alone.y), `${size}: Watch only moved up or down`).toBeLessThanOrEqual(1);
     }
 
     // On a phone the dock is capped at part of the screen and scrolls within
-    // itself, so each chip is scrolled to before it is measured.
-    for (let i = 0; i < 8; i++) {
+    // itself, so each chip is scrolled to before it is measured. A row of the
+    // channel list stays inside the channel sidebar.
+    const holder = phone ? strip : page.getByRole('region', { name: 'Channel sidebar' });
+    for (let i = 0; i < (phone ? 8 : 6); i++) {
       const chip = chips.nth(i);
       await expect(chip).toBeVisible();
       await chip.scrollIntoViewIfNeeded();
-      await expectInside(page, chip, await boxOf(strip, `${size}: the voice strip`), `${size}: ${names[i] ?? ''}'s chip`);
+      await expectInside(page, chip, await boxOf(holder, `${size}: who is in voice`), `${size}: ${names[i] ?? ''}'s ${phone ? 'chip' : 'row'}`);
     }
 
     // With the roster growth measured, start a share beyond the compact
     // roster's first three chips. The phone Voice view shows that publisher
-    // with the LIVE pill (#2555).
+    // with the LIVE pill (#2555); the channel list lists them first, with it.
     const publisher = others[3];
     if (publisher === undefined) throw new Error('missing publisher');
     presence.show(everyone, { id: publisher.id });
-    const live = roster.getByRole('listitem', { name: `${publisher.name}, sharing their screen` });
-    const badge = live.getByText('LIVE', { exact: true });
-    await expectUncovered(page, badge, `${size}: the LIVE pill`);
-    const pill = await boxOf(badge, `${size}: the LIVE pill`);
-    const publisherName = live.locator('.who');
-    const name = await boxOf(publisherName, `${size}: the publisher name`);
-    const chip = await boxOf(live, `${size}: the publisher chip`);
-    const nameLayout = await publisherNameLayout(publisherName);
-    expect(nameLayout.lines, `${size}: the publisher name stays on one line`).toBe(1);
-    if (options.viewport?.width === 320 || options.viewport?.width === 360) {
-      expect(nameLayout.elided, `${size}: the long publisher name is elided`).toBe(true);
+    if (!phone) {
+      const row = roster.getByRole('button', { name: `${publisher.name}, sharing their screen` });
+      const badge = row.getByText('LIVE', { exact: true });
+      await expectUncovered(page, badge, `${size}: the LIVE pill`);
+      await expect(roster.getByRole('listitem').first()).toContainText(publisher.name);
+      await expectInside(page, badge, await boxOf(row, `${size}: the publisher row`), `${size}: the LIVE pill in its row`);
+    } else {
+      const live = roster.getByRole('listitem', { name: `${publisher.name}, sharing their screen` });
+      const badge = live.getByText('LIVE', { exact: true });
+      await expectUncovered(page, badge, `${size}: the LIVE pill`);
+      const pill = await boxOf(badge, `${size}: the LIVE pill`);
+      const publisherName = live.locator('.who');
+      const name = await boxOf(publisherName, `${size}: the publisher name`);
+      const chip = await boxOf(live, `${size}: the publisher chip`);
+      const nameLayout = await publisherNameLayout(publisherName);
+      expect(nameLayout.lines, `${size}: the publisher name stays on one line`).toBe(1);
+      if (options.viewport?.width === 320 || options.viewport?.width === 360) {
+        expect(nameLayout.elided, `${size}: the long publisher name is elided`).toBe(true);
+      }
+      expect(pill.x, `${size}: the pill follows the name`).toBeGreaterThanOrEqual(name.x + name.width);
+      expect(pill.x + pill.width, `${size}: the pill fits inside the chip`).toBeLessThanOrEqual(chip.x + chip.width);
+      expect(Math.abs(pill.y + pill.height / 2 - name.y - name.height / 2), `${size}: the pill is on the name's line`).toBeLessThanOrEqual(1);
     }
-    expect(pill.x, `${size}: the pill follows the name`).toBeGreaterThanOrEqual(name.x + name.width);
-    expect(pill.x + pill.width, `${size}: the pill fits inside the chip`).toBeLessThanOrEqual(chip.x + chip.width);
-    expect(Math.abs(pill.y + pill.height / 2 - name.y - name.height / 2), `${size}: the pill is on the name's line`).toBeLessThanOrEqual(1);
     await expectFits(page, `${size}: the lobby with eight in voice`);
     if (phone) await showView(page, 'Chat');
     await expectUncovered(page, page.getByLabel(`Message #${channel}`), `${size}: the composer`);
@@ -2117,7 +2170,8 @@ for (const [size, options] of channelListSizes) {
     const name = await boxOf(first.locator('.live-name > :first-child'), `${size}: the sharer's name`);
     expect(Math.abs(name.x - channelName.x - 12), `${size}: the first name is indented by about 12 px`).toBeLessThanOrEqual(3);
 
-    const otherLeft = await list.getByRole('button', { name: other.name, exact: true }).evaluate((el) => {
+    // The name's text, after the avatar (#3365).
+    const otherLeft = await list.getByRole('button', { name: other.name, exact: true }).locator('.voice-person-name').evaluate((el) => {
       const text = document.createRange();
       text.selectNodeContents(el);
       return text.getBoundingClientRect().left;
@@ -2722,6 +2776,77 @@ test('P2725 at the desktop-app size the server rail sits beside the client, clea
   expect(channelSockets.some((socket) => socket.isClosed()), 'the selected channel kept its message socket open').toBe(false);
 });
 
+// The composer is one slim bar at every width (issue #3364, UI review CMP-4):
+// [attach] [To: chip] [text] [Aa] [emoji] [send] in one row, with the
+// formatting toolbar behind Aa instead of a second row, at the wide size and
+// on a phone.
+test('P3364 the composer is one slim bar, with formatting behind Aa and the To chip inside it', async ({ meet, secrets, world }) => {
+  const channel = `bar-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const me = await member(world, channel, `${channel}-member`);
+  secrets.push(me.token);
+  for (const [width, options] of [[1440, { viewport: { width: 1440, height: 900 } }], [390, phoneSizes[2][1]]] as const) {
+  const { page } = await meet(options);
+  await servePresence(page, world, me.token, channel, []);
+  await signIn(page, world, me.token, me.name);
+  await openChannel(page, channel);
+
+  const composer = page.locator('.composer');
+  const box = page.locator('.composer-box');
+  const field = page.getByLabel(`Message #${channel}`);
+  await expect(field).toBeEnabled();
+  const toggle = box.getByRole('button', { name: 'Formatting', exact: true });
+  const toolbar = box.getByRole('toolbar', { name: 'Formatting' });
+  const chip = box.locator('.audience-chip');
+  const send = box.getByRole('button', { name: 'Send', exact: true });
+
+  {
+    const where = `${String(width)} px wide`;
+    // The bar is one row: at most 64 px with an empty draft.
+    await expect(async () => {
+      const c = await boxOf(composer, `${where}: the composer`);
+      expect(c.height, `${where}: the composer is ${String(c.height)} px tall`).toBeLessThanOrEqual(64);
+    }).toPass({ timeout: 5000 });
+    // No toolbar at rest; Aa opens it above the bar, and Esc closes it and
+    // gives the focus back to the text.
+    await expect(toolbar, `${where}: the toolbar is closed until Aa`).toBeHidden();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await toggle.click();
+    await expect(toolbar, `${where}: Aa opens the toolbar`).toBeVisible();
+    const t = await boxOf(toolbar, `${where}: the toolbar`);
+    const b = await boxOf(box, `${where}: the bar`);
+    expect(t.y + t.height, `${where}: the toolbar opens above the bar`).toBeLessThanOrEqual(b.y + 0.5);
+    await toolbar.getByRole('button', { name: 'Bold' }).focus();
+    await page.keyboard.press('Escape');
+    await expect(toolbar).toBeHidden();
+    await expect(field, `${where}: Esc gives the focus back to the text`).toBeFocused();
+    await toggle.click();
+    await expect(toolbar).toBeVisible();
+    await toggle.click();
+    await expect(toolbar, `${where}: a second click closes it`).toBeHidden();
+    // The To: chip and Send are in the text's row, inside the bar.
+    const f = await boxOf(field, `${where}: the text`);
+    for (const [name, control] of [['the To: chip', chip], ['Send', send]] as const) {
+      const c = await boxOf(control, `${where}: ${name}`);
+      expect(Math.abs((c.y + c.height / 2) - (f.y + f.height / 2)), `${where}: ${name} is in the text's row`).toBeLessThanOrEqual(8);
+      expect(c.x, `${where}: ${name} starts inside the bar`).toBeGreaterThanOrEqual(b.x - 0.5);
+      expect(c.x + c.width, `${where}: ${name} ends inside the bar`).toBeLessThanOrEqual(b.x + b.width + 0.5);
+      await expectUncovered(page, control, `${where}: ${name}`);
+    }
+    await expect(chip.getByRole('combobox', { name: 'To:' })).toBeVisible();
+    expect(f.width, `${where}: the text is ${String(f.width)} px wide`).toBeGreaterThanOrEqual(width < 700 ? 60 : 200);
+    await expectFits(page, where);
+    if (width < 700) {
+      for (const [name, control] of [['Attach', box.getByRole('button', { name: 'Attach', exact: true })], ['Aa', toggle], ['Add emoji', box.getByRole('button', { name: 'Add emoji' })], ['Send', send]] as const) {
+        const c = await boxOf(control, `${where}: ${name}`);
+        expect(c.width, `${where}: ${name} is ${String(c.width)} px wide`).toBeGreaterThanOrEqual(44 - 0.5);
+        expect(c.height, `${where}: ${name} is ${String(c.height)} px tall`).toBeGreaterThanOrEqual(44 - 0.5);
+      }
+    }
+  }
+  }
+});
+
 test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', async ({ meet, secrets, world }) => {
   const channel = `composer-${Date.now().toString(36)}`;
   await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
@@ -2742,8 +2867,8 @@ test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', 
   const dock = page.locator('.dock');
   await expect(log.getByRole('button', { name: 'Enlarge sample-5.png' })).toBeVisible();
 
-  // 500, not 560: the not-in-voice strip is one row now (issue #3366), so 560 px no longer overflows the page.
-  for (const height of [900, 500]) {
+  // 440: with the slim composer (#3364) and the one-row not-in-voice strip (#3366) the page stops shrinking at 473 px.
+  for (const height of [900, 440]) {
     await page.setViewportSize({ width: 1215, height });
     await log.evaluate((element) => {
       window.scrollTo(0, 0);
@@ -2755,7 +2880,7 @@ test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', 
     await log.evaluate((element) => { element.scrollTop = element.scrollHeight; });
     const maximum = await log.evaluate((element) => element.scrollHeight - element.clientHeight);
     expect(maximum).toBeGreaterThan(0);
-    if (height === 500) {
+    if (height === 440) {
       expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeGreaterThan(height);
     }
     const before = await boxOf(composer, 'the composer before scrolling');
@@ -2779,7 +2904,7 @@ test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', 
     expect(after.y).toBeCloseTo(before.y, 0);
     expect(after.y + after.height).toBeCloseTo((await boxOf(dock, 'the voice dock')).y, 0);
 
-    if (height === 500) {
+    if (height === 440) {
       const header = await boxOf(page.locator('.topbar'), 'the top bar');
       await page.mouse.move(header.x + 20, header.y + header.height / 2);
       await page.mouse.wheel(0, 2000);
