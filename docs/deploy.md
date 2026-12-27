@@ -252,7 +252,7 @@ want to run. Actions artifact downloads drop executable permissions.
 
 ## 4. LiveKit
 
-LiveKit runs in Docker, from the image the manual pins by digest (`livekit/livekit-server:v1.13.7@sha256:...`). The version is named in `ops/deploy/livekit.service` and in the manual: change both together, after reading the release notes.
+LiveKit runs in Docker, from the image the manual pins by digest (`livekit/livekit-server:v1.14.1@sha256:...`). `ops/deploy/livekit.service`, the manual, this page and the tests name the same image, and `make livekit-pins` fails when one of them differs. Read LiveKit's release notes before changing it. A server that already runs an older LiveKit is upgraded [by hand](#upgrading-livekit).
 
 Each instance has its own LiveKit key pair ([manual](manual.md#run-livekit-beside-conchd): one key per server). Keys live in one file, one `<key>: <secret>` line per instance, mode 0600:
 
@@ -806,6 +806,77 @@ The droplet appends one JSON line per instance to the root-owned, mode-0600 `/op
 `conch-server` supplies the workstation’s system login as the operator and passes `--verified-by workstation`. Direct commands use the sudo caller or current login, and direct upgrades accept `--operator <login>` and default to `verified_by: operator-supplied`. Rollback records the hash of the previously installed executable, uses `null` for `verified_by` and preserves earlier lines.
 
 If the journal cannot be opened, rollback warns and proceeds without recording the attempt. If an append fails after an instance has restarted, the script warns, continues restarting and checking the remaining instances, and exits non-zero at the end.
+
+### Upgrading LiveKit
+
+`conch-server upgrade` and `sync` don't touch LiveKit: its image is named in `/etc/systemd/system/livekit.service` on the droplet, and you change it there, on its own. `conchd`, the key file, the certificate and the firewall stay as they are.
+
+All instances on the droplet share this LiveKit. Restarting it ends every running call on all of them for up to about half a minute. Clients that stay open come back by themselves; someone whose client doesn't can join again. Chat and approvals don't notice. Pick a quiet moment.
+
+**LiveKit 1.13.7 to 1.14.1.** Do this one soon: 1.14 fixes several ways a person in a call could crash the server, which ends the calls of every room ([livekit#5335](https://github.com/livekit/livekit/pull/5335)). Take the image, with its digest, from `ops/deploy/livekit.service` at the commit you deploy from.
+
+As root on the droplet, first keep a copy of the two files you will change. They are the way back, so a second run leaves copies that exist alone:
+
+```sh
+(
+  set -e
+  for f in /etc/conch/livekit.yaml /etc/systemd/system/livekit.service; do
+    kept=/etc/conch/${f##*/}.before-1.14.1
+    [ -e "$kept" ] || cp -p "$f" "$kept"
+  done
+  ls -l /etc/conch/*.before-1.14.1        # both files, before you go on
+)
+```
+
+Then add one line to `/etc/conch/livekit.yaml`, under `turn:` beside `key_file:` and with the same two spaces in front, as `ops/deploy/livekit.yaml` has it. If the file has no `turn:` section, skip this: the server relays nothing.
+
+```yaml
+  per_user_relay_allocation_limit: 64
+```
+
+LiveKit 1.14 counts one person's TURN relays across reconnects and allows 24 by default. Without this line, someone who can connect only through TURN and loses the network several times within a few minutes can't join again until the old relays expire. LiveKit doesn't start if the spaces or the name of a setting are wrong, on either version, so check the line before you go on.
+
+Then change the image. If a step fails, such as the download, the steps after it don't run:
+
+```sh
+(
+  set -e
+  image=livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
+  unit=/etc/systemd/system/livekit.service
+  docker pull "$image"                    # before the restart, so calls stop for less time
+  sed -i "s|livekit/livekit-server:[^ ]*|$image|" "$unit"
+  grep -F "$image" "$unit"                # the unit names the new image
+  systemctl daemon-reload
+  systemctl restart livekit
+)
+```
+
+Then check it. LiveKit 1.14 can take five seconds or more to answer after a start, because it waits while it tries each of the host's addresses:
+
+```sh
+docker exec livekit /livekit-server --version        # livekit-server version 1.14.1
+curl -s http://127.0.0.1:7880/                       # OK
+curl -s https://alpha.your.domain/healthz            # voice: ok, on each instance
+journalctl -u livekit -n 20 --no-pager               # "starting LiveKit server", no error
+```
+
+If it doesn't answer, the journal says why. Correct `livekit.yaml` and restart, or go back.
+
+Last, join a voice channel with two people, one of them on a mobile network (a phone with Wi-Fi off), and check that both hear each other. LiveKit 1.14.1 was tested on one machine only, not through a real network.
+
+**Going back** ends the running calls once more. LiveKit keeps its rooms in memory and writes nothing to disk, so there is nothing to restore but the two files:
+
+```sh
+(
+  set -e
+  cp -p /etc/conch/livekit.yaml.before-1.14.1 /etc/conch/livekit.yaml
+  cp -p /etc/conch/livekit.service.before-1.14.1 /etc/systemd/system/livekit.service
+  systemctl daemon-reload
+  systemctl restart livekit
+)
+```
+
+Without the copies, take the new line out of `livekit.yaml` again, and put the 1.13.7 image in the unit: `git show v0.1.0-alpha.33:ops/deploy/livekit.service` in the repository names it with its digest. Go back only if voice is broken on 1.14.1, and not for long: 1.13.7 has the faults above.
 
 ### Promotion evidence
 

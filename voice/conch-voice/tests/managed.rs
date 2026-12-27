@@ -1789,9 +1789,9 @@ async fn removed_from_voice_is_named_to_a_v2_owner_and_a_v1_owner_is_told_what_i
 
 // ------------------------------------------------------------------ the open microphone
 
-/// What the helper logs, from the moment the one test that reads it first asks. The log
-/// is the process's, so it holds the other tests' records too; that test looks for its
-/// own line only.
+/// What the helper logs, from the moment the first test that reads it asks. The log is the
+/// process's, so it holds the records of whatever tests run at the same time: a test that
+/// reads it looks only for a line that no other test can cause.
 fn helper_log() -> &'static Captured {
     use conch_voice::logger::Logger;
     use conch_voice::secrets::Scrubber;
@@ -2930,6 +2930,61 @@ async fn a_microphone_stream_that_never_delivers_is_opened_again_until_one_does(
     );
     rig.close();
     assert_eq!(rig.exit_code().await, 0);
+}
+
+/// Issue #3419: the sequence CI recorded. A microphone that delivered drops, and the talk mode
+/// is changed to open 77 ms later, before the first try is due. The change neither calls the
+/// tries off nor puts them back: they come at their time until a stream delivers, in open mode.
+/// Each try is logged, with what became of the stream before it, and so is the recovery: the
+/// CI failure could not be explained for want of exactly that. The log is shared with the
+/// other tests, so the lines looked for are this one's alone: only here does a stream drop
+/// by [`World::drop_open_streams`], and only here does a microphone come back after three
+/// tries (no other test may take that many).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_of_talk_mode_after_the_microphone_drops_does_not_hold_up_the_tries() {
+    let log = helper_log();
+    let (mut rig, world) = world_rig("", |_| {}).await;
+    rig.send_start_v2();
+    rig.ready_v2().await;
+    // The first two tries are to stall too, so that others follow the one after the change.
+    world.stall_next_opens(2);
+    world.drop_open_streams();
+    rig.until_v2("the microphone dropped", |state| {
+        state.capture.as_str() == "unavailable"
+            && state.blocks(conch_voice_api::VoiceControlBlock::NoMicrophone)
+    })
+    .await;
+    let dropped = Instant::now();
+    tokio::time::sleep(Duration::from_millis(77)).await;
+    assert_eq!(rig.mic_opened(), 1, "no try is due yet");
+    rig.send(&ManagedRig::command_v2(
+        "set_talk_mode",
+        2,
+        json!({"talk_mode": "open"}),
+    ));
+    assert!(rig.ack_v2(2).await.ok);
+    rig.until("the second try", |rig| rig.mic_opened() >= 3)
+        .await;
+    rig.ready_v2().await;
+    // 1 s, 2 s and 4 s, and no more than a slow machine adds.
+    assert!(dropped.elapsed() >= Duration::from_millis(6900));
+    assert_eq!(world.mic_names(), [None, None, None, None]);
+    assert_eq!(rig.mic_closed(), 3, "each dead stream is closed");
+    assert_eq!(rig.state_v2().unwrap().talk_mode.as_str(), "open");
+    let log = log.text();
+    for line in [
+        "microphone: opening it again (try 1): the stream before is dropped, 480 samples in",
+        "microphone: opening it again (try 3): the stream before is stalled, 0 samples in",
+        "microphone: back (tries: 3)",
+    ] {
+        assert!(log.contains(line), "{line:?} in:\n{log}");
+    }
+
+    onset(&world).await;
+    rig.transmitting_v2(true).await;
+    rig.close();
+    assert_eq!(rig.exit_code().await, 0);
+    assert_eq!(rig.sdk.frames_while_muted(), 0);
 }
 
 /// Issue #3355: the tries at a microphone that never delivers wait longer each time (1 s,

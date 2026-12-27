@@ -34,6 +34,50 @@ func TestMetadataUpdateSignal(t *testing.T) {
 	}
 }
 
+// sameAttrs forgives LiveKit's own lk.rtc.joinRequestTime and nothing else.
+func TestSameAttrs(t *testing.T) {
+	marks := func(change func(map[string]string)) map[string]string {
+		m := kaAttrs("901")
+		if change != nil {
+			change(m)
+		}
+		return m
+	}
+	tests := []struct {
+		name string
+		got  map[string]string
+		want bool
+	}{
+		{"exactly the marks", marks(nil), true},
+		{"with LiveKit's join request time", marks(func(m map[string]string) { m["lk.rtc.joinRequestTime"] = "1700000000123" }), true},
+		{"another lk.rtc. attribute", marks(func(m map[string]string) { m["lk.rtc.other"] = "1" }), false},
+		{"the same key in another case", marks(func(m map[string]string) { m["lk.rtc.joinrequesttime"] = "1" }), false},
+		{"a longer key", marks(func(m map[string]string) { m["lk.rtc.joinRequestTime2"] = "1" }), false},
+		{"another lk. attribute", marks(func(m map[string]string) { m["lk.agent.state"] = "x" }), false},
+		{"a foreign attribute", marks(func(m map[string]string) { m["x"] = "" }), false},
+		{"another conch. attribute", marks(func(m map[string]string) { m["conch.extra"] = "x" }), false},
+		{"conch.kind changed", marks(func(m map[string]string) { m["conch.kind"] = "human" }), false},
+		{"conch.principal changed", marks(func(m map[string]string) { m["conch.principal"] = "902" }), false},
+		{"conch.kind missing", marks(func(m map[string]string) { delete(m, "conch.kind") }), false},
+		{"conch.principal missing", marks(func(m map[string]string) { delete(m, "conch.principal") }), false},
+		{"the join request time in place of a mark", marks(func(m map[string]string) {
+			delete(m, "conch.kind")
+			m["lk.rtc.joinRequestTime"] = "1700000000123"
+		}), false},
+		{"none", nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := sameAttrs(tt.got, kaAttrs("901")); got != tt.want {
+				t.Errorf("sameAttrs(%v, the marks) = %v, want %v", tt.got, got, tt.want)
+			}
+			if got := sameAttrs(kaAttrs("901"), tt.got); got != tt.want {
+				t.Errorf("sameAttrs(the marks, %v) = %v, want %v", tt.got, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestDecodeParticipant(t *testing.T) {
 	entry := append(pbBytes(1, []byte("conch.kind")), pbBytes(2, []byte("agent"))...)
 	var b []byte

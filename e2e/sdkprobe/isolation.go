@@ -487,7 +487,7 @@ func (r *run) eachIsolationRow(rows []isolationRow, once func(row isolationRow, 
 		res, err := once(row, asked)
 		crossed, broken := row.failure(res, err)
 		if crossed != "" {
-			r.crossed = append(r.crossed, crossed)
+			r.crossed = append(r.crossed, "SOUND CROSSED BETWEEN ROOMS: "+crossed)
 		}
 		if errors.Is(err, errInterrupted) {
 			r.say("INTERRUPTED: this row was cut off by a signal after %d of %d trials, and %d after it were not begun", res.made(), asked, len(rows)-i-1)
@@ -548,7 +548,7 @@ func (r *run) sayIsolation(row isolationRow, res isolationResult) {
 	r.say("  RTP packets on the way to %d connections: %d, not for that client in that room %d; connections not seen %d", res.conns, res.packets, res.strayPackets, res.unseen)
 	r.say("  packets that no connection accounts for: %d (to an address without a name %d); the same tracks by WebRTC's statistics: %s", res.unclaimed, res.unnamed, res.webrtc)
 	r.say("  utterances recognised by somebody they were not for: %d; reading errors: %d; reports and sounds at a target that nothing explains: %d; such sounds at anybody else: %d", res.crossed, res.misread, res.unexplained, res.elsewhere)
-	r.say("  handed to the SDK -> out of the jitter buffer, where it should be heard: %s", quantiles(res.delays, "ms"))
+	r.say("  handed to the SDK -> out of the jitter buffer, where it should be heard: %s", quantiles(res.delays))
 }
 
 // isolationOnce makes the trials of a row. With an error the result is of

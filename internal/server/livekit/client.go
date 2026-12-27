@@ -126,9 +126,12 @@ type Participant struct {
 	// declared source (§4.5, S1): one that is not audio under the microphone
 	// or the screen share's sound, one that is not video under the camera or
 	// the screen share, and any video track under a source LiveKit does not
-	// name. LiveKit enforces a track's declared source and not its kind
-	// (K8), so each of these is unclaimed whatever is granted, and none
-	// counts as a camera, a microphone or the share.
+	// name. LiveKit 1.13.7 enforces a track's declared source and not its
+	// kind (K8). 1.14.1 checks the kind too and refuses the first two; that
+	// check lets the third through, and what refuses it is a grant that names
+	// its sources (#3412). conchd relies on none of this: each of these is
+	// unclaimed whatever is granted, and none counts as a camera, a
+	// microphone or the share.
 	Mismatched []Track
 }
 
@@ -236,9 +239,9 @@ func (p wireParticipant) participant() Participant {
 	for _, t := range p.Tracks {
 		track := Track{SID: t.SID, Source: sourceName(t.Source), Type: typeName(t.Type), Muted: t.Muted}
 		// Kind and source together (docs/design/webcam-video.md §4.5, S1),
-		// for every source: LiveKit checks a track's declared source and not
-		// its kind (K8), so the screen share is video under SCREEN_SHARE and
-		// its sound audio under SCREEN_SHARE_AUDIO, and anything else under
+		// for every source, without relying on LiveKit to check the kind (K8;
+		// Mismatched): the screen share is video under SCREEN_SHARE and its
+		// sound audio under SCREEN_SHARE_AUDIO, and anything else under
 		// either is mismatched, never the share: sound under SCREEN_SHARE
 		// would be a sound path outside transmitting and sharing_audio.
 		switch track.Source {

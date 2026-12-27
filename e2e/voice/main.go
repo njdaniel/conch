@@ -369,7 +369,7 @@ func (l *live) run(ctx context.Context) error {
 		return err
 	}
 	l.srv, l.adm = srv, srv.Admin()
-	h.say("ok   LiveKit %s is up on %s (container %s, auto_create off)", "v1.13.7", srv.APIURL, srv.Name)
+	h.say("ok   LiveKit %s is up on %s (container %s, auto_create off)", lkit.ImageVersion(), srv.APIURL, srv.Name)
 
 	d, err := h.startConchd("live", settingsOf(srv))
 	if err != nil {
@@ -388,6 +388,7 @@ func (l *live) run(ctx context.Context) error {
 		{"banned from the channel", l.bannedFromChannel},
 		{"other ways of losing the room", l.rotationScenario},
 		{"never issued", l.neverIssued},
+		{"identity suffix", l.identitySuffix},
 		{"credential expiring by itself", l.credentialExpires},
 		{"credential renewed without rotation", l.credentialRenewed},
 		{"conch-voice clients", l.voiceClients},
