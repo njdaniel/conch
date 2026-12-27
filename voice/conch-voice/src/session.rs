@@ -101,7 +101,7 @@ use conch_voice_api::{
     Client, Error as ApiError, Secret, ServerAddress, VoiceControlErrorCode, VoiceControlPhase,
     VoiceControlPlayback, VoiceControlReason, VoiceTransmitState,
 };
-use conch_voice_audio::LevelConfig;
+use conch_voice_audio::{LevelConfig, MicState, MicWatch};
 use conch_voice_control::{
     ConnectionPolicy, GateCommand, KeyEvent, LineCommand, NextStep, Outcome, Ptt, PttInput,
     PttOutput, ShutReason, TalkMode, TransmitReport,
@@ -412,11 +412,75 @@ impl MicRetry {
         }
     }
 
+    /// Whether the try with this number has a log line: each of the first four, and then
+    /// each power of two, so that one long absence leaves lines for the microphone's return
+    /// ([`MicLines`]).
+    fn is_logged(tries: u32) -> bool {
+        tries <= 4 || tries.is_power_of_two()
+    }
+
     /// The microphone is there, or another is named: no try is due, and the next one that
     /// is waits the shortest wait.
     fn reset(&mut self) {
         *self = Self::default();
     }
+}
+
+/// The log line of a try at a microphone that is not there: its number, and what became of
+/// the stream before it (issue #3419). It tells a stream that was never started from one
+/// that runs and is given nothing, which the owner's `capture` cannot. Fixed words and
+/// numbers, no device's name: the desktop app matches it whole before keeping it
+/// (`desktop/main/voice/supervisor.ts`, `MICROPHONE_LINE`).
+fn retry_line(tries: u32, before: Before) -> String {
+    let before = match before {
+        Before::NotOpened => "could not be opened".to_owned(),
+        Before::Unknown => "gave nothing".to_owned(),
+        Before::Stream(MicState { stream, samples }) => {
+            format!("is {stream}, {samples} samples in")
+        }
+    };
+    format!("microphone: opening it again (try {tries}): the stream before {before}")
+}
+
+/// The log line of a microphone that is there again after `tries` tries.
+fn back_line(tries: u32) -> String {
+    format!("microphone: back (tries: {tries})")
+}
+
+/// The most lines about tries at the microphone that one run logs, the last one included.
+/// The desktop app keeps the last 32 lines of the helper's standard error to explain a
+/// failure (`supervisor.ts`, `STDERR_LINES`): a microphone that keeps dropping and coming
+/// back must leave most of them for the others.
+const MIC_LINES: u32 = 10;
+
+/// Logged in place of the first line over the bound.
+const MIC_LINES_LAST: &str = "microphone: no more lines about it are logged in this run";
+
+/// Counts the lines about tries at the microphone, and ends them at [`MIC_LINES`].
+#[derive(Debug, Default)]
+struct MicLines(u32);
+
+impl MicLines {
+    /// What to log for `line`: itself, the last line, or nothing any more.
+    fn next<'a>(&mut self, line: &'a str) -> Option<&'a str> {
+        self.0 = self.0.saturating_add(1);
+        match self.0 {
+            n if n < MIC_LINES => Some(line),
+            MIC_LINES => Some(MIC_LINES_LAST),
+            _ => None,
+        }
+    }
+}
+
+/// What became of the microphone stream a try replaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Before {
+    /// There was none: opening it failed.
+    NotOpened,
+    /// It was open, and its backend cannot say more.
+    Unknown,
+    /// It was open, and in this state.
+    Stream(MicState),
 }
 
 /// A random number, from the seed the standard library draws for each hash map. Good
@@ -1005,6 +1069,10 @@ struct Session<T: Transport> {
     mic: Mic,
     /// When a microphone that is not there is next opened again.
     mic_retry: MicRetry,
+    /// How to ask what the microphone stream opened last is doing, if it can say.
+    mic_watch: Option<MicWatch>,
+    /// How many lines about the tries were logged.
+    mic_lines: MicLines,
     /// The speakers, for the owner's `playback`.
     playback: Playback,
     /// The owner's screen share's sound (v3): its track, its captures and its state.
@@ -1250,6 +1318,8 @@ impl<T: Transport> Session<T> {
             talk_key: true,
             mic: Mic::NotOpened,
             mic_retry: MicRetry::default(),
+            mic_watch: None,
+            mic_lines: MicLines::default(),
             playback,
             share: ShareAudio::new(share_audio),
         };
@@ -1604,7 +1674,12 @@ impl<T: Transport> Session<T> {
             self.mic = Mic::Unavailable;
             return;
         };
-        match (self.open_mic)(name) {
+        let opened = (self.open_mic)(name);
+        self.mic_watch = match &opened {
+            Ok(Some(mic)) => mic.watch(),
+            Ok(None) | Err(_) => None,
+        };
+        match opened {
             Ok(Some(mic)) if present => {
                 self.transmitter.send(TxCommand::Microphone(mic));
                 self.mic = Mic::Open;
@@ -1911,6 +1986,9 @@ impl<T: Transport> Session<T> {
                     // A microphone that is there needs no other try; one that has nothing to
                     // give is opened again if it still has nothing by then (issue #3355).
                     if present {
+                        if self.mic_retry.tries > 0 {
+                            self.log_microphone(&back_line(self.mic_retry.tries));
+                        }
                         self.mic_retry.reset();
                     } else if self.mic == Mic::Open && !self.stopping() {
                         self.mic_retry.due_after(Instant::now(), &self.timings);
@@ -2156,11 +2234,14 @@ impl<T: Transport> Session<T> {
             return;
         }
         self.mic_retry.tries = self.mic_retry.tries.saturating_add(1);
-        // No name: names are never logged (tui-voice.md §20.7).
-        log::info!(
-            "the microphone has had nothing to give: opening it again (try {})",
-            self.mic_retry.tries
-        );
+        if MicRetry::is_logged(self.mic_retry.tries) {
+            let before = match (&self.mic_watch, self.mic) {
+                (Some(watch), _) => Before::Stream(watch()),
+                (None, Mic::Open) => Before::Unknown,
+                (None, _) => Before::NotOpened,
+            };
+            self.log_microphone(&retry_line(self.mic_retry.tries, before));
+        }
         self.tell(PttInput::Microphone(false));
         if self.mic == Mic::Open {
             self.transmitter.send(TxCommand::CloseMicrophone);
@@ -2168,6 +2249,23 @@ impl<T: Transport> Session<T> {
         self.mic = Mic::Unavailable;
         self.open_microphone_with(false, true);
         self.mic_retry.due_after(Instant::now(), &self.timings);
+    }
+
+    /// Logs a line about the tries at the microphone. A managed helper's owner sees only
+    /// `capture`, and keeps these lines for whoever looks into a microphone that stays away
+    /// (issue #3419), so there they are warnings, which are always written; at a terminal
+    /// the status already says "no microphone". A run logs at most [`MIC_LINES`] of them.
+    fn log_microphone(&mut self, line: &str) {
+        let Some(line) = self.mic_lines.next(line) else {
+            return;
+        };
+        let level = if self.owner.is_some() {
+            log::Level::Warn
+        } else {
+            log::Level::Info
+        };
+        // No name: names are never logged (tui-voice.md §20.7).
+        log::log!(level, "{line}");
     }
 
     /// Opens the speakers `name` names and plays the mix to them from now on; the old ones
@@ -3511,6 +3609,52 @@ mod tests {
         assert_eq!(retry.at, Some(now + secs(8)));
         retry.reset();
         assert_eq!(retry, MicRetry::default());
+    }
+
+    /// Issue #3419: what a try's log line says, as the desktop app's
+    /// `desktop/tests/unit/voice-supervisor.test.ts` expects it, and that the lines of a
+    /// microphone that stays away get rarer.
+    #[test]
+    fn a_try_at_the_microphone_is_logged_with_its_number_and_the_state_of_the_stream_before() {
+        let paused = MicState {
+            stream: "connecting",
+            samples: 0,
+        };
+        assert_eq!(
+            retry_line(1, Before::Stream(paused)),
+            "microphone: opening it again (try 1): the stream before is connecting, 0 samples in"
+        );
+        assert_eq!(
+            retry_line(2, Before::NotOpened),
+            "microphone: opening it again (try 2): the stream before could not be opened"
+        );
+        assert_eq!(
+            retry_line(3, Before::Unknown),
+            "microphone: opening it again (try 3): the stream before gave nothing"
+        );
+        assert_eq!(back_line(3), "microphone: back (tries: 3)");
+
+        // A day away is some 8 640 tries at the longest wait.
+        let logged: Vec<u32> = (1..=8_640).filter(|n| MicRetry::is_logged(*n)).collect();
+        assert_eq!(logged[..7], [1, 2, 3, 4, 8, 16, 32]);
+        assert_eq!(logged.len(), 15);
+    }
+
+    /// A microphone that drops and comes back all through a call has a bounded number of
+    /// lines, the last of which says so, and leaves most of the 32 the desktop app keeps.
+    #[test]
+    fn a_flapping_microphone_ends_its_log_lines_and_says_so() {
+        let mut lines = MicLines::default();
+        let logged: Vec<String> = (0..500)
+            .flat_map(|_| [retry_line(1, Before::Unknown), back_line(1)])
+            .filter_map(|line| lines.next(&line).map(str::to_owned))
+            .collect();
+        assert_eq!(logged.len(), 10);
+        assert!(logged[..9].iter().all(|line| line != MIC_LINES_LAST));
+        assert_eq!(
+            logged[9],
+            "microphone: no more lines about it are logged in this run"
+        );
     }
 
     /// Only the exact `default` is the default. A name from a switch that `dmn-audio` would
