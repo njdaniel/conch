@@ -357,6 +357,8 @@ export async function readShareTones(page: Page, duration: number): Promise<Tone
     const audio = document.querySelector<HTMLAudioElement>('[aria-label="Shared screen"] audio');
     const track = audio?.srcObject instanceof MediaStream ? audio.srcObject.getAudioTracks()[0] : undefined;
     if (track === undefined) throw new Error('The watcher has no decoded share audio track');
+    const { voiceTestArrivals } = window as Window & { voiceTestArrivals?: WeakMap<MediaStreamTrack, number> };
+    const arrival = voiceTestArrivals?.get(track);
     const context = new AudioContext({ sampleRate });
     try {
       await context.resume();
@@ -412,6 +414,11 @@ export async function readShareTones(page: Page, duration: number): Promise<Tone
           analyser.getFloatTimeDomainData(pcm);
           const at = Math.round(performance.now());
           windows.push({ ...await voiceTestMeasureWindow(btoa(String.fromCharCode(...bytes))), at });
+          // A lost track reads as silence, which a check that a tone is absent
+          // would take for a pass.
+          if (track.readyState === 'ended' || !(audio?.srcObject instanceof MediaStream && audio.srcObject.getAudioTracks().includes(track)) || voiceTestArrivals?.get(track) !== arrival) {
+            throw new Error('The share audio track went away while the watcher was measuring it');
+          }
           if (performance.now() >= end) break;
           await new Promise((resolve) => setTimeout(resolve, 150));
         }
