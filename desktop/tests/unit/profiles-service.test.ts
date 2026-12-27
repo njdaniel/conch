@@ -964,7 +964,7 @@ describe('removing a profile', () => {
     expect(onProfilesChange).toHaveBeenCalledTimes(5);
   });
 
-  it('tells the window when a removal fails by throwing, and marks the profile it kept', async () => {
+  it('tells the window when the profiles.json write fails, and marks the profile it kept', async () => {
     const onProfilesChange = vi.fn();
     const s = await setup({ onProfilesChange });
     const id = await addAndSwitch(s, ORIGIN_A);
@@ -974,6 +974,59 @@ describe('removing a profile', () => {
     expect(remove).toHaveBeenCalledOnce();
     expect(s.service.view().unremoved).toBe(id);
     expect(onProfilesChange).toHaveBeenCalledOnce();
+  });
+
+  it('tells the window when a removal throws, marks the profile it kept, and still throws', async () => {
+    const onProfilesChange = vi.fn();
+    const s = await setup({ onProfilesChange });
+    const id = await addAndSwitch(s, ORIGIN_A);
+    await s.service.switchTo(null);
+    // A vault whose delete throws as it is called, before any bound or catch.
+    const remove = vi.spyOn(s.vault, 'remove').mockImplementationOnce(() => {
+      throw new Error('vault');
+    });
+    await expect(s.service.remove(id)).rejects.toThrow('vault');
+    expect(remove).toHaveBeenCalledOnce();
+    expect(s.store.get(id)).toBeDefined();
+    expect(s.service.view().unremoved).toBe(id);
+    expect(onProfilesChange).toHaveBeenCalledOnce();
+    // A switch to it is not refused afterwards: the run ended.
+    expect(await s.service.switchTo(id)).toBe(true);
+  });
+
+  it('keeps a removal’s result when telling the window throws', async () => {
+    const s = await setup({
+      onProfilesChange: () => {
+        throw new Error('window');
+      },
+    });
+    const one = await addAndSwitch(s, ORIGIN_A);
+    const two = await addAndSwitch(s, ORIGIN_B);
+    s.vault.removeFails = true;
+    expect(await s.service.remove(one)).toBe(false);
+    expect(s.service.view().unremoved).toBe(one);
+    s.vault.removeFails = false;
+    expect(await s.service.remove(one)).toBe(true);
+    expect(await s.service.remove(two)).toBe(true);
+    expect(s.store.list()).toEqual([]);
+    expect(s.log.filter((l) => l.includes('could not be told'))).toEqual([
+      'log: conch-desktop: the window could not be told that the profiles changed',
+      'log: conch-desktop: the window could not be told that the profiles changed',
+      'log: conch-desktop: the window could not be told that the profiles changed',
+    ]);
+  });
+
+  it('forgets a kept removal when a sign-out reopens the page', async () => {
+    const s = await setup();
+    const one = await addAndSwitch(s, ORIGIN_A);
+    await addAndSwitch(s, ORIGIN_B);
+    s.vault.removeFails = true;
+    expect(await s.service.remove(one)).toBe(false);
+    expect(s.service.view().unremoved).toBe(one);
+    s.vault.removeFails = false;
+    await s.service.signOut();
+    expect(s.service.view().unremoved).toBeUndefined();
+    expect(s.store.get(one)).toBeDefined();
   });
 });
 

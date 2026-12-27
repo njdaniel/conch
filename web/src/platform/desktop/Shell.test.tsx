@@ -223,6 +223,67 @@ describe('with no server active', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  // Once the person acts in the page, it no longer shows a line it has shown
+  // (as the old page's line went at the next act); a new word from main does.
+  it('drops a kept removal’s line once the person acts, beside a refused switch too, and shows a new one', async () => {
+    const ID_C = 'c'.repeat(32);
+    const three = view({ profiles: [profile(ID_A, 'a.example', 'ada', false), profile(ID_B, 'b.example', 'grace', false), profile(ID_C, 'c.example', 'lin', false)] });
+    let current = view({ ...three, unremoved: ID_B });
+    const changed = new Set<() => void>();
+    const profileRename = vi.fn(() => Promise.resolve(true));
+    const profileSwitch = vi.fn(() => Promise.resolve('operator-window-only' as const));
+    install({
+      profiles: () => Promise.resolve(current),
+      profileRename,
+      profileSwitch,
+      onProfilesChanged: (listener) => {
+        changed.add(listener);
+        return () => changed.delete(listener);
+      },
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    await act(() => {
+      render(<DesktopShell>{child}</DesktopShell>);
+      return Promise.resolve();
+    });
+    const tell = async (next: ProfilesView): Promise<void> => {
+      current = next;
+      await act(async () => {
+        for (const listener of changed) listener();
+        await Promise.resolve();
+      });
+    };
+    const LINE_B = 'b.example could not be removed. Its saved sign-in could not be deleted; try again.';
+    expect(screen.getByRole('alert').textContent).toBe(LINE_B);
+    // A rename that works: the list reads the view again, still marked.
+    fireEvent.click(screen.getByRole('button', { name: 'Rename a.example' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Work' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save name' }));
+      await Promise.resolve();
+    });
+    expect(profileRename).toHaveBeenCalledWith(ID_A, 'Work');
+    expect(screen.queryByText(LINE_B)).toBeNull();
+    await tell(view({ ...three, unremoved: ID_B }));
+    expect(screen.queryByText(LINE_B)).toBeNull();
+    // A refused switch: the operator's prompt, and no old line beside it.
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Switch to c.example' }));
+      await Promise.resolve();
+    });
+    expect(screen.getByRole('alertdialog', { name: 'Leave your operator sign-in' })).toBeDefined();
+    expect(screen.queryByText(/could not be removed/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Stay' }));
+    // Another profile's kept removal is a new word: it shows.
+    await tell(view({ ...three, unremoved: ID_C }));
+    expect(screen.getByRole('alert').textContent).toBe('c.example could not be removed. Its saved sign-in could not be deleted; try again.');
+    // So does a later one of the first, once main's word went in between.
+    await tell(three);
+    expect(screen.queryByRole('alert')).toBeNull();
+    await tell(view({ ...three, unremoved: ID_B }));
+    expect(screen.getByRole('alert').textContent).toBe(LINE_B);
+  });
+
   it('asks for the profiles when main says they changed, without waiting for the poll, and stops asking when gone', async () => {
     const both = view({ profiles: [profile(ID_A, 'a.example', 'ada', false), profile(ID_B, 'b.example', 'grace', false)] });
     let current = both;

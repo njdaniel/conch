@@ -1751,7 +1751,13 @@ export class ProfilesService {
       if (left > 0) this.#removing.set(id, left);
       else this.#removing.delete(id);
       if (!removed && this.#deps.store.get(id) !== undefined) this.#unremoved = id;
-      this.#deps.onProfilesChange?.();
+      // Only a word to the window: a callback that throws must never replace
+      // remove()'s result, or its own error.
+      try {
+        this.#deps.onProfilesChange?.();
+      } catch {
+        this.#deps.log('conch-desktop: the window could not be told that the profiles changed', { ring: true });
+      }
     }
   }
 
@@ -2105,6 +2111,9 @@ export class ProfilesService {
     const id = current.profileId;
     const profile = store.get(id) ?? null;
     this.#stopRestoreRetry();
+    // The page is replaced, as by a switch: the line about a removal that
+    // kept its profile goes with it (issue #3444).
+    this.#unremoved = null;
     let revoke: Promise<'ended' | 'unconfirmed' | 'unsent'> = Promise.resolve('unsent');
     // An earlier sign-out's notice about a revocation it could not send stays
     // while another is running.

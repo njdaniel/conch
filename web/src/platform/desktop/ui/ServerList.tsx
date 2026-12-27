@@ -68,7 +68,13 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
   // active server opens this list before the removal ends, so the page that
   // asked is gone by then. Shown as the list's line when this page has none
   // of its own and is not acting; the next removal or switch ends it in main.
-  const unremoved = view.unremoved === undefined ? undefined : view.profiles.find((profile) => profile.id === view.unremoved);
+  // Once the person acts here (every act, a switch included, goes through
+  // act below), this page has shown it: it is not shown again, as the old
+  // page's line was not, until main's word changes (another profile, or none
+  // and then a later removal's).
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  if (dismissed !== null && view.unremoved !== dismissed) setDismissed(null);
+  const unremoved = view.unremoved === undefined || view.unremoved === dismissed ? undefined : view.profiles.find((profile) => profile.id === view.unremoved);
   const shownLine = line !== '' ? line : busy || unremoved === undefined ? '' : notRemoved(unremoved.label);
 
   useEffect(() => {
@@ -86,6 +92,7 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
     if (busy) return;
     setBusy(true);
     setLine('');
+    setDismissed(view.unremoved ?? null);
     try {
       await run();
     } catch {
