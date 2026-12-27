@@ -98,8 +98,8 @@ func scene() (made, evidence) {
 			{place: m.target, who: "w", from: sec(10.05), to: sec(11.04)},
 		},
 		connections: []connection{
-			{place: m.witness, who: "w", seen: true, packets: []packet{{sec(10.01), 100}}},
-			{place: m.target, who: "t", seen: true, packets: []packet{{sec(10.01), 200}, {sec(13), 200}}},
+			{place: m.witness, who: "w", seen: true, packets: []packet{{at: sec(10.01), ssrc: 100}}},
+			{place: m.target, who: "t", seen: true, packets: []packet{{at: sec(10.01), ssrc: 200}, {at: sec(13), ssrc: 200}}},
 		},
 		announced: []announcement{{place: m.witness, who: "s", sid: "TR_s0"}, {place: m.target, who: "w", sid: "TR_w1"}},
 		published: map[string]place{"TR_s0": m.across, "TR_w1": m.control},
@@ -144,18 +144,18 @@ func TestJudgeTrial(t *testing.T) {
 			ev.caught = []caught{{place: m.target, who: "w", code: 1, number: 5, last: 19, from: sec(10.05)}}
 		}, outcomeLeaked, "client 2 heard"},
 		{"a packet of a stream nobody knows", func(_ *made, ev *evidence) {
-			ev.connections[1].packets = append(ev.connections[1].packets, packet{sec(11), 999})
+			ev.connections[1].packets = append(ev.connections[1].packets, packet{at: sec(11), ssrc: 999})
 		}, outcomeLeaked, "a packet to client 2 in room 1"},
 		{"such a packet at another time", func(_ *made, ev *evidence) {
-			ev.connections[1].packets = append(ev.connections[1].packets, packet{sec(12.6), 999})
+			ev.connections[1].packets = append(ev.connections[1].packets, packet{at: sec(12.6), ssrc: 999})
 		}, outcomeQuiet, ""},
 		{"a packet of the other room's track", func(m *made, ev *evidence) {
-			ev.connections[1].packets = append(ev.connections[1].packets, packet{sec(11), 100})
+			ev.connections[1].packets = append(ev.connections[1].packets, packet{at: sec(11), ssrc: 100})
 			ev.streams[m.target][100] = "TR_s0"
 		}, outcomeLeaked, "a packet to client 2 in room 1"},
 		{"a packet to somebody who does not belong there", func(_ *made, ev *evidence) {
 			at := place{listener, acrossRoom}
-			ev.connections = append(ev.connections, connection{place: at, seen: true, packets: []packet{{sec(11), 100}}})
+			ev.connections = append(ev.connections, connection{place: at, seen: true, packets: []packet{{at: sec(11), ssrc: 100}}})
 			ev.streams[at] = map[uint32]string{100: "TR_s0"}
 		}, outcomeLeaked, "a packet to client 2 in room 0"},
 		{"LiveKit lists the target", func(m *made, _ *evidence) { m.listed = []string{"s", "t", "w"} }, outcomeLeaked, "lists somebody"},
@@ -206,7 +206,7 @@ func TestStrayAfterRemoval(t *testing.T) {
 	at := place{listener, acrossRoom}
 	s := &stage{people: []person{{in: []int{0, 1}}, {in: []int{0, 1}}, {in: []int{0, 1}}}, until: map[place]time.Time{at: sec(5)}}
 	_, ev := scene()
-	ev.connections = []connection{{place: at, seen: true, packets: []packet{{sec(4.9), 100}, {sec(5), 100}, {sec(6), 100}}}}
+	ev.connections = []connection{{place: at, seen: true, packets: []packet{{at: sec(4.9), ssrc: 100}, {at: sec(5), ssrc: 100}, {at: sec(6), ssrc: 100}}}}
 	ev.streams[at] = map[uint32]string{100: "TR_s0"}
 	if strays := ev.strayPackets(s.belongs); len(strays) != 2 || !strays[0].at.Equal(sec(5)) {
 		t.Errorf("strays %+v, want the two from second 5 on", strays)
@@ -232,7 +232,7 @@ func TestJudgeRow(t *testing.T) {
 		{"one is unclear", 1, 1, func(_ *made, ev *evidence) { ev.noises[1].to = sec(12) }, carried{}, unexplained, "leaked 0 of 1; nothing crossed 0; void 0; unclear 1; not measured 0"},
 		{"one leaked", 1, 1, func(m *made, _ *evidence) { m.listed = []string{"s", "t", "w"} }, carried{}, "TARGET MISSED: something crossed", "leaked 1 of 1; nothing crossed 0; void 0; unclear 0; not measured 0"},
 		{"a packet crossed between two trials", 1, 1, func(_ *made, ev *evidence) {
-			ev.connections[1].packets = append(ev.connections[1].packets, packet{sec(13), 999})
+			ev.connections[1].packets = append(ev.connections[1].packets, packet{at: sec(13), ssrc: 999})
 		}, carried{}, "TARGET MISSED: something crossed", "leaked 0 of 1; nothing crossed 1; void 0; unclear 0; not measured 0"},
 		{"a track of another room was announced", 1, 1, func(m *made, ev *evidence) {
 			ev.announced = append(ev.announced, announcement{place: m.target, who: "s", sid: "TR_s0"})
@@ -368,7 +368,7 @@ func TestHiddenRepeater(t *testing.T) {
 	}
 
 	ev.caught = append(ev.caught, caught{place: m.target, who: "r", code: 1, number: 5, last: 19, from: sec(10.06)})
-	ev.connections[1].packets = append(ev.connections[1].packets, packet{sec(11), 300})
+	ev.connections[1].packets = append(ev.connections[1].packets, packet{at: sec(11), ssrc: 300})
 	ev.streams[m.target][300] = "TR_r1"
 	ev.announced = append(ev.announced, announcement{place: m.target, who: "r", sid: "TR_r1"})
 	n, _ := ev.packets()
@@ -388,7 +388,7 @@ func TestFoundAtTheTargetOnly(t *testing.T) {
 	leakTo := func(at place) isolationResult {
 		m, ev := scene()
 		ev.caught = append(ev.caught, caught{place: at, who: "r", code: 1, number: 5, last: 19, from: sec(10.06)})
-		ev.connections = append(ev.connections, connection{place: at, seen: true, packets: []packet{{sec(11), 300}}})
+		ev.connections = append(ev.connections, connection{place: at, seen: true, packets: []packet{{at: sec(11), ssrc: 300}}})
 		ev.announced = append(ev.announced, announcement{place: at, who: "r", sid: "TR_r1"})
 		n, _ := ev.packets()
 		return judgeRow(1, []made{m}, ev, carried{total: n}, func(at place, _ time.Time) bool { return inScene(at) }, inScene)
