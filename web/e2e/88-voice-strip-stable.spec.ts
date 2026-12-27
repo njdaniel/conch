@@ -68,10 +68,11 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
   // as words. Both speakers share a screen: Jo, whose short name puts LIVE
   // nearest the word, and a long name. The phone's Voice view shows all
   // four listeners and speakers by name (issue #929).
-  // The desktop listener manages the channel, so every chip carries Remove
-  // from voice, and is 1000 px wide, where the sidebar is 13rem (and tall
-  // enough that the strip, under two shares, is on screen). No word
-  // covers anything, and nothing moves as words come and go.
+  // The desktop listener manages the channel and is 1000 px wide, where the
+  // sidebar is 13rem (and tall enough that the strip, under two shares, is
+  // on screen); its strip has no roster, the sidebar's rows being who is in
+  // voice, with a ring around the avatar for speech (#3365). No word covers
+  // anything, and nothing moves as words come and go.
   test('P2692 listeners can see speech and mute without covering the avatar or moving the controls', async ({ browser }) => {
     test.setTimeout(150_000);
     if (vw === undefined) throw new Error('no voice world');
@@ -79,6 +80,11 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
     const voice = (page: Page) => page.getByRole('region', { name: 'Voice', exact: true });
     const sidebar = (page: Page) => page.getByRole('navigation', { name: 'Channels' })
       .getByRole('list', { name: `In voice in #${vw?.channel ?? ''}` });
+    // The ring around a channel list row's avatar (#3365): its outline.
+    const ring = (row: Locator) => row.locator('.voice-person-face .avatar').evaluate((el) => {
+      const style = getComputedStyle(el);
+      return { style: style.outlineStyle, width: style.outlineWidth, offset: style.outlineOffset, color: style.outlineColor };
+    });
     const chip = (page: Page, name: string) => voice(page).getByRole('list', { name: / in voice$/ }).getByRole('listitem')
       .filter({ has: page.locator('.who').and(page.getByText(name, { exact: true })) });
     type Box = { x: number; y: number; width: number; height: number };
@@ -156,9 +162,11 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
         const width = await quiet.evaluate((button) => {
           const style = getComputedStyle(button);
           const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
-          // On main the dot occupies 0.4rem. Preserve the same line width
-          // for wrapping a non-sharing name, even in a channel with speech.
-          return button.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - parseFloat(style.columnGap) - 0.4 * rem;
+          // The avatar occupies 1.25rem, and 0.25rem after it is the room its
+          // ring needs not to touch the name (#3365). Preserve the same line
+          // width for wrapping a non-sharing name, even in a channel with
+          // speech: nothing else in the row takes any of it.
+          return button.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - parseFloat(style.columnGap) - (1.25 + 0.25) * rem;
         });
         const nameBox = await boxOf(name);
         expect(Math.abs(nameBox.width - width), 'the name keeps all its wrapping width').toBeLessThanOrEqual(1);
@@ -190,10 +198,11 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
       const listeners = [phone, desktop];
       const speakers = [long.name, short.name];
       // Both shares have reached every surface measured before the baseline.
-      for (const listener of listeners) {
-        await expect(voice(listener.page).getByRole('list', { name: '4 in voice' })).toBeVisible({ timeout: 15_000 });
-        for (const name of speakers) await expect(chip(listener.page, name).locator('.live-badge')).toBeVisible({ timeout: 15_000 });
-      }
+      // The desktop listener's strip has no roster: the channel list's rows
+      // are who is in voice beside it (#3365).
+      await expect(phoneVoice.getByRole('list', { name: '4 in voice' })).toBeVisible({ timeout: 15_000 });
+      for (const name of speakers) await expect(chip(phone.page, name).locator('.live-badge')).toBeVisible({ timeout: 15_000 });
+      await expect(voice(desktop.page).getByRole('list', { name: / in voice$/ })).toHaveCount(0);
       const row = (page: Page, name: string, speaking: boolean) => sidebar(page).getByRole('button', { name: `${name}, sharing their screen${speaking ? ', speaking' : ''}`, exact: true });
       for (const name of speakers) await expect(row(desktop.page, name, false)).toBeVisible({ timeout: 15_000 });
 
@@ -210,7 +219,7 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
       for (const name of speakers) {
         const quiet = row(desktop.page, name, false);
         quietRows.set(name, { row: await inList(quiet), name: await inList(nameText(quiet)) });
-        await expect(quiet.locator('.voice-person-mark svg')).toBeHidden();
+        expect(await ring(quiet), `${name}'s quiet row has no ring`).toMatchObject({ style: 'none' });
       }
       const quietListBox = await listSize();
       const sameIn = (current: Box, before: Box, description: string) => {
@@ -219,7 +228,7 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
         }
       };
       const quiet: { listener: Someone; name: string; box: Box }[] = [];
-      for (const listener of listeners) {
+      for (const listener of [phone]) {
         for (const name of speakers) quiet.push({ listener, name, box: await boxOf(chip(listener.page, name)) });
       }
       const talk = voice(phone.page).getByRole('button', { name: 'Hold to talk' });
@@ -240,22 +249,23 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
       }
       await expectSameBox(talk, beforeSpeech, 'Hold to talk during speech');
 
-      // The 13rem sidebar says it in the row's name and shows a waveform,
-      // keeping the name and LIVE in place even with forced colors.
+      // The 13rem sidebar says it in the row's name and rings the avatar with
+      // a gap (#3365), keeping the name and LIVE in place even with forced
+      // colors.
       await test.step('P2775 the sidebar shows speech at a fixed size with forced colors', async () => {
         await showView(phone.page, 'Channels');
         for (const forcedColors of ['none', 'active'] as const) {
           for (const listener of listeners) {
-            await listener.page.emulateMedia({ forcedColors });
+            await listener.page.emulateMedia({ forcedColors, reducedMotion: 'reduce' });
             for (const name of speakers) {
               const where = `${listener.member.name}'s sidebar row for ${name} speaking (${forcedColors})`;
               const speaking = row(listener.page, name, true);
-              const mark = speaking.locator('.voice-person-mark');
-              const glyph = mark.locator('svg');
-              inside(await boxOf(glyph), await boxOf(speaking), `${where}: the waveform fits`);
-              await uncovered(mark, `${where}: the waveform is uncovered`);
-              expect(await glyph.locator('path').evaluate((path) => getComputedStyle(path).stroke), where)
-                .not.toMatch(/^(none|transparent|rgba\(0, 0, 0, 0\))$/);
+              const avatar = speaking.locator('.voice-person-face .avatar');
+              inside(await boxOf(avatar), await boxOf(speaking), `${where}: the avatar fits`);
+              await uncovered(avatar, `${where}: the avatar is uncovered`);
+              const drawn = await ring(speaking);
+              expect(drawn, where).toMatchObject({ style: 'solid', width: '2px', offset: '2px' });
+              expect(drawn.color, where).not.toMatch(/^(transparent|rgba\(0, 0, 0, 0\))$/);
               await uncovered(speaking.locator('.live-badge'), `${where}: LIVE`);
               await uncovered(nameText(speaking), `${where}: the name`);
               expect((await boxOf(nameText(speaking))).width, `${where}: the name has room`).toBeGreaterThan(10);
@@ -276,7 +286,7 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
       for (const name of speakers) {
         const quiet = row(desktop.page, name, false);
         await expect(quiet).toBeVisible({ timeout: 15_000 });
-        await expect(quiet.locator('.voice-person-mark svg')).toBeHidden();
+        expect(await ring(quiet), `${name}'s row after speech has no ring`).toMatchObject({ style: 'none' });
         const before = quietRows.get(name);
         if (before === undefined) throw new Error(`no baseline for ${name}`);
         sameIn(await inList(quiet), before.row, `${name}'s sidebar row after speech`);
@@ -290,15 +300,18 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
       const beforeMuteChip = await boxOf(phoneChip);
       for (const [press, word, image] of [['Deafen', 'deafened', 'Deafened'], ['Mute', 'muted', 'Muted']] as const) {
         await voice(jo.page).getByRole('button', { name: press, exact: true }).click();
-        for (const listener of listeners) {
-          const rosterChip = chip(listener.page, short.name);
-          const where = `${listener.member.name} sees Jo ${word}`;
+        {
+          const rosterChip = chip(phone.page, short.name);
+          const where = `${phone.member.name} sees Jo ${word}`;
           const flag = rosterChip.getByRole('img', { name: image });
           await expect(flag).toHaveText(word, { timeout: 15_000 });
           await clear(rosterChip, flag, where);
           await uncovered(rosterChip.locator('.avatar'), `${where}: the initial is clear`);
-          if (listener === desktop) await expect(rosterChip.locator('.face .voice-silence')).toBeHidden();
         }
+        // Beside the channel list, Jo's row says it, with the badge after the name.
+        const silenced = sidebar(desktop.page).getByRole('button', { name: `${short.name}, sharing their screen, ${word}`, exact: true });
+        await expect(silenced.locator('.voice-silence')).toBeVisible({ timeout: 15_000 });
+        await uncovered(silenced.locator('.avatar'), `the desktop sees Jo ${word}: the initial is clear`);
         await expectSameBox(talk, beforeMute, `Hold to talk while Jo is ${word}`);
         await expectSameBox(phoneChip, beforeMuteChip, `Jo's chip while ${word}`);
         await voice(jo.page).getByRole('button', { name: press === 'Mute' ? 'Unmute' : 'Undeafen', exact: true }).click();
@@ -534,7 +547,7 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
               return want == null || got == null || got.some((v, i) => Math.abs(v - (want[i] ?? Number.NaN)) > 0.5);
             });
             const above = changed && !w.__strip.some((s) => s.above !== undefined) ? document.querySelector('.voice-bar')?.outerHTML ?? 'no voice bar' : undefined;
-            w.__strip.push({ t: now - started, mark: document.querySelector('.voice-roster .state') !== null, boxes, ...(above === undefined ? {} : { above }) });
+            w.__strip.push({ t: now - started, mark: document.querySelector('.voice-roster .state, .in-voice-people li.sending, .in-voice-people li.speaking') !== null, boxes, ...(above === undefined ? {} : { above }) });
           };
           new MutationObserver(note).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
           setInterval(note, 50);

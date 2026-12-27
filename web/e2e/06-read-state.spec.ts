@@ -90,6 +90,48 @@ test('UX-02 a non-open channel updates live, suppresses own posts and scoped mes
 });
 
 
+// Issue #3422: the server sends the marks of a busy moment back to back, one
+// per channel. Held back and let go together, they reach the page as they do
+// one that was busy meanwhile.
+test('every channel shows its exact count after a burst over several channels, also when the marks come together', async ({ meet, world }) => {
+  const nick = await principalId(world, world.tokens.nick);
+  const guest = await principalId(world, world.tokens.guest);
+  const tag = Date.now().toString(36);
+  const names = [1, 2, 3, 4].map((n) => `burst-${tag}-${String(n)}`);
+  for (const name of names) {
+    await makeChannel(world, name);
+    for (const id of [nick, guest]) await memberOf(world, name, id, true);
+  }
+  const { page } = await meet();
+  let held: (() => void)[] | null = null;
+  let live = false;
+  await page.routeWebSocket(/\/v1\/events\/ws/, (socket) => {
+    const server = socket.connectToServer();
+    server.onMessage((frame) => {
+      if (String(frame).includes('conch.session_roster.v1')) live = true;
+      if (held === null) socket.send(frame);
+      else held.push(() => { socket.send(frame); });
+    });
+  });
+  await signIn(page, world, world.tokens.nick, 'nick-test');
+  await expect.poll(() => live).toBe(true);
+  const badge = (name: string) => channelButton(page, name).locator('xpath=..').getByRole('img', { name: / unread$/ });
+  for (let round = 1; round <= 6; round++) {
+    const together = round % 2 === 0;
+    if (together) held = [];
+    await Promise.all(names.flatMap((name) => Array.from({ length: 5 }, (_, i) => post(world, world.tokens.guest, name, `burst ${String(round)}.${String(i)}`))));
+    if (together) {
+      // Every channel's last mark has been sent when all four are at the count.
+      await expect.poll(async () => (await readState(world, world.tokens.nick)).filter((state) => state.unread === round * 5).length).toBeGreaterThanOrEqual(4);
+      await page.waitForTimeout(700);
+      const waiting: readonly (() => void)[] = held ?? [];
+      held = null;
+      for (const send of waiting) send();
+    }
+    for (const name of names) await expect(badge(name), `round ${String(round)}${together ? ', the marks together' : ''}: ${name}`).toHaveText(String(round * 5));
+  }
+});
+
 for (const width of [1440, 390]) {
   test(`opening unread position loads across pages and focuses the first visible unread at ${String(width)}px`, async ({ meet, world }) => {
     const channel = `unread-${String(width)}`;

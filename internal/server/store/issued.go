@@ -24,6 +24,11 @@ import (
 // when it is disabled (§7.5): each of those answers with the list
 // (IssuedToOthers, IssuedToOthersBy), and the owner revokes it all in one
 // step (RevokeIssued).
+//
+// "What a person issued" is more than the rows whose issued_by names them: a
+// credential or hook made with a credential of theirs is theirs too, at any
+// number of steps (credential_chain.go, issue #3415), or a colleague's
+// credential they made and then rotated with itself would outlive them.
 
 // issuedByMigration is the schema version that adds the two columns.
 const issuedByMigration = 42
@@ -121,18 +126,25 @@ func backfillIssuedBy(ctx context.Context, tx *sql.Tx) error {
 // operators lists, so that the owner can revoke them. Taking the permission
 // away ends none of them.
 //
-// It reads issued_by (migration 42). An item whose issuer is not on record,
-// as before e48b6e3, is absent. An owner's own issues are left out: owners
-// keep act_as_members. An item is live while it is not revoked and, for a
+// Issued covers the whole chain (issue #3415): the row's issued_by
+// (migration 42), and everyone who stands behind the credential it was made
+// with (made_with, migration 93). An item for which neither is on record is
+// absent, and so is one whose chain does not add up, unless a maker it does
+// record counts. What only owners stand behind is left out: owners keep
+// act_as_members. An item is live while it is not revoked and, for a
 // credential, not expired at now. Oldest first, a credential before a hook
 // issued in the same millisecond, then by id.
+//
+// IssuedBy names the operator an item is listed for: the one issued_by
+// records where that is one, else the nearest behind it. So an item is never
+// said to be issued by its own holder.
 func (s *Store) IssuedToOthers(ctx context.Context, now time.Time) ([]schema.IssuedByOperatorV1, error) {
 	return s.issuedToOthers(ctx, 0, now)
 }
 
 // IssuedToOthersBy is IssuedToOthers for one issuer: what principal issuer
-// issued to others that is still live. Empty for an owner, whose issues are
-// never listed, and for an unknown id.
+// issued to others that is still live, each with issuer as its IssuedBy.
+// Empty for an owner, whose issues are never listed, and for an unknown id.
 func (s *Store) IssuedToOthersBy(ctx context.Context, issuer int64, now time.Time) ([]schema.IssuedByOperatorV1, error) {
 	if issuer <= 0 {
 		return []schema.IssuedByOperatorV1{}, nil
@@ -149,64 +161,140 @@ func (s *Store) issuedToOthers(ctx context.Context, issuer int64, now time.Time)
 	return issuedToOthersTx(ctx, tx, issuer, now)
 }
 
-// The owner tests of the issued queries. An owner is an operator with the
-// mark (Principal.IsOwner), fixed, not a permission. Both the list
-// (issuedToOthersTx) and the sweep (RevokeIssued) use holderNotOwnerSQL,
-// so what is listed and what is revoked cannot diverge: a credential or
-// hook held by an owner is never listed and never revoked by the sweep
-// (security review of #1024, NB-1). Owners' credentials end deliberately,
-// one by one or through their own revoke-all, never as a side effect of
-// cleaning up after someone else: an ex-owner X may have issued one to
-// owner O, and the sweep of X must not sign O out. The list alone also
-// leaves out owner issuers (issuerNotOwnerSQL): owners keep act_as_members,
-// and the sweep refuses an owner issuer before it reads anything.
-const (
-	issuerNotOwnerSQL = "NOT (i.role = 'operator' AND i.owner = 1)"
-	holderNotOwnerSQL = "NOT (p.role = 'operator' AND p.owner = 1)"
-)
+// holderNotOwnerSQL is the holder test of issuedRowsTx. An owner is an
+// operator with the mark (Principal.IsOwner), fixed, not a permission. A
+// credential or hook held by an owner is never listed and never revoked by
+// the sweep (security review of #1024, NB-1). Owners' credentials end
+// deliberately, one by one or through their own revoke-all, never as a side
+// effect of cleaning up after someone else: an ex-owner X may have issued one
+// to owner O, and the sweep of X must not sign O out.
+const holderNotOwnerSQL = "NOT (p.role = 'operator' AND p.owner = 1)"
 
 // issuedToOthersTx is IssuedToOthers inside tx; issuer 0 is every issuer.
-// The join on the issuer (i) leaves out rows whose issued_by is NULL; the
-// join on the holder (p) is for holderNotOwnerSQL.
 func issuedToOthersTx(ctx context.Context, tx execer, issuer int64, now time.Time) ([]schema.IssuedByOperatorV1, error) {
-	rows, err := tx.QueryContext(ctx,
-		`SELECT kind, id, principal_id, issued_by, created_at FROM (
-		   SELECT 'credential' AS kind, c.id AS id, c.principal_id AS principal_id, c.issued_by AS issued_by, c.created_at AS created_at
-		     FROM credentials c JOIN principals i ON i.id = c.issued_by JOIN principals p ON p.id = c.principal_id
-		    WHERE c.issued_by <> c.principal_id AND c.revoked_at IS NULL
-		      AND (c.expires_at IS NULL OR c.expires_at > ?)
-		      AND `+issuerNotOwnerSQL+` AND `+holderNotOwnerSQL+`
-		      AND (? = 0 OR c.issued_by = ?)
-		   UNION ALL
-		   SELECT 'hook', h.id, h.principal_id, h.issued_by, h.created_at
-		     FROM hooks h JOIN principals i ON i.id = h.issued_by JOIN principals p ON p.id = h.principal_id
-		    WHERE h.issued_by <> h.principal_id AND h.revoked_at IS NULL
-		      AND `+issuerNotOwnerSQL+` AND `+holderNotOwnerSQL+`
-		      AND (? = 0 OR h.issued_by = ?)
-		 ) ORDER BY created_at, kind, id`,
-		now.UnixMilli(), issuer, issuer, issuer, issuer)
+	rows, err := issuedRowsTx(ctx, tx, issuer, sql.NullInt64{Int64: now.UnixMilli(), Valid: true})
 	if err != nil {
 		return nil, fmt.Errorf("store: issued to others: %w", err)
 	}
-	out := []schema.IssuedByOperatorV1{}
-	for rows.Next() {
-		var kind string
-		var id, target, from, at int64
-		if err := rows.Scan(&kind, &id, &target, &from, &at); err != nil {
-			_ = rows.Close()
-			return nil, fmt.Errorf("store: issued to others: scan: %w", err)
+	out := make([]schema.IssuedByOperatorV1, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, schema.IssuedByOperatorV1{Kind: r.kind, ID: r.id, PrincipalID: r.holder, IssuedBy: r.by,
+			IssuedAt: schema.NewTimestamp(time.UnixMilli(r.createdAt))})
+	}
+	return out, nil
+}
+
+// issuedRow is a credential or hook somebody issued to another.
+type issuedRow struct {
+	kind                  schema.IssuedKind
+	id, holder, createdAt int64
+	// by is the operator the row is here for (issuerInRowTx).
+	by        int64
+	channelID int64 // a hook's channel; 0 for a credential
+	label     string
+	// issuedBy and madeWith are the row's own columns.
+	issuedBy, madeWith sql.NullInt64
+}
+
+// issuedRowsTx reads the unrevoked credentials and hooks issuer issued to a
+// principal other than itself, or, for issuer 0, that anyone but an owner did.
+// Those of an owner issuer are none. Both the list (issuedToOthersTx) and the
+// sweep (RevokeIssued) read this, so what is listed and what is revoked cannot
+// diverge. liveAt, when set, leaves out credentials expired by then: the sweep
+// does not set it. Oldest first.
+func issuedRowsTx(ctx context.Context, tx execer, issuer int64, liveAt sql.NullInt64) ([]issuedRow, error) {
+	owners, seen := map[int64]bool{}, chainSteps{}
+	mayCount := func(id int64) (bool, error) {
+		if issuer != 0 && id != issuer {
+			return false, nil
 		}
-		out = append(out, schema.IssuedByOperatorV1{Kind: schema.IssuedKind(kind), ID: id, PrincipalID: target, IssuedBy: from,
-			IssuedAt: schema.NewTimestamp(time.UnixMilli(at))})
+		owner, known := owners[id]
+		if !known {
+			var err error
+			if owner, err = ownerMarkTx(ctx, tx, id); err != nil {
+				return false, err
+			}
+			owners[id] = owner
+		}
+		return !owner, nil
+	}
+	// A row somebody else's credential stands behind is read whoever issued
+	// it, and its chain walked below; the others are matched here.
+	const issued = `(x.made_with > 0 OR (x.issued_by <> x.principal_id AND (? = 0 OR x.issued_by = ?)))`
+	rows, err := tx.QueryContext(ctx,
+		`SELECT 'credential' AS kind, x.id AS id, x.principal_id, x.issued_by, x.made_with, x.created_at AS created_at, 0, x.label
+		   FROM credentials x JOIN principals p ON p.id = x.principal_id
+		  WHERE x.revoked_at IS NULL AND (? IS NULL OR x.expires_at IS NULL OR x.expires_at > ?)
+		    AND `+holderNotOwnerSQL+` AND `+issued+`
+		 UNION ALL
+		 SELECT 'hook', x.id, x.principal_id, x.issued_by, x.made_with, x.created_at, x.channel_id, x.label
+		   FROM hooks x JOIN principals p ON p.id = x.principal_id
+		  WHERE x.revoked_at IS NULL AND `+holderNotOwnerSQL+` AND `+issued+`
+		 ORDER BY created_at, kind, id`,
+		liveAt, liveAt, issuer, issuer, issuer, issuer)
+	if err != nil {
+		return nil, fmt.Errorf("read rows: %w", err)
+	}
+	var read []issuedRow
+	for rows.Next() {
+		var r issuedRow
+		if err := rows.Scan(&r.kind, &r.id, &r.holder, &r.issuedBy, &r.madeWith, &r.createdAt, &r.channelID, &r.label); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan: %w", err)
+		}
+		read = append(read, r)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return nil, fmt.Errorf("store: issued to others: %w", err)
+		return nil, fmt.Errorf("read rows: %w", err)
 	}
 	if err := rows.Close(); err != nil {
-		return nil, fmt.Errorf("store: issued to others: %w", err)
+		return nil, fmt.Errorf("read rows: %w", err)
+	}
+	out := read[:0]
+	for _, r := range read {
+		if r.by, err = issuerInRowTx(ctx, tx, seen, r, mayCount); err != nil {
+			return nil, err
+		}
+		if r.by != 0 {
+			out = append(out, r)
+		}
 	}
 	return out, nil
+}
+
+// issuerInRowTx returns the nearest principal behind r, other than its
+// holder, for whom counts holds, 0 for none. The chain is walked only when
+// the row's own issuer is not that one and somebody else's credential stands
+// behind it. Makers the walk found before a chain stopped adding up count:
+// they are on record, and leaving a row out for the rest would keep it live.
+func issuerInRowTx(ctx context.Context, tx execer, seen chainSteps, r issuedRow, counts func(id int64) (bool, error)) (int64, error) {
+	if r.issuedBy.Valid && r.issuedBy.Int64 != r.holder {
+		if ok, err := counts(r.issuedBy.Int64); err != nil {
+			return 0, err
+		} else if ok {
+			return r.issuedBy.Int64, nil
+		}
+	}
+	if r.madeWith.Int64 == madeWithNone {
+		return 0, nil
+	}
+	read := func() (credentialMakers, error) { return credentialMakersSeenTx(ctx, tx, seen, r.id, r.holder) }
+	if r.kind == schema.IssuedHook {
+		read = func() (credentialMakers, error) { return hookMakersTx(ctx, tx, seen, r.id) }
+	}
+	makers, err := read()
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range makers.ids {
+		if ok, err := counts(id); err != nil {
+			return 0, err
+		} else if ok {
+			return id, nil
+		}
+	}
+	return 0, nil
 }
 
 // RevokedIssued is what RevokeIssued did: the counts the wire answer
@@ -220,7 +308,8 @@ type RevokedIssued struct {
 
 // RevokeIssued revokes, in one IMMEDIATE transaction, every unrevoked
 // credential and hook that principal issuerID issued to a principal other
-// than itself (ADR-014 O13, design §12 A12): the owner's one confirmed
+// than itself, or stands behind at any number of steps (issue #3415), whoever
+// made the last one (ADR-014 O13, design §12 A12): the owner's one confirmed
 // step after a demotion, a disable or act_as_members going, revoking
 // everything those answers listed. An expired but unrevoked credential is
 // revoked too, as a sign-out everywhere does (revokePrincipalCredentialsTx).
@@ -270,37 +359,16 @@ func (s *Store) RevokeIssued(ctx context.Context, actor string, actorID, issuerI
 		now := credentialNow().Truncate(time.Millisecond)
 		const reason = "issued revoke-all"
 
-		type cred struct {
-			id, holder int64
-			label      string
-		}
-		var creds []cred
-		// The holder join and holderNotOwnerSQL are the list's: what the
-		// owner was shown is what goes, and an owner's credential never.
-		rows, err := tx.QueryContext(ctx,
-			`SELECT c.id, c.principal_id, c.label
-			   FROM credentials c JOIN principals p ON p.id = c.principal_id
-			  WHERE c.issued_by = ? AND c.principal_id <> ? AND c.revoked_at IS NULL
-			    AND `+holderNotOwnerSQL+` ORDER BY c.id`, issuerID, issuerID)
+		// Read whole before the first write: what the owner was shown, and
+		// what of it has expired since.
+		rows, err := issuedRowsTx(ctx, tx, issuerID, sql.NullInt64{})
 		if err != nil {
-			return fmt.Errorf("store: revoke issued: list credentials: %w", err)
+			return fmt.Errorf("store: revoke issued: %w", err)
 		}
-		for rows.Next() {
-			var c cred
-			if err := rows.Scan(&c.id, &c.holder, &c.label); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("store: revoke issued: scan credential: %w", err)
+		for _, c := range rows {
+			if c.kind != schema.IssuedCredential {
+				continue
 			}
-			creds = append(creds, c)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("store: revoke issued: list credentials: %w", err)
-		}
-		if err := rows.Close(); err != nil {
-			return fmt.Errorf("store: revoke issued: list credentials: %w", err)
-		}
-		for _, c := range creds {
 			// No last-owner guard: no owner's credential is selected above,
 			// so the sweep can never end the last way an owner signs in.
 			res, err := tx.ExecContext(ctx,
@@ -331,37 +399,12 @@ func (s *Store) RevokeIssued(ctx context.Context, actor string, actorID, issuerI
 			}
 			out.Credentials = append(out.Credentials, c.id)
 		}
-		out.CredentialsRevoked = len(creds)
+		out.CredentialsRevoked = len(out.Credentials)
 
-		type hook struct {
-			id, channelID, holder int64
-			label                 string
-		}
-		var hooks []hook
-		rows, err = tx.QueryContext(ctx,
-			`SELECT h.id, h.channel_id, h.principal_id, h.label
-			   FROM hooks h JOIN principals p ON p.id = h.principal_id
-			  WHERE h.issued_by = ? AND h.principal_id <> ? AND h.revoked_at IS NULL
-			    AND `+holderNotOwnerSQL+` ORDER BY h.id`, issuerID, issuerID)
-		if err != nil {
-			return fmt.Errorf("store: revoke issued: list hooks: %w", err)
-		}
-		for rows.Next() {
-			var h hook
-			if err := rows.Scan(&h.id, &h.channelID, &h.holder, &h.label); err != nil {
-				_ = rows.Close()
-				return fmt.Errorf("store: revoke issued: scan hook: %w", err)
+		for _, h := range rows {
+			if h.kind != schema.IssuedHook {
+				continue
 			}
-			hooks = append(hooks, h)
-		}
-		if err := rows.Err(); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("store: revoke issued: list hooks: %w", err)
-		}
-		if err := rows.Close(); err != nil {
-			return fmt.Errorf("store: revoke issued: list hooks: %w", err)
-		}
-		for _, h := range hooks {
 			res, err := tx.ExecContext(ctx,
 				"UPDATE hooks SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", now.UnixMilli(), h.id)
 			if err != nil {
@@ -376,8 +419,8 @@ func (s *Store) RevokeIssued(ctx context.Context, actor string, actorID, issuerI
 				hookDetail(h.id, h.channelID, h.label)+" reason="+reason, now); err != nil {
 				return err
 			}
+			out.HooksRevoked++
 		}
-		out.HooksRevoked = len(hooks)
 		return appendAuditEventTx(ctx, tx, actor, AuditIssuedRevokedAll, principalActor(issuerID),
 			fmt.Sprintf("credentials=%d hooks=%d", out.CredentialsRevoked, out.HooksRevoked), now)
 	})

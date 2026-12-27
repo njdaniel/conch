@@ -1650,6 +1650,13 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// permissions stay a valid document. What anyone holds is unchanged.
 	// The step is in temporary_rooms_default.go.
 	{name: "temporary_rooms_voice", step: pinTemporaryRoomsWithVoice},
+	// 93: made_with (issue #3415): the credential a credential, a webhook
+	// or a sign-in link was made with, and the credential an agent scope
+	// request came with, so everyone who stands behind one can be told.
+	// Nothing is backfilled: what an older row was made with was never
+	// recorded, and NULL says so. The statements are in
+	// credential_chain.go.
+	{name: "made_with", stmts: madeWithMigration},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

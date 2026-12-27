@@ -20,7 +20,7 @@
 //
 // Without Docker it fails when CI is set and is skipped otherwise.
 import type { Page } from '@playwright/test';
-import { chooseMicrophone, expect, test } from './fixtures';
+import { inVoiceList, chooseMicrophone, expect, test } from './fixtures';
 import { enter, joinVoice, leave, type Someone } from './people';
 import { burstAudioFailure, burstMeasure, median, p90, pressMeasure, type Sample } from './onset';
 import { recordHeard, startListening, syntheticMicrophone } from './synthetic-mic';
@@ -75,7 +75,7 @@ test.describe('speech kept at the edges of a transmission', () => {
       await joinVoice(bob, 'Join voice');
       // The open microphone is the default (issue #1244); the first half is of push to talk.
       for (const p of [talker, listener]) await chooseMicrophone(voiceRegion(p), 'push to talk');
-      await expect(voiceRegion(listener).getByRole('list', { name: 'In voice' })).toContainText('alice');
+      await expect(inVoiceList(listener)).toContainText('alice');
       await talker.getByRole('heading', { name: 'Conch' }).click();
       await startListening(listener);
 

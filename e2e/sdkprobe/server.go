@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -22,6 +25,9 @@ const (
 	// container e2e/voice (label conch-voice-check) or anyone else started.
 	// Its value is made up per run, so two runs cannot remove each other's.
 	labelKey = "conch-sdk-probe"
+	// relaySeed is where the relay's random numbers start. The draws are the same
+	// in every run; which packets they fall on is not, as packets come in another order.
+	relaySeed = 3400
 )
 
 func docker(ctx context.Context, args ...string) (string, error) {
@@ -37,9 +43,10 @@ type server struct {
 	label  string // labelKey=<this run>
 	id     string // container id, once docker run has printed it
 	apiURL string // http://127.0.0.1:port
-	wsURL  string // ws://127.0.0.1:port
+	wsURL  string // ws://127.0.0.1:port, or the container's address with a relay
 	key    string
 	secret string
+	relay  *relay // nil when the clients reach LiveKit directly
 	frozen bool
 	down   bool
 }
@@ -55,7 +62,19 @@ type server struct {
 // One setting is this program's own: stun_servers. Without it LiveKit hands
 // every client the addresses of public STUN servers (Google's and Twilio's),
 // and each probe would send them packets. Nothing listens on the one here.
-func (r *run) startLiveKit() (*server, error) {
+//
+// With relayed, media goes through a relay of this program's, so that it can be
+// counted and lost on the way. That needs no right on this machine and changes
+// nothing about its network: the container is on Docker's own bridge instead
+// of the host's network, with no port published, and LiveKit is told to name
+// the relay's address, on localhost, as its own. Signalling goes straight to the
+// container's address. Three settings make the relay the only way for media:
+// LiveKit has one UDP port for it and no TCP port, and is an ICE "lite" agent,
+// which answers the clients' connectivity checks and makes none (its own would
+// reach the clients directly from the bridge). These three differ from
+// production: what is measured this way says nothing about LiveKit's TCP port,
+// TURN or its range of UDP ports.
+func (r *run) startLiveKit(relayed bool) (*server, error) {
 	httpPort, err := freePort()
 	if err != nil {
 		return nil, err
@@ -66,31 +85,35 @@ func (r *run) startLiveKit() (*server, error) {
 	}
 	// 100 UDP ports for media, above the range e2e/voice draws from.
 	base := 56000 + int(randByte()%40)*100
-	run := randHex(6)
 	srv := &server{
 		r:      r,
-		name:   "conch-sdk-probe-" + run,
-		label:  labelKey + "=" + run,
+		name:   "conch-sdk-probe-" + randHex(6),
+		label:  labelKey + "=" + r.label,
 		apiURL: "http://127.0.0.1:" + httpPort,
 		wsURL:  "ws://127.0.0.1:" + httpPort,
 		key:    "sdkprobekey",
 		secret: "sdk-probe-NOT-FOR-PRODUCTION-" + randHex(24),
 	}
 	r.secret("the LiveKit API secret", srv.secret)
+	media := fmt.Sprintf("  tcp_port: %s\n  port_range_start: %d\n  port_range_end: %d\n", tcpPort, base, base+99)
+	listen, network := "bind_addresses: [\"127.0.0.1\"]\n", []string{"--network", "host"}
+	if relayed {
+		if srv.relay, err = newRelay(relaySeed); err != nil {
+			return nil, err
+		}
+		media = fmt.Sprintf("  tcp_port: 0\n  udp_port: %d\n  use_ice_lite: true\n", srv.relay.port())
+		listen, network = "", nil
+	}
 	cfg := fmt.Sprintf(`port: %s
-bind_addresses: ["127.0.0.1"]
-rtc:
-  tcp_port: %s
-  port_range_start: %d
-  port_range_end: %d
-  use_external_ip: false
+%srtc:
+%s  use_external_ip: false
   stun_servers: ["127.0.0.1:9"]
 room:
   auto_create: false
   empty_timeout: 5
   departure_timeout: 5
   enable_remote_unmute: true
-`, httpPort, tcpPort, base, base+99)
+`, httpPort, listen, media)
 	dir, err := os.MkdirTemp(r.tmp, "livekit-")
 	if err != nil {
 		return nil, err
@@ -105,9 +128,10 @@ room:
 		return nil, err
 	}
 	r.srv = srv
-	cmd := exec.CommandContext(stopCtx, "docker", "run", "-d", "--name", srv.name, "--label", srv.label, "--network", "host", // #nosec G204 -- constant command; args are this program's own
-		"-e", "LIVEKIT_KEYS", "-v", cfgPath+":/etc/livekit.yaml:ro",
-		livekitImage, "--config", "/etc/livekit.yaml", "--node-ip", "127.0.0.1")
+	args := slices.Concat([]string{"run", "-d", "--name", srv.name, "--label", srv.label}, network,
+		[]string{"-e", "LIVEKIT_KEYS", "-v", cfgPath + ":/etc/livekit.yaml:ro",
+			livekitImage, "--config", "/etc/livekit.yaml", "--node-ip", "127.0.0.1"})
+	cmd := exec.CommandContext(stopCtx, "docker", args...) // #nosec G204 -- constant command; args are this program's own
 	cmd.Env = append(os.Environ(), "LIVEKIT_KEYS="+srv.key+": "+srv.secret)
 	raw, err := cmd.CombinedOutput()
 	out := strings.TrimSpace(string(raw))
@@ -123,6 +147,15 @@ room:
 	if err != nil {
 		return nil, fmt.Errorf("docker run: %s", r.redact(out))
 	}
+	if relayed {
+		at, err := srv.address()
+		if err != nil {
+			return nil, err
+		}
+		host := net.JoinHostPort(at.String(), httpPort)
+		srv.apiURL, srv.wsURL = "http://"+host, "ws://"+host
+		srv.relay.start(netip.AddrPortFrom(at, uint16(srv.relay.port()))) // #nosec G115 -- a port
+	}
 	if err := srv.waitUp(60 * time.Second); err != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -130,6 +163,21 @@ room:
 		return nil, fmt.Errorf("%w\ncontainer log:\n%s", err, r.redact(logs))
 	}
 	return srv, nil
+}
+
+// address is where the container is on Docker's bridge.
+func (s *server) address() (netip.Addr, error) {
+	ctx, cancel := context.WithTimeout(stopCtx, 30*time.Second)
+	defer cancel()
+	out, err := docker(ctx, "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", s.name)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("docker inspect: %s", s.r.redact(out))
+	}
+	at, err := netip.ParseAddr(out)
+	if err != nil {
+		return netip.Addr{}, errors.New("docker did not say what address the container has")
+	}
+	return at, nil
 }
 
 func freePort() (string, error) {
@@ -281,6 +329,9 @@ func (s *server) heal() error {
 // up by the name and label this run gave it. Docker needs minutes for this when
 // the disk is busy, and goes on with it even if nobody waits: so this waits.
 func (s *server) remove() {
+	if s.relay != nil {
+		s.relay.close()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	id := s.id

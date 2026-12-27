@@ -5,7 +5,7 @@ import type { ErrorV0 } from '../src/schema/error';
 import { listChannelBansResponseV1 } from '../src/schema/generated';
 import { postMessageResponseV2, type PostMessageRequestV2 } from '../src/schema/message';
 import { post } from './api';
-import { closeAll, expect, openChannel, phones, rememberPushToTalk, signIn, test } from './fixtures';
+import { closeAll, expect, occupantRow, openChannel, phones, rememberPushToTalk, signIn, test } from './fixtures';
 import { call, ok, type World } from './world';
 import { dockerAvailable, startVoiceWorld } from './voice-world';
 
@@ -184,22 +184,32 @@ test('LiveKit: a manager confirms a voice-only removal with retry, a member cann
       await voice(page).getByRole('button', { name: 'Join voice' }).click();
       await expect(voice(page)).toContainText(`Connected · #${vw.channel}`, { timeout: 30_000 });
     }
+    // Beside the channel list, Remove from voice is in a person's occupant
+    // row's menu (#3365), with the roster's confirmation and call.
+    const rows = (page: Page) => page.getByRole('navigation', { name: 'Channels' }).getByRole('list', { name: `In voice in #${vw.channel}`, exact: true });
+    const menuOf = (page: Page) => page.getByRole('group', { name: `${target.name} in voice`, exact: true });
     await expect(voice(plain).getByRole('button', { name: /Remove .* from voice/ })).toHaveCount(0);
+    await occupantRow(rows(plain), target.name).click();
+    await expect(menuOf(plain).getByRole('slider', { name: `Volume of ${target.name}` })).toBeVisible();
+    await expect(menuOf(plain).getByRole('button', { name: 'Remove from voice' })).toHaveCount(0);
+    await plain.keyboard.press('Escape');
     expect((await vw.api(member.token, 'DELETE', `/v1/channels/${vw.channel}/voice/participants/${String(target.id)}`)).status).toBe(403);
-    const kick = voice(mgr).getByRole('button', { name: `Remove ${target.name} from voice`, exact: true });
+    await occupantRow(rows(mgr), target.name).click();
+    const kick = menuOf(mgr).getByRole('button', { name: 'Remove from voice', exact: true });
     const failure: ErrorV0 = { code: 'voice_unavailable', message: 'voice is temporarily unavailable; retry' };
     await mgr.route(`**/v1/channels/${vw.channel}/voice/participants/${String(target.id)}`, async (route) => {
       expect(route.request().method()).toBe('DELETE');
       await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify(failure) });
     }, { times: 1 });
     await kick.click();
-    await expect(voice(mgr).getByRole('button', { name: 'Cancel' })).toBeFocused();
-    await expect(voice(mgr)).toContainText('They can rejoin; chat access is unchanged.');
-    await voice(mgr).getByRole('button', { name: 'Remove from voice', exact: true }).click();
-    await expect(voice(mgr)).toContainText('Voice removal was incomplete.');
+    const confirm = rows(mgr).getByRole('group', { name: 'Confirm moderation' });
+    await expect(confirm.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await expect(confirm).toContainText('They can rejoin; chat access is unchanged.');
+    await confirm.getByRole('button', { name: 'Remove from voice', exact: true }).click();
+    await expect(confirm).toContainText('Voice removal was incomplete.');
     await expect(voice(targetPage)).toContainText(`Connected · #${vw.channel}`);
-    await voice(mgr).getByRole('button', { name: 'Retry' }).click();
-    await expect(voice(mgr)).toContainText('Removed or already absent/removed.');
+    await confirm.getByRole('button', { name: 'Retry' }).click();
+    await expect(confirm).toContainText('Removed or already absent/removed.');
     // The target is out of voice and told so (the presence socket closed 1008 `voice_removed`,
     // issue #1409): no rejoin by itself, never "channel gone", and Join voice is theirs to press.
     await expect(voice(targetPage)).toContainText('You were removed from voice', { timeout: 30_000 });
