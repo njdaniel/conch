@@ -374,6 +374,19 @@ describe('DM credential capability', () => {
     return Promise.resolve();
   });
 
+  // The page writes the first channel into the address once the channels load,
+  // and the initial channel hashchange closes any open DM, taking its controls
+  // off the page. A test lets it finish before selecting Grace (issue #2450).
+  // Call this before signing in, and await it before the click.
+  const initialChannelShown = () => new Promise<void>((resolve) => {
+    function onHash(event: HashChangeEvent) {
+      if (new URL(event.newURL).hash !== '#/c/general') return;
+      window.removeEventListener('hashchange', onHash);
+      resolve();
+    }
+    window.addEventListener('hashchange', onHash);
+  });
+
   it.each([{}, { capabilities: { dm: false } }])('explains why it skips DM routes with whoami options %j', async (options) => {
     const sockets = socketsOf();
     const requests = serve({ ...asMember, '/v1/whoami': () => json({ ...member, ...options }), '/v1/ws-tickets': socketTicket });
@@ -424,16 +437,7 @@ describe('DM credential capability', () => {
       [`/v1/calls/${ring.call.id}/hangup`]: hangupRequest,
     });
     render(<App origin={origin} />);
-    // The initial channel hashchange closes any open DM. Let it finish
-    // before selecting Grace so it cannot detach the Call button mid-test.
-    const channelReady = new Promise<void>((resolve) => {
-      function onHash(event: HashChangeEvent) {
-        if (new URL(event.newURL).hash !== '#/c/general') return;
-        window.removeEventListener('hashchange', onHash);
-        resolve();
-      }
-      window.addEventListener('hashchange', onHash);
-    });
+    const channelReady = initialChannelShown();
     signIn();
     await channelReady;
     const row = await screen.findByRole('button', { name: /^Grace/ });
@@ -508,7 +512,9 @@ describe('DM credential capability', () => {
       [`/v1/calls/${call.id}/cancel`]: cancel,
     });
     render(<App origin={origin} />);
+    const channelReady = initialChannelShown();
     signIn();
+    await channelReady;
     const row = await screen.findByRole('button', { name: /^Grace/ });
     const person = await waitFor(() => {
       const socket = sockets.find((candidate) => candidate.url.includes('/v1/events/person/ws'));
@@ -550,11 +556,13 @@ describe('DM credential capability', () => {
       '/v1/dms/12/calls': (_auth, init) => init?.method === 'POST' ? invite() : json({ calls: [] }),
     });
     render(<App origin={origin} />);
+    const channelReady = initialChannelShown();
     // Flush the mocked sign-in and person-stream setup before opening the DM.
     await act(() => {
       signIn();
       return Promise.resolve();
     });
+    await channelReady;
     const person = sockets.find((candidate) => candidate.url.includes('/v1/events/person/ws'));
     const { onopen, onmessage } = person ?? {};
     if (!onopen || !onmessage) throw new Error('Person socket is not ready');
