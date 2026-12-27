@@ -66,7 +66,7 @@ if (!have) {
 
 // The image e2e/internal/lkit pins, by digest; the dev server's key pair is
 // made up for this test and guards nothing.
-const IMAGE = 'livekit/livekit-server:v1.13.7@sha256:6fd3b7088874c4d119160dd688798dfec852bc014786d392caad15f6f63912a3';
+const IMAGE = 'livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c';
 const CONTAINER = 'conch-desktop-share-audio-it';
 const KEY = 'devkey';
 const SECRET = 'conch-desktop-share-audio-it-secret-0001';

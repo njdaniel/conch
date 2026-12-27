@@ -16,9 +16,10 @@ import (
 // container, and is the only way between them (server.go says how). It can
 // lose and delay what goes to the clients, and it writes down every RTP packet
 // that LiveKit sends to them, whether or not the client is still there to read
-// it. How many packets went to which connection does not depend on what a
-// client says. What a packet is does: the relay sees the number of its stream
-// (SSRC), and only the client says which track that is. The audio is encrypted.
+// it, and when each client sent one itself. How many packets went to which
+// connection does not depend on what a client says. What a packet is does: the
+// relay sees the number of its stream (SSRC), and only the client says which
+// track that is. The audio is encrypted.
 type relay struct {
 	conn *net.UDPConn // where the clients send to
 	seed uint64
@@ -47,13 +48,15 @@ type flow struct {
 type account struct {
 	name    string // the client's ICE user name on this connection, "" until it said it
 	packets []packet
-	dropped int // RTP packets that the relay lost on purpose
+	dropped int         // RTP packets that the relay lost on purpose
+	own     []time.Time // when the client sent an RTP packet
 }
 
 // packet is one RTP packet that went to a client.
 type packet struct {
 	at   time.Time
 	ssrc uint32
+	size int // of the datagram, in bytes: the sound is encrypted, its length is not hidden
 }
 
 // line decides what becomes of each datagram on its way. The same seed gives
@@ -150,6 +153,21 @@ func (r *relay) sent(names []string) (packets []packet, dropped int, seen bool) 
 	return packets, dropped, seen
 }
 
+// spoke is when the connection with one of these ICE names sent an RTP packet
+// to LiveKit, in order.
+func (r *relay) spoke(names []string) []time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var own []time.Time
+	for _, a := range r.accounts {
+		if a.name != "" && slices.Contains(names, a.name) {
+			own = append(own, a.own...)
+		}
+	}
+	slices.SortFunc(own, time.Time.Compare)
+	return own
+}
+
 // unnamed is how many RTP packets went to an address that never said a name:
 // they are on no connection's account.
 func (r *relay) unnamed() int {
@@ -173,6 +191,20 @@ func (r *relay) total() int {
 	n := 0
 	for _, a := range r.accounts {
 		n += len(a.packets) + a.dropped
+	}
+	return n
+}
+
+// unclaimed is how many RTP packets, with those that the relay lost, went to
+// connections that have none of these ICE names.
+func (r *relay) unclaimed(names map[string]bool) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, a := range r.accounts {
+		if a.name == "" || !names[a.name] {
+			n += len(a.packets) + a.dropped
+		}
 	}
 	return n
 }
@@ -210,6 +242,10 @@ func (r *relay) fromClients() {
 		if name := iceName(buf[:n]); name != "" {
 			r.mu.Lock()
 			r.named(f, name)
+			r.mu.Unlock()
+		} else if _, isRTP := rtpStream(buf[:n]); isRTP {
+			r.mu.Lock()
+			f.own = append(f.own, time.Now())
 			r.mu.Unlock()
 		}
 		// LiveKit may be going away: what does not reach it is its loss.
@@ -295,7 +331,7 @@ func (r *relay) toClient(f *flow, client netip.AddrPort) {
 func (r *relay) deliver(f *flow, client netip.AddrPort, data []byte) {
 	if ssrc, ok := rtpStream(data); ok {
 		r.mu.Lock()
-		f.packets = append(f.packets, packet{at: time.Now(), ssrc: ssrc})
+		f.packets = append(f.packets, packet{at: time.Now(), ssrc: ssrc, size: len(data)})
 		r.mu.Unlock()
 	}
 	// A client that has closed its socket is no error: that it is still sent to

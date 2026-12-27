@@ -4,7 +4,7 @@ import type { GeometricSampler, MainLog } from '../diagnostics.ts';
 import type { VoiceDiagnostic } from '../../../web/src/platform/desktop/bridge.ts';
 
 const lines = {
-  'capture-stalled': 'warning: Screen capture stopped delivering frames (muted for 3 seconds).',
+  'capture-stalled': 'warning: Screen capture is not delivering frames.',
   'encoder-cpu': 'warning: Screen share encoder is CPU-limited.',
   'sdp-retry': 'warning: LiveKit retried negotiation with unmodified SDP.',
   'sdp-rejected': 'error: LiveKit could not apply an SDP description.',

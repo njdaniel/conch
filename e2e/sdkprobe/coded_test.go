@@ -34,7 +34,7 @@ func TestCodedEvents(t *testing.T) {
 		`{"ev":"track_over","t_ms":51,"room":0,"speaker":"b","packets":{"ssrc":null,"packets":0,"first_packet_unix_us":null,"last_packet_unix_us":null}}`,
 	)
 	s := &stage{people: []person{{who: "a", in: []int{0}}}, probes: []*probe{p}}
-	packets := []packet{{sec(0.999), 4294967295}, {sec(1), 77}, {sec(1.5), 4294967295}}
+	packets := []packet{{at: sec(0.999), ssrc: 4294967295}, {at: sec(1), ssrc: 77}, {at: sec(1.5), ssrc: 4294967295}}
 	var asked []string
 	ev := s.evidence(func(names []string) ([]packet, int, bool) {
 		asked = names
@@ -61,7 +61,7 @@ func TestCodedEvents(t *testing.T) {
 	if !math.IsNaN(ev.caught[1].copyMS) || !ev.caught[1].from.IsZero() || first.slots() != 8 {
 		t.Errorf("caught %+v", ev.caught)
 	}
-	if want := (caught{place: at, who: "b", code: 4, number: 9, first: 2, last: 11, missing: 2, twice: 1, copyMS: 49.9, from: sec(3)}); first != want {
+	if want := (caught{place: at, who: "b", code: 4, number: 9, first: 2, last: 11, missing: 2, twice: 1, copyMS: 49.9, from: sec(3), lastAt: sec(4)}); first != want {
 		t.Errorf("caught %+v, want %+v", first, want)
 	}
 	ev.caught = nil
@@ -151,7 +151,7 @@ func TestQuantiles(t *testing.T) {
 		{upTo(200), "p50 100, p95 190, p99 198, worst 200 ms (n=200)"},
 	} {
 		before := slices.Clone(tc.values)
-		if got := quantiles(tc.values, "ms"); got != tc.want {
+		if got := quantiles(tc.values); got != tc.want {
 			t.Errorf("%q, want %q", got, tc.want)
 		}
 		if fmt.Sprint(before) != fmt.Sprint(tc.values) {

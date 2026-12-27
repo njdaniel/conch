@@ -36,6 +36,31 @@ The rows are the "agent marks (KA1–KA4)" step of `go run ./e2e/voice` (`e2e/vo
 - What LiveKit does with `canUpdateOwnMetadata` left out of the grant. conchd always writes it as `false` when it sets marks or metadata, so B4 doesn't depend on that default.
 - Behaviour across machines, through NAT, or with media flowing. These rows use signalling only, on loopback.
 
+## On 1.14.1 (2026-12-26, issue #3412)
+
+The results above are the ones for 1.13.7. This note is what the same checks gave when the pinned image moved to `livekit/livekit-server` 1.14.1, on the same kind of setup (one Linux machine, loopback).
+
+**What changed in LiveKit.** Since 1.14.0 LiveKit adds an attribute of its own, `lk.rtc.joinRequestTime`, to every participant: the time it received the join request, in milliseconds. It is in `ListParticipants` and in the tokens LiveKit sends a connection. It is not in what clients are told, about themselves or about others.
+
+| | Comparing the attributes exactly | Ignoring the one key `lk.rtc.joinRequestTime` |
+| --- | --- | --- |
+| **KA1** | **Fail**: `ListParticipants` has the extra attribute | **Pass** |
+| **KA2** | **Fail**: `ListParticipants` has the extra attribute after the refused changes | **Pass**: all 10 own changes refused with `NOT_ALLOWED`; the control's change was applied |
+| **KA3** | **Pass** | **Pass**: the first connection closed after 102 to 103 ms |
+| **KA4** | **Fail**: LiveKit's own token has the extra attribute | **Pass**: tokens live 10 minutes; all 6 were admitted before the rotation and refused after it with 404 |
+
+Runs, all on 2026-12-26:
+
+- on 1.14.1 with the exact comparison: once inside the whole program and once these rows alone;
+- on 1.13.7 with the same exact comparison, as a control: once these rows alone, all four passing;
+- on 1.14.1 ignoring the key: once inside the whole program, which passed (5 min 42 s), and once these rows alone.
+
+"These rows alone" is a throwaway copy of the program with the other scenarios taken out and these four rows untouched.
+
+In every run the name and both `conch.*` attributes were as conchd had set them. `e2e/voice` now ignores exactly that key. Any other attribute that isn't ours, another `lk.rtc.` one included, still fails the checks (`TestSameAttrs`).
+
+**Decision (Nick, 2026-12-26).** §5.2 of [03-design.md](03-design.md) sends a failed check back to Nick. He decided that KA1, KA2 and KA4 may ignore LiveKit's own attribute `lk.rtc.joinRequestTime`, and only that one.
+
 ## Reproducing
 
 ```
