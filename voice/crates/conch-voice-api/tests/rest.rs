@@ -930,12 +930,7 @@ async fn a_client_is_only_built_for_an_address_and_token_it_can_use() {
         );
     }
     // Addresses Go would also fail on, only later: at the first request.
-    for raw in [
-        "http://host:80:80",
-        "http://::1",
-        "http://host/a/../b",
-        "http://[fe80::1%25en0]",
-    ] {
+    for raw in ["http://host/a/../b", "http://[fe80::1%25en0]"] {
         let server = ServerAddress::parse(raw).unwrap();
         let result = Client::new(&server, &token, timeout);
         assert!(
@@ -1149,12 +1144,13 @@ async fn an_address_that_would_reach_another_host_than_its_key_names_gets_no_cli
     }
 }
 
-#[tokio::test]
-async fn a_bracketed_host_that_is_not_an_ipv6_address_gets_no_client() {
-    // Go 1.25.0 gives these a key (the shared vectors pin that); later Go refuses them
-    // outright. Whatever the key, no request is ever made to one.
-    let token = Secret::new(FAKE_TOKEN);
+#[test]
+fn a_host_with_brackets_or_colons_out_of_place_gets_no_client() {
+    // conch refuses these since it is built with Go 1.26.12, and so does this program (the
+    // shared vectors pin that): there is no address to make a client with.
     for raw in [
+        "http://host:80:80",
+        "http://::1",
         "http://[evil.com]",
         "http://[evil.com]:8080/",
         "http://a.b[",
@@ -1164,13 +1160,11 @@ async fn a_bracketed_host_that_is_not_an_ipv6_address_gets_no_client() {
         "http://[1.2.3.4]",
         "http://127.0.0.1[evil.com]",
     ] {
-        if let Ok(server) = ServerAddress::parse(raw) {
-            let result = Client::new(&server, &token, Duration::from_secs(1));
-            assert!(
-                matches!(result, Err(Error::InvalidServer { .. })),
-                "{raw}: {result:?}"
-            );
-        }
+        let result = ServerAddress::parse(raw);
+        assert!(
+            matches!(result, Err(Error::InvalidServer { .. })),
+            "{raw}: {result:?}"
+        );
     }
 }
 

@@ -41,7 +41,7 @@ func runCmd(name string, args ...string) (string, error) {
 
 // goVCSRoot returns the directory go build runs its VCS commands in for a
 // package in dir: the nearest ancestor holding a ".git" DIRECTORY. cmd/go
-// (1.25) ignores a ".git" file, which is what a linked worktree has, so in a
+// (1.26) ignores a ".git" file, which is what a linked worktree has, so in a
 // worktree nested inside another checkout (".claude/worktrees/<name>") it
 // stamps from, and runs git in, the enclosing checkout, not the worktree; in
 // a worktree outside any checkout it finds nothing and does not stamp. The

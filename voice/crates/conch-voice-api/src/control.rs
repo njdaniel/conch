@@ -53,6 +53,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::control_v2::VOICE_CONTROL_SCHEMA_V2;
 use crate::control_v3::VOICE_CONTROL_SCHEMA_V3;
 use crate::error::Error;
+use crate::server::is_ipv6;
 use crate::types::wire_object;
 
 /// The name every v1 message carries in its `schema` field. A hello is always written in
@@ -1870,25 +1871,34 @@ fn scheme_of(raw: &str) -> Option<(&str, &str)> {
     Some(("", raw))
 }
 
-/// `parseHost`: the host and port, unescaped, or `None` where Go returns an error.
+/// `parseHost`: the host and port, unescaped, or `None` where Go returns an error. Go lets
+/// a scheme other than http and https have more than one colon in a host; `check_server`
+/// refuses every other scheme anyway.
 fn parse_host(host: &str) -> Option<Vec<u8>> {
-    if host.starts_with('[') {
-        let close = host.rfind(']')?;
-        if !valid_optional_port(&host[close + 1..]) {
-            return None;
+    match host.rfind('[') {
+        Some(0) => {
+            let close = host.rfind(']')?;
+            let port = &host[close + 1..];
+            if !valid_optional_port(port) {
+                return None;
+            }
+            let literal = &host[1..close];
+            let (address, zone) = literal.split_at(literal.find("%25").unwrap_or(literal.len()));
+            let mut inside = unescape(address, Part::Host)?;
+            inside.extend(unescape(zone, Part::Zone)?);
+            is_ipv6(&inside).then(|| [b"[", inside.as_slice(), b"]", port.as_bytes()].concat())
         }
-        if let Some(zone) = host[..close].find("%25") {
-            let mut whole = unescape(&host[..zone], Part::Host)?;
-            whole.extend(unescape(&host[zone..close], Part::Zone)?);
-            whole.extend(unescape(&host[close..], Part::Host)?);
-            return Some(whole);
+        Some(_) => None,
+        None => {
+            if host
+                .find(':')
+                .is_some_and(|colon| !valid_optional_port(&host[colon..]))
+            {
+                return None;
+            }
+            unescape(host, Part::Host)
         }
-    } else if let Some(colon) = host.rfind(':')
-        && !valid_optional_port(&host[colon..])
-    {
-        return None;
     }
-    unescape(host, Part::Host)
 }
 
 /// `validOptionalPort`: empty, or a colon and digits.
@@ -2778,6 +2788,14 @@ mod tests {
             ("https://conch.example.org/%zz", false),
             ("https://%41.example.org", false),
             ("https://[::1", false),
+            // Only an IPv6 address may stand in brackets, and only a port after a colon.
+            ("https://[fe80::1%25en0]:8443", true),
+            ("https://[conch.example.org]", false),
+            ("https://[127.0.0.1]:8443", false),
+            ("https://[::1%25]", false),
+            ("https://conch.example.org[", false),
+            ("https://::1", false),
+            ("https://conch.example.org:80:80", false),
             ("://conch.example.org", false),
             ("https://conch.example.org\u{7f}", false),
             ("", false),
