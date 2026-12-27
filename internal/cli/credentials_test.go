@@ -81,11 +81,11 @@ func TestNormalizeServer(t *testing.T) {
 // stored under the old key are no longer found, and the Rust side has to
 // change in the same pull request.
 //
-// Two changes underneath are expected, and the file is built to notice both.
-// The vectors cannot hold every letter, so the Unicode version is asserted
-// outright. And Go releases after 1.25.0 refuse a bracketed host that is not
-// an IPv6 address (http://[evil.com]); ten vectors have such a host, so this
-// test fails when go.mod moves to one of those releases.
+// The vectors cannot hold every letter, so the Unicode version, which a later
+// Go changes, is asserted outright. What net/url takes as a host has changed
+// once: Go 1.26.12 refuses brackets around anything but an IPv6 address
+// (http://[evil.com]) and a second colon outside them (http://::1), which Go
+// 1.25.0 gave a key (#3464). Those vectors are errors now, on both sides.
 func TestNormalizeServerSharedVectors(t *testing.T) {
 	// The Unicode version the Go and Rust lower-casing were compared under.
 	const comparedUnderUnicode = "15.0.0"

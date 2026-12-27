@@ -14,12 +14,12 @@
 //! changes all four. A key made with `reqwest::Url` would therefore differ from Go's for
 //! addresses people do type (`http://host:80`). So the parts of `net/url` that
 //! `NormalizeServer` depends on are written out here by hand, function for function, from
-//! Go 1.25's `net/url/url.go`. A change to Go's parser that moves a key shows up as the
+//! Go 1.26.12's `net/url/url.go`. A change to Go's parser that moves a key shows up as the
 //! Go half of the vectors failing.
 //!
 //! One thing cannot be copied from a file: lower-casing a host that has non-ASCII letters
 //! uses the Unicode tables of whichever compiler built the program, Go's on one side and
-//! Rust's on the other. Go 1.25 has Unicode 15.0 and Rust 1.96 a later version, which knows
+//! Rust's on the other. Go 1.26 has Unicode 15.0 and Rust 1.96 a later version, which knows
 //! 55 capital letters that 15.0 does not. Every code point was run through both; those 55
 //! are the whole difference, and [`lower`] leaves them alone as Go does. The vectors hold
 //! one from each block, so that a Go whose tables have caught up fails its half of the
@@ -28,15 +28,15 @@
 //! tables on either side fails at once and says to run the comparison again; until it is
 //! run, a letter that only the new tables know is not covered.
 //!
-//! One more difference is known and deliberately left in the key: Go 1.25.0 gives a key to
-//! a bracketed host that is not an IPv6 address (`http://[evil.com]`, `http://a.b[`), and
-//! later Go refuses such an address. This module does what Go 1.25.0 does, because that is
-//! the Go that `go.mod` names and the key is its contract; the vectors hold ten such
-//! addresses, so the Go half fails when `go.mod` moves. No request can go to one in the
-//! meantime: `Client::new` refuses every address whose host reqwest cannot parse, and it
-//! cannot parse these.
+//! Two kinds of host had a key while Conch was built with Go 1.25.0 and are refused since it
+//! is built with Go 1.26.12 (#3464), here as there: brackets around anything but an IPv6
+//! address (`http://[evil.com]`, `http://[1.2.3.4]`, `http://a.b[`), and more than one colon
+//! outside brackets (`http://::1`, `http://host:80:80`). A login `conch` stored under such a
+//! key is not read any more; no valid address is among them. This program never made a
+//! request to one: reqwest cannot parse them.
 
 use std::fmt;
+use std::net::Ipv6Addr;
 
 use crate::error::Error;
 
@@ -414,27 +414,52 @@ fn parse_authority(authority: &str) -> Result<Vec<u8>, Error> {
     Ok(host)
 }
 
-/// `parseHost`: a host with an optional port, as Go's `URL.Host` holds it.
+/// `parseHost`: a host with an optional port, as Go's `URL.Host` holds it. For `http` and
+/// `https` alone: Go lets other schemes have more than one colon in a host.
 fn parse_host(host: &str) -> Result<Vec<u8>, Error> {
-    if host.starts_with('[') {
-        // An IP literal: "[fe80::1]", "[fe80::1%25en0]", "[fe80::1]:80".
-        let close = host.rfind(']').ok_or(MALFORMED)?;
-        if !valid_optional_port(&host[close + 1..]) {
-            return Err(MALFORMED);
+    match host.rfind('[') {
+        Some(0) => {
+            // An IP literal: "[fe80::1]", "[fe80::1%25en0]", "[fe80::1]:80".
+            let close = host.rfind(']').ok_or(MALFORMED)?;
+            let port = &host[close + 1..];
+            if !valid_optional_port(port) {
+                return Err(MALFORMED);
+            }
+            // "%25" starts a zone, which may escape more than the rest of a host may.
+            let literal = &host[1..close];
+            let (address, zone) = literal.split_at(literal.find("%25").unwrap_or(literal.len()));
+            let mut inside = unescape(address, Mode::Host)?;
+            inside.extend(unescape(zone, Mode::Zone)?);
+            if !is_ipv6(&inside) {
+                return Err(MALFORMED);
+            }
+            Ok([b"[", inside.as_slice(), b"]", port.as_bytes()].concat())
         }
-        // "%25" starts a zone, which may escape more than the rest of a host may.
-        if let Some(zone) = host[..close].find("%25") {
-            let mut out = unescape(&host[..zone], Mode::Host)?;
-            out.extend(unescape(&host[zone..close], Mode::Zone)?);
-            out.extend(unescape(&host[close..], Mode::Host)?);
-            return Ok(out);
+        Some(_) => Err(MALFORMED),
+        None => {
+            // From the first colon, not the last: a host outside brackets holds none.
+            if host
+                .find(':')
+                .is_some_and(|colon| !valid_optional_port(&host[colon..]))
+            {
+                return Err(MALFORMED);
+            }
+            unescape(host, Mode::Host)
         }
-    } else if let Some(colon) = host.rfind(':')
-        && !valid_optional_port(&host[colon..])
-    {
-        return Err(MALFORMED);
     }
-    unescape(host, Mode::Host)
+}
+
+/// Whether what stands between a host's brackets, unescaped, is an IPv6 address with an
+/// optional zone: what `parseHost` takes from `netip.ParseAddr`. Bytes, because a zone need
+/// not be UTF-8.
+pub(crate) fn is_ipv6(literal: &[u8]) -> bool {
+    let address = match literal.iter().position(|&b| b == b'%') {
+        // An empty zone is refused.
+        Some(percent) if percent + 1 == literal.len() => return false,
+        Some(percent) => &literal[..percent],
+        None => literal,
+    };
+    std::str::from_utf8(address).is_ok_and(|text| text.parse::<Ipv6Addr>().is_ok())
 }
 
 /// `strings.ToLower` on bytes that may not be UTF-8: each character is replaced by its
@@ -470,7 +495,7 @@ fn lower(c: char) -> char {
 }
 
 /// The capital letters whose lower-case form Unicode added after version 15.0, which is
-/// what Go 1.25's `unicode` package holds: Go leaves them as they are. Found by running
+/// what Go 1.26's `unicode` package holds: Go leaves them as they are. Found by running
 /// every code point through `NormalizeServer` and through this module.
 fn newer_than_gos_tables(c: char) -> bool {
     matches!(
@@ -727,7 +752,7 @@ mod tests {
         assert_eq!(go_to_lower(b"HOST"), "host");
         assert_eq!(go_to_lower("B\u{dc}CHER".as_bytes()), "b\u{fc}cher");
         assert_eq!(go_to_lower("\u{130}".as_bytes()), "i");
-        // Letters Go 1.25's tables do not know stay as they are; their neighbours do not.
+        // Letters Go 1.26's tables do not know stay as they are; their neighbours do not.
         assert_eq!(
             go_to_lower("\u{1c89}\u{a7cb}\u{10d50}\u{16ea0}".as_bytes()),
             "\u{1c89}\u{a7cb}\u{10d50}\u{16ea0}"
