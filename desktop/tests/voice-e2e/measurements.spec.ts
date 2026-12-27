@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { maxReturnedToneFraction, microphoneHz, patternHz, returnedToneFraction, toneAmplitudes } from './echo.ts';
+import { applicationHz, maxReturnedToneFraction, microphoneHz, otherApplicationHz, patternHz, returnedToneFraction, toneAmplitudes } from './echo.ts';
 import { analysePress, maxPressTakes, maxSampleGapMs, pressBudgetMs, pressProblem, pressVerdict, takeMeasuredPress, type PressResult, type ToneSample } from './listener.ts';
 import { screenProgress, type ScreenSample } from './watcher.ts';
 
@@ -56,6 +56,36 @@ test('playback calibration detects a full leak of a weak returned tone', () => {
   expect(returnedToneFraction({ speakers, share: fullLeak })).toBeGreaterThan(maxReturnedToneFraction);
   expect(returnedToneFraction({ speakers, share: toneAmplitudes(mix(0.10, 0, 1.5)) }))
     .toBeLessThan(maxReturnedToneFraction);
+});
+
+// The speakers of #3442: both applications at full level throughout, and one
+// 256-frame quantum lost in the middle of the window.
+function applications(sample: (i: number) => { readonly at: number; readonly on: boolean }): Float32Array {
+  return Float32Array.from({ length: 16_384 }, (_, i) => {
+    const { at, on } = sample(i);
+    const t = 2 * Math.PI * at / 48_000;
+    return on ? 0.244 * Math.sin(applicationHz * t) + 0.244 * Math.sin(otherApplicationHz * t) : 0;
+  });
+}
+
+test('a dropped quantum does not read as a silent application, and silence still does', () => {
+  const steady = toneAmplitudes(applications((i) => ({ at: i, on: true })));
+  expect(steady.levels.application).toBeCloseTo(0.244, 2);
+  expect(steady.levels.otherApplication).toBeCloseTo(0.244, 2);
+  expect(steady.levels.mic, 'a tone that is not playing').toBeLessThan(0.001);
+
+  const slipped = toneAmplitudes(applications((i) => ({ at: i < 8_192 ? i : i + 256, on: true })));
+  expect(slipped.otherApplication, 'one projection over the window cancels, as in the failed runs').toBeLessThan(0.02);
+  expect(slipped.levels.application).toBeGreaterThan(0.15);
+  expect(slipped.levels.otherApplication).toBeGreaterThan(0.15);
+
+  const silent = toneAmplitudes(applications((i) => ({ at: i, on: false })));
+  expect(silent.levels.otherApplication).toBe(0);
+  // A real dropout reads no louder than one projection already makes it.
+  for (const from of [2_048, 4_096, 8_192, 12_288]) {
+    const dropout = toneAmplitudes(applications((i) => ({ at: i, on: i < from })));
+    expect(Math.abs(dropout.levels.otherApplication - dropout.otherApplication)).toBeLessThan(0.01);
+  }
 });
 
 // Push-to-talk timing (#2638): the samples around one press, every 10 ms.

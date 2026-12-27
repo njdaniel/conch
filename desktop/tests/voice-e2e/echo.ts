@@ -25,6 +25,13 @@ interface Tones {
   readonly otherApplication: number;
 }
 
+// One window measured two ways. The tones themselves are one projection over the
+// whole window: the strictest reading of a tone that must be absent. `levels`
+// asks how loud a tone that must be present was (toneLevels).
+export interface ToneReading extends Tones {
+  readonly levels: Tones;
+}
+
 // The watcher's counters for one inbound audio stream, for the failure
 // artifact only (#2752): flat packetsReceived across a silent window means
 // nothing arrived (the sharer's helper or LiveKit); rising packets with
@@ -38,8 +45,8 @@ interface InboundAudio {
 }
 
 interface ToneWindow {
-  readonly speakers: Tones;
-  readonly share: Tones;
+  readonly speakers: ToneReading;
+  readonly share: ToneReading;
   // When the window was read, in ms of the watcher's performance clock, and
   // the watcher's inbound audio as last sampled at or before then (inboundAt,
   // same clock): the share's sound and the sharer's microphone. Sampled apart
@@ -52,7 +59,11 @@ interface ToneWindow {
 // Project the decoded audio on sine and cosine at each known frequency.
 // A Hann window suppresses energy from the much louder 997 Hz tone at 440 Hz
 // and separates the two application tones from the returned call tone.
-export function toneAmplitudes(pcm: Float32Array): Tones {
+export function toneAmplitudes(pcm: Float32Array): ToneReading {
+  return { ...projectTones(pcm), levels: toneLevels(pcm) };
+}
+
+function projectTones(pcm: Float32Array): Tones {
   const amplitude = (hz: number) => {
     let sin = 0;
     let cos = 0;
@@ -74,6 +85,32 @@ export function toneAmplitudes(pcm: Float32Array): Tones {
     otherApplication: amplitude(otherApplicationHz),
   };
 }
+
+// How loud each tone was, for checks that it was there. One projection over the
+// whole window also asks that the tone keeps its phase for all of it: when a
+// busy runner drops one 256-frame quantum near the middle, the halves of a
+// 660 Hz tone cancel, and a tone at full level throughout read 0.013 instead of
+// 0.24 (#3442). So project blocks of 85 ms and average their sizes, weighted as
+// the whole window is. Silence counts as before: a tone missing for half of the
+// window reads half, one missing throughout reads zero.
+const levelBlock = 4_096;
+export function toneLevels(pcm: Float32Array): Tones {
+  const sum = { mic: 0, pattern: 0, application: 0, otherApplication: 0 };
+  let total = 0;
+  for (let start = 0; start + levelBlock <= pcm.length; start += levelBlock / 2) {
+    const weight = 0.5 - 0.5 * Math.cos(2 * Math.PI * (start + levelBlock / 2) / pcm.length);
+    const block = projectTones(pcm.subarray(start, start + levelBlock));
+    sum.mic += weight * block.mic;
+    sum.pattern += weight * block.pattern;
+    sum.application += weight * block.application;
+    sum.otherApplication += weight * block.otherApplication;
+    total += weight;
+  }
+  if (total === 0) return sum;
+  return { mic: sum.mic / total, pattern: sum.pattern / total, application: sum.application / total, otherApplication: sum.otherApplication / total };
+}
+
+const noTones: Tones = { mic: 0, pattern: 0, application: 0, otherApplication: 0 };
 
 // The 997 Hz tone is included in both signals. Use its gain through the
 // share path to estimate the fraction of the 440 Hz speaker tone that leaked.
@@ -271,7 +308,7 @@ export async function returnTheMicrophone(page: Page): Promise<void> {
 
 // Verify that the microphone tone really reached the sharer's playback sink.
 // Keep only the latest window, aligned with the watcher samples below.
-export function monitorSpeakers(): { readonly tones: () => Tones; readonly stop: () => void } {
+export function monitorSpeakers(): { readonly tones: () => ToneReading; readonly stop: () => void } {
   const child = spawn('parec', ['--raw', '--device=conch_output.monitor', '--format=s16le', '--rate=48000', '--channels=1', '--latency-msec=50'], { stdio: ['ignore', 'pipe', 'inherit'] });
   let recent = Buffer.alloc(0);
   let error: Error | undefined;
@@ -283,7 +320,7 @@ export function monitorSpeakers(): { readonly tones: () => Tones; readonly stop:
     tones: () => {
       if (error !== undefined) throw error;
       if (child.exitCode !== null) throw new Error(`Speaker monitor exited with status ${String(child.exitCode)}`);
-      if (recent.length !== windowSamples * 2) return { mic: 0, pattern: 0, application: 0, otherApplication: 0 };
+      if (recent.length !== windowSamples * 2) return { ...noTones, levels: noTones };
       const pcm = new Float32Array(windowSamples);
       for (let i = 0; i < pcm.length; i++) pcm[i] = recent.readInt16LE(i * 2) / 32768;
       return toneAmplitudes(pcm);
@@ -292,7 +329,7 @@ export function monitorSpeakers(): { readonly tones: () => Tones; readonly stop:
   };
 }
 
-export async function pairSpeakerSamples(page: Page, speakerTones: () => Tones): Promise<void> {
+export async function pairSpeakerSamples(page: Page, speakerTones: () => ToneReading): Promise<void> {
   await page.exposeFunction('voiceTestMeasureWindow', (encoded: string): ToneWindow => {
     const speakers = speakerTones();
     const bytes = Buffer.from(encoded, 'base64');

@@ -200,12 +200,12 @@ async function twoApplications({ shared, info, narrow }: { shared: Shared; info:
     await writeFile(info.outputPath('application-tone-measurement.json'), JSON.stringify({ windows }, null, 2));
     application.check();
     otherApplication.check();
-    expect(Math.min(...windows.map(({ speakers }) => speakers.application)), 'application A remained audible on the speakers').toBeGreaterThan(0.02);
-    expect(Math.min(...windows.map(({ speakers }) => speakers.otherApplication)), 'application B remained audible on the speakers').toBeGreaterThan(0.02);
-    expect(Math.min(...windows.map(({ speakers }) => speakers.mic)), 'the returned call tone remained audible on the speakers').toBeGreaterThan(0.002);
-    expect(Math.min(...windows.map(({ share }) => share.application)), 'application A remains audible in the share; a zero measurement means no share sound').toBeGreaterThan(0.01);
+    expect(Math.min(...windows.map(({ speakers }) => speakers.levels.application)), 'application A remained audible on the speakers').toBeGreaterThan(0.02);
+    expect(Math.min(...windows.map(({ speakers }) => speakers.levels.otherApplication)), 'application B remained audible on the speakers').toBeGreaterThan(0.02);
+    expect(Math.min(...windows.map(({ speakers }) => speakers.levels.mic)), 'the returned call tone remained audible on the speakers').toBeGreaterThan(0.002);
+    expect(Math.min(...windows.map(({ share }) => share.levels.application)), 'application A remains audible in the share; a zero measurement means no share sound').toBeGreaterThan(0.01);
     if (narrow) expect(Math.max(...windows.map(({ share }) => share.otherApplication)), 'the unselected application is absent from the narrowed share').toBeLessThan(0.01);
-    else expect(Math.min(...windows.map(({ share }) => share.otherApplication)), 'application B is in the default share (all apps but the call)').toBeGreaterThan(0.01);
+    else expect(Math.min(...windows.map(({ share }) => share.levels.otherApplication)), 'application B is in the default share (all apps but the call)').toBeGreaterThan(0.01);
     expect(Math.max(...windows.map(({ share }) => share.mic)), 'the returned call tone is absent from the application share (#1999)').toBeLessThan(0.01);
   } finally {
     speakers.stop();
