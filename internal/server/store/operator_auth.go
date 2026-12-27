@@ -327,7 +327,7 @@ func (s *Store) CompleteTOTPLogin(ctx context.Context, in TOTPLogin, now time.Ti
 func insertOperatorSessionTx(ctx context.Context, tx execer, principalID int64, token string, now time.Time) (schema.CredentialV1, error) {
 	exp := now.Add(schema.OperatorSessionAbsoluteSeconds * time.Second)
 	// A password and TOTP sign-in is the operator's own (issue #2042).
-	cred, err := insertCredentialTx(ctx, tx, principalID, OperatorSessionLabel, token, now, &exp, 0, principalID, madeBySelf)
+	cred, err := insertCredentialTx(ctx, tx, principalID, OperatorSessionLabel, token, now, &exp, 0, principalID, madeBySelf, madeWithNothing())
 	if err != nil {
 		return schema.CredentialV1{}, err
 	}
@@ -842,7 +842,7 @@ func (s *Store) RedeemSetupToken(ctx context.Context, tokenHash string, now time
 		// token, for an operator who may be someone else. Its setup scope
 		// reaches no DM or call route anyway; the operator's later sign-in
 		// is self-made.
-		cred, err := insertCredentialTx(ctx, tx, principalID, SetupCredentialLabel, token, now, &exp, 0, principalID, madeByAnother)
+		cred, err := insertCredentialTx(ctx, tx, principalID, SetupCredentialLabel, token, now, &exp, 0, principalID, madeByAnother, madeWithNothing())
 		if err != nil {
 			return err
 		}

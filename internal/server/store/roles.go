@@ -163,7 +163,7 @@ func (s *Store) BootstrapOperatorWith(ctx context.Context, name string, opts Boo
 			// Self-made (issue #2042): only the host's administrator can
 			// bootstrap, and the credential is the owner's, whom no
 			// act_as_members reaches.
-			if res.Credential, err = insertCredentialTx(ctx, tx, id, BootstrapCredentialLabel, token, now, nil, 0, 0, madeBySelf); err != nil {
+			if res.Credential, err = insertCredentialTx(ctx, tx, id, BootstrapCredentialLabel, token, now, nil, 0, 0, madeBySelf, madeWithNothing()); err != nil {
 				return err
 			}
 		}

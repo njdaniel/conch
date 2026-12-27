@@ -1525,6 +1525,9 @@ describe('what a person issued to others', () => {
     const question = within(list).getByRole('group', { name: 'Confirm' });
     expect(question.textContent).toContain('operator-1 issued to other people');
     expect(question.textContent).toContain('2 credentials and 1 hook');
+    expect(question.textContent).toContain(
+      'This also ends what other people made while using a credential operator-1 gave them, including credentials and hooks of agents. Sign-ins of their own stay.',
+    );
     expect(sent(calls, 'POST', /issued\/revoke-all$/)).toEqual([]);
     fireEvent.click(within(question).getByRole('button', { name: 'Yes, revoke all' }));
     const dialog = await screen.findByRole('dialog', { name: 'Confirm it is you' });

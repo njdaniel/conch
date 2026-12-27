@@ -241,6 +241,7 @@ store.guestKeys immutable constant lookup table or value built at init; never wr
 store.hiddenKeys immutable constant lookup table or value built at init; never written
 store.joinSettingKeys immutable constant lookup table or value built at init; never written
 store.limitCompiled immutable compiled limit bounds; read through one function (04-multi-community 6 rule 3), never written
+store.madeWithMigration immutable schema migration statements; read-only
 store.memberLikeCapabilities immutable constant lookup table or value built at init; never written
 store.memberLinkRequestsMigration immutable schema migration statements; read-only
 store.memberProfilesB6 immutable constant lookup table or value built at init; never written

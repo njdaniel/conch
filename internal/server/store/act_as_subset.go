@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
@@ -86,6 +89,11 @@ func agentGrantTx(ctx context.Context, tx execer, principalID int64) ([]schema.P
 // holds everything, so passes by the same test. Reading the actor outside the
 // admin door's context means an agent issuer counts for nothing, as it does
 // everywhere else.
+//
+// Everyone who stands behind the credential the actor acts with is asked the
+// same (issue #3415), as CredentialMayUseAgentGrant asks it at use: what is
+// made here would be of no use to the agent otherwise. A credential whose
+// makers cannot be told covers nothing.
 func issuerCoversTargetTx(ctx context.Context, tx execer, actor string, targetID int64) error {
 	issuer := issuerOf(actor)
 	if issuer == 0 || issuer == targetID {
@@ -95,36 +103,67 @@ func issuerCoversTargetTx(ctx context.Context, tx execer, actor string, targetID
 	if err != nil || len(need) == 0 {
 		return err
 	}
-	have, err := effectivePermissionsTx(ctx, tx, issuer)
+	switch missing, ok, err := principalCoversTx(ctx, tx, issuer, need); {
+	case err != nil:
+		return err
+	case !ok:
+		return &PermissionError{Err: ErrPermissionDenied, Permission: missing,
+			Reason: fmt.Sprintf("this agent holds %s, which you don't hold yourself, so you can't issue it a credential", missing)}
+	}
+	makers, err := actingMakersTx(ctx, tx, issuer)
 	if err != nil {
 		return err
 	}
-	held := make(map[schema.Permission]bool, len(have))
-	for _, p := range have {
-		held[p] = true
-	}
-	for _, p := range need {
-		if !held[p] {
-			return &PermissionError{Err: ErrPermissionDenied, Permission: p,
-				Reason: fmt.Sprintf("this agent holds %s, which you don't hold yourself, so you can't issue it a credential", p)}
+	missing := need[0]
+	covered, err := makers.every(func(id int64) (ok bool, err error) {
+		if id == targetID {
+			return true, nil
 		}
+		var m schema.Permission
+		if m, ok, err = principalCoversTx(ctx, tx, id, need); err == nil && !ok {
+			missing = m
+		}
+		return ok, err
+	})
+	if err != nil {
+		return err
+	}
+	if !covered {
+		return &PermissionError{Err: ErrPermissionDenied, Permission: missing,
+			Reason: fmt.Sprintf("this agent holds %s, which whoever made your sign-in for you doesn't hold; sign in yourself to issue it a credential", missing)}
 	}
 	return nil
+}
+
+// principalCoversTx reports whether principal id holds every permission of
+// need now, and the first it does not.
+func principalCoversTx(ctx context.Context, tx execer, id int64, need []schema.Permission) (missing schema.Permission, ok bool, err error) {
+	have, err := effectivePermissionsTx(ctx, tx, id)
+	if err != nil {
+		return "", false, err
+	}
+	for _, p := range need {
+		if !slices.Contains(have, p) {
+			return p, false, nil
+		}
+	}
+	return "", true, nil
 }
 
 // CredentialMayUseAgentGrant reports whether the agent's manifest grant may
 // run on credentialID now, the check the admin door makes before it
 // dispatches anything on an agent's authority (issue #2286, design 03
 // section 3.6 point 2). It holds when the credential belongs to the agent
-// and one of these is true:
-//   - the agent's own provisioning made it (self-made, or issued by the
-//     agent);
-//   - the host issued it (no issuer on record);
-//   - an owner issued it, and still is one;
-//   - its issuer holds every permission the manifest grants, now.
+// and, for everyone but the agent who stands behind it (its issuer, whoever
+// made the credential that one acted with, and so on; issue #3415), one of
+// these is true:
+//   - they are an owner now;
+//   - they hold every permission the manifest grants, now.
 //
 // The last covers a grant widened after the credential was made and an
-// issuer who lost a permission since. Anything else, including an unknown
+// issuer who lost a permission since. Nobody stands behind a credential the
+// agent's own provisioning made (self-made, or issued by the agent) or the
+// host issued (no issuer on record). Anything else, including an unknown
 // credential, answers false: it fails closed.
 func (s *Store) CredentialMayUseAgentGrant(ctx context.Context, credentialID, agentID int64) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -134,12 +173,11 @@ func (s *Store) CredentialMayUseAgentGrant(ctx context.Context, credentialID, ag
 	defer func() { _ = tx.Rollback() }()
 	var (
 		owner    int64
-		issuedBy sql.NullInt64
 		selfMade bool
 	)
 	switch err := tx.QueryRowContext(ctx,
-		"SELECT principal_id, issued_by, self_made FROM credentials WHERE id = ?", credentialID,
-	).Scan(&owner, &issuedBy, &selfMade); {
+		"SELECT principal_id, self_made FROM credentials WHERE id = ?", credentialID,
+	).Scan(&owner, &selfMade); {
 	case errors.Is(err, sql.ErrNoRows):
 		return false, nil
 	case err != nil:
@@ -148,29 +186,38 @@ func (s *Store) CredentialMayUseAgentGrant(ctx context.Context, credentialID, ag
 	if owner != agentID {
 		return false, nil
 	}
-	if selfMade || !issuedBy.Valid || issuedBy.Int64 == agentID {
+	if selfMade {
 		return true, nil
 	}
-	var issuerOwner bool
-	switch err := tx.QueryRowContext(ctx, "SELECT owner FROM principals WHERE id = ?", issuedBy.Int64).Scan(&issuerOwner); {
+	makers, err := credentialMakersTx(ctx, tx, credentialID, agentID)
+	if err != nil {
+		return false, fmt.Errorf("store: credential authority: %w", err)
+	}
+	need, err := agentGrantTx(ctx, tx, agentID)
+	if err != nil {
+		return false, err
+	}
+	return makers.every(func(id int64) (bool, error) {
+		if owner, err := ownerMarkTx(ctx, tx, id); err != nil || owner {
+			return owner, err
+		}
+		_, ok, err := principalCoversTx(ctx, tx, id, need)
+		return ok, err
+	})
+}
+
+// ownerMarkTx reports whether principal id has the owner mark now. It is the
+// test of the revocation conditions above, which leave a disabled owner's
+// credentials alone.
+func ownerMarkTx(ctx context.Context, tx execer, id int64) (bool, error) {
+	var owner bool
+	switch err := tx.QueryRowContext(ctx, "SELECT owner FROM principals WHERE id = ?", id).Scan(&owner); {
 	case errors.Is(err, sql.ErrNoRows):
 		return false, nil
 	case err != nil:
-		return false, fmt.Errorf("store: credential authority: read issuer: %w", err)
+		return false, fmt.Errorf("store: read owner mark of principal %d: %w", id, err)
 	}
-	if issuerOwner {
-		return true, nil
-	}
-	err = issuerCoversTargetTx(ctx, tx, principalActor(issuedBy.Int64), agentID)
-	var denied *PermissionError
-	switch {
-	case err == nil:
-		return true, nil
-	case errors.As(err, &denied):
-		return false, nil
-	default:
-		return false, err
-	}
+	return owner, nil
 }
 
 // widens reports whether next lists a permission that prev does not.
@@ -201,15 +248,86 @@ func decodePermissions(raw string) []schema.Permission {
 // agent that stand on someone else's authority (foreignIssuedCredentialSQL,
 // foreignIssuedHookSQL), one credential_revoked or hook_revoked row each, as
 // setting the owner mark revokes (issue #788, ADR-010 D1). What the agent's
-// provisioning, the host or an owner made is left alone.
+// provisioning, the host or an owner made is left alone, unless somebody who
+// is neither the agent nor an owner stands further behind it (issue #3415):
+// an owner's request made with a credential an operator had made for them.
 func revokeForeignIssuedAccessTx(ctx context.Context, tx execer, actor string, agentID int64, reason string, now time.Time, ended *[]EndedRun) (credIDs []int64, hooks int, err error) {
-	if credIDs, err = revokeCredentialsWhereTx(ctx, tx, actor, agentID, 0, foreignIssuedCredentialSQL, reason, SessionEndedByRevocation, now, ended); err != nil {
+	seen := chainSteps{}
+	creds, err := foreignBehindTx(ctx, tx, "SELECT id FROM credentials WHERE principal_id = ? AND revoked_at IS NULL AND made_with > 0", agentID,
+		func(id int64) (credentialMakers, error) { return credentialMakersSeenTx(ctx, tx, seen, id, agentID) })
+	if err != nil {
 		return nil, 0, err
 	}
-	if hooks, err = revokePrincipalHooksWhereTx(ctx, tx, actor, agentID, foreignIssuedHookSQL, reason, now); err != nil {
+	hookIDs, err := foreignBehindTx(ctx, tx, "SELECT id FROM hooks WHERE principal_id = ? AND revoked_at IS NULL AND made_with > 0", agentID,
+		func(id int64) (credentialMakers, error) { return hookMakersTx(ctx, tx, seen, id) })
+	if err != nil {
+		return nil, 0, err
+	}
+	return revokeAgentAccessWhereTx(ctx, tx, actor, agentID,
+		foreignIssuedCredentialSQL+orIDs(creds), foreignIssuedHookSQL+orIDs(hookIDs), reason, now, ended)
+}
+
+// revokeAgentAccessWhereTx revokes an agent's live credentials and hooks that
+// match the two conditions, which are constant SQL and ids.
+func revokeAgentAccessWhereTx(ctx context.Context, tx execer, actor string, agentID int64, credWhere, hookWhere, reason string, now time.Time, ended *[]EndedRun) (credIDs []int64, hooks int, err error) {
+	if credIDs, err = revokeCredentialsWhereTx(ctx, tx, actor, agentID, 0, credWhere, reason, SessionEndedByRevocation, now, ended); err != nil {
+		return nil, 0, err
+	}
+	if hooks, err = revokePrincipalHooksWhereTx(ctx, tx, actor, agentID, hookWhere, reason, now); err != nil {
 		return nil, 0, err
 	}
 	return credIDs, hooks, nil
+}
+
+// foreignBehindTx returns the rows of agentID that query lists behind which
+// somebody other than an owner stands, or whose makers cannot be told.
+func foreignBehindTx(ctx context.Context, tx execer, query string, agentID int64, makersOf func(id int64) (credentialMakers, error)) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, query, agentID)
+	if err != nil {
+		return nil, fmt.Errorf("store: list what stands on others' credentials: %w", err)
+	}
+	var ids, out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("store: list what stands on others' credentials: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	err = rows.Err()
+	if cerr := rows.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: list what stands on others' credentials: %w", err)
+	}
+	for _, id := range ids {
+		makers, err := makersOf(id)
+		if err != nil {
+			return nil, err
+		}
+		owners, err := makers.every(func(maker int64) (bool, error) { return ownerMarkTx(ctx, tx, maker) })
+		if err != nil {
+			return nil, err
+		}
+		if !owners {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+// orIDs adds the rows with these ids to a condition.
+func orIDs(ids []int64) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	list := make([]string, len(ids))
+	for i, id := range ids {
+		list[i] = strconv.FormatInt(id, 10)
+	}
+	return " OR id IN (" + strings.Join(list, ", ") + ")"
 }
 
 // agentAccessSweepMigration is the schema version whose step revokes, once,
@@ -248,7 +366,8 @@ func sweepForeignIssuedAgentAccess(ctx context.Context, tx *sql.Tx) error {
 	now := credentialNow().Truncate(time.Millisecond)
 	for _, id := range agents {
 		var ended []EndedRun
-		credIDs, hooks, err := revokeForeignIssuedAccessTx(ctx, tx, "system", id, "issued by an operator to an agent with admin permissions (issue #2286)", now, &ended)
+		// The conditions alone: this runs before made_with exists.
+		credIDs, hooks, err := revokeAgentAccessWhereTx(ctx, tx, "system", id, foreignIssuedCredentialSQL, foreignIssuedHookSQL, "issued by an operator to an agent with admin permissions (issue #2286)", now, &ended)
 		if err != nil {
 			return fmt.Errorf("sweep agent access: agent %d: %w", id, err)
 		}

@@ -9,6 +9,8 @@
 
 use std::fmt;
 
+use super::marker::{MAX_SLOTS, SPEAKERS, UTTERANCES};
+
 /// Rooms are named by an index below this, on standard input and in every line of output.
 pub const MAX_ROOMS: usize = 7;
 
@@ -44,18 +46,41 @@ impl fmt::Debug for RoomName {
     }
 }
 
+/// What a track that is published carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Content {
+    /// Steady tones, in hertz.
+    Tones(Vec<u32>),
+    /// Silence, and each [`Say`] when it is asked for.
+    Coded,
+}
+
+/// One utterance of the coded signal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Say {
+    /// The speaker's number in the code, below [`SPEAKERS`].
+    pub speaker: usize,
+    /// Below [`UTTERANCES`].
+    pub utterance: usize,
+    /// The length in slots of 100 ms, from 1 to [`MAX_SLOTS`].
+    pub slots: usize,
+    /// A second copy in the same track, this many frames of 10 ms later.
+    pub copy_frames: Option<usize>,
+}
+
 /// What to do in a room that is joined.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Join {
-    /// The tones to publish, in hertz; `None` publishes nothing and only listens.
-    pub publish: Option<Vec<u32>>,
+    /// `None` publishes nothing and only listens.
+    pub publish: Option<Content>,
     pub token: Token,
     pub name: RoomName,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// `join ROOM publish=HZ[+HZ...] NAME TOKEN` or `join ROOM listen NAME TOKEN`
+    /// `join ROOM publish=HZ[+HZ...] NAME TOKEN`, `join ROOM coded NAME TOKEN` or
+    /// `join ROOM listen NAME TOKEN`
     Join { room: usize, join: Join },
     /// `leave ROOM`
     Leave { room: usize },
@@ -63,6 +88,8 @@ pub enum Command {
     Mute { room: usize },
     /// `unmute ROOM`
     Unmute { room: usize },
+    /// `say ROOM SPEAKER UTTERANCE SLOTS [copy=MS]`, in a room joined with `coded`
+    Say { room: usize, say: Say },
     /// `report`: the process's statistics, and every joined room's
     Report,
     /// `quit`
@@ -72,14 +99,18 @@ pub enum Command {
 /// Why a line is not a command. No variant holds any part of the line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CommandError {
-    #[error("not a command: expected join, leave, mute, unmute, report or quit")]
+    #[error("not a command: expected join, leave, mute, unmute, say, report or quit")]
     Unknown,
     #[error("the first argument must be a room's index, from 0 to 6")]
     Room,
-    #[error("join needs publish=HZ[+HZ...] or listen after the room's index")]
+    #[error("join needs publish=HZ[+HZ...], coded or listen after the room's index")]
     Publish,
     #[error("join needs the room's name and a token")]
     Token,
+    #[error("say needs a speaker, an utterance and a length that the code has")]
+    Say,
+    #[error("copy= needs a number of milliseconds above zero, a multiple of 10")]
+    Copy,
     #[error("too many arguments")]
     Extra,
 }
@@ -100,9 +131,10 @@ pub fn parse(line: &str) -> Result<Command, CommandError> {
             let room = room()?;
             let publish = match words.next() {
                 Some("listen") => None,
-                Some(word) => Some(tones(
+                Some("coded") => Some(Content::Coded),
+                Some(word) => Some(Content::Tones(tones(
                     word.strip_prefix("publish=").ok_or(CommandError::Publish)?,
-                )?),
+                )?)),
                 None => return Err(CommandError::Publish),
             };
             let name = words.next().ok_or(CommandError::Token)?;
@@ -119,6 +151,34 @@ pub fn parse(line: &str) -> Result<Command, CommandError> {
         "leave" => Command::Leave { room: room()? },
         "mute" => Command::Mute { room: room()? },
         "unmute" => Command::Unmute { room: room()? },
+        "say" => {
+            let room = room()?;
+            let mut below = |end: usize| {
+                let number = words.next().and_then(|word| word.parse().ok());
+                number.filter(|n| *n < end).ok_or(CommandError::Say)
+            };
+            let speaker = below(SPEAKERS)?;
+            let utterance = below(UTTERANCES)?;
+            let slots = below(MAX_SLOTS + 1)?;
+            if slots == 0 {
+                return Err(CommandError::Say);
+            }
+            let copy_frames = match words.next() {
+                None => None,
+                Some(word) => {
+                    let ms = word.strip_prefix("copy=").and_then(|ms| ms.parse().ok());
+                    let ms = ms.filter(|ms: &usize| *ms > 0 && ms.is_multiple_of(10));
+                    Some(ms.ok_or(CommandError::Copy)? / 10)
+                }
+            };
+            let say = Say {
+                speaker,
+                utterance,
+                slots,
+                copy_frames,
+            };
+            Command::Say { room, say }
+        }
         "report" => Command::Report,
         "quit" => Command::Quit,
         _ => return Err(CommandError::Unknown),
@@ -210,7 +270,7 @@ impl Slots {
         }
     }
 
-    /// Whether the room can be muted or unmuted now.
+    /// Whether the room can be muted, unmuted or spoken in now.
     pub fn check_joined(&self, room: usize) -> Result<(), Refusal> {
         match self.0[room].phase {
             Phase::Joined => Ok(()),
@@ -242,7 +302,7 @@ impl Slots {
 mod tests {
     use super::*;
 
-    fn join(room: usize, publish: Option<Vec<u32>>) -> Command {
+    fn join(room: usize, publish: Option<Content>) -> Command {
         Command::Join {
             room,
             join: Join {
@@ -253,18 +313,40 @@ mod tests {
         }
     }
 
+    fn say(
+        room: usize,
+        speaker: usize,
+        utterance: usize,
+        slots: usize,
+        copy_frames: Option<usize>,
+    ) -> Command {
+        let say = Say {
+            speaker,
+            utterance,
+            slots,
+            copy_frames,
+        };
+        Command::Say { room, say }
+    }
+
     #[test]
     fn commands_are_read_or_refused() {
-        let cases: [(&str, Result<Command, CommandError>); 24] = [
+        let cases: [(&str, Result<Command, CommandError>); 37] = [
             (
                 "join 0 publish=440 fake-room fake-token",
-                Ok(join(0, Some(vec![440]))),
+                Ok(join(0, Some(Content::Tones(vec![440])))),
             ),
             (
                 "  join 6 publish=440+1000  fake-room fake-token ",
-                Ok(join(6, Some(vec![440, 1000]))),
+                Ok(join(6, Some(Content::Tones(vec![440, 1000])))),
             ),
             ("join 3 listen fake-room fake-token", Ok(join(3, None))),
+            (
+                "join 3 coded fake-room fake-token",
+                Ok(join(3, Some(Content::Coded))),
+            ),
+            ("say 1 31 1023 128", Ok(say(1, 31, 1023, 128, None))),
+            ("say 0 0 0 1 copy=50", Ok(say(0, 0, 0, 1, Some(5)))),
             ("leave 2", Ok(Command::Leave { room: 2 })),
             ("mute 1", Ok(Command::Mute { room: 1 })),
             ("unmute 5", Ok(Command::Unmute { room: 5 })),
@@ -304,6 +386,16 @@ mod tests {
                 Err(CommandError::Extra),
             ),
             ("quit 1", Err(CommandError::Extra)),
+            ("say", Err(CommandError::Room)),
+            ("say 7 0 0 1", Err(CommandError::Room)),
+            ("say 0 32 0 1", Err(CommandError::Say)),
+            ("say 0 0 1024 1", Err(CommandError::Say)),
+            ("say 0 0 0 0", Err(CommandError::Say)),
+            ("say 0 0 0 129", Err(CommandError::Say)),
+            ("say 0 0 0", Err(CommandError::Say)),
+            ("say 0 0 0 1 copy=0", Err(CommandError::Copy)),
+            ("say 0 0 0 1 copy=55", Err(CommandError::Copy)),
+            ("say 0 0 0 1 copy=50 more", Err(CommandError::Extra)),
         ];
         for (line, want) in cases {
             assert_eq!(parse(line), want, "{line:?}");
@@ -312,7 +404,7 @@ mod tests {
 
     #[test]
     fn debug_shows_neither_token_nor_room_name() {
-        let shown = format!("{:?}", join(0, Some(vec![440])));
+        let shown = format!("{:?}", join(0, Some(Content::Tones(vec![440]))));
         assert!(!shown.contains("fake"), "{shown}");
     }
 
