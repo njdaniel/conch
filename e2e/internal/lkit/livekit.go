@@ -256,7 +256,15 @@ type SignalConn struct {
 // DialSignal connects to LiveKit's signalling endpoint. On a refused join it
 // returns the HTTP status and body LiveKit answered with.
 func DialSignal(ctx context.Context, wsBase, token string) (*SignalConn, int, string, error) {
+	return DialSignalWith(ctx, wsBase, token, nil)
+}
+
+// DialSignalWith is DialSignal with more connect parameters.
+func DialSignalWith(ctx context.Context, wsBase, token string, params url.Values) (*SignalConn, int, string, error) {
 	q := url.Values{"access_token": {token}, "protocol": {"9"}, "auto_subscribe": {"1"}}
+	for name, values := range params {
+		q[name] = values
+	}
 	cctx, cancel := context.WithCancel(context.Background())
 	c, resp, err := websocket.Dial(ctx, wsBase+"/rtc?"+q.Encode(), nil)
 	if err != nil {

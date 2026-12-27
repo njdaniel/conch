@@ -11,7 +11,7 @@ LINT    = golangci-lint
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null)
 LDFLAGS  = -X main.version=$(VERSION)
 
-.PHONY: build test lint vet fmt fmt-check invisible-check actions-pinned release-no-cache ci-no-droplet-creds dev-artifacts-check ci-image-check release-check docs-check quarantine-check merge-queue-test check schema-compat schema-ts emoji-catalog depgate go-scope deploy-test backup-pull-test agent-claim-test rust-check rust-build web-node web-check web-build web-embed build-web-embedded web-e2e web-e2e-heavy desktop-node desktop-check desktop-build desktop-deb desktop-deb-lifecycle desktop-smoke desktop-voice-it desktop-voice-e2e p3-local p3-reset hooks-install clean
+.PHONY: build test lint vet fmt fmt-check invisible-check actions-pinned livekit-pins release-no-cache ci-no-droplet-creds dev-artifacts-check ci-image-check release-check docs-check quarantine-check merge-queue-test check schema-compat schema-ts emoji-catalog depgate go-scope deploy-test backup-pull-test agent-claim-test rust-check rust-build web-node web-check web-build web-embed build-web-embedded web-e2e web-e2e-heavy desktop-node desktop-check desktop-build desktop-deb desktop-deb-lifecycle desktop-smoke desktop-voice-it desktop-voice-e2e p3-local p3-reset hooks-install clean
 
 build:
 	$(GO) build ./...
@@ -37,7 +37,7 @@ fmt:
 fmt-check:
 	@out=$$(gofmt -l $$(git ls-files -co --exclude-standard '*.go')); if [ -n "$$out" ]; then echo "gofmt needed on:"; echo "$$out"; exit 1; fi
 
-check: fmt-check invisible-check actions-pinned release-no-cache ci-no-droplet-creds dev-artifacts-check ci-image-check go-scope vet lint test schema-compat schema-ts emoji-catalog depgate deploy-test agent-claim-test docs-check rust-check release-check merge-queue-test web-check desktop-check
+check: fmt-check invisible-check actions-pinned livekit-pins release-no-cache ci-no-droplet-creds dev-artifacts-check ci-image-check go-scope vet lint test schema-compat schema-ts emoji-catalog depgate deploy-test agent-claim-test docs-check rust-check release-check merge-queue-test web-check desktop-check
 	$(MAKE) quarantine-check
 	@echo 'check: not run here: the Windows part of e2e/gameipc (its tests, go vet and the linter for windows/amd64). The CI job gameipc-windows checks it (issue #3407).'
 
@@ -81,6 +81,13 @@ docs-check:
 actions-pinned:
 	./scripts/actions-pinned-check-test.sh
 	./scripts/actions-pinned-check.sh
+
+# Every place that names the LiveKit server image names the one the tests run
+# (issue #3412): the unit, the manual, the runbook and each suite. The
+# script's own test runs first. CI runs the same two in the check job.
+livekit-pins:
+	./scripts/livekit-pins-check-test.sh
+	./scripts/livekit-pins-check.sh
 
 # Release jobs cannot restore Actions caches (#2356). CI runs these same
 # scripts in its check job.

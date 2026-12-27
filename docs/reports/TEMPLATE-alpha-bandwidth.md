@@ -37,7 +37,7 @@ One sharer to about 29 viewers sizes the deployment (O6, O7). The five runs answ
 | Droplet: advertised bandwidth, monthly transfer allowance | from the provider's plan page |
 | Droplet: public network interface name | (`ip -br link`; usually `eth0`) |
 | `conchd` version | `/healthz` |
-| LiveKit image | the digest `ops/deploy/livekit.service` pins (v1.13.7) |
+| LiveKit image | the version and digest `ops/deploy/livekit.service` pins |
 | Caddy version | `caddy version` |
 | Web client version, and its share settings | the build's version; the encodings it ships (issue #565, superseding O6: captured at the source's size up to 3840×2160 and up to 60 fps; the top layer as captured at 6, 10 or 18 Mb/s by its longer side, up to 1920, up to 2560 and above; simulcast 1080p30 at 4 Mb/s and 720p15 at 1.5 Mb/s where smaller than the capture; VP8; share sound; viewers on adaptive stream, sharer on dynacast) |
 | Load generator | a second short-lived droplet (size, region) **or** a machine on a fast line (its kind and line speed, not its name) |
