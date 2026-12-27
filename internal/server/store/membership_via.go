@@ -101,39 +101,35 @@ func ordinaryManagerTx(ctx context.Context, tx execer, channelID, principalID in
 	return ok, nil
 }
 
-// foreignIssuerTx reports whether the request in ctx authenticated with a
-// credential someone other than actorID issued, and who. A credential that is
-// not actorID's is foreign with no issuer (0), which never passes.
+// foreignIssuerTx reports whether anyone other than actorID stands behind the
+// credential the request in ctx authenticated with (actingMakersTx, issue
+// #3415), and names the nearest of them, for a notice or an audit row. A
+// credential whose makers cannot be told, one that is not actorID's
+// included, is foreign with no issuer (0), which never passes. A rule about
+// what may be done asks every maker, not this one.
 func foreignIssuerTx(ctx context.Context, tx execer, actorID int64) (issuer int64, foreign bool, err error) {
-	credID, ok := actingCredential(ctx)
-	if !ok || actorID == 0 {
-		return 0, false, nil
-	}
-	issuer, foreign, err = credentialIssuerTx(ctx, tx, credID, actorID)
-	if errors.Is(err, ErrActAsDecision) {
-		return 0, true, nil
-	}
+	makers, err := actingMakersTx(ctx, tx, actorID)
 	if err != nil {
-		return 0, false, fmt.Errorf("store: membership provenance: %w", err)
+		return 0, false, err
 	}
-	return issuer, foreign, nil
+	return makers.nearest(), makers.foreign(), nil
 }
 
 // issuerPassesTx reports whether the act of actorID in ctx is not judged
-// against it by its credential: the credential is the actor's own, or its
-// issuer is itself an ordinary manager of channelID.
+// against it by its credential: the credential is the actor's own, or
+// everyone else who stands behind it is an ordinary manager of channelID.
 func issuerPassesTx(ctx context.Context, tx execer, channelID, actorID int64) (bool, error) {
-	issuer, foreign, err := foreignIssuerTx(ctx, tx, actorID)
-	if err != nil || !foreign {
-		return err == nil, err
+	makers, err := actingMakersTx(ctx, tx, actorID)
+	if err != nil {
+		return false, err
 	}
-	return ordinaryManagerTx(ctx, tx, channelID, issuer)
+	return makers.every(func(id int64) (bool, error) { return ordinaryManagerTx(ctx, tx, channelID, id) })
 }
 
 // callerOrdinaryManagerTx reports whether actorID, acting with the
 // credential in ctx, acts on channelID by the channel's own rules: it is an
-// ordinary manager of the channel, and so is the issuer of its credential
-// when someone else issued it. An actor of 0 (no principal) never does. It
+// ordinary manager of the channel, and so is everyone else who stands behind
+// its credential. An actor of 0 (no principal) never does. It
 // decides an add's via, a manager grant's provenance and a visibility
 // change's.
 func callerOrdinaryManagerTx(ctx context.Context, tx execer, channelID, actorID int64) (bool, error) {
@@ -209,18 +205,23 @@ func membershipViaTx(ctx context.Context, tx execer, path membershipPath, channe
 
 // inviteCredentialIssuerTx is what an invite records about the credential
 // creatorID made it with (invites.credential_issuer): creatorID for its own,
-// or a request with no credential (the host, authentication off); the issuer
-// for one someone else issued; 0 for a credential that is not creatorID's.
+// or a request with no credential (the host, authentication off); the maker
+// of one a single other person stands behind; 0 for one whose makers cannot
+// be told. The column holds one id, so a credential several people stand
+// behind (issue #3415) is recorded as 0 too: its landings are judged as
+// standing, never as ordinary on the word of one of them.
 // landingViaTx judges the invite's landings by it as well as by its maker.
 func inviteCredentialIssuerTx(ctx context.Context, tx execer, creatorID int64) (int64, error) {
-	issuer, foreign, err := foreignIssuerTx(ctx, tx, creatorID)
-	if err != nil {
+	makers, err := actingMakersTx(ctx, tx, creatorID)
+	switch {
+	case err != nil:
 		return 0, err
-	}
-	if !foreign {
+	case !makers.foreign():
 		return creatorID, nil
+	case len(makers.ids) > 1:
+		return 0, nil
 	}
-	return issuer, nil
+	return makers.nearest(), nil
 }
 
 // landingViaTx decides the via of a landing in channelID at the redemption
@@ -231,7 +232,8 @@ func inviteCredentialIssuerTx(ctx context.Context, tx execer, creatorID int64) (
 // whose credential made it (invites.credential_issuer) are both ordinary
 // managers of the channel now. It is operator_standing for no invite, an
 // invite whose credential is unrecorded (NULL: made before migration 80) or
-// was not its maker's (0), and every other landing.
+// whose credential's makers are not one known person (0), and every other
+// landing.
 func landingViaTx(ctx context.Context, tx execer, channelID, inviteID int64) (schema.ChannelMembershipVia, error) {
 	standing := schema.ChannelMembershipViaOperatorStanding
 	if inviteID == 0 {

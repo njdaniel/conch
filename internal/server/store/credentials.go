@@ -113,15 +113,19 @@ func nullableMillis(t *time.Time) any {
 // maker is who made it, for credentials.self_made (issue #2042,
 // provenance.go): madeBySelf only on a path that proves the principal is
 // the one asking, madeByAnother everywhere else.
-func insertCredentialTx(ctx context.Context, tx execer, principalID int64, label, token string, now time.Time, expiresAt *time.Time, renew time.Duration, issuedBy int64, maker credentialMaker) (schema.CredentialV1, error) {
+// madeWith is the credential it was made with (issue #3415,
+// credential_chain.go): madeWithTx for a principal's request, the link's for
+// a redeemed link, madeWithNothing where no credential made it. It is never
+// NULL but for a link from before the column.
+func insertCredentialTx(ctx context.Context, tx execer, principalID int64, label, token string, now time.Time, expiresAt *time.Time, renew time.Duration, issuedBy int64, maker credentialMaker, madeWith sql.NullInt64) (schema.CredentialV1, error) {
 	var renewMs any
 	if renew > 0 {
 		renewMs = renew.Milliseconds()
 	}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO credentials (principal_id, label, token_hash, created_at, expires_at, renew_ms, auth_generation, issued_by, self_made)
-		 SELECT ?, ?, ?, ?, ?, ?, auth_generation, ?, ? FROM principals WHERE id = ?`,
-		principalID, label, hashCredentialToken(token), now.UnixMilli(), nullableMillis(expiresAt), renewMs, nullableID(issuedBy), bool(maker), principalID)
+		`INSERT INTO credentials (principal_id, label, token_hash, created_at, expires_at, renew_ms, auth_generation, issued_by, self_made, made_with)
+		 SELECT ?, ?, ?, ?, ?, ?, auth_generation, ?, ?, ? FROM principals WHERE id = ?`,
+		principalID, label, hashCredentialToken(token), now.UnixMilli(), nullableMillis(expiresAt), renewMs, nullableID(issuedBy), bool(maker), madeWith, principalID)
 	if err != nil {
 		return schema.CredentialV1{}, fmt.Errorf("store: insert credential: %w", err)
 	}
@@ -236,7 +240,13 @@ func (s *Store) createCredential(ctx context.Context, actor string, principalID 
 		// another even when the operator issues it to themselves: the route
 		// cannot tell which credential the caller holds came from where, and
 		// a self-made one is had by signing in (issue #2042).
-		c, err := insertCredentialTx(ctx, tx, principalID, label, token, now, exp, renew, issuerOf(actor), madeByAnother)
+		// Who made the credential the operator acts with stands behind this
+		// one too (issue #3415).
+		madeWith, err := madeWithTx(ctx, tx, issuerOf(actor))
+		if err != nil {
+			return err
+		}
+		c, err := insertCredentialTx(ctx, tx, principalID, label, token, now, exp, renew, issuerOf(actor), madeByAnother, madeWith)
 		if err != nil {
 			return err
 		}
@@ -540,12 +550,18 @@ func (s *Store) RotateCredential(ctx context.Context, actor string, credentialID
 			return err
 		}
 		// The replacement is issued by whoever rotates it, not by the
-		// maker of the one it replaces (issue #1024).
+		// maker of the one it replaces (issue #1024), and it is made with
+		// the credential the rotator acts with (issue #3415): rotating a
+		// credential through itself keeps its maker behind it.
 		// The caller (act_as_members) receives the new token, so it is made
 		// by another whatever the old one was: rotating a person's own
 		// sign-in must not hand an operator a self-made credential (issue
 		// #2042).
-		c, err := insertCredentialTx(ctx, tx, principalID, label, token, now, exp, time.Duration(renewMs.Int64)*time.Millisecond, issuerOf(actor), madeByAnother)
+		madeWith, err := madeWithTx(ctx, tx, issuerOf(actor))
+		if err != nil {
+			return err
+		}
+		c, err := insertCredentialTx(ctx, tx, principalID, label, token, now, exp, time.Duration(renewMs.Int64)*time.Millisecond, issuerOf(actor), madeByAnother, madeWith)
 		if err != nil {
 			return err
 		}
