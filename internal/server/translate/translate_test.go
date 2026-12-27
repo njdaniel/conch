@@ -53,8 +53,8 @@ func TestNormalizeEndpoint(t *testing.T) {
 		{in: "http://[fe80::1%25eth0]:5000/", wantErr: "zone identifier"},
 		// Refused on purpose though it once worked: a double-escaped zone.
 		{in: "http://[::1%2525lo]:5000/", wantErr: "zone identifier"},
-		{in: "http://[[]/", wantErr: "malformed"},
-		{in: "http://[1.2.3.4]/", wantErr: "malformed IPv6 literal"},
+		{in: "http://[[]/", wantErr: "not a URL"},
+		{in: "http://[1.2.3.4]/", wantErr: "not a URL"},
 		{in: "http://lt.example:0/", wantErr: "port must be 1 to 65535"},
 		{in: "http://lt.example:65536/", wantErr: "port must be 1 to 65535"},
 		{in: "http://lt.example:65535/", want: "http://lt.example:65535/"},

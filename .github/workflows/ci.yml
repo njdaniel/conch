@@ -180,7 +180,7 @@ jobs:
       # .golangci-lint-version is the one place the linter version is named;
       # `make lint` and the pre-commit hook refuse to run any other. The
       # release it names must be built with a Go >= the go directive in
-      # go.mod (1.25). golangci-lint-action@v8 has no version-file input, so
+      # go.mod (1.26). golangci-lint-action@v8 has no version-file input, so
       # the file is read here.
       - name: golangci-lint version
         id: lint-version
@@ -2627,8 +2627,9 @@ jobs:
     # fuzz targets of internal/webauthn on a time budget, then the
     # differential test in spikes/passkeys-diff/, which requires that
     # whatever go-webauthn refuses, internal/webauthn refuses. That module
-    # is its own (Go 1.26, go-webauthn pinned in its go.sum), outside
-    # conchd's go.mod and deps-allowlist.txt; conchd stays on go.mod's Go.
+    # is its own (go-webauthn pinned in its go.sum), outside conchd's go.mod
+    # and deps-allowlist.txt; its go line is at least the root go.mod's,
+    # because it imports that module.
     # Because those dependencies sit outside the allowlist gate, this job
     # has a read-only token, no repository secrets, no cache and no step
     # that publishes anything.
