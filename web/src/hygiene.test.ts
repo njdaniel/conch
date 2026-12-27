@@ -36,7 +36,7 @@ describe('credential handling', () => {
   it('is never logged: the only console call is the fixed capture-stall diagnostic', () => {
     // Issue #1903 requires one content-free diagnostic. Permit this literal
     // call alone: no variable, context, credential or captured content.
-    const diagnostic = "console.warn('Screen capture stopped delivering frames (muted for 3 seconds).');";
+    const diagnostic = "console.warn('Screen capture is not delivering frames.');";
     expect(sources['./voice/sdk.ts']?.split(diagnostic)).toHaveLength(2);
     const logging = Object.entries(sources)
       .filter(([path, code]) => /\bconsole\s*\./.test(path === './voice/sdk.ts' ? code.replace(diagnostic, '') : code))

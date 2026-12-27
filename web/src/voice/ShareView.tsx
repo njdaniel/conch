@@ -132,7 +132,7 @@ export function ShareCaptureWarning({ stalled, client }: {
   if (!stalled) return null;
   return (
     <p role="status" className="hint">
-      Screen capture stopped delivering frames.{' '}
+      Screen capture is not delivering frames.{' '}
       <button type="button" onClick={() => { void client.restartShare(); }}>Restart share</button>
     </p>
   );
