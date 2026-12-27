@@ -2651,6 +2651,40 @@ describe('sharing a screen', () => {
     }
   });
 
+  it('reports one stall once when a capture with no first frame is muted on the way (#3448)', () => {
+    vi.useFakeTimers();
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const changed = vi.fn();
+    const capture = Object.assign(new EventTarget(), { muted: false, readyState: 'live', stats: { totalFrames: 0 } });
+    try {
+      const unwatch = watchScreenCapture(capture as unknown as MediaStreamTrack, changed);
+      vi.advanceTimersByTime(3300);
+      capture.muted = true;
+      capture.dispatchEvent(new Event('mute'));
+      vi.advanceTimersByTime(20_000);
+      expect(changed.mock.calls).toEqual([[true]]);
+      expect(log).toHaveBeenCalledOnce();
+      unwatch();
+    } finally {
+      log.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops waiting for a first frame when the capture is let go (#3448)', () => {
+    vi.useFakeTimers();
+    const changed = vi.fn();
+    const capture = Object.assign(new EventTarget(), { muted: false, readyState: 'live', stats: { totalFrames: 0 } }) as unknown as MediaStreamTrack;
+    try {
+      watchScreenCapture(capture, changed)();
+      vi.advanceTimersByTime(20_000);
+      expect(changed).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reports no missing first frame where the browser does not count a track\'s frames (#3448)', () => {
     vi.useFakeTimers();
     const changed = vi.fn();

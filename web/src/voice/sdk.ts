@@ -746,6 +746,8 @@ export function watchScreenCapture(capture: MediaStreamTrack, changed: (stalled:
     stalled = false;
   };
   const stall = () => {
+    // Both timers below can come due for one stall.
+    if (stalled) return;
     stalled = true;
     console.warn('Screen capture is not delivering frames.');
     platform.services.reportVoiceDiagnostic?.('capture-stalled');
@@ -775,7 +777,7 @@ export function watchScreenCapture(capture: MediaStreamTrack, changed: (stalled:
       return;
     }
     waited += 1000;
-    if (waited >= 5000 && !stalled) stall();
+    if (waited >= 5000) stall();
   }, 1000);
   return () => {
     clearInterval(first);
