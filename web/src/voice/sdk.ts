@@ -733,8 +733,9 @@ export function shareEstimateMbps(quality: ShareQuality): number {
   return Math.round(total / 1_000_000);
 }
 
-// A live capture can stop delivering frames without ending. Report a sustained
-// mute once, and clear it on recovery or when ownership of the track ends.
+// A live capture can stop delivering frames without ending, or never deliver
+// one. Report a sustained mute, or 5 seconds without a first frame, once, and
+// clear it on recovery or when ownership of the track ends.
 export function watchScreenCapture(capture: MediaStreamTrack, changed: (stalled: boolean) => void): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stalled = false;
@@ -744,22 +745,40 @@ export function watchScreenCapture(capture: MediaStreamTrack, changed: (stalled:
     if (stalled) changed(false);
     stalled = false;
   };
+  const stall = () => {
+    stalled = true;
+    console.warn('Screen capture is not delivering frames.');
+    platform.services.reportVoiceDiagnostic?.('capture-stalled');
+    changed(true);
+  };
   const mute = () => {
     if (timer !== null || stalled || capture.readyState === 'ended') return;
     timer = setTimeout(() => {
       timer = null;
       if (!capture.muted || capture.readyState === 'ended') return;
-      stalled = true;
-      console.warn('Screen capture stopped delivering frames (muted for 3 seconds).');
-      platform.services.reportVoiceDiagnostic?.('capture-stalled');
-      changed(true);
+      stall();
     }, 3000);
   };
   capture.addEventListener('mute', mute);
   capture.addEventListener('unmute', clear);
   capture.addEventListener('ended', clear);
   if (capture.muted) mute();
+  // A capture that never had a first frame is not muted: a Linux portal can
+  // grant a stream and then never start it (#3448). Chromium counts a track's
+  // frames; where nothing does, only a mute is told.
+  const frames = () => (capture as MediaStreamTrack & { readonly stats?: { readonly totalFrames?: number } }).stats?.totalFrames;
+  let waited = 0;
+  const first = frames() === undefined ? undefined : setInterval(() => {
+    if ((frames() ?? 1) > 0 || capture.readyState === 'ended') {
+      clearInterval(first);
+      if (!capture.muted) clear();
+      return;
+    }
+    waited += 1000;
+    if (waited >= 5000 && !stalled) stall();
+  }, 1000);
   return () => {
+    clearInterval(first);
     capture.removeEventListener('mute', mute);
     capture.removeEventListener('unmute', clear);
     capture.removeEventListener('ended', clear);

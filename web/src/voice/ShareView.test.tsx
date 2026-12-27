@@ -1037,7 +1037,7 @@ describe('sharing', () => {
       act(() => { capture.mute(); vi.advanceTimersByTime(2999); });
       expect(screen.queryByRole('button', { name: 'Restart share' })).toBeNull();
       act(() => { vi.advanceTimersByTime(1); });
-      expect(within(voice()).getByText(/Screen capture stopped delivering frames/)).toBeTruthy();
+      expect(within(voice()).getByText(/Screen capture is not delivering frames/)).toBeTruthy();
       expect(within(voice()).getByRole('button', { name: 'Restart share' })).toBeTruthy();
       expect(room.calls).toEqual(['pick', 'publish']);
       expect(log).toHaveBeenCalledTimes(1);

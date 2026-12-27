@@ -760,7 +760,7 @@ vi.mock('livekit-client', () => {
   };
 });
 
-import { cameraOptions, cameraPublishOptions, captureOptions, connectPrivateCall, grantWait, newLiveKitRoom, principalOf, sdkLog, shareEncodings, wanted, type ShareLayer } from './sdk';
+import { cameraOptions, cameraPublishOptions, captureOptions, connectPrivateCall, grantWait, newLiveKitRoom, principalOf, sdkLog, shareEncodings, wanted, watchScreenCapture, type ShareLayer } from './sdk';
 import type { Room, RoomEvents } from './connection';
 import { CameraClient } from './camera';
 import { DisconnectReason, RoomEvent, Track, type RoomOptions } from 'livekit-client';
@@ -2621,6 +2621,46 @@ describe('sharing a screen', () => {
     } finally {
       await room.close();
       log.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports a capture that never delivers a first frame, though it is not muted, and clears when one comes (#3448)', () => {
+    vi.useFakeTimers();
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const changed = vi.fn();
+    const stats = { totalFrames: 0 };
+    const capture = Object.assign(new EventTarget(), { muted: false, readyState: 'live', stats }) as unknown as MediaStreamTrack;
+    try {
+      const unwatch = watchScreenCapture(capture, changed);
+      vi.advanceTimersByTime(4999);
+      expect(changed).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      vi.advanceTimersByTime(20_000);
+      expect(changed.mock.calls).toEqual([[true]]);
+      stats.totalFrames = 1;
+      vi.advanceTimersByTime(1000);
+      expect(changed.mock.calls).toEqual([[true], [false]]);
+      // A screen that does not change sends no more frames: that is no stall.
+      vi.advanceTimersByTime(60_000);
+      expect(changed).toHaveBeenCalledTimes(2);
+      unwatch();
+    } finally {
+      log.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports no missing first frame where the browser does not count a track\'s frames (#3448)', () => {
+    vi.useFakeTimers();
+    const changed = vi.fn();
+    const capture = Object.assign(new EventTarget(), { muted: false, readyState: 'live' }) as unknown as MediaStreamTrack;
+    try {
+      const unwatch = watchScreenCapture(capture, changed);
+      vi.advanceTimersByTime(60_000);
+      expect(changed).not.toHaveBeenCalled();
+      unwatch();
+    } finally {
       vi.useRealTimers();
     }
   });
