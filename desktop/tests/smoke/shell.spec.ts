@@ -73,6 +73,9 @@ test.describe('the packaged shell', () => {
         'serverAddress', 'signInWithCode', 'signInWithCredential', 'signInWithPassword', 'signOut', 'replaceCredential', 'createMemberLink', 'createSignInLink', 'totpEnroll', 'createPrincipalSignInLink', 'createPrincipalCredential', 'createHook', 'subscribe', 'uploadFile', 'downloadFile', 'saveFile',
         'avatarBytes', 'putAvatar', 'deleteAvatar',
         'profiles', 'profileAdd', 'profileRename', 'profileRemove', 'profileSwitch', 'storageRetry', 'keyringQuit', 'profileKeep', 'profilesRecover',
+        // Main's payload-free word that the profiles changed (#3444): a
+        // listener the page registers, never a call it makes.
+        'onProfilesChanged',
         // The voice family (#1374): state, commands and its event, and no press,
         // release or transmit function.
         'voiceState', 'voiceJoin', 'privateCall', 'voiceLeave', 'voiceRetry', 'voiceSetMute', 'voiceSetDeafen', 'voiceSetDevices', 'voiceSetTalkMode', 'onVoiceState',

@@ -5,6 +5,8 @@
 // operator's window-only sign-in is refused by main until the person confirms
 // it here (issue #2724). Over the client it is the server rail's Manage
 // servers panel (issue #2725); Add a server opens it at the address field.
+// A removal that kept its profile says so here, also when it ended after the
+// page that asked was replaced by this one (issue #3444).
 import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
 
 import { bridge } from '../access';
@@ -18,6 +20,11 @@ import {
   addRefusalLines, example, isTestBuild, noticeLine, pausedSavedSignIn, pausedVersion, serverReleaseLabel, switchingPrivacy, testBuildNextStep, unreachableSavedSignIn, unreadable,
 } from './text';
 import './servers.css';
+
+// The line for a removal that kept its profile.
+function notRemoved(label: string): string {
+  return `${label} could not be removed. Its saved sign-in could not be deleted; try again.`;
+}
 
 interface Props {
   readonly view: ProfilesView;
@@ -57,6 +64,12 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
   // asked again when the server's version changes.
   const upgrade = useUpgrade(compat.server);
   const serverTag = upgrade?.status === 'available' ? upgrade.server : null;
+  // Main's word that a removal kept its profile (issue #3444): removing the
+  // active server opens this list before the removal ends, so the page that
+  // asked is gone by then. Shown as the list's line when this page has none
+  // of its own and is not acting; the next removal or switch ends it in main.
+  const unremoved = view.unremoved === undefined ? undefined : view.profiles.find((profile) => profile.id === view.unremoved);
+  const shownLine = line !== '' ? line : busy || unremoved === undefined ? '' : notRemoved(unremoved.label);
 
   useEffect(() => {
     if (focusAdd === undefined || focusAdd === 0) return;
@@ -143,7 +156,7 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
         setRemoving(null);
         await refresh();
       } else {
-        setLine(`${profile.label} could not be removed. Its saved sign-in could not be deleted; try again.`);
+        setLine(notRemoved(profile.label));
       }
     });
   }
@@ -349,9 +362,9 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
           }}
         />
       )}
-      {line === '' ? null : (
+      {shownLine === '' ? null : (
         <p role="alert" className="notice">
-          {line}
+          {shownLine}
         </p>
       )}
       {held === undefined ? addForms : (
