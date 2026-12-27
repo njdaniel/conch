@@ -157,7 +157,7 @@ func TestStaticServing(t *testing.T) {
 		{false, "dot in earlier segment still falls back", "GET", "/app/v1.2/general", 200, indexHTML, "no-store", "", true},
 		{true, "symlink inside the directory", "GET", "/app/inside.js", 200, assetJS, "no-cache", "", true},
 		{false, "HEAD", "HEAD", "/app/assets/x.js", 200, "", webImmutable, "", true},
-		{false, "bare /app redirects to /app/", "GET", "/app", 301, "", "", "/app/", false},
+		{false, "bare /app redirects to /app/", "GET", "/app", 307, "", "", "/app/", false},
 		{false, "slash redirects to app", "GET", "/", 302, "", "", "/app/", false},
 	}
 	for _, src := range webSources {

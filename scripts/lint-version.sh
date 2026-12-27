@@ -23,5 +23,5 @@ found=$("$@" version 2>/dev/null | awk '{
 
 [ "$found" = "$want" ] && exit 0
 
-echo "lint: need golangci-lint $want (.golangci-lint-version), found ${found:-none} from '$*'; install with: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v$want" >&2
+echo "lint: need golangci-lint $want (.golangci-lint-version), found ${found:-none} from '$*'; install with: GOTOOLCHAIN=\$(go env GOVERSION) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v$want" >&2
 exit 1

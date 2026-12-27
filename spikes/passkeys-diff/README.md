@@ -40,9 +40,9 @@ this module, and the root `go.mod` ignores `./spikes`, so `go test ./...`,
 reaches the verifier under test through `replace github.com/njdaniel/conch
 => ../..`.
 
-`go-webauthn` v0.18.2 needs Go 1.26, so this module says `go 1.26.0`;
-conchd stays on its own Go version. CI's `webauthn-check` job sets Go 1.26
-for this step only, and runs with no repository secrets, a read-only token
+This module's `go` line is the root `go.mod`'s and moves with it, because a
+module may not name an older Go than one it imports. CI's `webauthn-check`
+job runs with no repository secrets, a read-only token
 (`permissions: contents: read`) and no step that publishes anything.
 
 ## Run it
@@ -52,5 +52,5 @@ cd spikes/passkeys-diff
 go test ./...          # add -v for the counts and the kinds refused only by internal/webauthn
 ```
 
-With the Go toolchain's default `GOTOOLCHAIN=auto`, a Go 1.25 install
-fetches Go 1.26 for this module by itself.
+With the Go toolchain's default `GOTOOLCHAIN=auto`, an older Go install
+fetches the version `go.mod` names by itself.

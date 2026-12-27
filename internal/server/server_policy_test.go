@@ -21,7 +21,7 @@ func TestPermissionsPolicyOutsideApp(t *testing.T) {
 		{"an API read", "/healthz", http.StatusOK, denyPermissionsPolicy},
 		{"an API refusal", "/v1/whoami", http.StatusUnauthorized, denyPermissionsPolicy},
 		{"the redirect to the client", "/", http.StatusFound, denyPermissionsPolicy},
-		{"the client's path without its slash", "/app", http.StatusMovedPermanently, denyPermissionsPolicy},
+		{"the client's path without its slash", "/app", http.StatusTemporaryRedirect, denyPermissionsPolicy},
 		{"a path nothing serves, refused unauthenticated", "/no-such-path", http.StatusUnauthorized, denyPermissionsPolicy},
 		{"the client", "/app/", http.StatusOK, webPermissionsPolicy},
 		{"a file of the client", "/app/assets/x.js", http.StatusOK, webPermissionsPolicy},

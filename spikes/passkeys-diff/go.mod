@@ -5,8 +5,8 @@
 // ignores ./spikes, so `go test ./...` at the root never enters it.
 module github.com/njdaniel/conch/spikes/passkeys-diff
 
-// go-webauthn v0.18.2 needs Go 1.26; conchd stays on its own version.
-go 1.26.0
+// Not below the root go.mod's: this module imports that one.
+go 1.26.12
 
 require (
 	github.com/go-webauthn/webauthn v0.18.2

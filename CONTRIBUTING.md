@@ -29,8 +29,8 @@ You do not need Claude or any other AI tool to contribute. The files under `.cla
 
 | You need | For | Notes |
 | --- | --- | --- |
-| Go, the version in [go.mod](go.mod) | everything | Enough on its own for `make build` and the Go tests. |
-| `golangci-lint`, exactly the version in [.golangci-lint-version](.golangci-lint-version) | `make lint`, `make check` | `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v$(cat .golangci-lint-version)`. Any other version is refused. |
+| Go, the version in [go.mod](go.mod) | everything | Enough on its own for `make build` and the Go tests. An older Go (1.21 or later) downloads that version by itself. |
+| `golangci-lint`, exactly the version in [.golangci-lint-version](.golangci-lint-version) | `make lint`, `make check` | `GOTOOLCHAIN=$(go env GOVERSION) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v$(cat .golangci-lint-version)`, in the checkout: it has to be built with the Go in `go.mod`, or it refuses to run. Any other version is refused. |
 | `jq` | the dependency gates | |
 | Node, exactly the version in [web/.nvmrc](web/.nvmrc), with the npm it bundles | the browser client under `web/` | `nvm install` in `web/` picks it up. |
 | [rustup](https://rustup.rs), `g++`, and `libglib2.0-dev libpipewire-0.3-dev libclang-dev pkg-config` | the Rust voice client under `voice/` | Then run `scripts/voice-toolchain.sh` once: it fetches a pinned clang, cargo-deny and libwebrtc into `~/.cache/conch` (about 2.1 GB to download), with no root. |
