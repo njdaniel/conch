@@ -113,6 +113,7 @@ func newWhyWorld(t *testing.T) *whyWorld {
 	if _, err := st.SetAgentSponsor(ctx, rootActor, w.root.ID, w.over.ID, w.op2.ID); err != nil {
 		t.Fatalf("sponsor over: %v", err)
 	}
+	w.overT = newAgentToken(t, w.srv, w.over.ID)
 	if w.alice, err = st.PrincipalByID(ctx, w.alice.ID); err != nil {
 		t.Fatal(err)
 	}

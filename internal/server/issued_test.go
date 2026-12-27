@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -274,6 +275,84 @@ func TestRevokeIssuedRoute(t *testing.T) {
 			t.Errorf("repeat = %+v, want zeros", res)
 		}
 	})
+}
+
+// TestDisableAndRevokeThroughCredentialChain: what an operator issued includes
+// what was made with a credential of theirs, whoever the last hand was (issue
+// #3415). quinn makes rita's credential, which rotates itself and makes a
+// second one and a webhook in rita's name; disabling quinn lists them, and the
+// owner's revoke-all ends them and leaves what is rita's own.
+func TestDisableAndRevokeThroughCredentialChain(t *testing.T) {
+	d := newDoorFixture(t)
+	quinn, rita := d.operator(t, "quinn"), d.operator(t, "rita")
+	if _, err := d.srv.store.PutChannelMember(context.Background(), "system", d.approvalCh.ID, rita.ID, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, quinnTok := mustCredential(t, d.authFixture, quinn.ID, nil)
+	_, ritaTok := mustCredential(t, d.authFixture, rita.ID, nil)
+	_, ownTok := d.issueOver(t, ritaTok, rita.ID)
+	hookOver := func(tok string) int64 {
+		t.Helper()
+		rec := d.do(t, "POST", "/v1/hooks", tok, fmt.Sprintf(`{"channel":%q,"principal":%d}`, d.approvalCh.Name, rita.ID))
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("make a hook = %d %s", rec.Code, rec.Body)
+		}
+		return decodeBody[schema.CreateHookResponse](t, rec).ID
+	}
+	ownHook := hookOver(ritaTok)
+
+	first, tok := d.issueOver(t, quinnTok, rita.ID)
+	rec := d.do(t, "POST", fmt.Sprintf("/v1/credentials/%d/rotate", first), tok, "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("rotate = %d %s", rec.Code, rec.Body)
+	}
+	rotated := decodeBody[schema.RotateCredentialResponseV1](t, rec)
+	again, againTok := d.issueOver(t, rotated.Token, rita.ID)
+	hook := hookOver(rotated.Token)
+
+	rec = d.do(t, "POST", fmt.Sprintf("/v1/principals/%d/disable", quinn.ID), d.rootTok, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("disable = %d %s", rec.Code, rec.Body)
+	}
+	got := map[string]bool{}
+	for _, it := range decodeBody[schema.DisablePrincipalResponseV1](t, rec).IssuedToOthers {
+		got[fmt.Sprintf("%s %d", it.Kind, it.ID)] = true
+		if it.PrincipalID != rita.ID || it.IssuedBy != quinn.ID {
+			t.Errorf("listed %+v; want one for rita, issued by quinn", it)
+		}
+	}
+	want := map[string]bool{fmt.Sprintf("credential %d", rotated.Credential.ID): true, fmt.Sprintf("credential %d", again): true, fmt.Sprintf("hook %d", hook): true}
+	if !maps.Equal(got, want) {
+		t.Errorf("the disable lists %v, want %v", got, want)
+	}
+	whoami := func(when string, want int, toks ...string) {
+		t.Helper()
+		for i, tok := range toks {
+			if code := d.do(t, "GET", "/v1/whoami", tok, "").Code; code != want {
+				t.Errorf("%s: whoami %d = %d, want %d", when, i, code, want)
+			}
+		}
+	}
+	whoami("after the disable", http.StatusOK, rotated.Token, againTok, ritaTok, ownTok)
+
+	rec = d.do(t, "POST", issuedRevokeAllPath(quinn.ID), d.rootTok, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("revoke-all = %d %s", rec.Code, rec.Body)
+	}
+	if res := decodeBody[schema.RevokeIssuedResponseV1](t, rec); res.CredentialsRevoked != 2 || res.HooksRevoked != 1 {
+		t.Errorf("revoke-all = %+v, want 2 credentials and 1 hook", res)
+	}
+	whoami("quinn's, after the revoke-all", http.StatusUnauthorized, rotated.Token, againTok)
+	whoami("rita's own, after the revoke-all", http.StatusOK, ritaTok, ownTok)
+	hooks := decodeBody[schema.ListHooksResponseV1](t, d.do(t, "GET", "/v1/hooks", d.rootTok, "")).Hooks
+	for _, h := range hooks {
+		if live := h.RevokedAt == nil; live != (h.ID == ownHook) {
+			t.Errorf("hook %d live = %v after the revoke-all; want rita's own %d alone", h.ID, live, ownHook)
+		}
+	}
+	if len(hooks) != 2 {
+		t.Errorf("hooks = %+v, want 2", hooks)
+	}
 }
 
 // An owner's credential is never listed and never revoked by the sweep,

@@ -152,9 +152,14 @@ func (s *Store) CreateHookWithFormat(ctx context.Context, actor, token, label st
 		}
 		// issued_by is the actor's principal (issue #1024): what the
 		// hook_created row says, so the column and the trail agree.
+		// made_with is the credential they acted with (issue #3415).
+		madeWith, err := madeWithTx(ctx, tx, issuerOf(actor))
+		if err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
-			"INSERT INTO hooks (token_hash, label, channel_id, principal_id, created_at, issued_by, format) VALUES (?, ?, ?, ?, ?, ?, ?)",
-			hashHookToken(token), label, channelID, principalID, now.UnixMilli(), nullableID(issuerOf(actor)), string(format))
+			"INSERT INTO hooks (token_hash, label, channel_id, principal_id, created_at, issued_by, format, made_with) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+			hashHookToken(token), label, channelID, principalID, now.UnixMilli(), nullableID(issuerOf(actor)), string(format), madeWith)
 		if isUniqueConstraintErr(err) {
 			return fmt.Errorf("store: create hook: %w", ErrDuplicate)
 		}

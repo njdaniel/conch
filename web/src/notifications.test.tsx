@@ -6,6 +6,7 @@ import { NotificationCenter } from './NotificationCenter';
 import { NotificationSettings } from './NotificationSettings';
 import * as api from './api';
 import { mentions, useNotifications, type NotificationAlert } from './useNotifications';
+import { noFrames, type Frame } from './useFrames';
 import { platform } from './platform';
 import { conversation as dmConversation, fake as fakeDm, later, peerMessage as dmMessage, snapshot as dmSnapshot } from './dm/testkit';
 import type { DmResult } from './dm/api';
@@ -13,6 +14,7 @@ import type { DMConversationV1, DMSnapshotV1 } from './schema/generated';
 import { SPOILER_FILE_PREFIX } from './schema/file';
 import { forgetFileNames, rememberFileName } from './spoilerFiles';
 import type { MessageV2 } from './schema/message';
+import type { ReadStateV1 } from './schema/readstate';
 
 const at = '2026-10-26T00:00:00Z';
 const channels = [{ id: 7, name: 'general', created_at: at }];
@@ -35,6 +37,11 @@ class FakeNotification {
   }
 }
 
+// One frame of each kind, as the events socket's batch holds it.
+const arrived = (m: MessageV2): Frame => ({ kind: 'message', message: m });
+const changed = (m: MessageV2): Frame => ({ kind: 'edited', message: m });
+const marked = (state: ReadStateV1): Frame => ({ kind: 'readState', state });
+
 type Props = Parameters<typeof useNotifications>[0];
 const props = (): Props => ({
   signedIn: true,
@@ -43,8 +50,7 @@ const props = (): Props => ({
   channels,
   loaded: true,
   eventsLive: true,
-  event: null,
-  readStateEvent: null,
+  frames: noFrames,
   onOpen: vi.fn(),
 });
 
@@ -94,7 +100,7 @@ describe('notification policies and preferences', () => {
   it('is off by default, honors all/mentions/mute, and caps history', () => {
     const { result, rerender } = renderHook((p: Props) => useNotifications(p), { initialProps: props() });
     const emit = (m: MessageV2) => {
-      rerender({ ...props(), event: m });
+      rerender({ ...props(), frames: [arrived(m)] });
     };
     emit(message(1));
     expect(result.current.alerts).toHaveLength(0);
@@ -166,12 +172,12 @@ describe('notification policies and preferences', () => {
     act(() => {
       result.current.setPolicy('all');
     });
-    rerender({ ...props(), event: message(1, 'mine', 2) });
+    rerender({ ...props(), frames: [arrived(message(1, 'mine', 2))] });
     expect(result.current.alerts).toHaveLength(0);
-    const event = message(2);
-    rerender({ ...props(), event });
+    const frames = [arrived(message(2))];
+    rerender({ ...props(), frames });
     expect(result.current.alerts).toHaveLength(1);
-    rerender({ ...props(), event });
+    rerender({ ...props(), frames });
     expect(result.current.alerts).toHaveLength(1);
   });
 });
@@ -190,7 +196,7 @@ describe('browser permission and cleanup', () => {
     await act(async () => {
       await result.current.enableNative();
     });
-    rerender({ ...props(), event: message(2) });
+    rerender({ ...props(), frames: [arrived(message(2))] });
     expect(FakeNotification.all).toHaveLength(1);
     expect(result.current.alerts).toHaveLength(1);
     rerender({ ...props(), eventsLive: false });
@@ -216,14 +222,15 @@ describe('browser permission and cleanup', () => {
     // Policy is off: these arrive live and are, rightly, not announced.
     const older = message(2, 'older @ada');
     const old = message(3, 'old @ada');
-    rerender({ ...props(), event: older });
-    rerender({ ...props(), event: old });
+    rerender({ ...props(), frames: [arrived(older)] });
+    const retained = [arrived(old)];
+    rerender({ ...props(), frames: retained });
     act(() => {
       result.current.setPolicy('all');
     });
-    rerender({ ...props(), event: old, eventsLive: false });
+    rerender({ ...props(), frames: retained, eventsLive: false });
     history.mockResolvedValue({ ok: true, complete: true, value: [message(4, 'new')] });
-    rerender({ ...props(), event: old, eventsLive: true });
+    rerender({ ...props(), frames: retained, eventsLive: true });
     await vi.waitFor(() => {
       expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([4]);
     });
@@ -241,7 +248,7 @@ describe('browser permission and cleanup', () => {
     });
     rerender({ ...props(), eventsLive: false });
     history.mockResolvedValue({ ok: true, complete: true, value: [message(2), message(3)] });
-    rerender({ ...props(), eventsLive: true, event: message(3) });
+    rerender({ ...props(), eventsLive: true, frames: [arrived(message(3))] });
     await vi.waitFor(() => {
       expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([3, 2]);
     });
@@ -288,7 +295,7 @@ describe('browser permission and cleanup', () => {
     const history = vi.spyOn(api, 'loadMessagesAscending').mockResolvedValue({ ok: true, complete: true, value: [message(1)] });
     const { result, rerender } = await baseline();
     expect(result.current.alerts).toHaveLength(0);
-    rerender({ ...props(), event: message(2) });
+    rerender({ ...props(), frames: [arrived(message(2))] });
     rerender({ ...props(), eventsLive: false, loaded: false });
     history.mockClear();
     history.mockResolvedValue({ ok: true, complete: true, value: [message(3)] });
@@ -296,8 +303,8 @@ describe('browser permission and cleanup', () => {
     if (!loadedOnReconnect) {
       expect(history).not.toHaveBeenCalled();
       // A live message while waiting must not move the cursor past the gap.
-      rerender({ ...props(), loaded: false, event: message(4) });
-      rerender({ ...props(), loaded: true, event: message(4) });
+      rerender({ ...props(), loaded: false, frames: [arrived(message(4))] });
+      rerender({ ...props(), loaded: true, frames: [arrived(message(4))] });
     }
     await act(async () => {
       await Promise.resolve();
@@ -318,10 +325,10 @@ describe('browser permission and cleanup', () => {
     await act(async () => {
       await Promise.resolve();
     });
-    rerender({ ...props(), event: message(4) });
-    rerender({ ...props(), event: message(4), eventsLive: false });
+    rerender({ ...props(), frames: [arrived(message(4))] });
+    rerender({ ...props(), frames: [arrived(message(4))], eventsLive: false });
     history.mockResolvedValue({ ok: true, complete: true, value: [message(2), message(3), message(4)] });
-    rerender({ ...props(), event: message(4), eventsLive: true });
+    rerender({ ...props(), frames: [arrived(message(4))], eventsLive: true });
     await vi.waitFor(() => {
       expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([2, 3]);
     });
@@ -337,10 +344,10 @@ describe('browser permission and cleanup', () => {
     await vi.waitFor(() => {
       expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([2, 3]);
     });
-    rerender({ ...props(), event: message(9) });
-    rerender({ ...props(), event: message(9), eventsLive: false });
+    rerender({ ...props(), frames: [arrived(message(9))] });
+    rerender({ ...props(), frames: [arrived(message(9))], eventsLive: false });
     history.mockResolvedValue({ ok: true, complete: true, value: [message(4)] });
-    rerender({ ...props(), event: message(9), eventsLive: true });
+    rerender({ ...props(), frames: [arrived(message(9))], eventsLive: true });
     await vi.waitFor(() => {
       expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([4]);
     });
@@ -356,14 +363,14 @@ describe('browser permission and cleanup', () => {
       finish = resolve;
     }));
     rerender({ ...props(), eventsLive: true });
-    rerender({ ...props(), event: message(9) });
+    rerender({ ...props(), frames: [arrived(message(9))] });
     await act(async () => {
       finish({ ok: true, complete: false, value: [message(2), message(3)] });
       await Promise.resolve();
     });
-    rerender({ ...props(), event: message(9), eventsLive: false });
+    rerender({ ...props(), frames: [arrived(message(9))], eventsLive: false });
     history.mockResolvedValue({ ok: true, complete: true, value: [message(4)] });
-    rerender({ ...props(), event: message(9), eventsLive: true });
+    rerender({ ...props(), frames: [arrived(message(9))], eventsLive: true });
     await vi.waitFor(() => {
       expect(ids(result.current.alerts)).toEqual([4]);
     });
@@ -373,10 +380,10 @@ describe('browser permission and cleanup', () => {
   it('never moves the cursor from a live message after an incomplete first read', async () => {
     const history = vi.spyOn(api, 'loadMessagesAscending').mockResolvedValue({ ok: true, complete: false, value: [message(1)] });
     const { rerender } = await baseline();
-    rerender({ ...props(), event: message(5) });
-    rerender({ ...props(), event: message(5), eventsLive: false });
+    rerender({ ...props(), frames: [arrived(message(5))] });
+    rerender({ ...props(), frames: [arrived(message(5))], eventsLive: false });
     history.mockResolvedValue({ ok: true, complete: true, value: [message(1), message(5)] });
-    rerender({ ...props(), event: message(5), eventsLive: true });
+    rerender({ ...props(), frames: [arrived(message(5))], eventsLive: true });
     await vi.waitFor(() => {
       expect(history).toHaveBeenCalledTimes(2);
     });
@@ -389,10 +396,10 @@ describe('browser permission and cleanup', () => {
     rerender({ ...props(), eventsLive: false });
     rerender({ ...props(), eventsLive: true, loaded: false });
     expect(history).toHaveBeenCalledTimes(1);
-    rerender({ ...props(), event: message(4), loaded: false });
-    rerender({ ...props(), event: message(4), eventsLive: false });
+    rerender({ ...props(), frames: [arrived(message(4))], loaded: false });
+    rerender({ ...props(), frames: [arrived(message(4))], eventsLive: false });
     history.mockResolvedValue({ ok: true, complete: true, value: [message(2), message(3), message(4)] });
-    rerender({ ...props(), event: message(4), eventsLive: true });
+    rerender({ ...props(), frames: [arrived(message(4))], eventsLive: true });
     await vi.waitFor(() => {
       expect(ids(result.current.alerts)).toEqual([2, 3]);
     });
@@ -473,7 +480,7 @@ describe('browser permission and cleanup', () => {
       finish = resolve;
     }));
     rerender({ ...props(), eventsLive: true });
-    rerender({ ...props(), readStateEvent: { schema: 'conch.read_state.v1', channel_id: 7, last_read_id: 0, unread: 0 } });
+    rerender({ ...props(), frames: [marked({ schema: 'conch.read_state.v1', channel_id: 7, last_read_id: 0, unread: 0 })] });
     await act(async () => {
       finish({ ok: true, complete: true, value: [message(2)] });
       await Promise.resolve();
@@ -490,7 +497,7 @@ describe('browser permission and cleanup', () => {
     await act(async () => {
       await result.current.enableNative();
     });
-    for (let id = 1; id <= 11; id++) rerender({ ...props(), event: message(id) });
+    for (let id = 1; id <= 11; id++) rerender({ ...props(), frames: [arrived(message(id))] });
     expect(FakeNotification.all).toHaveLength(11);
     expect(FakeNotification.all[0]?.closed).toHaveBeenCalledTimes(1);
     unmount();
@@ -507,7 +514,7 @@ describe('browser permission and cleanup', () => {
     await act(async () => {
       await result.current.enableNative();
     });
-    rerender({ ...props(), onOpen, event: message(1) });
+    rerender({ ...props(), onOpen, frames: [arrived(message(1))] });
     const native = FakeNotification.all[0] as unknown as Notification;
     act(() => {
       native.onclick?.call(native, new MouseEvent('click'));
@@ -533,7 +540,7 @@ describe('browser permission and cleanup', () => {
     await act(async () => {
       await result.current.enableNative();
     });
-    rerender({ ...props(), onOpen, event: message(1) });
+    rerender({ ...props(), onOpen, frames: [arrived(message(1))] });
     expect(FakeNotification.all).toHaveLength(1);
     rerender({ ...props(), onOpen, channels: after });
     const native = FakeNotification.all[0] as unknown as Notification;
@@ -556,8 +563,8 @@ describe('browser permission and cleanup', () => {
     await act(async () => {
       await result.current.enableNative();
     });
-    rerender({ ...props(), onOpen, event: message(1) });
-    rerender({ ...props(), onOpen, readStateEvent: { schema: 'conch.read_state.v1', channel_id: 7, principal_id: 2, last_read_id: 0, unread: 0 } as unknown as Props['readStateEvent'] });
+    rerender({ ...props(), onOpen, frames: [arrived(message(1))] });
+    rerender({ ...props(), onOpen, frames: [marked({ schema: 'conch.read_state.v1', channel_id: 7, last_read_id: 0, unread: 0 })] });
     const native = FakeNotification.all[0] as unknown as Notification;
     act(() => {
       native.onclick?.call(native, new MouseEvent('click'));
@@ -577,7 +584,7 @@ describe('browser permission and cleanup', () => {
     });
     expect(result.current.browserPermission).toBe('denied');
     expect(result.current.native).toBe(false);
-    rerender({ ...props(), event: message(1) });
+    rerender({ ...props(), frames: [arrived(message(1))] });
     expect(result.current.alerts).toHaveLength(1);
     expect(FakeNotification.all).toHaveLength(0);
   });
@@ -591,9 +598,9 @@ describe('browser permission and cleanup', () => {
     await act(async () => {
       await result.current.enableNative();
     });
-    rerender({ ...props(), event: message(1) });
+    rerender({ ...props(), frames: [arrived(message(1))] });
     expect(result.current.alerts).toHaveLength(1);
-    rerender({ ...props(), readStateEvent: { schema: 'conch.read_state.v1', channel_id: 7, last_read_id: 0, unread: 0 } });
+    rerender({ ...props(), frames: [marked({ schema: 'conch.read_state.v1', channel_id: 7, last_read_id: 0, unread: 0 })] });
     expect(result.current.alerts).toHaveLength(0);
     expect(FakeNotification.all[0]?.closed).toHaveBeenCalled();
   });
@@ -607,7 +614,7 @@ describe('browser permission and cleanup', () => {
     await act(async () => {
       await result.current.enableNative();
     });
-    rerender({ ...props(), event: message(1) });
+    rerender({ ...props(), frames: [arrived(message(1))] });
     expect(result.current.alerts).toHaveLength(1);
     rerender({ ...props(), channels: [] });
     expect(result.current.alerts).toHaveLength(0);
@@ -663,7 +670,7 @@ describe('browser permission and cleanup', () => {
     await act(async () => { await Promise.resolve(); });
     act(() => { result.current.setPolicy('all'); });
     await act(async () => { await result.current.enableNative(); });
-    rerender({ ...props(), event: withFile(3) });
+    rerender({ ...props(), frames: [arrived(withFile(3))] });
     expect(FakeNotification.all).toHaveLength(1);
     expect(FakeNotification.all[0]?.options.body ?? '').not.toContain('the secret');
     expect(FakeNotification.all[0]?.options.body).toContain('[spoiler]');
@@ -676,7 +683,7 @@ describe('browser permission and cleanup', () => {
     await act(async () => { await Promise.resolve(); });
     act(() => { result.current.setPolicy('all'); });
     await act(async () => { await result.current.enableNative(); });
-    rerender({ ...props(), event: { ...message(4, `${SPOILER_FILE_PREFIX}pic.png`), payload: { schema: 'conch.file_attachment.v1', data: { file_ids: [9] } } } });
+    rerender({ ...props(), frames: [arrived({ ...message(4, `${SPOILER_FILE_PREFIX}pic.png`), payload: { schema: 'conch.file_attachment.v1', data: { file_ids: [9] } } })] });
     expect(FakeNotification.all[0]?.options.body).toBe('[spoiler] pic.png');
   });
 
@@ -703,7 +710,7 @@ describe('browser permission and cleanup', () => {
     await act(async () => { await Promise.resolve(); });
     act(() => { result.current.setPolicy('all'); });
     await act(async () => { await result.current.enableNative(); });
-    rerender({ ...props(), event: { ...message(5, body), payload } });
+    rerender({ ...props(), frames: [arrived({ ...message(5, body), payload })] });
     expect(FakeNotification.all[0]?.options.body).toBe(want);
     forgetFileNames();
   });
@@ -805,15 +812,15 @@ describe('an edited message', () => {
     await act(async () => {
       await result.current.enableNative();
     });
-    rerender({ ...props(), event: message(1, 'helo') });
+    rerender({ ...props(), frames: [arrived(message(1, 'helo'))] });
     expect(result.current.alerts).toHaveLength(1);
     expect(FakeNotification.all).toHaveLength(1);
-    rerender({ ...props(), event: message(1, 'helo'), editEvent: edited(1, 'hello', '2026-10-26T00:01:00Z') });
+    rerender({ ...props(), frames: [arrived(message(1, 'helo')), changed(edited(1, 'hello', '2026-10-26T00:01:00Z'))] });
     expect(result.current.alerts).toHaveLength(1);
     expect(channelAlerts(result.current.alerts)[0]?.message.body).toBe('hello');
     expect(FakeNotification.all).toHaveLength(1);
     // A stale copy (an earlier edit, late) never replaces a later one.
-    rerender({ ...props(), event: message(1, 'helo'), editEvent: edited(1, 'hel', '2026-10-26T00:00:30Z') });
+    rerender({ ...props(), frames: [arrived(message(1, 'helo')), changed(edited(1, 'hel', '2026-10-26T00:00:30Z'))] });
     expect(channelAlerts(result.current.alerts)[0]?.message.body).toBe('hello');
   });
 
@@ -822,7 +829,7 @@ describe('an edited message', () => {
     act(() => {
       result.current.setPolicy('mentions');
     });
-    rerender({ ...props(), editEvent: edited(5, 'now with @ada', '2026-10-26T00:01:00Z') });
+    rerender({ ...props(), frames: [changed(edited(5, 'now with @ada', '2026-10-26T00:01:00Z'))] });
     expect(result.current.alerts).toHaveLength(0);
     expect(FakeNotification.all).toHaveLength(0);
   });
@@ -842,7 +849,7 @@ describe('message sounds', () => {
     rerender(base);
     await vi.waitFor(() => { expect(result.current.alerts).toHaveLength(10); });
     expect(play).not.toHaveBeenCalled();
-    rerender({ ...base, event: message(32) });
+    rerender({ ...base, frames: [arrived(message(32))] });
     expect(play.mock.calls).toEqual([['message']]);
     vi.restoreAllMocks();
   });
@@ -853,25 +860,25 @@ describe('message sounds', () => {
     const base: Props = { ...props(), openChannel: 7 };
     const { result, rerender } = renderHook((p: Props) => useNotifications(p), { initialProps: base });
     act(() => { result.current.setPolicy('all'); });
-    rerender({ ...base, event: message(1) });
+    rerender({ ...base, frames: [arrived(message(1))] });
     expect(play).not.toHaveBeenCalled();
-    rerender({ ...base, openChannel: null, event: message(2) });
-    rerender({ ...base, openChannel: null, event: message(2) });
+    rerender({ ...base, openChannel: null, frames: [arrived(message(2))] });
+    rerender({ ...base, openChannel: null, frames: [arrived(message(2))] });
     expect(play).toHaveBeenCalledTimes(1);
     expect(play).toHaveBeenLastCalledWith('message');
-    rerender({ ...base, openChannel: null, event: message(3, 'own', 2) });
+    rerender({ ...base, openChannel: null, frames: [arrived(message(3, 'own', 2))] });
     act(() => { result.current.toggleMute(7); });
-    rerender({ ...base, openChannel: null, event: message(4) });
+    rerender({ ...base, openChannel: null, frames: [arrived(message(4))] });
     act(() => { result.current.toggleMute(7); result.current.setPolicy('off'); });
-    rerender({ ...base, openChannel: null, event: message(5) });
+    rerender({ ...base, openChannel: null, frames: [arrived(message(5))] });
     act(() => { result.current.setPolicy('mentions'); });
-    rerender({ ...base, openChannel: null, event: message(6) });
-    rerender({ ...base, openChannel: null, editEvent: message(7, '@ada') });
+    rerender({ ...base, openChannel: null, frames: [arrived(message(6))] });
+    rerender({ ...base, openChannel: null, frames: [changed(message(7, '@ada'))] });
     expect(play).toHaveBeenCalledTimes(1);
-    rerender({ ...base, openChannel: null, event: message(8, '@ada') });
+    rerender({ ...base, openChannel: null, frames: [arrived(message(8, '@ada'))] });
     expect(play).toHaveBeenCalledTimes(2);
     visibility('hidden');
-    rerender({ ...base, event: message(9, '@ada') });
+    rerender({ ...base, frames: [arrived(message(9, '@ada'))] });
     expect(play).toHaveBeenCalledTimes(3);
     play.mockRestore();
     vi.restoreAllMocks();

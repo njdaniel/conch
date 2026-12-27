@@ -34,7 +34,10 @@ const sponsorNotEligibleMessage = "that principal may not sponsor this agent: a 
 // the eligible principal the body names. The store reads the caller's owner
 // mark again inside the write, so an owner demoted since the route guard is
 // refused. Under --auth off there is no caller and the system acts, as on
-// the other owner routes. The answer is PutAgentSponsorResponseV1.
+// the other owner routes. A move from one sponsor to another ends every
+// credential and hook the agent had (issue #3416). The answer is
+// PutAgentSponsorResponseV1, whose live_credentials is then 0: the agent needs
+// a new credential.
 func (s *Server) handlePutAgentSponsor(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id, ok := pathID(w, r, "id", "principal")
@@ -54,7 +57,7 @@ func (s *Server) handlePutAgentSponsor(w http.ResponseWriter, r *http.Request) {
 	if authed {
 		actorID = caller.ID
 	}
-	adm, err := s.store.SetAgentSponsor(ctx, auditActor(ctx), actorID, id, req.SponsorID)
+	adm, revoked, err := s.store.SetAgentSponsorRevoking(ctx, auditActor(ctx), actorID, id, req.SponsorID)
 	switch {
 	case errors.Is(err, store.ErrNotOwner):
 		s.denyForbidden(w, r, caller, "forbidden", "owner required")
@@ -73,8 +76,18 @@ func (s *Server) handlePutAgentSponsor(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w)
 		return
 	}
+	// The move ended every credential the agent had (issue #3416): their
+	// sockets close at once, as for any revoke, before the ceiling's drop
+	// below could close them with another reason.
+	for _, credID := range revoked {
+		s.credentialRevoked(ctx, credID)
+	}
 	// The new sponsor's ceiling may suspend a read grant: its live
-	// subscriptions close now, as every other narrowing trigger's do.
+	// subscriptions close now, as every other narrowing trigger's do. The
+	// loop above has closed the sockets of every credential the move ended;
+	// what is left for this one is a socket whose credential was ended
+	// before the move by another process (a conchd command on the host),
+	// which this server would else notice only at its next re-check.
 	s.agentCeilingMoved(ctx, id)
 	writeJSON(w, http.StatusOK, schema.PutAgentSponsorResponseV1{Principal: adm})
 }

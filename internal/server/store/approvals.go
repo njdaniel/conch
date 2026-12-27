@@ -656,16 +656,18 @@ func (s *Store) castDecision(ctx context.Context, approvalID, principalID int64,
 //
 //   - for an approval that gates an administrative action (one that grants
 //     authority when approved): a credential someone else issued for the
-//     decider (act-as) decides only if its issuer is an owner or holds the
-//     action's permission now, so no one launders an approval through a
-//     credential they made; the requester may not decide it unless an owner; and the
+//     decider (act-as) decides only if everyone who stands behind it (its
+//     issuer, the issuer of the credential that one acted with, and so on:
+//     credentialMakersTx, issue #3415) is an owner or holds the action's
+//     permission now, so no one launders an approval through a credential
+//     they made; the requester may not decide it unless an owner; and the
 //     decider must hold, now, the permission that action needs. Only an
 //     explicit issuer other than the holder counts as act-as, so
 //     credentials that predate provenance (migration 52 marked them "not
 //     self-made" without an issuer) keep working.
 //   - for a gate whose rows name parties (agent scope requests, issue
 //     #3151): none of them decides unless an owner, and a credential one of
-//     them issued decides nothing unless that issuer is an owner
+//     them stands behind decides nothing unless that maker is an owner
 //     (approvalPartiesTx).
 //   - An ordinary approval, which grants nothing its requester could not
 //     do, keeps today's rule: any member with the decide right, the
@@ -702,42 +704,48 @@ func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approv
 	}
 	if gated {
 		if hasCred {
-			issuer, foreign, err := credentialIssuerTx(ctx, tx, cred.id, principalID)
+			// Everyone but the decider who stands behind the credential:
+			// who made it, who made the one that maker acted with, and so on
+			// (issue #3415). The credential decides only if every one of them
+			// could, now (permittedTx: an enabled owner holds everything, a
+			// disabled or hidden one nothing), so no one approves through a
+			// credential they made, at any number of steps, what they could
+			// not approve themselves. Owners and operators issue CLI
+			// credentials to approvers; those keep working while their makers
+			// could.
+			makers, err := credentialMakersTx(ctx, tx, cred.id, principalID)
 			if err != nil {
 				return keptProof{}, fmt.Errorf("store: decide approval %d: %w", a.ID, err)
 			}
-			if foreign {
-				// Issued by someone else: it decides only if its issuer could,
-				// now (permittedTx: an enabled owner holds everything, a
-				// disabled or hidden one nothing), so no one approves through
-				// a credential they made what they could not approve
-				// themselves. Owners and operators issue CLI credentials to
-				// approvers; those keep working while their issuer could.
-				ok, err := permittedTx(ctx, tx, issuer, perm)
+			if makers.unknown {
+				return keptProof{}, fmt.Errorf("store: decide approval %d with credential %d, whose makers cannot be told: %w", a.ID, cred.id, ErrActAsDecision)
+			}
+			for _, maker := range makers.ids {
+				ok, err := permittedTx(ctx, tx, maker, perm)
 				if err != nil {
 					return keptProof{}, err
 				}
 				if !ok {
-					return keptProof{}, fmt.Errorf("store: decide approval %d with a credential principal %d made without %s: %w", a.ID, issuer, perm, ErrActAsDecision)
+					return keptProof{}, fmt.Errorf("store: decide approval %d with a credential principal %d stands behind without %s: %w", a.ID, maker, perm, ErrActAsDecision)
 				}
 				// For a gate with parties (agent scope requests, issue
-				// #3151; ADR-010 amendment item 4), "its issuer could
-				// decide" means the issuer passes clause (c) too: a
-				// credential a requester or the sponsor issued decides
-				// nothing, unless that issuer is an owner.
-				if slices.Contains(parties, issuer) {
-					owner, err := principalIsOwnerTx(ctx, tx, issuer)
+				// #3151; ADR-010 amendment item 4), "its maker could
+				// decide" means the maker passes clause (c) too: a
+				// credential a requester or the sponsor stands behind
+				// decides nothing, unless that maker is an owner.
+				if slices.Contains(parties, maker) {
+					owner, err := principalIsOwnerTx(ctx, tx, maker)
 					if err != nil {
 						return keptProof{}, err
 					}
 					if !owner {
-						return keptProof{}, fmt.Errorf("store: decide approval %d with a credential a party to it made: %w", a.ID, ErrActAsDecision)
+						return keptProof{}, fmt.Errorf("store: decide approval %d with a credential a party to it stands behind: %w", a.ID, ErrActAsDecision)
 					}
 				}
 			}
 		}
 		// Clause (c): the requester, and for a gate with parties each of
-		// them (the writer, the issuer of the writer's credential, and the
+		// them (the writer, everyone behind the writer's credential, and the
 		// agent's sponsor), may not decide unless an owner. Being the
 		// sponsor gives no standing (ADR-010 amendment item 1).
 		if slices.Contains(parties, principalID) && a.RequesterID != principalID {
@@ -774,36 +782,6 @@ func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approv
 		return keptProof{}, fmt.Errorf("store: decide approval %d: %w", a.ID, err)
 	}
 	return proof, nil
-}
-
-// credentialIssuerTx reports who made credID for principalID when that was
-// someone else (act-as): its issued_by, or, for a credential redeemed from a
-// sign-in link (issued_by NULL), the link's maker. A credential that is not
-// principalID's is refused as act-as. A credential with neither, which
-// predates provenance or is the holder's own, is not foreign.
-func credentialIssuerTx(ctx context.Context, tx execer, credID, principalID int64) (int64, bool, error) {
-	var issuedBy sql.NullInt64
-	err := tx.QueryRowContext(ctx,
-		"SELECT issued_by FROM credentials WHERE id = ? AND principal_id = ?", credID, principalID).Scan(&issuedBy)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return 0, false, fmt.Errorf("credential %d is not the decider's: %w", credID, ErrActAsDecision)
-	case err != nil:
-		return 0, false, fmt.Errorf("read deciding credential: %w", err)
-	case issuedBy.Valid:
-		return issuedBy.Int64, issuedBy.Int64 != principalID, nil
-	}
-	var maker int64
-	err = tx.QueryRowContext(ctx,
-		"SELECT created_by FROM sign_in_links WHERE credential_id = ? AND created_by IS NOT NULL AND created_by <> ?",
-		credID, principalID).Scan(&maker)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return 0, false, nil
-	case err != nil:
-		return 0, false, fmt.Errorf("read deciding credential's sign-in link: %w", err)
-	}
-	return maker, true, nil
 }
 
 // countHoldersTx counts the concurring decisions on approvalID for optionID

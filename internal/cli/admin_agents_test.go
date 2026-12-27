@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,8 +13,9 @@ import (
 )
 
 // agentsServer is a fake conchd for conch admin agents: the principal list
-// (one page) and PUT /v1/principals/{id}/sponsor, recording each PUT.
-func agentsServer(t *testing.T, putStatus int, puts *[]string) *httptest.Server {
+// (one page) and PUT /v1/principals/{id}/sponsor, recording each PUT. The PUT's
+// answer counts live credentials still live.
+func agentsServer(t *testing.T, putStatus, live int, puts *[]string) *httptest.Server {
 	t.Helper()
 	root, op := int64(1), int64(2)
 	list := schema.ListPrincipalsResponseV1{Principals: []schema.PrincipalAdminV1{
@@ -36,9 +38,12 @@ func agentsServer(t *testing.T, putStatus int, puts *[]string) *httptest.Server 
 				_ = json.NewEncoder(w).Encode(schema.Error{Code: schema.ErrorCodeSponsorNotEligible, Message: "not this one"})
 				return
 			}
-			_ = json.NewEncoder(w).Encode(schema.PutAgentSponsorResponseV1{Principal: schema.PrincipalAdminV1{
-				ID: 3, Kind: schema.PrincipalAgent, Name: "builder", Role: schema.RoleMember, SponsorID: &op,
-			}})
+			for _, p := range list.Principals {
+				if r.URL.Path == fmt.Sprintf("/v1/principals/%d/sponsor", p.ID) {
+					p.SponsorID, p.LiveCredentials = &op, live
+					_ = json.NewEncoder(w).Encode(schema.PutAgentSponsorResponseV1{Principal: p})
+				}
+			}
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -49,11 +54,14 @@ func agentsServer(t *testing.T, putStatus int, puts *[]string) *httptest.Server 
 
 // TestAdminAgents is the CLI half of #3148's parity: the listing names each
 // agent's sponsor, and the move is one PUT of the ids the names resolve to.
+// A move says that the agent needs a new credential (issue #3416).
 func TestAdminAgents(t *testing.T) {
+	const movedNote = "its earlier credentials and hooks no longer work: give it a new credential with conch admin credential issue 3 --label <label>, and make its hooks again\n"
 	for _, tt := range []struct {
 		name      string
 		args      []string
 		putStatus int
+		live      int // live_credentials in the PUT's answer
 		wantPuts  []string
 		wantOut   string
 		wantErr   string
@@ -61,9 +69,16 @@ func TestAdminAgents(t *testing.T) {
 		{name: "list names the sponsors", args: []string{"agents", "list"},
 			wantOut: "5 active sponsor opal helper\n4 active sponsor - orphan\n3 active sponsor root builder\n"},
 		{name: "sponsor by names", args: []string{"agents", "sponsor", "builder", "opal"}, putStatus: http.StatusOK,
-			wantPuts: []string{`/v1/principals/3/sponsor {"sponsor_id":2}`}, wantOut: "agent 3 builder is now sponsored by opal\n"},
+			wantPuts: []string{`/v1/principals/3/sponsor {"sponsor_id":2}`}, wantOut: "agent 3 builder is now sponsored by opal\n" + movedNote},
 		{name: "sponsor by ids", args: []string{"agents", "sponsor", "3", "2"}, putStatus: http.StatusOK,
-			wantPuts: []string{`/v1/principals/3/sponsor {"sponsor_id":2}`}, wantOut: "agent 3 builder is now sponsored by 2\n"},
+			wantPuts: []string{`/v1/principals/3/sponsor {"sponsor_id":2}`}, wantOut: "agent 3 builder is now sponsored by 2\n" + movedNote},
+		{name: "an older server that ends nothing", args: []string{"agents", "sponsor", "builder", "opal"}, putStatus: http.StatusOK, live: 2,
+			wantPuts: []string{`/v1/principals/3/sponsor {"sponsor_id":2}`}, wantOut: "agent 3 builder is now sponsored by opal\n" +
+				"WARNING: this server did not end the agent's earlier access: 2 of its old credentials still work, and so do its hooks. Revoke them: conch admin credential list 3, then conch admin credential revoke <credential-id>; conch admin hook list, then conch admin hook revoke <hook-id>\n"},
+		{name: "to the sponsor it has", args: []string{"agents", "sponsor", "helper", "opal"}, putStatus: http.StatusOK,
+			wantPuts: []string{`/v1/principals/5/sponsor {"sponsor_id":2}`}, wantOut: "agent 5 helper is already sponsored by opal; nothing changed\n"},
+		{name: "a first sponsor", args: []string{"agents", "sponsor", "orphan", "opal"}, putStatus: http.StatusOK,
+			wantPuts: []string{`/v1/principals/4/sponsor {"sponsor_id":2}`}, wantOut: "agent 4 orphan is now sponsored by opal\n"},
 		{name: "a person is no agent", args: []string{"agents", "sponsor", "opal", "root"},
 			wantErr: `no agent is named "opal"`},
 		{name: "an agent is no sponsor", args: []string{"agents", "sponsor", "builder", "helper"},
@@ -74,7 +89,7 @@ func TestAdminAgents(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			isolateConfig(t)
 			var puts []string
-			ts := agentsServer(t, tt.putStatus, &puts)
+			ts := agentsServer(t, tt.putStatus, tt.live, &puts)
 			t.Setenv("CONCH_TOKEN", "conch_"+strings.Repeat("A", 43))
 			stdout, _, err := runCLI(t, "", append(append([]string{"admin"}, tt.args...), "--server", ts.URL)...)
 			if tt.wantErr != "" {

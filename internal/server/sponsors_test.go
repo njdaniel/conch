@@ -43,6 +43,17 @@ func newOperator(t *testing.T, f *authFixture) (store.Principal, string) {
 	return p, tok
 }
 
+// newAgentToken gives agent id a new credential, as an owner does after moving
+// it to another sponsor: the move ended the ones it had (issue #3416).
+func newAgentToken(t *testing.T, srv *Server, id int64) string {
+	t.Helper()
+	_, tok, err := srv.store.CreateCredential(context.Background(), "system", id, "after the move", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
 // TestSponsorLossFullChain is the CLAUDE.md rule 3 chain for the sponsor
 // pause (issue #3148; 03 §10: "the sponsor pause in permittedTx"): an AI
 // administrator submits a gated door action, the approval is raised and
@@ -94,6 +105,7 @@ func TestSponsorLossFullChain(t *testing.T) {
 			if _, err := d.srv.store.SetAgentSponsor(ctx, "system", 0, d.agent.ID, sponsor.ID); err != nil {
 				t.Fatal(err)
 			}
+			d.agentTok = newAgentToken(t, d.srv, d.agent.ID)
 
 			// Request and notify.
 			id := d.submitGated(t, submitBody(schema.AdminActionDisableMember, principalTarget(d.alice.ID), "", "alice asked to leave"))
@@ -294,6 +306,7 @@ func TestAgentRefusedAtUseWhenSponsorIneligible(t *testing.T) {
 	if _, err := f.srv.store.SetAgentSponsor(ctx, "system", 0, f.bot.ID, op.ID); err != nil {
 		t.Fatal(err)
 	}
+	f.botTok = newAgentToken(t, f.srv, f.bot.ID)
 	post := func() int {
 		return f.do(t, "POST", "/v1/channels/general/messages", f.botTok, `{"body":"hello"}`).Code
 	}
@@ -420,6 +433,7 @@ func TestAgentActRefusedInTheWriteTransaction(t *testing.T) {
 			if _, err := f.srv.store.SetAgentSponsor(ctx, "system", 0, f.bot.ID, sponsor.ID); err != nil {
 				t.Fatal(err)
 			}
+			f.botTok = newAgentToken(t, f.srv, f.bot.ID)
 			general, err := f.srv.store.ChannelByName(ctx, "general")
 			if err != nil {
 				t.Fatal(err)
