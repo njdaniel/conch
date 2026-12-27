@@ -30,6 +30,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use conch_voice::audio::AudioSystem;
+use conch_voice::receive::Speakers;
 use conch_voice_audio::{FRAME_LEN, Frame, MicRead, MicSource, SAMPLE_RATE, SILENCE, SignalMeter};
 use conch_voice_audio::{SpeakerSink, ToneSource};
 use dmn_audio::{CaptureTarget, MicCapture, PipeWireContext, Playback, SinkTarget};
@@ -300,6 +301,77 @@ fn live_a_clients_playback_is_captured_from_the_sink_monitor() {
         || stream_gone("dmn.playback"),
     );
     record.stop().unwrap();
+}
+
+/// The ids of this process's own connections to PipeWire, as `pw-cli` lists them: by the pid
+/// the server itself puts on a client.
+fn own_clients() -> Vec<String> {
+    let out = Command::new("pw-cli")
+        .args(["ls", "Client"])
+        .output()
+        .expect("pw-cli");
+    let own = format!("pipewire.sec.pid = \"{}\"", std::process::id());
+    let mut id = String::new();
+    let mut ids = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("id ") {
+            id = rest.split(',').next().unwrap_or_default().to_owned();
+        } else if line == own {
+            ids.push(id.clone());
+        }
+    }
+    ids
+}
+
+/// Issue #3419: the connection to PipeWire is lost while everybody else keeps theirs (here
+/// the server is told to close this client). The microphone opened again, as the session
+/// does for one that is away, delivers; the speakers come back by themselves.
+#[test]
+#[ignore = "needs PipeWire with a session manager, pw-loopback, pw-link and pw-cli; uses only a virtual device pair it makes, and closes only its own connection"]
+fn live_the_microphone_and_the_speakers_come_back_after_the_connection_is_lost() {
+    refuse_if_streams_exist();
+    let name = format!("conch-voice-test-lost-{}", std::process::id());
+    let sink = format!("{name}-sink");
+    let pw = AudioSystem::connect().expect("PipeWire running");
+    let _loopback = Loopback::new(&name);
+    wait_for("the virtual devices", Duration::from_secs(5), || {
+        let table = pw.nodes(Duration::from_millis(100));
+        table.sinks().any(|n| n.name == sink) && table.sources().any(|n| n.name == name)
+    });
+    let mut mic = pw.microphone(Some(&name)).unwrap();
+    let mut speakers = pw.speakers(Some(&sink)).unwrap();
+    wait_for_a_frame(&mut mic);
+    wait_for("the speakers to play", Duration::from_secs(5), || {
+        speakers.playing()
+    });
+
+    let ids = own_clients();
+    assert_eq!(ids.len(), 1, "one connection for both");
+    let closed = Command::new("pw-cli")
+        .args(["destroy", &ids[0]])
+        .stdout(Stdio::null())
+        .status()
+        .expect("pw-cli");
+    assert!(closed.success());
+
+    let mut frame = SILENCE;
+    wait_for("no microphone", Duration::from_secs(5), || {
+        mic.read(&mut frame) == MicRead::NoMicrophone
+    });
+    let watch = mic.watch().expect("a stream with a state");
+    assert_eq!(watch().stream, "cut off from pipewire");
+    drop(mic);
+    let mut mic = pw.microphone(Some(&name)).unwrap();
+    wait_for_a_frame(&mut mic);
+    assert_linked_only_to("dmn.capture", &[&name]);
+
+    wait_for("the speakers to come back", Duration::from_secs(5), || {
+        speakers.frames_wanted();
+        speakers.playing()
+    });
+    assert_linked_only_to("dmn.playback", &[&sink]);
+    assert_eq!(own_clients().len(), 1, "one new connection for both");
 }
 
 /// Unplugging a named microphone while joined: the read says there is no microphone, nothing
