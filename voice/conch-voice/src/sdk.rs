@@ -211,7 +211,9 @@ pub trait ShareAudioTrack: Send + 'static {
     /// Its id: the publication's the SDK has now, which a republish changes.
     fn id(&self) -> String;
     /// Whether the server still lets this participant publish a share's sound, as the SDK
-    /// knows it now. When it does not, the server has taken the share's grant back.
+    /// knows it now. Once a grant was applied here, a no means that the server has taken it
+    /// back. Straight after a publish it means nothing: the SDK may not have applied the
+    /// grant yet that the server took the track on (issue #3404).
     fn is_allowed(&self) -> bool;
     /// Whether this track is still among the participant's publications. After a full
     /// reconnect whose republish failed it is not, and its captures would feed nothing.
