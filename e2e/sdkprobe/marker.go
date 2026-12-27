@@ -201,7 +201,7 @@ func (r *run) sayArrival(a arrival, ev evidence) {
 	r.say("  sent %d of %d utterances; the senders' longest pause between two frames of 10 ms: %s ms; frames not sent: %s", len(a.sent), a.asked, short(worst), short(notSent))
 	r.say("  utterances recognised: %s; slots that arrived: %s", share(a.recognised, len(a.sent)), share(a.slots, a.slotsSent))
 	r.say("  reports of something nobody sent at that time (reading errors): %d", a.misread)
-	r.say("  handed to the SDK -> out of the jitter buffer, on this machine: %s", quantiles(a.delays, "ms"))
+	r.say("  handed to the SDK -> out of the jitter buffer, on this machine: %s", quantiles(a.delays))
 	r.say("  RTP packets from LiveKit to the clients: %d arrived, %d lost by the relay", packets, dropped)
 	webrtc, relay, first, last := ev.compared()
 	r.say("  the same by WebRTC's statistics, read every 50 ms until the client leaves: %d of %d; its first packet of a track is later than the relay's by %s", webrtc, relay, spread(first, "ms"))

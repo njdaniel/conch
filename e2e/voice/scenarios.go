@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -691,6 +692,56 @@ func (l *live) neverIssued(ctx context.Context) error {
 	// its own.
 	l.afterSweep = func() error { return check("after a sweep") }
 	h.say("ok   never issued: removing hal, who never had a session, rotated nothing and disconnected nobody (checked again after a sweep below)")
+	return nil
+}
+
+// identitySuffix: a client cannot choose its own identity. Up to 1.13
+// LiveKit's connect parameter publish=<suffix> let the holder of p7's token
+// join as p7#<suffix>, a participant conchd never issued a token for; since
+// 1.14 a join that names it is refused (issue #3412). The same token without
+// the parameter joins, so the parameter is what was refused.
+func (l *live) identitySuffix(ctx context.Context) error {
+	h, d := l.h, l.d
+	if _, err := d.createChannel("suffix"); err != nil {
+		return err
+	}
+	ona, err := h.newPersonWith(d, "ona", personOpts{noCLI: true}, "suffix")
+	if err != nil {
+		return err
+	}
+	s, err := h.session(ona, "suffix")
+	if err != nil {
+		return err
+	}
+	grant := s.Rooms[0]
+	h.room(grant.Room)
+	conn, status, body, err := lkit.DialSignalWith(ctx, l.srv.WSURL, grant.Token, url.Values{"publish": {"two"}})
+	if err == nil {
+		conn.Close()
+		return errors.New("LiveKit admitted ona's token with publish=two: a client can choose its own identity")
+	}
+	if status != http.StatusBadRequest || !strings.Contains(body, "publish identity suffix") {
+		return fmt.Errorf("ona's join with publish=two: HTTP %d %q, want 400 naming the publish identity suffix", status, h.redact(body))
+	}
+	conn, status, body, err = lkit.DialSignal(ctx, l.srv.WSURL, grant.Token)
+	if err != nil {
+		return fmt.Errorf("ona joining without the parameter: HTTP %d %s", status, h.redact(body))
+	}
+	defer conn.Close()
+	if err := waitFor("LiveKit to list ona", 30*time.Second, func() (bool, string) {
+		ok, _, saw := l.lkHas(grant.Room, ona.id)
+		return ok, saw
+	}); err != nil {
+		return err
+	}
+	people, err := l.adm.ListParticipants(ctx, grant.Room)
+	if err != nil {
+		return err
+	}
+	if len(people) != 1 || people[0].Identity != identity(ona.id) {
+		return fmt.Errorf("ona's room lists %d participants, want ona alone", len(people))
+	}
+	h.say("ok   identity: a join with publish=<suffix> is refused 400, so nobody joins under a name conchd did not issue; the same token without it joins as p<id>")
 	return nil
 }
 
