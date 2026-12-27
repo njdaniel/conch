@@ -18,6 +18,8 @@ export interface ScreenSample {
 
 interface WatcherWindow extends Window {
   voiceTestConnections?: RTCPeerConnection[];
+  // How often each remote track has arrived (shareSoundArrived).
+  voiceTestArrivals?: WeakMap<MediaStreamTrack, number>;
   voiceTestClip?: Blob;
   voiceTestPublisher?: {
     readonly constraintCalls: WeakMap<MediaStreamTrack, number>;
@@ -30,10 +32,12 @@ interface WatcherWindow extends Window {
 export function keepConnections(observePublisher = false): void {
   const testWindow = window as WatcherWindow;
   const Original = window.RTCPeerConnection;
+  const arrivals = testWindow.voiceTestArrivals ??= new WeakMap<MediaStreamTrack, number>();
   window.RTCPeerConnection = class extends Original {
     constructor(config?: RTCConfiguration) {
       super(config);
       (testWindow.voiceTestConnections ??= []).push(this);
+      this.addEventListener('track', ({ track }) => { arrivals.set(track, (arrivals.get(track) ?? 0) + 1); });
     }
   };
   if (!observePublisher) return;
