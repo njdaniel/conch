@@ -24,6 +24,27 @@ func TestSessionEndingCallsReportTheirRuns(t *testing.T) {
 		{"rotate", func(f *runFixture) error { _, _, err := f.s.RotateCredential(ctx, "system", f.agtCred); return err }},
 		{"disable", func(f *runFixture) error { _, err := f.s.DisablePrincipal(ctx, "system", f.agt.ID); return err }},
 		{"revoke all", func(f *runFixture) error { _, err := f.s.RevokeAllCredentials(ctx, "op", f.agt.ID); return err }},
+		{"moved to another sponsor", func(f *runFixture) error { // issue #3416
+			// Keeping the agent's credential, which a bootstrap ends too.
+			boot, err := f.s.BootstrapOperatorWith(ctx, "run-owner", BootstrapOptions{KeepExistingCredentials: true})
+			if err != nil {
+				return err
+			}
+			owner := boot.Principal
+			next, err := f.s.CreatePrincipal(ctx, PrincipalHuman, "run-sponsor")
+			if err != nil {
+				return err
+			}
+			if _, err := f.s.SetRole(ctx, principalActor(owner.ID), owner.ID, next.ID, RoleOperator, nil); err != nil {
+				return err
+			}
+			for _, id := range []int64{owner.ID, next.ID} {
+				if _, err := f.s.SetAgentSponsor(ctx, "system", 0, f.agt.ID, id); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

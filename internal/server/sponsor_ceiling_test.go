@@ -96,6 +96,7 @@ func newCeilingChain(t *testing.T) *ceilingChain {
 		fmt.Sprintf(`{"sponsor_id":%d}`, f.sponsor.ID)); rec.Code != http.StatusOK {
 		t.Fatalf("reassign = %d %s", rec.Code, rec.Body)
 	}
+	f.agentTok = newAgentToken(t, f.srv, f.agent.ID)
 	// The owner replaces the door fixture's manifest with what the sponsor
 	// may delegate, in the sponsor's own channels. The owner writes it: the
 	// write widens, and since issue #3151 the sponsor's own widening is held
@@ -395,12 +396,17 @@ func TestManifestWriteCeiling(t *testing.T) {
 	}
 }
 
-// TestSponsorMoveDropsSuspendedSubscriptions: moving an agent to a sponsor
-// who is not in c suspends its read grant there, and its open sockets on c,
-// v1 and v2 alike, close at once (issue #3150); its socket on d, which the
-// new sponsor is in, stays open and still receives.
-func TestSponsorMoveDropsSuspendedSubscriptions(t *testing.T) {
+// TestSponsorMoveClosesTheAgentsSockets: moving an agent to another sponsor
+// ends every credential it had (issue #3416), so each socket opened with one
+// closes at once with the revoked reason, on d, which the new sponsor is in,
+// as on c, which they are not. The old token is a 401 and the answer says the
+// agent holds no live credential. Given a new one, it is held to the new
+// sponsor's ceiling (issue #3150): d opens and receives, c does not. Moving it
+// to the sponsor it has changes nothing: the new token and socket stay.
+func TestSponsorMoveClosesTheAgentsSockets(t *testing.T) {
 	f := newCeilingChain(t)
+	// A socket that closes was closed by the move, not by its re-check.
+	f.srv.credRecheckInterval = time.Hour
 	other, err := f.srv.store.CreatePrincipal(context.Background(), store.PrincipalHuman, "new-sponsor")
 	if err != nil {
 		t.Fatal(err)
@@ -411,39 +417,98 @@ func TestSponsorMoveDropsSuspendedSubscriptions(t *testing.T) {
 	if rec := f.do(t, "PUT", fmt.Sprintf("/v1/channels/d/members/%d", other.ID), f.sponsorTok, ""); rec.Code >= 300 {
 		t.Fatalf("the manager adds the new sponsor to d = %d %s", rec.Code, rec.Body)
 	}
+	// The old sponsor's own credential and hook for the agent.
+	rec := f.do(t, "POST", fmt.Sprintf("/v1/principals/%d/credentials", f.agent.ID), f.sponsorTok, `{"label":"by the sponsor"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("the sponsor issues a credential = %d %s", rec.Code, rec.Body)
+	}
+	bySponsor := decodeBody[schema.CreateCredentialResponseV1](t, rec).Token
+	rec = f.do(t, "POST", "/v1/hooks", f.sponsorTok, fmt.Sprintf(`{"channel":"d","principal":%d}`, f.agent.ID))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("the sponsor makes a hook = %d %s", rec.Code, rec.Body)
+	}
+	hook := "/v1/hooks/" + decodeBody[schema.CreateHookResponse](t, rec).Token
+	ingest := func() int { return f.do(t, "POST", hook, "", `{"body":"from the hook"}`).Code }
+	if code := ingest(); code >= 300 {
+		t.Fatalf("before: the hook posts = %d", code)
+	}
+
 	base := wsTestServer(t, f.srv)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	closed := func(conn *websocket.Conn) <-chan error {
-		done := make(chan error, 1)
-		go func() {
-			for {
-				if _, _, err := conn.Read(ctx); err != nil {
-					done <- err
-					return
-				}
-			}
-		}()
-		return done
+	sockets := map[string]*frameLog{}
+	for _, path := range []string{"/v1/ws?channel=c", "/v2/ws?channel=c", "/v1/ws?channel=d", "/v1/events/ws?channel=d"} {
+		sockets[path+", the sponsor's token"] = recordFrames(dialAs(t, ctx, base, path, bySponsor))
+		sockets[path+", the host's token"] = recordFrames(dialAs(t, ctx, base, path, f.agentTok))
 	}
-	cV1 := closed(dialAs(t, ctx, base, "/v1/ws?channel=c", f.agentTok))
-	cV2 := closed(dialAs(t, ctx, base, "/v2/ws?channel=c", f.agentTok))
-	d := startReader(ctx, dialAs(t, ctx, base, "/v1/ws?channel=d", f.agentTok))
 
-	if rec := f.do(t, "PUT", fmt.Sprintf("/v1/principals/%d/sponsor", f.agent.ID), f.rootTok,
-		fmt.Sprintf(`{"sponsor_id":%d}`, other.ID)); rec.Code != http.StatusOK {
-		t.Fatalf("move the sponsor = %d %s", rec.Code, rec.Body)
+	move := func() schema.PrincipalAdminV1 {
+		t.Helper()
+		rec := f.do(t, "PUT", fmt.Sprintf("/v1/principals/%d/sponsor", f.agent.ID), f.rootTok,
+			fmt.Sprintf(`{"sponsor_id":%d}`, other.ID))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("move the sponsor = %d %s", rec.Code, rec.Body)
+		}
+		return decodeBody[schema.PutAgentSponsorResponseV1](t, rec).Principal
 	}
-	for name, ch := range map[string]<-chan error{"v1": cV1, "v2": cV2} {
-		select {
-		case <-ch:
-		case <-time.After(5 * time.Second):
-			t.Errorf("the %s socket on c stayed open after the move", name)
+	if p := move(); p.LiveCredentials != 0 {
+		t.Errorf("the answer counts %d live credentials after the move, want 0", p.LiveCredentials)
+	}
+	for name, sock := range sockets {
+		closeErrContains(t, sock.closed(t, name), websocket.StatusPolicyViolation, reasonRevoked)
+	}
+	read := func(tok, channel string) int {
+		return f.do(t, "GET", "/v1/channels/"+channel+"/messages", tok, "").Code
+	}
+	for name, tok := range map[string]string{"the sponsor's": bySponsor, "the host's": f.agentTok} {
+		if code := read(tok, "d"); code != http.StatusUnauthorized {
+			t.Errorf("after: %s token reads d = %d, want 401", name, code)
 		}
 	}
-	rec := f.do(t, "POST", "/v1/channels/d/messages", f.rootTok, `{"body":"still here"}`)
+	if code := ingest(); code != http.StatusNotFound && code != http.StatusUnauthorized {
+		t.Errorf("after: the old sponsor's hook posts = %d, want a refusal", code)
+	}
+
+	tok := newAgentToken(t, f.srv, f.agent.ID)
+	if code := read(tok, "c"); code != http.StatusForbidden {
+		t.Errorf("the new token reads c = %d, want 403: the new sponsor is not in it", code)
+	}
+	d := startReader(ctx, dialAs(t, ctx, base, "/v1/ws?channel=d", tok))
+	if p := move(); p.LiveCredentials != 1 {
+		t.Errorf("the same move again leaves %d live credentials, want 1", p.LiveCredentials)
+	}
+	rec = f.do(t, "POST", "/v1/channels/d/messages", f.rootTok, `{"body":"still here"}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("post in d = %d %s", rec.Code, rec.Body)
 	}
 	d.waitForID(t, decodeBody[schema.PostMessageResponseV1](t, rec).Message.ID)
+}
+
+// TestSponsorMoveClosesASocketTheHostCutOff: a credential ended by another
+// process (conchd on the host) leaves its sockets open until this server's
+// next re-check, and a later move has no live credential to end for them. The
+// route's own look at the new ceiling closes the one on c, which the new
+// sponsor is not in, at once (issues #3150, #3416).
+func TestSponsorMoveClosesASocketTheHostCutOff(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	f := newCeilingChain(t)
+	f.srv.credRecheckInterval = time.Hour
+	other, err := f.srv.store.CreatePrincipal(ctx, store.PrincipalHuman, "new-sponsor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	promote(t, f.authFixture, other)
+	sock := recordFrames(dialAs(t, ctx, wsTestServer(t, f.srv), "/v1/ws?channel=c", f.agentTok))
+	if _, err := f.srv.store.RevokeAllCredentials(ctx, "system", f.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !sock.open() {
+		t.Fatal("setup: the host's revoke closed the socket itself")
+	}
+	if rec := f.do(t, "PUT", fmt.Sprintf("/v1/principals/%d/sponsor", f.agent.ID), f.rootTok,
+		fmt.Sprintf(`{"sponsor_id":%d}`, other.ID)); rec.Code != http.StatusOK {
+		t.Fatalf("move the sponsor = %d %s", rec.Code, rec.Body)
+	}
+	closeErrContains(t, sock.closed(t, "the socket on c"), websocket.StatusPolicyViolation, "")
 }
