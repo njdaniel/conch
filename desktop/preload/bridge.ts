@@ -27,6 +27,10 @@
 // #1592). The message carries nothing: exactly {type: 'arrived'}, and the page
 // then asks inviteArrived, so a link or code never rides an event.
 //
+// onProfilesChanged tells the page that the saved profiles changed (issue
+// #3444). The message carries nothing: exactly {type: 'changed'}, and the
+// page then asks profiles, so no profile, label or state rides an event.
+//
 // subscribe numbers each feed itself (so main's first event for it can never
 // arrive before the number is known here), asks main to open it, hands the
 // page each frame of a batch in order and then acknowledges the batch, which
@@ -242,6 +246,7 @@ export function createBridge(
   listenInvite: Listen = () => undefined,
   listenCompanionStopCapture: Listen = () => undefined,
   listenUpgrade: Listen = () => undefined,
+  listenProfiles: Listen = () => undefined,
 ): Readonly<ExposedDesktopBridge> {
   const call =
     <T>(name: InvokedFunction) =>
@@ -427,6 +432,28 @@ export function createBridge(
       inviteListeners.delete(listener);
     };
   };
+  // The profiles changed: a bare word, nothing more (issue #3444).
+  const profilesListeners = new Set<() => void>();
+  listenProfiles((message) => {
+    if (typeof message !== 'object' || message === null || Array.isArray(message)) return;
+    const record = message as Record<string, unknown>;
+    if (Object.keys(record).length !== 1 || record['type'] !== 'changed') return;
+    for (const listener of [...profilesListeners]) {
+      try {
+        listener();
+      } catch (error) {
+        queueMicrotask(() => {
+          throw error;
+        });
+      }
+    }
+  });
+  const onProfilesChanged = (listener: () => void): Unsubscribe => {
+    profilesListeners.add(listener);
+    return () => {
+      profilesListeners.delete(listener);
+    };
+  };
   const onUpdateState = (listener: (view: InstalledView) => void): Unsubscribe => {
     updateListeners.add(listener);
     return () => {
@@ -501,6 +528,8 @@ export function createBridge(
     keyringQuit: call('keyringQuit'),
     profileKeep: call('profileKeep'),
     profilesRecover: call('profilesRecover'),
+    // Main's word that they changed (issue #3444); the page then asks profiles.
+    onProfilesChanged,
     // Native voice (issue #1374). No press or release: the helper reads the
     // talk key itself.
     voiceState: call('voiceState'),

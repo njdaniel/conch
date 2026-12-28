@@ -46,7 +46,7 @@ See [member links](#member-links-and-the-invite-brake) for the controls.
 Voice is on for new members. A holder of `manage_members` can change a person's
 `voice_allowed` switch at any time. Turning it off removes them from live voice
 and ends their share; an owner is exempt, and only an owner may change an owner's switch. Turning it on lets them join again,
-subject to role permissions. See [the per-person switches](#the-eleven-permissions).
+subject to role permissions. See [the per-person switches](#the-permissions).
 
 There are **no guests for now**. Guests were removed on 2026-10-30 and return with
 #1004. The community migration ends active visits and closes invites that admitted
@@ -403,8 +403,9 @@ It revokes **every** credential of that operator, including kept sign-ins and sc
 
 ### Passkeys
 
-Passkeys are off until you name the instance's host (ADR-025). Set, in the
-instance's environment file:
+The server supports passkey registration and management through the API.
+No client has a page for passkeys, and a passkey cannot sign anyone in yet.
+To turn on registration, set the instance's host (ADR-025) in its environment file.
 
 ```sh
 CONCHD_PASSKEY_RP_ID=chat.example.org
@@ -1153,10 +1154,11 @@ conch admin principal role 5 member               # back to a member
 ```
 
 <a id="the-eleven-permissions"></a>
+<a id="the-twelve-permissions"></a>
 
-### The twelve permissions
+### The permissions
 
-A permission is a switch with one cell for members and one for operators. Owners have no cell: they hold all twelve.
+There are thirteen permissions. Each is a switch with one cell for members and one for operators. Owners have no cell: they hold all of them.
 
 | Permission | Members (default) | Operators (default) |
 | --- | --- | --- |
@@ -1164,66 +1166,81 @@ A permission is a switch with one cell for members and one for operators. Owners
 | `make_member_links` | on | on |
 | `see_member_directory` | on | on, and fixed on |
 | `use_voice`, `share_screen` | on | on |
-| `use_camera` | off | off |
+| `use_camera` | on | on |
+| `create_temporary_rooms` | off | on |
 | `manage_members` | fixed off | on |
 | `act_as_members` | fixed off | on |
 | `manage_channels` | fixed off | on |
 | `change_server_settings` | fixed off | off |
 | `read_audit_log` | fixed off | off |
 
-Two of them need a sentence:
+A server that was upgraded keeps what it had, so its cells can differ from this table; `conch admin permissions show` prints them.
+
+Three of them need a sentence:
 
 - **`act_as_members`** "can sign in as, and post as, any member who isn't an owner": it covers making a credential, a sign-in link or a hook for someone else. It needs `manage_members`. It does not reach a member's direct messages or calls directly: every credential records whether its person made it themselves (a password sign-in, their own invite, or a device link they made) or someone else did, and the DM and call routes refuse one made by someone else with `403 own_sign_in_required`, telling the member to sign in themselves. Credentials from before this check are treated as made by someone else, so after the upgrade each member signs in once more before their DMs and calls open; nothing else changes. This is not end-to-end secrecy. A password set or reset through an enrolment or reset link someone else made is recorded in the audit log (`password_set`, `password_reset`), and the member is told on their next sign-in of their own, in the web client and in `conch notices`, until they dismiss it. An operator with `act_as_members` who makes such a link can still choose a member's password and then sign in as them; the audit entry and the notice are what make that visible. And on a self-hosted server without end-to-end encryption, the server's operator can still reach messages through the database.
 - **`read_audit_log`** "sees every member and every private channel's name in the audit trail".
+- **`create_temporary_rooms`** is for starting a temporary voice room. Nothing uses it yet.
 
-A member's cell can't be on while the operators' is off, `share_screen` and `use_camera` need `use_voice`, and the "fixed" cells can't be changed. The server refuses a change that breaks one of these and says which.
+A member's cell can't be on while the operators' is off, `share_screen`, `use_camera` and `create_temporary_rooms` need `use_voice`, and the "fixed" cells can't be changed. The server refuses a change that breaks one of these and says which. So to turn `use_voice` off for a role, turn off the three that need it as well: together with it in one **Save changes**, or one by one before it with `conch admin permissions set`.
 
-**Turning the camera on for members takes two cells.** `use_camera` is off for members and for operators, and owners always hold it, so an owner can try it at once. For members to have it, the operators' cell must be on first, or in the same save as the members' (**Save changes** applies both together; `conch admin permissions set use_camera --operators on --members on` does the same in one command; `--operators` is for owners). This is the rule stated above: a member's cell can't be on while the operators' is off, and a change that turns the operators' cell off while the members' is on is refused. Turning either cell off ends every affected camera at once. The camera is off for everyone but owners until you do this, and nothing about the camera changes for a server that never does. **What viewers see is not a permission:** anyone in the room receives the cameras in it, as they receive its voice.
+**The camera on an older server.** A server first started before v0.1.0-alpha.16 had its camera cells set to off when it was upgraded, so there only owners can use a camera until someone turns it on. The operators' cell must be on first, or in the same save as the members' (**Save changes** applies both together; `conch admin permissions set use_camera --operators on --members on` does the same in one command; `--operators` is for owners). Turning either cell off ends every affected camera at once. **What viewers see is not a permission:** anyone in the room receives the cameras in it, as they receive its voice.
 
 Who changes them: an owner changes both columns. An operator holding `change_server_settings` changes the members' column only, and can only turn a cell on if it holds that permission itself. Give that permission only to someone you would trust with opening the server.
 
-Beside the cells, two **switches per person** can only take something away: the voice switch (`use_voice`, `share_screen` and `use_camera`: there is no camera-only switch, so "voice yes, camera no" for one person has no answer short of turning the role's cell off) and the member-link switch (`make_member_links`, for members only; operators' links follow the operators' cell). They are in each person's **⋯** menu in **Members** (**Turn voice off**, **Stop member links**) and in `conch admin principal voice <id> on|off` and `conch admin principal invite-permission <id> on|off`. An owner is never held back by either: if a switch was ever stored on an owner, it no longer counts.
+Beside the cells, two **switches per person** can only take something away: the voice switch (`use_voice` and the three that need it: there is no camera-only switch, so "voice yes, camera no" for one person has no answer short of turning the role's cell off) and the member-link switch (`make_member_links`, for members only; operators' links follow the operators' cell). They are in each person's **⋯** menu in **Members** (**Turn voice off**, **Stop member links**) and in `conch admin principal voice <id> on|off` and `conch admin principal invite-permission <id> on|off`. An owner is never held back by either: if a switch was ever stored on an owner, it no longer counts.
 
 ### Choosing and applying a preset
 
-A preset sets the **members' column** and nothing else. It does not touch the operators' column, joining, default channels or anyone's switches. It is applied once; the server doesn't remember a "mode", it only reports which preset the column matches now.
+A preset sets the **members' column** and the number of channels each member may ever create. It does not touch the operators' column, joining, default channels or anyone's switches. Each preset chooses a **member profile**, which the server stores: **Personal server** chooses Private and **Group server** chooses Community. A third profile, **Workplace**, has no preset. It is Community with private channels, without member links, and with 25 channels for each member.
 
-| Members' cell | Personal server | Group server (the defaults) |
+| Members' cell | Personal server (Private) | Group server (Community) |
 | --- | --- | --- |
 | `create_public_channels` | off | on |
-| `create_private_channels` | off | on |
+| `create_private_channels` | off | off |
 | `make_member_links` | off | on |
 | `see_member_directory` | off | on |
 | `use_voice` | on | on |
 | `share_screen` | on | on |
-| `use_camera` | off | off |
+| `use_camera` | on | on |
+| `create_temporary_rooms` | left as it is | left as it is |
+| Channels each member may ever create | 0 | 10 |
 
-Both presets leave the camera off for members, so applying either one turns it off for them if it was on (and ends the cameras then running). It leaves the operators' cell alone. A server that has turned the camera on for members therefore matches neither preset: neither card in **Roles and permissions** is marked as matching the members' column.
+Choosing the Community or Workplace profile by its own name also turns `create_temporary_rooms` on for members. A preset doesn't.
 
-A new server is already on the group column. While nothing has been changed, **Settings → Server** shows a card, "How will this server be used?", with **Personal server**, **Group server** and **Decide later**. Choosing one shows what members would gain and lose, and **Apply Personal server** (or **Apply Group server**) does it. Later, **Settings → Roles and permissions** has the two preset cards (**Use Personal preset**, **Use Group preset**) at the top, each listing what it would turn on or off, with the matching one marked. Below them is the matrix, where **Save changes** applies cell edits and **Discard changes** drops them.
+A member can't hold what operators don't. So on a server where the operators' camera is still off (see above), both presets are refused until you turn it on: `conch admin permissions set use_camera --operators on`.
+
+**On a new server** the owner is asked once, "What can members do?": by `conchd bootstrap-operator` in a terminal (or answer with `--members open|restricted`), and otherwise in the browser after signing in. **Open** sets what **Group server** sets, and **Restricted** what **Personal server** sets. In the browser, **Decide later** puts the question away until the page is opened again. Until you choose, the defaults in the table of permissions apply, private channels included, with at most 10 channels for each member. A server that was upgraded isn't asked and keeps its settings.
+
+**Later**, **Settings → Roles and permissions** shows the stored profile, a button for each profile (**Use Private profile**, **Use Community profile**, **Use Workplace profile**) and the two preset cards (**Use Personal preset**, **Use Group preset**). Below them is the matrix, where you change single cells. Whichever you use, **What this changes** lists the result first; **Save changes** applies it and **Discard changes** drops it.
+
+Changing one of the members' cells or the channel number afterwards turns the stored profile into **custom**. The name decides nothing about what members may do; the cells do. One thing does follow it: with the Private profile, an owner or operator who adds themselves to a private channel they don't manage has to confirm.
 
 With the CLI:
 
 ```sh
-conch admin permissions show                   # the table, the matching preset, warnings
-conch admin permissions preset personal        # shows the changes, asks first (--yes skips the question)
+conch admin permissions show                   # the table, the limits, the stored profile, the matching preset, warnings
+conch admin permissions setup open             # or restricted: a new server's one-time choice
+conch admin permissions profile community      # or private, workplace: shows the changes, asks first (--yes skips the question)
+conch admin permissions preset personal        # or group: the same, by the preset's name
 conch admin permissions set make_member_links --members on
 ```
 
-`set` takes `--members on|off` and `--operators on|off`; `--operators` is for owners. If someone else changed the permissions while you were looking, nothing is written and you are told to look again.
+`set` takes `--members on|off` and `--operators on|off`; `--operators` is for owners. `--dry-run` with `profile`, `preset` or `set` says what would happen and changes nothing. If someone else changed the permissions while you were looking, nothing is written and you are told to look again.
 
 Warnings come back with `show` and with every change. They are never refusals:
 
 - **`open_signup_on`**: members can't make member links, but open sign-up is on, so the server's address still lets anyone make an account. In the browser it is shown in **Server** and in **Roles and permissions**. On a personal server, turn open sign-up off.
 - **`default_channel_exposes_members`**: members can't see the directory, but a default channel still shows its people to each other. This is the reason a default channel defeats a personal server: everyone who starts in it can see everyone else in it. The server raises it whenever members lack `see_member_directory` and at least one default channel exists. The browser shows it in **Settings → Server** and in **Roles and permissions**; the CLI prints it with `permissions show` and after every `permissions set` and `permissions preset`. It is also in the answer to marking a channel default, and `conch admin channel settings --default on <channel>` prints it then; the browser's **Make default channel** does not show it at that moment, so look in **Server**.
+- **`member_links_while_invite_only`**: open sign-up is off, but members can make member links, so they can still bring people in. On a group server that is usually what you want.
 
-Applying a preset has live effects. Turning `use_voice` off removes everyone it now withholds from voice at once, turning `share_screen` off ends their shares, and turning `use_camera` off ends their cameras. Turning `make_member_links` off doesn't close the links members already made: they stop working while the maker lacks the permission, and work again when it comes back. Nobody's sign-in changes.
+Applying a preset or profile has live effects. Turning `use_voice` off removes everyone it now withholds from voice at once, turning `share_screen` off ends their shares, and turning `use_camera` off ends their cameras. Turning `make_member_links` off doesn't close the links members already made: they stop working while the maker lacks the permission, and work again when it comes back. Nobody's sign-in changes.
 
 ### A personal server
 
 You hold the conversations; the people on the server shouldn't see each other. Do this once, in this order.
 
-1. **Apply the personal preset** (above). Do it before anyone joins.
+1. **Choose Restricted** when a new server asks what members can do, or **apply the personal preset** (above). Do it before anyone joins.
 2. **Make sure no channel is a default channel.** A default channel is where every new person starts, and the people in it see each other. In the browser, **Settings → Channels** marks default channels; for one, open its **⋯** menu and choose **Stop being a default channel**. With the CLI, `conch admin join status` lists "default channels", and `conch admin channel settings --default off <channel>` removes one. A fresh server has none. With no default channel, `conch admin join status` and **Settings → Server → Joining** warn that a member link lands nobody anywhere: on a personal server that is what you want, step 5 puts people in. Also keep **open sign-up** off (**Settings → Server → Joining**; `conch admin join set --open-signup off`).
 3. **Create one private channel for each conversation.** Browser: **Settings → Channels → New channel**, private. CLI: `conch admin channel create alice-chat` (you are its only member, and it is private). Do this first: the browser's **Add a person** button (next step) is offered only once you are in at least one channel.
 4. **Make a member link for each person.** A member link names no channel: whoever opens it picks a name and a password, becomes a member and lands in the server's default channels, which on a personal server are none. As the owner you are never held back by `make_member_links`. In the browser, **Settings → Members → Add a person** opens the **Invite someone** panel; choose how long the link lasts and how many people may use it (one, for a personal server), then **Make link**. It shows the link once. With the CLI:
@@ -1247,12 +1264,14 @@ Three things to keep in mind.
 
 ### A group server
 
-The defaults are the group server: members create public and private channels, make member links and see the directory, and use voice. Apply **Group server** if it was ever changed (`conch admin permissions preset group`).
+On a new server, choose **Open**: members create public channels (up to 10 each), make member links, see the directory and use voice.
+
+A server upgraded from alpha.33 or older keeps its settings, so its members may still create private channels. Applying **Group server** (`conch admin permissions preset group`) turns private channels off for members and sets the limit of 10. To allow them again, run `conch admin permissions set create_private_channels --members on`.
 
 1. **Make one or more public default channels.** New people start in them. Browser: **Channels → New channel** (public), then its **⋯** menu, **Make default channel**. CLI: `conch admin channel create lobby`, then `conch admin channel settings lobby --public --default on`. A default channel must be public, and a private channel can't be one.
 2. **Decide how people get in.** With **member links** (the default) anyone allowed to make one can bring someone in; **Settings → Server → Joining** has **Default link expiry (hours, 0 for none)**, and `conch admin join set --link-expiry <duration|0>` sets it. With **open sign-up** ("anyone who asks at the server's address can make an account") nobody needs a link; turn it on only if you mean it. It needs a default channel. `conch admin join set --open-signup on`.
 3. **Promote helpers** to operator (above). An operator manages people and channels but can't change server settings or read the audit log unless you give it those. If you want a helper to adjust what members may do, give that operator `change_server_settings` in **Roles and permissions** (`conch admin permissions set change_server_settings --operators on`).
-4. **Members** make their own channels (each becomes its manager), join public channels from the channel directory, and bring in friends with member links.
+4. **Members** make their own public channels (each becomes the manager of theirs), join public channels from the channel directory, and bring in friends with member links.
 
 ### Member links and the invite brake
 
@@ -1340,7 +1359,7 @@ The change tells you what it left. In the browser the list "Still working after 
   hook 3 (principal 4, issued by 2): conch admin hook revoke 3
 ```
 
-Revoke what you don't want. The list is only in the answer to that change; it isn't kept, so revoke from it before you leave the page or the terminal. It comes from the audit trail: a credential or hook issued before the trail recorded who issued it (before 2026-10-08) isn't on it, and neither are an owner's own, since owners keep `act_as_members`. The same gap exists when you **demote or disable an operator**: what they issued stays live until you revoke it. The audit trail names the issuer of every credential and hook (`credential_created`, `credential_rotated`, `hook_created`), so `conch audit export` finds them. Recording the issuer on the credential itself, and listing these on demotion and disable, is [#1024](https://github.com/njdaniel/conch/issues/1024), not built yet.
+Revoke what you don't want. The list is only in the answer to that change; it isn't kept, so revoke from it before you leave the page or the terminal. A credential or hook issued before Conch recorded who issued it (before 2026-10-08) isn't on it, and neither are an owner's own, since owners keep `act_as_members`. One from before v0.1.0-alpha.34 that was made with somebody else's credential is listed only for the person who made it directly ([Upgrading an existing instance](manual.md#upgrading-an-existing-instance)). The same happens when you **demote or disable an operator**: what they issued to others stays live, and the answer lists it. Some sign-ins of members that came from a sign-in link are not listed yet ([#3434](https://github.com/njdaniel/conch/issues/3434)). An owner ends everything on that list with `conch admin principal revoke-issued <id> --yes`. The audit trail also names who made each credential and hook (`credential_created`, `credential_rotated`, `hook_created`), and `conch audit export` prints it.
 
 ### Camera video and bandwidth
 

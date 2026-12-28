@@ -20,7 +20,7 @@ import { BadgePoller, countsReader } from './profiles/badges.ts';
 import { deliverInvite, Invites, registerInviteProtocol } from './invites.ts';
 import { createProfileFiles, snapshotVoiceKeys } from './profiles/files.ts';
 import { TeardownHooks } from './profiles/hooks.ts';
-import { ProfilesService } from './profiles/service.ts';
+import { deliverProfilesChanged, ProfilesService } from './profiles/service.ts';
 import { ProfileStore } from './profiles/store.ts';
 import { dataRootVerdict } from './data-root.ts';
 import { acquire, keepNewest, prepareRoot } from './instance.ts';
@@ -420,6 +420,11 @@ export async function start(): Promise<void> {
     // (issue #2905): the notice is derived again, with no new request.
     onCompatChange: () => {
       releaseNotice?.refresh();
+    },
+    // A removal ended (issue #3444): the window is told, and asks for the
+    // view itself. Same targets and gate as the invite's word.
+    onProfilesChange: () => {
+      deliverProfilesChanged({ contents: () => (live.owned() === null ? null : (live.window?.webContents ?? null)), gate: () => live.gate });
     },
     // The badge poll (issue #2727): the reads, with a credential this
     // service hands over for one call; the poller's state for the view; and
