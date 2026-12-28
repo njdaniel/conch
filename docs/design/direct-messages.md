@@ -194,7 +194,7 @@ When a block, a disable, a revoked credential or a switch ends a call, the media
 |---|---|---|
 | LiveKit reachable | about 4 s for the evict request, plus one poller pass (at most 1.5 s), then the room is deleted | `voiceEvictTimeout` (`internal/server/voice_presence.go:98`), `voicePassGapMax` (`:62`) |
 | LiveKit unreachable | the first successful sweep after it returns; retries back off to at most 30 s | `voiceBackoffMax` (`:80`), `voiceSweepInterval` (`:65`) |
-| A token already issued | a join token can start a connection for about 75 s (15 s lifetime plus LiveKit's 60 s leeway). With LiveKit's auto-create on, a stale token can recreate a deleted room; that room is retired in the store and deleted by the next sweep (≤30 s), and nobody else is in it | `internal/server/voice.go:25-29`, `:411-422` |
+| A token already issued | a join token can start a connection for about 75 s (15 s lifetime plus LiveKit's 60 s leeway). With LiveKit's auto-create on, a stale token can recreate a deleted room. With it off, only a join at the very moment of the deletion can ([voice-late-join.md](voice-late-join.md)). That room is retired in the store and deleted by the next sweep (≤30 s), and nobody else is in it | `internal/server/voice.go:25-29`, `:411-422` |
 
 Sockets close and ringing stops at once on disable, through `principalDisabled` (`internal/server/disable.go:133-139`), which the per-person socket must join.
 
