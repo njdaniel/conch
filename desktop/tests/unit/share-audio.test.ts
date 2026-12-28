@@ -7,7 +7,9 @@
 // fake conchd (share-audio.support.ts); no network, no helper, no Electron.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { DisplayCapture, type CaptureSource } from '../../main/display-capture.ts';
 import { Lifecycle } from '../../main/lifecycle.ts';
+import { ShareAllowance } from '../../main/share-allowance.ts';
 import { shareTeardown } from '../../main/share-hook.ts';
 import { parseEventV3 } from '../../main/voice/protocol.ts';
 import {
@@ -859,6 +861,94 @@ describe('every end sends the helper’s stop, then the DELETE', () => {
     expect(trace(r, 'http:DELETE audio')).toHaveLength(1);
     expect(r.logs.some((l) => l.includes('withdrawal was not confirmed'))).toBe(true);
     expect(r.logs.join('\n')).not.toMatch(/general|TOKEN/);
+  });
+});
+
+describe('a new screen pick', () => {
+  it.each([1, 2])('ends the old sound before start (new picks: %i)', async (picks) => {
+    vi.useFakeTimers();
+    const r = rig();
+    const old = await sounding(r);
+    expect(r.voice.state().helper?.shareAudio).toMatchObject({ state: 'on', sources: 2 });
+    const ack = deferred<undefined>();
+    const stop = r.sup.onStop;
+    r.sup.onStop = async () => {
+      await ack.promise;
+      return stop();
+    };
+    const withdrawal = deferred<ReturnType<typeof ok>>();
+    r.withdraw.push(withdrawal.promise);
+
+    r.sound?.captureGranted(DOC);
+    expect(r.events).toEqual(['helper:capture off']);
+    expect(r.sup.wire.at(-1)).toMatchObject({ kind: 'set_share_audio', capturing: false });
+    if (picks === 2) r.sound?.captureGranted(DOC);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(r.events).toEqual(['helper:capture off']);
+
+    ack.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(r.voice.state().helper?.shareAudio?.state).toBe('off');
+    expect(r.events).toEqual(['helper:capture off', 'http:DELETE audio']);
+
+    const started = r.sound?.start(DOC);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(r.events).toEqual(['helper:capture off', 'http:DELETE audio']);
+    withdrawal.resolve(ok());
+    const next = await started;
+    expect(next).toMatchObject({ ok: true });
+    expect(next).not.toEqual({ ok: true, share: old });
+    expect(r.events).toEqual(['helper:capture off', 'http:DELETE audio', 'http:PUT audio', 'helper:capture on']);
+  });
+
+  it('leaves the sound on while the picker is open and after it is cancelled', async () => {
+    const r = rig();
+    await sounding(r);
+    const frame = { frameToken: 'main', url: 'conch-app://ui/', parent: null, detached: false };
+    const contents = {
+      mainFrame: frame,
+      isDestroyed: () => false,
+      forcefullyCrashRenderer: vi.fn(),
+      once: vi.fn(),
+      close: vi.fn(),
+    };
+    const share = new ShareAllowance({ now: Date.now, generation: () => DOC });
+    const sources = deferred<readonly CaptureSource[]>();
+    const getSources = vi.fn(() => sources.promise);
+    const granted = vi.fn(() => r.sound?.captureGranted(DOC));
+    const capture = new DisplayCapture({
+      owned: () => contents,
+      gate: () => ({ current: () => true }),
+      share,
+      live: () => r.companion.current() !== null,
+      available: () => 'available',
+      getSources,
+      granted,
+      log: (line) => r.logs.push(line),
+    });
+    share.arm(contents);
+    const picked = new Promise((resolve) => {
+      capture.handle({ frame, videoRequested: true, audioRequested: false }, resolve);
+    });
+    expect(getSources).toHaveBeenCalledOnce();
+    expect(r.events).toEqual([]);
+    expect(r.sup.audio.state).toBe('on');
+
+    sources.resolve([]);
+    expect(await picked).toBeNull();
+    expect(granted).not.toHaveBeenCalled();
+    expect(r.events).toEqual([]);
+    expect(r.sup.audio.state).toBe('on');
+  });
+
+  it('does no sound work at pick time when there is no old record', async () => {
+    const r = rig();
+    await r.watch();
+    r.sound?.captureGranted(DOC);
+    expect(r.events).toEqual([]);
+    expect(r.sup.wire).toEqual([]);
+    expect(await r.sound?.start(DOC)).toMatchObject({ ok: true });
+    expect(r.events).toEqual(['http:PUT audio', 'helper:capture on']);
   });
 });
 
