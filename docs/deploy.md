@@ -815,6 +815,8 @@ All instances on the droplet share this LiveKit. Restarting it ends every runnin
 
 **LiveKit 1.13.7 to 1.14.1.** Do this one soon: 1.14 fixes several ways a person in a call could crash the server, which ends the calls of every room ([livekit#5335](https://github.com/livekit/livekit/pull/5335)). Take the image, with its digest, from `ops/deploy/livekit.service` at the commit you deploy from.
 
+**Known problem in 1.14.1: Firefox.** Somebody who uses Firefox on a computer with several network addresses, for example Wi-Fi and a VPN, or Docker, can join a call, be heard, and hear nothing themselves. It happens now and then, not on every join ([livekit#5377](https://github.com/livekit/livekit/issues/5377)). We haven't seen it with Conch yet. Leaving and joining again can help. According to the report, Chromium-based browsers such as Chrome and Edge aren't affected. The desktop app doesn't use Firefox. LiveKit has fixed it, but not in a release yet (#3501). Upgrade anyway: the faults that 1.14 fixes can end the calls of everybody.
+
 As root on the droplet, first keep a copy of the two files you will change. They are the way back, so a second run leaves copies that exist alone:
 
 ```sh
