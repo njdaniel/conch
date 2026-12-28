@@ -54,7 +54,7 @@ import type {
 import type { WhoAmIResponseV1 } from '../schema/principal';
 import { PreviewAgentButton } from '../preview/PreviewAgentButton';
 import { ManifestReads } from './AIAdminCard';
-import { agentHolds, canDo, consequenceLines, limitDiffers, limitLine, limitName, profileTable, reasonFor, refusalLine, shownPermissionsWarnings, type Refusal } from './permissions';
+import { agentHolds, canDo, consequenceLines, limitDiffers, limitLine, limitName, presetLimitLines, profileTable, reasonFor, refusalLine, shownPermissionsWarnings, type Refusal } from './permissions';
 import { WhyButton } from './WhyPanel';
 import { presetChanges } from './ServerSection';
 import { dateTimeOf } from '../time';
@@ -139,6 +139,16 @@ function knownPreset(preset: string): preset is KnownPermissionPreset {
 // page has none for it (a preset a newer server added, issue #1051).
 function presetLabel(names: Readonly<Record<KnownPermissionPreset, string>>, preset: PermissionPreset): string {
   return knownPreset(preset) ? names[preset] : preset;
+}
+
+// presetEffect is what applying a preset would change on doc: the members'
+// cells it turns on and off, and the limits it moves, in words. Null when it
+// would change nothing, or the server does not define it.
+function presetEffect(doc: PermissionsResponseV1, preset: PermissionPreset): { readonly on: readonly string[]; readonly off: readonly string[]; readonly limits: readonly string[] } | null {
+  const cells = presetChanges(doc, preset);
+  if (cells === null) return null;
+  const limits = presetLimitLines(doc, preset);
+  return cells.on.length + cells.off.length + limits.length === 0 ? null : { ...cells, limits };
 }
 
 // issuedLabel is an issued item's kind in the page's words, or the value
@@ -773,7 +783,7 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
           was === null
             ? null
             : 'preset' in was
-              ? next.presets.some((p) => p.preset === was.preset) && next.preset !== was.preset
+              ? presetEffect(next, was.preset) !== null
                 ? was
                 : null
               : (next.profiles ?? []).some((p) => p.profile === was.profile) && next.profile !== was.profile
@@ -1191,10 +1201,10 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
 
       <div className="preset-cards">
         {doc.presets.map((p) => {
-          const changes = presetChanges(doc, p.preset);
+          const effect = presetEffect(doc, p.preset);
           const here = doc.preset === p.preset;
           const picked = pendingPreset === p.preset;
-          const none = changes === null || (changes.on.length === 0 && changes.off.length === 0);
+          const cells = effect !== null && effect.on.length + effect.off.length > 0;
           const other = cellsPending || limitsPending || pendingProfile !== null;
           return (
             <section key={p.preset} className={`preset-card${here ? ' current' : ''}`} aria-label={`${presetLabel(presetShort, p.preset)} preset`}>
@@ -1203,19 +1213,19 @@ export function PermissionsSection({ who, refresh, names, focus, onUnauthorized 
                 {here ? <span className="current-mark"> (the members’ column matches this)</span> : null}
                 {picked ? <span className="edit-mark"> (chosen, not saved)</span> : null}
               </h5>
-              {none ? (
-                <p className="hint">Changes nothing in the members’ column now.</p>
-              ) : (
+              {cells ? null : <p className="hint">Changes nothing in the members’ column now.</p>}
+              {effect === null ? null : (
                 <>
-                  {changes.on.length === 0 ? null : <p>Would turn on: {labels(changes.on)}.</p>}
-                  {changes.off.length === 0 ? null : <p>Would turn off: {labels(changes.off)}.</p>}
+                  {effect.on.length === 0 ? null : <p>Would turn on: {labels(effect.on)}.</p>}
+                  {effect.off.length === 0 ? null : <p>Would turn off: {labels(effect.off)}.</p>}
+                  {effect.limits.length === 0 ? null : <p>Would change: {effect.limits.join('; ')}.</p>}
                 </>
               )}
               <button
                 type="button"
                 aria-pressed={picked}
-                disabled={!canPreset || busy || other || here || none}
-                title={other ? 'Save or discard your changes first.' : here || none ? 'Already applied.' : undefined}
+                disabled={!canPreset || busy || other || effect === null}
+                title={other ? 'Save or discard your changes first.' : effect === null ? 'Already applied.' : undefined}
                 onClick={() => {
                   choose(picked ? null : { preset: p.preset });
                 }}

@@ -93,7 +93,7 @@ function permissionsDoc(revision: number, memberOn: readonly Permission[] = memb
     revision,
     rows: rows(memberOn),
     presets: [
-      // pkg/schema PresetMemberPermissions, as the server sends it.
+      // As a server from before member profiles sends them.
       { preset: 'personal', member: personalRights },
       { preset: 'group', member: memberRights },
     ],

@@ -28,13 +28,15 @@ type adminEnv struct {
 	operatorToken string
 	memberToken   string
 	memberID      int64
+	dbPath        string // the server's database
 }
 
 func newAdminEnv(t *testing.T) *adminEnv {
 	t.Helper()
 	isolateConfig(t)
 	ctx := context.Background()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "conch.db"))
+	dbPath := filepath.Join(t.TempDir(), "conch.db")
+	st, err := store.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
@@ -54,7 +56,7 @@ func newAdminEnv(t *testing.T) *adminEnv {
 	srv := server.New(server.Config{DataDir: t.TempDir(), Listen: "127.0.0.1:0", Version: "vtest"}, st)
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	return &adminEnv{url: ts.URL, operatorToken: operatorToken, memberToken: memberToken, memberID: member.ID}
+	return &adminEnv{url: ts.URL, operatorToken: operatorToken, memberToken: memberToken, memberID: member.ID, dbPath: dbPath}
 }
 
 // admin runs `conch admin <args> --server <url>` with token as CONCH_TOKEN.

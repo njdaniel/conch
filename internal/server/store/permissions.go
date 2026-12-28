@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -639,8 +637,7 @@ func (s *Store) EffectivePermissions(ctx context.Context, principalID int64) ([]
 
 // PermissionsDocument is the permissions document as the store holds it:
 // the parts of schema.PermissionsResponseV1 that are the document's own.
-// The caller adds the presets, the editable columns, the warnings and
-// issued_to_others.
+// The caller adds the editable columns, the warnings and issued_to_others.
 type PermissionsDocument struct {
 	Revision int64
 	// Rows is every permission of the catalog once, in catalog order, with
@@ -649,6 +646,10 @@ type PermissionsDocument struct {
 	Rows []schema.PermissionRowV1
 	// Preset is the preset the member column equals, or "".
 	Preset schema.PermissionPreset
+	// Presets is every preset, in the order of its vocabulary, with what
+	// members would hold once it was applied to this document. The slices
+	// are the caller's.
+	Presets []schema.PermissionPresetV1
 	// UpdatedAt is when the document last changed: when a cell last
 	// changed, or when it was initialized. Zero where neither is recorded.
 	UpdatedAt time.Time
@@ -679,7 +680,7 @@ func permissionsDocumentTx(ctx context.Context, tx execer) (PermissionsDocument,
 	if err != nil {
 		return PermissionsDocument{}, err
 	}
-	return PermissionsDocument{Revision: rev, Rows: d.rows(), Preset: d.matchedPreset(), UpdatedAt: at, SetupChoice: choice.Choice,
+	return PermissionsDocument{Revision: rev, Rows: d.rows(), Preset: d.matchedPreset(), Presets: d.presets(), UpdatedAt: at, SetupChoice: choice.Choice,
 		Profile: profile.Profile}, nil
 }
 
@@ -700,32 +701,57 @@ func (d permissionDoc) rows() []schema.PermissionRowV1 {
 	return out
 }
 
-// presetCells reports the member cells preset pr sets: each member cell of
-// the catalog that is not fixed, on when the preset lists it. ok is false
-// for an unknown preset.
+// presetCells reports the member cells applying preset pr writes, and their
+// values: the table of the profile it chooses, as putProfileTx writes it for
+// a preset (asB6), so a cell chosen by name only (create_temporary_rooms,
+// D-B3-7) is not among them. What the answer says a preset does (presets)
+// and which preset is in force (matchedPreset) both come from here, and so
+// from the table a write uses. ok is false for an unknown preset.
 func presetCells(pr schema.PermissionPreset) (cells map[schema.Permission]bool, ok bool) {
-	on, ok := schema.PresetMemberPermissions[pr]
-	if !ok || !pr.Valid() {
+	t, ok := profileTableOf(pr.Profile())
+	if !ok {
 		return nil, false
 	}
-	cells = make(map[schema.Permission]bool, len(schema.Permissions))
-	for _, p := range schema.Permissions {
-		if fixed, _ := p.Fixed(schema.PermissionRoleMember); fixed {
-			continue
-		}
-		cells[p] = slices.Contains(on, p)
+	cells = make(map[schema.Permission]bool, len(t.member))
+	for _, c := range t.asB6().member {
+		cells[schema.Permission(c.permission)] = c.granted
 	}
 	return cells, true
 }
 
-// matchedPreset reports the preset whose member column equals d's, or "".
-func (d permissionDoc) matchedPreset() schema.PermissionPreset {
-	presets := make([]schema.PermissionPreset, 0, len(schema.PresetMemberPermissions))
-	for pr := range schema.PresetMemberPermissions {
-		presets = append(presets, pr)
+// presets is every preset, in the order of its vocabulary, with the member
+// column it would leave on d, in catalog order: a cell it does not write
+// stands as it is, so a client that compares the list with the rows finds
+// exactly what applying the preset changes.
+func (d permissionDoc) presets() []schema.PermissionPresetV1 {
+	out := []schema.PermissionPresetV1{}
+	for _, name := range schema.Vocabularies["PermissionPreset"] {
+		pr := schema.PermissionPreset(name)
+		cells, ok := presetCells(pr)
+		if !ok {
+			continue
+		}
+		member := []schema.Permission{}
+		for _, p := range schema.Permissions {
+			on, written := cells[p]
+			if !written {
+				on = d.cell(schema.PermissionRoleMember, p)
+			}
+			if on {
+				member = append(member, p)
+			}
+		}
+		out = append(out, schema.PermissionPresetV1{Preset: pr, Member: member})
 	}
-	sort.Slice(presets, func(i, j int) bool { return presets[i] < presets[j] })
-	for _, pr := range presets {
+	return out
+}
+
+// matchedPreset reports the preset whose member cells (presetCells) d holds,
+// or "". The limits are not compared, as they are not for the label the
+// upgrade stored (ADR-014 amendment B6-C).
+func (d permissionDoc) matchedPreset() schema.PermissionPreset {
+	for _, name := range schema.Vocabularies["PermissionPreset"] {
+		pr := schema.PermissionPreset(name)
 		cells, ok := presetCells(pr)
 		if !ok {
 			continue

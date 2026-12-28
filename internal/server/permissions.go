@@ -86,8 +86,7 @@ func (s *Server) handleGetPermissions(w http.ResponseWriter, r *http.Request) {
 }
 
 // permissionsResponse is the document as the routes answer it: the store's
-// part, with the presets, the member profiles, what the caller may edit and
-// the warnings.
+// part, with the member profiles, what the caller may edit and the warnings.
 func (s *Server) permissionsResponse(ctx context.Context, doc store.PermissionsDocument) (schema.PermissionsResponseV1, error) {
 	return s.permissionsResponseWith(ctx, doc, nil)
 }
@@ -99,7 +98,7 @@ func (s *Server) permissionsResponseWith(ctx context.Context, doc store.Permissi
 		Revision:  doc.Revision,
 		Rows:      doc.Rows,
 		Preset:    doc.Preset,
-		Presets:   permissionPresets(),
+		Presets:   doc.Presets,
 		Editable:  []schema.PermissionRole{},
 		UpdatedAt: schema.NewTimestamp(doc.UpdatedAt),
 		// Reported so a client knows whether to ask the owner (Permissions
@@ -139,24 +138,6 @@ func (s *Server) permissionsResponseWith(ctx context.Context, doc store.Permissi
 		return schema.PermissionsResponseV1{}, err
 	}
 	return resp, nil
-}
-
-// permissionPresets is every preset as the server defines it, in the order
-// of its vocabulary, each member list in catalog order.
-func permissionPresets() []schema.PermissionPresetV1 {
-	out := []schema.PermissionPresetV1{}
-	for _, name := range schema.Vocabularies["PermissionPreset"] {
-		p := schema.PermissionPreset(name)
-		on := schema.PresetMemberPermissions[p]
-		member := []schema.Permission{}
-		for _, perm := range schema.Permissions {
-			if slices.Contains(on, perm) {
-				member = append(member, perm)
-			}
-		}
-		out = append(out, schema.PermissionPresetV1{Preset: p, Member: member})
-	}
-	return out
 }
 
 // memberCell reads the member cell of perm in rows.
