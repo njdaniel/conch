@@ -16,7 +16,8 @@ for (const [platform, options] of sizes) {
   test(`P2594 ${platform} downloads come first and all controls fit`, async ({ meet, world }) => {
     const { page } = await meet(options);
     await page.goto(world.appUrl);
-    await page.getByRole('link', { name: 'Get the app' }).click();
+    const signInLink = platform === 'Android' ? 'Get the Conch Android app' : 'Get the app';
+    await page.getByRole('link', { name: signInLink }).click();
     await expect(page).toHaveURL(`${world.origin}${downloadPagePath}`);
     await expect(page.getByRole('heading', { level: 1, name: 'Get Conch' })).toBeVisible();
 

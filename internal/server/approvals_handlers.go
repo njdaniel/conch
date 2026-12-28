@@ -359,10 +359,11 @@ func (s *Server) handleCastDecision(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrActAsDecision):
 		s.denyForbidden(w, r, caller, schema.ErrorCodeDecisionNotPermitted, "this sign-in was made for you by someone who could not approve this action; sign in yourself to decide it")
 		return
-	case errors.Is(err, store.ErrCredentialNotFound):
+	case errors.Is(err, store.ErrCredentialNotFound), errors.Is(err, store.ErrCredentialInvalid):
 		// The deciding credential is not the decider's, read by id in the
 		// deciding transaction (the gated path's provenance check refuses
-		// the same case): the request's authentication does not stand.
+		// the same case), or it was revoked or expired since the request
+		// began (issue #3426): the request's authentication does not stand.
 		writeUnauthenticated(w)
 		return
 	case errors.Is(err, store.ErrTerminalApproval):
