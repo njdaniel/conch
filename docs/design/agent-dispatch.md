@@ -47,7 +47,8 @@ is in [the P0 spike report](../reports/p0-spike-report.md) ("Pain points").
 | documentation only | docs-agent |
 | auth, capability enforcement, or otherwise security-sensitive | server-engineer or principal — never codex full-auto; review gate adds a security-reviewer pass |
 | a security design, ADR or threat model, before implementation | security-architect (fable) review; Nick signs off on ADRs |
-| a deep audit of a subsystem, or the release security gate | security-auditor (fable) |
+| a deep audit of a subsystem | security-auditor (fable) |
+| the release security gate | security-auditor, started with `model: opus` (Opus 5.6; Nick, 2026-12-26) |
 
 Parallel dispatch is allowed only when file areas are disjoint (e.g. #6 in
 `internal/cli` alongside #8 in `pkg/schema/testdata` probes). One worker per
