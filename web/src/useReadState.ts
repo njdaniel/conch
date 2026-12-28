@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as api from './api';
 import type { ChannelV0 } from './schema/channel';
+import type { HistoryStatus } from './state/messages';
 import { noFrames, type Frame } from './useFrames';
 import type { LiveStatus } from './useLiveChannel';
 
@@ -138,7 +139,7 @@ export function useReadState({
   channels,
   loaded,
   open,
-  ready,
+  history,
   newest,
   atBottom,
   feed,
@@ -156,8 +157,7 @@ export function useReadState({
   // Whether the channel list has been read.
   readonly loaded: boolean;
   readonly open: string | null;
-  // Whether the open channel's history is held, so `newest` is its newest.
-  readonly ready: boolean;
+  readonly history: HistoryStatus;
   readonly newest: Newest | null;
   // Whether the reader is at the newest message of the open channel.
   readonly atBottom: boolean;
@@ -180,11 +180,13 @@ export function useReadState({
 }): { readonly counts: ReadonlyMap<string, number>; readonly openingMark: number | null } {
   const [counts, setCounts] = useState<ReadonlyMap<number, number>>(new Map());
   const openId = idOf(channels, open);
+  const ready = history === 'ready';
+  const canRead = ready && newest !== null;
   const [visible, setVisible] = useState(() => document.visibilityState === 'visible');
   // The subscription wakes the mark effect when the feed comes back. Check
   // the committed feed as well when a post and a view change arrive together.
-  const reading = !paused && atBottom && feed.shown && visible;
-  const isReading = () => !paused && atBottom && feed.isShown() && document.visibilityState === 'visible';
+  const reading = canRead && !paused && atBottom && feed.shown && visible;
+  const isReading = () => canRead && !paused && atBottom && feed.isShown() && document.visibilityState === 'visible';
   const refreshFeed = feed.refresh;
   const connected = status === 'open' || (openId === null && eventsLive);
 
@@ -203,8 +205,8 @@ export function useReadState({
   // Moved on at sign-out: an answer to a question asked before is dropped.
   const epoch = useRef(0);
   // What the callbacks below read, as of the last render.
-  const latest = useRef({ channels, open: openId, ready, isReading, newest, connected, onUnauthorized, onMissing, paused });
-  latest.current = { channels, open: openId, ready, isReading, newest, connected, onUnauthorized, onMissing, paused };
+  const latest = useRef({ channels, open: openId, isReading, newest, connected, onUnauthorized, onMissing, paused });
+  latest.current = { channels, open: openId, isReading, newest, connected, onUnauthorized, onMissing, paused };
   useEffect(() => {
     if (!paused) return;
     for (const timer of marks.current.timers.values()) window.clearTimeout(timer);
@@ -246,7 +248,7 @@ export function useReadState({
         setOpening((previous) => ({ ...previous, settled: true }));
         return;
       }
-      const { channels: known, open: current, ready: held, isReading: now, paused: hidden } = latest.current;
+      const { channels: known, open: current, isReading: now } = latest.current;
       const ids = new Set(known.map((c) => c.id));
       for (const state of result.value) {
         if (ids.has(state.channel_id)) marks.current.acked.set(state.channel_id, Math.max(marks.current.acked.get(state.channel_id) ?? 0, state.last_read_id));
@@ -266,12 +268,6 @@ export function useReadState({
       // The server counted before it had our mark: what is on screen and
       // already marked is not unread.
       if (current !== null && now() && (marks.current.marked.get(current) ?? 0) > 0) next.delete(current);
-      // A channel just opened, whose newest message is not yet known, is about
-      // to be read: its count is dropped while its history loads, so that it
-      // does not flicker. The trade-off: if it turns out not to be read (the
-      // reader is scrolled up, say), the count comes back only with the next
-      // read.
-      if (current !== null && !held && !hidden) next.delete(current);
       setCounts((prev) => {
         for (const [id, count] of prev) {
           if (ids.has(id) && (marks.current.changed.get(id) ?? 0) > version) next.set(id, count);
@@ -369,9 +365,9 @@ export function useReadState({
       m.acked.set(id, mark);
       if (id === openId) setOpening((previous) => previous.channel === openId && previous.mark === null && previous.settled
         ? { channel: openId, mark, settled: true } : previous);
-      setCount(id, id === openId && (!ready || latest.current.isReading()) ? 0 : unread);
+      setCount(id, id === openId && latest.current.isReading() ? 0 : unread);
     }
-  }, [signedIn, loaded, channels, frames, openId, ready, reading, setCount]);
+  }, [signedIn, loaded, channels, frames, openId, setCount]);
 
   // Whether the tab can be seen.
   useEffect(() => {
@@ -435,7 +431,7 @@ export function useReadState({
     const readingNow = latest.current.isReading();
     // A post can arrive after a dialog covers the log and before its slide ends.
     if (reading && !readingNow) refreshFeed();
-    if (openId !== null && opening.settled && ready && readingNow) {
+    if (openId !== null && opening.settled && readingNow) {
       setCount(openId, 0);
       if (newestId > (m.marked.get(openId) ?? 0) && newestId > (m.pending.get(openId) ?? 0)) m.pending.set(openId, newestId);
     }
@@ -454,17 +450,21 @@ export function useReadState({
         if (!off.current && !latest.current.paused && latest.current.connected && pending > (m.marked.get(channel) ?? 0)) send(channel, pending);
       }, wait));
     }
-  }, [signedIn, openId, opening.settled, ready, reading, newestId, connected, paused, send, setCount, refreshFeed]);
+  }, [signedIn, openId, opening.settled, reading, newestId, connected, paused, send, setCount, refreshFeed]);
 
   // The counts by name, as the list shows them, from the names it holds now.
+  // Hide the opening badge while history is pending so it does not flicker.
+  // Keep the count for a failed page or for a switch to another channel.
+  const hideOpeningCount = !paused && (history === 'idle' || history === 'loading');
   const byName = useMemo(() => {
     const named = new Map<string, number>();
     for (const c of channels) {
+      if (hideOpeningCount && c.id === openId) continue;
       const count = counts.get(c.id);
       if (count !== undefined) named.set(c.name, count);
     }
     return named;
-  }, [channels, counts]);
+  }, [channels, counts, hideOpeningCount, openId]);
 
   return { counts: off.current ? none : byName, openingMark: off.current ? null : openingMark };
 }
