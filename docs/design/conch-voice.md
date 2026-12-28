@@ -316,6 +316,40 @@ These are his under ADR-000 and are not settled by this note.
 
 Findings are written back into this table as they are made, as voice-control-plane.md §10 did. Rows 1 to 4, 10 and 12 were measured on 2026-10-10 against LiveKit 1.13.7 with `livekit` 0.9.4, on loopback, by `go run ./e2e/sdkprobe` (five repetitions unless a count is given; ranges are minimum to maximum). Loopback makes the latencies a floor, and a network that drops packets was not simulated.
 
+### Speech starts after a pause (#3403)
+
+At the default 48 kbit/s, **0 of 384 synthetic speech starts** had the loud,
+garbled start seen with two tones in offline Opus tests. A late talk-key press
+briefly changed the sound's colour in **4 of 384** starts, over about 60 ms.
+Through LiveKit, a late press could lose volume in its first 20 ms, an effect
+that went away when the track was left unmuted between takes.
+
+The offline runs used the helper's pinned WebRTC Opus build at 24, 48 and
+64 kbit/s, with mono 48 kHz audio, VoIP, 20 ms packets, VBR, DTX, in-band FEC,
+and zero packet loss. Sixteen original sentences in four eSpeak NG 1.51
+voices ran through the helper's gate in 10 ms frames, at three levels and
+after 500 to 1,510 ms of silence. The echo canceller ran without far-end
+playback. The [speech_onset example](../../voice/conch-voice/examples/speech_onset.rs)
+compares peak and spectral changes in the first 600 ms with the utterance's
+body. The two-tone marker from #3400 was sent with a peak of 12,000.
+
+| Opus target | Speech peak jumps | Speech colour changes | Speech flags with echo cancellation | Two-tone starts above 20,000 |
+|---|---:|---:|---:|---:|
+| 24 kbit/s | 0/384 | 3/384 | 0/384 | 90/960 |
+| 48 kbit/s | 0/384 | 4/384 | 0/384 | 65/960 |
+| 64 kbit/s | 0/384 | 0/384 | 0/384 | 0/960 |
+
+LiveKit 1.14.1 on loopback gave 0/120 speech peak jumps at the default
+48 kbit/s. The two-tone control exceeded 20,000 on 14/64 starts at that
+rate and 0/64 at 64 kbit/s. In a paired repeat, the same 11 late starts
+aligned under both mute settings. The first 20 ms fell below half the sent
+RMS on 7/11 with track mute between takes and 0/11 with the track left
+unmuted. The source received no samples during pauses in either case.
+
+Microphones, speakers, acoustic echo, human listening and off-loopback
+networks were outside the measurement. The stage of mute handling that
+reduces the volume is still unknown.
+
 ## 14. Out of scope
 
 Nets and whispers in voice; per-speaker volume, stereo placement and ducking (V5). Behaviour under packet loss, noise suppression, a setup doctor, packaging (V6). Agents in voice, recording, video and screen share. Any platform other than Linux with PipeWire. Showing names instead of principal ids.
