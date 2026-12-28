@@ -8,13 +8,12 @@
 // connection's joined_at, to the millisecond, as presence showed it), and
 // only when it was the person's one connection presence could show. While
 // the channel's presence on screen still shows exactly that listing, the
-// strip leaves it out and the channel list takes the person off that
-// channel's count, in the occupancy document current at the leave only.
-// Any other connection (another device, a rejoin, a Watch only viewer) has
-// another joined_at, and once presence moves on the correction is over for
-// good. Whatever happens, it ends departureBound after the leave. Where
-// presence for that channel is not on screen, the server's count is shown,
-// stale for up to a pass.
+// strip leaves it out. The channel list takes the person off the occupancy
+// document current at the leave, even if presence drops the listing first.
+// A new listing (another device, a rejoin, a Watch only viewer) has another
+// joined_at and is shown at once. Both corrections end departureBound after
+// the leave. Where presence for that channel is not on screen, the server's
+// count is shown, stale for up to a pass.
 import { useLayoutEffect, useSyncExternalStore } from 'react';
 import type { InVoice, Voices } from './useOccupancy';
 

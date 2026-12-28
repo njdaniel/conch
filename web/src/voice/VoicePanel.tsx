@@ -316,13 +316,11 @@ export function VoicePanel({
   }
   // The connection this page left, by Leave voice (issue #2681): while the
   // channel's presence on screen still shows exactly that listing, it is
-  // this page's old place, left out of the roster and out of the channel
-  // list's count until the server catches up. The client names one only when
-  // this page was the person's one connection, so nothing live is dropped.
-  // Whatever presence says, the correction ends departureBound after the
-  // leave; the channel list's, at the first occupancy document after it.
-  // Once it is known, or when the room held another connection of theirs as
-  // this page left, whoever presence lists for the viewer is another device.
+  // this page's old place, left out of the roster. The client names one only
+  // when this page was the person's one connection, so nothing live is dropped.
+  // The channel list can still show the old occupancy after presence drops
+  // the listing. Correct that document until occupancy updates or presence
+  // lists a new connection. Both corrections expire after departureBound.
   const departure = inVoice ? null : state.departed;
   const [departing, setDeparting] = useState<{ readonly departure: Departure; readonly occupancy: InVoice; readonly expired: boolean } | null>(null);
   if (departure !== (departing?.departure ?? null)) setDeparting(departure === null ? null : { departure, occupancy, expired: false });
@@ -336,8 +334,9 @@ export function VoicePanel({
     };
   }, [departing]);
   const live = departing !== null && !departing.expired && departing.departure === departure;
-  const ownLeft = live && presence !== null && presence.available && presence.channel_id === departing.departure.channel && own?.joinedAt === departing.departure.joinedAt;
-  useDepartedOccupancy(ownLeft ? departing.departure.channel : null, viewer, departing?.occupancy ?? occupancy);
+  const departedRoom = live && presence?.available === true && presence.channel_id === departing.departure.channel;
+  const ownLeft = departedRoom && own?.joinedAt === departing.departure.joinedAt;
+  useDepartedOccupancy(departedRoom && (ownLeft || !listed) ? departing.departure.channel : null, viewer, departing?.occupancy ?? occupancy);
   const elsewhere = !inVoice && listed && !ownLeft && (departure !== null || state.besideOnLeave || !lingers);
   const shownRoster = ownLeft ? reportedRoster.filter((o) => o.principal !== viewer) : reportedRoster;
   // Every live share gets a tile; anyone else's may be watched on demand
