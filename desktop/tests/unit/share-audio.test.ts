@@ -11,7 +11,6 @@ import { Lifecycle } from '../../main/lifecycle.ts';
 import { shareTeardown } from '../../main/share-hook.ts';
 import { parseEventV3 } from '../../main/voice/protocol.ts';
 import {
-  CONSENT_RETRY_MS,
   PUBLISH_RETRY_MS,
   STOP_ACK_BOUND_MS,
   linuxShareAudioEnabled,
@@ -157,42 +156,143 @@ describe('the order: consent, then command', () => {
     expect(r.events).toEqual(['http:PUT audio', 'helper:capture on']);
   });
 
-  it('sends no command without a 200: a refusal, then the one more ask, then words, and the share goes on', async () => {
-    const r = rig({ consentRetryMs: 5 });
+  it('withdraws a late 2xx after sound is turned off and ends the start (#3458)', async () => {
+    vi.useFakeTimers();
+    const r = rig();
     await r.live();
-    r.put.push(refusal(409, 'voice_no_session'), refusal(409, 'voice_no_session'));
-    expect(await r.sound?.start(DOC)).toMatchObject({ ok: false, error: 'failed', share: expect.any(Number) as number });
-    expect(r.events).toEqual(['http:PUT audio', 'http:PUT audio']);
+    const late = deferred<ReturnType<typeof consent>>();
+    r.put.push(late.promise);
+    const started = r.sound?.start(DOC);
+    await vi.advanceTimersByTimeAsync(0);
+    const off = r.sound?.choose('none', DOC);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(r.events).toEqual(['http:PUT audio']);
+    // Even a 2xx for a different scope is left for the queued withdrawal.
+    late.resolve(consent(STARTED, { scope: 'application' }));
+    expect(await started).toEqual({ ok: false, error: 'no-share' });
+    expect(await off).toEqual({ ok: true, share: null });
+    expect(r.events).toEqual(['http:PUT audio', 'http:DELETE audio']);
+  });
+
+  it('off then on during a consent wait starts with a fresh consent (#3458)', async () => {
+    vi.useFakeTimers();
+    const r = rig();
+    await r.live();
+    r.put.push(refusal(409, 'voice_no_session'), consent());
+    const finished = vi.fn();
+    const started = r.sound?.start(DOC).then(finished);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(r.events).toEqual(['http:PUT audio']);
+    const off = r.sound?.choose('none', DOC);
+    const on = r.sound?.choose('system_excluding_call', DOC);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(finished).toHaveBeenCalledWith({ ok: false, error: 'no-share' });
+    expect(await off).toEqual({ ok: true, share: null });
+    expect(await on).toEqual({ ok: true, share: expect.any(Number) as number });
+    await started;
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(r.events).toEqual(['http:PUT audio', 'http:DELETE audio', 'http:PUT audio', 'helper:capture on']);
+  });
+
+  it('starts sound 250 ms after the first refusal when the room poll has caught up (#3458)', async () => {
+    vi.useFakeTimers();
+    const r = rig();
+    await r.live();
+    const first = deferred<ReturnType<typeof refusal>>();
+    r.put.push(first.promise);
+    const started = r.sound?.start(DOC);
+    await vi.advanceTimersByTimeAsync(400);
+    first.resolve(refusal(409, 'voice_no_session'));
+    await vi.advanceTimersByTimeAsync(249);
+    expect(trace(r, 'http:PUT audio')).toHaveLength(1);
+    expect(trace(r, 'helper:capture on')).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.events).toEqual(['http:PUT audio', 'http:PUT audio', 'helper:capture on']);
+    expect(await started).toMatchObject({ ok: true });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(trace(r, 'http:PUT audio')).toHaveLength(2);
+  });
+
+  it('ends after four refusals if the companion is never seen, with each retry timed from the first refusal (#3458)', async () => {
+    vi.useFakeTimers();
+    const r = rig();
+    await r.live();
+    const noSession = refusal(409, 'voice_no_session');
+    const second = deferred<ReturnType<typeof refusal>>();
+    r.put.push(noSession, second.promise, noSession, noSession);
+    const started = r.sound?.start(DOC);
+    await vi.advanceTimersByTimeAsync(249);
+    expect(r.sends).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.sends).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(100);
+    second.resolve(noSession);
+    await vi.advanceTimersByTimeAsync(399);
+    expect(r.sends).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.sends).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(749);
+    expect(r.sends).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.sends).toHaveLength(4);
+    expect(await started).toMatchObject({ ok: false, error: 'failed', share: expect.any(Number) as number });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(r.sends).toEqual(Array.from({ length: 4 }, () => ({
+      op: 'voiceShareAudio', params: { channel: 'general' }, body: { scope: 'system_excluding_call', publisher: 'person' }, timeoutMs: expect.any(Number) as number,
+    })));
     expect(r.seen()).toEqual({ choice: 'system_excluding_call', unavailable: 'consent-failed' });
     expect(r.companion.current()).not.toBeNull();
     expect(r.sup.wire).toEqual([]);
   });
 
-  it('asks once more after one pass, and a second answer of 200 goes on to the command', async () => {
-    const r = rig({ consentRetryMs: 5 });
-    await r.live();
-    r.put.push(refusal(409, 'voice_no_session'));
-    expect(await r.sound?.start(DOC)).toMatchObject({ ok: true });
-    expect(r.events).toEqual(['http:PUT audio', 'http:PUT audio', 'helper:capture on']);
-    expect(r.seen()).toEqual({ choice: 'system_excluding_call' });
-  });
-
-  it('the wait of that one pass is one poller pass (1.5 s) and the end cancels it', async () => {
-    expect(CONSENT_RETRY_MS).toBe(1500);
+  it('keeps the schedule when a 503 follows voice_no_session (#3458)', async () => {
     vi.useFakeTimers();
     const r = rig();
     await r.live();
-    r.put.push(refusal(409, 'voice_no_session'));
+    r.put.push(refusal(409, 'voice_no_session'), refusal(503), refusal(409, 'voice_no_session'), consent());
+    const started = r.sound?.start(DOC);
+    await vi.advanceTimersByTimeAsync(749);
+    expect(r.events).toEqual(['http:PUT audio', 'http:PUT audio']);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.events).toEqual(['http:PUT audio', 'http:PUT audio', 'http:PUT audio']);
+    await vi.advanceTimersByTimeAsync(749);
+    expect(r.sends).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.events).toEqual(['http:PUT audio', 'http:PUT audio', 'http:PUT audio', 'http:PUT audio', 'helper:capture on']);
+    expect(await started).toMatchObject({ ok: true });
+  });
+
+  it.each([
+    [refusal(400, 'invalid_request'), 'old-server'],
+    [{ kind: 'unauthorized' } as const, 'consent-failed'],
+    [{ kind: 'none', reason: 'stale' } as const, 'consent-failed'],
+  ])('ends the fast retries on %j and keeps the existing result (#3458)', async (answer, unavailable) => {
+    vi.useFakeTimers();
+    const r = rig();
+    await r.live();
+    r.put.push(refusal(409, 'voice_no_session'), answer);
+    const started = r.sound?.start(DOC);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(r.events).toEqual(['http:PUT audio', 'http:PUT audio']);
+    expect(await started).toMatchObject({ ok: false, error: 'failed' });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(r.events).toEqual(['http:PUT audio', 'http:PUT audio']);
+    expect(r.seen()).toEqual({ choice: 'system_excluding_call', unavailable });
+  });
+
+  it.each([refusal(409, 'voice_companion_busy'), refusal(503, 'voice_no_session')])('keeps the single 1.5 s retry for an initial %j', async (answer) => {
+    vi.useFakeTimers();
+    const r = rig();
+    await r.live();
+    r.put.push(answer, refusal(409, 'voice_no_session'));
     const started = r.sound?.start(DOC);
     await vi.advanceTimersByTimeAsync(1499);
-    expect(trace(r, 'http:PUT audio')).toHaveLength(1);
-    await r.companion.stop();
-    expect(await started).toMatchObject({ ok: false });
-    await vi.advanceTimersByTimeAsync(5000);
-    // The second ask never went; the withdrawal followed the first ask.
-    expect(trace(r, 'http:PUT audio')).toHaveLength(1);
-    expect(trace(r, 'helper:capture on')).toEqual([]);
-    expect(trace(r, 'http:DELETE audio')).toHaveLength(1);
+    expect(r.events).toEqual(['http:PUT audio']);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.events).toEqual(['http:PUT audio', 'http:PUT audio']);
+    expect(await started).toMatchObject({ ok: false, error: 'failed' });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(r.events).toEqual(['http:PUT audio', 'http:PUT audio']);
   });
 
   it('an older server answers the field with 400: no route, silent, not asked again, no withdrawal owed', async () => {
@@ -274,6 +374,42 @@ describe('the order: consent, then command', () => {
     await r.companion.stop();
     expect(trace(r, 'helper:capture on')).toEqual([]);
     expect(trace(r, 'http:DELETE audio')).toHaveLength(1);
+  });
+});
+
+describe.each([[0, 1], [250, 2], [750, 3]])('consent waiting after %i ms (#3458)', (elapsed, requests) => {
+  const ends: [string, (r: Rig) => unknown][] = [
+    ['leave voice', (r) => r.voice.leave()],
+    ['stop the share', (r) => r.sound?.shareEnded(DOC)],
+    ['start a new pick', (r) => {
+      r.sound?.captureGranted(DOC);
+      return r.sound?.start(DOC);
+    }],
+    ['switch servers', (r) => shareTeardown({ dropClient: () => undefined, companion: r.companion })({ reason: 'switch' })],
+    ['turn off share sound', (r) => r.sound?.choose('none', DOC)],
+  ];
+
+  it.each(ends)('cancels the wait when asked to %s', async (name, end) => {
+    vi.useFakeTimers();
+    const r = rig();
+    await r.live();
+    r.put.push(...Array.from({ length: requests }, () => refusal(409, 'voice_no_session')));
+    const finished = vi.fn();
+    const started = r.sound?.start(DOC).then(finished);
+    await vi.advanceTimersByTimeAsync(elapsed);
+    expect(trace(r, 'http:PUT audio')).toHaveLength(requests);
+    expect(finished).not.toHaveBeenCalled();
+    const ended = end(r);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(finished).toHaveBeenCalledWith({ ok: false, error: 'no-share' });
+    await ended;
+    await started;
+    await vi.advanceTimersByTimeAsync(1500);
+    const newPick = name === 'start a new pick';
+    expect(trace(r, 'http:PUT audio', 'helper:capture on')).toEqual([
+      ...Array.from({ length: requests }, () => 'http:PUT audio'),
+      ...(newPick ? ['http:PUT audio', 'helper:capture on'] : []),
+    ]);
   });
 });
 
@@ -472,14 +608,14 @@ describe('the helper’s own words (each share_audio_problem)', () => {
 
   it('off then on again during the repeat’s wait, the new consent refused: no capture at all', async () => {
     vi.useFakeTimers();
-    const r = rig({ consentRetryMs: 10 });
+    const r = rig();
     await r.live();
     refusedOnce(r);
     await r.sound?.start(DOC);
     await vi.advanceTimersByTimeAsync(100);
     await r.sound?.choose('none', DOC);
     r.events.length = 0;
-    r.put.push(refusal(409, 'voice_no_session'), refusal(409, 'voice_no_session'));
+    r.put.push(...Array.from({ length: 4 }, () => refusal(409, 'voice_no_session')));
     const on = r.sound?.choose('system_excluding_call', DOC);
     await vi.advanceTimersByTimeAsync(PUBLISH_RETRY_MS * 2);
     expect(await on).toMatchObject({ ok: true });
@@ -894,7 +1030,7 @@ describe('a watch is no share', () => {
   it('a failed start names its record, and the page’s end of it clears the words', async () => {
     const r = rig({ consentRetryMs: 1 });
     await r.live();
-    r.put.push(refusal(409, 'voice_no_session'), refusal(409, 'voice_no_session'));
+    r.put.push(refusal(503), refusal(503));
     const started = await r.sound?.start(DOC);
     expect(started).toMatchObject({ ok: false, error: 'failed', share: expect.any(Number) as number });
     expect(r.seen()).toEqual({ choice: 'system_excluding_call', unavailable: 'consent-failed' });

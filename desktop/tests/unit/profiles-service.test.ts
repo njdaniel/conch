@@ -5,13 +5,14 @@ import { Service } from '../../main/api/service.ts';
 import { Session } from '../../main/api/session.ts';
 import { TeardownHooks } from '../../main/profiles/hooks.ts';
 import type { HealthResult } from '../../main/compat.ts';
-import { keepHelpFor, ProfilesService, type ProbeResult, type StoredCheck } from '../../main/profiles/service.ts';
+import { deliverProfilesChanged, keepHelpFor, ProfilesService, type ProbeResult, type StoredCheck } from '../../main/profiles/service.ts';
+import { PROFILES_CHANGED, PROFILES_EVENTS } from '../../shared/bridge-names.ts';
 import { ProfileStore } from '../../main/profiles/store.ts';
 import type { Account } from '../../main/profiles/switch.ts';
 import type { GetResult } from '../../main/vault/vault.ts';
 import { fakeFactory, fakeVault, memoryFiles, ORIGIN_A, ORIGIN_B, type FakeActivation, type FakeVault } from './profiles-support.ts';
 
-async function setup(options: { vault?: FakeVault; probe?: ProbeResult; stepBoundMs?: number; files?: string; vaultBoundMs?: number; verify?: (origin: string, token: string) => StoredCheck | Promise<StoredCheck>; servers?: string[]; desktopVersion?: string; override?: boolean; health?: (origin: string) => Promise<HealthResult>; sweepHealth?: (origin: string) => Promise<HealthResult>; healthBoundMs?: number; revoke?: (origin: string, token: string) => Promise<'ended' | 'unconfirmed' | 'unsent'>; revokeBoundMs?: number; background?: boolean; onNoticeChange?: () => void; onCompatChange?: () => void } = {}) {
+async function setup(options: { vault?: FakeVault; probe?: ProbeResult; stepBoundMs?: number; files?: string; vaultBoundMs?: number; verify?: (origin: string, token: string) => StoredCheck | Promise<StoredCheck>; servers?: string[]; desktopVersion?: string; override?: boolean; health?: (origin: string) => Promise<HealthResult>; sweepHealth?: (origin: string) => Promise<HealthResult>; healthBoundMs?: number; revoke?: (origin: string, token: string) => Promise<'ended' | 'unconfirmed' | 'unsent'>; revokeBoundMs?: number; background?: boolean; onNoticeChange?: () => void; onCompatChange?: () => void; onProfilesChange?: () => void } = {}) {
   const log: string[] = [];
   const files = memoryFiles(options.files);
   const store = new ProfileStore(files);
@@ -33,6 +34,7 @@ async function setup(options: { vault?: FakeVault; probe?: ProbeResult; stepBoun
     log: (line) => log.push(`log: ${line}`),
     ...(options.onNoticeChange === undefined ? {} : { onNoticeChange: options.onNoticeChange }),
     ...(options.onCompatChange === undefined ? {} : { onCompatChange: options.onCompatChange }),
+    ...(options.onProfilesChange === undefined ? {} : { onProfilesChange: options.onProfilesChange }),
     // By default the server says the stored credential is the member the
     // profile is bound to.
     // By default the server says it is a release on the list.
@@ -905,6 +907,144 @@ describe('removing a profile', () => {
     expect(s.store.get(id)).toBeDefined();
     s.vault.removeFails = false;
     expect(await s.service.remove(id)).toBe(true);
+  });
+
+  // Issue #3444: removing the active server opens the server list before the
+  // removal ends, so a removal that keeps the profile says so in the view,
+  // and the window is told when each removal ends, removed or kept.
+  it('marks the active server whose removal kept it in the view, and tells the window once the outcome is in it', async () => {
+    const told: (string | undefined)[] = [];
+    let service: ProfilesService | null = null;
+    const s = await setup({ onProfilesChange: () => told.push(service?.view().unremoved) });
+    service = s.service;
+    const id = await addAndSwitch(s, ORIGIN_A);
+    expect(s.service.view().unremoved).toBeUndefined();
+    s.vault.removeFails = true;
+    expect(await s.service.remove(id)).toBe(false);
+    const kept = s.service.view();
+    expect(kept.active).toBeNull();
+    expect(kept.profiles.map((p) => p.id)).toEqual([id]);
+    expect(kept.unremoved).toBe(id);
+    // Told once, after the mark was made.
+    expect(told).toEqual([id]);
+    // The next removal forgets it as it starts, and tells the window again.
+    s.vault.removeFails = false;
+    expect(await s.service.remove(id)).toBe(true);
+    expect(s.service.view().unremoved).toBeUndefined();
+    expect(told).toEqual([id, undefined]);
+  });
+
+  it('forgets a kept removal when it is tried again, another is removed, or a switch replaces the list', async () => {
+    const onProfilesChange = vi.fn();
+    const s = await setup({ onProfilesChange });
+    const one = await addAndSwitch(s, ORIGIN_A);
+    const two = await addAndSwitch(s, ORIGIN_B);
+    s.vault.removeFails = true;
+    expect(await s.service.remove(one)).toBe(false);
+    expect(s.service.view().unremoved).toBe(one);
+    // Failing again marks it again.
+    expect(await s.service.remove(one)).toBe(false);
+    expect(s.service.view().unremoved).toBe(one);
+    // A switch replaces the page the line was on, the list's own included.
+    expect(await s.service.switchTo(two)).toBe(true);
+    expect(s.service.view().unremoved).toBeUndefined();
+    expect(await s.service.remove(one)).toBe(false);
+    expect(await s.service.switchTo(null)).toBe(true);
+    expect(s.service.view().unremoved).toBeUndefined();
+    // A removal of another profile ends the line, as the next act did.
+    expect(await s.service.remove(one)).toBe(false);
+    expect(s.service.view().unremoved).toBe(one);
+    s.vault.removeFails = false;
+    expect(await s.service.remove(two)).toBe(true);
+    expect(s.service.view().unremoved).toBeUndefined();
+    // Every removal that ended told the window, and nothing else did.
+    expect(onProfilesChange).toHaveBeenCalledTimes(5);
+    // A removal of no saved profile ends nothing and tells nothing.
+    expect(await s.service.remove('f'.repeat(32))).toBe(false);
+    expect(onProfilesChange).toHaveBeenCalledTimes(5);
+  });
+
+  it('tells the window when the profiles.json write fails, and marks the profile it kept', async () => {
+    const onProfilesChange = vi.fn();
+    const s = await setup({ onProfilesChange });
+    const id = await addAndSwitch(s, ORIGIN_A);
+    await s.service.switchTo(null);
+    const remove = vi.spyOn(s.store, 'remove').mockRejectedValueOnce(new Error('disk'));
+    expect(await s.service.remove(id)).toBe(false);
+    expect(remove).toHaveBeenCalledOnce();
+    expect(s.service.view().unremoved).toBe(id);
+    expect(onProfilesChange).toHaveBeenCalledOnce();
+  });
+
+  it('tells the window when a removal throws, marks the profile it kept, and still throws', async () => {
+    const onProfilesChange = vi.fn();
+    const s = await setup({ onProfilesChange });
+    const id = await addAndSwitch(s, ORIGIN_A);
+    await s.service.switchTo(null);
+    // A vault whose delete throws as it is called, before any bound or catch.
+    const remove = vi.spyOn(s.vault, 'remove').mockImplementationOnce(() => {
+      throw new Error('vault');
+    });
+    await expect(s.service.remove(id)).rejects.toThrow('vault');
+    expect(remove).toHaveBeenCalledOnce();
+    expect(s.store.get(id)).toBeDefined();
+    expect(s.service.view().unremoved).toBe(id);
+    expect(onProfilesChange).toHaveBeenCalledOnce();
+    // A switch to it is not refused afterwards: the run ended.
+    expect(await s.service.switchTo(id)).toBe(true);
+  });
+
+  it('keeps a removal’s result when telling the window throws', async () => {
+    const s = await setup({
+      onProfilesChange: () => {
+        throw new Error('window');
+      },
+    });
+    const one = await addAndSwitch(s, ORIGIN_A);
+    const two = await addAndSwitch(s, ORIGIN_B);
+    s.vault.removeFails = true;
+    expect(await s.service.remove(one)).toBe(false);
+    expect(s.service.view().unremoved).toBe(one);
+    s.vault.removeFails = false;
+    expect(await s.service.remove(one)).toBe(true);
+    expect(await s.service.remove(two)).toBe(true);
+    expect(s.store.list()).toEqual([]);
+    expect(s.log.filter((l) => l.includes('could not be told'))).toEqual([
+      'log: conch-desktop: the window could not be told that the profiles changed',
+      'log: conch-desktop: the window could not be told that the profiles changed',
+      'log: conch-desktop: the window could not be told that the profiles changed',
+    ]);
+  });
+
+  it('forgets a kept removal when a sign-out reopens the page', async () => {
+    const s = await setup();
+    const one = await addAndSwitch(s, ORIGIN_A);
+    await addAndSwitch(s, ORIGIN_B);
+    s.vault.removeFails = true;
+    expect(await s.service.remove(one)).toBe(false);
+    expect(s.service.view().unremoved).toBe(one);
+    s.vault.removeFails = false;
+    await s.service.signOut();
+    expect(s.service.view().unremoved).toBeUndefined();
+    expect(s.store.get(one)).toBeDefined();
+  });
+});
+
+describe('deliverProfilesChanged (issue #3444)', () => {
+  const gate = (shows: boolean) => ({ generation: 1, shows: () => shows }) as never;
+
+  it('tells the owned page that the profiles changed, with nothing of them, while its document is committed', () => {
+    const send = vi.fn();
+    deliverProfilesChanged({ contents: () => ({ send }), gate: () => gate(true) });
+    expect(send).toHaveBeenCalledExactlyOnceWith(PROFILES_EVENTS, PROFILES_CHANGED);
+    expect(JSON.stringify(send.mock.calls)).toBe(JSON.stringify([['conch:profiles-changed', { type: 'changed' }]]));
+  });
+
+  it('tells nobody when there is no window or the document is not committed', () => {
+    const send = vi.fn();
+    deliverProfilesChanged({ contents: () => null, gate: () => gate(true) });
+    deliverProfilesChanged({ contents: () => ({ send }), gate: () => gate(false) });
+    expect(send).not.toHaveBeenCalled();
   });
 });
 

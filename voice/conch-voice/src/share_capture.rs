@@ -1997,10 +1997,12 @@ mod tests {
         assert_eq!(run.counters.open.load(Ordering::SeqCst), 0);
     }
 
-    /// A capture that takes 100 ms to close, as `dmn-audio`'s may.
-    struct Slow(Arc<AtomicUsize>);
+    const CLOSE_WATCHDOG: Duration = Duration::from_secs(5);
 
-    impl Capture for Slow {
+    /// A capture whose close the test can control.
+    struct StopWith<F>(F);
+
+    impl<F: FnOnce() + Send> Capture for StopWith<F> {
         fn health(&self) -> Health {
             Health::Streaming
         }
@@ -2008,56 +2010,90 @@ mod tests {
             Taken::default()
         }
         fn stop(self: Box<Self>) {
-            std::thread::sleep(Duration::from_millis(100));
-            self.0.fetch_add(1, Ordering::SeqCst);
+            (self.0)();
         }
     }
 
-    /// Many captures that each take 100 ms to close are closed together within the budget,
-    /// not one after another.
-    #[test]
-    fn captures_are_closed_as_a_group_within_the_budget() {
-        let closed = Arc::new(AtomicUsize::new(0));
-        let counters = Arc::new(ShareCounters::default());
-        let count = 64;
-        counters.open.store(count, Ordering::SeqCst);
-        let captures: Vec<Box<dyn Capture>> = (0..count)
-            .map(|_| Box::new(Slow(Arc::clone(&closed))) as Box<dyn Capture>)
-            .collect();
-        let began = Instant::now();
-        let late = stop_group(captures, STOP_BUDGET, &counters);
-        assert_eq!(late, 0);
-        assert!(
-            began.elapsed() < Duration::from_millis(500),
-            "{:?}",
-            began.elapsed()
-        );
-        assert_eq!(closed.load(Ordering::SeqCst), count);
-        assert_eq!(counters.open.load(Ordering::SeqCst), 0);
+    fn start_stop_group(
+        captures: Vec<Box<dyn Capture>>,
+        budget: Duration,
+        counters: &Arc<ShareCounters>,
+    ) -> std_mpsc::Receiver<usize> {
+        counters.open.store(captures.len(), Ordering::SeqCst);
+        let counters = Arc::clone(counters);
+        let (result, returned) = std_mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = result.send(stop_group(captures, budget, &counters));
+        });
+        returned
     }
 
-    /// One that is late is counted, and still closed.
-    #[test]
-    fn a_late_close_is_counted_and_still_happens() {
-        let closed = Arc::new(AtomicUsize::new(0));
-        let counters = Arc::new(ShareCounters::default());
-        counters.open.store(1, Ordering::SeqCst);
-        let late = stop_group(
-            vec![Box::new(Slow(Arc::clone(&closed)))],
-            Duration::from_millis(10),
-            &counters,
-        );
-        assert_eq!(late, 1);
-        assert_eq!(counters.late_stops.load(Ordering::Relaxed), 1);
-        // The close bumps `closed` inside stop() and `open` only after it
-        // returns (Closing::drop): wait for both, or the read races (#1942).
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while closed.load(Ordering::SeqCst) == 0 || counters.open.load(Ordering::SeqCst) != 0 {
-            assert!(Instant::now() < deadline);
+    fn wait_for_captures_to_close(counters: &ShareCounters) {
+        // Closing::drop updates `open` after stop() returns, so wait for it (#1942).
+        let deadline = Instant::now() + CLOSE_WATCHDOG;
+        while counters.open.load(Ordering::SeqCst) != 0 {
+            assert!(
+                Instant::now() < deadline,
+                "the released captures should close"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(closed.load(Ordering::SeqCst), 1);
-        assert_eq!(counters.open.load(Ordering::SeqCst), 0);
+    }
+
+    /// Every close starts while the others are still running.
+    #[test]
+    fn captures_are_closed_as_a_group() {
+        let (started, starts) = std_mpsc::channel();
+        let count = 64;
+        let (releases, captures): (Vec<_>, Vec<Box<dyn Capture>>) = (0..count)
+            .map(|_| {
+                let started = started.clone();
+                let (release, wait) = std_mpsc::channel::<()>();
+                let capture = StopWith(move || {
+                    let _ = started.send(());
+                    let _ = wait.recv();
+                });
+                (release, Box::new(capture) as Box<dyn Capture>)
+            })
+            .unzip();
+        drop(started);
+
+        // Keep every close blocked until all have started. The watchdog only breaks deadlocks.
+        let counters = Arc::new(ShareCounters::default());
+        let returned = start_stop_group(captures, Duration::ZERO, &counters);
+        for _ in 0..count {
+            starts
+                .recv_timeout(CLOSE_WATCHDOG)
+                .expect("every close should start while the others are blocked");
+        }
+        let late = returned
+            .recv_timeout(CLOSE_WATCHDOG)
+            .expect("the group should return with every close still blocked");
+        drop(releases);
+        assert_eq!(late, count);
+        wait_for_captures_to_close(&counters);
+    }
+
+    /// A blocked close leaves the others free to finish and is the only one counted late.
+    #[test]
+    fn a_late_close_is_counted_and_still_happens() {
+        let counters = Arc::new(ShareCounters::default());
+        let (release, wait) = std_mpsc::channel();
+        let captures: Vec<Box<dyn Capture>> = vec![
+            Box::new(StopWith(move || {
+                let _ = wait.recv();
+            })),
+            Box::new(StopWith(|| {})),
+        ];
+        let late = start_stop_group(captures, STOP_BUDGET, &counters)
+            .recv_timeout(CLOSE_WATCHDOG)
+            .expect("the budget should expire with one close still blocked");
+        assert_eq!(late, 1);
+        assert_eq!(counters.late_stops.load(Ordering::Relaxed), 1);
+        assert_eq!(counters.open.load(Ordering::SeqCst), 1);
+
+        release.send(()).unwrap();
+        wait_for_captures_to_close(&counters);
     }
 
     #[test]
