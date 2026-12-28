@@ -373,42 +373,79 @@ func fetchExport(t *testing.T, base, token, query string) string {
 	return string(body)
 }
 
-// A client that disconnects mid-stream ends the handler: the server's Close
-// waits for every handler, so a handler still reading pages would hang it.
+type auditPageWriter struct {
+	http.ResponseWriter
+	waitForDisconnect func()
+	writes            int
+}
+
+func (w *auditPageWriter) Write(p []byte) (int, error) {
+	// Count attempts even if the socket rejects the write.
+	w.writes++
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *auditPageWriter) FlushError() error {
+	if err := http.NewResponseController(w.ResponseWriter).Flush(); err != nil {
+		return err
+	}
+	if w.writes == 1 {
+		w.waitForDisconnect()
+	}
+	return nil
+}
+
+// A client that disconnects mid-stream ends the handler before the next page.
 func TestExportAuditClientGoesAway(t *testing.T) {
 	f := newAuthFixture(t, AuthRequired)
-	const rows = 400
-	seedAudit(t, f, rows)
-	web := httptest.NewServer(f.srv.Handler())
+	seedAudit(t, f, 2)
+	setAuditPage(t, 1, nil)
 
-	var pages atomic.Int32
-	setAuditPage(t, 1, func() { pages.Add(1) })
+	deadline, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	writes := make(chan int, 1)
+	handler := f.srv.Handler()
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writer := &auditPageWriter{ResponseWriter: w, waitForDisconnect: func() {
+			// Keep the handler between pages until the server sees the disconnect.
+			select {
+			case <-r.Context().Done():
+			case <-deadline.Done():
+				t.Error("the server did not see the client disconnect")
+			}
+		}}
+		handler.ServeHTTP(writer, r)
+		writes <- writer.writes
+	}))
+	t.Cleanup(web.Close)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(deadline)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, web.URL+"/v1/audit", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+f.rootTok)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := web.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
 	br := bufio.NewReader(resp.Body)
 	if _, err := br.ReadString('\n'); err != nil {
 		t.Fatal(err)
 	}
 	cancel()
-	_ = resp.Body.Close()
 
-	closed := make(chan struct{})
-	go func() { web.Close(); close(closed) }()
 	select {
-	case <-closed:
-	case <-time.After(10 * time.Second):
+	case got := <-writes:
+		if got != 1 {
+			t.Errorf("handler attempted %d page writes, want 1", got)
+		}
+	case <-deadline.Done():
 		t.Fatal("the handler did not return after the client went away")
-	}
-	if got := pages.Load(); got >= rows {
-		t.Errorf("handler read %d pages: it kept going to the end after the client left", got)
 	}
 }
