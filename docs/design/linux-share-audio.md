@@ -211,7 +211,8 @@ A new version, by v2's rule (§2.9): a v3 session is v2 plus the following; the 
 | Failure | State | Words (proposed, `words.ts`) | The share |
 | --- | --- | --- | --- |
 | Server refuses `publisher` (older server, 400) | main's error | "This server can't record a sound consent for the Linux app yet. Your screen is shared without sound." | silent, continues |
-| Server refuses the consent otherwise (`voice_no_session`, 409) | main retries once after one pass, then | "Sound couldn't be added to this share; try Share again." | silent, continues |
+| First refusal is `voice_no_session` (409) | main retries at 250, 750 and 1,500 ms for retryable refusals (§19.14) | "Sound couldn't be added to this share; try Share again." | silent, continues |
+| Other retryable refusal on the first request | main retries once after one poller pass (1.5 s) | "Sound couldn't be added to this share; try Share again." | silent, continues |
 | No PipeWire, or `dmn-audio` cannot open a capture | `unavailable`, `no_pipewire` | "Your screen's sound can't be shared right now: the sound system isn't reachable." | silent, continues; retried on the next registry event |
 | Process tree unreadable | `unavailable`, `no_process_tree` | "Your screen's sound can't be shared right now." (the detail goes to the log, by reason only) | silent, continues |
 | LiveKit refuses the publish (no share grant yet, a pass in flight) | `unavailable`, `publish_refused` | main repeats the command once after one pass (1.5 s); then "Sound couldn't be added to this share; try Share again." | silent, continues |
@@ -558,3 +559,9 @@ Not detected, by design of a label check: a call held in a browser tab (Meet, Di
 **Residual risk, accepted with the decision.** Everything else on the computer reaches viewers: notifications, a music player, a paused tab that resumes, a private chat's ping. The person is told by the strip and can narrow the share at any time, but a sound can reach viewers before they do. An unmarked call (a browser tab, a relay that re-plays the call, §19.11) is shared in the default scope as well, where the lone-application rule used to hold it back only by luck. Fluxer does not exclude other call clients by default; Conch keeps §19.12's exclusion of the marked ones.
 
 **Tests.** `share_match.rs` and `share_capture_linux.rs` (fake `NodeTable`): the default takes all eligible applications; a late application and a replaced stream join; a call client, including one that starts mid-share, and Conch's own stream never do; a narrowed share ignores the others. `desktop/tests/unit/share-audio-source.test.ts`: the consent scope order (default consent in `system_excluding_call`; narrowing and widening are stop, consent, command; a remembered application starts narrowed; all apps clears it). `desktop/tests/voice-e2e/share-app-audio.spec.ts` (needs PipeWire, a session and LiveKit): the default share carries two applications' tones but not the call, a narrowed one carries one, and a late application joins the default.
+
+### 19.14 Decision of 2026-12-28 to retry sound consent sooner (#3458)
+
+When conchd's last room poll has yet to list the sharer's companion, sound consent returns `409 voice_no_session`. If that is the first answer, the desktop asks again at 250, 750 and 1,500 ms from that refusal. A retryable answer such as a 503 or a timeout uses the next time in the same schedule. If all four attempts fail, the share stays silent and shows the existing message. The desktop stops retrying on a final answer, when the share ends or is replaced, when leaving voice or switching servers, or when sound is turned off.
+
+This keeps the last retry at the old 1.5 s mark and lets sound start sooner when the companion appears between requests. The schedule allows up to four consent attempts. The server keeps using its room snapshot, with no extra LiveKit calls. The separate retry after a refused publish still waits 1.5 s.
