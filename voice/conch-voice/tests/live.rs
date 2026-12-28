@@ -4,6 +4,8 @@
 //! all set up by whoever runs it. The scenario that starts them itself, with three
 //! clients, is the end-to-end issue's (#188).
 //!
+//! Run this from `voice/` after sourcing `../scripts/voice-env.sh` in the same shell.
+//!
 //! ```sh
 //! CONCH_VOICE_LIVE_SERVER=http://127.0.0.1:8080 \
 //! CONCH_VOICE_LIVE_CHANNEL=ops \
@@ -21,11 +23,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use conch_voice_api::credentials_path;
 use serde_json::Value;
 
 #[allow(dead_code)]
@@ -236,6 +239,18 @@ fn one_press(talker: &mut Client, listener: &Client, talker_id: &str, tone: f64)
 fn the_listener_counts_the_talkers_tone_only_while_the_talkers_key_is_down() {
     let dir_a = var("CONCH_VOICE_LIVE_CONFIG_DIR_A");
     let dir_b = var("CONCH_VOICE_LIVE_CONFIG_DIR_B");
+    // Read both logins before starting the clients so a missing file fails right away.
+    let mut logins = Vec::new();
+    for dir in [&dir_a, &dir_b] {
+        let path = credentials_path(Path::new(dir));
+        let contents = std::fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("could not read {}: {err}", path.display()));
+        let stored: Value = serde_json::from_str(&contents).unwrap();
+        for entry in stored.as_object().unwrap().values() {
+            logins.push(entry["token"].as_str().unwrap().to_owned());
+        }
+    }
+
     let mut a = Client::start("a", &dir_a, 440);
     let mut b = Client::start("b", &dir_b, 880);
 
@@ -268,14 +283,6 @@ fn the_listener_counts_the_talkers_tone_only_while_the_talkers_key_is_down() {
     }
 
     // No login in anything either wrote.
-    let mut logins = Vec::new();
-    for dir in [&dir_a, &dir_b] {
-        let path = PathBuf::from(dir).join("conch").join("credentials.json");
-        let stored: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        for entry in stored.as_object().unwrap().values() {
-            logins.push(entry["token"].as_str().unwrap().to_owned());
-        }
-    }
     for client in [a, b] {
         let everything = client.quit();
         for login in &logins {

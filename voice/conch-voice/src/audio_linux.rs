@@ -52,7 +52,7 @@ use dmn_audio::{
 
 use crate::devices::DeviceTable;
 use crate::error::Error;
-use crate::receive::Speakers;
+use crate::receive::{Speakers, speaker_retry_wait};
 
 /// How much audio the capture ring holds. It has to outlast a look that is late: the
 /// transmit task looks every [`RING_LOOK`](crate::pace::RING_LOOK), and a stall of the
@@ -649,10 +649,6 @@ struct Comeback {
 }
 
 impl Comeback {
-    /// Between two looks, and before the second opening; it doubles with each that fails.
-    const FIRST: Duration = Duration::from_secs(1);
-    /// The longest wait between two openings.
-    const LONGEST: Duration = Duration::from_secs(10);
     /// Between two log lines, for a connection that is lost again and again.
     const LOG_EVERY: Duration = Duration::from_secs(60);
 
@@ -661,8 +657,7 @@ impl Comeback {
         if self.next.is_some_and(|next| now < next) {
             return false;
         }
-        let wait = Self::FIRST * (1 << self.failed.min(4));
-        self.next = Some(now + wait.min(Self::LONGEST));
+        self.next = Some(now + speaker_retry_wait(self.failed));
         true
     }
 
@@ -670,7 +665,7 @@ impl Comeback {
     /// is not made again without a pause. Returns whether to log it.
     fn opened(&mut self, now: Instant) -> bool {
         self.failed = 0;
-        self.next = Some(now + Self::FIRST);
+        self.next = Some(now + speaker_retry_wait(0));
         let log = self
             .logged
             .is_none_or(|at| now.duration_since(at) >= Self::LOG_EVERY);

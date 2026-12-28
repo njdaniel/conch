@@ -186,20 +186,34 @@ preference to share silently still applies. Uncheck **Share with sound** before 
 for a silent share, or start the desktop with `CONCH_LINUX_SHARE_AUDIO=0`
 to turn share sound off altogether.
 
-By default, a share carries one selected app's sound. Conch tries to match
-the window title to a playing app by name and can fall back to the only
-eligible app playing sound. For an untitled pick, Conch can also reuse the
-last app you chose if it appears in the first nonempty app list while the
-source is undecided. The current Linux portal gives no title, so either
-fallback can share sound from an app other than the shared window's app.
-[#2557](https://github.com/njdaniel/conch/issues/2557)
+By default, a share carries the sound of every app that plays, whichever
+window or screen you picked. Apps that start later join in. Notifications,
+music and other apps' sounds reach the viewers too.
+([#3184](https://github.com/njdaniel/conch/issues/3184))
 
-If no app is picked, choose one under **Sound from**. This includes when
-several apps are playing and the remembered app starts playing too late to
-make the first list. Use **Change** to switch sources during the share.
-Sharing the whole computer's sound (except the call) requires an explicit
-choice.
-[Share sound design §19.10](../design/linux-share-audio.md#1910-decision-of-2026-12-05-match-the-windows-application-discord-style-2557)
+While you share, the voice panel says what goes out: **Sound: all apps except
+the call**, the name of one app, or **Sound: none yet** while nothing plays.
+To share one app only:
+
+1. Start the share, and play something in that app so that it is listed.
+2. Choose **Change**, then the app under **Sound from**. The share now carries
+   that app alone, and the panel names it.
+3. To go back, choose **Change**, then **All apps (except the call)**.
+
+Conch remembers the app for that server and uses it from the start of your
+next share. Until that app plays, the share is silent and the panel says
+**Sound: the app you chose last time (not playing yet)**. Choosing **All apps
+(except the call)** forgets it.
+
+**What is left out.** Conch's own sound, and any app Conch recognises as a call
+app: Discord, and apps that label their sound as a WebRTC call. This holds for
+both choices, and these apps are not listed under **Sound from**. All of
+Discord's sound is left out, not only its calls. Conch does not recognise every
+call app. A call in one it doesn't know, or in a browser tab, can go out with
+the share; choose one app under **Sound from** to keep it out. If the call is in
+your browser, choose an app other than the browser. While sound is shared, open
+**What’s being shared** to see which sounds go out and which are excluded.
+[Share sound design §19.13](../design/linux-share-audio.md#1913-decision-of-2026-12-21-all-apps-except-the-call-by-default-the-chooser-narrows-3184)
 
 [#1999](https://github.com/njdaniel/conch/issues/1999) is a known issue,
 not a gate on the default: a participant may hear the call back through a
