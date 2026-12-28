@@ -13,6 +13,7 @@ import { parseEventV3 } from '../../main/voice/protocol.ts';
 import {
   PUBLISH_RETRY_MS,
   STOP_ACK_BOUND_MS,
+  WITHDRAW_TIMEOUT_MS,
   linuxShareAudioEnabled,
   registeredApplicationName,
 } from '../../main/voice/share-audio.ts';
@@ -798,6 +799,28 @@ describe('every end sends the helper’s stop, then the DELETE', () => {
     expect(trace(r, 'http:DELETE audio')).toHaveLength(1);
   });
 
+  it('leaves voice while the sound-off withdrawal is still in flight', async () => {
+    vi.useFakeTimers();
+    const r = rig();
+    await sounding(r);
+    const slow = deferred<ReturnType<typeof ok>>();
+    r.withdraw.push(slow.promise);
+    const off = r.sound?.choose('none', DOC);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(r.events).toEqual(['helper:capture off', 'http:DELETE audio']);
+
+    const finished = vi.fn();
+    const leaving = r.voice.leave().then(finished);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(finished).toHaveBeenCalledWith(expect.objectContaining({ status: 'idle' }));
+    expect(trace(r, 'helper:capture off', 'http:DELETE audio', 'helper:leave')).toEqual([
+      'helper:capture off', 'http:DELETE audio', 'helper:leave',
+    ]);
+    slow.resolve(ok());
+    await leaving;
+    await off;
+  });
+
   it('a helper that never answers the stop does not hold the DELETE past the capture-stop bound', async () => {
     expect(STOP_ACK_BOUND_MS).toBe(VOICE_CONTROL_CAPTURE_STOP_MS);
     vi.useFakeTimers();
@@ -1044,17 +1067,55 @@ describe('a watch is no share', () => {
 });
 
 describe('the choice, during a share', () => {
-  it('off: the stop, then the DELETE; the share goes on; on again: the consent, then the command', async () => {
+  it.each([
+    { outcome: 'answers', after: 100, answer: ok() },
+    { outcome: 'times out', after: WITHDRAW_TIMEOUT_MS, answer: { kind: 'none' } as const },
+  ])('the next share waits until the sound-off withdrawal $outcome', async ({ after, answer }) => {
+    vi.useFakeTimers();
     const r = rig();
     await sounding(r);
-    expect(await r.sound?.choose('none', DOC)).toEqual({ ok: true, share: null });
+    const slow = deferred<ReturnType<typeof ok>>();
+    r.withdraw.push(slow.promise);
+    const off = r.sound?.choose('none', DOC);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(r.events).toEqual(['helper:capture off', 'http:DELETE audio']);
+    expect(r.sends.find(({ op }) => op === 'voiceShareAudioEnd')?.timeoutMs).toBe(WITHDRAW_TIMEOUT_MS);
+    // The fake client reports a timeout the same way as a failed request.
+    setTimeout(() => {
+      slow.resolve(answer);
+    }, after);
+
+    expect(await r.sound?.shareEnded(DOC)).toBe(true);
+    r.sound?.captureGranted(DOC);
+    const on = r.sound?.choose('system_excluding_call', DOC);
+    await vi.advanceTimersByTimeAsync(after - 1);
+    expect(r.events).toEqual(['helper:capture off', 'http:DELETE audio']);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.events).toEqual(['helper:capture off', 'http:DELETE audio', 'http:PUT audio', 'helper:capture on']);
+    expect(await off).toEqual({ ok: true, share: null });
+    expect(await on).toEqual({ ok: true, share: expect.any(Number) as number });
+  });
+
+  it('off: the stop, then the DELETE; the share goes on; on again: the consent, then the command', async () => {
+    vi.useFakeTimers();
+    const r = rig();
+    const share = await sounding(r);
+    const slow = deferred<ReturnType<typeof ok>>();
+    r.withdraw.push(slow.promise);
+    const off = r.sound?.choose('none', DOC);
+    await vi.advanceTimersByTimeAsync(0);
     expect(r.events).toEqual(['helper:capture off', 'http:DELETE audio']);
     expect(r.prefs.choice).toBe('none');
     expect(r.companion.current()).not.toBeNull();
-    r.events.length = 0;
     // On again: the token of the share's sound, for the page to end it with.
-    expect(await r.sound?.choose('system_excluding_call', DOC)).toEqual({ ok: true, share: expect.any(Number) as number });
-    expect(r.events).toEqual(['http:PUT audio', 'helper:capture on']);
+    const on = r.sound?.choose('system_excluding_call', DOC);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(r.events).toEqual(['helper:capture off', 'http:DELETE audio']);
+    slow.resolve(ok());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(r.events).toEqual(['helper:capture off', 'http:DELETE audio', 'http:PUT audio', 'helper:capture on']);
+    expect(await off).toEqual({ ok: true, share: null });
+    expect(await on).toEqual({ ok: true, share });
     expect(r.prefs.saves).toEqual(['none', 'system_excluding_call']);
   });
 
