@@ -13,6 +13,10 @@ preview, see [the signed Android APK guide](mobile/android-install.md).
 4. Sign in and allow microphone access when prompted if you want to join
    voice. Keep Conch in the foreground for voice and screen sharing.
 
+To find the native Android preview, follow **Get the Conch Android app**.
+After dismissing the banner, open **Settings → Get the apps**. In Chrome’s
+**Desktop site** mode, choose **Android** on the download page.
+
 Opening and using a conversation requires a connection to the server. The
 installed web app uses the online web client, including its existing sign-in
 and notification settings. Its manifest holds only public installation metadata.

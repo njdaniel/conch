@@ -14,7 +14,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type SyntheticEvent } from 'react';
 import * as api from './api';
 import { CreateAccount, type AccountProblem } from './CreateAccount';
-import { downloadPagePath } from './download';
+import { browserDownloadPlatform, downloadChoicePath, downloadPagePath } from './download';
 import { ForgotPassword } from './ForgotPassword';
 import { accountRefusal, heldLine, refusalLine } from './Invite';
 import { platform } from './platform';
@@ -439,9 +439,12 @@ export function SignIn({
           </form>
         </section>
       </details>
-      <ServerVersion className="hint" beforeVersion={({ downloadPage }) =>
-        platform.name === 'browser' && downloadPage ? <a className="get-app-link" href={downloadPagePath}>Get the app</a> : null
-      } />
+      <ServerVersion className="hint" beforeVersion={({ downloadPage }) => {
+        if (platform.name !== 'browser' || !downloadPage) return null;
+        const device = browserDownloadPlatform();
+        if (device === 'choose') return <a className="get-app-link" href={downloadChoicePath}>Get Conch for Android or desktop</a>;
+        return <a className="get-app-link" href={downloadPagePath}>{device === 'android' ? 'Get the Conch Android app' : 'Get the app'}</a>;
+      }} />
     </main>
   );
 }

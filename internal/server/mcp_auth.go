@@ -66,10 +66,7 @@ func (s *Server) mcpHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		identity, ok := s.authenticateMCP(r)
 		if !ok {
-			// One response for every failure: missing, malformed, unknown,
-			// expired, revoked, wrong principal kind, disabled, or a store error.
-			w.Header().Set("WWW-Authenticate", `Bearer realm="conch-mcp"`)
-			http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
+			writeMCPUnauthenticated(w)
 			return
 		}
 		// A disabled server bot is answered nothing at all, not initialize
@@ -104,11 +101,32 @@ func (s *Server) mcpHandler() http.Handler {
 			// the body several times over, and that is the memory the place
 			// stands for.
 			defer release()
+			// The body took as long as its sender liked, so the credential
+			// that opened the request may have ended since (issue #3426).
+			// This is one primary-key read, well under the cost of the call,
+			// and not cancelled with the request, so that a client that left
+			// is not logged as a store failure.
+			live, err := s.mcpStillAuthenticated(context.WithoutCancel(r.Context()), identity)
+			if err != nil {
+				slog.ErrorContext(r.Context(), "mcp: check credential again failed", "principal", identity.principalID, "error", err)
+			}
+			if err != nil || !live {
+				writeMCPUnauthenticated(w)
+				return
+			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			r.ContentLength = int64(len(body))
 		}
 		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), mcpIdentityKey{}, identity)))
 	})
+}
+
+// writeMCPUnauthenticated writes the one response for every authentication
+// failure: missing, malformed, unknown, expired, revoked, wrong principal
+// kind, disabled, or a store error.
+func writeMCPUnauthenticated(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", `Bearer realm="conch-mcp"`)
+	http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
 }
 
 const (
@@ -684,7 +702,8 @@ func (s *Server) staticAgentUsable(ctx context.Context, principalID int64) (bool
 // mcpStillAuthenticated re-checks an identity that authenticated earlier. A
 // long-running tool (await_decision) calls it on every poll, so that revoking
 // or expiring the credential, or disabling the principal, ends the call
-// instead of letting it run to its timeout.
+// instead of letting it run to its timeout; mcpHandler calls it once the body
+// of a request has arrived.
 func (s *Server) mcpStillAuthenticated(ctx context.Context, identity mcpIdentity) (bool, error) {
 	if identity.credentialID > 0 {
 		return s.store.CredentialLive(ctx, identity.credentialID)
