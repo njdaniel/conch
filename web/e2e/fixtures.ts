@@ -481,6 +481,10 @@ export const inVoiceList = (where: Page | Locator, channel?: string): Locator =>
     .filter({ visible: true });
 };
 
+// Match the person's name in either a channel row or a phone roster chip.
+export const voiceRosterItem = (list: Locator, name: string): Locator =>
+  list.getByRole('listitem').filter({ has: list.page().getByText(name, { exact: true }) });
+
 // occupantRow is someone's row in the channel list's In voice list, by the
 // start of its name: the name, then what is said of them (", speaking").
 export const occupantRow = (list: Locator, name: string): Locator =>
