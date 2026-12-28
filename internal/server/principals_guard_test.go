@@ -297,7 +297,7 @@ var principalReads = []principalRead{
 	{"store/recovery_requests.go", "noticeRecoveryRequestTx", 1, readOwnOrInternal},
 	{"store/reports.go", "Store.ProblemReportRedaction", 1, readOperatorOrMaker},
 	{"store/kept_sign_in.go", "Store.renewKeptOperatorSignIn", 1, readOwnOrInternal},
-	{"store/resolve.go", "Store.CredentialLive", 1, readOwnOrInternal},
+	{"store/resolve.go", "credentialLiveTx", 1, readOwnOrInternal},
 	{"store/resolve.go", "Store.resolveCredential", 1, readOwnOrInternal},
 	{"store/restore.go", "Store.InvalidateRestored", 1, readOwnOrInternal},
 	{"store/roles.go", "Store.BootstrapOperatorWith", 1, readOwnOrInternal},
