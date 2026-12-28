@@ -433,8 +433,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   }, [signedIn, dispatchChannels, selectDm]);
 
   // The open channel is remembered and in the address, under its new name
-  // once it is renamed. The hash is set as when another channel is opened:
-  // the one way the page writes the address bar (hygiene.test.ts).
+  // once it is renamed.
   useEffect(() => {
     if (channels.selected === null) return;
     rememberChannel(channels.selected);
@@ -446,8 +445,14 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     if (asked !== null && !channels.channels.some((c) => c.name === asked)) {
       if (messageFromHash(window.location.hash) !== null) setLinkNotice("This message isn't available");
       showChannelInAddress(channels.selected);
+    } else {
+      // Keep the history entry for Back. Only browser navigation needs to
+      // fire hashchange and close a DM.
+      window.history.pushState(null, '', hashForChannel(channels.selected));
+      setMessageLink(null);
+      setLinkNotice('');
+      setHighlightedId(null);
     }
-    else window.location.hash = hash;
   }, [channels.selected]);
 
   // A channel renamed (issue #728), however the page learned it: the

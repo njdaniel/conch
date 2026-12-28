@@ -323,8 +323,8 @@ describe('the socket ticket', () => {
       .filter(([, code]) => /\bWebSocket\s*\(/.test(withoutComments(code)))
       .map(([path]) => path);
     expect(opening).toEqual(['./platform/browser/sockets.ts']);
-    // Only the hash names the channel; nothing else may write the address
-    // bar, but for the one history call that takes an invite code out of it.
+    // Only the hash names the channel. The history calls below have fixed
+    // destinations.
     const navigating = Object.entries(sources)
       .filter(([path, code]) => navigates(path, code))
       .map(([path]) => path);
@@ -355,6 +355,9 @@ const inviteReplace = "window.history.replaceState(null, '', addressWithoutFragm
 // shown channel's.
 const channelReplace = "window.history.replaceState(null, '', addressWithoutFragment(window.location) + hashForChannel(name))";
 
+// App.tsx adds the shown channel's hash once, without a hashchange event.
+const channelPush = "window.history.pushState(null, '', hashForChannel(channels.selected))";
+
 // The third (issue #1534): UpdateNotice.tsx, once, reloads the page when the
 // person presses Reload on the notice that the server was updated. Nothing
 // reloads the page by itself.
@@ -368,6 +371,7 @@ const reloadFiles = ['./UpdateNotice.tsx', './PageErrorBoundary.tsx'];
 function navigates(path: string, code: string): boolean {
   const bare = withoutComments(code);
   let checked = path === './route.ts' ? bare.replace(inviteReplace, '').replace(channelReplace, '') : bare;
+  if (path === './App.tsx') checked = checked.replace(channelPush, '');
   if (reloadFiles.includes(path)) checked = checked.replace(clickReload, '');
   return navigation.some((rule) => rule.test(checked));
 }
@@ -381,11 +385,12 @@ describe('the reload exceptions', () => {
   });
 });
 
-describe('the history exception', () => {
-  it('is two calls in src/route.ts, each once: the address without its fragment, and the shown channel’s hash', () => {
+describe('the history exceptions', () => {
+  it('allows the fixed history calls once each', () => {
     const code = sources['./route.ts'] ?? '';
     expect(code.split(inviteReplace)).toHaveLength(2);
     expect(code.split(channelReplace)).toHaveLength(2);
+    expect((sources['./App.tsx'] ?? '').split(channelPush)).toHaveLength(2);
     // That address is origin, path and query, and nothing else: no hash.
     const built = /export function addressWithoutFragment\([^)]*\): string \{\n\s*return (.*);\n\}/.exec(code)?.[1];
     expect(built).toBe('`${location.origin}${location.pathname}${location.search}`');
@@ -438,6 +443,9 @@ describe('the history exception', () => {
     expect(navigates('./route.ts', `${channelReplace};`)).toBe(false);
     // Outside route.ts the second is no exception either.
     expect(navigates('./App.tsx', channelReplace)).toBe(true);
+    expect(navigates('./App.tsx', `${channelPush};`)).toBe(false);
+    expect(navigates('./App.tsx', `${channelPush};\n${channelPush};`)).toBe(true);
+    expect(navigates('./route.ts', channelPush)).toBe(true);
     // Allowed: setting the hash, reading location, comparing it, and saying
     // in a comment what the code does not do.
     for (const example of [
